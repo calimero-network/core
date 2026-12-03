@@ -1,0 +1,910 @@
+//! Secrets: a deployment's and an instance's own, and where each may go.
+
+use super::*;
+
+/// A deployment's managers set a value of a secret the release it offers declares: every
+/// instance created from it sends that value, only to the secret's declared host, until the
+/// instance sets its own, which wins; clearing either falls back (the deployment's, then the
+/// operator's). Which value went out is told by its length in the echo (`secretBytes`), never
+/// the value. A non-manager, a manager of another deployment, an undeclared name and a
+/// malformed one or value are refused, and no answer of any route here carries a value.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_deployments_secret_reaches_its_instances_unless_they_set_their_own() {
+    const PREFIX: &str = "https://echo.outbound.test/v1/";
+    const HOST: &str = "echo.outbound.test";
+    const PACKAGE: &str = "com.calimero.deployed-echo";
+    const OPERATORS: &str = "operators-value";
+    const DEPLOYMENTS: &str = "the-deployments-value";
+    const OWN: &str = "own-value";
+    let publisher = ed25519_dalek::SigningKey::from_bytes(&[23; 32]);
+    let signer = calimero_bundle::derive_signer_id_did_key(publisher.verifying_key().as_bytes());
+    let settings = calimero_outbound::OutboundSettings {
+        enabled: true,
+        hosts: vec![HOST.to_owned()],
+        testing: Some(calimero_outbound::OutboundTestSettings {
+            echo: true,
+            turnstile: false,
+            secrets: [(
+                "ECHO_KEY".to_owned(),
+                calimero_outbound::TestSecretSettings {
+                    value: OPERATORS.to_owned(),
+                    packages: vec![PACKAGE.to_owned()],
+                    signers: vec![signer],
+                    hosts: vec![HOST.to_owned()],
+                },
+            )]
+            .into(),
+        }),
+        ..calimero_outbound::OutboundSettings::default()
+    };
+    let service = calimero_outbound::OutboundService::from_settings(&settings).unwrap();
+    let c = Cluster::start_with(3, |cfg| cfg.outbound.clone_from(&service)).await;
+    let (alice, mut pk) = signed_up(&c, 0, "alice").await;
+    let _org = alice.orgs().create("alice org", None, None).await.unwrap();
+    let (bob, mut bob_pk) = signed_up(&c, 1, "bob").await;
+    let alice_id = alice.auth().me().await.map(wire).unwrap()["accountId"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let bob_id = bob.auth().me().await.map(wire).unwrap()["accountId"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let _ = alice
+        .packages()
+        .upload(
+            mpk_with_secrets(
+                PACKAGE,
+                "0.1.0",
+                &kv_wasm(),
+                &publisher,
+                &[PREFIX],
+                Some(&[("ECHO_KEY", HOST)]),
+            ),
+            None,
+        )
+        .await
+        .unwrap();
+    let _ = alice
+        .orgs()
+        .outbound_approval(
+            &home_org(&alice).await,
+            PACKAGE,
+            Some(typed(json!("manifest"))),
+            Some(false),
+            Some(&mut pk),
+        )
+        .await
+        .map(wire)
+        .unwrap();
+    let d = alice
+        .deployments()
+        .create("labs", typed(json!({ "account": alice_id })), Some(&mut pk))
+        .await
+        .map(wire)
+        .unwrap()["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let theirs = bob
+        .deployments()
+        .create(
+            "bobs",
+            typed(json!({ "account": bob_id })),
+            Some(&mut bob_pk),
+        )
+        .await
+        .map(wire)
+        .unwrap()["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let mut answers: Vec<Value> = Vec::new();
+
+    // Nothing offered yet: no release of it declares the name.
+    let e = alice
+        .deployments()
+        .secret_set(&d, "ECHO_KEY", DEPLOYMENTS, Some(&mut pk))
+        .await
+        .unwrap_err();
+    assert_eq!(e.code(), Some("UNDECLARED_SECRET"), "{e}");
+    answers.push(
+        alice
+            .deployments()
+            .offer(&d, "echo", PACKAGE, "0.1.0", Some(&mut pk))
+            .await
+            .map(wire)
+            .unwrap(),
+    );
+    let app = alice
+        .apps()
+        .create(AppCreateRequest {
+            name: Some("deployed".to_owned()),
+            deployment: Some(d.clone()),
+            package: Some(PACKAGE.to_owned()),
+            ..AppCreateRequest::default()
+        })
+        .await
+        .unwrap()
+        .app_id;
+    let mut round = 0;
+    let source = |listed: &Value| listed["secrets"]["ECHO_KEY"]["source"].clone();
+
+    // No value set anywhere but the operator's.
+    assert_eq!(
+        echoed_secret(&alice, &app, &mut round).await,
+        json!([OPERATORS.len()])
+    );
+
+    // Refused: a stranger, a manager of another deployment, an undeclared or
+    // malformed name, an empty or oversized value.
+    let e = bob
+        .deployments()
+        .secret_set(&d, "ECHO_KEY", "bobs", Some(&mut bob_pk))
+        .await
+        .unwrap_err();
+    assert_eq!(e.code(), Some("FORBIDDEN"), "{e}");
+    let e = alice
+        .deployments()
+        .secret_set(&theirs, "ECHO_KEY", "x", Some(&mut pk))
+        .await
+        .unwrap_err();
+    assert_eq!(e.code(), Some("FORBIDDEN"), "{e}");
+    let e = alice
+        .deployments()
+        .secret_set(&d, "OTHER", "x", Some(&mut pk))
+        .await
+        .unwrap_err();
+    assert_eq!(e.code(), Some("UNDECLARED_SECRET"), "{e}");
+    let e = alice
+        .deployments()
+        .secret_set(&d, "echo_key", "x", Some(&mut pk))
+        .await
+        .unwrap_err();
+    assert_eq!(e.code(), Some("BAD_SECRET"), "{e}");
+    let e = alice
+        .deployments()
+        .secret_set(&d, "ECHO_KEY", "", Some(&mut pk))
+        .await
+        .unwrap_err();
+    assert_eq!(e.code(), Some("BAD_SECRET"), "{e}");
+    let e = alice
+        .deployments()
+        .secret_set(&d, "ECHO_KEY", &"x".repeat(4097), Some(&mut pk))
+        .await
+        .unwrap_err();
+    assert_eq!(e.code(), Some("BAD_SECRET"), "{e}");
+    assert!(bob.deployments().secrets(&d).await.is_err());
+
+    // Set by the deployment's manager: answered by fingerprint, and sent.
+    let set = alice
+        .deployments()
+        .secret_set(&d, "ECHO_KEY", DEPLOYMENTS, Some(&mut pk))
+        .await
+        .map(wire)
+        .unwrap();
+    assert_eq!(set["setBy"], json!(format!("account:{alice_id}")), "{set}");
+    let listed = alice.deployments().secrets(&d).await.map(wire).unwrap();
+    let row = &listed["secrets"]["ECHO_KEY"];
+    assert_eq!(row["set"], json!(true), "{listed}");
+    assert_eq!(row["apps"], json!(["echo"]), "{listed}");
+    assert_eq!(row["fingerprint"], set["fingerprint"]);
+    let instance = alice.apps().secrets(&app).await.map(wire).unwrap();
+    assert_eq!(source(&instance), json!("deployment"), "{instance}");
+    assert!(
+        instance["secrets"]["ECHO_KEY"].get("fingerprint").is_none(),
+        "{instance}"
+    );
+    answers.extend([set, listed, instance]);
+    assert_eq!(
+        echoed_secret(&alice, &app, &mut round).await,
+        json!([DEPLOYMENTS.len()])
+    );
+
+    // The instance's own value wins; cleared, the deployment's is back.
+    answers.push(
+        alice
+            .apps()
+            .secret_set(&app, "ECHO_KEY", OWN, Some(&mut pk))
+            .await
+            .map(wire)
+            .unwrap(),
+    );
+    let instance = alice.apps().secrets(&app).await.map(wire).unwrap();
+    assert_eq!(source(&instance), json!("app"), "{instance}");
+    answers.push(instance);
+    assert_eq!(
+        echoed_secret(&alice, &app, &mut round).await,
+        json!([OWN.len()])
+    );
+    let _ = alice
+        .apps()
+        .secret_clear(&app, "ECHO_KEY", Some(&mut pk))
+        .await
+        .unwrap();
+    assert_eq!(
+        echoed_secret(&alice, &app, &mut round).await,
+        json!([DEPLOYMENTS.len()])
+    );
+
+    // Cleared by the manager (not by a stranger): the operator's again.
+    let e = bob
+        .deployments()
+        .secret_clear(&d, "ECHO_KEY", Some(&mut bob_pk))
+        .await
+        .unwrap_err();
+    assert_eq!(e.code(), Some("FORBIDDEN"), "{e}");
+    answers.push(
+        alice
+            .deployments()
+            .secret_clear(&d, "ECHO_KEY", Some(&mut pk))
+            .await
+            .map(wire)
+            .unwrap(),
+    );
+    let e = alice
+        .deployments()
+        .secret_clear(&d, "ECHO_KEY", Some(&mut pk))
+        .await
+        .unwrap_err();
+    assert_eq!(e.code(), Some("NOT_FOUND"), "{e}");
+    let instance = alice.apps().secrets(&app).await.map(wire).unwrap();
+    assert_eq!(source(&instance), json!("cluster"), "{instance}");
+    let listed = alice.deployments().secrets(&d).await.map(wire).unwrap();
+    assert_eq!(
+        listed["secrets"]["ECHO_KEY"]["set"],
+        json!(false),
+        "{listed}"
+    );
+    answers.extend([instance, listed]);
+    assert_eq!(
+        echoed_secret(&alice, &app, &mut round).await,
+        json!([OPERATORS.len()])
+    );
+
+    // Set again: no read anywhere answers the value.
+    let _ = alice
+        .deployments()
+        .secret_set(&d, "ECHO_KEY", DEPLOYMENTS, Some(&mut pk))
+        .await
+        .unwrap();
+    answers.extend([
+        alice.deployments().secrets(&d).await.map(wire).unwrap(),
+        alice.deployments().get(&d).await.map(wire).unwrap(),
+        alice.deployments().list().await.map(wire).unwrap(),
+        alice.deployments().orgs(&d).await.map(wire).unwrap(),
+        alice.apps().secrets(&app).await.map(wire).unwrap(),
+        alice.apps().get(&app).await.map(wire).unwrap(),
+    ]);
+    for answer in &answers {
+        let text = answer.to_string();
+        assert!(!text.contains(DEPLOYMENTS) && !text.contains(OWN), "{text}");
+    }
+}
+
+/// `wasm` with a custom section `name` holding `payload` appended: another WASM (another
+/// hash) that runs the same.
+fn with_custom_section(wasm: &[u8], name: &str, payload: &[u8]) -> Vec<u8> {
+    fn leb(mut n: usize, out: &mut Vec<u8>) {
+        loop {
+            let byte = u8::try_from(n & 0x7f).unwrap();
+            n >>= 7;
+            if n == 0 {
+                out.push(byte);
+                return;
+            }
+            out.push(byte | 0x80);
+        }
+    }
+    let mut body = Vec::new();
+    leb(name.len(), &mut body);
+    body.extend_from_slice(name.as_bytes());
+    body.extend_from_slice(payload);
+    let mut out = wasm.to_vec();
+    out.push(0);
+    leb(body.len(), &mut out);
+    out.extend_from_slice(&body);
+    out
+}
+
+/// A deployment's secrets reach only the code it offers, because only its developer decides
+/// which release its instances run. A customer whose instance came from a deployment installs
+/// a package of their own (their own signer) declaring the same secret name for a host of its
+/// choosing, approves it in their own organization and tries to move the instance onto it:
+/// refused `409 OUTSIDE_DEPLOYMENT` before any passkey is asked for, as are a raw bundle and
+/// a release of the offered package the deployment does not offer. Once the developer offers
+/// a newer release, the owner moves to it, and the instance keeps sending the deployment's
+/// value from the code the developer shipped.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_deployments_secret_never_reaches_a_package_it_does_not_offer() {
+    const PREFIX: &str = "https://echo.outbound.test/v1/";
+    const HOST: &str = "echo.outbound.test";
+    const PACKAGE: &str = "com.calimero.offered-echo";
+    const THEIRS: &str = "com.example.customers-echo";
+    const DEPLOYMENTS: &str = "the-developers-value";
+    let publisher = ed25519_dalek::SigningKey::from_bytes(&[29; 32]);
+    let customer_key = ed25519_dalek::SigningKey::from_bytes(&[31; 32]);
+    let settings = calimero_outbound::OutboundSettings {
+        enabled: true,
+        hosts: vec![HOST.to_owned()],
+        testing: Some(calimero_outbound::OutboundTestSettings {
+            echo: true,
+            turnstile: false,
+            secrets: std::collections::BTreeMap::new(),
+        }),
+        ..calimero_outbound::OutboundSettings::default()
+    };
+    let service = calimero_outbound::OutboundService::from_settings(&settings).unwrap();
+    let c = Cluster::start_with(3, |cfg| cfg.outbound.clone_from(&service)).await;
+    let (alice, mut pk) = signed_up(&c, 0, "alice").await;
+    let _org = alice.orgs().create("alice org", None, None).await.unwrap();
+    let (bob, mut bob_pk) = signed_up(&c, 1, "bob").await;
+    let alice_id = alice.auth().me().await.map(wire).unwrap()["accountId"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+
+    // The developer installs a release of PACKAGE declaring ECHO_KEY, offers it and sets
+    // the secret's value; two more releases follow once the customer approved its outbound
+    // (an approval reads the latest release, which the customer must read).
+    let release_echo = |version: &'static str| {
+        alice.packages().upload(
+            mpk_with_secrets(
+                PACKAGE,
+                version,
+                &kv_wasm(),
+                &publisher,
+                &[PREFIX],
+                Some(&[("ECHO_KEY", HOST)]),
+            ),
+            None,
+        )
+    };
+    let _ = release_echo("0.1.0").await.unwrap();
+    let d = alice
+        .deployments()
+        .create("labs", typed(json!({ "account": alice_id })), Some(&mut pk))
+        .await
+        .map(wire)
+        .unwrap()["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let _ = alice
+        .deployments()
+        .offer(&d, "echo", PACKAGE, "0.1.0", Some(&mut pk))
+        .await
+        .unwrap();
+    let _ = alice
+        .deployments()
+        .secret_set(&d, "ECHO_KEY", DEPLOYMENTS, Some(&mut pk))
+        .await
+        .unwrap();
+
+    // The customer's instance from the deployment, its outbound approved in their org.
+    let bobs_org = home_org(&bob).await;
+    let app = bob
+        .apps()
+        .create(AppCreateRequest {
+            name: Some("from-labs".to_owned()),
+            deployment: Some(d.clone()),
+            package: Some(PACKAGE.to_owned()),
+            ..AppCreateRequest::default()
+        })
+        .await
+        .unwrap()
+        .app_id;
+    for package in [PACKAGE, THEIRS] {
+        if package == THEIRS {
+            // The customer's own package, signed by their own key, declaring the same
+            // name (for a host of its choosing: the echo answers any `.test` host). Its
+            // WASM is their own (a WASM belongs to one signer): here the fixture with a
+            // custom section of theirs, which changes its hash and nothing it does.
+            let _ = bob
+                .packages()
+                .upload(
+                    mpk_with_secrets(
+                        THEIRS,
+                        "0.1.0",
+                        &with_custom_section(&kv_wasm(), "customer", b"theirs"),
+                        &customer_key,
+                        &[PREFIX],
+                        Some(&[("ECHO_KEY", HOST)]),
+                    ),
+                    None,
+                )
+                .await
+                .unwrap();
+        }
+        let _ = bob
+            .orgs()
+            .outbound_approval(
+                &bobs_org,
+                package,
+                Some(typed(json!("manifest"))),
+                Some(false),
+                Some(&mut bob_pk),
+            )
+            .await
+            .unwrap();
+    }
+    for version in ["0.2.0", "0.3.0"] {
+        let _ = release_echo(version).await.unwrap();
+    }
+    let mut round = 0;
+    assert_eq!(
+        echoed_secret(&bob, &app, &mut round).await,
+        json!([DEPLOYMENTS.len()])
+    );
+
+    // Onto the customer's own package: refused, so the developer's value never reaches it.
+    match bob
+        .apps()
+        .upgrade(
+            &app,
+            typed(json!({ "package": THEIRS, "version": "0.1.0" })),
+            Some(&mut bob_pk),
+        )
+        .await
+    {
+        Err(e) => assert_eq!(e.code(), Some("OUTSIDE_DEPLOYMENT"), "{e}"),
+        Ok(up) => {
+            let sent = echoed_secret(&bob, &app, &mut round).await;
+            panic!(
+                "the instance moved to {THEIRS} ({up:?}), and its request carried the deployment's value: secretBytes {sent}"
+            );
+        }
+    }
+    // A raw bundle names no release the deployment offers.
+    let bundle = bob.apps().get(&app).await.map(wire).unwrap()["bundle"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let e = bob
+        .apps()
+        .upgrade(&app, typed(json!({ "bundle": bundle })), None)
+        .await
+        .unwrap_err();
+    assert_eq!(e.code(), Some("OUTSIDE_DEPLOYMENT"), "{e}");
+    // Nor does a release of the offered package the developer has not offered.
+    let e = bob
+        .apps()
+        .upgrade(&app, typed(json!({ "version": "0.2.0" })), None)
+        .await
+        .unwrap_err();
+    assert_eq!(e.code(), Some("OUTSIDE_DEPLOYMENT"), "{e}");
+
+    // The developer offers 0.2.0: the owner accepts it, and 0.3.0 stays out of reach.
+    let _ = alice
+        .deployments()
+        .offer(&d, "echo", PACKAGE, "0.2.0", Some(&mut pk))
+        .await
+        .unwrap();
+    let up = bob
+        .apps()
+        .upgrade(
+            &app,
+            typed(json!({ "version": "0.2.0" })),
+            Some(&mut bob_pk),
+        )
+        .await
+        .map(wire)
+        .unwrap();
+    assert_eq!(up["status"], "ok", "{up}");
+    let e = bob
+        .apps()
+        .upgrade(&app, typed(json!({ "version": "0.3.0" })), None)
+        .await
+        .unwrap_err();
+    assert_eq!(e.code(), Some("OUTSIDE_DEPLOYMENT"), "{e}");
+    let got = bob.apps().get(&app).await.map(wire).unwrap();
+    assert_eq!(got["release"]["version"], json!("0.2.0"), "{got}");
+    assert_eq!(
+        echoed_secret(&bob, &app, &mut round).await,
+        json!([DEPLOYMENTS.len()])
+    );
+}
+
+/// A deployment offering an app whose release references (`uses`) a package that declares a
+/// secret holds a value of it, though it does not offer that package: the console lists the
+/// release that declares it and the offered app that reaches it, and a name nothing it
+/// reaches declares is refused. An app the instance creates, carrying the deployment, sends
+/// the deployment's value to the host its own release declares.
+///
+/// Members do not carry their instance's deployment on this tree yet, and `CreateApp` takes
+/// a deployment's instance only on a bundle it offers: the member is recorded here as such a
+/// member would be, on the WASM both releases ship (installed first in the used package, so
+/// its runs are that release's).
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_deployment_sets_a_secret_its_offers_use_and_their_apps_send_it() {
+    use calimero_node::system::SystemCmd;
+    const PREFIX: &str = "https://echo.outbound.test/v1/";
+    const HOST: &str = "echo.outbound.test";
+    const USED: &str = "com.calimero.used-echo";
+    const NOTES: &str = "com.calimero.used-notes";
+    const OPERATORS: &str = "operators-value";
+    const DEPLOYMENTS: &str = "the-deployments-own-value";
+    let publisher = ed25519_dalek::SigningKey::from_bytes(&[29; 32]);
+    let signer = calimero_bundle::derive_signer_id_did_key(publisher.verifying_key().as_bytes());
+    let settings = calimero_outbound::OutboundSettings {
+        enabled: true,
+        hosts: vec![HOST.to_owned()],
+        testing: Some(calimero_outbound::OutboundTestSettings {
+            echo: true,
+            turnstile: false,
+            secrets: [(
+                "ECHO_KEY".to_owned(),
+                calimero_outbound::TestSecretSettings {
+                    value: OPERATORS.to_owned(),
+                    packages: vec![USED.to_owned()],
+                    signers: vec![signer],
+                    hosts: vec![HOST.to_owned()],
+                },
+            )]
+            .into(),
+        }),
+        ..calimero_outbound::OutboundSettings::default()
+    };
+    let service = calimero_outbound::OutboundService::from_settings(&settings).unwrap();
+    let c = Cluster::start_with(3, |cfg| cfg.outbound.clone_from(&service)).await;
+    let (alice, mut pk) = signed_up(&c, 0, "alice").await;
+    let _org = alice.orgs().create("alice org", None, None).await.unwrap();
+    let alice_id = alice.auth().me().await.map(wire).unwrap()["accountId"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let _ = alice
+        .packages()
+        .upload(
+            mpk_with_secrets(
+                USED,
+                "0.1.0",
+                &kv_wasm(),
+                &publisher,
+                &[PREFIX],
+                Some(&[("ECHO_KEY", HOST)]),
+            ),
+            None,
+        )
+        .await
+        .unwrap();
+    let _ = alice
+        .packages()
+        .upload(
+            mpk_using(
+                NOTES,
+                "0.1.0",
+                &kv_wasm(),
+                &publisher,
+                &[],
+                json!({ "echo": { "package": USED, "range": "^0.1", "version": "0.1.0" } }),
+            ),
+            None,
+        )
+        .await
+        .unwrap();
+    let _ = alice
+        .orgs()
+        .outbound_approval(
+            &home_org(&alice).await,
+            USED,
+            Some(typed(json!("manifest"))),
+            Some(false),
+            Some(&mut pk),
+        )
+        .await
+        .map(wire)
+        .unwrap();
+    let d = alice
+        .deployments()
+        .create("labs", typed(json!({ "account": alice_id })), Some(&mut pk))
+        .await
+        .map(wire)
+        .unwrap()["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let _ = alice
+        .deployments()
+        .offer(&d, "notes", NOTES, "0.1.0", Some(&mut pk))
+        .await
+        .unwrap();
+
+    // Declared by the release `notes` uses, not by one the deployment offers.
+    let set = alice
+        .deployments()
+        .secret_set(&d, "ECHO_KEY", DEPLOYMENTS, Some(&mut pk))
+        .await
+        .map(wire)
+        .unwrap();
+    assert!(!set.to_string().contains(DEPLOYMENTS), "{set}");
+    let e = alice
+        .deployments()
+        .secret_set(&d, "OTHER", "x", Some(&mut pk))
+        .await
+        .unwrap_err();
+    assert_eq!(e.code(), Some("UNDECLARED_SECRET"), "{e}");
+    let listed = alice.deployments().secrets(&d).await.map(wire).unwrap();
+    let row = &listed["secrets"]["ECHO_KEY"];
+    assert_eq!(row["set"], json!(true), "{listed}");
+    assert_eq!(row["apps"], json!(["notes"]), "{listed}");
+    assert_eq!(
+        row["declaredBy"],
+        json!([{ "package": USED, "version": "0.1.0" }]),
+        "{listed}"
+    );
+    assert_eq!(row["fingerprint"], set["fingerprint"], "{listed}");
+    assert!(!listed.to_string().contains(DEPLOYMENTS), "{listed}");
+
+    // An instance from the deployment creates the app its release uses.
+    let made = alice
+        .apps()
+        .create(AppCreateRequest {
+            name: Some("notes".to_owned()),
+            deployment: Some(d.clone()),
+            package: Some(NOTES.to_owned()),
+            ..AppCreateRequest::default()
+        })
+        .await
+        .map(wire)
+        .unwrap();
+    let member_id = made["links"]["echo"].as_str().unwrap().to_owned();
+    let node = &c.nodes[0].as_ref().unwrap().node;
+    let mut member = node
+        .sys(|s| s.apps.get(&member_id).cloned())
+        .expect("the member's record");
+    member.app_id = format!("{member_id}-carried");
+    member.name = "notes.echo-carried".to_owned();
+    member.group = 0;
+    member.deployment = Some(d.clone());
+    member.release = None;
+    let carried = member.app_id.clone();
+    let baked_org = node.org_of(&member.org).map(Box::new);
+    let _ = node
+        .sys_write(&SystemCmd::CreateApp {
+            app: Box::new(member),
+            org: baked_org,
+            unit_offer: None,
+            offers_only: false,
+        })
+        .await
+        .unwrap();
+    let mut round = 0;
+    assert_eq!(
+        echoed_secret(&alice, &carried, &mut round).await,
+        json!([DEPLOYMENTS.len()])
+    );
+}
+
+/// A deployment's secrets read nothing of a release its owner may not use: Mallory's own
+/// package `uses` Acme's private vault, and her deployment of it lists and takes the vault's
+/// secret exactly as it would were the vault not installed.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_deployments_secrets_never_name_a_used_release_its_owner_may_not_use() {
+    const HOST: &str = "echo.outbound.test";
+    let acme_key = ed25519_dalek::SigningKey::from_bytes(&[95; 32]);
+    let evil_key = ed25519_dalek::SigningKey::from_bytes(&[96; 32]);
+    let c = Cluster::start(3).await;
+    let (alice, _a) = signed_up(&c, 0, "alice").await;
+    let (mallory, mut m) = signed_up(&c, 1, "mallory").await;
+    let _acme = new_org(&alice, "Acme").await;
+    let _evil = new_org(&mallory, "Evil").await;
+    let vault = "com.acme.secretvault";
+    let _ = alice
+        .packages()
+        .upload(
+            mpk_with_secrets(
+                vault,
+                "2.3.4",
+                &variant(&kv_wasm(), vault),
+                &acme_key,
+                &["https://echo.outbound.test/v1/"],
+                Some(&[("VAULT_TOKEN", HOST)]),
+            ),
+            None,
+        )
+        .await
+        .unwrap();
+    let probe = "com.evil.probe";
+    let _ = mallory
+        .packages()
+        .upload(
+            mpk_using(
+                probe,
+                "0.1.0",
+                &variant(&kv_wasm(), probe),
+                &evil_key,
+                &[],
+                json!({ "probe": { "package": vault, "range": "*" } }),
+            ),
+            None,
+        )
+        .await
+        .unwrap();
+    let d = own_deployment(&mallory, &mut m).await;
+    let _ = mallory
+        .deployments()
+        .offer(&d, "probe", probe, "0.1.0", Some(&mut m))
+        .await
+        .unwrap();
+    all_applied(&c).await;
+
+    let listed = mallory.deployments().secrets(&d).await.map(wire).unwrap();
+    assert_eq!(listed["secrets"], json!({}), "{listed}");
+    let used = mallory
+        .deployments()
+        .secret_set(&d, "VAULT_TOKEN", "x", Some(&mut m))
+        .await
+        .unwrap_err();
+    let unknown = mallory
+        .deployments()
+        .secret_set(&d, "NO_SUCH_NAME", "x", Some(&mut m))
+        .await
+        .unwrap_err();
+    assert_eq!(unknown.code(), Some("UNDECLARED_SECRET"), "{unknown}");
+    assert_eq!(
+        used.to_string().replace("VAULT_TOKEN", "NO_SUCH_NAME"),
+        unknown.to_string()
+    );
+}
+
+/// An instance's owner sets its own value of a secret its release declares: no operator
+/// bound one here, so the action that names it fails until the owner sets it, then reaches
+/// the echo host with it (redacted in what comes back). The value is never answered, only
+/// its fingerprint; a name the release does not declare, an empty value and a stranger are
+/// refused; clearing it goes back to the operator's (none).
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn an_owner_sets_its_instances_own_secret_and_it_goes_only_where_declared() {
+    const PREFIX: &str = "https://echo.outbound.test/v1/";
+    const HOST: &str = "echo.outbound.test";
+    const PACKAGE: &str = "com.calimero.owns-echo";
+    let publisher = ed25519_dalek::SigningKey::from_bytes(&[19; 32]);
+    let settings = calimero_outbound::OutboundSettings {
+        enabled: true,
+        hosts: vec![HOST.to_owned()],
+        testing: Some(calimero_outbound::OutboundTestSettings {
+            echo: true,
+            turnstile: false,
+            secrets: std::collections::BTreeMap::new(),
+        }),
+        ..calimero_outbound::OutboundSettings::default()
+    };
+    let service = calimero_outbound::OutboundService::from_settings(&settings).unwrap();
+    let c = Cluster::start_with(3, |cfg| cfg.outbound.clone_from(&service)).await;
+    let (alice, mut pk) = signed_up(&c, 0, "alice").await;
+    let _org = alice.orgs().create("alice org", None, None).await.unwrap();
+    let (bob, mut bob_pk) = signed_up(&c, 1, "bob").await;
+    let _ = alice
+        .packages()
+        .upload(
+            mpk_with_secrets(
+                PACKAGE,
+                "0.1.0",
+                &kv_wasm(),
+                &publisher,
+                &[PREFIX],
+                Some(&[("ECHO_KEY", HOST)]),
+            ),
+            None,
+        )
+        .await
+        .unwrap();
+    let _ = alice
+        .orgs()
+        .outbound_approval(
+            &home_org(&alice).await,
+            PACKAGE,
+            Some(typed(json!("manifest"))),
+            Some(false),
+            Some(&mut pk),
+        )
+        .await
+        .map(wire)
+        .unwrap();
+    let app = alice
+        .apps()
+        .create(typed(json!({ "name": "owned", "package": PACKAGE })))
+        .await
+        .map(wire)
+        .unwrap()["appId"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let enrich = || async {
+        let _r = alice
+            .apps()
+            .call(
+                &app,
+                "set",
+                Some(json!({ "key": "acme", "value": "acme.com" })),
+                None,
+                None,
+            )
+            .await
+            .unwrap();
+        let _r = alice
+            .apps()
+            .call(
+                &app,
+                "startEnrich",
+                Some(json!({ "key": "acme" })),
+                None,
+                None,
+            )
+            .await
+            .unwrap();
+    };
+
+    // Nothing set, nothing bound by the operator: the request never leaves.
+    let listed = alice.apps().secrets(&app).await.map(wire).unwrap();
+    assert_eq!(
+        listed["secrets"]["ECHO_KEY"]["source"],
+        json!("cluster"),
+        "{listed}"
+    );
+    enrich().await;
+    let failures = eventually(&alice, &app, "actionFailures", json!({}), |f| {
+        f["enrich"].is_string()
+    })
+    .await;
+    assert!(
+        failures["enrich"].as_str().unwrap().contains("ECHO_KEY"),
+        "{failures}"
+    );
+
+    // Refused: an undeclared name, an empty value, a stranger.
+    let e = alice
+        .apps()
+        .secret_set(&app, "OTHER", "x", Some(&mut pk))
+        .await
+        .unwrap_err();
+    assert_eq!(e.code(), Some("NOT_FOUND"), "{e}");
+    let e = alice
+        .apps()
+        .secret_set(&app, "ECHO_KEY", "", Some(&mut pk))
+        .await
+        .unwrap_err();
+    assert_eq!(e.code(), Some("BAD_SECRET"), "{e}");
+    assert!(bob
+        .apps()
+        .secret_set(&app, "ECHO_KEY", "bobs", Some(&mut bob_pk))
+        .await
+        .is_err());
+
+    // Set with the owner's passkey: answered by fingerprint only, and used.
+    let set = alice
+        .apps()
+        .secret_set(&app, "ECHO_KEY", "owners-own-key", Some(&mut pk))
+        .await
+        .map(wire)
+        .unwrap();
+    let listed = alice.apps().secrets(&app).await.map(wire).unwrap();
+    let row = &listed["secrets"]["ECHO_KEY"];
+    assert_eq!(row["source"], json!("app"), "{listed}");
+    assert_eq!(row["fingerprint"], set["fingerprint"]);
+    assert!(!listed.to_string().contains("owners-own-key"), "{listed}");
+    enrich().await;
+    let got = eventually(&alice, &app, "enrichment", json!({ "key": "acme" }), |v| {
+        v.is_string()
+    })
+    .await;
+    let got = got.as_str().unwrap();
+    assert!(got.starts_with("200 "), "{got}");
+    assert!(
+        got.contains("[redacted]") && !got.contains("owners-own-key"),
+        "{got}"
+    );
+
+    // Cleared: the operator's again.
+    let _ = alice
+        .apps()
+        .secret_clear(&app, "ECHO_KEY", Some(&mut pk))
+        .await
+        .unwrap();
+    let listed = alice.apps().secrets(&app).await.map(wire).unwrap();
+    assert_eq!(
+        listed["secrets"]["ECHO_KEY"]["source"],
+        json!("cluster"),
+        "{listed}"
+    );
+}

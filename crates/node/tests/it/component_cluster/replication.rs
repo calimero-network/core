@@ -1,0 +1,352 @@
+//! Replicas of a component's app: backups, large entries, moves, and snapshot
+//! installs.
+
+use super::*;
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn backups_are_encrypted_and_restorable() {
+    let c = Cluster::start(3).await;
+    let (alice, _pk) = signed_up(&c, 0, "alice").await;
+    let bundle = alice
+        .packages()
+        .bundle_put(kv_wasm())
+        .await
+        .map(|b| b.hash)
+        .unwrap();
+    let app = alice
+        .apps()
+        .create(typed(json!({ "name": "kv", "bundle": &bundle })))
+        .await
+        .map(|a| a.app_id)
+        .unwrap();
+    let _r = alice
+        .apps()
+        .call(
+            &app,
+            "set",
+            Some(json!({ "key": "secret", "value": "plaintext-value" })),
+            None,
+            None,
+        )
+        .await
+        .unwrap();
+    let leader = c.app_leader(&app).unwrap();
+    let node = &c.nodes[leader].as_ref().unwrap().node;
+    // The app's snapshot, and the system group's when this node leads it too.
+    let written = node.backup().await.unwrap();
+    assert!(written >= 1, "{written}");
+    let dir = node.config.backup_dir.clone().unwrap();
+    let file = std::fs::read_dir(dir.join(&app))
+        .unwrap()
+        .next()
+        .unwrap()
+        .unwrap()
+        .path();
+    let raw = std::fs::read(&file).unwrap();
+    assert!(!String::from_utf8_lossy(&raw).contains("plaintext-value"));
+    let (_index, data) = calimero_node::backup::latest(&dir, node.cluster_key(), &app)
+        .unwrap()
+        .unwrap();
+    // The app's rows are in it, opened with the storage key (the log's sealed
+    // snapshot file).
+    assert!(data
+        .iter()
+        .any(|(_k, v)| String::from_utf8_lossy(v).contains("plaintext-value")));
+}
+
+/// Regression: Raft entries carrying WASM bundles exceeded the HTTP body
+/// limit (2 MiB), so followers were refused (413) forever and fell behind.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn large_entries_reach_every_replica() {
+    let c = Cluster::start(3).await;
+    let (alice, _pk) = signed_up(&c, 0, "alice").await;
+    let mut wasm = kv_wasm();
+    // A 2.5 MiB custom section: valid WASM, one entry well over 2 MiB.
+    let payload = vec![0_u8; 2_500_000];
+    let mut section = vec![3, b'p', b'a', b'd'];
+    section.extend_from_slice(&payload);
+    let mut size = section.len();
+    let mut leb = Vec::new();
+    loop {
+        let byte = (size & 0x7f) as u8;
+        size >>= 7;
+        if size == 0 {
+            leb.push(byte);
+            break;
+        }
+        leb.push(byte | 0x80);
+    }
+    wasm.push(0);
+    wasm.extend_from_slice(&leb);
+    wasm.extend_from_slice(&section);
+    let hash = alice
+        .packages()
+        .bundle_put(wasm)
+        .await
+        .map(|b| b.hash)
+        .unwrap();
+    let leader_applied = c
+        .nodes
+        .iter()
+        .flatten()
+        .filter_map(|r| r.node.system.status().last_log)
+        .max()
+        .unwrap_or(0);
+    for r in c.nodes.iter().flatten() {
+        assert!(
+            r.node
+                .system
+                .wait_applied(leader_applied, Duration::from_secs(10))
+                .await,
+            "node {} fell behind",
+            r.node.config.node_id
+        );
+        assert_eq!(r.node.sys(|s| s.bundles.len()), 1);
+        assert!(r.node.engine.get_blob(&hash).unwrap().is_some());
+    }
+    // The log keeps moving after the large bundle.
+    let app = alice
+        .apps()
+        .create(typed(json!({ "name": "big", "bundle": &hash })))
+        .await
+        .map(|a| a.app_id)
+        .unwrap();
+    let _out = alice
+        .apps()
+        .call(
+            &app,
+            "set",
+            Some(json!({ "key": "k", "value": "v" })),
+            None,
+            None,
+        )
+        .await
+        .unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn ops_moves_an_app_and_points_followers_at_the_leader() {
+    let c = Cluster::start(4).await;
+    let (alice, _pk) = signed_up(&c, 0, "alice").await;
+    let bundle = alice
+        .packages()
+        .bundle_put(kv_wasm())
+        .await
+        .map(|b| b.hash)
+        .unwrap();
+    let created = alice
+        .apps()
+        .create(typed(json!({ "name": "kv", "bundle": bundle })))
+        .await
+        .map(wire)
+        .unwrap();
+    let app = created["appId"].as_str().unwrap().to_owned();
+    let replicas: Vec<u64> = serde_json::from_value(created["replicas"].clone()).unwrap();
+    let _ = alice
+        .apps()
+        .call(
+            &app,
+            "set",
+            Some(json!({ "key": "a", "value": "1" })),
+            None,
+            None,
+        )
+        .await
+        .unwrap();
+    let spare = (1..=4).find(|n| !replicas.contains(n)).unwrap();
+    let leader = c.app_leader(&app).unwrap() as u64 + 1;
+    let follower = *replicas.iter().find(|r| **r != leader).unwrap();
+    // Move the app off its current leader, the hardest case.
+    let new: Vec<u64> = replicas
+        .iter()
+        .copied()
+        .filter(|r| *r != leader)
+        .chain([spare])
+        .collect();
+
+    let ops = |i: u64| {
+        let client = c.client(i as usize - 1);
+        async move {
+            client.use_api_key("ops-secret").await;
+            client
+        }
+    };
+    // A follower names the leader instead of failing opaquely.
+    let err = ops(follower)
+        .await
+        .ops()
+        .set_replicas(&app, typed(json!(new)), Some(&common::operator_sign))
+        .await
+        .unwrap_err();
+    assert_eq!(err.code(), Some("NOT_LEADER"), "{err}");
+    let url = err.details().unwrap()["leaderUrl"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    assert_eq!(url, c.urls[leader as usize - 1]);
+
+    let moved = ops(leader)
+        .await
+        .ops()
+        .set_replicas(&app, typed(json!(new)), Some(&common::operator_sign))
+        .await
+        .map(wire)
+        .unwrap();
+    let mut voters: Vec<u64> = serde_json::from_value(moved["status"]["voters"].clone()).unwrap();
+    voters.sort_unstable();
+    let mut want = new.clone();
+    want.sort_unstable();
+    assert_eq!(voters, want);
+    let v = alice
+        .apps()
+        .view(
+            &app,
+            "get",
+            Some(json!({ "key": "a" })),
+            Some(ViewsRequestConsistency::Strong),
+            None,
+        )
+        .await
+        .unwrap();
+    assert_eq!(v.result, json!("1"));
+
+    // The node the app moved off still serves it, by forwarding.
+    let off = c.client(leader as usize - 1);
+    off.use_session(alice.session().await.unwrap()).await;
+    let v = off
+        .apps()
+        .view(
+            &app,
+            "get",
+            Some(json!({ "key": "a" })),
+            Some(ViewsRequestConsistency::Strong),
+            None,
+        )
+        .await
+        .unwrap();
+    assert_eq!(v.result, json!("1"));
+    let _ = off
+        .apps()
+        .call(
+            &app,
+            "set",
+            Some(json!({ "key": "b", "value": "2" })),
+            None,
+            None,
+        )
+        .await
+        .unwrap();
+}
+
+/// Unique ids, timers and the host records through a snapshot install: a follower that was
+/// down while the log moved past what the leader keeps installs the leader's
+/// snapshot, then leads. Its `last_id`, timer slots, `install_ts_ms` and
+/// executor came with the snapshot: no unique id is reused, and no timer slot
+/// runs twice.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_snapshot_install_carries_a_components_host_records() {
+    let mut c = Cluster::start_with(3, |cfg| cfg.raft.snapshot_every = 20).await;
+    let (alice, mut pk) = signed_up(&c, 0, "alice").await;
+    let _org = alice.orgs().create("alice org", None, None).await.unwrap();
+    let bundle = alice
+        .packages()
+        .bundle_put(kv_wasm())
+        .await
+        .map(|b| b.hash)
+        .unwrap();
+    let app = alice
+        .apps()
+        .create(typed(json!({ "name": "kv", "bundle": &bundle })))
+        .await
+        .map(|a| a.app_id)
+        .unwrap();
+    let leader = c.app_leader(&app).unwrap();
+    let lagging = (leader + 1) % 3;
+    let other = (leader + 2) % 3;
+    let mut issued = vec![new_id(&alice, &app).await];
+    let lagging_applied = c.applied_on(lagging, &app);
+    c.stop(lagging).await;
+
+    // While it is down: a tick, and enough entries that the leader's log no
+    // longer reaches back to where the stopped node is (it keeps 100 past a snapshot).
+    c.advance_all(HOUR);
+    let cl = c.client(other);
+    let _s = cl.sign_in(&mut pk).await.unwrap();
+    let ticked = beats_reach(&cl, &app, 1, 10).await;
+    for _ in 0..300 {
+        issued.push(new_id(&cl, &app).await);
+    }
+    let held = {
+        let g = c.nodes[leader].as_ref().unwrap().node.hosted(&app).unwrap();
+        g.snapshot_now().await.unwrap();
+        g.read_local(|m, _| m.state.component.head.clone())
+    };
+
+    // It comes back (its own snapshots off, so a snapshot it holds is the leader's)
+    // on app time as the others see it.
+    c.restart(lagging, |cfg| {
+        cfg.raft.snapshot_every = 1_000_000;
+        cfg.clock_offset_ms = HOUR;
+    })
+    .await;
+    let target = c.applied_on(leader, &app);
+    let group = hosted_on(&c, lagging, &app).await;
+    let node = &c.nodes[lagging].as_ref().unwrap().node;
+    let snapshot = || {
+        node.engine
+            .snapshot_file(group.id())
+            .unwrap()
+            .map(|(index, _, _)| index)
+    };
+    let deadline = std::time::Instant::now() + Duration::from_secs(60);
+    while group.applied() < target || snapshot().is_none() {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "node {lagging} did not catch up to {target}: applied {}, snapshot {:?}",
+            group.applied(),
+            snapshot()
+        );
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    let installed = snapshot();
+    assert!(
+        installed.is_some_and(|i| i > lagging_applied),
+        "no snapshot installed past {lagging_applied}: {installed:?}"
+    );
+    let restored = group.read_local(|m, _| m.state.component.head.clone());
+    assert_eq!(restored.install_ts_ms, held.install_ts_ms);
+    assert_eq!(restored.timers, held.timers);
+    assert!(restored.last_id >= held.last_id, "{restored:?} vs {held:?}");
+    drop(group);
+
+    // It leads: the leader goes, and the restored node calls the election.
+    c.stop(leader).await;
+    let group = hosted_on(&c, lagging, &app).await;
+    for _ in 0..100 {
+        if c.app_leader(&app) == Some(lagging) {
+            break;
+        }
+        let _r = group.raft().trigger().elect(false).await;
+        tokio::time::sleep(Duration::from_millis(300)).await;
+    }
+    drop(group);
+    assert_eq!(c.app_leader(&app), Some(lagging), "the restored node leads");
+    let cl = c.client(lagging);
+    let _s = cl.sign_in(&mut pk).await.unwrap();
+    // The slot applied before the snapshot is due again by the clock, never run again.
+    tokio::time::sleep(Duration::from_millis(1000)).await;
+    assert_eq!(beats(&cl, &app).await, ticked, "a slot ran twice");
+    for _ in 0..3 {
+        let id = new_id(&cl, &app).await;
+        assert!(!issued.contains(&id), "id reused: {id:?}");
+        issued.push(id);
+    }
+    // The next slot runs once.
+    for r in c.nodes.iter().flatten() {
+        r.node.advance_clock(HOUR);
+    }
+    let rows = beats_reach(&cl, &app, 2, 10).await;
+    let mut seen = slots(&rows);
+    seen.dedup();
+    assert_eq!(seen.len(), rows.len(), "a slot ran twice: {rows:?}");
+}
