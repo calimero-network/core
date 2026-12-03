@@ -1,7 +1,7 @@
 use super::*;
 use crate::encoding::key::ToKeyPart;
 use crate::store::MemStore;
-use crate::test_support::fresh;
+use crate::test_support::{fresh, Refusing};
 
 fn set() -> (Set<String, MemStore>, MemStore) {
     fresh("s")
@@ -87,4 +87,52 @@ fn clear_empties_the_set() {
     assert_eq!(s.len().unwrap(), 0);
     assert!(s.first().unwrap().is_none());
     assert!(store.is_empty());
+}
+
+/// The set's count against the elements it holds, after a write the store refused.
+fn count_and_elements(s: &Set<String, Refusing>) -> (u64, u64) {
+    (s.len().unwrap(), s.iter().count() as u64)
+}
+
+fn refused(result: Result<u64, StorageError>) {
+    assert!(
+        matches!(result, Err(StorageError::RunLimit { .. })),
+        "{result:?}"
+    );
+}
+
+fn five(store: &Refusing) -> Set<String, Refusing> {
+    let mut s: Set<String, Refusing> = store.field("s");
+    for i in 0..5 {
+        let _ = s.insert(&format!("e{i}")).unwrap();
+    }
+    s
+}
+
+#[test]
+fn an_extend_cut_short_by_a_refused_write_counts_what_it_wrote() {
+    let (store, _) = Refusing::new();
+    let mut s: Set<String, Refusing> = store.field("s");
+    let values: Vec<String> = (0..4).map(|i| format!("e{i}")).collect();
+    store.refuse_after(2);
+    refused(s.extend(&values));
+    assert_eq!(count_and_elements(&s), (2, 2));
+}
+
+#[test]
+fn a_retain_cut_short_by_a_refused_write_counts_what_it_removed() {
+    let (store, _) = Refusing::new();
+    let mut s = five(&store);
+    store.refuse_after(2);
+    refused(s.retain(|_| false));
+    assert_eq!(count_and_elements(&s), (3, 3));
+}
+
+#[test]
+fn a_clear_some_cut_short_by_a_refused_write_counts_what_it_removed() {
+    let (store, _) = Refusing::new();
+    let mut s = five(&store);
+    store.refuse_after(2);
+    refused(s.clear_some(10).map(|p| p.removed));
+    assert_eq!(count_and_elements(&s), (3, 3));
 }

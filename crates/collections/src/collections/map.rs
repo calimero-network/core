@@ -12,7 +12,9 @@ use serde::de::DeserializeOwned;
 use serde::Serialize;
 
 use crate::collections::{Nestable, StateField};
-use crate::commons::{add_count, collection_key, read_count, read_value, Entry, KeyPath};
+use crate::commons::{
+    add_count, added_delta, collection_key, read_count, read_value, until_failure, Entry, KeyPath,
+};
 use crate::encoding::key::{self, FromKey, KeyPart, ToKey};
 use crate::encoding::value;
 use crate::error::StorageError;
@@ -152,32 +154,18 @@ impl<K: ToKey, V: Serialize + DeserializeOwned, S: Store> UnorderedMap<K, V, S> 
     {
         // A read and a write per pair, and one `add` for the new keys together (an
         // `insert` per pair adds one write per new key, against the run's write limit).
-        let mut new = 0;
-        let mut failed = None;
-        for (k, v) in entries {
-            let written = self
-                .storage_key(k)
-                .and_then(|key| Ok((key, value::to_vec(v)?)));
-            match written {
-                Ok((key, bytes)) => {
-                    if self.store.get(&key).is_none() {
-                        new += 1;
-                    }
-                    self.store.put(&key, &bytes)?;
-                }
-                Err(e) => {
-                    failed = Some(e);
-                    break;
-                }
-            }
-        }
-        // The count covers what was written even when a pair failed to encode.
+        let (new, failed) = until_failure(entries, |(k, v)| {
+            let key = self.storage_key(k)?;
+            let bytes = value::to_vec(v)?;
+            let fresh = self.store.get(&key).is_none();
+            self.store.put(&key, &bytes)?;
+            Ok(u64::from(fresh))
+        });
+        // The count covers what was written even when a pair failed to encode, or its write
+        // was refused.
         let count = self.count_key()?;
-        add_count(&mut self.store, &count, new)?;
-        match failed {
-            Some(e) => Err(e),
-            None => Ok(new as u64),
-        }
+        add_count(&mut self.store, &count, added_delta(new))?;
+        failed.map_or(Ok(new), Err)
     }
 
     /// Set `k` to `f` of its value (`None` when absent): `Some` stores the result, `None`

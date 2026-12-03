@@ -5,7 +5,8 @@ use core::marker::PhantomData;
 
 use crate::collections::{Nestable, StateField};
 use crate::commons::{
-    add_count, clear_prefix, collection_key, key_after, read_count, Entry, KeyPath,
+    add_count, added_delta, clear_prefix, collection_key, key_after, read_count, until_failure,
+    Entry, KeyPath,
 };
 use crate::encoding::key::{self, FromKey, KeyPart, ToKey};
 use crate::error::StorageError;
@@ -109,25 +110,19 @@ impl<T: ToKey, S: Store> Set<T, S> {
         T: 'v,
     {
         // A read per value, a write per new one, and one `add` for them together.
-        let mut new = 0;
-        for v in values {
-            let key = match self.storage_key(v) {
-                Ok(key) => key,
-                Err(e) => {
-                    // The count covers what was written before the value failed.
-                    let count = self.count_key()?;
-                    add_count(&mut self.store, &count, new)?;
-                    return Err(e);
-                }
-            };
-            if self.store.get(&key).is_none() {
-                self.store.put(&key, PRESENT)?;
-                new += 1;
+        let (new, failed) = until_failure(values, |v| {
+            let key = self.storage_key(v)?;
+            if self.store.get(&key).is_some() {
+                return Ok(0);
             }
-        }
+            self.store.put(&key, PRESENT)?;
+            Ok(1)
+        });
+        // The count covers what was written even when a value's key was too long, or its
+        // write was refused.
         let count = self.count_key()?;
-        add_count(&mut self.store, &count, new)?;
-        Ok(new as u64)
+        add_count(&mut self.store, &count, added_delta(new))?;
+        failed.map_or(Ok(new), Err)
     }
 
     /// Remove every element, a batch at a time; returns how many there were.
