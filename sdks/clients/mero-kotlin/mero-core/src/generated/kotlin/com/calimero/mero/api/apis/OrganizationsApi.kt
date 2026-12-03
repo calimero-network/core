@@ -970,7 +970,7 @@ open class OrganizationsApi(basePath: kotlin.String = defaultBasePath, client: C
     /**
      * GET /orgs/{org}/backup-key
      * The organization&#39;s backup key
-     * The X25519 public key its apps&#39; recovery-disk backups are sealed to (&#x60;key&#x60;, &#x60;null&#x60; while none is set), and how many apps that covers. Any member; &#x60;404&#x60; outside the organization.  **Who:** an account holder (a passkey session not bound to an app&#39;s frontend).
+     * The X25519 or X-Wing public key its apps&#39; recovery-disk backups are sealed to (&#x60;key&#x60;, &#x60;null&#x60; while none is set), and how many apps that covers. Any member; &#x60;404&#x60; outside the organization.  **Who:** an account holder (a passkey session not bound to an app&#39;s frontend).
      * @param org 
      * @return BackupKeyAnswer
      * @throws IllegalStateException If the request is not correctly configured
@@ -1002,7 +1002,7 @@ open class OrganizationsApi(basePath: kotlin.String = defaultBasePath, client: C
     /**
      * GET /orgs/{org}/backup-key
      * The organization&#39;s backup key
-     * The X25519 public key its apps&#39; recovery-disk backups are sealed to (&#x60;key&#x60;, &#x60;null&#x60; while none is set), and how many apps that covers. Any member; &#x60;404&#x60; outside the organization.  **Who:** an account holder (a passkey session not bound to an app&#39;s frontend).
+     * The X25519 or X-Wing public key its apps&#39; recovery-disk backups are sealed to (&#x60;key&#x60;, &#x60;null&#x60; while none is set), and how many apps that covers. Any member; &#x60;404&#x60; outside the organization.  **Who:** an account holder (a passkey session not bound to an app&#39;s frontend).
      * @param org 
      * @return ApiResponse<BackupKeyAnswer?>
      * @throws IllegalStateException If the request is not correctly configured
@@ -2153,7 +2153,7 @@ open class OrganizationsApi(basePath: kotlin.String = defaultBasePath, client: C
     /**
      * POST /orgs/{org}/backup-key
      * Set the organization&#39;s backup key
-     * &#x60;publicKey&#x60;: 64 lowercase hex, an X25519 public key whose private half its holder keeps (never a node). Those who upgrade all the organization&#39;s apps (org-wide &#x60;MANAGE_APPLICATION&#x60;), where owners upgrade apps; replaces the key before. &#x60;412&#x60; first.  **Who:** an account holder (a passkey session not bound to an app&#39;s frontend). **Step-up:** answers &#x60;412 CONFIRM_REQUIRED&#x60; first; send the same request again with &#x60;confirm&#x60;, a passkey assertion over &#x60;details.challenge&#x60;.
+     * &#x60;publicKey&#x60;: lowercase hex of an X-Wing public key (2432 hex; its files are format 2; &#x60;409 FEATURE_NOT_ACTIVE&#x60; below cluster version 1.0.0-rc.41) or an X25519 one (64 hex, format 1), whose private half its holder keeps (never a node). Those who upgrade all the organization&#39;s apps (org-wide &#x60;MANAGE_APPLICATION&#x60;), where owners upgrade apps; replaces the key before. &#x60;412&#x60; first.  **Who:** an account holder (a passkey session not bound to an app&#39;s frontend). **Step-up:** answers &#x60;412 CONFIRM_REQUIRED&#x60; first; send the same request again with &#x60;confirm&#x60;, a passkey assertion over &#x60;details.challenge&#x60;.
      * @param org 
      * @param backupKeyBody 
      * @return BackupKeyAnswer
@@ -2186,7 +2186,7 @@ open class OrganizationsApi(basePath: kotlin.String = defaultBasePath, client: C
     /**
      * POST /orgs/{org}/backup-key
      * Set the organization&#39;s backup key
-     * &#x60;publicKey&#x60;: 64 lowercase hex, an X25519 public key whose private half its holder keeps (never a node). Those who upgrade all the organization&#39;s apps (org-wide &#x60;MANAGE_APPLICATION&#x60;), where owners upgrade apps; replaces the key before. &#x60;412&#x60; first.  **Who:** an account holder (a passkey session not bound to an app&#39;s frontend). **Step-up:** answers &#x60;412 CONFIRM_REQUIRED&#x60; first; send the same request again with &#x60;confirm&#x60;, a passkey assertion over &#x60;details.challenge&#x60;.
+     * &#x60;publicKey&#x60;: lowercase hex of an X-Wing public key (2432 hex; its files are format 2; &#x60;409 FEATURE_NOT_ACTIVE&#x60; below cluster version 1.0.0-rc.41) or an X25519 one (64 hex, format 1), whose private half its holder keeps (never a node). Those who upgrade all the organization&#39;s apps (org-wide &#x60;MANAGE_APPLICATION&#x60;), where owners upgrade apps; replaces the key before. &#x60;412&#x60; first.  **Who:** an account holder (a passkey session not bound to an app&#39;s frontend). **Step-up:** answers &#x60;412 CONFIRM_REQUIRED&#x60; first; send the same request again with &#x60;confirm&#x60;, a passkey assertion over &#x60;details.challenge&#x60;.
      * @param org 
      * @param backupKeyBody 
      * @return ApiResponse<BackupKeyAnswer?>

@@ -1176,7 +1176,7 @@ extension CalimeroClient {
 
         /// The account's backup key: `GET /auth/backup-key` (`account_backup_key`).
         ///
-        /// The X25519 public key the recovery-disk backups of the account's personal apps are sealed to (`key`, `null` while none is set).
+        /// The X25519 or X-Wing public key the recovery-disk backups of the account's personal apps are sealed to (`key`, `null` while none is set).
         ///
         /// **Who:** an account holder (a passkey session not bound to an app's frontend).
         @discardableResult
@@ -1254,7 +1254,7 @@ extension CalimeroClient {
 
         /// Set the account's backup key: `POST /auth/backup-key` (`account_set_backup_key`).
         ///
-        /// `publicKey`: 64 lowercase hex, an X25519 public key whose private half the account holder keeps (never a node), for its personal apps, where owners upgrade apps. `412` first.
+        /// `publicKey`: lowercase hex of an X-Wing public key (2432 hex; its files are format 2; `409 FEATURE_NOT_ACTIVE` below cluster version 1.0.0-rc.41) or an X25519 one (64 hex, format 1), whose private half the account holder keeps (never a node), for its personal apps, where owners upgrade apps. `412` first.
         ///
         /// **Who:** an account holder (a passkey session not bound to an app's frontend). **Step-up:** answers `412 CONFIRM_REQUIRED` first; send the same request again with `confirm`, a passkey assertion over `details.challenge`.
         @discardableResult
@@ -2086,7 +2086,7 @@ extension CalimeroClient {
 
         /// The organization's backup key: `GET /orgs/{org}/backup-key` (`org_backup_key`).
         ///
-        /// The X25519 public key its apps' recovery-disk backups are sealed to (`key`, `null` while none is set), and how many apps that covers. Any member; `404` outside the organization.
+        /// The X25519 or X-Wing public key its apps' recovery-disk backups are sealed to (`key`, `null` while none is set), and how many apps that covers. Any member; `404` outside the organization.
         ///
         /// **Who:** an account holder (a passkey session not bound to an app's frontend).
         @discardableResult
@@ -2283,7 +2283,7 @@ extension CalimeroClient {
 
         /// Set the organization's backup key: `POST /orgs/{org}/backup-key` (`org_set_backup_key`).
         ///
-        /// `publicKey`: 64 lowercase hex, an X25519 public key whose private half its holder keeps (never a node). Those who upgrade all the organization's apps (org-wide `MANAGE_APPLICATION`), where owners upgrade apps; replaces the key before. `412` first.
+        /// `publicKey`: lowercase hex of an X-Wing public key (2432 hex; its files are format 2; `409 FEATURE_NOT_ACTIVE` below cluster version 1.0.0-rc.41) or an X25519 one (64 hex, format 1), whose private half its holder keeps (never a node). Those who upgrade all the organization's apps (org-wide `MANAGE_APPLICATION`), where owners upgrade apps; replaces the key before. `412` first.
         ///
         /// **Who:** an account holder (a passkey session not bound to an app's frontend). **Step-up:** answers `412 CONFIRM_REQUIRED` first; send the same request again with `confirm`, a passkey assertion over `details.challenge`.
         @discardableResult

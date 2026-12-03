@@ -86,6 +86,7 @@ skip = [
     { crate = "signature@2", reason = "dcap-qvl 0.5, ecdsa 0.16, rsa 0.9, ed25519 2, x509-verify" },
     { crate = "spki@0.7", reason = "dcap-qvl's x509-cert 0.2, x509-verify, tdx-quote, rsa 0.9, ecdsa 0.16" },
     { crate = "universal-hash@0.5", reason = "poly1305 0.8 and polyval 0.6" },
+    { crate = "x25519-dalek@2", reason = "hpke 0.13 (format 1 of the recovery disk); x-wing 0.1 uses 3" },
     { crate = "x509-cert@0.2", reason = "dcap-qvl 0.5, x509-verify, x509-ocsp; calimero-tee-release is on 0.3 with sigstore 0.15" },
 
     # --- HTTP and TLS.

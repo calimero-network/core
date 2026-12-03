@@ -2,9 +2,9 @@
  * The recovery disk's files, as their holder's device handles them.
  *
  * A Calimero node (`merod --recovery-dir`) writes each app's backup sealed to
- * the X25519 public key of whoever upgrades the app: the operator, or the
- * app's organization or owner account. Only that key's private half opens a
- * file, and it never reaches a node. The device:
+ * the public key of whoever upgrades the app: the operator, or the app's
+ * organization or owner account. Only that key's private half opens a file,
+ * and it never reaches a node. The device:
  *
  * 1. makes the key pair ({@link newBackupKeyPair}) and registers the public
  *    half (`POST /orgs/{org}/backup-key` or `/auth/backup-key`, with a passkey);
@@ -15,33 +15,56 @@
  *    (`POST /recover/holder`, {@link holderRecoveryBody}).
  *
  * The format is core's `calimero_client::recovery`: HPKE (RFC 9180) base mode,
- * DHKEM(X25519, HKDF-SHA256), HKDF-SHA256, AES-256-GCM, `info`
- * {@link HPKE_INFO}, `aad` {@link HPKE_AAD}; the header is JSON signed by the
- * node's Ed25519 receipt key over {@link SIGNING_LABEL} and its bytes. The
- * tests open what core sealed. {@link verifyRecoveryAttestation} checks, as
+ * HKDF-SHA256, AES-256-GCM. Format 1 seals to an X25519 key with
+ * DHKEM(X25519, HKDF-SHA256), `info` {@link HPKE_INFO}, `aad` {@link HPKE_AAD};
+ * format 2 to an X-Wing key (X25519 + ML-KEM-768, `kem_id` 0x647a,
+ * `@noble/post-quantum`'s `ml_kem768_x25519`), `info` {@link HPKE_INFO_V2},
+ * `aad` {@link HPKE_AAD_V2}, header `kem: "x-wing"`. The header is JSON signed
+ * by the node's Ed25519 receipt key over its format's signing label
+ * ({@link SIGNING_LABEL}, {@link SIGNING_LABEL_V2}) and its bytes. The tests
+ * open what core sealed, in both formats. {@link verifyRecoveryAttestation} checks, as
  * core's `verify_attestation` does, that the signing key is an attested node's
  * receipt key: give it the quote verifier the client trusts nodes with.
  */
+
+import { ml_kem768_x25519 } from '@noble/post-quantum/hybrid.js';
 
 import { concat, fromHex, hex } from '../crypto/internal.js';
 import { dh, x25519KeyPair } from '../sealed/noise.js';
 import type { Governance } from '../client/approvals.js';
 import type { VerifyTransportQuote } from '../sealed/sealed.js';
 
-export const RECOVERY_FORMAT = 1;
+/** The newest format this release reads. */
+export const RECOVERY_FORMAT = 2;
+/** The format of a file sealed to an X25519 key. */
+export const FORMAT_X25519 = 1;
+/** The format of a file sealed to an X-Wing key. */
+export const FORMAT_X_WING = 2;
 export const SIGNING_LABEL = new TextEncoder().encode('calimero.recovery-backup.v1\0');
+export const SIGNING_LABEL_V2 = new TextEncoder().encode('calimero.recovery-backup.v2\0');
 export const HPKE_INFO = new TextEncoder().encode('calimero.recovery-backup.v1');
 export const HPKE_AAD = new TextEncoder().encode('calimero.recovery-backup.key.v1');
+export const HPKE_INFO_V2 = new TextEncoder().encode('calimero.recovery-backup.v2');
+export const HPKE_AAD_V2 = new TextEncoder().encode('calimero.recovery-backup.key.v2');
+/** A format-2 header's `kem`. */
+export const KEM_X_WING = 'x-wing';
+/** X-Wing's HPKE `kem_id` (draft-connolly-cfrg-xwing-kem, "Use in HPKE"). */
+export const X_WING_KEM_ID = 0x647a;
+
+/** Which kind of backup key to make: `x-wing` (the default; its files are format 2) or `x25519` (format 1). */
+export type BackupKeyKind = 'x-wing' | 'x25519';
 
 const KEM_ID = 0x0020; // DHKEM(X25519, HKDF-SHA256)
 const KDF_ID = 0x0001; // HKDF-SHA256
 const AEAD_ID = 0x0002; // AES-256-GCM
 const MODE_BASE = 0x00;
+const X_WING_PUBLIC_KEY_BYTES = 1216;
+const X_WING_CIPHERTEXT_BYTES = 1120;
 
 const utf8 = (s: string) => new TextEncoder().encode(s);
 const i2osp2 = (n: number) => new Uint8Array([(n >> 8) & 0xff, n & 0xff]);
 const KEM_SUITE = concat(utf8('KEM'), i2osp2(KEM_ID));
-const HPKE_SUITE = concat(utf8('HPKE'), i2osp2(KEM_ID), i2osp2(KDF_ID), i2osp2(AEAD_ID));
+const hpkeSuite = (kemId: number) => concat(utf8('HPKE'), i2osp2(kemId), i2osp2(KDF_ID), i2osp2(AEAD_ID));
 
 /** Who holds a backup key: `{ kind: 'operator' }`, `{ kind: 'org', id }`, `{ kind: 'account', id }`. */
 export type BackupHolder = { kind: 'operator' } | { kind: 'org'; id: string } | { kind: 'account'; id: string };
@@ -64,6 +87,8 @@ export interface RecoveryHeader {
   recipient: string;
   enc: string;
   wrappedKey: string;
+  /** `x-wing` in format 2; absent in format 1. */
+  kem?: string;
   size: number;
   sha256: string;
   bodyBytes: number;
@@ -87,29 +112,38 @@ export function holderKey(holder: BackupHolder): string {
 }
 
 /**
- * A new backup key pair: keep `secret` (32 raw bytes) off every node, offline;
- * register `publicKey` (64 hex).
+ * A new backup key pair: keep `secret` (32 raw bytes: an X-Wing key's seed,
+ * or an X25519 private key) off every node, offline; register `publicKey`
+ * (2432 hex for X-Wing, 64 for X25519). X-Wing unless `kind` says otherwise.
  */
-export async function newBackupKeyPair(): Promise<{ secret: Uint8Array; publicKey: string }> {
+export async function newBackupKeyPair(
+  kind: BackupKeyKind = 'x-wing',
+): Promise<{ secret: Uint8Array; publicKey: string }> {
   const secret = crypto.getRandomValues(new Uint8Array(32));
-  return { secret, publicKey: await backupPublicKey(secret) };
+  return { secret, publicKey: await backupPublicKey(secret, kind) };
 }
 
-/** The public key (64 hex) of a backup key's secret. */
-export async function backupPublicKey(secret: Uint8Array): Promise<string> {
-  return hex((await x25519KeyPair(secret)).publicKey);
+/** The public key (hex) of a backup key's secret of `kind`. */
+export async function backupPublicKey(secret: Uint8Array, kind: BackupKeyKind): Promise<string> {
+  if (secret.length !== 32) throw new Error('a backup key secret is 32 bytes');
+  if (kind === 'x-wing') return hex(ml_kem768_x25519.getPublicKey(secret));
+  if (kind === 'x25519') return hex((await x25519KeyPair(secret)).publicKey);
+  throw new Error(`a backup key is x-wing or x25519, not ${String(kind)}`);
 }
 
 /**
  * Check a header against the node's signature and read it. Refuses a format
- * newer than this release reads and a signature that does not hold.
+ * newer than this release reads, a KEM that is not its format's, and a
+ * signature that does not hold.
  */
 export async function verifyRecoveryHeader(file: Pick<ListedRecoveryFile, 'header' | 'signature'>): Promise<RecoveryHeader> {
   const bytes = utf8(file.header);
   const header = JSON.parse(file.header) as RecoveryHeader;
-  if (typeof header.format !== 'number' || header.format > RECOVERY_FORMAT) {
+  if (typeof header.format !== 'number' || header.format > RECOVERY_FORMAT || header.format < FORMAT_X25519) {
     throw new Error(`recovery file format ${header.format} is not one this release reads (${RECOVERY_FORMAT})`);
   }
+  const kemFits = header.format === FORMAT_X_WING ? header.kem === KEM_X_WING : header.kem === undefined;
+  if (!kemFits) throw new Error(`recovery file format ${header.format} does not seal with KEM ${String(header.kem)}`);
   const key = await crypto.subtle.importKey(
     'raw',
     fromHex(header.signingKey, 'signing key', 32),
@@ -117,11 +151,12 @@ export async function verifyRecoveryHeader(file: Pick<ListedRecoveryFile, 'heade
     false,
     ['verify'],
   );
+  const label = header.format === FORMAT_X_WING ? SIGNING_LABEL_V2 : SIGNING_LABEL;
   const ok = await crypto.subtle.verify(
     'Ed25519',
     key,
     fromHex(file.signature, 'signature', 64),
-    concat(SIGNING_LABEL, bytes),
+    concat(label, bytes),
   );
   if (!ok) throw new Error("the node's signature over the header does not hold");
   return header;
@@ -150,38 +185,64 @@ const labeledExtract = (suite: Uint8Array, salt: Uint8Array, label: string, ikm:
 const labeledExpand = (suite: Uint8Array, prk: Uint8Array, label: string, info: Uint8Array, length: number) =>
   expand(prk, concat(i2osp2(length), utf8('HPKE-v1'), suite, utf8(label), info), length);
 
-/** Open a file's data key (32 bytes) with the holder's secret: HPKE base mode. */
+/** HPKE base mode's `Open` of the one message sealed under `shared` (sequence 0, AES-256-GCM). */
+async function openBase(
+  suite: Uint8Array,
+  shared: Uint8Array,
+  info: Uint8Array,
+  aad: Uint8Array,
+  wrapped: Uint8Array,
+): Promise<Uint8Array> {
+  const empty = new Uint8Array(0);
+  const pskIdHash = await labeledExtract(suite, empty, 'psk_id_hash', empty);
+  const infoHash = await labeledExtract(suite, empty, 'info_hash', info);
+  const context = concat(new Uint8Array([MODE_BASE]), pskIdHash, infoHash);
+  const schedule = await labeledExtract(suite, shared, 'secret', empty);
+  const key = await labeledExpand(suite, schedule, 'key', context, 32);
+  const nonce = await labeledExpand(suite, schedule, 'base_nonce', context, 12);
+  const aes = await crypto.subtle.importKey('raw', key, 'AES-GCM', false, ['decrypt']);
+  let plain: Uint8Array;
+  try {
+    plain = new Uint8Array(await crypto.subtle.decrypt({ name: 'AES-GCM', iv: nonce, additionalData: aad }, aes, wrapped));
+  } catch {
+    throw new Error('this key does not open the file');
+  }
+  if (plain.length !== 32) throw new Error('the data key is not 32 bytes');
+  return plain;
+}
+
+/**
+ * Open a file's data key (32 bytes) with the holder's secret (the X25519
+ * private key in format 1, the X-Wing seed in format 2): HPKE base mode.
+ */
 export async function openDataKey(header: RecoveryHeader, secret: Uint8Array): Promise<Uint8Array> {
+  const wrapped = fromHex(header.wrappedKey, 'wrapped key', 48);
+  if (header.format === FORMAT_X_WING && header.kem === KEM_X_WING) {
+    const recipient = fromHex(header.recipient, 'recipient', X_WING_PUBLIC_KEY_BYTES);
+    if ((await backupPublicKey(secret, 'x-wing')) !== hex(recipient)) {
+      throw new Error('this key is not the one the file was sealed to');
+    }
+    const enc = fromHex(header.enc, 'encapsulated key', X_WING_CIPHERTEXT_BYTES);
+    let shared: Uint8Array;
+    try {
+      shared = ml_kem768_x25519.decapsulate(enc, secret);
+    } catch {
+      throw new Error('this key does not open the file');
+    }
+    return openBase(hpkeSuite(X_WING_KEM_ID), shared, HPKE_INFO_V2, HPKE_AAD_V2, wrapped);
+  }
+  if (header.format !== FORMAT_X25519 || header.kem !== undefined) {
+    throw new Error(`recovery file format ${header.format} is not one this release reads`);
+  }
   const recipient = await x25519KeyPair(secret);
   if (hex(recipient.publicKey) !== header.recipient) {
     throw new Error('this key is not the one the file was sealed to');
   }
   const enc = fromHex(header.enc, 'encapsulated key', 32);
   const dhValue = await dh(recipient.privateKey, enc);
-  const empty = new Uint8Array(0);
-  const prk = await labeledExtract(KEM_SUITE, empty, 'eae_prk', dhValue);
+  const prk = await labeledExtract(KEM_SUITE, new Uint8Array(0), 'eae_prk', dhValue);
   const shared = await labeledExpand(KEM_SUITE, prk, 'shared_secret', concat(enc, recipient.publicKey), 32);
-  const pskIdHash = await labeledExtract(HPKE_SUITE, empty, 'psk_id_hash', empty);
-  const infoHash = await labeledExtract(HPKE_SUITE, empty, 'info_hash', HPKE_INFO);
-  const context = concat(new Uint8Array([MODE_BASE]), pskIdHash, infoHash);
-  const schedule = await labeledExtract(HPKE_SUITE, shared, 'secret', empty);
-  const key = await labeledExpand(HPKE_SUITE, schedule, 'key', context, 32);
-  const nonce = await labeledExpand(HPKE_SUITE, schedule, 'base_nonce', context, 12);
-  const aes = await crypto.subtle.importKey('raw', key, 'AES-GCM', false, ['decrypt']);
-  let plain: Uint8Array;
-  try {
-    plain = new Uint8Array(
-      await crypto.subtle.decrypt(
-        { name: 'AES-GCM', iv: nonce, additionalData: HPKE_AAD },
-        aes,
-        fromHex(header.wrappedKey, 'wrapped key', 48),
-      ),
-    );
-  } catch {
-    throw new Error('this key does not open the file');
-  }
-  if (plain.length !== 32) throw new Error('the data key is not 32 bytes');
-  return plain;
+  return openBase(hpkeSuite(KEM_ID), shared, HPKE_INFO, HPKE_AAD, wrapped);
 }
 
 /** `{ file, key }`: a file and its opened data key, as the recovery routes take them. */

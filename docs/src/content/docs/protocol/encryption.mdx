@@ -300,17 +300,24 @@ state, each sealed to the **backup key** of whoever upgrades the app
 (`SystemState::backup_holder`: the operator where it holds app upgrades, else
 the app's organization or owner account).
 
-- A backup key is an X25519 key pair made on the holder's own machine
+- A backup key is a key pair made on the holder's own machine
   (`meroctl ops recovery-keygen` for the operator; mero-js's and
-  calimero-client-py's `recovery` modules for an organization or account).
-  Only the public half reaches the cluster, logged by `SetBackupKey`
-  (`POST /ops/backup-key`, operator-signed; `POST /orgs/{org}/backup-key` and
-  `POST /auth/backup-key`, passkey; the `backupKeys` feature, 1.0.0-rc.20).
+  calimero-client-py's `recovery` modules for an organization or account):
+  an **X-Wing** key (X25519 + ML-KEM-768, a 32-byte seed, 1216-byte public
+  key) by default, or an X25519 key. Only the public half reaches the cluster,
+  logged by `SetBackupKey` (`POST /ops/backup-key`, operator-signed;
+  `POST /orgs/{org}/backup-key` and `POST /auth/backup-key`, passkey; the
+  `backupKeys` feature, 1.0.0-rc.20; an X-Wing key needs `hybridBackupKeys`,
+  1.0.0-rc.41, and is refused `409 FEATURE_NOT_ACTIVE` below it).
 - Each file's body is sealed under a fresh data key
   (64 KiB AES-256-GCM chunks), and the data key is sealed to the holder's key
-  with HPKE (RFC 9180, base mode, DHKEM(X25519, HKDF-SHA256), HKDF-SHA256,
-  AES-256-GCM). The node's receipt key signs the header, which carries its
+  with HPKE (RFC 9180, base mode, HKDF-SHA256, AES-256-GCM): to an X-Wing key
+  with KEM X-Wing (format 2), so a file recorded today stays closed to whoever
+  later breaks X25519 while ML-KEM holds ("harvest now, decrypt later"); to an
+  X25519 key with DHKEM(X25519, HKDF-SHA256) (format 1, unchanged). The node's
+  receipt key signs the header, which carries its
   attestation ([Attestation](/protocol/tee-attestation/#recovery-files-carry-an-attestation)).
+  The signature stays Ed25519 in both formats.
 - The segments of an app's files are written beside its recovery file
   (`seg-{app}.{hash}`), each sealed in the same chunks under a key derived
   from the app's file key and the segment's hash, and the app's recovery file

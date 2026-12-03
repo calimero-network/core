@@ -25,6 +25,7 @@ serde_json.workspace = true
 thiserror.workspace = true
 tokio = { workspace = true, features = ["sync", "time", "rt", "io-util"] }
 url.workspace = true
+x-wing.workspace = true
 zeroize.workspace = true
 
 calimero-identity.workspace = true
@@ -40,6 +41,7 @@ calimero-node.workspace = true
 # A verified-quote result without TDX, for the measurement checks' tests.
 calimero-tee-attestation = { workspace = true, features = ["mock-attestation"] }
 tempfile.workspace = true
+x25519-dalek.workspace = true
 
 [features]
 testing = ["calimero-identity/testing"]

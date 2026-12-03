@@ -425,7 +425,10 @@ fn set_backup_key(
     actor: AccountId,
     at: u64,
 ) -> Result<Value, Rejection> {
-    if !backup_key_fits(&public_key) {
+    if !backup_key_fits(
+        &public_key,
+        state.cluster_brings(cluster_version::Feature::HybridBackupKeys),
+    ) {
         return Err(BAD_BACKUP_KEY.into());
     }
     if !state.may_set_backup_key(&holder, &actor) {
@@ -955,7 +958,8 @@ fn check_importable(
     if *holder == BackupHolder::Operator || state.governance().app_upgrades == Authority::Operator {
         return Err(NOT_IMPORTABLE.into());
     }
-    if slice.holder != *holder || !backup_key_fits(public_key) {
+    let hybrid = state.cluster_brings(cluster_version::Feature::HybridBackupKeys);
+    if slice.holder != *holder || !backup_key_fits(public_key, hybrid) {
         return Err(NOT_THE_HOLDERS_SLICE);
     }
     match holder {

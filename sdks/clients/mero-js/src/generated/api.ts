@@ -1779,7 +1779,7 @@ export interface paths {
         };
         /**
          * The account's backup key
-         * @description The X25519 public key the recovery-disk backups of the account's personal apps are sealed to (`key`, `null` while none is set).
+         * @description The X25519 or X-Wing public key the recovery-disk backups of the account's personal apps are sealed to (`key`, `null` while none is set).
          *
          *     **Who:** an account holder (a passkey session not bound to an app's frontend).
          */
@@ -1787,7 +1787,7 @@ export interface paths {
         put?: never;
         /**
          * Set the account's backup key
-         * @description `publicKey`: 64 lowercase hex, an X25519 public key whose private half the account holder keeps (never a node), for its personal apps, where owners upgrade apps. `412` first.
+         * @description `publicKey`: lowercase hex of an X-Wing public key (2432 hex; its files are format 2; `409 FEATURE_NOT_ACTIVE` below cluster version 1.0.0-rc.41) or an X25519 one (64 hex, format 1), whose private half the account holder keeps (never a node), for its personal apps, where owners upgrade apps. `412` first.
          *
          *     **Who:** an account holder (a passkey session not bound to an app's frontend). **Step-up:** answers `412 CONFIRM_REQUIRED` first; send the same request again with `confirm`, a passkey assertion over `details.challenge`.
          */
@@ -2713,7 +2713,7 @@ export interface paths {
         };
         /**
          * The operator's backup key
-         * @description The X25519 public key every app's recovery-disk backups are sealed to where the operator upgrades apps (`key`, `null` while none is set).
+         * @description The X25519 or X-Wing public key every app's recovery-disk backups are sealed to where the operator upgrades apps (`key`, `null` while none is set).
          *
          *     **Who:** the ops token.
          */
@@ -2721,7 +2721,7 @@ export interface paths {
         put?: never;
         /**
          * Set the operator's backup key
-         * @description Signed over `operator / __set_backup_key / { publicKey }`, where the operator upgrades apps (else `403`). `publicKey`: 64 lowercase hex, an X25519 public key whose private half the operator keeps (never a node).
+         * @description Signed over `operator / __set_backup_key / { publicKey }`, where the operator upgrades apps (else `403`). `publicKey`: lowercase hex of an X-Wing public key (2432 hex; its files are format 2; `409 FEATURE_NOT_ACTIVE` below cluster version 1.0.0-rc.41) or an X25519 one (64 hex, format 1), whose private half the operator keeps (never a node).
          *
          *     **Who:** the ops token. **Operator signature:** answers `428 OPERATOR_SIGNATURE_REQUIRED` first; send it again with `operatorProof`, the operator key's signature over `details.message` and its `nonce`.
          */
@@ -3275,7 +3275,7 @@ export interface paths {
         };
         /**
          * The recovery files a node reads
-         * @description In `--recover-from`, else `--recovery-dir`, of `holder` (`operator`, the default; `org:<id>`; `account:<id>`): each file's name, its header as signed (JSON text) and the node's Ed25519 signature over `calimero.recovery-backup.v1\0` and those bytes (hex), for the holder's device to check before it opens a key with its own.
+         * @description In `--recover-from`, else `--recovery-dir`, of `holder` (`operator`, the default; `org:<id>`; `account:<id>`): each file's name, its header as signed (JSON text) and the node's Ed25519 signature over the format's label (`calimero.recovery-backup.v1\0`, or `.v2\0` for a file sealed to an X-Wing key) and those bytes (hex), for the holder's device to check before it opens a key with its own.
          *
          *     **Who:** the ops token.
          */
@@ -3599,7 +3599,7 @@ export interface paths {
         };
         /**
          * The organization's backup key
-         * @description The X25519 public key its apps' recovery-disk backups are sealed to (`key`, `null` while none is set), and how many apps that covers. Any member; `404` outside the organization.
+         * @description The X25519 or X-Wing public key its apps' recovery-disk backups are sealed to (`key`, `null` while none is set), and how many apps that covers. Any member; `404` outside the organization.
          *
          *     **Who:** an account holder (a passkey session not bound to an app's frontend).
          */
@@ -3607,7 +3607,7 @@ export interface paths {
         put?: never;
         /**
          * Set the organization's backup key
-         * @description `publicKey`: 64 lowercase hex, an X25519 public key whose private half its holder keeps (never a node). Those who upgrade all the organization's apps (org-wide `MANAGE_APPLICATION`), where owners upgrade apps; replaces the key before. `412` first.
+         * @description `publicKey`: lowercase hex of an X-Wing public key (2432 hex; its files are format 2; `409 FEATURE_NOT_ACTIVE` below cluster version 1.0.0-rc.41) or an X25519 one (64 hex, format 1), whose private half its holder keeps (never a node). Those who upgrade all the organization's apps (org-wide `MANAGE_APPLICATION`), where owners upgrade apps; replaces the key before. `412` first.
          *
          *     **Who:** an account holder (a passkey session not bound to an app's frontend). **Step-up:** answers `412 CONFIRM_REQUIRED` first; send the same request again with `confirm`, a passkey assertion over `details.challenge`.
          */
@@ -6510,7 +6510,7 @@ export interface components {
                 error?: unknown;
             }[];
         };
-        /** @description A holder's backup key: who holds it (`{ kind: "operator" }`, `{ kind: "org", id }` or `{ kind: "account", id }`), the X25519 public key the recovery disk seals their apps' backups to (`null` while none is set), and how many apps that covers. */
+        /** @description A holder's backup key: who holds it (`{ kind: "operator" }`, `{ kind: "org", id }` or `{ kind: "account", id }`), the X25519 or X-Wing public key the recovery disk seals their apps' backups to (`null` while none is set), and how many apps that covers. */
         BackupKeyAnswer: {
             holder: {
                 /** @enum {string} */

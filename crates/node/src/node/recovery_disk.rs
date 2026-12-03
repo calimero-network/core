@@ -203,10 +203,17 @@ impl Node {
             key: &self.receipt_key,
             attestation: &attestation,
         };
-        let recipient = |holder: &BackupHolder| -> Option<[u8; 32]> {
-            let key = keys.get(&holder.key())?;
-            hex::decode(&key.public_key).ok()?.try_into().ok()
-        };
+        // Each key parsed once: X25519 (format 1) or X-Wing (format 2).
+        let recipients: HashMap<String, disk::Recipient> = keys
+            .iter()
+            .filter_map(|(name, key)| {
+                Some((
+                    name.clone(),
+                    disk::Recipient::from_hex(&key.public_key).ok()?,
+                ))
+            })
+            .collect();
+        let recipient = |holder: &BackupHolder| recipients.get(&holder.key());
 
         // The segments each holder's directory must keep, by directory.
         let mut listed: HashMap<std::path::PathBuf, std::collections::HashSet<String>> =
@@ -258,7 +265,7 @@ impl Node {
             let cluster_key = self.cluster_key;
             let group = g.id();
             let wrote = super::off_workers(|| {
-                disk::write(&at, subject, &to, &signer, |out| {
+                disk::write(&at, subject, to, &signer, |out| {
                     disk::write_app_meta(out, &meta)?;
                     calimero_log::read_snapshot_rows(
                         &cluster_key,
@@ -301,7 +308,7 @@ impl Node {
                 .extend(segments.iter().map(|h| segment_name(&app_id, h)));
             for hash in std::iter::once(&app.bundle).chain(app.compute_bundle.as_ref()) {
                 pass.written +=
-                    usize::from(self.write_recovery_code(&at, &holder, &to, &signer, hash)?);
+                    usize::from(self.write_recovery_code(&at, &holder, to, &signer, hash)?);
             }
         }
 
@@ -343,7 +350,7 @@ impl Node {
             subject.group = self.system.id();
             subject.index = index;
             let wrote =
-                super::off_workers(|| disk::write(&at, subject, &to, &signer, |out| out(&body)))?;
+                super::off_workers(|| disk::write(&at, subject, to, &signer, |out| out(&body)))?;
             if wrote.is_some() {
                 pass.written += 1;
             }
@@ -388,7 +395,7 @@ impl Node {
         &self,
         at: &Path,
         holder: &BackupHolder,
-        to: &[u8; 32],
+        to: &disk::Recipient,
         signer: &NodeSigner<'_>,
         hash: &str,
     ) -> EyreResult<bool> {

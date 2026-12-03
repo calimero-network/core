@@ -185,24 +185,41 @@ Index and time are zero-padded to 20 digits, so names sort oldest first; the
 newest `KEEP` (3) per subject stay, and a subject unchanged since its last file
 is not written again.
 
-An `.rbak` file (`calimero_client::recovery`, format 1) is:
+An `.rbak` file (`calimero_client::recovery`) is in format 1 when it is sealed
+to an X25519 backup key and format 2 when it is sealed to an X-Wing key
+(X25519 + ML-KEM-768, draft-connolly-cfrg-xwing-kem); the holder's key picks
+it, and a reader opens both:
 
-1. `calimero.recovery-backup.v1\n` (`MAGIC`);
+1. the first line: `calimero.recovery-backup.v1\n` (`MAGIC`) or
+   `calimero.recovery-backup.v2\n` (`MAGIC_V2`), which must name the header's
+   `format`;
 2. the header's length (u32, big-endian), then the header, JSON (camelCase,
    unknown fields refused, at most `MAX_HEADER_BYTES`, 1 MiB): `format`,
    `kind` (`app`, `holder`, `system`, `code`), `holder`, `cluster`, `app`,
    `org`, `hash`, `group`, `index`, `writtenAt`, the `merod` and mero-tee
-   `release` that wrote it, `node`, `recipient` (the holder's X25519 public
-   key), `enc` and `wrappedKey` (the body's data key, sealed with HPKE,
-   RFC 9180, base mode: DHKEM(X25519, HKDF-SHA256), HKDF-SHA256, AES-256-GCM;
-   info `calimero.recovery-backup.v1`, associated data
-   `calimero.recovery-backup.key.v1`), `size` and `sha256` of the plaintext,
+   `release` that wrote it, `node`, `recipient` (the holder's public key),
+   `enc` and `wrappedKey` (the body's data key, sealed with HPKE, RFC 9180,
+   base mode, HKDF-SHA256, AES-256-GCM), `size` and `sha256` of the plaintext,
    `bodyBytes` and `bodySha256` of the ciphertext, `signingKey` (the node's
-   receipt key) and `attestation`;
-3. 64 bytes: the receipt key's Ed25519 signature over
-   `calimero.recovery-backup.v1\0` followed by the header bytes;
+   receipt key) and `attestation`; format 2 adds `kem: "x-wing"`;
+3. 64 bytes: the receipt key's Ed25519 signature over the format's label,
+   `calimero.recovery-backup.v1\0` or `calimero.recovery-backup.v2\0`,
+   followed by the header bytes;
 4. the body: the plaintext sealed under that data key in 64 KiB AES-256-GCM
    STREAM chunks.
+
+| | Format 1 | Format 2 |
+| --- | --- | --- |
+| Backup key (`recipient`) | X25519, 32 bytes (64 hex) | X-Wing, 1216 bytes (2432 hex): ML-KEM-768's encapsulation key, then X25519's |
+| Private half the holder keeps | the X25519 key, 32 bytes | the X-Wing seed, 32 bytes |
+| HPKE KEM (`kem_id`) | DHKEM(X25519, HKDF-SHA256) (`0x0020`) | X-Wing (`0x647a`): `enc` is the 1120-byte ciphertext, the shared secret X-Wing's own |
+| HPKE `info` | `calimero.recovery-backup.v1` | `calimero.recovery-backup.v2` |
+| HPKE associated data | `calimero.recovery-backup.key.v1` | `calimero.recovery-backup.key.v2` |
+
+`crates/client/tests/fixtures/recovery-v2.json` is a format-2 header sealed
+from fixed inputs (the seed, X-Wing's 64 bytes of encapsulation randomness, the
+data key); core, mero-js and calimero-client-py open it, and agree on the X-Wing
+draft's own test vectors (`x-wing-draft-06.json` beside it).
 
 The `attestation` is the writing node's `purpose=receipts` quote over the nonce
 `SHA-256("calimero.recovery-backup.attest.v1\0" || u32 length || cluster ||
@@ -228,7 +245,7 @@ refuses what a later release wrote instead of misreading it:
 | Snapshot and backup files | the first line, `CALIMERO-SNAPSHOT-<n>` (`calimero_log::SNAPSHOT_FORMAT`) | 4 (format 2's framing, store format 6's rows; only format 4 is read) | none: every file says its format |
 | A component app's log entries (with the outcomes and file marks they carry) | the first byte, a CBOR integer below 24 (`component::ENTRY_FORMAT`); a JSON entry (format 1) starts `{` | 3 (CBOR, each command `{ "op", "args" }`, its name first; only format 3 is read) | format 1, JSON, and format 2, CBOR with fields beside `op`: refused |
 | Sealed files and their segments | the domain strings the chunk AAD and the file id are bound to (`calimero.file.v1`, `calimero.file.segments.v1`) | v1 | none |
-| Recovery files (`.rbak`) | the first line, `calimero.recovery-backup.v1`, and the header's `format` (`calimero_client::recovery::FORMAT`) | 1 | none |
+| Recovery files (`.rbak`) | the first line, `calimero.recovery-backup.v1` or `.v2`, and the header's `format` (`calimero_client::recovery::FORMAT`) | 1 (sealed to an X25519 key) and 2 (sealed to an X-Wing key); both are read | none |
 
 The store's format is settled when the engine opens it, before any group
 starts: an empty store takes the current format, and a store in any other
@@ -366,12 +383,16 @@ With `--recovery-dir`, every `node::recovery_disk::RECOVERY_EVERY` (5 min) each 
 every app it holds (leader or not; `Node::write_recovery`), the app's snapshot as portable rows
 (`calimero_log::read_snapshot_rows`: hidden rows by the key they hide), the code it runs, and per
 holder its `system::HolderSlice` (the operator's: the whole `SystemState`), each a `.rbak` file
-sealed to the holder's X25519 key (HPKE; a fresh data key per file, 64 KiB AES-256-GCM STREAM chunks) and signed
+sealed to the holder's key (HPKE; format 1 to an X25519 key, format 2 to an X-Wing key,
+`recovery::Recipient`, the module `recovery/hpke_base.rs` running RFC 9180's base-mode key schedule
+for X-Wing; a fresh data key per file, 64 KiB AES-256-GCM STREAM chunks) and signed
 by the receipt key, its `purpose=receipts` attestation in the header
 (`recovery_disk::attestation_nonce`).
 The holder is whoever upgrades the app (`SystemState::backup_holder`: the operator, else the app's
 org or owner account; a publisher-upgraded package's too).
-`SetBackupKey` (`Feature::BackupKeys`; `SystemState::may_set_backup_key`, `backup_keys`):
+`SetBackupKey` (`Feature::BackupKeys`; an X-Wing key, 2432 hex, `Feature::HybridBackupKeys`, which
+apply also reads from the logged version, `system::backup_key_fits`;
+`SystemState::may_set_backup_key`, `backup_keys`):
 `/ops/backup-key` (operator-signed `operator / __set_backup_key / { publicKey }`),
 `/orgs/{org}/backup-key` and `/auth/backup-key` (passkey, `org:<org>` / `account:<a>`).
 A subject unchanged since its last file is not written again; `KEEP` (3) per subject.

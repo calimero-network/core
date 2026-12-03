@@ -88,8 +88,8 @@ def sync_detailed(
 
      In `--recover-from`, else `--recovery-dir`, of `holder` (`operator`, the default; `org:<id>`;
     `account:<id>`): each file's name, its header as signed (JSON text) and the node's Ed25519 signature
-    over `calimero.recovery-backup.v1\0` and those bytes (hex), for the holder's device to check before
-    it opens a key with its own.
+    over the format's label (`calimero.recovery-backup.v1\0`, or `.v2\0` for a file sealed to an X-Wing
+    key) and those bytes (hex), for the holder's device to check before it opens a key with its own.
 
     **Who:** the ops token.
 
@@ -124,8 +124,8 @@ def sync(
 
      In `--recover-from`, else `--recovery-dir`, of `holder` (`operator`, the default; `org:<id>`;
     `account:<id>`): each file's name, its header as signed (JSON text) and the node's Ed25519 signature
-    over `calimero.recovery-backup.v1\0` and those bytes (hex), for the holder's device to check before
-    it opens a key with its own.
+    over the format's label (`calimero.recovery-backup.v1\0`, or `.v2\0` for a file sealed to an X-Wing
+    key) and those bytes (hex), for the holder's device to check before it opens a key with its own.
 
     **Who:** the ops token.
 
@@ -155,8 +155,8 @@ async def asyncio_detailed(
 
      In `--recover-from`, else `--recovery-dir`, of `holder` (`operator`, the default; `org:<id>`;
     `account:<id>`): each file's name, its header as signed (JSON text) and the node's Ed25519 signature
-    over `calimero.recovery-backup.v1\0` and those bytes (hex), for the holder's device to check before
-    it opens a key with its own.
+    over the format's label (`calimero.recovery-backup.v1\0`, or `.v2\0` for a file sealed to an X-Wing
+    key) and those bytes (hex), for the holder's device to check before it opens a key with its own.
 
     **Who:** the ops token.
 
@@ -189,8 +189,8 @@ async def asyncio(
 
      In `--recover-from`, else `--recovery-dir`, of `holder` (`operator`, the default; `org:<id>`;
     `account:<id>`): each file's name, its header as signed (JSON text) and the node's Ed25519 signature
-    over `calimero.recovery-backup.v1\0` and those bytes (hex), for the holder's device to check before
-    it opens a key with its own.
+    over the format's label (`calimero.recovery-backup.v1\0`, or `.v2\0` for a file sealed to an X-Wing
+    key) and those bytes (hex), for the holder's device to check before it opens a key with its own.
 
     **Who:** the ops token.
 

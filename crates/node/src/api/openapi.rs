@@ -1854,7 +1854,7 @@ fn components() -> Vec<Component> {
         .of::<super::SessionAnswer>(),
         component(
             "BackupKeyAnswer",
-            "A holder's backup key: who holds it (`{ kind: \"operator\" }`, `{ kind: \"org\", id }` or `{ kind: \"account\", id }`), the X25519 public key the recovery disk seals their apps' backups to (`null` while none is set), and how many apps that covers.",
+            "A holder's backup key: who holds it (`{ kind: \"operator\" }`, `{ kind: \"org\", id }` or `{ kind: \"account\", id }`), the X25519 or X-Wing public key the recovery disk seals their apps' backups to (`null` while none is set), and how many apps that covers.",
             "{ holder: { kind: \"org\", id: string } | { kind: \"account\", id: string } | { kind: \"operator\" }, key: { publicKey: string, setAt: uint, setBy: string } | null, apps: uint }",
         )
         .of::<super::backup_keys::BackupKeyAnswer>(),
@@ -2469,10 +2469,10 @@ fn operations() -> Vec<Op> {
             .ok("{}")
             .step_up(),
         get("/auth/backup-key", "account_backup_key", AccountHolder, "The account's backup key")
-            .about("The X25519 public key the recovery-disk backups of the account's personal apps are sealed to (`key`, `null` while none is set).")
+            .about("The X25519 or X-Wing public key the recovery-disk backups of the account's personal apps are sealed to (`key`, `null` while none is set).")
             .ok("#BackupKeyAnswer"),
         post("/auth/backup-key", "account_set_backup_key", AccountHolder, "Set the account's backup key")
-            .about("`publicKey`: 64 lowercase hex, an X25519 public key whose private half the account holder keeps (never a node), for its personal apps, where owners upgrade apps. `412` first.")
+            .about("`publicKey`: lowercase hex of an X-Wing public key (2432 hex; its files are format 2; `409 FEATURE_NOT_ACTIVE` below cluster version 1.0.0-rc.41) or an X25519 one (64 hex, format 1), whose private half the account holder keeps (never a node), for its personal apps, where owners upgrade apps. `412` first.")
             .json::<super::BackupKeyBody>("#BackupKeyBody")
             .ok("#BackupKeyAnswer")
             .step_up()
@@ -3216,11 +3216,11 @@ fn operations() -> Vec<Op> {
             .step_up()
             .errors(&[(400, "TOO_MANY_PACKAGES"), (409, "FEATURE_NOT_ACTIVE")]),
         get("/orgs/{org}/backup-key", "org_backup_key", AccountHolder, "The organization's backup key")
-            .about("The X25519 public key its apps' recovery-disk backups are sealed to (`key`, `null` while none is set), and how many apps that covers. Any member; `404` outside the organization.")
+            .about("The X25519 or X-Wing public key its apps' recovery-disk backups are sealed to (`key`, `null` while none is set), and how many apps that covers. Any member; `404` outside the organization.")
             .ok("#BackupKeyAnswer")
             .errors(&[(404, "NOT_FOUND")]),
         post("/orgs/{org}/backup-key", "org_set_backup_key", AccountHolder, "Set the organization's backup key")
-            .about("`publicKey`: 64 lowercase hex, an X25519 public key whose private half its holder keeps (never a node). Those who upgrade all the organization's apps (org-wide `MANAGE_APPLICATION`), where owners upgrade apps; replaces the key before. `412` first.")
+            .about("`publicKey`: lowercase hex of an X-Wing public key (2432 hex; its files are format 2; `409 FEATURE_NOT_ACTIVE` below cluster version 1.0.0-rc.41) or an X25519 one (64 hex, format 1), whose private half its holder keeps (never a node). Those who upgrade all the organization's apps (org-wide `MANAGE_APPLICATION`), where owners upgrade apps; replaces the key before. `412` first.")
             .json::<super::BackupKeyBody>("#BackupKeyBody")
             .ok("#BackupKeyAnswer")
             .step_up()
@@ -3348,7 +3348,7 @@ fn operations() -> Vec<Op> {
             .operator()
             .errors(&[(400, "BAD_RECOVERY_FILE"), (400, "BAD_RECOVERY_KEY"), (400, "BAD_REQUEST"), (400, "NOT_A_REPLICA_NODE"), (400, "TOO_MANY_FILES"), (400, "UNATTESTED_RECOVERY_FILE"), (409, "FEATURE_NOT_ACTIVE"), (409, "NO_BACKUP_DIR"), (409, "RECOVERY_SEGMENTS_MISSING"), (409, "OUTSIDE_LINEAGE")]),
         get("/ops/recovery-files", "restore::ops_recovery_files", Ops, "The recovery files a node reads")
-            .about("In `--recover-from`, else `--recovery-dir`, of `holder` (`operator`, the default; `org:<id>`; `account:<id>`): each file's name, its header as signed (JSON text) and the node's Ed25519 signature over `calimero.recovery-backup.v1\\0` and those bytes (hex), for the holder's device to check before it opens a key with its own.")
+            .about("In `--recover-from`, else `--recovery-dir`, of `holder` (`operator`, the default; `org:<id>`; `account:<id>`): each file's name, its header as signed (JSON text) and the node's Ed25519 signature over the format's label (`calimero.recovery-backup.v1\\0`, or `.v2\\0` for a file sealed to an X-Wing key) and those bytes (hex), for the holder's device to check before it opens a key with its own.")
             .query::<super::restore::RecoveryFilesQuery>("{ holder?: string }")
             .ok("#RecoveryFiles")
             .errors(&[(400, "BAD_REQUEST"), (409, "NO_BACKUP_DIR")]),
@@ -3358,10 +3358,10 @@ fn operations() -> Vec<Op> {
             .ok("#SystemRecovered")
             .errors(&[(400, "BAD_RECOVERY_FILE"), (400, "BAD_RECOVERY_KEY"), (400, "TOO_MANY_FILES"), (400, "UNATTESTED_RECOVERY_FILE"), (409, "NOT_RECOVERING"), (409, "OLD_CLUSTER_ANSWERS"), (409, "OTHER_DEPLOYMENT")]),
         get("/ops/backup-key", "ops_backup_key", Ops, "The operator's backup key")
-            .about("The X25519 public key every app's recovery-disk backups are sealed to where the operator upgrades apps (`key`, `null` while none is set).")
+            .about("The X25519 or X-Wing public key every app's recovery-disk backups are sealed to where the operator upgrades apps (`key`, `null` while none is set).")
             .ok("#BackupKeyAnswer"),
         post("/ops/backup-key", "ops_set_backup_key", Ops, "Set the operator's backup key")
-            .about("Signed over `operator / __set_backup_key / { publicKey }`, where the operator upgrades apps (else `403`). `publicKey`: 64 lowercase hex, an X25519 public key whose private half the operator keeps (never a node).")
+            .about("Signed over `operator / __set_backup_key / { publicKey }`, where the operator upgrades apps (else `403`). `publicKey`: lowercase hex of an X-Wing public key (2432 hex; its files are format 2; `409 FEATURE_NOT_ACTIVE` below cluster version 1.0.0-rc.41) or an X25519 one (64 hex, format 1), whose private half the operator keeps (never a node).")
             .json::<super::OpsBackupKeyBody>("{ publicKey: string, operatorProof?: #OperatorProof }")
             .ok("#BackupKeyAnswer")
             .operator()

@@ -308,7 +308,7 @@ node holds a private half.
 
 | Route | What |
 | --- | --- |
-| `GET` / `POST /ops/backup-key { publicKey }` | The operator's backup key (64 hex), where it holds app upgrades; setting is signed (`operator / __set_backup_key / { publicKey }`) |
+| `GET` / `POST /ops/backup-key { publicKey }` | The operator's backup key (X-Wing, 2432 hex, from 1.0.0-rc.41; or X25519, 64 hex), where it holds app upgrades; setting is signed (`operator / __set_backup_key / { publicKey }`) |
 | `GET /ops/recovery-files?holder=` | The headers and signatures of a holder's recovery files on this node, never a key or a body, for the holder to check before it opens anything |
 | `POST /ops/recover { system, code }` | On a founder started with `merod run --bootstrap --recover-from DIR`: the data keys of the newest `system` file and the code files, opened on the operator's machine; the system state is seeded as a founding from backups seeds it |
 | `POST /ops/apps/{app}/restore { recovery: { file, key } }` | Restore one app from its recovery file, signed |

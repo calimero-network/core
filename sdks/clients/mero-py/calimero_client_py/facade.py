@@ -2871,7 +2871,7 @@ class Auth(Group):
     def account_backup_key(self):
         """The account's backup key (`GET /auth/backup-key`, `account_backup_key`).
 
-        The X25519 public key the recovery-disk backups of the account's personal apps are sealed to (`key`, `null` while none is set).
+        The X25519 or X-Wing public key the recovery-disk backups of the account's personal apps are sealed to (`key`, `null` while none is set).
 
         **Who:** an account holder (a passkey session not bound to an app's frontend).
 
@@ -2965,7 +2965,7 @@ class Auth(Group):
     def account_set_backup_key(self, *, public_key, confirm=None):
         """Set the account's backup key (`POST /auth/backup-key`, `account_set_backup_key`).
 
-        `publicKey`: 64 lowercase hex, an X25519 public key whose private half the account holder keeps (never a node), for its personal apps, where owners upgrade apps. `412` first.
+        `publicKey`: lowercase hex of an X-Wing public key (2432 hex; its files are format 2; `409 FEATURE_NOT_ACTIVE` below cluster version 1.0.0-rc.41) or an X25519 one (64 hex, format 1), whose private half the account holder keeps (never a node), for its personal apps, where owners upgrade apps. `412` first.
 
         **Who:** an account holder (a passkey session not bound to an app's frontend). **Step-up:** answers `412 CONFIRM_REQUIRED` first; send the same request again with `confirm`, a passkey assertion over `details.challenge`.
 
@@ -4237,7 +4237,7 @@ class Ops(Group):
     def backup_key(self):
         """The operator's backup key (`GET /ops/backup-key`, `ops_backup_key`).
 
-        The X25519 public key every app's recovery-disk backups are sealed to where the operator upgrades apps (`key`, `null` while none is set).
+        The X25519 or X-Wing public key every app's recovery-disk backups are sealed to where the operator upgrades apps (`key`, `null` while none is set).
 
         **Who:** the ops token.
 
@@ -4712,7 +4712,7 @@ class Ops(Group):
     def recovery_files(self, *, holder=UNSET):
         """The recovery files a node reads (`GET /ops/recovery-files`, `ops_recovery_files`).
 
-        In `--recover-from`, else `--recovery-dir`, of `holder` (`operator`, the default; `org:<id>`; `account:<id>`): each file's name, its header as signed (JSON text) and the node's Ed25519 signature over `calimero.recovery-backup.v1\\0` and those bytes (hex), for the holder's device to check before it opens a key with its own.
+        In `--recover-from`, else `--recovery-dir`, of `holder` (`operator`, the default; `org:<id>`; `account:<id>`): each file's name, its header as signed (JSON text) and the node's Ed25519 signature over the format's label (`calimero.recovery-backup.v1\\0`, or `.v2\\0` for a file sealed to an X-Wing key) and those bytes (hex), for the holder's device to check before it opens a key with its own.
 
         **Who:** the ops token.
 
@@ -4865,7 +4865,7 @@ class Ops(Group):
     def set_backup_key(self, *, public_key, operator_proof=None):
         """Set the operator's backup key (`POST /ops/backup-key`, `ops_set_backup_key`).
 
-        Signed over `operator / __set_backup_key / { publicKey }`, where the operator upgrades apps (else `403`). `publicKey`: 64 lowercase hex, an X25519 public key whose private half the operator keeps (never a node).
+        Signed over `operator / __set_backup_key / { publicKey }`, where the operator upgrades apps (else `403`). `publicKey`: lowercase hex of an X-Wing public key (2432 hex; its files are format 2; `409 FEATURE_NOT_ACTIVE` below cluster version 1.0.0-rc.41) or an X25519 one (64 hex, format 1), whose private half the operator keeps (never a node).
 
         **Who:** the ops token. **Operator signature:** answers `428 OPERATOR_SIGNATURE_REQUIRED` first; send it again with `operatorProof`, the operator key's signature over `details.message` and its `nonce`.
 
@@ -5370,7 +5370,7 @@ class Orgs(Group):
     def backup_key(self, *, org):
         """The organization's backup key (`GET /orgs/{org}/backup-key`, `org_backup_key`).
 
-        The X25519 public key its apps' recovery-disk backups are sealed to (`key`, `null` while none is set), and how many apps that covers. Any member; `404` outside the organization.
+        The X25519 or X-Wing public key its apps' recovery-disk backups are sealed to (`key`, `null` while none is set), and how many apps that covers. Any member; `404` outside the organization.
 
         **Who:** an account holder (a passkey session not bound to an app's frontend).
 
@@ -5934,7 +5934,7 @@ class Orgs(Group):
     def set_backup_key(self, *, org, public_key, confirm=None):
         """Set the organization's backup key (`POST /orgs/{org}/backup-key`, `org_set_backup_key`).
 
-        `publicKey`: 64 lowercase hex, an X25519 public key whose private half its holder keeps (never a node). Those who upgrade all the organization's apps (org-wide `MANAGE_APPLICATION`), where owners upgrade apps; replaces the key before. `412` first.
+        `publicKey`: lowercase hex of an X-Wing public key (2432 hex; its files are format 2; `409 FEATURE_NOT_ACTIVE` below cluster version 1.0.0-rc.41) or an X25519 one (64 hex, format 1), whose private half its holder keeps (never a node). Those who upgrade all the organization's apps (org-wide `MANAGE_APPLICATION`), where owners upgrade apps; replaces the key before. `412` first.
 
         **Who:** an account holder (a passkey session not bound to an app's frontend). **Step-up:** answers `412 CONFIRM_REQUIRED` first; send the same request again with `confirm`, a passkey assertion over `details.challenge`.
 

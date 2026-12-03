@@ -4305,7 +4305,7 @@ pub struct BackupKeyAnswerKey {
     pub extra: Map<String, Value>,
 }
 
-/// A holder's backup key: who holds it (`{ kind: "operator" }`, `{ kind: "org", id }` or `{ kind: "account", id }`), the X25519 public key the recovery disk seals their apps' backups to (`null` while none is set), and how many apps that covers.
+/// A holder's backup key: who holds it (`{ kind: "operator" }`, `{ kind: "org", id }` or `{ kind: "account", id }`), the X25519 or X-Wing public key the recovery disk seals their apps' backups to (`null` while none is set), and how many apps that covers.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct BackupKeyAnswer {
     pub holder: BackupKeyAnswerHolder,

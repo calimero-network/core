@@ -104,19 +104,23 @@ pub enum OpsCmd {
         #[arg(long, requires = "recovery_key_file")]
         recovery_file: Option<String>,
     },
-    /// The operator's backup key, or set it (`--public-key`, 64 hex): the
-    /// X25519 key every instance's recovery-disk backups are sealed to where
-    /// the operator upgrades apps.
+    /// The operator's backup key, or set it (`--public-key`: an X-Wing key,
+    /// 2432 hex, or an X25519 key, 64 hex): the key every instance's
+    /// recovery-disk backups are sealed to where the operator upgrades apps.
     BackupKey {
         #[arg(long)]
         public_key: Option<String>,
     },
-    /// Make a backup key pair: the private half (hex) into `--out` (mode
+    /// Make a backup key pair: the private half (64 hex) into `--out` (mode
     /// 0600, keep it off every node), the public half printed for
-    /// `ops backup-key --public-key`.
+    /// `ops backup-key --public-key`. An X-Wing key (X25519 + ML-KEM-768) unless
+    /// `--x25519`, for a cluster before 1.0.0-rc.41.
     RecoveryKeygen {
         #[arg(long)]
         out: PathBuf,
+        /// Make an X25519 key pair instead (its files are format 1).
+        #[arg(long)]
+        x25519: bool,
     },
     /// Found the cluster again from its recovery disk, on a founder started
     /// with `merod run --bootstrap --recover-from DIR`: the newest `system`
@@ -316,10 +320,16 @@ pub async fn run(cmd: OpsCmd, env: &Env) -> eyre::Result<Value> {
             ops.set_backup_key(&key.to_ascii_lowercase(), operator)
                 .await,
         )?,
-        OpsCmd::RecoveryKeygen { out } => {
-            let (secret, public) = calimero_client::recovery::new_keypair();
+        OpsCmd::RecoveryKeygen { out, x25519 } => {
+            use calimero_client::recovery::KeyKind;
+            let kind = if x25519 {
+                KeyKind::X25519
+            } else {
+                KeyKind::XWing
+            };
+            let (secret, public) = calimero_client::recovery::new_keypair(kind);
             write_secret(&out, &hex::encode(*secret))?;
-            json!({ "publicKey": hex::encode(public), "secretKeyFile": out })
+            json!({ "publicKey": public.to_hex(), "secretKeyFile": out })
         }
         OpsCmd::Recover { key_file } => {
             use calimero_client::recovery::Kind;

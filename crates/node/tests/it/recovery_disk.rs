@@ -19,7 +19,7 @@ use std::time::Duration;
 
 use calimero_client::types::ViewsRequestConsistency;
 use calimero_client::{Client, Policy};
-use calimero_node::recovery_disk::{self as disk, Kind};
+use calimero_node::recovery_disk::{self as disk, KeyKind, Kind};
 use calimero_node::system::{Authority, BackupHolder};
 use serde_json::{json, Value};
 
@@ -120,11 +120,12 @@ async fn a_cluster_comes_back_from_its_recovery_disk_after_every_kms_is_gone() {
     assert_eq!(pass.written, 0);
     assert!(pass.without_key >= 1, "{pass:?}");
 
-    let (secret, public) = disk::new_keypair();
+    // An X25519 key: its files are format 1.
+    let (secret, public) = disk::new_keypair(KeyKind::X25519);
     let set = ops(&old.urls[0])
         .await
         .ops()
-        .set_backup_key(&hex::encode(public), Some(&operator_sign))
+        .set_backup_key(&public.to_hex(), Some(&operator_sign))
         .await
         .map(wire)
         .unwrap();
@@ -133,7 +134,7 @@ async fn a_cluster_comes_back_from_its_recovery_disk_after_every_kms_is_gone() {
     // An owner cannot set a key where the operator upgrades apps.
     let e = alice
         .auth()
-        .account_set_backup_key(&hex::encode(public), None)
+        .account_set_backup_key(&public.to_hex(), None)
         .await
         .unwrap_err();
     assert_eq!(e.code(), Some("FORBIDDEN"), "{e}");
@@ -156,7 +157,8 @@ async fn a_cluster_comes_back_from_its_recovery_disk_after_every_kms_is_gone() {
     let app_file = newest(&at, &format!("app-{kv}."));
     let header = disk::read(&at.join(&app_file)).unwrap().header;
     assert_eq!(header.kind, Kind::App);
-    let (stranger, _) = disk::new_keypair();
+    assert_eq!(header.format, disk::FORMAT_X25519);
+    let (stranger, _) = disk::new_keypair(KeyKind::X25519);
     assert!(disk::open_key(&header, &stranger).is_err());
 
     let name = old.name.clone();
@@ -333,10 +335,11 @@ async fn an_accounts_apps_come_back_with_its_own_key_on_a_new_cluster() {
         .unwrap();
     let file_id = uploaded["id"].as_str().unwrap().to_owned();
 
-    let (secret, public) = disk::new_keypair();
+    // An X-Wing key: its files are format 2.
+    let (secret, public) = disk::new_keypair(KeyKind::XWing);
     let set = alice
         .orgs()
-        .set_backup_key(&mine, &hex::encode(public), Some(&mut pk))
+        .set_backup_key(&mine, &public.to_hex(), Some(&mut pk))
         .await
         .map(wire)
         .unwrap();
@@ -346,7 +349,7 @@ async fn an_accounts_apps_come_back_with_its_own_key_on_a_new_cluster() {
     let e = ops(&old.urls[0])
         .await
         .ops()
-        .set_backup_key(&hex::encode(public), Some(&operator_sign))
+        .set_backup_key(&public.to_hex(), Some(&operator_sign))
         .await
         .unwrap_err();
     assert_eq!(e.code(), Some("FORBIDDEN"), "{e}");
@@ -383,6 +386,13 @@ async fn an_accounts_apps_come_back_with_its_own_key_on_a_new_cluster() {
     })
     .await;
     let at = disk::holder_dir(disk_copy.path(), &holder);
+    let slice_file = at.join(newest(&at, "holder."));
+    assert!(std::fs::read(&slice_file)
+        .unwrap()
+        .starts_with(disk::MAGIC_V2));
+    let slice_header = disk::read(&slice_file).unwrap().header;
+    assert_eq!(slice_header.format, disk::FORMAT_X_WING);
+    assert_eq!(slice_header.kem.as_deref(), Some(disk::KEM_X_WING));
     let code: Vec<Value> = disk::files_of(&at, "code-")
         .unwrap()
         .iter()
@@ -426,5 +436,59 @@ async fn an_accounts_apps_come_back_with_its_own_key_on_a_new_cluster() {
     put(&cl, &kv, "after", "1").await;
     // The organization's files keep going to the key they were sealed to.
     let key = cl.orgs().backup_key(&mine).await.map(wire).unwrap();
-    assert_eq!(key["key"]["publicKey"], hex::encode(public));
+    assert_eq!(key["key"]["publicKey"], public.to_hex());
+}
+
+/// Below the cluster version that brings `hybridBackupKeys` (a node still
+/// advertises 1.0.0-rc.40, which refuses an X-Wing key as malformed), an
+/// X-Wing key is refused `409 FEATURE_NOT_ACTIVE` before any passkey, and a
+/// key of neither length `400 BAD_BACKUP_KEY`; an X25519 key is set as before.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn an_x_wing_backup_key_waits_for_every_node_on_the_release_that_takes_it() {
+    const RC40: &str = "1.0.0-rc.40";
+    let c = Cluster::start_with(3, |cfg| {
+        if cfg.node_id == 3 {
+            calimero_node::testing::advertise_cluster_version(&cfg.public_url, Some(RC40));
+        }
+    })
+    .await;
+    let (alice, mut pk) = signed_up(&c, 0, "alice").await;
+    let mine = home_org(&alice).await;
+
+    let (_, x_wing) = disk::new_keypair(KeyKind::XWing);
+    let e = alice
+        .orgs()
+        .set_backup_key(&mine, &x_wing.to_hex(), None)
+        .await
+        .unwrap_err();
+    assert_eq!(e.code(), Some("FEATURE_NOT_ACTIVE"), "{e}");
+    assert_eq!(e.details().unwrap()["feature"], "hybridBackupKeys", "{e}");
+    let e = alice
+        .auth()
+        .account_set_backup_key(&x_wing.to_hex(), None)
+        .await
+        .unwrap_err();
+    assert_eq!(e.code(), Some("FEATURE_NOT_ACTIVE"), "{e}");
+
+    for bad in [
+        "ab".repeat(33),
+        format!("{}ab", x_wing.to_hex()),
+        x_wing.to_hex()[..2430].to_owned(),
+    ] {
+        let e = alice
+            .orgs()
+            .set_backup_key(&mine, &bad, None)
+            .await
+            .unwrap_err();
+        assert_eq!(e.code(), Some("BAD_BACKUP_KEY"), "{} hex: {e}", bad.len());
+    }
+
+    let (_, x25519) = disk::new_keypair(KeyKind::X25519);
+    let set = alice
+        .orgs()
+        .set_backup_key(&mine, &x25519.to_hex(), Some(&mut pk))
+        .await
+        .map(wire)
+        .unwrap();
+    assert_eq!(set["key"]["publicKey"], x25519.to_hex());
 }
