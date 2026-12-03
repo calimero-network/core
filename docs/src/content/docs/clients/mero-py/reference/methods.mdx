@@ -225,8 +225,11 @@ Generated from core's `docs/public/openapi.json`.
 | `remove_node(id, operator_proof=None)` | `DELETE /ops/nodes/{id}` | Remove a node. **operator**. *Refusals:* `400 LAST_NODE` |
 | `restore(app, backup=…, recovery=…, operator_proof=None)` | `POST /ops/apps/{app}/restore` | Restore an app from its sealed backup. **operator**. *Refusals:* `400 BAD_BACKUP`, `400 BAD_RECOVERY_FILE`, `400 BAD_RECOVERY_KEY`, `400 NOT_A_REPLICA_NODE`, `400 UNATTESTED_RECOVERY_FILE`, `404 BACKUP_NOT_FOUND`, `409 BACKUP_FROM_NEWER_RELEASE`, `409 BUNDLE_GONE`, `409 LINEAGE_OLDER_RELEASE`, `409 MOVE_IN_PROGRESS`, `409 NO_BACKUP_DIR`, `409 OUTSIDE_LINEAGE`, `409 RECOVERY_SEGMENTS_MISSING`, `409 UNKNOWN_BACKUP_FORMAT`, `409 UPGRADE_PENDING` |
 | `secret(name)` | `GET /ops/secrets/{name}` | One of the operator's secrets |
-| `secret_clear(name, operator_proof=None)` | `DELETE /ops/secrets/{name}` | Remove an operator's secret. **operator**. *Refusals:* `409 FEATURE_NOT_ACTIVE` |
-| `secret_set(name, value, packages, signers, hosts, operator_proof=None)` | `PUT /ops/secrets/{name}` | Set an operator's secret. **operator**. *Refusals:* `400 REJECTED`, `409 FEATURE_NOT_ACTIVE`, `429 QUOTA_EXCEEDED` |
+| `secret_clear(name, operator_proof=None)` | `DELETE /ops/secrets/{name}` | Remove an operator's secret. **operator**. *Refusals:* `409 FEATURE_NOT_ACTIVE`, `409 OPERATOR_SECRET_VERSION` |
+| `secret_grant(name, grantee, operator_proof=None)` | `PUT /ops/secrets/{name}/grants/{grantee}` | Grant an operator's secret. **operator**. *Refusals:* `400 REJECTED`, `409 FEATURE_NOT_ACTIVE`, `409 OPERATOR_SECRET_VERSION`, `429 QUOTA_EXCEEDED` |
+| `secret_grants(name)` | `GET /ops/secrets/{name}/grants` | Whom an operator's secret is granted to |
+| `secret_revoke(name, grantee, operator_proof=None)` | `DELETE /ops/secrets/{name}/grants/{grantee}` | Revoke a grant of an operator's secret. **operator**. *Refusals:* `400 REJECTED`, `409 FEATURE_NOT_ACTIVE`, `409 OPERATOR_SECRET_VERSION` |
+| `secret_set(name, value, packages, signers, hosts, operator_proof=None)` | `PUT /ops/secrets/{name}` | Set an operator's secret. **operator**. *Refusals:* `400 BAD_SECRET`, `400 REJECTED`, `409 FEATURE_NOT_ACTIVE`, `409 OPERATOR_SECRET_VERSION`, `429 QUOTA_EXCEEDED` |
 | `secrets()` | `GET /ops/secrets` | The operator's secrets |
 | `served()` | `GET /ops/served-origins` | Custom domains to serve |
 | `set_backup_key(public_key, operator_proof=None)` | `POST /ops/backup-key` | Set the operator's backup key. **operator**. *Refusals:* `400 BAD_BACKUP_KEY`, `409 FEATURE_NOT_ACTIVE` |
