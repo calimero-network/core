@@ -7,10 +7,12 @@
 //!   release declares `bytes.egress` and the owner has it on, else `404`.
 //! - Only `GET` and `HEAD`; any other method is `405`.
 
+use std::net::{IpAddr, SocketAddr};
 use std::sync::Arc;
 
 use axum::body::Body;
-use axum::extract::{Path, Query, Request, State};
+use axum::extract::rejection::QueryRejection;
+use axum::extract::{ConnectInfo, Path, Query, Request, State};
 use axum::http::{header, HeaderValue, Method, Uri};
 use axum::middleware::Next;
 use axum::response::{IntoResponse, Response};
@@ -19,8 +21,8 @@ use axum::{Json, Router};
 use serde::Deserialize;
 use serde_json::Value;
 
-use super::calls::component_failure;
-use super::view_stream;
+use super::calls::{component_failure, not_reserved};
+use super::{view_stream, ExportLimits};
 use crate::error::ApiError;
 use crate::node::{Node, ViewRequest};
 use crate::types::{AppRecord, Caller};
@@ -28,6 +30,7 @@ use crate::types::{AppRecord, Caller};
 const MAX_PUBLIC_READS_PER_MINUTE: f64 = 600.0; // public reads one app takes from one node
 const MAX_NODE_PUBLIC_READS_PER_MINUTE: f64 = 6_000.0; // public reads one node serves across every app
 const PUBLIC_MAX_AGE_SECS: u32 = 60; // how long a cache may keep an answer: a switch-off reaches readers within this
+const MAX_CLIENT_PUBLIC_READS_PER_MINUTE: f64 = 1_200.0; // requests of this route one client address makes of one node
 const MAX_QUERY_BYTES: usize = 16 << 10; // the raw query, `args` included
 
 const TOO_MANY_READS: &str = "TOO_MANY_READS";
@@ -41,9 +44,12 @@ pub(super) fn routes() -> Router<Arc<Node>> {
 async fn public_view_read(
     State(node): State<Arc<Node>>,
     Path((app, method)): Path<(String, String)>,
-    Query(query): Query<PublicViewQuery>,
+    // Read from the request itself, after the checks that say nothing of the app.
+    _query: Result<Query<PublicViewQuery>, QueryRejection>,
+    req: Request,
 ) -> Result<Response, ApiError> {
-    serve(&node, &app, &method, query).await
+    let head = req.method() == Method::HEAD;
+    serve(&node, &app, &method, req.uri(), &client_of(&req), head).await
 }
 
 fn not_found() -> ApiError {
@@ -99,43 +105,83 @@ async fn require_egress(node: &Node, app: &AppRecord) -> Result<(), ApiError> {
     Ok(())
 }
 
-/// Runs the public view `method` as the anonymous caller and answers its value or its stream.
+/// The address `req` came from, as its bucket's key: an IPv6 client by its /64, which one host
+/// owns whole. Behind a proxy this is the proxy's address, as the node trusts no forwarding header.
+fn client_of(req: &Request) -> String {
+    match req.extensions().get::<ConnectInfo<SocketAddr>>() {
+        Some(ConnectInfo(at)) => match at.ip() {
+            IpAddr::V6(v6) => format!("{:x}", u128::from(v6) >> 64),
+            ip @ IpAddr::V4(_) => ip.to_string(),
+        },
+        None => "unknown".to_owned(),
+    }
+}
+
+/// A token of `client`'s bucket: every request of the route takes one, so a refused one costs little.
+fn client_may_ask(limits: &ExportLimits, client: &str) -> bool {
+    limits.take(
+        &format!("public-client:{client}"),
+        MAX_CLIENT_PUBLIC_READS_PER_MINUTE,
+    )
+}
+
+/// Tokens of the app's and the node's buckets, for a read that reaches a public view.
+fn app_may_run(limits: &ExportLimits, app_id: &str) -> bool {
+    limits.take("public:*", MAX_NODE_PUBLIC_READS_PER_MINUTE)
+        && limits.take(&format!("public:{app_id}"), MAX_PUBLIC_READS_PER_MINUTE)
+}
+
+/// Whether `app` declares `bytes.egress` and its release marks `method` a public view: a
+/// refusal before this says only `404`, so nothing tells an installed app from a missing one.
+async fn marked_view(node: &Node, app_id: &str, method: &str) -> Result<AppRecord, ApiError> {
+    let app = node.app(&node.canonical_app_id(app_id)).await?;
+    app.require_app_component()?;
+    if !node.declares_bytes_egress(&app.app_id, &app.bundle) {
+        return Err(not_found());
+    }
+    let prepared = node.prepared_for(&node.running_bundle(&app)).await?;
+    if !prepared
+        .abi
+        .methods
+        .get(method)
+        .is_some_and(|m| m.public_view)
+    {
+        return Err(not_found());
+    }
+    Ok(app)
+}
+
+/// Runs the public view `method` as the anonymous caller and answers its value or its stream;
+/// with `head`, a stream's headers only. The checks come in the order that says least:
+/// anything short of an app that declares egress, a marked method and the switch on is `404`.
 async fn serve(
     node: &Arc<Node>,
     app_id: &str,
     method: &str,
-    query: PublicViewQuery,
+    uri: &Uri,
+    client: &str,
+    head: bool,
 ) -> Result<Response, ApiError> {
-    let app = node.app(&node.canonical_app_id(app_id)).await?;
-    app.require_app_component()?;
-    let limits = &node.api_limits.exports();
-    if !limits.take("public:*", MAX_NODE_PUBLIC_READS_PER_MINUTE)
-        || !limits.take(
-            &format!("public:{}", app.app_id),
-            MAX_PUBLIC_READS_PER_MINUTE,
-        )
-    {
-        return Err(ApiError::new(
+    let too_many = || {
+        ApiError::new(
             429,
             TOO_MANY_READS,
-            "too many reads of this app's public views; try again in a minute",
-        ));
+            "too many reads of public views; try again in a minute",
+        )
+    };
+    let limits = node.api_limits.exports();
+    if !client_may_ask(limits, client) {
+        return Err(too_many());
     }
-    let (args, min_index) = query.parts()?;
-    if !node.declares_bytes_egress(&app.app_id, &app.bundle) {
-        return Err(not_found());
-    }
-    let marked = node
-        .prepared_for(&node.running_bundle(&app))
-        .await?
-        .abi
-        .methods
-        .get(method)
-        .is_some_and(|m| m.public_view);
-    if !marked {
-        return Err(not_found());
+    not_reserved(method).map_err(|_| not_found())?;
+    let app = marked_view(node, app_id, method)
+        .await
+        .map_err(|_| not_found())?;
+    if !app_may_run(limits, &app.app_id) {
+        return Err(too_many());
     }
     require_egress(node, &app).await?;
+    let (args, min_index) = PublicViewQuery::of(uri).and_then(PublicViewQuery::parts)?;
     let a = node
         .view_streamed(&ViewRequest {
             app_id: app.app_id.clone(),
@@ -156,6 +202,9 @@ async fn serve(
     if a.stream.is_empty() {
         return Ok(Json(a.result).into_response());
     }
+    if head {
+        return view_stream::head(node, &app, &a.stream).await;
+    }
     view_stream::serve(node, &app, &Caller::Public, &a.stream, true).await
 }
 
@@ -167,9 +216,7 @@ fn public_path(path: &str) -> Option<(String, String)> {
     if public != "public" || parts.next().is_some() {
         return None;
     }
-    // An app id or a method name never needs escaping: one that does is not this route's.
-    let plain = |s: &str| !s.is_empty() && !s.contains('%');
-    (plain(app) && plain(method)).then(|| (app.to_owned(), method.to_owned()))
+    (!app.is_empty() && !method.is_empty()).then(|| (app.to_owned(), method.to_owned()))
 }
 
 /// A refusal says no more than its status: whether the app or method exists is not said.
@@ -216,9 +263,12 @@ pub async fn layer(State(node): State<Arc<Node>>, req: Request, next: Next) -> R
     let mut response = match *req.method() {
         Method::GET | Method::HEAD => {
             let head = req.method() == Method::HEAD;
-            let served = match PublicViewQuery::of(req.uri()) {
-                Ok(query) => serve(&node, &app, &method, query).await,
-                Err(e) => Err(e),
+            // An app id or a method name never needs escaping, and the router would decode one
+            // and answer without this layer's headers: an escaped one is refused here.
+            let served = if app.contains('%') || method.contains('%') {
+                Err(not_found())
+            } else {
+                serve(&node, &app, &method, req.uri(), &client_of(&req), head).await
             };
             match served {
                 Ok(mut response) if head => {
@@ -262,12 +312,47 @@ mod tests {
             "/apps/a1/public/x/y",
             "/apps/a1/views/x",
             "/apps/a1/files/ab/public",
-            "/apps/my%20app/public/x",
-            "/apps/a1/public/a%20b",
             "/auth/me",
         ] {
             assert_eq!(public_path(other), None, "{other}");
         }
+    }
+
+    #[test]
+    fn an_escaped_path_is_this_routes_and_the_layer_refuses_it() {
+        for escaped in ["/apps/my%20app/public/x", "/apps/a1/public/public%50arts"] {
+            assert!(public_path(escaped).is_some(), "{escaped}");
+        }
+    }
+
+    #[test]
+    fn one_client_at_its_cap_is_refused_while_another_still_asks() {
+        let limits = ExportLimits::default();
+        let asked = (0..2_000)
+            .filter(|_| client_may_ask(&limits, "10.0.0.1"))
+            .count();
+        assert!(
+            (1_200..=1_201).contains(&asked),
+            "{asked} of 2000 asked within the cap"
+        );
+        assert!(client_may_ask(&limits, "10.0.0.2"));
+    }
+
+    #[test]
+    fn one_client_cannot_drain_the_node_bucket_across_apps() {
+        let limits = ExportLimits::default();
+        let ran = (0..20_000)
+            .filter(|n| {
+                client_may_ask(&limits, "10.0.0.1") && app_may_run(&limits, &format!("a{n}"))
+            })
+            .count();
+        assert!(ran <= 1_201, "{ran}");
+        assert!(
+            (0..1_000).all(|n| {
+                client_may_ask(&limits, &format!("c{n}")) && app_may_run(&limits, &format!("b{n}"))
+            }),
+            "the node's bucket still has its other reads"
+        );
     }
 
     fn parsed(q: &str) -> Result<(Value, u64), String> {

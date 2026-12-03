@@ -29,6 +29,7 @@ pub(crate) const MAX_CONCURRENT_STREAMS: usize = 16; // streams one node serves 
 const MAX_STREAMS_PER_ACCOUNT: usize = 4; // one account's share of them
 const MAX_STREAMS_PER_APP: usize = 8; // one app's share of them
 const MAX_STREAMS_ANONYMOUS: usize = 2; // the share of callers without an account, per app
+const MAX_STREAMS_ANONYMOUS_NODE: usize = 8; // their share of the node's, across every app
 const SEND_IDLE: Duration = Duration::from_secs(30); // a reader that takes nothing this long is dropped
 const SUB_CHUNK: usize = 256 << 10; // the most bytes one chunk of a stream carries
 const DEADLINE_FLOOR: Duration = Duration::from_secs(60); // a stream's time before its size counts
@@ -206,6 +207,7 @@ pub(crate) fn streams() -> EventStreams {
         MAX_STREAMS_PER_ACCOUNT,
         MAX_STREAMS_PER_APP,
         MAX_STREAMS_ANONYMOUS,
+        MAX_STREAMS_ANONYMOUS_NODE,
     )
 }
 
@@ -446,17 +448,38 @@ async fn answer(
     if !raw {
         return Ok(([(header::CONTENT_TYPE, STREAM_CONTENT_TYPE)], body).into_response());
     }
-    let content_type = (content_type.as_deref())
+    Ok(raw_response(content_type.as_deref(), size, body))
+}
+
+/// A public stream's answer: the first file's content type and the length of the bytes.
+fn raw_response(content_type: Option<&str>, size: u64, body: Body) -> Response {
+    let content_type = content_type
         .and_then(|t| HeaderValue::from_str(t).ok())
         .unwrap_or_else(|| HeaderValue::from_static("application/octet-stream"));
-    Ok((
+    (
         [
             (header::CONTENT_TYPE, content_type),
             (header::CONTENT_LENGTH, HeaderValue::from(size)),
         ],
         body,
     )
-        .into_response())
+        .into_response()
+}
+
+/// The headers [`serve`] with `raw` would send for `parts`, from their plan alone: no slot, no
+/// egress row and no segment is read, so a `HEAD` costs the log nothing.
+pub(crate) async fn head(
+    node: &Arc<Node>,
+    app: &AppRecord,
+    parts: &[Part],
+) -> Result<Response, ApiError> {
+    require_caught_up(node.org_fresh(&app.org).await)?;
+    let (record, _, content_type) = plan(node, app, parts).await?;
+    Ok(raw_response(
+        content_type.as_deref(),
+        record.size,
+        Body::empty(),
+    ))
 }
 
 #[cfg(test)]

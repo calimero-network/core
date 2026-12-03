@@ -182,7 +182,9 @@ pub async fn run(config: Config) -> eyre::Result<Running> {
     crate::metrics::mark_started();
     let stop = shutdown.clone();
     let server = tokio::spawn(async move {
-        let svc = axum::ServiceExt::<axum::extract::Request>::into_make_service(app);
+        let svc = axum::ServiceExt::<axum::extract::Request>::into_make_service_with_connect_info::<
+            std::net::SocketAddr,
+        >(app);
         if let Err(e) = axum::serve(listener, svc)
             .with_graceful_shutdown(async move { stop.cancelled().await })
             .await

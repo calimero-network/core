@@ -190,7 +190,7 @@ All paths are under `src/`. Each file's `//!` says what it owns; this is the ind
   `node/component/{files,uploads,compute}.rs`, `node/component/compute/` (driving compute
   and pipeline runs), `compile.rs`.
   A view that answers `bytes.answer-stream` is served by `api/view_stream.rs` (a record, the segments, a trailer;
-  at most `MAX_CONCURRENT_STREAMS` at once, a share each for an account, an app and callers without an account, sent in 256 KiB chunks, a stalled or too slow reader dropped); `Node::view` refuses such an answer, `Node::view_streamed` passes it on.
+  at most `MAX_CONCURRENT_STREAMS` at once, a share each for an account, an app and callers without an account (per app and on the whole node), sent in 256 KiB chunks, a stalled or too slow reader dropped); `Node::view` refuses such an answer, `Node::view_streamed` passes it on.
   `api/public_views.rs` serves a view marked `public_view` to anyone at `GET /apps/{app}/public/{method}`, in the clear (a middleware outside the sealed channel and CORS) and over the sealed route: the anonymous caller runs it through `ViewRequest::public_view` once the release declares `bytes.egress` and the owner has it on, a stream goes out as its bytes alone (`view_stream::serve` with `raw`) and is logged as `public`.
 - **HTTP API**: `api.rs` (router, `principal`, `gate`, shared helpers), `api/<area>.rs` (one per
   area, each with its `routes()`), `api/openapi.rs` (`docs/public/openapi.json`),

@@ -288,6 +288,16 @@ impl Files {
         Ok(text)
     }
 
+    /// Never returns: the node's fuel or wall-clock budget stops it, as for any view.
+    #[app::view]
+    #[app::public_view]
+    pub fn public_spin(&self) -> app::Result<()> {
+        let mut n: u64 = 0;
+        loop {
+            n = std::hint::black_box(n.wrapping_add(1));
+        }
+    }
+
     /// A view a public link's visitor may call, which is not a public view.
     #[app::view]
     #[app::public]

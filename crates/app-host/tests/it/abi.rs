@@ -422,3 +422,24 @@ fn only_a_view_is_public() {
     .unwrap_err();
     assert!(err.to_string().contains("`confirm`"), "{err}");
 }
+
+/// A name starting with `__` belongs to the node (`__secrets`, `__run`): no release declares one,
+/// public or not.
+#[test]
+fn an_abi_declaring_a_node_reserved_name_is_refused() {
+    for name in ["__secrets", "__run", "__pipeline_run", "__anything"] {
+        for method in [
+            json!({ "kind": "view" }),
+            json!({ "kind": "view", "publicView": true }),
+            json!({ "kind": "call" }),
+        ] {
+            let abi = json!({ "abiVersion": 1, "methods": { name: method } });
+            assert!(
+                matches!(Abi::from_json(&abi), Err(PrepareError::BadAbi(_))),
+                "{name}"
+            );
+        }
+    }
+    let plain = json!({ "abiVersion": 1, "methods": { "a__b": { "kind": "view" } } });
+    assert!(Abi::from_json(&plain).is_ok());
+}
