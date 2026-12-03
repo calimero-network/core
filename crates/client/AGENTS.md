@@ -211,7 +211,7 @@ generate theirs, and checked in under `src/generated/` (never edited by hand):
   `String`. The answer is the route's type; a refusal is `Error`.
 - From the extensions: `x-calimero-step-up` adds `passkey: Option<&mut dyn
   Passkey>` (`None` sends as is and returns the `412`; `confirm` is never an
-  argument), `x-calimero-operator` adds `operator: Option<&OperatorSigner>`
+  argument; a route that answers bytes sends it through `route::bytes_confirmed`), `x-calimero-operator` adds `operator: Option<&OperatorSigner>`
   (`operatorProof` likewise), `x-calimero-retry-safe` resends while
   `Error::is_unavailable` (`retry_unavailable`) unless approving, with the
   `x-calimero-retry-requires` key made when none is given (`new_call_key`), and
