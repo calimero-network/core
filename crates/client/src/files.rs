@@ -560,7 +560,7 @@ mod tests {
     use axum::response::{IntoResponse, Response};
     use axum::routing::any;
     use axum::{Json, Router};
-    use calimero_sealed::file::{file_id, SegmentWriter, SEGMENT_BYTES};
+    use calimero_sealed::file::{file_id, stream_wire, SegmentWriter, SEGMENT_BYTES};
     use calimero_sealed::{intercept, SealedOptions, SealedTransport as Server};
     use serde_json::{json, Value};
     use sha2::{Digest, Sha256};
@@ -1420,42 +1420,6 @@ mod tests {
         assert!(!names_requested_file(&requested, &id, &[]), "no segments");
     }
 
-    /// A streamed answer of the whole of `bytes` as one segment, as a node sends it.
-    fn streamed_answer(bytes: &[u8]) -> Vec<u8> {
-        let piece = calimero_sealed::file::StreamPiece {
-            segment: hex::encode(Sha256::digest(bytes)),
-            segment_len: bytes.len() as u64,
-            offset: 0,
-            len: bytes.len() as u64,
-        };
-        let record = calimero_sealed::file::StreamRecord {
-            size: piece.len,
-            pieces: vec![piece],
-        };
-        let mut wire = record.head().unwrap();
-        wire.extend_from_slice(bytes);
-        wire.extend_from_slice(&Sha256::digest(bytes));
-        wire
-    }
-
-    /// A streamed answer of `bytes[from..to]` of a one-segment file, as a node sends it.
-    fn ranged_answer(bytes: &[u8], from: usize, to: usize) -> Vec<u8> {
-        let piece = calimero_sealed::file::StreamPiece {
-            segment: hex::encode(Sha256::digest(bytes)),
-            segment_len: bytes.len() as u64,
-            offset: from as u64,
-            len: (to - from) as u64,
-        };
-        let record = calimero_sealed::file::StreamRecord {
-            size: piece.len,
-            pieces: vec![piece],
-        };
-        let mut wire = record.head().unwrap();
-        wire.extend_from_slice(&bytes[from..to]);
-        wire.extend_from_slice(&Sha256::digest(&bytes[from..to]));
-        wire
-    }
-
     async fn view_stream(
         mock: &Mock,
         client: &Client,
@@ -1473,7 +1437,12 @@ mod tests {
     async fn a_streamed_view_is_written_checked_and_proven() {
         let (client, mock) = rig().await;
         let bytes = data(5000);
-        let (got, out) = view_stream(&mock, &client, streamed_answer(&bytes)).await;
+        let (got, out) = view_stream(
+            &mock,
+            &client,
+            stream_wire(&[(&bytes, 0, bytes.len() as u64)]),
+        )
+        .await;
         let done = got.unwrap();
         assert_eq!((out, done.size), (bytes.clone(), 5000));
         assert_eq!(done.sha256.as_slice(), Sha256::digest(&bytes).as_slice());
@@ -1483,7 +1452,7 @@ mod tests {
     async fn a_corrupted_segment_and_a_truncated_stream_are_detected_and_nothing_unchecked_is_written(
     ) {
         let (client, mock) = rig().await;
-        let wire = streamed_answer(&data(5000));
+        let wire = stream_wire(&[(&data(5000), 0, 5000)]);
         let mut corrupt = wire.clone();
         let at = wire.len() - 32 - 100;
         corrupt[at] ^= 1;
@@ -1510,7 +1479,7 @@ mod tests {
     async fn a_corrupted_ranged_piece_is_an_error_not_an_ok() {
         let (client, mock) = rig().await;
         let bytes = data(5000);
-        let wire = ranged_answer(&bytes, 100, 200);
+        let wire = stream_wire(&[(&bytes, 100, 100)]);
         let (got, out) = view_stream(&mock, &client, wire.clone()).await;
         assert_eq!((got.unwrap().size, out), (100, bytes[100..200].to_vec()));
         let mut corrupt = wire.clone();
