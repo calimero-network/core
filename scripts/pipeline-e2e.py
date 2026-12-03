@@ -79,8 +79,9 @@ class Meroctl:
         return json.loads(out.stdout) if out.stdout.strip() else None
 
 
-def build_package(wd, key, version):
-    """The fixture's compute component and pipeline, packed and signed; the package file."""
+def build_package(wd, key, version, package="com.calimero.pipeline-e2e", pipelines=()):
+    """The fixture's compute component and pipelines (`fanout`, `wide` and any more `pipelines` files),
+    packed and signed as `package`; the package file."""
     meroctl = str(BIN / "meroctl")
     if key is None:
         key = wd / "publisher.key"
@@ -92,7 +93,8 @@ def build_package(wd, key, version):
     subprocess.run([meroctl, "app", "pack", "--compute", str(wasm),
                     "--pipeline", str(FIXTURE / "pipelines" / "fanout.yaml"),
                     "--pipeline", str(FIXTURE / "pipelines" / "wide.yaml"),
-                    "--key", str(key), "--package", "com.calimero.pipeline-e2e", "--app-version", version,
+                    *[a for f in pipelines for a in ("--pipeline", str(f))],
+                    "--key", str(key), "--package", package, "--app-version", version,
                     "--out", str(mpk)], cwd=ROOT, check=True, capture_output=True)
     return mpk
 
