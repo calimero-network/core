@@ -932,10 +932,19 @@ class Apps(Group):
         """
         return self._run(_BYTES_EGRESS_SET, (app,), {}, {"on": on}, confirm=confirm)
 
-    def call(self, *, app, method, args=UNSET, idempotency_key=UNSET, confirm=None):
+    def call(
+        self,
+        *,
+        app,
+        method,
+        args=UNSET,
+        idempotency_key=UNSET,
+        max_usage=UNSET,
+        confirm=None,
+    ):
         """Call a method (`POST /apps/{app}/intents`, `intents`).
 
-        A logged call: the result, the events of the call the caller receives, and the answering node's receipt. A `confirm` method answers `412` first. An app error is `422 APP_ERROR` with `details { index, code, fields }`; a trap `422 TRAP`. `args`, `result` and each event's `data` are the app's own JSON, free-form here: the app's ABI (`GET /apps/{app}/abi`, or its OpenAPI document) types them. An `idempotencyKey` starting `node:apikey:` is the node's own (an API key's follow-ups): `400 RESERVED_IDEMPOTENCY_KEY`.
+        A logged call: the result, the events of the call the caller receives, and the answering node's receipt. A `confirm` method answers `412` first. An app error is `422 APP_ERROR` with `details { index, code, fields }`; a trap `422 TRAP`. `args`, `result` and each event's `data` are the app's own JSON, free-form here: the app's ABI (`GET /apps/{app}/abi`, or its OpenAPI document) types them. An `idempotencyKey` starting `node:apikey:` is the node's own (an API key's follow-ups): `400 RESERVED_IDEMPOTENCY_KEY`. `maxUsage` is the compute the call allows what it starts: a run group it creates, or one an app it calls creates, gets at most this budget (`400 BAD_MAX_USAGE` for a zero figure).
 
         **Who:** whoever the app's grants admit (`anyone`: any signed-in account). **Step-up:** when the method is a `confirm` method of the app's ABI, answers `412 CONFIRM_REQUIRED` first; send the same request again with `confirm`, a passkey assertion over `details.challenge`.
 
@@ -944,6 +953,7 @@ class Apps(Group):
             method: body `method`
             args: body `args`
             idempotency_key: body `idempotencyKey`
+            max_usage: body `maxUsage`
             confirm: a passkey for the step-up, a ready `confirm`, or False
 
         Returns: IntentResult
@@ -952,7 +962,12 @@ class Apps(Group):
             _INTENTS,
             (app,),
             {},
-            {"method": method, "args": args, "idempotencyKey": idempotency_key},
+            {
+                "method": method,
+                "args": args,
+                "idempotencyKey": idempotency_key,
+                "maxUsage": max_usage,
+            },
             confirm=confirm,
         )
 
@@ -1288,6 +1303,7 @@ class Apps(Group):
         idempotency_key=UNSET,
         consistency=UNSET,
         min_index=UNSET,
+        max_usage=UNSET,
         confirm=None,
     ):
         """Call a method by its path (`POST /apps/{app}/methods/{method}`, `app_method`).
@@ -1303,6 +1319,7 @@ class Apps(Group):
             idempotency_key: body `idempotencyKey`
             consistency: body `consistency`
             min_index: body `minIndex`
+            max_usage: body `maxUsage`
             confirm: a passkey for the step-up, a ready `confirm`, or False
 
         Returns: MethodResult
@@ -1319,6 +1336,7 @@ class Apps(Group):
                 "idempotencyKey": idempotency_key,
                 "consistency": consistency,
                 "minIndex": min_index,
+                "maxUsage": max_usage,
             },
             confirm=confirm,
         )
