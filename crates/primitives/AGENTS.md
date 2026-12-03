@@ -32,9 +32,9 @@ target depends on the crate):
 | --- | --- | --- |
 | `outbound` | `OutboundMethod`, `OutboundRequest`, `OutboundResponse`, the `MAX_*`/`TIMEOUT_MS`/`SECRET_*` limits, `OutboundRefusal::{NotApproved, AwaitingApproval}`, `OutboundSelection` | `calimero-outbound` (the gate), `calimero-node` (`NodeHttp` encodes a component's request; `OutboundSelection` in `api/approvals.rs`, `api.rs`, `system.rs`, `consent_page.rs`) |
 | `search` | `SearchDoc`, `SearchFieldKind`, `SearchFieldSchema`, `SearchIndexSchema`, `SearchValue`, `SearchMode`, `SearchOrder`, `SearchFilter`, `SearchRequest`, `SearchResponse`, `SearchHit` | `calimero-search` (`index.rs`, its tests), `calimero-node` (`component/search.rs`), `crates/search/bench` |
-| `blobs` | `BlobId` | `calimero-node` (`api.rs`, `api/files.rs`: parse and print a blob id), `calimero-app-downloader` |
-| `application` | `ApplicationId`, `ApplicationSource`, `ApplicationId::for_bundle` | `calimero-app-downloader` (`ApplicationId` in `AppRequest`; `ApplicationSource` only in its unused downloader), `calimero-bundle` tests (`ApplicationId::for_bundle`) |
-| `context` | `ContextId` | `calimero-app-downloader` (`AppRequest::context_id`, always `None` from the node) |
+| `blobs` | `BlobId` | `calimero-node` (`api.rs`, `api/files.rs`: parse and print a blob id) |
+| `application` | `ApplicationId`, `ApplicationSource`, `ApplicationId::for_bundle` | `calimero-bundle` tests (`ApplicationId::for_bundle`) |
+| `context` | `ContextId` | none outside the crate |
 | `utils` | `loggable_url` | `calimero-kms-client`, `calimero-app-downloader` |
 | `hash`, `common` | `Hash`, `DIGEST_SIZE` | inside the crate only, under the id newtypes |
 

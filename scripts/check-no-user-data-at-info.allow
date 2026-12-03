@@ -86,4 +86,3 @@ crates/tee-release/src/fetch.rs | "transient release asset fetch failure, retryi
 crates/tee-release/src/sigstore_verify.rs | "Skipping unsupported Rekor key from Sigstore trust root" | Sigstore's public trust root
 crates/bundle/src/archive.rs | "Failed to read tar archive entries (possible corruption): {}" | TODO(F6): a tar error of a signed bundle being unpacked; io/format only, but the bundle is an app developer's
 crates/bundle/src/archive.rs | "Failed to read tar entry {}: {}" | TODO(F6): as above
-crates/app-downloader/src/downloader.rs | "failed to release a rejected blob" | blob store io error; the blob is named by its hash
