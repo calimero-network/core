@@ -301,6 +301,7 @@ impl Pipelines {
             definition: new.hash.clone(),
             inputs: declared,
             result_method: RESULT_METHOD.to_owned(),
+            pin_from: new.retry_of.clone(),
         };
         let id = host
             .create_group(&policy)
@@ -317,6 +318,7 @@ impl Pipelines {
             .map(|(k, v)| (k.clone(), v.to_string()))
             .collect();
         self.put_params(host, &id, &params);
+        self.put_inputs(host, &id, &new.inputs);
         let head = Head {
             id: id.clone(),
             pipeline: p.name.clone(),

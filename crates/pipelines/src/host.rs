@@ -13,12 +13,7 @@ pub struct Units {
 }
 
 /// A method's caps, or a step's limits lowering them.
-#[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
-pub struct Caps {
-    pub fuel: u64,
-    pub memory_mib: u32,
-    pub wall_secs: u32,
-}
+pub use calimero_pipeline::Caps;
 
 /// The rules a group is created with; the node fixes the principal and readers itself.
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
@@ -31,6 +26,8 @@ pub struct Policy {
     /// The refs the caller passed; runs name them by position (`Input::Declared`).
     pub inputs: Vec<String>,
     pub result_method: String,
+    /// A retry's group: pin the compute and modules that group pinned, not the current release's.
+    pub pin_from: Option<String>,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]

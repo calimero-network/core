@@ -3,9 +3,11 @@
 
 pub mod host;
 mod machine;
+mod ops;
 mod reconcile;
 pub mod rows;
 mod start;
+mod views;
 mod wave;
 
 #[cfg(test)]
@@ -14,8 +16,10 @@ mod mock;
 mod testkit;
 
 pub use machine::FINISHED_PIPELINE_RUNS_KEPT;
+pub use ops::RetryRequest;
 pub use reconcile::MAX_RECONCILE_PER_CALL;
 pub use start::{RunStarted, StartRequest, MAX_ACTIVE_PIPELINE_RUNS, MAX_IDEMPOTENCY_KEY_BYTES};
+pub use views::{DEFAULT_RUNS_PAGE, MAX_RUNS_PAGE};
 pub use wave::{CALLBACK_START_BYTES, DECISION_START_BYTES, MAX_ARGS_BYTES, MAX_RUN_INPUTS};
 
 /// A refusal or failure, with a stable code a client matches on.

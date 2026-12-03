@@ -16,6 +16,8 @@ pub(crate) struct MockRun {
     pub spec: StartSpec,
     pub grant: Units,
     pub ended: bool,
+    /// Flagged by a cancel; it ends through its final, as a node run does.
+    pub cancelled: bool,
 }
 
 #[derive(Clone, Debug)]
@@ -88,6 +90,24 @@ impl MockHost {
         })
     }
 
+    /// Ends every run flagged cancelled, as their finals would.
+    pub fn end_cancelled(&mut self) {
+        let flagged: Vec<(String, (String, u32))> = self
+            .groups
+            .iter()
+            .flat_map(|(id, g)| {
+                g.runs
+                    .iter()
+                    .filter(|(_, r)| r.cancelled && !r.ended)
+                    .map(move |(k, _)| (id.clone(), k.clone()))
+            })
+            .collect();
+        for (group, key) in flagged {
+            let item = self.end_run(&group, &key, ItemState::Cancelled, 0, Units::default());
+            self.outbox.push_back((group, item));
+        }
+    }
+
     /// What a run was started with.
     pub fn spec(&self, group: &str, label: &str, index: u32) -> Option<&StartSpec> {
         let run = self
@@ -157,16 +177,11 @@ impl MockHost {
     }
 
     fn cancel_where(&mut self, group: &str, label: Option<&str>) -> Result<(), Refusal> {
-        let g = self.groups.get(group).ok_or_else(no_group)?;
-        let keys: Vec<_> = g
-            .runs
-            .iter()
-            .filter(|(k, r)| !r.ended && label.is_none_or(|l| k.0 == l))
-            .map(|(k, _)| k.clone())
-            .collect();
-        for key in keys {
-            let item = self.end_run(group, &key, ItemState::Cancelled, 0, Units::default());
-            self.outbox.push_back((group.to_owned(), item));
+        let g = self.groups.get_mut(group).ok_or_else(no_group)?;
+        for (k, r) in &mut g.runs {
+            if !r.ended && label.is_none_or(|l| k.0 == l) {
+                r.cancelled = true;
+            }
         }
         Ok(())
     }
@@ -312,6 +327,7 @@ impl Host for MockHost {
             spec: spec.clone(),
             grant: Units::default(),
             ended: false,
+            cancelled: false,
         };
         if memo {
             run.ended = true;
@@ -531,19 +547,23 @@ mod tests {
     }
 
     #[test]
-    fn cancel_ends_active_runs_and_then_the_group() {
+    fn cancelled_runs_end_through_their_finals_and_then_the_group() {
         let mut h = host();
         let g = group(&mut h, None);
         let _s = h.start(&g, &spec("a", 0)).unwrap();
         let _s = h.start(&g, &spec("b", 0)).unwrap();
         h.cancel_label(&g, "a").unwrap();
+        assert_eq!(h.active(&g).len(), 2);
+        h.end_cancelled();
         assert_eq!(h.active(&g), vec![("b".to_owned(), 0)]);
-        assert_eq!(h.group(&g).unwrap().state, GroupState::Open);
         h.cancel_group(&g).unwrap();
+        assert_eq!(h.group(&g).unwrap().state, GroupState::Cancelling);
+        assert!(h.start(&g, &spec("a", 1)).is_err());
+        h.end_cancelled();
         let ended = h.list(&g, 0, 10);
         assert!(ended.iter().all(|i| i.state == ItemState::Cancelled));
+        assert_eq!((ended.len(), h.outbox.len()), (2, 2));
         assert_eq!(h.group(&g).unwrap().state, GroupState::Ended);
-        assert!(h.start(&g, &spec("a", 1)).is_err());
     }
 
     #[test]

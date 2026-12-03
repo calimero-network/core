@@ -859,7 +859,7 @@ mod tests {
             .extend([Refusal::Other("BAD_SPLICE".into())]);
         let _i = sim.finish(&g, "each", 0, ItemState::Done);
         sim.deliver();
-        assert!(sim.host.active(&g).is_empty());
+        assert!(sim.all_flagged(&g));
         let row = sim.step(&g, "each");
         assert_eq!(
             (row.status, row.reason.as_deref()),

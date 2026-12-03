@@ -53,8 +53,10 @@ impl Sim {
         result
     }
 
-    /// Delivers the oldest queued callback; false when none is queued.
+    /// Delivers the oldest queued callback, after the node ends the runs a cancel flagged; false
+    /// when none is queued.
     pub fn deliver(&mut self) -> bool {
+        self.host.end_cancelled();
         let Some((group, item)) = self.host.outbox.pop_front() else {
             return false;
         };
@@ -77,6 +79,14 @@ impl Sim {
 
     pub fn finish(&mut self, group: &str, label: &str, index: u32, state: ItemState) -> Item {
         self.host.finish(group, label, index, state, 1, USED)
+    }
+
+    /// Whether every run of `group` still going is flagged cancelled.
+    pub fn all_flagged(&self, group: &str) -> bool {
+        self.host.groups[group]
+            .runs
+            .values()
+            .all(|r| r.ended || r.cancelled)
     }
 
     pub fn head(&self, group: &str) -> Head {
