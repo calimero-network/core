@@ -396,7 +396,7 @@ async fn a_stream_past_its_deadline_is_cut_and_its_slots_serve_others() {
     let f = start_with(
         Cluster::start_with(3, |cfg| {
             more_time(cfg);
-            let limits = (Duration::from_secs(2), Duration::from_secs(2));
+            let limits = (Duration::from_secs(1), Duration::from_secs(2));
             calimero_node::testing::view_stream_limits(&cfg.data_dir, limits.0, limits.1);
         })
         .await,
