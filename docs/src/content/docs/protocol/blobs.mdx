@@ -268,7 +268,7 @@ The egress log records streams only.
 A streamed view whose caller is neither the app's owner nor a member of its organization is an egress stream.
 An API key is judged by the account that owns it, and a caller with no account is outside.
 A read from the app's own page counts as leaving: a session opened on the app's frontend, one the cluster serves or a registered origin, is outside whoever signed in, the owner included, because the release's code runs there under that sign-in.
-A member is judged as the file routes judge "owner and organization members only", on the state as of the request, so a removed member is outside at once; a node that cannot catch up to decide that answers `503`.
+A member is judged as the file routes judge "owner and organization members only", on the app's and its organization's own records as of the request, not root's mirror of them, so a removed or demoted member is outside at once; a node that cannot catch up to decide that answers `503`.
 An egress stream is served only while egress is declared and on, and is otherwise `404`.
 Streams to the owner and to members, other than from the app's own page, are never affected by the declaration or the switch, and are not logged.
 The check runs when the stream starts, after the view answered and before any byte is sent.

@@ -215,7 +215,7 @@ pub async fn export_run(
     let app = component_app(&node, &app_id).await?;
     // Reading a run takes `*`, so an API key scoped to files alone gets no run's outputs.
     let p = gate(&node, &headers, &app, "*", false).await?;
-    let handles = |a: &&str| node.sys(|s| may_handle_files(s, &app, Some(a)));
+    let handles = |a: &&str| may_handle_files(&node, &app, Some(a));
     let Some(account) = p.caller.account().filter(handles).map(str::to_owned) else {
         return Err(ApiError::forbidden(
             "only those who handle the app's files export a run's outputs",

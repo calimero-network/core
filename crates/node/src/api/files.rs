@@ -408,7 +408,7 @@ pub(super) async fn files_gate_p(
             "only a component app holds files",
         ));
     }
-    if !node.sys(|s| may_handle_files(s, &app, Some(&account))) {
+    if !may_handle_files(node, &app, Some(&account)) {
         return Err(ApiError::forbidden(
             "only the app's owner and its organization's members use its files",
         ));

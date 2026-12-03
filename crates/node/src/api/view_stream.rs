@@ -399,7 +399,7 @@ async fn answer(
 ) -> Result<Response, ApiError> {
     let slot = slot(node, caller.account(), &app.app_id)?;
     require_caught_up(node.org_fresh(&app.org).await)?;
-    let egress = own_page || !node.sys(|s| may_handle_files(s, app, caller.account()));
+    let egress = own_page || !may_handle_files(node, app, caller.account());
     if egress && !node.declares_bytes_egress(&app.app_id, &app.bundle) {
         return Err(ApiError::not_found("no such stream"));
     }

@@ -2561,20 +2561,17 @@ fn parse_blob_id(id: &str) -> Result<[u8; 32], ApiError> {
 
 /// Whether `account` may upload and list the files of `app`: its owner and the members of its
 /// organization (not guests), even where the app is public; an organization's app's owner only
-/// while a member ([`crate::system::SystemState::owner_acts`]). Judged on the record as `s`
-/// holds it ([`fresh_record`]), not the one in hand.
-fn may_handle_files(
-    s: &crate::system::SystemState,
-    app: &crate::types::AppRecord,
-    account: Option<&str>,
-) -> bool {
-    let Some(app) = fresh_record(s, app) else {
+/// while a member ([`crate::system::SystemState::owner_acts`]). Judged on the app's and the
+/// organization's own records ([`Node::authoritative_app`]), not root's mirror of them.
+fn may_handle_files(node: &Node, app: &crate::types::AppRecord, account: Option<&str>) -> bool {
+    let Some(app) = node.authoritative_app(&app.app_id) else {
         return false;
     };
+    let org = node.org_of(&app.org);
     account.is_some_and(|a| {
-        s.owner_acts_self(app, a)
-            || s.orgs
-                .get(&app.org)
+        node.sys(|s| s.owner_acts(&app, a, org.as_ref()))
+            || org
+                .as_ref()
                 .is_some_and(|o| o.role(a).is_some_and(|r| r >= OrgRole::Member))
     })
 }

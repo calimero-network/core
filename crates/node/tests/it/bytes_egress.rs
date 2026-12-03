@@ -1020,6 +1020,77 @@ async fn a_member_signed_in_on_the_apps_own_page_streams_as_a_non_member() {
     not_found(stream(&w, &page).await, "off again");
 }
 
+pub(crate) async fn set_role(
+    alice: &Client,
+    pk: &mut SoftAuthenticator,
+    org: &str,
+    account: &str,
+    role: &str,
+) {
+    let _ok = alice
+        .orgs()
+        .set_member(org, account, typed(json!(role)), Some(&mut *pk))
+        .await
+        .unwrap();
+}
+
+/// Membership is the organization's own record: a demotion, a removal or a promotion counts
+/// before root's mirror has it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_membership_change_counts_for_streams_before_roots_mirror_has_it() {
+    let mut w = open(false).await;
+    let bob_id = w.bob_id.clone();
+    assert_eq!(stream(&w, &w.bob).await.unwrap(), file_bytes());
+
+    hold_mirrors(&w.c, true);
+    set_role(&w.alice, &mut w.alice_pk, &w.org, &bob_id, "guest").await;
+    not_found(stream(&w, &w.bob).await, "demoted, mirror behind");
+    hold_mirrors(&w.c, false);
+
+    set_role(&w.alice, &mut w.alice_pk, &w.org, &bob_id, "guest").await;
+    hold_mirrors(&w.c, true);
+    set_role(&w.alice, &mut w.alice_pk, &w.org, &bob_id, "member").await;
+    assert_eq!(
+        stream(&w, &w.bob).await.unwrap(),
+        file_bytes(),
+        "promoted, mirror behind"
+    );
+
+    let _gone = w
+        .alice
+        .orgs()
+        .remove_member(&w.org, &bob_id, Some(&mut w.alice_pk))
+        .await
+        .unwrap();
+    not_found(stream(&w, &w.bob).await, "removed, mirror behind");
+    hold_mirrors(&w.c, false);
+}
+
+/// A member of the organization an app left is no member of the app's, whatever root's mirror
+/// still names.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_member_of_the_old_organization_is_outside_a_moved_app_before_the_mirror_lands() {
+    let mut w = open(false).await;
+    let target = s(&w
+        .alice
+        .orgs()
+        .create("Target", None, None)
+        .await
+        .map(wire)
+        .unwrap()["orgId"]);
+    assert_eq!(stream(&w, &w.bob).await.unwrap(), file_bytes());
+    hold_mirrors(&w.c, true);
+    let _moved = w
+        .alice
+        .apps()
+        .app_move(&w.app, &target, Some(false), Some(&mut w.alice_pk))
+        .await
+        .unwrap();
+    not_found(stream(&w, &w.bob).await, "moved, mirror behind");
+    assert_eq!(stream(&w, &w.alice).await.unwrap(), file_bytes(), "owner");
+    hold_mirrors(&w.c, false);
+}
+
 /// `POST /apps/{app}/egress/bytes` with `{ on }` and, if given, a step-up answer.
 #[allow(clippy::result_large_err, reason = "the client's own error type")]
 async fn ask(w: &World, on: bool, confirm: Option<Value>) -> Result<Value, calimero_client::Error> {

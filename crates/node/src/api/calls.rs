@@ -642,7 +642,7 @@ async fn app_run(
         return Err(ApiError::not_found("no such run"));
     }
     let p = gate(&node, &headers, &app, "*", false).await?;
-    let files = node.sys(|s| may_handle_files(s, &app, p.caller.account()));
+    let files = may_handle_files(&node, &app, p.caller.account());
     let answer = node
         .view(&ViewRequest {
             app_id,
@@ -712,7 +712,7 @@ async fn app_runs(
         return Err(ApiError::not_found("no such run"));
     }
     let p = gate(&node, &headers, &app, "*", false).await?;
-    let files = node.sys(|s| may_handle_files(s, &app, p.caller.account()));
+    let files = may_handle_files(&node, &app, p.caller.account());
     let limit = match q.limit {
         None => Value::Null,
         Some(l) => json!(l
