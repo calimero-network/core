@@ -92,8 +92,6 @@ fn caller_may_hold(
     }
 }
 
-const MAX_DELETE_SEGMENTS: usize = 16; // segments one delete request names
-
 /// What [`caller_may_hold`] refuses with.
 const NOT_APPROVED: &str = "the calling node's release is not approved for this app's data";
 
@@ -894,39 +892,6 @@ async fn internal_blob_delete(
     Ok(Json(json!({})))
 }
 
-/// `internal/segment/delete`'s body: segments of an app's call body that no entry recorded.
-#[derive(Deserialize)]
-struct SegmentDeleteBody {
-    app: String,
-    hashes: Vec<String>,
-}
-
-/// Delete segments here at the request of the app's leader, but those a file of an app hosted here
-/// lists or an open session pins.
-async fn internal_segment_delete(
-    State(node): State<Arc<Node>>,
-    headers: HeaderMap,
-    key: Option<Extension<calimero_sealed::PeerKey>>,
-    Json(body): Json<SegmentDeleteBody>,
-) -> ApiResult {
-    let caller = peer(&node, &headers, key).await?;
-    let app = node.app(&body.app).await?;
-    caller_may_hold(&node, &caller, &app)?;
-    if !app.replicas.contains(&caller.node) {
-        return Err(ApiError::forbidden(
-            "only a replica of the app deletes its segments",
-        ));
-    }
-    if body.hashes.is_empty()
-        || body.hashes.len() > MAX_DELETE_SEGMENTS
-        || !body.hashes.iter().all(|h| crate::job_wire::is_hash(h))
-    {
-        return Err(ApiError::bad_request("BAD_REQUEST", "not segment hashes"));
-    }
-    node.delete_unheld_segments(body.hashes.iter().map(String::as_str));
-    Ok(Json(json!({})))
-}
-
 #[derive(Deserialize)]
 struct HeldBody {
     app: String,
@@ -1340,7 +1305,6 @@ pub(super) fn routes() -> Router<Arc<Node>> {
             "/internal/upload-begin-body/{app}/{account}/{size}",
             post(internal_upload_begin_body),
         )
-        .route("/internal/segment/delete", post(internal_segment_delete))
         .route("/internal/blob", post(internal_blob_put))
         .route("/internal/challenge/take", post(internal_challenge_take))
         .route(

@@ -853,20 +853,13 @@ impl Node {
     /// nothing pins. A file is named by its content, so the same segment may belong to another
     /// file of this app or of another.
     pub(crate) fn delete_unheld_segments<'h>(&self, hashes: impl IntoIterator<Item = &'h str>) {
-        let unheld = self.unheld_segments(hashes);
+        let unheld: Vec<&str> = hashes
+            .into_iter()
+            .filter(|hash| !self.segment_pinned(hash) && !self.holds_segment(hash))
+            .collect();
         self.disk().delete_segments(unheld, |hash, e| {
             warn!(segment = %hash, error = %e, "file bytes not deleted");
         });
-    }
-
-    /// The `hashes` that no file of an app hosted here lists and nothing pins.
-    pub(crate) fn unheld_segments<'h>(
-        &self,
-        hashes: impl IntoIterator<Item = &'h str>,
-    ) -> Vec<&'h str> {
-        (hashes.into_iter())
-            .filter(|hash| !self.segment_pinned(hash) && !self.holds_segment(hash))
-            .collect()
     }
 
     /// Whether an upload session or a pending entry holds `hash` out of the sweep.

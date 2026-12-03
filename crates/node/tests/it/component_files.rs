@@ -207,13 +207,6 @@ impl Fixture {
             .collect()
     }
 
-    /// The segments each node stores, whatever file lists them.
-    fn segment_counts(&self) -> Vec<usize> {
-        (0..3)
-            .map(|i| self.node(i).engine.list_segments().unwrap().len())
-            .collect()
-    }
-
     fn leader(&self) -> usize {
         self.c.app_leader(&self.app).unwrap()
     }
@@ -923,7 +916,7 @@ async fn as_node(
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn the_segment_routes_judge_the_caller_and_the_hash_and_delete_only_what_nothing_holds() {
+async fn the_segment_routes_judge_the_caller_and_the_hash_and_offer_no_delete() {
     use calimero_node::files::SEGMENT_BYTES;
     use reqwest::Method;
 
@@ -969,54 +962,27 @@ async fn the_segment_routes_judge_the_caller_and_the_hash_and_delete_only_what_n
         404
     );
 
-    // A peer delete of segments takes only those no file lists and nothing pins, from an approved
-    // replica, and only hashes.
+    // There is no peer delete of a segment: the sweep alone removes them.
     let pending = vec![3u8; 500];
     let pending_hash = sha256_hex(&pending);
     f.node(leader)
         .engine
         .put_segment(&pending_hash, &pending)
         .unwrap();
-    let delete =
-        |hashes: Vec<&str>| serde_json::to_vec(&json!({ "app": f.app, "hashes": hashes })).unwrap();
-    let path = "internal/segment/delete";
-    let body = delete(vec![&pending_hash]);
-    assert_eq!(
-        as_node(&f, 2, leader, Method::POST, path, body.clone()).await,
-        403
-    );
-    assert!(f
-        .node(leader)
-        .engine
-        .get_segment(&pending_hash)
-        .unwrap()
-        .is_some());
-    let bad = delete(vec!["not-a-hash"]);
-    assert_eq!(
-        as_node(&f, approved, leader, Method::POST, path, bad).await,
-        400
-    );
-    let listed = delete(vec![&segment]);
-    assert_eq!(
-        as_node(&f, approved, leader, Method::POST, path, listed).await,
-        200
-    );
-    assert!(f
-        .node(leader)
-        .engine
-        .get_segment(&segment)
-        .unwrap()
-        .is_some());
-    assert_eq!(
-        as_node(&f, approved, leader, Method::POST, path, body).await,
-        200
-    );
-    assert!(f
-        .node(leader)
-        .engine
-        .get_segment(&pending_hash)
-        .unwrap()
-        .is_none());
+    for hash in [&segment, &pending_hash] {
+        let body = serde_json::to_vec(&json!({ "hash": hash })).unwrap();
+        let status = as_node(
+            &f,
+            approved,
+            leader,
+            Method::POST,
+            "internal/segment/delete",
+            body,
+        )
+        .await;
+        assert_eq!(status, 405);
+        assert!(f.node(leader).engine.get_segment(hash).unwrap().is_some());
+    }
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]

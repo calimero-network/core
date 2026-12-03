@@ -117,7 +117,7 @@ async fn a_body_over_sixteen_mib_is_refused() {
 async fn without_a_majority_the_call_is_unavailable_logs_nothing_and_keeps_its_key() {
     let f = start().await;
     let leader = f.leader();
-    let (before, applied) = (f.segment_counts(), f.applied());
+    let (before, applied) = (f.blob_counts(), f.applied());
     for i in (0..3).filter(|i| *i != leader) {
         f.node(i).set_peer_blobs(PeerBlobs::Refuse);
     }
@@ -130,7 +130,8 @@ async fn without_a_majority_the_call_is_unavailable_logs_nothing_and_keeps_its_k
     assert_eq!(f.applied(), applied, "nothing was logged");
     assert_eq!(f.charged().await, 0);
     f.until("the bytes of the refused call are gone", || {
-        f.segment_counts() == before
+        f.sweep_past_grace();
+        f.blob_counts() == before
     })
     .await;
 
@@ -178,17 +179,16 @@ async fn two_concurrent_calls_with_the_same_body_charge_and_record_it_once() {
 async fn a_body_past_the_quota_is_refused_and_logs_nothing() {
     let f = start().await;
     f.set_file_quota(10_000).await;
-    let (before, applied) = (f.segment_counts(), f.applied());
+    let (before, applied) = (f.blob_counts(), f.applied());
     let e = f
         .body_call(1, "putBody", None, stream(20_000, 8))
         .await
         .unwrap_err();
     assert_eq!(code(&e), (429, "QUOTA_EXCEEDED".to_owned()));
-    f.until("the refused body's bytes are deleted on every node", || {
-        f.segment_counts() == before
-    })
-    .await;
-    assert_eq!((f.applied(), f.marks()), (applied, 0));
+    assert_eq!(
+        (f.blob_counts(), f.applied(), f.marks()),
+        (before, applied, 0)
+    );
     assert_eq!(f.charged().await, 0);
 
     let _ok = f
@@ -271,15 +271,16 @@ async fn an_oversize_body_is_refused_before_the_caller_is_judged() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_method_that_fails_leaves_no_charge_and_no_record() {
     let f = start().await;
-    let before = f.segment_counts();
+    let before = f.blob_counts();
     let e = f
         .body_call(1, "failBody", None, stream(40_000, 12))
         .await
         .unwrap_err();
     assert_eq!(code(&e), (422, "APP_ERROR".to_owned()), "{e}");
     assert_eq!((f.charged().await, f.marks()), (0, 0));
-    f.until("the failed call's bytes are deleted on every node", || {
-        f.segment_counts() == before
+    f.until("the failed call's bytes are swept", || {
+        f.sweep_past_grace();
+        f.blob_counts() == before
     })
     .await;
 }
@@ -292,7 +293,7 @@ async fn a_spent_key_answers_only_the_body_it_was_spent_on() {
         .body_call(1, "putBody", Some("k3"), bytes.clone())
         .await
         .unwrap();
-    let (before, applied) = (f.segment_counts(), f.applied());
+    let (before, applied) = (f.blob_counts(), f.applied());
     let again = f.body_call(2, "putBody", Some("k3"), bytes).await.unwrap();
     assert_eq!((first.index, &first.result), (again.index, &again.result));
 
@@ -311,7 +312,7 @@ async fn a_spent_key_answers_only_the_body_it_was_spent_on() {
         .await
         .unwrap_err();
     assert!(none.to_string().contains("KEY_BODY_MISMATCH"), "{none}");
-    assert_eq!(f.segment_counts(), before, "the second body was not stored");
+    assert_eq!(f.blob_counts(), before, "the second body was not stored");
     assert_eq!(f.applied(), applied);
     assert_eq!(f.charged().await, 20_000);
 
@@ -617,12 +618,10 @@ fn body_call_of(
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn a_call_the_leader_refuses_deletes_its_body_on_every_node() {
+async fn a_call_the_leader_refuses_leaves_no_charge_and_no_record() {
     let f = start().await;
     let follower = (f.leader() + 1) % 3;
-    let before = f.segment_counts();
     let (mark, hold, account) = stored(&f, follower, stream(30_000, 70)).await;
-    assert_ne!(f.segment_counts(), before);
     let e = f
         .node(follower)
         .call_component(&body_call_of(&f, "putFile", None, (mark, account)))
@@ -630,14 +629,11 @@ async fn a_call_the_leader_refuses_deletes_its_body_on_every_node() {
         .unwrap_err();
     assert_eq!(e.code, "NO_BODY_EXPECTED", "{e}");
     drop(hold);
-    f.until("the refused body is deleted on every node", || {
-        f.segment_counts() == before
-    })
-    .await;
+    assert_eq!((f.charged().await, f.marks()), (0, 0));
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn a_replayed_key_deletes_the_body_it_came_with_and_keeps_the_first() {
+async fn a_replayed_key_charges_and_records_nothing_for_the_body_it_came_with() {
     let f = start().await;
     let first = f
         .body_call(1, "putBody", Some("kr"), stream(20_000, 71))
@@ -646,7 +642,6 @@ async fn a_replayed_key_deletes_the_body_it_came_with_and_keeps_the_first() {
     let id = first.result.as_str().unwrap().to_owned();
     f.until("one file, marked on three replicas", || f.marks() == 3)
         .await;
-    let before = f.segment_counts();
     let (mark, hold, account) = stored(&f, 1, stream(25_000, 72)).await;
     let other = f
         .node(1)
@@ -655,10 +650,7 @@ async fn a_replayed_key_deletes_the_body_it_came_with_and_keeps_the_first() {
         .unwrap_err();
     assert_eq!(other.code, "KEY_BODY_MISMATCH", "{other}");
     drop(hold);
-    f.until("the refused body is deleted on every node", || {
-        f.segment_counts() == before
-    })
-    .await;
+    assert_eq!((f.charged().await, f.marks()), (20_000, 3));
 
     let (mark, hold, account) = stored(&f, 1, stream(20_000, 71)).await;
     let same = f
@@ -673,11 +665,11 @@ async fn a_replayed_key_deletes_the_body_it_came_with_and_keeps_the_first() {
     })
     .await;
     assert_eq!(f.holders(&id).len(), 3, "the recorded body stays");
-    assert_eq!(f.segment_counts(), before);
+    assert_eq!((f.charged().await, f.marks()), (20_000, 3));
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn the_hold_of_one_identical_body_never_deletes_another_that_is_in_flight() {
+async fn the_hold_of_one_identical_body_never_ends_another_that_is_in_flight() {
     let f = start().await;
     let leader = f.leader();
     let bytes = stream(30_000, 73);
@@ -776,15 +768,13 @@ async fn a_body_stays_counted_until_its_call_is_over_and_a_dropped_request_gives
     let f = start().await;
     let leader = f.leader();
     let node = f.node(leader);
-    let before = (node.pending_file_bytes_left(), f.segment_counts());
+    let before = node.pending_file_bytes_left();
     let (_mark, hold, _) = stored(&f, leader, stream(10_000, 120)).await;
     assert_eq!(node.open_uploads(), 1, "counted after the bytes are sealed");
-    assert!(node.pending_file_bytes_left() < before.0);
+    assert!(node.pending_file_bytes_left() < before);
     drop(hold);
-    f.until("the budget and the bytes come back", || {
-        node.open_uploads() == 0
-            && node.pending_file_bytes_left() == before.0
-            && f.segment_counts() == before.1
+    f.until("the slot and the budget come back", || {
+        node.open_uploads() == 0 && node.pending_file_bytes_left() == before
     })
     .await;
 
@@ -802,14 +792,9 @@ async fn a_body_stays_counted_until_its_call_is_over_and_a_dropped_request_gives
     )
     .await;
     assert!(dropped.is_err(), "the store was still waiting");
-    f.until(
-        "the dropped request's slot, budget and bytes come back",
-        || {
-            node.open_uploads() == 0
-                && node.pending_file_bytes_left() == before.0
-                && f.segment_counts() == before.1
-        },
-    )
+    f.until("the dropped request's slot and budget come back", || {
+        node.open_uploads() == 0 && node.pending_file_bytes_left() == before
+    })
     .await;
 }
 
@@ -835,4 +820,106 @@ async fn a_node_that_hosts_no_replica_forwards_a_body_the_leader_records() {
         f.marks() == 3
     })
     .await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_body_hold_dropped_outside_a_runtime_does_not_panic() {
+    let f = start().await;
+    let (_mark, hold, _) = stored(&f, f.leader(), stream(10_000, 140)).await;
+    std::thread::spawn(move || drop(hold)).join().unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn the_leader_checks_a_forwarded_marks_size_hash_and_uploader_against_the_body() {
+    let f = start().await;
+    let follower = (f.leader() + 1) % 3;
+    let (mark, _hold, account) = stored(&f, follower, stream(30_000, 141)).await;
+    let size = FileMark {
+        size: mark.size + 1,
+        ..mark.clone()
+    };
+    let hash = FileMark {
+        sha256: calimero_log::Bytes(vec![9; 32]),
+        ..mark.clone()
+    };
+    let wrong = |mark: FileMark, uploader: &str| CallRequest {
+        body: Some(CallBody {
+            mark,
+            uploader: uploader.to_owned(),
+        }),
+        ..CallRequest::new(
+            f.app.clone(),
+            "putBody".to_owned(),
+            json!({}),
+            Caller::Account {
+                account: account.clone(),
+            },
+        )
+    };
+    for (what, req) in [
+        ("size", wrong(size, &account)),
+        ("hash", wrong(hash, &account)),
+        ("uploader", wrong(mark.clone(), "someone-else")),
+    ] {
+        let e = f.node(follower).call_component(&req).await.unwrap_err();
+        assert_eq!(e.code, "BAD_BODY", "{what}: {e}");
+    }
+    assert_eq!((f.charged().await, f.marks()), (0, 0));
+}
+
+const MAX_BODY: usize = 16 << 20;
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_account_whose_bodies_no_call_kept_reach_the_budget_is_refused_until_the_window_passes()
+{
+    let f = start().await;
+    let (leader, account) = (f.leader(), f.account().await);
+    let node = f.node(leader);
+    let unused = || node.unused_body_bytes(&f.app, &account);
+
+    let _kept = f
+        .body_call(1, "putBody", None, stream(20_000, 150))
+        .await
+        .unwrap();
+    f.until("no session is left", || node.open_uploads() == 0)
+        .await;
+    assert_eq!(unused(), 0, "a recorded body does not count");
+
+    for round in 0..16u64 {
+        let e = f
+            .body_call(1, "failBody", None, stream(MAX_BODY, 200 + round))
+            .await
+            .unwrap_err();
+        assert_eq!(code(&e), (422, "APP_ERROR".to_owned()), "{e}");
+        let counted = (round + 1) * MAX_BODY as u64;
+        f.until("the failed body is counted", || unused() == counted)
+            .await;
+    }
+
+    let (before, applied, charged) = (f.blob_counts(), f.applied(), f.charged().await);
+    let e = f
+        .body_call(1, "putBody", None, stream(20_000, 151))
+        .await
+        .unwrap_err();
+    assert_eq!(code(&e), (429, "TOO_MANY_UNUSED_BODIES".to_owned()), "{e}");
+    assert_eq!(
+        (f.blob_counts(), f.applied(), f.charged().await),
+        (before, applied, charged),
+        "nothing was stored"
+    );
+
+    let app = node.sys(|s| s.apps[&f.app].clone());
+    let body = axum::body::Bytes::from(stream(10_000, 152));
+    let _other = node
+        .store_body(&app, body, "another-account")
+        .await
+        .unwrap();
+
+    let window = SEGMENT_GRACE.as_millis() as i64;
+    node.app_clock().advance(window + 1_000);
+    assert_eq!(unused(), 0);
+    let _again = f
+        .body_call(1, "putBody", None, stream(20_000, 151))
+        .await
+        .unwrap();
 }

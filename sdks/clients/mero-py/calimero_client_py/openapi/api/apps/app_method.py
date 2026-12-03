@@ -139,7 +139,8 @@ def sync_detailed(
     `Idempotency-Key`. A body no majority took is `503 BYTES_UNAVAILABLE` with `Retry-After`: nothing is
     logged and the key is not spent. A key already spent answers only the body it was spent on: another
     body, or none, is `409 KEY_BODY_MISMATCH`. A body the method does not store is collected as an
-    unreferenced file is.
+    unreferenced file is, and an account whose bodies no call kept came to 256 MiB in the last day, per
+    app, is refused another: `429 TOO_MANY_UNUSED_BODIES`.
 
     **Who:** whoever the app's grants admit (`anyone`: any signed-in account). **Step-up:** when the
     method is a `confirm` method of the app's ABI, answers `412 CONFIRM_REQUIRED` first; send the same
@@ -193,7 +194,8 @@ def sync(
     `Idempotency-Key`. A body no majority took is `503 BYTES_UNAVAILABLE` with `Retry-After`: nothing is
     logged and the key is not spent. A key already spent answers only the body it was spent on: another
     body, or none, is `409 KEY_BODY_MISMATCH`. A body the method does not store is collected as an
-    unreferenced file is.
+    unreferenced file is, and an account whose bodies no call kept came to 256 MiB in the last day, per
+    app, is refused another: `429 TOO_MANY_UNUSED_BODIES`.
 
     **Who:** whoever the app's grants admit (`anyone`: any signed-in account). **Step-up:** when the
     method is a `confirm` method of the app's ABI, answers `412 CONFIRM_REQUIRED` first; send the same
@@ -242,7 +244,8 @@ async def asyncio_detailed(
     `Idempotency-Key`. A body no majority took is `503 BYTES_UNAVAILABLE` with `Retry-After`: nothing is
     logged and the key is not spent. A key already spent answers only the body it was spent on: another
     body, or none, is `409 KEY_BODY_MISMATCH`. A body the method does not store is collected as an
-    unreferenced file is.
+    unreferenced file is, and an account whose bodies no call kept came to 256 MiB in the last day, per
+    app, is refused another: `429 TOO_MANY_UNUSED_BODIES`.
 
     **Who:** whoever the app's grants admit (`anyone`: any signed-in account). **Step-up:** when the
     method is a `confirm` method of the app's ABI, answers `412 CONFIRM_REQUIRED` first; send the same
@@ -294,7 +297,8 @@ async def asyncio(
     `Idempotency-Key`. A body no majority took is `503 BYTES_UNAVAILABLE` with `Retry-After`: nothing is
     logged and the key is not spent. A key already spent answers only the body it was spent on: another
     body, or none, is `409 KEY_BODY_MISMATCH`. A body the method does not store is collected as an
-    unreferenced file is.
+    unreferenced file is, and an account whose bodies no call kept came to 256 MiB in the last day, per
+    app, is refused another: `429 TOO_MANY_UNUSED_BODIES`.
 
     **Who:** whoever the app's grants admit (`anyone`: any signed-in account). **Step-up:** when the
     method is a `confirm` method of the app's ABI, answers `412 CONFIRM_REQUIRED` first; send the same
