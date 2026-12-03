@@ -14,7 +14,7 @@ use futures_util::{stream, StreamExt};
 use ring::digest::{Context, SHA256};
 use tokio::sync::mpsc;
 use tokio_stream::wrappers::ReceiverStream;
-use tracing::warn;
+use tracing::{debug, warn};
 
 use super::parse_blob_id;
 use crate::error::ApiError;
@@ -149,7 +149,8 @@ async fn next(mut s: Sending) -> Option<(Result<Bytes, io::Error>, Sending)> {
             Some((Ok(chunk), s))
         }
         Err(why) => {
-            warn!(segment = %piece.segment, "{why}; the stream ends cut short");
+            warn!(segment = %piece.segment, "a segment could not be read; the stream ends cut short");
+            debug!(segment = %piece.segment, "{why}");
             s.done = true;
             Some((Err(io::Error::other(why)), s))
         }
