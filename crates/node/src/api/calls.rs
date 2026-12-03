@@ -15,6 +15,9 @@ use axum::extract::FromRequest;
 
 use crate::component::budget::Units;
 
+const MAX_STATED_FUEL: u64 = 1_000_000_000_000_000_000; // a call's maxUsage fuel, 20,000 runs at 10^12 and more
+const MAX_STATED_WALL_MS: u64 = 100_000_000_000; // a call's maxUsage wall time, about three years
+
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub(super) struct IntentBody {
@@ -26,7 +29,7 @@ pub(super) struct IntentBody {
     #[serde(default)]
     confirm: Option<ConfirmBody>,
     #[serde(default)]
-    max_usage: Option<Units>,
+    max_usage: Option<Value>,
     #[serde(skip)]
     body: Option<Body>,
     /// The body's `Content-Type`, when it is one a file may carry.
@@ -183,7 +186,7 @@ async fn component_intents(
         None
     };
     let unconfirmed = consent_value.is_none();
-    let max_usage = stated_budget(body.max_usage)?;
+    let max_usage = stated_budget(body.max_usage.as_ref())?;
     let (method_name, args) = (body.method.clone(), body.args.clone());
     let (call_body, _hold) = match body.body.take() {
         Some(bytes) => {
@@ -577,7 +580,7 @@ pub(super) struct MethodBody {
     #[serde(default)]
     pub(super) args: Value,
     #[serde(default)]
-    pub(super) max_usage: Option<Units>,
+    pub(super) max_usage: Option<Value>,
     #[serde(default)]
     pub(super) idempotency_key: Option<String>,
     #[serde(default)]
@@ -837,7 +840,11 @@ pub(super) struct RunLogs {
 }
 
 /// The compute budget a call states: both figures above zero.
-fn stated_budget(max_usage: Option<Units>) -> Result<Option<Units>, ApiError> {
+fn stated_budget(max_usage: Option<&Value>) -> Result<Option<Units>, ApiError> {
+    let max_usage: Option<Units> = max_usage
+        .map(|v| serde_json::from_value(v.clone()))
+        .transpose()
+        .map_err(|_| ApiError::bad_request("BAD_MAX_USAGE", "bad maxUsage"))?;
     if max_usage.is_some_and(|u| u.fuel == 0 || u.wall_ms == 0) {
         return Err(ApiError::bad_request(
             "BAD_MAX_USAGE",
@@ -852,29 +859,46 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_call_states_its_compute_budget_and_a_zero_figure_is_refused() {
+    fn a_call_states_its_compute_budget_in_decimal_strings_and_any_bad_figure_is_refused() {
         let body: MethodBody =
-            serde_json::from_value(json!({ "maxUsage": { "fuel": 5, "wallMs": 2000 } })).unwrap();
+            serde_json::from_value(json!({ "maxUsage": { "fuel": "5", "wallMs": "2000" } }))
+                .unwrap();
         let stated = Units {
             fuel: 5,
             wall_ms: 2000,
         };
-        assert_eq!(stated_budget(body.max_usage).unwrap(), Some(stated));
+        assert_eq!(
+            stated_budget(body.max_usage.as_ref()).unwrap(),
+            Some(stated)
+        );
         let body: IntentBody = serde_json::from_value(
-            json!({ "method": "m", "maxUsage": { "fuel": 5, "wallMs": 2000 } }),
+            json!({ "method": "m", "maxUsage": { "fuel": "5", "wallMs": "2000" } }),
         )
         .unwrap();
-        assert_eq!(body.max_usage, Some(stated));
+        assert_eq!(
+            stated_budget(body.max_usage.as_ref()).unwrap(),
+            Some(stated)
+        );
         assert_eq!(stated_budget(None).unwrap(), None);
-        for zero in [
-            Units { fuel: 0, ..stated },
-            Units {
-                wall_ms: 0,
-                ..stated
-            },
+        let over = (MAX_STATED_FUEL + 1).to_string();
+        for bad in [
+            json!({ "fuel": "0", "wallMs": "1" }),
+            json!({ "fuel": "1", "wallMs": "0" }),
+            json!({ "fuel": "-1", "wallMs": "1" }),
+            json!({ "fuel": "1.5", "wallMs": "1" }),
+            json!({ "fuel": "+1", "wallMs": "1" }),
+            json!({ "fuel": " 1", "wallMs": "1" }),
+            json!({ "fuel": 5, "wallMs": "1" }),
+            json!({ "fuel": over, "wallMs": "1" }),
+            json!({ "fuel": "1", "wallMs": (MAX_STATED_WALL_MS + 1).to_string() }),
+            json!({ "fuel": "99999999999999999999999", "wallMs": "1" }),
+            json!({ "fuel": "1" }),
+            json!({ "fuel": "1", "wallMs": "1", "cpu": "1" }),
+            json!("1,1"),
+            json!(null),
         ] {
-            let e = stated_budget(Some(zero)).unwrap_err();
-            assert_eq!((e.status, e.code.as_str()), (400, "BAD_MAX_USAGE"));
+            let e = stated_budget(Some(&bad)).unwrap_err();
+            assert_eq!((e.status, e.code.as_str()), (400, "BAD_MAX_USAGE"), "{bad}");
         }
     }
 }

@@ -61,6 +61,10 @@ mod backend {
     pub fn cancel(_run: &str) -> Result<(), String> {
         core::arch::wasm32::unreachable()
     }
+
+    pub fn create_group(_max_usage: Option<(u64, u64)>) -> Result<String, String> {
+        core::arch::wasm32::unreachable()
+    }
 }
 
 #[cfg(all(target_arch = "wasm32", not(calimero_compute)))]
@@ -84,6 +88,12 @@ mod backend {
     pub fn cancel(run: &str) -> Result<(), String> {
         runs::cancel(run)
     }
+
+    pub fn create_group(max_usage: Option<(u64, u64)>) -> Result<String, String> {
+        use crate::bindings::calimero::app::rungroups;
+        let max_usage = max_usage.map(|(fuel, wall_ms)| rungroups::Units { fuel, wall_ms });
+        rungroups::create(rungroups::Policy { max_usage })
+    }
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -104,6 +114,10 @@ mod backend {
 
     pub fn cancel(_run: &str) -> Result<(), String> {
         Err("compute runs need a node".to_owned())
+    }
+
+    pub fn create_group(_max_usage: Option<(u64, u64)>) -> Result<String, String> {
+        Err("run groups need a node".to_owned())
     }
 }
 
@@ -137,6 +151,12 @@ pub fn start<A: Serialize + ?Sized>(method: &str, args: &A, inputs: &[BlobRef]) 
     backend::start(method, &args, &inputs)
         .map(RunId)
         .map_err(fail)
+}
+
+/// Creates a run group under the budget the call's caller stated, lowered to `max_usage` (fuel,
+/// wall milliseconds) when given; answers its id, or the node's refusal code.
+pub fn create_group(max_usage: Option<(u64, u64)>) -> std::result::Result<String, String> {
+    backend::create_group(max_usage)
 }
 
 /// Asks for an active run to end: its result method then receives a cancelled outcome.

@@ -165,7 +165,7 @@ fn no_group_is_created_without_a_budget_its_caller_stated() {
 }
 
 #[test]
-fn a_calls_xcalls_carry_the_budget_its_caller_stated() {
+fn a_calls_xcalls_do_not_carry_the_budget_its_caller_stated() {
     let mut w = World::new();
     let send = || crate::component::xcall::XcallOut {
         app: "b".into(),
@@ -186,10 +186,10 @@ fn a_calls_xcalls_carry_the_budget_its_caller_stated() {
         let a = w.push(&ComponentCmd::Call(c));
         assert!(!a.conflict, "{a:?}");
     }
-    let sent: Vec<Option<Units>> = (0..2)
-        .map(|seq| w.r.machine.outgoing(seq).unwrap().max_usage)
-        .collect();
-    assert_eq!(sent, [Some(BUDGET), None]);
+    for seq in 0..2 {
+        let row = serde_json::to_value(w.r.machine.outgoing(seq).unwrap()).unwrap();
+        assert!(row.get("maxUsage").is_none(), "{row}");
+    }
 }
 
 #[test]
@@ -239,16 +239,73 @@ fn a_known_group_id_is_not_created_again() {
 }
 
 #[test]
-fn open_groups_stop_at_their_limit_at_apply() {
+fn a_call_creates_at_most_one_group_at_apply() {
     let mut w = World::new();
-    let changes = (0..=calimero_app_host::MAX_OPEN_GROUPS)
-        .map(|i| create(&format!("g{i}"), None))
-        .collect();
-    call_with(&mut w, person(), None, changes);
-    let open = &w.r.machine.state.component.head.open_groups;
-    assert_eq!(open.len(), calimero_app_host::MAX_OPEN_GROUPS);
-    let last = format!("g{}", calimero_app_host::MAX_OPEN_GROUPS);
-    assert!(w.r.machine.run_group(&last).is_none());
+    call_with(
+        &mut w,
+        person(),
+        None,
+        vec![create("ga", None), create("gb", None)],
+    );
+    assert!(w.r.machine.run_group("ga").is_some());
+    assert!(w.r.machine.run_group("gb").is_none());
+}
+
+fn account(n: usize) -> Caller {
+    Caller::Account {
+        account: format!("a{n}"),
+    }
+}
+
+#[test]
+fn a_creator_opens_at_most_its_own_limit_at_apply_and_the_app_at_most_its_bound() {
+    let mut w = World::new();
+    let per = calimero_app_host::MAX_OPEN_GROUPS_PER_CREATOR;
+    for i in 0..=per {
+        call_with(
+            &mut w,
+            person(),
+            None,
+            vec![create(&format!("gp{i}"), None)],
+        );
+    }
+    assert!(w.r.machine.run_group(&format!("gp{}", per - 1)).is_some());
+    assert!(
+        w.r.machine.run_group(&format!("gp{per}")).is_none(),
+        "past the creator's limit"
+    );
+    call_with(&mut w, account(0), None, vec![create("gother", None)]);
+    assert!(
+        w.r.machine.run_group("gother").is_some(),
+        "another creator's limit is its own"
+    );
+
+    let mut w = World::new();
+    let all = calimero_app_host::MAX_OPEN_GROUPS;
+    for n in 0..all {
+        call_with(
+            &mut w,
+            account(n / per),
+            None,
+            vec![create(&format!("g{n}"), None)],
+        );
+    }
+    assert_eq!(w.r.machine.state.component.head.open_groups.len(), all);
+    call_with(&mut w, account(all), None, vec![create("glast", None)]);
+    assert!(
+        w.r.machine.run_group("glast").is_none(),
+        "past the app's bound"
+    );
+}
+
+#[test]
+fn a_group_id_with_a_dot_a_slash_or_past_its_length_is_not_created() {
+    let mut w = World::new();
+    let long = format!("g{}", "x".repeat(calimero_app_host::MAX_GROUP_ID_BYTES));
+    for id in ["g1.2", "g/x", long.as_str()] {
+        call_with(&mut w, person(), None, vec![create(id, None)]);
+        assert!(w.r.machine.run_group(id).is_none(), "{id}");
+    }
 }
 
 #[test]

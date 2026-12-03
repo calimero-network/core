@@ -470,8 +470,11 @@ impl host::Runs for NodeRuns {
             .collect()
     }
 
-    fn open_groups(&self) -> Result<usize, String> {
-        Ok(self.open_groups)
+    fn open_groups(&self, _creator: &host::Caller) -> Result<host::OpenGroups, String> {
+        Ok(host::OpenGroups {
+            all: self.open_groups,
+            by_creator: 0,
+        })
     }
 }
 

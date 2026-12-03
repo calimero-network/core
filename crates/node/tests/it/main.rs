@@ -77,6 +77,7 @@ mod removed_surface;
 mod restore;
 mod rollback;
 mod rooms;
+mod run_groups;
 mod sessions;
 mod shared_storage;
 mod sign_up;
