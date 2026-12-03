@@ -127,3 +127,73 @@ async fn a_re_check_unanswered_past_the_grace_cuts_a_non_members_stream() {
     );
     assert!(began.elapsed() < std::time::Duration::from_millis(2500));
 }
+
+/// Reads what is left of `outsider`, after a change that ends egress, and asserts it ended
+/// without its trailer.
+async fn assert_cut(outsider: reqwest::Response, first: usize) {
+    tokio::time::sleep(std::time::Duration::from_millis(800)).await;
+    let (rest, whole) = drain(outsider).await;
+    assert!(!whole, "the non-member's stream ended whole");
+    assert!(
+        first + rest < BIG_PARTS * BIG_LEN,
+        "the non-member received {} bytes",
+        first + rest
+    );
+}
+
+/// Moving the app to another organization ends the owner's consent, so a non-member's stream in
+/// progress is cut.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn moving_the_app_cuts_a_non_members_stream_in_progress() {
+    let mut w = open(true).await;
+    set(&mut w, true).await;
+    let file = big_file(&w).await;
+    let mut outsider = open_big(&w, &w.carol[0], &file).await;
+    let first = outsider.chunk().await.unwrap().unwrap().len();
+    let target = s(&w
+        .alice
+        .orgs()
+        .create("Target", None, None)
+        .await
+        .map(wire)
+        .unwrap()["orgId"]);
+    let _moved = w
+        .alice
+        .apps()
+        .app_move(&w.app, &target, Some(false), Some(&mut w.alice_pk))
+        .await
+        .unwrap();
+    assert_cut(outsider, first).await;
+}
+
+/// An upgrade to a release that declares no egress cuts a non-member's stream in progress.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_release_that_declares_no_egress_cuts_a_non_members_stream_in_progress() {
+    let mut w = open(true).await;
+    set(&mut w, true).await;
+    let file = big_file(&w).await;
+    let mut outsider = open_big(&w, &w.carol[0], &file).await;
+    let first = outsider.chunk().await.unwrap().unwrap().len();
+    let key = ed25519_dalek::SigningKey::from_bytes(&common::PUBLISHER);
+    let wasm = common::component("fixture-files");
+    let plain = common::mpk_parts(PACKAGE, "1.1.0", Some(&wasm), None, "0.1.0", &key);
+    let _ok = w
+        .alice
+        .packages()
+        .upload(plain, Some(&w.org))
+        .await
+        .unwrap();
+    let up = w
+        .alice
+        .apps()
+        .upgrade(
+            &w.app,
+            typed(json!({ "version": "1.1.0" })),
+            Some(&mut w.alice_pk),
+        )
+        .await
+        .map(wire)
+        .unwrap();
+    assert_eq!(up["status"], "ok", "{up}");
+    assert_cut(outsider, first).await;
+}
