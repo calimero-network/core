@@ -120,16 +120,15 @@ def sync_detailed(
     per app (`503 BUSY`). No app code runs, and the egress switch does not apply. Answers `Content-Type:
     application/vnd.calimero.stream` as a streamed view does (its record, the bytes, the SHA-256
     trailer), and the record also carries `manifest`: `{ app, index, atMs, state, refs, missing,
-    plainBlobs, complete }`, the log index the export is taken at, the app's state as a file of rows
-    (`state`: id, size, SHA-256, segments), each file the app holds that may leave and whose segments
-    could be had (`refs`: id, size, SHA-256, `contentType`, segments), the files whose segments could
-    not be had (`missing`), the plain blobs whose records are in the state and whose bytes are not
-    exported (`plainBlobs`), and `complete`: both lists are empty. The bytes are the state, then each
-    ref in the manifest's order; a segment that cannot be had after the manifest was sent ends the body
-    with an error, so a cut stream never looks whole. Never in the export: secrets, run scopes, run-
-    scoped files, a run's logs and files a pipeline run holds. A node that does not host the app answers
-    `503`; so does one that cannot show the caller still manages the app, and a stream already going
-    stops when they no longer do.
+    complete }`, the log index the export is taken at, the app's state as a file of rows (`state`: id,
+    size, SHA-256, segments), each file the app holds that may leave and whose segments could be had
+    (`refs`: id, size, SHA-256, `contentType`, segments), the files whose segments could not be had
+    (`missing`), and `complete`: `missing` is empty. The bytes are the state, then each ref in the
+    manifest's order; a segment that cannot be had after the manifest was sent ends the body with an
+    error, so a cut stream never looks whole. Never in the export: secrets, run scopes, run-scoped
+    files, a run's logs and files a pipeline run holds. A node that does not host the app answers `503`;
+    so does one that cannot show the caller still manages the app, and a stream already going stops when
+    they no longer do.
 
     **Who:** an account holder (a passkey session not bound to an app's frontend). **Step-up:** answers
     `412 CONFIRM_REQUIRED` first; send the same request again with `confirm`, a passkey assertion over
@@ -173,16 +172,15 @@ def sync(
     per app (`503 BUSY`). No app code runs, and the egress switch does not apply. Answers `Content-Type:
     application/vnd.calimero.stream` as a streamed view does (its record, the bytes, the SHA-256
     trailer), and the record also carries `manifest`: `{ app, index, atMs, state, refs, missing,
-    plainBlobs, complete }`, the log index the export is taken at, the app's state as a file of rows
-    (`state`: id, size, SHA-256, segments), each file the app holds that may leave and whose segments
-    could be had (`refs`: id, size, SHA-256, `contentType`, segments), the files whose segments could
-    not be had (`missing`), the plain blobs whose records are in the state and whose bytes are not
-    exported (`plainBlobs`), and `complete`: both lists are empty. The bytes are the state, then each
-    ref in the manifest's order; a segment that cannot be had after the manifest was sent ends the body
-    with an error, so a cut stream never looks whole. Never in the export: secrets, run scopes, run-
-    scoped files, a run's logs and files a pipeline run holds. A node that does not host the app answers
-    `503`; so does one that cannot show the caller still manages the app, and a stream already going
-    stops when they no longer do.
+    complete }`, the log index the export is taken at, the app's state as a file of rows (`state`: id,
+    size, SHA-256, segments), each file the app holds that may leave and whose segments could be had
+    (`refs`: id, size, SHA-256, `contentType`, segments), the files whose segments could not be had
+    (`missing`), and `complete`: `missing` is empty. The bytes are the state, then each ref in the
+    manifest's order; a segment that cannot be had after the manifest was sent ends the body with an
+    error, so a cut stream never looks whole. Never in the export: secrets, run scopes, run-scoped
+    files, a run's logs and files a pipeline run holds. A node that does not host the app answers `503`;
+    so does one that cannot show the caller still manages the app, and a stream already going stops when
+    they no longer do.
 
     **Who:** an account holder (a passkey session not bound to an app's frontend). **Step-up:** answers
     `412 CONFIRM_REQUIRED` first; send the same request again with `confirm`, a passkey assertion over
@@ -221,16 +219,15 @@ async def asyncio_detailed(
     per app (`503 BUSY`). No app code runs, and the egress switch does not apply. Answers `Content-Type:
     application/vnd.calimero.stream` as a streamed view does (its record, the bytes, the SHA-256
     trailer), and the record also carries `manifest`: `{ app, index, atMs, state, refs, missing,
-    plainBlobs, complete }`, the log index the export is taken at, the app's state as a file of rows
-    (`state`: id, size, SHA-256, segments), each file the app holds that may leave and whose segments
-    could be had (`refs`: id, size, SHA-256, `contentType`, segments), the files whose segments could
-    not be had (`missing`), the plain blobs whose records are in the state and whose bytes are not
-    exported (`plainBlobs`), and `complete`: both lists are empty. The bytes are the state, then each
-    ref in the manifest's order; a segment that cannot be had after the manifest was sent ends the body
-    with an error, so a cut stream never looks whole. Never in the export: secrets, run scopes, run-
-    scoped files, a run's logs and files a pipeline run holds. A node that does not host the app answers
-    `503`; so does one that cannot show the caller still manages the app, and a stream already going
-    stops when they no longer do.
+    complete }`, the log index the export is taken at, the app's state as a file of rows (`state`: id,
+    size, SHA-256, segments), each file the app holds that may leave and whose segments could be had
+    (`refs`: id, size, SHA-256, `contentType`, segments), the files whose segments could not be had
+    (`missing`), and `complete`: `missing` is empty. The bytes are the state, then each ref in the
+    manifest's order; a segment that cannot be had after the manifest was sent ends the body with an
+    error, so a cut stream never looks whole. Never in the export: secrets, run scopes, run-scoped
+    files, a run's logs and files a pipeline run holds. A node that does not host the app answers `503`;
+    so does one that cannot show the caller still manages the app, and a stream already going stops when
+    they no longer do.
 
     **Who:** an account holder (a passkey session not bound to an app's frontend). **Step-up:** answers
     `412 CONFIRM_REQUIRED` first; send the same request again with `confirm`, a passkey assertion over
@@ -272,16 +269,15 @@ async def asyncio(
     per app (`503 BUSY`). No app code runs, and the egress switch does not apply. Answers `Content-Type:
     application/vnd.calimero.stream` as a streamed view does (its record, the bytes, the SHA-256
     trailer), and the record also carries `manifest`: `{ app, index, atMs, state, refs, missing,
-    plainBlobs, complete }`, the log index the export is taken at, the app's state as a file of rows
-    (`state`: id, size, SHA-256, segments), each file the app holds that may leave and whose segments
-    could be had (`refs`: id, size, SHA-256, `contentType`, segments), the files whose segments could
-    not be had (`missing`), the plain blobs whose records are in the state and whose bytes are not
-    exported (`plainBlobs`), and `complete`: both lists are empty. The bytes are the state, then each
-    ref in the manifest's order; a segment that cannot be had after the manifest was sent ends the body
-    with an error, so a cut stream never looks whole. Never in the export: secrets, run scopes, run-
-    scoped files, a run's logs and files a pipeline run holds. A node that does not host the app answers
-    `503`; so does one that cannot show the caller still manages the app, and a stream already going
-    stops when they no longer do.
+    complete }`, the log index the export is taken at, the app's state as a file of rows (`state`: id,
+    size, SHA-256, segments), each file the app holds that may leave and whose segments could be had
+    (`refs`: id, size, SHA-256, `contentType`, segments), the files whose segments could not be had
+    (`missing`), and `complete`: `missing` is empty. The bytes are the state, then each ref in the
+    manifest's order; a segment that cannot be had after the manifest was sent ends the body with an
+    error, so a cut stream never looks whole. Never in the export: secrets, run scopes, run-scoped
+    files, a run's logs and files a pipeline run holds. A node that does not host the app answers `503`;
+    so does one that cannot show the caller still manages the app, and a stream already going stops when
+    they no longer do.
 
     **Who:** an account holder (a passkey session not bound to an app's frontend). **Step-up:** answers
     `412 CONFIRM_REQUIRED` first; send the same request again with `confirm`, a passkey assertion over

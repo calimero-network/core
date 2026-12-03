@@ -68,8 +68,8 @@ def sync_detailed(
 ) -> Response[Union[AppStorage, Error]]:
     """What an app stores
 
-     Keys, bytes and blobs held, and `lastWriteAt` (Unix seconds of its last committed write, `null`
-    before one).
+     Keys, bytes and the bytes of files held, and `lastWriteAt` (Unix seconds of its last committed
+    write, `null` before one).
 
     **Who:** whoever the app's grants admit (`anyone`: any signed-in account).
 
@@ -102,8 +102,8 @@ def sync(
 ) -> Optional[Union[AppStorage, Error]]:
     """What an app stores
 
-     Keys, bytes and blobs held, and `lastWriteAt` (Unix seconds of its last committed write, `null`
-    before one).
+     Keys, bytes and the bytes of files held, and `lastWriteAt` (Unix seconds of its last committed
+    write, `null` before one).
 
     **Who:** whoever the app's grants admit (`anyone`: any signed-in account).
 
@@ -131,8 +131,8 @@ async def asyncio_detailed(
 ) -> Response[Union[AppStorage, Error]]:
     """What an app stores
 
-     Keys, bytes and blobs held, and `lastWriteAt` (Unix seconds of its last committed write, `null`
-    before one).
+     Keys, bytes and the bytes of files held, and `lastWriteAt` (Unix seconds of its last committed
+    write, `null` before one).
 
     **Who:** whoever the app's grants admit (`anyone`: any signed-in account).
 
@@ -163,8 +163,8 @@ async def asyncio(
 ) -> Optional[Union[AppStorage, Error]]:
     """What an app stores
 
-     Keys, bytes and blobs held, and `lastWriteAt` (Unix seconds of its last committed write, `null`
-    before one).
+     Keys, bytes and the bytes of files held, and `lastWriteAt` (Unix seconds of its last committed
+    write, `null` before one).
 
     **Who:** whoever the app's grants admit (`anyone`: any signed-in account).
 

@@ -486,7 +486,7 @@ extension CalimeroClient {
 
         /// What an app stores: `GET /apps/{app}/storage` (`app_storage`).
         ///
-        /// Keys, bytes and blobs held, and `lastWriteAt` (Unix seconds of its last committed write, `null` before one).
+        /// Keys, bytes and the bytes of files held, and `lastWriteAt` (Unix seconds of its last committed write, `null` before one).
         ///
         /// **Who:** whoever the app's grants admit (`anyone`: any signed-in account).
         @discardableResult
@@ -626,82 +626,6 @@ extension CalimeroClient {
             }
         }
 
-        /// Forget a blob: `DELETE /apps/{app}/blobs/{id}` (`blob_delete`).
-        ///
-        /// The owner or an organization admin.
-        ///
-        /// **Who:** whoever the app's grants admit (`anyone`: any signed-in account).
-        @discardableResult
-        public func blobDelete(app: Swift.String, id: Swift.String) async throws -> Components.Schemas.Logged {
-            let input = Operations.BlobDelete.Input(path: .init(app: app, id: id))
-            return try await client.perform { api in
-                try await api.blobDelete(input).ok.body.json
-            }
-        }
-
-        /// Download a blob: `GET /apps/{app}/blobs/{id}` (`blob_download`).
-        ///
-        /// `{id}` is base58 or hex; `grant` is a link the app made (`BlobRef::grant`).
-        ///
-        /// **Who:** whoever the app's grants admit (`anyone`: any signed-in account).
-        @discardableResult
-        public func blobDownload(app: Swift.String, id: Swift.String, grant: Swift.String? = nil) async throws -> Data {
-            let input = Operations.BlobDownload.Input(path: .init(app: app, id: id), query: .init(grant: grant))
-            return try await client.perform { api in
-                try await Data(collecting: api.blobDownload(input).ok.body.any, upTo: .max)
-            }
-        }
-
-        /// A blob's size: `GET /apps/{app}/blobs/{id}/info` (`blob_info`).
-        ///
-        /// **Who:** whoever the app's grants admit (`anyone`: any signed-in account).
-        @discardableResult
-        public func blobInfo(app: Swift.String, id: Swift.String) async throws -> Components.Schemas.BlobView {
-            let input = Operations.BlobInfo.Input(path: .init(app: app, id: id))
-            return try await client.perform { api in
-                try await api.blobInfo(input).ok.body.json
-            }
-        }
-
-        /// List an app's blobs: `GET /apps/{app}/blobs` (`blob_list`).
-        ///
-        /// Plain blobs only.
-        ///
-        /// **Who:** whoever the app's grants admit (`anyone`: any signed-in account).
-        @discardableResult
-        public func blobList(app: Swift.String) async throws -> Components.Schemas.BlobList {
-            let input = Operations.BlobList.Input(path: .init(app: app))
-            return try await client.perform { api in
-                try await api.blobList(input).ok.body.json
-            }
-        }
-
-        /// Invalidate a blob's grants: `POST /apps/{app}/blobs/{id}/revoke` (`blob_revoke`).
-        ///
-        /// The grants made so far for a published blob; the owner or an organization admin.
-        ///
-        /// **Who:** whoever the app's grants admit (`anyone`: any signed-in account).
-        @discardableResult
-        public func blobRevoke(app: Swift.String, id: Swift.String) async throws -> Components.Schemas.Logged {
-            let input = Operations.BlobRevoke.Input(path: .init(app: app, id: id))
-            return try await client.perform { api in
-                try await api.blobRevoke(input).ok.body.json
-            }
-        }
-
-        /// Upload a blob: `POST /apps/{app}/blobs` (`blob_upload`).
-        ///
-        /// A plain blob, stored with the request's `Content-Type`, which a component app's download answers with: any media type (printable ASCII, 127 bytes at most; another is `400 BAD_REQUEST`), `application/octet-stream` when the request names none. Send the blob's own type, not `*/*`, which would be stored as its type. Any `sealed` parameter, `true` or `false`, is refused `400 USE_FILES_API`: files go through `/files`.
-        ///
-        /// **Who:** whoever the app's grants admit (`anyone`: any signed-in account).
-        @discardableResult
-        public func blobUpload(app: Swift.String, body: Data, contentType: Swift.String? = nil, sealed: Swift.Bool? = nil) async throws -> Components.Schemas.BlobStored {
-            let input = Operations.BlobUpload.Input(path: .init(app: app), query: .init(sealed: sealed), body: contentType == nil ? .binary(HTTPBody(body)) : .any(HTTPBody(body)))
-            return try await client.perform(contentType: contentType) { api in
-                try await api.blobUpload(input).ok.body.json
-            }
-        }
-
         /// An app's bytes egress log: `GET /apps/{app}/egress/bytes/log` (`bytes_egress_log`).
         ///
         /// Every stream that started to a caller who is neither the app's owner nor a member of its organization, as core logged it (the app cannot write or drop a row), the last 1,000; the app's owner or an admin of its organization.
@@ -756,7 +680,7 @@ extension CalimeroClient {
 
         /// Export the whole app: `POST /apps/{app}/export` (`export_app`).
         ///
-        /// The app's owner or an admin of its organization, with a passkey over this export (`412` first; the retry's body adds `confirm`), and never an API key (`403`, whatever its scope). Anyone else is refused as `GET /apps/{app}/egress/bytes/log` refuses them. 30 a minute per account, one at a time per app (`503 BUSY`). No app code runs, and the egress switch does not apply. Answers `Content-Type: application/vnd.calimero.stream` as a streamed view does (its record, the bytes, the SHA-256 trailer), and the record also carries `manifest`: `{ app, index, atMs, state, refs, missing, plainBlobs, complete }`, the log index the export is taken at, the app's state as a file of rows (`state`: id, size, SHA-256, segments), each file the app holds that may leave and whose segments could be had (`refs`: id, size, SHA-256, `contentType`, segments), the files whose segments could not be had (`missing`), the plain blobs whose records are in the state and whose bytes are not exported (`plainBlobs`), and `complete`: both lists are empty. The bytes are the state, then each ref in the manifest's order; a segment that cannot be had after the manifest was sent ends the body with an error, so a cut stream never looks whole. Never in the export: secrets, run scopes, run-scoped files, a run's logs and files a pipeline run holds. A node that does not host the app answers `503`; so does one that cannot show the caller still manages the app, and a stream already going stops when they no longer do.
+        /// The app's owner or an admin of its organization, with a passkey over this export (`412` first; the retry's body adds `confirm`), and never an API key (`403`, whatever its scope). Anyone else is refused as `GET /apps/{app}/egress/bytes/log` refuses them. 30 a minute per account, one at a time per app (`503 BUSY`). No app code runs, and the egress switch does not apply. Answers `Content-Type: application/vnd.calimero.stream` as a streamed view does (its record, the bytes, the SHA-256 trailer), and the record also carries `manifest`: `{ app, index, atMs, state, refs, missing, complete }`, the log index the export is taken at, the app's state as a file of rows (`state`: id, size, SHA-256, segments), each file the app holds that may leave and whose segments could be had (`refs`: id, size, SHA-256, `contentType`, segments), the files whose segments could not be had (`missing`), and `complete`: `missing` is empty. The bytes are the state, then each ref in the manifest's order; a segment that cannot be had after the manifest was sent ends the body with an error, so a cut stream never looks whole. Never in the export: secrets, run scopes, run-scoped files, a run's logs and files a pipeline run holds. A node that does not host the app answers `503`; so does one that cannot show the caller still manages the app, and a stream already going stops when they no longer do.
         ///
         /// **Who:** an account holder (a passkey session not bound to an app's frontend). **Step-up:** answers `412 CONFIRM_REQUIRED` first; send the same request again with `confirm`, a passkey assertion over `details.challenge`.
         @discardableResult
@@ -790,82 +714,6 @@ extension CalimeroClient {
             let input = Operations.ExportRef.Input(path: .init(app: app, reference: reference))
             return try await client.perform { api in
                 try await Data(collecting: api.exportRef(input).ok.body.any, upTo: .max)
-            }
-        }
-
-        /// A file's record, to export it: `POST /apps/{app}/files/{id}/export` (`exports_export`).
-        ///
-        /// The owner and the organization's members, 30 a minute per account; or, with `grant`, an export grant one of the app's runs made (`runs.grant-export`, a release declaring `files.grants = export`) for the caller, a person or API key who reaches the app, until it expires (at most 10 minutes), 300 a minute per app; a grant that does not hold is `404`, and below cluster version 1.0.0-rc.41 `409 FEATURE_NOT_ACTIVE`. Answers the file's size, SHA-256 and `segments` (each one's hash, hex); the client then fetches each segment from `segments/{k}` and checks it against its hash, and the whole against the size and SHA-256. A file is not encrypted on its own: it moves only over the sealed channel.
-        ///
-        /// **Who:** signed in (a session or an API key).
-        @discardableResult
-        public func exportsExport(app: Swift.String, id: Swift.String, grant: Swift.String? = nil) async throws -> Components.Schemas.FileExport {
-            let input = Operations.ExportsExport.Input(path: .init(app: app, id: id), query: .init(grant: grant))
-            return try await client.perform { api in
-                try await api.exportsExport(input).ok.body.json
-            }
-        }
-
-        /// Export a pipeline run's outputs: `POST /apps/{app}/pipeline-runs/{run}/export` (`exports_export_run`).
-        ///
-        /// The owner and the organization's members. For an ended run: the record of every file its steps made, cached ones included, as a file export answers it; the client fetches and checks each file's segments as for a file export. However many files, one export of the account's 30 a minute.
-        ///
-        /// **Who:** signed in (a session or an API key).
-        @discardableResult
-        public func exportsExportRun(app: Swift.String, run: Swift.String) async throws -> Components.Schemas.PipelineRunExport {
-            let input = Operations.ExportsExportRun.Input(path: .init(app: app, run: run))
-            return try await client.perform { api in
-                try await api.exportsExportRun(input).ok.body.json
-            }
-        }
-
-        /// One segment of a file: `GET /apps/{app}/files/{id}/segments/{k}` (`exports_segment`).
-        ///
-        /// Segment `k` (from 0) of the file, raw; the owner and the organization's members, or the holder of an export `grant` for the file (as `export`).
-        ///
-        /// **Who:** signed in (a session or an API key).
-        @discardableResult
-        public func exportsSegment(app: Swift.String, id: Swift.String, k: Swift.String, grant: Swift.String? = nil) async throws -> Data {
-            let input = Operations.ExportsSegment.Input(path: .init(app: app, id: id, k: k), query: .init(grant: grant))
-            return try await client.perform { api in
-                try await Data(collecting: api.exportsSegment(input).ok.body.any, upTo: .max)
-            }
-        }
-
-        /// One file: `GET /apps/{app}/files/{id}` (`file_info`).
-        ///
-        /// Its plaintext size and SHA-256, never its key.
-        ///
-        /// **Who:** signed in (a session or an API key).
-        @discardableResult
-        public func fileInfo(app: Swift.String, id: Swift.String) async throws -> Components.Schemas.FileView {
-            let input = Operations.FileInfo.Input(path: .init(app: app, id: id))
-            return try await client.perform { api in
-                try await api.fileInfo(input).ok.body.json
-            }
-        }
-
-        /// List an app's files: `GET /apps/{app}/files` (`files_list`).
-        ///
-        /// **Who:** signed in (a session or an API key).
-        @discardableResult
-        public func filesList(app: Swift.String) async throws -> Components.Schemas.FileList {
-            let input = Operations.FilesList.Input(path: .init(app: app))
-            return try await client.perform { api in
-                try await api.filesList(input).ok.body.json
-            }
-        }
-
-        /// Upload a file: `POST /apps/{app}/files` (`files_upload`).
-        ///
-        /// Up to 16 MiB in one request; the owner and the organization's members. A `Content-Type` other than `application/octet-stream` (printable ASCII, at most 127 bytes, else `400 BAD_CONTENT_TYPE`) is the file's; bytes the app holds already keep theirs. A client names a file's type when it begins an upload session (`contentType`).
-        ///
-        /// **Who:** signed in (a session or an API key).
-        @discardableResult
-        public func filesUpload(app: Swift.String, body: Data) async throws -> Components.Schemas.FileStored {
-            let input = Operations.FilesUpload.Input(path: .init(app: app), body: .binary(HTTPBody(body)))
-            return try await client.perform { api in
-                try await api.filesUpload(input).ok.body.json
             }
         }
 
@@ -1087,67 +935,6 @@ extension CalimeroClient {
             let input = Operations.PublicViewRead.Input(path: .init(app: app, method: method), query: .init(args: args, minIndex: minIndex))
             return try await client.perform { api in
                 try await Data(collecting: api.publicViewRead(input).ok.body.any, upTo: .max)
-            }
-        }
-
-        /// Abort an upload: `DELETE /apps/{app}/files/uploads/{upload}` (`upload_abort`).
-        ///
-        /// **Who:** signed in (a session or an API key).
-        @discardableResult
-        public func uploadAbort(app: Swift.String, upload: Swift.String) async throws -> OpenAPIRuntime.OpenAPIObjectContainer {
-            let input = Operations.UploadAbort.Input(path: .init(app: app, upload: upload))
-            return try await client.perform { api in
-                try await api.uploadAbort(input).ok.body.json
-            }
-        }
-
-        /// Begin a file upload: `POST /apps/{app}/files/uploads` (`upload_begin`).
-        ///
-        /// A session for a file of `size` bytes, sent in parts of `partBytes`; `contentType` (printable ASCII, at most 127 bytes) is the file's.
-        ///
-        /// **Who:** signed in (a session or an API key).
-        @discardableResult
-        public func uploadBegin(app: Swift.String, size: Swift.Int64, contentType: Swift.String? = nil) async throws -> Components.Schemas.UploadView {
-            let input = Operations.UploadBegin.Input(path: .init(app: app), body: .json(.init(size: size, contentType: contentType)))
-            return try await client.perform { api in
-                try await api.uploadBegin(input).ok.body.json
-            }
-        }
-
-        /// Commit an upload: `POST /apps/{app}/files/uploads/{upload}/complete` (`upload_complete`).
-        ///
-        /// Charges and commits the file; a retry answers the same file. `409 UPLOAD_INCOMPLETE` names the part still missing.
-        ///
-        /// **Who:** signed in (a session or an API key).
-        @discardableResult
-        public func uploadComplete(app: Swift.String, upload: Swift.String) async throws -> Components.Schemas.FileStored {
-            let input = Operations.UploadComplete.Input(path: .init(app: app, upload: upload))
-            return try await client.perform { api in
-                try await api.uploadComplete(input).ok.body.json
-            }
-        }
-
-        /// Send one part: `PUT /apps/{app}/files/uploads/{upload}/parts/{k}` (`upload_part`).
-        ///
-        /// Part `k` (from 0), raw bytes; a part out of order (`409 PART_OUT_OF_ORDER`), or one that differs from the part sent before as `k` (`409 PART_CONFLICT`), answers the next one expected in `details.next`.
-        ///
-        /// **Who:** signed in (a session or an API key).
-        @discardableResult
-        public func uploadPart(app: Swift.String, upload: Swift.String, k: Swift.String, body: Data) async throws -> Components.Schemas.PartTaken {
-            let input = Operations.UploadPart.Input(path: .init(app: app, upload: upload, k: k), body: .binary(HTTPBody(body)))
-            return try await client.perform { api in
-                try await api.uploadPart(input).ok.body.json
-            }
-        }
-
-        /// Where an upload is: `GET /apps/{app}/files/uploads/{upload}` (`upload_status`).
-        ///
-        /// **Who:** signed in (a session or an API key).
-        @discardableResult
-        public func uploadStatus(app: Swift.String, upload: Swift.String) async throws -> Components.Schemas.UploadStatus {
-            let input = Operations.UploadStatus.Input(path: .init(app: app, upload: upload))
-            return try await client.perform { api in
-                try await api.uploadStatus(input).ok.body.json
             }
         }
 

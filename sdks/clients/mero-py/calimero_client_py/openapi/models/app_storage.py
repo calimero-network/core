@@ -13,20 +13,18 @@ T = TypeVar("T", bound="AppStorage")
 
 @_attrs_define
 class AppStorage:
-    """`GET /apps/{app}/storage`: keys, bytes, blobs, and when it last committed a write (Unix seconds; `null` before its
-    first).
+    """`GET /apps/{app}/storage`: keys, bytes, the bytes of its files (`blobBytes`), and when it last committed a write
+    (Unix seconds; `null` before its first).
 
         Attributes:
             keys (int):
             bytes_ (int):
-            blobs (int):
             blob_bytes (int):
             last_write_at (Union[None, int]):
     """
 
     keys: int
     bytes_: int
-    blobs: int
     blob_bytes: int
     last_write_at: Union[None, int]
     additional_properties: dict[str, Any] = _attrs_field(init=False, factory=dict)
@@ -35,8 +33,6 @@ class AppStorage:
         keys = self.keys
 
         bytes_ = self.bytes_
-
-        blobs = self.blobs
 
         blob_bytes = self.blob_bytes
 
@@ -49,7 +45,6 @@ class AppStorage:
             {
                 "keys": keys,
                 "bytes": bytes_,
-                "blobs": blobs,
                 "blobBytes": blob_bytes,
                 "lastWriteAt": last_write_at,
             }
@@ -64,8 +59,6 @@ class AppStorage:
 
         bytes_ = d.pop("bytes")
 
-        blobs = d.pop("blobs")
-
         blob_bytes = d.pop("blobBytes")
 
         def _parse_last_write_at(data: object) -> Union[None, int]:
@@ -78,7 +71,6 @@ class AppStorage:
         app_storage = cls(
             keys=keys,
             bytes_=bytes_,
-            blobs=blobs,
             blob_bytes=blob_bytes,
             last_write_at=last_write_at,
         )
