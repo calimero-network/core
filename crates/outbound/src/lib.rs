@@ -185,6 +185,10 @@ pub struct AppIdentity {
     /// /deployments/{id}/secrets/{name}`). One wins over the operator's for its name, and
     /// goes only where its binding says. Empty for a release that binds none.
     pub own: OwnSecrets,
+    /// The cluster operator's values for bound names, set in the system state and granted
+    /// to this instance: after `own`, ahead of this node's [`SecretProvider`], and held to
+    /// their hosts as its values are.
+    pub operator: BTreeMap<String, Secret>,
 }
 
 /// The secret values an instance's owner or its deployment's managers set, by name. Its
@@ -272,6 +276,7 @@ impl OutboundHost for EgressGated {
 }
 
 /// A secret, and the hosts it may be sent to.
+#[derive(Clone, PartialEq, Eq)]
 pub struct Secret {
     pub value: Zeroizing<String>,
     pub hosts: Vec<String>,
@@ -973,8 +978,8 @@ impl OutboundService {
     }
 
     /// The value of secret `name` for `app`, to attach to a request to `host`: the
-    /// instance's own (or its deployment's), else the operator's when its binding names
-    /// `host` too; `None` when neither has one.
+    /// instance's own (or its deployment's), else the cluster operator's, else this node's
+    /// operator's, either only when its hosts name `host` too; `None` when none has one.
     fn value_of(
         &self,
         app: &AppIdentity,
@@ -984,14 +989,16 @@ impl OutboundService {
         if let Some(value) = app.own.0.get(name) {
             return Ok(Some(value.clone()));
         }
-        let Some(provider) = &self.secrets else {
-            return Ok(None);
+        let secret = match (app.operator.get(name), &self.secrets) {
+            (Some(cluster), _) => Some(cluster.clone()),
+            (None, Some(provider)) => provider.secret(app, name)?,
+            (None, None) => None,
         };
-        let Some(secret) = provider.secret(app, name)? else {
+        let Some(secret) = secret else {
             return Ok(None);
         };
         if !secret.hosts.iter().any(|h| h == host) {
-            bail!("this node's operator binds secret {name} to other hosts than {host}");
+            bail!("the operator binds secret {name} to other hosts than {host}");
         }
         Ok(Some(secret.value))
     }

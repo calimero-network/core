@@ -51,7 +51,7 @@ pub enum RejectionKind {
     UndeclaredSecret,
     /// `409 OUTSIDE_DEPLOYMENT`: [`super::OUTSIDE_DEPLOYMENT`].
     OutsideDeployment,
-    /// `404 NOT_FOUND`: [`super::NO_DEPLOYMENT_SECRET`].
+    /// `404 NOT_FOUND`: [`super::NO_DEPLOYMENT_SECRET`], [`super::NO_OPERATOR_SECRET`].
     NotFound,
     /// `409 MODULE_IN_USE`: [`super::MODULE_IN_USE`].
     ModuleInUse,
@@ -109,6 +109,8 @@ pub enum RejectionKind {
     OutsideLineage,
     /// `409 LINEAGE_OLDER_RELEASE`: [`super::LINEAGE_OLDER_RELEASE`].
     LineageOlderRelease,
+    /// `409 OPERATOR_SECRET_VERSION`: [`super::OPERATOR_SECRET_VERSION`].
+    OperatorSecretVersion,
 }
 
 impl RejectionKind {
@@ -157,6 +159,7 @@ impl RejectionKind {
         Self::OffersNotUsable,
         Self::OutsideLineage,
         Self::LineageOlderRelease,
+        Self::OperatorSecretVersion,
     ];
 
     /// The code the API answers it with, and `apply`'s answer carries.
@@ -206,6 +209,7 @@ impl RejectionKind {
             Self::OffersNotUsable => "OFFERS_NOT_USABLE",
             Self::OutsideLineage => "OUTSIDE_LINEAGE",
             Self::LineageOlderRelease => "LINEAGE_OLDER_RELEASE",
+            Self::OperatorSecretVersion => "OPERATOR_SECRET_VERSION",
         }
     }
 
@@ -251,7 +255,8 @@ impl RejectionKind {
             | Self::TransferStale
             | Self::OffersNotUsable
             | Self::OutsideLineage
-            | Self::LineageOlderRelease => 409,
+            | Self::LineageOlderRelease
+            | Self::OperatorSecretVersion => 409,
         }
     }
 
@@ -446,7 +451,7 @@ mod tests {
     /// `node::rejected` answered for it when it matched the message.
     #[test]
     fn each_named_refusal_keeps_its_status_and_code() {
-        let named: [(&Rejection, u16, &str); 38] = [
+        let named: [(&Rejection, u16, &str); 40] = [
             (&system::NOT_A_DEPLOYER, 403, "DEPLOY_NOT_GRANTED"),
             (&system::PERSONAL_ORG_EXISTS, 409, "PERSONAL_ORG_EXISTS"),
             (&system::GUESTS_NOT_ALLOWED, 409, "GUESTS_NOT_ALLOWED"),
@@ -456,6 +461,12 @@ mod tests {
             (&system::UNDECLARED_SECRET, 404, "UNDECLARED_SECRET"),
             (&system::OUTSIDE_DEPLOYMENT, 409, "OUTSIDE_DEPLOYMENT"),
             (&system::NO_DEPLOYMENT_SECRET, 404, "NOT_FOUND"),
+            (&system::NO_OPERATOR_SECRET, 404, "NOT_FOUND"),
+            (
+                &system::OPERATOR_SECRET_VERSION,
+                409,
+                "OPERATOR_SECRET_VERSION",
+            ),
             (&system::MODULE_IN_USE, 409, "MODULE_IN_USE"),
             (&system::EGRESS_OFF, 409, "EGRESS_OFF"),
             (&system::UNIT_MEMBER, 409, "UNIT_MEMBER"),

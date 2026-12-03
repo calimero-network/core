@@ -85,8 +85,14 @@ def sync_detailed(
     header (Bearer …) to api.openai.com under /v1/\"), its description and whether it is required, and
     `source`: `app` when the instance has its own value (with its `fingerprint`, the first 16 hex digits
     of its SHA-256, `setBy` and `setAt`), else `deployment` when the deployment it was created from
-    holds one (`deployment_secret_set`; nothing more of it), else `cluster` (the operator's, if it bound
-    one). Never a value. The owner, or whoever manages the organization's apps.
+    holds one (`deployment_secret_set`; nothing more of it), else `operator` when the cluster operator's
+    value of it is granted to the instance or its organization and scoped to its package, signer and the
+    binding's host (`ops_secret_set`, `ops_secret_grant`; nothing more of it), else `cluster` (a node's
+    operator value, if it bound one). `managed: true` when a secret of the cluster operator's of that
+    name is scoped to the release's package and signer: then no value of the instance's own or its
+    deployment's is used, `source` is `operator` while the secret is granted to the instance and bound
+    to the binding's host, else `cluster`. Never a value. The owner, or whoever manages the
+    organization's apps.
 
     **Who:** signed in (a session or an API key).
 
@@ -126,8 +132,14 @@ def sync(
     header (Bearer …) to api.openai.com under /v1/\"), its description and whether it is required, and
     `source`: `app` when the instance has its own value (with its `fingerprint`, the first 16 hex digits
     of its SHA-256, `setBy` and `setAt`), else `deployment` when the deployment it was created from
-    holds one (`deployment_secret_set`; nothing more of it), else `cluster` (the operator's, if it bound
-    one). Never a value. The owner, or whoever manages the organization's apps.
+    holds one (`deployment_secret_set`; nothing more of it), else `operator` when the cluster operator's
+    value of it is granted to the instance or its organization and scoped to its package, signer and the
+    binding's host (`ops_secret_set`, `ops_secret_grant`; nothing more of it), else `cluster` (a node's
+    operator value, if it bound one). `managed: true` when a secret of the cluster operator's of that
+    name is scoped to the release's package and signer: then no value of the instance's own or its
+    deployment's is used, `source` is `operator` while the secret is granted to the instance and bound
+    to the binding's host, else `cluster`. Never a value. The owner, or whoever manages the
+    organization's apps.
 
     **Who:** signed in (a session or an API key).
 
@@ -162,8 +174,14 @@ async def asyncio_detailed(
     header (Bearer …) to api.openai.com under /v1/\"), its description and whether it is required, and
     `source`: `app` when the instance has its own value (with its `fingerprint`, the first 16 hex digits
     of its SHA-256, `setBy` and `setAt`), else `deployment` when the deployment it was created from
-    holds one (`deployment_secret_set`; nothing more of it), else `cluster` (the operator's, if it bound
-    one). Never a value. The owner, or whoever manages the organization's apps.
+    holds one (`deployment_secret_set`; nothing more of it), else `operator` when the cluster operator's
+    value of it is granted to the instance or its organization and scoped to its package, signer and the
+    binding's host (`ops_secret_set`, `ops_secret_grant`; nothing more of it), else `cluster` (a node's
+    operator value, if it bound one). `managed: true` when a secret of the cluster operator's of that
+    name is scoped to the release's package and signer: then no value of the instance's own or its
+    deployment's is used, `source` is `operator` while the secret is granted to the instance and bound
+    to the binding's host, else `cluster`. Never a value. The owner, or whoever manages the
+    organization's apps.
 
     **Who:** signed in (a session or an API key).
 
@@ -201,8 +219,14 @@ async def asyncio(
     header (Bearer …) to api.openai.com under /v1/\"), its description and whether it is required, and
     `source`: `app` when the instance has its own value (with its `fingerprint`, the first 16 hex digits
     of its SHA-256, `setBy` and `setAt`), else `deployment` when the deployment it was created from
-    holds one (`deployment_secret_set`; nothing more of it), else `cluster` (the operator's, if it bound
-    one). Never a value. The owner, or whoever manages the organization's apps.
+    holds one (`deployment_secret_set`; nothing more of it), else `operator` when the cluster operator's
+    value of it is granted to the instance or its organization and scoped to its package, signer and the
+    binding's host (`ops_secret_set`, `ops_secret_grant`; nothing more of it), else `cluster` (a node's
+    operator value, if it bound one). `managed: true` when a secret of the cluster operator's of that
+    name is scoped to the release's package and signer: then no value of the instance's own or its
+    deployment's is used, `source` is `operator` while the secret is granted to the instance and bound
+    to the binding's host, else `cluster`. Never a value. The owner, or whoever manages the
+    organization's apps.
 
     **Who:** signed in (a session or an API key).
 

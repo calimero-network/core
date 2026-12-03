@@ -171,6 +171,13 @@ from .openapi.api.ops import ops_release_deadline as _ops_release_deadline
 from .openapi.api.ops import ops_release_deadline_lift as _ops_release_deadline_lift
 from .openapi.api.ops import ops_remove_node as _ops_remove_node
 from .openapi.api.ops import ops_restore as _ops_restore
+from .openapi.api.ops import ops_secret as _ops_secret
+from .openapi.api.ops import ops_secret_clear as _ops_secret_clear
+from .openapi.api.ops import ops_secret_grant as _ops_secret_grant
+from .openapi.api.ops import ops_secret_grants as _ops_secret_grants
+from .openapi.api.ops import ops_secret_revoke as _ops_secret_revoke
+from .openapi.api.ops import ops_secret_set as _ops_secret_set
+from .openapi.api.ops import ops_secrets as _ops_secrets
 from .openapi.api.ops import ops_served as _ops_served
 from .openapi.api.ops import ops_set_backup_key as _ops_set_backup_key
 from .openapi.api.ops import ops_set_replicas as _ops_set_replicas
@@ -356,6 +363,7 @@ from .openapi.models import LoginFinishBody
 from .openapi.models import MemberBody
 from .openapi.models import MetadataBody
 from .openapi.models import OfferBody
+from .openapi.models import OperatorSecretChange
 from .openapi.models import OpsClusterOwnerBody
 from .openapi.models import OpsOutboundBody
 from .openapi.models import OpsPackageInstallBody
@@ -366,6 +374,7 @@ from .openapi.models import OpsRegisterNodeBody
 from .openapi.models import OpsReleaseBody
 from .openapi.models import OpsReleaseDeadlineBody
 from .openapi.models import OpsRestoreBody
+from .openapi.models import OpsSecretSetBody
 from .openapi.models import OpsSetBackupKeyBody
 from .openapi.models import OpsSetReplicasBody
 from .openapi.models import OpsSignUpInviteCreateBody
@@ -2221,7 +2230,7 @@ class Apps(Group):
     def secret_set(self, *, app, name, value, confirm=None):
         """Set an app's own value of a declared secret (`PUT /apps/{app}/secrets/{name}`, `app_secret_set`).
 
-        Attached by the node only where the secret's binding says (its host, header or body field), never shown again (`app_secrets` answers its fingerprint), kept in the app's log on its replicas, out of the app's own reach. The owner, or whoever manages the organization's apps, with a step-up over `{ name, fingerprint }`: the value is never in the consent. `404` for a name the release does not declare; 1 to 4,096 bytes (`400 BAD_SECRET`); `409 CLUSTER_NOT_UPGRADED` while a node runs an earlier release.
+        Attached by the node only where the secret's binding says (its host, header or body field), never shown again (`app_secrets` answers its fingerprint), kept in the app's log on its replicas, out of the app's own reach. The owner, or whoever manages the organization's apps, with a step-up over `{ name, fingerprint }`: the value is never in the consent. `404` for a name the release does not declare; `403 SECRET_MANAGED`, before any step-up, for one a secret of the cluster operator's covers (`managed` in `app_secrets`); 1 to 4,096 bytes (`400 BAD_SECRET`); `409 CLUSTER_NOT_UPGRADED` while a node runs an earlier release.
 
         **Who:** an account holder (a passkey session not bound to an app's frontend). **Step-up:** answers `412 CONFIRM_REQUIRED` first; send the same request again with `confirm`, a passkey assertion over `details.challenge`.
 
@@ -2247,7 +2256,7 @@ class Apps(Group):
     def secrets(self, *, app):
         """The secrets an app's release declares (`GET /apps/{app}/secrets`, `app_secrets`).
 
-        For each secret the release the instance runs declares (its signed manifest's `secrets`): its binding, the one `host`, the path prefixes there it is attached under (`paths`, on whole segments; `/` for every path) and the one place the node attaches it (`header` with its `format`, or `bodyField`), with `binding` saying it in one line ("sends OPENAI_API_KEY as the Authorization header (Bearer …) to api.openai.com under /v1/"), its description and whether it is required, and `source`: `app` when the instance has its own value (with its `fingerprint`, the first 16 hex digits of its SHA-256, `setBy` and `setAt`), else `deployment` when the deployment it was created from holds one (`deployment_secret_set`; nothing more of it), else `cluster` (the operator's, if it bound one). Never a value. The owner, or whoever manages the organization's apps.
+        For each secret the release the instance runs declares (its signed manifest's `secrets`): its binding, the one `host`, the path prefixes there it is attached under (`paths`, on whole segments; `/` for every path) and the one place the node attaches it (`header` with its `format`, or `bodyField`), with `binding` saying it in one line ("sends OPENAI_API_KEY as the Authorization header (Bearer …) to api.openai.com under /v1/"), its description and whether it is required, and `source`: `app` when the instance has its own value (with its `fingerprint`, the first 16 hex digits of its SHA-256, `setBy` and `setAt`), else `deployment` when the deployment it was created from holds one (`deployment_secret_set`; nothing more of it), else `operator` when the cluster operator's value of it is granted to the instance or its organization and scoped to its package, signer and the binding's host (`ops_secret_set`, `ops_secret_grant`; nothing more of it), else `cluster` (a node's operator value, if it bound one). `managed: true` when a secret of the cluster operator's of that name is scoped to the release's package and signer: then no value of the instance's own or its deployment's is used, `source` is `operator` while the secret is granted to the instance and bound to the binding's host, else `cluster`. Never a value. The owner, or whoever manages the organization's apps.
 
         **Who:** signed in (a session or an API key).
 
@@ -3747,7 +3756,7 @@ class Deployments(Group):
     def secret_set(self, *, id, name, value, confirm=None):
         """Set a deployment's value of a secret (`PUT /deployments/{id}/secrets/{name}`, `deployment_secret_set`).
 
-        Every instance created from the deployment uses it unless the instance set its own (`app_secret_set`), and only where the secret's binding says (its host, header or body field), for an instance whose release declares the name; it wins over the operator's. Kept in the system group's state, sealed, never shown again (`deployment_secrets` answers its fingerprint) and out of every app's reach. A manager of the deployment, with a step-up over `deployment:{id} / __set_secret / { name, fingerprint }`: the value is never in the consent. `404 UNDECLARED_SECRET` unless a release the deployment offers declares the name, or a release one of those references in its signed `uses` (an installed release of the package inside the reference's range), whose value reaches the apps an instance creates with it; a name of A-Z, 0-9 and `_` and a value of 1 to 4,096 bytes (`400 BAD_SECRET`); at most 16 per deployment (`429 QUOTA_EXCEEDED`); `409 FEATURE_NOT_ACTIVE` below cluster version 1.0.0-rc.32.
+        Every instance created from the deployment uses it unless the instance set its own (`app_secret_set`), and only where the secret's binding says (its host, header or body field), for an instance whose release declares the name; it wins over a node's operator value, and is not used for a release a secret of the cluster operator's of that name covers (`managed` in `app_secrets`). Kept in the system group's state, sealed, never shown again (`deployment_secrets` answers its fingerprint) and out of every app's reach. A manager of the deployment, with a step-up over `deployment:{id} / __set_secret / { name, fingerprint }`: the value is never in the consent. `404 UNDECLARED_SECRET` unless a release the deployment offers declares the name, or a release one of those references in its signed `uses` (an installed release of the package inside the reference's range), whose value reaches the apps an instance creates with it; a name of A-Z, 0-9 and `_` and a value of 1 to 4,096 bytes (`400 BAD_SECRET`); at most 16 per deployment (`429 QUOTA_EXCEEDED`); `409 FEATURE_NOT_ACTIVE` below cluster version 1.0.0-rc.32.
 
         **Who:** an account holder (a passkey session not bound to an app's frontend). **Step-up:** answers `412 CONFIRM_REQUIRED` first; send the same request again with `confirm`, a passkey assertion over `details.challenge`.
 
@@ -4139,6 +4148,52 @@ _OPS_REMOVE_NODE = Operation(
 )
 _OPS_RESTORE = Operation(
     _ops_restore, "ops_restore", body=OpsRestoreBody, answer="json", operator=True
+)
+_OPS_SECRET = Operation(
+    _ops_secret,
+    "ops_secret",
+    body="none",
+    answer="json",
+)
+_OPS_SECRET_CLEAR = Operation(
+    _ops_secret_clear,
+    "ops_secret_clear",
+    body=OperatorSecretChange,
+    answer="json",
+    operator=True,
+)
+_OPS_SECRET_GRANT = Operation(
+    _ops_secret_grant,
+    "ops_secret_grant",
+    body=OperatorSecretChange,
+    answer="json",
+    operator=True,
+)
+_OPS_SECRET_GRANTS = Operation(
+    _ops_secret_grants,
+    "ops_secret_grants",
+    body="none",
+    answer="json",
+)
+_OPS_SECRET_REVOKE = Operation(
+    _ops_secret_revoke,
+    "ops_secret_revoke",
+    body=OperatorSecretChange,
+    answer="json",
+    operator=True,
+)
+_OPS_SECRET_SET = Operation(
+    _ops_secret_set,
+    "ops_secret_set",
+    body=OpsSecretSetBody,
+    answer="json",
+    operator=True,
+)
+_OPS_SECRETS = Operation(
+    _ops_secrets,
+    "ops_secrets",
+    body="none",
+    answer="json",
 )
 _OPS_SERVED = Operation(
     _ops_served,
@@ -4854,6 +4909,161 @@ class Ops(Group):
             {"backup": backup, "recovery": recovery},
             operator_proof=operator_proof,
         )
+
+    def secret(self, *, name):
+        """One of the operator's secrets (`GET /ops/secrets/{name}`, `ops_secret`).
+
+        Its fingerprint, scope and grants; never its value. `404` when the operator holds none of that name.
+
+        **Who:** the ops token.
+
+        Args:
+            name: path
+
+        Returns: OperatorSecretView
+        """
+        return self._run(_OPS_SECRET, (name,), {}, None)
+
+    def secret_clear(self, *, name, version=UNSET, operator_proof=None):
+        """Remove an operator's secret (`DELETE /ops/secrets/{name}`, `ops_secret_clear`).
+
+        Its instances fall back to this node's operator values. Signed over `cluster / __clear_operator_secret / { name, version }`, the body carrying `version` beside `operatorProof` as for a set; `404` when the operator holds none of that name.
+
+        **Who:** the ops token. **Operator signature:** answers `428 OPERATOR_SIGNATURE_REQUIRED` first; send it again with `operatorProof`, the operator key's signature over `details.message` and its `nonce`.
+
+        Args:
+            name: path
+            version: body `version`
+            operator_proof: an operator seed (hex), a signer, a ready `operatorProof`, or False
+
+        Returns: OperatorSecretCleared
+        """
+        return self._run(
+            _OPS_SECRET_CLEAR,
+            (name,),
+            {},
+            {"version": version},
+            operator_proof=operator_proof,
+        )
+
+    def secret_grant(self, *, name, grantee, version=UNSET, operator_proof=None):
+        """Grant an operator's secret (`PUT /ops/secrets/{name}/grants/{grantee}`, `ops_secret_grant`).
+
+        To one instance (`app:<id>`) or every instance of an organization (`org:<id>`), which need not exist yet; an organization's grant reaches an instance only while it is in that organization, and an instance deleted, moved or handed on loses its grant (on a sharded cluster once root's mirror of its organization takes the change), as does an organization deleted. Granting one it holds changes nothing. Signed over `cluster / __grant_operator_secret / { name, grantee, version }`, the body carrying `version` beside `operatorProof` as for a set; `400 REJECTED` for a grantee not shaped as the cluster mints ids, `404` when the operator holds none of that name, at most 4,096 grants per secret (`429 QUOTA_EXCEEDED`).
+
+        **Who:** the ops token. **Operator signature:** answers `428 OPERATOR_SIGNATURE_REQUIRED` first; send it again with `operatorProof`, the operator key's signature over `details.message` and its `nonce`.
+
+        Args:
+            name: path
+            grantee: path
+            version: body `version`
+            operator_proof: an operator seed (hex), a signer, a ready `operatorProof`, or False
+
+        Returns: OperatorSecretView
+        """
+        return self._run(
+            _OPS_SECRET_GRANT,
+            (
+                name,
+                grantee,
+            ),
+            {},
+            {"version": version},
+            operator_proof=operator_proof,
+        )
+
+    def secret_grants(self, *, name):
+        """Whom an operator's secret is granted to (`GET /ops/secrets/{name}/grants`, `ops_secret_grants`).
+
+        On fresh state; `404` when the operator holds none of that name.
+
+        **Who:** the ops token.
+
+        Args:
+            name: path
+
+        Returns: OperatorSecretGrants
+        """
+        return self._run(_OPS_SECRET_GRANTS, (name,), {}, None)
+
+    def secret_revoke(self, *, name, grantee, version=UNSET, operator_proof=None):
+        """Revoke a grant of an operator's secret (`DELETE /ops/secrets/{name}/grants/{grantee}`, `ops_secret_revoke`).
+
+        Revoking one it does not hold changes nothing. Signed over `cluster / __revoke_operator_secret / { name, grantee, version }`, the body carrying `version` beside `operatorProof` as for a set; `400 REJECTED` for a malformed grantee, `404` when the operator holds none of that name.
+
+        **Who:** the ops token. **Operator signature:** answers `428 OPERATOR_SIGNATURE_REQUIRED` first; send it again with `operatorProof`, the operator key's signature over `details.message` and its `nonce`.
+
+        Args:
+            name: path
+            grantee: path
+            version: body `version`
+            operator_proof: an operator seed (hex), a signer, a ready `operatorProof`, or False
+
+        Returns: OperatorSecretView
+        """
+        return self._run(
+            _OPS_SECRET_REVOKE,
+            (
+                name,
+                grantee,
+            ),
+            {},
+            {"version": version},
+            operator_proof=operator_proof,
+        )
+
+    def secret_set(
+        self,
+        *,
+        name,
+        value,
+        packages,
+        signers,
+        hosts,
+        version=UNSET,
+        operator_proof=None,
+    ):
+        """Set an operator's secret (`PUT /ops/secrets/{name}`, `ops_secret_set`).
+
+        A value for every instance it grants whose release declares the name, runs a package in `packages` signed by one of `signers`, and binds it to one of `hosts`; an instance's own value and its deployment's come first. Setting it again keeps its grants. Signed over `cluster / __set_operator_secret / { name, fingerprint, digest, packages, signers, hosts, version }`, never the value; `version` is the operator's secrets' change count plus one, which the `428` names (`args.version`); the signed request sends it back as `version` beside `operatorProof` (`400` without it), and one another change outdated is refused `409 OPERATOR_SECRET_VERSION` before its signature is judged. `400 BAD_SECRET` for a name outside A-Z, 0-9 and `_` or a value outside 1 to 4,096 bytes; `400 REJECTED` for `packages`, `signers` (`did:key` of an Ed25519 key) or `hosts` (lowercase, no port, at most 253 bytes) not each 1 to 16; at most 16 secrets (`429 QUOTA_EXCEEDED`); `409 FEATURE_NOT_ACTIVE` below cluster version 1.0.0-rc.41.
+
+        **Who:** the ops token. **Operator signature:** answers `428 OPERATOR_SIGNATURE_REQUIRED` first; send it again with `operatorProof`, the operator key's signature over `details.message` and its `nonce`.
+
+        Args:
+            name: path
+            value: body `value`
+            packages: body `packages`
+            signers: body `signers`
+            hosts: body `hosts`
+            version: body `version`
+            operator_proof: an operator seed (hex), a signer, a ready `operatorProof`, or False
+
+        Returns: OperatorSecretView
+        """
+        return self._run(
+            _OPS_SECRET_SET,
+            (name,),
+            {},
+            {
+                "value": value,
+                "packages": packages,
+                "signers": signers,
+                "hosts": hosts,
+                "version": version,
+            },
+            operator_proof=operator_proof,
+        )
+
+    def secrets(self):
+        """The operator's secrets (`GET /ops/secrets`, `ops_secrets`).
+
+        On fresh state: each secret's fingerprint, scope and grants; never a value.
+
+        **Who:** the ops token.
+
+        Returns: OperatorSecretList
+        """
+        return self._run(_OPS_SECRETS, (), {}, None)
 
     def served(self):
         """Custom domains to serve (`GET /ops/served-origins`, `ops_served`).

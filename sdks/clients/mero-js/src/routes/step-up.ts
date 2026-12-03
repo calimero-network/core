@@ -97,5 +97,19 @@ export function stepUp(confirm: ConfirmCallback): Middleware {
 export function operatorSignature(sign: OperatorProofCallback): Middleware {
   return challengeAnswer<OperatorStatement>(428, 'OPERATOR_SIGNATURE_REQUIRED', async (statement, request) => ({
     operatorProof: await sign(statement, { request }),
+    ...(await statementVersion(statement, request)),
   }));
+}
+
+/** `{ version }` when the statement's `args` (JSON text) name an integer one the body lacks. */
+async function statementVersion(statement: OperatorStatement, request: Request): Promise<{ version?: number }> {
+  let version: unknown;
+  try {
+    version = (JSON.parse(statement.args) as { version?: unknown }).version;
+  } catch {
+    return {};
+  }
+  if (!Number.isInteger(version)) return {};
+  const body = (await request.clone().json().catch(() => ({}))) as { version?: unknown };
+  return body.version === undefined ? { version: version as number } : {};
 }

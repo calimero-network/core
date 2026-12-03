@@ -24,8 +24,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use serde::{Deserialize, Serialize};
 
 use super::{
-    BundleRecord, Deployer, DeployerGrant, Deployment, Governance, OrgQuotas, PackageRecord,
-    PoolConfig, PublisherBinding, Quotas, Rejection, SystemState,
+    BundleRecord, Deployer, DeployerGrant, Deployment, Governance, Grantee, OrgQuotas,
+    PackageRecord, PoolConfig, PublisherBinding, Quotas, Rejection, SystemState,
 };
 use crate::types::{AppId, AppInvite, AppRecord, NodeRecord, Org, OrgId};
 
@@ -576,6 +576,7 @@ pub fn apply_mirror(
                     s.grant_runs();
                 }
                 s.forget_app_origins(&id);
+                s.forget_operator_grants(&Grantee::App(id.clone()));
             }
             TenantRecord::App {
                 id,
@@ -606,6 +607,7 @@ pub fn apply_mirror(
                 put(&mut s.apps, id.clone(), record.map(|a| *a));
                 if handed_on {
                     s.forget_app_origins(&id);
+                    s.forget_operator_grants(&Grantee::App(id.clone()));
                 } else {
                     s.forget_moved_app_origins(&id);
                 }

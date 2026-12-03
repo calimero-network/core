@@ -32,6 +32,7 @@ class AppSecretsSecretsAdditionalProperty:
         fingerprint (Union[Unset, str]):
         set_by (Union[Unset, str]):
         set_at (Union[Unset, int]):
+        managed (Union[Unset, bool]):
     """
 
     host: str
@@ -46,6 +47,7 @@ class AppSecretsSecretsAdditionalProperty:
     fingerprint: Union[Unset, str] = UNSET
     set_by: Union[Unset, str] = UNSET
     set_at: Union[Unset, int] = UNSET
+    managed: Union[Unset, bool] = UNSET
     additional_properties: dict[str, Any] = _attrs_field(init=False, factory=dict)
 
     def to_dict(self) -> dict[str, Any]:
@@ -73,6 +75,8 @@ class AppSecretsSecretsAdditionalProperty:
 
         set_at = self.set_at
 
+        managed = self.managed
+
         field_dict: dict[str, Any] = {}
         field_dict.update(self.additional_properties)
         field_dict.update(
@@ -97,6 +101,8 @@ class AppSecretsSecretsAdditionalProperty:
             field_dict["setBy"] = set_by
         if set_at is not UNSET:
             field_dict["setAt"] = set_at
+        if managed is not UNSET:
+            field_dict["managed"] = managed
 
         return field_dict
 
@@ -127,6 +133,8 @@ class AppSecretsSecretsAdditionalProperty:
 
         set_at = d.pop("setAt", UNSET)
 
+        managed = d.pop("managed", UNSET)
+
         app_secrets_secrets_additional_property = cls(
             host=host,
             paths=paths,
@@ -140,6 +148,7 @@ class AppSecretsSecretsAdditionalProperty:
             fingerprint=fingerprint,
             set_by=set_by,
             set_at=set_at,
+            managed=managed,
         )
 
         app_secrets_secrets_additional_property.additional_properties = d

@@ -128,7 +128,7 @@ async fn ops_deployer_revoke(
     body: axum::body::Bytes,
 ) -> ApiResult {
     operator(&node, &headers)?;
-    let body = ops_proof_body(&body)?;
+    let body = ops_proof_body::<OpsProofBody>(&body)?;
     let deployer = deployer_of(&key)?;
     operator_grants_deployers(&node).await?;
     let proof = operator_proof(
@@ -160,7 +160,7 @@ async fn ops_deployments_granted(
     body: axum::body::Bytes,
 ) -> ApiResult {
     operator(&node, &headers)?;
-    let body = ops_proof_body(&body)?;
+    let body = ops_proof_body::<OpsProofBody>(&body)?;
     crate::node::require_caught_up(node.sys_fresh().await)?;
     if node.sys(|s| s.governance().deployments == Deployments::Granted) {
         return Err(ApiError::conflict(
@@ -1164,16 +1164,8 @@ async fn deployment_secret_set(
     Path((id, name)): Path<(String, String)>,
     Json(body): Json<DeploymentSecretBody>,
 ) -> ApiResult {
-    if !calimero_bundle::is_secret_name(&name) {
-        return Err(ApiError::bad_request(
-            "BAD_SECRET",
-            "a secret's name is A-Z, 0-9 and _, starting with a letter",
-        ));
-    }
     let value = crate::component::SecretValue(body.value);
-    if !value.fits() {
-        return Err(bad_secret_value());
-    }
+    check_secret(&name, &value)?;
     let p = holder(&node, &headers).await?;
     let account = p.account()?;
     let d = managed_deployment(&node, &p, &id).await?;

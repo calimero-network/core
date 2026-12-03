@@ -29,9 +29,15 @@ impl SecretValue {
     /// consent names, to tell values apart without showing one.
     #[must_use]
     pub fn fingerprint(&self) -> String {
-        let mut hex = hex::encode(calimero_identity::sha256(self.0.as_bytes()));
+        let mut hex = self.digest();
         hex.truncate(16);
         hex
+    }
+
+    /// The value's whole SHA-256 in lowercase hex: what a signature over the value binds.
+    #[must_use]
+    pub fn digest(&self) -> String {
+        hex::encode(calimero_identity::sha256(self.0.as_bytes()))
     }
 
     /// Whether it is 1 to [`MAX_SECRET_VALUE_BYTES`] bytes.

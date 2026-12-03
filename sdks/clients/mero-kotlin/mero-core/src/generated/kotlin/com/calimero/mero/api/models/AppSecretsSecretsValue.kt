@@ -43,6 +43,7 @@ import kotlinx.serialization.Contextual
  * @param fingerprint 
  * @param setBy 
  * @param setAt 
+ * @param managed 
  */
 @Serializable
 
@@ -82,19 +83,23 @@ data class AppSecretsSecretsValue (
     val setBy: kotlin.String? = null,
 
     @SerialName(value = "setAt")
-    val setAt: kotlin.Long? = null
+    val setAt: kotlin.Long? = null,
+
+    @SerialName(value = "managed")
+    val managed: kotlin.Boolean? = null
 
 ) {
 
     /**
      * 
      *
-     * Values: APP,DEPLOYMENT,CLUSTER
+     * Values: APP,DEPLOYMENT,OPERATOR,CLUSTER
      */
     @Serializable
     enum class Source(val value: kotlin.String) {
         @SerialName(value = "app") APP("app"),
         @SerialName(value = "deployment") DEPLOYMENT("deployment"),
+        @SerialName(value = "operator") OPERATOR("operator"),
         @SerialName(value = "cluster") CLUSTER("cluster");
     }
 

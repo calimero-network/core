@@ -406,6 +406,12 @@ pub enum Feature {
     /// ([Compute actions](https://calimero-network.github.io/core/protocol/compute-actions/#events-receipts-and-exports)).
     /// An app's entry, not a system one.
     OwnUploadsAsInputs,
+    /// `SetOperatorSecret` and `ClearOperatorSecret`, the cluster operator's secrets kept in
+    /// `SetOperatorSecret`, `ClearOperatorSecret`, `GrantOperatorSecret` and
+    /// `RevokeOperatorSecret`, the cluster operator's secrets kept in
+    /// the system state (`SystemState::operator_secrets`): an earlier release cannot decode
+    /// them, so an instance led from it would send no cluster value where another leader does.
+    OperatorSecrets,
 }
 
 /// Every feature, oldest first.
@@ -496,6 +502,7 @@ pub const FEATURES: &[Feature] = &[
     Feature::TenantsOnReplicas,
     Feature::PipelineUsageBudget,
     Feature::OwnUploadsAsInputs,
+    Feature::OperatorSecrets,
 ];
 
 impl Feature {
@@ -589,6 +596,7 @@ impl Feature {
             Self::TenantsOnReplicas => "tenantsOnReplicas",
             Self::PipelineUsageBudget => "pipelineUsageBudget",
             Self::OwnUploadsAsInputs => "ownUploadsAsInputs",
+            Self::OperatorSecrets => "operatorSecrets",
         }
     }
 
@@ -713,7 +721,8 @@ impl Feature {
             | Self::PublicFiles
             | Self::QuietGroups
             | Self::TenantsOnReplicas
-            | Self::OwnUploadsAsInputs => "1.0.0-rc.41",
+            | Self::OwnUploadsAsInputs
+            | Self::OperatorSecrets => "1.0.0-rc.41",
         }
     }
 }
@@ -1163,6 +1172,10 @@ impl SystemCmd {
             Self::SetDeploymentSecret { .. } | Self::ClearDeploymentSecret { .. } => {
                 vec![Feature::DeploymentSecrets]
             }
+            Self::SetOperatorSecret { .. }
+            | Self::ClearOperatorSecret { .. }
+            | Self::GrantOperatorSecret { .. }
+            | Self::RevokeOperatorSecret { .. } => vec![Feature::OperatorSecrets],
             Self::SetPools { .. } => vec![Feature::ComputePools],
             Self::CreateDeployment {
                 deployment_needs_recovery: true,
@@ -1941,6 +1954,9 @@ mod tests {
                 "secrets": { "API_KEY": { "host": "api.example.com", "paths": ["/"],
                     "header": "x-api-key", "stream": { "text": "/t" } } },
             })),
+            Feature::OperatorSecrets => entry(json!({ "op": "setOperatorSecret", "args": {
+                "name": "API_KEY", "value": "v", "packages": ["p"], "signers": ["did:key:z"],
+                "hosts": ["api.example.com"], "at": 1, "version": 1 } })),
             Feature::HeldTeamGrants
             | Feature::InviteCreatorStanding
             | Feature::BackupKeyApprovers
@@ -2680,8 +2696,9 @@ mod tests {
         // rc.41's wait past rc.40: an rc.40 node drops `DeleteOrg`'s time (a deleted
         // organization held against its owner's quota), and its group leaders would move a
         // placed tenant or session group back onto the system voters and cannot decode
-        // `DrainNode`, and it drops a release's `fileGrants`, so it cannot check the grants
-        // its runs make, nor serve the public files it asks for.
+        // `DrainNode`, it drops a release's `fileGrants`, so it cannot check the grants
+        // its runs make, nor serve the public files it asks for, and it cannot decode the
+        // operator's secrets.
         assert_eq!(
             rc41,
             [
@@ -2689,7 +2706,8 @@ mod tests {
                 Feature::PublicFiles,
                 Feature::HeldDeletedOrgs,
                 Feature::PlacedSystemGroups,
-                Feature::TenantsOnReplicas
+                Feature::TenantsOnReplicas,
+                Feature::OperatorSecrets
             ]
         );
         for &feature in &rc41 {
