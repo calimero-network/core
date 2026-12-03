@@ -30,7 +30,7 @@ use serde_json::json;
 use super::bytes_egress::{manager, BytesEgressLog};
 use super::exports::spend_export;
 use super::files::reach_file;
-use super::view_stream::{pieces_of, record_of, serve_export, slot};
+use super::view_stream::{export_slot, pieces_of, record_of, serve_export};
 use super::{
     consent, gate, manages_app, may_handle_files, parse_blob_id, ApiResult, ConfirmBody, Principal,
 };
@@ -157,7 +157,7 @@ async fn export_ref(
     let raw = parse_blob_id(&reference)?;
     let (app, p, account) = exporter(&node, &headers, &app_id).await?;
     reach_file(&node, &app, &p, &raw).await?;
-    let slot = slot(&node, Some(&account), &app.app_id)?;
+    let slot = export_slot(&node, &account, &app.app_id)?;
     spend_export(&node, &account)?;
     let (size, seal) = record_of(&node, &app, &reference).await?;
     if !exportable(&seal) {
@@ -199,7 +199,7 @@ async fn export_app(
     }
     let account = p.account()?;
     let running = Running::take(&node, &app.app_id)?;
-    let slot = slot(&node, Some(&account), &app.app_id)?;
+    let slot = export_slot(&node, &account, &app.app_id)?;
     let _consent = consent(
         &node,
         &p,

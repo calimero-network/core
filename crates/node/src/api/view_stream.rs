@@ -397,23 +397,40 @@ fn deadline_for(size: u64) -> Duration {
     (DEADLINE_FLOOR + Duration::from_secs(size / MIN_RATE)).min(DEADLINE_CAP)
 }
 
+/// The exports a node serves, held to one account's share only: no other app's or account's
+/// streams keep an organization from taking its data out.
+pub(crate) fn export_streams() -> EventStreams {
+    EventStreams::with_limits(usize::MAX, MAX_STREAMS_PER_ACCOUNT, usize::MAX, 0, 0)
+}
+
 /// A slot for one stream of `account` on `app`, or the share it would go past.
 pub(crate) fn slot(node: &Node, account: Option<&str>, app: &str) -> Result<StreamSlot, ApiError> {
-    node.view_streams
-        .take(account, app)
-        .map_err(|full| match full {
-            Full::Node => ApiError::busy("this node serves as many streams as it can; try again"),
-            Full::Account => ApiError::new(
-                429,
-                "RATE_LIMITED",
-                "this caller has reached its share of streams on this node; close one or try later",
-            ),
-            Full::App => ApiError::new(
-                429,
-                "RATE_LIMITED",
-                "this app has reached its share of streams on this node; try another node or later",
-            ),
-        })
+    slot_of(&node.view_streams, account, app)
+}
+
+/// A slot for one export by `account`, or `429` past its share.
+pub(super) fn export_slot(node: &Node, account: &str, app: &str) -> Result<StreamSlot, ApiError> {
+    slot_of(&node.export_streams, Some(account), app)
+}
+
+fn slot_of(
+    streams: &Arc<EventStreams>,
+    account: Option<&str>,
+    app: &str,
+) -> Result<StreamSlot, ApiError> {
+    streams.take(account, app).map_err(|full| match full {
+        Full::Node => ApiError::busy("this node serves as many streams as it can; try again"),
+        Full::Account => ApiError::new(
+            429,
+            "RATE_LIMITED",
+            "this caller has reached its share of streams on this node; close one or try later",
+        ),
+        Full::App => ApiError::new(
+            429,
+            "RATE_LIMITED",
+            "this app has reached its share of streams on this node; try another node or later",
+        ),
+    })
 }
 
 /// The files `parts` name, each once, as hex.

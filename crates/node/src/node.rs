@@ -756,6 +756,7 @@ pub struct Node {
     pub event_streams: std::sync::Arc<crate::event_streams::EventStreams>,
     /// Views answered as byte streams this node serves, in total, by account and by app (`api::view_stream`).
     pub(crate) view_streams: Arc<crate::event_streams::EventStreams>,
+    pub(crate) export_streams: Arc<crate::event_streams::EventStreams>,
     /// The view watches of the streams this node serves.
     pub watches: crate::watch::Watches,
     /// The live text of the actions this node runs, for their starters to watch.
@@ -1365,6 +1366,7 @@ impl Node {
             challenges: Mutex::new(crate::api::Ceremonies::default()),
             event_streams: std::sync::Arc::default(),
             view_streams: Arc::new(crate::api::view_stream::streams()),
+            export_streams: Arc::new(crate::api::view_stream::export_streams()),
             watches: crate::watch::Watches::default(),
             action_streams: Arc::default(),
             pipeline_subscribers: Mutex::new(HashMap::new()),

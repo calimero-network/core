@@ -970,3 +970,72 @@ async fn a_whole_export_of_many_files_names_the_first_and_counts_them_all() {
         "the state, the world's file and 20: {row}"
     );
 }
+
+/// Slow readers of view streams, on this app and another, fill the node's shared slots; the
+/// organization still takes its data out, each account held to its own share of exports.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn full_stream_slots_do_not_keep_an_export_waiting() {
+    let mut w = open(false).await;
+    let other = s(&w
+        .alice
+        .apps()
+        .create(typed(json!({
+            "name": "other", "org": w.org, "package": PACKAGE, "version": "1.0.0"
+        })))
+        .await
+        .map(wire)
+        .unwrap()["appId"]);
+    let idle = s(&w
+        .alice
+        .apps()
+        .create(typed(json!({
+            "name": "idle", "org": w.org, "package": PACKAGE, "version": "1.0.0"
+        })))
+        .await
+        .map(wire)
+        .unwrap()["appId"]);
+    let untouched = put(&w.alice, &idle, 100, 23).await;
+    let mut members = Vec::new();
+    for name in ["dave", "erin", "frank", "gina"] {
+        let (client, mut pk) = signed_up(&w.c, 0, name).await;
+        join(&w.alice, &mut w.alice_pk, &w.org, "member", &client).await;
+        let _s = client.sign_in(&mut pk).await;
+        members.push(client);
+    }
+    let here = put(&w.alice, &w.app, BIG_LEN, 17).await;
+    let there = put(&w.alice, &other, BIG_LEN, 19).await;
+    let view = |app: &str, file: &str| {
+        Request::new(Method::POST, format!("apps/{app}/views"))
+            .json(json!({ "method": "streamParts", "args": { "parts": [{ "id": file }] } }))
+    };
+    let mut held = Vec::new();
+    for (client, app, file) in [
+        (&w.alice, &w.app, &here),
+        (&members[0], &w.app, &here),
+        (&members[1], &other, &there),
+        (&members[2], &other, &there),
+    ] {
+        for _ in 0..4 {
+            let resp = client.transport().send(view(app, file)).await.unwrap();
+            assert_eq!(resp.status().as_u16(), 200);
+            held.push(resp);
+        }
+    }
+    let gina = &members[3];
+    let full = gina.transport().send(view(&other, &there)).await.unwrap();
+    assert_ne!(full.status().as_u16(), 200, "views stay held to the shares");
+
+    assert_eq!(
+        export_ref(gina, &w.app, &w.file).await.unwrap(),
+        file_bytes(),
+        "one file"
+    );
+    assert!(
+        export_ref(gina, &idle, &untouched).await.is_ok(),
+        "an app with no stream, on a full node"
+    );
+    let dir = tempfile::tempdir().unwrap();
+    export_whole(&w.alice, &w.app, dir.path(), Some(&mut w.alice_pk))
+        .await
+        .expect("the whole app");
+}
