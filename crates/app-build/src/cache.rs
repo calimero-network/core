@@ -126,7 +126,7 @@ pub fn build_in_repo_cache_with(crate_dir: &Path, path_deps: &[&Path]) -> EyreRe
 ///   `Cargo.lock` and `src/` all count, but not where the tree sits;
 /// - the nearest `rust-toolchain.toml` / `rust-toolchain` at or above `crate_dir`;
 /// - `rustc -V` run in `crate_dir` (the toolchain that builds the guest);
-/// - this crate's version, [`POST_PROCESSING_VERSION`] and its build sources.
+/// - this crate's version, `POST_PROCESSING_VERSION` and its build sources.
 pub fn cache_key(crate_dir: &Path, also_hash: &[&Path]) -> EyreResult<String> {
     let mut hasher = Sha256::new();
     let mut part = |label: &str, bytes: &[u8]| {
