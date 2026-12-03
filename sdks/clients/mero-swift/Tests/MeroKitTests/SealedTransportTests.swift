@@ -732,7 +732,8 @@ final class SealedStandInNode: @unchecked Sendable {
             sessions[sessionId] = SealedStandInKeys(
                 request: SymmetricKey(data: requestKey), response: SymmetricKey(data: responseKey))
         }
-        let reply = Data([hybrid ? HybridHandshake.version : SealedTransport.version])
+        let reply =
+            Data([hybrid ? HybridHandshake.version : SealedTransport.version])
             + ephemeral.publicKey.rawRepresentation + sealed
         return .init(status: 200, headers: ["Content-Type": SealedTransport.contentType], body: reply)
     }

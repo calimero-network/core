@@ -816,7 +816,8 @@ public actor CalimeroClient {
         // Each replica's hybrid key too, where this system can check ML-DSA-65.
         let hybrid = HybridSignature.available ? "&hybrid=true" : ""
         return try await attestAppCluster(app, policy: policy, session: urlSession) { nonce in
-            try await self.value(try await self.json("GET", "apps/\(Self.seg(app))/attestation?nonce=\(nonce)\(hybrid)"))
+            try await self.value(
+                try await self.json("GET", "apps/\(Self.seg(app))/attestation?nonce=\(nonce)\(hybrid)"))
         }
     }
 
@@ -829,7 +830,8 @@ public actor CalimeroClient {
         // With the hybrid signature too, where this system can check it.
         let headers = HybridSignature.available ? [HybridSignature.header: HybridSignature.scheme] : [:]
         let response = try await send(
-            "GET", "apps/\(Self.seg(app))/pipeline-runs/\(Self.seg(run))/receipt?version=2", body: nil, headers: headers)
+            "GET", "apps/\(Self.seg(app))/pipeline-runs/\(Self.seg(run))/receipt?version=2", body: nil, headers: headers
+        )
         return try value(try await response.data())
     }
 

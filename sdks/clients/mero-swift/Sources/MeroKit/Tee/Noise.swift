@@ -151,7 +151,7 @@ struct NoiseInitiator {
     /// Read the responder's `e, ee` and its payload; return the payload, the
     /// handshake hash after it (a hybrid handshake's key mix is salted with
     /// it) and the transport keys (`Split()`).
-    func finish(_ message2: Data) throws -> (payload: Data, handshakeHash: Data, split: (Data, Data)) {
+    func finish(_ message2: Data) throws -> NoiseFinish {
         let message = Data(message2)
         guard message.count >= Self.dhLength + Self.tagLength else {
             throw TeeTrustError("Noise: message 2 is too short")
@@ -162,6 +162,15 @@ struct NoiseInitiator {
         state.mixHash(remoteEphemeral)
         state.mixKey(try NoiseDH.dh(ephemeral, remoteEphemeral))
         let payload = try state.decryptAndHash(Data(message.dropFirst(Self.dhLength)))
-        return (payload: payload, handshakeHash: state.h, split: state.split())
+        return NoiseFinish(payload: payload, handshakeHash: state.h, split: state.split())
     }
+}
+
+/// What ``NoiseInitiator/finish(_:)`` reads from message 2:
+/// the responder's payload, the handshake hash after it (a hybrid
+/// handshake's key mix is salted with it) and the transport keys (`Split()`).
+struct NoiseFinish {
+    let payload: Data
+    let handshakeHash: Data
+    let split: (Data, Data)
 }

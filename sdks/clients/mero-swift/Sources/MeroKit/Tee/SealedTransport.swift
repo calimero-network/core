@@ -447,7 +447,7 @@ public actor SealedTransport {
         guard reply.first == (kem == nil ? version : HybridHandshake.version) else {
             throw TeeTrustError("The handshake reply is malformed")
         }
-        let finished: (payload: Data, handshakeHash: Data, split: (Data, Data))
+        let finished: NoiseFinish
         do {
             finished = try noise.finish(Data(reply.dropFirst()))
         } catch {

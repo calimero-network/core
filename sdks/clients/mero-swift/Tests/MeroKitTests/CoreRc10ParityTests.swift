@@ -322,7 +322,8 @@ final class CoreRc10ParityTests: XCTestCase {
         let v = try MeroJSON.decode(JSONValue.self, from: try fixture("recovery/org-recovery-v2.json"))
         func field(_ name: String) throws -> String { try XCTUnwrap(v[name]?.stringValue) }
         let seed = try RecoverySeed(text: try field("seedText"))
-        let message = RecoverySeed.messageV2(org: try field("org"), account: try field("account"), nonce: try field("nonce"))
+        let message = RecoverySeed.messageV2(
+            org: try field("org"), account: try field("account"), nonce: try field("nonce"))
         XCTAssertEqual(b64url(message), try field("message"))
         XCTAssertEqual(seed.publicKey, try field("ed25519PublicKey"))
         XCTAssertThrowsError(try seed.signV2(org: "o", account: "a", nonce: ""))
@@ -332,8 +333,10 @@ final class CoreRc10ParityTests: XCTestCase {
         }
         XCTAssertEqual(seed.hybridPublicKey, try field("publicKey"))
         let key = try fromB64url(try field("publicKey"))
-        XCTAssertTrue(HybridSignature.verify(publicKey: key, message: message, signature: try fromB64url(try field("signature"))))
-        let mine = try XCTUnwrap(try seed.signV2(org: try field("org"), account: try field("account"), nonce: try field("nonce")))
+        XCTAssertTrue(
+            HybridSignature.verify(publicKey: key, message: message, signature: try fromB64url(try field("signature"))))
+        let mine = try XCTUnwrap(
+            try seed.signV2(org: try field("org"), account: try field("account"), nonce: try field("nonce")))
         XCTAssertTrue(HybridSignature.verify(publicKey: key, message: message, signature: try fromB64url(mine)))
     }
 
