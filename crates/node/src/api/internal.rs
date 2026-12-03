@@ -566,6 +566,10 @@ async fn internal_segment_get(
     if !crate::job_wire::is_hash(&hash) {
         return Err(ApiError::bad_request("BAD_REQUEST", "not a segment hash"));
     }
+    #[cfg(feature = "testing")]
+    if let Some(delay) = crate::testing::segment_read_delay(&node.config.public_url) {
+        tokio::time::sleep(delay).await;
+    }
     let holders = hosted_segment_holders(&node, &hash);
     if holders.is_empty() {
         return Err(ApiError::not_found("no such segment here"));
