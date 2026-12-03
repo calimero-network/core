@@ -909,13 +909,8 @@ fn the_byte_body_is_known_to_a_call_and_to_no_other_run() {
         Some(id)
     );
     for kind in kinds {
-        let mut run = inv(kind);
-        run.timer = (kind == InvocationKind::Timer).then_some(TimerCtx {
-            scheduled_ms: 1_000,
-            previous_ms: None,
-        });
         assert_eq!(
-            host(run, Arc::new(files.clone())).bytes_body(),
+            host(inv(kind), Arc::new(files.clone())).bytes_body(),
             None,
             "{kind:?}"
         );
