@@ -8,7 +8,7 @@ use flate2::write::GzEncoder;
 use flate2::Compression;
 use tar::{Archive, Builder, EntryType, Header};
 
-use super::extract_bundle_files;
+use crate::archive::extract_bundle_files;
 
 const ARTIFACT: &str = "app.wasm";
 const HOLE: u64 = 256 * 1024 * 1024; // declared real size, backed by zero archive bytes
