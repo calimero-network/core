@@ -573,3 +573,12 @@ not_covered("Operations", "Peers attest each other with a quote over their own n
             "has no data to carry and attests across both releases. "
             "`a_peer_is_attested_with_a_quote_over_its_own_nonce` (`attest.rs`) and "
             "`a_flood_of_attestations_does_not_keep_peers_from_attesting` (`cluster.rs`) cover it on one build")
+
+not_covered("Operations", "Post-quantum only (`merod --post-quantum-only`, `Config::post_quantum_only`)",
+            "it stores nothing and is for a new cluster only: each refusal is judged by the node that receives the "
+            "request, before anything is logged, so a roll has no data to carry, and a cluster rolled from an earlier "
+            "release is the one it is not meant for. `a_post_quantum_only_cluster_refuses_classic_keys_and_signatures` "
+            "and `a_post_quantum_only_node_writes_no_format_1_recovery_file` (`post_quantum_only.rs`), "
+            "`a_post_quantum_only_node_mints_and_takes_v3_tokens_only` (`hybrid_signatures.rs`), "
+            "`a_post_quantum_only_node_installs_only_hybrid_signed_releases` (`cluster.rs`) and "
+            "`a_post_quantum_only_node_opens_hybrid_sessions_only` (`crates/sealed/tests/roundtrip.rs`) cover it on one build")

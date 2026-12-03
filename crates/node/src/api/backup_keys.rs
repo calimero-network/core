@@ -39,11 +39,18 @@ pub(super) struct OpsBackupKeyBody {
 
 /// A key well formed (its length first, bounded by [`HYBRID_BACKUP_KEY_HEX_LEN`], then an
 /// X-Wing key decoded), and the features setting it needs on this cluster: `409
-/// FEATURE_NOT_ACTIVE` for an X-Wing key below [`Feature::HybridBackupKeys`].
+/// FEATURE_NOT_ACTIVE` for an X-Wing key below [`Feature::HybridBackupKeys`]. A
+/// post-quantum-only node refuses an X25519 key `400 POST_QUANTUM_REQUIRED`
+/// ([Post-quantum only](https://calimero-network.github.io/core/operate/deployment/#post-quantum-only)).
 async fn checked(node: &Node, public_key: &str) -> Result<(), ApiError> {
     let bad = || ApiError::bad_request("BAD_BACKUP_KEY", BAD_BACKUP_KEY);
     if !backup_key_fits(public_key, true) {
         return Err(bad());
+    }
+    if node.config.post_quantum_only && public_key.len() != HYBRID_BACKUP_KEY_HEX_LEN {
+        return Err(crate::node::post_quantum_required(
+            "a backup key is an X-Wing public key (2432 hex), not an X25519 one",
+        ));
     }
     let mut features = vec![Feature::BackupKeys];
     if public_key.len() == HYBRID_BACKUP_KEY_HEX_LEN {

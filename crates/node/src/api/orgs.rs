@@ -236,9 +236,17 @@ pub(crate) async fn create_org(
         }
         node.require_features(&[Feature::OrgCapabilities]).await?;
     }
-    if recovery_key.as_deref().is_some_and(|k| {
-        calimero_identity::recovery::parse_public(k).is_ok_and(|k| k.is_hybrid())
-    }) {
+    if node.config.post_quantum_only
+        && recovery_key.as_deref().is_some_and(|k| {
+            calimero_identity::recovery::parse_public(k).is_ok_and(|k| !k.is_hybrid())
+        })
+    {
+        return Err(super::recovery::ed25519_recovery_key());
+    }
+    if recovery_key
+        .as_deref()
+        .is_some_and(|k| calimero_identity::recovery::parse_public(k).is_ok_and(|k| k.is_hybrid()))
+    {
         node.require_features(&[Feature::HybridRecoveryKeys])
             .await?;
     }

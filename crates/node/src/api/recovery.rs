@@ -418,6 +418,15 @@ async fn account_recovery_finish(
     Ok(session_answer(&account, &token, &session))
 }
 
+/// An Ed25519 recovery key on a post-quantum-only node: `400 POST_QUANTUM_REQUIRED`
+/// ([Post-quantum only](https://calimero-network.github.io/core/operate/deployment/#post-quantum-only)).
+pub(super) fn ed25519_recovery_key() -> ApiError {
+    crate::node::post_quantum_required(
+        "a recovery key is the seed's hybrid ed25519+ml-dsa-65 public key (1984 bytes), not an \
+         Ed25519 one",
+    )
+}
+
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(super) struct RecoveryKeyBody {
@@ -450,6 +459,9 @@ async fn recovery_set(
                  ed25519+ml-dsa-65 public key (1984 bytes)",
             )
         })?;
+        if !key.is_hybrid() && node.config.post_quantum_only {
+            return Err(ed25519_recovery_key());
+        }
         // Before the passkey: a hybrid key waits for every node to take it.
         if key.is_hybrid() {
             node.require_features(&[Feature::HybridRecoveryKeys])
@@ -495,6 +507,14 @@ async fn recovery_start(
     Json(body): Json<RecoveryStartBody>,
 ) -> ApiResult {
     let account = holder(&node, &headers).await?.account()?;
+    // A v1 (Ed25519) signature fits the v1 bound; a post-quantum-only node takes v2 alone.
+    if node.config.post_quantum_only
+        && body.signature.len() <= calimero_identity::recovery::MAX_RECOVERY_SIGNATURE_CHARS
+    {
+        return Err(crate::node::post_quantum_required(
+            "a recovery is signed with the recovery seed's hybrid key (v2)",
+        ));
+    }
     if body.signature.len() > calimero_identity::recovery::MAX_RECOVERY_SIGNATURE_CHARS {
         node.require_features(&[Feature::HybridRecoveryKeys])
             .await?;

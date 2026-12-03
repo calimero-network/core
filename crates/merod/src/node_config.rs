@@ -159,6 +159,15 @@ pub struct NodeArgs {
     #[arg(long, env = "MEROD_SEALED_HANDSHAKES_PER_SECOND", value_parser = clap::value_parser!(u32).range(1..))]
     #[serde(skip_serializing_if = "Option::is_none")]
     pub sealed_handshakes_per_second: Option<u32>,
+    /// Post-quantum only [default: false]: refuse every classic shape the
+    /// post-quantum migration keeps for clients and nodes before
+    /// 1.0.0-rc.41 (classic sealed handshakes, X25519 backup keys, releases
+    /// without a hybrid signature, Ed25519 recovery keys and signatures, `v2`
+    /// session tokens, format-1 recovery files). For a new cluster; set it on
+    /// every node.
+    #[arg(long, env = "MEROD_POST_QUANTUM_ONLY", num_args = 0..=1, default_missing_value = "true")]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub post_quantum_only: Option<bool>,
     /// Client requests this node serves at once [default: 512]; past it a request
     /// is answered `503 UNAVAILABLE` at once, which clients retry, rather than
     /// queued. 0: no bound. The cluster's own traffic is never refused.
@@ -465,6 +474,7 @@ impl NodeArgs {
                 .sealed_handshakes_per_second
                 .or(base.sealed_handshakes_per_second),
             max_inflight_requests: self.max_inflight_requests.or(base.max_inflight_requests),
+            post_quantum_only: self.post_quantum_only.or(base.post_quantum_only),
             storage_key: self.storage_key.or(base.storage_key),
             rp_id: self.rp_id.or(base.rp_id),
             origins: list(self.origins, base.origins),

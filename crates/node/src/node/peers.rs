@@ -377,7 +377,9 @@ impl Node {
             // refusal of it is forged: no classic fallback. Before that the client
             // prefers hybrid and checks a refusal inside the classic session
             // ([Downgrade protection](https://calimero-network.github.io/core/protocol/networking/#downgrade-protection)).
-            let post_quantum = if self.sys(|s| s.cluster_brings(Feature::HybridSignatures)) {
+            let post_quantum = if self.config.post_quantum_only
+                || self.sys(|s| s.cluster_brings(Feature::HybridSignatures))
+            {
                 PostQuantum::Require
             } else {
                 PostQuantum::Prefer
@@ -737,8 +739,9 @@ impl Node {
             let (key, hybrid) = attested
                 .and_then(|(key, hybrid)| {
                     // Once every node has a hybrid key, an answer without one
-                    // is a downgrade (`hybrid=true` dropped on the way).
-                    if hybrid.is_none() && self.signs_hybrid() {
+                    // is a downgrade (`hybrid=true` dropped on the way); so it is
+                    // from the start on a post-quantum-only node.
+                    if hybrid.is_none() && self.hybrid_only() {
                         eyre::bail!("the peer attests no hybrid receipt key");
                     }
                     Ok((key, hybrid))

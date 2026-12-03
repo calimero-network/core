@@ -60,6 +60,9 @@ pub struct JobConfig {
     pub cluster: String,
     pub attestation: Mode,
     pub sealed_required: bool,
+    /// Refuse the classic sealed handshakes (`--post-quantum-only`): only
+    /// hybrid sessions open.
+    pub post_quantum_only: bool,
     pub release: String,
     pub tee_release: Option<String>,
     pub tee_profile: Option<String>,
@@ -321,6 +324,7 @@ pub async fn run_job(config: JobConfig) -> eyre::Result<RunningJob> {
         required: config.sealed_required,
         unsealed_paths: vec!["/attestation".into(), "/health".into()],
         handshakes_per_second: None,
+        post_quantum_only: config.post_quantum_only,
     }));
     let job_key = ed25519_dalek::SigningKey::from_bytes(&calimero_identity::random::<32>());
     let public = job_key.verifying_key().to_bytes();

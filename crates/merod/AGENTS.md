@@ -25,6 +25,9 @@ turns a configuration into `calimero_node::Config` and calls `run`.
   `--cluster-identity HEX` (`meroctl ops cluster`: the Ed25519 key derived from K_c whose
   signature the job node demands on every assignment and component), which become a
   `calimero_node::JobConfig` (no storage key exists in it; `--peers` and the peer-policy flags are refused). Its data dir holds only `scratch/`.
+- `--post-quantum-only` (`NodeArgs::post_quantum_only` -> `Config::post_quantum_only`, and
+  `JobConfig::post_quantum_only` with `--job-node`, which then needs the hybrid
+  `--cluster-identity`): each node's own setting, never logged.
 - `merod local` (a development cluster in process; `--bind 0.0.0.0` in a container, `calimero_node::local::start_on`;
   it refuses a `--nodes` other than the count its `--dir` holds, `calimero_node::local::existing_nodes`,
   unless `--fresh`: test `local_refuses_another_node_count_than_its_cluster_has`), `merod inspect` (a stopped
