@@ -265,16 +265,20 @@ A member is judged as the file routes judge "owner and organization members only
 An egress stream is served only while egress is declared and on, and is otherwise `404`.
 Streams to the owner and to members are never affected by the declaration or the switch, and are not logged.
 The check runs when the stream starts, after the view answered and before any byte is sent.
-A stream to a non-member asks again every 250 ms and ends without its trailer once the switch is off; a stream to a member is not cut.
+A stream to a non-member asks again every 250 ms, without slowing what it sends, and ends without its trailer once the switch is off.
+An ask that gets no answer (a leader election, a node behind) is not an off: the stream goes on and ends only if no answer has confirmed the switch for 5 s.
+A stream to a member is never asked.
 The switch is read from the app's leader, so turning it off stops the next egress stream, and the next read of a call or view, on every node.
 A call's reads are decided by its leader, and followers apply what the leader logged, so no node judges a read on its own.
 A view on any node, a stale one included, that sees the switch on confirms it with the app's leader before it may read bytes.
-A view that cannot confirm it still runs, with reads off.
-The switch also counts only on a node whose system state is caught up, so a switch set before a move is not taken as on by a node that has not applied the move: a stream is `503` there, and a view's reads are off.
+A view that cannot confirm it answers `503 EGRESS_UNCONFIRMED` and does not run, so a client or an app never holds an answer of off that was only a failed check.
+The confirmation costs a round trip to the app's leader and a caught-up check of the system state for each run of a view whose switch reads on, a stale view and the re-run of a watched view included; a view that sees the switch off on its own node makes none.
+The switch also counts only on a node whose system state is caught up, so a switch set before a move is not taken as on by a node that has not applied the move: a stream is `503` there, and so is a view while its switch reads on.
+A call, timer or compute result that runs on a leader whose system state is not caught up runs, but a `bytes.open` there ends the run unavailable: it is not logged and its idempotency key is not spent.
 Setting, reading or logging the switch is `503` on a node that cannot establish the organization's state, so an admin removed a moment ago does not reach it through a node behind.
 
-The switch governs the reads and streams above and nothing else.
-Three older ways bytes leave do not read it and are governed by their own manifest declarations: compute `runs.publish` with a blob grant, file export grants, and per-file public approval.
+Only `bytes.open` and egress streams read the switch.
+These other ways bytes leave do not read it: a compute run's `runs.publish`, the file export routes (`POST /apps/{app}/files/{id}/export` with its export grants, and `POST /apps/{app}/pipeline-runs/{run}/export`), and per-file public approval.
 A compute result up to its size cap is returned to app code and can be stored in state, so the switch does not cover it.
 An upgrade between two releases that both declare egress keeps the switch as it is.
 
@@ -420,8 +424,10 @@ The switch (`EgressSwitch`) and the log (`EgressRow`, at most `MAX_EGRESS_LOG`) 
 Both are reserved host methods (`__bytes_egress`, `__egressed`), so no call, view or xcall reaches them.
 `PackageVersion::bytes_egress` records the declaration, and `Node::declares_bytes_egress` reads it for the release the app runs.
 `AppRecord::egress_epoch` counts the moves, undeclared releases, undos and restores, and the switch holds only under the count it was set under (`Node::egress_open`).
-The node gives each non-compute run `Files::bytes_readable` from that and the switch as the run's state holds it (`LoggedRun::egress_epoch`), and `HostCore::bytes_open` answers `EGRESS_OFF` when it is false.
-`Node::view_component` clears a view's `egress_epoch` unless `Node::egress_open_now` confirms the switch with the leader on a caught-up system state.
+Each run gets its read permission from that and the switch as the run's state holds it, and `bytes.open` answers `EGRESS_OFF` when it is false.
+A view whose switch reads on confirms it with the leader on a caught-up system state first, and is `503` when it cannot.
+A logged run fences its system state before it runs: where that fails and the switch reads on, `bytes.open` ends the run unavailable instead of reading.
+A non-member's stream asks in a task apart from its send loop.
 
 ### Blob routes and deletion
 
