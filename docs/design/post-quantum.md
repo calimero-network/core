@@ -1,0 +1,118 @@
+# Post-quantum migration
+
+Why: a recorded X25519 exchange opens once a cryptographically relevant
+quantum computer (CRQC) exists ("harvest now, decrypt later"), and NSA's CNSA
+2.0 asks for ML-KEM and ML-DSA. Every change here is **hybrid**: the classic
+primitive stays, and the result holds while either the classic or the
+post-quantum half holds. Nothing classic is removed; old data and old peers
+keep working through the readers and fallbacks each section names.
+
+This page pins the formats every implementation (Rust, mero-js, mero-py,
+mero-kotlin, mero-swift, mero-kms, app-registry) must produce byte for byte.
+
+## Primitives
+
+| Name | Definition | Library (Rust / JS / Kotlin / Swift) |
+| --- | --- | --- |
+| ML-KEM-1024 | FIPS 203 | aws-lc-rs / `@noble/post-quantum` `ml_kem1024` / BouncyCastle / CryptoKit `MLKEM1024` |
+| X-Wing | draft-connolly-cfrg-xwing-kem (X25519 + ML-KEM-768), the version RustCrypto `x-wing` 0.1 and `@noble/post-quantum` implement; a 32-byte private seed, 1216-byte public key, 1120-byte ciphertext, 32-byte secret. Implementations prove they agree on the draft's test vectors. | `x-wing` / `@noble/post-quantum` |
+| ML-DSA-65 | FIPS 204, pure (not HashML-DSA), empty context string; key pair from a 32-byte seed ξ (`KeyGen_internal`) | aws-lc-rs `PqdsaKeyPair::from_seed` / `@noble/post-quantum` `ml_dsa65` / BouncyCastle / CryptoKit `MLDSA65` |
+
+### Hybrid signature (`ed25519+ml-dsa-65`)
+
+One 32-byte secret `S` makes both keys, so every place that stores or shows a
+seed keeps doing so unchanged:
+
+```text
+ed25519 seed    = S
+ml-dsa-65 seed  = HKDF-SHA256(salt = "calimero.hybrid-signature.v1", ikm = S, info = "ml-dsa-65", L = 32)
+public key      = ed25519_pk (32) || ml_dsa_65_pk (1952)              = 1984 bytes
+signature       = ed25519_sig (64) || ml_dsa_65_sig (3309)            = 3373 bytes
+```
+
+Both halves sign the same message bytes (each domain's existing message,
+with its domain label raised, below). A verifier requires **both** halves to
+verify; there is no "either". ML-DSA signing may be hedged (randomized):
+signatures are not compared byte for byte, keys are.
+
+### Hybrid ephemeral key agreement
+
+Where X25519 already authenticates an exchange (the sealed channel, the KMS
+release), ML-KEM-1024 is added beside it and its secret mixed into the key
+derivation together with the transcript. Where data is sealed to a holder's
+long-lived key (recovery disk), the KEM is X-Wing.
+
+## 1. Sealed channel (done: `crates/sealed`)
+
+Handshake versions `0x04` (NK) and `0x05` (IK), prologue
+`calimero/sealed-http/v2+mlkem1024`:
+
+```text
+request   version || transport_pk(32) || Noise message 1, payload = ML-KEM-1024 encapsulation key (1568)
+response  version || Noise message 2, payload = session_id(16) || lifetime (u32 BE) || ML-KEM-1024 ciphertext (1568)
+keys      prk = HKDF-Extract(salt = Noise handshake hash h, ikm = k_req || k_resp || ml_kem_secret)
+          request key  = HKDF-Expand(prk, "calimero/sealed-http/hybrid-mlkem1024/v1 request", 32)
+          response key = HKDF-Expand(prk, "calimero/sealed-http/hybrid-mlkem1024/v1 response", 32)
+          (k_req, k_resp) = Noise Split() raw keys; h read after message 2
+exchange  unchanged (envelope version byte 0x02)
+```
+
+A node of an earlier release answers `400 malformed`; a client in `Prefer`
+mode then opens a classic session (asked again once the transport key
+changes), `Require` refuses, `Off` never asks. SDK clients (mero-js,
+mero-kotlin, mero-swift) default to `Prefer`.
+
+## 2. Recovery disk (`.rbak` format 2)
+
+- A holder's backup key may be an **X-Wing public key** (1216 bytes, 2432 hex)
+  as well as an X25519 one (32 bytes, 64 hex). Setting an X-Wing key is a
+  `Feature` (`HybridBackupKeys`), refused `409 FEATURE_NOT_ACTIVE` below it.
+- Clients make X-Wing key pairs by default; the private half is the 32-byte
+  X-Wing seed, written as before (64 hex).
+- A file sealed to an X-Wing key is format 2, magic `calimero.recovery-backup.v2\n`,
+  signing label `calimero.recovery-backup.v2\0`; its data key is sealed with
+  RFC 9180 HPKE base mode, KEM X-Wing (`kem_id` 0x647a), HKDF-SHA256, AES-256-GCM,
+  info `calimero.recovery-backup.v2`, aad `calimero.recovery-backup.key.v2`.
+  `enc` is the 1120-byte X-Wing ciphertext. Header fields are format 1's plus
+  `kem: "x-wing"`. A file sealed to an X25519 key stays format 1.
+- Readers open format 1 and 2.
+
+## 3. KMS key release (`sealed-key/v3`)
+
+`/attest` reports capability `pq/v1` (committed through `attest_binding_v2`'s
+capability list). With it, the node's one-time key is its X25519 key **and**
+an ML-KEM-1024 encapsulation key:
+
+```text
+get-key report_data = challenge_nonce || SHA256(REQUEST_DOMAIN_V3 || seal_to || ml_kem_ek || peer_id [|| rollback node id])
+KMS                   (ct, ss) = ML-KEM-1024.Encaps(ml_kem_ek)
+aead key            = HKDF-SHA256(salt = challenge_nonce,
+                                  ikm  = X25519(kms_sk, seal_to) || ss,
+                                  info = SEAL_DOMAIN_V3 || kms_pk || seal_to || SHA256(ml_kem_ek) || SHA256(ct) || peer_id)
+response            adds mlKemCiphertext (base64)
+```
+
+`*_V3` domains are `mero-kms/sealed-get-key/v3`, `mero-kms/sealed-key/v3`. A
+KMS without `pq/v1` is spoken to in v2 as before. The KMS client's TLS uses
+rustls' aws-lc-rs provider, which offers `X25519MLKEM768` first.
+
+## 4. Signatures
+
+| Domain | Key | Change |
+| --- | --- | --- |
+| Session tokens | node receipt key | token `v3.<claims>.<hybrid sig>`, label `calimero.session.v3\0`; the receipt key's ML-DSA half is bound in its attestation; verified tokens are cached by hash until expiry so a request pays one lookup, not a verification |
+| Receipts, recovery headers | node receipt key | hybrid signature beside the Ed25519 one; readers accept either, require hybrid when the header says so |
+| Cluster identity | `HMAC-SHA256(K_c, "calimero.cluster-identity.v1")` is `S` | job assignments and bundles signed hybrid; `purpose=orchestrator` quotes name both halves |
+| Bundles (`.mpk`) | publisher seed `S` | manifest gains a hybrid signature beside the Ed25519 one; signer id stays the Ed25519 `did:key`; core, meroctl, mero-js and app-registry verify both when present, and a publisher's hybrid key pins hybrid for its later releases |
+| Org recovery key | owner's seed `S` (unchanged 64 hex) | public half 1984 bytes; recovery signatures hybrid, label `calimero.org-recovery.v2\0`; registering a hybrid key is a `Feature` |
+
+WebAuthn passkeys stay ES256/EdDSA until authenticators offer ML-DSA. TDX
+quotes stay ECDSA P-256 (Intel's).
+
+## Costs
+
+Measured in this repository (`cargo bench -p calimero-sealed`; primitives on
+the same 4-vCPU host): ML-KEM-1024 encapsulation or decapsulation about 20 µs
+(X25519 about 65 µs); a hybrid handshake 0.73 to 0.90 ms against 0.69 ms
+classic, once per one-hour session; sealed requests unchanged. ML-DSA-65
+signing about 170 µs, verification 50 to 75 µs (Ed25519 25 µs and 43 µs).
