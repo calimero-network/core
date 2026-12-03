@@ -8,19 +8,19 @@
 pub const WIT_DIR: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/wit");
 
 /// The fully qualified world every app component targets.
-pub const WORLD: &str = "calimero:app/app@0.5.13";
+pub const WORLD: &str = "calimero:app/app@0.6.0";
 
 /// The fully qualified world of a component holding only an app's compute methods.
-pub const COMPUTE_WORLD: &str = "calimero:app/compute@0.5.13";
+pub const COMPUTE_WORLD: &str = "calimero:app/compute@0.6.0";
 
 /// Whether an ABI's `world` names the compute world: [`COMPUTE_WORLD`], or the same world at
-/// an older `0.5` patch, which a compute component built before the newest patch names (an
+/// an older `0.6` patch, which a compute component built before the newest patch names (an
 /// older patch is a subset of this one, so it still runs).
 #[must_use]
 pub fn names_compute_world(world: &str) -> bool {
     let patch = |w: &str| -> Option<(String, u32)> {
         let (name, version) = w.split_once('@')?;
-        Some((name.to_owned(), version.strip_prefix("0.5.")?.parse().ok()?))
+        Some((name.to_owned(), version.strip_prefix("0.6.")?.parse().ok()?))
     };
     match (patch(world), patch(COMPUTE_WORLD)) {
         (Some((name, patch)), Some((newest_name, newest))) => {
@@ -34,19 +34,19 @@ pub fn names_compute_world(world: &str) -> bool {
 pub const MAX_RANDOM_BYTES_PER_CALL: usize = 1024 * 1024;
 
 const ALLOWED_IMPORTS: &[&str] = &[
-    "calimero:app/types@0.5.13",
-    "calimero:app/storage@0.5.13",
-    "calimero:app/context@0.5.13",
-    "calimero:app/events@0.5.13",
-    "calimero:app/blobs@0.5.13",
-    "calimero:app/search@0.5.13",
-    "calimero:app/crypto@0.5.13",
-    "calimero:app/bytes@0.5.13",
-    "calimero:app/files@0.5.13",
-    "calimero:app/xcall@0.5.13",
-    "calimero:app/action@0.5.13",
-    "calimero:app/runs@0.5.13",
-    "calimero:app/rebuild@0.5.13",
+    "calimero:app/types@0.6.0",
+    "calimero:app/storage@0.6.0",
+    "calimero:app/context@0.6.0",
+    "calimero:app/events@0.6.0",
+    "calimero:app/blobs@0.6.0",
+    "calimero:app/search@0.6.0",
+    "calimero:app/crypto@0.6.0",
+    "calimero:app/bytes@0.6.0",
+    "calimero:app/files@0.6.0",
+    "calimero:app/xcall@0.6.0",
+    "calimero:app/action@0.6.0",
+    "calimero:app/runs@0.6.0",
+    "calimero:app/rebuild@0.6.0",
     "wasi:io/error@0.2.12",
     "wasi:io/poll@0.2.12",
     "wasi:io/streams@0.2.12",
@@ -62,9 +62,9 @@ const ALLOWED_IMPORTS: &[&str] = &[
 ];
 
 const COMPUTE_ALLOWED_IMPORTS: &[&str] = &[
-    "calimero:app/types@0.5.13",
-    "calimero:app/files@0.5.13",
-    "calimero:app/job@0.5.13",
+    "calimero:app/types@0.6.0",
+    "calimero:app/files@0.6.0",
+    "calimero:app/job@0.6.0",
     "wasi:io/error@0.2.12",
     "wasi:io/poll@0.2.12",
     "wasi:io/streams@0.2.12",

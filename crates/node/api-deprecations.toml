@@ -134,3 +134,8 @@ why = "public views replace public files: there is no list of requests and appro
 field = "public"
 pr = 5783
 why = "the storage answer of an app no longer lists public files, as there are none"
+
+[[cutover]]
+wit = "0.6.0"
+pr = 5783
+why = "public views replace public files: runs.request-public and runs.make-private are gone, and the engine links calimero:app at 0.6.z only, so an app built on 0.5.z must be rebuilt with this release's SDK"

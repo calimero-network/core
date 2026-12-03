@@ -280,7 +280,7 @@ fn an_older_wasi_patch_of_a_stubbed_interface_is_accepted() {
 }
 
 #[test]
-fn a_component_built_against_0_5_0_still_links_and_runs() {
+fn a_component_built_against_0_5_0_is_refused_at_prepare() {
     let fx = fixture();
     let component = guest("legacy_050");
     let imports = calimero_app_build::imports_of(&component).unwrap();
@@ -288,19 +288,8 @@ fn a_component_built_against_0_5_0_still_links_and_runs() {
         imports.iter().any(|i| i == "calimero:app/storage@0.5.0"),
         "{imports:?}"
     );
-    assert!(
-        !imports.iter().any(|i| i.ends_with("@0.5.1")),
-        "{imports:?}"
-    );
-    let app = fx.engine.prepare("legacy", &component).expect("accepted");
-    let out = fx.engine.invoke(
-        &app,
-        host(InvocationKind::Call, "bump", b""),
-        Budget::call(),
-    );
-    assert_eq!(out.status, Status::Ok, "{:?}", out.status);
-    assert_eq!(out.result, 1u32.to_le_bytes());
-    assert_eq!(out.diff.len(), 1);
+    let err = fx.engine.prepare("legacy", &component).err();
+    assert!(err.is_some(), "a component of the earlier WIT minor links");
 }
 
 #[test]
@@ -1540,26 +1529,20 @@ fn a_compute_run_of_the_fixture_writes_its_input_xor_the_seeded_stream() {
     assert_eq!(a.result, format!("[\"{hash}\"]").into_bytes());
 }
 
-/// A compute component built before the newest `calimero:app` patch names the compute
-/// world at that older patch; a job node after the upgrade still runs it.
+/// A compute component built on the earlier WIT minor names the compute world at that minor;
+/// a job node of this release refuses it.
 #[test]
-fn a_compute_abi_naming_an_older_patch_still_prepares() {
+fn a_compute_abi_naming_the_earlier_minor_is_refused() {
     let older = serde_json::json!({
         "abiVersion": 1,
         "world": "calimero:app/compute@0.5.1",
         "methods": {},
     });
     let job = calimero_app_build::with_abi(&guest("compute_probe"), &older).expect("patch");
-    if let Err(err) = compute_engine().prepare("older-job-hash", &job) {
-        panic!("a compute component naming calimero:app/compute@0.5.1: {err:?}");
-    }
-
-    let app = calimero_app_build::with_abi(&guest("probe"), &older).expect("patch");
-    let err = fixture()
-        .engine
-        .prepare("older-app-hash", &app)
+    let err = compute_engine()
+        .prepare("older-job-hash", &job)
         .err()
-        .expect("an app component whose ABI names an older compute world");
+        .expect("a compute component naming calimero:app/compute@0.5.1");
     assert!(matches!(err, PrepareError::BadAbi(_)), "{err:?}");
 }
 
@@ -1571,7 +1554,7 @@ fn each_engine_refuses_an_abi_of_the_other_world() {
     });
     let compute_abi = serde_json::json!({
         "abiVersion": 1,
-        "world": "calimero:app/compute@0.5.13",
+        "world": "calimero:app/compute@0.6.0",
         "methods": {},
     });
     let job = calimero_app_build::with_abi(&guest("compute_probe"), &plain).expect("patch");
