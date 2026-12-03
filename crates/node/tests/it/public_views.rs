@@ -72,6 +72,28 @@ fn guarded(got: &Got, cache: &str) {
     assert!(!got.headers.contains_key("set-cookie"));
 }
 
+/// `got` is the `404` of `want` to the byte: status, body and every header but the date.
+fn identical(got: &Got, want: &Got, what: &str) {
+    let all = |g: &Got| {
+        let mut h: Vec<_> = (g.headers.iter())
+            .filter(|(n, _)| *n != "date")
+            .map(|(n, v)| (n.to_string(), v.to_str().unwrap().to_owned()))
+            .collect();
+        h.sort();
+        h
+    };
+    assert_eq!(
+        (got.status, &got.body, all(got)),
+        (404, &want.body, all(want)),
+        "{what}"
+    );
+}
+
+async fn missing_app(w: &World) -> Got {
+    let u = url(w, 0, "no-such-app", "publicEcho", &[]);
+    send(&reqwest::Client::new(), Method::GET, u).await
+}
+
 fn whole(w: &World) -> Vec<(&'static str, String)> {
     args(&json!({ "parts": [{ "id": w.file }] }))
 }
@@ -538,21 +560,7 @@ async fn a_head_of_a_stream_writes_no_egress_row_and_a_get_writes_one() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
 async fn nothing_before_the_mark_tells_an_installed_app_from_a_missing_one() {
     let bad = [("args", "not json".to_owned())];
-    let same = |got: &Got, want: &Got, what: &str| {
-        let all = |g: &Got| {
-            let mut h: Vec<_> = (g.headers.iter())
-                .filter(|(n, _)| *n != "date")
-                .map(|(n, v)| (n.to_string(), v.to_str().unwrap().to_owned()))
-                .collect();
-            h.sort();
-            h
-        };
-        assert_eq!(
-            (got.status, &got.body, all(got)),
-            (404, &want.body, all(want)),
-            "{what}"
-        );
-    };
+    let same = identical;
     let client = reqwest::Client::new();
     let mut w = open(true).await;
     let missing = send(
@@ -574,11 +582,23 @@ async fn nothing_before_the_mark_tells_an_installed_app_from_a_missing_one() {
         &missing,
         "marked, switch off",
     );
+    for (what, path) in [
+        ("escaped method", format!("{}/public/public%45cho", w.app)),
+        ("escaped app", format!("%{}/public/publicEcho", w.app)),
+    ] {
+        let u = format!("{}apps/{path}", w.c.urls[0]).parse().unwrap();
+        same(&send(&client, Method::GET, u).await, &missing, what);
+    }
     set(&mut w, true).await;
     same(
         &get(&w, 0, "readFile", &bad).await,
         &missing,
         "unmarked, switch on",
+    );
+    same(
+        &get(&w, 0, "__secrets", &bad).await,
+        &missing,
+        "reserved, switch on",
     );
     assert_eq!(
         get(&w, 0, "publicEcho", &bad).await.status,
@@ -591,6 +611,70 @@ async fn nothing_before_the_mark_tells_an_installed_app_from_a_missing_one() {
         &get(&undeclared, 0, "publicEcho", &bad).await,
         &missing,
         "undeclared",
+    );
+}
+
+/// With the owner's switch off, however many reads are asked, every one is the `404` of a missing
+/// app and none takes a read token: a `429` would tell an installed app that declares egress.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_switched_off_app_never_answers_too_many_reads() {
+    let mut w = open(true).await;
+    let missing = missing_app(&w).await;
+    let echo = args(&json!({ "text": "x" }));
+    let client = reqwest::Client::new();
+    let off = futures_util::stream::iter(0..APP_RATE + 50)
+        .map(|_| {
+            send(
+                &client,
+                Method::GET,
+                url(&w, 0, &w.app, "publicEcho", &echo),
+            )
+        })
+        .buffer_unordered(32)
+        .collect::<Vec<_>>()
+        .await;
+    for got in &off {
+        identical(got, &missing, "declared, marked, switch off");
+    }
+    set(&mut w, true).await;
+    for _ in 0..APP_RATE - 20 {
+        assert_eq!(get(&w, 0, "publicEcho", &echo).await.status, 200);
+    }
+}
+
+/// With the switch off and no majority to read it from, the answer is still the plain `404`:
+/// a `503` would tell the same.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_switched_off_app_is_not_found_even_without_a_leader() {
+    let mut w = open(true).await;
+    let missing = missing_app(&w).await;
+    set(&mut w, true).await;
+    set(&mut w, false).await;
+    w.c.stop(1).await;
+    w.c.stop(2).await;
+    let echo = args(&json!({ "text": "x" }));
+    // Once the leader's read lease runs out, a read through it fails.
+    for _ in 0..80 {
+        let seen = w
+            .alice
+            .apps()
+            .view(
+                &w.app,
+                "publicEcho",
+                Some(json!({ "text": "x" })),
+                None,
+                None,
+            )
+            .await;
+        if seen.is_err() {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+    }
+    identical(
+        &get(&w, 0, "publicEcho", &echo).await,
+        &missing,
+        "switch off, no leader",
     );
 }
 
