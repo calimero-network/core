@@ -3,7 +3,8 @@
 
 use super::runs::{job_key, World};
 use super::*;
-use crate::component::budget::Units;
+use crate::component::budget::{Budget, Units};
+use crate::component::run_groups;
 use crate::component::run_groups::{GroupChange, GroupPolicy, GroupState};
 
 const BUDGET: Units = Units {
@@ -401,4 +402,170 @@ fn an_open_group_whose_record_is_missing_refuses_a_create_at_apply() {
             .insert("gghost".into());
     call_with(&mut w, person(), None, vec![create("g1", None)]);
     assert!(w.r.machine.run_group("g1").is_none());
+}
+
+const CAPS: RunCaps = RunCaps {
+    fuel: 5,
+    memory_mib: 64,
+    wall_secs: 7,
+};
+
+fn link(group: &str, label: &str, index: u32) -> run_groups::GroupLink {
+    run_groups::GroupLink {
+        group: group.into(),
+        label: label.into(),
+        index,
+    }
+}
+
+/// A start of `label`'s `index`-th run in `group`, under its fixed id.
+fn start_in(group: &str, label: &str, index: u32) -> ComputeStart {
+    let link = link(group, label, index);
+    ComputeStart {
+        run: run_groups::run_id(&link),
+        group: Some(link),
+        ..super::runs::started("ignored")
+    }
+}
+
+/// A call by `caller` whose outcome starts `starts`.
+fn starts_by(w: &mut World, caller: Caller, starts: Vec<ComputeStart>) {
+    let ComponentCmd::Call(mut c) =
+        crate::component::decode_entry(&super::call(w.last, None, Vec::new())).unwrap()
+    else {
+        unreachable!()
+    };
+    c.caller = caller;
+    c.outcome.compute_starts = starts;
+    let a = w.push(&ComponentCmd::Call(c));
+    assert!(!a.conflict, "{a:?}");
+}
+
+fn budget_of(w: &World, group: &str) -> Budget {
+    w.r.machine.run_group(group).unwrap().budget
+}
+
+fn item(w: &World, run: &str) -> Option<run_groups::GroupItem> {
+    w.r.machine.state.component.tables.group_items().get(run)
+}
+
+/// A world with group `g` created by `person()` under `fuel` and a minute of wall time.
+fn world_with_group(fuel: u64) -> World {
+    let mut w = World::new();
+    let max = Units {
+        fuel,
+        wall_ms: 60_000,
+    };
+    call_with(&mut w, person(), None, vec![create("g", Some(max))]);
+    w
+}
+
+#[test]
+fn each_group_run_is_granted_what_its_budget_has_left_and_holds_it() {
+    let mut w = world_with_group(8);
+    let starts = vec![
+        start_in("g", "a", 0),
+        start_in("g", "a", 1),
+        start_in("g", "a", 2),
+    ];
+    starts_by(&mut w, person(), starts);
+    assert_eq!(w.record("g.a.0").caps, CAPS);
+    assert_eq!(w.record("g.a.1").caps.fuel, 3, "what was left");
+    assert!(w.r.machine.run_record("g.a.2").is_none());
+    assert_eq!(
+        item(&w, "g.a.2").unwrap().dropped.as_deref(),
+        Some(host::BUDGET_EXHAUSTED)
+    );
+    assert_eq!(item(&w, "g.a.0").unwrap().dropped, None);
+    assert_eq!(budget_of(&w, "g").held.fuel, 8);
+    assert_eq!(w.record("g.a.0").group, Some(link("g", "a", 0)));
+}
+
+#[test]
+fn a_group_start_repeated_changes_nothing() {
+    let mut w = world_with_group(100);
+    starts_by(&mut w, person(), vec![start_in("g", "a", 0)]);
+    let before = (w.record("g.a.0"), budget_of(&w, "g"));
+    starts_by(&mut w, person(), vec![start_in("g", "a", 0)]);
+    assert_eq!((w.record("g.a.0"), budget_of(&w, "g")), before);
+}
+
+#[test]
+fn only_the_creator_and_the_groups_result_methods_start_its_runs_at_apply() {
+    let mut w = world_with_group(100);
+    let bob = Caller::Account {
+        account: "bob".into(),
+    };
+    starts_by(&mut w, bob, vec![start_in("g", "a", 0)]);
+    let mut wrong_id = start_in("g", "a", 1);
+    wrong_id.run = "g.a.9".into();
+    let mut bad_label = start_in("g", "a.b", 2);
+    bad_label.run = "g.a.b.2".into();
+    starts_by(
+        &mut w,
+        person(),
+        vec![wrong_id, bad_label, start_in("nog", "a", 0)],
+    );
+    for run in ["g.a.0", "g.a.9", "g.a.b.2", "nog.a.0"] {
+        assert!(w.r.machine.run_record(run).is_none(), "{run}");
+        assert!(item(&w, run).is_none(), "{run}");
+    }
+
+    // A result method of the group's own run starts more; one of a run outside it does not.
+    starts_by(&mut w, person(), vec![start_in("g", "a", 0)]);
+    w.start("plain");
+    for (run, next) in [
+        ("g.a.0", start_in("g", "b", 0)),
+        ("plain", start_in("g", "c", 0)),
+    ] {
+        let k = job_key(1);
+        let _a = w.assign(run, &k);
+        let mut done = w.done(run, &k);
+        done.result.compute_starts = vec![next];
+        let a = w.finish(done);
+        assert!(!a.conflict, "{a:?}");
+    }
+    assert!(w.r.machine.run_record("g.b.0").is_some());
+    assert!(w.r.machine.run_record("g.c.0").is_none());
+}
+
+#[test]
+fn a_group_run_ending_gives_back_its_grant_and_is_charged_what_it_used() {
+    let mut w = world_with_group(100);
+    starts_by(&mut w, person(), vec![start_in("g", "a", 0)]);
+    assert_eq!(budget_of(&w, "g").held.fuel, 5);
+    let k = job_key(1);
+    let _a = w.assign("g.a.0", &k);
+    let done = w.done("g.a.0", &k);
+    let a = w.finish(done);
+    assert!(!a.conflict, "{a:?}");
+    let b = budget_of(&w, "g");
+    assert!(b.held.is_zero(), "{b:?}");
+    assert_eq!(
+        b.used,
+        crate::component::budget::charged_usage(&w.record("g.a.0"))
+    );
+    assert!(!b.used.is_zero());
+}
+
+#[test]
+fn a_retry_the_group_budget_cannot_hold_is_refused() {
+    let mut w = world_with_group(5);
+    starts_by(&mut w, person(), vec![start_in("g", "a", 0)]);
+    let k = job_key(1);
+    let _a = w.assign("g.a.0", &k);
+    let refused = w.assign("g.a.0", &k);
+    assert_eq!(super::runs::why(&refused), host::BUDGET_EXHAUSTED);
+    assert_eq!(w.record("g.a.0").attempts.len(), 1);
+    assert_eq!(budget_of(&w, "g").held.fuel, 5);
+}
+
+#[test]
+fn a_group_run_executes_the_compute_component_its_group_pinned() {
+    let mut w = world_with_group(100);
+    let pinned = w.r.machine.run_group("g").unwrap().compute_bundle;
+    w.r.machine.state.component.head.compute_bundle = Some("later".into());
+    starts_by(&mut w, person(), vec![start_in("g", "a", 0)]);
+    assert_eq!(w.record("g.a.0").compute_bundle, pinned);
+    assert_ne!(pinned.as_deref(), Some("later"));
 }

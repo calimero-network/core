@@ -7,7 +7,7 @@
 //!   active runs.
 
 use super::{args_hash, HostCore};
-use crate::abi::MethodKind;
+use crate::abi::{ComputeCaps, MethodKind};
 use crate::runs::{
     ActiveRun, RunInput, StartedRun, MAX_ACTIVE_RUNS, MAX_COMPUTE_ARGS_BYTES, MAX_RUN_INPUTS,
     MAX_RUN_INPUT_BYTES, MAX_STARTS_PER_RUN, NOT_A_COMPUTE_METHOD, NO_ACTIVE_RUN,
@@ -75,41 +75,17 @@ impl HostCore {
 
     // --- starting and cancelling runs --------------------------------------------------
 
-    /// Starts a compute run, or answers the active run that is the same (method, arguments
-    /// and inputs). Logged writes only; the run exists once the entry that records it
-    /// applies. Its soft errors come in a fixed order, so every node answers the same.
+    /// Starts a compute run, or answers the active run that is the same (method, arguments and
+    /// inputs). Logged writes only; the run exists once the entry that records it applies.
     pub fn compute_start(
         &mut self,
         method: &str,
         args: &[u8],
         inputs: &[String],
     ) -> Result<Result<String, String>, HostDenied> {
-        self.burn_bytes(
-            inputs
-                .iter()
-                .fold(method.len().saturating_add(args.len()), |n, i| {
-                    n.saturating_add(i.len())
-                }),
-        );
-        if !self.is_logged_write() {
-            return Err(self.denied("runs.start"));
-        }
-        if !self.compute_component {
-            return Ok(Err(NO_COMPUTE_COMPONENT.to_owned()));
-        }
-        let Some(MethodKind::Compute(caps)) = self.abi.methods.get(method).map(|m| m.kind.clone())
-        else {
-            return Ok(Err(NOT_A_COMPUTE_METHOD.to_owned()));
-        };
-        if args.len() > MAX_COMPUTE_ARGS_BYTES {
-            return Ok(Err(RUN_ARGS_TOO_LARGE.to_owned()));
-        }
-        if inputs.len() > MAX_RUN_INPUTS {
-            return Ok(Err(RUN_TOO_MANY_INPUTS.to_owned()));
-        }
-        let files = match self.run_inputs(inputs) {
-            Ok(files) => files,
-            Err(reason) => return Ok(Err(reason.to_owned())),
+        let (caps, files) = match self.run_spec("runs.start", method, args, inputs)? {
+            Ok(spec) => spec,
+            Err(e) => return Ok(Err(e.to_owned())),
         };
         let wanted = ActiveRun {
             run: String::new(),
@@ -121,11 +97,8 @@ impl HostCore {
         if let Some(same) = self.same_run(&wanted)? {
             return Ok(Ok(same));
         }
-        if self.starts.len() >= MAX_STARTS_PER_RUN {
-            return Ok(Err(RUN_TOO_MANY_STARTS.to_owned()));
-        }
-        if self.active_runs()?.len() + self.starts.len() >= MAX_ACTIVE_RUNS {
-            return Ok(Err(RUN_TOO_MANY_ACTIVE.to_owned()));
+        if let Some(full) = self.start_room()? {
+            return Ok(Err(full.to_owned()));
         }
         let run = self.unique_id()?;
         self.starts.push(StartedRun {
@@ -134,8 +107,55 @@ impl HostCore {
             args: args.to_vec(),
             inputs: files,
             caps,
+            group: None,
         });
         Ok(Ok(run))
+    }
+
+    /// The checks every start makes: a logged write, a compute method of the app's component,
+    /// arguments and inputs within bounds. The method's caps and the inputs' marks.
+    pub(super) fn run_spec(
+        &mut self,
+        what: &str,
+        method: &str,
+        args: &[u8],
+        inputs: &[String],
+    ) -> Result<Result<(ComputeCaps, Vec<RunInput>), &'static str>, HostDenied> {
+        self.burn_bytes(
+            inputs
+                .iter()
+                .fold(method.len().saturating_add(args.len()), |n, i| {
+                    n.saturating_add(i.len())
+                }),
+        );
+        if !self.is_logged_write() {
+            return Err(self.denied(what));
+        }
+        if !self.compute_component {
+            return Ok(Err(NO_COMPUTE_COMPONENT));
+        }
+        let Some(MethodKind::Compute(caps)) = self.abi.methods.get(method).map(|m| m.kind.clone())
+        else {
+            return Ok(Err(NOT_A_COMPUTE_METHOD));
+        };
+        if args.len() > MAX_COMPUTE_ARGS_BYTES {
+            return Ok(Err(RUN_ARGS_TOO_LARGE));
+        }
+        if inputs.len() > MAX_RUN_INPUTS {
+            return Ok(Err(RUN_TOO_MANY_INPUTS));
+        }
+        Ok(self.run_inputs(inputs).map(|files| (caps, files)))
+    }
+
+    /// The refusal of one more start when this run or the app has no room for it.
+    pub(super) fn start_room(&mut self) -> Result<Option<&'static str>, HostDenied> {
+        if self.starts.len() >= MAX_STARTS_PER_RUN {
+            return Ok(Some(RUN_TOO_MANY_STARTS));
+        }
+        if self.active_runs()?.len() + self.starts.len() >= MAX_ACTIVE_RUNS {
+            return Ok(Some(RUN_TOO_MANY_ACTIVE));
+        }
+        Ok(None)
     }
 
     /// Asks for an active run to be cancelled. Logged writes only; recorded, not applied.

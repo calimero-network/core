@@ -9,11 +9,14 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use calimero_app_host::{
-    ActiveRun, Caller, Directory, GroupChange, GroupPolicy, HostCore, Invocation, InvocationKind,
-    OpenGroups, OrgRole, Runs, Status, TimerCtx, Units, Usage, BAD_MAX_USAGE,
-    GROUP_CREATOR_UNKNOWN, MAX_GROUP_ID_BYTES, MAX_OPEN_GROUPS, MAX_OPEN_GROUPS_PER_CREATOR,
-    MAX_USAGE_REQUIRED, NOT_IN_RESULT_METHOD, ONE_GROUP_PER_CALL, TOO_MANY_GROUPS,
+    Abi, ActiveRun, Caller, Directory, GroupChange, GroupInfo, GroupLink, GroupPolicy, HostCore,
+    Invocation, InvocationKind, OpenGroups, OrgRole, Runs, Status, TimerCtx, Units, Usage,
+    BAD_LABEL, BAD_MAX_USAGE, BUDGET_EXHAUSTED, GROUP_CREATOR_UNKNOWN, MAX_GROUP_ID_BYTES,
+    MAX_LABEL_BYTES, MAX_OPEN_GROUPS, MAX_OPEN_GROUPS_PER_CREATOR, MAX_STARTS_PER_RUN,
+    MAX_USAGE_REQUIRED, NOT_A_COMPUTE_METHOD, NOT_IN_RESULT_METHOD, NO_SUCH_GROUP,
+    ONE_GROUP_PER_CALL, RUN_TOO_MANY_STARTS, TOO_MANY_GROUPS,
 };
+use serde_json::json;
 
 struct NoDirectory;
 
@@ -38,16 +41,38 @@ impl Directory for NoDirectory {
     }
 }
 
-/// An app with `0` groups open, or with records that cannot be read.
-struct Open(Result<OpenGroups, String>);
+/// The app's run records as a test sets them.
+#[derive(Clone, Default)]
+struct Records {
+    open: OpenGroups,
+    unreadable: bool,
+    groups: BTreeMap<String, GroupInfo>,
+    known: Vec<String>,
+    ending: Option<String>,
+}
 
-impl Runs for Open {
+impl Runs for Records {
     fn active(&self) -> Result<Vec<ActiveRun>, String> {
         Ok(Vec::new())
     }
 
     fn open_groups(&self, _creator: &Caller) -> Result<OpenGroups, String> {
-        self.0.clone()
+        if self.unreadable {
+            return Err("bad row".to_owned());
+        }
+        Ok(self.open)
+    }
+
+    fn group(&self, id: &str) -> Result<Option<GroupInfo>, String> {
+        Ok(self.groups.get(id).cloned())
+    }
+
+    fn group_run_known(&self, run: &str) -> Result<bool, String> {
+        Ok(self.known.iter().any(|k| k == run))
+    }
+
+    fn ending_group(&self) -> Option<String> {
+        self.ending.clone()
     }
 }
 
@@ -62,6 +87,20 @@ fn host(kind: InvocationKind, caller: Caller, open: Result<usize, String>) -> Ho
 }
 
 fn host_open(kind: InvocationKind, caller: Caller, open: Result<OpenGroups, String>) -> HostCore {
+    let records = match open {
+        Ok(open) => Records {
+            open,
+            ..Records::default()
+        },
+        Err(_) => Records {
+            unreadable: true,
+            ..Records::default()
+        },
+    };
+    host_with(kind, caller, records)
+}
+
+fn host_with(kind: InvocationKind, caller: Caller, records: Records) -> HostCore {
     let state: BTreeMap<Vec<u8>, Vec<u8>> = BTreeMap::new();
     let inv = Invocation {
         kind,
@@ -80,8 +119,20 @@ fn host_open(kind: InvocationKind, caller: Caller, open: Result<OpenGroups, Stri
     };
     HostCore::new("app", Arc::new(state), 0, inv, Arc::new(NoDirectory))
         .unwrap()
-        .with_compute(calimero_app_host::Abi::default(), Arc::new(Open(open)))
+        .with_compute(abi(), Arc::new(records))
         .with_max_usage(Some(BUDGET))
+}
+
+fn abi() -> Abi {
+    Abi::from_json(&json!({
+        "abiVersion": 1,
+        "methods": {
+            "digest": { "kind": "compute",
+                "compute": { "fuel": 5, "memoryMib": 64, "wallSecs": 7, "result": "onDone" } },
+            "onDone": { "kind": "call", "computeResult": true },
+        }
+    }))
+    .unwrap()
 }
 
 fn person() -> Caller {
@@ -284,4 +335,231 @@ fn a_create_reaches_the_outcome_with_a_fresh_id_only_if_the_run_ends_ok() {
         Usage::default(),
     );
     assert!(out.group_changes.is_empty());
+}
+
+/// Records with group `g` open, created by `principal` (through `via`), with `left` of its budget.
+fn group_of(principal: Caller, via: Option<&str>, left: Option<Units>) -> Records {
+    let info = GroupInfo {
+        principal,
+        via: via.map(str::to_owned),
+        open: true,
+        left,
+    };
+    Records {
+        groups: BTreeMap::from([("g".to_owned(), info)]),
+        ..Records::default()
+    }
+}
+
+fn link(label: &str, index: u32) -> GroupLink {
+    GroupLink {
+        group: "g".to_owned(),
+        label: label.to_owned(),
+        index,
+    }
+}
+
+fn start_in(h: &mut HostCore, label: &str, index: u32) -> Result<String, String> {
+    h.compute_start_in(link(label, index), "digest", b"{}", &[])
+        .unwrap()
+}
+
+#[test]
+fn a_group_run_is_named_by_its_group_label_and_index_and_a_repeat_answers_it() {
+    let mut h = host_with(
+        InvocationKind::Call,
+        person(),
+        group_of(person(), None, None),
+    );
+    let run = start_in(&mut h, "resize", 3).unwrap();
+    assert_eq!(run, "g.resize.3");
+    assert_eq!(start_in(&mut h, "resize", 3).unwrap(), run, "the same run");
+    let out = h.finish(Status::Ok, Vec::new(), Usage::default());
+    assert_eq!(out.compute_starts.len(), 1);
+    assert_eq!(out.compute_starts[0].group, Some(link("resize", 3)));
+    assert_eq!(
+        out.compute_starts[0].caps.fuel, 5,
+        "the node grants from the budget"
+    );
+
+    let mut records = group_of(person(), None, None);
+    records.known = vec!["g.resize.3".to_owned()];
+    let mut later = host_with(InvocationKind::Call, person(), records);
+    assert_eq!(start_in(&mut later, "resize", 3).unwrap(), run);
+    let out = later.finish(Status::Ok, Vec::new(), Usage::default());
+    assert!(
+        out.compute_starts.is_empty(),
+        "a run already started is not started again"
+    );
+}
+
+#[test]
+fn only_the_creators_calls_the_groups_result_method_and_timers_start_runs_in_it() {
+    let bob = Caller::Account("bob".to_owned());
+    let key = Caller::ApiKey {
+        key_id: "k".to_owned(),
+        account: "ada".to_owned(),
+    };
+    let refused = [
+        host_with(InvocationKind::Call, bob, group_of(person(), None, None)),
+        host_with(InvocationKind::Call, key, group_of(person(), None, None)),
+        host_with(
+            InvocationKind::XcallDeliver,
+            person(),
+            group_of(person(), None, None),
+        )
+        .with_via(Some("other".to_owned()))
+        .unwrap(),
+        host_with(
+            InvocationKind::Call,
+            person(),
+            group_of(person(), Some("other"), None),
+        ),
+        host_with(
+            InvocationKind::Call,
+            Caller::System,
+            group_of(person(), None, None),
+        ),
+        host_with(
+            InvocationKind::Call,
+            Caller::System,
+            Records {
+                ending: Some("another".to_owned()),
+                ..group_of(person(), None, None)
+            },
+        ),
+        host_with(
+            InvocationKind::Init,
+            Caller::System,
+            group_of(person(), None, None),
+        ),
+    ];
+    for mut h in refused {
+        let who = h.caller().clone();
+        assert_eq!(
+            start_in(&mut h, "a", 0).unwrap_err(),
+            NO_SUCH_GROUP,
+            "{who:?}"
+        );
+    }
+    let app = Caller::App("a".to_owned());
+    let allowed = [
+        host_with(
+            InvocationKind::Call,
+            person(),
+            group_of(person(), None, None),
+        ),
+        host_with(
+            InvocationKind::XcallDeliver,
+            person(),
+            group_of(person(), Some("other"), None),
+        )
+        .with_via(Some("other".to_owned()))
+        .unwrap(),
+        host_with(
+            InvocationKind::XcallDeliver,
+            app.clone(),
+            group_of(app, None, None),
+        ),
+        host_with(
+            InvocationKind::Timer,
+            Caller::System,
+            group_of(person(), None, None),
+        ),
+        host_with(
+            InvocationKind::Call,
+            Caller::System,
+            Records {
+                ending: Some("g".to_owned()),
+                ..group_of(person(), None, None)
+            },
+        ),
+    ];
+    for mut h in allowed {
+        let who = h.caller().clone();
+        start_in(&mut h, "a", 0).unwrap_or_else(|e| panic!("{who:?}: {e}"));
+    }
+}
+
+#[test]
+fn an_unknown_or_closed_group_answers_no_such_group() {
+    let mut unknown = host_with(InvocationKind::Call, person(), Records::default());
+    assert_eq!(start_in(&mut unknown, "a", 0).unwrap_err(), NO_SUCH_GROUP);
+    let mut records = group_of(person(), None, None);
+    records.groups.values_mut().for_each(|g| g.open = false);
+    let mut closed = host_with(InvocationKind::Call, person(), records);
+    assert_eq!(start_in(&mut closed, "a", 0).unwrap_err(), NO_SUCH_GROUP);
+}
+
+#[test]
+fn a_label_is_non_empty_bounded_and_has_no_dot_or_slash() {
+    let mut h = host_with(
+        InvocationKind::Call,
+        person(),
+        group_of(person(), None, None),
+    );
+    let long = "x".repeat(MAX_LABEL_BYTES + 1);
+    for bad in ["", "a.b", "a/b", long.as_str()] {
+        assert_eq!(start_in(&mut h, bad, 0).unwrap_err(), BAD_LABEL, "{bad:?}");
+    }
+    start_in(&mut h, &"x".repeat(MAX_LABEL_BYTES), 0).unwrap();
+}
+
+#[test]
+fn a_budget_with_nothing_left_to_grant_starts_nothing() {
+    for left in [
+        Units {
+            fuel: 0,
+            wall_ms: 60_000,
+        },
+        Units {
+            fuel: 1_000,
+            wall_ms: 999,
+        },
+    ] {
+        let mut h = host_with(
+            InvocationKind::Call,
+            person(),
+            group_of(person(), None, Some(left)),
+        );
+        assert_eq!(
+            start_in(&mut h, "a", 0).unwrap_err(),
+            BUDGET_EXHAUSTED,
+            "{left:?}"
+        );
+    }
+    let some = Units {
+        fuel: 1,
+        wall_ms: 1_000,
+    };
+    let mut h = host_with(
+        InvocationKind::Call,
+        person(),
+        group_of(person(), None, Some(some)),
+    );
+    start_in(&mut h, "a", 0).unwrap();
+}
+
+#[test]
+fn a_group_start_is_a_compute_method_and_counts_toward_the_runs_starts() {
+    let mut h = host_with(
+        InvocationKind::Call,
+        person(),
+        group_of(person(), None, None),
+    );
+    let refused = h
+        .compute_start_in(link("a", 0), "onDone", b"", &[])
+        .unwrap();
+    assert_eq!(refused.unwrap_err(), NOT_A_COMPUTE_METHOD);
+    for i in 0..MAX_STARTS_PER_RUN {
+        start_in(&mut h, "a", u32::try_from(i).unwrap()).unwrap();
+    }
+    assert_eq!(start_in(&mut h, "a", 99).unwrap_err(), RUN_TOO_MANY_STARTS);
+    let mut view = host_with(
+        InvocationKind::View,
+        person(),
+        group_of(person(), None, None),
+    );
+    view.compute_start_in(link("a", 0), "digest", b"", &[])
+        .unwrap_err();
 }

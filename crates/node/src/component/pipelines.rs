@@ -1285,6 +1285,7 @@ impl AppMachine {
                     step: step.to_owned(),
                     index: u32::try_from(index).unwrap_or(u32::MAX),
                 }),
+                group: None,
                 cache_key: r.cache_key.clone(),
                 pool: r.pool.clone(),
                 log: None,

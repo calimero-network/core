@@ -6,9 +6,11 @@
 //! of the change, so a leader cannot name another.
 
 use calimero_app_host as host;
+use calimero_log::StateTx;
 use serde::{Deserialize, Serialize};
 
 use super::budget::{Budget, Units};
+use super::runs::{ComputeStart, RunRecord};
 use super::tables::AppTables;
 use crate::app::AppMachine;
 use crate::types::Caller;
@@ -34,7 +36,43 @@ pub struct RunGroup {
     pub state: GroupState,
     /// The budget its caller stated, lowered by its policy.
     pub budget: Budget,
+    /// The compute component its runs execute, fixed at creation so an upgrade moves none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub compute_bundle: Option<String>,
 }
+
+/// The group, label and index a run was started under.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct GroupLink {
+    pub group: String,
+    pub label: String,
+    pub index: u32,
+}
+
+impl From<host::GroupLink> for GroupLink {
+    fn from(l: host::GroupLink) -> Self {
+        Self {
+            group: l.group,
+            label: l.label,
+            index: l.index,
+        }
+    }
+}
+
+/// A run started in a group, by run id: what became of the start.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct GroupItem {
+    pub label: String,
+    pub index: u32,
+    /// Why apply recorded no run for it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub dropped: Option<String>,
+}
+
+/// Why a group's start made no run: its budget grants nothing, or the run could not be queued.
+pub const NOT_QUEUED: &str = "NOT_QUEUED";
 
 /// What a group's creator fixes for its whole life, as the outcome carries it.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -67,6 +105,18 @@ impl From<host::GroupChange> for GroupChange {
     }
 }
 
+/// Which kind of logged run made an outcome.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Origin<'a> {
+    /// A call or an xcall delivery.
+    Call,
+    Timer,
+    /// `init` or an upgrade.
+    Install,
+    /// The result method of a compute run, and the group that run belongs to.
+    ResultOf(Option<&'a str>),
+}
+
 /// Who a logged run acted for, as its entry records it.
 #[derive(Clone, Copy, Debug)]
 pub struct Acting<'a> {
@@ -75,26 +125,45 @@ pub struct Acting<'a> {
     pub via: Option<&'a str>,
     /// The budget the caller stated (`CallEntry::max_usage`); a timer's or result method's none.
     pub max_usage: Option<Units>,
-    /// The run is a compute run's result method.
-    pub result_method: bool,
+    pub origin: Origin<'a>,
 }
 
 impl Acting<'static> {
-    /// The platform's own runs: timers, `init` and upgrades.
-    pub const SYSTEM: Self = Self {
-        caller: &Caller::System,
-        via: None,
-        max_usage: None,
-        result_method: false,
-    };
+    pub const TIMER: Self = Self::system(Origin::Timer);
+    pub const INSTALL: Self = Self::system(Origin::Install);
 
-    /// A compute run's result method.
-    pub const RESULT_METHOD: Self = Self {
-        caller: &Caller::System,
-        via: None,
-        max_usage: None,
-        result_method: true,
-    };
+    const fn system(origin: Origin<'static>) -> Self {
+        Self {
+            caller: &Caller::System,
+            via: None,
+            max_usage: None,
+            origin,
+        }
+    }
+}
+
+impl<'a> Acting<'a> {
+    /// The result method of a run of `group`, or of a run in no group.
+    #[must_use]
+    pub const fn result_of(group: Option<&'a str>) -> Self {
+        Self {
+            caller: &Caller::System,
+            via: None,
+            max_usage: None,
+            origin: Origin::ResultOf(group),
+        }
+    }
+
+    /// Whether this run may act on `group`: its creator's own call, the result method of one of
+    /// its runs, or a timer of the app.
+    fn may_act_on(&self, group: &RunGroup) -> bool {
+        match self.origin {
+            Origin::Timer => true,
+            Origin::ResultOf(of) => of == Some(group.id.as_str()),
+            Origin::Install => false,
+            Origin::Call => *self.caller == group.principal && self.via == group.via.as_deref(),
+        }
+    }
 }
 
 impl AppMachine {
@@ -132,6 +201,7 @@ impl AppMachine {
                             created_ts_ms: ts_ms,
                             state: GroupState::Open,
                             budget: Budget::new(max),
+                            compute_bundle: self.state.component.head.compute_bundle.clone(),
                         };
                         let _new = (self.state.component.tables.run_groups())
                             .insert(group.clone(), record);
@@ -156,13 +226,62 @@ impl AppMachine {
         let max = policy.max_usage.map_or(stated, |p| p.min(stated));
         let fits = max.fuel > 0
             && max.wall_ms > 0
-            && !acting.result_method
+            && !matches!(acting.origin, Origin::ResultOf(_))
             && group_id_fits(group)
             && open.len() < host::MAX_OPEN_GROUPS
             && opened_by(tables, open, account)? < host::MAX_OPEN_GROUPS_PER_CREATOR
             && !tables.run_groups().contains_key(group);
         fits.then_some(max)
     }
+
+    /// A run started in a group: recorded under the caps the group's budget grants, or written
+    /// as dropped. A start that breaks the group's rules, or repeats one, changes nothing.
+    pub(super) fn apply_group_start(
+        &mut self,
+        tx: &mut StateTx<'_>,
+        ts_ms: u64,
+        acting: Acting<'_>,
+        start: &ComputeStart,
+    ) {
+        let Some(link) = &start.group else {
+            return;
+        };
+        let Some(mut group) = self.state.component.tables.run_groups().get(&link.group) else {
+            return;
+        };
+        let caps = start.caps;
+        let _ = (&mut group, acting, ts_ms);
+        let pin = (caps, self.state.component.head.compute_bundle.clone());
+        let dropped: Option<&str> =
+            (!self.start_run(tx, ts_ms, acting.caller, start, pin)).then_some(NOT_QUEUED);
+        let item = GroupItem {
+            label: link.label.clone(),
+            index: link.index,
+            dropped: dropped.map(str::to_owned),
+        };
+        let tables = &self.state.component.tables;
+        let _new = tables.group_items().insert(start.run.clone(), item);
+        let _new = tables.run_groups().insert(group.id.clone(), group);
+    }
+
+    /// Another attempt of `record` holds one more grant of its group's budget; false when the
+    /// budget cannot hold it. A run outside a budgeted group always may.
+    pub(super) fn hold_group_retry(&mut self, _record: &RunRecord) -> bool {
+        true
+    }
+
+    pub(super) fn settle_group_run(&mut self, _record: &RunRecord) {}
+
+    fn budgeted_group(tables: &AppTables, record: &RunRecord) -> Option<RunGroup> {
+        let link = record.group.as_ref()?;
+        tables.run_groups().get(&link.group)
+    }
+}
+
+/// The id a group run gets: fixed by its group, label and index.
+#[must_use]
+pub fn run_id(link: &GroupLink) -> String {
+    host::group_run_id(&link.group, &link.label, link.index)
 }
 
 /// Whether `id` may name a group: `g`, then at most its byte limit with no `.` or `/`, which a

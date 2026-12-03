@@ -1480,7 +1480,7 @@ impl AppMachine {
                         .extend(outcome.diff.iter().map(|w| w.key.0.clone()));
                 }
             }
-            self.apply_run_changes(tx, ts_ms, starter, outcome);
+            self.apply_run_changes(tx, ts_ms, acting, outcome);
             self.apply_group_changes(ts_ms, acting, &outcome.group_changes);
             self.note_touched(index, touched);
             if !outcome.xcalls.is_empty() {
@@ -1604,7 +1604,7 @@ impl AppMachine {
             tick.base_index,
             tick.ts_ms,
             &tick.outcome,
-            (run_groups::Acting::SYSTEM, None, &[], &[]),
+            (run_groups::Acting::TIMER, None, &[], &[]),
         );
         if !a.conflict {
             self.state
@@ -1805,7 +1805,7 @@ impl AppMachine {
                         base_index,
                         ts_ms,
                         &outcome,
-                        (run_groups::Acting::SYSTEM, None, &[], &[]),
+                        (run_groups::Acting::INSTALL, None, &[], &[]),
                     );
                     if a.conflict {
                         self.state.bundle = before;
@@ -1837,7 +1837,7 @@ impl AppMachine {
                     base_index,
                     0,
                     &Outcome::default(),
-                    (run_groups::Acting::SYSTEM, None, &[], &[]),
+                    (run_groups::Acting::INSTALL, None, &[], &[]),
                 );
                 if !a.conflict {
                     // Taken before `init` applied: the entry names the executor.
@@ -1870,7 +1870,7 @@ impl AppMachine {
                                 max_usage: call
                                     .max_usage
                                     .filter(|_| call.xcall.is_none() && call.via.is_none()),
-                                result_method: false,
+                                origin: run_groups::Origin::Call,
                             },
                             call.body.as_ref(),
                             &call.received,

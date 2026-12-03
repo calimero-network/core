@@ -17,6 +17,7 @@ use calimero_log::{Bytes, StateTx};
 use serde::{Deserialize, Serialize};
 
 use super::blobs::{add_sources, BlobRecord, Blobs};
+use super::run_groups::{Acting, GroupLink, GroupState as RunGroupState, RunGroup};
 use super::tables::AppTables;
 use super::{host_answer, parse_hex32, Applied, FileMark, Outcome};
 use crate::app::AppMachine;
@@ -114,6 +115,9 @@ pub struct ComputeStart {
     pub result_method: String,
     #[serde(default)]
     pub owner: String,
+    /// The run group, label and index it is started under; its id is then the link's.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub group: Option<GroupLink>,
 }
 
 impl From<host::StartedRun> for ComputeStart {
@@ -138,6 +142,7 @@ impl From<host::StartedRun> for ComputeStart {
             },
             result_method: run.caps.result,
             owner: String::new(),
+            group: run.group.map(GroupLink::from),
         }
     }
 }
@@ -217,6 +222,9 @@ pub struct RunRecord {
     /// The pipeline step this run belongs to, if a pipeline started it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pipeline: Option<PipelineLink>,
+    /// The run group, label and index it was started under.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub group: Option<GroupLink>,
     /// The step cache key of a pipeline step run; a done run writes its entry under it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cache_key: Option<String>,
@@ -447,6 +455,8 @@ struct NodeRuns {
     tables: AppTables,
     ids: Vec<String>,
     open_groups: Vec<String>,
+    /// The group of the run whose result method this is.
+    ending_group: Option<String>,
 }
 
 impl host::Runs for NodeRuns {
@@ -483,6 +493,32 @@ impl host::Runs for NodeRuns {
             all: self.open_groups.len(),
             by_creator,
         })
+    }
+
+    fn group(&self, id: &str) -> Result<Option<host::GroupInfo>, String> {
+        let Some(group) = self.tables.run_groups().get(id) else {
+            return Ok(None);
+        };
+        Ok(Some(host::GroupInfo {
+            principal: group.principal.to_host(),
+            via: group.via,
+            open: group.state == RunGroupState::Open,
+            left: {
+                let left = group.budget.left();
+                Some(host::Units {
+                    fuel: left.fuel,
+                    wall_ms: left.wall_ms,
+                })
+            },
+        }))
+    }
+
+    fn group_run_known(&self, run: &str) -> Result<bool, String> {
+        Ok(self.tables.group_items().contains_key(run))
+    }
+
+    fn ending_group(&self) -> Option<String> {
+        self.ending_group.clone()
     }
 }
 
@@ -571,68 +607,32 @@ impl AppMachine {
                     .iter()
                     .cloned()
                     .collect(),
+                ending_group: ending
+                    .and_then(|run| self.run_record(run))
+                    .and_then(|r| r.group)
+                    .map(|g| g.group),
             }),
             None => Arc::new(host::NoRuns),
         }
     }
 
     /// Records the runs a call started and flags the ones it cancelled. A start past the active
-    /// cap, or of an id that has a record, is dropped.
+    /// cap, or of an id that has a record, is dropped; a group's start is judged by its group.
     pub(super) fn apply_run_changes(
         &mut self,
         tx: &mut StateTx<'_>,
         ts_ms: u64,
-        caller: &Caller,
+        acting: Acting<'_>,
         outcome: &Outcome,
     ) {
         for start in &outcome.compute_starts {
-            let head = &mut self.state.component.head;
-            let known = head.active_runs.contains(&start.run)
-                || self.state.component.tables.runs().contains_key(&start.run);
-            if known || head.active_runs.len() >= host::MAX_ACTIVE_RUNS {
-                continue;
+            if start.group.is_some() {
+                self.apply_group_start(tx, ts_ms, acting, start);
+            } else {
+                let compute = self.state.component.head.compute_bundle.clone();
+                let _started =
+                    self.start_run(tx, ts_ms, acting.caller, start, (start.caps, compute));
             }
-            let Some(bundle) = self.state.bundle.clone() else {
-                continue;
-            };
-            if !self.holds_files(&start.inputs) {
-                continue;
-            }
-            let record = RunRecord {
-                run: start.run.clone(),
-                method: start.method.clone(),
-                args: start.args.clone(),
-                args_hash: hex::encode(calimero_identity::sha256(&start.args.0)),
-                inputs: start.inputs.clone(),
-                caps: start.caps,
-                result_method: start.result_method.clone(),
-                bundle,
-                compute_bundle: self.state.component.head.compute_bundle.clone(),
-                caller: caller.clone(),
-                owner: start.owner.clone(),
-                start_ts_ms: ts_ms,
-                state: RunState::Queued,
-                cancel_requested: false,
-                attempts: Vec::new(),
-                final_: None,
-                pipeline: None,
-                cache_key: None,
-                pool: None,
-                log: None,
-            };
-            let _new = self
-                .state
-                .component
-                .tables
-                .runs()
-                .insert(record.run.clone(), record);
-            let _new = self
-                .state
-                .component
-                .head
-                .active_runs
-                .insert(start.run.clone());
-            self.pin_inputs(tx, &start.inputs, 1, ts_ms);
         }
         for run in &outcome.compute_cancels {
             if !self.state.component.head.active_runs.contains(run) {
@@ -648,6 +648,62 @@ impl AppMachine {
                     .insert(record.run.clone(), record);
             }
         }
+    }
+
+    /// Records `start` as a queued run under `caps` that executes `compute`; false, recording
+    /// nothing, when its id is known, the app's active runs are full or an input is not held.
+    pub(super) fn start_run(
+        &mut self,
+        tx: &mut StateTx<'_>,
+        ts_ms: u64,
+        caller: &Caller,
+        start: &ComputeStart,
+        (caps, compute_bundle): (RunCaps, Option<String>),
+    ) -> bool {
+        let head = &mut self.state.component.head;
+        let known = head.active_runs.contains(&start.run)
+            || self.state.component.tables.runs().contains_key(&start.run);
+        if known || head.active_runs.len() >= host::MAX_ACTIVE_RUNS {
+            return false;
+        }
+        let Some(bundle) = self.state.bundle.clone() else {
+            return false;
+        };
+        if !self.holds_files(&start.inputs) {
+            return false;
+        }
+        let record = RunRecord {
+            run: start.run.clone(),
+            method: start.method.clone(),
+            args: start.args.clone(),
+            args_hash: hex::encode(calimero_identity::sha256(&start.args.0)),
+            inputs: start.inputs.clone(),
+            caps,
+            result_method: start.result_method.clone(),
+            bundle,
+            compute_bundle,
+            caller: caller.clone(),
+            owner: start.owner.clone(),
+            start_ts_ms: ts_ms,
+            state: RunState::Queued,
+            cancel_requested: false,
+            attempts: Vec::new(),
+            final_: None,
+            pipeline: None,
+            group: start.group.clone(),
+            cache_key: None,
+            pool: None,
+            log: None,
+        };
+        let _new = (self.state.component.tables.runs()).insert(record.run.clone(), record);
+        let _new = self
+            .state
+            .component
+            .head
+            .active_runs
+            .insert(start.run.clone());
+        self.pin_inputs(tx, &start.inputs, 1, ts_ms);
+        true
     }
 
     /// `computeAttempt`: the next attempt of an active run that was not cancelled.
@@ -674,6 +730,9 @@ impl AppMachine {
         if entry.attempt > 1 {
             if let Err(why) = self.hold_retry(&record) {
                 return no_op(why);
+            }
+            if !self.hold_group_retry(&record) {
+                return no_op(host::BUDGET_EXHAUSTED);
             }
         }
         record.state = RunState::Running;
@@ -739,6 +798,7 @@ impl AppMachine {
             .tables
             .runs()
             .insert(record.run.clone(), record.clone());
+        self.settle_group_run(&record);
         self.finish_run(tx, &entry.run, entry.ts_ms);
         self.pin_inputs(tx, &record.inputs, -1, entry.ts_ms);
         // Registered before the result method's diff, so a `BlobRef` it stores is counted.
@@ -764,7 +824,14 @@ impl AppMachine {
             entry.base_index,
             entry.ts_ms,
             &entry.result,
-            (super::run_groups::Acting::RESULT_METHOD, None, &[], taint),
+            (
+                super::run_groups::Acting::result_of(
+                    record.group.as_ref().map(|g| g.group.as_str()),
+                ),
+                None,
+                &[],
+                taint,
+            ),
         )
     }
 

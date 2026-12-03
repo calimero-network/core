@@ -1638,6 +1638,7 @@ async fn a_run_whose_compute_component_is_missing_is_refused_promptly_without_a_
             },
             result_method: "onDone".into(),
             owner: "o".into(),
+            group: None,
         });
         let entry = ComponentCmd::Call(Box::new(CallEntry {
             base_digest: None,

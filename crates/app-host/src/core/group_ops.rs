@@ -3,10 +3,11 @@
 
 use super::HostCore;
 use crate::groups::{
-    GroupChange, GroupPolicy, BAD_MAX_USAGE, GROUP_CREATOR_UNKNOWN, GROUP_RECORDS_UNREADABLE,
-    MAX_OPEN_GROUPS, MAX_OPEN_GROUPS_PER_CREATOR, MAX_USAGE_REQUIRED, NOT_IN_RESULT_METHOD,
-    ONE_GROUP_PER_CALL, TOO_MANY_GROUPS,
+    GroupChange, GroupInfo, GroupLink, GroupPolicy, BAD_MAX_USAGE, GROUP_CREATOR_UNKNOWN,
+    GROUP_RECORDS_UNREADABLE, MAX_OPEN_GROUPS, MAX_OPEN_GROUPS_PER_CREATOR, MAX_USAGE_REQUIRED,
+    NOT_IN_RESULT_METHOD, ONE_GROUP_PER_CALL, TOO_MANY_GROUPS,
 };
+use crate::runs::StartedRun;
 use crate::types::{Caller, HostDenied, InvocationKind};
 
 impl HostCore {
@@ -52,5 +53,47 @@ impl HostCore {
             policy,
         });
         Ok(Ok(group))
+    }
+
+    /// Starts a compute run in group `link.group` under the id `link` fixes, or answers that id
+    /// when the run was already started. Only the group's creator's calls, the group's own
+    /// result method and the app's timers may; the node grants the caps from the group's budget.
+    pub fn compute_start_in(
+        &mut self,
+        link: GroupLink,
+        method: &str,
+        args: &[u8],
+        inputs: &[String],
+    ) -> Result<Result<String, String>, HostDenied> {
+        self.burn_bytes(link.group.len().saturating_add(link.label.len()));
+        let (caps, files) = match self.run_spec("runs.start-in", method, args, inputs)? {
+            Ok(spec) => spec,
+            Err(e) => return Ok(Err(e.to_owned())),
+        };
+        let run = link.run_id();
+        if let Some(full) = self.start_room()? {
+            return Ok(Err(full.to_owned()));
+        }
+        self.starts.push(StartedRun {
+            run: run.clone(),
+            method: method.to_owned(),
+            args: args.to_vec(),
+            inputs: files,
+            caps,
+            group: Some(link),
+        });
+        Ok(Ok(run))
+    }
+
+    /// Whether this invocation may act on group `id`: its creator's own call, the result method
+    /// of one of its runs, or a timer of the app.
+    fn may_act_on(&self, id: &str, group: &GroupInfo) -> bool {
+        match self.inv.kind {
+            InvocationKind::Timer => true,
+            InvocationKind::Call if self.inv.caller == Caller::System => {
+                self.runs.ending_group().as_deref() == Some(id)
+            }
+            _ => self.inv.caller == group.principal && self.via == group.via,
+        }
     }
 }

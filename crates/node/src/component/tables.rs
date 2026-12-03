@@ -20,7 +20,7 @@ use calimero_log::{GroupState, StateTx};
 
 use super::action::ActionRecord;
 use super::pipelines::{ItemRow, PipelineRun};
-use super::run_groups::RunGroup;
+use super::run_groups::{GroupItem, RunGroup};
 use super::runs::RunRecord;
 use super::step_cache::CacheEntry;
 use super::xcall::{DeadLetter, Outgoing};
@@ -77,6 +77,11 @@ table!(
 table!(
     /// Run groups, open or ended, by group id.
     RunGroups, "runGroups", String, RunGroup
+);
+table!(
+    /// The runs started in run groups, by run id (`<group>.<label>.<index>`), kept with their
+    /// group so a start is answered once whatever became of its run.
+    GroupItems, "groupItems", String, GroupItem
 );
 table!(
     /// The attestation of each job node a pipeline run's steps ran on, by `(pipeline run, job key)`.
@@ -140,6 +145,7 @@ pub const VERSIONS: &[(&str, u32)] = &[
     (JobAttestations::NAME, JobAttestations::VERSION),
     (StepCache::NAME, StepCache::VERSION),
     (RunGroups::NAME, RunGroups::VERSION),
+    (GroupItems::NAME, GroupItems::VERSION),
 ];
 
 /// An app group's tables over its store. With no group (a state not yet opened) the store holds
@@ -236,6 +242,10 @@ impl AppTables {
     }
 
     pub fn run_groups(&self) -> Rows<RunGroups> {
+        Rows::over(self.store.clone())
+    }
+
+    pub fn group_items(&self) -> Rows<GroupItems> {
         Rows::over(self.store.clone())
     }
 

@@ -1343,17 +1343,19 @@ impl Drive<'_> {
         }
     }
 
-    /// Whether the run's pipeline budget has what another attempt would hold; a run outside a
-    /// budgeted pipeline run always does. A retry it could not hold ends the run `timeout`.
+    /// Whether the budgets the run is granted from, its pipeline run's and its group's, have
+    /// what another attempt would hold. A retry one could not hold ends the run `timeout`.
     fn retry_affordable(&self) -> bool {
-        let Some(link) = &self.rec.pipeline else {
-            return true;
-        };
-        let left = self
-            .g
-            .read_local(|m, _| m.pipeline_run(&link.run))
-            .and_then(|p| p.usage_left());
-        left.is_none_or(|left| left.covers(Units::of(self.rec.caps)))
+        let grant = Units::of(self.rec.caps);
+        let pipeline = self.rec.pipeline.as_ref().and_then(|link| {
+            (self.g.read_local(|m, _| m.pipeline_run(&link.run))).and_then(|p| p.usage_left())
+        });
+        let group = self.rec.group.as_ref().and_then(|link| {
+            (self.g.read_local(|m, _| m.run_group(&link.group))).map(|g| g.budget.left())
+        });
+        let group_grant = crate::component::budget::Units::of(self.rec.caps);
+        pipeline.is_none_or(|left| left.covers(grant))
+            && group.is_none_or(|left| left.covers(group_grant))
     }
 
     /// Whether the app clock, less this leader's outages, is past the attempt's wall cap and

@@ -2,12 +2,16 @@
 //! started inside one ([run groups](https://calimero-network.github.io/core/protocol/compute-actions/#run-groups)).
 //! The host core checks a create and records it; the node applies it and keeps the record.
 
+use crate::types::Caller;
+
 /// Groups an app may have open at once, a bound on its state whoever opened them.
 pub const MAX_OPEN_GROUPS: usize = 256;
 /// Groups one creator may have open at once in an app.
 pub const MAX_OPEN_GROUPS_PER_CREATOR: usize = 4;
 /// Bytes of a group id; it has no `.` or `/`, which a group run's id and item key use.
 pub const MAX_GROUP_ID_BYTES: usize = 64;
+/// Bytes of a label; a label has no `.` or `/`, which a group run's id and item key use.
+pub const MAX_LABEL_BYTES: usize = 128;
 
 /// The soft errors of `rungroups.create`, fixed so every engine and SDK matches the same strings.
 pub const MAX_USAGE_REQUIRED: &str = "MAX_USAGE_REQUIRED";
@@ -17,6 +21,11 @@ pub const NOT_IN_RESULT_METHOD: &str = "NOT_IN_RESULT_METHOD";
 pub const ONE_GROUP_PER_CALL: &str = "ONE_GROUP_PER_CALL";
 pub const GROUP_CREATOR_UNKNOWN: &str = "GROUP_CREATOR_UNKNOWN";
 pub const GROUP_RECORDS_UNREADABLE: &str = "run group records are unreadable";
+
+/// The soft errors of `runs.start-in`.
+pub const NO_SUCH_GROUP: &str = "NO_SUCH_GROUP";
+pub const BAD_LABEL: &str = "BAD_LABEL";
+pub const BUDGET_EXHAUSTED: &str = "BUDGET_EXHAUSTED";
 
 /// Fuel and the jobs' own wall time.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -43,4 +52,42 @@ pub enum GroupChange {
 pub struct OpenGroups {
     pub all: usize,
     pub by_creator: usize,
+}
+
+/// A group as a run sees it: who may act on it and what its budget has left.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct GroupInfo {
+    pub principal: Caller,
+    pub via: Option<String>,
+    pub open: bool,
+    /// None for a group without a budget.
+    pub left: Option<Units>,
+}
+
+/// The group, label and index a run was started under.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct GroupLink {
+    pub group: String,
+    pub label: String,
+    pub index: u32,
+}
+
+impl GroupLink {
+    /// The run's id, fixed by the link so the same start never makes a second run.
+    #[must_use]
+    pub fn run_id(&self) -> String {
+        group_run_id(&self.group, &self.label, self.index)
+    }
+}
+
+/// The id of the run started in `group` under `label` and `index`.
+#[must_use]
+pub fn group_run_id(group: &str, label: &str, index: u32) -> String {
+    format!("{group}.{label}.{index}")
+}
+
+/// Whether `label` may name runs of a group.
+#[must_use]
+pub fn label_fits(label: &str) -> bool {
+    !label.is_empty() && label.len() <= MAX_LABEL_BYTES && !label.contains(['.', '/'])
 }
