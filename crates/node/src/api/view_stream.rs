@@ -37,6 +37,20 @@ const RECORD_READS: usize = 16; // file records asked of the leader at once
 const LOAD_BUDGET_MIB: u64 = 4096; // MiB an app's streams may load a minute beyond what they send
 const MIB: u64 = 1 << 20; // the unit loads are charged in
 
+/// What a test set in `testing::$hook` for `$node`, else `$default`.
+macro_rules! tuned {
+    ($node:expr, $hook:ident, $default:expr) => {{
+        #[cfg(feature = "testing")]
+        let set = crate::testing::$hook.get(&$node.config.data_dir);
+        #[cfg(not(feature = "testing"))]
+        let set = {
+            let _ = &$node;
+            None
+        };
+        set.unwrap_or($default)
+    }};
+}
+
 /// A part of the answer as the view named it: a file's id and its byte range, if any.
 pub(crate) type Part = (String, Option<(u64, u64)>);
 
@@ -110,11 +124,7 @@ fn excess_loads(pieces: &[StreamPiece], size: u64) -> Result<u64, ApiError> {
 /// `429` when `app`'s streams have loaded their budget of bytes beyond what they send this
 /// minute; loads that are sent are free, so dense downloads never count.
 fn charge_loads(node: &Node, app: &str, excess: u64) -> Result<(), ApiError> {
-    #[cfg(feature = "testing")]
-    let budget = crate::testing::view_stream_load_budget_override(&node.config.data_dir)
-        .unwrap_or(LOAD_BUDGET_MIB);
-    #[cfg(not(feature = "testing"))]
-    let budget = LOAD_BUDGET_MIB;
+    let budget = tuned!(node, VIEW_STREAM_LOAD_BUDGET, LOAD_BUDGET_MIB);
     let cost = excess.div_ceil(MIB) as f64;
     if cost > 0.0
         && !(node.api_limits.exports()).take_many(
@@ -135,7 +145,9 @@ fn charge_loads(node: &Node, app: &str, excess: u64) -> Result<(), ApiError> {
 /// Whether a test made every file of the node's streams run-scoped.
 fn scope_forced(node: &Node) -> bool {
     #[cfg(feature = "testing")]
-    return crate::testing::view_stream_scope_forced(&node.config.data_dir);
+    return crate::testing::VIEW_STREAM_SCOPE
+        .get(&node.config.data_dir)
+        .is_some();
     #[cfg(not(feature = "testing"))]
     return {
         let _ = node;
@@ -146,7 +158,11 @@ fn scope_forced(node: &Node) -> bool {
 /// Whether `seal`'s run scope is gone for `app` on this node.
 fn scope_gone(node: &Node, app: &str, seal: &FileSeal) -> bool {
     #[cfg(feature = "testing")]
-    if let Some(lost) = crate::testing::view_stream_scope_check(&node.config.data_dir) {
+    if let Some(lost) = crate::testing::VIEW_STREAM_SCOPE.update(&node.config.data_dir, |left| {
+        let lost = *left == 0;
+        *left = left.saturating_sub(1);
+        lost
+    }) {
         return lost;
     }
     node.scope_lost(app, seal)
@@ -309,12 +325,7 @@ async fn feed(
 
 /// How long a reader may take nothing, and how long a stream of `size` bytes may last.
 fn time_limits(node: &Node, size: u64) -> (Duration, Duration) {
-    #[cfg(feature = "testing")]
-    if let Some(limits) = crate::testing::view_stream_limits_override(&node.config.data_dir) {
-        return limits;
-    }
-    let _ = node;
-    (SEND_IDLE, deadline_for(size))
+    tuned!(node, VIEW_STREAM_LIMITS, (SEND_IDLE, deadline_for(size)))
 }
 
 /// How long a stream of `size` bytes may hold its slot.
