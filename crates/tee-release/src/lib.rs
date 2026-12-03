@@ -8,6 +8,13 @@
 //! checking a node's quote against the node release it names
 //! (`Release mero-tee`).
 //!
+//! The pipeline, one module per step:
+//!
+//! 1. `version`: validate the release version a caller was given.
+//! 2. `fetch`: download the asset, its `.sig` and its `.bundle.json`.
+//! 3. `sigstore_verify`: check them against the signing workflow.
+//! 4. `node`: parse a node release's `published-mrtds.json` and match quotes.
+//!
 //! Spec: [What a node trusts its KMS on](https://calimero-network.github.io/core/protocol/tee-attestation/#what-a-node-trusts-its-kms-on),
 //! [What the verifier checks](https://calimero-network.github.io/core/protocol/tee-attestation/#what-the-verifier-checks).
 //! Crate guide: [`crates/tee-release/AGENTS.md`](https://github.com/calimero-network/core/blob/master/crates/tee-release/AGENTS.md).
@@ -18,15 +25,12 @@ mod sigstore_verify;
 mod version;
 
 pub use fetch::{
-    fetch_backoff, fetch_verified_asset, fetch_verified_asset_if_published, ReleaseUnreachable,
+    fetch_verified_asset, fetch_verified_asset_if_published, ReleaseUnreachable,
     MERO_TEE_RELEASE_BASE,
 };
 pub use node::{
     fetch_node_release, NodeRelease, ProfileMeasurements, NODE_RELEASE_TAG_PREFIX,
     PUBLISHED_MRTDS_ASSET,
 };
-pub use sigstore_verify::{
-    verify_signed_asset, WorkflowIdentity, GITHUB_ACTIONS_OIDC_ISSUER, KMS_RELEASE_IDENTITY,
-    NODE_RELEASE_IDENTITY,
-};
-pub use version::{compare_release_versions, is_valid_release_version, normalize_release_version};
+pub use sigstore_verify::{WorkflowIdentity, KMS_RELEASE_IDENTITY};
+pub use version::{compare_release_versions, normalize_release_version};
