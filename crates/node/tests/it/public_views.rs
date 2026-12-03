@@ -18,6 +18,7 @@ use crate::common::{self, typed, wire};
 
 const CSP: &str = "sandbox; default-src 'none'";
 const RATE_BURST: usize = 7_000; // past the node's 6,000 reads a minute
+const NODE_RATE: usize = 6_000; // reads a minute one node serves across every app
 const RESERVED: [&str; 3] = ["__secrets", "__run", "__pipeline_run"]; // views the node answers from its own data
 const APP_RATE: usize = 600; // reads a minute one app takes from one node
 
@@ -471,13 +472,25 @@ async fn reads_past_the_per_app_and_per_node_caps_are_refused() {
     assert_eq!(refused[0].json()["error"], "TOO_MANY_READS");
     guarded(refused[0], "no-store");
 
-    let other = send(
-        &client,
-        Method::GET,
-        url(&w, 0, &second, "publicEcho", &echo),
-    )
-    .await;
-    assert_eq!(other.status, 429, "another app of a node that took its cap");
+    // The node's allowance refills as the burst runs: send until more went than it ever held.
+    let mut sent = RATE_BURST;
+    while (sent as f64) < NODE_RATE as f64 * (1.0 + started.elapsed().as_secs_f64() / 60.0) + 200.0
+    {
+        sent += self::burst(&w, 0, 500).await.len();
+    }
+    let others = futures_util::stream::iter(0..64)
+        .map(|_| {
+            send(
+                &client,
+                Method::GET,
+                url(&w, 0, &second, "publicEcho", &echo),
+            )
+        })
+        .buffer_unordered(64)
+        .collect::<Vec<_>>()
+        .await;
+    let other = (others.iter().find(|g| g.status == 429))
+        .expect("another app of a node that took its cap is refused");
     assert_eq!(other.json()["error"], "TOO_MANY_READS");
     let elsewhere = get(&w, 1, "publicEcho", &echo).await;
     assert_eq!(elsewhere.status, 200, "the cap is the node's own");
