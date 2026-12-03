@@ -804,6 +804,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "calimero-collections"
+version = "0.0.0"
+dependencies = [
+ "base64 0.23.1",
+ "calimero-cbor",
+ "serde",
+ "sha2 0.11.1",
+ "thiserror 2.0.21",
+]
+
+[[package]]
 name = "calimero-connector-nearai"
 version = "0.0.0"
 dependencies = [
@@ -902,6 +913,7 @@ dependencies = [
  "calimero-bundle",
  "calimero-cbor",
  "calimero-client",
+ "calimero-collections",
  "calimero-identity",
  "calimero-kms-client",
  "calimero-log",
@@ -1019,6 +1031,7 @@ dependencies = [
  "calimero-app-wit",
  "calimero-bundle",
  "calimero-cbor",
+ "calimero-collections",
  "calimero-primitives",
  "calimero-sdk",
  "calimero-sdk-macros",
@@ -1033,7 +1046,6 @@ dependencies = [
  "serde_path_to_error",
  "sha2 0.11.1",
  "tempfile",
- "thiserror 2.0.21",
  "trybuild",
  "wit-bindgen 0.63.0",
 ]

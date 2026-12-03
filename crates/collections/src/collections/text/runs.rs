@@ -52,8 +52,8 @@ type NodeRef = Option<u64>;
 
 /// The characters of one run, `None` where deleted.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub(crate) struct Run {
-    pub(crate) cells: Vec<Option<char>>,
+pub struct Run {
+    pub cells: Vec<Option<char>>,
 }
 
 /// A run as stored.
@@ -64,11 +64,15 @@ struct RunRow {
 }
 
 impl Run {
-    pub(crate) fn len(&self) -> u64 {
+    pub fn len(&self) -> u64 {
         self.cells.len() as u64
     }
 
-    pub(crate) fn live(&self) -> u64 {
+    pub fn is_empty(&self) -> bool {
+        self.cells.is_empty()
+    }
+
+    pub fn live(&self) -> u64 {
         self.cells.iter().filter(|c| c.is_some()).count() as u64
     }
 
@@ -89,7 +93,7 @@ impl Run {
             .map(|(off, _)| off as u64)
     }
 
-    pub(crate) fn encode(&self) -> Result<Vec<u8>, StorageError> {
+    pub fn encode(&self) -> Result<Vec<u8>, StorageError> {
         let mut row = RunRow {
             text: String::new(),
             dead: Vec::new(),
@@ -106,7 +110,7 @@ impl Run {
         value::to_vec(&row)
     }
 
-    pub(crate) fn decode(bytes: &[u8]) -> Result<Self, StorageError> {
+    pub fn decode(bytes: &[u8]) -> Result<Self, StorageError> {
         let row: RunRow = value::from_slice(bytes)?;
         let bad = || StorageError::Decode("malformed text run".into());
         let mut text = row.text.chars();

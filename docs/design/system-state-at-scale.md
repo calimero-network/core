@@ -15,10 +15,12 @@ state each node holds and applies.
   are one row per entry, read from the store when asked for, never held whole in memory. A
   restart reads only the small fields (about 35 ms at 100,000 people, against ~500 ms of
   decoding plus a log replay before); a snapshot streams the rows.
-- **Every organization is its own row** (`r/orgs/<id>`, a `TrackedMap`): held decoded in
-  memory, since many readers walk them, but an entry writes only the organizations it changed.
-  At 20,000 organizations with 100,000 memberships, a membership change wrote 9.1 MB (the whole
-  map, 73 ms to encode) and now writes 572 bytes (35 µs).
+- **Every organization is its own row** (`(orgs, "m", org)`, a `TrackedMap`), and its members,
+  capabilities and member metadata are maps of their own (`orgMembers`, `orgCapabilities`,
+  `orgMemberMetadata`): held decoded in memory, since many readers walk them, but an entry
+  writes only the keys it changed, so a membership change writes the member's row. At 20,000
+  organizations with 100,000 memberships, a membership change wrote 9.1 MB (the whole map,
+  73 ms to encode) when every organization was one row.
 
 Root before #5725, projected by `scale_load` to 300,000 accounts: a 219 MiB checkpoint, 1.05 s
 to write and 1.54 s to read, 1.34 GiB in memory for one copy. Those costs are gone; the rows
@@ -50,20 +52,21 @@ kept as rows beside the sessions, makes it read only that account's.
 
 ### 3. Only a group's replicas hold it
 
-Designed in [an organization's group held only where it is used](organizations-on-their-replicas.md).
-Stop adding every system member to every tenant group as a learner: a tenant group lives on its
-three placed voters and on the nodes that host its apps (which read it on every run), so a node
-holds and applies about `3/N` of the organizations, not all of them (about 1.5 GB of Raft cores
-alone at 20,000 organizations).
+Stop adding every system member to every tenant and session group as a learner: a tenant
+group lives on its three placed voters (plus a learner only while a move needs one), so a node
+holds and applies about `3/N` of the organizations.
 
-- A node holding no copy asks the tenant's leader a typed question (a role, a standing, an
-  invite, the record) at a read index (`internal/org-read`), cached for the read lease; writes
-  are forwarded as now. Decided over forwarding the whole request: judgments stay where they
-  are made, only the facts move.
-- Root records each tenant's voters, so any node knows whom to ask; root's mirror stays.
+- A request about an organization that reaches a node outside its group goes to a member, as
+  an app's calls already go to the app's replicas. The access checks a request makes (`gate`,
+  `principal`) need the organization's members and roles: one round trip to a member, per
+  request.
+- Root's mirror of each tenant stays, so any node can route.
 - mdma sends a client to a node that holds its organization where it can, so most requests
   need no hop.
-- Turned on by the cluster version (`TenantsOnReplicas`).
+
+This is what makes the control plane horizontal, and the largest step: a design of its own
+comes before code. Open question: forward the whole request to a member, or fetch the records
+it needs at a read index and judge locally.
 
 ### 4. Accounts in their own placed groups
 

@@ -7,7 +7,7 @@ use serde::de::DeserializeOwned;
 use serde::Serialize;
 use sha2::{Digest, Sha256};
 
-use crate::app::StateField;
+use crate::collections::StateField;
 use crate::commons::{collection_key, iter_entries, key_after, read_page, Entry, KeyPath};
 use crate::encoding::key::KeyPart;
 use crate::encoding::value;

@@ -244,7 +244,7 @@ fn authorize_account_recovery_start(
         return Err(UNKNOWN_RECOVERY_CODE.into());
     }
     let used = crate::proof::verify_recover(recovery_key, account, credential, at, signature)?;
-    if state.used_proofs.contains(&used) {
+    if state.used_proofs.contains_key(&used) {
         return Err(RECOVERY_USED);
     }
     Ok(Some(used))
@@ -295,7 +295,7 @@ fn authorize_recovery_start(
         .as_ref()
         .ok_or(NO_RECOVERY_KEY)?;
     let used = crate::proof::verify_recovery(&key.public_key, org, account, nonce, signature)?;
-    if state.used_proofs.contains(&used) {
+    if state.used_proofs.contains_key(&used) {
         return Err(RECOVERY_SIGNATURE_USED);
     }
     Ok(Some(used))

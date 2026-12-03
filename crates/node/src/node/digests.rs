@@ -12,7 +12,7 @@
 //!
 //! The system groups (root, the tenant groups, the session groups) are compared
 //! alike: their state is rows too
-//! ([The system group's rows](https://calimero-network.github.io/core/protocol/storage/#the-system-groups-rows)).
+//! ([The system group's tables](https://calimero-network.github.io/core/protocol/storage/#the-system-groups-tables)).
 
 use std::collections::BTreeMap;
 use std::time::Duration;

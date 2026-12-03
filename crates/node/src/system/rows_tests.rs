@@ -1,16 +1,19 @@
-//! The system state's rows ([`super::rows`]): each kind of collection read back within
-//! the entry that wrote it (the pending rows), by a later entry of the same batch, from the
-//! store once the batch committed, and by a machine opened again on the rows.
+//! The system state's tables ([`super::rows`]): each kind of table, map, set and field read
+//! back within the entry that wrote it (the pending rows), by a later entry of the same
+//! batch, from the store once the batch committed, and by a machine opened again on the
+//! rows; what an index reads, what a change writes, and a row that does not decode.
 //!
-//! Spec: [The system group's rows](https://calimero-network.github.io/core/protocol/storage/#the-system-groups-rows)
+//! Spec: [The system group's tables](https://calimero-network.github.io/core/protocol/storage/#the-system-groups-tables)
 
-use std::collections::{BTreeSet, VecDeque};
+use std::collections::{BTreeMap, VecDeque};
 
+use calimero_collections::encoding::key;
+use calimero_collections::KeyPart;
 use calimero_log::{Engine, GroupState, StateTx};
 
-use super::rows::Store;
+use super::rows::{Store, Tracked};
 use super::SystemState;
-use crate::types::{Account, ActivityEntry, RefreshRecord};
+use crate::types::{Account, ActivityEntry, Org, OrgRole, RefreshRecord};
 
 /// A log transport for a store no group runs on: nothing is sent.
 struct Nowhere;
@@ -56,6 +59,14 @@ fn reopened(group: &GroupState) -> SystemState {
     state
 }
 
+/// Commit what `state`'s entry wrote, as a batch of one entry.
+fn commit(group: &GroupState, state: &mut SystemState) {
+    let mut tx = StateTx::new(group);
+    state.flush(&mut tx);
+    tx.commit().unwrap();
+    state.committed();
+}
+
 /// Write with `write` in one entry, read with `read` in that entry, in a later entry of
 /// the same batch, after the batch commits and on a state opened again; `read` answers
 /// what it saw, which must be `want` each time. The store holds none of it before the
@@ -80,6 +91,15 @@ fn round_trip<T: PartialEq + std::fmt::Debug>(
     state.committed();
     assert_eq!(&read(&state), want, "from the store, once committed");
     assert_eq!(&read(&reopened(&group)), want, "opened again on the rows");
+    let copy = SystemState::from_rows(
+        state
+            .to_rows()
+            .unwrap()
+            .iter()
+            .map(|(k, v)| (k.as_slice(), v.as_slice())),
+    )
+    .unwrap();
+    assert_eq!(&read(&copy), want, "read whole from its rows");
     assert!(state.store().unwrap().take_fault().is_none());
 }
 
@@ -88,6 +108,26 @@ fn account(id: &str) -> Account {
         "accountId": id, "name": id, "createdAt": 1, "passkeys": [],
     }))
     .unwrap()
+}
+
+fn session(account: &str, session: &str) -> RefreshRecord {
+    serde_json::from_value(serde_json::json!({
+        "account": account, "session": session, "expiresAt": 100,
+    }))
+    .unwrap()
+}
+
+fn org(id: &str, members: &[&str]) -> Org {
+    let members: BTreeMap<String, OrgRole> = members
+        .iter()
+        .map(|m| ((*m).to_owned(), OrgRole::Member))
+        .collect();
+    let mut o: Org = serde_json::from_value(serde_json::json!({
+        "orgId": id, "name": id, "members": {}, "teams": {},
+    }))
+    .unwrap();
+    o.members = members;
+    o
 }
 
 #[test]
@@ -141,6 +181,12 @@ fn a_credential_written_in_an_entry_reads_back_in_it_and_after() {
             (
                 s.credentials.iter().collect::<Vec<_>>(),
                 s.credentials.len(),
+                // The account index moved with the change: bob's entry went.
+                s.credentials
+                    .find("account", &[KeyPart::Str("bob".into())], None, None)
+                    .len(),
+                s.credentials
+                    .find("account", &[KeyPart::Str("carol".into())], None, None),
             )
         },
         &(
@@ -149,26 +195,39 @@ fn a_credential_written_in_an_entry_reads_back_in_it_and_after() {
                 ("cred-2".to_owned(), "carol".to_owned()),
             ],
             2,
+            0,
+            vec![("cred-2".to_owned(), "carol".to_owned())],
         ),
     );
 }
 
 #[test]
 fn a_session_written_in_an_entry_reads_back_in_it_and_after() {
-    let record: RefreshRecord = serde_json::from_value(serde_json::json!({
-        "account": "alice", "session": "s1", "expiresAt": 100,
-    }))
-    .unwrap();
     round_trip(
         |s| {
-            let _new = s.refresh.insert("h1".into(), record.clone());
-            let _new = s.refresh.insert("h2".into(), record.clone());
+            let _new = s.refresh.insert("h1".into(), session("alice", "s1"));
+            let _new = s.refresh.insert("h2".into(), session("alice", "s1"));
+            let _new = s.refresh.insert("h4".into(), session("bob", "s2"));
             // Revoking the session takes both of its tokens.
             s.revoke_session("s1", 5);
-            let _new = s.refresh.insert("h3".into(), record.clone());
+            let _new = s.refresh.insert("h3".into(), session("alice", "s3"));
         },
-        |s| (s.refresh.keys().collect::<Vec<_>>(), s.refresh.len()),
-        &(vec!["h3".to_owned()], 1),
+        |s| {
+            (
+                s.refresh.keys().collect::<Vec<_>>(),
+                s.refresh.len(),
+                s.refresh
+                    .find("account", &[KeyPart::Str("alice".into())], None, None)
+                    .into_iter()
+                    .map(|(h, _)| h)
+                    .collect::<Vec<_>>(),
+            )
+        },
+        &(
+            vec!["h3".to_owned(), "h4".to_owned()],
+            2,
+            vec!["h3".to_owned()],
+        ),
     );
 }
 
@@ -176,15 +235,15 @@ fn a_session_written_in_an_entry_reads_back_in_it_and_after() {
 fn a_used_proof_written_in_an_entry_reads_back_in_it_and_after() {
     round_trip(
         |s| {
-            assert!(s.used_proofs.insert("p1".into()));
-            assert!(!s.used_proofs.insert("p1".into()), "once");
-            assert!(s.used_proofs.insert("p2".into()));
-            assert!(s.used_proofs.remove("p2"));
+            assert!(s.used_proofs.insert("p1".into(), None));
+            assert!(!s.used_proofs.insert("p1".into(), None), "once");
+            assert!(s.used_proofs.insert("p2".into(), Some(9)));
+            assert!(s.used_proofs.remove("p2").is_some());
         },
         |s| {
             (
-                s.used_proofs.contains("p1"),
-                s.used_proofs.contains("p2"),
+                s.used_proofs.contains_key("p1"),
+                s.used_proofs.contains_key("p2"),
                 s.used_proofs.len(),
             )
         },
@@ -193,31 +252,80 @@ fn a_used_proof_written_in_an_entry_reads_back_in_it_and_after() {
 }
 
 #[test]
-fn proof_expiry_written_in_an_entry_reads_back_in_it_and_after() {
+fn expired_proofs_are_a_range_of_their_index() {
     round_trip(
         |s| {
             for (at, proof) in [(10, "p1"), (20, "p2"), (30, "p3")] {
-                let _new = s.used_proofs.insert(proof.into());
-                let _new = s
-                    .proof_expiry
-                    .entry(at)
-                    .or_default()
-                    .insert(proof.to_owned());
+                let _new = s.used_proofs.insert(proof.into(), Some(at));
             }
-            // Those that expired by 20 go, with their proofs.
+            // Kept for good: no expiry, never forgotten.
+            let _new = s.used_proofs.insert("p0".into(), None);
+            // Those that expired by 20 go.
             s.forget_expired_proofs(20);
         },
         |s| {
             (
-                s.proof_expiry.iter().collect::<Vec<_>>(),
                 s.used_proofs.iter().collect::<Vec<_>>(),
                 *s.proofs_forgotten_through,
             )
         },
         &(
-            vec![(30, BTreeSet::from(["p3".to_owned()]))],
-            vec!["p3".to_owned()],
+            vec![("p0".to_owned(), None), ("p3".to_owned(), Some(30))],
             20,
+        ),
+    );
+}
+
+#[test]
+fn an_organization_and_its_members_read_back_in_it_and_after() {
+    round_trip(
+        |s| {
+            let _new = s.orgs.insert("o1".into(), org("o1", &["alice", "bob"]));
+            let o = s.orgs.get_mut("o1").unwrap();
+            let _gone = o.members.remove("bob");
+            let _new = o.capabilities.insert("alice".into(), 7);
+            let _new = s.orgs.insert("o2".into(), org("o2", &["carol"]));
+            let _gone = s.orgs.remove("o2");
+        },
+        |s| {
+            (
+                s.orgs.keys().cloned().collect::<Vec<_>>(),
+                s.orgs
+                    .get("o1")
+                    .map(|o| (o.members.clone(), o.capabilities.clone())),
+            )
+        },
+        &(
+            vec!["o1".to_owned()],
+            Some((
+                BTreeMap::from([("alice".to_owned(), OrgRole::Member)]),
+                BTreeMap::from([("alice".to_owned(), 7)]),
+            )),
+        ),
+    );
+}
+
+#[test]
+fn a_map_and_a_set_field_read_back_in_it_and_after() {
+    round_trip(
+        |s| {
+            let _new = s.tenant_groups.insert("o1".into(), 100);
+            let _new = s.tenant_groups.insert("o2".into(), 101);
+            *s.tenant_groups.get_mut("o1").unwrap() = 102;
+            let _gone = s.tenant_groups.remove("o2");
+            let _new = s.formed_groups.insert(7);
+            let _new = s.formed_groups.insert(8);
+            let _gone = s.formed_groups.remove(&7);
+        },
+        |s| {
+            (
+                s.tenant_groups.clone().into_inner(),
+                s.formed_groups.clone().into_inner(),
+            )
+        },
+        &(
+            BTreeMap::from([("o1".to_owned(), 102)]),
+            [8].into_iter().collect(),
         ),
     );
 }
@@ -227,13 +335,13 @@ fn proof_expiry_written_in_an_entry_reads_back_in_it_and_after() {
 #[test]
 fn a_small_field_is_rewritten_only_when_it_changes() {
     let (_dir, _engine, group, mut state) = attached();
-    let mut tx = StateTx::new(&group);
     *state.next_group = 5;
-    state.flush(&mut tx);
-    tx.commit().unwrap();
-    state.committed();
-    let key = super::rows::field_key("next_group");
-    assert_eq!(group.get(&key), Some(crate::stored::row(&5_u64).unwrap()));
+    commit(&group, &mut state);
+    let key = Tracked::<u64>::key("next_group");
+    assert_eq!(
+        group.get(&key),
+        Some(calimero_collections::encoding::value::to_vec(&5_u64).unwrap())
+    );
     assert_eq!(*reopened(&group).next_group, 5);
 
     // Read only: no write. Taken mutably with the same value: no write either.
@@ -241,224 +349,71 @@ fn a_small_field_is_rewritten_only_when_it_changes() {
     let _read = *state.next_group;
     *state.next_group = 5;
     state.flush(&mut tx);
-    let before = tx.digest();
-    assert_eq!(before, StateTx::new(&group).digest(), "nothing written");
-}
-
-fn org(id: &str, name: &str) -> crate::types::Org {
-    serde_json::from_value(serde_json::json!({
-        "orgId": id, "name": name, "members": { "alice": "owner" }, "teams": {},
-    }))
-    .unwrap()
-}
-
-/// Every organization is its own row: an entry that changes one organization writes that
-/// row alone, never the others (one row for every organization rewrote them all: about 9 MiB
-/// at 100,000 people for one membership change), and a removed organization's row goes.
-#[test]
-fn an_organization_is_its_own_row_and_a_change_rewrites_only_it() {
-    let row = |id: &str| {
-        let mut k = b"r/orgs/".to_vec();
-        k.extend_from_slice(id.as_bytes());
-        k
-    };
-    let (_dir, _engine, group, mut state) = attached();
-    let mut tx = StateTx::new(&group);
-    let _new = state.orgs.insert("acme".into(), org("acme", "Acme"));
-    let _new = state.orgs.insert("globex".into(), org("globex", "Globex"));
-    state.flush(&mut tx);
-    tx.commit().unwrap();
-    state.committed();
-    assert!(group.get(&row("acme")).is_some() && group.get(&row("globex")).is_some());
-    assert!(
-        group.get(&super::rows::field_key("orgs")).is_none(),
-        "no whole-map row"
-    );
-    let names = |s: &SystemState| s.orgs.values().map(|o| o.name.clone()).collect::<Vec<_>>();
-    assert_eq!(names(&reopened(&group)), vec!["Acme", "Globex"]);
-
-    // One organization renamed: its row alone is written.
-    let mut tx = StateTx::new(&group);
-    state.orgs.get_mut("acme").unwrap().name = "Acme Corp".into();
-    state.flush(&mut tx);
-    let mut only_acme = StateTx::new(&group);
-    only_acme.put(
-        row("acme"),
-        crate::stored::row(&state.orgs["acme"]).unwrap(),
-    );
-    assert_eq!(
-        tx.digest(),
-        only_acme.digest(),
-        "globex's row was not written"
-    );
-    tx.commit().unwrap();
-    state.committed();
-    assert_eq!(reopened(&group).orgs["acme"].name, "Acme Corp");
-
-    // Taken mutably and left as it was: nothing is written.
-    let mut tx = StateTx::new(&group);
-    let _same = state.orgs.get_mut("globex").unwrap();
-    state.flush(&mut tx);
     assert_eq!(
         tx.digest(),
         StateTx::new(&group).digest(),
         "nothing written"
     );
-
-    // One removed: its row goes, the other stays.
-    let mut tx = StateTx::new(&group);
-    let _gone = state.orgs.remove("globex");
-    state.flush(&mut tx);
-    tx.commit().unwrap();
-    state.committed();
-    assert!(group.get(&row("globex")).is_none());
-    let back = reopened(&group);
-    assert_eq!(back.orgs.keys().collect::<Vec<_>>(), vec!["acme"]);
-
-    // A whole map put in its place: rows of organizations it no longer has go too.
-    let mut tx = StateTx::new(&group);
-    state
-        .orgs
-        .replace([("initech".to_owned(), org("initech", "Initech"))].into());
-    state.flush(&mut tx);
-    tx.commit().unwrap();
-    state.committed();
-    assert!(group.get(&row("acme")).is_none());
-    assert_eq!(
-        reopened(&group).orgs.keys().collect::<Vec<_>>(),
-        vec!["initech"]
-    );
 }
 
-/// A store written by a build between the system rows and one row per organization holds
-/// every organization in one small-field row (`f/orgs`): it is read, not lost, and the next
-/// entry writes each organization's row and deletes the old one.
+/// A membership change writes the member's row, not the organization's or its other
+/// members': the rows it hands its batch do not grow with the organization.
 #[test]
-fn organizations_kept_as_one_small_field_are_read_and_moved_to_their_rows() {
-    let (_dir, _engine, group, _state) = attached();
-    let mut tx = StateTx::new(&group);
-    let old: std::collections::BTreeMap<String, crate::types::Org> =
-        [("acme".to_owned(), org("acme", "Acme"))].into();
-    tx.put(
-        super::rows::field_key("orgs"),
-        crate::stored::row(&old).unwrap(),
-    );
-    tx.commit().unwrap();
-
-    let mut state = reopened(&group);
-    assert_eq!(state.orgs["acme"].name, "Acme", "read from the old row");
-    let mut tx = StateTx::new(&group);
-    state.flush(&mut tx);
-    tx.commit().unwrap();
-    state.committed();
-    assert!(
-        group.get(&super::rows::field_key("orgs")).is_none(),
-        "the old row went"
-    );
-    assert!(group.get(b"r/orgs/acme").is_some(), "its own row");
-    assert_eq!(reopened(&group).orgs["acme"].name, "Acme");
-}
-
-fn session_token(account: &str, session: &str) -> RefreshRecord {
-    serde_json::from_value(serde_json::json!({
-        "account": account, "session": session, "expiresAt": 9_999, "openedAt": 1,
-    }))
-    .unwrap()
-}
-
-/// The session indexes and the revocations are rows, one per entry, never a whole map
-/// rewritten (as small fields, a refresh rewrote every session's index of its shard): a
-/// session's tokens, its account's sessions, its exchanged tokens and a revocation each
-/// write their own rows.
-#[test]
-fn the_session_indexes_and_revocations_are_rows_one_per_entry() {
+fn a_membership_change_writes_a_few_rows_however_large_the_organization() {
     let (_dir, _engine, group, mut state) = attached();
-    *state.cluster_version = Some(
-        super::cluster_version::Feature::IndexedSessions
-            .since()
-            .to_owned(),
-    );
-    let mut tx = StateTx::new(&group);
-    state.insert_refresh("h1".into(), session_token("alice", "s1"));
-    state.insert_refresh("h2".into(), session_token("bob", "s2"));
-    state.note_rotated("h0".into(), session_token("alice", "s1"));
-    state.revoke_session("s2", 10);
-    state.flush(&mut tx);
-    tx.commit().unwrap();
-    state.committed();
-    for key in [
-        "r/refreshBySession/s1",
-        "r/sessionsByAccount/alice",
-        "r/rotated/h0",
-        "r/rotatedBySession/s1",
-        "r/revokedSessions/s2",
-        "r/revokedAt/s2",
-    ] {
-        assert!(group.get(key.as_bytes()).is_some(), "{key}");
-    }
-    for field in [
-        "refresh_by_session",
-        "rotated_refresh",
-        "rotated_by_session",
-        "rotated_expiry",
-        "revoked_sessions",
-        "revoked_at",
-    ] {
-        assert!(
-            group.get(&super::rows::field_key(field)).is_none(),
-            "no whole-map row for {field}"
-        );
-    }
+    let members: Vec<String> = (0..1000).map(|i| format!("m{i:04}")).collect();
+    let names: Vec<&str> = members.iter().map(String::as_str).collect();
+    let _new = state.orgs.insert("o1".into(), org("o1", &names));
+    commit(&group, &mut state);
+    assert_eq!(reopened(&group).orgs["o1"].members.len(), 1000);
+
+    let store = state.store().unwrap().clone();
+    let before = store.handed();
+    let _new = state
+        .orgs
+        .get_mut("o1")
+        .unwrap()
+        .members
+        .insert("newcomer".into(), OrgRole::Member);
+    commit(&group, &mut state);
+    // The member's row and the members' count.
+    assert_eq!(store.handed() - before, 2);
+
+    let before = store.handed();
+    let _gone = state.orgs.get_mut("o1").unwrap().members.remove("m0500");
+    commit(&group, &mut state);
+    assert_eq!(store.handed() - before, 2);
     let back = reopened(&group);
-    assert_eq!(back.session_tokens("s1").len(), 1);
-    assert!(back.revoked_sessions.contains("s2"));
+    assert!(back.orgs["o1"].members.contains_key("newcomer"));
+    assert!(!back.orgs["o1"].members.contains_key("m0500"));
+    assert_eq!(back.orgs["o1"].members.len(), 1000);
 }
 
-/// A store written by a build between the system rows and these collections' rows holds them
-/// as small fields (`f/<field>`): they are read, not lost, and the next entry writes their rows
-/// and deletes the old ones.
+/// Revoking an account's sessions reads that account's sessions through the indexes, not
+/// every session the group holds.
 #[test]
-fn session_collections_kept_as_small_fields_are_read_and_moved_to_their_rows() {
-    let (_dir, _engine, group, _state) = attached();
-    let mut tx = StateTx::new(&group);
-    let put = |tx: &mut StateTx<'_>, field: &str, value: serde_json::Value| {
-        tx.put(
-            super::rows::field_key(field),
-            crate::stored::row(&value).unwrap(),
-        );
-    };
-    put(&mut tx, "revoked_sessions", serde_json::json!(["s9"]));
-    put(&mut tx, "revoked_at", serde_json::json!({ "s9": 7 }));
-    put(
-        &mut tx,
-        "refresh_by_session",
-        serde_json::json!({ "s1": ["h1"] }),
-    );
-    tx.commit().unwrap();
-
-    let mut state = reopened(&group);
-    assert!(
-        state.revoked_sessions.contains("s9"),
-        "read from the old row"
-    );
-    assert_eq!(state.revoked_at.get("s9"), Some(7));
-    assert_eq!(
-        state.refresh_by_session.get("s1"),
-        Some(["h1".to_owned()].into())
-    );
-    let mut tx = StateTx::new(&group);
-    state.flush(&mut tx);
-    tx.commit().unwrap();
-    state.committed();
-    for field in ["revoked_sessions", "revoked_at", "refresh_by_session"] {
-        assert!(
-            group.get(&super::rows::field_key(field)).is_none(),
-            "{field} went"
+fn revoking_an_accounts_sessions_reads_only_its_sessions() {
+    let (_dir, _engine, group, mut state) = attached();
+    for i in 0..2000 {
+        let _new = state.refresh.insert(
+            format!("h{i:05}"),
+            session(&format!("a{}", i % 500), &format!("s{i}")),
         );
     }
+    commit(&group, &mut state);
+    let store = state.store().unwrap().clone();
+    let before = store.reads();
+    // a7 holds 4 sessions of one token each.
+    assert_eq!(state.revoke_account_sessions("a7", 50), 4);
+    let read = store.reads() - before;
+    assert!(read < 100, "{read} rows read to revoke 4 sessions of 2000");
+    commit(&group, &mut state);
     let back = reopened(&group);
-    assert!(back.revoked_sessions.contains("s9"));
-    assert_eq!(back.revoked_by_time.get(&7), Some(["s9".to_owned()].into()));
+    assert_eq!(back.refresh.len(), 1996);
+    assert!(back
+        .refresh
+        .find("account", &[KeyPart::Str("a7".into())], None, None)
+        .is_empty());
 }
 
 /// A row the machine cannot decode reads as absent and is kept as a fault, which fails the
@@ -467,8 +422,13 @@ fn session_collections_kept_as_small_fields_are_read_and_moved_to_their_rows() {
 #[test]
 fn a_row_that_does_not_decode_is_a_fault() {
     let (_dir, _engine, group, state) = attached();
+    let row = key::encode(&[
+        KeyPart::Str("accounts".into()),
+        KeyPart::Str("r".into()),
+        KeyPart::Str("alice".into()),
+    ]);
     let mut tx = StateTx::new(&group);
-    tx.put(b"r/accounts/alice".to_vec(), b"\xff not cbor".to_vec());
+    tx.put(row, b"\xff not cbor".to_vec());
     tx.commit().unwrap();
     assert!(state.accounts.get("alice").is_none());
     assert!(state.store().unwrap().take_fault().is_some());
