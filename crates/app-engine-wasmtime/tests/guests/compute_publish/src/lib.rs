@@ -5,8 +5,8 @@ wit_bindgen::generate!({
     inline: r#"
         package test:compute-publish;
         world publisher {
-            include calimero:app/compute@0.5.10;
-            import calimero:app/runs@0.5.10;
+            include calimero:app/compute@0.5.11;
+            import calimero:app/runs@0.5.11;
         }
     "#,
     path: "../../../../app-wit/wit",
@@ -15,7 +15,7 @@ wit_bindgen::generate!({
 
 use calimero::app::runs;
 
-const ABI_JSON: &[u8] = br#"{"abiVersion":1,"world":"calimero:app/compute@0.5.10","methods":{"publish":{"kind":"compute","compute":{"fuel":1,"result":"r"}}}}"#;
+const ABI_JSON: &[u8] = br#"{"abiVersion":1,"world":"calimero:app/compute@0.5.11","methods":{"publish":{"kind":"compute","compute":{"fuel":1,"result":"r"}}}}"#;
 
 #[link_section = "calimero:abi"]
 #[used]

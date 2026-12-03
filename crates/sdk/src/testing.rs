@@ -20,7 +20,7 @@ use calimero_app_host::{
     blob_refs, stored_key as host_key, Audience as HostAudience, BlobHost, BlobInfo, Budget,
     Caller as HostCaller, Engine, HostCore, Invocation, InvocationKind, MemoryFiles, MethodKind,
     OrgRole, Outcome, Prepared, SearchHit as HostHit, SearchHost, SearchPage, SearchQuery, Status,
-    TimerCtx, Usage,
+    TimerCtx, UnitMeter, Usage,
 };
 use calimero_app_host::{entry_bytes, EntryIds, EntryOf, ENTRY_TOO_LARGE, MAX_ENTRY_BYTES};
 use calimero_app_host::{ActionHost, ActionStart, HttpHost, DEFAULT_ACTION_WALL_SECS};
@@ -251,6 +251,8 @@ pub struct TestApp {
     last_tick: BTreeMap<String, u64>,
     events: Vec<Logged>,
     usage: Usage,
+    /// What the app's actions reported (`env::usage`).
+    units: UnitMeter,
     blobs: BTreeMap<[u8; 32], BlobInfo>,
     outbox: Vec<SentXcall>,
     /// Actions logged runs started, with their caller, not run yet.
@@ -536,6 +538,7 @@ impl TestApp {
             last_tick: BTreeMap::new(),
             events: Vec::new(),
             usage: Usage::default(),
+            units: UnitMeter::default(),
             blobs: BTreeMap::new(),
             outbox: Vec::new(),
             started: Vec::new(),
@@ -894,6 +897,7 @@ impl TestApp {
         let http = Arc::new(HarnessHttp(self.http.clone()));
         let apps = Arc::new(HarnessApps::new(self.apps.clone(), None));
         let dir = Arc::new(HarnessDir(self.org.clone()));
+        let units = self.units.clone();
         // The action lends the harness to its own sub-calls while it runs.
         let blank = self.blank();
         let lent = Arc::new(std::sync::Mutex::new(std::mem::replace(self, blank)));
@@ -906,6 +910,7 @@ impl TestApp {
             Ok(host) => engine.invoke(
                 &prepared,
                 host.with_action(runner)
+                    .with_units(units)
                     .with_http(http)
                     .with_xcall_host(apps),
                 budget,
@@ -960,6 +965,7 @@ impl TestApp {
             last_tick: BTreeMap::new(),
             events: Vec::new(),
             usage: Usage::default(),
+            units: UnitMeter::default(),
             blobs: BTreeMap::new(),
             outbox: Vec::new(),
             started: Vec::new(),
@@ -971,6 +977,12 @@ impl TestApp {
             files: MemoryFiles::default(),
             public_requests: std::collections::BTreeSet::new(),
         }
+    }
+
+    /// The totals the app's actions reported with `env::usage`, by unit.
+    #[must_use]
+    pub fn reported_usage(&self) -> BTreeMap<String, u64> {
+        self.units.totals()
     }
 
     /// The usage of the last invocation.

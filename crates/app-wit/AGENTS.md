@@ -5,7 +5,7 @@ is declared in one WIT file, and this crate tells the engine which of those inte
 component may import.
 
 - **Crate**: `calimero-app-wit` (`publish = false`)
-- **WIT**: `wit/calimero-app.wit` (package `calimero:app@0.5.10`); vendored WASI 0.2.12 in `wit/deps/`
+- **WIT**: `wit/calimero-app.wit` (package `calimero:app@0.5.11`); vendored WASI 0.2.12 in `wit/deps/`
 - **Rust**: `src/lib.rs`, the version constants and the import allow-lists
 - **Spec**: [What the host offers a cloud run](https://calimero-network.github.io/core/protocol/execution/#what-the-host-offers-a-cloud-run), [Kinds of run](https://calimero-network.github.io/core/protocol/execution/#kinds-of-run); the WIT is the authority, the docs explain it
 
@@ -65,7 +65,7 @@ flowchart TB
 | `files` | ✓ | ✓ | Sealed files: create (optionally typed), open (compute runs only), info |
 | `search` | ✓ | | Full-text queries over the app's own indexes, views only |
 | `xcall` | ✓ | | Other apps: `send` (outbox), synchronous `call`/`view`, `batch` |
-| `action` | ✓ | | Inside an action: its key, views and calls of the app |
+| `action` | ✓ | | Inside an action: its key, views and calls of the app, `usage` |
 | `runs` | ✓ | | Start/cancel compute runs, `uploader`, `publish`, `grant-export`, `request-public`, `make-private` |
 | `job` | | ✓ | What a compute run sees of itself: `run-id`, `inputs`, `progress` |
 | `wasi:http/*` | ✓ | | Outbound HTTPS from calls, timers, deliveries and actions |
@@ -89,7 +89,7 @@ Nor can a run start runs: `start` and `cancel` are in `runs` too.
 ## How the allow-lists are enforced
 
 `src/lib.rs` exports three lists, spelled the way a component names its imports
-(`calimero:app/storage@0.5.10`, `wasi:io/poll@0.2.12`):
+(`calimero:app/storage@0.5.11`, `wasi:io/poll@0.2.12`):
 
 | Function | Holds |
 | --- | --- |
@@ -121,7 +121,7 @@ is built from them, so a version bump touches one line:
 ```rust
 const COMPUTE_ALLOWED_IMPORTS: &[&str] =
     with_guest_wasi![app!("types"), app!("files"), app!("job")];
-// = ["calimero:app/types@0.5.10", …, "wasi:io/error@0.2.12", …]
+// = ["calimero:app/types@0.5.11", …, "wasi:io/error@0.2.12", …]
 ```
 
 `with_guest_wasi!` appends the WASI set both worlds share, so the two lists cannot drift
@@ -145,6 +145,7 @@ Each patch only adds; nothing existing changes.
 | 0.5.8 | `runs.grant-export` |
 | 0.5.9 | `files.create-typed`, `runs.request-public`, `runs.make-private` |
 | 0.5.10 | `crypto.sign` and `crypto.verify`: an HMAC-SHA256 tag under a key derived from the cluster key and the app's id, so every node of the cluster checks a tag and no other cluster or app can make one; every run but a migration, never a compute run |
+| 0.5.11 | `action.usage`: an action adds to its app's counter of a unit it names (`MAX_USAGE_UNITS`, `MAX_USAGE_UNIT_BYTES` in `src/lib.rs`, which the host and SDK read) |
 
 `context.linked`, `unit-of` and `grant-scope` are answered by the host's `Directory`
 (`crates/app-host/src/types.rs`), which answers none by default.

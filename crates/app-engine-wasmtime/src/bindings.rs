@@ -591,6 +591,10 @@ impl action::Host for StoreData {
     ) -> Result<std::result::Result<Vec<u8>, String>> {
         self.host.action_call(&method, &args).map_err(denied)
     }
+
+    fn usage(&mut self, unit: String, amount: u64) -> Result<std::result::Result<(), String>> {
+        self.host.action_usage(&unit, amount).map_err(denied)
+    }
 }
 
 /// Shadows every `calimero:app` function of the app world but `files` with its charged
@@ -754,6 +758,9 @@ pub(crate) fn charge_calls(linker: &mut Linker<StoreData>) -> Result<()> {
         });
         charged!(i, "call", |d, method: String, args: Vec<u8>| {
             action::Host::call(d, method, args)
+        });
+        charged!(i, "usage", |d, unit: String, amount: u64| {
+            action::Host::usage(d, unit, amount)
         });
     }
     let mut i = linker.instance("wasi:http/outgoing-handler@0.2.12")?;
