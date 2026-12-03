@@ -48,6 +48,7 @@ fn a_crate_with_compute_methods_builds_a_second_component_that_cannot_reach_stat
     assert_eq!(
         methods.keys().collect::<Vec<_>>(),
         [
+            "append",
             "big",
             "burn",
             "chatter",
