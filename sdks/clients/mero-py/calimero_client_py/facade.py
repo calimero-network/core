@@ -102,6 +102,8 @@ from .openapi.api.apps import blob_upload as _blob_upload
 from .openapi.api.apps import bytes_egress_log as _bytes_egress_log
 from .openapi.api.apps import bytes_egress_read as _bytes_egress_read
 from .openapi.api.apps import bytes_egress_set as _bytes_egress_set
+from .openapi.api.apps import export_app as _export_app
+from .openapi.api.apps import export_ref as _export_ref
 from .openapi.api.apps import exports_export as _exports_export
 from .openapi.api.apps import exports_export_run as _exports_export_run
 from .openapi.api.apps import exports_segment as _exports_segment
@@ -540,6 +542,18 @@ _APP_EGRESS = Operation(
     "app_egress",
     body="none",
     answer="json",
+)
+_EXPORT_APP = Operation(
+    _export_app,
+    "export_app",
+    body="none",
+    answer="bytes",
+)
+_EXPORT_REF = Operation(
+    _export_ref,
+    "export_ref",
+    body="none",
+    answer="bytes",
 )
 _EXPORTS_EXPORT = Operation(
     _exports_export,
@@ -1307,6 +1321,43 @@ class Apps(Group):
         Returns: EgressView
         """
         return self._run(_APP_EGRESS, (app,), {}, None)
+
+    def export_app(self, *, app):
+        """Export the whole app (`POST /apps/{app}/export`, `export_app`).
+
+        The owner and the organization's members, 30 a minute per account, one at a time per app (`503 BUSY`). No app code runs, and the egress switch does not apply. Answers `Content-Type: application/vnd.calimero.stream` as a streamed view does (its record, the bytes, the SHA-256 trailer), and the record also carries `manifest`: `{ app, index, atMs, state, refs }`, the log index the export is taken at, the app's state as a file of rows (`state`: id, size, SHA-256, segments) and each file the app holds that may leave (`refs`: id, size, SHA-256, `contentType`, segments). The bytes are the state, then each ref in the manifest's order; a segment that cannot be had ends the body with an error, so a cut stream never looks whole. Never in the export: secrets, run scopes, run-scoped files, a run's logs and files a pipeline run holds. A node that does not host the app answers `503`; so does one that cannot show the member is still one.
+
+        **Who:** signed in (a session or an API key).
+
+        Args:
+            app: path
+
+        Returns: File
+        """
+        return self._run(_EXPORT_APP, (app,), {}, None)
+
+    def export_ref(self, *, app, reference):
+        """Export one file of the app (`POST /apps/{app}/export/{reference}`, `export_ref`).
+
+        The owner and the organization's members, 30 a minute per account (shared with the whole-app export). One file the app holds, as a streamed view sends it: no app code, no egress switch. A file the app does not hold, one held by another app and one that may not leave are `404`.
+
+        **Who:** signed in (a session or an API key).
+
+        Args:
+            app: path
+            reference: path
+
+        Returns: File
+        """
+        return self._run(
+            _EXPORT_REF,
+            (
+                app,
+                reference,
+            ),
+            {},
+            None,
+        )
 
     def exports_export(self, *, app, id, grant=UNSET):
         """A file's record, to export it (`POST /apps/{app}/files/{id}/export`, `exports_export`).

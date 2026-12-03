@@ -174,6 +174,22 @@ export function createRoutes(api: RouteClient) {
       egress: (args: operations['app_egress']['parameters']['path'], options?: MethodOptions): Promise<operations['app_egress']['responses'][200]['content']['application/json']> =>
         route(api, {"method":"GET","path":"/apps/{app}/egress","pathParams":["app"],"query":[],"body":"none","optionalBody":false,"reply":"json"}, args as unknown as Record<string, unknown>, options) as Promise<operations['app_egress']['responses'][200]['content']['application/json']>,
       /**
+       * Export the whole app.
+       *
+       * `POST /apps/{app}/export` (`export_app`). **Who:** signed in (a session or an API key).
+       * A `421 WRONG_NODE` moves the client to the next node of the cluster.
+       */
+      exportApp: (args: operations['export_app']['parameters']['path'], options?: MethodOptions): Promise<Blob> =>
+        route(api, {"method":"POST","path":"/apps/{app}/export","pathParams":["app"],"query":[],"body":"none","optionalBody":false,"reply":"bytes"}, args as unknown as Record<string, unknown>, options) as Promise<Blob>,
+      /**
+       * Export one file of the app.
+       *
+       * `POST /apps/{app}/export/{reference}` (`export_ref`). **Who:** signed in (a session or an API key).
+       * A `421 WRONG_NODE` moves the client to the next node of the cluster.
+       */
+      exportRef: (args: operations['export_ref']['parameters']['path'], options?: MethodOptions): Promise<Blob> =>
+        route(api, {"method":"POST","path":"/apps/{app}/export/{reference}","pathParams":["app","reference"],"query":[],"body":"none","optionalBody":false,"reply":"bytes"}, args as unknown as Record<string, unknown>, options) as Promise<Blob>,
+      /**
        * A file's record, to export it.
        *
        * `POST /apps/{app}/files/{id}/export` (`exports_export`). **Who:** signed in (a session or an API key).

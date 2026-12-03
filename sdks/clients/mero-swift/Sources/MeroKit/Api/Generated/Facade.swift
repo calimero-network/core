@@ -754,6 +754,32 @@ extension CalimeroClient {
             }
         }
 
+        /// Export the whole app: `POST /apps/{app}/export` (`export_app`).
+        ///
+        /// The owner and the organization's members, 30 a minute per account, one at a time per app (`503 BUSY`). No app code runs, and the egress switch does not apply. Answers `Content-Type: application/vnd.calimero.stream` as a streamed view does (its record, the bytes, the SHA-256 trailer), and the record also carries `manifest`: `{ app, index, atMs, state, refs }`, the log index the export is taken at, the app's state as a file of rows (`state`: id, size, SHA-256, segments) and each file the app holds that may leave (`refs`: id, size, SHA-256, `contentType`, segments). The bytes are the state, then each ref in the manifest's order; a segment that cannot be had ends the body with an error, so a cut stream never looks whole. Never in the export: secrets, run scopes, run-scoped files, a run's logs and files a pipeline run holds. A node that does not host the app answers `503`; so does one that cannot show the member is still one.
+        ///
+        /// **Who:** signed in (a session or an API key).
+        @discardableResult
+        public func exportApp(app: Swift.String) async throws -> Data {
+            let input = Operations.ExportApp.Input(path: .init(app: app))
+            return try await client.perform { api in
+                try await Data(collecting: api.exportApp(input).ok.body.any, upTo: .max)
+            }
+        }
+
+        /// Export one file of the app: `POST /apps/{app}/export/{reference}` (`export_ref`).
+        ///
+        /// The owner and the organization's members, 30 a minute per account (shared with the whole-app export). One file the app holds, as a streamed view sends it: no app code, no egress switch. A file the app does not hold, one held by another app and one that may not leave are `404`.
+        ///
+        /// **Who:** signed in (a session or an API key).
+        @discardableResult
+        public func exportRef(app: Swift.String, reference: Swift.String) async throws -> Data {
+            let input = Operations.ExportRef.Input(path: .init(app: app, reference: reference))
+            return try await client.perform { api in
+                try await Data(collecting: api.exportRef(input).ok.body.any, upTo: .max)
+            }
+        }
+
         /// A file's record, to export it: `POST /apps/{app}/files/{id}/export` (`exports_export`).
         ///
         /// The owner and the organization's members, 30 a minute per account; or, with `grant`, an export grant one of the app's runs made (`runs.grant-export`, a release declaring `files.grants = export`) for the caller, a person or API key who reaches the app, until it expires (at most 10 minutes), 300 a minute per app; a grant that does not hold is `404`, and below cluster version 1.0.0-rc.41 `409 FEATURE_NOT_ACTIVE`. Answers the file's size, SHA-256 and `segments` (each one's hash, hex); the client then fetches each segment from `segments/{k}` and checks it against its hash, and the whole against the size and SHA-256. A file is not encrypted on its own: it moves only over the sealed channel.
