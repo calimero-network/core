@@ -5,11 +5,8 @@ use std::collections::HashMap;
 use std::io::SeekFrom;
 use std::time::Duration;
 
-use calimero_sealed::file::{
-    file_id, SegmentReader, StreamReader, SEGMENT_BYTES, STREAM_CONTENT_TYPE,
-};
+use calimero_sealed::file::{file_id, SegmentReader, ARGS_HEADER, KEY_HEADER, SEGMENT_BYTES};
 use eyre::WrapErr;
-use futures_util::StreamExt;
 use reqwest::header::{HeaderName, HeaderValue};
 use reqwest::Method;
 use serde_json::Value;
@@ -21,10 +18,6 @@ use crate::types::{FileExport, FileStored, MethodResult};
 
 /// The largest file sent as one request, and the part size a session is asked for.
 pub const FILE_PART_BYTES: u64 = 16 * 1024 * 1024;
-/// The header that carries a byte-body call's args.
-const ARGS_HEADER: HeaderName = HeaderName::from_static("x-calimero-args");
-/// The header that carries a byte-body call's idempotency key.
-const KEY_HEADER: HeaderName = HeaderName::from_static("idempotency-key");
 /// Times a part is sent again after a failed send before the node is asked where the session is.
 const PART_RESENDS: u32 = 1;
 /// Failed sends in a row, with no part accepted between them, before the upload gives up.
@@ -93,14 +86,6 @@ pub struct ExportedFile {
     pub sha256: [u8; 32],
 }
 
-/// What a streamed view delivered, as proven by its record and trailer.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct StreamedView {
-    pub size: u64,
-    /// SHA-256 of the bytes streamed.
-    pub sha256: [u8; 32],
-}
-
 /// The outputs of an ended pipeline run, their records taken out of the node under one export.
 pub struct RunExport<'a> {
     client: &'a Client,
@@ -159,7 +144,10 @@ fn names_requested_file(requested: &str, named: &[u8; 32], segments: &[[u8; 32]]
     !segments.is_empty() && file_id(segments) == *named && hex::encode(named) == requested
 }
 
-async fn write_plaintext<W: AsyncWrite + Unpin>(out: &mut W, bytes: &[u8]) -> Result<()> {
+pub(crate) async fn write_plaintext<W: AsyncWrite + Unpin>(
+    out: &mut W,
+    bytes: &[u8],
+) -> Result<()> {
     out.write_all(bytes)
         .await
         .map_err(|e| eyre::Report::new(e).wrap_err("writing the exported file"))?;
@@ -299,54 +287,6 @@ impl Client {
         })
     }
 
-    /// Calls the view `method` of `app`, which answers byte parts (`app::stream`), and writes them to `out`: whole segments are checked against their stored hash, ranged bytes only by the closing hash.
-    /// `out` may hold unconfirmed bytes until this returns `Ok`; the node's attested channel authenticates the record. `min_index` reads on a node that applied it, else `503 NOT_CAUGHT_UP`.
-    ///
-    /// # Errors
-    /// The node's refusal (`403`, `404`, `422`, `503 BUSY`, ...), a view that answered a value,
-    /// an answer that does not check out or ends early, or a failed write to `out`.
-    pub async fn view_stream_to<W>(
-        &self,
-        app: &str,
-        method: &str,
-        args: &Value,
-        min_index: Option<u64>,
-        out: &mut W,
-    ) -> Result<StreamedView>
-    where
-        W: AsyncWrite + Unpin,
-    {
-        let mut body = serde_json::json!({ "method": method, "args": args });
-        if let Some(index) = min_index {
-            body["minIndex"] = index.into();
-            body["consistency"] = "stale".into();
-        }
-        let req =
-            Request::new(Method::POST, format!("apps/{}/views", route::segment(app))).json(body);
-        let resp = self.transport().send(req).await?;
-        let status = resp.status().as_u16();
-        if status >= 400 {
-            let v: Value = resp.json().await.unwrap_or(Value::Null);
-            return Err(crate::transport::api_error(status, &v));
-        }
-        let streamed = resp
-            .headers()
-            .get(reqwest::header::CONTENT_TYPE)
-            .is_some_and(|t| t.as_bytes() == STREAM_CONTENT_TYPE.as_bytes());
-        if !streamed {
-            return Err(eyre::eyre!("the view answered a value, not a stream").into());
-        }
-        let (mut reader, mut plaintext) = (StreamReader::new(), Vec::new());
-        let mut chunks = resp.bytes_stream();
-        while let Some(chunk) = chunks.next().await {
-            reader.push(&chunk.map_err(eyre::Report::from)?, &mut plaintext)?;
-            write_plaintext(out, &plaintext).await?;
-            plaintext.clear();
-        }
-        let (size, sha256) = reader.finish()?;
-        Ok(StreamedView { size, sha256 })
-    }
-
     /// Upload a sealed file of `size` bytes for component app `app`; answers `{ blobId, id, size, sha256, index }`.
     /// Up to `FILE_PART_BYTES` it is one request, else a session of parts, each resent after a `503`.
     ///
@@ -420,8 +360,8 @@ impl Client {
             ),
         )
         .bytes("application/octet-stream", bytes)
-        .header(ARGS_HEADER, header_value(&args)?)
-        .header(KEY_HEADER, header_value(&key)?);
+        .header(HeaderName::from_static(ARGS_HEADER), header_value(&args)?)
+        .header(HeaderName::from_static(KEY_HEADER), header_value(&key)?);
         route::json(self.transport(), req, None, None, true).await
     }
 
@@ -563,7 +503,7 @@ mod tests {
     use axum::response::{IntoResponse, Response};
     use axum::routing::any;
     use axum::{Json, Router};
-    use calimero_sealed::file::{file_id, SegmentWriter, SEGMENT_BYTES};
+    use calimero_sealed::file::{file_id, stream_wire, SegmentWriter, SEGMENT_BYTES};
     use calimero_sealed::{intercept, SealedOptions, SealedTransport as Server};
     use serde_json::{json, Value};
     use sha2::{Digest, Sha256};
@@ -1423,47 +1363,11 @@ mod tests {
         assert!(!names_requested_file(&requested, &id, &[]), "no segments");
     }
 
-    /// A streamed answer of the whole of `bytes` as one segment, as a node sends it.
-    fn streamed_answer(bytes: &[u8]) -> Vec<u8> {
-        let piece = calimero_sealed::file::StreamPiece {
-            segment: hex::encode(Sha256::digest(bytes)),
-            segment_len: bytes.len() as u64,
-            offset: 0,
-            len: bytes.len() as u64,
-        };
-        let record = calimero_sealed::file::StreamRecord {
-            size: piece.len,
-            pieces: vec![piece],
-        };
-        let mut wire = record.head().unwrap();
-        wire.extend_from_slice(bytes);
-        wire.extend_from_slice(&Sha256::digest(bytes));
-        wire
-    }
-
-    /// A streamed answer of `bytes[from..to]` of a one-segment file, as a node sends it.
-    fn ranged_answer(bytes: &[u8], from: usize, to: usize) -> Vec<u8> {
-        let piece = calimero_sealed::file::StreamPiece {
-            segment: hex::encode(Sha256::digest(bytes)),
-            segment_len: bytes.len() as u64,
-            offset: from as u64,
-            len: (to - from) as u64,
-        };
-        let record = calimero_sealed::file::StreamRecord {
-            size: piece.len,
-            pieces: vec![piece],
-        };
-        let mut wire = record.head().unwrap();
-        wire.extend_from_slice(&bytes[from..to]);
-        wire.extend_from_slice(&Sha256::digest(&bytes[from..to]));
-        wire
-    }
-
     async fn view_stream(
         mock: &Mock,
         client: &Client,
         wire: Vec<u8>,
-    ) -> (crate::Result<super::StreamedView>, Vec<u8>) {
+    ) -> (crate::Result<crate::StreamedView>, Vec<u8>) {
         mock.node.lock().unwrap().stream = wire;
         let mut out = Vec::new();
         let got = client
@@ -1476,7 +1380,12 @@ mod tests {
     async fn a_streamed_view_is_written_checked_and_proven() {
         let (client, mock) = rig().await;
         let bytes = data(5000);
-        let (got, out) = view_stream(&mock, &client, streamed_answer(&bytes)).await;
+        let (got, out) = view_stream(
+            &mock,
+            &client,
+            stream_wire(&[(&bytes, 0, bytes.len() as u64)]),
+        )
+        .await;
         let done = got.unwrap();
         assert_eq!((out, done.size), (bytes.clone(), 5000));
         assert_eq!(done.sha256.as_slice(), Sha256::digest(&bytes).as_slice());
@@ -1486,7 +1395,7 @@ mod tests {
     async fn a_corrupted_segment_and_a_truncated_stream_are_detected_and_nothing_unchecked_is_written(
     ) {
         let (client, mock) = rig().await;
-        let wire = streamed_answer(&data(5000));
+        let wire = stream_wire(&[(&data(5000), 0, 5000)]);
         let mut corrupt = wire.clone();
         let at = wire.len() - 32 - 100;
         corrupt[at] ^= 1;
@@ -1513,7 +1422,7 @@ mod tests {
     async fn a_corrupted_ranged_piece_is_an_error_not_an_ok() {
         let (client, mock) = rig().await;
         let bytes = data(5000);
-        let wire = ranged_answer(&bytes, 100, 200);
+        let wire = stream_wire(&[(&bytes, 100, 100)]);
         let (got, out) = view_stream(&mock, &client, wire.clone()).await;
         assert_eq!((got.unwrap().size, out), (100, bytes[100..200].to_vec()));
         let mut corrupt = wire.clone();

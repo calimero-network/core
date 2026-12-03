@@ -36,6 +36,9 @@ sha2.workspace = true
 tokio = { workspace = true, features = ["io-util", "macros", "rt-multi-thread", "net"] }
 tower.workspace = true
 
+[features]
+testing = [] # the test builders of the stream wire
+
 [lib]
 bench = false
 
