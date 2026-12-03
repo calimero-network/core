@@ -225,7 +225,9 @@ The node that got the request sends the body to the app's leader, which seals it
 Nothing is logged or charged yet: an account (its pipeline keys together) may have two bodies in flight on a leader (`429 TOO_MANY_BODIES`), and an app eight, apart from its upload sessions.
 A body stays counted, against those bounds and the node's pending bytes, until its call returns.
 Its segments are collected like an unfinished upload's if no entry records them, and what an account's unrecorded bodies add up to is bounded: once they reach 256 MiB in the last day (`SEGMENT_GRACE`) for an app, its next body is `429 TOO_MANY_UNUSED_BODIES` before any byte is stored, and a body a call recorded, or the app held already, does not count.
-The count is in memory on the app's leader, so a leader change resets it.
+Unrecorded bytes are bounded per account per app by that cap, which the bodies in flight count toward.
+They are held on a majority of replicas for up to the sweep grace, and a segment written again restarts its grace.
+The count is in memory on the app's leader, so it restarts when the app's leader changes.
 The leader runs the method, then proposes one call entry that carries the body's mark and uploader.
 Counting the bytes against the organization's `maxFileBytesPerOrg` happens when that entry is proposed, and is undone with it as for any file a run made; applying the entry records the file.
 A call that is refused, whose method fails, that conflicts, or that carries a body the app holds already, charges nothing for the body and logs no file record.

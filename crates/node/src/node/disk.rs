@@ -18,19 +18,22 @@
 //! `sweep_segments` (`spawn_blocking`). Store reads stay inline, as the log's do.
 #![allow(clippy::disallowed_methods)]
 
+use std::sync::{Mutex, PoisonError};
+
 use calimero_log::Engine;
 use serde::Serialize;
 
 use super::blob_guards::{BlobGuards, Deletion};
+use super::segments::Sweep;
 use super::{off_workers, Node};
 
 /// The store's writes, each off the async workers ([`off_workers`]).
 #[derive(Clone, Copy)]
-pub(crate) struct Disk<'a>(&'a Engine);
+pub(crate) struct Disk<'a>(&'a Engine, Option<&'a Mutex<Sweep>>);
 
 impl<'a> Disk<'a> {
     pub(crate) const fn of(engine: &'a Engine) -> Self {
-        Self(engine)
+        Self(engine, None)
     }
 
     /// Store code or a blob no deletion races (a bundle, a package release, a blob fetched
@@ -54,8 +57,19 @@ impl<'a> Disk<'a> {
         off_workers(|| deletion.delete(|| self.0.delete_blob(id)))
     }
 
+    /// Stores a segment and restarts its grace; the sweep's lock keeps a delete from landing
+    /// between the two.
     pub(crate) fn put_segment(self, hash: &str, bytes: &[u8]) -> eyre::Result<()> {
-        off_workers(|| self.0.put_segment(hash, bytes))
+        off_workers(|| {
+            let mut sweep = self
+                .1
+                .map(|s| s.lock().unwrap_or_else(PoisonError::into_inner));
+            self.0.put_segment(hash, bytes)?;
+            if let Some(sweep) = sweep.as_mut() {
+                sweep.forget(hash);
+            }
+            Ok(())
+        })
     }
 
     pub(crate) fn delete_segment(self, hash: &str) -> eyre::Result<()> {
@@ -86,6 +100,6 @@ impl<'a> Disk<'a> {
 impl Node {
     /// This node's store writes, off the async workers.
     pub(crate) fn disk(&self) -> Disk<'_> {
-        Disk::of(&self.engine)
+        Disk(&self.engine, Some(&self.segment_sweep))
     }
 }

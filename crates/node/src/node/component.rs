@@ -2618,9 +2618,8 @@ impl Node {
         Err(ApiError::unavailable("the app has no leader"))
     }
 
-    /// The body's segment on this node, fetched from a replica when missing, and the mark checked
-    /// against it: a body is one segment of the mark's size and hash, uploaded by the caller
-    /// (`400 BAD_BODY` otherwise). A mark that no replica backs is `503 BYTES_UNAVAILABLE`.
+    /// The body's segment on this node, fetched from a replica when missing, checked against the
+    /// mark and the caller's uploader name: `400 BAD_BODY` on a mismatch, `503` if no replica has it.
     async fn hold_body(
         &self,
         app: &AppRecord,
@@ -2636,14 +2635,26 @@ impl Node {
             .segment_from(hash, &self.other_replicas(app))
             .await
             .map_err(|_| bytes_unavailable())?;
-        let uploader = |who: &str| match caller {
-            Caller::Account { account } => who == account,
-            Caller::ApiKey { key, account } => who == account || who == key_uploader(account, key),
-            _ => false,
+        let uploader = match caller {
+            Caller::Account { account } => Some(account.clone()),
+            Caller::ApiKey { key, account } => self
+                .sys(|s| {
+                    (s.api_keys.values())
+                        .find(|r| r.key_id == *key && r.account == *account)
+                        .map(|r| r.pipelines.is_some())
+                })
+                .map(|pipeline| {
+                    if pipeline {
+                        key_uploader(account, key)
+                    } else {
+                        account.clone()
+                    }
+                }),
+            _ => None,
         };
         let sound = mark.size == bytes.len() as u64
             && hex::encode(&mark.sha256.0) == *hash
-            && uploader(&body.uploader);
+            && uploader.as_deref() == Some(body.uploader.as_str());
         sound.then_some(()).ok_or_else(bad)
     }
 

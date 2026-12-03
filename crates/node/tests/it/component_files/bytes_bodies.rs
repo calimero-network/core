@@ -923,3 +923,115 @@ async fn an_account_whose_bodies_no_call_kept_reach_the_budget_is_refused_until_
         .await
         .unwrap();
 }
+
+/// A key of the fixture's account and the body call it would forward, with `uploader` as the name
+/// the body is recorded under.
+async fn key_body_call(
+    f: &Fixture,
+    pipeline: bool,
+    plain_name: bool,
+) -> Result<calimero_node::component::Applied, calimero_node::error::ApiError> {
+    let spec = if pipeline {
+        json!({ "apps": [f.app], "pipelines": ["p"] })
+    } else {
+        json!({ "apps": [f.app] })
+    };
+    let key_id = f.clients[0]
+        .auth()
+        .apikey_create(typed(spec), Some(&mut *f.passkey.lock().await))
+        .await
+        .map(|k| k.key_id)
+        .unwrap();
+    let account = f.account().await;
+    let uploader = if plain_name {
+        account.clone()
+    } else {
+        format!("{account}#{key_id}")
+    };
+    let app = f.node(0).sys(|s| s.apps[&f.app].clone());
+    let (mark, _hold) = f
+        .node(0)
+        .store_body(&app, axum::body::Bytes::from(stream(1_000, 9)), &uploader)
+        .await
+        .unwrap();
+    let req = CallRequest {
+        body: Some(CallBody { mark, uploader }),
+        ..CallRequest::new(
+            f.app.clone(),
+            "putBody".to_owned(),
+            json!({}),
+            Caller::ApiKey {
+                key: key_id,
+                account,
+            },
+        )
+    };
+    f.node(0).call_component(&req).await
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_key_body_must_be_recorded_under_the_name_its_upload_path_gives_that_key() {
+    let f = start().await;
+    let refused = |r: Result<calimero_node::component::Applied, calimero_node::error::ApiError>| {
+        r.unwrap_err().code
+    };
+    // A pipeline key's uploads are `account#key`; a plain key's are the account.
+    assert_eq!(refused(key_body_call(&f, true, true).await), "BAD_BODY");
+    assert_eq!(refused(key_body_call(&f, false, false).await), "BAD_BODY");
+    key_body_call(&f, true, false).await.unwrap();
+    key_body_call(&f, false, true).await.unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn bodies_in_flight_count_toward_the_unused_cap() {
+    let f = start().await;
+    let (leader, account) = (f.leader(), f.account().await);
+    let node = f.node(leader);
+    for round in 0..15u64 {
+        let e = f
+            .body_call(1, "failBody", None, stream(MAX_BODY, 300 + round))
+            .await
+            .unwrap_err();
+        assert_eq!(code(&e), (422, "APP_ERROR".to_owned()), "{e}");
+        let counted = (round + 1) * MAX_BODY as u64;
+        f.until("the failed body is counted", || {
+            node.unused_body_bytes(&f.app, &account) == counted
+        })
+        .await;
+    }
+    // 240 MiB unused leaves room for one more body of 16 MiB, not for two at once.
+    let app = node.sys(|s| s.apps[&f.app].clone());
+    let body = || axum::body::Bytes::from(stream(MAX_BODY, 330));
+    let _first = node.store_body(&app, body(), &account).await.unwrap();
+    let e = node.store_body(&app, body(), &account).await.err().unwrap();
+    assert_eq!(e.code, "TOO_MANY_UNUSED_BODIES", "{e}");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_body_the_call_records_after_the_client_left_is_not_charged_as_unused() {
+    let f = start().await;
+    let follower = (f.leader() + 1) % 3;
+    let node = f.node(f.leader());
+    let (mark, hold, account) = stored(&f, follower, stream(30_000, 160)).await;
+    let unused = || node.unused_body_bytes(&f.app, &account);
+    // The client disconnects: the hold ends while the leader has not yet run the call.
+    drop(hold);
+    f.until("the ended hold counts the body", || unused() == 30_000)
+        .await;
+    f.node(follower)
+        .call_component(&body_call_of(&f, "putBody", None, (mark, account.clone())))
+        .await
+        .unwrap();
+    assert_eq!(unused(), 0, "a recorded body was charged");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_empty_body_is_one_segment_and_round_trips() {
+    let f = start().await;
+    let r = f.body_call(1, "putBody", None, Vec::new()).await.unwrap();
+    let id = r.result.as_str().unwrap().to_owned();
+    assert_eq!(
+        f.read_on(0, &id, r.index).await.unwrap(),
+        json!({ "size": "0", "sha256": sha256_hex(&[]) })
+    );
+}

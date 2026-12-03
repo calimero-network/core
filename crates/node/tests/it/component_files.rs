@@ -837,6 +837,27 @@ async fn a_segment_whose_pin_dropped_before_its_entry_applied_waits_out_the_grac
     assert!(!present(), "kept past the grace");
 }
 
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_segment_written_again_restarts_its_grace_on_every_write_path() {
+    let f = start_with(Cluster::start_with(3, more_time).await).await;
+    let bytes = vec![8u8; 2_000];
+    let hash = sha256_hex(&bytes);
+    let n = f.node(0);
+    n.keep_segment(&hash, bytes.clone()).await.unwrap();
+    let present = || n.engine.get_segment(&hash).unwrap().is_some();
+    let first = std::time::Instant::now();
+    n.sweep_segments_at(first);
+    // Written again a moment before its deadline, as a retried body is.
+    n.keep_segment(&hash, bytes.clone()).await.unwrap();
+    let second = first + SEGMENT_GRACE + Duration::from_secs(1);
+    n.sweep_segments_at(second);
+    assert!(present(), "deleted on the first write's clock");
+    n.sweep_segments_at(second + SEGMENT_GRACE - Duration::from_secs(1));
+    assert!(present(), "deleted before a grace from the second sight");
+    n.sweep_segments_at(second + SEGMENT_GRACE + Duration::from_secs(1));
+    assert!(!present(), "kept past a grace from the second write");
+}
+
 /// `sweep_past_grace` sweeps at now and again past the grace; a segment that became unlisted
 /// between the two (a follower applied the entry that forgot its file) is first seen at the later
 /// time, and the next call must still delete it.

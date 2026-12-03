@@ -658,13 +658,9 @@ fn refused_body(
     Ok(rejection.into_response())
 }
 
-/// One route per method, as the app's OpenAPI document lists them: a view (one the ABI of
-/// the running bundle declares a view, without `confirm`) is answered by [`views`], anything
-/// else by [`intents`], each with its own gate, step-up and limits, so the two spellings of a
-/// call behave the same. A method the ABI does not declare, or an ABI this node cannot read
-/// yet, goes to `intents`, which refuses it as it would. A body that is not JSON is the call's
-/// byte body, and its args and key travel in headers; it always goes to `intents`, which
-/// refuses it unless the method takes one.
+/// One route per method: a view goes to [`views`], anything else to [`intents`], so both
+/// spellings of a call behave the same. A body that is not JSON is the call's byte body, with
+/// its args and key in headers, and goes to `intents`.
 async fn app_method(
     State(node): State<Arc<Node>>,
     headers: HeaderMap,
