@@ -56,6 +56,7 @@ pub(crate) mod context;
 pub(crate) mod crypto_ops;
 pub(crate) mod events;
 pub(crate) mod file_ops;
+pub(crate) mod group_ops;
 pub(crate) mod run_limit;
 pub(crate) mod search_ops;
 pub(crate) mod storage;
@@ -113,6 +114,7 @@ pub struct HostCore {
     files: FileTable,
     starts: Vec<StartedRun>,
     cancels: Vec<String>,
+    group_changes: Vec<crate::groups::GroupChange>,
     logs: Vec<String>,
     log_bytes: usize,
 
@@ -207,6 +209,7 @@ impl HostCore {
             files: FileTable::default(),
             starts: Vec::new(),
             cancels: Vec::new(),
+            group_changes: Vec::new(),
             logs: Vec::new(),
             log_bytes: 0,
             unique_ids: 0,
@@ -424,6 +427,7 @@ impl HostCore {
             stream,
             compute_starts: kept(ok, self.starts),
             compute_cancels: kept(ok, self.cancels),
+            group_changes: kept(ok, self.group_changes),
             usage: Usage {
                 writes: self.writes,
                 ..usage

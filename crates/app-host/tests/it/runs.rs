@@ -21,6 +21,10 @@ impl Runs for Active {
     fn active(&self) -> Result<Vec<ActiveRun>, String> {
         Ok(self.0.clone())
     }
+
+    fn open_groups(&self) -> Result<usize, String> {
+        Ok(0)
+    }
 }
 
 fn compute_abi() -> Abi {
@@ -422,6 +426,10 @@ struct Unreadable;
 
 impl Runs for Unreadable {
     fn active(&self) -> Result<Vec<ActiveRun>, String> {
+        Err("bad row".to_owned())
+    }
+
+    fn open_groups(&self) -> Result<usize, String> {
         Err("bad row".to_owned())
     }
 }

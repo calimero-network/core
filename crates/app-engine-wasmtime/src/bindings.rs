@@ -38,7 +38,8 @@ wasmtime::component::bindgen!({
 });
 
 use self::calimero::app::{
-    action, bytes, context, crypto, events, files, rebuild, runs, search, storage, types, xcall,
+    action, bytes, context, crypto, events, files, rebuild, rungroups, runs, search, storage,
+    types, xcall,
 };
 
 /// Links the `calimero:app` interfaces of the app world and `wasi:http` onto `StoreData`.
@@ -54,6 +55,7 @@ pub(crate) fn add_to_linker(linker: &mut Linker<StoreData>) -> Result<()> {
     xcall::add_to_linker::<StoreData, HasSelf<StoreData>>(l, |d| d)?;
     action::add_to_linker::<StoreData, HasSelf<StoreData>>(l, |d| d)?;
     runs::add_to_linker::<StoreData, HasSelf<StoreData>>(l, |d| d)?;
+    rungroups::add_to_linker::<StoreData, HasSelf<StoreData>>(l, |d| d)?;
     let options = wasi::http::types::LinkOptions::default();
     wasi::http::types::add_to_linker::<StoreData, HasSelf<StoreData>>(l, &options, |d| d)?;
     wasi::http::outgoing_handler::add_to_linker::<StoreData, HasSelf<StoreData>>(l, |d| d)?;
@@ -537,6 +539,18 @@ impl runs::Host for StoreData {
     }
 }
 
+impl rungroups::Host for StoreData {
+    fn create(&mut self, p: rungroups::Policy) -> Result<std::result::Result<String, String>> {
+        let policy = host::GroupPolicy {
+            max_usage: p.max_usage.map(|u| host::Units {
+                fuel: u.fuel,
+                wall_ms: u.wall_ms,
+            }),
+        };
+        self.host.group_create(policy).map_err(denied)
+    }
+}
+
 impl xcall::Host for StoreData {
     fn send(
         &mut self,
@@ -749,6 +763,12 @@ pub(crate) fn charge_calls(linker: &mut Linker<StoreData>) -> Result<()> {
             }
         );
         charged!(i, "cancel", |d, run: String| runs::Host::cancel(d, run));
+    }
+    {
+        let mut i = calimero(linker, "rungroups")?;
+        charged!(i, "create", |d, p: rungroups::Policy| {
+            rungroups::Host::create(d, p)
+        });
     }
     {
         let mut i = calimero(linker, "xcall")?;
