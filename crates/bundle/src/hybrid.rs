@@ -10,11 +10,10 @@
 //! [Hybrid signature](https://github.com/calimero-network/core/blob/master/docs/design/post-quantum.md#hybrid-signature-ed25519ml-dsa-65).
 
 use aws_lc_rs::hkdf::{Salt, HKDF_SHA256};
-use aws_lc_rs::signature::{
-    KeyPair as _, PqdsaKeyPair, UnparsedPublicKey, ML_DSA_65, ML_DSA_65_SIGNING,
-};
+use aws_lc_rs::signature::{UnparsedPublicKey, ML_DSA_65};
 use ed25519_dalek::{Signature, Signer, SigningKey, VerifyingKey};
 use eyre::{ensure, Context, Result};
+use ml_dsa::{ExpandedSigningKey, MlDsa65};
 
 /// The scheme's name, the `algorithm` of a manifest's `signature.hybrid`.
 pub const HYBRID_ALGORITHM: &str = "ed25519+ml-dsa-65";
@@ -51,16 +50,19 @@ fn ml_dsa_seed(seed: &[u8; 32]) -> [u8; 32] {
 }
 
 /// Both halves of the publisher key `seed` makes.
+///
+/// The ML-DSA-65 half signs with FIPS 204's deterministic variant (RustCrypto's
+/// `ml-dsa`; aws-lc-rs signs only hedged), so a release signed again is the same
+/// bytes and installing it again is not "other contents", as with Ed25519 alone.
+/// Verification stays on aws-lc-rs.
 pub(crate) struct HybridSigner {
     ed25519: SigningKey,
-    ml_dsa: PqdsaKeyPair,
+    ml_dsa: ExpandedSigningKey<MlDsa65>,
 }
 
 impl HybridSigner {
     pub(crate) fn from_seed(seed: &[u8; 32]) -> Self {
-        // SAFETY: ML-DSA-65 takes any 32-byte seed.
-        let ml_dsa = PqdsaKeyPair::from_seed(&ML_DSA_65_SIGNING, &ml_dsa_seed(seed))
-            .expect("a 32-byte ML-DSA-65 seed");
+        let ml_dsa = ExpandedSigningKey::<MlDsa65>::from_seed(&ml_dsa_seed(seed).into());
         Self {
             ed25519: SigningKey::from_bytes(seed),
             ml_dsa,
@@ -71,19 +73,22 @@ impl HybridSigner {
     pub(crate) fn public_key(&self) -> Vec<u8> {
         let mut out = Vec::with_capacity(HYBRID_PUBLIC_KEY_BYTES);
         out.extend_from_slice(self.ed25519.verifying_key().as_bytes());
-        out.extend_from_slice(self.ml_dsa.public_key().as_ref());
+        out.extend_from_slice(&self.ml_dsa.verifying_key().encode());
         out
     }
 
-    /// Both halves' signatures over `message` (the ML-DSA half hedged).
+    /// Both halves' signatures over `message`, the ML-DSA half deterministic (pure
+    /// ML-DSA, empty context, as aws-lc-rs verifies).
     pub(crate) fn sign(&self, message: &[u8]) -> Vec<u8> {
-        let mut out = vec![0; HYBRID_SIGNATURE_BYTES];
-        out[..ED25519_SIGNATURE_BYTES].copy_from_slice(&self.ed25519.sign(message).to_bytes());
-        // SAFETY: the buffer is ML-DSA-65's signature length, and a key aws-lc made signs.
-        let _len = self
+        let mut out = Vec::with_capacity(HYBRID_SIGNATURE_BYTES);
+        out.extend_from_slice(&self.ed25519.sign(message).to_bytes());
+        // SAFETY: the context is empty (at most 255 bytes is the bound), and FIPS 204's
+        // rejection loop ends for every message with overwhelming probability.
+        let ml_dsa = self
             .ml_dsa
-            .sign(message, &mut out[ED25519_SIGNATURE_BYTES..])
+            .sign_deterministic(message, &[])
             .expect("ML-DSA-65 signs");
+        out.extend_from_slice(&ml_dsa.encode());
         out
     }
 }
@@ -153,6 +158,17 @@ mod tests {
         let public = hex("publicKey");
         assert_eq!(hybrid_public_key(&seed), public);
         verify_hybrid(&public, &hex("message"), &hex("signature")).unwrap();
+    }
+
+    /// A release signed again is the same bytes, so installing it again is not "other
+    /// contents": the ML-DSA half is FIPS 204's deterministic variant, as Ed25519 is.
+    #[test]
+    fn signing_again_gives_the_same_signature() {
+        let signer = HybridSigner::from_seed(&[3; 32]);
+        assert_eq!(
+            signer.sign(b"m"),
+            HybridSigner::from_seed(&[3; 32]).sign(b"m")
+        );
     }
 
     #[test]

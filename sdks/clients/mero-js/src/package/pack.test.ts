@@ -9,6 +9,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import * as root from '../index.js';
 
 import { privateKey, buf } from '../client/recovery-key.js';
+import { hybridSigner } from '../crypto/hybrid-signer.js';
 import { b64url } from '../runtime/passkey.js';
 import {
   MAX_ARCHIVE_BYTES,
@@ -521,6 +522,15 @@ describe('the hybrid signature', () => {
     const v = vector();
     expect(hex(await hybridSigningPayload(v))).toBe('f520b3857a16643295d347b02d3544d1e91f21b6180bfd31882273d09d9cec68');
     expect(await verifyManifestSignature(v)).toBe(v.signerId);
+  });
+
+  it("signs core's payload to core's bytes, deterministically", async () => {
+    const v = vector();
+    const signer = await hybridSigner(Uint8Array.from(Buffer.from('07'.repeat(32), 'hex')));
+    const payload = await hybridSigningPayload(v);
+    const sig = await signer.sign(payload);
+    expect(Buffer.from(sig).toString('base64url')).toBe(v.signature.hybrid.signature);
+    expect(await signer.sign(payload)).toEqual(sig);
   });
 
   it('is made from the seed, beside the Ed25519 signature, and checked with it', async () => {

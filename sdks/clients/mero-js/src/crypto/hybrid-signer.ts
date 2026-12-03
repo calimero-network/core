@@ -33,7 +33,11 @@ export function mlDsaSeed(secret: Uint8Array): Uint8Array {
 export interface HybridSigner {
   /** Ed25519's 32 bytes, then ML-DSA-65's 1952. */
   readonly publicKey: Uint8Array;
-  /** Both halves' signatures over `message`: Ed25519's 64 bytes, then ML-DSA-65's 3309 (hedged). */
+  /**
+   * Both halves' signatures over `message`: Ed25519's 64 bytes, then ML-DSA-65's 3309,
+   * FIPS 204's deterministic variant as core's `calimero-bundle` signs, so a release
+   * packed again is the same bytes (a node refuses a version installed with other contents).
+   */
   sign(message: Uint8Array): Promise<Uint8Array>;
 }
 
@@ -49,7 +53,7 @@ export async function hybridSigner(secret: Uint8Array): Promise<HybridSigner> {
     async sign(message: Uint8Array): Promise<Uint8Array> {
       const out = new Uint8Array(HYBRID_SIGNATURE_BYTES);
       out.set(new Uint8Array(await crypto.subtle.sign('Ed25519', ed, buf(message))));
-      out.set(ml_dsa65.sign(message, ml.secretKey), 64);
+      out.set(ml_dsa65.sign(message, ml.secretKey, { extraEntropy: false }), 64);
       return out;
     },
   };

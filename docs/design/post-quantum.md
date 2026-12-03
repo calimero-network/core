@@ -33,7 +33,13 @@ signature       = ed25519_sig (64) || ml_dsa_65_sig (3309)            = 3373 byt
 Both halves sign the same message bytes (each domain's existing message,
 with its domain label raised, below). A verifier requires **both** halves to
 verify; there is no "either". ML-DSA signing may be hedged (randomized):
-signatures are not compared byte for byte, keys are.
+signatures are not compared byte for byte, keys are. The one exception is a
+bundle's manifest: `calimero-bundle` (RustCrypto `ml-dsa`) and mero-js sign it
+with FIPS 204's deterministic variant, because a node compares a reinstalled
+release by its bytes (`that version is installed with other contents`), and a
+release signed again must stay the same release, as it was with Ed25519 alone.
+The manifest vector `crates/bundle/tests/fixtures/hybrid-manifest-v1.json` is
+therefore reproduced byte for byte by both.
 
 ### Hybrid ephemeral key agreement
 
