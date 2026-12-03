@@ -33,7 +33,7 @@ use crate::error::ApiError;
 use crate::node::{off_workers, require_caught_up, Node, SHARED_HTTP_TIMEOUT};
 use crate::recovery_disk::write_row;
 use crate::stored;
-use crate::types::{now_ms, AppRecord, Executor};
+use crate::types::{now_ms, AppRecord};
 
 const EXPORT_TMP_DIR: &str = "exports"; // under the data directory: the state segments of exports under way
 const EXPORT_METHOD: &str = "__export"; // the step-up's method: signed with the app, so no other approval opens an export
@@ -125,13 +125,7 @@ async fn exporter(
     let Some(account) = p.caller.account().map(str::to_owned) else {
         return Err(ApiError::unauthenticated("sign in to export"));
     };
-    if app.executor != Executor::Component {
-        return Err(ApiError::new(
-            409,
-            "NOT_SUPPORTED",
-            "only a component app holds files",
-        ));
-    }
+    app.require_files_app()?;
     require_caught_up(node.org_fresh(&app.org).await)?;
     if p.bound_app().is_some() || !may_handle_files(node, &app, Some(&account)) {
         return Err(ApiError::not_found("no such app"));
