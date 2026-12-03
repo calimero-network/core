@@ -4334,6 +4334,15 @@ mod tests {
         wrong
     }
 
+    /// The whole-app export answers a stream and needs a passkey step-up: its entry says both, so
+    /// every generated client can answer the `412`.
+    #[test]
+    fn the_whole_app_export_declares_its_step_up() {
+        let doc = document();
+        let post = &doc["paths"]["/apps/{app}/export"]["post"];
+        assert_eq!(post["x-calimero-step-up"], json!(true), "{post}");
+    }
+
     #[test]
     fn the_registry_covers_the_router() {
         let routed: BTreeSet<(String, String, String)> = routes()
