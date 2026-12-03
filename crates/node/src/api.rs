@@ -147,7 +147,10 @@ use {
         DeploymentTransferBody, OfferBody,
     },
     files::{BeginUpload, BlobGrant, BlobUploadQuery},
-    ops::{BackupQuery, NodeBody, OperatorSecretBody, PoolsBody, PricesBody, ReplicaBody},
+    ops::{
+        BackupQuery, NodeBody, OperatorSecretBody, OperatorSecretChange, PoolsBody, PricesBody,
+        ReplicaBody,
+    },
     orgs::{
         AllAppsBody, MemberBody, MembersQuery, OrgBody, OrgQuery, OrgSettingsBody, RenameOrgBody,
         ScopeAppsBody, TeamBody, TeamDeleteBody, TeamIdsBody, TeamMemberBody, TeamRowsBody,
@@ -3169,10 +3172,11 @@ struct OpsProofBody {
     operator_proof: Option<OperatorProofBody>,
 }
 
-/// [`OpsProofBody`] from a body that may be empty (a `DELETE`).
-fn ops_proof_body(body: &[u8]) -> Result<OpsProofBody, ApiError> {
+/// An operator decision's body ([`OpsProofBody`] or the like) from bytes that may be empty
+/// (a `DELETE`).
+fn ops_proof_body<T: Default + serde::de::DeserializeOwned>(body: &[u8]) -> Result<T, ApiError> {
     if body.is_empty() {
-        return Ok(OpsProofBody::default());
+        return Ok(T::default());
     }
     serde_json::from_slice(body).map_err(|e| ApiError::bad_request("BAD_REQUEST", &e.to_string()))
 }

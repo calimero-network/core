@@ -1303,3 +1303,75 @@ async fn an_operator_secret_reaches_the_instances_its_grants_name() {
         assert!(!answer.to_string().contains(OPERATORS), "{answer}");
     }
 }
+
+/// A signed change names the version its `428` named: when another change landed since, it
+/// is refused `409 OPERATOR_SECRET_VERSION` before its signature is judged, and the next
+/// `428` names the version to sign.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn an_operator_secret_change_signed_for_an_outdated_version_is_refused_as_stale() {
+    let c = Cluster::start(3).await;
+    let ops = c.client(0);
+    ops.use_api_key("ops-secret").await;
+    let signer = calimero_bundle::derive_signer_id_did_key(&[27; 32]);
+    let body = |value: &str| {
+        json!({ "value": value, "packages": ["com.calimero.stale"], "signers": [signer],
+            "hosts": ["echo.outbound.test"] })
+    };
+    let put = |name: &str, body: Value| {
+        Request::new(Method::PUT, format!("ops/secrets/{name}")).json(body)
+    };
+
+    let asked = ops
+        .transport()
+        .json(put("FIRST_KEY", body("first-value")))
+        .await
+        .unwrap_err();
+    assert_eq!(asked.code(), Some("OPERATOR_SIGNATURE_REQUIRED"), "{asked}");
+    let details = asked.details().unwrap().clone();
+    let args: Value = serde_json::from_str(details["args"].as_str().unwrap()).unwrap();
+    let version = args["version"].clone();
+    assert_eq!(version, json!(1), "{details}");
+    let _landed = ops
+        .transport()
+        .approved(
+            put("OTHER_KEY", body("other-value")),
+            None,
+            Some(&common::operator_sign),
+        )
+        .await
+        .unwrap();
+
+    let message = base64::Engine::decode(
+        &base64::engine::general_purpose::STANDARD,
+        details["message"].as_str().unwrap(),
+    )
+    .unwrap();
+    let mut stale = body("first-value");
+    stale["version"] = version;
+    stale["operatorProof"] = json!({ "nonce": details["nonce"],
+        "signature": hex::encode(common::operator_sign(&message)) });
+    let e = ops
+        .transport()
+        .json(put("FIRST_KEY", stale.clone()))
+        .await
+        .unwrap_err();
+    assert_eq!(e.code(), Some("OPERATOR_SECRET_VERSION"), "{e}");
+    let _version = stale.as_object_mut().unwrap().remove("version");
+    let e = ops
+        .transport()
+        .json(put("FIRST_KEY", stale))
+        .await
+        .unwrap_err();
+    assert_eq!(e.code(), Some("BAD_REQUEST"), "{e}");
+
+    let set = ops
+        .transport()
+        .approved(
+            put("FIRST_KEY", body("first-value")),
+            None,
+            Some(&common::operator_sign),
+        )
+        .await
+        .unwrap();
+    assert_eq!(set["name"], json!("FIRST_KEY"), "{set}");
+}
