@@ -1,0 +1,313 @@
+use super::*;
+use crate::store::MemStore;
+use crate::test_support::fresh;
+
+fn text() -> (Text<MemStore>, MemStore) {
+    fresh("doc")
+}
+
+#[test]
+fn typing_appends_and_reads_back() {
+    let (mut t, _) = text();
+    let ids = t.insert(0, "hello").unwrap();
+    assert_eq!(ids.len(), 5);
+    let _ = t.insert(5, " world").unwrap();
+    assert_eq!(t.read().unwrap(), "hello world");
+    assert_eq!(t.len().unwrap(), 11);
+    assert_eq!(t.id_at(0).unwrap(), Some(ids[0]));
+    assert_eq!(t.index_of(ids[4]).unwrap(), Some(4));
+}
+
+#[test]
+fn an_insert_inside_a_run_splits_it_and_ids_stay() {
+    let (mut t, _) = text();
+    let ab = t.insert(0, "abcdef").unwrap();
+    let x = t.insert_after(Some(ab[2]), "X").unwrap();
+    assert_eq!(t.read().unwrap(), "abcXdef");
+    let expect: Vec<(u64, char)> = vec![
+        (ab[0], 'a'),
+        (ab[1], 'b'),
+        (ab[2], 'c'),
+        (x[0], 'X'),
+        (ab[3], 'd'),
+        (ab[4], 'e'),
+        (ab[5], 'f'),
+    ];
+    assert_eq!(t.chars().unwrap(), expect, "the split keeps every id");
+    assert_eq!(t.index_of(ab[3]).unwrap(), Some(4));
+    assert_eq!(t.id_at(4).unwrap(), Some(ab[3]));
+    // Both halves still take edits by id.
+    let _ = t.insert_after(Some(ab[5]), "!").unwrap();
+    let _ = t.delete_ids(&[ab[0], ab[4]]).unwrap();
+    assert_eq!(t.read().unwrap(), "bcXdf!");
+}
+
+#[test]
+fn inserts_at_the_start_and_out_of_bounds() {
+    let (mut t, _) = text();
+    let _ = t.insert(0, "world").unwrap();
+    let _ = t.insert(0, "hello ").unwrap();
+    assert_eq!(t.read().unwrap(), "hello world");
+    assert_eq!(
+        t.insert(12, "!").unwrap_err(),
+        StorageError::OutOfBounds { index: 12, len: 11 }
+    );
+    let _ = t.insert(11, "!").unwrap();
+    assert_eq!(t.read().unwrap(), "hello world!");
+}
+
+#[test]
+fn deletes_tombstone_and_keep_the_count() {
+    let (mut t, store) = text();
+    let ids = t.insert(0, "abcdef").unwrap();
+    assert_eq!(t.delete(1, 2).unwrap(), 2);
+    assert_eq!(t.read().unwrap(), "adef");
+    assert_eq!(
+        t.delete_ids(&[ids[1], ids[3]]).unwrap(),
+        1,
+        "b is already gone"
+    );
+    assert_eq!(t.read().unwrap(), "aef");
+    assert_eq!(t.len().unwrap(), 3);
+    assert_eq!(
+        t.delete_ids(&[999]).unwrap_err(),
+        StorageError::UnknownId(999)
+    );
+    assert_eq!(t.read().unwrap(), "aef", "an unknown id deletes nothing");
+    assert_eq!(t.index_of(ids[2]).unwrap(), Some(1), "where c was");
+    assert_eq!(
+        store.op_counts(&key(&t.name, LEN, None).unwrap()).0,
+        0,
+        "len only by add"
+    );
+    assert_eq!(t.delete(10, 5).unwrap(), 0);
+}
+
+/// The point of Fugue here: two edits typed against the same stale view.
+#[test]
+fn concurrent_runs_after_one_character_do_not_interleave() {
+    let (mut t, _) = text();
+    let base = t.insert(0, "ab").unwrap();
+    // Alice and Bob both saw "ab" and type after 'a', one character per call.
+    let mut alice = Some(base[0]);
+    let mut bob = Some(base[0]);
+    for (a, b) in "123".chars().zip("xyz".chars()) {
+        alice = Some(t.insert_after(alice, &a.to_string()).unwrap()[0]);
+        bob = Some(t.insert_after(bob, &b.to_string()).unwrap()[0]);
+    }
+    assert_eq!(t.read().unwrap(), "axyz123b");
+}
+
+#[test]
+fn an_edit_after_a_deleted_character_lands_where_it_stood() {
+    let (mut t, _) = text();
+    let ids = t.insert(0, "abc").unwrap();
+    // Bob deletes "b" while Alice, who still sees it, types after it.
+    let _ = t.delete_ids(&[ids[1]]).unwrap();
+    let _ = t.insert_after(Some(ids[1]), "X").unwrap();
+    assert_eq!(t.read().unwrap(), "aXc");
+    assert_eq!(
+        t.insert_after(Some(77), "Y").unwrap_err(),
+        StorageError::UnknownId(77)
+    );
+}
+
+#[test]
+fn an_index_edit_from_a_stale_view_would_misplace_what_ids_keep() {
+    let (mut t, _) = text();
+    let ids = t.insert(0, "hello").unwrap();
+    // Alice, seeing "hello", means to append after 'o'.
+    let o = ids[4];
+    // Meanwhile Bob prepends.
+    let _ = t.insert(0, ">> ").unwrap();
+    let _ = t.insert_after(Some(o), "!").unwrap();
+    assert_eq!(t.read().unwrap(), ">> hello!");
+}
+
+#[test]
+fn a_long_text_loads_in_batches_and_is_not_recursive() {
+    let (mut t, _) = text();
+    let mut last = None;
+    let chunk = "x".repeat(500);
+    for _ in 0..6 {
+        last = t.insert_after(last, &chunk).unwrap().pop();
+    }
+    assert_eq!(t.len().unwrap(), 3_000);
+    assert_eq!(t.read().unwrap().len(), 3_000);
+}
+
+#[test]
+fn unicode_is_per_character() {
+    let (mut t, _) = text();
+    let ids = t.insert(0, "héllo 🌍").unwrap();
+    assert_eq!(ids.len(), 7);
+    assert_eq!(t.len().unwrap(), 7);
+    let _ = t.delete(1, 1).unwrap();
+    assert_eq!(t.read().unwrap(), "hllo 🌍");
+}
+
+#[test]
+fn clear_empties_and_ids_stay_unique() {
+    let (mut t, store) = text();
+    let first = t.insert(0, "abc").unwrap();
+    t.clear().unwrap();
+    assert_eq!(t.read().unwrap(), "");
+    assert_eq!(t.len().unwrap(), 0);
+    let again = t.insert(0, "d").unwrap();
+    assert!(again[0] > first[2]);
+    // The run, its leaf link, the root, the count and the next id.
+    assert_eq!(store.len(), 5);
+}
+
+#[test]
+fn random_index_edits_match_a_string() {
+    let (mut t, _) = text();
+    let mut model: Vec<char> = Vec::new();
+    // xorshift64: a fixed, dependency-free sequence.
+    let mut state = 0x9E37_79B9_7F4A_7C15_u64;
+    let mut next = |bound: u64| {
+        state ^= state << 13;
+        state ^= state >> 7;
+        state ^= state << 17;
+        state % bound
+    };
+    for _ in 0..300 {
+        let len = model.len() as u64;
+        if len > 0 && next(10) < 3 {
+            let at = next(len);
+            let removed = t.delete(at, 1 + next(3)).unwrap();
+            let _ = model.drain(at as usize..(at + removed) as usize);
+        } else {
+            let at = next(len + 1);
+            let ch = char::from(b'a' + next(26) as u8);
+            let _ = t.insert(at, &ch.to_string()).unwrap();
+            model.insert(at as usize, ch);
+        }
+    }
+    assert_eq!(t.read().unwrap(), model.iter().collect::<String>());
+    assert_eq!(t.len().unwrap(), model.len() as u64);
+}
+
+#[test]
+fn a_paste_past_a_run_s_limits_is_refused_before_any_write() {
+    let (mut t, store) = text();
+    let _ = t.insert(0, "keep").unwrap();
+    let writes = store.writes();
+    let huge = "x".repeat(MAX_RUN_BYTES + 1);
+    assert!(matches!(
+        t.insert(2, &huge),
+        Err(StorageError::EditTooLarge { .. })
+    ));
+    assert_eq!(store.writes(), writes, "nothing written");
+    assert_eq!(t.read().unwrap(), "keep");
+}
+
+/// Random edits by id and by index against a reference model: the document as a list
+/// of `(id, char)` with tombstones, where an insert lands right after the id it names
+/// (what Fugue does with edits applied one at a time).
+#[test]
+fn random_edits_match_a_reference_model() {
+    let (mut t, _) = text();
+    let mut model: Vec<(u64, Option<char>)> = Vec::new();
+    let mut state = 0x2545_F491_4F6C_DD1D_u64;
+    let mut next = |bound: u64| {
+        state ^= state << 13;
+        state ^= state >> 7;
+        state ^= state << 17;
+        state % bound.max(1)
+    };
+    let live = |model: &[(u64, Option<char>)]| -> Vec<(u64, char)> {
+        model
+            .iter()
+            .filter_map(|(id, c)| Some((*id, (*c)?)))
+            .collect()
+    };
+    for step in 0..1_500 {
+        let len = t.len().unwrap();
+        let roll = next(10);
+        if roll < 5 || model.is_empty() {
+            let after = if model.is_empty() || next(8) == 0 {
+                None
+            } else {
+                Some(model[next(model.len() as u64) as usize].0)
+            };
+            let text: String = (0..1 + next(4))
+                .map(|_| char::from(b'a' + next(26) as u8))
+                .collect();
+            let ids = t.insert_after(after, &text).unwrap();
+            let at = after.map_or(0, |a| model.iter().position(|x| x.0 == a).unwrap() + 1);
+            let new = ids.into_iter().zip(text.chars().map(Some));
+            let _old: Vec<_> = model.splice(at..at, new).collect();
+        } else if roll < 7 {
+            let at = next(len + 1);
+            let ids = t.insert(at, "Q").unwrap();
+            let pos = match at.checked_sub(1) {
+                None => 0,
+                Some(i) => {
+                    let id = live(&model)[i as usize].0;
+                    model.iter().position(|x| x.0 == id).unwrap() + 1
+                }
+            };
+            model.insert(pos, (ids[0], Some('Q')));
+        } else if roll < 9 {
+            let picked: Vec<u64> = (0..1 + next(3))
+                .map(|_| model[next(model.len() as u64) as usize].0)
+                .collect();
+            let mut killed = 0;
+            for cell in model.iter_mut().filter(|x| picked.contains(&x.0)) {
+                killed += u64::from(cell.1.take().is_some());
+            }
+            assert_eq!(t.delete_ids(&picked).unwrap(), killed);
+        } else {
+            let (at, n) = (next(len + 1), next(6));
+            let doomed: Vec<u64> = live(&model)
+                .into_iter()
+                .skip(at as usize)
+                .take(n as usize)
+                .map(|x| x.0)
+                .collect();
+            for cell in model.iter_mut().filter(|x| doomed.contains(&x.0)) {
+                cell.1 = None;
+            }
+            assert_eq!(t.delete(at, n).unwrap(), doomed.len() as u64);
+        }
+        if step % 50 == 0 || step == 1_499 {
+            assert_eq!(t.chars().unwrap(), live(&model), "after step {step}");
+            assert_eq!(t.len().unwrap(), live(&model).len() as u64);
+        }
+    }
+    // Index lookups agree with the model, deleted characters included.
+    let chars = live(&model);
+    for (i, (id, _)) in chars.iter().enumerate().step_by(7) {
+        assert_eq!(t.id_at(i as u64).unwrap(), Some(*id));
+        assert_eq!(t.index_of(*id).unwrap(), Some(i as u64));
+    }
+    assert_eq!(t.id_at(chars.len() as u64).unwrap(), None);
+    for (pos, (id, c)) in model.iter().enumerate().step_by(5) {
+        let before = model[..pos].iter().filter(|x| x.1.is_some()).count() as u64;
+        assert_eq!(t.index_of(*id).unwrap(), Some(before), "{c:?}");
+    }
+}
+
+#[test]
+fn a_deep_tree_answers_by_index_and_id() {
+    let (mut t, _) = text();
+    let mut model: Vec<(u64, char)> = Vec::new();
+    // Each character typed at the start is a run of its own: 5,000 runs, a tree of
+    // several levels.
+    for i in 0..5_000_u32 {
+        let ch = char::from(b'a' + (i % 26) as u8);
+        let id = t.insert(0, &ch.to_string()).unwrap()[0];
+        model.insert(0, (id, ch));
+    }
+    assert_eq!(t.chars().unwrap(), model);
+    for i in (0..5_000).step_by(97) {
+        assert_eq!(t.id_at(i as u64).unwrap(), Some(model[i].0));
+        assert_eq!(t.index_of(model[i].0).unwrap(), Some(i as u64));
+    }
+    // A range across many leaves.
+    assert_eq!(t.delete(10, 4_000).unwrap(), 4_000);
+    let _ = model.drain(10..4_010);
+    assert_eq!(t.chars().unwrap(), model);
+    assert_eq!(t.index_of(model[20].0).unwrap(), Some(20));
+}

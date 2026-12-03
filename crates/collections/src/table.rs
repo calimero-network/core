@@ -21,12 +21,15 @@ use core::marker::PhantomData;
 use serde::de::DeserializeOwned;
 use serde::Serialize;
 
-use crate::collections::StateField;
-use crate::commons::{bounds, iter_entries, read_page, KeyPath};
+use crate::collections::{Nestable, StateField};
+use crate::commons::{
+    bounds, clear_prefix, encode, iter_entries, read_page, read_value, removed_delta, scan, KeyPath,
+};
 use crate::encoding::key::{self, KeyPart, ToKey};
 use crate::encoding::value;
 use crate::error::{StorageError, TableError};
-use crate::store::{check_key, DefaultStore, RangeCursor, Store, MAX_RANGE_BATCH};
+use crate::search::{Found, SearchOpts, SearchResults, DEFAULT_SEARCH_LIMIT};
+use crate::store::{DefaultStore, RangeCursor, Store, MAX_RANGE_BATCH};
 
 /// The kind part of the row holding how many records the table holds.
 const LEN: &str = "n";
@@ -234,12 +237,40 @@ impl FindOpts {
     }
 }
 
-/// Every storage key one record owns, computed from its fields.
+/// Every storage key one record owns, computed from its fields. The default is a record
+/// that owns nothing: what `Table::reindex` compares against on an insert or a removal.
+#[derive(Default)]
 struct Entries {
     record: Vec<u8>,
     indexes: Vec<Vec<u8>>,
     uniques: Vec<(&'static str, Vec<u8>)>,
     counts: Vec<Vec<u8>>,
+}
+
+impl Entries {
+    /// Whether `key` is one of this record's unique entries.
+    fn has_unique(&self, key: &[u8]) -> bool {
+        self.uniques.iter().any(|(_, k)| k == key)
+    }
+}
+
+/// The fields of the index, unique constraint or count `name` among `sets`, once `prefix`
+/// is known to name no more of them than there are.
+fn declared(
+    sets: &'static [FieldSet],
+    name: &str,
+    prefix: &[KeyPart],
+) -> Result<&'static [&'static str], StorageError> {
+    let Some((_, fields)) = sets.iter().find(|(n, _)| *n == name) else {
+        return Err(StorageError::UnknownName(name.into()));
+    };
+    if prefix.len() > fields.len() {
+        return Err(StorageError::PrefixTooLong {
+            given: prefix.len(),
+            max: fields.len(),
+        });
+    }
+    Ok(fields)
 }
 
 /// A table of `T` records over a store.
@@ -264,29 +295,36 @@ impl<T: Record, S: Store + Default> Table<T, S> {
 impl<T: Record, S: Store> Table<T, S> {
     /// A table on a given store.
     pub fn with_store(name: impl Into<String>, store: S) -> Self {
-        Self {
-            name: KeyPath::root(name),
-            store,
-            _record: PhantomData,
-        }
+        Self::at(KeyPath::root(name), store)
     }
 
-    fn prefix(&self, kind: &str, rest: &[&str], parts: &[KeyPart]) -> Vec<KeyPart> {
+    /// The parts `(table, kind, name?, parts..)`.
+    fn prefix(&self, kind: &str, name: Option<&str>, parts: &[KeyPart]) -> Vec<KeyPart> {
         let mut all = self.name.parts().to_vec();
         all.push(KeyPart::Str(kind.into()));
-        all.extend(rest.iter().map(|r| KeyPart::Str((*r).into())));
+        all.extend(name.map(|n| KeyPart::Str(n.into())));
         all.extend_from_slice(parts);
         all
     }
 
-    fn encode(&self, parts: &[KeyPart]) -> Result<Vec<u8>, StorageError> {
-        let encoded = key::encode(parts);
-        check_key(&encoded)?;
-        Ok(encoded)
+    /// The key `(table, kind, name?, parts..)`, checked against the key limit.
+    fn key(
+        &self,
+        kind: &str,
+        name: Option<&str>,
+        parts: &[KeyPart],
+    ) -> Result<Vec<u8>, StorageError> {
+        encode(&self.prefix(kind, name, parts))
     }
 
+    /// The key of the record with key parts `key`.
     fn record_key(&self, key: &[KeyPart]) -> Result<Vec<u8>, StorageError> {
-        self.encode(&self.prefix("r", &[], key))
+        self.key("r", None, key)
+    }
+
+    /// The prefix every record's key starts with: `(table, "r")`.
+    fn records(&self) -> Result<Vec<u8>, StorageError> {
+        self.key("r", None, &[])
     }
 
     fn entries(&self, record: &T) -> Result<Entries, StorageError> {
@@ -295,7 +333,7 @@ impl<T: Record, S: Store> Table<T, S> {
         for (name, fields) in T::INDEXES {
             let mut parts = record.key_parts(fields);
             parts.extend(key.iter().cloned());
-            indexes.push(self.encode(&self.prefix("i", &[name], &parts))?);
+            indexes.push(self.key("i", Some(name), &parts)?);
         }
         let mut uniques = Vec::with_capacity(T::UNIQUE.len());
         for (name, fields) in T::UNIQUE {
@@ -304,12 +342,12 @@ impl<T: Record, S: Store> Table<T, S> {
             if parts.contains(&KeyPart::None) {
                 continue;
             }
-            uniques.push((*name, self.encode(&self.prefix("u", &[name], &parts))?));
+            uniques.push((*name, self.key("u", Some(name), &parts)?));
         }
         let mut counts = Vec::with_capacity(T::COUNTS.len());
         for (name, fields) in T::COUNTS {
             let parts = record.key_parts(fields);
-            counts.push(self.encode(&self.prefix("c", &[name], &parts))?);
+            counts.push(self.key("c", Some(name), &parts)?);
         }
         Ok(Entries {
             record: self.record_key(&key)?,
@@ -319,12 +357,11 @@ impl<T: Record, S: Store> Table<T, S> {
         })
     }
 
-    /// Refuse a unique clash with a record other than the one at `record_key`.
     /// Refuse a unique entry another record holds. An entry the record already had (`old`)
     /// is its own, so it is neither read nor written again.
     fn check_unique(&self, new: &Entries, old: Option<&Entries>) -> Result<(), TableError> {
         for (name, key) in &new.uniques {
-            if old.is_some_and(|o| o.uniques.iter().any(|(_, ok)| ok == key)) {
+            if old.is_some_and(|o| o.has_unique(key)) {
                 continue;
             }
             if let Some(owner) = self.store.get(key) {
@@ -339,46 +376,32 @@ impl<T: Record, S: Store> Table<T, S> {
     }
 
     /// Move the index, unique and count entries from `old` to `new`; either may be absent.
+    /// An entry both have is left alone: only what changed is written, the removed entries
+    /// first (deleted, or counted down), then the added ones (put, or counted up).
     fn reindex(
         &mut self,
         old: Option<&Entries>,
         new: Option<&Entries>,
     ) -> Result<(), StorageError> {
-        if let Some(old) = old {
-            let keep =
-                |k: &Vec<u8>, list: Option<&Vec<Vec<u8>>>| list.is_some_and(|l| l.contains(k));
-            for k in &old.indexes {
-                if !keep(k, new.map(|n| &n.indexes)) {
-                    self.store.delete(k)?;
-                }
-            }
-            for (_, k) in &old.uniques {
-                if !new.is_some_and(|n| n.uniques.iter().any(|(_, nk)| nk == k)) {
-                    self.store.delete(k)?;
-                }
-            }
-            for k in &old.counts {
-                if !keep(k, new.map(|n| &n.counts)) {
-                    self.store.add(k, -1)?;
-                }
-            }
+        let none = Entries::default();
+        let (old, new) = (old.unwrap_or(&none), new.unwrap_or(&none));
+        for k in old.indexes.iter().filter(|k| !new.indexes.contains(k)) {
+            self.store.delete(k)?;
         }
-        if let Some(new) = new {
-            for k in &new.indexes {
-                if !old.is_some_and(|o| o.indexes.contains(k)) {
-                    self.store.put(k, &new.record)?;
-                }
-            }
-            for (_, k) in &new.uniques {
-                if !old.is_some_and(|o| o.uniques.iter().any(|(_, ok)| ok == k)) {
-                    self.store.put(k, &new.record)?;
-                }
-            }
-            for k in &new.counts {
-                if !old.is_some_and(|o| o.counts.contains(k)) {
-                    self.store.add(k, 1)?;
-                }
-            }
+        for (_, k) in old.uniques.iter().filter(|(_, k)| !new.has_unique(k)) {
+            self.store.delete(k)?;
+        }
+        for k in old.counts.iter().filter(|k| !new.counts.contains(k)) {
+            self.store.add(k, -1)?;
+        }
+        for k in new.indexes.iter().filter(|k| !old.indexes.contains(k)) {
+            self.store.put(k, &new.record)?;
+        }
+        for (_, k) in new.uniques.iter().filter(|(_, k)| !old.has_unique(k)) {
+            self.store.put(k, &new.record)?;
+        }
+        for k in new.counts.iter().filter(|k| !old.counts.contains(k)) {
+            self.store.add(k, 1)?;
         }
         Ok(())
     }
@@ -386,22 +409,12 @@ impl<T: Record, S: Store> Table<T, S> {
     /// The encoded key of `(table, kind)`. Never over the key limit once a record key of this
     /// table passed it: `(table, "r", key..)` is longer.
     fn table_row(&self, kind: &str) -> Vec<u8> {
-        key::encode(&self.prefix(kind, &[], &[]))
+        key::encode(&self.prefix(kind, None, &[]))
     }
 
     /// How many records are stored, counted through one cursor without decoding any.
     fn count_records(&self) -> Result<u64, StorageError> {
-        let base = self.encode(&self.prefix("r", &[], &[]))?;
-        let (start, end) = bounds(&base);
-        let mut cursor = self.store.range(&start, &end, false);
-        let mut n = 0;
-        loop {
-            let batch = cursor.next(MAX_RANGE_BATCH);
-            if batch.is_empty() {
-                return Ok(n);
-            }
-            n += batch.len() as u64;
-        }
+        Ok(scan(&self.store, &self.records()?).count() as u64)
     }
 
     /// Move the stored length by `delta` after the records changed by it. Nothing when it is
@@ -426,10 +439,12 @@ impl<T: Record, S: Store> Table<T, S> {
     }
 
     fn read(&self, record_key: &[u8]) -> Result<Option<T>, StorageError> {
-        self.store
-            .get(record_key)
-            .map(|bytes| value::from_slice(&bytes))
-            .transpose()
+        read_value(&self.store, record_key)
+    }
+
+    /// The record an index entry points at; `Dangling` when it is gone.
+    fn read_indexed(&self, record_key: &[u8]) -> Result<T, StorageError> {
+        self.read(record_key)?.ok_or(StorageError::Dangling)
     }
 
     /// Insert a record, refusing an existing key (`Duplicate { index: "key" }`) or a unique clash.
@@ -478,18 +493,14 @@ impl<T: Record, S: Store> Table<T, S> {
     ///
     /// `Search` when the table declares no search fields or the query is refused (over 256
     /// bytes, a limit over 100); decoding errors as for `get`.
-    pub fn search(
-        &self,
-        text: &str,
-        opts: crate::SearchOpts,
-    ) -> Result<crate::SearchResults<T>, StorageError> {
+    pub fn search(&self, text: &str, opts: SearchOpts) -> Result<SearchResults<T>, StorageError> {
         if self.name.is_nested() {
             // The host indexes the tables the state declares, by name; a nested one is not.
             return Err(StorageError::Search(
                 "search covers the state's own tables, not a nested one".into(),
             ));
         }
-        let limit = opts.limit.unwrap_or(crate::search::DEFAULT_SEARCH_LIMIT);
+        let limit = opts.limit.unwrap_or(DEFAULT_SEARCH_LIMIT);
         let page = self
             .store
             .search(
@@ -503,14 +514,14 @@ impl<T: Record, S: Store> Table<T, S> {
         let mut items = Vec::with_capacity(page.hits.len());
         for hit in page.hits {
             if let Some(record) = self.read(&hit.key)? {
-                items.push(crate::Found {
+                items.push(Found {
                     record,
                     score: hit.score,
                     snippet: hit.snippet,
                 });
             }
         }
-        Ok(crate::SearchResults {
+        Ok(SearchResults {
             items,
             next: page.next,
             total: page.total,
@@ -529,7 +540,7 @@ impl<T: Record, S: Store> Table<T, S> {
     /// removed from since, or emptied by [`Table::clear`]) is counted instead: one cursor
     /// over every record, a host call per 1,000. Its next insert or removal writes the row.
     pub fn len(&self) -> Result<u64, StorageError> {
-        let Some(bytes) = self.store.get(&self.encode(&self.prefix(LEN, &[], &[]))?) else {
+        let Some(bytes) = self.store.get(&self.key(LEN, None, &[])?) else {
             return self.count_records();
         };
         u64::try_from(value::int_from_slice(&bytes)?)
@@ -539,8 +550,8 @@ impl<T: Record, S: Store> Table<T, S> {
     /// Whether the table holds no record: one read of the length, or, with no length row,
     /// one cursor read of one record.
     pub fn is_empty(&self) -> Result<bool, StorageError> {
-        let Some(bytes) = self.store.get(&self.encode(&self.prefix(LEN, &[], &[]))?) else {
-            return Ok(!self.any_under(&self.encode(&self.prefix("r", &[], &[]))?));
+        let Some(bytes) = self.store.get(&self.key(LEN, None, &[])?) else {
+            return Ok(!self.any_under(&self.records()?));
         };
         Ok(value::int_from_slice(&bytes)? == 0)
     }
@@ -604,7 +615,7 @@ impl<T: Record, S: Store> Table<T, S> {
         let mut removed = 0;
         let outcome = self.retain_counting(keep, &mut removed);
         // The length follows what was removed, even when a later record failed.
-        self.adjust_len(-len_delta(removed))?;
+        self.adjust_len(removed_delta(removed))?;
         outcome.map(|()| removed)
     }
 
@@ -613,22 +624,14 @@ impl<T: Record, S: Store> Table<T, S> {
         mut keep: impl FnMut(&T) -> bool,
         removed: &mut u64,
     ) -> Result<(), StorageError> {
-        let base = self.encode(&self.prefix("r", &[], &[]))?;
-        let (start, end) = bounds(&base);
-        let mut all = self.store.range(&start, &end, false);
-        loop {
-            let batch = all.next(MAX_RANGE_BATCH);
-            if batch.is_empty() {
-                return Ok(());
-            }
-            for (_, bytes) in batch {
-                let record: T = value::from_slice(&bytes)?;
-                if !keep(&record) {
-                    self.remove_record(&record)?;
-                    *removed += 1;
-                }
+        for (_, bytes) in scan(&self.store, &self.records()?) {
+            let record: T = value::from_slice(&bytes)?;
+            if !keep(&record) {
+                self.remove_record(&record)?;
+                *removed += 1;
             }
         }
+        Ok(())
     }
 
     /// Remove the records whose index fields start with `prefix` (as [`Table::find`] finds
@@ -640,21 +643,13 @@ impl<T: Record, S: Store> Table<T, S> {
         prefix: &[KeyPart],
         max: u64,
     ) -> Result<Progress, StorageError> {
-        let Some((_, fields)) = T::INDEXES.iter().find(|(name, _)| *name == index) else {
-            return Err(StorageError::UnknownName(index.into()));
-        };
-        if prefix.len() > fields.len() {
-            return Err(StorageError::PrefixTooLong {
-                given: prefix.len(),
-                max: fields.len(),
-            });
-        }
-        let base = self.encode(&self.prefix("i", &[index], prefix))?;
+        let _fields = declared(T::INDEXES, index, prefix)?;
+        let base = self.key("i", Some(index), prefix)?;
         let mut removed = 0;
         let outcome = self.remove_under(&base, max, &mut removed, |t, record_key| {
-            t.read(&record_key)?.ok_or(StorageError::Dangling)
+            t.read_indexed(&record_key)
         });
-        self.adjust_len(-len_delta(removed))?;
+        self.adjust_len(removed_delta(removed))?;
         let exhausted = outcome?;
         Ok(Progress {
             removed,
@@ -692,12 +687,12 @@ impl<T: Record, S: Store> Table<T, S> {
     /// entries; `done` says whether the table is empty. Call it from a timer until `done` to
     /// clear a table too large for one run's writes.
     pub fn clear_some(&mut self, max: u64) -> Result<Progress, StorageError> {
-        let base = self.encode(&self.prefix("r", &[], &[]))?;
+        let base = self.records()?;
         let mut removed = 0;
         let outcome = self.remove_under(&base, max, &mut removed, |_, bytes| {
             value::from_slice(&bytes)
         });
-        self.adjust_len(-len_delta(removed))?;
+        self.adjust_len(removed_delta(removed))?;
         let exhausted = outcome?;
         Ok(Progress {
             removed,
@@ -712,29 +707,19 @@ impl<T: Record, S: Store> Table<T, S> {
         prefix: &[KeyPart],
         opts: FindOpts,
     ) -> Result<Page<T>, StorageError> {
-        let Some((_, fields)) = T::INDEXES.iter().find(|(name, _)| *name == index) else {
-            return Err(StorageError::UnknownName(index.into()));
-        };
-        if prefix.len() > fields.len() {
-            return Err(StorageError::PrefixTooLong {
-                given: prefix.len(),
-                max: fields.len(),
-            });
-        }
-        let base = self.prefix("i", &[index], prefix);
-        let (entries, next) = read_page(&self.store, &self.encode(&base)?, &opts)?;
-        let mut items = Vec::with_capacity(entries.len());
-        for (_, record_key) in entries {
-            let record = self.read(&record_key)?.ok_or(StorageError::Dangling)?;
-            items.push(record);
-        }
+        let _fields = declared(T::INDEXES, index, prefix)?;
+        let base = self.key("i", Some(index), prefix)?;
+        let (entries, next) = read_page(&self.store, &base, &opts)?;
+        let items = entries
+            .iter()
+            .map(|(_, record_key)| self.read_indexed(record_key))
+            .collect::<Result<_, _>>()?;
         Ok(Page { items, next })
     }
 
     /// All records in key order, one page at a time.
     pub fn scan(&self, opts: FindOpts) -> Result<Page<T>, StorageError> {
-        let base = self.prefix("r", &[], &[]);
-        let (entries, next) = read_page(&self.store, &self.encode(&base)?, &opts)?;
+        let (entries, next) = read_page(&self.store, &self.records()?, &opts)?;
         let items = entries
             .iter()
             .map(|(_, bytes)| value::from_slice(bytes))
@@ -745,10 +730,10 @@ impl<T: Record, S: Store> Table<T, S> {
     /// Remove every record with its index, unique and count entries, a batch at a time;
     /// returns how many records there were.
     pub fn clear(&mut self) -> Result<u64, StorageError> {
-        let records = self.encode(&self.prefix("r", &[], &[]))?;
-        let removed = crate::commons::clear_prefix(&mut self.store, &records)?;
-        let all = self.encode(self.name.parts())?;
-        let _ = crate::commons::clear_prefix(&mut self.store, &all)?;
+        let records = self.records()?;
+        let removed = clear_prefix(&mut self.store, &records)?;
+        let all = encode(self.name.parts())?;
+        let _ = clear_prefix(&mut self.store, &all)?;
         Ok(removed)
     }
 
@@ -759,7 +744,7 @@ impl<T: Record, S: Store> Table<T, S> {
 
     /// [`Table::scan`] over every page from `opts` on.
     pub fn scan_iter(&self, opts: FindOpts) -> Iter<'_, T> {
-        match self.encode(&self.prefix("r", &[], &[])) {
+        match self.records() {
             Ok(base) => iter_entries(&self.store, &base, &opts, |(_, v)| value::from_slice(&v)),
             Err(e) => Iter::failed(e),
         }
@@ -767,19 +752,12 @@ impl<T: Record, S: Store> Table<T, S> {
 
     /// [`Table::find`] over every page from `opts` on.
     pub fn find_iter(&self, index: &str, prefix: &[KeyPart], opts: FindOpts) -> Iter<'_, T> {
-        let Some((_, fields)) = T::INDEXES.iter().find(|(name, _)| *name == index) else {
-            return Iter::failed(StorageError::UnknownName(index.into()));
-        };
-        if prefix.len() > fields.len() {
-            return Iter::failed(StorageError::PrefixTooLong {
-                given: prefix.len(),
-                max: fields.len(),
-            });
-        }
-        match self.encode(&self.prefix("i", &[index], prefix)) {
+        let base =
+            declared(T::INDEXES, index, prefix).and_then(|_| self.key("i", Some(index), prefix));
+        match base {
             // An index entry holds the record's storage key: one read per record.
             Ok(base) => iter_entries(&self.store, &base, &opts, move |(_, record_key)| {
-                self.read(&record_key)?.ok_or(StorageError::Dangling)
+                self.read_indexed(&record_key)
             }),
             Err(e) => Iter::failed(e),
         }
@@ -789,46 +767,23 @@ impl<T: Record, S: Store> Table<T, S> {
     ///
     /// A prefix naming every field of the count is one read; a shorter one sums the counts under it.
     pub fn count(&self, name: &str, prefix: &[KeyPart]) -> Result<u64, StorageError> {
-        let Some((_, fields)) = T::COUNTS.iter().find(|(n, _)| *n == name) else {
-            return Err(StorageError::UnknownName(name.into()));
-        };
-        if prefix.len() > fields.len() {
-            return Err(StorageError::PrefixTooLong {
-                given: prefix.len(),
-                max: fields.len(),
-            });
-        }
-        let base = self.prefix("c", &[name], prefix);
+        let fields = declared(T::COUNTS, name, prefix)?;
+        let base = self.key("c", Some(name), prefix)?;
         let sum: i128 = if prefix.len() == fields.len() {
-            match self.store.get(&self.encode(&base)?) {
+            match self.store.get(&base) {
                 Some(bytes) => value::int_from_slice(&bytes)?,
                 None => 0,
             }
         } else {
-            let (start, end) = bounds(&self.encode(&base)?);
-            let mut cursor = self.store.range(&start, &end, false);
-            let mut sum = 0;
-            loop {
-                let batch = cursor.next(MAX_RANGE_BATCH);
-                if batch.is_empty() {
-                    break;
-                }
-                for (_, bytes) in batch {
-                    sum += value::int_from_slice(&bytes)?;
-                }
-            }
-            sum
+            scan(&self.store, &base)
+                .map(|(_, bytes)| value::int_from_slice(&bytes))
+                .sum::<Result<_, _>>()?
         };
         u64::try_from(sum).map_err(|_| StorageError::BadCounter(name.into()))
     }
 }
 
-/// A number of records as a length change: a run removes far fewer than `i64::MAX`.
-fn len_delta(n: u64) -> i64 {
-    i64::try_from(n).unwrap_or(i64::MAX)
-}
-
-impl<T: Record, S: Store> crate::collections::Nestable<S> for Table<T, S> {
+impl<T: Record, S: Store> Nestable<S> for Table<T, S> {
     fn at(path: KeyPath, store: S) -> Self {
         Self {
             name: path,

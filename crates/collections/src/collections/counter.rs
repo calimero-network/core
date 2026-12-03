@@ -1,7 +1,7 @@
 //! `Counter`: a non-negative integer at `(name, "n")`.
 
-use crate::collections::StateField;
-use crate::commons::{collection_key, KeyPath};
+use crate::collections::{Nestable, StateField};
+use crate::commons::{collection_key, read_count, KeyPath};
 use crate::encoding::value;
 use crate::error::StorageError;
 use crate::store::{DefaultStore, Store};
@@ -27,34 +27,29 @@ impl<S: Store + Default> Counter<S> {
 impl<S: Store> Counter<S> {
     /// A counter on a given store.
     pub fn with_store(name: impl Into<String>, store: S) -> Self {
-        Self {
-            name: KeyPath::root(name),
-            store,
-        }
+        Self::at(KeyPath::root(name), store)
     }
 
     fn storage_key(&self) -> Result<Vec<u8>, StorageError> {
         collection_key(&self.name, "n", &[])
     }
 
-    fn read(&self) -> Result<i128, StorageError> {
-        match self.store.get(&self.storage_key()?) {
-            Some(bytes) => value::int_from_slice(&bytes),
-            None => Ok(0),
-        }
-    }
-
     /// The current value.
     pub fn get(&self) -> Result<u64, StorageError> {
-        u64::try_from(self.read()?).map_err(|_| StorageError::BadCounter(self.name.label().into()))
+        read_count(&self.store, &self.storage_key()?, self.name.label())
     }
 
     /// Add one and return the new value. Reads and serializes the key; see the type docs.
     pub fn increment(&mut self) -> Result<u64, StorageError> {
-        let next = self.read()? + 1;
+        // The stored integer, not `get`: `add` may have left it negative, and one up from
+        // there is still a value to write.
+        let key = self.storage_key()?;
+        let next = match self.store.get(&key) {
+            Some(bytes) => value::int_from_slice(&bytes)?,
+            None => 0,
+        } + 1;
         let out =
             u64::try_from(next).map_err(|_| StorageError::BadCounter(self.name.label().into()))?;
-        let key = self.storage_key()?;
         self.store.put(&key, &value::int_to_vec(next)?)?;
         Ok(out)
     }
@@ -87,7 +82,7 @@ impl<S: Store> Counter<S> {
     }
 }
 
-impl<S: Store> crate::collections::Nestable<S> for Counter<S> {
+impl<S: Store> Nestable<S> for Counter<S> {
     fn at(path: KeyPath, store: S) -> Self {
         Self { name: path, store }
     }

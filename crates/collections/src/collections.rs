@@ -9,6 +9,7 @@ mod map;
 mod set;
 #[doc(hidden)]
 pub mod slots;
+mod sorted;
 #[doc(hidden)]
 pub mod text;
 mod vector;
