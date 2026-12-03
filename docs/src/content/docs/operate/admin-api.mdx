@@ -458,6 +458,7 @@ The ops token gates the routes and the operator key's signature gates each chang
 The name, the value's size and the scope are checked before the signature is asked for.
 Which runs get a value, and in what order, is in [The cluster operator's secrets](/protocol/secrets/#the-cluster-operators-secrets).
 A secret is set granted to nobody; `PUT /ops/secrets/{name}/grants/{grantee}` grants it to one instance (`app:<id>`) or every instance of an organization (`org:<id>`), at most 4,096 per secret, and `DELETE` of the same revokes it.
+An instance deleted, moved or handed on loses its grant, on a sharded cluster once root's mirror of its organization takes the change, and a deleted organization loses its grant at once.
 Each change signs the version it makes: the signed request sends the `428`'s `args.version` back as `version` beside `operatorProof` (a proof without it is `400`), and one another change outdated is refused `409 OPERATOR_SECRET_VERSION` before its signature is judged; sign again what the next `428` names.
 
 ### Version and approval reports
