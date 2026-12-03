@@ -133,9 +133,10 @@ def sync_detailed(
     index, code, fields }`; a trap `422 TRAP`. `args`, `result` and each event's `data` are the app's
     own JSON, free-form here: the app's ABI (`GET /apps/{app}/abi`, or its OpenAPI document) types them.
     An `idempotencyKey` starting `node:apikey:` is the node's own (an API key's follow-ups): `400
-    RESERVED_IDEMPOTENCY_KEY`. `maxUsage` is the compute the call allows what it starts: a run group it
-    creates, or one an app it calls creates, gets at most this budget (`400 BAD_MAX_USAGE` for a zero
-    figure).
+    RESERVED_IDEMPOTENCY_KEY`. `maxUsage` (two decimal strings) is the compute the call allows what it
+    starts: the one run group the call may create gets at most this budget, and no xcall carries it on;
+    a figure that is zero, not a decimal string, past its bound (10^18 fuel, 10^11 ms) or missing is
+    `400 BAD_MAX_USAGE`.
 
     **Who:** whoever the app's grants admit (`anyone`: any signed-in account). **Step-up:** when the
     method is a `confirm` method of the app's ABI, answers `412 CONFIRM_REQUIRED` first; send the same
@@ -178,9 +179,10 @@ def sync(
     index, code, fields }`; a trap `422 TRAP`. `args`, `result` and each event's `data` are the app's
     own JSON, free-form here: the app's ABI (`GET /apps/{app}/abi`, or its OpenAPI document) types them.
     An `idempotencyKey` starting `node:apikey:` is the node's own (an API key's follow-ups): `400
-    RESERVED_IDEMPOTENCY_KEY`. `maxUsage` is the compute the call allows what it starts: a run group it
-    creates, or one an app it calls creates, gets at most this budget (`400 BAD_MAX_USAGE` for a zero
-    figure).
+    RESERVED_IDEMPOTENCY_KEY`. `maxUsage` (two decimal strings) is the compute the call allows what it
+    starts: the one run group the call may create gets at most this budget, and no xcall carries it on;
+    a figure that is zero, not a decimal string, past its bound (10^18 fuel, 10^11 ms) or missing is
+    `400 BAD_MAX_USAGE`.
 
     **Who:** whoever the app's grants admit (`anyone`: any signed-in account). **Step-up:** when the
     method is a `confirm` method of the app's ABI, answers `412 CONFIRM_REQUIRED` first; send the same
@@ -218,9 +220,10 @@ async def asyncio_detailed(
     index, code, fields }`; a trap `422 TRAP`. `args`, `result` and each event's `data` are the app's
     own JSON, free-form here: the app's ABI (`GET /apps/{app}/abi`, or its OpenAPI document) types them.
     An `idempotencyKey` starting `node:apikey:` is the node's own (an API key's follow-ups): `400
-    RESERVED_IDEMPOTENCY_KEY`. `maxUsage` is the compute the call allows what it starts: a run group it
-    creates, or one an app it calls creates, gets at most this budget (`400 BAD_MAX_USAGE` for a zero
-    figure).
+    RESERVED_IDEMPOTENCY_KEY`. `maxUsage` (two decimal strings) is the compute the call allows what it
+    starts: the one run group the call may create gets at most this budget, and no xcall carries it on;
+    a figure that is zero, not a decimal string, past its bound (10^18 fuel, 10^11 ms) or missing is
+    `400 BAD_MAX_USAGE`.
 
     **Who:** whoever the app's grants admit (`anyone`: any signed-in account). **Step-up:** when the
     method is a `confirm` method of the app's ABI, answers `412 CONFIRM_REQUIRED` first; send the same
@@ -261,9 +264,10 @@ async def asyncio(
     index, code, fields }`; a trap `422 TRAP`. `args`, `result` and each event's `data` are the app's
     own JSON, free-form here: the app's ABI (`GET /apps/{app}/abi`, or its OpenAPI document) types them.
     An `idempotencyKey` starting `node:apikey:` is the node's own (an API key's follow-ups): `400
-    RESERVED_IDEMPOTENCY_KEY`. `maxUsage` is the compute the call allows what it starts: a run group it
-    creates, or one an app it calls creates, gets at most this budget (`400 BAD_MAX_USAGE` for a zero
-    figure).
+    RESERVED_IDEMPOTENCY_KEY`. `maxUsage` (two decimal strings) is the compute the call allows what it
+    starts: the one run group the call may create gets at most this budget, and no xcall carries it on;
+    a figure that is zero, not a decimal string, past its bound (10^18 fuel, 10^11 ms) or missing is
+    `400 BAD_MAX_USAGE`.
 
     **Who:** whoever the app's grants admit (`anyone`: any signed-in account). **Step-up:** when the
     method is a `confirm` method of the app's ABI, answers `412 CONFIRM_REQUIRED` first; send the same

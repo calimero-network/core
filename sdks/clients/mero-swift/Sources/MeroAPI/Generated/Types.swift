@@ -197,7 +197,7 @@ public protocol APIProtocol: Sendable {
     func exportRef(_ input: Operations.ExportRef.Input) async throws -> Operations.ExportRef.Output
     /// Call a method
     ///
-    /// A logged call: the result, the events of the call the caller receives, and the answering node's receipt. A `confirm` method answers `412` first. An app error is `422 APP_ERROR` with `details { index, code, fields }`; a trap `422 TRAP`. `args`, `result` and each event's `data` are the app's own JSON, free-form here: the app's ABI (`GET /apps/{app}/abi`, or its OpenAPI document) types them. An `idempotencyKey` starting `node:apikey:` is the node's own (an API key's follow-ups): `400 RESERVED_IDEMPOTENCY_KEY`. `maxUsage` is the compute the call allows what it starts: a run group it creates, or one an app it calls creates, gets at most this budget (`400 BAD_MAX_USAGE` for a zero figure).
+    /// A logged call: the result, the events of the call the caller receives, and the answering node's receipt. A `confirm` method answers `412` first. An app error is `422 APP_ERROR` with `details { index, code, fields }`; a trap `422 TRAP`. `args`, `result` and each event's `data` are the app's own JSON, free-form here: the app's ABI (`GET /apps/{app}/abi`, or its OpenAPI document) types them. An `idempotencyKey` starting `node:apikey:` is the node's own (an API key's follow-ups): `400 RESERVED_IDEMPOTENCY_KEY`. `maxUsage` (two decimal strings) is the compute the call allows what it starts: the one run group the call may create gets at most this budget, and no xcall carries it on; a figure that is zero, not a decimal string, past its bound (10^18 fuel, 10^11 ms) or missing is `400 BAD_MAX_USAGE`.
     ///
     /// **Who:** whoever the app's grants admit (`anyone`: any signed-in account). **Step-up:** when the method is a `confirm` method of the app's ABI, answers `412 CONFIRM_REQUIRED` first; send the same request again with `confirm`, a passkey assertion over `details.challenge`.
     ///
@@ -2082,7 +2082,7 @@ extension APIProtocol {
     }
     /// Call a method
     ///
-    /// A logged call: the result, the events of the call the caller receives, and the answering node's receipt. A `confirm` method answers `412` first. An app error is `422 APP_ERROR` with `details { index, code, fields }`; a trap `422 TRAP`. `args`, `result` and each event's `data` are the app's own JSON, free-form here: the app's ABI (`GET /apps/{app}/abi`, or its OpenAPI document) types them. An `idempotencyKey` starting `node:apikey:` is the node's own (an API key's follow-ups): `400 RESERVED_IDEMPOTENCY_KEY`. `maxUsage` is the compute the call allows what it starts: a run group it creates, or one an app it calls creates, gets at most this budget (`400 BAD_MAX_USAGE` for a zero figure).
+    /// A logged call: the result, the events of the call the caller receives, and the answering node's receipt. A `confirm` method answers `412` first. An app error is `422 APP_ERROR` with `details { index, code, fields }`; a trap `422 TRAP`. `args`, `result` and each event's `data` are the app's own JSON, free-form here: the app's ABI (`GET /apps/{app}/abi`, or its OpenAPI document) types them. An `idempotencyKey` starting `node:apikey:` is the node's own (an API key's follow-ups): `400 RESERVED_IDEMPOTENCY_KEY`. `maxUsage` (two decimal strings) is the compute the call allows what it starts: the one run group the call may create gets at most this budget, and no xcall carries it on; a figure that is zero, not a decimal string, past its bound (10^18 fuel, 10^11 ms) or missing is `400 BAD_MAX_USAGE`.
     ///
     /// **Who:** whoever the app's grants admit (`anyone`: any signed-in account). **Step-up:** when the method is a `confirm` method of the app's ABI, answers `412 CONFIRM_REQUIRED` first; send the same request again with `confirm`, a passkey assertion over `details.challenge`.
     ///
@@ -24368,7 +24368,7 @@ public enum Operations {
     }
     /// Call a method
     ///
-    /// A logged call: the result, the events of the call the caller receives, and the answering node's receipt. A `confirm` method answers `412` first. An app error is `422 APP_ERROR` with `details { index, code, fields }`; a trap `422 TRAP`. `args`, `result` and each event's `data` are the app's own JSON, free-form here: the app's ABI (`GET /apps/{app}/abi`, or its OpenAPI document) types them. An `idempotencyKey` starting `node:apikey:` is the node's own (an API key's follow-ups): `400 RESERVED_IDEMPOTENCY_KEY`. `maxUsage` is the compute the call allows what it starts: a run group it creates, or one an app it calls creates, gets at most this budget (`400 BAD_MAX_USAGE` for a zero figure).
+    /// A logged call: the result, the events of the call the caller receives, and the answering node's receipt. A `confirm` method answers `412` first. An app error is `422 APP_ERROR` with `details { index, code, fields }`; a trap `422 TRAP`. `args`, `result` and each event's `data` are the app's own JSON, free-form here: the app's ABI (`GET /apps/{app}/abi`, or its OpenAPI document) types them. An `idempotencyKey` starting `node:apikey:` is the node's own (an API key's follow-ups): `400 RESERVED_IDEMPOTENCY_KEY`. `maxUsage` (two decimal strings) is the compute the call allows what it starts: the one run group the call may create gets at most this budget, and no xcall carries it on; a figure that is zero, not a decimal string, past its bound (10^18 fuel, 10^11 ms) or missing is `400 BAD_MAX_USAGE`.
     ///
     /// **Who:** whoever the app's grants admit (`anyone`: any signed-in account). **Step-up:** when the method is a `confirm` method of the app's ABI, answers `412 CONFIRM_REQUIRED` first; send the same request again with `confirm`, a passkey assertion over `details.challenge`.
     ///
@@ -24418,18 +24418,22 @@ public enum Operations {
                     public var confirm: Components.Schemas.Confirm?
                     /// - Remark: Generated from `#/paths/apps/{app}/intents/POST/requestBody/json/maxUsage`.
                     public struct MaxUsagePayload: Codable, Hashable, Sendable {
+                        /// an unsigned 64-bit integer as a decimal string, exact past 2^53
+                        ///
                         /// - Remark: Generated from `#/paths/apps/{app}/intents/POST/requestBody/json/maxUsage/fuel`.
-                        public var fuel: Swift.Int64
+                        public var fuel: Swift.String
+                        /// an unsigned 64-bit integer as a decimal string, exact past 2^53
+                        ///
                         /// - Remark: Generated from `#/paths/apps/{app}/intents/POST/requestBody/json/maxUsage/wallMs`.
-                        public var wallMs: Swift.Int64
+                        public var wallMs: Swift.String
                         /// Creates a new `MaxUsagePayload`.
                         ///
                         /// - Parameters:
-                        ///   - fuel:
-                        ///   - wallMs:
+                        ///   - fuel: an unsigned 64-bit integer as a decimal string, exact past 2^53
+                        ///   - wallMs: an unsigned 64-bit integer as a decimal string, exact past 2^53
                         public init(
-                            fuel: Swift.Int64,
-                            wallMs: Swift.Int64
+                            fuel: Swift.String,
+                            wallMs: Swift.String
                         ) {
                             self.fuel = fuel
                             self.wallMs = wallMs
@@ -25770,18 +25774,22 @@ public enum Operations {
                     public var minIndex: Swift.Int64?
                     /// - Remark: Generated from `#/paths/apps/{app}/methods/{method}/POST/requestBody/json/maxUsage`.
                     public struct MaxUsagePayload: Codable, Hashable, Sendable {
+                        /// an unsigned 64-bit integer as a decimal string, exact past 2^53
+                        ///
                         /// - Remark: Generated from `#/paths/apps/{app}/methods/{method}/POST/requestBody/json/maxUsage/fuel`.
-                        public var fuel: Swift.Int64
+                        public var fuel: Swift.String
+                        /// an unsigned 64-bit integer as a decimal string, exact past 2^53
+                        ///
                         /// - Remark: Generated from `#/paths/apps/{app}/methods/{method}/POST/requestBody/json/maxUsage/wallMs`.
-                        public var wallMs: Swift.Int64
+                        public var wallMs: Swift.String
                         /// Creates a new `MaxUsagePayload`.
                         ///
                         /// - Parameters:
-                        ///   - fuel:
-                        ///   - wallMs:
+                        ///   - fuel: an unsigned 64-bit integer as a decimal string, exact past 2^53
+                        ///   - wallMs: an unsigned 64-bit integer as a decimal string, exact past 2^53
                         public init(
-                            fuel: Swift.Int64,
-                            wallMs: Swift.Int64
+                            fuel: Swift.String,
+                            wallMs: Swift.String
                         ) {
                             self.fuel = fuel
                             self.wallMs = wallMs
