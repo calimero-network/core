@@ -42,6 +42,7 @@ calimero-bundle = { workspace = true, features = ["html"] }
 calimero-client = { workspace = true, features = ["testing"] }
 calimero-identity = { workspace = true, features = ["testing"] }
 calimero-utils-fs.workspace = true
+calimero-utils-tls.workspace = true
 
 [target.'cfg(unix)'.dependencies]
 libc.workspace = true

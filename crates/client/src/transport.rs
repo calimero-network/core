@@ -336,12 +336,13 @@ pub struct Transport {
 
 impl Transport {
     /// The node at `base`, trusted only once `policy` accepts its attestation;
-    /// each request may take 60 s.
+    /// each request may take 60 s. Its TLS offers X25519MLKEM768 first
+    /// (`calimero_utils_tls`).
     ///
     /// # Errors
     /// When `base` is not a URL or the HTTP client cannot be built.
     pub fn connect(base: &str, policy: Policy) -> eyre::Result<Self> {
-        let http = reqwest::Client::builder()
+        let http = calimero_utils_tls::http_client()
             .timeout(std::time::Duration::from_secs(60))
             .build()?;
         Self::with_http(base, policy, http)
@@ -1018,7 +1019,7 @@ mod tests {
             .await
             .unwrap();
         }));
-        let http = reqwest::Client::new();
+        let http = calimero_utils_tls::http_client().build().unwrap();
         let sealed = Arc::new(calimero_sealed::client::SealedTransport::with_key(
             base.clone(),
             http.clone(),

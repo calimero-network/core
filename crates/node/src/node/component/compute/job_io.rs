@@ -549,7 +549,7 @@ mod tests {
             },
             channel: Arc::new(calimero_sealed::client::SealedTransport::with_key(
                 url.parse().unwrap(),
-                reqwest::Client::new(),
+                calimero_utils_tls::http_client().build().unwrap(),
                 [0; 32],
             )),
         }

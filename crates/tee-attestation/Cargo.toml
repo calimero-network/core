@@ -44,6 +44,8 @@ time.workspace = true
 
 # Server primitives for Quote type
 
+calimero-utils-tls.workspace = true
+
 # Only for the `cli` feature's binary: `verify_attestation` is async and the
 # library itself needs no runtime.
 tokio = { workspace = true, features = ["rt", "macros"], optional = true }
@@ -58,6 +60,7 @@ configfs-tsm.workspace = true
 
 [dev-dependencies]
 axum.workspace = true
+calimero-utils-tls = { workspace = true, features = ["testing"] }
 rcgen.workspace = true
 tokio = { workspace = true, features = ["rt", "macros", "net"] }
 

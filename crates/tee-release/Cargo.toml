@@ -22,8 +22,11 @@ tokio = { workspace = true, features = ["sync", "time"] }
 tracing.workspace = true
 x509-cert = "0.3.0"
 
+calimero-utils-tls.workspace = true
+
 [dev-dependencies]
 axum.workspace = true
+calimero-utils-tls = { workspace = true, features = ["testing"] }
 tokio = { workspace = true, features = ["macros", "net", "rt"] }
 
 [lints]

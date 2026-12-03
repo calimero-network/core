@@ -180,7 +180,9 @@ All paths are under `src/`. Each file's `//!` says what it owns; this is the ind
   `Node` methods beside it reach peers (`peer_post`, `peer_raw`, `peer_stream`), identify callers
   (`identify_peer`) and attest session issuers (`session_issuer`, `warm_issuers`).
 - **Keys and attestation**: `kms.rs` (K_r), `cluster_key.rs` (K_c), `signing_key.rs` (receipt
-  key), `attest.rs` (quotes), `rollback.rs`, `peer_tls.rs`.
+  key), `attest.rs` (quotes), `rollback.rs`, `peer_tls.rs` (every client to peers, job nodes
+  and attestation fetches: `calimero-utils-tls` over the web roots and `--tls-extra-roots`,
+  offering `X25519MLKEM768` first).
   The receipt key's seed and the cluster identity's are each also a hybrid `ed25519+ml-dsa-65`
   key (`Node::receipt_hybrid`, `backup::cluster_identity_hybrid`); once the cluster brings
   `hybridSignatures` (`Node::signs_hybrid`) the node issues v3 session tokens, refuses a peer

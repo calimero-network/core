@@ -1152,15 +1152,15 @@ where
     Ok((key_bytes, Some(counters)))
 }
 
-/// The HTTP client every KMS request goes through: rustls on aws-lc-rs
-/// ([`kms_tls_config`]), with the timeouts and fail-closed TLS checks below.
+/// The HTTP client every KMS request goes through: `calimero_utils_tls`'s
+/// rustls on aws-lc-rs ([`kms_tls_config`]), with the timeouts and fail-closed
+/// TLS checks below.
 fn build_kms_http_client(kms: &KmsConfig) -> Result<reqwest::Client> {
     // `tee.kms.url` may resolve to every KMS replica and a dead one can linger in DNS;
     // the connect timeout is split across addresses so one dead address cannot consume the whole timeout.
-    let builder = reqwest::Client::builder()
+    let builder = calimero_utils_tls::http_client_with(kms_tls_config(kms)?)
         .connect_timeout(std::time::Duration::from_secs(10))
-        .timeout(std::time::Duration::from_secs(30))
-        .use_preconfigured_tls(kms_tls_config(kms)?);
+        .timeout(std::time::Duration::from_secs(30));
     // Tests dial stand-in KMSes on loopback; an environment proxy must not
     // sit between them.
     #[cfg(test)]
@@ -1168,39 +1168,19 @@ fn build_kms_http_client(kms: &KmsConfig) -> Result<reqwest::Client> {
     builder.build().context("Failed to build HTTP client")
 }
 
-/// The key exchanges the KMS client offers, hybrid first: a TLS session
-/// recorded today stays closed to whoever later breaks X25519 or P-256, as
-/// long as ML-KEM-768 holds. A KMS front that has no ML-KEM negotiates X25519.
-fn kms_tls_provider() -> rustls::crypto::CryptoProvider {
-    use rustls::crypto::aws_lc_rs::{default_provider, kx_group};
-
-    rustls::crypto::CryptoProvider {
-        kx_groups: vec![
-            kx_group::X25519MLKEM768,
-            kx_group::X25519,
-            kx_group::SECP256R1,
-            kx_group::SECP384R1,
-        ],
-        ..default_provider()
-    }
-}
-
 /// The KMS client's TLS configuration: the web roots and the extra CA of
 /// `tee.kms.tls.ca_cert_path`, the client identity of `client_cert_path` and
-/// `client_key_path`, TLS 1.2 and 1.3, HTTP/1.1.
+/// `client_key_path`, TLS 1.2 and 1.3, HTTP/1.1, and the key exchanges hybrid
+/// first: a TLS session recorded today stays closed to whoever later breaks
+/// X25519 or P-256, as long as ML-KEM-768 holds
+/// ([Post-quantum TLS](https://calimero-network.github.io/core/protocol/encryption/#post-quantum-tls)).
 ///
 /// The TLS settings are re-checked here so client construction stays fail-closed
 /// if config is edited after startup validation.
 fn kms_tls_config(kms: &KmsConfig) -> Result<rustls::ClientConfig> {
     let uses_https = kms.url.scheme().eq_ignore_ascii_case("https");
     let roots = kms_root_store(kms, uses_https)?;
-    let builder =
-        rustls::ClientConfig::builder_with_provider(std::sync::Arc::new(kms_tls_provider()))
-            .with_safe_default_protocol_versions()
-            .context("the KMS client's TLS provider supports no TLS version")?
-            .with_root_certificates(roots);
-
-    let mut config = match (
+    match (
         kms.tls.client_cert_path.as_deref(),
         kms.tls.client_key_path.as_deref(),
     ) {
@@ -1212,19 +1192,17 @@ fn kms_tls_config(kms: &KmsConfig) -> Result<rustls::ClientConfig> {
                 );
             }
             let (chain, key) = read_client_identity(client_cert_path, client_key_path)?;
-            builder.with_client_auth_cert(chain, key).context(
+            calimero_utils_tls::client_config_with_identity(roots, chain, key).context(
                 "Failed to parse tee.kms.tls.client_cert_path/client_key_path as PEM identity",
-            )?
+            )
         }
-        (None, None) => builder.with_no_client_auth(),
+        (None, None) => Ok(calimero_utils_tls::client_config(roots)),
         _ => {
             bail!(
                 "tee.kms.tls.client_cert_path and tee.kms.tls.client_key_path must be set together"
             );
         }
-    };
-    config.alpn_protocols = vec![b"http/1.1".to_vec()];
-    Ok(config)
+    }
 }
 
 /// The roots a KMS certificate may chain to: the web roots, and the CA of
@@ -1233,9 +1211,7 @@ fn kms_root_store(kms: &KmsConfig, uses_https: bool) -> Result<rustls::RootCertS
     use rustls::pki_types::pem::PemObject;
     use rustls::pki_types::CertificateDer;
 
-    let mut roots = rustls::RootCertStore {
-        roots: webpki_roots::TLS_SERVER_ROOTS.to_vec(),
-    };
+    let mut roots = calimero_utils_tls::web_roots();
     let Some(ca_cert_path) = kms.tls.ca_cert_path.as_deref() else {
         return Ok(roots);
     };
@@ -2153,7 +2129,7 @@ mod tests {
     fn the_kms_client_trusts_the_web_roots_and_the_configured_ca() {
         let cfg = parse_kms_config(json!({ "url": "https://kms.example.com/" }));
         let web = kms_root_store(&cfg, true).unwrap().len();
-        assert_eq!(web, webpki_roots::TLS_SERVER_ROOTS.len());
+        assert_eq!(web, calimero_utils_tls::web_roots().len());
         assert!(web > 100, "the Mozilla root set");
 
         let mut ca_params = rcgen::CertificateParams::new(Vec::<String>::new()).unwrap();

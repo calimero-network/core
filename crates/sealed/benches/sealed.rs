@@ -9,6 +9,11 @@
 //! (X25519 + ML-KEM-1024, `calimero_sealed::hybrid`), both halves' work and one
 //! loopback round trip, with the node's handshake rate out of the way.
 
+#![allow(
+    clippy::disallowed_methods,
+    reason = "its reqwest clients speak plain HTTP to loopback, where TLS never runs"
+)]
+
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 

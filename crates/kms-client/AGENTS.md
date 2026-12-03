@@ -60,9 +60,9 @@ The mero-kms client a TEE node fetches its keys with. It was merod's (`src/kms`,
   enforced against the attested list, so a relay that drops `acceptCapabilities`
   cannot downgrade a release that lists `pq/v1`. Vector shared with mero-kms:
   `the_v3_wire_format_matches_the_published_vectors`.
-- **TLS** (`build_kms_http_client`): reqwest over a preconfigured rustls
-  `ClientConfig` on the aws-lc-rs provider, offering `X25519MLKEM768` first, then
-  X25519, P-256, P-384; web roots plus `tee.kms.tls.ca_cert_path`, the client
+- **TLS** (`build_kms_http_client`): reqwest over `calimero-utils-tls`'s rustls
+  `ClientConfig` (`client_config_with_identity`) on the aws-lc-rs provider, offering
+  `X25519MLKEM768` first, then X25519, P-256, P-384; web roots plus `tee.kms.tls.ca_cert_path`, the client
   identity, HTTP/1.1, the 10 s connect and 30 s request timeouts. Test:
   `the_kms_client_negotiates_x25519mlkem768_with_its_ca_and_identity`.
 - **Config** (`config.rs`): `TeeConfig` / `KmsConfig` (the KMS URL and TLS

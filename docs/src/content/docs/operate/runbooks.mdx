@@ -440,7 +440,7 @@ Before 1.0.0-rc.41 the cluster key K_c reached new nodes, and each release's
 storage key K_r (which wraps K_c on disk) reached the nodes, over X25519 alone.
 Whoever recorded that traffic and keeps the host's disks could open K_c with a
 future quantum computer, and with it every row, snapshot and backup
-([What a recording made before the migration opens](https://github.com/calimero-network/core/blob/master/docs/design/post-quantum.md#5-what-a-recording-made-before-the-migration-opens)).
+([What a recording made before the migration opens](https://github.com/calimero-network/core/blob/master/docs/design/post-quantum.md#6-what-a-recording-made-before-the-migration-opens)).
 K_c is not rotated in place, so the cluster moves to a new K_c by being
 recovered from its recovery disk once every link is hybrid:
 

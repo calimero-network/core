@@ -452,7 +452,7 @@ impl SecretProvider for SidecarSecrets {
             name,
         })?;
         let (status, body) = run_blocking(async {
-            let client = reqwest::Client::builder()
+            let client = calimero_utils_tls::http_client()
                 .no_proxy()
                 .redirect(reqwest::redirect::Policy::none())
                 .timeout(Duration::from_millis(TIMEOUT_MS))
@@ -1298,7 +1298,7 @@ impl OutboundService {
 struct HttpsTransport {
     resolver: Arc<dyn reqwest::dns::Resolve>,
     /// Roots trusted instead of the built-in ones; only tests set any.
-    roots: Vec<reqwest::Certificate>,
+    roots: Vec<calimero_utils_tls::CertificateDer<'static>>,
 }
 
 impl fmt::Debug for HttpsTransport {
@@ -1320,22 +1320,26 @@ impl HttpsTransport {
 }
 
 impl HttpsTransport {
-    /// `request` ready to send: no proxy, no redirect, this transport's resolver and roots.
+    /// `request` ready to send: no proxy, no redirect, this transport's resolver
+    /// and roots, and TLS that offers X25519MLKEM768 first (`calimero_utils_tls`).
     fn request(&self, request: &Prepared) -> EyreResult<reqwest::RequestBuilder> {
-        let mut client = reqwest::Client::builder()
+        let roots = if self.roots.is_empty() {
+            calimero_utils_tls::web_roots()
+        } else {
+            let mut roots = calimero_utils_tls::RootCertStore::empty();
+            for root in &self.roots {
+                roots.add(root.clone())?;
+            }
+            roots
+        };
+        let client = calimero_utils_tls::http_client_with(calimero_utils_tls::client_config(roots))
             .https_only(true)
             .no_proxy()
             .redirect(reqwest::redirect::Policy::none())
             .dns_resolver2(Arc::clone(&self.resolver))
             .connect_timeout(request.timeout)
-            .timeout(request.timeout);
-        if !self.roots.is_empty() {
-            client = client.tls_built_in_root_certs(false);
-            for root in &self.roots {
-                client = client.add_root_certificate(root.clone());
-            }
-        }
-        let client = client.build()?;
+            .timeout(request.timeout)
+            .build()?;
         let method = match request.method {
             OutboundMethod::Get => reqwest::Method::GET,
             OutboundMethod::Post => reqwest::Method::POST,

@@ -267,7 +267,7 @@ pub async fn fetch_release_attestation(
     base: &Url,
     nonce: &[u8; 32],
 ) -> eyre::Result<ReleaseAttestation> {
-    let http = reqwest::Client::builder()
+    let http = calimero_utils_tls::http_client()
         .timeout(RELEASE_ATTESTATION_TIMEOUT)
         .build()?;
     let mut url = calimero_sealed::client::resolve_path(base, "attestation/release")?;
@@ -292,6 +292,27 @@ pub async fn fetch_release_attestation(
 mod tests {
     use super::*;
     use crate::attest::{Measurements, MOCK_QUOTE_HEADER};
+
+    /// The client's TLS, here and in `Transport::connect`, offers the hybrid
+    /// post-quantum key exchange first.
+    #[tokio::test]
+    async fn the_client_offers_x25519mlkem768_first() {
+        use calimero_utils_tls::testing::{offered_groups, FIRST_OFFERED};
+
+        let (addr, offered) = offered_groups().await;
+        let base: Url = format!("https://127.0.0.1:{}/", addr.port())
+            .parse()
+            .unwrap();
+        let _refused = fetch_release_attestation(&base, &[0; 32]).await;
+        assert_eq!(offered.await.unwrap().first(), Some(&FIRST_OFFERED));
+
+        let (addr, offered) = offered_groups().await;
+        let base = format!("https://127.0.0.1:{}/", addr.port());
+        let transport =
+            crate::transport::Transport::connect(&base, crate::attest::Policy::default()).unwrap();
+        let _refused = transport.attest().await;
+        assert_eq!(offered.await.unwrap().first(), Some(&FIRST_OFFERED));
+    }
 
     fn claim() -> ReleaseClaim {
         ReleaseClaim {

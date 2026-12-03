@@ -97,7 +97,7 @@ impl Registry {
             bail!("--registry must be https:// (an API key is never sent in the clear)");
         }
         let key = key.or_else(|| home.registry_key(&url));
-        let http = reqwest::Client::builder()
+        let http = calimero_utils_tls::http_client()
             .timeout(REQUEST_TIMEOUT)
             .build()?;
         Ok(Self { url, key, http })

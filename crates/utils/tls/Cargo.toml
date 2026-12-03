@@ -1,0 +1,35 @@
+[package]
+name = "calimero-utils-tls"
+version.workspace = true
+authors.workspace = true
+edition.workspace = true
+repository.workspace = true
+license.workspace = true
+description.workspace = true
+publish = true
+
+[dependencies]
+# reqwest's own TLS (`rustls-tls`) runs on ring, which has no ML-KEM; every
+# client takes this crate's configuration instead (`use_preconfigured_tls`).
+reqwest.workspace = true
+# aws-lc-rs for X25519MLKEM768. The workspace's other clients already pull
+# rustls' `aws_lc_rs` in (dcap-qvl's and sigstore's reqwest 0.13).
+rustls = { workspace = true, features = ["aws_lc_rs"] }
+webpki-roots.workspace = true
+
+# `testing`: a local TLS server for other crates' tests.
+rcgen = { workspace = true, optional = true }
+tokio = { workspace = true, features = ["io-util", "macros", "net", "rt", "sync"], optional = true }
+tokio-rustls = { workspace = true, optional = true }
+
+[dev-dependencies]
+calimero-utils-tls = { path = ".", features = ["testing"] }
+tokio = { workspace = true, features = ["io-util", "macros", "net", "rt-multi-thread"] }
+
+[features]
+# DEV/TEST ONLY: `testing::Server` and `testing::offered_groups`, a loopback
+# TLS server that reports the key exchange a client offered or negotiated.
+testing = ["dep:rcgen", "dep:tokio", "dep:tokio-rustls"]
+
+[lints]
+workspace = true

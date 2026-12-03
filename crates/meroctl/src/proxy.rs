@@ -136,7 +136,7 @@ pub async fn run(
     };
     // No overall deadline: an event stream stays open as long as the caller
     // reads it. Connecting still has one.
-    let http = reqwest::Client::builder()
+    let http = calimero_utils_tls::http_client()
         .connect_timeout(Duration::from_secs(30))
         .build()?;
     let transport = Transport::with_http(&url, policy, http)?;

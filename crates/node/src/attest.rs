@@ -882,7 +882,7 @@ mod tests {
     async fn a_peer_is_attested_with_a_quote_over_its_own_nonce() {
         use calimero_sealed::client::Attest;
 
-        let http = reqwest::Client::new();
+        let http = calimero_utils_tls::http_client().build().unwrap();
         let peer_policy = crate::node::peer_policy(true, &Measurements::None, None);
         let peer_attestor = PeerAttestor {
             attestor: HttpAttestor {

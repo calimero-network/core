@@ -22,8 +22,9 @@ const MAX_REFUSAL_BYTES: u64 = 16 * 1024; // a refusal's body, read only for its
 /// The one artifact client. An artifact lives at its coordinates on the one
 /// configured registry, so a redirect is refused rather than followed to
 /// wherever a server names - which is the whole of this client's SSRF surface.
+/// Its TLS offers X25519MLKEM768 first (`calimero_utils_tls`).
 fn registry_client() -> reqwest::Result<reqwest::Client> {
-    reqwest::Client::builder()
+    calimero_utils_tls::http_client()
         .connect_timeout(CONNECT_TIMEOUT)
         .timeout(TOTAL_TIMEOUT)
         .redirect(reqwest::redirect::Policy::none())

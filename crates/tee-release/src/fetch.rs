@@ -56,8 +56,10 @@ pub async fn fetch_verified_asset_if_published(
     }
 }
 
+/// The release fetch client; its TLS offers X25519MLKEM768 first
+/// (`calimero_utils_tls`).
 fn http_client() -> EyreResult<reqwest::Client> {
-    reqwest::Client::builder()
+    calimero_utils_tls::http_client()
         .timeout(std::time::Duration::from_secs(30))
         .user_agent("merod/1.0")
         .build()
@@ -221,7 +223,9 @@ mod tests {
     use axum::http::StatusCode;
     use axum::routing::get;
 
-    use super::{fetch_backoff, fetch_signed, ReleaseUnreachable, Signed, FETCH_MAX_BACKOFF_MS};
+    use super::{
+        fetch_backoff, fetch_signed, http_client, ReleaseUnreachable, Signed, FETCH_MAX_BACKOFF_MS,
+    };
 
     #[test]
     fn fetch_backoff_grows_then_caps() {
@@ -240,6 +244,20 @@ mod tests {
         // `checked_shl` returns None; the guards must clamp it, not panic.
         assert_eq!(fetch_backoff(65).as_millis(), cap);
         assert_eq!(fetch_backoff(usize::MAX).as_millis(), cap);
+    }
+
+    /// The release client's TLS offers the hybrid post-quantum key exchange
+    /// first.
+    #[tokio::test]
+    async fn the_release_client_offers_x25519mlkem768_first() {
+        let (addr, offered) = calimero_utils_tls::testing::offered_groups().await;
+        let base = format!("https://127.0.0.1:{}", addr.port());
+        let client = http_client().expect("client");
+        let _refused = fetch_signed(&client, &base, "v1", "policy.json").await;
+        assert_eq!(
+            offered.await.expect("a hello").first(),
+            Some(&calimero_utils_tls::testing::FIRST_OFFERED)
+        );
     }
 
     /// Serve `assets` (name -> body) under `/<tag>/`; anything else is a 404.
@@ -261,7 +279,7 @@ mod tests {
                 .await
                 .expect("release test server should run");
         }));
-        let client = reqwest::Client::builder()
+        let client = calimero_utils_tls::http_client()
             .no_proxy()
             .build()
             .expect("client should build");
@@ -326,7 +344,7 @@ mod tests {
             .expect("listener should bind");
         let base = format!("http://{}", listener.local_addr().expect("addr"));
         drop(listener);
-        let client = reqwest::Client::builder()
+        let client = calimero_utils_tls::http_client()
             .no_proxy()
             .build()
             .expect("client");
@@ -347,7 +365,7 @@ mod tests {
         drop(tokio::spawn(async move {
             axum::serve(listener, app).await.expect("server");
         }));
-        let client = reqwest::Client::builder()
+        let client = calimero_utils_tls::http_client()
             .no_proxy()
             .build()
             .expect("client");
@@ -368,7 +386,7 @@ mod tests {
         drop(tokio::spawn(async move {
             axum::serve(listener, app).await.expect("server");
         }));
-        let client = reqwest::Client::builder()
+        let client = calimero_utils_tls::http_client()
             .no_proxy()
             .build()
             .expect("client");
@@ -405,7 +423,7 @@ mod tests {
             drop(tokio::spawn(async move {
                 axum::serve(listener, app).await.expect("server");
             }));
-            let client = reqwest::Client::builder()
+            let client = calimero_utils_tls::http_client()
                 .no_proxy()
                 .build()
                 .expect("client");
@@ -431,7 +449,7 @@ mod tests {
         drop(tokio::spawn(async move {
             axum::serve(listener, app).await.expect("server");
         }));
-        let client = reqwest::Client::builder()
+        let client = calimero_utils_tls::http_client()
             .no_proxy()
             .build()
             .expect("client");

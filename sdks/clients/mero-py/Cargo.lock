@@ -447,6 +447,7 @@ dependencies = [
  "calimero-sealed",
  "calimero-tee-attestation",
  "calimero-tee-release",
+ "calimero-utils-tls",
  "ed25519-dalek 3.0.0",
  "eyre",
  "futures-util",
@@ -511,6 +512,7 @@ version = "0.0.0"
 dependencies = [
  "anyhow",
  "base64 0.23.1",
+ "calimero-utils-tls",
  "configfs-tsm",
  "dcap-qvl",
  "hex",
@@ -528,6 +530,7 @@ name = "calimero-tee-release"
 version = "0.0.0"
 dependencies = [
  "base64 0.23.1",
+ "calimero-utils-tls",
  "eyre",
  "hex",
  "reqwest 0.12.28",
@@ -539,6 +542,18 @@ dependencies = [
  "tokio",
  "tracing",
  "x509-cert 0.3.0",
+]
+
+[[package]]
+name = "calimero-utils-tls"
+version = "0.0.0"
+dependencies = [
+ "rcgen",
+ "reqwest 0.12.28",
+ "rustls",
+ "tokio",
+ "tokio-rustls",
+ "webpki-roots",
 ]
 
 [[package]]
@@ -2506,6 +2521,7 @@ dependencies = [
  "calimero-client",
  "calimero-identity",
  "calimero-sealed",
+ "calimero-utils-tls",
  "ed25519-dalek 3.0.0",
  "eyre",
  "futures-util",
@@ -3566,6 +3582,19 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "caa0f4137e1c0a72f4c651489402276c8e8e1cf081f3b0ba156d2cbeef09e86a"
 dependencies = [
  "rand_core 0.10.1",
+]
+
+[[package]]
+name = "rcgen"
+version = "0.13.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "75e669e5202259b5314d1ea5397316ad400819437857b90861765f24c4cf80a2"
+dependencies = [
+ "pem 3.0.6",
+ "ring",
+ "rustls-pki-types",
+ "time",
+ "yasna",
 ]
 
 [[package]]
@@ -5489,6 +5518,15 @@ dependencies = [
  "spki 0.7.3",
  "x509-cert 0.2.5",
  "x509-ocsp",
+]
+
+[[package]]
+name = "yasna"
+version = "0.5.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "e17bb3549cc1321ae1296b9cdc2698e2b6cb1992adfa19a8c72e5b7a738f44cd"
+dependencies = [
+ "time",
 ]
 
 [[package]]

@@ -4,6 +4,10 @@
     clippy::unwrap_used,
     reason = "a test's panic is its report; clippy.toml exempts #[test] fns, not their helpers"
 )]
+#![allow(
+    clippy::disallowed_methods,
+    reason = "its reqwest clients speak plain HTTP to loopback, where TLS never runs"
+)]
 
 use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex};

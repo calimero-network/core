@@ -308,7 +308,8 @@ async fn fetch_collateral(
         error!(error=?err, source=%source, "Collateral endpoint is not usable");
         AttestationError::CollateralFetchFailed(format!("collateral source {source:?}: {err:?}"))
     };
-    let client = reqwest::Client::builder()
+    // Its TLS offers X25519MLKEM768 first (`calimero_utils_tls`).
+    let client = calimero_utils_tls::http_client()
         .timeout(COLLATERAL_TIMEOUT)
         .build()
         .map_err(|err| unusable(&err))?;
@@ -1062,6 +1063,18 @@ mod tests {
                 "{status}: got {err:?}"
             );
         }
+    }
+
+    /// The collateral client's TLS offers the hybrid post-quantum key exchange
+    /// first.
+    #[tokio::test]
+    async fn the_collateral_client_offers_x25519mlkem768_first() {
+        let (addr, offered) = calimero_utils_tls::testing::offered_groups().await;
+        let _refused = failure_with(&format!("https://127.0.0.1:{}", addr.port())).await;
+        assert_eq!(
+            offered.await.unwrap().first(),
+            Some(&calimero_utils_tls::testing::FIRST_OFFERED)
+        );
     }
 
     #[tokio::test]

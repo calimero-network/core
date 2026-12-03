@@ -22,6 +22,7 @@ K_r. In between, data exists in plaintext only inside the TD's memory.
 | Client → node | Sealed session (Noise NK to the attested transport key, AES-256-GCM per request and per response frame) |
 | Node → node | The same sealed session, identified (Noise IK: the caller proves its own attested transport key), plus the cluster secret on every internal route |
 | Anything unsealed | Only `/attestation`, `/health`, the consent page, app frontends' static files, and a refused oversized envelope's `413` |
+| Node → anyone else | HTTPS offering the hybrid `X25519MLKEM768` first ([Post-quantum TLS](#post-quantum-tls)) |
 
 The session keys come from ephemeral keys on both sides, so a session that has
 ended (after an hour at most) cannot be opened later, not even with the node's
@@ -29,6 +30,25 @@ transport key. A hybrid session (handshake `0x04`/`0x05`, which the Rust client,
 peers and the SDK clients prefer) also mixes an ML-KEM-1024 secret into its keys, so a
 handshake recorded today stays closed to a quantum computer later. See
 [Networking & sealed channels](/protocol/networking/#the-sealed-channel).
+
+### Post-quantum TLS
+
+Every HTTPS connection core makes offers the hybrid key exchange
+`X25519MLKEM768` (X25519 and ML-KEM-768) first, then `X25519`, `P-256` and
+`P-384`: an app's outbound calls (its secrets and its users' data), a node's
+calls to its peers, job nodes, the package registry, mero-kms, collateral
+sources and mero-tee's releases, and `meroctl`'s and `calimero-client`'s calls
+to nodes, the registry and Calimero Cloud. A server with ML-KEM negotiates the
+hybrid group, so a connection recorded today stays closed to whoever later
+breaks X25519 while ML-KEM holds; a server without it negotiates `X25519` from
+the same hello, and one with only the NIST curves `P-256`. The sealed channel
+keeps its own hybrid handshake inside TLS, so a node's API is covered even
+where whoever terminates TLS in front of it offers no ML-KEM.
+
+The clients are rustls on aws-lc-rs (`calimero-utils-tls`); reqwest's own
+rustls runs on ring, which has no ML-KEM, so clippy refuses a reqwest client
+built any other way. merod serves no TLS itself: Traefik in the TD terminates
+it, with the groups mero-tee configures.
 
 ## At rest: the storage key K_r and the cluster key K_c
 
