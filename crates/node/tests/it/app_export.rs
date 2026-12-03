@@ -6,12 +6,13 @@
 
 #![allow(clippy::disallowed_methods)]
 
+use calimero_client::visitor::Visitor;
 use calimero_client::{Client, Passkey, Request};
 use calimero_identity::testing::SoftAuthenticator;
 use reqwest::Method;
 use serde_json::json;
 
-use crate::bytes_egress::{file_bytes, join, open, open_with, s, SHORT_READ_WAIT};
+use crate::bytes_egress::{file_bytes, join, open, open_with, s, PACKAGE, SHORT_READ_WAIT};
 use crate::common::{signed_up, typed, wire, Cluster};
 
 const BIG_LEN: usize = 16 * 1024 * 1024 + 1000; // a file of two segments
@@ -70,9 +71,19 @@ async fn export_whole(
 
 /// The `confirm` of `pk` over the step-up `client` is asked for the whole export at `path`.
 async fn step_up(client: &Client, pk: &mut SoftAuthenticator, path: &str) -> serde_json::Value {
+    step_up_for(client, pk, path, json!({})).await
+}
+
+/// The `confirm` of `pk` over the step-up `client` is asked for the POST of `body` to `path`.
+async fn step_up_for(
+    client: &Client,
+    pk: &mut SoftAuthenticator,
+    path: &str,
+    body: serde_json::Value,
+) -> serde_json::Value {
     let asked = client
         .transport()
-        .send(Request::new(Method::POST, path.to_owned()).json(json!({})))
+        .send(Request::new(Method::POST, path.to_owned()).json(body))
         .await
         .unwrap();
     assert_eq!(asked.status().as_u16(), 412);
@@ -654,6 +665,189 @@ async fn a_refused_stream_slot_spends_no_budget_and_writes_no_row() {
         ok,
         "the budget the refused attempts did not spend is still there"
     );
+}
+
+/// The rows of the app's export log.
+async fn export_rows(client: &Client, app: &str) -> usize {
+    let log = export_log(client, app).await.unwrap();
+    log["rows"].as_array().unwrap().len()
+}
+
+/// A whole export is asked for by a caller no key or session of which may export: refused, and
+/// the export log is as it was.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_method_scoped_key_and_a_visitor_are_refused_the_whole_export() {
+    let mut w = open(false).await;
+    let made = w
+        .alice
+        .auth()
+        .apikey_create(
+            typed(json!({ "apps": [w.app], "methods": ["putBody"] })),
+            Some(&mut w.alice_pk),
+        )
+        .await
+        .unwrap();
+    let key = w.c.client(0);
+    key.use_api_key(&made.key).await;
+    let link = w
+        .alice
+        .apps()
+        .public_link_create(&w.app, None, None, None, Some(&mut w.alice_pk))
+        .await
+        .map(wire)
+        .unwrap();
+    let visitor = w.c.client(0);
+    visitor
+        .use_visitor(Visitor::new(&s(&link["token"]), [3; 32]))
+        .await;
+    let dir = tempfile::tempdir().unwrap();
+    for (who, client) in [("a method-scoped key", &key), ("a visitor", &visitor)] {
+        let e = export_whole(client, &w.app, dir.path(), Some(&mut w.alice_pk))
+            .await
+            .unwrap_err();
+        assert!(matches!(refusal(&e).0, 401 | 403), "{who}: {e}");
+    }
+    assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 0);
+    assert_eq!(export_rows(&w.alice, &w.app).await, 0, "no row written");
+}
+
+/// A passkey signature is bound to its action: one made for another app's whole export, or for
+/// the same app's egress switch, opens nothing here; no row is written.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_step_up_signed_for_another_app_or_the_egress_switch_opens_no_whole_export() {
+    let mut w = open(true).await;
+    let other = s(&w
+        .alice
+        .apps()
+        .create(typed(json!({
+            "name": "files-too", "org": w.org, "package": PACKAGE, "version": "1.0.0",
+            "grants": [{ "kind": "anyone" }]
+        })))
+        .await
+        .map(wire)
+        .unwrap()["appId"]);
+    let theirs = step_up(&w.alice, &mut w.alice_pk, &format!("apps/{other}/export")).await;
+    let switch = step_up_for(
+        &w.alice,
+        &mut w.alice_pk,
+        &format!("apps/{}/egress/bytes", w.app),
+        json!({ "on": true }),
+    )
+    .await;
+    let path = format!("apps/{}/export", w.app);
+    for (what, confirm) in [
+        ("another app's export", theirs),
+        ("the egress switch", switch),
+    ] {
+        let req = Request::new(Method::POST, path.clone()).json(json!({ "confirm": confirm }));
+        let resp = w.alice.transport().send(req).await.unwrap();
+        assert!(resp.status().is_client_error(), "{what}: {}", resp.status());
+    }
+    assert_eq!(export_rows(&w.alice, &w.app).await, 0, "no row written");
+    let dir = tempfile::tempdir().unwrap();
+    export_whole(&w.alice, &w.app, dir.path(), Some(&mut w.alice_pk))
+        .await
+        .expect("its own step-up still opens it");
+}
+
+/// Refused by access, or busy: a whole export writes no row and spends none of the account's
+/// 30 a minute, which the per-ref export shares.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_whole_export_refused_by_access_or_busy_spends_no_budget_and_writes_no_row() {
+    let mut w = open(false).await;
+    let made = w
+        .alice
+        .auth()
+        .apikey_create(
+            typed(json!({ "label": "all", "allowConfirm": true })),
+            Some(&mut w.alice_pk),
+        )
+        .await
+        .unwrap();
+    let key = w.c.client(0);
+    key.use_api_key(&made.key).await;
+    let dir = tempfile::tempdir().unwrap();
+    for n in 0..35 {
+        let e = export_whole(&key, &w.app, dir.path(), None)
+            .await
+            .unwrap_err();
+        assert_eq!(refusal(&e).0, 403, "key attempt {n}: {e}");
+        let e = export_whole(&w.bob, &w.app, dir.path(), None)
+            .await
+            .unwrap_err();
+        assert!(
+            matches!(refusal(&e).0, 403 | 404),
+            "member attempt {n}: {e}"
+        );
+    }
+    assert_eq!(export_rows(&w.alice, &w.app).await, 0, "no row written");
+    export_ref(&w.alice, &w.app, &w.file).await.unwrap();
+    export_ref(&w.bob, &w.app, &w.file).await.unwrap();
+
+    put(&w.alice, &w.app, BIG_LEN, 5).await;
+    let path = format!("apps/{}/export", w.app);
+    let first = hold_whole(&w.alice, &mut w.alice_pk, &path).await;
+    for n in 0..35 {
+        let e = export_whole(&w.alice, &w.app, dir.path(), None)
+            .await
+            .unwrap_err();
+        assert_eq!(refusal(&e), (503, "BUSY".to_owned()), "attempt {n}: {e}");
+    }
+    assert_eq!(
+        export_rows(&w.alice, &w.app).await,
+        3,
+        "two refs and the first whole export"
+    );
+    drop(first);
+    export_ref(&w.alice, &w.app, &w.file)
+        .await
+        .expect("the budget the busy attempts did not spend is still there");
+}
+
+/// A replica too slow to answer cannot hold a whole export: files not confirmed within the
+/// probe deadline are listed as missing, the export still completes, and the app can be
+/// exported again at once.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_slow_replica_cannot_hold_a_whole_export_past_the_probe_deadline() {
+    let mut w = open(false).await;
+    let small = put(&w.alice, &w.app, 70_000, 9).await;
+    let dir = tempfile::tempdir().unwrap();
+    let whole = export_whole(&w.alice, &w.app, dir.path(), Some(&mut w.alice_pk))
+        .await
+        .unwrap();
+    let segment = whole.refs.iter().find(|r| r.id == small).unwrap().segments[0].clone();
+    w.c.nodes[0]
+        .as_ref()
+        .unwrap()
+        .node
+        .engine
+        .delete_segment(&segment)
+        .unwrap();
+    for i in 1..3 {
+        let url = &w.c.nodes[i].as_ref().unwrap().node.config.public_url;
+        calimero_node::testing::slow_segment_reads(url, std::time::Duration::from_secs(4));
+    }
+    calimero_node::testing::export_probe_deadline(
+        &w.c.configs[0].data_dir,
+        std::time::Duration::from_millis(300),
+    );
+    for round in 0..2 {
+        let started = std::time::Instant::now();
+        let fresh = tempfile::tempdir().unwrap();
+        let cut = export_whole(&w.alice, &w.app, fresh.path(), Some(&mut w.alice_pk))
+            .await
+            .unwrap_or_else(|e| panic!("round {round}: {e}"));
+        assert!(
+            started.elapsed() < std::time::Duration::from_secs(4),
+            "round {round}"
+        );
+        assert_eq!(cut.missing, std::slice::from_ref(&small), "round {round}");
+        assert!(!cut.complete);
+        assert!(
+            cut.refs.iter().any(|r| r.id == w.file),
+            "the other files export: {cut:?}"
+        );
+    }
 }
 
 /// A member removed while a ref streams is cut off: the stream ends with an error and the file
