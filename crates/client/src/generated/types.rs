@@ -2578,6 +2578,7 @@ pub struct BytesEgressLogRowsItem {
     pub bytes: u64,
     #[serde(rename = "atMs")]
     pub at_ms: u64,
+    pub count: u64,
     /// The fields this client does not name, as the node sent them.
     #[serde(flatten)]
     pub extra: Map<String, Value>,
@@ -2592,7 +2593,7 @@ pub struct BytesEgressLogTotals {
     pub extra: Map<String, Value>,
 }
 
-/// `GET /apps/{app}/egress/bytes/log`: the last 1,000 streams to callers outside the owner and the organization's members, oldest first: `refs` (the first 16 distinct files, hex), `refCount`, `by` (`account:<id>`, `key:<id>`, `visitor:<key>` or `public`), `bytes` and `atMs`; `totals` count every stream ever logged, which the trimming of `rows` does not lower.
+/// `GET /apps/{app}/egress/bytes/log`: the last 1,000 rows of streams to callers outside the owner and the organization's members, oldest first: `refs` (the first 16 distinct files, hex), `refCount`, `by` (`account:<id>`, `key:<id>`, `visitor:<key>` or `public`), `bytes`, `atMs` and `count` (the identical streams of that caller within a minute of the first that the row folds, `bytes` their sum); `totals` count every stream ever logged, which the trimming of `rows` does not lower.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct BytesEgressLog {
     pub rows: Vec<BytesEgressLogRowsItem>,

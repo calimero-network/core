@@ -2006,6 +2006,7 @@ impl AppMachine {
                             by,
                             bytes,
                             at_ms: ts_ms,
+                            count: 1,
                         },
                     );
                 }

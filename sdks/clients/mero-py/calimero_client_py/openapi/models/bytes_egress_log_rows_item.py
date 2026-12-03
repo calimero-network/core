@@ -21,6 +21,7 @@ class BytesEgressLogRowsItem:
         by (str):
         bytes_ (int):
         at_ms (int):
+        count (int):
     """
 
     seq: int
@@ -29,6 +30,7 @@ class BytesEgressLogRowsItem:
     by: str
     bytes_: int
     at_ms: int
+    count: int
     additional_properties: dict[str, Any] = _attrs_field(init=False, factory=dict)
 
     def to_dict(self) -> dict[str, Any]:
@@ -44,6 +46,8 @@ class BytesEgressLogRowsItem:
 
         at_ms = self.at_ms
 
+        count = self.count
+
         field_dict: dict[str, Any] = {}
         field_dict.update(self.additional_properties)
         field_dict.update(
@@ -54,6 +58,7 @@ class BytesEgressLogRowsItem:
                 "by": by,
                 "bytes": bytes_,
                 "atMs": at_ms,
+                "count": count,
             }
         )
 
@@ -74,6 +79,8 @@ class BytesEgressLogRowsItem:
 
         at_ms = d.pop("atMs")
 
+        count = d.pop("count")
+
         bytes_egress_log_rows_item = cls(
             seq=seq,
             refs=refs,
@@ -81,6 +88,7 @@ class BytesEgressLogRowsItem:
             by=by,
             bytes_=bytes_,
             at_ms=at_ms,
+            count=count,
         )
 
         bytes_egress_log_rows_item.additional_properties = d

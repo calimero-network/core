@@ -134,7 +134,7 @@ async fn the_switch_and_the_log_are_the_same_on_every_replica_after_a_leader_cha
     let mut streamed = None;
     for _ in 0..100 {
         match stream(&w, carol).await {
-            Err(e) if e.code() == Some("UNAVAILABLE") => {
+            Err(e) if matches!(e.code(), Some("UNAVAILABLE" | "EGRESS_UNCONFIRMED")) => {
                 tokio::time::sleep(std::time::Duration::from_millis(200)).await;
             }
             got => {
@@ -149,7 +149,10 @@ async fn the_switch_and_the_log_are_the_same_on_every_replica_after_a_leader_cha
         "still on"
     );
     let rows = survivor.apps().bytes_egress_log(&w.app).await.unwrap().rows;
-    assert_eq!(rows.iter().map(|r| r.seq).collect::<Vec<_>>(), [1, 2]);
+    assert_eq!(
+        rows.iter().map(|r| (r.seq, r.count)).collect::<Vec<_>>(),
+        [(1, 2)]
+    );
 }
 
 /// An upgrade to a release that newly declares egress is red and leaves the switch off.

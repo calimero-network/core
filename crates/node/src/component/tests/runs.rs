@@ -2509,7 +2509,7 @@ fn the_egress_switch_and_log_survive_a_restart_and_the_log_stays_bounded() {
     for n in 0..blobs::MAX_EGRESS_LOG as u64 + 5 {
         let egressed = ComponentCmd::Egressed {
             refs: vec![file.clone()],
-            by: "account:carol".to_owned(),
+            by: format!("account:carol{n}"),
             bytes: n + 1,
             ts_ms: 50 + n,
         };
@@ -2555,6 +2555,47 @@ fn the_egress_switch_and_log_survive_a_restart_and_the_log_stays_bounded() {
     assert_eq!(
         log.last().map(|r| r.seq),
         Some(blobs::MAX_EGRESS_LOG as u64 + 5)
+    );
+}
+
+/// Streams of one caller and files within a minute of the row's first fold into it; another
+/// caller, other files or a later minute start a row.
+#[test]
+fn identical_streams_within_a_minute_fold_into_one_egress_row() {
+    let mut w = World::new();
+    let file = hex::encode([7; 32]);
+    let other = hex::encode([8; 32]);
+    let stream = |refs: &str, by: &str, ts_ms: u64| ComponentCmd::Egressed {
+        refs: vec![refs.to_owned()],
+        by: by.to_owned(),
+        bytes: 10,
+        ts_ms,
+    };
+    let at = 1_000;
+    for cmd in [
+        stream(&file, "account:carol", at),
+        stream(&file, "account:carol", at + 5),
+        stream(&file, "account:carol", at + blobs::EGRESS_FOLD_MS - 1),
+        stream(&file, "account:dave", at + 6),
+        stream(&other, "account:dave", at + 7),
+        stream(&other, "account:dave", at + 8),
+        stream(&other, "account:dave", at + 7 + blobs::EGRESS_FOLD_MS),
+    ] {
+        assert_eq!(owner_cmd(&mut w, &cmd).status, Status::Ok);
+    }
+    let state = w.r.machine.bytes_egress(true);
+    let shape: Vec<_> = state
+        .rows
+        .iter()
+        .map(|r| (r.seq, r.count, r.bytes))
+        .collect();
+    assert_eq!(shape, [(1, 3, 30), (2, 1, 10), (3, 2, 20), (4, 1, 10)]);
+    assert_eq!((state.totals.rows, state.totals.bytes), (7, 70));
+    calimero_log::Machine::restore(&mut w.r.machine, &[]).unwrap();
+    assert_eq!(
+        w.r.machine.bytes_egress(true).rows,
+        state.rows,
+        "a folded row is what a restore reads back"
     );
 }
 

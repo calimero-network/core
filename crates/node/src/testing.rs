@@ -252,6 +252,15 @@ pub fn egress_grace(data_dir: &std::path::Path, grace: Duration) {
     EGRESS_GRACE.set(data_dir, grace);
 }
 
+/// The egress starts a caller may make on one app per minute.
+pub(crate) static EGRESS_STARTS: PerNode<u32> = PerNode::new();
+
+/// Make the node whose data directory is `data_dir` allow each caller `per_minute` starts of
+/// bytes egress on an app. Set it in `Cluster::start_with`'s `configure`.
+pub fn egress_starts_per_minute(data_dir: &std::path::Path, per_minute: u32) {
+    EGRESS_STARTS.set(data_dir, per_minute);
+}
+
 /// Backup directories whose file writes take long, each with its delay, and
 /// how many writes wait there now.
 static SLOW_BACKUP_FILES: Mutex<Vec<(std::path::PathBuf, Duration, usize)>> =

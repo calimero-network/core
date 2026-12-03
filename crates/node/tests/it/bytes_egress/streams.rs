@@ -56,7 +56,11 @@ async fn a_declared_egress_streams_only_while_the_owner_has_it_on_and_is_logged(
     assert_eq!(stream(&w, &w.alice).await.unwrap(), file_bytes());
     let carol_id = s(&w.carol[0].auth().me().await.map(wire).unwrap()["accountId"]);
     let rows = log(&w).await;
-    assert_eq!(rows.len(), 3, "one row per non-member stream: {rows:?}");
+    assert_eq!(
+        rows.len(),
+        1,
+        "identical streams fold into one row: {rows:?}"
+    );
     let totals = w
         .alice
         .apps()
@@ -65,12 +69,14 @@ async fn a_declared_egress_streams_only_while_the_owner_has_it_on_and_is_logged(
         .unwrap()
         .totals;
     assert_eq!((totals.rows, totals.bytes), (3, 3 * FILE_LEN as u64));
-    for (n, row) in rows.iter().enumerate() {
-        assert_eq!(row.seq, n as u64 + 1);
-        assert_eq!(row.refs, [w.file.clone()]);
-        assert_eq!((row.ref_count, row.bytes), (1, FILE_LEN as u64));
-        assert_eq!(row.by, format!("account:{carol_id}"));
-    }
+    let row = &rows[0];
+    assert_eq!(row.seq, 1);
+    assert_eq!(row.refs, [w.file.clone()]);
+    assert_eq!(
+        (row.ref_count, row.count, row.bytes),
+        (1, 3, 3 * FILE_LEN as u64)
+    );
+    assert_eq!(row.by, format!("account:{carol_id}"));
 
     let (key_id, key) = w.carol[0]
         .auth()
@@ -98,7 +104,12 @@ async fn a_declared_egress_streams_only_while_the_owner_has_it_on_and_is_logged(
         "a member, off again"
     );
     assert_eq!(stream(&w, &w.alice).await.unwrap(), file_bytes());
-    assert_eq!(log(&w).await.len(), 4, "refused streams are not logged");
+    let rows = log(&w).await;
+    assert_eq!(
+        rows.iter().map(|r| r.count).sum::<u64>(),
+        4,
+        "refused streams are not logged"
+    );
     let state = w.alice.apps().bytes_egress_read(&w.app).await.unwrap();
     assert!(state.switch.is_some_and(|sw| !sw.on));
 }
@@ -220,4 +231,77 @@ async fn a_member_of_the_old_organization_is_outside_a_moved_app_before_the_mirr
     not_found(stream(&w, &w.bob).await, "moved, mirror behind");
     assert_eq!(stream(&w, &w.alice).await.unwrap(), file_bytes(), "owner");
     hold_mirrors(&w.c, false);
+}
+
+const START_LIMIT: u32 = 4; // egress starts a minute the limit tests allow
+
+/// A caller that starts streams faster than the limit is refused `429` on that app, and no
+/// other caller or member is.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_caller_that_starts_egress_too_often_is_refused_and_others_are_not() {
+    let mut w = open_with(true, |cfg| {
+        calimero_node::testing::egress_starts_per_minute(&cfg.data_dir, START_LIMIT);
+    })
+    .await;
+    set(&mut w, true).await;
+    for _ in 0..START_LIMIT {
+        assert_eq!(stream(&w, &w.carol[0]).await.unwrap(), file_bytes());
+    }
+    let e = stream(&w, &w.carol[0]).await.unwrap_err();
+    assert_eq!(code(&e), (429, "RATE_LIMITED".to_owned()), "{e}");
+    let rows = log(&w).await;
+    let streams: u64 = rows.iter().map(|r| r.count).sum();
+    assert_eq!(
+        streams,
+        u64::from(START_LIMIT),
+        "a refused start is not logged"
+    );
+
+    let (erin, _pk) = signed_up(&w.c, 0, "erin").await;
+    assert_eq!(
+        stream(&w, &erin).await.unwrap(),
+        file_bytes(),
+        "another caller"
+    );
+    for _ in 0..=START_LIMIT {
+        assert_eq!(stream(&w, &w.bob).await.unwrap(), file_bytes(), "a member");
+    }
+}
+
+/// Identical streams of one caller fold into the newest row, so a loop of them does not push an
+/// earlier release out of the log.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_loop_of_identical_streams_keeps_an_earlier_row_in_the_log() {
+    let mut w = open(true).await;
+    set(&mut w, true).await;
+    assert_eq!(stream(&w, &w.carol[0]).await.unwrap(), file_bytes());
+    let put = w
+        .alice
+        .call_with_body(&w.app, "putBody", &json!({}), None, vec![7u8; 100])
+        .await
+        .unwrap();
+    applied_everywhere(&w.c, &w.app, put.index).await;
+    let other = s(&put.result);
+    let parts = json!({ "parts": [{ "id": other }] });
+    const LOOP: u64 = 20;
+    for _ in 0..LOOP {
+        let mut sink = Vec::new();
+        let _done = w.carol[0]
+            .view_stream_to(&w.app, "streamParts", &parts, None, &mut sink)
+            .await
+            .unwrap();
+    }
+    let rows = log(&w).await;
+    assert_eq!(rows.len(), 2, "{rows:?}");
+    assert_eq!(rows[0].refs, [w.file.clone()], "the earlier release stays");
+    assert_eq!((rows[1].refs.clone(), rows[1].count), (vec![other], LOOP));
+    assert_eq!(rows[1].bytes, LOOP * 100, "the folded row sums its bytes");
+    let totals = w
+        .alice
+        .apps()
+        .bytes_egress_log(&w.app)
+        .await
+        .unwrap()
+        .totals;
+    assert_eq!(totals.rows, LOOP + 1, "totals still count every stream");
 }

@@ -10598,7 +10598,7 @@ public enum Components {
                 case _switch = "switch"
             }
         }
-        /// `GET /apps/{app}/egress/bytes/log`: the last 1,000 streams to callers outside the owner and the organization's members, oldest first: `refs` (the first 16 distinct files, hex), `refCount`, `by` (`account:<id>`, `key:<id>`, `visitor:<key>` or `public`), `bytes` and `atMs`; `totals` count every stream ever logged, which the trimming of `rows` does not lower.
+        /// `GET /apps/{app}/egress/bytes/log`: the last 1,000 rows of streams to callers outside the owner and the organization's members, oldest first: `refs` (the first 16 distinct files, hex), `refCount`, `by` (`account:<id>`, `key:<id>`, `visitor:<key>` or `public`), `bytes`, `atMs` and `count` (the identical streams of that caller within a minute of the first that the row folds, `bytes` their sum); `totals` count every stream ever logged, which the trimming of `rows` does not lower.
         ///
         /// - Remark: Generated from `#/components/schemas/BytesEgressLog`.
         public struct BytesEgressLog: Codable, Hashable, Sendable {
@@ -10616,6 +10616,8 @@ public enum Components {
                 public var bytes: Swift.Int64
                 /// - Remark: Generated from `#/components/schemas/BytesEgressLog/RowsPayload/atMs`.
                 public var atMs: Swift.Int64
+                /// - Remark: Generated from `#/components/schemas/BytesEgressLog/RowsPayload/count`.
+                public var count: Swift.Int64
                 /// Creates a new `RowsPayloadPayload`.
                 ///
                 /// - Parameters:
@@ -10625,13 +10627,15 @@ public enum Components {
                 ///   - by:
                 ///   - bytes:
                 ///   - atMs:
+                ///   - count:
                 public init(
                     seq: Swift.Int64,
                     refs: [Swift.String],
                     refCount: Swift.Int64,
                     by: Swift.String,
                     bytes: Swift.Int64,
-                    atMs: Swift.Int64
+                    atMs: Swift.Int64,
+                    count: Swift.Int64
                 ) {
                     self.seq = seq
                     self.refs = refs
@@ -10639,6 +10643,7 @@ public enum Components {
                     self.by = by
                     self.bytes = bytes
                     self.atMs = atMs
+                    self.count = count
                 }
                 public enum CodingKeys: String, CodingKey {
                     case seq
@@ -10647,6 +10652,7 @@ public enum Components {
                     case by
                     case bytes
                     case atMs
+                    case count
                 }
             }
             /// - Remark: Generated from `#/components/schemas/BytesEgressLog/rows`.

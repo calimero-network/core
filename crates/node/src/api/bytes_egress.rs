@@ -19,6 +19,7 @@ use serde_json::json;
 use tokio::task::JoinHandle;
 
 use super::files::Logged;
+use super::limits::EGRESS_STARTS_PER_MINUTE;
 use super::{consent, holder, manages_app, ApiResult};
 use crate::app::Status;
 use crate::component::blobs::{EgressRow, EgressState, EgressSwitch, EgressTotals};
@@ -297,7 +298,8 @@ impl Node {
     }
 
     /// Lets a stream of `refs` (hex) and `bytes` start to a non-member `caller` once the app's
-    /// leader logged it, while egress is open; otherwise `404`, or `503` when it was not logged.
+    /// leader logged it, while egress is open; otherwise `404`, `429` past the caller's starts
+    /// of the minute, or `503` when it was not logged.
     pub(crate) async fn egress_stream(
         &self,
         app: &AppRecord,
@@ -308,11 +310,20 @@ impl Node {
         if !self.egress_open_now(app).await? {
             return Err(ApiError::not_found("no such stream"));
         }
+        let by = named(caller);
+        let per_minute = tuned!(self, EGRESS_STARTS, EGRESS_STARTS_PER_MINUTE);
+        if !self.api_limits.egress_start(&app.app_id, &by, per_minute) {
+            return Err(ApiError::new(
+                429,
+                "RATE_LIMITED",
+                "this caller has started too many streams of this app's files; try again later",
+            ));
+        }
         let a = self
             .call(&CallRequest::host(
                 app.app_id.clone(),
                 "__egressed",
-                json!({ "refs": refs, "by": named(caller), "bytes": bytes }),
+                json!({ "refs": refs, "by": by, "bytes": bytes }),
                 Caller::System,
             ))
             .await?;

@@ -57,6 +57,8 @@ pub(crate) const EGRESS_TOTALS_KEY: &[u8] = b"egrsum";
 /// Prefix of an egress log row's key in `rows::CBLOB`, before its sequence number (8 bytes,
 /// big-endian): 14 bytes, never a blob id.
 pub(crate) const EGRESS_LOG_KEY: &[u8] = b"egrlog";
+/// How long a stream of the same caller and files folds into the newest row of the log.
+pub const EGRESS_FOLD_MS: u64 = 60_000;
 /// Rows of an app's egress log; a row past it drops the oldest.
 pub const MAX_EGRESS_LOG: usize = 1_000;
 /// Bytes of who took the bytes out, as a row names it (`account:<id>`, `key:<id>`, `public`).
@@ -118,10 +120,28 @@ pub struct EgressRow {
     pub ref_count: u64,
     /// The caller as the node authenticated it: `account:<id>` or `key:<id>`.
     pub by: String,
-    /// The bytes the stream sends.
+    /// The bytes the stream sends; the sum of the streams a row folds.
     pub bytes: u64,
-    /// When the stream started (the entry's time).
+    /// When the stream started (the entry's time); the first of the streams a row folds.
     pub at_ms: u64,
+    /// How many streams of the same caller and files the row holds: one starting within
+    /// [`EGRESS_FOLD_MS`] of the row's first folds into it.
+    #[serde(default = "one")]
+    pub count: u64,
+}
+
+fn one() -> u64 {
+    1
+}
+
+impl EgressRow {
+    /// Whether `next` is one more stream of this row's caller and files, started in its window.
+    fn folds(&self, next: &Self) -> bool {
+        self.by == next.by
+            && self.refs == next.refs
+            && self.ref_count == next.ref_count
+            && next.at_ms.saturating_sub(self.at_ms) < EGRESS_FOLD_MS
+    }
 }
 
 /// What the host records of one of a component app's blobs.
@@ -337,18 +357,27 @@ impl BlobTable {
         self.egress = Some(switch);
     }
 
-    /// Append a row to the egress log (its `seq` is set here), dropping the oldest past
-    /// [`MAX_EGRESS_LOG`].
+    /// Log a stream (its `seq` is set here): into the newest row when that is the same caller and
+    /// files ([`EgressRow::folds`]), else as a new row, dropping the oldest past [`MAX_EGRESS_LOG`].
     pub fn log_egress(&mut self, tx: &mut StateTx<'_>, mut row: EgressRow) {
-        row.seq = self.egress_log.back().map_or(1, |r| r.seq + 1);
-        match crate::stored::row(&row) {
-            Ok(v) => tx.put_hidden(rows::CBLOB, &egress_log_key(row.seq), &v),
-            Err(e) => tx.fail(e),
-        }
         self.egress_totals.rows += 1;
         self.egress_totals.bytes = self.egress_totals.bytes.saturating_add(row.bytes);
         match crate::stored::row(&self.egress_totals) {
             Ok(v) => tx.put_hidden(rows::CBLOB, EGRESS_TOTALS_KEY, &v),
+            Err(e) => tx.fail(e),
+        }
+        if let Some(last) = self.egress_log.back_mut().filter(|l| l.folds(&row)) {
+            last.count += row.count;
+            last.bytes = last.bytes.saturating_add(row.bytes);
+            match crate::stored::row(last) {
+                Ok(v) => tx.put_hidden(rows::CBLOB, &egress_log_key(last.seq), &v),
+                Err(e) => tx.fail(e),
+            }
+            return;
+        }
+        row.seq = self.egress_log.back().map_or(1, |r| r.seq + 1);
+        match crate::stored::row(&row) {
+            Ok(v) => tx.put_hidden(rows::CBLOB, &egress_log_key(row.seq), &v),
             Err(e) => tx.fail(e),
         }
         self.egress_log.push_back(row);
