@@ -1354,6 +1354,10 @@ class CalimeroClient(
      * never leaves this process. Finish with [finishRecovery] once [RecoveryTimes.readyAt] has
      * passed; until then the owner may [cancelRecovery]. A wrong seed (or no organization, or none
      * set) is `403 WRONG_RECOVERY_KEY`.
+     *
+     * Signs hybrid (v2), which an organization with either kind of key takes, and Ed25519 (v1) when
+     * the cluster does not take v2 yet (`409 FEATURE_NOT_ACTIVE`;
+     * [Hybrid recovery keys](https://calimero-network.github.io/core/protocol/organizations/#hybrid-recovery-keys)).
      */
     suspend fun startRecovery(
         org: String,
@@ -1361,9 +1365,16 @@ class CalimeroClient(
     ): RecoveryTimes {
         val account = me().accountId
         val nonce = b64url(randomBytes(16))
-        val signature = signRecovery(seed, org, account, nonce)
-        val request = RecoveryStartBody(nonce = nonce, signature = signature)
-        return wire.decodeFromJsonElement(RecoveryTimes.serializer(), raw(defaultApi.organizations.recoveryStartRequestConfig(org, request)))
+
+        suspend fun start(signature: String): RecoveryTimes {
+            val request = RecoveryStartBody(nonce = nonce, signature = signature)
+            return wire.decodeFromJsonElement(RecoveryTimes.serializer(), raw(defaultApi.organizations.recoveryStartRequestConfig(org, request)))
+        }
+        return try {
+            start(signRecoveryV2(seed, org, account, nonce))
+        } catch (_: FeatureNotActive) {
+            start(signRecovery(seed, org, account, nonce))
+        }
     }
 
     /** The organization, with the teams this caller reaches or manages. */

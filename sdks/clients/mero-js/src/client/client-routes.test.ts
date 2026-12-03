@@ -22,11 +22,15 @@ import {
   frontendManifest,
   orgCapabilities,
   pageDeployment,
+  recoveryHybridPublicKey,
+  recoveryMessageV2,
   recoveryPublicKey,
   recoverySeedText,
   signRecovery,
   type UpgradeRun,
 } from './index.js';
+import { verifyHybrid } from '../crypto/hybrid-signer.js';
+import { fromB64url } from '../runtime/passkey.js';
 import type { PasskeyProvider } from '../runtime/passkey.js';
 import { passkeyConfirm } from '../runtime/passkey.js';
 import { presenceState } from './calimero-client.js';
@@ -705,7 +709,8 @@ describe('organization recovery', () => {
         : { status: 200, json: { startedAt: 1, readyAt: 2 } };
     expect(await c.startRecovery('org-1', seed)).toEqual({ startedAt: 1, readyAt: 2 });
     const { nonce, signature } = last().body as { nonce: string; signature: string };
-    expect(signature).toBe(await signRecovery(seed, 'org-1', 'acc-2', nonce));
+    const hybridKey = fromB64url(await recoveryHybridPublicKey(seed));
+    expect(await verifyHybrid(hybridKey, recoveryMessageV2('org-1', 'acc-2', nonce), fromB64url(signature))).toBe(true);
     expect(JSON.stringify(node.requests)).not.toContain(recoverySeedText(seed).replace(/-/g, ''));
     confirming({});
     await c.orgs.recoveryCancel({ org: 'org-1' }, { confirm: passkeyConfirm(passkey) });
@@ -718,6 +723,25 @@ describe('organization recovery', () => {
       ['POST', '/orgs/org-1/recovery/cancel'],
       ['POST', '/orgs/org-1/recovery/finish'],
       ['POST', '/orgs/org-1/recovery/finish'],
+    ]);
+  });
+
+  it('signs v1 when the cluster does not take a hybrid signature yet', async () => {
+    const c = client();
+    node.answer = (head, body) =>
+      head.path === '/auth/me'
+        ? { status: 200, json: { accountId: 'acc-2' } }
+        : (body as { signature: string }).signature.length > 88
+          ? { status: 409, json: { error: 'FEATURE_NOT_ACTIVE', message: 'not yet', details: { feature: 'hybridRecoveryKeys' } } }
+          : { status: 200, json: { startedAt: 1, readyAt: 2 } };
+    expect(await c.startRecovery('org-1', seed)).toEqual({ startedAt: 1, readyAt: 2 });
+    const [first, second] = node.requests.slice(-2).map((r) => r.body as { nonce: string; signature: string });
+    expect(first.signature.length).toBeGreaterThan(88);
+    expect(second.signature).toBe(await signRecovery(seed, 'org-1', 'acc-2', second.nonce));
+    expect(sent()).toEqual([
+      ['GET', '/auth/me'],
+      ['POST', '/orgs/org-1/recovery/start'],
+      ['POST', '/orgs/org-1/recovery/start'],
     ]);
   });
 });

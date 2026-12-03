@@ -738,6 +738,37 @@ organization's **current** key, at the API and again where the command
 applies, on every node, so rotating the key makes every signature under the old
 one fail.
 
+### Hybrid recovery keys
+
+The same seed also makes a **hybrid** key, `ed25519+ml-dsa-65`
+([post-quantum design](https://github.com/calimero-network/core/blob/master/docs/design/post-quantum.md#hybrid-signature-ed25519ml-dsa-65)):
+its Ed25519 half is the key above, and an ML-DSA-65 key whose seed is
+`HKDF-SHA256(salt = "calimero.hybrid-signature.v1", ikm = seed, info = "ml-dsa-65")`
+follows it, 1984 bytes in all (2646 base64url characters). The owner writes
+down the same 64 hex digits; nothing changes for them but which public key the
+organization stores. A hybrid signature is the Ed25519 signature and the
+ML-DSA-65 signature of `recovery_message_v2`, `"calimero.org-recovery.v2\0" ‖
+org ‖ 0 ‖ account ‖ 0 ‖ nonce`, side by side (64 + 3309 bytes), and holds only
+when both halves verify.
+
+| The organization's key | A v1 signature (Ed25519) | A v2 signature (hybrid) |
+| --- | --- | --- |
+| Ed25519 (32 bytes) | Taken | Taken, judged by its Ed25519 half (the ML-DSA half has no key to be checked against) |
+| Hybrid (1984 bytes) | Refused `403 WRONG_RECOVERY_KEY` | Taken when both halves verify |
+
+So an organization keeps recovering with its Ed25519 key until its owner sets
+the hybrid one (`POST /orgs/{org}/recovery { publicKey }`, or `recoveryKey` at
+creation), and from then on a signature a quantum attacker could forge from the
+Ed25519 half alone starts nothing. Setting a hybrid key, and a start carrying a
+hybrid signature, need the cluster version `Feature::HybridRecoveryKeys`
+brings (1.0.0-rc.41): below it they are `409 FEATURE_NOT_ACTIVE`, before any
+passkey, since an earlier release would refuse both as malformed. The clients
+(mero-js, mero-py, mero-kotlin, mero-swift and `calimero-client`) sign v2 and,
+answered `409 FEATURE_NOT_ACTIVE`, sign v1. Text bounds:
+`MAX_HYBRID_RECOVERY_KEY_CHARS` (2648) and `MAX_HYBRID_RECOVERY_SIGNATURE_CHARS`
+(4500). The vector every client repeats is
+`crates/identity/tests/fixtures/org-recovery-v2.json`.
+
 **Limits.** `RECOVERY_DELAY_SECS` (72 hours) is judged at the commands' own
 times (stamped by the node that takes the request, replicated with it), never
 at apply. 72 hours is long enough for an owner to notice over a weekend, and
@@ -958,9 +989,11 @@ Code: `system/recovery.rs`; `Org::recovery`, `types::OrgRecovery`.
 | Command | Who | Consent or proof |
 | --- | --- | --- |
 | `SetRecoveryKey` | Owner | `__set_recovery_key { publicKey }`; a new key or `null` ends a pending recovery |
-| `StartRecovery` | Any account | The seed's signature over org, account and nonce (`calimero_identity::recovery`), checked against the current key in `authorize` and spent |
+| `StartRecovery` | Any account | The seed's signature over org, account and nonce (`calimero_identity::recovery`), checked against the current key in `authorize` and spent; a hybrid key takes only a hybrid (v2) signature |
 | `CancelRecovery` | Owner | `__cancel_recovery { account }` |
 | `FinishRecovery` | The named account | `__finish_recovery { org }`, at least `RECOVERY_DELAY_SECS` after the start |
+
+A hybrid key (`SetRecoveryKey`, `CreateOrg`, an `ImportHolder`'s organization) and a hybrid signature (`StartRecovery`) are `Feature::HybridRecoveryKeys`; apply refuses both while the logged version lacks it, so an entry logged before it replays as it applied.
 
 The delay is judged at the commands' `at`, the node's clock (`Node::app_clock`), so tests move it.
 `409 RECOVERY_PENDING` allows one recovery per org, and `403 WRONG_RECOVERY_KEY` answers no org, no key or a wrong signature alike.

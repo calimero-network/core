@@ -20320,7 +20320,7 @@
             ]
           },
           "403": {
-            "description": "`FORBIDDEN`: the credential may not do this (scope, role, governance, read-only)",
+            "description": "`FORBIDDEN`: the credential may not do this (scope, role, governance, read-only); `HYBRID_SIGNATURE_REQUIRED`",
             "content": {
               "application/json": {
                 "schema": {
@@ -20329,7 +20329,8 @@
               }
             },
             "x-calimero-codes": [
-              "FORBIDDEN"
+              "FORBIDDEN",
+              "HYBRID_SIGNATURE_REQUIRED"
             ]
           },
           "413": {
@@ -20535,7 +20536,7 @@
             ]
           },
           "403": {
-            "description": "`FORBIDDEN`: the credential may not do this (scope, role, governance, read-only)",
+            "description": "`FORBIDDEN`: the credential may not do this (scope, role, governance, read-only); `HYBRID_SIGNATURE_REQUIRED`",
             "content": {
               "application/json": {
                 "schema": {
@@ -20544,7 +20545,8 @@
               }
             },
             "x-calimero-codes": [
-              "FORBIDDEN"
+              "FORBIDDEN",
+              "HYBRID_SIGNATURE_REQUIRED"
             ]
           },
           "413": {
@@ -25688,7 +25690,7 @@
         ],
         "x-calimero-group": "orgs",
         "summary": "Set the organization's recovery key",
-        "description": "Set or rotate it (`publicKey`: base64url Ed25519 public key), or remove it (`publicKey: null`; an absent `publicKey` removes it too); the owner; cancels a recovery under way. `412` first. An organization that owns a deployment keeps its key: removing it is `409 RECOVERY_KEY_REQUIRED` before the step-up from cluster version 1.0.0-rc.38 (rotating stays allowed).\n\n**Who:** an account holder (a passkey session not bound to an app's frontend). **Step-up:** answers `412 CONFIRM_REQUIRED` first; send the same request again with `confirm`, a passkey assertion over `details.challenge`.",
+        "description": "Set or rotate it (`publicKey`: base64url Ed25519 public key, or a hybrid `ed25519+ml-dsa-65` one of 1984 bytes from cluster version 1.0.0-rc.41, else `409 FEATURE_NOT_ACTIVE`; a hybrid key takes only hybrid `calimero.org-recovery.v2` signatures), or remove it (`publicKey: null`; an absent `publicKey` removes it too); the owner; cancels a recovery under way. `412` first. An organization that owns a deployment keeps its key: removing it is `409 RECOVERY_KEY_REQUIRED` before the step-up from cluster version 1.0.0-rc.38 (rotating stays allowed).\n\n**Who:** an account holder (a passkey session not bound to an app's frontend). **Step-up:** answers `412 CONFIRM_REQUIRED` first; send the same request again with `confirm`, a passkey assertion over `details.challenge`.",
         "security": [
           {
             "session": []
@@ -25773,7 +25775,7 @@
             ]
           },
           "409": {
-            "description": "`RECOVERY_KEY_REQUIRED`",
+            "description": "`FEATURE_NOT_ACTIVE`; `RECOVERY_KEY_REQUIRED`. `details` of `FEATURE_NOT_ACTIVE`: a `FeatureNotActive`.",
             "content": {
               "application/json": {
                 "schema": {
@@ -25782,8 +25784,14 @@
               }
             },
             "x-calimero-codes": [
+              "FEATURE_NOT_ACTIVE",
               "RECOVERY_KEY_REQUIRED"
-            ]
+            ],
+            "x-calimero-details": {
+              "FEATURE_NOT_ACTIVE": {
+                "$ref": "#/components/schemas/FeatureNotActive"
+              }
+            }
           },
           "412": {
             "description": "`CONFIRM_REQUIRED`: a passkey assertion is needed; `details` carries the challenge. `details` of `CONFIRM_REQUIRED`: a `ConfirmRequired`.",
@@ -26123,7 +26131,7 @@
         ],
         "x-calimero-group": "orgs",
         "summary": "Start an organization recovery",
-        "description": "The recovery seed's signature handing the organization to the caller.\n\n**Who:** an account holder (a passkey session not bound to an app's frontend).",
+        "description": "The recovery seed's signature handing the organization to the caller: Ed25519 over `calimero.org-recovery.v1`, or hybrid `ed25519+ml-dsa-65` over `calimero.org-recovery.v2` (from cluster version 1.0.0-rc.41, else `409 FEATURE_NOT_ACTIVE`). An organization with a hybrid key takes only the hybrid one; one with an Ed25519 key takes either, judging a hybrid signature by its Ed25519 half.\n\n**Who:** an account holder (a passkey session not bound to an app's frontend).",
         "security": [
           {
             "session": []
@@ -26190,7 +26198,7 @@
             ]
           },
           "409": {
-            "description": "`RECOVERY_PENDING`",
+            "description": "`FEATURE_NOT_ACTIVE`; `RECOVERY_PENDING`. `details` of `FEATURE_NOT_ACTIVE`: a `FeatureNotActive`.",
             "content": {
               "application/json": {
                 "schema": {
@@ -26199,8 +26207,14 @@
               }
             },
             "x-calimero-codes": [
+              "FEATURE_NOT_ACTIVE",
               "RECOVERY_PENDING"
-            ]
+            ],
+            "x-calimero-details": {
+              "FEATURE_NOT_ACTIVE": {
+                "$ref": "#/components/schemas/FeatureNotActive"
+              }
+            }
           },
           "421": {
             "description": "`WRONG_NODE`: this node runs a release the account's owners have not approved, so it neither issues nor takes the account's sessions; send it to another node of the cluster (no `details`; nothing was spent)",
@@ -28464,7 +28478,7 @@
         ],
         "x-calimero-group": "packages",
         "summary": "Upload a signed release",
-        "description": "A signed `.mpk`, checked as an install from the registry is (signature, artifact digests, `minRuntimeVersion`, the package's pinned signer, every service compiles). Only with `--dev`; otherwise `403 UPLOADS_DISABLED`. An upload is private to the organization `org` names (the caller a member, else `404`), else the caller's only one: `400 ORG_REQUIRED` in several; in none, it is private to the accounts that install it.\n\n**Who:** an installer (an account holder, or an unscoped API key that is not read-only).",
+        "description": "A signed `.mpk`, checked as an install from the registry is (signature, artifact digests, `minRuntimeVersion`, the package's pinned signer and its hybrid key, every service compiles). Only with `--dev`; otherwise `403 UPLOADS_DISABLED`. An upload is private to the organization `org` names (the caller a member, else `404`), else the caller's only one: `400 ORG_REQUIRED` in several; in none, it is private to the accounts that install it.\n\n**Who:** an installer (an account holder, or an unscoped API key that is not read-only).",
         "security": [
           {
             "session": []
@@ -28551,7 +28565,7 @@
             ]
           },
           "403": {
-            "description": "`DEPLOY_NOT_GRANTED`; `FORBIDDEN`: the credential may not do this (scope, role, governance, read-only); `UPLOADS_DISABLED`",
+            "description": "`DEPLOY_NOT_GRANTED`; `FORBIDDEN`: the credential may not do this (scope, role, governance, read-only); `HYBRID_SIGNATURE_REQUIRED`; `UPLOADS_DISABLED`",
             "content": {
               "application/json": {
                 "schema": {
@@ -28562,6 +28576,7 @@
             "x-calimero-codes": [
               "DEPLOY_NOT_GRANTED",
               "FORBIDDEN",
+              "HYBRID_SIGNATURE_REQUIRED",
               "UPLOADS_DISABLED"
             ]
           },
@@ -28806,7 +28821,7 @@
             ]
           },
           "403": {
-            "description": "`ACCOUNT_NOT_LINKED`; `DEPLOY_NOT_GRANTED`; `FORBIDDEN`: the credential may not do this (scope, role, governance, read-only)",
+            "description": "`ACCOUNT_NOT_LINKED`; `DEPLOY_NOT_GRANTED`; `FORBIDDEN`: the credential may not do this (scope, role, governance, read-only); `HYBRID_SIGNATURE_REQUIRED`",
             "content": {
               "application/json": {
                 "schema": {
@@ -28817,7 +28832,8 @@
             "x-calimero-codes": [
               "ACCOUNT_NOT_LINKED",
               "DEPLOY_NOT_GRANTED",
-              "FORBIDDEN"
+              "FORBIDDEN",
+              "HYBRID_SIGNATURE_REQUIRED"
             ]
           },
           "404": {

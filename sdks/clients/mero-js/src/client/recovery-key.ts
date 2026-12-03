@@ -4,12 +4,22 @@
  * the public half; the seed signs, here and never on a node, the statement
  * that hands the organization to one account. Byte-for-byte core's
  * `calimero_identity::recovery`.
+ *
+ * The same seed also makes a hybrid key `ed25519+ml-dsa-65` (1984 bytes) and
+ * v2 signatures under `"calimero.org-recovery.v2\0"`
+ * ([Hybrid recovery keys](https://calimero-network.github.io/core/protocol/organizations/#hybrid-recovery-keys)):
+ * an organization that stores the hybrid key takes only those, and one that
+ * stores the Ed25519 key takes either.
  */
 
 import { b64url } from '../runtime/passkey.js';
+import { hybridSigner } from '../crypto/hybrid-signer.js';
 
 /** What a recovery signature covers before the organization, the account and the nonce. */
 export const RECOVERY_DOMAIN = 'calimero.org-recovery.v1\0';
+
+/** What a hybrid (v2) recovery signature covers before the organization, the account and the nonce. */
+export const RECOVERY_DOMAIN_V2 = 'calimero.org-recovery.v2\0';
 
 /** The longest nonce a recovery carries, in bytes (core's `MAX_RECOVERY_NONCE_BYTES`). */
 export const MAX_RECOVERY_NONCE_BYTES = 64;
@@ -45,6 +55,24 @@ export function recoveryMessage(org: string, account: string, nonce: string): Ui
   return new TextEncoder().encode(`${RECOVERY_DOMAIN}${org}\0${account}\0${nonce}`);
 }
 
+/** The bytes a v2 recovery signs: `"calimero.org-recovery.v2\0" || org || 0 || account || 0 || nonce`. */
+export function recoveryMessageV2(org: string, account: string, nonce: string): Uint8Array {
+  return new TextEncoder().encode(`${RECOVERY_DOMAIN_V2}${org}\0${account}\0${nonce}`);
+}
+
+/** The seed's hybrid public key (Ed25519's 32 bytes, then ML-DSA-65's 1952), base64url: what an organization stores to take only hybrid signatures. */
+export async function recoveryHybridPublicKey(seed: Uint8Array): Promise<string> {
+  checkSeed(seed);
+  return b64url((await hybridSigner(seed)).publicKey);
+}
+
+/** The seed's hybrid (v2) signature (base64url) handing `org` to `account` under `nonce`. */
+export async function signRecoveryV2(seed: Uint8Array, org: string, account: string, nonce: string): Promise<string> {
+  checkNonce(nonce);
+  checkSeed(seed);
+  return b64url(await (await hybridSigner(seed)).sign(recoveryMessageV2(org, account, nonce)));
+}
+
 /** The seed's public key, base64url: what the organization stores. */
 export async function recoveryPublicKey(seed: Uint8Array): Promise<string> {
   const key = await privateKey(seed, true);
@@ -55,13 +83,17 @@ export async function recoveryPublicKey(seed: Uint8Array): Promise<string> {
 
 /** The seed's signature (base64url) handing `org` to `account` under `nonce`. */
 export async function signRecovery(seed: Uint8Array, org: string, account: string, nonce: string): Promise<string> {
+  checkNonce(nonce);
+  const key = await privateKey(seed, false);
+  const sig = await crypto.subtle.sign('Ed25519', key, buf(recoveryMessage(org, account, nonce)));
+  return b64url(new Uint8Array(sig));
+}
+
+function checkNonce(nonce: string): void {
   const nonceBytes = new TextEncoder().encode(nonce).length;
   if (nonceBytes === 0 || nonceBytes > MAX_RECOVERY_NONCE_BYTES) {
     throw new Error(`a recovery nonce is 1 to ${MAX_RECOVERY_NONCE_BYTES} bytes`);
   }
-  const key = await privateKey(seed, false);
-  const sig = await crypto.subtle.sign('Ed25519', key, buf(recoveryMessage(org, account, nonce)));
-  return b64url(new Uint8Array(sig));
 }
 
 function checkSeed(seed: Uint8Array): void {

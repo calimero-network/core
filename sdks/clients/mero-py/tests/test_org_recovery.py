@@ -11,6 +11,9 @@ cluster test has the same requirements as test_cloud_v2.py (a merod binary,
 from core 1.0.0-rc.10 or later: the first release with these routes).
 """
 
+import json
+from pathlib import Path
+
 import pytest
 
 from calimero_client_py import CloudClient, CloudError
@@ -39,6 +42,25 @@ def test_the_seed_signs_the_bytes_core_verifies():
     assert len(fresh) == 71 and fresh.count("-") == 7
     with pytest.raises(ValueError):
         CloudClient.recovery_public_key("not a seed")
+
+
+def test_the_seed_makes_the_hybrid_key_and_v2_bytes_core_verifies():
+    # core: crates/identity/tests/fixtures/org-recovery-v2.json
+    v = json.loads(
+        (
+            Path(__file__).parents[4]
+            / "crates/identity/tests/fixtures/org-recovery-v2.json"
+        ).read_text()
+    )
+    assert CloudClient.recovery_public_key(v["seedText"]) == v["ed25519PublicKey"]
+    assert CloudClient.recovery_hybrid_public_key(v["seedText"]) == v["publicKey"]
+    signature = CloudClient.sign_recovery_v2(
+        v["seedText"], v["org"], v["account"], v["nonce"]
+    )
+    # Hedged ML-DSA: the length is core's, the bytes differ on every signing.
+    assert len(signature) == len(v["signature"])
+    with pytest.raises(ValueError):
+        CloudClient.sign_recovery_v2(v["seedText"], "o", "a", "")
 
 
 @needs_merod

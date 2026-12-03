@@ -683,6 +683,14 @@ pub struct PackageVersion {
     /// (`Feature::PrivateReleases`). Left out when empty.
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
     pub orgs: BTreeSet<OrgId>,
+    /// The hybrid public key (base64url) whose signature over its manifest verified beside
+    /// the Ed25519 one: from then on its signer's releases must carry a hybrid signature
+    /// under it ([`SystemState::publisher_hybrid_key`],
+    /// [Hybrid publisher signatures](https://calimero-network.github.io/core/protocol/applications/#hybrid-publisher-signatures)).
+    /// Recorded only from `Feature::HybridPublisherKeys`, never for the development key;
+    /// left out when absent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hybrid_key: Option<String>,
 }
 
 impl PackageVersion {
@@ -2848,6 +2856,19 @@ impl SystemState {
             .get(signer)
             .map(|b| &b.org)
             .filter(|o| self.orgs.contains_key(o.as_str()))
+    }
+
+    /// The hybrid key `signer` is pinned to: the one recorded on any release it signed
+    /// ([`PackageVersion::hybrid_key`]). Every later release it signs must carry a hybrid
+    /// signature under it
+    /// ([Hybrid publisher signatures](https://calimero-network.github.io/core/protocol/applications/#hybrid-publisher-signatures)).
+    #[must_use]
+    pub fn publisher_hybrid_key(&self, signer: &str) -> Option<&str> {
+        self.packages
+            .values()
+            .filter(|p| p.signer_id == signer)
+            .flat_map(|p| p.versions.values())
+            .find_map(|v| v.hybrid_key.as_deref())
     }
 
     /// The generation the next binding of `signer` signs.
@@ -10451,10 +10472,20 @@ pub const RECOVERY_NOT_READY: Rejection = Rejection::new(
 pub const OWNER_ONLY_RECOVERY: &str = "only the organization's owner manages its recovery";
 
 /// A recovery key as the organization keeps it, refused unless it is an
-/// Ed25519 public key.
-fn recovery_key_of(public_key: String, at: u64) -> Result<crate::types::OrgRecovery, &'static str> {
-    let _key = calimero_identity::recovery::parse_public(&public_key)
-        .map_err(|_| "a recovery key is a base64url Ed25519 public key")?;
+/// Ed25519 public key or, once the logged version brings
+/// [`cluster_version::Feature::HybridRecoveryKeys`], a hybrid one: an entry logged
+/// before replays as it applied
+/// ([Hybrid recovery keys](https://calimero-network.github.io/core/protocol/organizations/#hybrid-recovery-keys)).
+fn recovery_key_of(
+    state: &SystemState,
+    public_key: String,
+    at: u64,
+) -> Result<crate::types::OrgRecovery, &'static str> {
+    const MALFORMED: &str = "a recovery key is a base64url Ed25519 or hybrid public key";
+    let key = calimero_identity::recovery::parse_public(&public_key).map_err(|_| MALFORMED)?;
+    if key.is_hybrid() && !state.cluster_brings(cluster_version::Feature::HybridRecoveryKeys) {
+        return Err(MALFORMED);
+    }
     Ok(crate::types::OrgRecovery {
         public_key,
         set_at: at,

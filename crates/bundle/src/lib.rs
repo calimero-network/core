@@ -11,6 +11,7 @@ pub mod archive;
 mod frontend;
 #[cfg(feature = "html")]
 mod html;
+mod hybrid;
 pub mod secrets;
 mod signature;
 pub mod update;
@@ -25,6 +26,10 @@ pub use frontend::{
 };
 #[cfg(feature = "html")]
 pub use html::check_frontend_html;
+pub use hybrid::{
+    hybrid_ed25519_half, hybrid_public_key, verify_hybrid, HYBRID_ALGORITHM,
+    HYBRID_PUBLIC_KEY_BYTES, HYBRID_SIGNATURE_BYTES,
+};
 pub use secrets::{
     is_forbidden_header, is_secret_body_field, is_secret_format, is_secret_header, is_secret_name,
     is_secret_path, is_stream_text, path_covers, BundleSecret, BundleStream, SecretPlacement,
@@ -33,9 +38,10 @@ pub use secrets::{
     MAX_SECRET_PATH_BYTES, MAX_STREAM_TEXT_BYTES, SECRET_FORMAT_SLOT,
 };
 pub use signature::{
-    canonicalize_manifest, compute_bundle_hash, compute_signing_payload, decode_public_key,
-    decode_signature, derive_signer_id_did_key, format_bundle_hash, sign_manifest_json,
-    verify_ed25519, verify_manifest_signature, ManifestVerification, DEV_SIGNER_ID,
+    canonicalize_manifest, compute_bundle_hash, compute_hybrid_signing_payload,
+    compute_signing_payload, decode_public_key, decode_signature, derive_signer_id_did_key,
+    format_bundle_hash, sign_manifest_json, sign_manifest_json_ed25519, verify_ed25519,
+    verify_manifest_signature, ManifestVerification, DEV_SIGNER_ID,
 };
 
 use std::collections::BTreeMap;
@@ -385,6 +391,24 @@ pub struct BundleSignature {
     /// Optional ISO 8601 timestamp of signing.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub signed_at: Option<String>,
+    /// The hybrid signature from the same seed, beside the Ed25519 one; absent in a manifest
+    /// signed before hybrid signatures. A release before this field ignores it
+    /// ([Hybrid publisher signatures](https://calimero-network.github.io/core/protocol/applications/#hybrid-publisher-signatures)).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hybrid: Option<BundleHybridSignature>,
+}
+
+/// A manifest's `signature.hybrid`: `ed25519+ml-dsa-65` over the domain-tagged
+/// (`calimero.bundle.manifest.v2\0`) SHA-256 of the canonical manifest.
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BundleHybridSignature {
+    /// `ed25519+ml-dsa-65`.
+    pub algorithm: String,
+    /// The hybrid public key (Ed25519's 32 bytes, then ML-DSA-65's 1952), base64url.
+    pub public_key: String,
+    /// Both halves' signatures (64 + 3309 bytes), base64url.
+    pub signature: String,
 }
 
 /// A named service within a multi-service bundle.

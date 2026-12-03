@@ -203,10 +203,10 @@ Generated from core's `docs/public/openapi.json`.
 | `org_upgrade(org, package, version, team=…, cascade=…, migrate=…, operator_proof=None)` | `POST /ops/orgs/{org}/upgrade` | An operator's upgrade run. **operator** |
 | `orgs(after=…, limit=…)` | `GET /ops/orgs` | Each organization's approved releases |
 | `outbound(package, prefixes=…, replace=…, operator_proof=None)` | `POST /ops/outbound` | Approve outbound prefixes. **operator** |
-| `package_install(package, version)` | `POST /ops/packages/install` | Install a release from the registry as the operator. *Refusals:* `400 BAD_BUNDLE`, `400 COMPUTE_ABI_MISMATCH`, `400 UNSUPPORTED_BUNDLE`, `422 COMPILE_TIMEOUT`, `429 TOO_MANY_COMPILES`, `503 BUSY` |
+| `package_install(package, version)` | `POST /ops/packages/install` | Install a release from the registry as the operator. *Refusals:* `400 BAD_BUNDLE`, `400 COMPUTE_ABI_MISMATCH`, `400 UNSUPPORTED_BUNDLE`, `403 HYBRID_SIGNATURE_REQUIRED`, `422 COMPILE_TIMEOUT`, `429 TOO_MANY_COMPILES`, `503 BUSY` |
 | `package_list()` | `GET /ops/packages` | The releases the operator installed |
 | `package_uninstall(package)` | `DELETE /ops/packages/{package}` | Uninstall what the operator installed |
-| `package_upload(body)` | `POST /ops/packages` | Install an uploaded release as the operator. *Refusals:* `400 BAD_BUNDLE`, `400 BAD_PACKAGE`, `400 COMPUTE_ABI_MISMATCH`, `400 UNSUPPORTED_BUNDLE`, `422 COMPILE_TIMEOUT`, `429 TOO_MANY_COMPILES`, `503 BUSY` |
+| `package_upload(body)` | `POST /ops/packages` | Install an uploaded release as the operator. *Refusals:* `400 BAD_BUNDLE`, `400 BAD_PACKAGE`, `400 COMPUTE_ABI_MISMATCH`, `400 UNSUPPORTED_BUNDLE`, `403 HYBRID_SIGNATURE_REQUIRED`, `422 COMPILE_TIMEOUT`, `429 TOO_MANY_COMPILES`, `503 BUSY` |
 | `package_version_uninstall(package, version)` | `DELETE /ops/packages/{package}/{version}` | Uninstall one operator-installed version |
 | `placement()` | `GET /ops/placement` | Where every app's replicas are |
 | `pools_get()` | `GET /ops/pools` | Compute pools |
@@ -265,8 +265,8 @@ Generated from core's `docs/public/openapi.json`.
 | `publisher_upgrade(org, package, version, migrate=…, confirm=None)` | `POST /orgs/{org}/packages/{package}/upgrade` | Upgrade every instance of a publisher's package. **passkey**. *Refusals:* `403 ASSERTION_REFUSED`, `403 SIGN_COUNT_REPLAYED` |
 | `recovery_cancel(org, confirm=None)` | `POST /orgs/{org}/recovery/cancel` | Cancel an organization recovery. **passkey**. *Refusals:* `403 ASSERTION_REFUSED`, `403 SIGN_COUNT_REPLAYED` |
 | `recovery_finish(org, confirm=None)` | `POST /orgs/{org}/recovery/finish` | Finish an organization recovery. **passkey**. *Refusals:* `403 ASSERTION_REFUSED`, `403 SIGN_COUNT_REPLAYED`, `409 RECOVERY_NOT_READY` |
-| `recovery_set(org, public_key=…, confirm=None)` | `POST /orgs/{org}/recovery` | Set the organization's recovery key. **passkey**. *Refusals:* `400 BAD_RECOVERY_KEY`, `403 ASSERTION_REFUSED`, `403 SIGN_COUNT_REPLAYED`, `409 RECOVERY_KEY_REQUIRED` |
-| `recovery_start(org, nonce, signature)` | `POST /orgs/{org}/recovery/start` | Start an organization recovery. *Refusals:* `403 WRONG_RECOVERY_KEY`, `409 RECOVERY_PENDING` |
+| `recovery_set(org, public_key=…, confirm=None)` | `POST /orgs/{org}/recovery` | Set the organization's recovery key. **passkey**. *Refusals:* `400 BAD_RECOVERY_KEY`, `403 ASSERTION_REFUSED`, `403 SIGN_COUNT_REPLAYED`, `409 FEATURE_NOT_ACTIVE`, `409 RECOVERY_KEY_REQUIRED` |
+| `recovery_start(org, nonce, signature)` | `POST /orgs/{org}/recovery/start` | Start an organization recovery. *Refusals:* `403 WRONG_RECOVERY_KEY`, `409 FEATURE_NOT_ACTIVE`, `409 RECOVERY_PENDING` |
 | `release_approval(org, version, approved=…, confirm=None)` | `POST /orgs/{org}/releases` | Approve a mero-tee release for the organization's apps. **passkey**. *Refusals:* `403 ASSERTION_REFUSED`, `403 SIGN_COUNT_REPLAYED` |
 | `remove_member(org, account, confirm=None)` | `DELETE /orgs/{org}/members/{account}` | Remove a member, or leave. **passkey**. *Refusals:* `403 ASSERTION_REFUSED`, `403 SIGN_COUNT_REPLAYED` |
 | `rename(org, name, confirm=None)` | `POST /orgs/{org}/name` | Rename an organization. **passkey**. *Refusals:* `403 ASSERTION_REFUSED`, `403 SIGN_COUNT_REPLAYED`, `409 FEATURE_NOT_ACTIVE` |
@@ -293,7 +293,7 @@ Generated from core's `docs/public/openapi.json`.
 | `capabilities(package, version, service=…)` | `GET /packages/{package}/{version}/capabilities` | A release's capabilities. *Refusals:* `400 NO_SUCH_SERVICE` |
 | `frontend(package, version)` | `GET /packages/{package}/{version}/frontend` | A release's frontend files |
 | `get(package)` | `GET /packages/{package}` | One package |
-| `install(package, version, org=…)` | `POST /packages/install` | Install a release from the registry. *Refusals:* `400 BAD_BUNDLE`, `400 BAD_PACKAGE`, `400 COMPUTE_ABI_MISMATCH`, `400 NO_REGISTRY`, `400 ORG_REQUIRED`, `400 UNSUPPORTED_BUNDLE`, `403 ACCOUNT_NOT_LINKED`, `403 DEPLOY_NOT_GRANTED`, `422 COMPILE_TIMEOUT`, `429 TOO_MANY_COMPILES`, `503 BUSY` |
+| `install(package, version, org=…)` | `POST /packages/install` | Install a release from the registry. *Refusals:* `400 BAD_BUNDLE`, `400 BAD_PACKAGE`, `400 COMPUTE_ABI_MISMATCH`, `400 NO_REGISTRY`, `400 ORG_REQUIRED`, `400 UNSUPPORTED_BUNDLE`, `403 ACCOUNT_NOT_LINKED`, `403 DEPLOY_NOT_GRANTED`, `403 HYBRID_SIGNATURE_REQUIRED`, `422 COMPILE_TIMEOUT`, `429 TOO_MANY_COMPILES`, `503 BUSY` |
 | `list()` | `GET /packages` | Installed packages |
 | `origins_add(package, origin, rp_id=…, served=…, confirm=None)` | `POST /package-origins/{package}` | Register a frontend origin. **passkey**. *Refusals:* `400 BAD_RP_ID`, `403 ASSERTION_REFUSED`, `403 SIGN_COUNT_REPLAYED`, `429 QUOTA_EXCEEDED` |
 | `origins_list(package)` | `GET /package-origins/{package}` | A package's frontend origins |
@@ -301,7 +301,7 @@ Generated from core's `docs/public/openapi.json`.
 | `pipelines(package, version)` | `GET /packages/{package}/{version}/pipelines` | A release's pipelines |
 | `recipes(package, version)` | `GET /packages/{package}/{version}/recipes` | A release's recipes |
 | `uninstall(package)` | `DELETE /packages/{package}` | Uninstall a package |
-| `upload(org=…, body)` | `POST /packages` | Upload a signed release. *Refusals:* `400 BAD_BUNDLE`, `400 BAD_PACKAGE`, `400 COMPUTE_ABI_MISMATCH`, `400 ORG_REQUIRED`, `400 UNSUPPORTED_BUNDLE`, `403 DEPLOY_NOT_GRANTED`, `403 UPLOADS_DISABLED`, `422 COMPILE_TIMEOUT`, `429 TOO_MANY_COMPILES`, `503 BUSY` |
+| `upload(org=…, body)` | `POST /packages` | Upload a signed release. *Refusals:* `400 BAD_BUNDLE`, `400 BAD_PACKAGE`, `400 COMPUTE_ABI_MISMATCH`, `400 ORG_REQUIRED`, `400 UNSUPPORTED_BUNDLE`, `403 DEPLOY_NOT_GRANTED`, `403 HYBRID_SIGNATURE_REQUIRED`, `403 UPLOADS_DISABLED`, `422 COMPILE_TIMEOUT`, `429 TOO_MANY_COMPILES`, `503 BUSY` |
 | `version_uninstall(package, version)` | `DELETE /packages/{package}/{version}` | Uninstall one version |
 
 ## `client.public`

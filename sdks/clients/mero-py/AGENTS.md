@@ -45,6 +45,11 @@ X25519), and makes X-Wing key pairs by default. Its fixtures `tests/fixtures/rec
 `recovery-v2-rust.json` and `x-wing-vectors.json` are copies of core's `crates/client/tests/fixtures/`
 files, written by core's `UPDATE_RECOVERY_VECTORS=1 cargo test -p calimero-client --lib recovery::tests`.
 
+The organization recovery seed (`src/client/org_recovery.rs`) makes the Ed25519 key and v1
+signatures itself and the hybrid key and v2 signatures through core's `calimero_identity::recovery`
+(`recovery_hybrid_public_key`, `sign_recovery_v2`); `start_recovery` signs v2 and falls back to v1 on
+`409 FEATURE_NOT_ACTIVE`. Both are checked against core's `crates/identity/tests/fixtures/org-recovery-v2.json`.
+
 ## Build, test, lint
 
 Run these from this directory. cargo uses core's pinned toolchain from the

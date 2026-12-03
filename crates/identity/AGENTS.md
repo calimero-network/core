@@ -22,6 +22,14 @@ machines, short session tokens any node verifies, and step-up consent challenges
   a session to a package's frontend; `origin` names the registered web origin
   that opened it (the node ends it when the origin is removed). Test:
   `node_signed_session_tokens`.
+- `hybrid.rs`: the hybrid signature `ed25519+ml-dsa-65`
+  ([design](https://github.com/calimero-network/core/blob/master/docs/design/post-quantum.md#hybrid-signature-ed25519ml-dsa-65)):
+  one 32-byte secret `S` is the Ed25519 seed and, through HKDF-SHA256, the
+  ML-DSA-65 seed (aws-lc-rs); public key 1984 bytes, signature 3373, and
+  `HybridPublicKey::verify` requires both halves. The cross-language vector is
+  `tests/fixtures/hybrid-signature-v1.json` (S = 0x07 × 32), checked by
+  `tests/hybrid_vector.rs` (`UPDATE_HYBRID_VECTOR=1` rewrites it); every SDK
+  that signs or verifies hybrid repeats it.
 - `verify_consent`: the part of a step-up assertion every replica can check
   from the system state alone (credential, challenge, UP and UV, signature),
   so the node checks a logged consent where the command applies; origin, RP id
@@ -43,5 +51,13 @@ machines, short session tokens any node verifies, and step-up consent challenges
   the seed is written as 64 hex digits in groups of eight (`seed_text`,
   `parse_seed`). mero-js and calimero-client-py sign the same bytes; the
   pinned vectors are in `the_wire_bytes_are_pinned_for_the_clients`.
+  The same seed makes a hybrid key (`recovery_hybrid_public`, 1984 bytes) and
+  v2 signatures (`sign_recovery_v2`, the hybrid signature over the message
+  labelled `"calimero.org-recovery.v2\0"`); `RecoveryKey` is either kind, a
+  hybrid key takes only v2 and an Ed25519 key takes v1 or v2 by its Ed25519
+  half ([Hybrid recovery keys](https://calimero-network.github.io/core/protocol/organizations/#hybrid-recovery-keys)).
+  Vector: `tests/fixtures/org-recovery-v2.json`
+  (`the_v2_wire_bytes_are_pinned_for_the_clients`, `UPDATE_RECOVERY_V2_VECTOR=1`
+  rewrites it); every SDK repeats it.
 
 Tests: `cargo test -p calimero-identity`.

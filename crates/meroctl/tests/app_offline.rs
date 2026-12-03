@@ -278,6 +278,8 @@ fn a_key_signs_and_inspect_verifies_what_pack_wrote() {
     assert_eq!(inspected["verified"], true);
     assert_eq!(inspected["signerId"], signer);
     assert_eq!(inspected["manifest"]["package"], "p");
+    // A key signs hybrid by default, and inspect verified both halves.
+    assert_eq!(inspected["hybridSigned"], true);
 
     // A byte changed after signing is caught.
     let files = untar(&d.join("out.mpk"));
@@ -320,6 +322,10 @@ fn a_key_signs_and_inspect_verifies_what_pack_wrote() {
     let signed: Value =
         serde_json::from_slice(&std::fs::read(d.join("manifest.json")).unwrap()).unwrap();
     assert_eq!(signed["signerId"], signer);
+    assert_eq!(
+        signed["signature"]["hybrid"]["algorithm"],
+        "ed25519+ml-dsa-65"
+    );
 }
 
 fn ok_raw(out: &Output) -> Vec<u8> {

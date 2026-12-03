@@ -483,6 +483,20 @@ class Client:
         `nonce`, as `start_recovery` sends it."""
         return _SealedClient.sign_recovery(seed, org, account, nonce)
 
+    @staticmethod
+    def recovery_hybrid_public_key(seed: str) -> str:
+        """The hybrid public key (`ed25519+ml-dsa-65`, base64url) of a recovery
+        seed. Stored instead of `recovery_public_key(seed)`, the organization
+        takes only hybrid (v2) signatures; it needs a cluster on 1.0.0-rc.41
+        (else `CloudError` 409 `FEATURE_NOT_ACTIVE`)."""
+        return _SealedClient.recovery_hybrid_public_key(seed)
+
+    @staticmethod
+    def sign_recovery_v2(seed: str, org: str, account: str, nonce: str) -> str:
+        """The seed's hybrid (v2) signature (base64url) handing `org` to
+        `account` under `nonce`, as `start_recovery` sends it first."""
+        return _SealedClient.sign_recovery_v2(seed, org, account, nonce)
+
     # ------------------------------------------------------------ passkey ceremonies
 
     def _signed_in(self, answer: Any) -> Dict[str, Any]:
@@ -591,6 +605,18 @@ class Client:
         _SealedClient.recovery_public_key(seed)  # a seed, before anything is sent
         account = _field(self._op("me"), "accountId")
         nonce = base64.urlsafe_b64encode(os.urandom(16)).rstrip(b"=").decode()
+        # Hybrid (v2) first, which an organization with either kind of key
+        # takes; Ed25519 (v1) when the cluster does not take v2 yet.
+        signature = _SealedClient.sign_recovery_v2(seed, org, account, nonce)
+        try:
+            return self._op(
+                "recovery_start",
+                org,
+                body={"nonce": nonce, "signature": signature},
+            )
+        except CloudError as error:
+            if error.args[2:3] != ("FEATURE_NOT_ACTIVE",):
+                raise
         signature = _SealedClient.sign_recovery(seed, org, account, nonce)
         return self._op(
             "recovery_start",

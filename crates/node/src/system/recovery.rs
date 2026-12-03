@@ -294,6 +294,13 @@ fn authorize_recovery_start(
         .recovery
         .as_ref()
         .ok_or(NO_RECOVERY_KEY)?;
+    // A hybrid signature is a malformed one to a release before
+    // `HybridRecoveryKeys`, so an entry logged before it replays as it applied.
+    if signature.len() > calimero_identity::recovery::MAX_RECOVERY_SIGNATURE_CHARS
+        && !state.cluster_brings(cluster_version::Feature::HybridRecoveryKeys)
+    {
+        return Err("the recovery is not signed with the organization's recovery key".into());
+    }
     let used = crate::proof::verify_recovery(&key.public_key, org, account, nonce, signature)?;
     if state.used_proofs.contains(&used) {
         return Err(RECOVERY_SIGNATURE_USED);
@@ -585,7 +592,9 @@ fn set_recovery_key(
 ) -> Result<Value, Rejection> {
     let keeps_key =
         public_key.is_none() && !state.may_remove_recovery(org, deployment_needs_recovery);
-    let recovery = public_key.map(|key| recovery_key_of(key, at)).transpose()?;
+    let recovery = public_key
+        .map(|key| recovery_key_of(state, key, at))
+        .transpose()?;
     let organization = state.orgs.get_mut(org).ok_or(NO_SUCH_ORG)?;
     if organization.role(actor) != Some(OrgRole::Owner) {
         return Err(OWNER_ONLY_RECOVERY.into());

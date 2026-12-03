@@ -1,6 +1,6 @@
 # calimero-bundle - `.mpk` Manifest Types & Signature Canonicalization
 
-The `BundleManifest` schema and the RFC 8785 (JCS) canonicalization / Ed25519 signing and verification logic shared by every producer and consumer of a Calimero app bundle.
+The `BundleManifest` schema and the RFC 8785 (JCS) canonicalization / Ed25519 and hybrid (`ed25519+ml-dsa-65`) signing and verification logic shared by every producer and consumer of a Calimero app bundle.
 
 ## Package Identity
 
@@ -59,6 +59,8 @@ This crate is the single source of truth for the bundle schema: `meroctl-sign` r
 
 Signing is two SHA-256 hashes over the same canonical bytes (the signing payload one is domain-tagged with `MANIFEST_SIGNING_DOMAIN`, so a signature over the bare hash is refused and a bundle's hash does not depend on the tag): `canonicalize_manifest` clones the manifest, drops `signature` and any `_`-prefixed field (the transient-field convention: `_binary`, `_overwrite`, and any future underscore-prefixed key), then RFC 8785-canonicalizes what's left. `compute_bundle_hash`/`compute_signing_payload` differ only by that tag. `sign_manifest_json` signs that hash with Ed25519 and writes both `signerId` (always overwritten to match the signing key) and `signature` back into the `Value`; `verify_manifest_signature` reverses this and additionally checks the manifest's declared `signerId` matches the one the public key derives to, so a manifest can't claim a different signer than the key that actually signed it.
 
+`sign_manifest_json` also writes `signature.hybrid` (`BundleHybridSignature`, `ed25519+ml-dsa-65`, made from the same seed by `src/hybrid.rs`) over `compute_hybrid_signing_payload` (domain `MANIFEST_HYBRID_SIGNING_DOMAIN`, `calimero.bundle.manifest.v2\0`); `sign_manifest_json_ed25519` writes the older shape. `verify_manifest_signature` checks `hybrid` when present (its Ed25519 half must be `publicKey`, both halves must verify) and returns the key as `ManifestVerification::hybrid_key` (`VerifiedBundle::hybrid_key`), which the node pins ([Hybrid publisher signatures](https://calimero-network.github.io/core/protocol/applications/#hybrid-publisher-signatures)). The crate is published, so `src/hybrid.rs` is its own copy of `calimero_identity::hybrid`, held to the shared vector `crates/identity/tests/fixtures/hybrid-signature-v1.json`; the manifest vector is `tests/fixtures/hybrid-manifest-v1.json` (`UPDATE_HYBRID_MANIFEST=1`), which mero-js and the registry repeat.
+
 ## Key Files
 
 | Path | What's there |
@@ -67,7 +69,8 @@ Signing is two SHA-256 hashes over the same canonical bytes (the signing payload
 | `src/archive.rs` | Reading an `.mpk`: `VerifiedBundle`, `extract_bundle_manifest`, path checks; tests in `src/archive/` (compute, pipelines, recipes, sparse entries) |
 | `src/html.rs` | `check_frontend_html` (feature `html`) |
 | `src/frontend.rs` | `BundleFrontend`, `FrontendError` and the shared frontend rules |
-| `src/signature.rs` | Canonicalization, hashing, Ed25519 sign/verify, `did:key` derivation, and their tests |
+| `src/signature.rs` | Canonicalization, hashing, Ed25519 and hybrid sign/verify, `did:key` derivation, and their tests |
+| `src/hybrid.rs` | The `ed25519+ml-dsa-65` primitive (`HybridSigner`, `verify_hybrid`, `hybrid_public_key`) |
 | `src/secrets.rs` | `BundleSecret` (credential bindings), their checks, limits and words |
 | `src/update.rs` | The update classifier (green/red over a unit's egress, signer, state versions) and its tests |
 

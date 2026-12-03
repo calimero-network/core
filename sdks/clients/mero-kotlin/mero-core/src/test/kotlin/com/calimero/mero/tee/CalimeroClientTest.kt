@@ -54,6 +54,7 @@ import com.calimero.mero.consentReturn
 import com.calimero.mero.consentReturnTo
 import com.calimero.mero.crypto.Ed25519
 import com.calimero.mero.crypto.Hex
+import com.calimero.mero.crypto.HybridSignature
 import com.calimero.mero.crypto.SeedSigner
 import com.calimero.mero.crypto.base64
 import com.calimero.mero.crypto.concat
@@ -64,6 +65,7 @@ import com.calimero.mero.newRecoverySeed
 import com.calimero.mero.orderNodes
 import com.calimero.mero.pageDeployment
 import com.calimero.mero.parseRecoverySeed
+import com.calimero.mero.recoveryHybridPublicKey
 import com.calimero.mero.recoveryPublicKey
 import com.calimero.mero.recoverySeedText
 import com.calimero.mero.testkit.RecordingOrgConsent
@@ -1535,10 +1537,10 @@ class CalimeroClientTest {
             val start = sent(cluster, 2)
             val nonce = start["nonce"]!!.jsonPrimitive.content
             assertTrue(
-                Ed25519.verify(
-                    fromB64url(recoveryPublicKey(seed)),
+                HybridSignature.verify(
+                    fromB64url(recoveryHybridPublicKey(seed)),
+                    "calimero.org-recovery.v2\u0000o1\u0000acc-2\u0000$nonce".encodeToByteArray(),
                     fromB64url(start["signature"]!!.jsonPrimitive.content),
-                    "calimero.org-recovery.v1\u0000o1\u0000acc-2\u0000$nonce".encodeToByteArray(),
                 ),
             )
             assertEquals(
@@ -1557,6 +1559,40 @@ class CalimeroClientTest {
             val me = client.auth.me()
             assertEquals("com.x", me.app)
             assertEquals("https://x.example", me.origin)
+        }
+
+    @Test
+    fun `signs a recovery v1 when the cluster does not take a hybrid signature yet`() =
+        runBlocking {
+            val seed = ByteArray(32) { it.toByte() }
+            val cluster =
+                Cluster({ head, body ->
+                    when (path(head)) {
+                        "/auth/me" -> json(200, """{"accountId":"acc-2","name":"b","passkeys":[],"orgs":[],"via":"session","passkeyId":null,"approvedReleases":[],"outboundApprovals":{},"recoveryCode":false,"recoveryPending":null}""")
+                        else ->
+                            if (Json
+                                    .parseToJsonElement(body)
+                                    .jsonObject["signature"]!!
+                                    .jsonPrimitive.content.length > 88
+                            ) {
+                                refused(409, "FEATURE_NOT_ACTIVE", """{"feature":"hybridRecoveryKeys","needs":"1.0.0-rc.41","active":"1.0.0-rc.40"}""")
+                            } else {
+                                json(200, """{"startedAt":10,"readyAt":20}""")
+                            }
+                    }
+                })
+            assertEquals(20L, cluster.client().startRecovery("o1", seed).readyAt)
+            val (first, second) = sent(cluster, 1) to sent(cluster, 2)
+            assertTrue(first["signature"]!!.jsonPrimitive.content.length > 88)
+            val nonce = second["nonce"]!!.jsonPrimitive.content
+            assertEquals(first["nonce"]!!.jsonPrimitive.content, nonce)
+            assertTrue(
+                Ed25519.verify(
+                    fromB64url(recoveryPublicKey(seed)),
+                    fromB64url(second["signature"]!!.jsonPrimitive.content),
+                    "calimero.org-recovery.v1\u0000o1\u0000acc-2\u0000$nonce".encodeToByteArray(),
+                ),
+            )
         }
 
     @Test

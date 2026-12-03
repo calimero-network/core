@@ -421,7 +421,8 @@ async fn account_recovery_finish(
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(super) struct RecoveryKeyBody {
-    /// The new key (base64url Ed25519 public key); `null` removes it.
+    /// The new key (base64url Ed25519 public key, or from
+    /// `Feature::HybridRecoveryKeys` a hybrid one); `null` removes it.
     public_key: Option<String>,
     #[serde(default)]
     confirm: Option<ConfirmBody>,
@@ -442,12 +443,18 @@ async fn recovery_set(
         return Err(ApiError::forbidden(crate::system::OWNER_ONLY_RECOVERY));
     }
     if let Some(k) = &body.public_key {
-        let _key = calimero_identity::recovery::parse_public(k).map_err(|_| {
+        let key = calimero_identity::recovery::parse_public(k).map_err(|_| {
             ApiError::bad_request(
                 "BAD_RECOVERY_KEY",
-                "a recovery key is a base64url Ed25519 public key",
+                "a recovery key is a base64url Ed25519 public key (32 bytes) or hybrid \
+                 ed25519+ml-dsa-65 public key (1984 bytes)",
             )
         })?;
+        // Before the passkey: a hybrid key waits for every node to take it.
+        if key.is_hybrid() {
+            node.require_features(&[Feature::HybridRecoveryKeys])
+                .await?;
+        }
     }
     // Only a removal is judged by the rule; a rotation asks no node anything.
     let needs_recovery =
@@ -488,6 +495,10 @@ async fn recovery_start(
     Json(body): Json<RecoveryStartBody>,
 ) -> ApiResult {
     let account = holder(&node, &headers).await?.account()?;
+    if body.signature.len() > calimero_identity::recovery::MAX_RECOVERY_SIGNATURE_CHARS {
+        node.require_features(&[Feature::HybridRecoveryKeys])
+            .await?;
+    }
     crate::node::require_caught_up(node.sys_fresh().await)?;
     let key = node.sys(|s| {
         s.orgs

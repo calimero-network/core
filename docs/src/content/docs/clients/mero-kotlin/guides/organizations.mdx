@@ -38,6 +38,11 @@ fresh.orgs.recoveryFinish(org = org, passkey = newPasskey)             // this a
 Before `readyAt`, `recoveryFinish` throws `RecoveryNotReady`. Rotating the key (`recoverySet`)
 cancels a recovery under way, and the old seed is refused from then on.
 
+The same seed also makes a hybrid key, `ed25519+ml-dsa-65` (`recoveryHybridPublicKey(seed)`, from
+core 1.0.0-rc.41): set it instead of `recoveryPublicKey(seed)` and the organization takes only hybrid
+(v2) signatures ([Hybrid recovery keys](/protocol/organizations/#hybrid-recovery-keys)). `startRecovery` signs v2 (`signRecoveryV2`), which an organization with either
+key takes, and signs v1 on `FeatureNotActive`.
+
 ## Invites
 
 ```kotlin

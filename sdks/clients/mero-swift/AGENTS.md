@@ -29,7 +29,10 @@ module or product: that breaks every app that imports it.
 
 ## Layout
 
-- `Sources/MeroKit/`: the client, sealed channel, TEE trust, passkeys and app layer.
+- `Sources/MeroKit/`: the client, sealed channel, TEE trust, passkeys and app layer. `Cloud/RecoverySeed.swift`
+  also makes the hybrid recovery key and v2 signatures with CryptoKit's `MLDSA65`, gated as
+  `HybridSignature.available` (iOS 26 / macOS 26); its vector `Tests/MeroKitTests/Fixtures/recovery/org-recovery-v2.json`
+  is a copy of core's `crates/identity/tests/fixtures/org-recovery-v2.json`.
 - `Sources/MeroAPI/Generated/` and `Sources/MeroKit/Api/Generated/`: **generated, do not edit** (below).
 - `Sources/MeroKitUI/`: SwiftUI session, platform passkeys, consent page.
 - `Sources/MeroKitTestSupport/`: fakes (`FakeCloudNode`, `FakeCloud`, `MockURLProtocol`, ...).

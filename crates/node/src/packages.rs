@@ -108,6 +108,10 @@ pub struct Service {
     pub compute: Option<Vec<u8>>,
 }
 
+/// The refusal when a signer pinned to a hybrid key ships a release without a hybrid
+/// signature under it.
+pub const HYBRID_SIGNATURE_REQUIRED: &str = "HYBRID_SIGNATURE_REQUIRED";
+
 /// The refusal when a compute-only package's component declares no compute method.
 pub const NO_COMPUTE_METHODS: &str = "NO_COMPUTE_METHODS";
 
@@ -405,6 +409,42 @@ impl Node {
         self.record_release(verified, Some(mpk)).await
     }
 
+    /// Refused `403 HYBRID_SIGNATURE_REQUIRED` when `signer` is pinned to a hybrid key
+    /// ([`SystemState::publisher_hybrid_key`]) and this new release carries no hybrid
+    /// signature under it: a release signed with Ed25519 alone after the publisher signed
+    /// hybrid is a downgrade. The release recorded already (the same version with the same
+    /// `.mpk`) is not judged again; `InstallPackage` asks again at apply
+    /// ([Hybrid publisher signatures](https://calimero-network.github.io/core/protocol/applications/#hybrid-publisher-signatures)).
+    fn refuse_hybrid_downgrade(
+        &self,
+        package: &str,
+        version: &str,
+        mpk_hash: &str,
+        signer: &str,
+        hybrid_key: Option<&str>,
+    ) -> Result<(), ApiError> {
+        let refused = self.sys(|s| {
+            let recorded = (s.packages.get(package))
+                .and_then(|p| p.versions.get(version))
+                .is_some_and(|v| v.mpk == mpk_hash);
+            !recorded
+                && s.publisher_hybrid_key(signer)
+                    .is_some_and(|pinned| hybrid_key != Some(pinned))
+        });
+        if refused {
+            return Err(ApiError::new(
+                403,
+                HYBRID_SIGNATURE_REQUIRED,
+                &format!(
+                    "{signer} signs its releases with a hybrid key here; {package}@{version} \
+                     carries no hybrid signature under it (sign it with `meroctl app sign` of \
+                     1.0.0-rc.41 or later)"
+                ),
+            ));
+        }
+        Ok(())
+    }
+
     /// Everything about a release that can be checked before the log records
     /// it, including the signer pin `apply` checks again; installed `visibility` for `org`.
     async fn verify_release(
@@ -441,6 +481,18 @@ impl Node {
                 )));
             }
         }
+        // The dev key's seed is public, so its hybrid key pins nothing.
+        let hybrid_key = bundle
+            .hybrid_key()
+            .filter(|_| signer_id != calimero_bundle::DEV_SIGNER_ID)
+            .map(str::to_owned);
+        self.refuse_hybrid_downgrade(
+            &package,
+            &manifest.app_version,
+            &mpk_hash,
+            &signer_id,
+            hybrid_key.as_deref(),
+        )?;
         manifest
             .check_secrets()
             .map_err(|e| ApiError::bad_request(e.code(), &e.to_string()))?;
@@ -672,6 +724,7 @@ impl Node {
                 guests: Some(manifest.guests.unwrap_or_default()),
                 visibility: Some(visibility),
                 orgs,
+                hybrid_key,
             },
             wasm: wasm_by_hash,
         })
@@ -722,6 +775,16 @@ impl Node {
         {
             v.release.visibility = None;
             v.release.orgs.clear();
+        }
+        // And its hybrid key: an older node drops it, so the release installs without
+        // pinning its signer; a later install of it fills the key in.
+        if v.release.hybrid_key.is_some()
+            && self
+                .require_features(&[crate::system::cluster_version::Feature::HybridPublisherKeys])
+                .await
+                .is_err()
+        {
+            v.release.hybrid_key = None;
         }
         self.refuse_stalled_install(&v.release.installed_by, &v.signer_id)?;
         // An older node drops `components` and would apply the release as an app's, and drops

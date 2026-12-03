@@ -7,11 +7,19 @@
  * A publisher key is an Ed25519 seed. Its backup ({@link exportPublisherKey})
  * is the JSON `mero-sign` reads as a key file: `{ private_key, public_key,
  * signer_id }`, the seed and public key base64url, the signer id a `did:key`.
+ *
+ * Signed from its seed, a manifest also carries `signature.hybrid`, the hybrid
+ * signature `ed25519+ml-dsa-65` the same seed makes, over the payload with the
+ * domain `calimero.bundle.manifest.v2\0`
+ * ([Hybrid publisher signatures](https://calimero-network.github.io/core/protocol/applications/#hybrid-publisher-signatures)).
+ * A {@link WebCryptoPublisherKey} has no seed and signs Ed25519 alone, which a
+ * node refuses from a publisher it has pinned to a hybrid key.
  */
 
 import { sha256 } from '@noble/hashes/sha2.js';
 
 import { privateKey, buf, recoveryPublicKey } from '../client/recovery-key.js';
+import { HYBRID_PUBLIC_KEY_BYTES, HYBRID_SCHEME, HYBRID_SIGNATURE_BYTES, hybridSigner, verifyHybrid } from '../crypto/hybrid-signer.js';
 import { b64url, fromB64url } from '../runtime/passkey.js';
 
 export const MAX_MANIFEST_BYTES = 1024 * 1024;
@@ -22,6 +30,7 @@ export const MAX_MPK_BYTES = ((64 * 1024 * 1024 - 1024 * 1024) / 4) * 3; // what
 const DEV_SIGNER_ID = 'did:key:z6MknF3p5L5FDHJQ7FREUapuX4Wmp4MtF6WrHYaXS2B3eZQd'; // mero-sign --dev's public key
 
 const MANIFEST_SIGNING_DOMAIN = new TextEncoder().encode('calimero.bundle.manifest.v1\0');
+const MANIFEST_HYBRID_SIGNING_DOMAIN = new TextEncoder().encode('calimero.bundle.manifest.v2\0');
 const MIN_RUNTIME_VERSION = '0.1.0';
 const ED25519_PUB_MULTICODEC = [0xed, 0x01];
 const BASE58 = '123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz';
@@ -193,8 +202,39 @@ export async function signingPayload(manifest: { [key: string]: Json }): Promise
   return sha256(concat(MANIFEST_SIGNING_DOMAIN, canonicalizeManifest(manifest)));
 }
 
+/** What the hybrid signature signs: `sha256("calimero.bundle.manifest.v2\0" || canonical bytes)`, as core's `compute_hybrid_signing_payload`. */
+export async function hybridSigningPayload(manifest: { [key: string]: Json }): Promise<Uint8Array> {
+  return sha256(concat(MANIFEST_HYBRID_SIGNING_DOMAIN, canonicalizeManifest(manifest)));
+}
+
+// Exactly `bytes` long in unpadded base64url, or undefined.
+function decodeExact(value: unknown, bytes: number): Uint8Array | undefined {
+  if (typeof value !== 'string' || value.length !== Math.ceil((bytes * 4) / 3) || !/^[A-Za-z0-9_-]*$/.test(value)) return undefined;
+  const out = fromB64url(value);
+  return out.length === bytes && b64url(out) === value ? out : undefined;
+}
+
 /**
- * Checks a manifest's signature and that its `signerId` is the signing key's; returns the signer id.
+ * Checks a manifest's `signature.hybrid`, when there is one: its algorithm, a key whose Ed25519 half is
+ * `ed25519Key`, and both halves over the hybrid payload. Returns the hybrid key (base64url), or undefined.
+ */
+async function verifyHybridPart(manifest: { [key: string]: Json }, ed25519Key: Uint8Array): Promise<string | undefined> {
+  const hybrid = (manifest.signature as { hybrid?: { algorithm?: unknown; publicKey?: unknown; signature?: unknown } }).hybrid;
+  if (hybrid === undefined) return undefined;
+  if (hybrid === null || typeof hybrid !== 'object') throw new Error('malformed hybrid signature field');
+  if (hybrid.algorithm !== HYBRID_SCHEME) throw new Error(`unsupported hybrid signature algorithm: '${String(hybrid.algorithm)}'`);
+  const publicKey = decodeExact(hybrid.publicKey, HYBRID_PUBLIC_KEY_BYTES);
+  const signature = decodeExact(hybrid.signature, HYBRID_SIGNATURE_BYTES);
+  if (!publicKey || !signature) throw new Error('malformed hybrid signature field');
+  if (hex(publicKey.subarray(0, 32)) !== hex(ed25519Key)) throw new Error("the hybrid key's Ed25519 half is not the signature's public key");
+  if (!(await verifyHybrid(publicKey, await hybridSigningPayload(manifest), signature))) {
+    throw new Error('hybrid signature verification failed');
+  }
+  return hybrid.publicKey as string;
+}
+
+/**
+ * Checks a manifest's signature, and its hybrid signature when it carries one, and that its `signerId` is the signing key's; returns the signer id.
  * Not core's `verify_strict`, and it does not look at artifact digests: use {@link checkPackage} for those.
  */
 export async function verifyManifestSignature(manifest: { [key: string]: Json }): Promise<string> {
@@ -208,6 +248,7 @@ export async function verifyManifestSignature(manifest: { [key: string]: Json })
   const key = await crypto.subtle.importKey('raw', buf(publicKey), { name: 'Ed25519' }, false, ['verify']);
   const ok = await crypto.subtle.verify('Ed25519', key, buf(signature), buf(await signingPayload(manifest)));
   if (!ok) throw new Error('Ed25519 signature verification failed');
+  await verifyHybridPart(manifest, publicKey);
   const derived = signerIdOf({ publicKey });
   if (manifest.signerId !== derived) {
     throw new Error(`signerId mismatch: manifest declares '${manifest.signerId}' but signature public key derives to '${derived}'`);
@@ -354,7 +395,16 @@ export async function packComputePackage(input: ComputePackageInput, key: PackKe
   const { signing, publicKey: pub } = await signerOf(key, seed, publicKey);
   const manifest: { [key: string]: Json } = { ...job.manifest, signerId: signerIdOf({ publicKey: pub }) };
   const signature = await crypto.subtle.sign('Ed25519', signing, buf(await signingPayload(manifest)));
-  manifest.signature = { algorithm: 'ed25519', publicKey: b64url(pub), signature: b64url(new Uint8Array(signature)) };
+  const signed: { [key: string]: Json } = { algorithm: 'ed25519', publicKey: b64url(pub), signature: b64url(new Uint8Array(signature)) };
+  manifest.signature = signed;
+  if (seed) {
+    const hybrid = await hybridSigner(seed);
+    signed.hybrid = {
+      algorithm: HYBRID_SCHEME,
+      publicKey: b64url(hybrid.publicKey),
+      signature: b64url(await hybrid.sign(await hybridSigningPayload(manifest))),
+    };
+  }
 
   // The archived manifest is the canonical form of the signed document, never a second serialization.
   const manifestBytes = utf8(jcs(manifest));
