@@ -75,7 +75,8 @@ mero-kotlin, mero-swift) default to `Prefer`.
   info `calimero.recovery-backup.v2`, aad `calimero.recovery-backup.key.v2`.
   `enc` is the 1120-byte X-Wing ciphertext. Header fields are format 1's plus
   `kem: "x-wing"`. A file sealed to an X25519 key stays format 1.
-- Readers open format 1 and 2.
+- Readers open format 1 and 2 (and, since the hybrid receipt key, format 3:
+  format 2 signed by both halves, section 4).
 - `kem_id` 0x647a is X-Wing's in the draft's "Use in HPKE" section and IANA's
   HPKE KEM registry; HPKE takes X-Wing's own 32-byte secret as the KEM's
   shared secret (no DHKEM extract-and-expand). The `hpke` crate (0.13) has no
@@ -120,7 +121,7 @@ TLS uses rustls' aws-lc-rs provider, offering `X25519MLKEM768` first.
 | --- | --- | --- |
 | Session tokens | node receipt key | **Done** (feature `hybridSignatures`, 1.0.0-rc.41): token `v3.<claims>.<hybrid sig>`, label `calimero.session.v3\0`, issued once the cluster brings the feature, v2 and v3 both verified; the receipt key's ML-DSA half is bound in its attestation (`receipt-key.v4`, asked with `hybrid=true`); verified tokens are cached by hash until expiry (`MAX_VERIFIED_SESSIONS`) so a request pays one lookup, not a verification ([Hybrid session tokens](https://calimero-network.github.io/core/protocol/identities/#hybrid-session-tokens)) |
 | Receipts | node receipt key | **Done**: hybrid signature (`hybridSignature`) beside the Ed25519 one on call and view receipts, pipeline receipts and account proofs, added when the request asks with `x-calimero-signatures: ed25519+ml-dsa-65` (their readers before it refuse unknown fields); calimero-client, mero-js, mero-kotlin and mero-swift ask, and require hybrid from a replica whose attestation named a hybrid key |
-| Recovery headers | node receipt key | Not yet: the header refuses unknown fields and readers require its exact length, so it needs `.rbak` format 3 (format 2's layout with the ML-DSA half after the Ed25519 signature and the hybrid key in the header), with format 1 and 2 still read |
+| Recovery headers | node receipt key | **Done**: `.rbak` format 3 (magic and label `calimero.recovery-backup.v3`), format 2's layout with the ML-DSA half after the Ed25519 signature (3373 bytes in all) and the hybrid key in the header (`signingKeyHybrid`); written to an X-Wing key once the cluster brings `hybridSignatures`, its attestation the `hybrid=true` one (`receipt-key.v4`); calimero-client, meroctl, mero-js and mero-py read formats 1, 2 and 3, and check the format-3 vector `recovery-v3.json` ([Recovery files](https://calimero-network.github.io/core/protocol/storage/#recovery-files)) |
 | Cluster identity | `HMAC-SHA256(K_c, "calimero.cluster-identity.v1")` is `S` | **Done**: the leader sends the hybrid signature on assignments and bundles beside the Ed25519 one (`x-cluster-hybrid-signature`); a job node started with the 3968-hex hybrid `--cluster-identity` requires both; `GET /ops/cluster` names `identityHybrid` once the cluster brings `hybridSignatures`; `purpose=orchestrator&hybrid=true` quotes bind the hybrid key (`orchestrator.v2`) ([The hybrid cluster identity](https://calimero-network.github.io/core/protocol/compute-actions/#the-hybrid-cluster-identity)) |
 | Bundles (`.mpk`) | publisher seed `S` | manifest gains a hybrid signature beside the Ed25519 one; signer id stays the Ed25519 `did:key`; core, meroctl, mero-js and app-registry verify both when present, and a publisher's hybrid key pins hybrid for its later releases |
 | Org recovery key | owner's seed `S` (unchanged 64 hex) | public half 1984 bytes; recovery signatures hybrid, label `calimero.org-recovery.v2\0`; registering a hybrid key is a `Feature` |

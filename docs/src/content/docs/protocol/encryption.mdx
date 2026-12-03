@@ -320,7 +320,8 @@ the app's organization or owner account).
 - Each file's body is sealed under a fresh data key
   (64 KiB AES-256-GCM chunks), and the data key is sealed to the holder's key
   with HPKE (RFC 9180, base mode, HKDF-SHA256, AES-256-GCM): to an X-Wing key
-  with KEM X-Wing (format 2), so a file recorded today stays closed to whoever
+  with KEM X-Wing (format 2, or format 3 signed by the receipt key's hybrid
+  form once the cluster signs hybrid), so a file recorded today stays closed to whoever
   later breaks X25519 while ML-KEM holds ("harvest now, decrypt later"); to an
   X25519 key with DHKEM(X25519, HKDF-SHA256) (format 1, unchanged). The node's
   receipt key signs the header, which carries its

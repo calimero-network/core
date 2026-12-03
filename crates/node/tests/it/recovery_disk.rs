@@ -335,7 +335,7 @@ async fn an_accounts_apps_come_back_with_its_own_key_on_a_new_cluster() {
         .unwrap();
     let file_id = uploaded["id"].as_str().unwrap().to_owned();
 
-    // An X-Wing key: its files are format 2.
+    // An X-Wing key on a cluster that signs hybrid: its files are format 3.
     let (secret, public) = disk::new_keypair(KeyKind::XWing);
     let set = alice
         .orgs()
@@ -389,10 +389,27 @@ async fn an_accounts_apps_come_back_with_its_own_key_on_a_new_cluster() {
     let slice_file = at.join(newest(&at, "holder."));
     assert!(std::fs::read(&slice_file)
         .unwrap()
-        .starts_with(disk::MAGIC_V2));
-    let slice_header = disk::read(&slice_file).unwrap().header;
-    assert_eq!(slice_header.format, disk::FORMAT_X_WING);
-    assert_eq!(slice_header.kem.as_deref(), Some(disk::KEM_X_WING));
+        .starts_with(disk::MAGIC_V3));
+    let slice = disk::read(&slice_file).unwrap();
+    assert_eq!(slice.header.format, disk::FORMAT_HYBRID);
+    assert_eq!(slice.header.kem.as_deref(), Some(disk::KEM_X_WING));
+    assert_eq!(
+        slice.signature.len(),
+        disk::signature_bytes(disk::FORMAT_HYBRID)
+    );
+    // The file's attestation binds the hybrid key both halves signed with.
+    let mock = Policy {
+        allow_mock: true,
+        ..Policy::default()
+    };
+    calimero_client::recovery::verify_attestation(&slice.header, &mock)
+        .await
+        .unwrap();
+    let mut other = slice.header.clone();
+    other.attestation["receiptKeyHybrid"] = Value::Null;
+    assert!(calimero_client::recovery::verify_attestation(&other, &mock)
+        .await
+        .is_err());
     let code: Vec<Value> = disk::files_of(&at, "code-")
         .unwrap()
         .iter()

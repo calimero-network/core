@@ -6,11 +6,15 @@
 //! opening the file's data key with HPKE (RFC 9180, base mode, HKDF-SHA256,
 //! AES-256-GCM). Format 1 seals to an X25519 key (DHKEM(X25519, HKDF-SHA256)),
 //! format 2 to an X-Wing key (X25519 + ML-KEM-768, `kem_id` 0x647a); the
-//! format is the recipient's, and both are read
+//! format is the recipient's. Format 3 seals as format 2 and is signed by the
+//! receipt key's hybrid `ed25519+ml-dsa-65` form, named in the header
+//! (`signingKeyHybrid`) and bound by its attestation (`receipt-key.v4`); a
+//! node writes it once the cluster signs hybrid. All three are read
 //! ([Recovery files](https://calimero-network.github.io/core/protocol/storage/#recovery-files)).
 //!
 //! mero-js and calimero-client-py hold the same check; change all or none.
 
+use calimero_identity::hybrid::{self, HybridPublicKey};
 use eyre::Result as EyreResult;
 use hpke::aead::AesGcm256;
 use hpke::kdf::HkdfSha256;
@@ -62,28 +66,36 @@ impl BackupHolder {
 pub const MAGIC: &[u8] = b"calimero.recovery-backup.v1\n";
 /// The first line of a format-2 recovery file (sealed to an X-Wing key).
 pub const MAGIC_V2: &[u8] = b"calimero.recovery-backup.v2\n";
-/// The newest format this release reads (and writes, to an X-Wing key).
+/// The first line of a format-3 recovery file (sealed as format 2, signed
+/// by the hybrid receipt key).
+pub const MAGIC_V3: &[u8] = b"calimero.recovery-backup.v3\n";
+/// The newest format this release reads (and writes, to an X-Wing key once
+/// the cluster signs hybrid; format 2 before).
 /// Spec: [Recovery files](https://calimero-network.github.io/core/protocol/storage/#recovery-files).
-pub const FORMAT: u32 = 2;
+pub const FORMAT: u32 = 3;
 /// The format of a file sealed to an X25519 key.
 pub const FORMAT_X25519: u32 = 1;
 /// The format of a file sealed to an X-Wing key.
 pub const FORMAT_X_WING: u32 = 2;
+/// Format 3: sealed as [`FORMAT_X_WING`], signed by the hybrid receipt key.
+pub const FORMAT_HYBRID: u32 = 3;
 /// What a recovery file's name ends with.
 pub const SUFFIX: &str = ".rbak";
 /// What the node's signature covers before the header bytes, in format 1.
 pub const SIGNING_LABEL: &[u8] = b"calimero.recovery-backup.v1\0";
 /// What the node's signature covers before the header bytes, in format 2.
 pub const SIGNING_LABEL_V2: &[u8] = b"calimero.recovery-backup.v2\0";
+/// What the node's signatures cover before the header bytes, in format 3.
+pub const SIGNING_LABEL_V3: &[u8] = b"calimero.recovery-backup.v3\0";
 /// HPKE's `info` for the data key, in format 1.
 pub const HPKE_INFO: &[u8] = b"calimero.recovery-backup.v1";
 /// HPKE's associated data for the data key, in format 1.
 pub const HPKE_AAD: &[u8] = b"calimero.recovery-backup.key.v1";
-/// HPKE's `info` for the data key, in format 2.
+/// HPKE's `info` for the data key, in formats 2 and 3.
 pub const HPKE_INFO_V2: &[u8] = b"calimero.recovery-backup.v2";
-/// HPKE's associated data for the data key, in format 2.
+/// HPKE's associated data for the data key, in formats 2 and 3.
 pub const HPKE_AAD_V2: &[u8] = b"calimero.recovery-backup.key.v2";
-/// A format-2 header's `kem`.
+/// A format-2 or format-3 header's `kem`.
 pub const KEM_X_WING: &str = "x-wing";
 /// X-Wing's HPKE `kem_id` (draft-connolly-cfrg-xwing-kem, "Use in HPKE").
 pub const X_WING_KEM_ID: u16 = 0x647a;
@@ -169,7 +181,13 @@ pub struct Header {
     pub body_sha256: String,
     /// The node's receipt key (Ed25519, hex), which signs the header.
     pub signing_key: String,
-    /// That key's attestation (`GET /attestation?purpose=receipts`).
+    /// In format 3, the receipt key's hybrid form (`ed25519 (32) || ml-dsa-65
+    /// (1952)`, hex), whose Ed25519 half is `signing_key`: both halves sign
+    /// the header. Absent before format 3.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub signing_key_hybrid: Option<String>,
+    /// That key's attestation (`GET /attestation?purpose=receipts`; in format
+    /// 3 with `hybrid=true`, binding `signing_key_hybrid`).
     pub attestation: Value,
 }
 
@@ -367,12 +385,12 @@ fn seal_key_x_wing(
 }
 
 /// Open a file's data key with the holder's private key (the X25519 key in
-/// format 1, the 32-byte X-Wing seed in format 2): what the holder's own
+/// format 1, the 32-byte X-Wing seed in formats 2 and 3): what the holder's own
 /// device does, never a node.
 pub fn open_key(header: &Header, secret: &[u8; 32]) -> EyreResult<Zeroizing<[u8; 32]>> {
     let plain = match (header.format, header.kem.as_deref()) {
         (FORMAT_X25519, None) => open_key_x25519(header, secret)?,
-        (FORMAT_X_WING, Some(KEM_X_WING)) => open_key_x_wing(header, secret)?,
+        (FORMAT_X_WING | FORMAT_HYBRID, Some(KEM_X_WING)) => open_key_x_wing(header, secret)?,
         (format, kem) => eyre::bail!(
             "recovery file format {format} with KEM {kem:?} is not one this release reads"
         ),
@@ -464,20 +482,42 @@ pub fn public_of(secret: &[u8; 32], kind: KeyKind) -> EyreResult<Recipient> {
 /// The signing label of `format`.
 #[must_use]
 pub const fn signing_label(format: u32) -> &'static [u8] {
-    if format == FORMAT_X_WING {
-        SIGNING_LABEL_V2
-    } else {
-        SIGNING_LABEL
+    match format {
+        FORMAT_HYBRID => SIGNING_LABEL_V3,
+        FORMAT_X_WING => SIGNING_LABEL_V2,
+        _ => SIGNING_LABEL,
     }
 }
 
 /// The first line of a file of `format`.
 #[must_use]
 pub const fn magic(format: u32) -> &'static [u8] {
-    if format == FORMAT_X_WING {
-        MAGIC_V2
+    match format {
+        FORMAT_HYBRID => MAGIC_V3,
+        FORMAT_X_WING => MAGIC_V2,
+        _ => MAGIC,
+    }
+}
+
+/// The format a file's first line names, if it is a recovery file's. Every
+/// format's first line is as long as format 1's.
+#[must_use]
+pub fn format_of(first_line: &[u8]) -> Option<u32> {
+    const _: () = assert!(MAGIC.len() == MAGIC_V2.len() && MAGIC.len() == MAGIC_V3.len());
+    [FORMAT_X25519, FORMAT_X_WING, FORMAT_HYBRID]
+        .into_iter()
+        .find(|f| magic(*f) == first_line)
+}
+
+/// The length of the signature after a header of `format`: Ed25519's 64
+/// bytes, or in format 3 the hybrid signature's 3373 (Ed25519's, then
+/// ML-DSA-65's).
+#[must_use]
+pub const fn signature_bytes(format: u32) -> usize {
+    if format == FORMAT_HYBRID {
+        hybrid::SIGNATURE_BYTES
     } else {
-        MAGIC
+        hybrid::ED25519_SIGNATURE_BYTES
     }
 }
 
@@ -491,9 +531,10 @@ pub fn signing_message(format: u32, header_bytes: &[u8]) -> Vec<u8> {
 }
 
 /// A header read from its bytes and checked against the signature its own
-/// key made. Whether that key belongs to attested hardware is
-/// [`verify_attestation`]'s to say.
-pub fn verify_header(header_bytes: &[u8], signature: &[u8; 64]) -> EyreResult<Header> {
+/// key made ([`signature_bytes`] of its format; in format 3 both halves of
+/// the hybrid key it names). Whether that key belongs to attested hardware
+/// is [`verify_attestation`]'s to say.
+pub fn verify_header(header_bytes: &[u8], signature: &[u8]) -> EyreResult<Header> {
     use ed25519_dalek::{Signature, Verifier, VerifyingKey};
     // The format before the rest: a newer one may hold fields this one refuses.
     let format = serde_json::from_slice::<Value>(header_bytes)?
@@ -506,7 +547,7 @@ pub fn verify_header(header_bytes: &[u8], signature: &[u8; 64]) -> EyreResult<He
     let header: Header = serde_json::from_slice(header_bytes)?;
     let kem_fits = match header.format {
         FORMAT_X25519 => header.kem.is_none(),
-        FORMAT_X_WING => header.kem.as_deref() == Some(KEM_X_WING),
+        FORMAT_X_WING | FORMAT_HYBRID => header.kem.as_deref() == Some(KEM_X_WING),
         _ => false,
     };
     if !kem_fits {
@@ -516,16 +557,55 @@ pub fn verify_header(header_bytes: &[u8], signature: &[u8; 64]) -> EyreResult<He
             header.kem
         );
     }
+    if signature.len() != signature_bytes(header.format) {
+        eyre::bail!(
+            "a format-{} signature is {} bytes, not {}",
+            header.format,
+            signature_bytes(header.format),
+            signature.len()
+        );
+    }
     let key: [u8; 32] = hex::decode(&header.signing_key)?
         .try_into()
         .map_err(|_| eyre::eyre!("the signing key is not 32 bytes"))?;
-    VerifyingKey::from_bytes(&key)?
-        .verify(
-            &signing_message(header.format, header_bytes),
-            &Signature::from_bytes(signature),
-        )
-        .map_err(|_| eyre::eyre!("the node's signature over the header does not hold"))?;
+    let message = signing_message(header.format, header_bytes);
+    let held = match (header.format, header.signing_key_hybrid.as_deref()) {
+        (FORMAT_HYBRID, Some(text)) => {
+            let hybrid_key = hybrid_signing_key(text)?;
+            if hybrid_key.ed25519() != key {
+                eyre::bail!("the hybrid signing key's Ed25519 half is not the signing key");
+            }
+            hybrid_key.verify(&message, signature).is_ok()
+        }
+        (FORMAT_HYBRID, None) => eyre::bail!("a format-3 header names no hybrid signing key"),
+        (_, Some(_)) => eyre::bail!(
+            "a format-{} header names a hybrid signing key, which only format 3 has",
+            header.format
+        ),
+        (_, None) => {
+            let signature: &[u8; 64] = signature
+                .try_into()
+                .map_err(|_| eyre::eyre!("the signature is not 64 bytes"))?;
+            VerifyingKey::from_bytes(&key)?
+                .verify(&message, &Signature::from_bytes(signature))
+                .is_ok()
+        }
+    };
+    if !held {
+        eyre::bail!("the node's signature over the header does not hold");
+    }
     Ok(header)
+}
+
+/// A format-3 header's `signingKeyHybrid`.
+fn hybrid_signing_key(text: &str) -> EyreResult<HybridPublicKey> {
+    let bytes = hex::decode(text).map_err(|_| eyre::eyre!("the hybrid signing key is not hex"))?;
+    HybridPublicKey::from_bytes(&bytes).map_err(|_| {
+        eyre::eyre!(
+            "the hybrid signing key is not {} bytes",
+            hybrid::PUBLIC_KEY_BYTES
+        )
+    })
 }
 
 /// Check that the key that signed `header` is a node's receipt key, attested
@@ -542,11 +622,17 @@ pub async fn verify_attestation(
         eyre::bail!("the attestation is another node's");
     }
     let nonce = attestation_nonce(&header.cluster, header.node);
-    let (key, governance) =
-        crate::attest::verify_receipt_key(&doc, &nonce, &header.cluster, header.node, policy)
+    let keys =
+        crate::attest::verify_receipt_keys(&doc, &nonce, &header.cluster, header.node, policy)
             .await?;
-    if hex::encode(key) != header.signing_key {
+    if hex::encode(keys.ed25519) != header.signing_key {
         eyre::bail!("the attested key is not the one that signed the file");
     }
-    Ok(governance)
+    // Format 3's ML-DSA half counts only when attested hardware holds it.
+    if header.format == FORMAT_HYBRID
+        && keys.hybrid.map(|k| hex::encode(k.as_bytes())) != header.signing_key_hybrid
+    {
+        eyre::bail!("the attestation does not bind the hybrid key that signed the file");
+    }
+    Ok(keys.governance)
 }

@@ -3,12 +3,15 @@
 //!
 //! `tests/fixtures/recovery-v2.json` is a format-2 header sealed and signed
 //! from fixed inputs (the X-Wing seed, the encapsulation randomness, the data
-//! key, the node's key); `recovery-v1.json` is a format-1 header written
-//! before format 2, which must keep opening; `x-wing-draft-06.json` holds the
-//! X-Wing draft's own vectors. Each SDK keeps a copy of all three.
+//! key, the node's key); `recovery-v3.json` is the same file in format 3,
+//! signed by the node key's hybrid form; `recovery-v1.json` is a format-1
+//! header written before format 2, which must keep opening;
+//! `x-wing-draft-06.json` holds the X-Wing draft's own vectors. Each SDK keeps
+//! a copy of all four.
 //! `UPDATE_RECOVERY_VECTORS=1 cargo test -p calimero-client --lib recovery::tests`
-//! rewrites the format-2 file and every copy; without it a test fails while
-//! any copy differs from what is built here.
+//! rewrites the format-2 and format-3 files and every copy; without it a test
+//! fails while any copy differs from what is built here. ML-DSA signs hedged,
+//! so a rewritten format-3 file holds a new signature over the same header.
 
 use std::path::{Path, PathBuf};
 
@@ -132,6 +135,7 @@ fn a_format_2_vector_is_what_core_seals() {
         body_bytes: 21,
         body_sha256: "00".repeat(32),
         signing_key: hex::encode(node.verifying_key().to_bytes()),
+        signing_key_hybrid: None,
         attestation: Value::Null,
     };
     let header_bytes = serde_json::to_vec(&header).unwrap();
@@ -165,6 +169,120 @@ fn a_format_2_vector_is_what_core_seals() {
     let mut no_kem = header.clone();
     no_kem.kem = None;
     assert!(open_key(&no_kem, &SEED).is_err());
+}
+
+/// The format-3 vector: the format-2 vector's header with the node key's
+/// hybrid form beside it (`signingKeyHybrid`), signed by both halves under
+/// format 3's label. The header is every byte fixed; the signature, hedged,
+/// is the one the file holds, and must verify. mero-js and mero-py open the
+/// same file.
+#[test]
+fn a_format_3_vector_is_what_core_seals() {
+    use calimero_identity::hybrid::HybridKeyPair;
+    let public = public_of(&SEED, KeyKind::XWing).unwrap();
+    let Recipient::XWing(pk) = &public else {
+        panic!("an X-Wing key");
+    };
+    let (enc, wrapped) = seal_key_x_wing(pk, &DATA_KEY, &ESEED).unwrap();
+    let node = HybridKeyPair::from_seed(&NODE_KEY);
+    let ed25519 = SigningKey::from_bytes(&NODE_KEY).verifying_key().to_bytes();
+    assert_eq!(node.public_key().ed25519(), ed25519);
+    let header = Header {
+        format: FORMAT_HYBRID,
+        kind: Kind::App,
+        holder: BackupHolder::Org("org-1".into()),
+        cluster: "c".into(),
+        app: Some("app-1".into()),
+        org: Some("org-1".into()),
+        hash: None,
+        group: 7,
+        index: 42,
+        written_at: 1_700_000_000,
+        merod: "1.0.0".into(),
+        release: "2.0.0".into(),
+        node: 1,
+        recipient: public.to_hex(),
+        enc: hex::encode(&enc),
+        wrapped_key: hex::encode(&wrapped),
+        kem: Some(KEM_X_WING.into()),
+        size: 5,
+        sha256: "00".repeat(32),
+        body_bytes: 21,
+        body_sha256: "00".repeat(32),
+        signing_key: hex::encode(ed25519),
+        signing_key_hybrid: Some(hex::encode(node.public_key().as_bytes())),
+        attestation: Value::Null,
+    };
+    let header_bytes = serde_json::to_vec(&header).unwrap();
+    let header_text = String::from_utf8(header_bytes.clone()).unwrap();
+    let (canonical, sdk) = copies(
+        "recovery-v3.json",
+        "rust-fixture-v3.json",
+        "recovery-v3-rust.json",
+    );
+    let update = std::env::var_os(UPDATE_VAR).is_some();
+    let signature = if update {
+        node.sign(&signing_message(FORMAT_HYBRID, &header_bytes))
+    } else {
+        let held: Value =
+            serde_json::from_str(&std::fs::read_to_string(&canonical).unwrap()).unwrap();
+        h(&held, "signature")
+    };
+    let vector = json!({
+        "secret": hex::encode(SEED),
+        "public": public.to_hex(),
+        "dataKey": hex::encode(DATA_KEY),
+        "eseed": hex::encode(ESEED),
+        "nodeSeed": hex::encode(NODE_KEY),
+        "header": header_text,
+        "signature": hex::encode(&signature),
+    });
+    same_everywhere(&canonical, &sdk, Some(&format!("{vector}\n")));
+
+    assert_eq!(signature.len(), signature_bytes(FORMAT_HYBRID));
+    let read = verify_header(&header_bytes, &signature).unwrap();
+    assert_eq!(read, header);
+    assert_eq!(*open_key(&read, &SEED).unwrap(), DATA_KEY);
+    // The Ed25519 half alone is format 2's length, which format 3 refuses.
+    assert!(verify_header(&header_bytes, &signature[..64]).is_err());
+    // Either half spoiled, the signature does not hold.
+    for at in [0, 64, signature.len() - 1] {
+        let mut bad = signature.clone();
+        bad[at] ^= 1;
+        assert!(verify_header(&header_bytes, &bad).is_err(), "{at}");
+    }
+    // Under format 2's label the signature does not hold.
+    let v2 = node.sign(&signing_message(FORMAT_X_WING, &header_bytes));
+    assert!(verify_header(&header_bytes, &v2).is_err());
+    // A format-3 header without its hybrid key, or with another node's.
+    for other in [None, Some(HybridKeyPair::from_seed(&[0x55; 32]))] {
+        let mut h3 = header.clone();
+        h3.signing_key_hybrid = other.map(|k| hex::encode(k.public_key().as_bytes()));
+        let b = serde_json::to_vec(&h3).unwrap();
+        let s = node.sign(&signing_message(FORMAT_HYBRID, &b));
+        assert!(verify_header(&b, &s).is_err());
+    }
+    // A format-2 header naming a hybrid key is not one any release wrote.
+    let mut h2 = header.clone();
+    h2.format = FORMAT_X_WING;
+    let b = serde_json::to_vec(&h2).unwrap();
+    let s = node.sign_ed25519(&signing_message(FORMAT_X_WING, &b));
+    assert!(verify_header(&b, &s).is_err());
+    h2.signing_key_hybrid = None;
+    let b = serde_json::to_vec(&h2).unwrap();
+    let s = node.sign_ed25519(&signing_message(FORMAT_X_WING, &b));
+    assert!(verify_header(&b, &s).is_ok());
+}
+
+/// Each format's first line names it, and nothing else does.
+#[test]
+fn a_files_first_line_names_its_format() {
+    for format in [FORMAT_X25519, FORMAT_X_WING, FORMAT_HYBRID] {
+        assert_eq!(format_of(magic(format)), Some(format));
+    }
+    assert_eq!(format_of(b"calimero.recovery-backup.v4\n"), None);
+    assert_eq!(signature_bytes(FORMAT_X_WING), 64);
+    assert_eq!(signature_bytes(FORMAT_HYBRID), 3373);
 }
 
 /// A format-1 file written before format 2 still verifies and opens, and is

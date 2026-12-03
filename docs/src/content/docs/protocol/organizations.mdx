@@ -798,7 +798,7 @@ like any other app. No node ever holds a private half.
 | The operator | `GET /ops/backup-key` | `POST /ops/backup-key { publicKey }`, signed with the operator key (`operator / __set_backup_key / { publicKey }`; [The operator](/protocol/operator/#the-recovery-disk)) |
 
 `publicKey` is lowercase hex: an X-Wing key, 2432 characters (X25519 +
-ML-KEM-768; the recovery disk seals to it in format 2, closed to whoever later
+ML-KEM-768; the recovery disk seals to it in format 2 or 3, closed to whoever later
 breaks X25519 while ML-KEM holds), or an X25519 key, 64 characters (format 1);
 `400 BAD_BACKUP_KEY` otherwise. An X-Wing key is the `hybridBackupKeys` feature
 (1.0.0-rc.41): below it, `409 FEATURE_NOT_ACTIVE`.
