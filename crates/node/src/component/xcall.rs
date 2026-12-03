@@ -23,12 +23,13 @@
 //!   to may still take ([`share_budget`]); one sent with none left goes to the dead letters
 //!   at once ([Chain budget](https://calimero-network.github.io/core/protocol/xcall/#chain-budget)).
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use super::blobs::BlobTable;
+use super::parse_hex32;
 use super::tables::AppTables;
 use super::FileMark;
 use calimero_log::StateTx;
@@ -54,6 +55,8 @@ pub const MAX_REASON_BYTES: usize = 512;
 pub const MAX_XCALL_CHAIN: u32 = 128;
 /// The dead letter of a message sent with no budget left.
 pub const XCALL_CHAIN_SPENT: &str = "the xcall chain used its budget of deliveries";
+/// Why a message naming a ref the app cannot send is dead-lettered.
+pub const UNRESOLVED_REF: &str = "a ref the message names is not a file the app can send";
 
 /// An xcall as a run's outcome carries it.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -95,9 +98,31 @@ pub struct Outgoing {
     /// [`XcallOut::budget`]: a row an earlier release wrote has none.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub budget: Option<u32>,
-    /// The marks of [`XcallOut::refs`], as the source's records named them when it was sent.
+    /// The refs of [`XcallOut::refs`], as the source's records named them when it was sent.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub refs: Vec<FileMark>,
+    pub refs: Vec<OutRef>,
+}
+
+/// A byte ref a message carries: the file's mark and the apps its bytes came from, which the
+/// receiver records beside the sender.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct OutRef {
+    pub mark: FileMark,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub sources: Vec<String>,
+}
+
+impl OutRef {
+    /// The apps a delivery of the ref from `source` names: its own and the sending app, sorted once.
+    #[must_use]
+    pub fn via(&self, source: &str) -> Vec<String> {
+        (self.sources.iter().cloned())
+            .chain([source.to_owned()])
+            .collect::<BTreeSet<_>>()
+            .into_iter()
+            .collect()
+    }
 }
 
 /// A message that was never delivered.
@@ -189,6 +214,11 @@ impl XcallHead {
                 );
                 continue;
             }
+            let Some(refs) = out_refs(&x.refs, blobs) else {
+                // Never queued, so it takes no sequence number, and the message goes whole or not at all.
+                self.dead(tables, self.next, &x.app, &x.method, UNRESOLVED_REF, ts_ms);
+                continue;
+            };
             let seq = self.next;
             self.next += 1;
             if self.next - self.first > MAX_OUTBOX {
@@ -197,16 +227,10 @@ impl XcallHead {
                 self.dead(tables, seq, &x.app, &x.method, "the outbox is full", ts_ms);
                 continue;
             }
-            let mut refs = Vec::with_capacity(x.refs.len());
-            for id in &x.refs {
-                let Some(raw) = crate::component::parse_hex32(id) else {
-                    continue;
-                };
-                let Some(mark) = blobs.records.get(&raw).and_then(|r| r.mark(&raw)) else {
-                    continue;
-                };
-                refs.push(mark);
-                blobs.retain_idle(tx, &raw, ts_ms);
+            for r in &refs {
+                if let Some(raw) = parse_hex32(&r.mark.id) {
+                    blobs.retain_idle(tx, &raw, ts_ms);
+                }
             }
             let out = Outgoing {
                 seq,
@@ -299,6 +323,23 @@ impl XcallHead {
             .get(&from.source)
             .is_some_and(|w| *w >= from.seq)
     }
+}
+
+/// The refs `ids` name as the app's records hold them, none unless each is a file the app may
+/// send: not a run's log, nor held in a pipeline run, nor run-scoped.
+fn out_refs(ids: &[String], blobs: &BlobTable) -> Option<Vec<OutRef>> {
+    ids.iter()
+        .map(|id| {
+            let raw = parse_hex32(id)?;
+            let record = blobs.records.get(&raw)?;
+            let seal =
+                (record.file.as_ref()).filter(|f| !f.log && f.leaves() && f.scope.is_none())?;
+            Some(OutRef {
+                mark: record.mark(&raw)?,
+                sources: seal.sources.clone(),
+            })
+        })
+        .collect()
 }
 
 /// Give each of a run's `xcalls` its budget. A run no xcall delivered (`incoming` is

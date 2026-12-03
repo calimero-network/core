@@ -155,6 +155,8 @@ pub(super) fn forwarded(f: &Fixture, method: &str, account: String, mark: FileMa
         body: Some(CallBody {
             mark,
             uploader: account.clone(),
+            sources: Vec::new(),
+            known: false,
         }),
         ..CallRequest::new(
             f.app.clone(),
@@ -193,6 +195,8 @@ pub(super) fn body_call_of(
         body: Some(CallBody {
             mark,
             uploader: uploader.clone(),
+            sources: Vec::new(),
+            known: false,
         }),
         ..CallRequest::new(
             f.app.clone(),
@@ -239,7 +243,12 @@ pub(super) async fn key_body_call(
         .await
         .unwrap();
     let req = CallRequest {
-        body: Some(CallBody { mark, uploader }),
+        body: Some(CallBody {
+            mark,
+            uploader,
+            sources: Vec::new(),
+            known: false,
+        }),
         ..CallRequest::new(
             f.app.clone(),
             "putBody".to_owned(),

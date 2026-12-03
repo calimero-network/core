@@ -11,7 +11,7 @@ use base64::Engine as _;
 use calimero_app_host::{
     parse_blob_id, FileError, FileInfo, FileRead, FileWrite, Files, InvocationKind, NewFile,
     NewSegment, PublishedFile, ReadError, FILE_CORRUPT, FILE_FAILED, FILE_UNAVAILABLE,
-    GRANTS_NOT_DECLARED, MAX_READ_CHUNK, NOT_A_RUN_OUTPUT, NO_SUCH_FILE,
+    GRANTS_NOT_DECLARED, MAX_READ_CHUNK, NOT_A_RUN_OUTPUT, NO_SUCH_FILE, XCALL_REF_SCOPED,
 };
 use calimero_log::{Group, NodeId, Proposal, WriteError};
 use serde::{Deserialize, Serialize};
@@ -468,7 +468,9 @@ impl NodeFiles {
         self.received = (refs.iter())
             .filter_map(|b| {
                 let (id, mut record) = BlobRecord::sealed(&b.mark, 0)?;
-                record.file.as_mut()?.uploader = Some(b.uploader.clone());
+                let seal = record.file.as_mut()?;
+                seal.uploader = Some(b.uploader.clone());
+                seal.sources.clone_from(&b.sources);
                 Some((id, record))
             })
             .collect();
@@ -550,6 +552,21 @@ impl NodeFiles {
         Ok(())
     }
 
+    /// Whether egress is open for every app the bytes of `id` were received from; `Unavailable`
+    /// when that cannot be read here or now, which is not an answer of off.
+    fn sources_open(&self, id: &str) -> Result<bool, FileError> {
+        let Some((_, seal)) = self.sealed(id).filter(|(_, s)| !s.sources.is_empty()) else {
+            return Ok(true);
+        };
+        let (Some(node), Some(runtime)) = (self.node.upgrade(), self.runtime.as_ref()) else {
+            return Err(FileError::Unavailable);
+        };
+        match block_on(runtime, node.sources_open(&seal.sources)) {
+            Some(Ok(open)) => Ok(open),
+            _ => Err(FileError::Unavailable),
+        }
+    }
+
     fn source(&self) -> SegmentSource {
         SegmentSource {
             node: self.node.clone(),
@@ -612,8 +629,16 @@ impl Files for NodeFiles {
         })
     }
 
-    fn bytes_readable(&self) -> Result<bool, FileError> {
-        self.bytes_readable.ok_or(FileError::Unavailable)
+    fn bytes_readable(&self, id: &str) -> Result<bool, FileError> {
+        let open = self.bytes_readable.ok_or(FileError::Unavailable)?;
+        Ok(open && self.sources_open(id)?)
+    }
+
+    fn may_send_ref(&self, id: &str) -> Result<(), String> {
+        match self.sealed(id) {
+            Some((_, seal)) if seal.scope.is_some() => Err(XCALL_REF_SCOPED.to_owned()),
+            _ => Ok(()),
+        }
     }
 
     fn uploader(&self, id: &str) -> Option<String> {
@@ -1030,11 +1055,8 @@ impl Node {
         }
     }
 
-    /// Puts the segments of `marks`, files of `source`, on a majority of `target`'s replicas, as
-    /// its system record names them (this node need not host it): from this node's store, else
-    /// from `source`'s replicas. Only to a replica whose release may hold the target's data
-    /// ([`Node::may_send`]). `503` within [`PUSH_WAIT`] otherwise; what was stored stays, and
-    /// the sweep takes it if no delivery records it.
+    /// Puts the segments of `marks`, files of `source`, on a majority of `target`'s replicas, from
+    /// this node's store or `source`'s replicas: `503` within [`PUSH_WAIT`], else the sweep takes them.
     pub(crate) async fn push_marks_to(
         &self,
         source: &str,
@@ -1827,6 +1849,7 @@ mod tests {
             final_refs: 0,
             uploader: None,
             scope: None,
+            sources: Vec::new(),
         };
         let held: HashMap<String, Vec<u8>> = mark.segments.iter().cloned().zip(segments).collect();
         let mut reader = SealedReader::new(
@@ -1925,6 +1948,8 @@ mod tests {
         let carried = files.with_body(Some(CallBody {
             mark,
             uploader: uploader.clone(),
+            sources: Vec::new(),
+            known: false,
         }));
         assert_eq!(carried.body(), Some(id.clone()));
         assert_eq!(carried.uploader(&id), Some(uploader));
@@ -1960,17 +1985,17 @@ mod tests {
         let (mut files, id) = files_with(false, 0);
         assert_eq!(files.may_send_ref(&id), Ok(()));
         let raw = parse_blob_id(&id).unwrap();
-        let seal = |files: &mut NodeFiles| {
+        fn seal<'a>(files: &'a mut NodeFiles, raw: &[u8; 32]) -> &'a mut FileSeal {
             let records = Arc::make_mut(&mut files.blobs);
-            records.get_mut(&raw).and_then(|r| r.file.as_mut()).unwrap()
-        };
-        seal(&mut files).scope = Some("run-1".to_owned());
+            records.get_mut(raw).and_then(|r| r.file.as_mut()).unwrap()
+        }
+        seal(&mut files, &raw).scope = Some("run-1".to_owned());
         assert_eq!(
             files.may_send_ref(&id),
             Err(calimero_app_host::XCALL_REF_SCOPED.to_owned())
         );
-        seal(&mut files).scope = None;
-        seal(&mut files).log = true;
+        seal(&mut files, &raw).scope = None;
+        seal(&mut files, &raw).log = true;
         assert!(files.info(&id).is_none(), "a log is no file of the app's");
         let (held, id) = files_with(true, 0);
         assert!(held.info(&id).is_none(), "a held file is not either");

@@ -3,7 +3,7 @@
 
 use super::*;
 use crate::component::blobs::{BlobTable, FileSeal};
-use crate::component::xcall::{DeadLetter, OutRef, Outgoing, XcallHead, XcallOut};
+use crate::component::xcall::{OutRef, XcallHead, XcallOut};
 
 fn sends(refs: &[String]) -> Vec<XcallOut> {
     vec![XcallOut {
@@ -57,17 +57,17 @@ fn a_send_naming_a_ref_it_cannot_resolve_is_dead_lettered_whole_and_takes_no_num
     let mut tx = StateTx::new(&state);
     let mut table = BlobTable::default();
     table.add_file(&mut tx, &mark(1), 1);
+    let tables = &rig.machine.state.component.tables;
     let mut head = XcallHead::default();
     for unresolved in [fid(9), "not hex".to_owned()] {
         let refs = [fid(1), unresolved];
-        head.send(&mut tx, &sends(&refs), true, 5, &mut table);
+        head.send(&mut tx, tables, &sends(&refs), true, 5, &mut table);
     }
     assert_eq!((head.first, head.next, head.dead_next), (0, 0, 2));
-    let dead = tx.get_hidden(rows::CDEAD, &xcall::dead_key(0)).unwrap();
-    let letter: DeadLetter = crate::stored::read(&dead).unwrap();
+    let letter = tables.dead_letters().get(&0).unwrap();
     assert_eq!((letter.app.as_str(), letter.seq), ("b", 0));
     assert!(letter.reason.contains("ref"), "{}", letter.reason);
-    assert!(tx.get_hidden(rows::COUT, &xcall::outbox_key(0)).is_none());
+    assert!(tables.outbox().get(&0).is_none());
 }
 
 #[test]
@@ -82,8 +82,9 @@ fn a_send_of_a_run_scoped_file_is_dead_lettered() {
     };
     table.add_output(&mut tx, &scoped, 1);
     assert!(table.is_scoped(&FileMark::fixture_id(1)));
+    let tables = &rig.machine.state.component.tables;
     let mut head = XcallHead::default();
-    head.send(&mut tx, &sends(&[fid(1)]), true, 5, &mut table);
+    head.send(&mut tx, tables, &sends(&[fid(1)]), true, 5, &mut table);
     assert_eq!((head.next, head.dead_next), (0, 1));
 }
 
@@ -95,10 +96,17 @@ fn a_send_carries_the_sources_the_record_names_of_each_ref() {
     let mut table = BlobTable::default();
     table.add_file(&mut tx, &mark(1), 1);
     table.add_received(&mut tx, &mark(2), 1, "app:a".into(), &names(&["a"]));
+    let tables = &rig.machine.state.component.tables;
     let mut head = XcallHead::default();
-    head.send(&mut tx, &sends(&[fid(1), fid(2)]), true, 5, &mut table);
-    let row = tx.get_hidden(rows::COUT, &xcall::outbox_key(0)).unwrap();
-    let out: Outgoing = crate::stored::read(&row).unwrap();
+    head.send(
+        &mut tx,
+        tables,
+        &sends(&[fid(1), fid(2)]),
+        true,
+        5,
+        &mut table,
+    );
+    let out = tables.outbox().get(&0).unwrap();
     let refs: Vec<(&str, &[String])> = (out.refs.iter())
         .map(|r: &OutRef| (r.mark.id.as_str(), r.sources.as_slice()))
         .collect();

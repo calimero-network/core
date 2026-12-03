@@ -5,7 +5,7 @@
 
 use super::*;
 
-use crate::bytes_egress::{join, BIG_LEN, BIG_PARTS};
+use crate::common::egress::{join, BIG_LEN, BIG_PARTS};
 use crate::component_cluster::mpk_bound;
 use crate::harness::poll::{found, until, EVENTUALLY};
 use calimero_node::component::xcall::XcallFrom;
@@ -454,6 +454,8 @@ async fn a_redelivered_send_is_counted_once_and_a_ref_the_receiver_holds_costs_n
         refs: vec![CallBody {
             mark: mark.clone(),
             uploader: format!("app:{}", w.sender),
+            sources: vec![w.sender.clone()],
+            known: false,
         }],
         ..CallRequest::new(
             w.peer.clone(),
@@ -504,11 +506,14 @@ async fn a_delivery_whose_ref_names_another_uploader_or_comes_from_no_source_is_
     let w = world(false, false).await;
     let raw = <[u8; 32]>::try_from(hex::decode(&w.id).unwrap()).unwrap();
     let mark = w.record(0, &w.sender, &w.id).unwrap().mark(&raw).unwrap();
-    let delivery = |uploader: &str, from: Option<XcallFrom>| CallRequest {
+    let ok = (format!("app:{}", w.sender), vec![w.sender.clone()], false);
+    let delivery = |(uploader, sources, known): (String, Vec<String>, bool), from| CallRequest {
         xcall: from,
         refs: vec![CallBody {
             mark: mark.clone(),
-            uploader: uploader.to_owned(),
+            uploader,
+            sources,
+            known,
         }],
         ..CallRequest::new(
             w.peer.clone(),
@@ -524,9 +529,23 @@ async fn a_delivery_whose_ref_names_another_uploader_or_comes_from_no_source_is_
         seq: 1,
         budget: None,
     };
+    let other = vec![w.peer.clone()];
+    let twice = vec![w.sender.clone(), w.sender.clone()];
+    let unsorted = vec![
+        w.sender.clone().max(w.peer.clone()),
+        w.sender.clone().min(w.peer.clone()),
+    ];
     for req in [
-        delivery("account:mallory", Some(from)),
-        delivery(&format!("app:{}", w.sender), None),
+        delivery(
+            ("account:mallory".into(), ok.1.clone(), false),
+            Some(from.clone()),
+        ),
+        delivery(ok.clone(), None),
+        delivery((ok.0.clone(), Vec::new(), false), Some(from.clone())),
+        delivery((ok.0.clone(), other, false), Some(from.clone())),
+        delivery((ok.0.clone(), twice, false), Some(from.clone())),
+        delivery((ok.0.clone(), unsorted, false), Some(from.clone())),
+        delivery((ok.0.clone(), ok.1.clone(), true), Some(from)),
     ] {
         let e = w.node(0).call_component(&req).await.unwrap_err();
         assert_eq!(e.code, "BAD_BODY", "{e}");

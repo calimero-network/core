@@ -204,10 +204,8 @@ interface xcall {
   // Runs every request at once and answers in order; each counts as one synchronous xcall
   // and gets the same checks, key and replay as `call`/`view`. 0.5.4.
   batch: func(requests: list<request>) -> list<result<list<u8>, string>>;
-  // 0.6.1: `send` with byte refs of the app, which the target receives as its own in the
-  // delivery's entry: the bytes stay where they are. Logged writes only; the target is in the
-  // app's organization and named by its release's `uses` (or attached by its owner), and if its
-  // release declares `bytes.egress` so must this one's.
+  // 0.6.1: `send` with byte refs of the app, which the target receives as its own while the
+  // bytes stay where they are. Logged writes only; the target is one the release's `uses` names.
   send-with-bytes: func(app: string, method: string, args: list<u8>, refs: list<blob-id>) -> result<_, string>;
 }
 

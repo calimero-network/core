@@ -59,14 +59,15 @@ use crate::api::pipelines::{self, AppMethod};
 use crate::app::{AppMachine, Status};
 use crate::component::action::Admit;
 use crate::component::blobs::{
-    grant_key, Blobs, RunBlobs, COLLECT_BATCH, MAX_COMPONENT_BLOBS, MAX_UNREFERENCED_PER_SOURCE,
+    grant_key, unreferenced_from, Blobs, RunBlobs, COLLECT_BATCH, MAX_COMPONENT_BLOBS,
+    MAX_UNREFERENCED_PER_SOURCE,
 };
 use crate::component::xcall::{
     backoff_ms, share_budget, Outgoing, XcallFrom, DELIVER_BATCH, XCALL_WINDOW_MS,
 };
 use crate::component::{
-    parse_hex32, utc_day, Applied, CallEntry, ComponentCmd, DayUsage, FileMark, Outcome, RunUsage,
-    SysDirectory, TickEntry, UsageBook, SWEEP_EVERY_MS,
+    parse_hex32, utc_day, Applied, CallBody, CallEntry, ComponentCmd, DayUsage, FileMark, Outcome,
+    RunUsage, SysDirectory, TickEntry, UsageBook, SWEEP_EVERY_MS,
 };
 use crate::error::ApiError;
 use crate::metrics::CallPhase;
@@ -331,11 +332,7 @@ fn abi_check(
 
 /// Why the leader refuses a forwarded byte body: its method takes none in the release it runs,
 /// or the mark is not a file's.
-fn body_refusal(
-    prepared: &Prepared,
-    method: &str,
-    body: &crate::component::CallBody,
-) -> Option<ApiError> {
+fn body_refusal(prepared: &Prepared, method: &str, body: &CallBody) -> Option<ApiError> {
     let takes = prepared
         .abi
         .methods
@@ -447,6 +444,7 @@ fn stored_outcome(cmd: &ComponentCmd) -> Option<&Outcome> {
 fn entry_held(cmd: &ComponentCmd) -> Vec<&FileMark> {
     match cmd {
         ComponentCmd::Call(entry) => (entry.body.iter().chain(&entry.received))
+            .filter(|b| !b.known)
             .map(|b| &b.mark)
             .collect(),
         _ => Vec::new(),
@@ -2043,28 +2041,40 @@ impl Node {
                         .methods
                         .get(&req.method)
                         .is_some_and(|m| matches!(m.kind, MethodKind::Action { .. }));
-                    // A body the app holds already is charged already: its entry carries none.
+                    // A body the app holds already is charged already: its entry only makes it the app's own.
                     let body_held = req.body.as_ref().is_some_and(|b| {
                         parse_hex32(&b.mark.id)
                             .is_some_and(|id| state.1.get(&id).is_some_and(|r| r.file.is_some()))
                     });
-                    // The refs the app holds already are charged already: its entry carries the rest.
-                    let received: Vec<crate::component::CallBody> = (req.refs.iter())
-                        .filter(|b| {
-                            !parse_hex32(&b.mark.id).is_some_and(|id| {
+                    // The refs the app holds already are charged already: its entry only adds their sources.
+                    let received: Vec<CallBody> = (req.refs.iter())
+                        .map(|b| CallBody {
+                            known: parse_hex32(&b.mark.id).is_some_and(|id| {
                                 state.1.get(&id).is_some_and(|r| r.file.is_some())
-                            })
+                            }),
+                            ..b.clone()
                         })
-                        .cloned()
                         .collect();
-                    let (max_blobs, _backlog) = self.received_limits();
-                    if !received.is_empty()
-                        && over_blob_limit(max_blobs, state.1.len(), received.len())
-                    {
+                    let new = received.iter().filter(|b| !b.known).count();
+                    let (max_blobs, backlog) = self.received_limits();
+                    let sender = (req.xcall.as_ref()).map(|from| format!("app:{}", from.source));
+                    if new > 0 && over_blob_limit(max_blobs, state.1.len(), new) {
                         refused = Some(ApiError::new(
                             429,
                             "QUOTA_EXCEEDED",
                             "the app holds as many blobs as it may",
+                        ));
+                        return Staged::Done(Proposal::Reply(Vec::new()));
+                    }
+                    if new > 0
+                        && sender.as_deref().is_some_and(|by| {
+                            unreferenced_from(&state.1, by).saturating_add(new) > backlog
+                        })
+                    {
+                        refused = Some(ApiError::new(
+                            429,
+                            "QUOTA_EXCEEDED",
+                            "the sending app has as many refs here as it may leave unreferenced",
                         ));
                         return Staged::Done(Proposal::Reply(Vec::new()));
                     }
@@ -2140,7 +2150,7 @@ impl Node {
                                     .or(req.chain_budget),
                                 read_set: false,
                                 body: req.body.clone(),
-                                received: received.clone(),
+                                received: (received.iter().filter(|b| !b.known)).cloned().collect(),
                             },
                         );
                         ran_for = Some(started.elapsed());
@@ -2177,10 +2187,12 @@ impl Node {
                             &read_only_refusal(applied),
                         )));
                     }
-                    let body = req
-                        .body
-                        .clone()
-                        .filter(|_| outcome.status == Status::Ok && !body_held && !starts_action);
+                    let body = (req.body.clone())
+                        .filter(|_| outcome.status == Status::Ok && !starts_action)
+                        .map(|b| CallBody {
+                            known: body_held,
+                            ..b
+                        });
                     let received = if outcome.status == Status::Ok {
                         received
                     } else {
@@ -2782,10 +2794,16 @@ impl Node {
             return Some(ApiError::forbidden(why));
         }
         let uploader = format!("app:{}", from.source);
-        if req.refs.iter().any(|b| b.uploader != uploader) {
+        let named = |b: &CallBody| {
+            b.uploader == uploader
+                && !b.known
+                && b.sources.contains(&from.source)
+                && b.sources.windows(2).all(|w| w[0] < w[1])
+        };
+        if !req.refs.iter().all(named) {
             return Some(ApiError::bad_request(
                 "BAD_BODY",
-                "a ref names an uploader other than the sending app",
+                "a ref names an uploader other than the sending app, or sources that do not include it",
             ));
         }
         req.refs
@@ -2799,7 +2817,7 @@ impl Node {
         &self,
         app: &AppRecord,
         caller: &Caller,
-        body: &crate::component::CallBody,
+        body: &CallBody,
     ) -> Result<(), ApiError> {
         let bad = || ApiError::bad_request("BAD_BODY", "the body's mark is not the call's body");
         let mark = &body.mark;
@@ -3547,19 +3565,22 @@ impl Node {
         if target.executor != Executor::Component {
             return Ok(Some("the target app is not a component".into()));
         }
-        let refs: Vec<crate::component::CallBody> = (msg.refs.iter())
-            .map(|mark| crate::component::CallBody {
-                mark: mark.clone(),
+        let refs: Vec<CallBody> = (msg.refs.iter())
+            .map(|r| CallBody {
+                mark: r.mark.clone(),
                 uploader: format!("app:{source}"),
+                sources: r.via(source),
+                known: false,
             })
             .collect();
         if !refs.is_empty() {
-            // Judged again as the system stands now: a release or link changed since the send
-            // stops it. Then the bytes go to the target's replicas before it runs.
+            // The system may have changed since the send: a release or link that no longer
+            // lets the bytes through stops them, and the target's replicas hold them before it runs.
             if let Some(why) = self.sys(|s| xcall_bytes_refusal(s, source, &target.app_id)) {
                 return Ok(Some(why.to_owned()));
             }
-            if let Err(e) = self.push_marks_to(source, &target.app_id, &msg.refs).await {
+            let marks: Vec<FileMark> = msg.refs.iter().map(|r| r.mark.clone()).collect();
+            if let Err(e) = self.push_marks_to(source, &target.app_id, &marks).await {
                 return Err(e.message);
             }
         }
@@ -4213,9 +4234,9 @@ struct RunExtras {
     /// ([`Node::egress_fenced`]).
     egress_fenced: bool,
     /// A call's byte body (`CallRequest::body`): `bytes.body` here.
-    body: Option<crate::component::CallBody>,
+    body: Option<CallBody>,
     /// The refs a delivered xcall carries (`CallRequest::refs`): `bytes.received` here.
-    received: Vec<crate::component::CallBody>,
+    received: Vec<CallBody>,
 }
 
 /// How long a call, timer or delivery waits for one outbound response: within the
@@ -4556,11 +4577,8 @@ fn over_blob_limit(max: usize, held: usize, new: usize) -> bool {
     held.saturating_add(new) > max
 }
 
-/// Why `source` may not send byte refs to `target` with an xcall, judged on the system state as
-/// it stands, at the send and again at each delivery; none when it may. The target is another
-/// component app of the source's organization, named by the source's release (`links`) or
-/// attached by its owner; and a target whose release declares `bytes.egress` takes bytes only
-/// from a source whose release declares it too.
+/// An early refusal of a send of byte refs from `source` to `target`, at the send and each delivery:
+/// the egress gates, not this, keep received bytes in.
 pub(crate) fn xcall_bytes_refusal(
     s: &crate::system::SystemState,
     source: &str,

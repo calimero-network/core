@@ -222,6 +222,13 @@ pub struct FileMark {
 pub struct CallBody {
     pub mark: FileMark,
     pub uploader: String,
+    /// For a delivered ref: the apps its bytes came from, the sending app among them.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub sources: Vec<String>,
+    /// For a body or ref the app held already when the entry was built: it only updates the
+    /// record's sources and is charged nothing.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub known: bool,
 }
 
 impl FileMark {
@@ -1474,9 +1481,14 @@ impl AppMachine {
             for mark in &outcome.files {
                 c.blobs.add_file(tx, mark, ts_ms);
             }
-            for held in body.into_iter().chain(received) {
+            if let Some(held) = body {
                 let by = Some(held.uploader.clone());
                 c.blobs.add_uploaded(tx, &held.mark, ts_ms, by);
+            }
+            for held in received {
+                let by = held.uploader.clone();
+                c.blobs
+                    .add_received(tx, &held.mark, ts_ms, by, &held.sources);
             }
             for mark in &outcome.published {
                 if let Some(id) = parse_hex32(&mark.id) {
@@ -1518,16 +1530,14 @@ impl AppMachine {
             self.note_touched(index, touched);
             if !outcome.xcalls.is_empty() {
                 let c = &mut self.state.component;
-                c.head
-                    .xcall
-                    .send(
-                        tx,
-                        &c.tables,
-                        &outcome.xcalls,
-                        outcome.keep_queue,
-                        ts_ms,
-                        &mut c.blobs,
-                    );
+                c.head.xcall.send(
+                    tx,
+                    &c.tables,
+                    &outcome.xcalls,
+                    outcome.keep_queue,
+                    ts_ms,
+                    &mut c.blobs,
+                );
             }
             if !outcome.actions.is_empty() {
                 let c = &mut self.state.component;

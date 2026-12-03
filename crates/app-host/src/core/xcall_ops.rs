@@ -6,6 +6,7 @@
 //!   the node's [`XcallHost`] and wait for its answer ([`crate::xcall`] says how calls are
 //!   keyed so a re-run replays them).
 
+use std::collections::BTreeSet;
 use std::sync::Arc;
 
 use super::{args_hash, next_occurrence, HostCore};
@@ -68,7 +69,8 @@ impl HostCore {
     /// [`Self::xcall_send`] with byte refs the app holds, which the target receives as its own.
     /// Beyond `send`'s checks, in order: at most [`MAX_XCALL_REFS`], none named twice, each one
     /// the provider holds ([`NO_SUCH_FILE`](crate::files::NO_SUCH_FILE): a file this run made is
-    /// not held yet), then the provider's [`crate::Files::may_send_to`].
+    /// not held yet), then the provider's [`crate::Files::may_send_ref`] and
+    /// [`crate::Files::may_send_to`].
     pub fn xcall_send_with_bytes(
         &mut self,
         app: &str,
@@ -83,12 +85,18 @@ impl HostCore {
         if refs.len() > MAX_XCALL_REFS {
             return Ok(Err(XCALL_TOO_MANY_REFS.to_owned()));
         }
-        let mut seen = std::collections::BTreeSet::new();
+        let mut seen = BTreeSet::new();
         if !refs.iter().all(|r| seen.insert(r.as_str())) {
             return Ok(Err(XCALL_DUPLICATE_REF.to_owned()));
         }
         if refs.iter().any(|id| self.provider.info(id).is_none()) {
             return Ok(Err(crate::files::NO_SUCH_FILE.to_owned()));
+        }
+        if let Some(why) = refs
+            .iter()
+            .find_map(|id| self.provider.may_send_ref(id).err())
+        {
+            return Ok(Err(why));
         }
         if let Err(why) = self.provider.may_send_to(app) {
             return Ok(Err(why));

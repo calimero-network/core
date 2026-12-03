@@ -184,6 +184,19 @@ pub struct BlobRecord {
     pub metered: bool,
 }
 
+/// How many of `records` an app holds unreferenced whose uploader is `uploader`.
+#[must_use]
+pub fn unreferenced_from(records: &Blobs, uploader: &str) -> usize {
+    (records.values())
+        .filter(|r| {
+            r.refs == 0
+                && r.file
+                    .as_ref()
+                    .is_some_and(|f| f.uploader.as_deref() == Some(uploader))
+        })
+        .count()
+}
+
 fn is_zero(n: &u32) -> bool {
     *n == 0
 }
@@ -224,6 +237,7 @@ impl BlobRecord {
                 uploader: None,
                 content_type: mark.content_type.clone(),
                 scope: mark.scope.clone(),
+                sources: Vec::new(),
             }),
             charged: false,
             epoch: 0,
@@ -271,6 +285,11 @@ pub struct FileSeal {
     /// none for none.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub content_type: Option<String>,
+    /// The apps the bytes were received from with an xcall, each sorted once, forwarders included:
+    /// they leave this app to a non-member, or are read as content, only while egress is open for
+    /// every one of them. Empty for bytes this app made or uploaded itself.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub sources: Vec<String>,
 }
 
 fn is_zero_u32(n: &u32) -> bool {
@@ -504,7 +523,7 @@ impl BlobTable {
     /// a value stored by the same entry or a later one refers to it. Not bounded by
     /// [`MAX_COMPONENT_BLOBS`]: the guest was already told it exists.
     pub fn add_file(&mut self, tx: &mut StateTx<'_>, mark: &FileMark, ts_ms: u64) {
-        self.add_sealed(tx, mark, ts_ms, false, |_| {});
+        self.add_sealed(tx, mark, ts_ms, false, &[], |_| {});
     }
 
     /// [`Self::add_file`] for a file `uploader` uploaded.
@@ -515,12 +534,32 @@ impl BlobTable {
         ts_ms: u64,
         uploader: Option<String>,
     ) {
-        self.add_sealed(tx, mark, ts_ms, false, |seal| seal.uploader = uploader);
+        self.add_sealed(tx, mark, ts_ms, false, &[], |seal| seal.uploader = uploader);
+    }
+
+    /// [`Self::add_file`] for a file an xcall delivered from `sources`, sent by `uploader`.
+    pub fn add_received(
+        &mut self,
+        tx: &mut StateTx<'_>,
+        mark: &FileMark,
+        ts_ms: u64,
+        uploader: String,
+        sources: &[String],
+    ) {
+        let sources: Vec<String> = sources
+            .iter()
+            .cloned()
+            .collect::<BTreeSet<_>>()
+            .into_iter()
+            .collect();
+        self.add_sealed(tx, mark, ts_ms, false, &sources, |seal| {
+            seal.uploader = Some(uploader);
+        });
     }
 
     /// [`Self::add_file`] for an output of a done compute run: the file may be published.
     pub fn add_output(&mut self, tx: &mut StateTx<'_>, mark: &FileMark, ts_ms: u64) {
-        self.add_sealed(tx, mark, ts_ms, true, |seal| seal.output = true);
+        self.add_sealed(tx, mark, ts_ms, true, &[], |seal| seal.output = true);
     }
 
     /// Holds the unreferenced file `id` from `ts_ms` on, as a new mark of it would: an xcall
@@ -571,7 +610,7 @@ impl BlobTable {
 
     /// [`Self::add_file`] for the module log of a run attempt.
     pub fn add_log(&mut self, tx: &mut StateTx<'_>, mark: &FileMark, ts_ms: u64) {
-        self.add_sealed(tx, mark, ts_ms, false, |seal| seal.log = true);
+        self.add_sealed(tx, mark, ts_ms, false, &[], |seal| seal.log = true);
     }
 
     /// `keep_scope`: the mark's run scope is taken, which only a path that judged it may do.
@@ -581,6 +620,7 @@ impl BlobTable {
         mark: &FileMark,
         ts_ms: u64,
         keep_scope: bool,
+        sources: &[String],
         tag: impl FnOnce(&mut FileSeal),
     ) {
         let Some((id, mut record)) = BlobRecord::sealed(mark, ts_ms) else {
@@ -600,6 +640,15 @@ impl BlobTable {
                 let first = seal.uploader.take();
                 tag(seal);
                 seal.uploader = first.or(seal.uploader.take());
+                // Made here, the bytes are its own whichever came first; received, they add
+                // their sources to those of the bytes received before.
+                if sources.is_empty() {
+                    seal.sources.clear();
+                } else if !seal.sources.is_empty() {
+                    seal.sources.extend_from_slice(sources);
+                    seal.sources.sort();
+                    seal.sources.dedup();
+                }
                 // The same bytes marked outside a run's scope (an upload, a final output) are
                 // the app's own from now on: a file stays run-scoped only while every mark is.
                 if record.file.as_ref().is_none_or(|f| f.scope.is_none()) {
@@ -619,6 +668,7 @@ impl BlobTable {
         }
         if let Some(seal) = record.file.as_mut() {
             tag(seal);
+            seal.sources = sources.to_vec();
         }
         let _new = self.idle.insert((ts_ms, id));
         self.put(tx, id, record);
@@ -1060,6 +1110,7 @@ mod tests {
                 final_refs: 0,
                 uploader: None,
                 scope: None,
+                sources: Vec::new(),
             }),
             charged: false,
             epoch: 0,
