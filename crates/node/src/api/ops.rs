@@ -1065,28 +1065,28 @@ async fn ops_secret_set(
     State(node): State<Arc<Node>>,
     headers: HeaderMap,
     Path(name): Path<String>,
-    Json(b): Json<OperatorSecretBody>,
+    Json(body): Json<OperatorSecretBody>,
 ) -> ApiResult {
     operator(&node, &headers)?;
-    let value = crate::component::SecretValue(b.value);
+    let value = crate::component::SecretValue(body.value);
     check_secret(&name, &value)?;
-    crate::system::check_operator_secret(&name, &value, &b.packages, &b.signers, &b.hosts)
+    crate::system::check_operator_secret(&name, &value, &body.packages, &body.signers, &body.hosts)
         .map_err(crate::node::rejected)?;
     crate::node::require_caught_up(node.sys_fresh().await)?;
     node.sys(|s| s.operator_secret_room(&name))
         .map_err(crate::node::rejected)?;
     let at = now_secs();
     let signed = OperatorSecretChange {
-        operator_proof: b.operator_proof,
-        version: b.version,
+        operator_proof: body.operator_proof,
+        version: body.version,
     };
     operator_secret_change(&node, signed, |version, proof| {
         SystemCmd::SetOperatorSecret {
             name: name.clone(),
             value: value.clone(),
-            packages: b.packages.clone(),
-            signers: b.signers.clone(),
-            hosts: b.hosts.clone(),
+            packages: body.packages.clone(),
+            signers: body.signers.clone(),
+            hosts: body.hosts.clone(),
             at,
             version,
             proof,

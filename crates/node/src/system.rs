@@ -4658,6 +4658,11 @@ impl SystemState {
         self.deployment_secrets.get(id)
     }
 
+    /// The signer of `package`'s releases, the other half of an operator secret's scope.
+    pub fn signer_of(&self, package: &str) -> Option<&str> {
+        self.packages.get(package).map(|p| p.signer_id.as_str())
+    }
+
     /// Whether the operator's secret `name` is scoped to `package` and `signer`: then it is the
     /// only instance-level source of the name for that release, granted or not.
     ///
