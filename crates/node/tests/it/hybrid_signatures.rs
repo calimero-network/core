@@ -28,10 +28,10 @@ fn bare(session: &Session) -> Session {
 }
 
 /// Whether `session` is taken by node `i` (`GET /auth/me`).
-async fn taken(c: &Cluster, i: usize, session: &Session) -> Result<(), Error> {
+async fn taken(c: &Cluster, i: usize, session: &Session) -> Result<(), Box<Error>> {
     let client = c.client(i);
     client.use_session(bare(session)).await;
-    client.auth().me().await.map(|_| ())
+    client.auth().me().await.map(|_| ()).map_err(Box::new)
 }
 
 fn status(e: &Error) -> Option<u16> {

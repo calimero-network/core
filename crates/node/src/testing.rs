@@ -444,25 +444,6 @@ pub(crate) async fn sign_up_redeemed(public_url: &str, name: &str) {
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    /// A timeout one test sets for its own node is not another node's, as tests in the `it`
-    /// binary share one process.
-    #[test]
-    fn a_shared_http_timeout_is_only_its_own_nodes() {
-        let ours = std::path::Path::new("/nonexistent/shared-http-timeout/ours");
-        let theirs = std::path::Path::new("/nonexistent/shared-http-timeout/theirs");
-        shared_http_timeout(ours, Duration::from_secs(3));
-        assert_eq!(
-            shared_http_timeout_override(ours),
-            Some(Duration::from_secs(3))
-        );
-        assert_eq!(shared_http_timeout_override(theirs), None);
-    }
-}
-
 /// Nodes that answer `hybrid=true` as a node of a release before hybrid keys does, by
 /// public URL.
 static WITHOUT_HYBRID: Mutex<Vec<String>> = Mutex::new(Vec::new());
@@ -484,4 +465,23 @@ pub(crate) fn attests_without_hybrid(public_url: &str) -> bool {
     WITHOUT_HYBRID
         .lock()
         .is_ok_and(|w| w.iter().any(|u| u == public_url))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A timeout one test sets for its own node is not another node's, as tests in the `it`
+    /// binary share one process.
+    #[test]
+    fn a_shared_http_timeout_is_only_its_own_nodes() {
+        let ours = std::path::Path::new("/nonexistent/shared-http-timeout/ours");
+        let theirs = std::path::Path::new("/nonexistent/shared-http-timeout/theirs");
+        shared_http_timeout(ours, Duration::from_secs(3));
+        assert_eq!(
+            shared_http_timeout_override(ours),
+            Some(Duration::from_secs(3))
+        );
+        assert_eq!(shared_http_timeout_override(theirs), None);
+    }
 }
