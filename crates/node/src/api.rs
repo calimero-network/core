@@ -1337,8 +1337,8 @@ fn origin_gone() -> ApiError {
 /// state, so a token its issuer did not sign is refused before the read-index
 /// round. [`session_issuer_serves`] judges the issuer on the fresh state after.
 /// A `v3` token verifies under the issuer's hybrid key, a `v2` one under its
-/// Ed25519 key (from an issuer with a hybrid key, only within
-/// [`Node::takes_v2_from_hybrid_issuer`]'s window). A token verified before is
+/// Ed25519 key (once the cluster signs hybrid, only within
+/// [`Node::takes_v2_tokens`]'s window). A token verified before is
 /// answered from [`Node::verified_sessions`] while the issuer's attested key
 /// is still the one it verified under.
 async fn signed_session(node: &Node, token: &str) -> Result<(SessionClaims, Issuer), ApiError> {
@@ -1366,10 +1366,11 @@ async fn signed_session(node: &Node, token: &str) -> Result<(SessionClaims, Issu
             .await
             .ok_or_else(unknown_issuer)?;
     }
-    if version == TokenVersion::V2
-        && issuer.hybrid.is_some()
-        && !node.takes_v2_from_hybrid_issuer(now, SESSION_TTL)
-    {
+    // Whatever key the issuer was attested with: every node at the cluster
+    // version that brings the feature signs `v3`, so an issuer attested here
+    // without its hybrid key (an earlier attestation, or one stripped of
+    // `hybrid=true` on the way) does not keep `v2` tokens alive.
+    if version == TokenVersion::V2 && !node.takes_v2_tokens(now, SESSION_TTL) {
         return Err(ApiError::unauthenticated(
             "a v2 session token is no longer taken from this issuer; refresh the session",
         ));
@@ -1756,7 +1757,11 @@ async fn attestation(
     // them: bound with the receipt key, so a user proves both at once.
     let governance = node.sys(crate::system::SystemState::governance);
     let orchestrator = q.purpose.as_deref() == Some("orchestrator");
-    let hybrid = q.hybrid && (receipts || orchestrator);
+    #[cfg(feature = "testing")]
+    let hybrid_asked = q.hybrid && !crate::testing::attests_without_hybrid(&node.config.public_url);
+    #[cfg(not(feature = "testing"))]
+    let hybrid_asked = q.hybrid;
+    let hybrid = hybrid_asked && (receipts || orchestrator);
     let report = if orchestrator && hybrid {
         let mut r = [0; 64];
         r[..32].copy_from_slice(&nonce);

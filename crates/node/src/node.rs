@@ -691,9 +691,9 @@ pub struct Node {
     /// (`api::signed_session`).
     pub(crate) verified_sessions: calimero_identity::cache::VerifiedSessions,
     /// When this node first saw the logged cluster version bring
-    /// `Feature::HybridSignatures` (Unix seconds): a `v2` token from a
-    /// hybrid issuer is taken until one session lifetime after it.
-    hybrid_tokens_seen: std::sync::OnceLock<u64>,
+    /// `Feature::HybridSignatures` (Unix seconds): a `v2` session token
+    /// is taken until one session lifetime after it.
+    hybrid_tokens_seen: std::sync::Mutex<Option<u64>>,
     /// The recovery disk's state: the receipt key's attestation its files
     /// carry, made once, and what was last written of each subject
     /// (`node::recovery_disk`).
@@ -1323,7 +1323,7 @@ impl Node {
             receipt_hybrid,
             cluster_identity_pair: crate::backup::cluster_identity_hybrid(&cluster_key),
             verified_sessions: calimero_identity::cache::VerifiedSessions::default(),
-            hybrid_tokens_seen: std::sync::OnceLock::new(),
+            hybrid_tokens_seen: std::sync::Mutex::new(None),
             recovery: recovery_disk::RecoveryWriter::default(),
             quoter,
             intervals: crate::attest::IntervalQuotes::default(),
@@ -3293,25 +3293,39 @@ impl Node {
         let brings = self
             .sys(|s| s.cluster_brings(crate::system::cluster_version::Feature::HybridSignatures));
         if brings {
-            let _seen = self.hybrid_tokens_seen.get_or_init(crate::types::now_secs);
+            if let Ok(mut seen) = self.hybrid_tokens_seen.lock() {
+                let _first = seen.get_or_insert_with(crate::types::now_secs);
+            }
         }
         brings
     }
 
-    /// Whether a `v2` token from an issuer with a hybrid key is still taken at
-    /// `now`: below `Feature::HybridSignatures`, and for one session
-    /// lifetime (`window`) after this node first saw the cluster bring it, so
-    /// the `v2` tokens issued before it expire rather than fail. After that a
-    /// `v2` token from a hybrid issuer is refused `401`, and the client
-    /// refreshes it into a `v3` one.
+    /// Whether a `v2` session token is still taken at `now`: below
+    /// `Feature::HybridSignatures`, and for one session lifetime (`window`)
+    /// after this node first saw the cluster bring it, so the `v2` tokens
+    /// issued before it expire rather than fail. After that a `v2` token is
+    /// refused `401` whichever key its issuer was attested with, and the
+    /// client refreshes it into a `v3` one.
     #[must_use]
-    pub fn takes_v2_from_hybrid_issuer(&self, now: u64, window: u64) -> bool {
+    pub fn takes_v2_tokens(&self, now: u64, window: u64) -> bool {
         if !self.signs_hybrid() {
             return true;
         }
         self.hybrid_tokens_seen
-            .get()
+            .lock()
+            .ok()
+            .and_then(|seen| *seen)
             .is_none_or(|seen| now < seen.saturating_add(window))
+    }
+
+    /// Moves when this node first saw the cluster bring `HybridSignatures` back
+    /// by `secs`, so a test sees the `v2` window close. Tests only.
+    #[cfg(feature = "testing")]
+    pub fn backdate_hybrid_tokens(&self, secs: u64) {
+        let _brings = self.signs_hybrid();
+        if let Ok(mut seen) = self.hybrid_tokens_seen.lock() {
+            *seen = seen.map(|at| at.saturating_sub(secs));
+        }
     }
 
     /// This node's receipt key (Ed25519 public).
