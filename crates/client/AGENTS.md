@@ -103,7 +103,7 @@ the `401`s left (`PASSKEY_UNKNOWN_HERE`, and an older node's refusals) from bein
 removed, or replaced on a new data directory (a new signing key); a node's
 restart keeps its key, and a stopped node's sessions verify on the others
 (node `AGENTS.md`, "Sessions are node-signed"). Test:
-`a_removed_nodes_sessions_are_refused` (node `tests/it/cluster.rs`).
+`a_removed_nodes_sessions_are_refused` (node `tests/it/cluster/sessions.rs`).
 
 A sealed handshake the node refuses `busy` (its rate of new sessions,
 merod's `--sealed-handshakes-per-second`) is tried again up to five times, after
@@ -122,7 +122,7 @@ sends the call again with that key while the node answers `503` or cannot be
 reached (`Error::is_unavailable`; 200 ms doubling to 2 s, 6 retries); `apps().view`
 is retried too. A call that did commit is answered from its record. A call sent
 with a passkey (a `confirm` method) is not retried: its challenge is single-use. Tests: `retry_tests`, and `calls_without_a_key_each_run_once` in
-`crates/node/tests/it/cluster.rs`.
+`crates/node/tests/it/cluster/calls.rs`.
 
 `Client::follow_leaders(true)` (`Transport::follow_leaders`, off by default) may send an app's calls
 (`POST apps/{app}/intents` by the body's `method`, `apps/{app}/methods/{method}`; never views) to

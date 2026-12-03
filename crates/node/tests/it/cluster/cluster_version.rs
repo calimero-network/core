@@ -1,0 +1,228 @@
+//! The cluster version: features admitted once logged, the version rising, and
+//! nodes on the next release keeping the data of the ones before.
+
+use super::*;
+
+/// Every node advertises the newest cluster version it supports
+/// (`/health`), the system leader logs it once all of them do (`/ops/placement`,
+/// and every replica's system state), and a node that joins later on the same
+/// build is admitted at it (`system::cluster_version`).
+/// A gated command is admitted only once the version that brings it is in
+/// the log, the version that keeps older nodes out of the system group, so no
+/// node joins below an entry it cannot decode. Asked right after the cluster
+/// starts, before the leader's own raise, the gate logs it itself.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_feature_is_admitted_only_once_its_version_is_logged() {
+    let c = Cluster::start(3).await;
+    let node = &c.nodes[0].as_ref().unwrap().node;
+    let feature = calimero_node::system::cluster_version::Feature::RenameOrg;
+    node.require_features(&[feature]).await.unwrap();
+    let logged = node.sys(|s| s.cluster_version.clone());
+    assert!(
+        calimero_node::system::cluster_version::check(logged.as_deref(), &[feature]).is_ok(),
+        "admitted with {logged:?} logged"
+    );
+}
+
+/// The system leader logs the cluster version every node's `/health` supports, and every node
+/// applies it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn the_cluster_version_rises_to_what_every_node_supports() {
+    let mut c = Cluster::start(3).await;
+    let supported = calimero_node::system::cluster_version::supported();
+    for url in &c.urls {
+        let health: Value = reqwest::get(format!("{url}health"))
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(health["clusterVersion"], supported, "{health}");
+    }
+    let ops = ops_at(&c, 0).await;
+    let logged_everywhere = |c: &Cluster| {
+        c.nodes.iter().flatten().all(|n| {
+            n.node
+                .sys(|s| s.cluster_version.as_deref() == Some(supported))
+        })
+    };
+    let deadline = tokio::time::Instant::now() + EVENTUALLY_DEADLINE;
+    let mut placement = Value::Null;
+    while tokio::time::Instant::now() < deadline {
+        placement = ops.ops().placement().await.map(wire).unwrap();
+        if placement["clusterVersion"] == supported && logged_everywhere(&c) {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(200)).await;
+    }
+    if placement["clusterVersion"] != supported || !logged_everywhere(&c) {
+        // What the system leader would judge by, to tell a node that never
+        // answered from an entry that was refused.
+        let mut seen = Vec::new();
+        for (i, n) in c.nodes.iter().enumerate() {
+            if let Some(n) = n {
+                let logged = n.node.sys(|s| s.cluster_version.clone());
+                let advertised = n.node.advertised_versions().await;
+                // One raise from here, to say where it stops.
+                let raised = n.node.raise_cluster_version_once().await;
+                seen.push(format!(
+                    "node {i}: logged {logged:?}, advertised {advertised:?}, a raise from it: {raised:?}"
+                ));
+            }
+        }
+        panic!(
+            "the cluster version was not raised: {placement}\n{}",
+            seen.join("\n")
+        );
+    }
+
+    // At it, the leader writes the release-attribution mark
+    // (`attributeByRelease`) and the current-rules mark (`currentRules`) once
+    // the cluster holds anything, and every replica applies both.
+    let _alice = signed_up(&c, 0, "alice").await;
+    let marked = |c: &Cluster| {
+        c.nodes.iter().flatten().all(|n| {
+            n.node
+                .sys(|s| *s.attributes_by_release && s.current_rules_from.is_some())
+        })
+    };
+    harness::poll::until(
+        EVENTUALLY_DEADLINE,
+        "the release-attribution and current-rules marks were written",
+        || marked(&c),
+    )
+    .await;
+
+    // A node on this build supports it, so it joins and learns it.
+    let new = c.join().await;
+    let joined = &c.nodes[new].as_ref().unwrap().node;
+    harness::poll::until(
+        EVENTUALLY_DEADLINE,
+        "the new node joined the system group",
+        || joined.sys(|s| s.cluster_version.as_deref() == Some(supported)),
+    )
+    .await;
+    assert_eq!(
+        joined.sys(|s| s.cluster_version.clone()).as_deref(),
+        Some(supported),
+        "the new node never joined the system group"
+    );
+}
+
+/// A release upgrade, as the runbook does it: nodes on the next mero-tee
+/// release join, every app moves onto them, and the founders leave. The next
+/// release's nodes take their storage key from that release's mero-kms, whose
+/// root is its own, so their K_r is not the founders'. The app's state and a
+/// backup taken before the upgrade must still open on the new nodes.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn nodes_on_the_next_release_keep_the_data_of_the_ones_before() {
+    let mut c = Cluster::start(3).await;
+    let (alice, _pk) = signed_up(&c, 0, "alice").await;
+    let (kv, _) = deploy(&alice, "kv", kv_wasm(), json!({})).await;
+    let _ = alice
+        .apps()
+        .call(
+            &kv,
+            "set",
+            Some(json!({ "key": "a", "value": "1" })),
+            None,
+            None,
+        )
+        .await
+        .unwrap();
+    let old_leader = c.app_leader(&kv).unwrap();
+    let old = &c.nodes[old_leader].as_ref().unwrap().node;
+    assert!(old.backup().await.unwrap() >= 1);
+    let backups = old.config.backup_dir.clone().unwrap();
+
+    // The next release: its own KMS, so another K_r.
+    let mut next = Vec::new();
+    for _ in 0..3 {
+        next.push(c.join_with(|config| config.storage_key = [43; 32]).await);
+    }
+    let next_ids: Vec<u64> = next.iter().map(|i| *i as u64 + 1).collect();
+    let sys_leader = |c: &Cluster| {
+        c.nodes.iter().enumerate().find_map(|(i, r)| {
+            r.as_ref()
+                .filter(|r| r.node.system.status().is_leader)
+                .map(|_| i)
+        })
+    };
+    harness::poll::until(
+        harness::poll::EVENTUALLY,
+        "the next release's nodes caught up with the system group",
+        || {
+            next.iter().all(|i| {
+                c.nodes[*i]
+                    .as_ref()
+                    .unwrap()
+                    .node
+                    .sys(|s| s.apps.contains_key(&kv))
+            })
+        },
+    )
+    .await;
+
+    // Every app moves onto the next release's nodes.
+    for app in [&kv] {
+        let mut moved = None;
+        for _ in 0..100 {
+            if let Some(leader) = c.app_leader(app) {
+                match ops_at(&c, leader)
+                    .await
+                    .ops()
+                    .set_replicas(app, typed(json!(next_ids)), Some(&harness::operator_sign))
+                    .await
+                    .map(wire)
+                {
+                    Ok(v) => {
+                        moved = Some(v);
+                        break;
+                    }
+                    Err(e) => eprintln!("move {app}: {e}"),
+                }
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+        assert!(moved.is_some(), "{app} never moved to the next release");
+    }
+
+    // The founders leave.
+    for gone in 0..3_usize {
+        let mut removed = false;
+        for _ in 0..100 {
+            if let Some(leader) = sys_leader(&c) {
+                match ops_at(&c, leader)
+                    .await
+                    .ops()
+                    .remove_node(&(gone + 1).to_string(), Some(&harness::operator_sign))
+                    .await
+                    .map(wire)
+                {
+                    Ok(_) => {
+                        removed = true;
+                        break;
+                    }
+                    Err(e) => eprintln!("remove node {}: {e}", gone + 1),
+                }
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+        assert!(removed, "node {} was never removed", gone + 1);
+        c.stop(gone).await;
+    }
+
+    // Only the next release's nodes are left, and they hold everything.
+    let cl = c.client(next[0]);
+    cl.use_session(alice.session().await.unwrap()).await;
+    // The founders signed alice's session: with them gone, it refreshes into
+    // one a node of the next release signs.
+    let _fresh = cl.refresh().await.unwrap();
+    let v = eventually(&cl, &kv, "get", json!({ "key": "a" }), |v| v == &json!("1")).await;
+    assert_eq!(v, json!("1"), "the app's state");
+    let new = &c.nodes[next[0]].as_ref().unwrap().node;
+    let (_index, rows) = calimero_node::backup::latest(&backups, new.cluster_key(), &kv)
+        .expect("a backup from before the upgrade opens on the next release")
+        .unwrap();
+    assert!(!rows.is_empty());
+}

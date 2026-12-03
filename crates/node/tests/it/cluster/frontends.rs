@@ -1,0 +1,652 @@
+//! App frontends: their digests, attestation mirrors, and the sessions bound to
+//! them.
+
+use super::*;
+
+/// `GET /packages/{package}/{version}/frontend` answers, to anyone signed out, every file the
+/// node serves for a release's frontend with the SHA-256 of the bytes it serves at
+/// `/{version}/{path}`: what a client that attested the node checks the page against. A release
+/// that ships no frontend, and one the cluster does not hold, answer `404`.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_releases_frontend_digests_match_the_files_it_serves() {
+    use sha2::Digest;
+    let c = Cluster::start_with(3, |cfg| cfg.apps_domain = Some("localhost".into())).await;
+    let (alice, _apk) = signed_up(&c, 0, "alice").await;
+    let _org = alice.orgs().create("Alice org", None, None).await.unwrap();
+    let publisher = ed25519_dalek::SigningKey::from_bytes(&[7; 32]);
+    let html: &[u8] = b"<!doctype html><html><head><script type=\"module\" src=\"./assets/app.js\"></script></head><body></body></html>";
+    let js: &[u8] = b"console.log('digests')";
+    let _ = alice
+        .packages()
+        .upload(
+            mpk_full(
+                "com.test.digests",
+                "0.1.0",
+                &kv_wasm(),
+                &publisher,
+                &[],
+                &[
+                    ("frontend/index.html", html),
+                    ("frontend/assets/app.js", js),
+                ],
+                None,
+            ),
+            None,
+        )
+        .await
+        .unwrap();
+    let _ = alice
+        .packages()
+        .upload(
+            mpk(
+                "com.test.nofront",
+                "0.1.0",
+                &variant(&kv_wasm(), "n"),
+                &publisher,
+            ),
+            None,
+        )
+        .await
+        .unwrap();
+
+    let anyone = c.client(1);
+    let listing = |path: String| {
+        let anyone = &anyone;
+        async move {
+            anyone
+                .transport()
+                .json(Request::new(Method::GET, path))
+                .await
+        }
+    };
+    let digests = listing("packages/com.test.digests/0.1.0/frontend".into())
+        .await
+        .unwrap();
+    assert_eq!(digests["entry"], "index.html");
+    let files: BTreeMap<String, (String, u64)> = digests["files"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|f| {
+            (
+                f["path"].as_str().unwrap().to_owned(),
+                (
+                    f["sha256"].as_str().unwrap().to_owned(),
+                    f["size"].as_u64().unwrap(),
+                ),
+            )
+        })
+        .collect();
+    assert_eq!(
+        files.keys().cloned().collect::<Vec<_>>(),
+        ["assets/app.js", "index.html"]
+    );
+
+    // Each digest is the hash of the bytes the package's origin serves at that path.
+    let label = calimero_node::app_host::label("com.test.digests");
+    let port = url::Url::parse(&c.urls[0]).unwrap().port().unwrap();
+    let host = format!("{label}.localhost");
+    let web = reqwest::Client::builder()
+        .resolve(&host, ([127, 0, 0, 1], port).into())
+        .build()
+        .unwrap();
+    for (path, (sha256, size)) in &files {
+        let served = web
+            .get(format!("http://{host}:{port}/0.1.0/{path}"))
+            .send()
+            .await
+            .unwrap()
+            .bytes()
+            .await
+            .unwrap();
+        assert_eq!(
+            &hex::encode(sha2::Sha256::digest(&served)),
+            sha256,
+            "{path}"
+        );
+        assert_eq!(served.len() as u64, *size, "{path}");
+    }
+
+    for missing in [
+        "packages/com.test.nofront/0.1.0/frontend",
+        "packages/com.test.digests/9.9.9/frontend",
+        "packages/com.test.unknown/0.1.0/frontend",
+    ] {
+        let e = listing(missing.into()).await.unwrap_err().to_string();
+        assert!(e.starts_with("404"), "{missing}: {e}");
+    }
+}
+
+/// A page served under staging's apps domain names staging's attestation
+/// mirror in its `connect-src`: mero-js on that page fetches the release and
+/// Intel's collateral there, and with production's mirror in the policy the
+/// browser refused both, so no staging page got past checking its node.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_page_on_staging_may_reach_stagings_attestation_mirror() {
+    const STAGING: &str = "apps.relay.staging.cloud.calimero.network";
+    let registry = FakeRegistry::default();
+    let url = registry.serve().await;
+    let c = Cluster::start_with(1, |cfg| {
+        cfg.apps_domain = Some(STAGING.into());
+        cfg.registry = Some(url.clone());
+    })
+    .await;
+    let (alice, _apk) = signed_up(&c, 0, "alice").await;
+    let _org = alice.orgs().create("Alice org", None, None).await.unwrap();
+    let publisher = ed25519_dalek::SigningKey::from_bytes(&[6; 32]);
+    let html: &[u8] = b"<!doctype html><html><body></body></html>";
+    registry.publish(
+        "com.test.site",
+        "0.1.0",
+        mpk_full(
+            "com.test.site",
+            "0.1.0",
+            &kv_wasm(),
+            &publisher,
+            &[],
+            &[("frontend/index.html", html)],
+            None,
+        ),
+    );
+    let _ = alice
+        .packages()
+        .install("com.test.site", "0.1.0", None)
+        .await
+        .unwrap();
+
+    let label = calimero_node::app_host::label("com.test.site");
+    let port = url::Url::parse(&c.urls[0]).unwrap().port().unwrap();
+    let host = format!("{label}.{STAGING}");
+    let web = reqwest::Client::builder()
+        .resolve(&host, ([127, 0, 0, 1], port).into())
+        .redirect(reqwest::redirect::Policy::none())
+        .build()
+        .unwrap();
+    let page = web
+        .get(format!("http://{host}:{port}/0.1.0/"))
+        .header("accept", "text/html")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(page.status(), 200);
+    let csp = page.headers()["content-security-policy"]
+        .to_str()
+        .unwrap()
+        .to_owned();
+    assert!(
+        csp.contains("https://staging.cloud.calimero.network"),
+        "staging's mirror is reachable: {csp}"
+    );
+    assert!(
+        !csp.contains("https://cloud.calimero.network"),
+        "production's mirror is not staging's: {csp}"
+    );
+}
+
+/// App frontends: each package's frontend on its own origin (and on its
+/// cluster's host for it, `cluster_label`), served from the
+/// release's verified `.mpk` under a strict CSP, with client routes and deep
+/// links; and a passkey session opened from that origin is bound to the
+/// package, reaching its apps and nothing else of the account.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn app_frontends_are_served_and_their_sessions_are_bound() {
+    let registry = FakeRegistry::default();
+    let url = registry.serve().await;
+    let c = Cluster::start_with(3, |cfg| {
+        cfg.apps_domain = Some("localhost".into());
+        cfg.registry = Some(url.clone());
+    })
+    .await;
+    let (alice, _apk) = signed_up(&c, 0, "alice").await;
+    let _org = alice.orgs().create("Alice org", None, None).await.unwrap();
+    let publisher = ed25519_dalek::SigningKey::from_bytes(&[6; 32]);
+    let html: &[u8] = b"<!doctype html><html><head><script type=\"module\" src=\"./assets/app.js\"></script></head><body></body></html>";
+    // A public release (the registry serves it to anyone), so a stranger's session on
+    // its frontend creates from it.
+    registry.publish(
+        "com.test.site",
+        "0.1.0",
+        mpk_full(
+            "com.test.site",
+            "0.1.0",
+            &kv_wasm(),
+            &publisher,
+            &[],
+            &[
+                ("frontend/index.html", html),
+                ("frontend/assets/app.js", b"console.log(1)"),
+            ],
+            None,
+        ),
+    );
+    let _ = alice
+        .packages()
+        .install("com.test.site", "0.1.0", None)
+        .await
+        .unwrap();
+    let _ = alice
+        .packages()
+        .upload(
+            mpk(
+                "com.test.other",
+                "0.1.0",
+                &variant(&kv_wasm(), "o"),
+                &publisher,
+            ),
+            None,
+        )
+        .await
+        .unwrap();
+    let other = alice
+        .apps()
+        .create(typed(
+            json!({ "name": "other", "package": "com.test.other", "grants": [{ "kind": "anyone" }] }),
+        ))
+        .await
+        .map(wire)
+        .unwrap()["appId"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+
+    let label = calimero_node::app_host::label("com.test.site");
+    let port = url::Url::parse(&c.urls[0]).unwrap().port().unwrap();
+    let host = format!("{label}.localhost");
+    let origin = format!("http://{host}:{port}");
+    let web = reqwest::Client::builder()
+        .resolve(&host, ([127, 0, 0, 1], port).into())
+        .redirect(reqwest::redirect::Policy::none())
+        .build()
+        .unwrap();
+    let get = |path: &str, accept: &str| {
+        web.get(format!("{origin}{path}"))
+            .header("accept", accept)
+            .send()
+    };
+
+    let root = get("/", "text/html").await.unwrap();
+    assert_eq!(root.status(), 302);
+    assert_eq!(root.headers()["location"], "/0.1.0/");
+    let page = get("/0.1.0/", "text/html").await.unwrap();
+    assert_eq!(page.status(), 200);
+    let csp = page.headers()["content-security-policy"]
+        .to_str()
+        .unwrap()
+        .to_owned();
+    assert!(csp.contains("default-src 'self'"), "{csp}");
+    assert!(
+        csp.contains(&c.urls[0].trim_end_matches('/').to_owned()),
+        "the API is reachable: {csp}"
+    );
+    assert!(
+        csp.contains("https://cloud.calimero.network"),
+        "the attestation mirror is reachable, or no page verifies a TDX node: {csp}"
+    );
+    assert_eq!(page.headers()["content-type"], "text/html; charset=utf-8");
+    assert_eq!(page.bytes().await.unwrap().as_ref(), html);
+    let js = get("/0.1.0/assets/app.js", "*/*").await.unwrap();
+    assert_eq!(js.status(), 200);
+    assert!(js.headers()["cache-control"]
+        .to_str()
+        .unwrap()
+        .contains("immutable"));
+    // A client route reloaded, and a deep link's relative asset.
+    let route = get("/0.1.0/docs/42", "text/html").await.unwrap();
+    assert_eq!(route.status(), 200);
+    assert_eq!(route.bytes().await.unwrap().as_ref(), html);
+    let deep = get("/0.1.0/docs/42/assets/app.js", "*/*").await.unwrap();
+    assert_eq!(deep.status(), 200);
+    // Nothing but files: no node route, no other method, no other package.
+    assert_eq!(get("/health", "*/*").await.unwrap().status(), 404);
+    assert_eq!(
+        get("/attestation?nonce=00", "*/*").await.unwrap().status(),
+        404
+    );
+    let post = web.post(format!("{origin}/0.1.0/")).send().await.unwrap();
+    assert_eq!(post.status(), 404);
+    let known = get("/.well-known/calimero.json", "*/*").await.unwrap();
+    let known: Value = known.json().await.unwrap();
+    assert_eq!(known["package"], json!("com.test.site"));
+    assert_eq!(known["versions"], json!(["0.1.0"]));
+    let stranger = format!("{}.localhost", "a".repeat(52));
+    let web2 = reqwest::Client::builder()
+        .resolve(&stranger, ([127, 0, 0, 1], port).into())
+        .build()
+        .unwrap();
+    let r = web2
+        .get(format!("http://{stranger}:{port}/health"))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(r.status(), 404, "an unknown label never reaches the node");
+
+    // Signing up on the app's origin opens a session bound to its package.
+    let carol = c.client(1);
+    let mut carol_key = SoftAuthenticator::new("localhost", &origin);
+    let _s = carol.sign_up(&mut carol_key, "carol").await.unwrap();
+    let mine = carol
+        .apps()
+        .create(typed(json!({ "name": "mine", "package": "com.test.site" })))
+        .await
+        .map(wire)
+        .unwrap()["appId"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let _ = carol
+        .apps()
+        .call(
+            &mine,
+            "set",
+            Some(json!({ "key": "k", "value": "v" })),
+            None,
+            None,
+        )
+        .await
+        .unwrap();
+    // Not another package's app, even a public one; not the account's keys.
+    assert!(carol
+        .apps()
+        .call(
+            &other,
+            "set",
+            Some(json!({ "key": "k", "value": "v" })),
+            None,
+            None
+        )
+        .await
+        .is_err());
+    assert!(carol.apps().get(&other).await.is_err());
+    assert!(carol
+        .apps()
+        .create(typed(json!({ "name": "x", "package": "com.test.other" })))
+        .await
+        .is_err());
+    assert!(carol
+        .auth()
+        .apikey_create(typed(json!({ "label": "k" })), Some(&mut carol_key))
+        .await
+        .map(|k| (k.key_id, k.key))
+        .is_err());
+    let listed = carol.apps().list(None, None).await.map(wire).unwrap();
+    assert!(
+        listed["apps"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|a| a["appId"] != json!(other)),
+        "{listed}"
+    );
+    // The binding survives a refresh.
+    let _ = carol.refresh().await.unwrap();
+    assert!(carol
+        .auth()
+        .apikey_create(typed(json!({ "label": "k" })), Some(&mut carol_key))
+        .await
+        .map(|k| (k.key_id, k.key))
+        .is_err());
+    assert!(carol
+        .apps()
+        .call(
+            &other,
+            "set",
+            Some(json!({ "key": "k", "value": "v" })),
+            None,
+            None
+        )
+        .await
+        .is_err());
+
+    // The package's host on this cluster, `cluster_label`, is the same site
+    // and the same origin of the package; one made for another cluster is not.
+    let cluster_host = format!(
+        "{}.localhost",
+        calimero_node::app_host::cluster_label(&c.name, "com.test.site")
+    );
+    let cluster_origin = format!("http://{cluster_host}:{port}");
+    let on_cluster = reqwest::Client::builder()
+        .resolve(&cluster_host, ([127, 0, 0, 1], port).into())
+        .redirect(reqwest::redirect::Policy::none())
+        .build()
+        .unwrap();
+    let root = on_cluster
+        .get(format!("{cluster_origin}/"))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(root.headers()["location"], "/0.1.0/");
+    let page = on_cluster
+        .get(format!("{cluster_origin}/0.1.0/"))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(page.bytes().await.unwrap().as_ref(), html);
+    let known: Value = on_cluster
+        .get(format!("{cluster_origin}/.well-known/calimero.json"))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(known["package"], json!("com.test.site"));
+    let elsewhere = format!(
+        "{}.localhost",
+        calimero_node::app_host::cluster_label("another", "com.test.site")
+    );
+    let r = reqwest::Client::builder()
+        .resolve(&elsewhere, ([127, 0, 0, 1], port).into())
+        .build()
+        .unwrap()
+        .get(format!("http://{elsewhere}:{port}/"))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(r.status(), 404, "another cluster's host is not served here");
+    let carol_there = c.client(0);
+    let mut there_key = SoftAuthenticator::with_key(&carol_key, "localhost", &cluster_origin);
+    let _s = carol_there.sign_in(&mut there_key).await.unwrap();
+    let _ = carol_there
+        .apps()
+        .call(
+            &mine,
+            "set",
+            Some(json!({ "key": "k", "value": "w" })),
+            None,
+            None,
+        )
+        .await
+        .unwrap();
+    assert!(carol_there
+        .apps()
+        .call(
+            &other,
+            "set",
+            Some(json!({ "key": "k", "value": "v" })),
+            None,
+            None
+        )
+        .await
+        .is_err());
+    assert!(carol_there
+        .auth()
+        .apikey_create(typed(json!({ "label": "k" })), Some(&mut there_key))
+        .await
+        .map(|k| (k.key_id, k.key))
+        .is_err());
+
+    // A passkey made on the frontend is the frontend's: the cluster's own origin refuses it.
+    let mut home_key = SoftAuthenticator::with_key(&there_key, "localhost", ORIGIN);
+    let e = c.client(2).sign_in(&mut home_key).await.unwrap_err();
+    assert_eq!(crate::package_origins::status(&e), 401, "{e}");
+}
+
+/// A session opened on a package's frontend manages nothing of the account:
+/// no organization, org-wide team, member or invite, and not even its own
+/// package's apps' lifetime or access outside its package's teams (those
+/// are `a_frontend_session_manages_its_own_packages_channels` in
+/// `tests/it/org_app_teams.rs`). The same person on the cluster's origin can.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_frontend_session_manages_no_organization_and_no_app() {
+    let c = Cluster::start_with(3, |cfg| cfg.apps_domain = Some("localhost".into())).await;
+    let (alice, mut home_key) = signed_up(&c, 0, "alice").await;
+    let _org = alice.orgs().create("Alice org", None, None).await.unwrap();
+    let publisher = ed25519_dalek::SigningKey::from_bytes(&[6; 32]);
+    let html: &[u8] = b"<!doctype html><html><body></body></html>";
+    let _ = alice
+        .packages()
+        .upload(
+            mpk_full(
+                "com.test.site",
+                "0.1.0",
+                &kv_wasm(),
+                &publisher,
+                &[],
+                &[("frontend/index.html", html)],
+                None,
+            ),
+            None,
+        )
+        .await
+        .unwrap();
+    let app = alice
+        .apps()
+        .create(typed(json!({ "name": "mine", "package": "com.test.site" })))
+        .await
+        .map(wire)
+        .unwrap()["appId"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let org = alice
+        .orgs()
+        .create("Acme", None, None)
+        .await
+        .map(wire)
+        .unwrap()["orgId"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let token = alice
+        .orgs()
+        .invite_create(
+            &org,
+            typed(json!({ "role": "member" })),
+            Some(&mut home_key),
+        )
+        .await
+        .map(wire)
+        .unwrap()["token"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let (bob, _b) = signed_up(&c, 1, "bob").await;
+    let bob_id = bob.auth().me().await.map(wire).unwrap()["accountId"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+
+    // Alice signed in on the package's frontend origin: a bound session.
+    let label = calimero_node::app_host::label("com.test.site");
+    let port = url::Url::parse(&c.urls[0]).unwrap().port().unwrap();
+    let origin = format!("http://{label}.localhost:{port}");
+    let site = c.client(0);
+    let mut site_key = SoftAuthenticator::with_key(&home_key, "localhost", &origin);
+    let _s = site.sign_in(&mut site_key).await.unwrap();
+    let _ = site
+        .apps()
+        .call(
+            &app,
+            "set",
+            Some(json!({ "key": "k", "value": "v" })),
+            None,
+            None,
+        )
+        .await
+        .unwrap();
+
+    let forbidden = |what: &str, r: Result<Value, Error>| {
+        let e = r.expect_err(what);
+        assert!(matches!(e, Error::Api { status: 403, .. }), "{what}: {e}");
+    };
+    forbidden(
+        "create an organization",
+        site.orgs().create("Evil", None, None).await.map(wire),
+    );
+    forbidden(
+        "add a member",
+        site.orgs()
+            .set_member(&org, &bob_id, OrgRole::Admin, None)
+            .await
+            .map(wire),
+    );
+    forbidden(
+        "remove a member",
+        site.orgs()
+            .remove_member(&org, &bob_id, None)
+            .await
+            .map(wire),
+    );
+    forbidden(
+        "create a team",
+        site.orgs()
+            .team_create(&org, "t", TeamJoin::Invite, None)
+            .await
+            .map(wire),
+    );
+    forbidden(
+        "set capabilities",
+        site.orgs()
+            .capabilities(&org, 0, None, None, None)
+            .await
+            .map(wire),
+    );
+    forbidden(
+        "set a member's rows in several teams",
+        site.orgs()
+            .member_set_teams(&org, &bob_id, typed(json!([{ "team": "x" }])), None)
+            .await
+            .map(wire),
+    );
+    forbidden(
+        "rename the organization",
+        site.orgs().rename(&org, "Evil", None).await.map(wire),
+    );
+    forbidden(
+        "give a member every app added later",
+        site.orgs()
+            .all_apps(&org, &bob_id, true, None)
+            .await
+            .map(wire),
+    );
+    forbidden(
+        "mint an invite",
+        site.orgs()
+            .invite_create(&org, typed(json!({ "role": "member" })), None)
+            .await
+            .map(wire),
+    );
+    forbidden(
+        "redeem an invite",
+        site.orgs().invite_redeem(&token).await.map(wire),
+    );
+    forbidden(
+        "change an app's access",
+        site.apps()
+            .access(&app, vec![typed(json!({ "kind": "anyone" }))])
+            .await
+            .map(wire),
+    );
+    forbidden("delete an app", site.apps().delete(&app).await.map(wire));
+    let still = alice.apps().get(&app).await.map(wire).unwrap();
+    assert_ne!(still["grants"], json!([{ "kind": "anyone" }]), "{still}");
+
+    // On the cluster's own origin the same account still can.
+    let _ = alice
+        .apps()
+        .access(&app, vec![typed(json!({ "kind": "anyone" }))])
+        .await
+        .map(wire)
+        .unwrap();
+    let _ = alice.apps().delete(&app).await.unwrap();
+}
