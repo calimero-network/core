@@ -2058,7 +2058,9 @@ impl Node {
                         .cloned()
                         .collect();
                     let (max_blobs, _backlog) = self.received_limits();
-                    if over_blob_limit(max_blobs, state.1.len(), received.len()) {
+                    if !received.is_empty()
+                        && over_blob_limit(max_blobs, state.1.len(), received.len())
+                    {
                         refused = Some(ApiError::new(
                             429,
                             "QUOTA_EXCEEDED",
