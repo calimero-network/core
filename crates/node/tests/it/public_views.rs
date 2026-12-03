@@ -19,7 +19,6 @@ use crate::common::{self, typed, wire};
 const CSP: &str = "sandbox; default-src 'none'";
 const RATE_BURST: usize = 7_000; // past the node's 6,000 reads a minute
 const RESERVED: [&str; 3] = ["__secrets", "__run", "__pipeline_run"]; // views the node answers from its own data
-const CLIENT_RATE: usize = 1_300; // requests past the 1,200 a minute one client address may make
 const APP_RATE: usize = 600; // reads a minute one app takes from one node
 
 struct Got {
@@ -595,44 +594,41 @@ async fn nothing_before_the_mark_tells_an_installed_app_from_a_missing_one() {
     );
 }
 
-/// Requests that fail the checks cost no read token, and one client address is bounded on the
-/// cheap path too.
+/// Requests that fail the checks cost no read token, however many are sent.
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
-async fn refused_requests_cost_no_read_token_and_one_client_is_bounded() {
+async fn refused_requests_cost_no_read_token() {
     let mut w = open(true).await;
     set(&mut w, true).await;
     let echo = args(&json!({ "text": "x" }));
     let client = reqwest::Client::new();
-    let none = futures_util::stream::iter(0..APP_RATE + 100)
-        .map(|_| send(&client, Method::GET, url(&w, 0, &w.app, "readFile", &[])))
+    let missing = format!("{}x", w.app);
+    let refused = futures_util::stream::iter(0..RATE_BURST)
+        .map(|n| {
+            let u = match n % 3 {
+                0 => url(&w, 0, &w.app, "readFile", &[]),
+                1 => url(&w, 0, &missing, "publicEcho", &echo),
+                _ => url(&w, 0, &w.app, RESERVED[0], &[]),
+            };
+            send(&client, Method::GET, u)
+        })
         .buffer_unordered(32)
         .collect::<Vec<_>>()
         .await;
-    assert!(none.iter().all(|g| g.status == 404));
-    assert_eq!(
-        get(&w, 0, "publicEcho", &echo).await.status,
-        200,
-        "the app's reads are intact"
-    );
-
-    let more = futures_util::stream::iter(0..CLIENT_RATE)
-        .map(|_| send(&client, Method::GET, url(&w, 0, &w.app, "readFile", &[])))
+    assert!(refused.iter().all(|g| g.status == 404));
+    let reads = futures_util::stream::iter(0..APP_RATE - 20)
+        .map(|_| {
+            send(
+                &client,
+                Method::GET,
+                url(&w, 0, &w.app, "publicEcho", &echo),
+            )
+        })
         .buffer_unordered(32)
         .collect::<Vec<_>>()
         .await;
     assert!(
-        more.iter().any(|g| g.status == 429),
-        "one client is bounded"
-    );
-    let refused = get(&w, 0, "publicEcho", &echo).await;
-    assert_eq!(
-        (refused.status, refused.json()["error"].clone()),
-        (429, json!("TOO_MANY_READS"))
-    );
-    assert_eq!(
-        get(&w, 1, "publicEcho", &echo).await.status,
-        200,
-        "the cap is the node's own"
+        reads.iter().all(|g| g.status == 200),
+        "the app's and the node's reads are intact"
     );
 }
 

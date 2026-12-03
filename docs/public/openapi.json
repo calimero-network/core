@@ -8351,7 +8351,7 @@
         ],
         "x-calimero-group": "apps",
         "summary": "Read a public view",
-        "description": "A view the app's release marks `public_view`, run as an anonymous visitor with no credentials: a value answers as JSON, a stream as its bytes with the first file's content type (`application/octet-stream` for none). Egress: the release declares `bytes.egress` and the owner has it on, else `404` with no hint whether the method exists, as for a method not marked `public_view`. `args` is the view's arguments as URL-encoded JSON (at most 16 KiB of query; `400 BAD_QUERY`), `minIndex` an entry the view waits for (`503 NOT_CAUGHT_UP`). Also served in the clear (a `GET` or `HEAD` outside the sealed channel, `Access-Control-Allow-Origin: *`), so a browser's `<img>` reads it; every answer carries `Content-Security-Policy: sandbox; default-src 'none'` and `X-Content-Type-Options: nosniff`, and a success is cached at most 60 s. A stream is logged in the egress log as `public` and is cut when the owner turns egress off. A read that reaches a marked method takes from 600 a minute per app and 6,000 per node, and every request from 1,200 a minute per client address (`429 TOO_MANY_READS`). A `HEAD` of a stream sends its headers only: no body, no stream slot, no log row. Anything short of a declaring app, a marked method and the switch on is the same `404`, before `args` is read. Any other method is `405`; `Range` is not supported.\n\n**Who:** anyone.",
+        "description": "A view the app's release marks `public_view`, run as an anonymous visitor with no credentials: a value answers as JSON (at most 64 KiB, `413 TOO_LARGE`), a stream as its bytes with the first file's content type (`application/octet-stream` for none). Egress: the release declares `bytes.egress` and the owner has it on, else `404` with no hint whether the method exists, as for a method not marked `public_view`. `args` is the view's arguments as URL-encoded JSON (at most 16 KiB of query; `400 BAD_QUERY`), `minIndex` an entry the view waits for (`503 NOT_CAUGHT_UP`). Also served in the clear (a `GET` or `HEAD` outside the sealed channel, `Access-Control-Allow-Origin: *`), so a browser's `<img>` reads it; every answer carries `Content-Security-Policy: sandbox; default-src 'none'` and `X-Content-Type-Options: nosniff`, and a success is cached at most 60 s. A stream is logged in the egress log as `public` and is cut when the owner turns egress off. A read that reaches a marked method takes from 600 a minute per app and 6,000 per node (`429 TOO_MANY_READS`); the operator rate-limits per client at the TLS front. A `HEAD` of a stream sends its headers only: no body, no stream slot, no log row. Anything short of a declaring app, a marked method and the switch on is the same `404`, before `args` is read. Any other method is `405`; `Range` is not supported.\n\n**Who:** anyone.",
         "security": [],
         "x-calimero-who": "anyone",
         "x-calimero-sealed": true,
@@ -8427,6 +8427,19 @@
             },
             "x-calimero-codes": [
               "NOT_FOUND"
+            ]
+          },
+          "413": {
+            "description": "`TOO_LARGE`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "x-calimero-codes": [
+              "TOO_LARGE"
             ]
           },
           "429": {

@@ -254,6 +254,9 @@ attested node, so a TLS terminator in front of it sees only sealed bytes, plus
   the stream's id names the node that holds it, and the request is passed on
   there.
 - Requests up to 64 MiB must pass (bundle and package uploads).
+- Rate-limit `/apps/*/public/*` per client.
+  The node limits public reads per app and per node only.
+  It cannot tell clients apart behind the front.
 
 ## App frontends
 
