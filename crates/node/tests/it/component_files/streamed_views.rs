@@ -10,6 +10,7 @@ use reqwest::Method;
 use super::bytes_bodies::{code, shared_app, BODY_MAX};
 
 const MAX_STREAMS_PER_ACCOUNT: usize = 4; // the node's share of streams for one account
+const TWO_SEGMENTS: usize = BODY_MAX + MIB; // a segment is 16 MiB: the second is a short one
 
 /// What a stream of `parts` of the view `streamParts` delivered to a client, and what reached
 /// its writer on the way.
@@ -372,14 +373,14 @@ async fn a_slow_but_steady_reader_takes_a_whole_segment_though_it_takes_longer_t
         .await,
     )
     .await;
-    let up = f.upload(0, 2 * BODY_MAX, 55).await.unwrap();
+    let up = f.upload(0, TWO_SEGMENTS, 55).await.unwrap();
     let id = up["id"].as_str().unwrap().to_owned();
     f.node_applied(1, up["index"].as_u64().unwrap()).await;
     let resp = open_stream(&f.clients[1], &f.app, &json!([whole(&id)])).await;
     assert_eq!(resp.status().as_u16(), 200);
-    let (body, took) = read_at(resp, (4 * MIB) as f64).await;
+    let (body, took) = read_at(resp, (8 * MIB) as f64).await;
     assert!(
-        ends_with_trailer(&body, 2 * BODY_MAX, 55),
+        ends_with_trailer(&body, TWO_SEGMENTS, 55),
         "cut after {took:?}"
     );
 }
@@ -389,7 +390,7 @@ async fn a_stream_past_its_deadline_is_cut_and_its_slots_serve_others() {
     let f = start_with(
         Cluster::start_with(3, |cfg| {
             more_time(cfg);
-            let limits = (Duration::from_secs(2), Duration::from_secs(4));
+            let limits = (Duration::from_secs(2), Duration::from_secs(2));
             calimero_node::testing::view_stream_limits(&cfg.data_dir, limits.0, limits.1);
         })
         .await,
@@ -401,7 +402,7 @@ async fn a_stream_past_its_deadline_is_cut_and_its_slots_serve_others() {
     let readers: Vec<_> =
         futures_util::future::join_all((0..MAX_STREAMS_PER_ACCOUNT).map(|_| async {
             let resp = open_stream(&f.clients[1], &f.app, &parts).await;
-            read_at(resp, (512 * 1024) as f64).await
+            read_at(resp, (2 * MIB) as f64).await
         }))
         .await;
     for (body, took) in readers {
