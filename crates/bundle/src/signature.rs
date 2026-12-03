@@ -1,6 +1,8 @@
 //! Manifest signature helpers: JCS canonicalization, domain-tagged signing payload,
 //! Ed25519 verification and did:key signerId derivation.
 
+use std::sync::LazyLock;
+
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use base64::Engine;
 use ed25519_dalek::{Signature, VerifyingKey};
@@ -9,6 +11,8 @@ use sha2::{Digest, Sha256};
 
 /// Multicodec indicator for ed25519-pub (0xed01, varint encoded).
 const ED25519_PUB_MULTICODEC: [u8; 2] = [0xed, 0x01];
+/// The length of every Ed25519 did:key: the multicodec's first byte fixes its base58 length.
+static DID_KEY_LEN: LazyLock<usize> = LazyLock::new(|| derive_signer_id_did_key(&[0; 32]).len());
 
 /// The one signature algorithm a manifest may name.
 const SIGNATURE_ALGORITHM: &str = "ed25519";
@@ -42,6 +46,9 @@ pub fn derive_signer_id_did_key(pubkey: &[u8; 32]) -> String {
 /// spells it.
 #[must_use]
 pub fn is_signer_id_did_key(id: &str) -> bool {
+    if id.len() != *DID_KEY_LEN {
+        return false;
+    }
     let Some(encoded) = id.strip_prefix("did:key:z") else {
         return false;
     };

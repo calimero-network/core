@@ -10,7 +10,10 @@ fn a_signer_id_is_an_ed25519_did_key_in_one_spelling() {
         "did:key:z{}",
         bs58::encode([[0xec, 0x01].as_slice(), &[7; 32]].concat()).into_string()
     );
+    let over_long = format!("{id}{}", "z".repeat(4096));
     for bad in [
+        over_long.as_str(),
+        &id[..20],
         "did:key:z",
         "did:key:zUpgradeOperator",
         &id[..id.len() - 1],
