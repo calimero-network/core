@@ -8,14 +8,17 @@ from ..types import UNSET, Unset
 
 from typing import cast
 
+if TYPE_CHECKING:
+    from ..models.operator_grant import OperatorGrant
+
+
 T = TypeVar("T", bound="OperatorSecretView")
 
 
 @_attrs_define
 class OperatorSecretView:
     """An operator's secret, never its value: its fingerprint (the first 16 hex digits of the value's SHA-256), when it was
-    set (Unix seconds), the packages, signers and hosts it is scoped to, and the instances it is granted to (`app:<id>`,
-    `org:<id>`; none: no instance gets it).
+    set (Unix seconds), the packages, signers and hosts it is scoped to, and its grants (none: no instance gets it).
 
         Attributes:
             name (str):
@@ -24,7 +27,7 @@ class OperatorSecretView:
             packages (list[str]):
             signers (list[str]):
             hosts (list[str]):
-            grants (list[str]):
+            grants (list['OperatorGrant']):
     """
 
     name: str
@@ -33,10 +36,12 @@ class OperatorSecretView:
     packages: list[str]
     signers: list[str]
     hosts: list[str]
-    grants: list[str]
+    grants: list["OperatorGrant"]
     additional_properties: dict[str, Any] = _attrs_field(init=False, factory=dict)
 
     def to_dict(self) -> dict[str, Any]:
+        from ..models.operator_grant import OperatorGrant
+
         name = self.name
 
         fingerprint = self.fingerprint
@@ -49,7 +54,10 @@ class OperatorSecretView:
 
         hosts = self.hosts
 
-        grants = self.grants
+        grants = []
+        for grants_item_data in self.grants:
+            grants_item = grants_item_data.to_dict()
+            grants.append(grants_item)
 
         field_dict: dict[str, Any] = {}
         field_dict.update(self.additional_properties)
@@ -69,6 +77,8 @@ class OperatorSecretView:
 
     @classmethod
     def from_dict(cls: type[T], src_dict: Mapping[str, Any]) -> T:
+        from ..models.operator_grant import OperatorGrant
+
         d = dict(src_dict)
         name = d.pop("name")
 
@@ -82,7 +92,12 @@ class OperatorSecretView:
 
         hosts = cast(list[str], d.pop("hosts"))
 
-        grants = cast(list[str], d.pop("grants"))
+        grants = []
+        _grants = d.pop("grants")
+        for grants_item_data in _grants:
+            grants_item = OperatorGrant.from_dict(grants_item_data)
+
+            grants.append(grants_item)
 
         operator_secret_view = cls(
             name=name,

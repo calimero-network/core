@@ -8,22 +8,31 @@ from ..types import UNSET, Unset
 
 from typing import cast
 
+if TYPE_CHECKING:
+    from ..models.operator_grant import OperatorGrant
+
+
 T = TypeVar("T", bound="OperatorSecretGrants")
 
 
 @_attrs_define
 class OperatorSecretGrants:
-    """`GET /ops/secrets/{name}/grants`: the instances and organizations it is granted to (`app:<id>`, `org:<id>`).
+    """`GET /ops/secrets/{name}/grants`: its grants, by grantee.
 
     Attributes:
-        grants (list[str]):
+        grants (list['OperatorGrant']):
     """
 
-    grants: list[str]
+    grants: list["OperatorGrant"]
     additional_properties: dict[str, Any] = _attrs_field(init=False, factory=dict)
 
     def to_dict(self) -> dict[str, Any]:
-        grants = self.grants
+        from ..models.operator_grant import OperatorGrant
+
+        grants = []
+        for grants_item_data in self.grants:
+            grants_item = grants_item_data.to_dict()
+            grants.append(grants_item)
 
         field_dict: dict[str, Any] = {}
         field_dict.update(self.additional_properties)
@@ -37,8 +46,15 @@ class OperatorSecretGrants:
 
     @classmethod
     def from_dict(cls: type[T], src_dict: Mapping[str, Any]) -> T:
+        from ..models.operator_grant import OperatorGrant
+
         d = dict(src_dict)
-        grants = cast(list[str], d.pop("grants"))
+        grants = []
+        _grants = d.pop("grants")
+        for grants_item_data in _grants:
+            grants_item = OperatorGrant.from_dict(grants_item_data)
+
+            grants.append(grants_item)
 
         operator_secret_grants = cls(
             grants=grants,

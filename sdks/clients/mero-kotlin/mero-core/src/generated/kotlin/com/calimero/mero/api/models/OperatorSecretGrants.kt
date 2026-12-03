@@ -23,13 +23,14 @@
 
 package com.calimero.mero.api.models
 
+import com.calimero.mero.api.models.OperatorGrant
 
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Contextual
 
 /**
- * `GET /ops/secrets/{name}/grants`: the instances and organizations it is granted to (`app:<id>`, `org:<id>`).
+ * `GET /ops/secrets/{name}/grants`: its grants, by grantee.
  *
  * @param grants 
  */
@@ -38,7 +39,7 @@ import kotlinx.serialization.Contextual
 data class OperatorSecretGrants (
 
     @SerialName(value = "grants")
-    val grants: kotlin.collections.List<kotlin.String>
+    val grants: kotlin.collections.List<OperatorGrant>
 
 ) {
 

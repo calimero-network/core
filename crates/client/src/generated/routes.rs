@@ -2874,10 +2874,12 @@ impl Ops<'_> {
         self,
         name: &str,
         grantee: &str,
+        label: Option<&str>,
         version: Option<u64>,
         operator: Option<&OperatorSigner<'_>>,
     ) -> Result<OperatorSecretView> {
         let mut fields = Map::new();
+        route::put_some(&mut fields, "label", label)?;
         route::put_some(&mut fields, "version", version)?;
         let body = Value::Object(fields);
         let req = Request::new(

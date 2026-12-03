@@ -681,7 +681,7 @@ class OpsFacade internal constructor(
     /**
      * Grant an operator's secret
      *
-     * To one instance (`app:<id>`) or every instance of an organization (`org:<id>`), which need not exist yet; an organization's grant reaches an instance only while it is in that organization, and an instance deleted, moved or handed on loses its grant (on a sharded cluster once root's mirror of its organization takes the change), as does an organization deleted. Granting one it holds changes nothing. Signed over `cluster / __grant_operator_secret / { name, grantee, version }`, the body carrying `version` beside `operatorProof` as for a set; `400 REJECTED` for a grantee not shaped as the cluster mints ids, `404` when the operator holds none of that name, at most 4,096 grants per secret (`429 QUOTA_EXCEEDED`).
+     * To one instance (`app:<id>`), every instance of an organization (`org:<id>`) or every instance an account made and still owns (`account:<id>`), which need not exist yet, under the body's billing `label`; an organization's grant reaches an instance only while it is in that organization, an account's only while the account that made the instance owns it (a hand-over or an organization's recovery ends it), and an instance deleted, moved or handed on loses its own grant (on a sharded cluster once root's mirror of its organization takes the change), as does an organization deleted. Granting one it holds under the same label changes nothing; another label replaces it. Signed over `cluster / __grant_operator_secret / { name, grantee, label, version }` (`label` `null` for none), the body carrying `version` beside `operatorProof` as for a set; `400 REJECTED` for a grantee not shaped as the cluster mints ids, a malformed label or an account's grant without one, `404` when the operator holds none of that name, at most 4,096 grants per secret (`429 QUOTA_EXCEEDED`).
      *
      * **Who:** the ops token. **Operator signature:** answers `428 OPERATOR_SIGNATURE_REQUIRED` first; send it again with `operatorProof`, the operator key's signature over `details.message` and its `nonce`.
      *
@@ -694,10 +694,11 @@ class OpsFacade internal constructor(
     suspend fun secretGrant(
         name: kotlin.String,
         grantee: kotlin.String,
+        label: kotlin.String? = null,
         version: kotlin.Long? = null,
         operator: DeviceSigner? = null,
     ): OperatorSecretView =
-        api(null, operator, emptySet()).ops.opsSecretGrant(name = name, grantee = grantee, operatorSecretChange = OperatorSecretChange(version = version))
+        api(null, operator, emptySet()).ops.opsSecretGrant(name = name, grantee = grantee, operatorGrantChange = OperatorGrantChange(label = label, version = version))
 
     /**
      * Whom an operator's secret is granted to

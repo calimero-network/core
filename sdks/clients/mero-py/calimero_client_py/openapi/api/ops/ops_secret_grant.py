@@ -8,7 +8,7 @@ from ...types import Response, UNSET
 from ... import errors
 
 from ...models.error import Error
-from ...models.operator_secret_change import OperatorSecretChange
+from ...models.operator_grant_change import OperatorGrantChange
 from ...models.operator_secret_view import OperatorSecretView
 from typing import cast
 
@@ -17,7 +17,7 @@ def _get_kwargs(
     name: str,
     grantee: str,
     *,
-    body: OperatorSecretChange,
+    body: OperatorGrantChange,
 ) -> dict[str, Any]:
     headers: dict[str, Any] = {}
 
@@ -102,18 +102,21 @@ def sync_detailed(
     grantee: str,
     *,
     client: AuthenticatedClient,
-    body: OperatorSecretChange,
+    body: OperatorGrantChange,
 ) -> Response[Union[Error, OperatorSecretView]]:
     """Grant an operator's secret
 
-     To one instance (`app:<id>`) or every instance of an organization (`org:<id>`), which need not exist
-    yet; an organization's grant reaches an instance only while it is in that organization, and an
-    instance deleted, moved or handed on loses its grant (on a sharded cluster once root's mirror of its
-    organization takes the change), as does an organization deleted. Granting one it holds changes
-    nothing. Signed over `cluster / __grant_operator_secret / { name, grantee, version }`, the body
-    carrying `version` beside `operatorProof` as for a set; `400 REJECTED` for a grantee not shaped as
-    the cluster mints ids, `404` when the operator holds none of that name, at most 4,096 grants per
-    secret (`429 QUOTA_EXCEEDED`).
+     To one instance (`app:<id>`), every instance of an organization (`org:<id>`) or every instance an
+    account made and still owns (`account:<id>`), which need not exist yet, under the body's billing
+    `label`; an organization's grant reaches an instance only while it is in that organization, an
+    account's only while the account that made the instance owns it (a hand-over or an organization's
+    recovery ends it), and an instance deleted, moved or handed on loses its own grant (on a sharded
+    cluster once root's mirror of its organization takes the change), as does an organization deleted.
+    Granting one it holds under the same label changes nothing; another label replaces it. Signed over
+    `cluster / __grant_operator_secret / { name, grantee, label, version }` (`label` `null` for none),
+    the body carrying `version` beside `operatorProof` as for a set; `400 REJECTED` for a grantee not
+    shaped as the cluster mints ids, a malformed label or an account's grant without one, `404` when the
+    operator holds none of that name, at most 4,096 grants per secret (`429 QUOTA_EXCEEDED`).
 
     **Who:** the ops token. **Operator signature:** answers `428 OPERATOR_SIGNATURE_REQUIRED` first;
     send it again with `operatorProof`, the operator key's signature over `details.message` and its
@@ -122,9 +125,9 @@ def sync_detailed(
     Args:
         name (str):
         grantee (str):
-        body (OperatorSecretChange): A change of the operator's secrets that names nothing else:
-            none at first, then the operator's proof and the `version` the `428` named (its
-            `args.version`).
+        body (OperatorGrantChange): A grant of an operator's secret: the operator's billing
+            `label` of it (1 to 64 of a-z, 0-9, `_` and `-`; needed for an `account:` grant), then, as
+            an `OperatorSecretChange`, the operator's proof and the `version` the `428` named.
 
     Raises:
         errors.UnexpectedStatus: If the server returns an undocumented status code and Client.raise_on_unexpected_status is True.
@@ -152,18 +155,21 @@ def sync(
     grantee: str,
     *,
     client: AuthenticatedClient,
-    body: OperatorSecretChange,
+    body: OperatorGrantChange,
 ) -> Optional[Union[Error, OperatorSecretView]]:
     """Grant an operator's secret
 
-     To one instance (`app:<id>`) or every instance of an organization (`org:<id>`), which need not exist
-    yet; an organization's grant reaches an instance only while it is in that organization, and an
-    instance deleted, moved or handed on loses its grant (on a sharded cluster once root's mirror of its
-    organization takes the change), as does an organization deleted. Granting one it holds changes
-    nothing. Signed over `cluster / __grant_operator_secret / { name, grantee, version }`, the body
-    carrying `version` beside `operatorProof` as for a set; `400 REJECTED` for a grantee not shaped as
-    the cluster mints ids, `404` when the operator holds none of that name, at most 4,096 grants per
-    secret (`429 QUOTA_EXCEEDED`).
+     To one instance (`app:<id>`), every instance of an organization (`org:<id>`) or every instance an
+    account made and still owns (`account:<id>`), which need not exist yet, under the body's billing
+    `label`; an organization's grant reaches an instance only while it is in that organization, an
+    account's only while the account that made the instance owns it (a hand-over or an organization's
+    recovery ends it), and an instance deleted, moved or handed on loses its own grant (on a sharded
+    cluster once root's mirror of its organization takes the change), as does an organization deleted.
+    Granting one it holds under the same label changes nothing; another label replaces it. Signed over
+    `cluster / __grant_operator_secret / { name, grantee, label, version }` (`label` `null` for none),
+    the body carrying `version` beside `operatorProof` as for a set; `400 REJECTED` for a grantee not
+    shaped as the cluster mints ids, a malformed label or an account's grant without one, `404` when the
+    operator holds none of that name, at most 4,096 grants per secret (`429 QUOTA_EXCEEDED`).
 
     **Who:** the ops token. **Operator signature:** answers `428 OPERATOR_SIGNATURE_REQUIRED` first;
     send it again with `operatorProof`, the operator key's signature over `details.message` and its
@@ -172,9 +178,9 @@ def sync(
     Args:
         name (str):
         grantee (str):
-        body (OperatorSecretChange): A change of the operator's secrets that names nothing else:
-            none at first, then the operator's proof and the `version` the `428` named (its
-            `args.version`).
+        body (OperatorGrantChange): A grant of an operator's secret: the operator's billing
+            `label` of it (1 to 64 of a-z, 0-9, `_` and `-`; needed for an `account:` grant), then, as
+            an `OperatorSecretChange`, the operator's proof and the `version` the `428` named.
 
     Raises:
         errors.UnexpectedStatus: If the server returns an undocumented status code and Client.raise_on_unexpected_status is True.
@@ -197,18 +203,21 @@ async def asyncio_detailed(
     grantee: str,
     *,
     client: AuthenticatedClient,
-    body: OperatorSecretChange,
+    body: OperatorGrantChange,
 ) -> Response[Union[Error, OperatorSecretView]]:
     """Grant an operator's secret
 
-     To one instance (`app:<id>`) or every instance of an organization (`org:<id>`), which need not exist
-    yet; an organization's grant reaches an instance only while it is in that organization, and an
-    instance deleted, moved or handed on loses its grant (on a sharded cluster once root's mirror of its
-    organization takes the change), as does an organization deleted. Granting one it holds changes
-    nothing. Signed over `cluster / __grant_operator_secret / { name, grantee, version }`, the body
-    carrying `version` beside `operatorProof` as for a set; `400 REJECTED` for a grantee not shaped as
-    the cluster mints ids, `404` when the operator holds none of that name, at most 4,096 grants per
-    secret (`429 QUOTA_EXCEEDED`).
+     To one instance (`app:<id>`), every instance of an organization (`org:<id>`) or every instance an
+    account made and still owns (`account:<id>`), which need not exist yet, under the body's billing
+    `label`; an organization's grant reaches an instance only while it is in that organization, an
+    account's only while the account that made the instance owns it (a hand-over or an organization's
+    recovery ends it), and an instance deleted, moved or handed on loses its own grant (on a sharded
+    cluster once root's mirror of its organization takes the change), as does an organization deleted.
+    Granting one it holds under the same label changes nothing; another label replaces it. Signed over
+    `cluster / __grant_operator_secret / { name, grantee, label, version }` (`label` `null` for none),
+    the body carrying `version` beside `operatorProof` as for a set; `400 REJECTED` for a grantee not
+    shaped as the cluster mints ids, a malformed label or an account's grant without one, `404` when the
+    operator holds none of that name, at most 4,096 grants per secret (`429 QUOTA_EXCEEDED`).
 
     **Who:** the ops token. **Operator signature:** answers `428 OPERATOR_SIGNATURE_REQUIRED` first;
     send it again with `operatorProof`, the operator key's signature over `details.message` and its
@@ -217,9 +226,9 @@ async def asyncio_detailed(
     Args:
         name (str):
         grantee (str):
-        body (OperatorSecretChange): A change of the operator's secrets that names nothing else:
-            none at first, then the operator's proof and the `version` the `428` named (its
-            `args.version`).
+        body (OperatorGrantChange): A grant of an operator's secret: the operator's billing
+            `label` of it (1 to 64 of a-z, 0-9, `_` and `-`; needed for an `account:` grant), then, as
+            an `OperatorSecretChange`, the operator's proof and the `version` the `428` named.
 
     Raises:
         errors.UnexpectedStatus: If the server returns an undocumented status code and Client.raise_on_unexpected_status is True.
@@ -245,18 +254,21 @@ async def asyncio(
     grantee: str,
     *,
     client: AuthenticatedClient,
-    body: OperatorSecretChange,
+    body: OperatorGrantChange,
 ) -> Optional[Union[Error, OperatorSecretView]]:
     """Grant an operator's secret
 
-     To one instance (`app:<id>`) or every instance of an organization (`org:<id>`), which need not exist
-    yet; an organization's grant reaches an instance only while it is in that organization, and an
-    instance deleted, moved or handed on loses its grant (on a sharded cluster once root's mirror of its
-    organization takes the change), as does an organization deleted. Granting one it holds changes
-    nothing. Signed over `cluster / __grant_operator_secret / { name, grantee, version }`, the body
-    carrying `version` beside `operatorProof` as for a set; `400 REJECTED` for a grantee not shaped as
-    the cluster mints ids, `404` when the operator holds none of that name, at most 4,096 grants per
-    secret (`429 QUOTA_EXCEEDED`).
+     To one instance (`app:<id>`), every instance of an organization (`org:<id>`) or every instance an
+    account made and still owns (`account:<id>`), which need not exist yet, under the body's billing
+    `label`; an organization's grant reaches an instance only while it is in that organization, an
+    account's only while the account that made the instance owns it (a hand-over or an organization's
+    recovery ends it), and an instance deleted, moved or handed on loses its own grant (on a sharded
+    cluster once root's mirror of its organization takes the change), as does an organization deleted.
+    Granting one it holds under the same label changes nothing; another label replaces it. Signed over
+    `cluster / __grant_operator_secret / { name, grantee, label, version }` (`label` `null` for none),
+    the body carrying `version` beside `operatorProof` as for a set; `400 REJECTED` for a grantee not
+    shaped as the cluster mints ids, a malformed label or an account's grant without one, `404` when the
+    operator holds none of that name, at most 4,096 grants per secret (`429 QUOTA_EXCEEDED`).
 
     **Who:** the ops token. **Operator signature:** answers `428 OPERATOR_SIGNATURE_REQUIRED` first;
     send it again with `operatorProof`, the operator key's signature over `details.message` and its
@@ -265,9 +277,9 @@ async def asyncio(
     Args:
         name (str):
         grantee (str):
-        body (OperatorSecretChange): A change of the operator's secrets that names nothing else:
-            none at first, then the operator's proof and the `version` the `428` named (its
-            `args.version`).
+        body (OperatorGrantChange): A grant of an operator's secret: the operator's billing
+            `label` of it (1 to 64 of a-z, 0-9, `_` and `-`; needed for an `account:` grant), then, as
+            an `OperatorSecretChange`, the operator's proof and the `version` the `428` named.
 
     Raises:
         errors.UnexpectedStatus: If the server returns an undocumented status code and Client.raise_on_unexpected_status is True.

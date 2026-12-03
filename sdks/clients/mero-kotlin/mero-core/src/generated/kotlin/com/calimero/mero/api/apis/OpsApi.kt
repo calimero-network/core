@@ -41,6 +41,7 @@ import com.calimero.mero.api.models.Error
 import com.calimero.mero.api.models.GovernanceSet
 import com.calimero.mero.api.models.InviteKey
 import com.calimero.mero.api.models.NodeRemoved
+import com.calimero.mero.api.models.OperatorGrantChange
 import com.calimero.mero.api.models.OperatorSecretChange
 import com.calimero.mero.api.models.OperatorSecretCleared
 import com.calimero.mero.api.models.OperatorSecretGrants
@@ -2959,10 +2960,10 @@ open class OpsApi(basePath: kotlin.String = defaultBasePath, client: Call.Factor
     /**
      * PUT /ops/secrets/{name}/grants/{grantee}
      * Grant an operator&#39;s secret
-     * To one instance (&#x60;app:&lt;id&gt;&#x60;) or every instance of an organization (&#x60;org:&lt;id&gt;&#x60;), which need not exist yet; an organization&#39;s grant reaches an instance only while it is in that organization, and an instance deleted, moved or handed on loses its grant (on a sharded cluster once root&#39;s mirror of its organization takes the change), as does an organization deleted. Granting one it holds changes nothing. Signed over &#x60;cluster / __grant_operator_secret / { name, grantee, version }&#x60;, the body carrying &#x60;version&#x60; beside &#x60;operatorProof&#x60; as for a set; &#x60;400 REJECTED&#x60; for a grantee not shaped as the cluster mints ids, &#x60;404&#x60; when the operator holds none of that name, at most 4,096 grants per secret (&#x60;429 QUOTA_EXCEEDED&#x60;).  **Who:** the ops token. **Operator signature:** answers &#x60;428 OPERATOR_SIGNATURE_REQUIRED&#x60; first; send it again with &#x60;operatorProof&#x60;, the operator key&#39;s signature over &#x60;details.message&#x60; and its &#x60;nonce&#x60;.
+     * To one instance (&#x60;app:&lt;id&gt;&#x60;), every instance of an organization (&#x60;org:&lt;id&gt;&#x60;) or every instance an account made and still owns (&#x60;account:&lt;id&gt;&#x60;), which need not exist yet, under the body&#39;s billing &#x60;label&#x60;; an organization&#39;s grant reaches an instance only while it is in that organization, an account&#39;s only while the account that made the instance owns it (a hand-over or an organization&#39;s recovery ends it), and an instance deleted, moved or handed on loses its own grant (on a sharded cluster once root&#39;s mirror of its organization takes the change), as does an organization deleted. Granting one it holds under the same label changes nothing; another label replaces it. Signed over &#x60;cluster / __grant_operator_secret / { name, grantee, label, version }&#x60; (&#x60;label&#x60; &#x60;null&#x60; for none), the body carrying &#x60;version&#x60; beside &#x60;operatorProof&#x60; as for a set; &#x60;400 REJECTED&#x60; for a grantee not shaped as the cluster mints ids, a malformed label or an account&#39;s grant without one, &#x60;404&#x60; when the operator holds none of that name, at most 4,096 grants per secret (&#x60;429 QUOTA_EXCEEDED&#x60;).  **Who:** the ops token. **Operator signature:** answers &#x60;428 OPERATOR_SIGNATURE_REQUIRED&#x60; first; send it again with &#x60;operatorProof&#x60;, the operator key&#39;s signature over &#x60;details.message&#x60; and its &#x60;nonce&#x60;.
      * @param name 
      * @param grantee 
-     * @param operatorSecretChange May be absent. (optional)
+     * @param operatorGrantChange May be absent. (optional)
      * @return OperatorSecretView
      * @throws IllegalStateException If the request is not correctly configured
      * @throws IOException Rethrows the OkHttp execute method exception
@@ -2972,8 +2973,8 @@ open class OpsApi(basePath: kotlin.String = defaultBasePath, client: Call.Factor
      */
     @Suppress("UNCHECKED_CAST")
     @Throws(IllegalStateException::class, IOException::class, UnsupportedOperationException::class, ClientException::class, ServerException::class)
-    suspend fun opsSecretGrant(name: kotlin.String, grantee: kotlin.String, operatorSecretChange: OperatorSecretChange? = null) : OperatorSecretView = withContext(Dispatchers.IO) {
-        val localVarResponse = opsSecretGrantWithHttpInfo(name = name, grantee = grantee, operatorSecretChange = operatorSecretChange)
+    suspend fun opsSecretGrant(name: kotlin.String, grantee: kotlin.String, operatorGrantChange: OperatorGrantChange? = null) : OperatorSecretView = withContext(Dispatchers.IO) {
+        val localVarResponse = opsSecretGrantWithHttpInfo(name = name, grantee = grantee, operatorGrantChange = operatorGrantChange)
 
         return@withContext when (localVarResponse.responseType) {
             ResponseType.Success -> (localVarResponse as Success<*>).data as OperatorSecretView
@@ -2993,20 +2994,20 @@ open class OpsApi(basePath: kotlin.String = defaultBasePath, client: Call.Factor
     /**
      * PUT /ops/secrets/{name}/grants/{grantee}
      * Grant an operator&#39;s secret
-     * To one instance (&#x60;app:&lt;id&gt;&#x60;) or every instance of an organization (&#x60;org:&lt;id&gt;&#x60;), which need not exist yet; an organization&#39;s grant reaches an instance only while it is in that organization, and an instance deleted, moved or handed on loses its grant (on a sharded cluster once root&#39;s mirror of its organization takes the change), as does an organization deleted. Granting one it holds changes nothing. Signed over &#x60;cluster / __grant_operator_secret / { name, grantee, version }&#x60;, the body carrying &#x60;version&#x60; beside &#x60;operatorProof&#x60; as for a set; &#x60;400 REJECTED&#x60; for a grantee not shaped as the cluster mints ids, &#x60;404&#x60; when the operator holds none of that name, at most 4,096 grants per secret (&#x60;429 QUOTA_EXCEEDED&#x60;).  **Who:** the ops token. **Operator signature:** answers &#x60;428 OPERATOR_SIGNATURE_REQUIRED&#x60; first; send it again with &#x60;operatorProof&#x60;, the operator key&#39;s signature over &#x60;details.message&#x60; and its &#x60;nonce&#x60;.
+     * To one instance (&#x60;app:&lt;id&gt;&#x60;), every instance of an organization (&#x60;org:&lt;id&gt;&#x60;) or every instance an account made and still owns (&#x60;account:&lt;id&gt;&#x60;), which need not exist yet, under the body&#39;s billing &#x60;label&#x60;; an organization&#39;s grant reaches an instance only while it is in that organization, an account&#39;s only while the account that made the instance owns it (a hand-over or an organization&#39;s recovery ends it), and an instance deleted, moved or handed on loses its own grant (on a sharded cluster once root&#39;s mirror of its organization takes the change), as does an organization deleted. Granting one it holds under the same label changes nothing; another label replaces it. Signed over &#x60;cluster / __grant_operator_secret / { name, grantee, label, version }&#x60; (&#x60;label&#x60; &#x60;null&#x60; for none), the body carrying &#x60;version&#x60; beside &#x60;operatorProof&#x60; as for a set; &#x60;400 REJECTED&#x60; for a grantee not shaped as the cluster mints ids, a malformed label or an account&#39;s grant without one, &#x60;404&#x60; when the operator holds none of that name, at most 4,096 grants per secret (&#x60;429 QUOTA_EXCEEDED&#x60;).  **Who:** the ops token. **Operator signature:** answers &#x60;428 OPERATOR_SIGNATURE_REQUIRED&#x60; first; send it again with &#x60;operatorProof&#x60;, the operator key&#39;s signature over &#x60;details.message&#x60; and its &#x60;nonce&#x60;.
      * @param name 
      * @param grantee 
-     * @param operatorSecretChange May be absent. (optional)
+     * @param operatorGrantChange May be absent. (optional)
      * @return ApiResponse<OperatorSecretView?>
      * @throws IllegalStateException If the request is not correctly configured
      * @throws IOException Rethrows the OkHttp execute method exception
      */
     @Suppress("UNCHECKED_CAST")
     @Throws(IllegalStateException::class, IOException::class)
-    suspend fun opsSecretGrantWithHttpInfo(name: kotlin.String, grantee: kotlin.String, operatorSecretChange: OperatorSecretChange?) : ApiResponse<OperatorSecretView?> = withContext(Dispatchers.IO) {
-        val localVariableConfig = opsSecretGrantRequestConfig(name = name, grantee = grantee, operatorSecretChange = operatorSecretChange)
+    suspend fun opsSecretGrantWithHttpInfo(name: kotlin.String, grantee: kotlin.String, operatorGrantChange: OperatorGrantChange?) : ApiResponse<OperatorSecretView?> = withContext(Dispatchers.IO) {
+        val localVariableConfig = opsSecretGrantRequestConfig(name = name, grantee = grantee, operatorGrantChange = operatorGrantChange)
 
-        return@withContext request<OperatorSecretChange, OperatorSecretView>(
+        return@withContext request<OperatorGrantChange, OperatorSecretView>(
             localVariableConfig
         )
     }
@@ -3016,11 +3017,11 @@ open class OpsApi(basePath: kotlin.String = defaultBasePath, client: Call.Factor
      *
      * @param name 
      * @param grantee 
-     * @param operatorSecretChange May be absent. (optional)
+     * @param operatorGrantChange May be absent. (optional)
      * @return RequestConfig
      */
-    fun opsSecretGrantRequestConfig(name: kotlin.String, grantee: kotlin.String, operatorSecretChange: OperatorSecretChange?) : RequestConfig<OperatorSecretChange> {
-        val localVariableBody = operatorSecretChange
+    fun opsSecretGrantRequestConfig(name: kotlin.String, grantee: kotlin.String, operatorGrantChange: OperatorGrantChange?) : RequestConfig<OperatorGrantChange> {
+        val localVariableBody = operatorGrantChange
         val localVariableQuery: MultiValueMap = mutableMapOf()
         val localVariableHeaders: MutableMap<String, String> = mutableMapOf()
         localVariableHeaders["Content-Type"] = "application/json"

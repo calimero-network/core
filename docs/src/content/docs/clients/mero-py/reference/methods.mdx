@@ -90,7 +90,7 @@ Generated from core's `docs/public/openapi.json`.
 | `run_logs(app, run)` | `GET /apps/{app}/runs/{run}/logs` | A compute run's attempt logs |
 | `runs(app, limit=…, before=…)` | `GET /apps/{app}/runs` | An app's compute runs. *Refusals:* `400 BAD_CURSOR`, `400 BAD_LIMIT` |
 | `secret_clear(app, name, confirm=None)` | `DELETE /apps/{app}/secrets/{name}` | Remove an app's own value of a secret. **passkey**. *Refusals:* `403 ASSERTION_REFUSED`, `403 SIGN_COUNT_REPLAYED`, `409 CLUSTER_NOT_UPGRADED` |
-| `secret_set(app, name, value, confirm=None)` | `PUT /apps/{app}/secrets/{name}` | Set an app's own value of a declared secret. **passkey**. *Refusals:* `400 BAD_SECRET`, `403 ASSERTION_REFUSED`, `403 SIGN_COUNT_REPLAYED`, `409 CLUSTER_NOT_UPGRADED`, `409 CONFLICT` |
+| `secret_set(app, name, value, confirm=None)` | `PUT /apps/{app}/secrets/{name}` | Set an app's own value of a declared secret. **passkey**. *Refusals:* `400 BAD_SECRET`, `403 ASSERTION_REFUSED`, `403 SECRET_MANAGED`, `403 SIGN_COUNT_REPLAYED`, `409 CLUSTER_NOT_UPGRADED`, `409 CONFLICT` |
 | `secrets(app)` | `GET /apps/{app}/secrets` | The secrets an app's release declares |
 | `set_egress(app, egress, confirm=None)` | `POST /apps/{app}/egress` | Turn one app's egress off or on. **passkey**. *Refusals:* `403 ASSERTION_REFUSED`, `403 CONSENT_PAGE_REQUIRED`, `403 SIGN_COUNT_REPLAYED` |
 | `storage(app)` | `GET /apps/{app}/storage` | What an app stores |
@@ -226,7 +226,7 @@ Generated from core's `docs/public/openapi.json`.
 | `restore(app, backup=…, recovery=…, operator_proof=None)` | `POST /ops/apps/{app}/restore` | Restore an app from its sealed backup. **operator**. *Refusals:* `400 BAD_BACKUP`, `400 BAD_RECOVERY_FILE`, `400 BAD_RECOVERY_KEY`, `400 NOT_A_REPLICA_NODE`, `400 UNATTESTED_RECOVERY_FILE`, `404 BACKUP_NOT_FOUND`, `409 BACKUP_FROM_NEWER_RELEASE`, `409 BUNDLE_GONE`, `409 LINEAGE_OLDER_RELEASE`, `409 MOVE_IN_PROGRESS`, `409 NO_BACKUP_DIR`, `409 OUTSIDE_LINEAGE`, `409 RECOVERY_SEGMENTS_MISSING`, `409 UNKNOWN_BACKUP_FORMAT`, `409 UPGRADE_PENDING` |
 | `secret(name)` | `GET /ops/secrets/{name}` | One of the operator's secrets |
 | `secret_clear(name, version=…, operator_proof=None)` | `DELETE /ops/secrets/{name}` | Remove an operator's secret. **operator**. *Refusals:* `409 FEATURE_NOT_ACTIVE`, `409 OPERATOR_SECRET_VERSION` |
-| `secret_grant(name, grantee, version=…, operator_proof=None)` | `PUT /ops/secrets/{name}/grants/{grantee}` | Grant an operator's secret. **operator**. *Refusals:* `400 REJECTED`, `409 FEATURE_NOT_ACTIVE`, `409 OPERATOR_SECRET_VERSION`, `429 QUOTA_EXCEEDED` |
+| `secret_grant(name, grantee, label=…, version=…, operator_proof=None)` | `PUT /ops/secrets/{name}/grants/{grantee}` | Grant an operator's secret. **operator**. *Refusals:* `400 REJECTED`, `409 FEATURE_NOT_ACTIVE`, `409 OPERATOR_SECRET_VERSION`, `429 QUOTA_EXCEEDED` |
 | `secret_grants(name)` | `GET /ops/secrets/{name}/grants` | Whom an operator's secret is granted to |
 | `secret_revoke(name, grantee, version=…, operator_proof=None)` | `DELETE /ops/secrets/{name}/grants/{grantee}` | Revoke a grant of an operator's secret. **operator**. *Refusals:* `400 REJECTED`, `409 FEATURE_NOT_ACTIVE`, `409 OPERATOR_SECRET_VERSION` |
 | `secret_set(name, value, packages, signers, hosts, version=…, operator_proof=None)` | `PUT /ops/secrets/{name}` | Set an operator's secret. **operator**. *Refusals:* `400 BAD_SECRET`, `400 REJECTED`, `409 FEATURE_NOT_ACTIVE`, `409 OPERATOR_SECRET_VERSION`, `429 QUOTA_EXCEEDED` |

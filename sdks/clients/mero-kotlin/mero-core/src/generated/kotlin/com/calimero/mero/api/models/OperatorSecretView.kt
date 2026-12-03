@@ -23,13 +23,14 @@
 
 package com.calimero.mero.api.models
 
+import com.calimero.mero.api.models.OperatorGrant
 
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Contextual
 
 /**
- * An operator's secret, never its value: its fingerprint (the first 16 hex digits of the value's SHA-256), when it was set (Unix seconds), the packages, signers and hosts it is scoped to, and the instances it is granted to (`app:<id>`, `org:<id>`; none: no instance gets it).
+ * An operator's secret, never its value: its fingerprint (the first 16 hex digits of the value's SHA-256), when it was set (Unix seconds), the packages, signers and hosts it is scoped to, and its grants (none: no instance gets it).
  *
  * @param name 
  * @param fingerprint 
@@ -62,7 +63,7 @@ data class OperatorSecretView (
     val hosts: kotlin.collections.List<kotlin.String>,
 
     @SerialName(value = "grants")
-    val grants: kotlin.collections.List<kotlin.String>
+    val grants: kotlin.collections.List<OperatorGrant>
 
 ) {
 

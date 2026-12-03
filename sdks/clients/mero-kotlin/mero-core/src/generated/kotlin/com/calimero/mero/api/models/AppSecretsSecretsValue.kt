@@ -43,6 +43,7 @@ import kotlinx.serialization.Contextual
  * @param fingerprint 
  * @param setBy 
  * @param setAt 
+ * @param managed 
  */
 @Serializable
 
@@ -82,7 +83,10 @@ data class AppSecretsSecretsValue (
     val setBy: kotlin.String? = null,
 
     @SerialName(value = "setAt")
-    val setAt: kotlin.Long? = null
+    val setAt: kotlin.Long? = null,
+
+    @SerialName(value = "managed")
+    val managed: kotlin.Boolean? = null
 
 ) {
 

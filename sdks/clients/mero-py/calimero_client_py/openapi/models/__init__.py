@@ -380,6 +380,8 @@ from .node_role import NodeRole
 from .not_leader import NotLeader
 from .offer import Offer
 from .offer_body import OfferBody
+from .operator_grant import OperatorGrant
+from .operator_grant_change import OperatorGrantChange
 from .operator_proof import OperatorProof
 from .operator_secret_change import OperatorSecretChange
 from .operator_secret_cleared import OperatorSecretCleared
@@ -1165,6 +1167,8 @@ __all__ = (
     "NotLeader",
     "Offer",
     "OfferBody",
+    "OperatorGrant",
+    "OperatorGrantChange",
     "OperatorProof",
     "OperatorSecretChange",
     "OperatorSecretCleared",

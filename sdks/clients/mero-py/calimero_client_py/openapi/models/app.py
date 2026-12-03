@@ -40,7 +40,8 @@ class App:
     or admin may undo for a week (`POST /apps/{app}/undo`); `egressOff`: the instance's own egress switch is off (`POST
     /apps/{app}/egress`), absent while on; `lineage`: the package and signer a release declaring `lineage: pinned`
     pinned it to, and `floor`, the newest version it has been judged at, absent while unpinned: it moves only to
-    releases of that package, never one older than `floor`.
+    releases of that package, never one older than `floor`; `createdBy`: the account that made it, absent on one made
+    before cluster version 1.0.0-rc.41.
 
         Attributes:
             app_id (str):
@@ -79,6 +80,7 @@ class App:
                 upgrade ran nothing on the group) and `undoneAt` while an undo's restore is under way.
             egress_off (Union[Unset, bool]):
             lineage (Union[Unset, AppLineage]):
+            created_by (Union[Unset, str]):
     """
 
     app_id: str
@@ -115,6 +117,7 @@ class App:
     restore_point: Union[Unset, "RestorePoint"] = UNSET
     egress_off: Union[Unset, bool] = UNSET
     lineage: Union[Unset, "AppLineage"] = UNSET
+    created_by: Union[Unset, str] = UNSET
     additional_properties: dict[str, Any] = _attrs_field(init=False, factory=dict)
 
     def to_dict(self) -> dict[str, Any]:
@@ -217,6 +220,8 @@ class App:
         if not isinstance(self.lineage, Unset):
             lineage = self.lineage.to_dict()
 
+        created_by = self.created_by
+
         field_dict: dict[str, Any] = {}
         field_dict.update(self.additional_properties)
         field_dict.update(
@@ -261,6 +266,8 @@ class App:
             field_dict["egressOff"] = egress_off
         if lineage is not UNSET:
             field_dict["lineage"] = lineage
+        if created_by is not UNSET:
+            field_dict["createdBy"] = created_by
 
         return field_dict
 
@@ -443,6 +450,8 @@ class App:
         else:
             lineage = AppLineage.from_dict(_lineage)
 
+        created_by = d.pop("createdBy", UNSET)
+
         app = cls(
             app_id=app_id,
             name=name,
@@ -469,6 +478,7 @@ class App:
             restore_point=restore_point,
             egress_off=egress_off,
             lineage=lineage,
+            created_by=created_by,
         )
 
         app.additional_properties = d
