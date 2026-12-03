@@ -2522,6 +2522,7 @@ mod tests {
 
     mod pipelines;
     mod runs;
+    mod xcall_refs;
     use crate::component::blobs::BLOB_IDLE_MS;
 
     /// The test harness, which has no log, refuses a run whose entry would be over the

@@ -1954,4 +1954,25 @@ mod tests {
             assert_ne!(got, Some(FileError::Failed(NOT_A_RUN_OUTPUT.to_owned())));
         }
     }
+
+    #[test]
+    fn a_log_file_and_a_run_scoped_file_are_not_sent_and_a_plain_one_is() {
+        let (mut files, id) = files_with(false, 0);
+        assert_eq!(files.may_send_ref(&id), Ok(()));
+        let raw = parse_blob_id(&id).unwrap();
+        let seal = |files: &mut NodeFiles| {
+            let records = Arc::make_mut(&mut files.blobs);
+            records.get_mut(&raw).and_then(|r| r.file.as_mut()).unwrap()
+        };
+        seal(&mut files).scope = Some("run-1".to_owned());
+        assert_eq!(
+            files.may_send_ref(&id),
+            Err(calimero_app_host::XCALL_REF_SCOPED.to_owned())
+        );
+        seal(&mut files).scope = None;
+        seal(&mut files).log = true;
+        assert!(files.info(&id).is_none(), "a log is no file of the app's");
+        let (held, id) = files_with(true, 0);
+        assert!(held.info(&id).is_none(), "a held file is not either");
+    }
 }
