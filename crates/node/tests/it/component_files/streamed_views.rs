@@ -344,16 +344,20 @@ async fn a_reader_that_takes_no_bytes_is_dropped_and_its_slot_serves_another_str
     drop(stalled);
 }
 
-/// Reads a stream's body at about `rate` bytes a second, as far as it goes: the bytes and how
-/// long that took.
-async fn read_at(mut resp: reqwest::Response, rate: f64) -> (Vec<u8>, Duration) {
+/// Reads a stream's body at about `rate` bytes a second, as far as it goes: the bytes, how long
+/// that took and whether the body ended cleanly rather than in a transport error.
+async fn read_at(mut resp: reqwest::Response, rate: f64) -> (Vec<u8>, Duration, bool) {
     let (start, mut body) = (std::time::Instant::now(), Vec::new());
-    while let Ok(Some(chunk)) = resp.chunk().await {
-        body.extend_from_slice(&chunk);
+    let clean = loop {
+        match resp.chunk().await {
+            Ok(Some(chunk)) => body.extend_from_slice(&chunk),
+            Ok(None) => break true,
+            Err(_) => break false,
+        }
         let due = start + Duration::from_secs_f64(body.len() as f64 / rate);
         tokio::time::sleep_until(due.into()).await;
-    }
-    (body, start.elapsed())
+    };
+    (body, start.elapsed(), clean)
 }
 
 fn ends_with_trailer(body: &[u8], len: usize, seed: u64) -> bool {
@@ -378,7 +382,8 @@ async fn a_slow_but_steady_reader_takes_a_whole_segment_though_it_takes_longer_t
     f.node_applied(1, up["index"].as_u64().unwrap()).await;
     let resp = open_stream(&f.clients[1], &f.app, &json!([whole(&id)])).await;
     assert_eq!(resp.status().as_u16(), 200);
-    let (body, took) = read_at(resp, (4 * MIB) as f64).await;
+    let (body, took, clean) = read_at(resp, (4 * MIB) as f64).await;
+    assert!(clean, "a steady reader's body ended in an error");
     assert!(
         ends_with_trailer(&body, 2 * BODY_MAX, 55),
         "cut after {took:?}"
@@ -405,11 +410,12 @@ async fn a_stream_past_its_deadline_is_cut_and_its_slots_serve_others() {
             read_at(resp, (512 * 1024) as f64).await
         }))
         .await;
-    for (body, took) in readers {
+    for (body, took, clean) in readers {
         assert!(
             !ends_with_trailer(&body, BODY_MAX, 56),
             "the stream was not cut"
         );
+        assert!(!clean, "a cut stream ended like a complete one");
         assert!(took < Duration::from_secs(25), "{took:?}");
     }
     let (got, out) = streamed(&f.clients[1], &f.app, parts, None).await;
@@ -676,4 +682,25 @@ async fn ranges_alternating_between_two_files_are_refused_as_too_sparse_before_a
     let (got, out) = streamed(&f.clients[1], &f.app, alternating(&a, &b, 40), None).await;
     assert_eq!(got.unwrap().size, 40, "a few reloads are served");
     assert_eq!(out.len(), 40);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_stream_cut_because_its_reader_stalled_ends_in_an_error_when_the_reader_returns() {
+    let f = start_with(
+        Cluster::start_with(3, |cfg| {
+            more_time(cfg);
+            let limits = (Duration::from_millis(500), Duration::from_secs(600));
+            calimero_node::testing::view_stream_limits(&cfg.data_dir, limits.0, limits.1);
+        })
+        .await,
+    )
+    .await;
+    let (id, index) = f.kept_body(BODY_MAX, 93).await;
+    f.node_applied(1, index).await;
+    let mut resp = open_stream(&f.clients[1], &f.app, &json!([whole(&id), whole(&id)])).await;
+    assert!(resp.chunk().await.unwrap().is_some());
+    tokio::time::sleep(Duration::from_secs(2)).await;
+    let (body, _took, clean) = read_at(resp, f64::MAX).await;
+    assert!(!clean, "a stalled reader's body ended like a complete one");
+    assert!(body.len() < 2 * BODY_MAX, "the whole stream was sent");
 }
