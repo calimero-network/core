@@ -353,6 +353,23 @@ mod tests {
     }
 
     #[test]
+    fn every_refusal_carries_the_sandbox_headers() {
+        let over = Value::String("a".repeat(MAX_PUSHED_ANSWER_BYTES));
+        let too_large = json_value(&over).unwrap_err();
+        let too_many = ApiError::new(429, TOO_MANY_READS, "x");
+        for e in [too_large, too_many, not_found(), ApiError::unavailable("x")] {
+            let mut response = refusal(e);
+            mark(&mut response);
+            let h = response.headers();
+            assert_eq!(
+                h[header::CONTENT_SECURITY_POLICY],
+                "sandbox; default-src 'none'"
+            );
+            assert_eq!(h[header::X_CONTENT_TYPE_OPTIONS], "nosniff");
+        }
+    }
+
+    #[test]
     fn a_refusal_keeps_its_status_only_where_it_says_nothing_about_the_app() {
         for (status, kept) in [
             (400, true),
