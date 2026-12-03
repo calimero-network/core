@@ -152,17 +152,12 @@ pub(super) async fn ended_run(
     evidence: bool,
 ) -> Result<ReceiptSource, ApiError> {
     let answer = node
-        .view(&crate::node::ViewRequest {
-            app_id: app_id.to_owned(),
-            method: PIPELINE_VIEW.to_owned(),
-            args: json!({ "run": run, "files": true, "receipt": true, "evidence": evidence }),
-            caller: p.caller.clone(),
-            strong: true,
-            min_index: 0,
-            via: None,
-            action: None,
-            public_view: false,
-        })
+        .view(&crate::node::ViewRequest::new(
+            app_id.to_owned(),
+            PIPELINE_VIEW.to_owned(),
+            json!({ "run": run, "files": true, "receipt": true, "evidence": evidence }),
+            p.caller.clone(),
+        ))
         .await?;
     if answer.result.is_null() {
         return Err(ApiError::not_found("no such pipeline run"));

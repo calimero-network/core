@@ -424,17 +424,12 @@ pub(super) async fn key_files(
     #[cfg(feature = "testing")]
     crate::testing::count_key_scan();
     let answer = node
-        .view(&crate::node::ViewRequest {
-            app_id: app.app_id.clone(),
-            method: crate::node::PIPELINE_VIEW.to_owned(),
-            args: json!({ "pipelines": names, "fileIds": true }),
-            caller: p.caller.clone(),
-            strong: true,
-            min_index: 0,
-            via: None,
-            action: None,
-            public_view: false,
-        })
+        .view(&crate::node::ViewRequest::new(
+            app.app_id.clone(),
+            crate::node::PIPELINE_VIEW.to_owned(),
+            json!({ "pipelines": names, "fileIds": true }),
+            p.caller.clone(),
+        ))
         .await?;
     // `pipelineKeyScope` is active, so every leader answers the ask; a missing list reaches none.
     let ids = answer.result["files"]

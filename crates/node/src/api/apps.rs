@@ -2112,17 +2112,12 @@ async fn app_secrets(
 ) -> ApiResult {
     let (p, app, declared) = secrets_gate(&node, &headers, &app_id, false).await?;
     let own = node
-        .view(&ViewRequest {
-            app_id: app.app_id.clone(),
-            method: crate::node::SECRETS_VIEW.to_owned(),
-            args: Value::Null,
-            caller: p.caller,
-            strong: true,
-            min_index: 0,
-            via: None,
-            action: None,
-            public_view: false,
-        })
+        .view(&ViewRequest::new(
+            app.app_id.clone(),
+            crate::node::SECRETS_VIEW.to_owned(),
+            Value::Null,
+            p.caller,
+        ))
         .await?
         .result;
     // The names its deployment, or the operator through a grant, holds a value of: the
@@ -2314,17 +2309,12 @@ async fn app_pipeline_settings(
 ) -> ApiResult {
     let (p, app) = pipeline_settings_gate(&node, &headers, &app_id, false).await?;
     let held = node
-        .view(&ViewRequest {
-            app_id: app.app_id.clone(),
-            method: crate::node::PIPELINE_SETTINGS_VIEW.to_owned(),
-            args: Value::Null,
-            caller: p.caller,
-            strong: true,
-            min_index: 0,
-            via: None,
-            action: None,
-            public_view: false,
-        })
+        .view(&ViewRequest::new(
+            app.app_id.clone(),
+            crate::node::PIPELINE_SETTINGS_VIEW.to_owned(),
+            Value::Null,
+            p.caller,
+        ))
         .await?
         .result;
     Ok(Json(json!(PipelineSettings {

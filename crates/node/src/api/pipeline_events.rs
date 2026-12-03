@@ -136,17 +136,12 @@ pub(super) async fn events(
     let app = component_app(&node, &app_id).await?;
     let p = pipeline_gate(&node, &headers, &app, false).await?;
     let slot = Subscriber::take(&node, &app_id)?;
-    let req = ViewRequest {
+    let req = ViewRequest::new(
         app_id,
-        method: PIPELINE_VIEW.to_owned(),
-        args: json!({ "run": run, "files": false, "items": false }),
-        caller: p.caller.clone(),
-        strong: true,
-        min_index: 0,
-        via: None,
-        action: None,
-        public_view: false,
-    };
+        PIPELINE_VIEW.to_owned(),
+        json!({ "run": run, "files": false, "items": false }),
+        p.caller.clone(),
+    );
     let first = node.view(&req).await?;
     let name = first.result["pipeline"].as_str();
     if !name.is_some_and(|name| p.runs_pipeline(name)) {

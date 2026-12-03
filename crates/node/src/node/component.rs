@@ -3784,15 +3784,13 @@ impl calimero_app_host::ActionHost for NodeAction {
     fn view(&self, method: &str, args: &[u8]) -> Result<Vec<u8>, String> {
         let args = parse_args(args)?;
         let req = ViewRequest {
-            app_id: self.app_id.clone(),
-            method: method.to_owned(),
-            args,
-            caller: self.caller.clone(),
-            strong: true,
-            min_index: 0,
-            via: None,
             action: Some(self.key.clone()),
-            public_view: false,
+            ..ViewRequest::new(
+                self.app_id.clone(),
+                method.to_owned(),
+                args,
+                self.caller.clone(),
+            )
         };
         let node = Arc::clone(&self.node);
         match self.wait(async move { node.view(&req).await }) {
@@ -4277,15 +4275,8 @@ impl NodeXcall {
             self.node
                 .caller_for(&self.source, &target, method, self.person.as_ref());
         let req = ViewRequest {
-            app_id: target,
-            method: method.to_owned(),
-            args,
-            caller,
-            strong: true,
-            min_index: 0,
             via,
-            action: None,
-            public_view: false,
+            ..ViewRequest::new(target, method.to_owned(), args, caller)
         };
         let (node, searches) = (Arc::clone(&self.node), self.searches.clone());
         Ok(Box::pin(async move {

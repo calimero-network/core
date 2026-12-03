@@ -547,6 +547,24 @@ pub struct ViewRequest {
     pub public_view: bool,
 }
 
+impl ViewRequest {
+    /// A strong view by `caller`, none of the optional parts set.
+    #[must_use]
+    pub fn new(app_id: String, method: String, args: Value, caller: Caller) -> Self {
+        Self {
+            app_id,
+            method,
+            args,
+            caller,
+            strong: true,
+            min_index: 0,
+            via: None,
+            action: None,
+            public_view: false,
+        }
+    }
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ViewAnswer {
@@ -6745,15 +6763,14 @@ mod reserved_view_tests {
 
     fn view(method: &str, public_view: bool) -> ViewRequest {
         ViewRequest {
-            app_id: "a".to_owned(),
-            method: method.to_owned(),
-            args: Value::Null,
-            caller: Caller::Public,
             strong: false,
-            min_index: 0,
-            via: None,
-            action: None,
             public_view,
+            ..ViewRequest::new(
+                "a".to_owned(),
+                method.to_owned(),
+                Value::Null,
+                Caller::Public,
+            )
         }
     }
 

@@ -578,17 +578,12 @@ async fn a_view_that_streams_is_not_answered_through_a_route_that_cannot_serve_i
     let account = f.account().await;
     let e = f
         .node(0)
-        .view(&ViewRequest {
-            app_id: f.app.clone(),
-            method: "streamParts".to_owned(),
-            args: json!({ "parts": [whole(&id)] }),
-            caller: Caller::Account { account },
-            strong: true,
-            min_index: 0,
-            via: None,
-            action: None,
-            public_view: false,
-        })
+        .view(&ViewRequest::new(
+            f.app.clone(),
+            "streamParts".to_owned(),
+            json!({ "parts": [whole(&id)] }),
+            Caller::Account { account },
+        ))
         .await
         .unwrap_err();
     assert_eq!(e.code, "STREAM_NOT_SERVED");

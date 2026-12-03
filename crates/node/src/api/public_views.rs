@@ -173,16 +173,11 @@ async fn serve(
     let (args, min_index) = PublicViewQuery::of(uri).and_then(PublicViewQuery::parts)?;
     let a = node
         .view_streamed(&ViewRequest {
-            app_id: app.app_id.clone(),
-            method: method.to_owned(),
-            args,
-            caller: Caller::Public,
             // A strong view is the leader's own and ignores `minIndex`, which a stale read waits for.
             strong: min_index == 0,
             min_index,
-            via: None,
-            action: None,
             public_view: true,
+            ..ViewRequest::new(app.app_id.clone(), method.to_owned(), args, Caller::Public)
         })
         .await?;
     node.egress_reads(&app.app_id, &Caller::Public, false, &a.opened, true)
