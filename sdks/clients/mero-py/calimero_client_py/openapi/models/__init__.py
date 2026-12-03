@@ -127,6 +127,11 @@ from .blob_stored import BlobStored
 from .blob_view import BlobView
 from .bundle_release import BundleRelease
 from .bundle_stored import BundleStored
+from .bytes_egress import BytesEgress
+from .bytes_egress_log import BytesEgressLog
+from .bytes_egress_log_rows_item import BytesEgressLogRowsItem
+from .bytes_egress_set_body import BytesEgressSetBody
+from .bytes_egress_switch_type_0 import BytesEgressSwitchType0
 from .capabilities_body import CapabilitiesBody
 from .capability_card import CapabilityCard
 from .capability_card_file_grants_item import CapabilityCardFileGrantsItem
@@ -760,6 +765,8 @@ from .update_reason_type_7 import UpdateReasonType7
 from .update_reason_type_7_code import UpdateReasonType7Code
 from .update_reason_type_8 import UpdateReasonType8
 from .update_reason_type_8_code import UpdateReasonType8Code
+from .update_reason_type_9 import UpdateReasonType9
+from .update_reason_type_9_code import UpdateReasonType9Code
 from .update_view import UpdateView
 from .update_view_approvers import UpdateViewApprovers
 from .update_view_available_type_0 import UpdateViewAvailableType0
@@ -931,6 +938,11 @@ __all__ = (
     "BlobView",
     "BundleRelease",
     "BundleStored",
+    "BytesEgress",
+    "BytesEgressLog",
+    "BytesEgressLogRowsItem",
+    "BytesEgressSetBody",
+    "BytesEgressSwitchType0",
     "CapabilitiesBody",
     "CapabilityCard",
     "CapabilityCardFileGrantsItem",
@@ -1514,6 +1526,8 @@ __all__ = (
     "UpdateReasonType7Code",
     "UpdateReasonType8",
     "UpdateReasonType8Code",
+    "UpdateReasonType9",
+    "UpdateReasonType9Code",
     "UpdateView",
     "UpdateViewApprovers",
     "UpdateViewAvailableType0",
