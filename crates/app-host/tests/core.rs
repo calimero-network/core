@@ -599,7 +599,7 @@ fn context_comes_from_the_invocation_and_directory() {
 fn abi_reads_method_attributes() {
     let abi = Abi::from_json(&json!({
         "abiVersion": 1,
-        "world": "calimero:app@0.5.12",
+        "world": "calimero:app@0.5.13",
         "methods": {
             "init": { "kind": "init", "params": [], "returns": null },
             "book": { "kind": "call", "params": [["roomId", "string"]], "returns": "string" },
@@ -672,6 +672,35 @@ fn only_a_call_accepts_a_body() {
         .unwrap_err();
         assert!(err.to_string().contains("only for call"), "{kind}: {err}");
     }
+}
+
+/// `publicView` marks a view served to anyone; the ABI refuses it on any other kind and beside `confirm`.
+#[test]
+fn only_a_view_is_public() {
+    let abi = Abi::from_json(&json!({
+        "abiVersion": 1,
+        "methods": {
+            "shown": { "kind": "view", "publicView": true },
+            "plain": { "kind": "view" }
+        }
+    }))
+    .unwrap();
+    assert!(abi.methods["shown"].public_view);
+    assert!(!abi.methods["plain"].public_view);
+    for kind in ["call", "init", "action"] {
+        let err = Abi::from_json(&json!({
+            "abiVersion": 1,
+            "methods": { "x": { "kind": kind, "publicView": true } }
+        }))
+        .unwrap_err();
+        assert!(err.to_string().contains("only for views"), "{kind}: {err}");
+    }
+    let err = Abi::from_json(&json!({
+        "abiVersion": 1,
+        "methods": { "x": { "kind": "view", "confirm": true, "publicView": true } }
+    }))
+    .unwrap_err();
+    assert!(err.to_string().contains("`confirm`"), "{err}");
 }
 
 /// A `confirm` call's body would be lost across the step-up, so the ABI refuses both flags.
