@@ -94,7 +94,7 @@ def sync_detailed(
     """Remove an operator's secret
 
      Its instances fall back to this node's operator values. Signed over `cluster /
-    __clear_operator_secret / { name }`; `404` when the operator holds none of that name.
+    __clear_operator_secret / { name, version }`; `404` when the operator holds none of that name.
 
     **Who:** the ops token. **Operator signature:** answers `428 OPERATOR_SIGNATURE_REQUIRED` first;
     send it again with `operatorProof`, the operator key's signature over `details.message` and its
@@ -134,7 +134,7 @@ def sync(
     """Remove an operator's secret
 
      Its instances fall back to this node's operator values. Signed over `cluster /
-    __clear_operator_secret / { name }`; `404` when the operator holds none of that name.
+    __clear_operator_secret / { name, version }`; `404` when the operator holds none of that name.
 
     **Who:** the ops token. **Operator signature:** answers `428 OPERATOR_SIGNATURE_REQUIRED` first;
     send it again with `operatorProof`, the operator key's signature over `details.message` and its
@@ -169,7 +169,7 @@ async def asyncio_detailed(
     """Remove an operator's secret
 
      Its instances fall back to this node's operator values. Signed over `cluster /
-    __clear_operator_secret / { name }`; `404` when the operator holds none of that name.
+    __clear_operator_secret / { name, version }`; `404` when the operator holds none of that name.
 
     **Who:** the ops token. **Operator signature:** answers `428 OPERATOR_SIGNATURE_REQUIRED` first;
     send it again with `operatorProof`, the operator key's signature over `details.message` and its
@@ -207,7 +207,7 @@ async def asyncio(
     """Remove an operator's secret
 
      Its instances fall back to this node's operator values. Signed over `cluster /
-    __clear_operator_secret / { name }`; `404` when the operator holds none of that name.
+    __clear_operator_secret / { name, version }`; `404` when the operator holds none of that name.
 
     **Who:** the ops token. **Operator signature:** answers `428 OPERATOR_SIGNATURE_REQUIRED` first;
     send it again with `operatorProof`, the operator key's signature over `details.message` and its

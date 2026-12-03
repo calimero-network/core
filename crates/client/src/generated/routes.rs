@@ -2862,6 +2862,65 @@ impl Ops<'_> {
         route::json(self.client.transport(), req, None, operator, false).await
     }
 
+    /// Grant an operator's secret.
+    ///
+    /// `PUT /ops/secrets/{name}/grants/{grantee}` (`ops_secret_grant`). Who: the ops token.
+    ///
+    /// Operator: answers `428 OPERATOR_SIGNATURE_REQUIRED` first where governance gives the decision to the operator; `operator` signs the statement it names, without it the refusal is returned.
+    pub async fn secret_grant(
+        self,
+        name: &str,
+        grantee: &str,
+        operator: Option<&OperatorSigner<'_>>,
+    ) -> Result<OperatorSecretView> {
+        let body = Value::Object(Map::new());
+        let req = Request::new(
+            Method::PUT,
+            format!(
+                "ops/secrets/{}/grants/{}",
+                route::segment(name),
+                route::segment(grantee)
+            ),
+        )
+        .json(body);
+        route::json(self.client.transport(), req, None, operator, false).await
+    }
+
+    /// Whom an operator's secret is granted to.
+    ///
+    /// `GET /ops/secrets/{name}/grants` (`ops_secret_grants`). Who: the ops token.
+    pub async fn secret_grants(self, name: &str) -> Result<OperatorSecretGrants> {
+        let req = Request::new(
+            Method::GET,
+            format!("ops/secrets/{}/grants", route::segment(name)),
+        );
+        route::json(self.client.transport(), req, None, None, false).await
+    }
+
+    /// Revoke a grant of an operator's secret.
+    ///
+    /// `DELETE /ops/secrets/{name}/grants/{grantee}` (`ops_secret_revoke`). Who: the ops token.
+    ///
+    /// Operator: answers `428 OPERATOR_SIGNATURE_REQUIRED` first where governance gives the decision to the operator; `operator` signs the statement it names, without it the refusal is returned.
+    pub async fn secret_revoke(
+        self,
+        name: &str,
+        grantee: &str,
+        operator: Option<&OperatorSigner<'_>>,
+    ) -> Result<OperatorSecretView> {
+        let body = Value::Object(Map::new());
+        let req = Request::new(
+            Method::DELETE,
+            format!(
+                "ops/secrets/{}/grants/{}",
+                route::segment(name),
+                route::segment(grantee)
+            ),
+        )
+        .json(body);
+        route::json(self.client.transport(), req, None, operator, false).await
+    }
+
     /// Set an operator's secret.
     ///
     /// `PUT /ops/secrets/{name}` (`ops_secret_set`). Who: the ops token.

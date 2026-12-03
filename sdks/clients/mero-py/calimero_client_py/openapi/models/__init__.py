@@ -382,6 +382,7 @@ from .offer import Offer
 from .offer_body import OfferBody
 from .operator_proof import OperatorProof
 from .operator_secret_cleared import OperatorSecretCleared
+from .operator_secret_grants import OperatorSecretGrants
 from .operator_secret_list import OperatorSecretList
 from .operator_secret_list_secrets import OperatorSecretListSecrets
 from .operator_secret_view import OperatorSecretView
@@ -1165,6 +1166,7 @@ __all__ = (
     "OfferBody",
     "OperatorProof",
     "OperatorSecretCleared",
+    "OperatorSecretGrants",
     "OperatorSecretList",
     "OperatorSecretListSecrets",
     "OperatorSecretView",
