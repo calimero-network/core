@@ -18,6 +18,7 @@ use axum::Json;
 use futures_util::StreamExt;
 use serde::{Deserialize, Serialize};
 
+use super::app_export::exportable;
 use super::files::{files_gate_p, reach_file, reach_segment};
 use super::pipeline_receipt::ended_run;
 use super::pipelines::component_app;
@@ -140,8 +141,8 @@ async fn sealed_file(
     raw: &[u8; 32],
 ) -> Result<(u64, crate::component::blobs::FileSeal), ApiError> {
     match node.file_record_strong(app, raw).await {
-        // A run's log an earlier release kept may hold user data: it leaves the node no more.
-        Some(Some((_, seal))) if seal.log || !seal.leaves() => {
+        // A run's log, a file a pipeline run holds and a run-scoped file leave the node no more.
+        Some(Some((_, seal))) if !exportable(&seal) => {
             Err(ApiError::not_found("no such file in this app"))
         }
         Some(Some(record)) => Ok(record),
