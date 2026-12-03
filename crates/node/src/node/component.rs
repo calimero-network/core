@@ -2392,6 +2392,7 @@ impl Node {
                         opened: opened.from.clone().filter(|_| gates.rows_on),
                         page_key: gates.page_key,
                         judged: gates.rows_on,
+                        via: req.via.clone(),
                     }));
                     // The files are on a majority of the replicas before the entry that marks
                     // them is proposed; if not, nothing is logged and the key is not spent.
