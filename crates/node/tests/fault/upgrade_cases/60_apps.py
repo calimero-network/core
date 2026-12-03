@@ -711,7 +711,7 @@ not_covered("Apps", "An instance's outbound audit (`GET /apps/{app}/outbound-log
             "it stores nothing: each node keeps its runs' requests in memory (`calimero_outbound::OutboundAudit`), which "
             "a restart or a roll empties by design, so there is no data to carry across releases; the suite's clusters "
             "also run with outbound off. `an_instances_owner_reads_its_outbound_requests_without_values` "
-            "(`component_cluster.rs`) and `calimero_outbound`'s audit tests cover it on one build")
+            "(`component_cluster/outbound.rs`) and `calimero_outbound`'s audit tests cover it on one build")
 
 not_covered("Apps", "Host work charged to fuel, and at most `MAX_SEARCHES_PER_RUN` searches per request (`calimero_app_host`'s fuel table)",
             "it changes what a run may spend, not a stored shape: followers apply a call's diff and never run it, so "
@@ -726,7 +726,7 @@ not_covered("Apps", "Timers (`#[app::every]`) firing across the roll",
             "the nodes' wall clock: one tick needs an hour, and a roll takes minutes, so no tick falls in any phase and "
             "there is nothing to seed or read. The tests move the app clock with a test-only clock "
             "that a release `merod` lacks, and no flag or route moves it; `ticks_run_once_per_slot`, "
-            "`a_tick_runs_once_across_failover` and `missed_ticks_collapse_into_one` (`component_cluster.rs`) cover ticks "
+            "`a_tick_runs_once_across_failover` and `missed_ticks_collapse_into_one` (`component_cluster/timers.rs`) cover ticks "
             "on one build")
 
 not_covered("Apps", "The consent page's install sheet (`install`), update sheets with their class, policy and "
@@ -742,14 +742,14 @@ not_covered("Apps", "The consent page's install sheet (`install`), update sheets
 not_covered("Apps", "A view's arguments held to `MAX_ARGS_BYTES` (`413 ARGS_TOO_LARGE` before it runs, as a call's)",
             "it adds a refusal of a request, not a stored shape: a view logs nothing, and the API refuses before any "
             "node runs it, so there is no data to carry across releases. "
-            "`oversized_view_args_are_refused_before_running` (`component_cluster.rs`) covers it on one build")
+            "`oversized_view_args_are_refused_before_running` (`component_cluster/limits.rs`) covers it on one build")
 
 not_covered("Apps", "An xcall chain ending at its budget (`MAX_XCALL_CHAIN`, `Feature::XcallBudget`): a message sent "
             "with none left is dead-lettered",
             "the chain needs `hop` or `bounce`, which the published kv fixture the old release seeds with does not have; what a "
             "chain stores is an outbox row and a dead letter, whose old shapes (no budget) the `xcall` case reads "
             "back. `an_app_that_xcalls_itself_stops_at_the_chain_budget` and "
-            "`xcalls_sent_from_on_xcall_failed_share_the_chain_budget` (`component_cluster.rs`) cover it on one "
+            "`xcalls_sent_from_on_xcall_failed_share_the_chain_budget` (`component_cluster/xcalls.rs`) cover it on one "
             "build")
 not_covered("Apps", "A full outbox keeping its queue (`MAX_OUTBOX`, `Feature::XcallKeepsQueue`): an xcall past it is "
             "dead-lettered alone",
@@ -767,12 +767,12 @@ not_covered("Apps", "An action's declared wall clock (`#[app::action(wall_secs =
             "the budget is read from the signed ABI at each run, the caps are the leader's in-memory counts, and a "
             "pending action's row keeps its shape, so nothing new is stored. The published kv fixture the old release "
             "seeds with has no such action, and a release `merod` has no echo host to run one against. "
-            "`actions_run_on_the_leader_and_reach_only_declared_approved_hosts` (`component_cluster.rs`) covers it on "
+            "`actions_run_on_the_leader_and_reach_only_declared_approved_hosts` (`component_cluster/outbound.rs`) covers it on "
             "one build")
 
 not_covered("Apps", "An action started by a delivered xcall (`env::start_action` in `XcallDeliver`), run as the "
             "sending app",
             "the delivery's entry and the pending action's row are the shapes a call writes, so nothing new is "
             "stored; the published kv fixture the old release seeds with has no method that starts an action from a "
-            "delivery. `a_delivered_xcall_starts_an_action_whose_failure_its_target_hears` (`component_cluster.rs`) "
+            "delivery. `a_delivered_xcall_starts_an_action_whose_failure_its_target_hears` (`component_cluster/xcalls.rs`) "
             "covers it on one build")

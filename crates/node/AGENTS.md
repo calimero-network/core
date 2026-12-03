@@ -55,7 +55,7 @@ that implements it. A module's own detail is in its `//!` doc. Read
   the rows, installs work, digests are compared like an app group's. Regressions:
   `system/rows_tests.rs` (each shape round-trips; a membership change writes two rows; revoking
   an account's sessions reads only theirs), `system/prop_tests.rs` (batches committed, a
-  replica restored from copied rows), `tests/it/cluster.rs`'s
+  replica restored from copied rows), `tests/it/cluster/system_group.rs`'s
   `a_restarted_node_reads_its_system_state_from_its_rows_without_replaying` and
   `a_lagging_system_replica_installs_a_snapshot_of_roots_rows`.
 - **The log decides authority.** System commands carry their `actor` and their proof; `apply`
@@ -169,6 +169,8 @@ All paths are under `src/`. Each file's `//!` says what it owns; this is the ind
   and pipeline runs), `compile.rs`.
 - **HTTP API**: `api.rs` (router, `principal`, `gate`, shared helpers), `api/<area>.rs` (one per
   area, each with its `routes()`), `api/openapi.rs` (`docs/public/openapi.json`),
+  `api/limits.rs` (`ApiLimits`: the node-local export, sign-up, visitor and unknown-API-key
+  limiters),
   `error.rs`, `metrics.rs`, `consent_page.rs` and `consent_page/`, `app_host.rs` (frontends),
   `origins.rs`, `presence.rs`, `watch.rs` with `api/watches.rs` (live views: watch streams
   on `/apps/{app}/events?watch=true`, each watch's read set checked against every applied
@@ -193,7 +195,8 @@ All paths are under `src/`. Each file's `//!` says what it owns; this is the ind
 - **Storage, blobs and files**: `files.rs` and `files/wrap.rs`, `node/blob_guards.rs`,
   `node/segments.rs`, `node/disk.rs`, `backup.rs`, `node/restore.rs`, `recovery_disk.rs` and
   `node/recovery_disk.rs`, `node/digests.rs`.
-- **Job nodes**: `job_node.rs` and `job_node/`, `job_wire.rs`, `node/job.rs`.
+- **Job nodes**: `job_node.rs` and `job_node/`, `job_wire.rs`, `node/job.rs` (`JobNodes`: the
+  remembered attestations, the replicas-current flag and the transfer and control places).
 - **Accounting and logs**: `usage.rs`, `log_safe.rs`.
 
 ## Where to look
@@ -261,7 +264,7 @@ All paths are under `src/`. Each file's `//!` says what it owns; this is the ind
 ```bash
 cargo test -p calimero-node                         # 3-node clusters in process, sealed, real WASM
 cargo test -p calimero-node --test it cluster::     # the integration tests are one binary, `it`
-cargo test -p calimero-node --test it component_cluster::end_to_end -- --exact --nocapture
+cargo test -p calimero-node --test it component_cluster::calls::end_to_end -- --exact --nocapture
 cargo test -p calimero-node --test auto_updates -- --test-threads 1
 cargo test -p calimero-node --test scenarios [-- FILTER]   # every scenario file
 python3 -I crates/node/tests/fault/suite.py [--only NAME,..]  # the process suite
