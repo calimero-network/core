@@ -68,6 +68,14 @@ pub fn blob_grant(_id: &str, _ttl_seconds: u32) -> String {
     denied()
 }
 
+pub fn crypto_sign(_data: &[u8]) -> std::result::Result<Vec<u8>, String> {
+    denied()
+}
+
+pub fn crypto_verify(_data: &[u8], _tag: &[u8]) -> std::result::Result<bool, String> {
+    denied()
+}
+
 pub fn search_query(
     _table: &str,
     _text: &str,

@@ -16,6 +16,7 @@
 //! | `action_ops`    | `start-action`, `action.*`, `wasi:http`                  |
 //! | `blob_ops`      | `blobs.*`                                                |
 //! | `search_ops`    | `search.query`                                           |
+//! | `crypto_ops`    | `crypto.sign`, `crypto.verify`                           |
 //! | `file_ops`      | `files.*`, `writer.*`, `reader.*`, `runs.publish` and grants |
 //! | `compute_ops`   | `job.*`, `runs.start`, `runs.cancel`                     |
 //!
@@ -28,6 +29,7 @@ use std::sync::Arc;
 use std::time::Instant;
 
 use rand_chacha::ChaCha20Rng;
+use ring::hmac;
 use sha2::{Digest, Sha256};
 
 use crate::abi::Abi;
@@ -51,6 +53,7 @@ pub(crate) mod action_ops;
 pub(crate) mod blob_ops;
 pub(crate) mod compute_ops;
 pub(crate) mod context;
+pub(crate) mod crypto_ops;
 pub(crate) mod events;
 pub(crate) mod file_ops;
 pub(crate) mod run_limit;
@@ -77,6 +80,8 @@ pub struct HostCore {
 
     // --- the node's providers (each defaults to one that offers nothing) ----------
     blobs: Arc<dyn BlobHost>,
+    /// The app's signing key ([`HostCore::with_mac_key`]); never handed to the guest.
+    mac_key: Option<hmac::Key>,
     search: Arc<dyn SearchHost>,
     action: Option<Arc<dyn ActionHost>>,
     http: Arc<dyn HttpHost>,
@@ -180,6 +185,7 @@ impl HostCore {
             dir,
             via: None,
             blobs: Arc::new(NoBlobs),
+            mac_key: None,
             search: Arc::new(NoSearch),
             action: None,
             http: Arc::new(NoHttp),
@@ -228,6 +234,14 @@ impl HostCore {
     #[must_use]
     pub fn with_blobs(mut self, blobs: Arc<dyn BlobHost>) -> Self {
         self.blobs = blobs;
+        self
+    }
+
+    /// The key `crypto.sign` and `crypto.verify` use, derived from the cluster key and the
+    /// app; without it both are refused.
+    #[must_use]
+    pub fn with_mac_key(mut self, key: [u8; 32]) -> Self {
+        self.mac_key = Some(hmac::Key::new(hmac::HMAC_SHA256, &key));
         self
     }
 

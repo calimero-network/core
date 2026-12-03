@@ -225,6 +225,8 @@ const MAX_ARGS_BYTES: usize = 512 * 1024;
 /// Method names the node keeps for the platform (`node::RESERVED_PREFIX`).
 const RESERVED_PREFIX: &str = "__";
 const TERM: u64 = 1;
+/// The app key the harness signs under.
+const MAC_KEY: [u8; 32] = [7; 32];
 
 struct Logged {
     name: String,
@@ -1128,6 +1130,7 @@ impl TestApp {
         // via only for a person's delivery.
         .expect("harness builds valid invocations")
         .with_blobs(Arc::new(HarnessBlobs(self.blobs.clone())))
+        .with_mac_key(MAC_KEY)
         .with_search(search)
         .with_xcall_host(Arc::new(HarnessApps::new(self.apps.clone(), forward.clone())))
         .with_http(Arc::new(HarnessHttp(self.http.clone())))

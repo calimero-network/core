@@ -1072,6 +1072,7 @@ impl Node {
                 let host = host
                     .with_deadline(deadline)
                     .with_blobs(blobs)
+                    .with_mac_key(crate::backup::app_mac_key(&self.cluster_key, app_id))
                     .with_files(files.clone())
                     .with_logs(self.config.app_logs);
                 let host = match extras.runs {
@@ -3042,6 +3043,7 @@ impl Node {
             compute: None,
         };
         let (wasm, prepared, app) = (self.engines.app_arc(), prepared.clone(), app_id.to_owned());
+        let cluster_key = self.cluster_key;
         let (keep_logs, method) = (self.config.app_logs, record.method.clone());
         let ran = tokio::task::spawn_blocking(move || {
             crate::usage::measure(|| {
@@ -3056,6 +3058,7 @@ impl Node {
                         let out = wasm.invoke(
                             &prepared,
                             host.with_deadline(deadline)
+                                .with_mac_key(crate::backup::app_mac_key(&cluster_key, &app))
                                 .with_action(runner)
                                 .with_http(http)
                                 .with_xcall_host(xcalls)
