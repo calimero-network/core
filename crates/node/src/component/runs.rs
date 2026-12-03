@@ -587,7 +587,8 @@ impl AppMachine {
     /// What a host core running on this state asks about the app's runs; `ending` is a run
     /// whose result method this is: it is left out, so its slot is free for what the method starts.
     #[must_use]
-    pub fn runs_provider(&self, ending: Option<&str>) -> Arc<dyn host::Runs> {
+    pub fn runs_provider(&self, ending: Option<&RunRecord>) -> Arc<dyn host::Runs> {
+        let ending = ending.map(|r| r.run.as_str());
         match self.state.kv.group() {
             Some(_) => Arc::new(NodeRuns {
                 tables: self.state.component.tables.clone(),

@@ -1776,7 +1776,7 @@ impl Drive<'_> {
                         ts_ms,
                         id_term,
                         id_seq,
-                        runs: m.runs_provider(Some(&rec.run)),
+                        runs: m.runs_provider(Some(&current)),
                         compute_component: m.state.component.head.compute_bundle.is_some(),
                         secrets: m.instance_secrets(),
                         egress_epoch: m.state.component.blobs.egress_epoch(),

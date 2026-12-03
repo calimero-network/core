@@ -161,7 +161,7 @@ impl<'a> Acting<'a> {
 
     /// Whether this run may act on `group`: its creator's own call, the result method of one of
     /// its runs, or a timer of the app.
-    fn may_act_on(&self, group: &RunGroup) -> bool {
+    pub(super) fn may_act_on(&self, group: &RunGroup) -> bool {
         match self.origin {
             Origin::Timer => true,
             Origin::ResultOf(of) => of == Some(group.id.as_str()),

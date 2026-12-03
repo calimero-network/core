@@ -613,3 +613,178 @@ fn a_new_label_past_the_groups_label_limit_starts_nothing_at_apply() {
     let last = format!("l{}", host::MAX_GROUP_LABELS);
     assert!(!next.contains_key(&last) && item(&w, &format!("g.{last}.0")).is_none());
 }
+
+/// A start of `group`'s `label` at `index` from a call by `person()` through `via`.
+fn start_through(w: &mut World, via: Option<&str>, start: ComputeStart) {
+    let ComponentCmd::Call(mut c) =
+        crate::component::decode_entry(&super::call(w.last, None, Vec::new())).unwrap()
+    else {
+        unreachable!()
+    };
+    c.caller = person();
+    c.via = via.map(str::to_owned);
+    c.outcome.compute_starts = vec![start];
+    let a = w.push(&ComponentCmd::Call(c));
+    assert!(!a.conflict, "{a:?}");
+}
+
+#[test]
+fn a_timer_starts_runs_in_a_group_and_a_call_must_come_the_way_its_creator_came() {
+    let mut w = world_with_group(100);
+    let slot = 1_000 * (w.last + 1);
+    let ComponentCmd::Tick(mut t) =
+        crate::component::decode_entry(&super::tick(w.last, slot, Status::Ok, Vec::new())).unwrap()
+    else {
+        unreachable!()
+    };
+    t.outcome.compute_starts = vec![start_in("g", "t", 0)];
+    let a = w.push(&ComponentCmd::Tick(t));
+    assert!(!a.conflict, "{a:?}");
+    assert!(w.r.machine.run_record("g.t.0").is_some(), "a timer's start");
+
+    start_through(&mut w, Some("other"), start_in("g", "v", 0));
+    assert!(
+        item(&w, "g.v.0").is_none(),
+        "through another app than its creator's"
+    );
+    start_through(&mut w, None, start_in("g", "v", 0));
+    assert!(
+        w.r.machine.run_record("g.v.0").is_some(),
+        "its creator's own"
+    );
+}
+
+#[test]
+fn init_and_an_upgrade_act_on_no_group() {
+    let w = world_with_group(100);
+    let g = w.r.machine.run_group("g").unwrap();
+    assert!(!run_groups::Acting::INSTALL.may_act_on(&g));
+    assert!(run_groups::Acting::TIMER.may_act_on(&g));
+}
+
+#[test]
+fn two_new_labels_at_the_label_limit_drop_the_second_without_reusing_its_id() {
+    let mut w = world_with_group(5);
+    let fill: Vec<ComputeStart> = (1..host::MAX_GROUP_LABELS)
+        .map(|i| start_in("g", &format!("l{i}"), 0))
+        .collect();
+    starts_by(&mut w, person(), fill);
+    assert_eq!(
+        w.r.machine.run_group("g").unwrap().next.len(),
+        host::MAX_GROUP_LABELS - 1
+    );
+    starts_by(
+        &mut w,
+        person(),
+        vec![start_in("g", "x", 0), start_in("g", "y", 0)],
+    );
+    let g = w.r.machine.run_group("g").unwrap();
+    assert_eq!(g.next.len(), host::MAX_GROUP_LABELS);
+    assert!(g.next.contains_key("x") && !g.next.contains_key("y"));
+    assert_eq!(
+        item(&w, "g.y.0").unwrap().dropped.as_deref(),
+        Some(host::TOO_MANY_LABELS)
+    );
+}
+
+#[test]
+fn a_start_past_the_group_run_limit_is_dropped_and_takes_no_index() {
+    let mut w = world_with_group(5);
+    let limit = u32::try_from(host::MAX_GROUP_RUNS).unwrap();
+    let all: Vec<ComputeStart> = (0..limit).map(|i| start_in("g", "a", i)).collect();
+    starts_by(&mut w, person(), all);
+    starts_by(&mut w, person(), vec![start_in("g", "a", limit)]);
+    let g = w.r.machine.run_group("g").unwrap();
+    assert_eq!(g.next["a"], limit);
+    let over = format!("g.a.{limit}");
+    assert_eq!(
+        item(&w, &over).unwrap().dropped.as_deref(),
+        Some(host::TOO_MANY_GROUP_RUNS)
+    );
+    assert!(w.r.machine.run_record(&over).is_none());
+}
+
+/// A final the leader logs for `run`: no report, outputs or usage.
+fn leader_final(w: &World, run: &str, outcome: FinalOutcome) -> FinalEntry {
+    FinalEntry {
+        outcome,
+        report: None,
+        signature: None,
+        outputs: Vec::new(),
+        usage: crate::job_wire::ReportUsage::default(),
+        ..w.done(run, &job_key(1))
+    }
+}
+
+#[test]
+fn a_group_run_that_ends_cancelled_timed_out_or_lost_gives_back_its_grants() {
+    let lost = FinalOutcome::Failed {
+        reason: FailedReason::Lost,
+    };
+    let timeout = FinalOutcome::Failed {
+        reason: FailedReason::Timeout,
+    };
+    for outcome in [FinalOutcome::Cancelled, timeout, lost] {
+        let mut w = world_with_group(100);
+        starts_by(&mut w, person(), vec![start_in("g", "a", 0)]);
+        let k = job_key(1);
+        let attempts = if outcome == lost { MAX_ATTEMPTS } else { 1 };
+        for _ in 0..attempts {
+            let a = w.assign("g.a.0", &k);
+            assert!(!a.conflict, "{a:?}");
+        }
+        if outcome == FinalOutcome::Cancelled {
+            let a = w.call(Vec::new(), &["g.a.0"]);
+            assert!(!a.conflict, "{a:?}");
+        }
+        let a = w.finish(leader_final(&w, "g.a.0", outcome));
+        assert!(!a.conflict, "{outcome:?}: {a:?}");
+        assert!(!w.record("g.a.0").state.is_active(), "{outcome:?}");
+        let b = budget_of(&w, "g");
+        assert!(b.held.is_zero(), "{outcome:?}: {b:?}");
+        assert_eq!(
+            b.used,
+            crate::component::budget::charged_usage(&w.record("g.a.0")),
+            "{outcome:?}"
+        );
+    }
+}
+
+#[test]
+fn a_result_method_sees_its_own_run_settled_in_the_group_budget() {
+    let mut w = world_with_group(5);
+    starts_by(&mut w, person(), vec![start_in("g", "a", 0)]);
+    let k = job_key(1);
+    let _a = w.assign("g.a.0", &k);
+    let done = w.done("g.a.0", &k);
+    let mut ended = w.record("g.a.0");
+    ended.final_ = Some(crate::component::Final {
+        attempt: done.attempt,
+        outcome: done.outcome,
+        outputs: Vec::new(),
+        usage: done.usage,
+        ts_ms: done.ts_ms,
+        id_term: done.id_term,
+        id_seq: done.id_seq,
+        message: String::new(),
+        reported: done.report.is_some(),
+    });
+    let mut settled = budget_of(&w, "g");
+    assert!(settled.left().fuel == 0, "the run holds all of it");
+    settled.settle(&ended);
+    let seen =
+        w.r.machine
+            .runs_provider(Some(&ended))
+            .group("g")
+            .unwrap()
+            .unwrap();
+    let left = settled.left();
+    assert!(left.fuel > 0, "{left:?}");
+    assert_eq!(
+        seen.left,
+        Some(host::Units {
+            fuel: left.fuel,
+            wall_ms: left.wall_ms
+        })
+    );
+}

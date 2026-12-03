@@ -12,10 +12,10 @@ use calimero_app_host::{
     Abi, ActiveRun, Caller, Directory, GroupChange, GroupInfo, GroupLink, GroupPolicy, HostCore,
     Invocation, InvocationKind, Limits, OpenGroups, OrgRole, Runs, Status, TimerCtx, Units, Usage,
     BAD_LABEL, BAD_MAX_USAGE, BUDGET_EXHAUSTED, GROUP_CREATOR_UNKNOWN, INDEX_TAKEN,
-    MAX_GROUP_ID_BYTES, MAX_GROUP_LABELS, MAX_LABEL_BYTES, MAX_OPEN_GROUPS,
+    MAX_GROUP_ID_BYTES, MAX_GROUP_LABELS, MAX_GROUP_RUNS, MAX_LABEL_BYTES, MAX_OPEN_GROUPS,
     MAX_OPEN_GROUPS_PER_CREATOR, MAX_STARTS_PER_RUN, MAX_USAGE_REQUIRED, NOT_A_COMPUTE_METHOD,
     NOT_IN_RESULT_METHOD, NO_SUCH_GROUP, ONE_GROUP_PER_CALL, RUN_TOO_MANY_STARTS, TOO_MANY_GROUPS,
-    TOO_MANY_LABELS,
+    TOO_MANY_GROUP_RUNS, TOO_MANY_LABELS,
 };
 use serde_json::json;
 
@@ -432,6 +432,58 @@ fn a_new_label_past_the_groups_label_limit_is_refused() {
     let mut h = host_with(InvocationKind::Call, person(), records);
     assert_eq!(start_in(&mut h, "fresh", 0).unwrap_err(), TOO_MANY_LABELS);
     start_in(&mut h, "l0", 1).unwrap();
+}
+
+#[test]
+fn two_new_labels_in_one_run_stop_at_the_label_limit() {
+    let mut records = group_of(person(), None, None);
+    let almost: BTreeMap<String, u32> = (1..MAX_GROUP_LABELS)
+        .map(|i| (format!("l{i}"), 1))
+        .collect();
+    records
+        .groups
+        .values_mut()
+        .for_each(|g| g.next = almost.clone());
+    let mut h = host_with(InvocationKind::Call, person(), records);
+    start_in(&mut h, "x", 0).unwrap();
+    start_in(&mut h, "x", 1).unwrap();
+    assert_eq!(start_in(&mut h, "y", 0).unwrap_err(), TOO_MANY_LABELS);
+}
+
+#[test]
+fn a_group_starts_at_most_its_run_limit() {
+    let half = u32::try_from(MAX_GROUP_RUNS / 2).unwrap();
+    let with_next = |next: BTreeMap<String, u32>| {
+        let mut records = group_of(person(), None, None);
+        records
+            .groups
+            .values_mut()
+            .for_each(|g| g.next = next.clone());
+        host_with(InvocationKind::Call, person(), records)
+    };
+    let mut h = with_next(BTreeMap::from([
+        ("a".to_owned(), half),
+        ("b".to_owned(), half - 1),
+    ]));
+    start_in(&mut h, "b", half - 1).unwrap();
+    assert_eq!(
+        start_in(&mut h, "a", half).unwrap_err(),
+        TOO_MANY_GROUP_RUNS
+    );
+    let mut h = with_next(BTreeMap::from([("a".to_owned(), u32::MAX)]));
+    assert_eq!(
+        start_in(&mut h, "a", u32::MAX).unwrap_err(),
+        TOO_MANY_GROUP_RUNS
+    );
+}
+
+#[test]
+fn init_starts_no_run_in_a_group() {
+    for caller in [Caller::System, person()] {
+        let records = group_of(caller.clone(), None, None);
+        let mut h = host_with(InvocationKind::Init, caller, records);
+        assert_eq!(start_in(&mut h, "a", 0).unwrap_err(), NO_SUCH_GROUP);
+    }
 }
 
 #[test]

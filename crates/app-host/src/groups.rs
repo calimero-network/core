@@ -16,6 +16,8 @@ pub const MAX_GROUP_ID_BYTES: usize = 64;
 pub const MAX_LABEL_BYTES: usize = 128;
 /// Distinct labels one group's runs are started under.
 pub const MAX_GROUP_LABELS: usize = 256;
+/// Runs one group starts, dropped ones included.
+pub const MAX_GROUP_RUNS: u64 = 20_000;
 
 /// The soft errors of `rungroups.create`, fixed so every engine and SDK matches the same strings.
 pub const MAX_USAGE_REQUIRED: &str = "MAX_USAGE_REQUIRED";
@@ -32,6 +34,7 @@ pub const BAD_LABEL: &str = "BAD_LABEL";
 pub const BUDGET_EXHAUSTED: &str = "BUDGET_EXHAUSTED";
 pub const INDEX_TAKEN: &str = "INDEX_TAKEN";
 pub const TOO_MANY_LABELS: &str = "TOO_MANY_LABELS";
+pub const TOO_MANY_GROUP_RUNS: &str = "TOO_MANY_GROUP_RUNS";
 /// `runs.start-in`'s codes for the room `runs.start` answers in words.
 pub const GROUP_RUN_NO_ROOM: &str = "RUN_TOO_MANY_ACTIVE";
 pub const GROUP_RUN_TOO_MANY_STARTS: &str = "RUN_TOO_MANY_STARTS";
