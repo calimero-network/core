@@ -107,6 +107,14 @@ impl FileRead for Reader {
         self.at = end;
         Ok(chunk)
     }
+
+    fn next_load(&self) -> u64 {
+        if self.at == 0 {
+            self.bytes.len() as u64
+        } else {
+            0
+        }
+    }
 }
 
 struct Writer(Vec<u8>);

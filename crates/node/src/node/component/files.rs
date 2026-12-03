@@ -749,7 +749,6 @@ struct SealedReader {
     check: Option<Check>,
     proven: bool,
     pending: Vec<u8>,
-    fetched: u64,
     /// Count the file's bytes against the run's and the node's open-bytes budgets until the reader drops.
     _held: (OwnedSemaphorePermit, OwnedSemaphorePermit),
 }
@@ -786,7 +785,6 @@ impl SealedReader {
             check,
             proven: false,
             pending: Vec::new(),
-            fetched: 0,
             _held: held,
         }
     }
@@ -797,7 +795,6 @@ impl SealedReader {
         if let Some(hash) = self.segments.get(self.next) {
             let bytes = (self.fetch)(hash).ok_or(ReadError::Unavailable)?;
             check.reader.check(&bytes).map_err(|_| ReadError::Corrupt)?;
-            self.fetched += bytes.len() as u64;
             self.pending = bytes;
             self.next += 1;
             return Ok(());
@@ -821,8 +818,14 @@ impl FileRead for SealedReader {
         Ok(std::mem::replace(&mut self.pending, rest))
     }
 
-    fn fetched(&mut self) -> u64 {
-        std::mem::take(&mut self.fetched)
+    fn next_load(&self) -> u64 {
+        let size = self.check.as_ref().map_or(0, |c| c.size);
+        let at = (self.next as u64).saturating_mul(SEGMENT_BYTES as u64);
+        if self.pending.is_empty() && self.next < self.segments.len() {
+            size.saturating_sub(at).min(SEGMENT_BYTES as u64)
+        } else {
+            0
+        }
     }
 }
 

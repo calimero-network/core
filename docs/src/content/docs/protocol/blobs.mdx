@@ -231,7 +231,11 @@ A client checks each segment the stream sends whole against its stored hash and,
 `Client::view_stream_to` does so and writes each piece before it reads the next, so its output may hold unconfirmed ranged bytes until it returns `Ok`; it returns an error whenever the trailer does not match.
 The record is not tied to a ref: the node's attested channel is what authenticates it.
 A node serves at most 16 streams at once, 4 to one account and 8 to one app, and answers `503 BUSY` with `Retry-After` past the first and `429 RATE_LIMITED` past either share.
-A slot is freed when the stream ends, the client leaves, or the client takes no bytes for 30 seconds.
+Callers without an account share 2 streams per app.
+The node sends at most 256 KiB at a time, so a slot is freed when the stream ends, the client leaves, or the client takes nothing for 30 seconds.
+A stream lasts at most 60 seconds plus its size at 64 KiB a second; one still open then is cut and its slot freed.
+Before any byte, an answer whose distinct segments are longer than the bytes it sends plus 64 MiB is `422 STREAM_TOO_SPARSE`.
+A run-scoped file's scope is judged when the stream starts and again at each segment; a stream whose scope is gone is cut.
 A segment the node does not hold is asked of a replica for at most 5 seconds.
 `minIndex` with `consistency: "stale"` waits for the replica as for any view (`503 NOT_CAUGHT_UP`).
 
@@ -483,6 +487,8 @@ A node that stops hosting an app deleted everywhere drops its segments at once (
 5. `Node::discard` undoes bytes and charge if the entry does not commit; `NodeFiles::forget_made` deletes segments no entry marks when the run ends.
 
 A file that cannot be had aborts a logged run as `503 TIMEOUT` (`FileError::Unavailable`) and ends a compute run `Unavailable`.
+A read that fails in a logged run aborts it: the call answers `503`, nothing is logged and its key is not spent.
+A file that stays unavailable therefore fails every call that reads it.
 Blocking on the runtime from a run needs a multi-thread runtime, else the run is refused.
 
 #### Reading

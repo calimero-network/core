@@ -129,9 +129,8 @@ interface bytes {
   // 0.5.12: files.open in a call, a view or a timer, of a file the app holds. A read is at most
   // 1 MiB and a run reads at most 64 MiB; past either the read answers an error.
   open: func(id: blob-id) -> result<reader, string>;
-  // 0.5.12: answers a view with the concatenation of these byte ranges of files the app holds,
-  // which the node sends to the caller, instead of the view's value. Views only, once; at most
-  // 1,024 parts; each range must be non-empty and inside its file.
+  // 0.5.12: answers a view with these byte ranges of files the app holds, sent to the caller
+  // instead of the view's value. Views only, once; at most 1,024 non-empty ranges inside their files.
   answer-stream: func(parts: list<stream-part>) -> result<_, string>;
 }
 
