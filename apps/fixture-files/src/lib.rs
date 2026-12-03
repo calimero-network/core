@@ -224,6 +224,12 @@ impl Files {
         read_all(&id)
     }
 
+    /// `readFile`, which a client may watch.
+    #[app::view(subscribable)]
+    pub fn watch_file(&self, id: BlobRef) -> app::Result<ReadOut> {
+        read_all(&id)
+    }
+
     /// Answers the view with these parts as a stream; what it would return is dropped.
     #[app::view]
     pub fn stream_parts(&self, parts: Vec<PartArg>) -> app::Result<()> {
