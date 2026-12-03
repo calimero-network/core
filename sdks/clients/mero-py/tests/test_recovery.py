@@ -30,14 +30,64 @@ def test_a_changed_header_is_refused():
 def test_another_key_opens_nothing():
     header = recovery.verify_header(FIXTURE["header"], FIXTURE["signature"])
     with pytest.raises(ValueError, match="not the one"):
-        recovery.open_data_key(header, recovery.new_backup_key_pair()["secret"])
+        recovery.open_data_key(header, recovery.new_backup_key_pair("x25519")["secret"])
 
 
 def test_the_public_key_is_the_one_core_derives():
     assert (
-        recovery.backup_public_key(bytes.fromhex(FIXTURE["secret"]))
+        recovery.backup_public_key(bytes.fromhex(FIXTURE["secret"]), "x25519")
         == FIXTURE["public"]
     )
+
+
+# Format 2, made by core's `calimero_client::recovery` from fixed inputs (the
+# X-Wing seed, encapsulation randomness and data key): the interop vector.
+FIXTURE_V2 = json.loads(
+    (Path(__file__).parent / "fixtures" / "recovery-v2-rust.json").read_text()
+)
+X_WING_VECTORS = json.loads(
+    (Path(__file__).parent / "fixtures" / "x-wing-vectors.json").read_text()
+)
+
+
+def test_a_format_2_header_core_signed_opens_with_the_x_wing_seed():
+    header = recovery.verify_header(FIXTURE_V2["header"], FIXTURE_V2["signature"])
+    assert header["format"] == 2 and header["kem"] == "x-wing"
+    key = recovery.open_data_key(header, bytes.fromhex(FIXTURE_V2["secret"]))
+    assert key.hex() == FIXTURE_V2["dataKey"]
+
+
+def test_the_x_wing_public_key_is_the_one_core_derives_and_the_default():
+    secret = bytes.fromhex(FIXTURE_V2["secret"])
+    assert recovery.backup_public_key(secret, "x-wing") == FIXTURE_V2["public"]
+    pair = recovery.new_backup_key_pair()
+    assert len(pair["public_key"]) == 2432
+    assert recovery.backup_public_key(pair["secret"], "x-wing") == pair["public_key"]
+
+
+def test_a_format_2_header_is_refused_without_its_kem_or_under_the_v1_label():
+    header = recovery.verify_header(FIXTURE_V2["header"], FIXTURE_V2["signature"])
+    with pytest.raises(ValueError, match="not the one"):
+        recovery.open_data_key(header, recovery.new_backup_key_pair()["secret"])
+    no_kem = FIXTURE_V2["header"].replace(',"kem":"x-wing"', "")
+    with pytest.raises(ValueError, match="KEM"):
+        recovery.verify_header(no_kem, FIXTURE_V2["signature"])
+    as_v2 = (
+        FIXTURE["header"]
+        .replace('"format":1', '"format":2')
+        .replace('"attestation":null', '"attestation":null,"kem":"x-wing"')
+    )
+    with pytest.raises(ValueError, match="signature"):
+        recovery.verify_header(as_v2, FIXTURE["signature"])
+
+
+def test_x_wing_agrees_with_the_draft_vectors():
+    for v in X_WING_VECTORS:
+        seed = bytes.fromhex(v["seed"])
+        assert recovery.backup_public_key(seed, "x-wing") == v["pk"]
+        assert (
+            recovery.x_wing_decapsulate(bytes.fromhex(v["ct"]), seed).hex() == v["ss"]
+        )
 
 
 def test_the_holder_body_takes_only_that_holders_files():
