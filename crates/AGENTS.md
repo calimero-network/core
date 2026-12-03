@@ -29,7 +29,7 @@ list with more detail: [crate guide](../docs/src/content/docs/contribute/crate-g
 
 ## Packages
 
-- [bundle](bundle/AGENTS.md) (`calimero-bundle`) - the `.mpk` manifest, JCS canonicalization, Ed25519 signatures.
+- [bundle](bundle/AGENTS.md) (`calimero-bundle`) - the `.mpk` manifest, JCS canonicalization, Ed25519 and hybrid `ed25519+ml-dsa-65` signatures.
 - [pipeline](pipeline/AGENTS.md) (`calimero-pipeline`) - the pipeline YAML language: compile, canonical JSON, apply-time checks, worst-case fuel.
 - [app-downloader](app-downloader/AGENTS.md) (`calimero-app-downloader`) - fetching signed releases from a package registry.
 
@@ -65,7 +65,7 @@ node refuses its bundles and answers `410 UNSUPPORTED_ENGINE` for an app it left
 
 Each sits in the directory of the crate it serves; none ships a binary of its own.
 
-- `meroctl/sign` (`meroctl-sign`) - the library `meroctl app sign`, `app signer` and `app pack` sign with (Ed25519 over the JCS manifest, the `did:key` signer id, the ABI check against the last release); `--dev` uses the well-known development key, which a public registry refuses. Also fuzzed by `fuzz/`'s `bundle_open`.
+- `meroctl/sign` (`meroctl-sign`) - the library `meroctl app sign`, `app signer` and `app pack` sign with (Ed25519 and hybrid `ed25519+ml-dsa-65` over the JCS manifest, the `did:key` signer id, the ABI check against the last release); `--dev` uses the well-known development key, which a public registry refuses. Also fuzzed by `fuzz/`'s `bundle_open`.
 - `meroctl/compute` (`meroctl-compute`) - the library behind `meroctl local compute run` (meroctl's `compute` feature, on by default): one compute method of a compute component alone, as a job node would; its `README.md` has the flags and what it leaves out.
 - `client/gen` (`calimero-client-gen`) - generates `calimero-client`'s route layer (`client/src/generated/`) from `docs/public/openapi.json`: `cargo run -p calimero-client-gen`. Its test (`the_checked_in_client_is_what_the_document_generates`) fails while the checked-in code differs.
 - `search/bench` (`calimero-search-bench`) - `calimero-search`'s engine over the node's `RamDirectory` (and `MmapDirectory`): index size, query latency, memory, a query's host time against the work it reports: `cargo run --release -p calimero-search-bench`. Its `README.md` holds the results; CI's `benchmarks.yml` uploads a report.

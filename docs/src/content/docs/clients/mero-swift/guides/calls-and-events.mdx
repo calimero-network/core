@@ -63,6 +63,12 @@ _ = try await fresh.orgs.recoveryFinish(org: org, passkey: newPasskey)   // Reco
 Rotating the key (`setRecoveryKey`) cancels a recovery under way, and the old
 seed is refused from then on.
 
+On iOS 26 / macOS 26 (CryptoKit's `MLDSA65`) the same seed also makes a hybrid
+key, `ed25519+ml-dsa-65` (`seed.hybridPublicKey`, from core 1.0.0-rc.41): set
+it instead of `seed.publicKey` and the organization takes only hybrid (v2)
+signatures ([Hybrid recovery keys](/protocol/organizations/#hybrid-recovery-keys)). `startRecovery` signs v2 (`seed.signV2`) where it can, and v1
+elsewhere or when the cluster answers `FeatureNotActive`.
+
 ## Updates
 
 `apps.update(app:)` says whether a newer release is available and what it

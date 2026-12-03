@@ -121,8 +121,56 @@ TLS uses rustls' aws-lc-rs provider, offering `X25519MLKEM768` first.
 | Session tokens | node receipt key | token `v3.<claims>.<hybrid sig>`, label `calimero.session.v3\0`; the receipt key's ML-DSA half is bound in its attestation; verified tokens are cached by hash until expiry so a request pays one lookup, not a verification |
 | Receipts, recovery headers | node receipt key | hybrid signature beside the Ed25519 one; readers accept either, require hybrid when the header says so |
 | Cluster identity | `HMAC-SHA256(K_c, "calimero.cluster-identity.v1")` is `S` | job assignments and bundles signed hybrid; `purpose=orchestrator` quotes name both halves |
-| Bundles (`.mpk`) | publisher seed `S` | manifest gains a hybrid signature beside the Ed25519 one; signer id stays the Ed25519 `did:key`; core, meroctl, mero-js and app-registry verify both when present, and a publisher's hybrid key pins hybrid for its later releases |
-| Org recovery key | owner's seed `S` (unchanged 64 hex) | public half 1984 bytes; recovery signatures hybrid, label `calimero.org-recovery.v2\0`; registering a hybrid key is a `Feature` |
+| Bundles (`.mpk`) (done: `calimero-bundle`, node, meroctl, mero-js, app-registry) | publisher seed `S` | `signature.hybrid` beside the Ed25519 signature, label `calimero.bundle.manifest.v2\0`; signer id stays the Ed25519 `did:key`; verified both halves when present; a signer's recorded hybrid key pins hybrid for its later releases (below) |
+| Org recovery key (done: node, `calimero-client`, mero-js, mero-py, mero-kotlin, mero-swift) | owner's seed `S` (unchanged 64 hex) | public half 1984 bytes; recovery signatures hybrid, label `calimero.org-recovery.v2\0`; a hybrid key and a v2 signature are `Feature::HybridRecoveryKeys` (below) |
+
+### Bundles
+
+```json
+"signature": {
+  "algorithm": "ed25519", "publicKey": "<b64url 32>", "signature": "<b64url 64>",
+  "hybrid": {
+    "algorithm": "ed25519+ml-dsa-65",
+    "publicKey": "<b64url 1984>",
+    "signature": "<b64url 3373>"
+  }
+}
+```
+
+Both halves of `hybrid` sign `sha256("calimero.bundle.manifest.v2\0" ||
+JCS(manifest without signature))`; the Ed25519 signature keeps signing the v1
+payload, so a verifier that predates `hybrid` ignores it. A verifier that sees
+`hybrid` requires the algorithm, `hybrid.publicKey[..32] == publicKey`, and
+both halves. Stripping `hybrid` leaves a valid Ed25519 signature, so the
+downgrade is closed by a **pin**, not by the signature: the node records the
+verified key on the release (`PackageVersion.hybridKey`, gated by
+`Feature::HybridPublisherKeys`, 1.0.0-rc.41) and refuses a new release by that
+signer, of any package, without a hybrid signature under the recorded key
+(`403 HYBRID_SIGNATURE_REQUIRED`); the registry pins per package the same way.
+The development key's seed is public and is never pinned. `meroctl app sign`,
+`app signer`, `app pack` (also `--dev`) and mero-js's `pack` sign hybrid. The
+vector is `crates/bundle/tests/fixtures/hybrid-manifest-v1.json` (seed `07`×32).
+`calimero-bundle` is published and so carries its own copy of the primitive,
+checked against `crates/identity/tests/fixtures/hybrid-signature-v1.json`.
+
+### Org recovery
+
+```text
+v2 message = "calimero.org-recovery.v2\0" || org || 0x00 || account || 0x00 || nonce
+v2 signature = hybrid signature of the message (both halves sign it unhashed), base64url
+```
+
+| Stored key | v1 (Ed25519) | v2 (hybrid) |
+| --- | --- | --- |
+| Ed25519 | taken | taken, judged by its Ed25519 half |
+| Hybrid | refused | taken when both halves verify |
+
+An Ed25519 organization taking v2 lets a client always sign v2; registering
+the hybrid key is what retires v1 for the organization. Setting a hybrid key
+(`SetRecoveryKey`, `CreateOrg`) and starting with a v2 signature are
+`Feature::HybridRecoveryKeys` (1.0.0-rc.41), `409 FEATURE_NOT_ACTIVE` below it;
+clients sign v2 and fall back to v1 on that answer. The vector is
+`crates/identity/tests/fixtures/org-recovery-v2.json`.
 
 WebAuthn passkeys stay ES256/EdDSA until authenticators offer ML-DSA. TDX
 quotes stay ECDSA P-256 (Intel's).

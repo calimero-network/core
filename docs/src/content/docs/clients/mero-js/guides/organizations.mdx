@@ -53,6 +53,13 @@ await fresh.orgs.recoveryFinish({ org }, { confirm: passkeyConfirm(newPasskey) }
 Rotating the key (`setRecoveryKey`) cancels a recovery under way, and the old
 seed is refused from then on.
 
+The same seed also makes a hybrid key, `ed25519+ml-dsa-65`
+(`await recoveryHybridPublicKey(seed)`, from core 1.0.0-rc.41): set it instead
+of `recoveryPublicKey(seed)` and the organization takes only hybrid (v2)
+signatures, which a quantum computer cannot forge from the Ed25519 half alone
+([Hybrid recovery keys](/protocol/organizations/#hybrid-recovery-keys)). `startRecovery` signs v2 (`signRecoveryV2`), which an organization with
+either key takes, and signs v1 when the cluster answers `409 FEATURE_NOT_ACTIVE`.
+
 ## Invites
 
 ```ts

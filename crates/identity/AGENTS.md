@@ -51,5 +51,13 @@ machines, short session tokens any node verifies, and step-up consent challenges
   the seed is written as 64 hex digits in groups of eight (`seed_text`,
   `parse_seed`). mero-js and calimero-client-py sign the same bytes; the
   pinned vectors are in `the_wire_bytes_are_pinned_for_the_clients`.
+  The same seed makes a hybrid key (`recovery_hybrid_public`, 1984 bytes) and
+  v2 signatures (`sign_recovery_v2`, the hybrid signature over the message
+  labelled `"calimero.org-recovery.v2\0"`); `RecoveryKey` is either kind, a
+  hybrid key takes only v2 and an Ed25519 key takes v1 or v2 by its Ed25519
+  half ([Hybrid recovery keys](https://calimero-network.github.io/core/protocol/organizations/#hybrid-recovery-keys)).
+  Vector: `tests/fixtures/org-recovery-v2.json`
+  (`the_v2_wire_bytes_are_pinned_for_the_clients`, `UPDATE_RECOVERY_V2_VECTOR=1`
+  rewrites it); every SDK repeats it.
 
 Tests: `cargo test -p calimero-identity`.
