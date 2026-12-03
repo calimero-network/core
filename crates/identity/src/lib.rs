@@ -15,6 +15,7 @@ use ring::rand::SystemRandom;
 use ring::signature::{Ed25519KeyPair, KeyPair, UnparsedPublicKey, ED25519};
 use serde::{Deserialize, Serialize};
 
+pub mod cache;
 pub mod hybrid;
 pub mod recovery;
 pub mod webauthn;
@@ -103,8 +104,16 @@ pub struct SessionClaims {
     pub key: String,
 }
 
-/// What a token's signature covers before its claims.
+/// What a version-2 token's Ed25519 signature covers before its claims.
 const SESSION_DOMAIN: &[u8] = b"calimero.session.v2\0";
+
+/// What a version-3 token's hybrid signature covers before its claims.
+const SESSION_DOMAIN_V3: &[u8] = b"calimero.session.v3\0";
+
+/// The longest session token read, checked before anything is decoded: a
+/// version-3 token's signature is 4498 base64url characters, its claims a few
+/// hundred.
+pub const MAX_SESSION_TOKEN_BYTES: usize = 8 * 1024;
 
 /// Mint a session token: `v2.<claims>.<sig>`, signed with the Ed25519 key
 /// whose seed is `seed` (the issuing node's attested key) over
@@ -119,6 +128,17 @@ pub fn mint_session(seed: &[u8; 32], claims: &SessionClaims) -> String {
     format!("v2.{body}.{}", b64url(signature.as_ref()))
 }
 
+/// Mint a version-3 session token: `v3.<claims>.<hybrid sig>`, both halves of
+/// `key` (the issuing node's attested hybrid receipt key) over
+/// `"calimero.session.v3\0" || claims`. `claims.key` names the key by its
+/// Ed25519 half, which its attestation binds with the ML-DSA-65 half.
+#[must_use]
+pub fn mint_session_v3(key: &hybrid::HybridKeyPair, claims: &SessionClaims) -> String {
+    let body = b64url(&serde_json::to_vec(claims).expect("claims serialize"));
+    let signature = key.sign(&[SESSION_DOMAIN_V3, body.as_bytes()].concat());
+    format!("v3.{body}.{}", b64url(&signature))
+}
+
 /// The Ed25519 public key of `seed`, as a token's `key` names it.
 #[must_use]
 pub fn session_public(seed: &[u8; 32]) -> [u8; 32] {
@@ -130,34 +150,74 @@ pub fn session_public(seed: &[u8; 32]) -> [u8; 32] {
         .expect("an Ed25519 public key is 32 bytes")
 }
 
-/// Read a token's claims without checking it, to find which issuer to check
-/// it with.
-pub fn peek_session(token: &str) -> Result<SessionClaims, Error> {
+/// A session token's version: which signature it carries.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TokenVersion {
+    /// `v2`: Ed25519 alone.
+    V2,
+    /// `v3`: hybrid Ed25519 + ML-DSA-65.
+    V3,
+}
+
+/// A token's version, claims and signature, unchecked.
+fn split_session(token: &str) -> Result<(TokenVersion, &str, &str), Error> {
+    if token.len() > MAX_SESSION_TOKEN_BYTES {
+        return Err(Error::Malformed("session token"));
+    }
     let mut parts = token.split('.');
-    let (Some("v2"), Some(body), Some(_), None) =
+    let (Some(version), Some(body), Some(signature), None) =
         (parts.next(), parts.next(), parts.next(), parts.next())
     else {
         return Err(Error::Malformed("session token"));
     };
+    let version = match version {
+        "v2" => TokenVersion::V2,
+        "v3" => TokenVersion::V3,
+        _ => return Err(Error::Malformed("session token")),
+    };
+    Ok((version, body, signature))
+}
+
+/// Read a token's claims and version without checking it, to find which
+/// issuer to check it with.
+pub fn peek_session(token: &str) -> Result<SessionClaims, Error> {
+    let (_, body, _) = split_session(token)?;
     serde_json::from_slice(&from_b64url(body)?).map_err(|_| Error::Malformed("session claims"))
 }
 
-/// Check a token's signature under `public` (the issuer's attested key) and
-/// its expiry against `now`. Which node issued it, and whether that node may
-/// vouch for the account, is the caller's to judge.
-pub fn verify_session(public: &[u8; 32], token: &str, now: u64) -> Result<SessionClaims, Error> {
-    let mut parts = token.split('.');
-    let (Some("v2"), Some(body), Some(signature), None) =
-        (parts.next(), parts.next(), parts.next(), parts.next())
-    else {
-        return Err(Error::Malformed("session token"));
-    };
-    UnparsedPublicKey::new(&ED25519, public)
-        .verify(
-            &[SESSION_DOMAIN, body.as_bytes()].concat(),
-            &from_b64url(signature)?,
-        )
-        .map_err(|_| Error::BadSignature)?;
+/// A token's version, without checking it.
+pub fn session_version(token: &str) -> Result<TokenVersion, Error> {
+    split_session(token).map(|(v, _, _)| v)
+}
+
+/// The issuer's keys a token is checked under: its attested Ed25519 receipt
+/// key, and its hybrid key when its attestation names one.
+#[derive(Clone, Copy, Debug)]
+pub struct IssuerKeys<'a> {
+    pub ed25519: &'a [u8; 32],
+    pub hybrid: Option<&'a hybrid::HybridPublicKey>,
+}
+
+/// Check a token's signature under the issuer's keys and its expiry against
+/// `now`: a `v2` token under the Ed25519 key, a `v3` token under both halves
+/// of the hybrid key (refused when the issuer has none). Whether a `v2`
+/// token is still taken from a hybrid issuer, which node issued it, and
+/// whether that node may vouch for the account, is the caller's to judge.
+pub fn verify_session(keys: IssuerKeys<'_>, token: &str, now: u64) -> Result<SessionClaims, Error> {
+    let (version, body, signature) = split_session(token)?;
+    let signature = from_b64url(signature)?;
+    match version {
+        TokenVersion::V2 => UnparsedPublicKey::new(&ED25519, keys.ed25519)
+            .verify(&[SESSION_DOMAIN, body.as_bytes()].concat(), &signature)
+            .map_err(|_| Error::BadSignature)?,
+        TokenVersion::V3 => {
+            let hybrid = keys.hybrid.ok_or(Error::Unsupported("v3 session token"))?;
+            if hybrid.ed25519() != *keys.ed25519 {
+                return Err(Error::Mismatch("hybrid key"));
+            }
+            hybrid.verify(&[SESSION_DOMAIN_V3, body.as_bytes()].concat(), &signature)?;
+        }
+    }
     let claims: SessionClaims = serde_json::from_slice(&from_b64url(body)?)
         .map_err(|_| Error::Malformed("session claims"))?;
     if claims.expires_at <= now {
@@ -463,11 +523,8 @@ mod tests {
         assert_eq!(assertion_counter(&cred, &forged), Err(Error::BadSignature));
     }
 
-    #[test]
-    fn node_signed_session_tokens() {
-        let seed = random::<32>();
-        let public = session_public(&seed);
-        let claims = SessionClaims {
+    fn claims(key: &[u8]) -> SessionClaims {
+        SessionClaims {
             account: "acc".into(),
             session: "s1".into(),
             expires_at: 1000,
@@ -476,14 +533,33 @@ mod tests {
             origin: None,
             registration: String::new(),
             node: 3,
-            key: b64url(&public),
+            key: b64url(key),
+        }
+    }
+
+    #[test]
+    fn node_signed_session_tokens() {
+        let seed = random::<32>();
+        let public = session_public(&seed);
+        let keys = IssuerKeys {
+            ed25519: &public,
+            hybrid: None,
         };
+        let claims = claims(&public);
         let token = mint_session(&seed, &claims);
-        assert_eq!(verify_session(&public, &token, 999).unwrap(), claims);
+        assert_eq!(verify_session(keys, &token, 999).unwrap(), claims);
         assert_eq!(peek_session(&token).unwrap(), claims);
-        assert_eq!(verify_session(&public, &token, 1000), Err(Error::Expired));
+        assert_eq!(session_version(&token), Ok(TokenVersion::V2));
+        assert_eq!(verify_session(keys, &token, 1000), Err(Error::Expired));
         let other = session_public(&random::<32>());
-        assert_eq!(verify_session(&other, &token, 1), Err(Error::BadSignature));
+        let other_keys = IssuerKeys {
+            ed25519: &other,
+            hybrid: None,
+        };
+        assert_eq!(
+            verify_session(other_keys, &token, 1),
+            Err(Error::BadSignature)
+        );
         // Claims swapped under a valid signature do not verify.
         let mut parts: Vec<&str> = token.split('.').collect();
         let forged = b64url(
@@ -495,8 +571,63 @@ mod tests {
         );
         parts[1] = &forged;
         assert_eq!(
-            verify_session(&public, &parts.join("."), 1),
+            verify_session(keys, &parts.join("."), 1),
             Err(Error::BadSignature)
+        );
+    }
+
+    #[test]
+    fn a_v3_token_needs_both_halves_of_the_issuers_hybrid_key() {
+        let seed = random::<32>();
+        let pair = hybrid::HybridKeyPair::from_seed(&seed);
+        let public = pair.public_key().ed25519();
+        let keys = IssuerKeys {
+            ed25519: &public,
+            hybrid: Some(pair.public_key()),
+        };
+        let claims = claims(&public);
+        let token = mint_session_v3(&pair, &claims);
+        assert!(token.starts_with("v3.") && token.len() < MAX_SESSION_TOKEN_BYTES);
+        assert_eq!(session_version(&token), Ok(TokenVersion::V3));
+        assert_eq!(verify_session(keys, &token, 999).unwrap(), claims);
+        assert_eq!(verify_session(keys, &token, 1000), Err(Error::Expired));
+        // An issuer attested without its hybrid key takes no v3 token.
+        let classic = IssuerKeys {
+            ed25519: &public,
+            hybrid: None,
+        };
+        assert_eq!(
+            verify_session(classic, &token, 1),
+            Err(Error::Unsupported("v3 session token"))
+        );
+        // Its Ed25519 half alone, relabelled v2, is no v2 token: the label differs.
+        let (_, rest) = token.split_once('.').unwrap();
+        let (body, sig) = rest.split_once('.').unwrap();
+        let ed_only = b64url(&from_b64url(sig).unwrap()[..64]);
+        assert_eq!(
+            verify_session(keys, &format!("v2.{body}.{ed_only}"), 1),
+            Err(Error::BadSignature)
+        );
+        // The ML-DSA half spoiled: refused, however good the Ed25519 half.
+        let mut raw = from_b64url(sig).unwrap();
+        raw[100] ^= 1;
+        assert_eq!(
+            verify_session(keys, &format!("v3.{body}.{}", b64url(&raw)), 1),
+            Err(Error::BadSignature)
+        );
+        // Another node's hybrid key under this node's Ed25519 key is refused.
+        let other = hybrid::HybridKeyPair::from_seed(&random::<32>());
+        let mixed = IssuerKeys {
+            ed25519: &public,
+            hybrid: Some(other.public_key()),
+        };
+        assert_eq!(
+            verify_session(mixed, &token, 1),
+            Err(Error::Mismatch("hybrid key"))
+        );
+        assert_eq!(
+            peek_session(&"a".repeat(MAX_SESSION_TOKEN_BYTES + 1)),
+            Err(Error::Malformed("session token"))
         );
     }
 
