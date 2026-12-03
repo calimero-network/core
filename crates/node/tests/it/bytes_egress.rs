@@ -4,6 +4,8 @@
 //!
 //! Builds the files fixture `apps/fixture-files` from this checkout.
 
+use std::time::Duration;
+
 use calimero_client::types::ViewsRequestConsistency;
 use calimero_client::{Client, Passkey, Request};
 use calimero_identity::testing::SoftAuthenticator;
@@ -15,6 +17,7 @@ use common::{signed_up, typed, wire, Cluster};
 
 const PACKAGE: &str = "com.test.egress-files";
 const FILE_LEN: usize = 5000; // one small file, streamed whole
+const SHORT_READ_WAIT: Duration = Duration::from_millis(500); // a lagging node's answer, not the 2 s default
 
 fn s(v: &Value) -> String {
     v.as_str()
@@ -76,7 +79,12 @@ async fn join(alice: &Client, pk: &mut SoftAuthenticator, org: &str, role: &str,
 /// An app of alice's organization anyone signed in reaches, from a release that declares
 /// `bytes.egress` when `declared`, holding one file.
 async fn open(declared: bool) -> World {
-    let c = Cluster::start(3).await;
+    open_with(declared, |_| {}).await
+}
+
+/// [`open`] on a cluster whose nodes `configure` changes.
+async fn open_with(declared: bool, configure: impl Fn(&mut calimero_node::Config)) -> World {
+    let c = Cluster::start_with(3, configure).await;
     let (alice, mut alice_pk) = signed_up(&c, 0, "alice").await;
     let (bob, mut bob_pk) = signed_up(&c, 1, "bob").await;
     let (carol0, mut carol_pk) = signed_up(&c, 2, "carol").await;
@@ -661,7 +669,7 @@ async fn a_follower_behind_the_turn_off_serves_no_bytes_to_a_stale_view() {
 /// it would serve on the old epoch is refused until it catches up.
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
 async fn a_node_behind_on_system_state_starts_no_stream_after_a_move() {
-    let mut w = open(true).await;
+    let mut w = open_with(true, |cfg| cfg.read_wait = SHORT_READ_WAIT).await;
     set(&mut w, true).await;
     let behind = (0..3)
         .find(|i| {
