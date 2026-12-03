@@ -43,18 +43,9 @@ The rest of this page is about files.
 
 ## Keep a member's file
 
-The member uploads first, then calls a method with the file's id, which a
-`BlobRef` parameter takes as a 64-hex string:
-
-```bash
-meroctl file upload ./report.txt -i docs        # prints { id, size, sha256, index }
-meroctl call -i docs submit --args '{"file":"<id>"}'
-```
-
-```ts
-const { id } = await client.uploadFile(app, fileFromInput);   // mero-js: one request, or parts that resume
-await client.apps.call({ app, method: 'submit', args: { file: id } });
-```
+The member sends the file as the byte body of a call to a method marked
+`#[app::accepts_body]`, which reads its ref with `files::body()`
+(`Client::call_with_body` in Rust; [Blobs](/protocol/blobs/#byte-bodies-of-calls)).
 
 ```rust
 use calimero_sdk::blob::BlobRef;
@@ -80,7 +71,6 @@ pub enum Error {
 #[derive(serde::Serialize)]
 pub struct DocOut {
     pub size: String,
-    pub uploader: Option<String>,
 }
 
 /// `countWords`'s arguments.
@@ -97,20 +87,18 @@ impl DocIndex {
         Ok(Self::load())
     }
 
-    /// Keep a file the caller uploaded, and count its words in a compute run.
-    pub fn submit(&mut self, file: BlobRef) -> app::Result<RunId> {
-        let Some(_info) = files::info(&file) else {
-            app::bail!(Error::NoSuchFile);
+    /// Keep the file the call carried, and count its words in a compute run.
+    #[app::accepts_body]
+    pub fn submit(&mut self) -> app::Result<RunId> {
+        let _me = guards::require_member()?;
+        let Some(file) = files::body() else {
+            app::bail!(Error::NoBody);
         };
-        let me = guards::require_member()?;
-        if files::uploader(&file).as_deref() != Some(me.as_str()) {
-            app::bail!(Error::NotYourFile);
-        }
         self.docs.insert(&file.id(), &file)?;
         compute::start("countWords", &CountArgs { min_len: 1 }, &[file])
     }
 
-    /// A kept document's size and uploader; its bytes stay sealed.
+    /// A kept document's size; its bytes stay sealed.
     #[app::view]
     pub fn doc(&self, file: BlobRef) -> app::Result<Option<DocOut>> {
         if self.docs.get(&file.id())?.is_none() {
@@ -118,7 +106,6 @@ impl DocIndex {
         }
         Ok(files::info(&file).map(|info| DocOut {
             size: info.size.to_string(),
-            uploader: files::uploader(&file),
         }))
     }
 
@@ -128,12 +115,8 @@ impl DocIndex {
 
 - `files::info(&file)` is `Some(FileInfo { size, sha256 })` for a file
   the app holds, else `None`. It works in every kind of run but a migration.
-- `files::uploader(&file)` is the account the node recorded from the
-  authenticated upload: `None` for a file a call or a run made, and not
-  available inside a compute run.
-  It is how an app decides who may submit what.
 - **A reference in state is what keeps a file.**
-  An uploaded file nothing refers to is forgotten an hour later
+  A file nothing refers to is forgotten an hour later
   (`BLOB_IDLE_MS`), and so is one whose last `BlobRef` the app removes.
   There is no delete call: drop the reference.
 - `files::open` works in a compute run always, and in a call, a view and a timer only while egress is declared and on, else it fails with `EGRESS_OFF`.
@@ -198,7 +181,7 @@ use std::io::{BufRead, BufReader, Write};
 
 `submit` starts `countWords` over one file, and `on_counted` stores the output's
 `BlobRef`, which is what keeps it.
-The rules (caps, determinism, result methods, publishing an output, the
+The rules (caps, determinism, result methods, the
 `meroctl app build --compute-out` build and the `meroctl local compute run` test runner) are in
 [Compute actions](/build/guides/compute-actions/).
 In a compute run, files are bounded by `MAX_FILE_BYTES` (2 GiB each) and 2 GiB
@@ -340,13 +323,11 @@ each pipeline's hash, worst-case fuel, pinned modules and canonical JSON.
   ]} />
 
 ```bash
-id1=$(meroctl file upload ./a.txt -i docs | jq -r .id)  # one id per file
 meroctl cloud compute pipeline estimate docs wordcount --input docs=<id1>,<id2>,<id3>
 meroctl cloud compute pipeline run docs wordcount --input docs=<id1>,<id2>,<id3> \
   --param min-len=4 --max-fuel 50000000000 --max-wall-ms 600000 --wait
 meroctl cloud compute pipeline watch docs <run>                      # snapshot, run and step events, then end
 meroctl cloud compute pipeline receipt docs <run> --verify
-meroctl cloud compute pipeline download docs <run> --out ./counts    # every output as STEP-INDEX.bin
 ```
 
 From mero-js the routes are generated methods of `client.apps`:
@@ -415,7 +396,7 @@ meroctl account api-key create --label ingest --instance docs --pipelines wordco
 ```
 
 Every start and retry with a key takes a `maxUsage`, a budget the caller chooses and the node does not bound.
-To upload inputs the key also names `methods: ["__blob"]`, the only method it may name; it then reads only the files its pipelines' runs took in or made, starts runs only over those or its own uploads, and uploads at most 1000 files and 1 GiB (`429 KEY_UPLOAD_LIMIT`).
+The key may also name `methods: ["__blob"]`, the only method it may name; it then exports only the files its pipelines' runs took in or made.
 `meroctl` resolves no alias for a pipeline key, so name the instance by its id.
 
 ## Start a run from another app

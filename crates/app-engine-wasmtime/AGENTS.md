@@ -93,9 +93,9 @@ Each of the four boxes is a `RunPhase`; `observe_phases` is told how long each t
 ### Imports and the ABI
 
 - A component may import exactly `allowed_imports()` (app world) or `compute_allowed_imports()` (compute world), plus `stubbed_imports()`, from `calimero-app-wit`.
-- An older patch of a listed interface is accepted too: any `wasi:*` at `0.2.z` (z ≤ 12; Rust std imports the stubs at 0.2.9) and any `calimero:app/*` at `0.6.z` (z ≤ the current patch), so an app built before a patch keeps installing and running; wasmtime links by semver within the minor. A component of the earlier minor (`0.5.z`) is refused.
+- An older patch of a listed interface is accepted too: any `wasi:*` at `0.2.z` (z ≤ 12; Rust std imports the stubs at 0.2.9) and any `calimero:app/*` at `0.7.z` (z ≤ the current patch), so an app built before a patch keeps installing and running; wasmtime links by semver within the minor. A component of the earlier minor (`0.6.z`) is refused.
 - `wasi:sockets/*`, `wasi:random/insecure` and everything else: `ForbiddenImport`. Then `NoAbi` or `BadAbi`.
-- The ABI's `world` must name the engine's world. `calimero_app_wit::names_compute_world` takes the compute world at any 0.6 patch up to this one, so a compute component built before a patch bump still prepares on a job node after the upgrade; one that names the earlier minor (`calimero:app/compute@0.5.1`) is refused.
+- The ABI's `world` must name the engine's world. `calimero_app_wit::names_compute_world` takes the compute world at any 0.7 patch up to this one, so a compute component built before a patch bump still prepares on a job node after the upgrade; one that names the earlier minor (`calimero:app/compute@0.6.1`) is refused.
 - More than `MAX_MEMORIES` defined memories: `Compile`, before anything is compiled.
 - `abi_of(component)` makes every one of these checks and returns the ABI **without compiling**: the node reads a compute component's methods and caps with it (`caps_of_component`; test `compute::abi_of_reads_a_compute_components_abi_without_compiling_it`).
 
@@ -187,7 +187,7 @@ For an invocation with `timer: Some(tick)` the guest's `args` are `{"scheduled":
 - **No disk cache**: prepared components live in memory. A job node holds no key to authenticate a cache, and a cache it could not authenticate would hand native code the host wrote to `Component::deserialize`, so a bundle evicted from `MAX_JOB_BUNDLES` is compiled again when it returns.
 - `invoke_cancellable(app, host, budget, cancel)` replaces the epoch deadline with a callback run every tick: `cancel` set ends the run `Trap(Cancelled, CANCELLED)`; the wall budget passing ends it `Trap(Timeout, WALL_CLOCK_EXCEEDED)`.
 - The limiter records the peak memory it granted in `Usage.peak_memory` (every engine).
-- The `job` WIT interface maps onto `HostCore::compute_*`; `runs.publish` (app world only) maps onto `HostCore::compute_publish`.
+- The `job` WIT interface maps onto `HostCore::compute_*`.
 - `run.rs` holds the run setup a job node and `crates/meroctl/compute` share, so the two never drift: `WasmtimeEngine::run_compute(prepared, ComputeRun, files, progress, cancel)` builds the compute `Invocation` (an `Action` with `ComputeCtx`), the `HostCore` with a constant `Directory`, the file provider and progress callback, and the `Budget::compute` of the caps, runs `invoke_cancellable`, and returns the outcome with its `Measured` CPU and wall time (`measure`: thread CPU time on unix). `ending_of(&Status)` maps a status to `Done`, `Failed(Reason)` (`fuel`, `memory`, `trap`, `app-error`, `cancelled`) or `Lost` (`Unavailable` or a wall clock that ran out).
 - **Stack depth**: the wasm stack limit counts native stack, whose frames differ between CPUs, so a run at the recursion limit may end `StackOverflow` on one job node and finish on another. Accepted: only a run that hits the limit can differ.
 
@@ -223,7 +223,7 @@ tests/guests/*              the guest crates (each its own [workspace])
 - Run one area: `cargo test -p calimero-app-engine-wasmtime --test engine cache::`.
 - Guests are built with `calimero_app_build::build_in_repo_cache`, so each compiles once and every test process reads the repository's component cache.
 - The `testing` feature exposes `WasmtimeEngine::with_pool_size` (so a test can exhaust the pool) and `instantiate_only` (instantiating alone: its time and the fuel the component's start code spends), which `benches/run_phases.rs` uses to split the `instantiate` phase.
-- Guests worth knowing: `host_work` (host-fuel tests), `crunch` (sort, sieve, matrix multiply: the memory-bound guest of `benches/guest_memory.rs`), `legacy_050` (built against its own copy of the 0.5.0 `types` and `storage` interfaces in `wit/`, so it imports what an app of the earlier minor imports and must be refused), `files` (writes, reads back and hashes a file; `publish` is a call and `peek` a view), `compute_publish` (a compute component importing `runs.publish`, which must be refused at prepare), `compute_probe` / `probe` (the same probes in each world).
+- Guests worth knowing: `host_work` (host-fuel tests), `crunch` (sort, sieve, matrix multiply: the memory-bound guest of `benches/guest_memory.rs`), `legacy_050` (built against its own copy of the 0.5.0 `types` and `storage` interfaces in `wit/`, so it imports what an app of the earlier minor imports and must be refused), `files` (writes, reads back and hashes a file; `publish` is a call and `peek` a view), `removed_publish` (an app importing the removed `runs.publish`, which must be refused at prepare), `compute_probe` / `probe` (the same probes in each world).
 - Every hand-written ABI includes `"abiVersion": 1`.
 
 ### Benches

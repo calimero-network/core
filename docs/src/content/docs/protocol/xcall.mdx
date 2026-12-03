@@ -252,12 +252,11 @@ Bytes are collected only when no app on the node lists them.
 Received bytes keep their origin.
 The target's record of a ref names every app the bytes came from: the sending app, and each app it received them from, when it forwards them on.
 Bytes that no received file went into name no origin.
-Only content a client supplies, in a call body or an upload, makes bytes the app's own: the same bytes a client then sends are its own from then on, whichever came first.
+Only content a client supplies, in a call body, makes bytes the app's own: the same bytes a client then sends are its own from then on, whichever came first.
 Bytes received from two apps name both.
 The leader of the sender decides the names and carries them in the delivery's entry, so every replica records the same.
 Members of the organization and its owner stream, export and read the received file as any other file of the app: that is not egress.
 To a non-member, in a stream, a public view or an export from the app's own page, and as content to the app's own code in `bytes.open`, the bytes go only while egress is open for each origin as well as for the app holding them ([Bytes egress](/protocol/blobs/#bytes-egress)).
-An export grant never covers received bytes.
 So an origin whose owner never switched egress on keeps its bytes in, whatever the receiver's release and switch say.
 An origin that has been deleted counts as closed.
 

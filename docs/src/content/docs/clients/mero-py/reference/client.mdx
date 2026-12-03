@@ -86,7 +86,7 @@ directory too.
 | Group | What it holds |
 | --- | --- |
 | `client.auth` | The signed-in account: `me`, sessions, passkeys, API keys, aliases, recovery codes, usage, activity, the account's own approvals. |
-| `client.apps` | App instances: `create`, `get`, `list`, `call`, `view`, `upgrade`, `access`, `move`, `transfer`, blobs, files and uploads, presence, runs. |
+| `client.apps` | App instances: `create`, `get`, `list`, `call`, `view`, `upgrade`, `access`, `move`, `transfer`, presence, runs. |
 | `client.orgs` | Organizations: members and roles, invites, teams, app teams, capabilities, recovery, approvals, upgrade runs. |
 | `client.packages` | Bundles (`bundle_put`), signed packages (`upload`, `install`), and the web origins a package's frontends sign in from. |
 | `client.deployments` | Deployments and deployers, and the cluster's sign-up policy and invites. |
@@ -119,10 +119,7 @@ client.orgs.invite_create(org=org, role="member", teams=[team], ttl_secs=3600)
 - **Enums take their value.** An argument the document types as an enum takes
   the string (`consistency="stale"`) or the generated enum member.
 - **Raw bodies.** A route that takes bytes takes them as `body=`:
-  `packages.bundle_put(body=wasm)`, `packages.upload(body=mpk)`,
-  `apps.files_upload(app=..., body=data)`. `apps.blob_upload` also takes
-  `content_type=`, the media type the blob is stored and served with
-  (default `application/octet-stream`).
+  `packages.bundle_put(body=wasm)`, `packages.upload(body=mpk)`.
 - **Open bodies.** A body that takes fields the document does not name takes
   them as further keyword arguments, by their JSON names. The current document
   has none: `POST /ops/quotas` lists every limit, so `quotas_set` takes each by
@@ -302,20 +299,6 @@ client.orgs.recovery_finish(org=org)            # approved with that account's p
 | --- | --- |
 | A bundle | `client.packages.bundle_put(body=wasm).hash_` |
 | A signed package | `client.packages.upload(body=mpk)`, or from the registry: `client.packages.install(package=..., version=...)` |
-| A blob | `client.apps.blob_upload(app=..., body=data, content_type="image/png")` |
-| A file, up to 16 MiB | `client.apps.files_upload(app=..., body=data)` |
-| A larger file | In parts, below |
-
-```python
-begun = client.apps.upload_begin(app=app, size=len(data))
-for k in range(begun.parts):
-    part = data[k * begun.part_bytes:(k + 1) * begun.part_bytes]
-    client.apps.upload_part(app=app, upload=begun.upload_id, k=k, body=part)
-client.apps.upload_complete(app=app, upload=begun.upload_id)
-```
-
-A part sent out of order is refused with the next part expected in
-`details.next`. `upload_status` and `upload_abort` read and drop an upload.
 
 ## Any other path
 
