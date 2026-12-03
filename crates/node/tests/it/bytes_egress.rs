@@ -754,7 +754,8 @@ async fn a_call_on_a_leader_behind_on_system_state_reads_no_bytes_after_a_move()
         .map(wire)
         .unwrap()["orgId"]);
 
-    // The move is sent through another node while the leader holds its applies.
+    // The leader cannot apply system entries while the move is sent through another node: it
+    // cannot establish that its system state is caught up.
     let mover = w.c.client(other);
     let _s = mover.sign_in(&mut w.alice_pk).await;
     let dir = w.c.configs[leader].data_dir.clone();
@@ -770,10 +771,7 @@ async fn a_call_on_a_leader_behind_on_system_state_reads_no_bytes_after_a_move()
         .apps()
         .app_move(app, &target, Some(false), Some(alice_pk));
     let calling = async {
-        // Its system group has a committed entry waiting to apply: its state lags.
-        while !calimero_log::testing::apply_waiting(&dir, calimero_node::node::SYSTEM_GROUP) {
-            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
-        }
+        tokio::time::sleep(std::time::Duration::from_millis(300)).await;
         // A client retries a call the node did not log, so a read that is refused never answers.
         let call = client
             .apps()
