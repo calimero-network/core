@@ -665,6 +665,27 @@ async fn a_follower_behind_the_turn_off_serves_no_bytes_to_a_stale_view() {
     calimero_log::testing::release_apply(&dir, group);
 }
 
+/// A follower whose system state lags cannot confirm the switch with the leader: a view there
+/// answers `503` and does not run with a wrong permission, so no "no such file" is cached.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_view_that_cannot_confirm_egress_answers_503_not_the_off_branch() {
+    let mut w = open(true).await;
+    set(&mut w, true).await;
+    let leader = w.c.app_leader(&w.app).unwrap();
+    let behind = (leader + 1) % 3;
+    let client = w.c.client(behind);
+    let _s = client.sign_in(&mut w.alice_pk).await;
+    assert_eq!(stale_view(&w, &client).await.unwrap(), read_ok(), "on");
+
+    let dir = w.c.configs[behind].data_dir.clone();
+    calimero_log::testing::hold_apply(&dir, calimero_node::node::SYSTEM_GROUP);
+    let _noise = w.alice.orgs().create("Noise", None, None).await.unwrap();
+    let got = stale_view(&w, &client).await;
+    calimero_log::testing::release_apply(&dir, calimero_node::node::SYSTEM_GROUP);
+    let e = got.expect_err("a view whose switch could not be confirmed");
+    assert_eq!(e.code(), Some("UNAVAILABLE"), "{e}");
+}
+
 /// A node behind on system state does not read the move as not having happened: a stream
 /// it would serve on the old epoch is refused until it catches up.
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
@@ -971,5 +992,45 @@ async fn turning_egress_off_cuts_a_non_members_stream_in_progress_and_not_a_memb
     assert!(
         whole && rest > BIG_PARTS * BIG_LEN - (1 << 20),
         "{rest} {whole}"
+    );
+}
+
+/// A stream's re-check that cannot be answered for a moment (its node lags on system state)
+/// is not a turn-off: the stream goes on and ends whole once the node catches up.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn one_failed_re_check_does_not_cut_a_non_members_stream() {
+    let mut w = open(true).await;
+    set(&mut w, true).await;
+    let file = big_file(&w).await;
+    let leader = w.c.app_leader(&w.app).unwrap();
+    let behind = (leader + 1) % 3;
+    let mut outsider = open_big(&w, &w.carol[behind], &file).await;
+    let mut received = outsider.chunk().await.unwrap().unwrap().len();
+
+    let dir = w.c.configs[behind].data_dir.clone();
+    calimero_log::testing::hold_apply(&dir, calimero_node::node::SYSTEM_GROUP);
+    let _noise = w.alice.orgs().create("Noise", None, None).await.unwrap();
+    let until = std::time::Instant::now() + std::time::Duration::from_millis(1200);
+    let mut cut = false;
+    while std::time::Instant::now() < until {
+        match outsider.chunk().await {
+            Ok(Some(chunk)) => received += chunk.len(),
+            Ok(None) => break,
+            Err(_) => {
+                cut = true;
+                break;
+            }
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+    }
+    calimero_log::testing::release_apply(&dir, calimero_node::node::SYSTEM_GROUP);
+    assert!(
+        !cut,
+        "cut after {received} bytes by a check it could not answer"
+    );
+    let (rest, whole) = drain(outsider).await;
+    assert!(
+        whole && received + rest >= BIG_PARTS * BIG_LEN,
+        "{received} {rest}"
     );
 }
