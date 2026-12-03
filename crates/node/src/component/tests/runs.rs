@@ -1924,6 +1924,22 @@ fn a_done_final_gives_its_outputs_the_origins_it_names_and_never_takes_one_away(
 }
 
 #[test]
+fn a_file_the_result_method_makes_takes_the_origins_of_the_run() {
+    let mut w = World::new();
+    w.start("r1");
+    let k = job_key(1);
+    let _a = w.assign("r1", &k);
+    let mut entry = w.done("r1", &k);
+    entry.origins.sources = vec!["a".to_owned()];
+    entry.result.files = vec![FileMark::fixture(7, 3)];
+    let a = w.finish(entry);
+    assert!(!a.conflict && a.status == Status::Ok, "{a:?}");
+    let records = &w.r.machine.state.component.blobs.records;
+    let made = records[&FileMark::fixture_id(7)].file.as_ref().unwrap();
+    assert_eq!(made.sources, ["a"]);
+}
+
+#[test]
 fn the_result_method_sees_the_outputs_with_the_origins_of_what_the_run_read() {
     let mut w = World::new();
     w.start("r1");
