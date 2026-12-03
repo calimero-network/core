@@ -21,6 +21,51 @@ pub struct StreamPiece {
     pub len: u64,
 }
 
+/// The pieces of one part: the segments of a file of `size` bytes it covers, each cut to `range`
+/// (the whole file if none). An empty file is the one piece of its empty segment.
+///
+/// # Errors
+/// A range that is empty or outside the file, or segments that do not fit its size.
+pub fn pieces_of(
+    size: u64,
+    segments: &[String],
+    range: Option<(u64, u64)>,
+) -> EyreResult<Vec<StreamPiece>> {
+    let wrong = || eyre!("a streamed range is outside its file");
+    let segment_bytes = SEGMENT_BYTES as u64;
+    if size == 0 {
+        let [segment] = segments else {
+            return Err(wrong());
+        };
+        if range.is_some() {
+            return Err(wrong());
+        }
+        return Ok(vec![StreamPiece {
+            segment: segment.clone(),
+            segment_len: 0,
+            offset: 0,
+            len: 0,
+        }]);
+    }
+    let (start, end) = range.unwrap_or((0, size));
+    if start >= end || end > size || segments.len() as u64 != size.div_ceil(segment_bytes) {
+        return Err(wrong());
+    }
+    (start / segment_bytes..=(end - 1) / segment_bytes)
+        .map(|k| {
+            let at = k * segment_bytes;
+            let segment_len = segment_bytes.min(size - at);
+            let (from, to) = (start.max(at) - at, end.min(at + segment_len) - at);
+            Ok(StreamPiece {
+                segment: segments.get(usize::try_from(k)?).ok_or_else(wrong)?.clone(),
+                segment_len,
+                offset: from,
+                len: to - from,
+            })
+        })
+        .collect()
+}
+
 /// A file of a whole-app export: its id, size, SHA-256 and segment hashes (hex).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -52,7 +97,7 @@ pub struct ExportManifest {
 }
 
 /// What a streamed answer opens with: its total length and the pieces it sends, in order, and
-/// for a whole-app export its manifest.
+/// for a whole-app export its manifest. An empty file is one piece of its empty segment.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct StreamRecord {
@@ -84,7 +129,7 @@ impl StreamRecord {
                 .is_some_and(|end| end <= piece.segment_len);
             if !whole
                 || !inside
-                || piece.len == 0
+                || (piece.len == 0 && piece.segment_len != 0)
                 || hex::decode(&piece.segment).map_or(true, |h| h.len() != 32)
             {
                 bail!("the stream's record names a bad piece");

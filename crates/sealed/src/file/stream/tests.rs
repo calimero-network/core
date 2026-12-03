@@ -119,3 +119,88 @@ fn a_record_that_does_not_add_up_is_refused() {
     let over = (MAX_STREAM_RECORD_BYTES as u32 + 1).to_be_bytes();
     assert!(StreamReader::new().push(&over, &mut Vec::new()).is_err());
 }
+
+const SEG: u64 = SEGMENT_BYTES as u64;
+
+fn segments(n: usize) -> Vec<String> {
+    (0..n).map(|k| format!("{k:064x}")).collect()
+}
+
+fn spans(pieces: &[StreamPiece]) -> Vec<(u64, u64, u64)> {
+    pieces
+        .iter()
+        .map(|p| (p.segment_len, p.offset, p.len))
+        .collect()
+}
+
+#[test]
+fn a_whole_file_is_all_its_segments_and_a_range_only_what_it_covers() {
+    let size = 2 * SEG + 10;
+    let whole = pieces_of(size, &segments(3), None).unwrap();
+    assert_eq!(spans(&whole), [(SEG, 0, SEG), (SEG, 0, SEG), (10, 0, 10)]);
+    let inside = pieces_of(size, &segments(3), Some((5, 9))).unwrap();
+    assert_eq!(spans(&inside), [(SEG, 5, 4)]);
+    let across = pieces_of(size, &segments(3), Some((SEG - 3, 2 * SEG + 2))).unwrap();
+    assert_eq!(
+        across.iter().map(|p| (p.offset, p.len)).collect::<Vec<_>>(),
+        [(SEG - 3, 3), (0, SEG), (0, 2)]
+    );
+    let last = pieces_of(size, &segments(3), Some((2 * SEG + 9, size))).unwrap();
+    assert_eq!(spans(&last), [(10, 9, 1)]);
+}
+
+#[test]
+fn an_empty_inverted_or_outside_range_and_a_record_that_does_not_fit_are_refused() {
+    let size = SEG + 1;
+    for range in [
+        (3, 3),
+        (4, 3),
+        (0, size + 1),
+        (size, size + 1),
+        (u64::MAX - 1, u64::MAX),
+    ] {
+        assert!(
+            pieces_of(size, &segments(2), Some(range)).is_err(),
+            "{range:?}"
+        );
+    }
+    assert!(pieces_of(size, &segments(1), None).is_err());
+    assert!(pieces_of(size, &segments(3), None).is_err());
+}
+
+#[test]
+fn an_empty_file_is_the_one_piece_of_its_empty_segment() {
+    let empty = hex::encode(Sha256::digest([]));
+    let pieces = pieces_of(0, std::slice::from_ref(&empty), None).unwrap();
+    assert_eq!(spans(&pieces), [(0, 0, 0)]);
+    assert_eq!(pieces[0].segment, empty);
+    for (segments, range) in [
+        (Vec::new(), None),
+        (segments(2), None),
+        (vec![empty], Some((0, 0))),
+    ] {
+        assert!(pieces_of(0, &segments, range).is_err());
+    }
+}
+
+#[test]
+fn an_empty_file_reads_back_empty_and_only_as_its_empty_segment() {
+    let wire = stream_wire(&[(b"", 0, 0)]);
+    for split in [1, 7, wire.len()] {
+        assert_eq!(read_in(&wire, split).unwrap(), (Vec::new(), 0), "{split}");
+    }
+    let record = StreamRecord {
+        size: 0,
+        pieces: vec![StreamPiece {
+            segment: hex::encode(Sha256::digest(b"x")),
+            segment_len: 0,
+            offset: 0,
+            len: 0,
+        }],
+        manifest: None,
+    };
+    let mut lying = record.head().unwrap();
+    lying.extend_from_slice(&Sha256::digest([]));
+    let e = read_in(&lying, 100).unwrap_err().to_string();
+    assert!(e.contains("not the one the stream lists"), "{e}");
+}

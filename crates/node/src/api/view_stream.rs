@@ -10,7 +10,7 @@ use std::time::{Duration, Instant};
 use axum::body::{Body, Bytes};
 use axum::http::{header, HeaderValue};
 use axum::response::{IntoResponse, Response};
-use calimero_sealed::file::{StreamPiece, StreamRecord, SEGMENT_BYTES, STREAM_CONTENT_TYPE};
+use calimero_sealed::file::{StreamPiece, StreamRecord, STREAM_CONTENT_TYPE};
 use futures_util::{stream, StreamExt};
 use ring::digest::{Context, SHA256};
 use tokio::sync::{mpsc, oneshot};
@@ -46,34 +46,14 @@ const EGRESS_RECHECK: Duration = Duration::from_millis(250); // how often a memb
 /// A part of the answer as the view named it: a file's id and its byte range, if any.
 pub(crate) type Part = (String, Option<(u64, u64)>);
 
-/// The pieces of one part: the segments of a file of `size` bytes it covers, each cut to `range`.
+/// The pieces of one part, or `500` for a range or a record that does not fit its file.
 pub(crate) fn pieces_of(
     size: u64,
     segments: &[String],
     range: Option<(u64, u64)>,
 ) -> Result<Vec<StreamPiece>, ApiError> {
-    let wrong = || ApiError::internal("a streamed range is outside its file");
-    let (start, end) = range.unwrap_or((0, size));
-    let segment_bytes = SEGMENT_BYTES as u64;
-    if start >= end || end > size || segments.len() as u64 != size.div_ceil(segment_bytes) {
-        return Err(wrong());
-    }
-    (start / segment_bytes..=(end - 1) / segment_bytes)
-        .map(|k| {
-            let at = k * segment_bytes;
-            let segment_len = segment_bytes.min(size - at);
-            let (from, to) = (start.max(at) - at, end.min(at + segment_len) - at);
-            Ok(StreamPiece {
-                segment: segments
-                    .get(usize::try_from(k).map_err(|_| wrong())?)
-                    .ok_or_else(wrong)?
-                    .clone(),
-                segment_len,
-                offset: from,
-                len: to - from,
-            })
-        })
-        .collect()
+    calimero_sealed::file::pieces_of(size, segments, range)
+        .map_err(|e| ApiError::internal(&e.to_string()))
 }
 
 /// A file as its leader holds it: its size and its record.

@@ -165,14 +165,9 @@ async fn export_ref(
     }
     node.log_export(&app, &account, vec![hex::encode(raw)], size)
         .await?;
-    let pieces = if size > 0 {
-        pieces_of(size, &seal.segments, None)?
-    } else {
-        Vec::new()
-    };
     let record = StreamRecord {
         size,
-        pieces,
+        pieces: pieces_of(size, &seal.segments, None)?,
         manifest: None,
     };
     let holder = Holder {
@@ -454,11 +449,12 @@ fn collect(snapshot: &Snapshot<'_>, dir: &FsPath) -> eyre::Result<Collected> {
 fn export_record(manifest: ExportManifest) -> eyre::Result<StreamRecord> {
     let parts = || std::iter::once(&manifest.state).chain(&manifest.refs);
     let mut pieces: Vec<StreamPiece> = Vec::new();
-    for part in parts().filter(|p| p.size > 0) {
-        pieces.extend(
-            pieces_of(part.size, &part.segments, None)
-                .map_err(|e| eyre::eyre!("a file's record does not fit its size: {e:?}"))?,
-        );
+    for part in parts() {
+        pieces.extend(calimero_sealed::file::pieces_of(
+            part.size,
+            &part.segments,
+            None,
+        )?);
     }
     let size = parts().map(|r| r.size).sum();
     Ok(StreamRecord {

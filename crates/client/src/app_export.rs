@@ -4,9 +4,7 @@
 use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
 
-use calimero_sealed::file::{
-    file_id, ExportManifest, ExportRef, StreamPiece, StreamRecord, SEGMENT_BYTES,
-};
+use calimero_sealed::file::{file_id, pieces_of, ExportManifest, ExportRef, StreamRecord};
 use reqwest::Method;
 use ring::digest::{Context, SHA256};
 use serde_json::{json, Value};
@@ -32,24 +30,6 @@ pub const MANIFEST_FILE: &str = "manifest.json";
 #[error("{} is not empty; export into an empty directory", .0.display())]
 pub struct DirNotEmpty(pub PathBuf);
 
-/// The pieces a part of `size` bytes with `segments` is sent as.
-fn pieces_of(size: u64, segments: &[String]) -> Vec<StreamPiece> {
-    let segment_bytes = SEGMENT_BYTES as u64;
-    (0..)
-        .zip(segments)
-        .map(|(k, segment): (u64, _)| {
-            let len = segment_bytes.min(size.saturating_sub(k * segment_bytes));
-            StreamPiece {
-                segment: segment.clone(),
-                segment_len: len,
-                offset: 0,
-                len,
-            }
-        })
-        .filter(|_| size > 0)
-        .collect()
-}
-
 /// The manifest's state and files, each named by its segment list, sent in the order they list.
 fn check_manifest(record: &StreamRecord, manifest: &ExportManifest) -> eyre::Result<()> {
     let parts: Vec<&ExportRef> = std::iter::once(&manifest.state)
@@ -64,10 +44,7 @@ fn check_manifest(record: &StreamRecord, manifest: &ExportManifest) -> eyre::Res
         if hex32(&part.id, "file id")? != file_id(&segments) {
             eyre::bail!("the node named a file that is not its segments");
         }
-        if part.size > 0 && segments.len() as u64 != part.size.div_ceil(SEGMENT_BYTES as u64) {
-            eyre::bail!("the node listed segments that do not fit a file's size");
-        }
-        expected.extend(pieces_of(part.size, &part.segments));
+        expected.extend(pieces_of(part.size, &part.segments, None)?);
     }
     let size: u64 = parts.iter().map(|p| p.size).sum();
     if manifest.complete != (manifest.missing.is_empty() && manifest.plain_blobs.is_empty()) {
@@ -266,12 +243,13 @@ mod tests {
     use super::*;
 
     fn empty_part() -> ExportRef {
+        let empty = calimero_identity::sha256(&[]);
         ExportRef {
-            id: hex::encode(file_id(&[])),
+            id: hex::encode(file_id(&[empty])),
             size: 0,
             sha256: "00".repeat(32),
             content_type: None,
-            segments: Vec::new(),
+            segments: vec![hex::encode(empty)],
         }
     }
 
@@ -286,9 +264,10 @@ mod tests {
             plain_blobs: Vec::new(),
             complete,
         };
+        let part = empty_part();
         let record = StreamRecord {
             size: 0,
-            pieces: Vec::new(),
+            pieces: pieces_of(0, &part.segments, None).unwrap(),
             manifest: Some(manifest.clone()),
         };
         (record, manifest)

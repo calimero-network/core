@@ -51,6 +51,30 @@ async fn the_owner_exports_the_whole_app_and_a_member_one_ref_without_running_ap
     assert_eq!(calls_run(&w.c, &w.app).await, before, "no app code ran");
 }
 
+/// A file of no bytes exports as an empty file, per ref and inside the whole app.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn an_empty_file_exports_as_an_empty_file() {
+    let mut w = open(false).await;
+    let empty = put(&w.alice, &w.app, 0, 1).await;
+    assert_eq!(export_ref(&w.bob, &w.app, &empty).await.unwrap(), b"");
+    assert_eq!(
+        export_ref(&w.alice, &w.app, &w.file).await.unwrap(),
+        file_bytes()
+    );
+
+    let dir = tempfile::tempdir().unwrap();
+    let manifest = export_whole(&w.alice, &w.app, dir.path(), Some(&mut w.alice_pk))
+        .await
+        .unwrap();
+    assert!(manifest.complete, "{manifest:?}");
+    let listed = manifest.refs.iter().find(|r| r.id == empty).unwrap();
+    assert_eq!(listed.size, 0);
+    let got = std::fs::read(dir.path().join(calimero_client::REFS_DIR).join(&empty)).unwrap();
+    assert!(got.is_empty());
+    let other = std::fs::read(dir.path().join(calimero_client::REFS_DIR).join(&w.file)).unwrap();
+    assert_eq!(other, file_bytes(), "the files beside it are whole");
+}
+
 /// A segment missing on the serving node is fetched from a peer; a file no replica holds is
 /// listed as `missing` and left out, every other file still exports and verifies, and the export
 /// says it is not complete.
