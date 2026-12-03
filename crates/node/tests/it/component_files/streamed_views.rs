@@ -705,3 +705,37 @@ async fn a_stream_cut_because_its_reader_stalled_ends_in_an_error_when_the_reade
     assert!(!clean, "a stalled reader's body ended like a complete one");
     assert!(body.len() < 2 * BODY_MAX, "the whole stream was sent");
 }
+
+/// A node whose apps may load only 64 MiB a minute beyond what their streams send.
+async fn start_with_small_load_budget() -> Fixture {
+    start_with(
+        Cluster::start_with(3, |cfg| {
+            more_time(cfg);
+            calimero_node::testing::view_stream_load_budget(&cfg.data_dir, 64);
+        })
+        .await,
+    )
+    .await
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn repeated_sparse_answers_hit_the_apps_load_budget_and_dense_downloads_do_not() {
+    let f = start_with_small_load_budget().await;
+    let (a, _) = f.kept_body(SMALL_FILE, 94).await;
+    let (b, _) = f.kept_body(SMALL_FILE, 95).await;
+    let (big, index) = f.kept_body(BODY_MAX, 96).await;
+    f.node_applied(1, index).await;
+    for _ in 0..6 {
+        let (got, out) = streamed(&f.clients[1], &f.app, json!([whole(&big)]), None).await;
+        got.unwrap();
+        assert_eq!(out.len(), BODY_MAX, "a dense download is never throttled");
+    }
+    let sparse = alternating(&a, &b, 500);
+    let (got, _) = streamed(&f.clients[1], &f.app, sparse.clone(), None).await;
+    assert_eq!(got.unwrap().size, 500);
+    let (got, out) = streamed(&f.clients[1], &f.app, sparse, None).await;
+    is_error(&got.unwrap_err(), 429, "RATE_LIMITED");
+    assert!(out.is_empty());
+    let (got, _) = streamed(&f.clients[1], &f.app, json!([whole(&big)]), None).await;
+    got.expect("a dense download is still served");
+}
