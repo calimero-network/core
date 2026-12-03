@@ -672,8 +672,12 @@ async fn internal_upload_begin_body(
     headers: HeaderMap,
     key: Option<Extension<calimero_sealed::PeerKey>>,
     Path((app_id, account, size)): Path<(String, String, u64)>,
+    Query(q): Query<BeginQuery>,
 ) -> ApiResult {
-    let op = crate::node::UploadOp::BeginBody { size };
+    let content_type = q
+        .content_type
+        .filter(|c| calimero_app_host::is_content_type(c));
+    let op = crate::node::UploadOp::BeginBody { size, content_type };
     internal_upload(&node, &headers, key, (app_id, account), op).await
 }
 

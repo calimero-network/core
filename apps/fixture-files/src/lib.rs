@@ -219,6 +219,12 @@ impl Files {
         }))
     }
 
+    /// The content type the file `id` was made or sent with; empty when it has none.
+    #[app::view]
+    pub fn type_of(&self, id: BlobRef) -> app::Result<Option<String>> {
+        Ok(calimero_sdk::files::info(&id).map(|i| i.content_type))
+    }
+
     /// Who uploaded the file `id`.
     #[app::view]
     pub fn uploader_of(&self, id: BlobRef) -> app::Result<Option<String>> {

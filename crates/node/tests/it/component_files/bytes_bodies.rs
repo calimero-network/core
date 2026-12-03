@@ -31,6 +31,50 @@ impl Fixture {
             .map_err(Box::new)
     }
 
+    /// A `putBody` call whose body is sent as `content_type`.
+    async fn typed_body_call(
+        &self,
+        via: usize,
+        content_type: &str,
+        bytes: Vec<u8>,
+    ) -> calimero_client::types::MethodResult {
+        let args = calimero_identity::b64url(b"{}");
+        let req = Request::new(Method::POST, format!("apps/{}/methods/putBody", self.app))
+            .bytes(content_type.to_owned(), bytes)
+            .header(
+                HeaderName::from_static("x-calimero-args"),
+                HeaderValue::from_str(&args).unwrap(),
+            );
+        let sent = self.clients[via].transport().json(req).await.unwrap();
+        serde_json::from_value(sent).unwrap()
+    }
+
+    /// The content type the app and every node's record of file `id` give it.
+    async fn type_everywhere(&self, id: &str, index: u64) -> (Option<String>, Vec<Option<String>>) {
+        let r = self.clients[0]
+            .apps()
+            .view(
+                &self.app,
+                "typeOf",
+                Some(json!({ "id": id })),
+                Some(ViewsRequestConsistency::Strong),
+                None,
+            )
+            .await
+            .unwrap();
+        let in_app = r
+            .result
+            .as_str()
+            .filter(|t| !t.is_empty())
+            .map(str::to_owned);
+        let mut on_nodes = Vec::new();
+        for i in 0..3 {
+            applied_on(self, i, index).await;
+            on_nodes.push(self.mark(i, id).unwrap().file.unwrap().content_type);
+        }
+        (in_app, on_nodes)
+    }
+
     /// [`Self::body_call`] sent once: a `503` is the answer, not a reason for the client to wait
     /// and send it again.
     async fn body_call_once(
@@ -594,7 +638,7 @@ async fn a_leader_change_between_storing_the_body_and_the_call_still_records_it_
     let bytes = stream(30_000, 60);
     let (mark, hold) = f
         .node(old)
-        .store_body(&app, axum::body::Bytes::from(bytes), &account)
+        .store_body(&app, axum::body::Bytes::from(bytes), &account, None)
         .await
         .unwrap();
     assert_eq!(f.charged().await, 0, "stored bodies are not charged");
@@ -628,7 +672,7 @@ async fn stored(f: &Fixture, node: usize, bytes: Vec<u8>) -> (FileMark, Box<dyn 
     let app = f.node(node).sys(|s| s.apps[&f.app].clone());
     let (mark, hold) = f
         .node(node)
-        .store_body(&app, axum::body::Bytes::from(bytes), &account)
+        .store_body(&app, axum::body::Bytes::from(bytes), &account, None)
         .await
         .unwrap();
     (mark, Box::new(hold), account)
@@ -789,13 +833,18 @@ async fn the_keys_of_one_account_share_one_body_budget() {
     for (key, seed) in [("k1", 110), ("k2", 111)] {
         let who = format!("{account}#{key}");
         let body = axum::body::Bytes::from(stream(10_000, seed));
-        held.push(f.node(leader).store_body(&app, body, &who).await.unwrap());
+        held.push(
+            f.node(leader)
+                .store_body(&app, body, &who, None)
+                .await
+                .unwrap(),
+        );
     }
     let who = format!("{account}#k3");
     let body = axum::body::Bytes::from(stream(10_000, 112));
     let e = f
         .node(leader)
-        .store_body(&app, body, &who)
+        .store_body(&app, body, &who, None)
         .await
         .err()
         .unwrap();
@@ -827,7 +876,7 @@ async fn a_body_stays_counted_until_its_call_is_over_and_a_dropped_request_gives
     let body = axum::body::Bytes::from(stream(10_000, 121));
     let dropped = tokio::time::timeout(
         Duration::from_millis(600),
-        node.store_body(&app, body, &account),
+        node.store_body(&app, body, &account, None),
     )
     .await;
     assert!(dropped.is_err(), "the store was still waiting");
@@ -845,7 +894,12 @@ async fn a_node_that_hosts_no_replica_forwards_a_body_the_leader_records() {
     let account = f.account().await;
     let (mark, hold) = f
         .node(outsider)
-        .store_body(&app, axum::body::Bytes::from(stream(20_000, 130)), &account)
+        .store_body(
+            &app,
+            axum::body::Bytes::from(stream(20_000, 130)),
+            &account,
+            None,
+        )
         .await
         .unwrap();
     let done = f
@@ -949,7 +1003,7 @@ async fn an_account_whose_bodies_no_call_kept_reach_the_budget_is_refused_until_
     let app = node.sys(|s| s.apps[&f.app].clone());
     let body = axum::body::Bytes::from(stream(10_000, 152));
     let _other = node
-        .store_body(&app, body, "another-account")
+        .store_body(&app, body, "another-account", None)
         .await
         .unwrap();
 
@@ -989,7 +1043,12 @@ async fn key_body_call(
     let app = f.node(0).sys(|s| s.apps[&f.app].clone());
     let (mark, _hold) = f
         .node(0)
-        .store_body(&app, axum::body::Bytes::from(stream(1_000, 9)), &uploader)
+        .store_body(
+            &app,
+            axum::body::Bytes::from(stream(1_000, 9)),
+            &uploader,
+            None,
+        )
         .await
         .unwrap();
     let req = CallRequest {
@@ -1041,8 +1100,12 @@ async fn bodies_in_flight_count_toward_the_unused_cap() {
     // Fifteen unused bodies leave room for one more, not for two at once.
     let app = node.sys(|s| s.apps[&f.app].clone());
     let body = || axum::body::Bytes::from(stream(WASTED_BODY, 330));
-    let _first = node.store_body(&app, body(), &account).await.unwrap();
-    let e = node.store_body(&app, body(), &account).await.err().unwrap();
+    let _first = node.store_body(&app, body(), &account, None).await.unwrap();
+    let e = node
+        .store_body(&app, body(), &account, None)
+        .await
+        .err()
+        .unwrap();
     assert_eq!(e.code, "TOO_MANY_UNUSED_BODIES", "{e}");
 }
 
@@ -1073,4 +1136,55 @@ async fn an_empty_body_is_one_segment_and_round_trips() {
         f.read_on(0, &id, r.index).await.unwrap(),
         json!({ "size": "0", "sha256": sha256_hex(&[]) })
     );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_body_keeps_the_content_type_it_was_sent_with() {
+    let f = start().await;
+    let follower = (f.leader() + 1) % 3;
+    for (n, sent) in ["image/png", "text/plain; charset=utf-8"]
+        .into_iter()
+        .enumerate()
+    {
+        let r = f
+            .typed_body_call(follower, sent, stream(3_000, 40 + n as u64))
+            .await;
+        let id = r.result.as_str().unwrap().to_owned();
+        let (in_app, on_nodes) = f.type_everywhere(&id, r.index).await;
+        assert_eq!(in_app.as_deref(), Some(sent));
+        assert_eq!(on_nodes, vec![Some(sent.to_owned()); 3], "{sent}");
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_body_with_no_usable_content_type_keeps_none() {
+    let f = start().await;
+    let too_long = format!("image/{}", "p".repeat(130));
+    for (n, sent) in ["application/octet-stream", "", too_long.as_str()]
+        .into_iter()
+        .enumerate()
+    {
+        let r = f
+            .typed_body_call(0, sent, stream(3_000, 50 + n as u64))
+            .await;
+        let id = r.result.as_str().unwrap().to_owned();
+        let (in_app, on_nodes) = f.type_everywhere(&id, r.index).await;
+        assert_eq!(in_app, None, "{sent:?}");
+        assert_eq!(on_nodes, vec![None; 3], "{sent:?}");
+    }
+}
+
+/// As an upload of a file the app already holds: the record keeps the type it has.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn identical_bytes_sent_again_with_a_type_keep_the_first_record() {
+    let f = start().await;
+    let bytes = stream(3_000, 60);
+    let first = f
+        .typed_body_call(0, "application/octet-stream", bytes.clone())
+        .await;
+    let id = first.result.as_str().unwrap().to_owned();
+    let again = f.typed_body_call(0, "image/png", bytes).await;
+    assert_eq!(again.result.as_str(), Some(id.as_str()));
+    let (in_app, on_nodes) = f.type_everywhere(&id, again.index).await;
+    assert_eq!((in_app, on_nodes), (None, vec![None; 3]));
 }

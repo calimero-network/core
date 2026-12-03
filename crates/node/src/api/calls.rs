@@ -27,6 +27,9 @@ pub(super) struct IntentBody {
     confirm: Option<ConfirmBody>,
     #[serde(skip)]
     body: Option<Body>,
+    /// The body's `Content-Type`, when it is one a file may carry.
+    #[serde(skip)]
+    body_type: Option<String>,
 }
 
 /// The 422/503 of a component's run that did not end `Ok`: `422` for an app error or a
@@ -188,7 +191,7 @@ async fn component_intents(
             if let Some(done) = recorded(node, &app_id, &p, key, &sent).await? {
                 return Ok(done);
             }
-            let (call_body, hold) = store_body(node, app, &p, bytes).await?;
+            let (call_body, hold) = store_body(node, app, &p, bytes, body.body_type.take()).await?;
             (Some(call_body), Some(hold))
         }
         None => (None, None),
@@ -251,12 +254,13 @@ async fn store_body(
     app: &crate::types::AppRecord,
     p: &Principal,
     bytes: Body,
+    content_type: Option<String>,
 ) -> Result<(crate::component::CallBody, crate::node::BodyHold), ApiError> {
     let uploader = p
         .uploader()
         .ok_or_else(|| ApiError::forbidden("a request body is sent by a person or an API key"))?;
     refuse_full_app(node, app, 0).await?;
-    let (mark, hold) = node.store_body(app, bytes, &uploader).await?;
+    let (mark, hold) = node.store_body(app, bytes, &uploader, content_type).await?;
     Ok((crate::component::CallBody { mark, uploader }, hold))
 }
 
@@ -618,6 +622,18 @@ fn is_byte_body(headers: &HeaderMap) -> bool {
     !(mime.eq_ignore_ascii_case("application/json") || mime.to_ascii_lowercase().ends_with("+json"))
 }
 
+/// The type a file made of the request's body keeps, as an upload names it: none for the generic
+/// `application/octet-stream` or a value no file may carry.
+fn body_content_type(headers: &HeaderMap) -> Option<String> {
+    let named = headers
+        .get(axum::http::header::CONTENT_TYPE)?
+        .to_str()
+        .ok()?;
+    (!named.eq_ignore_ascii_case("application/octet-stream")
+        && calimero_app_host::is_content_type(named))
+    .then(|| named.to_owned())
+}
+
 /// The args and idempotency key a byte-body call carries in its headers.
 fn body_call(headers: &HeaderMap) -> Result<MethodBody, ApiError> {
     let bad = |what: &str| ApiError::bad_request("BAD_ARGS_HEADER", what);
@@ -667,6 +683,7 @@ async fn app_method(
     Path((app_id, method)): Path<(String, String)>,
     req: axum::extract::Request,
 ) -> Result<Response, ApiError> {
+    let body_type = body_content_type(&headers);
     let (body, bytes) = if is_byte_body(&headers) {
         match Body::from_request(req, &()).await {
             Ok(bytes) => (body_call(&headers)?, Some(bytes)),
@@ -706,6 +723,7 @@ async fn app_method(
         idempotency_key: body.idempotency_key,
         confirm: body.confirm,
         body: bytes,
+        body_type,
     };
     intents(State(node), headers, Path(app_id), Json(body)).await
 }

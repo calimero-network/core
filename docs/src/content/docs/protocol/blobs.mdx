@@ -217,6 +217,7 @@ Below cluster version 1.0.0-rc.32, transferring an app from a personal organizat
 
 A call may carry up to 16 MiB of bytes: `POST /apps/{app}/methods/{method}` with a `Content-Type` other than JSON takes the request's bytes as the call's body.
 The args travel in the `X-Calimero-Args` header (base64url JSON, at most 8 KiB, else `400 BAD_ARGS_HEADER`) and the idempotency key in `Idempotency-Key`.
+The body's `Content-Type` is the file's content type, as an upload's is (printable ASCII, at most 127 bytes; none for `application/octet-stream` or a value that is not one), carried in the call's entry with the file's mark; a file the app already holds keeps its own.
 Only a method marked `#[app::accepts_body]` (`acceptsBody` in the ABI) takes a body; any other method, a view included, answers `400 NO_BODY_EXPECTED` before any byte is stored, and a method cannot be both `accepts_body` and `confirm`.
 The call's usual gate runs first, so a caller it refuses stores nothing, and only a person or an API key may send a body.
 A body over 16 MiB is `413 TOO_LARGE`, refused as the request is read, before the caller is judged.

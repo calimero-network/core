@@ -161,10 +161,29 @@ pub(crate) enum UploadOp {
     /// `Abort` ends once the call is over.
     BeginBody {
         size: u64,
+        /// As on `Begin`: the type the request named, kept only when it is a valid one.
+        content_type: Option<String>,
     },
     Abort {
         upload: String,
     },
+}
+
+/// The peer path that begins a session of `size` bytes, naming its content type if it has one.
+fn begin_path(
+    route: &str,
+    (app_id, account): (&str, &str),
+    size: u64,
+    content_type: &Option<String>,
+) -> String {
+    let at = path_of(&["internal", route, app_id, account, &size.to_string()]);
+    let Some(content_type) = content_type else {
+        return at;
+    };
+    let query: String = url::form_urlencoded::Serializer::new(String::new())
+        .append_pair("contentType", content_type)
+        .finish();
+    format!("{at}?{query}")
 }
 
 impl UploadOp {
@@ -173,22 +192,11 @@ impl UploadOp {
         let path =
             |tail: &[&str]| path_of(&[&["internal", "upload", app_id, account], tail].concat());
         match self {
-            Self::Begin { size, content_type } => {
-                let mut at = path_of(&[
-                    "internal",
-                    "upload-begin",
-                    app_id,
-                    account,
-                    &size.to_string(),
-                ]);
-                if let Some(content_type) = content_type {
-                    let query: String = url::form_urlencoded::Serializer::new(String::new())
-                        .append_pair("contentType", content_type)
-                        .finish();
-                    at = format!("{at}?{query}");
-                }
-                (Method::POST, at, None)
-            }
+            Self::Begin { size, content_type } => (
+                Method::POST,
+                begin_path("upload-begin", (app_id, account), *size, content_type),
+                None,
+            ),
             Self::Part { upload, k, bytes } => (
                 Method::PUT,
                 path(&[upload, &k.to_string()]),
@@ -196,15 +204,9 @@ impl UploadOp {
             ),
             Self::Status { upload } => (Method::GET, path(&[upload]), None),
             Self::Complete { upload } => (Method::POST, path(&[upload, "complete"]), None),
-            Self::BeginBody { size } => (
+            Self::BeginBody { size, content_type } => (
                 Method::POST,
-                path_of(&[
-                    "internal",
-                    "upload-begin-body",
-                    app_id,
-                    account,
-                    &size.to_string(),
-                ]),
+                begin_path("upload-begin-body", (app_id, account), *size, content_type),
                 None,
             ),
             Self::Abort { upload } => (Method::DELETE, path(&[upload]), None),
@@ -518,6 +520,7 @@ impl Node {
         app: &AppRecord,
         bytes: Bytes,
         account: &str,
+        content_type: Option<String>,
     ) -> Result<(FileMark, BodyHold), ApiError> {
         if bytes.len() > PART_BYTES {
             return Err(crate::node::part_too_large());
@@ -525,6 +528,7 @@ impl Node {
         let this = self.this.lock().ok().and_then(|w| w.upgrade());
         let begin = UploadOp::BeginBody {
             size: bytes.len() as u64,
+            content_type,
         };
         let begun = self.upload_op(app, account, begin).await?;
         let upload = begun["uploadId"].as_str().unwrap_or_default().to_owned();
@@ -676,8 +680,9 @@ impl Node {
                         false,
                     )
                 }
-                UploadOp::BeginBody { size } => {
-                    self.begin_upload(app, account, (*size, None), now, (0, 0), true)
+                UploadOp::BeginBody { size, content_type } => {
+                    let sized = (*size, content_type.clone());
+                    self.begin_upload(app, account, sized, now, (0, 0), true)
                 }
                 UploadOp::Complete { upload } => {
                     self.complete_upload(g, app, account, upload, now).await
