@@ -8,6 +8,7 @@ use calimero_client::types::ViewsRequestConsistency;
 use calimero_client::{Client, Passkey, Request};
 use calimero_node::node::CallRequest;
 use calimero_node::types::Caller;
+use calimero_node::Config;
 use futures_util::StreamExt;
 use reqwest::Method;
 use serde_json::{json, Value};
