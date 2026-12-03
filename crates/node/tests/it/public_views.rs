@@ -14,7 +14,7 @@ use crate::common::egress::{
     applied_everywhere, big_file, file_bytes, log, open, open_with, s, set, World, BIG_LEN,
     BIG_PARTS, FILE_LEN, PACKAGE, SHORT_READ_WAIT,
 };
-use crate::common::{self, typed, wire};
+use crate::common::{self, drain, sha256_hex, typed, wire};
 
 const CSP: &str = "sandbox; default-src 'none'";
 const RATE_BURST: usize = 7_000; // past the node's 6,000 reads a minute
@@ -97,11 +97,6 @@ async fn missing_app(w: &World) -> Got {
 
 fn whole(w: &World) -> Vec<(&'static str, String)> {
     args(&json!({ "parts": [{ "id": w.file }] }))
-}
-
-fn sha256_hex(bytes: &[u8]) -> String {
-    use sha2::Digest;
-    hex::encode(sha2::Sha256::digest(bytes))
 }
 
 /// A second app of the world's package, its switch at the default (off).
@@ -309,19 +304,6 @@ async fn an_undeclared_or_switched_off_egress_answers_not_found() {
         assert_eq!(get(&w, node, "publicParts", &whole(&w)).await.status, 404);
     }
     assert!(log(&w).await.is_empty(), "refused streams are not logged");
-}
-
-/// Reads the rest of `resp`: its bytes and whether the body ended without an error.
-async fn drain(resp: reqwest::Response) -> (usize, bool) {
-    let mut body = resp.bytes_stream();
-    let mut bytes = 0;
-    while let Some(chunk) = body.next().await {
-        match chunk {
-            Ok(chunk) => bytes += chunk.len(),
-            Err(_) => return (bytes, false),
-        }
-    }
-    (bytes, true)
 }
 
 /// Turning egress off cuts a public stream in progress and the next request is `404`.
