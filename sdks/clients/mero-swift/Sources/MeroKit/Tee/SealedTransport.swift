@@ -27,7 +27,9 @@ import FoundationNetworking
 // ML-KEM-1024 encapsulation key and message 2 its ciphertext after the
 // lifetime, the session keys mixed from the split, the ML-KEM secret and the
 // handshake hash. Envelopes keep version 2. A node of a release before it
-// answers `400 malformed`, and is then spoken to classic.
+// answers `400 malformed`, and is then spoken to classic, once a sealed
+// `GET /health` in the classic session shows its answers name no hybrid
+// handshake (`DowngradeDetectedError` when they do).
 //
 // A node speaks plain HTTP, and any TLS in front of it ends outside the
 // enclave, at whatever proxy or relay the operator runs; so everything
@@ -43,6 +45,20 @@ public struct StaleTransportKeyError: Error, LocalizedError, Sendable, Equatable
     public init() {}
     public var errorDescription: String? {
         "The node no longer holds the attested transport key; attest again for the current one"
+    }
+}
+
+/// A node refused the hybrid handshake as a release before it does, yet its
+/// sealed answer in the classic session that followed names the hybrid
+/// handshake: someone on the path forged the refusal to record a session a
+/// quantum computer could open later. The classic session is dropped before
+/// anything of the caller's is sent in it. (== mero-js `DowngradeDetectedError`;
+/// spec: https://calimero-network.github.io/core/protocol/networking/#downgrade-protection)
+public struct DowngradeDetectedError: Error, LocalizedError, Sendable, Equatable {
+    public init() {}
+    public var errorDescription: String? {
+        "A refusal of the hybrid handshake was forged on the path (the node has it); the classic session it "
+            + "forced was dropped unused"
     }
 }
 
@@ -135,6 +151,10 @@ public actor SealedTransport {
     /// Open a new session this long before the node would drop the current one.
     static let renewBefore: TimeInterval = 60
     static let nullBodyStatuses: Set<Int> = [101, 204, 205, 304]
+    /// What the client asks, inside a classic session opened after a refused
+    /// hybrid handshake, before anything of its caller's: a cheap route every
+    /// node serves, whose sealed answer names the node's capabilities.
+    static let probePath = "/health"
 
     /// The node's base URL.
     public nonisolated let baseURL: URL
@@ -147,7 +167,8 @@ public actor SealedTransport {
     private let attest: (@Sendable () async throws -> Data)?
     private var transportKey: Task<Data, Error>
     private var sessionTask: Task<SealedSession, Error>?
-    /// The node holding the current transport key refused the hybrid handshake.
+    /// The node holding the current transport key refused the hybrid
+    /// handshake, and said inside a classic session that it has none.
     private var classicOnly = false
     private var sessionGeneration: Int?
     private var generations = 0
@@ -335,8 +356,28 @@ public actor SealedTransport {
         do {
             return try await Self.handshake(carrier, nodeURL: nodeURL, key: key, kem: kem, sleep: sleep)
         } catch let error as SealedTransportError where postQuantum == .prefer && Self.predatesHybrid(error) {
+            let classic = try await Self.handshake(carrier, nodeURL: nodeURL, key: key, kem: nil, sleep: sleep)
+            // The refusal came in the clear: ask the node, inside the session,
+            // before anything of the caller's goes in it.
+            if try await Self.answersHybrid(carrier, nodeURL: nodeURL, session: classic) {
+                throw DowngradeDetectedError()
+            }
             classicOnly = true
-            return try await Self.handshake(carrier, nodeURL: nodeURL, key: key, kem: nil, sleep: sleep)
+            return classic
+        }
+    }
+
+    /// Whether the node says, in the head of a sealed answer in `session`,
+    /// that it has the hybrid handshake (`HybridHandshake.capabilitiesHeader`).
+    /// Anything but a sealed answer is an error, never a node of an earlier release.
+    static func answersHybrid(_ carrier: URLSession, nodeURL: String, session: SealedSession) async throws -> Bool {
+        let probe = SealedRequestHead(method: "GET", path: probePath, headers: [])
+        let answer = try await exchange(carrier, nodeURL: nodeURL, session: session, head: probe, body: Data())
+        // Read to its end; the head is all that counts, and it opened.
+        _ = try? await answer.data()
+        let named = answer.headers[HybridHandshake.capabilitiesHeader] ?? ""
+        return named.split(separator: ",").contains {
+            $0.trimmingCharacters(in: .whitespaces) == HybridHandshake.handshakeCapability
         }
     }
 

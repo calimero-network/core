@@ -317,9 +317,12 @@ public final class FakeCloudNode: @unchecked Sendable {
             let framed = box.ciphertext + box.tag
             out.append(Self.u32(UInt32(framed.count)) + framed)
         }
+        // A current node names its post-quantum capabilities in every sealed head
+        // (`x-calimero-pq`); one of an earlier release does not.
+        let capabilities: [(String, String)] = locked { _classicOnly } ? [] : [("x-calimero-pq", "handshake")]
         let replyHead: JSONValue = [
             "status": .number(Double(answer.status)),
-            "headers": .array(answer.headers.map { .array([.string($0.0), .string($0.1)]) }),
+            "headers": .array((answer.headers + capabilities).map { .array([.string($0.0), .string($0.1)]) }),
         ]
         try frame(0, try JSONEncoder().encode(replyHead))
         for chunk in answer.chunks { try frame(1, chunk) }

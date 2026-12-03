@@ -27,9 +27,11 @@ public enum PostQuantum: Sendable, Equatable {
     /// Hybrid, and classic with a node that refuses it (a release before the
     /// hybrid handshake answers `malformed`), asked again whenever the node's
     /// transport key changes; classic too where CryptoKit has no ML-KEM
-    /// (before iOS 26 / macOS 26). An attacker on the path can force that
-    /// fallback, so it guards against recording, not against an active
-    /// attacker who can already break X25519.
+    /// (before iOS 26 / macOS 26). The refusal comes in the clear, so before
+    /// the classic session carries anything of the caller's the client asks
+    /// the node inside it whether it has the hybrid handshake
+    /// (`HybridHandshake.capabilitiesHeader`); a node that says so had its
+    /// refusal forged, and the request fails with ``DowngradeDetectedError``.
     case prefer
     /// Hybrid only: a node that refuses it is not talked to, and a system
     /// without ML-KEM opens no session.
@@ -47,6 +49,14 @@ enum HybridHandshake {
     /// An ML-KEM-1024 ciphertext.
     static let ciphertextLength = 1568
     static let mixLabel = "calimero/sealed-http/hybrid-mlkem1024/v1"
+    /// The response header a node with the hybrid handshake puts in the head of
+    /// every sealed response: a comma-separated list of its post-quantum
+    /// capabilities, sealed under the session keys, so nobody on the path adds
+    /// or strips it. (== core's `hybrid::CAPABILITIES_HEADER`; spec:
+    /// https://calimero-network.github.io/core/protocol/networking/#downgrade-protection)
+    static let capabilitiesHeader = "x-calimero-pq"
+    /// The `capabilitiesHeader` token of a node that answers the hybrid handshake.
+    static let handshakeCapability = "handshake"
 
     /// The session's two keys from Noise's split and the ML-KEM secret, bound
     /// to the handshake hash; the node derives the same. (== mero-js `mix`.)
