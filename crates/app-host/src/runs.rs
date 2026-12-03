@@ -93,6 +93,9 @@ pub trait Runs: Send + Sync {
     /// The active runs in a fixed order; asked at most once per invocation. A record that cannot
     /// be read is an error, never a run left out.
     fn active(&self) -> Result<Vec<ActiveRun>, String>;
+
+    /// How many run groups are open.
+    fn open_groups(&self) -> Result<usize, String>;
 }
 
 /// The provider of an app with no run records.
@@ -101,5 +104,9 @@ pub struct NoRuns;
 impl Runs for NoRuns {
     fn active(&self) -> Result<Vec<ActiveRun>, String> {
         Ok(Vec::new())
+    }
+
+    fn open_groups(&self) -> Result<usize, String> {
+        Ok(0)
     }
 }

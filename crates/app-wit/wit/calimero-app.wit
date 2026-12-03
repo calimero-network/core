@@ -168,6 +168,17 @@ interface runs {
   cancel: func(run: action-id) -> result<_, string>;   // an active run only; recorded with the run's outcome, applied with its entry
 }
 
+// 0.6.1: run groups, a fixed policy the node enforces on every run started inside one
+// (https://calimero-network.github.io/core/protocol/compute-actions/#run-groups). Logged writes only,
+// never in a result method. The node records who created the group from the invocation.
+interface rungroups {
+  // Fuel and the jobs' own wall time, in milliseconds.
+  record units { fuel: u64, wall-ms: u64 }
+  // `max-usage` is required unless the caller is a person calling directly.
+  record policy { max-usage: option<units> }
+  create: func(p: policy) -> result<string, string>;
+}
+
 // What a compute component sees of its run; the app world does not import it.
 interface job {
   use types.{blob-id, action-id};
@@ -217,6 +228,7 @@ world app {
   import xcall;
   import action;
   import runs;
+  import rungroups;
 
   // WASI 0.2.12, what wasmtime 50 and componentize-js 0.23 ship, each served by the host
   // (https://calimero-network.github.io/core/protocol/execution/#what-the-host-offers-a-cloud-run).
