@@ -5,20 +5,29 @@
 
 use super::*;
 
+use crate::bytes_egress::{join, BIG_LEN, BIG_PARTS};
 use crate::component_cluster::mpk_bound;
 use crate::harness::poll::{found, until, EVENTUALLY};
 use calimero_node::component::xcall::XcallFrom;
 use calimero_node::component::CallBody;
 
 const PEER_PACKAGE: &str = "com.test.xb-peer";
+const THIRD_PACKAGE: &str = "com.test.xb-third";
 const SENDER_PACKAGE: &str = "com.test.xb-sender";
 const LEN: usize = 100_000;
 
 struct World {
     c: Cluster,
     alice: Client,
+    alice_pk: tokio::sync::Mutex<SoftAuthenticator>,
+    org: String,
+    /// A member of the organization, and an account outside it.
+    bob: Client,
+    carol: Client,
     sender: String,
     peer: String,
+    /// Named by the peer's release.
+    third: String,
     /// In the sender's organization, which its release does not use.
     stranger: String,
     /// In another organization.
@@ -36,32 +45,59 @@ fn id_of(v: &Value) -> String {
     v.as_str().expect("a ref").to_owned()
 }
 
-/// A sender whose release uses the peer, both from releases that declare `bytes.egress` as
-/// asked, and an app of the sender's organization and one of another that it does not use.
-async fn world(sender_declares: bool, peer_declares: bool) -> World {
-    let c = Cluster::start_with(3, more_fuel).await;
-    let (alice, _pk) = signed_up(&c, 0, "alice").await;
-    let org = id_of(&wire(alice.orgs().create("alice org", None, None).await.unwrap())["orgId"]);
-    let other = id_of(&wire(alice.orgs().create("other org", None, None).await.unwrap())["orgId"]);
+/// The package `package` at `version` with the `uses` the sender and the peer name, from a
+/// release that declares `bytes.egress` when asked.
+fn release(package: &str, version: &str, uses: Value, egress: bool) -> Vec<u8> {
     let key = ed25519_dalek::SigningKey::from_bytes(&common::PUBLISHER);
     let wasm = common::component("fixture-files");
-    let uses = json!({
-        "peer": { "package": PEER_PACKAGE, "range": "^0.1", "version": "0.1.0" },
+    mpk_bound(
+        package,
+        version,
+        &wasm,
+        &key,
+        &[],
+        None,
+        uses,
+        declares(egress),
+    )
+}
+
+fn uses(package: &str) -> Value {
+    json!({
+        "peer": { "package": package, "range": "^0.1", "version": "0.1.0" },
+        "solo": { "package": package, "range": "^0.1", "version": "0.1.0", "mode": "attach" },
+    })
+}
+
+/// A sender whose release uses the peer, whose release uses a third app, each from a release
+/// that declares `bytes.egress` as asked (the third as the peer), and an app of the sender's
+/// organization and one of another that it does not use. Every app is open to any account.
+async fn world(sender_declares: bool, peer_declares: bool) -> World {
+    world_with(sender_declares, peer_declares, more_fuel).await
+}
+
+async fn world_with(
+    sender_declares: bool,
+    peer_declares: bool,
+    configure: impl Fn(&mut calimero_node::Config),
+) -> World {
+    let c = Cluster::start_with(3, configure).await;
+    let (alice, mut alice_pk) = signed_up(&c, 0, "alice").await;
+    let (bob, mut bob_pk) = signed_up(&c, 1, "bob").await;
+    let (carol, _carol_pk) = signed_up(&c, 2, "carol").await;
+    let org = id_of(&wire(alice.orgs().create("alice org", None, None).await.unwrap())["orgId"]);
+    let other = id_of(&wire(alice.orgs().create("other org", None, None).await.unwrap())["orgId"]);
+    join(&alice, &mut alice_pk, &org, "member", &bob).await;
+    let _s = bob.sign_in(&mut bob_pk).await;
+    let third_uses = json!({
+        "third": { "package": THIRD_PACKAGE, "range": "^0.1", "version": "0.1.0" },
     });
     for (package, uses, egress) in [
-        (PEER_PACKAGE, Value::Null, peer_declares),
-        (SENDER_PACKAGE, uses, sender_declares),
+        (THIRD_PACKAGE, Value::Null, peer_declares),
+        (PEER_PACKAGE, third_uses, peer_declares),
+        (SENDER_PACKAGE, uses(PEER_PACKAGE), sender_declares),
     ] {
-        let mpk = mpk_bound(
-            package,
-            "0.1.0",
-            &wasm,
-            &key,
-            &[],
-            None,
-            uses,
-            declares(egress),
-        );
+        let mpk = release(package, "0.1.0", uses, egress);
         let _ok = alice.packages().upload(mpk, Some(&org)).await.unwrap();
     }
     let made = alice
@@ -72,6 +108,7 @@ async fn world(sender_declares: bool, peer_declares: bool) -> World {
         .await
         .map(wire)
         .unwrap();
+    let wasm = common::component("fixture-files");
     let raw = alice.packages().bundle_put(wasm).await.unwrap();
     let plain = |name: &str, org: &str| {
         let alice = &alice;
@@ -81,6 +118,13 @@ async fn world(sender_declares: bool, peer_declares: bool) -> World {
     let stranger = plain("stranger", &org).await;
     let outsider = plain("outsider", &other).await;
     let sender = id_of(&made["appId"]);
+    let peer = id_of(&made["links"]["peer"]);
+    let peer_record = alice.apps().get(&peer).await.map(wire).unwrap();
+    let third = id_of(&peer_record["links"]["third"]);
+    for app in [&sender, &peer, &third] {
+        let open = typed(json!([{ "kind": "anyone" }]));
+        let _ok = alice.apps().access(app, open).await.unwrap();
+    }
     let bytes = stream(LEN, 7);
     let put = alice
         .call_with_body(&sender, "putBody", &json!({}), None, bytes.clone())
@@ -89,7 +133,12 @@ async fn world(sender_declares: bool, peer_declares: bool) -> World {
     let w = World {
         c,
         alice,
-        peer: id_of(&made["links"]["peer"]),
+        alice_pk: tokio::sync::Mutex::new(alice_pk),
+        org,
+        bob,
+        carol,
+        peer,
+        third,
         sender,
         stranger,
         outsider,
@@ -131,11 +180,106 @@ impl World {
         method: &str,
         ids: &[String],
     ) -> Result<calimero_client::types::IntentResult, calimero_client::Error> {
+        self.send_from(&self.sender, to, method, ids).await
+    }
+
+    #[allow(clippy::result_large_err, reason = "the client's own error type")]
+    async fn send_from(
+        &self,
+        from: &str,
+        to: &str,
+        method: &str,
+        ids: &[String],
+    ) -> Result<calimero_client::types::IntentResult, calimero_client::Error> {
         let args = json!({ "app": to, "method": method, "ids": ids });
         self.alice
             .apps()
-            .call(&self.sender, "sendBytes", Some(args), None, None)
+            .call(from, "sendBytes", Some(args), None, None)
             .await
+    }
+
+    /// The sender sends `id` to `to` and every node holds it there.
+    async fn hand_over(&self, to: &str, id: &str) {
+        let _sent = self
+            .send(to, "takeBytes", std::slice::from_ref(&id.to_owned()))
+            .await
+            .unwrap();
+        self.until_held(to, id).await;
+    }
+
+    /// Turns the bytes egress switch of `app` on or off, as its owner.
+    async fn egress(&self, app: &str, on: bool) {
+        let mut pk = self.alice_pk.lock().await;
+        let _logged = (self.alice.apps())
+            .bytes_egress_set(app, on, Some(&mut *pk))
+            .await
+            .unwrap();
+    }
+
+    /// Moves `app` to `version` of `package`, a release that declares `bytes.egress`.
+    async fn upgrade_declaring(&self, app: &str, package: &str, version: &str, uses: Value) {
+        let mpk = release(package, version, uses, true);
+        let org = id_of(&wire(self.alice.apps().get(app).await.unwrap())["org"]);
+        let _ok = self.alice.packages().upload(mpk, Some(&org)).await.unwrap();
+        let body = typed(json!({ "version": version }));
+        let mut pk = self.alice_pk.lock().await;
+        let up = (self.alice.apps())
+            .upgrade(app, body, Some(&mut *pk))
+            .await
+            .map(wire)
+            .unwrap();
+        assert_eq!(up["status"], "ok", "{up}");
+    }
+
+    /// What `who` receives streaming `id` of `app` whole, a non-member's stream when `who` is carol.
+    #[allow(clippy::result_large_err, reason = "the client's own error type")]
+    async fn stream_by(
+        &self,
+        who: &Client,
+        app: &str,
+        id: &str,
+    ) -> Result<Vec<u8>, calimero_client::Error> {
+        let mut out = Vec::new();
+        (who.view_stream_to(
+            app,
+            "streamParts",
+            &json!({ "parts": [{ "id": id }] }),
+            None,
+            &mut out,
+        ))
+        .await
+        .map(|_done| out)
+    }
+
+    /// Asserts the non-member's stream of `id` of `app` is refused as no such stream.
+    async fn assert_carol_refused(&self, app: &str, id: &str) {
+        let got = self.stream_by(&self.carol, app, id).await;
+        let e = got.expect_err("a non-member's stream of bytes whose origin is closed");
+        assert_eq!(e.code(), Some("NOT_FOUND"), "{e}");
+    }
+
+    /// What anyone gets from the public view `publicParts` of `id` of `app`: status and body.
+    async fn public_parts(&self, app: &str, id: &str) -> (u16, Vec<u8>) {
+        let args = json!({ "parts": [{ "id": id }] }).to_string();
+        let base = format!("{}apps/{app}/public/publicParts", self.c.urls[2]);
+        let url = reqwest::Url::parse_with_params(&base, [("args", args)]).unwrap();
+        let r = reqwest::Client::new().get(url).send().await.unwrap();
+        (r.status().as_u16(), r.bytes().await.unwrap().to_vec())
+    }
+
+    /// What the view `readFile` of `app` answers for `id`, read as the owner.
+    #[allow(clippy::result_large_err, reason = "the client's own error type")]
+    async fn read(&self, app: &str, id: &str) -> Result<Value, calimero_client::Error> {
+        let got = (self.alice.apps())
+            .view(
+                app,
+                "readFile",
+                Some(json!({ "id": id })),
+                Some(ViewsRequestConsistency::Strong),
+                None,
+            )
+            .await;
+        got.map(|v| v.result)
     }
 
     /// The reason the sender's outbox dead-lettered its first message.
@@ -286,28 +430,6 @@ async fn a_receiver_that_declares_egress_takes_bytes_only_from_a_sender_that_dec
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
-async fn when_both_declare_egress_the_bytes_move_and_the_receivers_own_switch_governs_its_streams()
-{
-    let w = world(true, true).await;
-    let _sent = w
-        .send(&w.peer, "takeBytes", std::slice::from_ref(&w.id))
-        .await
-        .unwrap();
-    w.until_held(&w.peer, &w.id).await;
-    assert_eq!(w.streamed(&w.peer, &w.id).await, w.bytes);
-    // The owner's switch is per app: the sender's is not the receiver's, and it starts off.
-    let state = w
-        .alice
-        .apps()
-        .bytes_egress_read(&w.peer)
-        .await
-        .map(wire)
-        .unwrap();
-    assert_eq!(state["declared"], json!(true), "{state}");
-    assert!(state["switch"].is_null(), "off by default: {state}");
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
 async fn a_sender_that_declares_egress_may_send_to_a_receiver_that_does_not() {
     let w = world(true, false).await;
     let _sent = w
@@ -410,4 +532,371 @@ async fn a_delivery_whose_ref_names_another_uploader_or_comes_from_no_source_is_
         assert_eq!(e.code, "BAD_BODY", "{e}");
     }
     assert!(!w.holds(0, &w.peer, &w.id));
+}
+
+/// A non-member streams a received ref only while egress is open for the app that sent it as
+/// well as for the holder, on a stream and on a public view.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_received_ref_leaves_to_a_non_member_only_while_its_origin_has_egress_open_too() {
+    let w = world(true, true).await;
+    let (sender, peer, id) = (w.sender.clone(), w.peer.clone(), w.id.clone());
+    w.hand_over(&peer, &id).await;
+    w.egress(&peer, true).await;
+    w.assert_carol_refused(&peer, &id).await;
+    assert_eq!(w.public_parts(&peer, &id).await.0, 404);
+
+    w.egress(&sender, true).await;
+    assert_eq!(w.stream_by(&w.carol, &peer, &id).await.unwrap(), w.bytes);
+    assert_eq!(w.public_parts(&peer, &id).await, (200, w.bytes.clone()));
+
+    w.egress(&sender, false).await;
+    w.assert_carol_refused(&peer, &id).await;
+    assert_eq!(w.public_parts(&peer, &id).await.0, 404);
+}
+
+/// Turning the origin's switch off cuts a non-member's running stream of a received ref.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn turning_the_origin_off_cuts_a_running_non_member_stream_of_a_received_ref() {
+    let w = world(true, true).await;
+    let (sender, peer) = (w.sender.clone(), w.peer.clone());
+    let body: Vec<u8> = (0..BIG_LEN).map(|n| (n % 253) as u8).collect();
+    let put = w
+        .alice
+        .call_with_body(&sender, "putBody", &json!({}), None, body)
+        .await
+        .unwrap();
+    let big = id_of(&put.result);
+    w.until_held(&sender, &big).await;
+    w.hand_over(&peer, &big).await;
+    w.egress(&peer, true).await;
+    w.egress(&sender, true).await;
+
+    let parts = vec![json!({ "id": big }); BIG_PARTS];
+    let req = calimero_client::Request::new(reqwest::Method::POST, format!("apps/{peer}/views"))
+        .json(json!({ "method": "streamParts", "args": { "parts": parts } }));
+    let mut open = w.carol.transport().send(req).await.unwrap();
+    let first = open.chunk().await.unwrap().unwrap();
+    w.egress(&sender, false).await;
+    tokio::time::sleep(std::time::Duration::from_millis(800)).await;
+    let (mut rest, mut whole) = (0, false);
+    loop {
+        match open.chunk().await {
+            Ok(Some(chunk)) => rest += chunk.len(),
+            Ok(None) => {
+                whole = true;
+                break;
+            }
+            Err(_) => break,
+        }
+    }
+    assert!(!whole, "the stream ended whole");
+    assert!(
+        first.len() + rest < BIG_PARTS * BIG_LEN,
+        "{}",
+        first.len() + rest
+    );
+}
+
+/// A receiver that declared nothing when it received the refs, then upgrades to a release that
+/// declares egress and has its owner switch it on, still lets the refs leave only once the
+/// sender declares and switches on.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn refs_a_receiver_held_before_it_declared_egress_do_not_leave_until_their_origin_does() {
+    let w = world(false, false).await;
+    let (sender, peer, id) = (w.sender.clone(), w.peer.clone(), w.id.clone());
+    w.hand_over(&peer, &id).await;
+    let third_uses = json!({
+        "third": { "package": THIRD_PACKAGE, "range": "^0.1", "version": "0.1.0" },
+    });
+    w.upgrade_declaring(&peer, PEER_PACKAGE, "0.1.1", third_uses)
+        .await;
+    w.egress(&peer, true).await;
+    w.assert_carol_refused(&peer, &id).await;
+
+    w.upgrade_declaring(&sender, SENDER_PACKAGE, "0.1.1", uses(PEER_PACKAGE))
+        .await;
+    w.assert_carol_refused(&peer, &id).await;
+    w.egress(&sender, true).await;
+    assert_eq!(w.stream_by(&w.carol, &peer, &id).await.unwrap(), w.bytes);
+}
+
+/// `bytes.open` of a received ref in a view follows the sender's switch as well as the holder's.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn bytes_open_of_a_received_ref_follows_its_origin_s_switch() {
+    let w = world(true, true).await;
+    let (sender, peer, id) = (w.sender.clone(), w.peer.clone(), w.id.clone());
+    w.hand_over(&peer, &id).await;
+    w.egress(&peer, true).await;
+    let off = |got: Result<Value, calimero_client::Error>| {
+        let e = got.expect_err("the origin's egress is off");
+        assert!(
+            format!("{:?}", e.details()).contains(calimero_app_host::EGRESS_OFF),
+            "{e}"
+        );
+    };
+    off(w.read(&peer, &id).await);
+
+    w.egress(&sender, true).await;
+    let read = w.read(&peer, &id).await.unwrap();
+    assert_eq!(read["sha256"], json!(sha256_hex(&w.bytes)), "{read}");
+
+    w.egress(&sender, false).await;
+    off(w.read(&peer, &id).await);
+}
+
+/// A ref forwarded from the receiver to a third app keeps following the app it came from first.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_forwarded_ref_keeps_following_every_app_it_passed_through() {
+    let w = world(true, true).await;
+    let (sender, peer, third, id) = (
+        w.sender.clone(),
+        w.peer.clone(),
+        w.third.clone(),
+        w.id.clone(),
+    );
+    w.hand_over(&peer, &id).await;
+    let ids = std::slice::from_ref(&id);
+    let _fwd = w.send_from(&peer, &third, "takeBytes", ids).await.unwrap();
+    w.until_held(&third, &id).await;
+    w.egress(&third, true).await;
+    w.egress(&peer, true).await;
+    w.assert_carol_refused(&third, &id).await;
+
+    w.egress(&sender, true).await;
+    assert_eq!(w.stream_by(&w.carol, &third, &id).await.unwrap(), w.bytes);
+    w.egress(&peer, false).await;
+    w.assert_carol_refused(&third, &id).await;
+    w.egress(&peer, true).await;
+    w.egress(&sender, false).await;
+    w.assert_carol_refused(&third, &id).await;
+}
+
+/// Members stream and export a received file whatever the switches say: that is not egress.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn members_stream_and_export_a_received_file_with_every_switch_off() {
+    let w = world(true, true).await;
+    let (peer, id) = (w.peer.clone(), w.id.clone());
+    w.hand_over(&peer, &id).await;
+    assert_eq!(w.stream_by(&w.bob, &peer, &id).await.unwrap(), w.bytes);
+    for who in [&w.alice, &w.bob] {
+        let mut out = Vec::new();
+        who.export_ref(&peer, &id, &mut out).await.unwrap();
+        assert!(out == w.bytes, "a per-ref export");
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let mut pk = w.alice_pk.lock().await;
+    let manifest = w
+        .alice
+        .export_app(
+            &peer,
+            dir.path(),
+            Some(&mut *pk as &mut dyn calimero_client::Passkey),
+        )
+        .await
+        .unwrap();
+    assert!(manifest.refs.iter().any(|r| r.id == id), "{manifest:?}");
+}
+
+/// A deleted origin counts as off: the copy of an app attached to the sender (one that does not
+/// go with it) never leaves to a non-member.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_received_ref_whose_origin_was_deleted_never_leaves_to_a_non_member() {
+    let w = world(true, true).await;
+    let (sender, id) = (w.sender.clone(), w.id.clone());
+    let made = typed(json!({
+        "name": "solo", "org": w.org, "package": PEER_PACKAGE, "version": "0.1.0",
+    }));
+    let solo = id_of(&wire(w.alice.apps().create(made).await.unwrap())["appId"]);
+    let open = typed(json!([{ "kind": "anyone" }]));
+    let _ok = w.alice.apps().access(&solo, open).await.unwrap();
+    let body = typed(json!({ "app": solo }));
+    let mut pk = w.alice_pk.lock().await;
+    let _linked = (w.alice.apps())
+        .link(&sender, "solo", body, Some(&mut *pk))
+        .await
+        .unwrap();
+    drop(pk);
+    w.hand_over(&solo, &id).await;
+    w.egress(&solo, true).await;
+    w.egress(&sender, true).await;
+    assert_eq!(w.stream_by(&w.carol, &solo, &id).await.unwrap(), w.bytes);
+    let _gone = w.alice.apps().delete(&sender).await.unwrap();
+    assert_eq!(w.stream_by(&w.bob, &solo, &id).await.unwrap(), w.bytes);
+    w.assert_carol_refused(&solo, &id).await;
+}
+
+/// Bytes the receiver made itself are its own whichever came first; bytes it only received are not.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn identical_bytes_the_receiver_made_itself_are_its_own_in_either_order() {
+    let w = world(true, true).await;
+    let (sender, peer, id) = (w.sender.clone(), w.peer.clone(), w.id.clone());
+    w.egress(&peer, true).await;
+    let upload = |bytes: Vec<u8>| async {
+        let put = w
+            .alice
+            .call_with_body(&peer, "putBody", &json!({}), None, bytes)
+            .await
+            .unwrap();
+        id_of(&put.result)
+    };
+
+    // Its own upload first, then the same bytes arrive: still its own.
+    assert_eq!(upload(w.bytes.clone()).await, id);
+    w.hand_over(&peer, &id).await;
+    assert_eq!(w.stream_by(&w.carol, &peer, &id).await.unwrap(), w.bytes);
+
+    // Received first: held back while the origin's switch is off; its own upload frees it.
+    let other = stream(LEN, 9);
+    let put = (w.alice)
+        .call_with_body(&sender, "putBody", &json!({}), None, other.clone())
+        .await
+        .unwrap();
+    let second = id_of(&put.result);
+    w.until_held(&sender, &second).await;
+    w.hand_over(&peer, &second).await;
+    w.assert_carol_refused(&peer, &second).await;
+    assert_eq!(upload(other.clone()).await, second);
+    assert_eq!(w.stream_by(&w.carol, &peer, &second).await.unwrap(), other);
+}
+
+/// A send accepted while the target's release declared nothing is refused at delivery once the
+/// target's release declares egress and the sender's does not.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_release_change_between_the_send_and_the_delivery_stops_the_delivery() {
+    let w = world(false, false).await;
+    let (peer, id) = (w.peer.clone(), w.id.clone());
+    let group = w.node(0).hosted(&w.sender).unwrap().id();
+    let dirs: Vec<_> = w.c.configs.iter().map(|c| c.data_dir.clone()).collect();
+    for dir in &dirs {
+        calimero_log::testing::hold_apply(dir, group);
+    }
+    let ids = std::slice::from_ref(&id);
+    let sending = w.send(&peer, "takeBytes", ids);
+    let steps = async {
+        until(EVENTUALLY, "the send waits to be applied", || {
+            dirs.iter()
+                .any(|d| calimero_log::testing::apply_waiting(d, group))
+        })
+        .await;
+        let third_uses = json!({
+            "third": { "package": THIRD_PACKAGE, "range": "^0.1", "version": "0.1.0" },
+        });
+        w.upgrade_declaring(&peer, PEER_PACKAGE, "0.1.1", third_uses)
+            .await;
+        for dir in &dirs {
+            calimero_log::testing::release_apply(dir, group);
+        }
+    };
+    let (sent, ()) = tokio::join!(sending, steps);
+    sent.unwrap();
+    let reason = w.dead_reason().await;
+    assert!(reason.contains("bytes.egress"), "{reason}");
+    assert!(!w.holds(0, &peer, &id));
+}
+
+/// The sender dropping its file while the delivery waits does not stop the delivery.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_sender_that_drops_its_file_before_the_delivery_does_not_stop_it() {
+    let w = world(false, false).await;
+    let (peer, id) = (w.peer.clone(), w.id.clone());
+    let group = w.node(0).hosted(&peer).unwrap().id();
+    let dirs: Vec<_> = w.c.configs.iter().map(|c| c.data_dir.clone()).collect();
+    for dir in &dirs {
+        calimero_log::testing::hold_apply(dir, group);
+    }
+    let _sent = w
+        .send(&peer, "takeBytes", std::slice::from_ref(&id))
+        .await
+        .unwrap();
+    let forgot = json!({ "id": id });
+    let _ok = (w.alice.apps())
+        .call(&w.sender, "forgetFile", Some(forgot), None, None)
+        .await
+        .unwrap();
+    for dir in &dirs {
+        calimero_log::testing::release_apply(dir, group);
+    }
+    w.until_held(&peer, &id).await;
+    assert_eq!(w.stream_by(&w.alice, &peer, &id).await.unwrap(), w.bytes);
+}
+
+/// A ref named twice in one send is refused before anything is queued.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_ref_named_twice_in_one_send_is_refused() {
+    let w = world(false, false).await;
+    let twice = vec![w.id.clone(), w.id.clone()];
+    let e = w.send(&w.peer, "takeBytes", &twice).await.unwrap_err();
+    let why = format!("{:?}", e.details());
+    assert!(
+        why.contains(calimero_app_host::XCALL_DUPLICATE_REF),
+        "{why}"
+    );
+    assert!(!w.holds(0, &w.peer, &w.id));
+}
+
+fn limited(blobs: usize, backlog: usize) -> impl Fn(&mut calimero_node::Config) {
+    move |cfg| {
+        more_fuel(cfg);
+        calimero_node::testing::received_limits(&cfg.data_dir, blobs, backlog);
+    }
+}
+
+/// A receiver holding as many blobs as it may refuses the next delivery that would add one.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_receiver_at_its_blob_limit_refuses_the_next_delivery() {
+    let w = world_with(false, false, limited(1, 100)).await;
+    let (peer, id) = (w.peer.clone(), w.id.clone());
+    w.hand_over(&peer, &id).await;
+    let put = (w.alice)
+        .call_with_body(&w.sender, "putBody", &json!({}), None, stream(LEN, 9))
+        .await
+        .unwrap();
+    let second = id_of(&put.result);
+    w.until_held(&w.sender, &second).await;
+    let _sent = w
+        .send(&peer, "takeBytes", std::slice::from_ref(&second))
+        .await
+        .unwrap();
+    let reason = w.dead_reason().await;
+    assert!(reason.contains("QUOTA_EXCEEDED"), "{reason}");
+    assert!(!w.holds(0, &peer, &second));
+}
+
+/// A sending app may leave only so many refs unreferenced in the receiver: the next delivery
+/// from it is refused until the receiver references or collects them, and the receiver's own
+/// uploads are not counted.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_sender_cannot_fill_the_receiver_with_refs_it_never_references() {
+    let w = world_with(false, false, limited(100, 1)).await;
+    let (peer, id) = (w.peer.clone(), w.id.clone());
+    let _sent = w
+        .send(&peer, "dropBytes", std::slice::from_ref(&id))
+        .await
+        .unwrap();
+    w.until_held(&peer, &id).await;
+    let put = (w.alice)
+        .call_with_body(&w.sender, "putBody", &json!({}), None, stream(LEN, 9))
+        .await
+        .unwrap();
+    let second = id_of(&put.result);
+    w.until_held(&w.sender, &second).await;
+
+    let ids = std::slice::from_ref(&second);
+    let _sent = w.send(&peer, "dropBytes", ids).await.unwrap();
+    let reason = w.dead_reason().await;
+    assert!(reason.contains("QUOTA_EXCEEDED"), "{reason}");
+    assert!(!w.holds(0, &peer, &second));
+
+    // The receiver's own uploads are untouched, and referencing the first ref frees the room.
+    let own = (w.alice)
+        .call_with_body(&peer, "putBody", &json!({}), None, stream(LEN, 11))
+        .await;
+    assert!(own.is_ok());
+    let kept = json!({ "id": id });
+    let _ok = (w.alice.apps())
+        .call(&peer, "keepFile", Some(kept), None, None)
+        .await
+        .unwrap();
+    let _sent = w.send(&peer, "dropBytes", ids).await.unwrap();
+    w.until_held(&peer, &second).await;
 }
