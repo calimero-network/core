@@ -191,7 +191,7 @@ async fn component_intents(
         Some(bytes) => {
             let sent = hex::encode(calimero_identity::sha256(&bytes));
             let key = body.idempotency_key.as_deref();
-            if let Some(done) = recorded(node, &app_id, &p, key, &sent).await? {
+            if let Some(done) = recorded(node, &app_id, &p, key, &sent, hybrid).await? {
                 return Ok(done);
             }
             let (call_body, hold) = store_body(node, app, &p, bytes, body.body_type.take()).await?;
@@ -237,6 +237,7 @@ async fn recorded(
     p: &Principal,
     key: Option<&str>,
     sent: &str,
+    hybrid: bool,
 ) -> Result<Option<Response>, ApiError> {
     let Some(key) = key else {
         return Ok(None);
@@ -247,7 +248,7 @@ async fn recorded(
     if spent_on.as_deref() != Some(sent) {
         return Err(crate::node::key_body_mismatch());
     }
-    Ok(Some(component_answer(node, app_id, p, applied)))
+    Ok(Some(component_answer(node, app_id, p, applied, hybrid)))
 }
 
 /// Stores a call's byte body on a majority of the app's voters, unlogged and uncharged: the call's
