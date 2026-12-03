@@ -744,9 +744,10 @@ async fn a_node_without_the_hybrid_handshake_gets_classic_only_when_preferred() 
             if request.uri().path() != "/sealed/handshake" {
                 return next.run(request).await;
             }
+            // As the old node does: at most an identified handshake's length
+            // is read, and a longer one is answered with the rest unread.
             let (parts, body) = request.into_parts();
-            let body = axum::body::to_bytes(body, usize::MAX).await.unwrap();
-            if body.len() > 1 + 32 + 32 + 32 + 16 + 16 {
+            let Ok(body) = axum::body::to_bytes(body, 1 + 32 + 32 + 32 + 16 + 16).await else {
                 return (
                     StatusCode::BAD_REQUEST,
                     axum::Json(serde_json::json!({
@@ -754,7 +755,7 @@ async fn a_node_without_the_hybrid_handshake_gets_classic_only_when_preferred() 
                     })),
                 )
                     .into_response();
-            }
+            };
             next.run(Request::from_parts(parts, body.into())).await
         }),
         app,
