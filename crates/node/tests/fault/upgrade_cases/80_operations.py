@@ -579,3 +579,9 @@ not_covered("Operations", "Peers attest each other with a quote over their own n
             "has no data to carry and attests across both releases. "
             "`a_peer_is_attested_with_a_quote_over_its_own_nonce` (`attest.rs`) and "
             "`a_flood_of_attestations_does_not_keep_peers_from_attesting` (`cluster/attestation.rs`) cover it on one build")
+
+not_covered("Ops", "A granted run receiving the operator's secret value across the roll (`AppIdentity::operator`)",
+            "a value is seen only in a run's outbound request, and the process suite's nodes run without an outbound "
+            "echo host to receive one; `ops-operator-secrets` carries the secret, its scope and its grant across the "
+            "roll, and `an_operator_secret_reaches_the_instances_its_grants_name` (`component_cluster/secrets.rs`) "
+            "covers the value reaching a granted run on one build")
