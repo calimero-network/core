@@ -389,6 +389,10 @@ pub enum Feature {
     /// the quiet, wake and alive notices are Raft messages an earlier release cannot decode,
     /// so a node sends them only from this version (`Node::reconcile`). No entry names it.
     QuietGroups,
+    /// `NoteGroupVoters`: root records each formed tenant and session group's voters, so a node
+    /// that holds no copy of a group knows whom to ask; an earlier release cannot decode it
+    /// ([design](https://github.com/calimero-network/core/blob/master/docs/design/organizations-on-their-replicas.md)).
+    TenantsOnReplicas,
 }
 
 /// Every feature, oldest first.
@@ -476,6 +480,7 @@ pub const FEATURES: &[Feature] = &[
     Feature::MeteredRuns,
     Feature::IndexedSessions,
     Feature::QuietGroups,
+    Feature::TenantsOnReplicas,
 ];
 
 impl Feature {
@@ -566,6 +571,7 @@ impl Feature {
             Self::MeteredRuns => "meteredRuns",
             Self::IndexedSessions => "indexedSessions",
             Self::QuietGroups => "quietGroups",
+            Self::TenantsOnReplicas => "tenantsOnReplicas",
         }
     }
 
@@ -685,7 +691,8 @@ impl Feature {
             | Self::IndexedSessions
             | Self::FileGrants
             | Self::PublicFiles
-            | Self::QuietGroups => "1.0.0-rc.41",
+            | Self::QuietGroups
+            | Self::TenantsOnReplicas => "1.0.0-rc.41",
         }
     }
 }
@@ -973,6 +980,7 @@ impl SystemCmd {
         match self {
             Self::SetClusterVersion { .. } => vec![Feature::ClusterVersion],
             Self::DrainNode { .. } => vec![Feature::PlacedSystemGroups],
+            Self::NoteGroupVoters { .. } => vec![Feature::TenantsOnReplicas],
             Self::StartUpgradeRun {
                 by_release,
                 run,
@@ -1779,6 +1787,10 @@ mod tests {
                 id: 2,
                 proof: Value::Null,
             },
+            Feature::TenantsOnReplicas => SystemCmd::NoteGroupVoters {
+                group: 7,
+                voters: vec![1, 2, 3],
+            },
             Feature::TeamCloseDropsBelow => SystemCmd::UpdateTeam {
                 org: "org".into(),
                 team: "team".into(),
@@ -1896,6 +1908,8 @@ mod tests {
             Feature::PublicFiles => install(json!({ "fileGrants": ["public"] })),
             Feature::HeldDeletedOrgs => entry(json!({ "op": "deleteOrg", "args": { "org": "org",
                 "actor": "alice", "at": 1 } })),
+            Feature::TenantsOnReplicas => entry(json!({ "op": "noteGroupVoters", "args": {
+                "group": 7, "voters": [1, 2, 3] } })),
             Feature::Pipelines => install(json!({
                 "pipelines": { "p1": { "hash": "h", "worstCaseFuel": "1" } },
             })),
@@ -2675,7 +2689,8 @@ mod tests {
                 Feature::FileGrants,
                 Feature::PublicFiles,
                 Feature::HeldDeletedOrgs,
-                Feature::PlacedSystemGroups
+                Feature::PlacedSystemGroups,
+                Feature::TenantsOnReplicas
             ]
         );
         for &feature in &rc41 {

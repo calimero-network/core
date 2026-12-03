@@ -2470,6 +2470,7 @@ impl Node {
             self.write_tenant(g, &format!("session:{k}"), &cmd).await;
         }
         self.tend_family_voters(g).await;
+        self.record_group_voters(g).await;
         self.add_system_learners(g).await;
         // Spread leadership only over a membership that has settled on the
         // system voters: handing a group to a voter on its way out (removed, or
@@ -4118,6 +4119,7 @@ impl Node {
             // registries and root's mirror of the tenant, each brought
             // level when a write did not (a node that failed between).
             self.tend_family_voters(&g).await;
+            self.record_group_voters(&g).await;
             self.add_system_learners(&g).await;
             let soon = tokio::time::Instant::now() + Duration::from_secs(1);
             let _through = self
@@ -4530,6 +4532,36 @@ impl Node {
             self.tend_placed_voters(g).await;
         } else {
             self.follow_system_voters(g).await;
+        }
+    }
+
+    /// Record tenant or session group `g`'s voters on root (`NoteGroupVoters`), on its leader,
+    /// once the cluster version brings `TenantsOnReplicas` and root's record differs, so a node
+    /// that holds no copy of the group knows whom to ask
+    /// ([design](https://github.com/calimero-network/core/blob/master/docs/design/organizations-on-their-replicas.md)).
+    /// A write that does not land is tried again on the next reconcile.
+    async fn record_group_voters(&self, g: &Group<SystemMachine>) {
+        use crate::system::cluster_version::Feature;
+        let st = g.status();
+        if !st.is_leader || !st.voters.contains(&self.config.node_id) {
+            return;
+        }
+        let mut voters = st.voters;
+        voters.sort_unstable();
+        let group = g.id();
+        let recorded = self.sys(|s| {
+            (s.cluster_brings(Feature::TenantsOnReplicas) && s.formed_groups.contains(&group))
+                .then(|| s.group_voters.get(&group).cloned())
+        });
+        let Some(recorded) = recorded else {
+            return;
+        };
+        if voters.is_empty() || recorded.as_ref() == Some(&voters) {
+            return;
+        }
+        let cmd = SystemCmd::NoteGroupVoters { group, voters };
+        if let Err(e) = Box::pin(self.sys_write(&cmd)).await {
+            debug!(group, error = %e.message, "group voters not yet recorded");
         }
     }
 
