@@ -253,3 +253,15 @@ pub async fn log_switch_off(w: &World) -> bool {
     let state = w.alice.apps().bytes_egress_read(&w.app).await.unwrap();
     state.switch.is_none_or(|sw| !sw.on)
 }
+
+/// The status `client` gets for `method` `path`.
+pub async fn status_of(client: &Client, method: reqwest::Method, path: String) -> u16 {
+    let req = calimero_client::Request::new(method, path);
+    client
+        .transport()
+        .send(req)
+        .await
+        .unwrap()
+        .status()
+        .as_u16()
+}

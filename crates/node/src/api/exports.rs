@@ -15,13 +15,14 @@ use axum::extract::{Path, Query, State};
 use axum::http::{header, HeaderMap};
 use axum::response::{IntoResponse, Response};
 use axum::Json;
+use calimero_sealed::file::SEGMENT_BYTES;
 use futures_util::StreamExt;
 use serde::{Deserialize, Serialize};
 
 use super::files::{files_gate_p, reach_file, reach_segment, sealed_file};
 use super::pipeline_receipt::ended_run;
 use super::pipelines::component_app;
-use super::{gate, may_handle_files, parse_blob_id, ApiResult};
+use super::{gate, may_handle_files, parse_blob_id, ApiResult, Principal};
 use crate::component::StepState;
 use crate::error::ApiError;
 use crate::files::export_grant_holds;
@@ -93,7 +94,7 @@ fn too_many_exports() -> ApiError {
 
 /// The app whose file `raw` the caller may export with `grant`: one who reaches the app
 /// (its access rule, as for a call), a person or an API key named by the grant, which still
-/// holds, from a release that still grants exports. A grant that does not hold answers as a
+/// holds, from a release that still grants exports, and the caller too. A grant that does not hold answers as a
 /// missing file: it proves nothing.
 async fn granted(
     node: &Node,
@@ -101,7 +102,7 @@ async fn granted(
     app_id: &str,
     raw: &[u8; 32],
     grant: &str,
-) -> Result<AppRecord, ApiError> {
+) -> Result<(AppRecord, Principal), ApiError> {
     let app = node.app(&node.canonical_app_id(app_id)).await?;
     app.require_files_app()?;
     node.require_features(&[Feature::FileGrants]).await?;
@@ -125,7 +126,7 @@ async fn granted(
     if !holds || !node.grants_exports(&app.app_id, &app.bundle) {
         return Err(ApiError::not_found("no such file in this app"));
     }
-    Ok(app)
+    Ok((app, p))
 }
 
 /// The app's file `id` as its leader holds it, else 404. A run's log an earlier release kept
@@ -136,6 +137,22 @@ async fn exported_file(
     raw: &[u8; 32],
 ) -> Result<(u64, crate::component::blobs::FileSeal), ApiError> {
     sealed_file(node, app, raw, |seal| !seal.log && seal.leaves()).await
+}
+
+/// Lets a session on the app's own page take `bytes` of the files `refs` (hex) as a stream does:
+/// the release declares `bytes.egress`, the owner's switch is on and the release is logged first,
+/// else a missing file. Any other caller passes.
+async fn release(
+    node: &Node,
+    app: &AppRecord,
+    p: &Principal,
+    refs: Vec<String>,
+    bytes: u64,
+) -> Result<(), ApiError> {
+    if p.bound_app().is_none() {
+        return Ok(());
+    }
+    node.egress_stream(app, &p.caller, refs, bytes).await
 }
 
 /// Takes one export from `account`'s budget, else `429 TOO_MANY_EXPORTS`.
@@ -175,9 +192,9 @@ pub async fn export(
     Query(q): Query<ExportGrant>,
 ) -> ApiResult<Json<FileExport>> {
     let raw = parse_blob_id(&id)?;
-    let app = match q.grant.as_deref() {
+    let (app, p) = match q.grant.as_deref() {
         Some(grant) => {
-            let app = granted(&node, &headers, &app_id, &raw, grant).await?;
+            let (app, p) = granted(&node, &headers, &app_id, &raw, grant).await?;
             let bucket = format!("app:{}", app.app_id);
             if !node
                 .api_limits
@@ -186,16 +203,18 @@ pub async fn export(
             {
                 return Err(too_many_exports());
             }
-            app
+            (app, p)
         }
         None => {
             let (app, account, p) = files_gate_p(&node, &headers, &app_id, false).await?;
             reach_file(&node, &app, &p, &raw).await?;
             spend_export(&node, &account)?;
-            app
+            (app, p)
         }
     };
-    Ok(Json(file_export(&node, &app, raw).await?))
+    let file = file_export(&node, &app, raw).await?;
+    release(&node, &app, &p, vec![file.id.clone()], file.size).await?;
+    Ok(Json(file))
 }
 
 /// Every file an ended pipeline run's steps made, each as [`export`] answers it, all for one
@@ -233,6 +252,10 @@ pub async fn export_run(
         .collect()
         .await;
     let (files, missing) = sort_exports(&ids, results)?;
+    if !files.is_empty() {
+        let refs = files.iter().map(|f| f.id.clone()).collect();
+        release(node, app, &p, refs, files.iter().map(|f| f.size).sum()).await?;
+    }
     Ok(Json(PipelineRunExport { files, missing }))
 }
 
@@ -261,20 +284,22 @@ pub async fn segment(
     Query(q): Query<ExportGrant>,
 ) -> Result<Response, ApiError> {
     let raw = parse_blob_id(&id)?;
-    let app = match q.grant.as_deref() {
+    let (app, p) = match q.grant.as_deref() {
         Some(grant) => granted(&node, &headers, &app_id, &raw, grant).await?,
         None => {
             let (app, _account, p) = files_gate_p(&node, &headers, &app_id, false).await?;
             reach_segment(&node, &app, &p, &raw).await?;
-            app
+            (app, p)
         }
     };
-    let (_, seal) = exported_file(&node, &app, &raw).await?;
-    let hash = k
-        .parse::<usize>()
-        .ok()
-        .and_then(|k| seal.segments.get(k))
-        .ok_or_else(|| ApiError::new(404, NO_SUCH_SEGMENT, "the file has no such segment"))?;
+    let (size, seal) = exported_file(&node, &app, &raw).await?;
+    let no_segment = || ApiError::new(404, NO_SUCH_SEGMENT, "the file has no such segment");
+    let k = k.parse::<usize>().map_err(|_| no_segment())?;
+    let hash = seal.segments.get(k).ok_or_else(no_segment)?;
+    let len = size
+        .saturating_sub((k * SEGMENT_BYTES) as u64)
+        .min(SEGMENT_BYTES as u64);
+    release(&node, &app, &p, vec![hex::encode(raw)], len).await?;
     let bytes = node.segment_from(hash, &node.other_replicas(&app)).await?;
     Ok(([(header::CONTENT_TYPE, "application/octet-stream")], bytes).into_response())
 }
