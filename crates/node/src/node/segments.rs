@@ -77,7 +77,7 @@ impl Drop for SegmentPin {
 }
 
 impl Node {
-    /// [`Self::repair_segments_up_to`] with [`REPAIR_PER_PASS`].
+    /// [`Self::repair_segments_up_to`] with `REPAIR_PER_PASS`.
     pub async fn repair_segments(&self) {
         self.repair_segments_up_to(REPAIR_PER_PASS).await;
     }
