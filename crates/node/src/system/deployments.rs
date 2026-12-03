@@ -183,7 +183,7 @@ pub fn check_operator_secret(
     let host =
         |i: &str| calimero_bundle::outbound_host(&format!("https://{i}/")).as_deref() == Some(i);
     if !sized(packages, &named) || !sized(signers, &signer) || !sized(hosts, &host) {
-        return Err(BAD_OPERATOR_SCOPE);
+        return Err(bad_operator_scope());
     }
     Ok(())
 }
@@ -279,10 +279,15 @@ const BAD_SECRET_NAME: Rejection = Rejection::new(
     "a secret's name is A-Z, 0-9 and _, starting with a letter",
 );
 /// An operator secret whose packages, signers or hosts are none, too many or malformed.
-const BAD_OPERATOR_SCOPE: Rejection = Rejection::new(
-    RejectionKind::Rejected,
-    "an operator secret names 1 to 16 packages, did:key signers and lowercase hosts without a port",
-);
+fn bad_operator_scope() -> Rejection {
+    Rejection::with(
+        RejectionKind::Rejected,
+        format!(
+            "an operator secret names 1 to {MAX_OPERATOR_SECRET_SCOPE} packages, did:key signers \
+             and lowercase hosts without a port"
+        ),
+    )
+}
 
 /// Judge the proof a command of this area carries ([`super::authorize`]).
 pub(super) fn authorize(proofs: &Proofs<'_>, cmd: &SystemCmd) -> Result<Option<String>, Rejection> {
