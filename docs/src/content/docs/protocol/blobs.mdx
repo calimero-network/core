@@ -288,7 +288,7 @@ Setting, reading or logging the switch is `503` on a node that cannot establish 
 Only `bytes.open`, egress streams and the export routes from the app's own page read the switch.
 `POST /apps/{app}/files/{id}/export` (also with an export grant), `GET /apps/{app}/files/{id}/segments/{k}` and `POST /apps/{app}/pipeline-runs/{run}/export` answer a session opened on the app's own page as an egress stream is answered: `404` unless the release declares egress and it is on, and each release is logged before it goes.
 Members and the owner outside the app's own page export as before, with no log.
-These other ways bytes leave do not read it: a compute run's `runs.publish` and per-file public approval.
+A compute run's `runs.publish` does not read it.
 A compute result up to its size cap is returned to app code and can be stored in state, so the switch does not cover it.
 An upgrade between two releases that both declare egress keeps the switch as it is.
 
