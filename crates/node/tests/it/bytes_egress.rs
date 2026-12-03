@@ -7,6 +7,9 @@
 use calimero_client::types::ViewsRequestConsistency;
 use calimero_client::{Client, Passkey, Request};
 use calimero_identity::testing::SoftAuthenticator;
+use calimero_node::node::CallRequest;
+use calimero_node::types::Caller;
+use futures_util::StreamExt;
 use reqwest::Method;
 use serde_json::{json, Value};
 
@@ -14,6 +17,7 @@ use crate::common;
 use common::{signed_up, typed, wire, Cluster};
 
 const PACKAGE: &str = "com.test.egress-files";
+const READ_WAIT: std::time::Duration = std::time::Duration::from_millis(500); // a fence on a lagging node gives up this soon
 const FILE_LEN: usize = 5000; // one small file, streamed whole
 
 fn s(v: &Value) -> String {
@@ -666,7 +670,7 @@ async fn a_follower_behind_the_turn_off_serves_no_bytes_to_a_stale_view() {
 /// answers `503` and does not run with a wrong permission, so no "no such file" is cached.
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
 async fn a_view_that_cannot_confirm_egress_answers_503_not_the_off_branch() {
-    let mut w = open(true).await;
+    let mut w = open_with(true, |cfg| cfg.read_wait = READ_WAIT).await;
     set(&mut w, true).await;
     let leader = w.c.app_leader(&w.app).unwrap();
     let behind = (leader + 1) % 3;
@@ -689,7 +693,7 @@ async fn a_view_that_cannot_confirm_egress_answers_503_not_the_off_branch() {
 /// it would serve on the old epoch is refused until it catches up.
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
 async fn a_node_behind_on_system_state_starts_no_stream_after_a_move() {
-    let mut w = open(true).await;
+    let mut w = open_with(true, |cfg| cfg.read_wait = READ_WAIT).await;
     set(&mut w, true).await;
     let behind = (0..3)
         .find(|i| {
@@ -728,7 +732,7 @@ async fn a_node_behind_on_system_state_starts_no_stream_after_a_move() {
 /// a call there must not read bytes, nor log what it would have copied into state.
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
 async fn a_call_on_a_leader_behind_on_system_state_reads_no_bytes_after_a_move() {
-    let mut w = open(true).await;
+    let mut w = open_with(true, |cfg| cfg.read_wait = READ_WAIT).await;
     set(&mut w, true).await;
     let leader = w.c.app_leader(&w.app).unwrap();
     let other = (leader + 1) % 3;
@@ -748,7 +752,7 @@ async fn a_call_on_a_leader_behind_on_system_state_reads_no_bytes_after_a_move()
         .map(wire)
         .unwrap()["orgId"]);
 
-    // The move commits on the other nodes while the leader holds its applies.
+    // The move is sent through another node while the leader holds its applies.
     let mover = w.c.client(other);
     let _s = mover.sign_in(&mut w.alice_pk).await;
     let dir = w.c.configs[leader].data_dir.clone();
@@ -764,18 +768,15 @@ async fn a_call_on_a_leader_behind_on_system_state_reads_no_bytes_after_a_move()
         .apps()
         .app_move(app, &target, Some(false), Some(alice_pk));
     let calling = async {
-        let node = c.nodes[other].as_ref().unwrap().node.clone();
-        for _ in 0..100 {
-            if node.sys(|s| s.apps.get(app.as_str()).is_some_and(|a| a.org == target)) {
-                break;
-            }
-            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        // Its system group has a committed entry waiting to apply: its state lags.
+        while !calimero_log::testing::apply_waiting(&dir, calimero_node::node::SYSTEM_GROUP) {
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
         }
         // A client retries a call the node did not log, so a read that is refused never answers.
         let call = client
             .apps()
             .call(app, "touchFile", Some(json!({ "id": file })), None, None);
-        let got = tokio::time::timeout(std::time::Duration::from_millis(2500), call).await;
+        let got = tokio::time::timeout(std::time::Duration::from_millis(1500), call).await;
         let applied = c.applied_on(leader, app);
         calimero_log::testing::release_apply(&dir, calimero_node::node::SYSTEM_GROUP);
         (got, applied)
@@ -1072,4 +1073,75 @@ async fn a_re_check_unanswered_past_the_grace_cuts_a_non_members_stream() {
         began.elapsed()
     );
     assert!(began.elapsed() < std::time::Duration::from_millis(2500));
+}
+
+const LOGGED: u64 = 1_005; // rows written, past the log's 1,000
+const ROW_BYTES: u64 = 3; // bytes each row says it streamed
+
+/// The log route keeps the newest 1,000 rows, and its totals still count every stream.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn the_log_route_trims_its_rows_and_keeps_counting_in_its_totals() {
+    let mut w = open(true).await;
+    set(&mut w, true).await;
+    let leader = w.c.app_leader(&w.app).unwrap();
+    let node = w.c.nodes[leader].as_ref().unwrap().node.clone();
+    let rows = (0..LOGGED).map(|n| {
+        let node = node.clone();
+        let app = w.app.clone();
+        async move {
+            let args =
+                json!({ "refs": [hex::encode([n as u8; 32])], "by": "public", "bytes": ROW_BYTES });
+            let row = CallRequest::host(app, "__egressed", args, Caller::System);
+            node.call(&row).await.unwrap()
+        }
+    });
+    let _logged = futures_util::future::join_all(rows).await;
+    let log = w.alice.apps().bytes_egress_log(&w.app).await.unwrap();
+    assert_eq!(log.rows.len(), 1_000, "the rows are trimmed");
+    assert_eq!(log.totals.rows, LOGGED, "the totals count what was trimmed");
+    assert_eq!(log.totals.bytes, LOGGED * ROW_BYTES);
+}
+
+/// A watched view that cannot confirm the switch sends nothing, instead of an answer of off
+/// the client would hold as the app's.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_watched_view_pushes_no_off_answer_while_its_node_cannot_confirm_the_switch() {
+    let mut w = open_with(true, |cfg| cfg.read_wait = READ_WAIT).await;
+    set(&mut w, true).await;
+    let leader = w.c.app_leader(&w.app).unwrap();
+    let behind = (leader + 1) % 3;
+    let client = w.c.client(behind);
+    let _s = client.sign_in(&mut w.alice_pk).await;
+    let mut stream = client.watch_stream(&w.app, None).await.unwrap();
+    let watch = client
+        .add_watch(
+            &w.app,
+            &stream.id,
+            "watchFile",
+            json!({ "id": w.file }),
+            None,
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        watch.answer,
+        read_ok(),
+        "on, the watch starts with the bytes read"
+    );
+
+    let dir = w.c.configs[behind].data_dir.clone();
+    calimero_log::testing::hold_apply(&dir, calimero_node::node::SYSTEM_GROUP);
+    let _noise = w.alice.orgs().create("Noise", None, None).await.unwrap();
+    let _put = w
+        .alice
+        .call_with_body(&w.app, "putBody", &json!({}), None, file_bytes())
+        .await
+        .unwrap();
+    let mut frames = Vec::new();
+    let until = tokio::time::Instant::now() + std::time::Duration::from_millis(1500);
+    while let Ok(Some(f)) = tokio::time::timeout_at(until, stream.frames.next()).await {
+        frames.push(f);
+    }
+    calimero_log::testing::release_apply(&dir, calimero_node::node::SYSTEM_GROUP);
+    assert!(frames.is_empty(), "pushed while unconfirmed: {frames:?}");
 }
