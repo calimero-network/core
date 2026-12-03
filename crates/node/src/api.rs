@@ -147,7 +147,7 @@ use {
         DeploymentTransferBody, OfferBody,
     },
     files::{BeginUpload, BlobGrant, BlobUploadQuery},
-    ops::{BackupQuery, NodeBody, PoolsBody, PricesBody, ReplicaBody},
+    ops::{BackupQuery, NodeBody, OperatorSecretBody, PoolsBody, PricesBody, ReplicaBody},
     orgs::{
         AllAppsBody, MemberBody, MembersQuery, OrgBody, OrgQuery, OrgSettingsBody, RenameOrgBody,
         ScopeAppsBody, TeamBody, TeamDeleteBody, TeamIdsBody, TeamMemberBody, TeamRowsBody,

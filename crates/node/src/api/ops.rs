@@ -994,6 +994,130 @@ async fn ops_backup(
     Ok(Json(json!(BackupWritten { written: n as u64 })))
 }
 
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(super) struct OperatorSecretBody {
+    value: String,
+    packages: BTreeSet<String>,
+    signers: BTreeSet<String>,
+    hosts: BTreeSet<String>,
+    #[serde(default)]
+    operator_proof: Option<OperatorProofBody>,
+}
+
+/// The operator's secrets, by name: fingerprints and scopes, never a value.
+async fn ops_secrets(
+    State(node): State<Arc<Node>>,
+    headers: HeaderMap,
+) -> ApiResult<Json<OperatorSecretList>> {
+    operator(&node, &headers)?;
+    let _caught_up = node.sys_fresh().await;
+    Ok(Json(node.sys(|s| {
+        OperatorSecretList {
+            secrets: s
+                .operator_secrets
+                .iter()
+                .map(|(name, secret)| {
+                    (
+                        name.clone(),
+                        crate::system::OperatorSecretView::of(name, secret),
+                    )
+                })
+                .collect(),
+        }
+    })))
+}
+
+/// One of the operator's secrets: its fingerprint and scope, never its value.
+async fn ops_secret(
+    State(node): State<Arc<Node>>,
+    headers: HeaderMap,
+    Path(name): Path<String>,
+) -> ApiResult<Json<crate::system::OperatorSecretView>> {
+    operator(&node, &headers)?;
+    let _caught_up = node.sys_fresh().await;
+    node.sys(|s| {
+        s.operator_secrets
+            .get(&name)
+            .map(|o| crate::system::OperatorSecretView::of(&name, o))
+    })
+    .map(Json)
+    .ok_or_else(|| crate::node::rejected(crate::system::NO_OPERATOR_SECRET))
+}
+
+/// Set the operator's secret `name` for the instances it grants, signed over
+/// `cluster / __set_operator_secret / { name, fingerprint, packages, signers, hosts }` (never
+/// the value), each judged before the signature is asked for.
+async fn ops_secret_set(
+    State(node): State<Arc<Node>>,
+    headers: HeaderMap,
+    Path(name): Path<String>,
+    Json(b): Json<OperatorSecretBody>,
+) -> ApiResult {
+    operator(&node, &headers)?;
+    let value = crate::component::SecretValue(b.value);
+    crate::system::check_operator_secret(&name, &value, &b.packages, &b.signers, &b.hosts)
+        .map_err(crate::node::rejected)?;
+    crate::node::require_caught_up(node.sys_fresh().await)?;
+    node.sys(|s| s.operator_secret_room(&name))
+        .map_err(crate::node::rejected)?;
+    node.require_features(&[Feature::OperatorSecrets]).await?;
+    let args = crate::system::operator_secret_args(
+        &name,
+        &value.fingerprint(),
+        &b.packages,
+        &b.signers,
+        &b.hosts,
+    );
+    let proof = operator_proof(
+        &node,
+        "cluster",
+        "__set_operator_secret",
+        &args,
+        b.operator_proof,
+    )?;
+    Ok(Json(
+        node.sys_write(&SystemCmd::SetOperatorSecret {
+            name,
+            value,
+            packages: b.packages,
+            signers: b.signers,
+            hosts: b.hosts,
+            at: now_secs(),
+            proof,
+        })
+        .await?,
+    ))
+}
+
+/// Remove the operator's secret `name`, signed over `cluster / __clear_operator_secret /
+/// { name }`: its instances fall back to this node's operator values.
+async fn ops_secret_clear(
+    State(node): State<Arc<Node>>,
+    headers: HeaderMap,
+    Path(name): Path<String>,
+    body: axum::body::Bytes,
+) -> ApiResult {
+    operator(&node, &headers)?;
+    let body = ops_proof_body(&body)?;
+    crate::node::require_caught_up(node.sys_fresh().await)?;
+    if !node.sys(|s| s.operator_secrets.contains_key(&name)) {
+        return Err(crate::node::rejected(crate::system::NO_OPERATOR_SECRET));
+    }
+    node.require_features(&[Feature::OperatorSecrets]).await?;
+    let proof = operator_proof(
+        &node,
+        "cluster",
+        "__clear_operator_secret",
+        &json!({ "name": name }),
+        body.operator_proof,
+    )?;
+    Ok(Json(
+        node.sys_write(&SystemCmd::ClearOperatorSecret { name, proof })
+            .await?,
+    ))
+}
+
 /// This area's routes, merged into [`super::router`].
 pub(super) fn routes() -> Router<Arc<Node>> {
     Router::new()
@@ -1015,6 +1139,11 @@ pub(super) fn routes() -> Router<Arc<Node>> {
         .route("/ops/quotas", get(ops_quotas_get).post(ops_quotas_set))
         .route("/ops/pools", get(ops_pools_get).post(ops_pools_set))
         .route("/ops/prices", get(ops_prices_get).post(ops_prices_set))
+        .route("/ops/secrets", get(ops_secrets))
+        .route(
+            "/ops/secrets/{name}",
+            get(ops_secret).put(ops_secret_set).delete(ops_secret_clear),
+        )
 }
 
 /// `GET /ops/cluster`: the cluster's name and identity key, which a job node is started with.
@@ -1212,6 +1341,12 @@ impl PriceTableView {
             egress_gib: Some(t.egress_gib),
         }
     }
+}
+
+/// `GET /ops/secrets`: the operator's secrets by name, never a value.
+#[derive(Debug, Serialize, Deserialize)]
+pub(super) struct OperatorSecretList {
+    secrets: BTreeMap<String, crate::system::OperatorSecretView>,
 }
 
 /// `GET /ops/pools`: the pools, and the runs each takes at once.
