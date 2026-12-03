@@ -3096,8 +3096,8 @@ fn an_instance_without_an_operator_grant_leaves_the_version_as_it_was() {
 
 /// A run gets the operator's value of a name its release declares only for a release of a
 /// listed package and signer, bound to one of its hosts, and only while the instance, or the
-/// organization it is in now, is granted. A `managed` binding never takes the instance's own
-/// value, so the operator's is the one sent.
+/// organization it is in now, is granted. Scoped to the release's package and signer, it is
+/// the only instance-level source of the name, granted or not.
 #[test]
 fn an_operator_secret_reaches_only_the_instances_it_grants() {
     use crate::system::Grantee;
@@ -3112,7 +3112,7 @@ fn an_operator_secret_reaches_only_the_instances_it_grants() {
             .unwrap(),
         );
     }
-    let mut declared: BTreeMap<String, calimero_bundle::BundleSecret> = BTreeMap::from([(
+    let declared: BTreeMap<String, calimero_bundle::BundleSecret> = BTreeMap::from([(
         "API_KEY".to_owned(),
         calimero_bundle::BundleSecret::header("api.example.com", &["/"], "x-api-key", None),
     )]);
@@ -3169,21 +3169,12 @@ fn an_operator_secret_reaches_only_the_instances_it_grants() {
         "its organization's"
     );
 
-    // A managed binding: the instance's own value is dropped, so the operator's goes.
-    declared.get_mut("API_KEY").unwrap().managed = true;
-    let own: crate::component::InstanceSecrets = BTreeMap::from([(
-        "API_KEY".to_owned(),
-        crate::component::InstanceSecret {
-            value: crate::component::SecretValue("own".into()),
-            fingerprint: String::new(),
-            set_by: "account:alice".into(),
-            set_at: 0,
-        },
-    )]);
-    assert!(crate::component::run_secrets(&own, None, &declared)
-        .0
-        .is_empty());
-    assert_eq!(reach(&m, "i1", "p", SIGNER, &declared), got);
+    let covers =
+        |name: &str, package: &str, signer: &str| m.state.operator_covers(name, (package, signer));
+    assert!(covers("API_KEY", "p", SIGNER), "granted or not");
+    assert!(!covers("API_KEY", "q", SIGNER), "another package");
+    assert!(!covers("API_KEY", "p", &other), "another signer");
+    assert!(!covers("OTHER_KEY", "p", SIGNER), "another name");
 }
 
 /// A grant's label is the operator's billing tag: 1 to [`crate::system::MAX_GRANT_LABEL_BYTES`]

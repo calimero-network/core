@@ -16,6 +16,7 @@ async fn a_deployments_secret_reaches_its_instances_unless_they_set_their_own() 
     const OPERATORS: &str = "operators-value";
     const DEPLOYMENTS: &str = "the-deployments-value";
     const OWN: &str = "own-value";
+    const CLUSTER_OPERATORS: &str = "the-cluster-operators-value";
     let publisher = ed25519_dalek::SigningKey::from_bytes(&[23; 32]);
     let signer = calimero_bundle::derive_signer_id_did_key(publisher.verifying_key().as_bytes());
     let settings = calimero_outbound::OutboundSettings {
@@ -29,7 +30,7 @@ async fn a_deployments_secret_reaches_its_instances_unless_they_set_their_own() 
                 calimero_outbound::TestSecretSettings {
                     value: OPERATORS.to_owned(),
                     packages: vec![PACKAGE.to_owned()],
-                    signers: vec![signer],
+                    signers: vec![signer.clone()],
                     hosts: vec![HOST.to_owned()],
                 },
             )]
@@ -276,9 +277,63 @@ async fn a_deployments_secret_reaches_its_instances_unless_they_set_their_own() 
         alice.apps().secrets(&app).await.map(wire).unwrap(),
         alice.apps().get(&app).await.map(wire).unwrap(),
     ]);
+
+    // A secret of the cluster operator's covering the release is the only instance-level
+    // source of the name: the own and the deployment's values are kept but unused, granted
+    // or not, and the node's value is the fallback.
+    let _ = alice
+        .apps()
+        .secret_set(&app, "ECHO_KEY", OWN, Some(&mut pk))
+        .await
+        .unwrap();
+    let ops = c.client(0);
+    ops.use_api_key("ops-secret").await;
+    let put = async |path: &str, body: Value| {
+        ops.transport()
+            .approved(
+                Request::new(Method::PUT, path).json(body),
+                None,
+                Some(&common::operator_sign),
+            )
+            .await
+            .unwrap()
+    };
+    let scope = json!({ "value": CLUSTER_OPERATORS, "packages": [PACKAGE],
+        "signers": [signer], "hosts": [HOST] });
+    let _ = put("ops/secrets/ECHO_KEY", scope).await;
+    let instance = alice.apps().secrets(&app).await.map(wire).unwrap();
+    assert_eq!(source(&instance), json!("cluster"), "{instance}");
+    assert_eq!(
+        instance["secrets"]["ECHO_KEY"]["managed"], true,
+        "{instance}"
+    );
+    assert_eq!(
+        echoed_secret(&alice, &app, &mut round).await,
+        json!([OPERATORS.len()])
+    );
+    let _ = put(&format!("ops/secrets/ECHO_KEY/grants/app:{app}"), json!({})).await;
+    let instance = alice.apps().secrets(&app).await.map(wire).unwrap();
+    assert_eq!(source(&instance), json!("operator"), "{instance}");
+    assert_eq!(
+        echoed_secret(&alice, &app, &mut round).await,
+        json!([CLUSTER_OPERATORS.len()])
+    );
+    let _ = common::ops_signed_delete(&ops, "ops/secrets/ECHO_KEY")
+        .await
+        .unwrap();
+    let instance = alice.apps().secrets(&app).await.map(wire).unwrap();
+    assert_eq!(source(&instance), json!("app"), "{instance}");
+    assert_eq!(
+        echoed_secret(&alice, &app, &mut round).await,
+        json!([OWN.len()])
+    );
+    answers.push(instance);
     for answer in &answers {
         let text = answer.to_string();
-        assert!(!text.contains(DEPLOYMENTS) && !text.contains(OWN), "{text}");
+        assert!(
+            !text.contains(DEPLOYMENTS) && !text.contains(OWN) && !text.contains(CLUSTER_OPERATORS),
+            "{text}"
+        );
     }
 }
 
@@ -1066,16 +1121,19 @@ async fn an_operator_secret_needs_the_operator_and_reaches_no_instance_it_does_n
 }
 
 /// Granted over the Ops API, the cluster operator's value goes out with the requests of the
-/// instances it grants: an organization's every instance, or one instance alone, and a
-/// managed binding's instance too. Revoked, out of the binding's host, or in another
-/// organization, the node's own value goes instead and the listing says `cluster`. No answer
-/// of any route here, nor what the app kept of its requests, carries the value.
+/// instances it grants: an organization's every instance, or one instance alone. Revoked, out
+/// of the binding's host, or in another organization, the node's own value goes instead and
+/// the listing says `cluster`. Scoped to a release, it is the only instance-level source of
+/// the name, granted or not: the instance's own value is kept but unused (`managed`), and
+/// setting one is refused until the operator clears its secret. A release out of its scope
+/// keeps its own value. No answer here, nor what the app kept of its requests, carries a value.
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
 async fn an_operator_secret_reaches_the_instances_its_grants_name() {
     const PREFIX: &str = "https://echo.outbound.test/v1/";
     const HOST: &str = "echo.outbound.test";
     const PACKAGE: &str = "com.calimero.granted-echo";
-    const MANAGED: &str = "com.calimero.granted-managed-echo";
+    const LOOSE: &str = "com.calimero.ungoverned-echo";
+    const OWN: &str = "the-owners-own";
     const OPERATORS: &str = "the-operators-granted-value";
     const NODES: &str = "nodes-value";
     let publisher = ed25519_dalek::SigningKey::from_bytes(&[26; 32]);
@@ -1090,7 +1148,7 @@ async fn an_operator_secret_reaches_the_instances_its_grants_name() {
                 "ECHO_KEY".to_owned(),
                 calimero_outbound::TestSecretSettings {
                     value: NODES.to_owned(),
-                    packages: vec![PACKAGE.to_owned(), MANAGED.to_owned()],
+                    packages: vec![PACKAGE.to_owned(), LOOSE.to_owned()],
                     signers: vec![signer.clone()],
                     hosts: vec![HOST.to_owned()],
                 },
@@ -1112,10 +1170,6 @@ async fn an_operator_secret_reaches_the_instances_its_grants_name() {
         .as_str()
         .unwrap()
         .to_owned();
-    let managed = calimero_bundle::BundleSecret {
-        managed: true,
-        ..calimero_bundle::BundleSecret::header(HOST, &["/v1/"], "authorization", Some("Bearer {}"))
-    };
     let packages = [
         mpk_with_secrets(
             PACKAGE,
@@ -1125,20 +1179,19 @@ async fn an_operator_secret_reaches_the_instances_its_grants_name() {
             &[PREFIX],
             Some(&[("ECHO_KEY", HOST)]),
         ),
-        mpk_bound(
-            MANAGED,
+        mpk_with_secrets(
+            LOOSE,
             "0.1.0",
             &kv_wasm(),
             &publisher,
             &[PREFIX],
-            Some([("ECHO_KEY".to_owned(), managed)].into()),
-            Value::Null,
+            Some(&[("ECHO_KEY", HOST)]),
         ),
     ];
     for mpk in packages {
         let _ = alice.packages().upload(mpk, Some(&home)).await.unwrap();
     }
-    for (org, package) in [(&home, PACKAGE), (&other, PACKAGE), (&home, MANAGED)] {
+    for (org, package) in [(&home, PACKAGE), (&other, PACKAGE), (&home, LOOSE)] {
         let _ = alice
             .orgs()
             .outbound_approval(
@@ -1162,11 +1215,11 @@ async fn an_operator_secret_reaches_the_instances_its_grants_name() {
     for request in [
         create("granted", PACKAGE, &home),
         create("elsewhere", PACKAGE, &other),
-        create("managed", MANAGED, &home),
+        create("loose", LOOSE, &home),
     ] {
         apps.push(alice.apps().create(request).await.unwrap().app_id);
     }
-    let [app, elsewhere, managed] = &apps[..] else {
+    let [app, elsewhere, loose] = &apps[..] else {
         unreachable!()
     };
     let ops = c.client(0);
@@ -1185,19 +1238,59 @@ async fn an_operator_secret_reaches_the_instances_its_grants_name() {
         answers.push(answer.clone());
         answer
     };
-    let scoped = |hosts: &[&str]| {
-        json!({ "value": OPERATORS, "packages": [PACKAGE, MANAGED], "signers": [signer],
-            "hosts": hosts })
-    };
+    let scoped = |hosts: &[&str]| json!({ "value": OPERATORS, "packages": [PACKAGE], "signers": [signer], "hosts": hosts });
     let mut round = 0;
     let source = async |app: &str| {
         let listed = alice.apps().secrets(app).await.map(wire).unwrap();
         listed["secrets"]["ECHO_KEY"]["source"].clone()
     };
 
-    // Set and granted to nobody: the node's value.
+    // Each owner's own value, set before the operator's secret.
+    for instance in [app, loose] {
+        let _ = alice
+            .apps()
+            .secret_set(instance, "ECHO_KEY", OWN, Some(&mut pk))
+            .await
+            .unwrap();
+        assert_eq!(
+            echoed_secret(&alice, instance, &mut round).await,
+            json!([OWN.len()])
+        );
+    }
+
+    // Set and granted to nobody: the node's value, the own one kept but unused, and out of
+    // its scope the own value as before.
     let _ = put("ops/secrets/ECHO_KEY", scoped(&[HOST])).await;
-    assert_eq!(source(app).await, json!("cluster"));
+    let listed = alice.apps().secrets(app).await.map(wire).unwrap();
+    assert_eq!(
+        listed["secrets"]["ECHO_KEY"]["source"], "cluster",
+        "{listed}"
+    );
+    assert_eq!(listed["secrets"]["ECHO_KEY"]["managed"], true, "{listed}");
+    assert!(
+        listed["secrets"]["ECHO_KEY"].get("fingerprint").is_none(),
+        "{listed}"
+    );
+    let listed = alice.apps().secrets(loose).await.map(wire).unwrap();
+    assert_eq!(listed["secrets"]["ECHO_KEY"]["source"], "app", "{listed}");
+    assert!(
+        listed["secrets"]["ECHO_KEY"].get("managed").is_none(),
+        "{listed}"
+    );
+    assert_eq!(
+        echoed_secret(&alice, loose, &mut round).await,
+        json!([OWN.len()])
+    );
+    let e = alice
+        .apps()
+        .secret_set(app, "ECHO_KEY", OWN, None)
+        .await
+        .unwrap_err();
+    assert_eq!(
+        e.code(),
+        Some("SECRET_MANAGED"),
+        "refused before a step-up: {e}"
+    );
     assert_eq!(
         echoed_secret(&alice, app, &mut round).await,
         json!([NODES.len()])
@@ -1213,24 +1306,17 @@ async fn an_operator_secret_reaches_the_instances_its_grants_name() {
         "{granted}"
     );
     assert_eq!(put(&grant_org, json!({})).await, granted, "granted again");
-    for instance in [app, managed] {
-        assert_eq!(source(instance).await, json!("operator"), "{instance}");
-        assert_eq!(
-            echoed_secret(&alice, instance, &mut round).await,
-            json!([OPERATORS.len()])
-        );
-    }
+    assert_eq!(source(app).await, json!("operator"));
+    assert_eq!(
+        echoed_secret(&alice, app, &mut round).await,
+        json!([OPERATORS.len()])
+    );
+    assert_eq!(source(loose).await, json!("app"));
     assert_eq!(source(elsewhere).await, json!("cluster"));
     assert_eq!(
         echoed_secret(&alice, elsewhere, &mut round).await,
         json!([NODES.len()])
     );
-    let e = alice
-        .apps()
-        .secret_set(managed, "ECHO_KEY", "the-owners-own-value", None)
-        .await
-        .unwrap_err();
-    assert_eq!(e.code(), Some("SECRET_MANAGED"), "{e}");
 
     // Revoked: the next request carries the node's value.
     let revoked = common::ops_signed_delete(&ops, &grant_org).await.unwrap();
@@ -1329,8 +1415,25 @@ async fn an_operator_secret_reaches_the_instances_its_grants_name() {
         alice.apps().secrets(app).await.map(wire).unwrap(),
         json!(kept),
     ]);
+
+    // Cleared: the instance's own value is the run's again.
+    let _ = common::ops_signed_delete(&ops, "ops/secrets/ECHO_KEY")
+        .await
+        .unwrap();
+    let listed = alice.apps().secrets(app).await.map(wire).unwrap();
+    assert_eq!(listed["secrets"]["ECHO_KEY"]["source"], "app", "{listed}");
+    assert!(
+        listed["secrets"]["ECHO_KEY"].get("managed").is_none(),
+        "{listed}"
+    );
+    assert_eq!(
+        echoed_secret(&alice, app, &mut round).await,
+        json!([OWN.len()])
+    );
+    answers.push(listed);
     for answer in &answers {
-        assert!(!answer.to_string().contains(OPERATORS), "{answer}");
+        let text = answer.to_string();
+        assert!(!text.contains(OPERATORS) && !text.contains(OWN), "{text}");
     }
 }
 

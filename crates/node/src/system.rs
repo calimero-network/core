@@ -4690,6 +4690,16 @@ impl SystemState {
         self.deployment_secrets.get(id)
     }
 
+    /// Whether the operator's secret `name` is scoped to `package` and `signer`: then it is the
+    /// only instance-level source of the name for that release, granted or not.
+    ///
+    /// Spec: [The cluster operator's secrets](https://calimero-network.github.io/core/protocol/secrets/#the-cluster-operators-secrets)
+    pub fn operator_covers(&self, name: &str, (package, signer): (&str, &str)) -> bool {
+        self.operator_secrets
+            .get(name)
+            .is_some_and(|s| s.packages.contains(package) && s.signers.contains(signer))
+    }
+
     /// The operator's secrets a run of `app_id` on a release of `package` signed by `signer`,
     /// declaring `declared`, may attach: scoped to that package, signer and the binding's host,
     /// and granted to the instance, to the organization it is in now (a moved instance loses an
