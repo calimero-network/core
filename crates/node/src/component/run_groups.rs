@@ -155,7 +155,14 @@ impl AppMachine {
         group: &str,
         policy: &GroupPolicy,
     ) -> bool {
-        let _ = (tx, open, acting, group, policy);
-        true
+        let budget_ok = match policy.max_usage {
+            Some(u) => u.fuel > 0 && u.wall_ms > 0,
+            None => acting.is_direct_person(),
+        };
+        budget_ok
+            && !acting.result_method
+            && group.starts_with('g')
+            && open.len() < host::MAX_OPEN_GROUPS
+            && get_row::<RunGroup>(tx, rows::CGROUP, group).is_none()
     }
 }
