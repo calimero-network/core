@@ -21,7 +21,7 @@ use super::{consent, holder, manages_app, ApiResult};
 use crate::app::Status;
 use crate::component::blobs::{EgressRow, EgressState, EgressSwitch, EgressTotals};
 use crate::error::ApiError;
-use crate::node::{CallRequest, Node};
+use crate::node::{require_caught_up, CallRequest, Node};
 use crate::types::{AppRecord, Caller, Executor};
 
 const NOT_DECLARED: &str = "BYTES_EGRESS_NOT_DECLARED";
@@ -82,7 +82,7 @@ async fn manager(
         ));
     }
     let p = holder(node, headers).await?;
-    let _org_fresh = node.org_fresh(&app.org).await;
+    require_caught_up(node.org_fresh(&app.org).await)?;
     p.within(node, &app)?;
     if !manages_app(node, &app, p.caller.account()) {
         let refused = ApiError::forbidden(
@@ -222,14 +222,18 @@ impl Node {
         on_under.is_some() && on_under == current && self.declares_bytes_egress(app_id, bundle)
     }
 
-    /// [`Self::egress_open`] as the app's replica applied it last.
+    /// [`Self::egress_open`] as the app's leader and a caught-up system state hold it; closed
+    /// when either cannot be read.
     pub(crate) async fn egress_open_now(&self, app: &AppRecord) -> bool {
-        let state = match self.hosted(&app.app_id) {
-            Some(g) => Some(g.read_local(|m, _| m.bytes_egress(false))),
-            None => self.bytes_egress_strong(app, false).await.ok(),
-        };
-        let on_under = state.as_ref().and_then(EgressState::on_under);
-        self.egress_open(&app.app_id, &app.bundle, on_under)
+        if !self.org_fresh_from(None, &app.org).await {
+            return false;
+        }
+        let state = self.bytes_egress_strong(app, false).await.ok();
+        self.egress_open(
+            &app.app_id,
+            &app.bundle,
+            state.as_ref().and_then(EgressState::on_under),
+        )
     }
 
     /// Lets a stream of `refs` (hex) and `bytes` start to a non-member `caller` once the app's
@@ -241,6 +245,7 @@ impl Node {
         refs: Vec<String>,
         bytes: u64,
     ) -> Result<(), ApiError> {
+        require_caught_up(self.org_fresh_from(None, &app.org).await)?;
         let state = self.bytes_egress_strong(app, false).await?;
         if !self.egress_open(&app.app_id, &app.bundle, state.on_under()) {
             return Err(ApiError::not_found("no such stream"));
