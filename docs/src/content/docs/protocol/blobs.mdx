@@ -220,6 +220,7 @@ A small object is a list of one part.
 The host refuses an empty list, a ref the app does not hold, and a range that is empty, inverted or past its file, before the view returns, and a view streams once and only a view does.
 What the view returns is then dropped.
 `POST /apps/{app}/views` (and `POST /apps/{app}/methods/{view}`) answers the stream with `Content-Type: application/vnd.calimero.stream` over the caller's sealed channel, to whoever the view answered, as it would have answered its value: the view is where an app decides who may read.
+A caller outside the app's owner and organization is served only under [Bytes egress](#bytes-egress).
 Another route that runs a view (an xcall, a pipeline, an `intents` call) refuses a view that streams with `409 STREAM_NOT_SERVED`.
 The answer is a 4-byte big-endian length, that many bytes of JSON record, the bytes of the parts in order, then a 32-byte trailer.
 The record holds the total length and, for each segment the stream touches, the segment's SHA-256 as stored, its length, and the offset and length of the part of it that is sent.
@@ -238,6 +239,30 @@ Before any byte, an answer whose distinct segments are longer than the bytes it 
 A run-scoped file's scope is judged when the stream starts and again at each segment; a stream whose scope is gone is cut.
 A segment the node does not hold is asked of a replica for at most 5 seconds.
 `minIndex` with `consistency: "stale"` waits for the replica as for any view (`503 NOT_CAUGHT_UP`).
+
+### Bytes egress
+
+The one rule core enforces about bytes leaving: a streamed view whose caller is neither the app's owner nor a member of its organization is an egress stream.
+An API key is judged by the account that owns it, and a caller with no account is outside.
+A member is judged as the file routes judge "owner and organization members only", on the state as of the request, so a removed member is outside at once.
+An egress stream is served only if two things hold.
+- **Declared by the release.** The signed manifest declares `bytes: { egress: true }`.
+  The consent page shows it at install, and an update that adds it is red (`bytesEgress`).
+- **Turned on by the owner.** The switch is off on every new install, even when the release declares egress, and an upgrade never turns it on.
+  The app's owner or an admin of its organization sets it with `POST /apps/{app}/egress/bytes { "on": bool }`, with a passkey both ways.
+  Turning it on for a release that does not declare it is `409 BYTES_EGRESS_NOT_DECLARED`.
+  `GET /apps/{app}/egress/bytes` reads whether the release declares it and the switch as last set.
+
+Otherwise the stream answers `404`.
+Streams to the owner and to members are never affected by the declaration or the switch, and are not logged.
+The check runs when the stream starts, after the view answered and before any byte is sent, and a stream under way is not stopped when the switch flips.
+The switch is read from the app's leader, so turning it off stops the next egress stream on every node.
+
+Core logs every egress stream when it starts, as a row of the app's own state that the app cannot write or drop: `seq`, `refs` (the first 16 distinct files, hex), `refCount`, `by` (`account:<id>`, `key:<id>`, `visitor:<key>` or `public`, as core authenticated the caller), `bytes` (what the stream sends) and `atMs`.
+A stream that could not be logged is not sent (`503`).
+The log keeps the last 1,000 rows.
+`GET /apps/{app}/egress/bytes/log` reads it, for the owner and organization admins only.
+`GET /apps/{app}/egress` is unrelated: it names where the app's unit may send data over the network.
 
 ### Byte bodies of calls
 
@@ -367,6 +392,13 @@ The design and its reasons are above; a module's own detail is in its `//!` doc,
 `POST /bundles` stores the WASM through `internal/blob` (majority required), and the system log records only `{hash, size}`.
 Log entries are capped at `calimero_log::MAX_ENTRY_BYTES` (1 MiB) because openraft gives each append one heartbeat.
 A call whose arguments pass `MAX_ARGS_BYTES` (512 KiB) is refused where it arrives (`413 ARGS_TOO_LARGE`), never proposed.
+
+### Bytes egress
+
+`api/bytes_egress.rs` holds the three routes and `Node::egress_stream`, which `api/view_stream.rs` calls when a stream starts for a caller outside the owner and the organization's members (`may_handle_files` judges membership).
+The switch (`EgressSwitch`) and the log (`EgressRow`, at most `MAX_EGRESS_LOG`) are hidden rows of the app's group in `rows::CBLOB`, set by the node's own `componentBytesEgress` and `componentEgressed` commands.
+Both are reserved host methods (`__bytes_egress`, `__egressed`), so no call, view or xcall reaches them.
+`PackageVersion::bytes_egress` records the declaration, and `Node::declares_bytes_egress` reads it for the release the app runs.
 
 ### Blob routes and deletion
 
