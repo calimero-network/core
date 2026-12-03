@@ -461,3 +461,20 @@ fn a_row_that_does_not_decode_is_a_fault() {
     assert!(state.store().unwrap().take_fault().is_some());
     assert!(state.store().unwrap().take_fault().is_none(), "taken once");
 }
+
+#[test]
+fn an_operator_secret_and_its_labelled_grants_read_back_in_an_entry_and_after() {
+    let secret: super::OperatorSecret = serde_json::from_value(serde_json::json!({
+        "value": "v", "fingerprint": "f", "setAt": 1, "packages": ["p"], "signers": ["s"],
+        "hosts": ["h"], "grants": ["app:a", "account:b"], "labels": { "account:b": "ws_1" },
+    }))
+    .unwrap();
+    let want = serde_json::to_value(&secret).unwrap();
+    round_trip(
+        |s| {
+            let _new = s.operator_secrets.insert("API_KEY".into(), secret.clone());
+        },
+        |s| serde_json::to_value(s.operator_secrets.get("API_KEY")).unwrap(),
+        &want,
+    );
+}
