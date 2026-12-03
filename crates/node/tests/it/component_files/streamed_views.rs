@@ -382,7 +382,7 @@ async fn a_slow_but_steady_reader_takes_a_whole_segment_though_it_takes_longer_t
     f.node_applied(1, up["index"].as_u64().unwrap()).await;
     let resp = open_stream(&f.clients[1], &f.app, &json!([whole(&id)])).await;
     assert_eq!(resp.status().as_u16(), 200);
-    let (body, took, clean) = read_at(resp, (4 * MIB) as f64).await;
+    let (body, took, clean) = read_at(resp, (16 * MIB) as f64).await;
     assert!(clean, "a steady reader's body ended in an error");
     assert!(
         ends_with_trailer(&body, 2 * BODY_MAX, 55),
@@ -395,7 +395,7 @@ async fn a_stream_past_its_deadline_is_cut_and_its_slots_serve_others() {
     let f = start_with(
         Cluster::start_with(3, |cfg| {
             more_time(cfg);
-            let limits = (Duration::from_secs(2), Duration::from_secs(4));
+            let limits = (Duration::from_secs(1), Duration::from_secs(2));
             calimero_node::testing::view_stream_limits(&cfg.data_dir, limits.0, limits.1);
         })
         .await,

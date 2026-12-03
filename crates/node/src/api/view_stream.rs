@@ -12,7 +12,7 @@ use axum::response::{IntoResponse, Response};
 use calimero_sealed::file::{StreamPiece, StreamRecord, SEGMENT_BYTES, STREAM_CONTENT_TYPE};
 use futures_util::{stream, StreamExt};
 use ring::digest::{Context, SHA256};
-use tokio::sync::mpsc;
+use tokio::sync::{mpsc, oneshot};
 use tokio_stream::wrappers::ReceiverStream;
 use tracing::{debug, warn};
 
@@ -236,22 +236,27 @@ async fn segment(s: &mut Sending, piece: &StreamPiece) -> Result<Bytes, &'static
 }
 
 /// Sends the stream's chunks as its reader takes them, and stops when the reader leaves, takes
-/// nothing for `idle` or the whole takes longer than `deadline`.
+/// nothing for `idle` or the whole takes longer than `deadline`. `whole` is signalled only when
+/// the trailer went out, so any other end leaves the body ending in an error.
 async fn feed(
     mut s: Sending,
     tx: mpsc::Sender<Result<Bytes, io::Error>>,
     (idle, deadline): (Duration, Duration),
+    whole: oneshot::Sender<()>,
 ) {
     let sending = async {
         while let Some((chunk, rest)) = next(s).await {
             s = rest;
             let failed = chunk.is_err();
             if !matches!(tokio::time::timeout(idle, tx.send(chunk)).await, Ok(Ok(()))) || failed {
-                return;
+                return false;
             }
         }
+        true
     };
-    let _cut = tokio::time::timeout(deadline, sending).await;
+    if let Ok(true) = tokio::time::timeout(deadline, sending).await {
+        let _sent = whole.send(());
+    }
 }
 
 /// How long a reader may take nothing, and how long a stream of `size` bytes may last.
@@ -314,10 +319,18 @@ pub(crate) async fn serve(
         _slot: slot,
     };
     let (tx, rx) = mpsc::channel(1);
-    let _feeder = tokio::spawn(feed(sending, tx, limits));
+    let (whole, ended_whole) = oneshot::channel();
+    let _feeder = tokio::spawn(feed(sending, tx, limits, whole));
+    let cut = stream::once(async move {
+        ended_whole
+            .await
+            .err()
+            .map(|_| Err(io::Error::other("the stream was cut")))
+    })
+    .filter_map(std::future::ready);
     Ok((
         [(header::CONTENT_TYPE, STREAM_CONTENT_TYPE)],
-        Body::from_stream(ReceiverStream::new(rx)),
+        Body::from_stream(ReceiverStream::new(rx).chain(cut)),
     )
         .into_response())
 }
