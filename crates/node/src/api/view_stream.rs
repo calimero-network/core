@@ -16,6 +16,7 @@ use tokio::sync::{mpsc, oneshot};
 use tokio_stream::wrappers::ReceiverStream;
 use tracing::{debug, warn};
 
+use super::files::sealed_file;
 use super::parse_blob_id;
 use crate::component::blobs::FileSeal;
 use crate::error::ApiError;
@@ -89,17 +90,11 @@ type Record = (u64, FileSeal);
 
 /// The size and record of `app`'s file `id` as its leader holds it, else 404.
 async fn record_of(node: &Node, app: &AppRecord, id: &str) -> Result<Record, ApiError> {
-    match node.file_record_strong(app, &parse_blob_id(id)?).await {
-        Some(Some((size, seal)))
-            if !seal.log
-                && seal.leaves()
-                && !(seal.scope.is_some() && node.scope_lost(&app.app_id, &seal)) =>
-        {
-            Ok((size, seal))
-        }
-        Some(_) => Err(ApiError::not_found("no such file in this app")),
-        None => Err(ApiError::unavailable("the app's leader did not answer")),
-    }
+    let raw = parse_blob_id(id)?;
+    sealed_file(node, app, &raw, |seal| {
+        !seal.log && seal.leaves() && !(seal.scope.is_some() && node.scope_lost(&app.app_id, seal))
+    })
+    .await
 }
 
 /// The bytes `pieces` load beyond the `size` sent, or `422` past the slack. A segment loads again
