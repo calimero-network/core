@@ -238,6 +238,8 @@ A stream lasts at most 60 seconds plus its size at 64 KiB a second; one still op
 A stream cut for any reason, by the deadline, a stalled reader, a lost scope or a segment that cannot be had, ends its body in a transport error, so a plain HTTP client sees an incomplete transfer and not a clean end.
 Before any byte, an answer whose segment loads are longer than the bytes it sends plus 64 MiB is `422 STREAM_TOO_SPARSE`.
 A segment counts each time a part names it after a part of another segment, because the node keeps only the last segment it read.
+The bytes an answer loads beyond the bytes it sends are also charged to the app, at 4,096 MiB a minute per node, and past that a stream is `429 RATE_LIMITED` before any byte.
+A download that sends what it loads is never charged.
 A run-scoped file's scope is judged when the stream starts and again at each segment; a stream whose scope is gone is cut.
 A segment the node does not hold is asked of a replica for at most 5 seconds.
 `minIndex` with `consistency: "stale"` waits for the replica as for any view (`503 NOT_CAUGHT_UP`).
