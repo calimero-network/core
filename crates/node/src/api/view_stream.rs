@@ -33,6 +33,8 @@ const DEADLINE_FLOOR: Duration = Duration::from_secs(60); // a stream's time bef
 const MIN_RATE: u64 = 64 << 10; // bytes a second a stream's deadline allows for
 const LOAD_SLACK: u64 = 64 << 20; // what an answer may load beyond the bytes it sends
 const RECORD_READS: usize = 16; // file records asked of the leader at once
+const LOAD_BUDGET_MIB: u64 = 4096; // MiB an app's streams may load a minute beyond what they send
+const MIB: u64 = 1 << 20; // the unit loads are charged in
 
 /// A part of the answer as the view named it: a file's id and its byte range, if any.
 pub(crate) type Part = (String, Option<(u64, u64)>);
@@ -85,20 +87,46 @@ async fn record_of(node: &Node, app: &AppRecord, id: &str) -> Result<Record, Api
     }
 }
 
-/// `422` when the segments `pieces` load come to more than the `size` bytes sent and the slack:
-/// a few bytes of each of many segments would load gigabytes. A segment is loaded again whenever
-/// it differs from the previous piece's, as the sender keeps only the last one.
-fn loads_bounded(pieces: &[StreamPiece], size: u64) -> Result<(), ApiError> {
+/// The bytes `pieces` load beyond the `size` sent, or `422` past the slack: a few bytes of each
+/// of many segments would load gigabytes. A segment is loaded again whenever it differs from the
+/// previous piece's, as the sender keeps only the last one.
+fn excess_loads(pieces: &[StreamPiece], size: u64) -> Result<u64, ApiError> {
     let mut previous = None;
     let loaded: u64 = (pieces.iter())
         .filter(|p| previous.replace(&p.segment) != Some(&p.segment))
         .map(|p| p.segment_len)
         .sum();
-    if loaded > size.saturating_add(LOAD_SLACK) {
+    let excess = loaded.saturating_sub(size);
+    if excess > LOAD_SLACK {
         return Err(ApiError::new(
             422,
             "STREAM_TOO_SPARSE",
             "the stream would load far more bytes than it sends: name larger ranges",
+        ));
+    }
+    Ok(excess)
+}
+
+/// `429` when `app`'s streams have loaded their budget of bytes beyond what they send this
+/// minute; loads that are sent are free, so dense downloads never count.
+fn charge_loads(node: &Node, app: &str, excess: u64) -> Result<(), ApiError> {
+    #[cfg(feature = "testing")]
+    let budget = crate::testing::view_stream_load_budget_override(&node.config.data_dir)
+        .unwrap_or(LOAD_BUDGET_MIB);
+    #[cfg(not(feature = "testing"))]
+    let budget = LOAD_BUDGET_MIB;
+    let cost = excess.div_ceil(MIB) as f64;
+    if cost > 0.0
+        && !(node.api_limits.exports()).take_many(
+            &format!("stream-loads:{app}"),
+            budget as f64,
+            cost,
+        )
+    {
+        return Err(ApiError::new(
+            429,
+            "RATE_LIMITED",
+            "this app's streams have loaded too much beyond what they send; try again later",
         ));
     }
     Ok(())
@@ -136,7 +164,7 @@ async fn plan(
         pieces.extend(pieces_of(*size, &seal.segments, *range)?);
     }
     let size = pieces.iter().map(|p| p.len).sum();
-    loads_bounded(&pieces, size)?;
+    charge_loads(node, &app.app_id, excess_loads(&pieces, size)?)?;
     let mut scoped = Scoped::new();
     for (_, seal) in records.values().filter(|(_, s)| s.scope.is_some()) {
         let shared = Arc::new(seal.clone());
@@ -406,26 +434,30 @@ mod tests {
     #[test]
     fn an_answer_loading_far_more_than_it_sends_is_refused_and_ordinary_ones_are_served() {
         let sparse: Vec<_> = (0..1024).map(|k| piece(k, 1)).collect();
-        let e = loads_bounded(&sparse, 1024).unwrap_err();
+        let e = excess_loads(&sparse, 1024).unwrap_err();
         assert_eq!((e.status, e.code.as_str()), (422, "STREAM_TOO_SPARSE"));
         let few: Vec<_> = (0..4).map(|k| piece(k, 1)).collect();
-        loads_bounded(&few, 4).expect("within the slack");
+        excess_loads(&few, 4).expect("within the slack");
         let whole: Vec<_> = (0..1024).map(|k| piece(k, SEG)).collect();
-        loads_bounded(&whole, 1024 * SEG).expect("a large object sends what it loads");
+        assert_eq!(
+            excess_loads(&whole, 1024 * SEG).unwrap(),
+            0,
+            "a large object sends what it loads"
+        );
         let one_segment: Vec<_> = (0..1024).map(|k| piece(0, 1 + k)).collect();
-        loads_bounded(&one_segment, 1).expect("many ranges of one segment load it once");
-        loads_bounded(&[piece(0, 1)], 1).expect("a range inside one segment");
+        excess_loads(&one_segment, 1).expect("many ranges of one segment load it once");
+        excess_loads(&[piece(0, 1)], 1).expect("a range inside one segment");
     }
 
     #[test]
     fn ranges_alternating_between_two_segments_are_charged_for_every_load() {
         let alternating: Vec<_> = (0..1024).map(|k| piece(k % 2, 1)).collect();
-        let e = loads_bounded(&alternating, 1024).unwrap_err();
+        let e = excess_loads(&alternating, 1024).unwrap_err();
         assert_eq!((e.status, e.code.as_str()), (422, "STREAM_TOO_SPARSE"));
         let few: Vec<_> = (0..4).map(|k| piece(k % 2, 1)).collect();
-        loads_bounded(&few, 4).expect("a few reloads are within the slack");
+        excess_loads(&few, 4).expect("a few reloads are within the slack");
         let runs: Vec<_> = (0..1024).map(|k| piece(k / 512, 1)).collect();
-        loads_bounded(&runs, 1024).expect("two runs load two segments");
+        excess_loads(&runs, 1024).expect("two runs load two segments");
     }
 
     #[test]
