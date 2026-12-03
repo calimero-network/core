@@ -391,7 +391,7 @@ A session's tokens exchanged before the mark are kept whole until its next excha
 trims them to its latest 8, the same on every replica. Before the mark, a session refreshed hourly
 kept a whole record per exchange for 30 days: about 700 for one in steady use, on every replica of
 its group.
-Tests: `system::tests::a_session_keeps_its_latest_exchanged_tokens_and_only_what_reuse_reads`,
+Tests: `system::tests::accounts::a_session_keeps_its_latest_exchanged_tokens_and_only_what_reuse_reads`,
 `a_prune_forgets_the_expired_exchanged_tokens_by_their_expiry`,
 `tokens_exchanged_before_the_mark_are_trimmed_by_the_next_exchange_past_it`,
 `reuse_of_a_kept_token_revokes_and_an_older_one_is_unknown`,

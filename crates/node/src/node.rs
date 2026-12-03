@@ -729,16 +729,9 @@ pub struct Node {
     /// The system leader's bookkeeping for the cluster version
     /// ([`Node::raise_cluster_version`]).
     cluster_version: Mutex<cluster_version::Raising>,
-    /// When the system leader's next pass of updates that apply on their own is due
-    /// ([`Node::auto_update`]), and whether one runs.
-    auto_update_due: Mutex<Option<tokio::time::Instant>>,
-    auto_updating: std::sync::atomic::AtomicBool,
-    /// What the system leader's passes remember between them: backoffs and verdicts
-    /// (in memory only, [`auto_updates::AutoUpdateMemory`]).
-    auto_update_memory: Mutex<auto_updates::AutoUpdateMemory>,
-    /// Held by each automatic-update pass while it runs ([`Node::auto_update_once`]), so
-    /// passes on this node never overlap.
-    auto_update_turn: tokio::sync::Mutex<()>,
+    /// The system leader's passes of updates that apply on their own: when the next is
+    /// due, whether one runs, their turn and what they remember (`node/auto_updates.rs`).
+    auto_updates: auto_updates::AutoUpdates,
     /// Serializes starting app groups (reconcile and the RPC factory race otherwise).
     starting: tokio::sync::Mutex<()>,
     /// Full-text search over the apps hosted here.
@@ -1323,10 +1316,7 @@ impl Node {
             api_key_turns: Mutex::default(),
             promoting: std::sync::atomic::AtomicBool::new(false),
             cluster_version: Mutex::default(),
-            auto_update_due: Mutex::default(),
-            auto_updating: std::sync::atomic::AtomicBool::new(false),
-            auto_update_memory: Mutex::default(),
-            auto_update_turn: tokio::sync::Mutex::new(()),
+            auto_updates: auto_updates::AutoUpdates::default(),
             peer_runtimes: Mutex::default(),
             jobs: job::JobNodes::default(),
             compute: component::ComputeState::default(),
