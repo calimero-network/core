@@ -23,7 +23,7 @@ use super::runs::{
 };
 use super::step_cache::{CacheEntry, CachedRun, MAX_CACHED_PER_DECISION};
 use super::tables::AppTables;
-use super::{host_answer, parse_hex32, Applied, FileMark};
+use super::{host_answer, Applied, FileMark};
 use crate::app::AppMachine;
 use crate::types::Caller;
 
@@ -922,40 +922,6 @@ impl AppMachine {
         files
     }
 
-    /// The marks of `ids` as the app's sealed files hold them; none when one is not held.
-    pub(super) fn file_refs<'a>(
-        &self,
-        ids: impl IntoIterator<Item = &'a String>,
-    ) -> Option<Vec<RunInputRef>> {
-        let blobs = &self.state.component.blobs.records;
-        ids.into_iter()
-            .map(|id| {
-                let record = blobs.get(&parse_hex32(id)?)?;
-                let seal = Some(&record.file).filter(|f| !f.log)?;
-                Some(RunInputRef {
-                    id: id.clone(),
-                    size: record.size,
-                    sha256: hex::encode(&seal.sha256.0),
-                })
-            })
-            .collect()
-    }
-
-    /// Adds `delta` references to each distinct file in `ids`.
-    pub(super) fn pin_files<'a>(
-        &mut self,
-        tx: &mut StateTx<'_>,
-        ids: impl IntoIterator<Item = &'a String>,
-        delta: i64,
-        ts_ms: u64,
-    ) {
-        let mut deltas = BTreeMap::new();
-        for id in ids.into_iter().filter_map(|i| parse_hex32(i)) {
-            *deltas.entry(id).or_insert(0) += delta;
-        }
-        self.state.component.blobs.count(tx, &deltas, ts_ms);
-    }
-
     /// `pipelineStart`: a run with every step pending, its inputs pinned. Refused when the id is
     /// known, the app has [`MAX_ACTIVE_PIPELINE_RUNS`] running, or an input is not a held file.
     pub(super) fn apply_pipeline_start(
@@ -1508,33 +1474,6 @@ impl AppMachine {
             .is_some_and(|f| !f.contains(step))
     }
 
-    /// Holds each of the app's sealed files `ids` names ([`crate::component::blobs::FileSeal::held`]).
-    fn hold_files<'a>(&mut self, tx: &mut StateTx<'_>, ids: impl Iterator<Item = &'a String>) {
-        for id in ids.filter_map(|id| parse_hex32(id)) {
-            self.state.component.blobs.hold(tx, &id);
-        }
-    }
-
-    /// Whether `caller` may name the sealed file `id` as an input of a new run
-    /// ([`crate::component::blobs::FileSeal::named_by`]). A key's uploads carry its name and,
-    /// for a key that acts as the person, the account's; apply cannot tell the two apart, so the
-    /// API (which can) holds a pipeline key to its own.
-    fn may_name_input(&self, id: &str, caller: &Caller, own_outputs: bool) -> bool {
-        let keyed = match caller {
-            Caller::ApiKey { key, account } => Some(crate::node::key_uploader(account, key)),
-            _ => None,
-        };
-        let names: Vec<&str> = keyed
-            .as_deref()
-            .into_iter()
-            .chain(caller.account())
-            .collect();
-        let blobs = &self.state.component.blobs.records;
-        parse_hex32(id)
-            .and_then(|id| blobs.get(&id))
-            .is_some_and(|r| r.file.named_by(&names, own_outputs))
-    }
-
     /// Settles the visibility of the files `step` of `pipeline` made: a final step's are counted
     /// as the run's final outputs, every other step's held.
     fn place_outputs<'a>(
@@ -1556,14 +1495,6 @@ impl AppMachine {
                 *pipeline.final_files.entry(id.clone()).or_default() += 1;
             }
         }
-    }
-
-    /// Adds `delta` to the final-output count of the file `id`; whether the app holds it.
-    fn count_final(&mut self, tx: &mut StateTx<'_>, id: &str, delta: i64) -> bool {
-        let Some(id) = parse_hex32(id) else {
-            return false;
-        };
-        self.state.component.blobs.count_final(tx, &id, delta)
     }
 
     /// A job of a budgeted pipeline run starts another attempt: it holds one more grant, or the
