@@ -190,6 +190,10 @@ pub fn action_view(method: &str, args: &[u8]) -> std::result::Result<Vec<u8>, St
     action::view(method, args)
 }
 
+pub fn action_usage(unit: &str, amount: u64) -> std::result::Result<(), String> {
+    action::usage(unit, amount)
+}
+
 pub fn action_call(method: &str, args: &[u8]) -> std::result::Result<Vec<u8>, String> {
     action::call(method, args)
 }

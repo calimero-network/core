@@ -128,7 +128,7 @@ The `calimero:app` world (`crates/app-wit/wit/calimero-app.wit`):
 | `xcall` | Send a call into another app (outbox), or call or view one synchronously |
 | `runs` | Start or cancel a [compute run](/protocol/compute-actions/) on a job node, the uploader of a file, publish a done run's output (logged writes only), an [export grant](/protocol/blobs/#export-grants) of a file for the run's caller (0.5.8; calls and views), and a request that a file be [public](/protocol/blobs/#public-files), or private again (0.5.9; logged writes only) |
 | `rebuild` | A migration's new key space; migrations are refused (`MigrationsNotSupported`), so no run gets it |
-| `action` | Inside an action: its key, and views and calls of the app |
+| `action` | Inside an action: its key, views and calls of the app, and `usage`, which adds to the app's counter of a unit (0.5.11) |
 | `wasi:clocks`, `wasi:random` | The run's clock and randomness, served by the host ([Time and randomness](#time-and-randomness)) |
 | `wasi:cli/stdout`, `stderr` | The app's log ([Logging](/build/host-functions/#logging)); `wasi:cli/environment` is empty: no variables, no arguments |
 | `wasi:http` | Outbound HTTPS, from actions and as recorded requests of a call (below) |

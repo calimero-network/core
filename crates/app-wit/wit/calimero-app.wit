@@ -1,4 +1,4 @@
-package calimero:app@0.5.10;
+package calimero:app@0.5.11;
 
 interface types {
   type account-id = string;
@@ -111,7 +111,7 @@ interface blobs {
   grant: func(id: blob-id, ttl-seconds: u32) -> string;
 }
 
-// 0.5.10: HMAC-SHA256 under a key derived from the cluster key and the app's id, never shown to
+// 0.5.11: HMAC-SHA256 under a key derived from the cluster key and the app's id, never shown to
 // the guest. `data` is at most 64 KiB; allowed in every run but a migration and a compute run.
 interface crypto {
   sign: func(data: list<u8>) -> result<list<u8>, string>;
@@ -198,6 +198,9 @@ interface action {
   key: func() -> string;                                                    // this action run's idempotency key
   view: func(method: string, args: list<u8>) -> result<list<u8>, string>;
   call: func(method: string, args: list<u8>) -> result<list<u8>, string>;   // one log entry, key derived from key()
+  // 0.5.11: adds `amount` to the app's usage counter of `unit` ([a-z0-9_:./-], 1 to 128 bytes);
+  // at most 32 units per app, a further one is the error.
+  usage: func(unit: string, amount: u64) -> result<_, string>;
 }
 
 world app {
