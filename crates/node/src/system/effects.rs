@@ -406,6 +406,7 @@ mod tests {
             SystemCmd::GrantOperatorSecret {
                 name: name.clone(),
                 grantee: grantee.clone(),
+                label: None,
                 version,
                 proof: proof.clone(),
             },

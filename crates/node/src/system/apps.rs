@@ -889,6 +889,9 @@ fn create_app(
     app.group = *state.next_group;
     app.restore = None;
     app.lineage = state.lineage_of(app.release.as_ref(), &app.bundle, app.created_at);
+    app.created_by = state
+        .cluster_brings(cluster_version::Feature::OperatorSecrets)
+        .then(|| app.owner.clone());
     let out = json!({ "appId": app.app_id, "group": app.group, "replicas": app.replicas });
     let _prev = state.apps.insert(app.app_id.clone(), app);
     Ok(out)

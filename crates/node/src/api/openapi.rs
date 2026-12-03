@@ -1002,14 +1002,20 @@ fn components() -> Vec<Component> {
         .of::<super::ops::OperatorSecretList>(),
         component(
             "OperatorSecretView",
-            "An operator's secret, never its value: its fingerprint (the first 16 hex digits of the value's SHA-256), when it was set (Unix seconds), the packages, signers and hosts it is scoped to, and the instances it is granted to (`app:<id>`, `org:<id>`; none: no instance gets it).",
-            "{ name: string, fingerprint: string, setAt: uint, packages: string[], signers: string[], hosts: string[], grants: string[] }",
+            "An operator's secret, never its value: its fingerprint (the first 16 hex digits of the value's SHA-256), when it was set (Unix seconds), the packages, signers and hosts it is scoped to, and its grants (none: no instance gets it).",
+            "{ name: string, fingerprint: string, setAt: uint, packages: string[], signers: string[], hosts: string[], grants: #OperatorGrant[] }",
         )
         .of::<crate::system::OperatorSecretView>(),
         component(
+            "OperatorGrant",
+            "A grant of an operator's secret: to one instance (`app:<id>`), every instance of an organization (`org:<id>`) or every instance an account made and still owns (`account:<id>`), under the operator's billing `label` (`null`: none; an account's grant always has one).",
+            "{ grantee: string, label: string | null }",
+        )
+        .of::<crate::system::OperatorGrantView>(),
+        component(
             "OperatorSecretGrants",
-            "`GET /ops/secrets/{name}/grants`: the instances and organizations it is granted to (`app:<id>`, `org:<id>`).",
-            "{ grants: string[] }",
+            "`GET /ops/secrets/{name}/grants`: its grants, by grantee.",
+            "{ grants: #OperatorGrant[] }",
         )
         .of::<super::ops::OperatorSecretGrants>(),
         component(
@@ -2236,8 +2242,8 @@ fn components() -> Vec<Component> {
         .of::<crate::types::UpgradeRun>(),
         component(
             "App",
-            "An app instance as the directory records it. `executor` is absent for an SDK 0.12 app (wasmer), which this node lists but does not run; `release` is the package release it runs, absent for a record from before or a raw upload; `restore` is a restore from a backup under way; `restorePoint` the restore point of its last upgrade, which an owner or admin may undo for a week (`POST /apps/{app}/undo`); `egressOff`: the instance's own egress switch is off (`POST /apps/{app}/egress`), absent while on; `lineage`: the package and signer a release declaring `lineage: pinned` pinned it to, and `floor`, the newest version it has been judged at, absent while unpinned: it moves only to releases of that package, never one older than `floor`.",
-            r#"{ appId: string, name: string, group: uint, bundle: string, owner: string, org: string | null, grants: #Grant[], confirmMethods: string[], executor?: "component" | "wasmer", replicas: uint[], createdAt: uint, initArgs: any, computeBundle?: string, components?: "computeOnly", metadata: any, lastUpgrade?: #Upgrade, ownerSeenAt?: uint, deployment?: string, release?: #PackageRef, restore?: { seed?: uint, source?: { name: string, sha256: string, index: uint } }, links?: { [string]: string }, attached?: { [string]: string }, restorePoint?: #RestorePoint, egressOff?: bool, lineage?: { package: string, signerId: string, floor: string } }"#,
+            "An app instance as the directory records it. `executor` is absent for an SDK 0.12 app (wasmer), which this node lists but does not run; `release` is the package release it runs, absent for a record from before or a raw upload; `restore` is a restore from a backup under way; `restorePoint` the restore point of its last upgrade, which an owner or admin may undo for a week (`POST /apps/{app}/undo`); `egressOff`: the instance's own egress switch is off (`POST /apps/{app}/egress`), absent while on; `lineage`: the package and signer a release declaring `lineage: pinned` pinned it to, and `floor`, the newest version it has been judged at, absent while unpinned: it moves only to releases of that package, never one older than `floor`; `createdBy`: the account that made it, absent on one made before cluster version 1.0.0-rc.41.",
+            r#"{ appId: string, name: string, group: uint, bundle: string, owner: string, org: string | null, grants: #Grant[], confirmMethods: string[], executor?: "component" | "wasmer", replicas: uint[], createdAt: uint, initArgs: any, computeBundle?: string, components?: "computeOnly", metadata: any, lastUpgrade?: #Upgrade, ownerSeenAt?: uint, deployment?: string, release?: #PackageRef, restore?: { seed?: uint, source?: { name: string, sha256: string, index: uint } }, links?: { [string]: string }, attached?: { [string]: string }, restorePoint?: #RestorePoint, egressOff?: bool, lineage?: { package: string, signerId: string, floor: string }, createdBy?: string }"#,
         )
         .of::<crate::types::AppRecord>(),
         component(
@@ -2372,6 +2378,12 @@ fn components() -> Vec<Component> {
             "OperatorSecretChange",
             "A change of the operator's secrets that names nothing else: none at first, then the operator's proof and the `version` the `428` named (its `args.version`).",
             "{ version?: uint, operatorProof?: #OperatorProof }",
+        )
+        .closed_body(),
+        component(
+            "OperatorGrantChange",
+            "A grant of an operator's secret: the operator's billing `label` of it (1 to 64 of a-z, 0-9, `_` and `-`; needed for an `account:` grant), then, as an `OperatorSecretChange`, the operator's proof and the `version` the `428` named.",
+            "{ label?: string, version?: uint, operatorProof?: #OperatorProof }",
         )
         .closed_body(),
         component(
@@ -3557,8 +3569,8 @@ fn operations() -> Vec<Op> {
             .ok("#OperatorSecretGrants")
             .errors(&[(404, "NOT_FOUND")]),
         put("/ops/secrets/{name}/grants/{grantee}", "ops_secret_grant", Ops, "Grant an operator's secret")
-            .about("To one instance (`app:<id>`) or every instance of an organization (`org:<id>`), which need not exist yet; an organization's grant reaches an instance only while it is in that organization, and an instance deleted, moved or handed on loses its grant (on a sharded cluster once root's mirror of its organization takes the change), as does an organization deleted. Granting one it holds changes nothing. Signed over `cluster / __grant_operator_secret / { name, grantee, version }`, the body carrying `version` beside `operatorProof` as for a set; `400 REJECTED` for a grantee not shaped as the cluster mints ids, `404` when the operator holds none of that name, at most 4,096 grants per secret (`429 QUOTA_EXCEEDED`).")
-            .raw_json::<super::OperatorSecretChange>("#OperatorSecretChange")
+            .about("To one instance (`app:<id>`), every instance of an organization (`org:<id>`) or every instance an account made and still owns (`account:<id>`), which need not exist yet, under the body's billing `label`; an organization's grant reaches an instance only while it is in that organization, an account's only while the account that made the instance owns it (a hand-over or an organization's recovery ends it), and an instance deleted, moved or handed on loses its own grant (on a sharded cluster once root's mirror of its organization takes the change), as does an organization deleted. Granting one it holds under the same label changes nothing; another label replaces it. Signed over `cluster / __grant_operator_secret / { name, grantee, label, version }` (`label` `null` for none), the body carrying `version` beside `operatorProof` as for a set; `400 REJECTED` for a grantee not shaped as the cluster mints ids, a malformed label or an account's grant without one, `404` when the operator holds none of that name, at most 4,096 grants per secret (`429 QUOTA_EXCEEDED`).")
+            .raw_json::<super::OperatorGrantBody>("#OperatorGrantChange")
             .ok("#OperatorSecretView")
             .operator()
             .errors(&[(400, "BAD_REQUEST"), (400, "REJECTED"), (404, "NOT_FOUND"), (409, "FEATURE_NOT_ACTIVE"), (409, "OPERATOR_SECRET_VERSION"), (429, "QUOTA_EXCEEDED")]),

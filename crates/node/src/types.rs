@@ -577,6 +577,10 @@ pub struct AppRecord {
     /// `lineage: pinned` and never cleared (`SystemState::within_lineage`). Left out when unset.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub lineage: Option<AppLineage>,
+    /// The account that made it, once the cluster version brings operator secrets: an
+    /// `account:` grant of the operator's reaches it only while it owns it. Left out when unset.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub created_by: Option<AccountId>,
 }
 
 /// What a pinned instance stays on ([`AppRecord::lineage`]).

@@ -436,6 +436,7 @@ fn grant_operator(m: &mut SystemMachine, grants: &[super::Grantee]) {
             signers: [calimero_bundle::DEV_SIGNER_ID.to_owned()].into(),
             hosts: ["api.example.com".to_owned()].into(),
             grants: grants.iter().cloned().collect(),
+            labels: BTreeMap::new(),
         },
     );
 }

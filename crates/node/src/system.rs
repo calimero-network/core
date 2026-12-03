@@ -49,10 +49,11 @@ pub use approvals::{
     egress_args, ApprovedReleases, Deadlines, EgressSet, OutboundApproved, VersionDeadline,
 };
 pub use deployments::{
-    check_operator_secret, operator_secret_statement, AppOffered, AppWithdrawn, ClusterOwnerNamed,
-    DeployerGranted, DeployerRevoked, DeploymentAccepted, DeploymentDeleted, DeploymentMade,
-    DeploymentOffered, DeploymentSecretCleared, DeploymentSecretSet, DeploymentTransferCancelled,
-    GovernanceSet, OperatorSecretCleared, OperatorSecretView, BAD_GRANTEE,
+    check_operator_grant, check_operator_secret, operator_secret_statement, AppOffered,
+    AppWithdrawn, ClusterOwnerNamed, DeployerGranted, DeployerRevoked, DeploymentAccepted,
+    DeploymentDeleted, DeploymentMade, DeploymentOffered, DeploymentSecretCleared,
+    DeploymentSecretSet, DeploymentTransferCancelled, GovernanceSet, OperatorGrantView,
+    OperatorSecretCleared, OperatorSecretView, BAD_GRANTEE,
 };
 pub(crate) use orgs::tenant_marks_lag;
 pub use orgs::{
@@ -2295,8 +2296,10 @@ pub const NO_DEPLOYMENT_SECRET: Rejection = Rejection::new(
 pub const MAX_OPERATOR_SECRETS: usize = 16; // secrets the cluster operator keeps
 pub const MAX_OPERATOR_SECRET_SCOPE: usize = 16; // packages, signers or hosts one secret names
 pub const MAX_OPERATOR_SECRET_HOST_BYTES: usize = 253; // a DNS name's longest
-pub const MAX_OPERATOR_SECRET_GRANTS: usize = 4096; // instances and organizations one secret names
+pub const MAX_OPERATOR_SECRET_GRANTS: usize = 4096; // instances, organizations and accounts one secret names
+pub const MAX_GRANT_LABEL_BYTES: usize = 64; // the operator's billing tag of one grant
 pub const TYPED_ID_CHARS: usize = 22; // an app or organization id: 16 random bytes, base64url
+pub const ACCOUNT_ID_CHARS: usize = 43; // an account id: 32 random bytes, base64url
 
 /// Why a change of the operator's secrets is refused: its signature names another version
 /// than the next, so another change landed since it was signed.
@@ -2408,8 +2411,8 @@ impl Deployer {
 
 /// The cluster operator's value of a secret ([`SystemState::operator_secrets`]): sent only for
 /// a release of one of `packages` signed by one of `signers`, to one of `hosts`, by an
-/// instance `grants` names or one of an organization it names. Its `Debug` never shows the
-/// value.
+/// instance `grants` names, one of an organization it names or one an account it names made
+/// and owns. Its `Debug` never shows the value.
 ///
 /// Spec: [The cluster operator's secrets](https://calimero-network.github.io/core/protocol/secrets/#the-cluster-operators-secrets)
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -2426,24 +2429,49 @@ pub struct OperatorSecret {
     /// Empty: no instance gets it.
     #[serde(default)]
     pub grants: BTreeSet<Grantee>,
+    /// The operator's billing tag of a grant `grants` holds, by grantee; an `account:` grant
+    /// always has one. Left out when empty, so a secret from before writes as it did.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub labels: BTreeMap<Grantee, String>,
 }
 
-/// Whom an operator secret is granted to: one instance, or every instance of an
-/// organization. Its JSON is `app:<id>` or `org:<id>`.
+impl OperatorSecret {
+    /// Grant it to `grantee` under `label`, replacing the label it had. Whether that changed it.
+    pub fn grant(&mut self, grantee: Grantee, label: Option<String>) -> bool {
+        let relabelled = match label {
+            Some(label) => self.labels.insert(grantee.clone(), label.clone()) != Some(label),
+            None => self.labels.remove(&grantee).is_some(),
+        };
+        self.grants.insert(grantee) || relabelled
+    }
+
+    /// Revoke `grantee`'s grant and its label. Whether it held one.
+    pub fn revoke(&mut self, grantee: &Grantee) -> bool {
+        let _label = self.labels.remove(grantee);
+        self.grants.remove(grantee)
+    }
+}
+
+/// Whom an operator secret is granted to: one instance, every instance of an organization, or
+/// every instance an account made and owns. Its JSON is `app:<id>`, `org:<id>` or `account:<id>`.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(into = "String", try_from = "String")]
 pub enum Grantee {
     App(AppId),
     Org(OrgId),
+    Account(AccountId),
 }
 
 impl Grantee {
     /// Whether it names an id shaped as this cluster mints them: [`TYPED_ID_CHARS`]
-    /// base64url characters, not starting with `-`.
+    /// ([`ACCOUNT_ID_CHARS`] for an account) base64url characters, not starting with `-`.
     #[must_use]
     pub fn is_well_formed(&self) -> bool {
-        let (Self::App(id) | Self::Org(id)) = self;
-        id.len() == TYPED_ID_CHARS
+        let (id, chars) = match self {
+            Self::App(id) | Self::Org(id) => (id, TYPED_ID_CHARS),
+            Self::Account(id) => (id, ACCOUNT_ID_CHARS),
+        };
+        id.len() == chars
             && !id.starts_with('-')
             && id
                 .bytes()
@@ -2456,6 +2484,7 @@ impl From<Grantee> for String {
         match g {
             Grantee::App(a) => format!("app:{a}"),
             Grantee::Org(o) => format!("org:{o}"),
+            Grantee::Account(a) => format!("account:{a}"),
         }
     }
 }
@@ -2467,9 +2496,12 @@ impl TryFrom<String> for Grantee {
         if let Some(a) = s.strip_prefix("app:") {
             return Ok(Self::App(a.to_owned()));
         }
+        if let Some(a) = s.strip_prefix("account:") {
+            return Ok(Self::Account(a.to_owned()));
+        }
         s.strip_prefix("org:")
             .map(|o| Self::Org(o.to_owned()))
-            .ok_or("a grantee is `app:<id>` or `org:<id>`")
+            .ok_or("a grantee is `app:<id>`, `org:<id>` or `account:<id>`")
     }
 }
 
@@ -4660,8 +4692,8 @@ impl SystemState {
 
     /// The operator's secrets a run of `app_id` on a release of `package` signed by `signer`,
     /// declaring `declared`, may attach: scoped to that package, signer and the binding's host,
-    /// and granted to the instance or to the organization it is in now, so a moved instance
-    /// loses an org's grant.
+    /// and granted to the instance, to the organization it is in now (a moved instance loses an
+    /// org's grant) or to its owner while that owner is the account that made it.
     ///
     /// Spec: [The cluster operator's secrets](https://calimero-network.github.io/core/protocol/secrets/#the-cluster-operators-secrets)
     pub fn operator_secrets_for<'a>(
@@ -4670,15 +4702,20 @@ impl SystemState {
         (package, signer): (&'a str, &'a str),
         declared: &'a BTreeMap<String, calimero_bundle::BundleSecret>,
     ) -> impl Iterator<Item = (&'a String, &'a OperatorSecret)> + 'a {
-        let app = Grantee::App(app_id.to_owned());
-        let org = self.apps.get(app_id).map(|a| Grantee::Org(a.org.clone()));
+        let record = self.apps.get(app_id);
+        let org = record.map(|a| Grantee::Org(a.org.clone()));
+        // A hand-over needs only the giver's consent, so an account pays only for what it made.
+        let account = record
+            .filter(|a| a.created_by.as_ref() == Some(&a.owner))
+            .map(|a| Grantee::Account(a.owner.clone()));
+        let grantees = [Some(Grantee::App(app_id.to_owned())), org, account];
         self.operator_secrets.iter().filter(move |(name, s)| {
             declared
                 .get(*name)
                 .is_some_and(|d| s.hosts.contains(&d.host))
                 && s.packages.contains(package)
                 && s.signers.contains(signer)
-                && (s.grants.contains(&app) || org.as_ref().is_some_and(|o| s.grants.contains(o)))
+                && grantees.iter().flatten().any(|g| s.grants.contains(g))
         })
     }
 
@@ -4694,7 +4731,7 @@ impl SystemState {
             .collect();
         for name in &held {
             if let Some(s) = self.operator_secrets.get_mut(name) {
-                let _gone = s.grants.remove(grantee);
+                let _gone = s.revoke(grantee);
             }
         }
         if !held.is_empty() {
@@ -8369,11 +8406,13 @@ pub enum SystemCmd {
         #[serde(default)]
         proof: Value,
     },
-    /// The operator grants its secret `name` to `grantee`, signed over
-    /// [`operator_secret_statement`]; a grant it holds changes nothing.
+    /// The operator grants its secret `name` to `grantee` under its billing tag `label`, signed
+    /// over [`operator_secret_statement`]; a grant it holds under that label changes nothing.
     GrantOperatorSecret {
         name: String,
         grantee: Grantee,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        label: Option<String>,
         version: u64,
         #[serde(default)]
         proof: Value,

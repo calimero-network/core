@@ -1018,6 +1018,19 @@ pub(super) struct OperatorSecretChange {
     version: Option<u64>,
 }
 
+/// A grant of an operator secret: the operator's billing tag of it (needed for an account),
+/// then, as [`OperatorSecretChange`], its proof and the `version` its `428` named.
+#[derive(Default, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(super) struct OperatorGrantBody {
+    #[serde(default)]
+    label: Option<String>,
+    #[serde(default)]
+    operator_proof: Option<OperatorProofBody>,
+    #[serde(default)]
+    version: Option<u64>,
+}
+
 /// The operator's secrets, by name: fingerprints and scopes, never a value.
 async fn ops_secrets(
     State(node): State<Arc<Node>>,
@@ -1129,22 +1142,27 @@ async fn ops_secret_grants(
     let _caught_up = node.sys_fresh().await;
     node.sys(|s| {
         s.operator_secrets.get(&name).map(|o| OperatorSecretGrants {
-            grants: o.grants.iter().cloned().map(String::from).collect(),
+            grants: crate::system::OperatorGrantView::all(o),
         })
     })
     .map(Json)
     .ok_or_else(|| crate::node::rejected(crate::system::NO_OPERATOR_SECRET))
 }
 
-/// Grant the operator's secret `name` to `grantee` (`app:<id>`, `org:<id>`), which need not
-/// exist yet; one it holds is answered as it stands.
+/// Grant the operator's secret `name` to `grantee` (`app:<id>`, `org:<id>`, `account:<id>`),
+/// which need not exist yet, under the body's `label`; one it holds so is answered as it stands.
 async fn ops_secret_grant(
     State(node): State<Arc<Node>>,
     headers: HeaderMap,
     Path((name, grantee)): Path<(String, String)>,
     body: axum::body::Bytes,
 ) -> ApiResult {
-    change_grant(&node, &headers, (name, grantee), &body, true).await
+    let b: OperatorGrantBody = ops_proof_body(&body)?;
+    let signed = OperatorSecretChange {
+        operator_proof: b.operator_proof,
+        version: b.version,
+    };
+    change_grant(&node, &headers, (name, grantee), signed, Some(b.label)).await
 }
 
 /// Revoke `grantee`'s grant of the operator's secret `name`; one it does not hold is answered
@@ -1155,41 +1173,46 @@ async fn ops_secret_revoke(
     Path((name, grantee)): Path<(String, String)>,
     body: axum::body::Bytes,
 ) -> ApiResult {
-    change_grant(&node, &headers, (name, grantee), &body, false).await
+    let signed = ops_proof_body(&body)?;
+    change_grant(&node, &headers, (name, grantee), signed, None).await
 }
 
+/// Grant `grantee` under a label (`Some`), or revoke its grant (`None`).
 async fn change_grant(
     node: &Node,
     headers: &HeaderMap,
     (name, grantee): (String, String),
-    body: &[u8],
-    grant: bool,
+    signed: OperatorSecretChange,
+    grant: Option<Option<String>>,
 ) -> ApiResult {
     operator(node, headers)?;
-    let signed = ops_proof_body(body)?;
     let grantee = crate::system::Grantee::try_from(grantee)
         .ok()
         .filter(crate::system::Grantee::is_well_formed)
         .ok_or_else(|| crate::node::rejected(crate::system::BAD_GRANTEE))?;
+    if let Some(label) = &grant {
+        crate::system::check_operator_grant(&grantee, label.as_deref())
+            .map_err(crate::node::rejected)?;
+    }
     crate::node::require_caught_up(node.sys_fresh().await)?;
-    node.sys(|s| s.operator_grant_room(&name, &grantee, grant))
+    node.sys(|s| s.operator_grant_room(&name, &grantee, grant.is_some()))
         .map_err(crate::node::rejected)?;
     operator_secret_change(node, signed, |version, proof| {
         let (name, grantee) = (name.clone(), grantee.clone());
-        if grant {
-            SystemCmd::GrantOperatorSecret {
+        match grant.clone() {
+            Some(label) => SystemCmd::GrantOperatorSecret {
+                name,
+                grantee,
+                label,
+                version,
+                proof,
+            },
+            None => SystemCmd::RevokeOperatorSecret {
                 name,
                 grantee,
                 version,
                 proof,
-            }
-        } else {
-            SystemCmd::RevokeOperatorSecret {
-                name,
-                grantee,
-                version,
-                proof,
-            }
+            },
         }
     })
     .await
@@ -1463,10 +1486,10 @@ pub(super) struct OperatorSecretList {
     secrets: BTreeMap<String, crate::system::OperatorSecretView>,
 }
 
-/// `GET /ops/secrets/{name}/grants`: whom it is granted to.
+/// `GET /ops/secrets/{name}/grants`: whom it is granted to, each under its label.
 #[derive(Debug, Serialize, Deserialize)]
 pub(super) struct OperatorSecretGrants {
-    grants: BTreeSet<String>,
+    grants: Vec<crate::system::OperatorGrantView>,
 }
 
 /// `GET /ops/pools`: the pools, and the runs each takes at once.

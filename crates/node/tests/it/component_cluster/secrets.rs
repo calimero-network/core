@@ -1209,7 +1209,7 @@ async fn an_operator_secret_reaches_the_instances_its_grants_name() {
     let granted = put(&grant_org, json!({})).await;
     assert_eq!(
         granted["grants"],
-        json!([format!("org:{home}")]),
+        json!([{ "grantee": format!("org:{home}"), "label": null }]),
         "{granted}"
     );
     assert_eq!(put(&grant_org, json!({})).await, granted, "granted again");
@@ -1252,7 +1252,37 @@ async fn an_operator_secret_reaches_the_instances_its_grants_name() {
         .json(Request::new(Method::GET, "ops/secrets/ECHO_KEY/grants"))
         .await
         .unwrap();
-    assert_eq!(grants, json!({ "grants": [format!("app:{app}")] }));
+    assert_eq!(
+        grants,
+        json!({ "grants": [{ "grantee": format!("app:{app}"), "label": null }] })
+    );
+
+    // Granted to the account that made and owns it, under the operator's billing label; an
+    // account's grant without one is refused before any signature is asked for.
+    let _ = common::ops_signed_delete(&ops, &format!("ops/secrets/ECHO_KEY/grants/app:{app}"))
+        .await
+        .unwrap();
+    let account = alice.auth().me().await.map(wire).unwrap()["accountId"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let grant_account = format!("ops/secrets/ECHO_KEY/grants/account:{account}");
+    let e = ops
+        .transport()
+        .json(Request::new(Method::PUT, grant_account.clone()).json(json!({})))
+        .await
+        .unwrap_err();
+    assert_eq!(e.code(), Some("REJECTED"), "{e}");
+    let labelled = put(&grant_account, json!({ "label": "ws_1" })).await;
+    assert_eq!(
+        labelled["grants"],
+        json!([{ "grantee": format!("account:{account}"), "label": "ws_1" }]),
+        "{labelled}"
+    );
+    assert_eq!(
+        echoed_secret(&alice, app, &mut round).await,
+        json!([OPERATORS.len()])
+    );
 
     // Scoped to another host than the binding's: not the run's, so the node's goes.
     let _ = put("ops/secrets/ECHO_KEY", scoped(&["other.example.com"])).await;

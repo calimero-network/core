@@ -2510,6 +2510,7 @@ const SIGNER: &str = calimero_bundle::DEV_SIGNER_ID;
 /// Ids shaped as the cluster mints them, which a grant names.
 const APP: &str = "AAAAAAAAAAAAAAAAAAAAAA";
 const ORG: &str = "BBBBBBBBBBBBBBBBBBBBBB";
+const ACCOUNT: &str = "CCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCC";
 
 /// The operator's secret `name` of `value` for package `p`, signer [`SIGNER`], host
 /// `api.example.com`, as the change to `version`.
@@ -2538,9 +2539,20 @@ fn proven(cmd: impl Fn(Value) -> SystemCmd) -> SystemCmd {
 }
 
 fn grant_cmd(name: &str, grantee: crate::system::Grantee, version: u64, proof: Value) -> SystemCmd {
+    labelled_grant(name, grantee, None, version, proof)
+}
+
+fn labelled_grant(
+    name: &str,
+    grantee: crate::system::Grantee,
+    label: Option<&str>,
+    version: u64,
+    proof: Value,
+) -> SystemCmd {
     SystemCmd::GrantOperatorSecret {
         name: name.into(),
         grantee,
+        label: label.map(str::to_owned),
         version,
         proof,
     }
@@ -2574,22 +2586,30 @@ fn the_operator_signs_each_change_of_its_secrets_as_written_here() {
     let set = signed("cluster", "__set_operator_secret", &set);
     let _ok = m.run(set_operator("API_KEY", "real", 1, set)).unwrap();
     let grantee = || Grantee::App(APP.into());
-    let args = json!({ "name": "API_KEY", "grantee": format!("app:{APP}"), "version": 2 });
+    let args = json!({ "name": "API_KEY", "grantee": format!("app:{APP}"), "label": null,
+        "version": 2 });
     let grant = signed("cluster", "__grant_operator_secret", &args);
     let _ok = m.run(grant_cmd("API_KEY", grantee(), 2, grant)).unwrap();
     let args = json!({ "name": "API_KEY", "grantee": format!("app:{APP}"), "version": 3 });
     let revoke = signed("cluster", "__revoke_operator_secret", &args);
     let _ok = m.run(revoke_cmd("API_KEY", grantee(), 3, revoke)).unwrap();
-    let args = json!({ "name": "API_KEY", "version": 4 });
+    let account = Grantee::Account(ACCOUNT.into());
+    let args = json!({ "name": "API_KEY", "grantee": format!("account:{ACCOUNT}"),
+        "label": "ws_1", "version": 4 });
+    let grant = signed("cluster", "__grant_operator_secret", &args);
+    let _ok = m
+        .run(labelled_grant("API_KEY", account, Some("ws_1"), 4, grant))
+        .unwrap();
+    let args = json!({ "name": "API_KEY", "version": 5 });
     let clear = signed("cluster", "__clear_operator_secret", &args);
     let _ok = m
         .run(SystemCmd::ClearOperatorSecret {
             name: "API_KEY".into(),
-            version: 4,
+            version: 5,
             proof: clear,
         })
         .unwrap();
-    assert_eq!(*m.state.operator_secrets_version, 4);
+    assert_eq!(*m.state.operator_secrets_version, 5);
 }
 
 /// Setting, granting, revoking or clearing an operator secret carries the operator's
@@ -2764,7 +2784,10 @@ fn operator_grants_are_bounded_and_idempotent() {
     let out = m
         .run_unproven(grant_cmd("API_KEY", app(), 2, Value::Null))
         .unwrap();
-    assert_eq!(out["grants"], json!([format!("app:{APP}")]));
+    assert_eq!(
+        out["grants"],
+        json!([{ "grantee": format!("app:{APP}"), "label": null }])
+    );
     assert_eq!(*m.state.operator_secrets_version, 2);
     let again = m
         .run_unproven(grant_cmd("API_KEY", app(), 3, Value::Null))
@@ -2824,7 +2847,10 @@ fn operator_secrets_are_bounded_and_keep_their_grants() {
         *packages = names(&["q"]);
     }
     let out = m.run_unproven(again).unwrap();
-    assert_eq!(out["grants"], json!(["app:i1", "org:org"]));
+    assert_eq!(
+        out["grants"],
+        json!([{ "grantee": "app:i1", "label": null }, { "grantee": "org:org", "label": null }])
+    );
     let held = &m.state.operator_secrets["API_KEY"];
     assert_eq!(
         (held.value.0.as_str(), &held.packages),
@@ -2922,7 +2948,8 @@ fn state_from_before_operator_secrets_reads_with_none_and_writes_as_before() {
 
 /// Deleting, handing on or moving an instance drops its own grant of an operator secret,
 /// so an instance that takes its id later inherits nothing, and a grant signed before the
-/// drop is stale; an organization's grant stays, but reaches a moved instance no more.
+/// drop is stale; an organization's grant stays, but reaches a moved instance no more, while
+/// its owner's account grant still does.
 #[test]
 fn an_instance_deleted_handed_on_or_moved_loses_its_operator_grant() {
     use crate::system::Grantee;
@@ -2993,6 +3020,22 @@ fn an_instance_deleted_handed_on_or_moved_loses_its_operator_grant() {
         "the move's drop moved it"
     );
     assert_eq!(reaches(&m), 0, "its old organization's grant");
+
+    let (mut m, _alice, _bob) = moving();
+    let _prev = m
+        .state
+        .orgs
+        .get_mut("new")
+        .unwrap()
+        .members
+        .insert("bob".into(), OrgRole::Member);
+    m.state.apps.get_mut("oa").unwrap().created_by = Some("bob".into());
+    grant_operator(&mut m, &[Grantee::Account("bob".into())]);
+    let _ok = m
+        .run_unproven(move_app("oa", "new", "alice", false, Value::Null))
+        .unwrap();
+    assert_eq!(reaches(&m), 1, "its maker's account grant follows it");
+    assert_eq!(*m.state.operator_secrets_version, 0);
 }
 
 /// Deleting, handing on or moving an instance that holds no grant moves no version, and with
@@ -3141,4 +3184,160 @@ fn an_operator_secret_reaches_only_the_instances_it_grants() {
         .0
         .is_empty());
     assert_eq!(reach(&m, "i1", "p", SIGNER, &declared), got);
+}
+
+/// A grant's label is the operator's billing tag: 1 to [`crate::system::MAX_GRANT_LABEL_BYTES`]
+/// of `a-z`, `0-9`, `_` and `-`, needed on an account's grant. Granting again under another
+/// label replaces it and moves the version; a revoke drops it; setting the value keeps it.
+#[test]
+fn a_grants_label_is_bounded_replaced_and_dropped_with_its_grant() {
+    use crate::system::{Grantee, MAX_GRANT_LABEL_BYTES};
+    let mut m = deploying(super::Deployments::Open);
+    let _ok = m
+        .run_unproven(set_operator("API_KEY", "v", 1, Value::Null))
+        .unwrap();
+    let account = || Grantee::Account(ACCOUNT.into());
+    let longest = "a".repeat(MAX_GRANT_LABEL_BYTES);
+    let too_long = "a".repeat(MAX_GRANT_LABEL_BYTES + 1);
+    for (grantee, label) in [
+        (account(), None),
+        (account(), Some("")),
+        (account(), Some(too_long.as_str())),
+        (account(), Some("Upper")),
+        (account(), Some("a b")),
+        (Grantee::App(APP.into()), Some("ws.1")),
+        (Grantee::Account("short".into()), Some("ws")),
+    ] {
+        let e = m
+            .run_unproven(labelled_grant(
+                "API_KEY",
+                grantee.clone(),
+                label,
+                2,
+                Value::Null,
+            ))
+            .unwrap_err();
+        assert_eq!(
+            e.kind(),
+            crate::system::RejectionKind::Rejected,
+            "{grantee:?} {label:?}"
+        );
+    }
+    assert_eq!(
+        *m.state.operator_secrets_version, 1,
+        "nothing refused moved it"
+    );
+    let grant = |m: &mut SystemMachine, label: &str, version| {
+        m.run_unproven(labelled_grant(
+            "API_KEY",
+            account(),
+            Some(label),
+            version,
+            Value::Null,
+        ))
+        .unwrap()
+    };
+    let out = grant(&mut m, &longest, 2);
+    assert_eq!(
+        out["grants"],
+        json!([{ "grantee": format!("account:{ACCOUNT}"), "label": longest }])
+    );
+    let _same = grant(&mut m, &longest, 3);
+    assert_eq!(
+        *m.state.operator_secrets_version, 2,
+        "the same label changes nothing"
+    );
+    let out = grant(&mut m, "ws-2_b", 3);
+    assert_eq!(out["grants"][0]["label"], "ws-2_b");
+    assert_eq!(
+        *m.state.operator_secrets_version, 3,
+        "another label replaced it"
+    );
+    let _ok = m
+        .run_unproven(set_operator("API_KEY", "v2", 4, Value::Null))
+        .unwrap();
+    assert_eq!(
+        m.state.operator_secrets["API_KEY"].labels[&account()],
+        "ws-2_b"
+    );
+    let _ok = m
+        .run_unproven(revoke_cmd("API_KEY", account(), 5, Value::Null))
+        .unwrap();
+    let held = &m.state.operator_secrets["API_KEY"];
+    assert!(held.grants.is_empty() && held.labels.is_empty(), "{held:?}");
+}
+
+/// An account's grant reaches the instances that account made, while it owns them, never an
+/// instance another account made in the same organization, nor one handed to it: a hand-over
+/// takes only the giver's consent, so the giver could keep calling it on the account's bill.
+/// An instance made before the cluster version that records its maker is reached by none.
+#[test]
+fn an_account_grant_reaches_what_its_account_made_while_it_owns_it() {
+    use super::cluster_version::Feature;
+    use crate::system::Grantee;
+    use crate::types::caps::{CREATE_APP, MANAGE_APPLICATION};
+    let mut m = deploying(super::Deployments::Open);
+    let _prev = m.state.orgs.insert(
+        "org".into(),
+        org(
+            &[("alice", "owner"), ("bob", "member"), ("carol", "member")],
+            &[("carol", MANAGE_APPLICATION | CREATE_APP)],
+            &[],
+        ),
+    );
+    let _ok = m.run_unproven(install_declaring("alice", "1.0.0")).unwrap();
+    let create = |m: &mut SystemMachine, id: &str, owner: &str| {
+        let mut cmd = instance(id, owner, "b-1.0.0", None);
+        if let SystemCmd::CreateApp { app, .. } = &mut cmd {
+            app.org = "org".into();
+        }
+        let _ok = m.run_unproven(cmd).unwrap();
+    };
+    create(&mut m, "before", "alice");
+    *m.state.cluster_version = Some(Feature::OperatorSecrets.since().to_owned());
+    create(&mut m, "mine", "alice");
+    create(&mut m, "carols", "carol");
+    assert_eq!(m.state.apps["mine"].created_by.as_deref(), Some("alice"));
+    assert_eq!(m.state.apps["before"].created_by, None);
+    grant_operator(&mut m, &[Grantee::Account("alice".into())]);
+    let declared = BTreeMap::from([(
+        "API_KEY".to_owned(),
+        calimero_bundle::BundleSecret::header("api.example.com", &["/"], "x-api-key", None),
+    )]);
+    let reaches = |m: &SystemMachine, app: &str| {
+        m.state
+            .operator_secrets_for(app, ("p", SIGNER), &declared)
+            .count()
+            == 1
+    };
+    assert!(reaches(&m, "mine"));
+    assert!(
+        !reaches(&m, "carols"),
+        "another account's, in the same organization"
+    );
+    assert!(!reaches(&m, "before"), "made before its maker was recorded");
+
+    let transfer = |m: &mut SystemMachine, app: &str, from: &str, to: &str| {
+        let _ok = m
+            .run_unproven(SystemCmd::TransferApp {
+                app_id: app.into(),
+                to: to.into(),
+                actor: from.into(),
+                consent: Value::Null,
+                owner_in_org: true,
+                owner_in_team: true,
+                org: None,
+            })
+            .unwrap();
+    };
+    transfer(&mut m, "carols", "carol", "alice");
+    assert_eq!(m.state.apps["carols"].owner, "alice");
+    assert!(!reaches(&m, "carols"), "handed to it without its consent");
+    transfer(&mut m, "mine", "alice", "bob");
+    assert!(!reaches(&m, "mine"), "handed on: at once");
+    assert_eq!(
+        m.state.operator_secrets["API_KEY"].grants,
+        [Grantee::Account("alice".into())].into_iter().collect(),
+        "an account's grant is no instance's, so a hand-over keeps it"
+    );
 }

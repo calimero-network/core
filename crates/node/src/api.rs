@@ -148,8 +148,8 @@ use {
     },
     files::{BeginUpload, BlobGrant, BlobUploadQuery},
     ops::{
-        BackupQuery, NodeBody, OperatorSecretBody, OperatorSecretChange, PoolsBody, PricesBody,
-        ReplicaBody,
+        BackupQuery, NodeBody, OperatorGrantBody, OperatorSecretBody, OperatorSecretChange,
+        PoolsBody, PricesBody, ReplicaBody,
     },
     orgs::{
         AllAppsBody, MemberBody, MembersQuery, OrgBody, OrgQuery, OrgSettingsBody, RenameOrgBody,

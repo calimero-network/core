@@ -118,7 +118,28 @@ pub struct OperatorSecretView {
     pub packages: BTreeSet<String>,
     pub signers: BTreeSet<String>,
     pub hosts: BTreeSet<String>,
-    pub grants: BTreeSet<String>,
+    pub grants: Vec<OperatorGrantView>,
+}
+
+/// One grant of an operator secret: whom it names and the operator's billing tag of it.
+#[derive(Debug, Serialize, Deserialize)]
+pub struct OperatorGrantView {
+    pub grantee: String,
+    pub label: Option<String>,
+}
+
+impl OperatorGrantView {
+    /// Every grant `s` holds, by grantee.
+    #[must_use]
+    pub fn all(s: &OperatorSecret) -> Vec<Self> {
+        s.grants
+            .iter()
+            .map(|g| Self {
+                grantee: g.clone().into(),
+                label: s.labels.get(g).cloned(),
+            })
+            .collect()
+    }
 }
 
 impl OperatorSecretView {
@@ -131,7 +152,7 @@ impl OperatorSecretView {
             packages: s.packages.clone(),
             signers: s.signers.clone(),
             hosts: s.hosts.clone(),
-            grants: s.grants.iter().cloned().map(String::from).collect(),
+            grants: OperatorGrantView::all(s),
         }
     }
 }
@@ -168,11 +189,12 @@ pub fn operator_secret_statement(cmd: &SystemCmd) -> Option<(&'static str, Value
         SystemCmd::GrantOperatorSecret {
             name,
             grantee,
+            label,
             version,
             ..
         } => (
             "__grant_operator_secret",
-            json!({ "name": name, "grantee": grantee, "version": version }),
+            json!({ "name": name, "grantee": grantee, "label": label, "version": version }),
         ),
         SystemCmd::RevokeOperatorSecret {
             name,
@@ -219,6 +241,28 @@ pub fn check_operator_secret(
         return Err(bad_operator_scope());
     }
     Ok(())
+}
+
+/// A grant as apply takes it, judged by the API first too: a grantee shaped as the cluster
+/// mints ids, and a label of 1 to [`MAX_GRANT_LABEL_BYTES`] of `a-z`, `0-9`, `_` and `-`, which
+/// an `account:` grant needs.
+///
+/// # Errors
+/// The refusal of the first that does not hold.
+pub fn check_operator_grant(grantee: &Grantee, label: Option<&str>) -> Result<(), Rejection> {
+    if !grantee.is_well_formed() {
+        return Err(BAD_GRANTEE);
+    }
+    let fits = |l: &str| {
+        (1..=MAX_GRANT_LABEL_BYTES).contains(&l.len())
+            && l.bytes()
+                .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_' || b == b'-')
+    };
+    match label {
+        Some(l) if !fits(l) => Err(bad_grant_label()),
+        None if matches!(grantee, Grantee::Account(_)) => Err(bad_grant_label()),
+        _ => Ok(()),
+    }
 }
 
 // This area's refusals. Each is `400 REJECTED`, the kind the bare message it
@@ -314,8 +358,18 @@ const BAD_SECRET_NAME: Rejection = Rejection::new(
 /// A grant of an operator secret to an id this cluster never mints.
 pub const BAD_GRANTEE: Rejection = Rejection::new(
     RejectionKind::Rejected,
-    "a grantee is `app:<id>` or `org:<id>`, an id as the cluster mints them",
+    "a grantee is `app:<id>`, `org:<id>` or `account:<id>`, an id as the cluster mints them",
 );
+/// A grant's label that is malformed, or missing from an account's grant.
+fn bad_grant_label() -> Rejection {
+    Rejection::with(
+        RejectionKind::Rejected,
+        format!(
+            "a grant's label is 1 to {MAX_GRANT_LABEL_BYTES} of a-z, 0-9, _ and -, and an \
+             account's grant has one"
+        ),
+    )
+}
 /// An operator secret whose packages, signers or hosts are none, too many or malformed.
 fn bad_operator_scope() -> Rejection {
     Rejection::with(
@@ -708,11 +762,14 @@ pub(super) fn apply(m: &mut SystemMachine, cmd: SystemCmd) -> Result<Value, Reje
             *state.operator_secrets_version += 1;
             Ok(json!(OperatorSecretCleared { name }))
         }
-        SystemCmd::GrantOperatorSecret { name, grantee, .. } => {
-            change_operator_grant(state, &name, grantee, true)
-        }
+        SystemCmd::GrantOperatorSecret {
+            name,
+            grantee,
+            label,
+            ..
+        } => change_operator_grant(state, &name, grantee, Some(label)),
         SystemCmd::RevokeOperatorSecret { name, grantee, .. } => {
-            change_operator_grant(state, &name, grantee, false)
+            change_operator_grant(state, &name, grantee, None)
         }
         // SAFETY: `SystemCmd::area` sends a command only to the module of
         // its area, and this match has an arm for each command of it.
@@ -1191,7 +1248,7 @@ fn clear_deployment_secret(
 }
 
 /// Set the operator's secret `name`, within [`MAX_OPERATOR_SECRETS`]: a name it holds takes
-/// the new value and scope and keeps its grants. The answer never holds the value.
+/// the new value and scope and keeps its grants and their labels. The answer never holds the value.
 fn set_operator_secret(
     state: &mut SystemState,
     (name, value): (String, crate::component::SecretValue),
@@ -1200,10 +1257,10 @@ fn set_operator_secret(
 ) -> Result<Value, Rejection> {
     check_operator_secret(&name, &value, &packages, &signers, &hosts)?;
     state.operator_secret_room(&name)?;
-    let grants = state
+    let (grants, labels) = state
         .operator_secrets
         .get(&name)
-        .map(|s| s.grants.clone())
+        .map(|s| (s.grants.clone(), s.labels.clone()))
         .unwrap_or_default();
     let secret = OperatorSecret {
         fingerprint: value.fingerprint(),
@@ -1213,6 +1270,7 @@ fn set_operator_secret(
         signers,
         hosts,
         grants,
+        labels,
     };
     let out = json!(OperatorSecretView::of(&name, &secret));
     let _prev = state.operator_secrets.insert(name, secret);
@@ -1220,26 +1278,28 @@ fn set_operator_secret(
     Ok(out)
 }
 
-/// Grant the operator's secret `name` to `grantee`, within [`MAX_OPERATOR_SECRET_GRANTS`], or
-/// revoke its grant. A grant already as asked changes nothing, the version included.
+/// Grant the operator's secret `name` to `grantee` under a label (`Some`), within
+/// [`MAX_OPERATOR_SECRET_GRANTS`], or revoke its grant (`None`). A grant already as asked
+/// changes nothing, the version included.
 fn change_operator_grant(
     state: &mut SystemState,
     name: &str,
     grantee: Grantee,
-    grant: bool,
+    grant: Option<Option<String>>,
 ) -> Result<Value, Rejection> {
-    if !grantee.is_well_formed() {
-        return Err(BAD_GRANTEE);
+    match &grant {
+        Some(label) => check_operator_grant(&grantee, label.as_deref())?,
+        None if !grantee.is_well_formed() => return Err(BAD_GRANTEE),
+        None => {}
     }
-    state.operator_grant_room(name, &grantee, grant)?;
+    state.operator_grant_room(name, &grantee, grant.is_some())?;
     let secret = state
         .operator_secrets
         .get_mut(name)
         .ok_or(NO_OPERATOR_SECRET)?;
-    let changed = if grant {
-        secret.grants.insert(grantee)
-    } else {
-        secret.grants.remove(&grantee)
+    let changed = match grant {
+        Some(label) => secret.grant(grantee, label),
+        None => secret.revoke(&grantee),
     };
     let out = json!(OperatorSecretView::of(name, secret));
     if changed {
