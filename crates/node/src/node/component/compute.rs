@@ -29,7 +29,7 @@ use crate::app::{AppMachine, Status};
 use crate::component::blobs::{taint_of, Blobs};
 use crate::component::{
     Applied, Attempt, AttemptEntry, ComponentCmd, FailedReason, FileMark, FinalEntry, FinalOutcome,
-    Outcome, RunCaps, RunOrigins, RunRecord, RunState, Units, DEADLINE_GRACE, MAX_ATTEMPTS,
+    Outcome, RunCaps, RunOrigins, RunRecord, RunState, DEADLINE_GRACE, MAX_ATTEMPTS,
 };
 use crate::error::ApiError;
 use crate::job_wire::{assignment_digest, FailReason, Report, ReportStatus, ReportUsage};
@@ -465,6 +465,30 @@ enum Landed {
     TooLarge,
     /// The outputs would name more origins than a file may.
     Origins,
+}
+
+/// What a lost attempt leads to.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum AfterLost {
+    Cancel,
+    Retry,
+    Timeout,
+    Lost,
+}
+
+/// What follows a lost attempt of `rec`: its cancel, another attempt while attempts are left and
+/// its group's budget holds one, else the end. Apply takes `lost` only once every attempt is
+/// used, so a retry the budget cannot hold ends as a timeout.
+fn after_lost(rec: &RunRecord, affordable: bool) -> AfterLost {
+    if rec.cancel_requested {
+        AfterLost::Cancel
+    } else if rec.attempts.len() >= usize::try_from(MAX_ATTEMPTS).unwrap_or(usize::MAX) {
+        AfterLost::Lost
+    } else if affordable {
+        AfterLost::Retry
+    } else {
+        AfterLost::Timeout
+    }
 }
 
 /// What ends a run: how, and what the job node reported.
@@ -1186,10 +1210,13 @@ impl Drive<'_> {
         let proposed = self
             .g
             .propose_led(|m, _, _| {
+                // A retry is judged on the state it is proposed on, so apply never refuses it for
+                // budget after its job was handed out.
                 let next = m.run_record(run).is_some_and(|r| {
                     r.state.is_active()
                         && !r.cancel_requested
                         && r.attempts.len() + 1 == attempt as usize
+                        && (attempt == 1 || m.affords_attempt(&r))
                 });
                 if !next {
                     return Proposal::Reply(Vec::new());
@@ -1328,34 +1355,18 @@ impl Drive<'_> {
             return;
         }
         self.node.forget_job(attempt.node);
-        if self.rec.cancel_requested {
-            self.end_cancelled(watch).await;
-        } else if self.rec.attempts.len() < usize::try_from(MAX_ATTEMPTS).unwrap_or(usize::MAX) {
-            if self.retry_affordable() {
+        let affordable = self.g.read_local(|m, _| m.affords_attempt(self.rec));
+        match after_lost(self.rec, affordable) {
+            AfterLost::Cancel => self.end_cancelled(watch).await,
+            AfterLost::Retry => {
                 let _placed = self.assign(&[attempt.node], watch).await;
-            } else {
-                // Apply takes `lost` only once every attempt is used, so this ends as a timeout.
-                self.end_timeout(watch).await;
             }
-        } else {
-            let plan = FinalPlan::failed(self.rec, FailedReason::Lost);
-            self.end(&plan, watch).await;
+            AfterLost::Timeout => self.end_timeout(watch).await,
+            AfterLost::Lost => {
+                let plan = FinalPlan::failed(self.rec, FailedReason::Lost);
+                self.end(&plan, watch).await;
+            }
         }
-    }
-
-    /// Whether the budgets the run is granted from, its pipeline run's and its group's, have
-    /// what another attempt would hold. A retry one could not hold ends the run `timeout`.
-    fn retry_affordable(&self) -> bool {
-        let grant = Units::of(self.rec.caps);
-        let pipeline = self.rec.pipeline.as_ref().and_then(|link| {
-            (self.g.read_local(|m, _| m.pipeline_run(&link.run))).and_then(|p| p.usage_left())
-        });
-        let group = self.rec.group.as_ref().and_then(|link| {
-            (self.g.read_local(|m, _| m.run_group(&link.group))).map(|g| g.budget.left())
-        });
-        let group_grant = crate::component::budget::Units::of(self.rec.caps);
-        pipeline.is_none_or(|left| left.covers(grant))
-            && group.is_none_or(|left| left.covers(group_grant))
     }
 
     /// Whether the app clock, less this leader's outages, is past the attempt's wall cap and
@@ -1765,6 +1776,18 @@ impl Drive<'_> {
                 // Noted before it is proposed: a final of this term is this node's alone.
                 node.compute
                     .ledger(app_id, &rec.run, |l| l.final_built(id_term));
+                let mut ended = current.clone();
+                ended.final_ = Some(crate::component::Final {
+                    attempt: plan.attempt,
+                    outcome: plan.outcome,
+                    outputs: Vec::new(),
+                    usage: plan.usage,
+                    ts_ms,
+                    id_term,
+                    id_seq,
+                    message: String::new(),
+                    reported: plan.report.is_some(),
+                });
                 Staged::Run((
                     LoggedRun {
                         state: (
@@ -1776,7 +1799,7 @@ impl Drive<'_> {
                         ts_ms,
                         id_term,
                         id_seq,
-                        runs: m.runs_provider(Some(&current)),
+                        runs: m.runs_provider(Some(&ended)),
                         compute_component: m.state.component.head.compute_bundle.is_some(),
                         secrets: m.instance_secrets(),
                         egress_epoch: m.state.component.blobs.egress_epoch(),
@@ -1856,6 +1879,27 @@ mod tests {
             outputs: Vec::new(),
             usage: ReportUsage::default(),
         }
+    }
+
+    #[test]
+    fn a_lost_attempt_is_retried_only_while_attempts_and_the_group_budget_last() {
+        let mut rec = ended((1, 1));
+        rec.final_ = None;
+        let attempt = |n| crate::component::Attempt {
+            attempt: n,
+            node: 1,
+            job_key: String::new(),
+            assignment_digest: String::new(),
+            ts_ms: 0,
+            job_attestation: None,
+        };
+        rec.attempts = vec![attempt(1)];
+        assert_eq!(after_lost(&rec, true), AfterLost::Retry);
+        assert_eq!(after_lost(&rec, false), AfterLost::Timeout);
+        rec.attempts = (1..=MAX_ATTEMPTS).map(attempt).collect();
+        assert_eq!(after_lost(&rec, true), AfterLost::Lost);
+        rec.cancel_requested = true;
+        assert_eq!(after_lost(&rec, true), AfterLost::Cancel);
     }
 
     #[test]

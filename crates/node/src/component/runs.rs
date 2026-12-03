@@ -455,8 +455,8 @@ struct NodeRuns {
     tables: AppTables,
     ids: Vec<String>,
     open_groups: Vec<String>,
-    /// The group of the run whose result method this is.
-    ending_group: Option<String>,
+    /// The run whose result method this is, as its final will leave it.
+    ending: Option<RunRecord>,
 }
 
 impl host::Runs for NodeRuns {
@@ -496,9 +496,17 @@ impl host::Runs for NodeRuns {
     }
 
     fn group(&self, id: &str) -> Result<Option<host::GroupInfo>, String> {
-        let Some(group) = self.tables.run_groups().get(id) else {
+        let Some(mut group) = self.tables.run_groups().get(id) else {
             return Ok(None);
         };
+        // The final settles the ending run after its result method, which must not see it held.
+        if let Some(ending) = self
+            .ending
+            .as_ref()
+            .filter(|r| r.group.as_ref().is_some_and(|g| g.group == id))
+        {
+            group.budget.settle(ending);
+        }
         Ok(Some(host::GroupInfo {
             principal: group.principal.to_host(),
             via: group.via,
@@ -506,16 +514,20 @@ impl host::Runs for NodeRuns {
             next: group.next,
             left: {
                 let left = group.budget.left();
-                Some(host::Units {
+                host::Units {
                     fuel: left.fuel,
                     wall_ms: left.wall_ms,
-                })
+                }
             },
         }))
     }
 
     fn ending_group(&self) -> Option<String> {
-        self.ending_group.clone()
+        self.ending
+            .as_ref()?
+            .group
+            .as_ref()
+            .map(|g| g.group.clone())
     }
 }
 
@@ -584,18 +596,17 @@ impl AppMachine {
             .collect()
     }
 
-    /// What a host core running on this state asks about the app's runs; `ending` is a run
-    /// whose result method this is: it is left out, so its slot is free for what the method starts.
+    /// What a host core running on this state asks about the app's runs; `ending` is the run,
+    /// with its final, whose result method this is: left out, so its slot and grant are free.
     #[must_use]
     pub fn runs_provider(&self, ending: Option<&RunRecord>) -> Arc<dyn host::Runs> {
-        let ending = ending.map(|r| r.run.as_str());
         match self.state.kv.group() {
             Some(_) => Arc::new(NodeRuns {
                 tables: self.state.component.tables.clone(),
                 ids: self
                     .active_runs()
                     .into_iter()
-                    .filter(|id| Some(id.as_str()) != ending)
+                    .filter(|id| Some(id.as_str()) != ending.map(|r| r.run.as_str()))
                     .collect(),
                 open_groups: self
                     .state
@@ -605,10 +616,7 @@ impl AppMachine {
                     .iter()
                     .cloned()
                     .collect(),
-                ending_group: ending
-                    .and_then(|run| self.run_record(run))
-                    .and_then(|r| r.group)
-                    .map(|g| g.group),
+                ending: ending.cloned(),
             }),
             None => Arc::new(host::NoRuns),
         }

@@ -611,7 +611,11 @@ fn a_new_label_past_the_groups_label_limit_starts_nothing_at_apply() {
     let next = w.r.machine.run_group("g").unwrap().next;
     assert_eq!(next.len(), host::MAX_GROUP_LABELS);
     let last = format!("l{}", host::MAX_GROUP_LABELS);
-    assert!(!next.contains_key(&last) && item(&w, &format!("g.{last}.0")).is_none());
+    assert!(!next.contains_key(&last));
+    assert_eq!(
+        item(&w, &format!("g.{last}.0")).unwrap().dropped.as_deref(),
+        Some(host::TOO_MANY_LABELS)
+    );
 }
 
 /// A start of `group`'s `label` at `index` from a call by `person()` through `via`.
@@ -756,7 +760,8 @@ fn a_result_method_sees_its_own_run_settled_in_the_group_budget() {
     starts_by(&mut w, person(), vec![start_in("g", "a", 0)]);
     let k = job_key(1);
     let _a = w.assign("g.a.0", &k);
-    let done = w.done("g.a.0", &k);
+    let mut done = w.done("g.a.0", &k);
+    done.usage.fuel = 1;
     let mut ended = w.record("g.a.0");
     ended.final_ = Some(crate::component::Final {
         attempt: done.attempt,
@@ -782,9 +787,22 @@ fn a_result_method_sees_its_own_run_settled_in_the_group_budget() {
     assert!(left.fuel > 0, "{left:?}");
     assert_eq!(
         seen.left,
-        Some(host::Units {
+        host::Units {
             fuel: left.fuel,
             wall_ms: left.wall_ms
-        })
+        }
     );
+}
+
+#[test]
+fn another_attempt_is_affordable_only_while_the_group_budget_holds_its_grant() {
+    for (fuel, affords) in [(5, false), (10, true)] {
+        let mut w = world_with_group(fuel);
+        starts_by(&mut w, person(), vec![start_in("g", "a", 0)]);
+        let rec = w.record("g.a.0");
+        assert_eq!(w.r.machine.affords_attempt(&rec), affords, "{fuel}");
+    }
+    let mut w = World::new();
+    w.start("plain");
+    assert!(w.r.machine.affords_attempt(&w.record("plain")));
 }

@@ -1,13 +1,15 @@
-//! Run groups from a logged write: `rungroups.create`, recorded on the outcome and applied with
-//! the entry, where the node records the caller as the group's creator.
+//! Run groups from a logged write: `rungroups.create` and `runs.start-in`, recorded on the
+//! outcome and judged again at apply, where the node records the caller as the group's creator.
+
+use std::collections::BTreeSet;
 
 use super::HostCore;
 use crate::groups::{
     label_fits, GroupChange, GroupInfo, GroupLink, GroupPolicy, Limits, BAD_LABEL, BAD_MAX_USAGE,
     BUDGET_EXHAUSTED, GROUP_CREATOR_UNKNOWN, GROUP_RECORDS_UNREADABLE, GROUP_RUN_NO_ROOM,
-    GROUP_RUN_TOO_MANY_STARTS, INDEX_TAKEN, MAX_GROUP_LABELS, MAX_OPEN_GROUPS,
+    GROUP_RUN_TOO_MANY_STARTS, INDEX_TAKEN, MAX_GROUP_LABELS, MAX_GROUP_RUNS, MAX_OPEN_GROUPS,
     MAX_OPEN_GROUPS_PER_CREATOR, MAX_USAGE_REQUIRED, NOT_IN_RESULT_METHOD, NO_SUCH_GROUP,
-    ONE_GROUP_PER_CALL, TOO_MANY_GROUPS, TOO_MANY_LABELS,
+    ONE_GROUP_PER_CALL, TOO_MANY_GROUPS, TOO_MANY_GROUP_RUNS, TOO_MANY_LABELS,
 };
 use crate::runs::{StartedRun, RUN_TOO_MANY_STARTS};
 use crate::types::{Caller, HostDenied, InvocationKind};
@@ -85,24 +87,10 @@ impl HostCore {
         let Some(group) = group else {
             return Ok(Err(NO_SUCH_GROUP.to_owned()));
         };
-        let started_here = |s: &&StartedRun| {
-            s.group
-                .as_ref()
-                .is_some_and(|l| l.group == link.group && l.label == link.label)
-        };
-        let here = self.starts.iter().filter(started_here).count();
-        let before = group.next.get(&link.label).copied();
-        if before.is_none() && here == 0 && group.next.len() >= MAX_GROUP_LABELS {
-            return Ok(Err(TOO_MANY_LABELS.to_owned()));
+        if let Some(refused) = self.not_next_in(&link, &group) {
+            return Ok(Err(refused.to_owned()));
         }
-        let next = u64::from(before.unwrap_or(0)) + u64::try_from(here).unwrap_or(u64::MAX);
-        if u64::from(link.index) != next {
-            return Ok(Err(INDEX_TAKEN.to_owned()));
-        }
-        if group
-            .left
-            .is_some_and(|left| left.fuel == 0 || left.wall_ms < 1000)
-        {
+        if group.left.fuel == 0 || group.left.wall_ms < 1000 {
             return Ok(Err(BUDGET_EXHAUSTED.to_owned()));
         }
         match self.start_room()? {
@@ -127,15 +115,45 @@ impl HostCore {
         Ok(Ok(run))
     }
 
-    /// Whether this invocation may act on group `id`: its creator's own call, the result method
-    /// of one of its runs, or a timer of the app.
+    /// Whether this invocation may act on group `id`: its creator's own call or xcall delivery,
+    /// the result method of one of its runs, or a timer of the app. `init` and a migration never.
     fn may_act_on(&self, id: &str, group: &GroupInfo) -> bool {
         match self.inv.kind {
             InvocationKind::Timer => true,
             InvocationKind::Call if self.inv.caller == Caller::System => {
                 self.runs.ending_group().as_deref() == Some(id)
             }
-            _ => self.inv.caller == group.principal && self.via == group.via,
+            InvocationKind::Call | InvocationKind::XcallDeliver => {
+                self.inv.caller == group.principal && self.via == group.via
+            }
+            _ => false,
         }
+    }
+
+    /// Why `link` is not its group's next start, counting this run's own starts: a new label past
+    /// the label limit, the group past its run limit, or not its label's next index.
+    fn not_next_in(&self, link: &GroupLink, group: &GroupInfo) -> Option<&'static str> {
+        let here: Vec<&GroupLink> = (self.starts.iter())
+            .filter_map(|s| s.group.as_ref())
+            .filter(|l| l.group == link.group)
+            .collect();
+        let new_labels: BTreeSet<&str> = (here.iter())
+            .map(|l| l.label.as_str())
+            .filter(|l| !group.next.contains_key(*l))
+            .collect();
+        let known =
+            group.next.contains_key(&link.label) || new_labels.contains(link.label.as_str());
+        if !known && group.next.len() + new_labels.len() >= MAX_GROUP_LABELS {
+            return Some(TOO_MANY_LABELS);
+        }
+        let count = |n: usize| u64::try_from(n).unwrap_or(u64::MAX);
+        let started = (group.next.values().map(|n| u64::from(*n)))
+            .fold(count(here.len()), u64::saturating_add);
+        if started >= MAX_GROUP_RUNS {
+            return Some(TOO_MANY_GROUP_RUNS);
+        }
+        let mine = here.iter().filter(|l| l.label == link.label).count();
+        let next = u64::from(group.next.get(&link.label).copied().unwrap_or(0)) + count(mine);
+        (u64::from(link.index) != next).then_some(INDEX_TAKEN)
     }
 }

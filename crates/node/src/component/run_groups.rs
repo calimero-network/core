@@ -46,6 +46,26 @@ pub struct RunGroup {
     pub next: BTreeMap<String, u32>,
 }
 
+impl RunGroup {
+    /// Runs started in it, dropped ones included.
+    #[must_use]
+    pub fn started(&self) -> u64 {
+        self.next.values().map(|n| u64::from(*n)).sum()
+    }
+
+    /// The limit one more start under `label` would pass: a new label past the label limit, or
+    /// the group past its run limit.
+    fn past_limit(&self, label: &str) -> Option<&'static str> {
+        if !self.next.contains_key(label) && self.next.len() >= host::MAX_GROUP_LABELS {
+            Some(host::TOO_MANY_LABELS)
+        } else if self.started() >= host::MAX_GROUP_RUNS {
+            Some(host::TOO_MANY_GROUP_RUNS)
+        } else {
+            None
+        }
+    }
+}
+
 /// The group, label and index a run was started under.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -256,27 +276,29 @@ impl AppMachine {
             return;
         };
         let next = group.next.get(&link.label).copied();
-        let fits = group.state == GroupState::Open
+        let ours = group.state == GroupState::Open
             && acting.may_act_on(&group)
             && host::label_fits(&link.label)
             && start.run == run_id(link)
-            && link.index == next.unwrap_or(0)
-            && (next.is_some() || group.next.len() < host::MAX_GROUP_LABELS);
-        if !fits {
+            && link.index == next.unwrap_or(0);
+        if !ours {
             return;
         }
-        let _prev = group
-            .next
-            .insert(link.label.clone(), link.index.saturating_add(1));
-        let dropped = match group.budget.grant(start.caps) {
-            None => Some(host::BUDGET_EXHAUSTED),
-            Some(caps) => {
-                let pin = (caps, group.compute_bundle.clone());
-                if self.start_run(tx, ts_ms, acting.caller, start, pin) {
-                    group.budget.hold(caps);
-                    None
-                } else {
-                    Some(NOT_QUEUED)
+        // A start past a limit takes no index: neither limit loosens, so its id never runs.
+        let dropped = if let Some(code) = group.past_limit(&link.label) {
+            Some(code)
+        } else {
+            let _prev = group.next.insert(link.label.clone(), link.index + 1);
+            match group.budget.grant(start.caps) {
+                None => Some(host::BUDGET_EXHAUSTED),
+                Some(caps) => {
+                    let pin = (caps, group.compute_bundle.clone());
+                    if self.start_run(tx, ts_ms, acting.caller, start, pin) {
+                        group.budget.hold(caps);
+                        None
+                    } else {
+                        Some(NOT_QUEUED)
+                    }
                 }
             }
         };
@@ -288,6 +310,20 @@ impl AppMachine {
         let tables = &self.state.component.tables;
         let _new = tables.group_items().insert(start.run.clone(), item);
         let _new = tables.run_groups().insert(group.id.clone(), group);
+    }
+
+    /// Whether another attempt of `record` fits what its pipeline run's and its group's budgets
+    /// have left; a run in neither always does.
+    #[must_use]
+    pub fn affords_attempt(&self, record: &RunRecord) -> bool {
+        let pipeline = (record.pipeline.as_ref())
+            .and_then(|link| self.pipeline_run(&link.run))
+            .and_then(|p| p.usage_left());
+        let group = (record.group.as_ref())
+            .and_then(|link| self.run_group(&link.group))
+            .map(|g| g.budget.left());
+        pipeline.is_none_or(|left| left.covers(super::pipelines::Units::of(record.caps)))
+            && group.is_none_or(|left| left.covers(Units::of(record.caps)))
     }
 
     /// Another attempt of `record` holds one more grant of its group's budget; false when the

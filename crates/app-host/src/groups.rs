@@ -72,8 +72,8 @@ pub struct GroupInfo {
     pub principal: Caller,
     pub via: Option<String>,
     pub open: bool,
-    /// None for a group without a budget.
-    pub left: Option<Units>,
+    /// What its budget has left to grant.
+    pub left: Units,
     /// Each label's next index: how many runs were started under it.
     pub next: BTreeMap<String, u32>,
 }
