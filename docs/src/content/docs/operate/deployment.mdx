@@ -198,7 +198,8 @@ node on 1.0.0-rc.20 or later, else `409 FEATURE_NOT_ACTIVE`):
 ```bash
 # on a machine that is not a node; keep operator-backup.key offline
 meroctl ops recovery-keygen --out operator-backup.key
-# prints { "publicKey": "<64 hex>", "secretKeyFile": "operator-backup.key" }
+# prints { "publicKey": "<2432 hex>", "secretKeyFile": "operator-backup.key" }
+# (an X-Wing key, which needs every node on 1.0.0-rc.41; `--x25519` for 64 hex below it)
 meroctl --ops-token "$OPS_TOKEN" --operator-key-file operator.key \
   ops backup-key --public-key <publicKey>
 meroctl --ops-token "$OPS_TOKEN" ops backup-key     # check: { holder, key, apps }

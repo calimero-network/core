@@ -62,7 +62,7 @@ mode then opens a classic session (asked again once the transport key
 changes), `Require` refuses, `Off` never asks. SDK clients (mero-js,
 mero-kotlin, mero-swift) default to `Prefer`.
 
-## 2. Recovery disk (`.rbak` format 2)
+## 2. Recovery disk (`.rbak` format 2; done: `calimero_client::recovery`, mero-js, mero-py)
 
 - A holder's backup key may be an **X-Wing public key** (1216 bytes, 2432 hex)
   as well as an X25519 one (32 bytes, 64 hex). Setting an X-Wing key is a
@@ -76,6 +76,16 @@ mero-kotlin, mero-swift) default to `Prefer`.
   `enc` is the 1120-byte X-Wing ciphertext. Header fields are format 1's plus
   `kem: "x-wing"`. A file sealed to an X25519 key stays format 1.
 - Readers open format 1 and 2.
+- `kem_id` 0x647a is X-Wing's in the draft's "Use in HPKE" section and IANA's
+  HPKE KEM registry; HPKE takes X-Wing's own 32-byte secret as the KEM's
+  shared secret (no DHKEM extract-and-expand). The `hpke` crate (0.13) has no
+  X-Wing KEM, so core runs the RFC 9180 base-mode key schedule itself
+  (`crates/client/src/recovery/hpke_base.rs`, tested on RFC 9180's DHKEM(X25519)
+  vectors). RustCrypto `x-wing` 0.1.1 implements draft 06 and
+  `@noble/post-quantum` 0.7.1 (`ml_kem768_x25519`) draft 10; both pass the
+  draft-06 vectors (`crates/client/tests/fixtures/x-wing-draft-06.json`), and
+  mero-py's decapsulation is written over `cryptography` (47+) ML-KEM-768.
+  The interop vector is `crates/client/tests/fixtures/recovery-v2.json`.
 
 ## 3. KMS key release (`sealed-key/v3`)
 
