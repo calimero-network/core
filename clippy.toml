@@ -4,3 +4,15 @@
 # A test may unwrap: its panic is its report (CODING_STANDARDS.md, "Errors and
 # panics"; the lint is in the root Cargo.toml's [workspace.lints]).
 allow-unwrap-in-tests = true
+
+# reqwest's own TLS runs on ring, which has no ML-KEM: a client it builds
+# agrees its keys over X25519 alone. Every client starts at
+# `calimero_utils_tls::http_client` (crates/utils/AGENTS.md), which offers the
+# hybrid X25519MLKEM768 first. An integration test or bench that only speaks
+# plain HTTP to loopback allows the lint at its crate root.
+disallowed-methods = [
+    { path = "reqwest::Client::new", reason = "build clients with calimero_utils_tls::http_client, for post-quantum TLS" },
+    { path = "reqwest::Client::builder", reason = "build clients with calimero_utils_tls::http_client, for post-quantum TLS" },
+    { path = "reqwest::ClientBuilder::new", reason = "build clients with calimero_utils_tls::http_client, for post-quantum TLS" },
+    { path = "reqwest::get", reason = "build clients with calimero_utils_tls::http_client, for post-quantum TLS" },
+]

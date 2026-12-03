@@ -655,6 +655,7 @@ version = "0.0.0"
 dependencies = [
  "async-trait",
  "calimero-primitives",
+ "calimero-utils-tls",
  "eyre",
  "reqwest 0.12.28",
  "serde",
@@ -776,6 +777,7 @@ dependencies = [
  "calimero-sealed",
  "calimero-tee-attestation",
  "calimero-tee-release",
+ "calimero-utils-tls",
  "ed25519-dalek 3.0.0",
  "eyre",
  "futures-util",
@@ -850,6 +852,7 @@ dependencies = [
  "calimero-primitives",
  "calimero-tee-attestation",
  "calimero-tee-release",
+ "calimero-utils-tls",
  "camino",
  "clap",
  "curve25519-dalek 5.1.0",
@@ -871,7 +874,6 @@ dependencies = [
  "tokio-rustls",
  "tracing",
  "url",
- "webpki-roots",
  "zeroize",
 ]
 
@@ -924,6 +926,7 @@ dependencies = [
  "calimero-search",
  "calimero-tee-attestation",
  "calimero-tee-release",
+ "calimero-utils-tls",
  "camino",
  "curve25519-dalek 5.1.0",
  "ed25519-dalek 3.0.0",
@@ -937,11 +940,9 @@ dependencies = [
  "proptest",
  "psl",
  "rand_chacha 0.10.0",
- "rcgen",
  "reqwest 0.12.28",
  "ring",
  "rocksdb",
- "rustls",
  "semver",
  "serde",
  "serde_json",
@@ -954,7 +955,6 @@ dependencies = [
  "thiserror 2.0.21",
  "time",
  "tokio",
- "tokio-rustls",
  "tokio-stream",
  "tokio-util",
  "toml",
@@ -977,6 +977,7 @@ dependencies = [
  "borsh",
  "calimero-bundle",
  "calimero-primitives",
+ "calimero-utils-tls",
  "eyre",
  "rcgen",
  "reqwest 0.12.28",
@@ -1123,6 +1124,7 @@ dependencies = [
  "anyhow",
  "axum",
  "base64 0.23.1",
+ "calimero-utils-tls",
  "configfs-tsm",
  "dcap-qvl",
  "hex",
@@ -1143,6 +1145,7 @@ version = "0.0.0"
 dependencies = [
  "axum",
  "base64 0.23.1",
+ "calimero-utils-tls",
  "eyre",
  "hex",
  "reqwest 0.12.28",
@@ -1162,6 +1165,19 @@ version = "0.0.0"
 dependencies = [
  "tempfile",
  "windows-sys 0.61.2",
+]
+
+[[package]]
+name = "calimero-utils-tls"
+version = "0.0.0"
+dependencies = [
+ "calimero-utils-tls",
+ "rcgen",
+ "reqwest 0.12.28",
+ "rustls",
+ "tokio",
+ "tokio-rustls",
+ "webpki-roots",
 ]
 
 [[package]]
@@ -3797,6 +3813,7 @@ dependencies = [
  "calimero-identity",
  "calimero-node",
  "calimero-utils-fs",
+ "calimero-utils-tls",
  "clap",
  "dirs",
  "ed25519-dalek 3.0.0",

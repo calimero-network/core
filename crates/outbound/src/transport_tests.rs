@@ -8,7 +8,9 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use calimero_primitives::outbound::{OutboundMethod, MAX_RESPONSE_BODY};
+use calimero_utils_tls::testing::{CLASSICAL, HYBRID};
 use rcgen::{BasicConstraints, CertificateParams, IsCa, KeyPair};
+use rustls::crypto::SupportedKxGroup;
 use rustls::pki_types::{CertificateDer, PrivateKeyDer, PrivatePkcs8KeyDer};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpListener;
@@ -34,15 +36,24 @@ impl reqwest::dns::Resolve for Fixed {
 type Respond = dyn Fn(&str) -> Option<Vec<u8>> + Send + Sync;
 
 /// A TLS server on loopback for `HOST`, signed by its own CA, recording each
-/// request it reads.
+/// request it reads and the key exchange group each connection negotiated.
 struct Server {
     addr: SocketAddr,
-    root: reqwest::Certificate,
+    root: CertificateDer<'static>,
     seen: Arc<Mutex<Vec<String>>>,
+    negotiated: Arc<Mutex<Vec<String>>>,
     _runtime: tokio::runtime::Runtime,
 }
 
+/// A server with ML-KEM, as most large API providers' fronts are.
 fn serve(respond: impl Fn(&str) -> Option<Vec<u8>> + Send + Sync + 'static) -> Server {
+    serve_offering(HYBRID, respond)
+}
+
+fn serve_offering(
+    groups: &[&'static dyn SupportedKxGroup],
+    respond: impl Fn(&str) -> Option<Vec<u8>> + Send + Sync + 'static,
+) -> Server {
     let mut ca_params = CertificateParams::new(Vec::<String>::new()).unwrap();
     ca_params.is_ca = IsCa::Ca(BasicConstraints::Unconstrained);
     let ca_key = KeyPair::generate().unwrap();
@@ -53,17 +64,19 @@ fn serve(respond: impl Fn(&str) -> Option<Vec<u8>> + Send + Sync + 'static) -> S
         .signed_by(&leaf_key, &ca, &ca_key)
         .unwrap();
 
-    let config = rustls::ServerConfig::builder_with_provider(Arc::new(
-        rustls::crypto::ring::default_provider(),
-    ))
-    .with_safe_default_protocol_versions()
-    .unwrap()
-    .with_no_client_auth()
-    .with_single_cert(
-        vec![CertificateDer::from(leaf.der().to_vec())],
-        PrivateKeyDer::Pkcs8(PrivatePkcs8KeyDer::from(leaf_key.serialize_der())),
-    )
-    .unwrap();
+    let config =
+        rustls::ServerConfig::builder_with_provider(Arc::new(rustls::crypto::CryptoProvider {
+            kx_groups: groups.to_vec(),
+            ..rustls::crypto::aws_lc_rs::default_provider()
+        }))
+        .with_safe_default_protocol_versions()
+        .unwrap()
+        .with_no_client_auth()
+        .with_single_cert(
+            vec![CertificateDer::from(leaf.der().to_vec())],
+            PrivateKeyDer::Pkcs8(PrivatePkcs8KeyDer::from(leaf_key.serialize_der())),
+        )
+        .unwrap();
     let acceptor = TlsAcceptor::from(Arc::new(config));
 
     let runtime = tokio::runtime::Builder::new_multi_thread()
@@ -74,22 +87,28 @@ fn serve(respond: impl Fn(&str) -> Option<Vec<u8>> + Send + Sync + 'static) -> S
     let listener = runtime.block_on(TcpListener::bind("127.0.0.1:0")).unwrap();
     let addr = listener.local_addr().unwrap();
     let seen = Arc::new(Mutex::new(Vec::new()));
+    let negotiated = Arc::new(Mutex::new(Vec::new()));
     let respond: Arc<Respond> = Arc::new(respond);
     let recorded = Arc::clone(&seen);
+    let groups = Arc::clone(&negotiated);
     let _accepting = runtime.spawn(async move {
         loop {
             let Ok((tcp, _)) = listener.accept().await else {
                 return;
             };
-            let (acceptor, respond, recorded) = (
+            let (acceptor, respond, recorded, groups) = (
                 acceptor.clone(),
                 Arc::clone(&respond),
                 Arc::clone(&recorded),
+                Arc::clone(&groups),
             );
             let _connection = tokio::spawn(async move {
                 let Ok(mut tls) = acceptor.accept(tcp).await else {
                     return;
                 };
+                if let Some(group) = tls.get_ref().1.negotiated_key_exchange_group() {
+                    groups.lock().unwrap().push(format!("{:?}", group.name()));
+                }
                 let Ok(request) = read_request(&mut tls).await else {
                     return;
                 };
@@ -107,8 +126,9 @@ fn serve(respond: impl Fn(&str) -> Option<Vec<u8>> + Send + Sync + 'static) -> S
 
     Server {
         addr,
-        root: reqwest::Certificate::from_der(ca.der()).unwrap(),
+        root: CertificateDer::from(ca.der().to_vec()),
         seen,
+        negotiated,
         _runtime: runtime,
     }
 }
@@ -201,6 +221,22 @@ fn a_streamed_response_reaches_its_sink_with_its_content_type_read() {
             .expect("sent");
         assert_eq!(sink.0, Some((200, event_stream)), "{headers}");
         assert_eq!(sink.1, events);
+    }
+}
+
+/// The transport offers the hybrid post-quantum key exchange first, so what
+/// an app sends a third party (its secrets, its users' data) stays closed to
+/// whoever records it today and later breaks X25519; a server without ML-KEM
+/// is still reached over X25519.
+#[test]
+fn the_transport_negotiates_x25519mlkem768_and_still_reaches_a_classical_server() {
+    for (offered, expected) in [(HYBRID, "X25519MLKEM768"), (CLASSICAL, "X25519")] {
+        let server = serve_offering(offered, |_| Some(response("200 OK", "", b"ok")));
+        let (status, _) = transport(&server)
+            .send(&request(&server, OutboundMethod::Get, "/v1/x", ""))
+            .expect("sent");
+        assert_eq!(status, 200);
+        assert_eq!(*server.negotiated.lock().unwrap(), [expected]);
     }
 }
 

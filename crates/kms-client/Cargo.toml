@@ -20,9 +20,8 @@ libp2p-identity = { workspace = true, features = ["ed25519", "peerid", "rand"] }
 rand.workspace = true
 reqwest = { workspace = true, features = ["json"] }
 ring.workspace = true
-# The KMS client's TLS runs on aws-lc-rs, for X25519MLKEM768. merod's graph
-# already enables rustls' `aws_lc_rs` (through dcap-qvl's reqwest 0.13), so
-# naming it here turns on nothing new for any other crate.
+# The KMS client's TLS configuration (`calimero_utils_tls`, aws-lc-rs for
+# X25519MLKEM768); its tests' stand-in KMS front runs on aws-lc-rs too.
 rustls = { workspace = true, features = ["aws_lc_rs"] }
 semver = { workspace = true, features = ["serde"] }
 serde = { workspace = true, features = ["derive"] }
@@ -32,12 +31,12 @@ subtle.workspace = true
 tokio = { workspace = true, features = ["fs"] }
 tracing.workspace = true
 url = { workspace = true, features = ["serde"] }
-webpki-roots.workspace = true
 zeroize.workspace = true
 
 calimero-primitives.workspace = true
 calimero-tee-attestation.workspace = true
 calimero-tee-release.workspace = true
+calimero-utils-tls.workspace = true
 
 [dev-dependencies]
 axum.workspace = true

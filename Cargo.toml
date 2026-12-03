@@ -47,6 +47,7 @@ members = [
     "./crates/meroctl",
 
     "./crates/utils/fs",
+    "./crates/utils/tls",
     "./crates/client/gen",
     "./crates/meroctl/compute",
     "./crates/meroctl/sign",
@@ -155,7 +156,7 @@ wasmtime-wasi = { version = "51.0.0", default-features = false }
 wasmparser = "0.263"
 wat = "1.263.0"
 # The Mozilla root set, as reqwest's `rustls-tls` bakes it, for clients that
-# build their own rustls configuration (the KMS client).
+# build their own rustls configuration (`calimero-utils-tls`).
 webpki-roots = "1.0.10"
 wit-bindgen = "0.63.0"
 wit-parser = "0.263.0"
@@ -192,6 +193,7 @@ calimero-search = { path = "./crates/search" }
 calimero-tee-attestation = { path = "./crates/tee-attestation" }
 calimero-tee-release = { path = "./crates/tee-release" }
 calimero-utils-fs = { path = "./crates/utils/fs" }
+calimero-utils-tls = { path = "./crates/utils/tls" }
 meroctl-compute = { path = "./crates/meroctl/compute" }
 meroctl-sign = { path = "./crates/meroctl/sign" }
 

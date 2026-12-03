@@ -23,11 +23,13 @@ zeroize.workspace = true
 
 calimero-bundle.workspace = true
 calimero-primitives = { workspace = true, features = ["borsh"] }
+calimero-utils-tls.workspace = true
 
 [dev-dependencies]
+calimero-utils-tls = { workspace = true, features = ["testing"] }
 # A local TLS server with its own CA, for the transport's tests.
 rcgen.workspace = true
-rustls.workspace = true
+rustls = { workspace = true, features = ["aws_lc_rs"] }
 tokio = { workspace = true, features = ["rt-multi-thread"] }
 tokio-rustls.workspace = true
 # Captures what a request logs, to check no input reaches the operator's log.

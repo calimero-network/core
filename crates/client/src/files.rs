@@ -775,7 +775,7 @@ mod tests {
             .parse()
             .unwrap();
         drop(tokio::spawn(proxy(front, node_addr, Arc::clone(&mock))));
-        let http = reqwest::Client::new();
+        let http = calimero_utils_tls::http_client().build().unwrap();
         let sealed = Arc::new(calimero_sealed::client::SealedTransport::with_key(
             base.clone(),
             http.clone(),

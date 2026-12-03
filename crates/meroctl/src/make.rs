@@ -1348,7 +1348,7 @@ pub async fn publish(a: &PublishArgs, home: &Home) -> eyre::Result<Value> {
             "give --api-key or CALIMERO_REGISTRY_API_KEY, or sign in with `meroctl registry login`"
         )
     })?;
-    let http = reqwest::Client::new();
+    let http = calimero_utils_tls::http_client().build()?;
     let token = match &a.org {
         Some(org) => registry_token(&http, &a.cloud, &key, org).await?,
         None => key,

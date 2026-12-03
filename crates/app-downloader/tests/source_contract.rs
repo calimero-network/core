@@ -268,3 +268,28 @@ async fn http_source_refuses_a_redirect_rather_than_following_it() {
         "error must report the redirect status, got: {err}"
     );
 }
+
+/// The registry client's TLS offers the hybrid post-quantum key exchange
+/// first, so an artifact fetched today stays closed to whoever later breaks
+/// X25519.
+#[tokio::test]
+async fn the_registry_client_offers_x25519mlkem768_first() {
+    let (addr, offered) = calimero_utils_tls::testing::offered_groups().await;
+    let base: Url = format!("https://127.0.0.1:{}/", addr.port())
+        .parse()
+        .unwrap();
+    let registry = HttpRegistry::new(base).unwrap();
+    let _refused = registry
+        .fetch(&AppRequest {
+            application_id: None,
+            package: PACKAGE,
+            version: VERSION,
+            bytecode_id: None,
+            context_id: None,
+        })
+        .await;
+    assert_eq!(
+        offered.await.unwrap().first(),
+        Some(&calimero_utils_tls::testing::FIRST_OFFERED)
+    );
+}
