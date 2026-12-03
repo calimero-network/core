@@ -182,7 +182,8 @@ impl XcallHead {
     /// Append an `Ok` entry's xcalls sent by app `source` at `ts_ms`; one past [`MAX_OUTBOX`], or one with
     /// no budget left, is dead-lettered at once. With `keep_queue` (the entry's
     /// `Outcome::keep_queue`) one past a full outbox goes alone; without it, as an earlier
-    /// release applied it, the outbox also skips every message queued before it.
+    /// release applied it, the outbox also skips every message queued before it. Each row
+    /// carries `max_usage`, the budget the sending entry's caller stated.
     pub fn send(
         &mut self,
         tx: &mut StateTx<'_>,
@@ -191,6 +192,7 @@ impl XcallHead {
         keep_queue: bool,
         (ts_ms, source): (u64, &str),
         blobs: &mut BlobTable,
+        max_usage: Option<super::budget::Units>,
     ) {
         for x in xcalls {
             if x.budget == Some(0) {
@@ -244,7 +246,7 @@ impl XcallHead {
                 on_behalf_of: x.on_behalf_of.clone(),
                 budget: x.budget,
                 refs: x.refs.clone(),
-                max_usage: None,
+                max_usage,
             };
             let _new = tables.outbox().insert(seq, out);
         }

@@ -145,6 +145,7 @@ async fn main() {
             Some(json!({ "key": "k", "value": "v" })),
             None,
             None,
+            None,
         )
         .await
         .unwrap();
@@ -233,6 +234,7 @@ async fn main() {
                             Some(json!({ "key": format!("k{i}"), "value": "v" })),
                             None,
                             None,
+                            None,
                         )
                         .await
                         .is_ok()
@@ -271,6 +273,7 @@ async fn main() {
                             &app,
                             "set",
                             Some(json!({ "key": format!("w{w}-{}", i % 64), "value": "v" })),
+                            None,
                             None,
                             None,
                         )

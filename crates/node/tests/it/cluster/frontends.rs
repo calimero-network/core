@@ -341,6 +341,7 @@ async fn app_frontends_are_served_and_their_sessions_are_bound() {
             Some(json!({ "key": "k", "value": "v" })),
             None,
             None,
+            None,
         )
         .await
         .unwrap();
@@ -351,6 +352,7 @@ async fn app_frontends_are_served_and_their_sessions_are_bound() {
             &other,
             "set",
             Some(json!({ "key": "k", "value": "v" })),
+            None,
             None,
             None
         )
@@ -391,6 +393,7 @@ async fn app_frontends_are_served_and_their_sessions_are_bound() {
             &other,
             "set",
             Some(json!({ "key": "k", "value": "v" })),
+            None,
             None,
             None
         )
@@ -454,6 +457,7 @@ async fn app_frontends_are_served_and_their_sessions_are_bound() {
             Some(json!({ "key": "k", "value": "w" })),
             None,
             None,
+            None,
         )
         .await
         .unwrap();
@@ -463,6 +467,7 @@ async fn app_frontends_are_served_and_their_sessions_are_bound() {
             &other,
             "set",
             Some(json!({ "key": "k", "value": "v" })),
+            None,
             None,
             None
         )
@@ -559,6 +564,7 @@ async fn a_frontend_session_manages_no_organization_and_no_app() {
             &app,
             "set",
             Some(json!({ "key": "k", "value": "v" })),
+            None,
             None,
             None,
         )

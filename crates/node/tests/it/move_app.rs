@@ -239,6 +239,7 @@ async fn an_admin_moves_an_app_with_its_people_and_its_data() {
             Some(json!({ "key": "k", "value": "v" })),
             None,
             None,
+            None,
         )
         .await
         .unwrap();
@@ -359,6 +360,7 @@ async fn a_dm_moved_into_a_closed_app_team_keeps_its_people() {
                 &dm,
                 "set",
                 Some(json!({ "key": "k", "value": "v" })),
+                None,
                 None,
                 None,
             )

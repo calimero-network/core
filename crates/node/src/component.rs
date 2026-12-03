@@ -1576,6 +1576,7 @@ impl AppMachine {
                     outcome.keep_queue,
                     (ts_ms, &self.app_id),
                     &mut c.blobs,
+                    acting.max_usage,
                 );
             }
             if !outcome.actions.is_empty() {
@@ -1958,6 +1959,7 @@ impl AppMachine {
                             run_groups::Acting {
                                 caller: &call.caller,
                                 via: call.via.as_deref(),
+                                max_usage: call.max_usage,
                                 result_method: false,
                             },
                             call.body.as_ref(),

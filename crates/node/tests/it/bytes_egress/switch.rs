@@ -333,7 +333,7 @@ async fn the_app_and_its_callers_cannot_write_or_drop_the_log() {
         let e = w
             .alice
             .apps()
-            .call(&w.app, method, Some(args), None, None)
+            .call(&w.app, method, Some(args), None, None, None)
             .await
             .unwrap_err();
         assert!(matches!(code(&e).0, 400 | 403 | 404), "{method}: {e}");

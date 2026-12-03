@@ -185,6 +185,7 @@ async fn a_public_views_value_and_stream_are_served_in_the_clear() {
                 Some(json!({ "contentType": kind, "len": len.to_string(), "seed": "7" })),
                 None,
                 None,
+                None,
             )
             .await
             .unwrap();

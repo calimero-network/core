@@ -82,7 +82,7 @@ async fn refusals_before_the_app_carry_the_platforms_codes() {
     for app in [&open, &closed] {
         let e = anonymous
             .apps()
-            .call(app, "set", Some(set.clone()), None, None)
+            .call(app, "set", Some(set.clone()), None, None, None)
             .await
             .unwrap_err();
         assert_eq!(e.code(), Some("UNAUTHENTICATED"), "{app}: {e}");
@@ -101,7 +101,7 @@ async fn refusals_before_the_app_carry_the_platforms_codes() {
     }
     let e = bob
         .apps()
-        .call(&closed, "set", Some(set), None, None)
+        .call(&closed, "set", Some(set), None, None, None)
         .await
         .unwrap_err();
     assert_eq!(e.code(), Some("NOT_FOUND"), "{e}");
@@ -138,14 +138,14 @@ async fn unknown_methods_and_init_are_refused_by_the_node() {
     let at = applied();
     let e = alice
         .apps()
-        .call(&app, "nope", Some(json!({})), None, None)
+        .call(&app, "nope", Some(json!({})), None, None, None)
         .await
         .unwrap_err();
     assert_eq!(e.code(), Some("APP_ERROR"), "{e}");
     assert_eq!(e.details().unwrap()["code"], "UnknownMethod", "{e}");
     let e = alice
         .apps()
-        .call(&app, "init", Some(json!({})), None, None)
+        .call(&app, "init", Some(json!({})), None, None, None)
         .await
         .unwrap_err();
     assert_eq!(e.details().unwrap()["code"], "WrongKind", "{e}");
@@ -196,7 +196,7 @@ async fn compute_and_compute_result_methods_are_refused_to_clients() {
     for method in ["digest", "onDone"] {
         let e = alice
             .apps()
-            .call(&app, method, Some(json!({})), None, None)
+            .call(&app, method, Some(json!({})), None, None, None)
             .await
             .unwrap_err();
         assert_eq!(e.details().unwrap()["code"], "WrongKind", "{method}: {e}");
@@ -284,7 +284,7 @@ async fn the_abi_gate_reads_the_bundle_the_app_runs() {
     // `wipe` is a confirm method of the running bundle: it needs a consent.
     let e = alice
         .apps()
-        .call(&app, "wipe", Some(json!({})), None, None)
+        .call(&app, "wipe", Some(json!({})), None, None, None)
         .await
         .unwrap_err();
     assert_eq!(e.code(), Some("CONFIRM_REQUIRED"), "{e}");
@@ -313,6 +313,7 @@ async fn the_abi_gate_reads_the_bundle_the_app_runs() {
             &app,
             "set",
             Some(json!({ "key": "a", "value": "1" })),
+            None,
             None,
             None,
         )
@@ -385,7 +386,14 @@ async fn a_read_only_members_emit_only_call_is_refused() {
     let before = c.applied_on(leader, &app);
     let e = bob
         .apps()
-        .call(&app, "announce", Some(json!({ "text": "hi" })), None, None)
+        .call(
+            &app,
+            "announce",
+            Some(json!({ "text": "hi" })),
+            None,
+            None,
+            None,
+        )
         .await
         .unwrap_err();
     assert_eq!(e.code(), Some("FORBIDDEN"), "{e}");
@@ -397,7 +405,14 @@ async fn a_read_only_members_emit_only_call_is_refused() {
     // Alice (no read-only row) announces as before.
     let _r = alice
         .apps()
-        .call(&app, "announce", Some(json!({ "text": "hi" })), None, None)
+        .call(
+            &app,
+            "announce",
+            Some(json!({ "text": "hi" })),
+            None,
+            None,
+            None,
+        )
         .await
         .unwrap();
 }
@@ -535,14 +550,14 @@ async fn a_read_only_members_call_is_refused_before_it_runs() {
     // `stamp` writes nothing, but it is not a view: it does not run for him.
     let err = bob
         .apps()
-        .call(&app, "stamp", Some(json!({})), None, None)
+        .call(&app, "stamp", Some(json!({})), None, None, None)
         .await
         .unwrap_err();
     assert_eq!(err.code(), Some("FORBIDDEN"), "{err}");
     // A view called through /intents still answers.
     let len = bob
         .apps()
-        .call(&app, "len", Some(json!({})), None, None)
+        .call(&app, "len", Some(json!({})), None, None, None)
         .await
         .unwrap();
     assert_eq!(len.result, json!(0));
@@ -550,7 +565,7 @@ async fn a_read_only_members_call_is_refused_before_it_runs() {
     // Alice (no read-only row) runs it.
     let _r = alice
         .apps()
-        .call(&app, "stamp", Some(json!({})), None, None)
+        .call(&app, "stamp", Some(json!({})), None, None, None)
         .await
         .unwrap();
 }

@@ -64,6 +64,7 @@ async fn set(cl: &Client, app: &str, v: &str) -> Result<(), Box<calimero_client:
             Some(json!({ "key": "k", "value": v })),
             None,
             None,
+            None,
         )
         .await
         .map(drop)
@@ -240,7 +241,7 @@ async fn new_id(cl: &Client, app: &str) -> (u64, u64, u64) {
     for _ in 0..40 {
         if let Ok(r) = cl
             .apps()
-            .call(app, "newId", Some(json!({})), None, None)
+            .call(app, "newId", Some(json!({})), None, None, None)
             .await
         {
             return id_parts(&r.result);
@@ -484,12 +485,20 @@ async fn echo_answer(cl: &Client, app: &str, round: &mut u32) -> String {
             Some(json!({ "key": key, "value": "acme.com" })),
             None,
             None,
+            None,
         )
         .await
         .unwrap();
     let _r = cl
         .apps()
-        .call(app, "startEnrich", Some(json!({ "key": key })), None, None)
+        .call(
+            app,
+            "startEnrich",
+            Some(json!({ "key": key })),
+            None,
+            None,
+            None,
+        )
         .await
         .unwrap();
     let got = eventually(cl, app, "enrichment", json!({ "key": key }), |v| {
@@ -659,6 +668,7 @@ async fn warm(cl: &Client, app: &str) {
                 app,
                 "set",
                 Some(json!({ "key": "warm", "value": "w" })),
+                None,
                 None,
                 None,
             )

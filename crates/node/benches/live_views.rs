@@ -443,6 +443,7 @@ async fn set(client: &Client, app: &str, key: &str, value: &str) -> u64 {
             Some(json!({ "key": key, "value": value })),
             None,
             None,
+            None,
         )
         .await
         .map(|r| r.index)

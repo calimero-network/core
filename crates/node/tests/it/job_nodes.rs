@@ -532,6 +532,7 @@ async fn a_replicas_address_may_be_respelled_without_stopping_the_cluster() {
                 Some(json!({ "key": "k", "value": i.to_string() })),
                 None,
                 None,
+                None,
             )
             .await
             .unwrap();
@@ -792,6 +793,7 @@ async fn a_sealed_file_is_never_sent_to_a_job_node() {
             &app,
             "putFile",
             Some(json!({ "len": "200000", "seed": "7" })),
+            None,
             None,
             None,
         )

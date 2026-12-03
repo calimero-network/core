@@ -232,7 +232,7 @@ async fn component_intents(
         None
     };
     let unconfirmed = consent_value.is_none();
-    let _max_usage = stated_budget(body.max_usage)?;
+    let max_usage = stated_budget(body.max_usage)?;
     let method_name = body.method.clone();
     let (call_body, _hold) = match body.body.take() {
         Some(bytes) => {
@@ -255,6 +255,7 @@ async fn component_intents(
             sys_index: p.sys_index,
             site: p.site(),
             body: call_body,
+            max_usage,
             ..CallRequest::new(app_id.clone(), body.method, args.clone(), p.caller.clone())
         })
         .await
@@ -864,6 +865,12 @@ pub(super) struct PresenceList {
 
 /// The compute budget a call states: both figures above zero.
 fn stated_budget(max_usage: Option<Units>) -> Result<Option<Units>, ApiError> {
+    if max_usage.is_some_and(|u| u.fuel == 0 || u.wall_ms == 0) {
+        return Err(ApiError::bad_request(
+            "BAD_MAX_USAGE",
+            "maxUsage needs fuel and wallMs above zero",
+        ));
+    }
     Ok(max_usage)
 }
 
