@@ -386,9 +386,10 @@ The consent page lists a release's public views (`publicViews` on its capability
 
 - **Egress.** Every public view answer, a value or a stream, is egress: it is served only while the release declares `bytes.egress` and the owner has the switch on, with the same epoch rule as [Bytes egress](#bytes-egress).
   Otherwise the answer is `404`, the same one a method that is not a public view gets, so it never says whether the method exists.
-  Anything short of an app that declares `bytes.egress`, a method its release marks and the switch on is that same `404` (same body, same headers), before `args` is read.
+  Anything short of an app that declares `bytes.egress`, a method its release marks and the switch on is that same `404` (same body, same headers), before `args` is read and before a read token is taken.
+  The switch is first read from the node's own copy of the app, so a switch that is off never costs a leader read; a copy that lags the owner's change answers by its own state for a short window.
   A node-reserved name (`__secrets`, `__run`) is never a public view, and a release that declares one is refused at upload.
-  When the app's leader cannot say whether egress is on for a marked method, the answer is `503`, never a guess.
+  When the node's own copy says the switch is on and the app's leader cannot confirm it, the answer is `503`, never a guess.
 - **The caller.** The view runs as the anonymous `public` caller of the WIT, with no account and no sealed channel.
   Only a request to this route reaches a public view as that caller; the node refuses an anonymous call of it anywhere else.
   With egress on, a public view may read bytes with `bytes.open` as any view may.
@@ -406,7 +407,10 @@ The consent page lists a release's public views (`publicViews` on its capability
   No credentials are sent or taken.
 - **Logged and cut.** A stream is logged in the egress log as `public`, like the stream of any caller outside the organization, and ends without its remaining bytes once the owner turns egress off.
   The JSON value answers of public views are not logged or counted.
-- **Rate.** A node serves at most 600 public reads a minute per app and 6,000 in all (`429 TOO_MANY_READS`); only a read that reached a declaring app and a marked method takes from them.
+- **Rate.** A node serves at most 600 public reads a minute per app and 6,000 in all (`429 TOO_MANY_READS`); only a read that reached a declaring app, a marked method and the switch on, as this node holds it, takes from them.
+  The caps are per app per node and per node.
+  Each default read is served through the app's leader, so the leader carries the sum over the nodes.
+  A value answer is not logged or counted, so with the switch on up to about 37.5 MiB a minute per app per node (600 values of 64 KiB) can leave unlogged; streams are logged.
   The node limits public reads per app and per node only: behind the TLS front every client has the front's address and the node trusts no forwarding header, so it cannot tell clients apart.
   The operator must rate-limit `/apps/*/public/*` per client at the front.
   An app takes at most 2 anonymous streams at once on a node and all apps together at most 8, as for any caller without an account.
