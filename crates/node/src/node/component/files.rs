@@ -979,11 +979,16 @@ impl Node {
         let engine = Arc::clone(&self.engine);
         let guards = Arc::clone(&self.blob_guards);
         let (id, held, segment) = (blob.id.clone(), blob.bytes.clone(), blob.segment);
+        if let Some(held) = held.as_ref().filter(|_| segment) {
+            self.disk()
+                .put_segment(&id, held)
+                .map_err(|e| ApiError::internal(&e.to_string()))?;
+            return Ok(axum::body::Bytes::copy_from_slice(held));
+        }
         let found = tokio::task::spawn_blocking(move || {
             let disk = Disk::of(&engine);
             match held {
                 None => engine.get_segment(&id),
-                Some(held) if segment => disk.put_segment(&id, &held).map(|()| Some(held.to_vec())),
                 Some(held) => disk
                     .put_guarded_blob(&guards, &id, &held)
                     .map(|()| Some(held.to_vec())),

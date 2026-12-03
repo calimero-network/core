@@ -106,8 +106,9 @@ fn key_room(files: usize, bytes: u64, size: u64) -> Result<(), ApiError> {
     )
 }
 
-fn unused_room(bytes: u64) -> Result<(), ApiError> {
-    if bytes >= MAX_UNUSED_BODY_BYTES {
+/// `429` when `unused` bytes no call kept, the `in_flight` bodies and this `size` pass the cap.
+fn unused_room(unused: u64, in_flight: u64, size: u64) -> Result<(), ApiError> {
+    if unused.saturating_add(in_flight).saturating_add(size) > MAX_UNUSED_BODY_BYTES {
         return Err(ApiError::new(
             429,
             "TOO_MANY_UNUSED_BODIES",
@@ -226,8 +227,9 @@ impl UploadOp {
     }
 }
 
-/// What an account's bodies that no file kept came to, as `(app, account)` to `(time ms, bytes)`.
-type Unused = HashMap<(String, String), Vec<(u64, u64)>>;
+/// What an account's bodies came to, as `(app, account)` to `(time ms, bytes, blob id)`: each
+/// counts until the app holds its file, however late the call that records it ends.
+type Unused = HashMap<(String, String), Vec<(u64, u64, [u8; 32])>>;
 
 /// The sessions this node holds as an app leader, and the bodies they carried that no file kept.
 // shortcut: in memory per leader, a leader change resets it; persist it if abuse across elections shows up
@@ -773,9 +775,7 @@ impl Node {
             let (bodies, bytes) = mine.fold((0, 0), |(n, b), s| (n + 1, b + s.size));
             body_room(bodies, bytes, size)?;
             let key = (app.app_id.clone(), owner_of(account).to_owned());
-            let mut unused =
-                (self.uploads.1.lock()).unwrap_or_else(std::sync::PoisonError::into_inner);
-            unused_room(unused_bytes(&mut unused, &key, now))?;
+            unused_room(self.unused_now(&key, now), bytes, size)?;
         }
         let declared: u64 = (open.values())
             .filter(|s| s.payer == payer)
@@ -1104,16 +1104,13 @@ impl Node {
         }));
     }
 
-    /// Counts a body against its account's budget unless the app holds its file; the segments
-    /// are left to the sweep, as a node decides from its own state.
+    /// Counts a body against its account's budget until the app holds its file, even one a call
+    /// still running records after the hold ended; the segments are left to the sweep.
     fn note_unused_body(&self, session: &Session, st: &State) {
-        let held = mark_of(st)
-            .ok()
-            .zip(self.hosted(&session.app_id))
-            .is_some_and(|(mark, g)| {
-                parse_hex32(&mark.id).is_some_and(|id| g.read_local(|m, _| m.holds_blob(&id)))
-            });
-        if held || st.segments.is_empty() {
+        let Some(id) = mark_of(st).ok().and_then(|m| parse_hex32(&m.id)) else {
+            return;
+        };
+        if st.segments.is_empty() {
             return;
         }
         let key = (
@@ -1122,8 +1119,18 @@ impl Node {
         );
         let now = self.app_clock().now_ms();
         let mut unused = (self.uploads.1.lock()).unwrap_or_else(std::sync::PoisonError::into_inner);
-        let _prior = unused_bytes(&mut unused, &key, now);
-        unused.entry(key).or_default().push((now, session.size));
+        unused.entry(key).or_default().push((now, session.size, id));
+    }
+
+    /// What `key`'s bodies no file kept add up to at `now`.
+    fn unused_now(&self, key: &(String, String), now: u64) -> u64 {
+        let g = self.hosted(&key.0);
+        let held = |id: &[u8; 32]| {
+            g.as_ref()
+                .is_some_and(|g| g.read_local(|m, _| m.holds_blob(id)))
+        };
+        let mut unused = (self.uploads.1.lock()).unwrap_or_else(std::sync::PoisonError::into_inner);
+        unused_bytes(&mut unused, key, now, held)
     }
 
     /// Undoes the charge and the segments of a charged session whose mark did not commit; when
@@ -1141,8 +1148,7 @@ impl Node {
     #[cfg(feature = "testing")]
     pub fn unused_body_bytes(&self, app_id: &str, account: &str) -> u64 {
         let key = (app_id.to_owned(), owner_of(account).to_owned());
-        let mut unused = (self.uploads.1.lock()).unwrap_or_else(std::sync::PoisonError::into_inner);
-        unused_bytes(&mut unused, &key, self.app_clock().now_ms())
+        self.unused_now(&key, self.app_clock().now_ms())
     }
 
     /// How many sessions this node holds (feature `testing`).
@@ -1207,13 +1213,19 @@ fn mark_of(st: &State) -> Result<FileMark, ApiError> {
     })
 }
 
-/// The bytes `key` has in `unused` within the window ending `now`; spent entries are dropped.
-fn unused_bytes(unused: &mut Unused, key: &(String, String), now: u64) -> u64 {
+/// The bytes `key` has in `unused` within the window ending `now` whose file no `held` app
+/// has; the others are dropped.
+fn unused_bytes(
+    unused: &mut Unused,
+    key: &(String, String),
+    now: u64,
+    held: impl Fn(&[u8; 32]) -> bool,
+) -> u64 {
     let Some(spent) = unused.get_mut(key) else {
         return 0;
     };
-    spent.retain(|(at, _)| now.saturating_sub(*at) < UNUSED_BODY_WINDOW_MS);
-    let total = spent.iter().map(|(_, bytes)| bytes).sum();
+    spent.retain(|(at, _, id)| now.saturating_sub(*at) < UNUSED_BODY_WINDOW_MS && !held(id));
+    let total = spent.iter().map(|(_, bytes, _)| bytes).sum();
     if spent.is_empty() {
         let _gone = unused.remove(key);
     }

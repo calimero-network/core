@@ -5233,7 +5233,7 @@ impl Node {
     }
 
     /// Stores segment `hash` on this node, off the async workers: a synced write of up to a segment.
-    pub(crate) async fn keep_segment<B>(&self, hash: &str, bytes: B) -> Result<B, ApiError>
+    pub async fn keep_segment<B>(&self, hash: &str, bytes: B) -> Result<B, ApiError>
     where
         B: AsRef<[u8]> + Send + 'static,
     {

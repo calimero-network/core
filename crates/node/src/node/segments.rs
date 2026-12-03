@@ -50,6 +50,13 @@ pub(super) struct Sweep {
     unreferenced: HashMap<String, Instant>,
 }
 
+impl Sweep {
+    /// Forgets when `hash` was first seen unlisted: a write restarts its grace.
+    pub(super) fn forget(&mut self, hash: &str) {
+        let _gone = self.unreferenced.remove(hash);
+    }
+}
+
 /// Segments an upload session or a pending entry holds, by the number of holders.
 pub(super) type Pinned = Arc<Mutex<HashMap<String, usize>>>;
 
