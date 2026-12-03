@@ -96,7 +96,7 @@ pub trait Runs: Send + Sync {
     /// be read is an error, never a run left out.
     fn active(&self) -> Result<Vec<ActiveRun>, String>;
 
-    /// How many run groups are open: all, and those `creator` opened.
+    /// How many run groups are open: all, and those opened for `creator`'s account.
     fn open_groups(&self, creator: &Caller) -> Result<OpenGroups, String>;
 }
 

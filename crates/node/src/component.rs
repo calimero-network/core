@@ -1885,7 +1885,11 @@ impl AppMachine {
                             run_groups::Acting {
                                 caller: &call.caller,
                                 via: call.via.as_deref(),
-                                max_usage: call.max_usage,
+                                // An xcall, delivered (`xcall`) or synchronous (`via`, or an
+                                // app caller), never funds a group from a recorded budget.
+                                max_usage: call
+                                    .max_usage
+                                    .filter(|_| call.xcall.is_none() && call.via.is_none()),
                                 result_method: false,
                             },
                             call.body.as_ref(),
