@@ -32,6 +32,7 @@ pub mod digests;
 pub(crate) mod disk;
 mod engines;
 mod job;
+pub(crate) mod org_read;
 mod peers;
 pub(crate) mod read_index;
 pub(crate) mod recovery_disk;
@@ -613,6 +614,9 @@ pub struct Node {
     /// This node's read-index requests to other groups' leaders, sent together per leader
     /// (`read_index`).
     leader_indexes: read_index::LeaderIndexes,
+    /// The node that last answered an organization read for each tenant group
+    /// (`internal/org-read`, `node/org_read.rs`).
+    org_leaders: org_read::OrgLeaders,
     /// When this node first found each system-family group it hosts unformed
     /// (`Node::initialize_on_system_voters`, `founding_grace`).
     founding_seen: Mutex<HashMap<GroupId, tokio::time::Instant>>,
@@ -1286,6 +1290,7 @@ impl Node {
                 .collect(),
             tenant_reads: Mutex::default(),
             leader_indexes: read_index::LeaderIndexes::default(),
+            org_leaders: org_read::OrgLeaders::default(),
             founding_seen: Mutex::default(),
             placing: tokio::sync::Mutex::new(()),
             inflight,
@@ -1495,6 +1500,16 @@ impl Node {
         org: &str,
         accounts: &[&str],
     ) -> Option<Box<crate::types::Org>> {
+        // A node that holds no copy of the organization asks its tenant group's leader, which
+        // answers as of a round begun after the request arrived (`node/org_read.rs`); no
+        // answer judges as no organization, never root's mirror.
+        if self.reads_org_remotely(org) {
+            return self
+                .org_from_leader(org, accounts)
+                .await
+                .flatten()
+                .map(|o| Box::new(o.standing_of(accounts.iter().copied())));
+        }
         // As of a round of the organization's tenant group: a demotion committed there
         // before the request is in the standing the command carries.
         let _fresh = self.org_fresh(org).await;

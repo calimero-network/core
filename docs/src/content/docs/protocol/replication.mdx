@@ -13,6 +13,16 @@ on [openraft](https://docs.rs/openraft) 0.10, run by `calimero-log`. One
 `Engine` per node hosts all of that node's groups over one RocksDB database;
 a `Group<M>` is one log with its state machine `M`.
 
+Each group has its own members and votes only on its own log. Its **voters**
+(three: root's system voters, a tenant or session group's placed voters, an
+app's replicas) commit an entry once two of them stored it; one of them is the
+**leader**, which takes every write, and the others are **followers**. A
+**learner** keeps a copy without a vote. An organization's voters never vote on
+its apps' data, and an app's replicas never vote on the organization, so every
+write involves three nodes whatever the cluster's size, and one node is the
+leader of some groups, a follower of others and a learner of others again
+([glossary](/protocol/glossary/)).
+
 ## What a log entry is
 
 The engine orders opaque command bytes. The node gives them meaning:

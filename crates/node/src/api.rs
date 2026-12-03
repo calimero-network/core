@@ -99,6 +99,7 @@ pub(crate) mod pipelines;
 pub(crate) mod public_files;
 mod public_links;
 mod recovery;
+mod relay;
 mod restore;
 mod sign_up;
 mod undo;
@@ -3269,6 +3270,12 @@ pub fn router(node: Arc<Node>) -> Router {
         .merge(internal::routes())
         .merge(watches::routes())
         .merge(ops::routes())
+        // A route naming an organization this node holds no copy of goes whole to one that
+        // holds it (`relay.rs`); innermost, so it is metered and counted as any answer is.
+        .route_layer(axum::middleware::from_fn_with_state(
+            Arc::clone(&node),
+            relay::relay,
+        ))
         // Each app route's answer bytes, for the app (`usage::egress`); inside
         // the sealed envelope, so a sealed answer counts its plaintext once.
         .route_layer(axum::middleware::from_fn_with_state(
