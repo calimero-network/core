@@ -23,23 +23,26 @@
 
 package com.calimero.mero.api.models
 
-import com.calimero.mero.api.models.PublicFilesFilesInner
 
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Contextual
 
 /**
- * `GET /apps/{app}/files/public`: the files a run asked to make public, pending (no `approvedBy`) or approved.
+ * 
  *
- * @param files 
+ * @param rows 
+ * @param bytes 
  */
 @Serializable
 
-data class PublicFiles (
+data class BytesEgressLogTotals (
 
-    @SerialName(value = "files")
-    val files: kotlin.collections.List<PublicFilesFilesInner>
+    @SerialName(value = "rows")
+    val rows: kotlin.Long,
+
+    @SerialName(value = "bytes")
+    val bytes: kotlin.Long
 
 ) {
 

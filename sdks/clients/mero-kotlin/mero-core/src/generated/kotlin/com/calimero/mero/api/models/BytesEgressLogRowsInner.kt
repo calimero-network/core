@@ -31,38 +31,34 @@ import kotlinx.serialization.Contextual
 /**
  * 
  *
- * @param id 
- * @param propertySize 
- * @param requestedMs 
- * @param contentType 
- * @param uploader 
- * @param approvedBy 
- * @param approvedMs 
+ * @param seq 
+ * @param refs 
+ * @param refCount 
+ * @param by 
+ * @param bytes 
+ * @param atMs 
  */
 @Serializable
 
-data class PublicFilesFilesInner (
+data class BytesEgressLogRowsInner (
 
-    @SerialName(value = "id")
-    val id: kotlin.String,
+    @SerialName(value = "seq")
+    val seq: kotlin.Long,
 
-    @SerialName(value = "size")
-    val propertySize: kotlin.Long,
+    @SerialName(value = "refs")
+    val refs: kotlin.collections.List<kotlin.String>,
 
-    @SerialName(value = "requestedMs")
-    val requestedMs: kotlin.Long,
+    @SerialName(value = "refCount")
+    val refCount: kotlin.Long,
 
-    @SerialName(value = "contentType")
-    val contentType: kotlin.String? = null,
+    @SerialName(value = "by")
+    val by: kotlin.String,
 
-    @SerialName(value = "uploader")
-    val uploader: kotlin.String? = null,
+    @SerialName(value = "bytes")
+    val bytes: kotlin.Long,
 
-    @SerialName(value = "approvedBy")
-    val approvedBy: kotlin.String? = null,
-
-    @SerialName(value = "approvedMs")
-    val approvedMs: kotlin.Long? = null
+    @SerialName(value = "atMs")
+    val atMs: kotlin.Long
 
 ) {
 
