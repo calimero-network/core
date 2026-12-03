@@ -6,7 +6,8 @@ use std::io::SeekFrom;
 use std::time::Duration;
 
 use calimero_sealed::file::{
-    file_id, SegmentReader, StreamReader, SEGMENT_BYTES, STREAM_CONTENT_TYPE,
+    file_id, SegmentReader, StreamReader, ARGS_HEADER, KEY_HEADER, SEGMENT_BYTES,
+    STREAM_CONTENT_TYPE,
 };
 use eyre::WrapErr;
 use futures_util::StreamExt;
@@ -21,10 +22,6 @@ use crate::types::{FileExport, FileStored, MethodResult};
 
 /// The largest file sent as one request, and the part size a session is asked for.
 pub const FILE_PART_BYTES: u64 = 16 * 1024 * 1024;
-/// The header that carries a byte-body call's args.
-const ARGS_HEADER: HeaderName = HeaderName::from_static("x-calimero-args");
-/// The header that carries a byte-body call's idempotency key.
-const KEY_HEADER: HeaderName = HeaderName::from_static("idempotency-key");
 /// Times a part is sent again after a failed send before the node is asked where the session is.
 const PART_RESENDS: u32 = 1;
 /// Failed sends in a row, with no part accepted between them, before the upload gives up.
@@ -420,8 +417,8 @@ impl Client {
             ),
         )
         .bytes("application/octet-stream", bytes)
-        .header(ARGS_HEADER, header_value(&args)?)
-        .header(KEY_HEADER, header_value(&key)?);
+        .header(HeaderName::from_static(ARGS_HEADER), header_value(&args)?)
+        .header(HeaderName::from_static(KEY_HEADER), header_value(&key)?);
         route::json(self.transport(), req, None, None, true).await
     }
 

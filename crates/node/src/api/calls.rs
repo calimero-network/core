@@ -10,9 +10,8 @@ use super::*;
 use crate::event_streams::Full;
 use crate::event_streams::StreamSlot;
 use axum::extract::FromRequest;
+use calimero_sealed::file::{ARGS_HEADER, KEY_HEADER};
 
-const ARGS_HEADER: &str = "x-calimero-args"; // a byte-body call's args: base64url JSON
-const KEY_HEADER: &str = "idempotency-key"; // a byte-body call's idempotency key
 const MAX_ARGS_HEADER_BYTES: usize = 8 * 1024; // bounds the args a byte-body call carries
 
 #[derive(Deserialize)]

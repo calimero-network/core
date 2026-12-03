@@ -50,6 +50,10 @@ fn aad(last: bool) -> Aad<[u8; AAD_PREFIX.len() + 1]> {
 
 /// The content type of a view answered as a stream.
 pub const STREAM_CONTENT_TYPE: &str = "application/vnd.calimero.stream";
+/// The header that carries a byte-body call's args (base64url JSON).
+pub const ARGS_HEADER: &str = "x-calimero-args";
+/// The header that carries a byte-body call's idempotency key.
+pub const KEY_HEADER: &str = "idempotency-key";
 const MAX_STREAM_RECORD_BYTES: usize = 64 * 1024 * 1024; // the most a client buffers of a stream's record
 const STREAM_HASH_BYTES: usize = 32; // the trailer: SHA-256 of the bytes sent
 
