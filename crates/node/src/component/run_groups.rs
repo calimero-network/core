@@ -112,9 +112,12 @@ impl AppMachine {
         changes: &[GroupChange],
     ) {
         // A call creates at most one group; any further create in the outcome is dropped.
-        for change in changes.iter().take(1) {
+        let mut created = false;
+        for change in changes {
             match change {
+                GroupChange::Create { .. } if created => {}
                 GroupChange::Create { group, policy } => {
+                    created = true;
                     if let Some(max) = Self::create_budget(
                         &self.state.component.tables,
                         &self.state.component.head.open_groups,
@@ -149,13 +152,14 @@ impl AppMachine {
         policy: &GroupPolicy,
     ) -> Option<Units> {
         let stated = acting.max_usage?;
+        let account = acting.caller.account()?;
         let max = policy.max_usage.map_or(stated, |p| p.min(stated));
         let fits = max.fuel > 0
             && max.wall_ms > 0
             && !acting.result_method
             && group_id_fits(group)
             && open.len() < host::MAX_OPEN_GROUPS
-            && opened_by(tables, open, acting.caller) < host::MAX_OPEN_GROUPS_PER_CREATOR
+            && opened_by(tables, open, account)? < host::MAX_OPEN_GROUPS_PER_CREATOR
             && !tables.run_groups().contains_key(group);
         fits.then_some(max)
     }
@@ -167,15 +171,18 @@ fn group_id_fits(id: &str) -> bool {
     id.starts_with('g') && id.len() <= host::MAX_GROUP_ID_BYTES && !id.contains(['.', '/'])
 }
 
-/// How many of the `open` groups `creator` opened.
+/// How many of the `open` groups were opened for `account`; none when a record is missing,
+/// which the host refuses too.
 fn opened_by(
     tables: &AppTables,
     open: &std::collections::BTreeSet<String>,
-    creator: &Caller,
-) -> usize {
+    account: &str,
+) -> Option<usize> {
     let groups = tables.run_groups();
-    open.iter()
-        .filter_map(|id| groups.get(id))
-        .filter(|g| g.principal == *creator)
-        .count()
+    let mut count = 0;
+    for id in open {
+        let group = groups.get(id)?;
+        count += usize::from(group.principal.account() == Some(account));
+    }
+    Some(count)
 }

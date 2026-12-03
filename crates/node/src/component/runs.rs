@@ -475,7 +475,9 @@ impl host::Runs for NodeRuns {
         for id in &self.open_groups {
             let group = (self.tables.run_groups().get(id))
                 .ok_or_else(|| format!("no record of group {id}"))?;
-            by_creator += usize::from(group.principal.to_host() == *creator);
+            by_creator += usize::from(
+                creator.account().is_some() && group.principal.account() == creator.account(),
+            );
         }
         Ok(host::OpenGroups {
             all: self.open_groups.len(),
