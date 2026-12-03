@@ -3,11 +3,12 @@
 
 use super::HostCore;
 use crate::groups::{
-    GroupChange, GroupInfo, GroupLink, GroupPolicy, BAD_MAX_USAGE, GROUP_CREATOR_UNKNOWN,
-    GROUP_RECORDS_UNREADABLE, MAX_OPEN_GROUPS, MAX_OPEN_GROUPS_PER_CREATOR, MAX_USAGE_REQUIRED,
-    NOT_IN_RESULT_METHOD, ONE_GROUP_PER_CALL, TOO_MANY_GROUPS,
+    label_fits, GroupChange, GroupInfo, GroupLink, GroupPolicy, BAD_LABEL, BAD_MAX_USAGE,
+    BUDGET_EXHAUSTED, GROUP_CREATOR_UNKNOWN, GROUP_RECORDS_UNREADABLE, MAX_OPEN_GROUPS,
+    MAX_OPEN_GROUPS_PER_CREATOR, MAX_USAGE_REQUIRED, NOT_IN_RESULT_METHOD, NO_SUCH_GROUP,
+    ONE_GROUP_PER_CALL, TOO_MANY_GROUPS,
 };
-use crate::runs::StartedRun;
+use crate::runs::{StartedRun, RUN_RECORDS_UNREADABLE};
 use crate::types::{Caller, HostDenied, InvocationKind};
 
 impl HostCore {
@@ -70,7 +71,31 @@ impl HostCore {
             Ok(spec) => spec,
             Err(e) => return Ok(Err(e.to_owned())),
         };
+        if !label_fits(&link.label) {
+            return Ok(Err(BAD_LABEL.to_owned()));
+        }
+        let group = self
+            .runs
+            .group(&link.group)
+            .map_err(|_| HostDenied::new(GROUP_RECORDS_UNREADABLE))?
+            .filter(|g| g.open && self.may_act_on(&link.group, g));
+        let Some(group) = group else {
+            return Ok(Err(NO_SUCH_GROUP.to_owned()));
+        };
         let run = link.run_id();
+        let known = self
+            .runs
+            .group_run_known(&run)
+            .map_err(|_| HostDenied::new(RUN_RECORDS_UNREADABLE))?;
+        if known || self.starts.iter().any(|s| s.run == run) {
+            return Ok(Ok(run));
+        }
+        if group
+            .left
+            .is_some_and(|left| left.fuel == 0 || left.wall_ms < 1000)
+        {
+            return Ok(Err(BUDGET_EXHAUSTED.to_owned()));
+        }
         if let Some(full) = self.start_room()? {
             return Ok(Err(full.to_owned()));
         }

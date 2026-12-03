@@ -17,7 +17,7 @@ use calimero_log::{Bytes, StateTx};
 use serde::{Deserialize, Serialize};
 
 use super::blobs::{add_sources, BlobRecord, Blobs};
-use super::run_groups::{Acting, GroupLink, GroupState as RunGroupState, RunGroup};
+use super::run_groups::{Acting, GroupLink, GroupState as RunGroupState};
 use super::tables::AppTables;
 use super::{host_answer, parse_hex32, Applied, FileMark, Outcome};
 use crate::app::AppMachine;

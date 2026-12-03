@@ -249,11 +249,32 @@ impl AppMachine {
         let Some(mut group) = self.state.component.tables.run_groups().get(&link.group) else {
             return;
         };
-        let caps = start.caps;
-        let _ = (&mut group, acting, ts_ms);
-        let pin = (caps, self.state.component.head.compute_bundle.clone());
-        let dropped: Option<&str> =
-            (!self.start_run(tx, ts_ms, acting.caller, start, pin)).then_some(NOT_QUEUED);
+        let fits = group.state == GroupState::Open
+            && acting.may_act_on(&group)
+            && host::label_fits(&link.label)
+            && start.run == run_id(link);
+        if !fits
+            || self
+                .state
+                .component
+                .tables
+                .group_items()
+                .contains_key(&start.run)
+        {
+            return;
+        }
+        let dropped = match group.budget.grant(start.caps) {
+            None => Some(host::BUDGET_EXHAUSTED),
+            Some(caps) => {
+                let pin = (caps, group.compute_bundle.clone());
+                if self.start_run(tx, ts_ms, acting.caller, start, pin) {
+                    group.budget.hold(caps);
+                    None
+                } else {
+                    Some(NOT_QUEUED)
+                }
+            }
+        };
         let item = GroupItem {
             label: link.label.clone(),
             index: link.index,
@@ -265,14 +286,29 @@ impl AppMachine {
     }
 
     /// Another attempt of `record` holds one more grant of its group's budget; false when the
-    /// budget cannot hold it. A run outside a budgeted group always may.
-    pub(super) fn hold_group_retry(&mut self, _record: &RunRecord) -> bool {
-        true
+    /// budget cannot hold it. A run outside a group always may.
+    pub(super) fn hold_group_retry(&mut self, record: &RunRecord) -> bool {
+        let tables = &self.state.component.tables;
+        let Some(mut group) = Self::group_of(tables, record) else {
+            return true;
+        };
+        let held = group.budget.hold_retry(record.caps);
+        if held {
+            let _new = tables.run_groups().insert(group.id.clone(), group);
+        }
+        held
     }
 
-    pub(super) fn settle_group_run(&mut self, _record: &RunRecord) {}
+    /// A group's run ended: it gives back its grants and is charged what it used.
+    pub(super) fn settle_group_run(&mut self, record: &RunRecord) {
+        let tables = &self.state.component.tables;
+        if let Some(mut group) = Self::group_of(tables, record) {
+            group.budget.settle(record);
+            let _new = tables.run_groups().insert(group.id.clone(), group);
+        }
+    }
 
-    fn budgeted_group(tables: &AppTables, record: &RunRecord) -> Option<RunGroup> {
+    fn group_of(tables: &AppTables, record: &RunRecord) -> Option<RunGroup> {
         let link = record.group.as_ref()?;
         tables.run_groups().get(&link.group)
     }
