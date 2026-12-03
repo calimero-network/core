@@ -16,37 +16,12 @@ use std::time::Instant;
 
 use serde::{Deserialize, Serialize};
 
-/// The SDK's encoder before `calimero-cbor`: a ciborium tree, every map sorted by its encoded
-/// keys, the tree written.
+#[path = "../tests/harness/reference.rs"]
+mod reference;
+
+/// The SDK's encoder before `calimero-cbor`.
 fn ciborium_canonical<T: Serialize>(value: &T) -> Vec<u8> {
-    fn canonical(value: ciborium::Value) -> ciborium::Value {
-        use ciborium::Value as V;
-        match value {
-            V::Array(items) => V::Array(items.into_iter().map(canonical).collect()),
-            V::Tag(tag, inner) => V::Tag(tag, Box::new(canonical(*inner))),
-            V::Map(entries) => {
-                let mut keyed: Vec<_> = entries
-                    .into_iter()
-                    .map(|(k, v)| {
-                        let k = canonical(k);
-                        let mut encoded = Vec::new();
-                        ciborium::into_writer(&k, &mut encoded).unwrap();
-                        (encoded, k, canonical(v))
-                    })
-                    .collect();
-                keyed.sort_by(|a, b| a.0.cmp(&b.0));
-                V::Map(keyed.into_iter().map(|(_, k, v)| (k, v)).collect())
-            }
-            other => other,
-        }
-    }
-    let mut out = Vec::new();
-    ciborium::into_writer(
-        &canonical(ciborium::Value::serialized(value).unwrap()),
-        &mut out,
-    )
-    .unwrap();
-    out
+    reference::reference(value).unwrap()
 }
 
 /// A small record, as most stored values are (a counter's owner, a flag, a short name).
@@ -74,6 +49,8 @@ struct Post {
     pinned: bool,
 }
 
+/// The time `f` takes for one of the `n` values it handles, in nanoseconds (one warm-up run,
+/// then the mean of 50).
 fn per_value_ns(n: usize, mut f: impl FnMut()) -> f64 {
     let rounds = 50;
     f();
@@ -84,8 +61,14 @@ fn per_value_ns(n: usize, mut f: impl FnMut()) -> f64 {
     t.elapsed().as_nanos() as f64 / (rounds * n) as f64
 }
 
+/// `f` over each of `items`, timed per item.
+fn each<I>(items: &[I], mut f: impl FnMut(&I)) -> f64 {
+    per_value_ns(items.len(), || items.iter().for_each(&mut f))
+}
+
+/// One table row: `values` encoded and decoded by both paths, after checking that both
+/// write the same bytes.
 fn row<T: Serialize + for<'de> Deserialize<'de>>(name: &str, values: &[T]) {
-    let n = values.len();
     let bytes: Vec<Vec<u8>> = values
         .iter()
         .map(|v| calimero_cbor::to_vec(v).unwrap())
@@ -94,25 +77,13 @@ fn row<T: Serialize + for<'de> Deserialize<'de>>(name: &str, values: &[T]) {
         .iter()
         .zip(&bytes)
         .all(|(v, b)| ciborium_canonical(v) == *b));
-    let size = bytes.iter().map(Vec::len).sum::<usize>() / n;
-    let old_enc = per_value_ns(n, || {
-        values.iter().for_each(|v| drop(ciborium_canonical(v)))
+    let size = bytes.iter().map(Vec::len).sum::<usize>() / values.len();
+    let old_enc = each(values, |v| drop(ciborium_canonical(v)));
+    let new_enc = each(values, |v| drop(calimero_cbor::to_vec(v).unwrap()));
+    let old_dec = each(&bytes, |b| {
+        drop(ciborium::from_reader::<T, _>(b.as_slice()).unwrap())
     });
-    let new_enc = per_value_ns(n, || {
-        values
-            .iter()
-            .for_each(|v| drop(calimero_cbor::to_vec(v).unwrap()));
-    });
-    let old_dec = per_value_ns(n, || {
-        bytes
-            .iter()
-            .for_each(|b| drop(ciborium::from_reader::<T, _>(b.as_slice()).unwrap()));
-    });
-    let new_dec = per_value_ns(n, || {
-        bytes
-            .iter()
-            .for_each(|b| drop(calimero_cbor::from_slice::<T>(b).unwrap()));
-    });
+    let new_dec = each(&bytes, |b| drop(calimero_cbor::from_slice::<T>(b).unwrap()));
     println!("| {name} ({size} B) | {old_enc:.0} | {new_enc:.0} | {old_dec:.0} | {new_dec:.0} |");
 }
 

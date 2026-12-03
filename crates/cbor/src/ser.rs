@@ -1,17 +1,61 @@
-//! The encoder: serde values to deterministic CBOR, written straight to bytes.
+//! The encoder: serde values to CBOR, written straight into one output buffer.
 //!
 //! RFC 8949 core deterministic encoding, as the SDK has always stored values: integers,
 //! lengths and floats in their shortest form, definite lengths only, map entries sorted by
-//! their encoded keys (byte-wise), and NaN refused. In order (`to_vec_in_order`), maps keep the
-//! order the value gives them, for bytes written once and stored as written (log entries). A struct is a map of its field names; an
-//! enum's unit variant is its name, any other variant a one-entry map from its name.
+//! their encoded keys (byte-wise), and NaN refused. With [`Order::AsGiven`], maps keep the
+//! order the value gives them instead, for bytes written once and stored as written.
+//!
+//! How serde's data model maps to CBOR:
+//!
+//! | serde                         | CBOR                                          |
+//! |-------------------------------|-----------------------------------------------|
+//! | bool, integers, floats        | major 7 simple, major 0/1 (tag 2/3 past 64 bits), shortest float |
+//! | `str`, `char`, unit variant   | text string (a unit variant is its name)      |
+//! | bytes                         | byte string                                   |
+//! | `None`, `()`, unit struct     | `null`                                        |
+//! | seq, tuple, tuple struct      | array                                         |
+//! | map, struct                   | map (a struct's keys are its field names)     |
+//! | newtype/tuple/struct variant  | `{ name: content }`, a one-entry map          |
+//! | the `@@TAGGED@@` variant      | a tag head, then the item ([`crate::tag`])    |
 
 use serde::ser::{self, Serialize};
 
-use crate::{float, Error, TAGGED, TAG_ENUM};
+use crate::tag::{TAGGED, TAG_ENUM};
+use crate::wire::{self, ARRAY, BIGNUM, BYTES, F16, F32, F64, FALSE, MAP, NEG_BIGNUM, NINT};
+use crate::wire::{NULL, TAG, TEXT, TRUE, UINT};
+use crate::{float, Error};
 
-/// `major` with argument `n` in its shortest form.
-pub(crate) fn head(out: &mut Vec<u8>, major: u8, n: u64) {
+mod compound;
+
+use compound::{Map, Seq, Variant};
+
+/// The order a map's entries are written in.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Order {
+    /// Sorted by their encoded keys: one encoding per value.
+    Sorted,
+    /// As the value gives them (a struct's fields as declared).
+    AsGiven,
+}
+
+/// `value` encoded into a new buffer of `capacity`.
+pub(crate) fn encode<T: Serialize + ?Sized>(
+    value: &T,
+    order: Order,
+    capacity: usize,
+) -> Result<Vec<u8>, Error> {
+    let mut out = Vec::with_capacity(capacity);
+    write(&mut out, order, value)?;
+    Ok(out)
+}
+
+/// `value` encoded onto the end of `out`.
+fn write<T: Serialize + ?Sized>(out: &mut Vec<u8>, order: Order, value: &T) -> Result<(), Error> {
+    value.serialize(Encoder { out, order })
+}
+
+/// An item's head: `major` with argument `n`, in its shortest form.
+fn head(out: &mut Vec<u8>, major: u8, n: u64) {
     let m = major << 5;
     match n {
         0..=23 => out.push(m | n as u8),
@@ -31,79 +75,58 @@ pub(crate) fn head(out: &mut Vec<u8>, major: u8, n: u64) {
     }
 }
 
+/// An integer from its sign and magnitude ([`wire::magnitude`]): a plain head when it fits
+/// 64 bits, else tag 2 or 3 over its big-endian bytes, leading zeros dropped.
+fn integer(out: &mut Vec<u8>, negative: bool, magnitude: u128) {
+    if let Ok(n) = u64::try_from(magnitude) {
+        head(out, if negative { NINT } else { UINT }, n);
+        return;
+    }
+    let digits = magnitude.to_be_bytes();
+    let start = digits.iter().position(|b| *b != 0).unwrap_or(digits.len());
+    head(out, TAG, if negative { NEG_BIGNUM } else { BIGNUM });
+    bytes(out, BYTES, &digits[start..]);
+}
+
 /// `v` in the shortest of the three float widths that holds it exactly.
 fn float(out: &mut Vec<u8>, v: f64) -> Result<(), Error> {
     if v.is_nan() {
         return Err(Error::Nan);
     }
     if let Some(h) = float::f16_exact(v) {
-        out.push(0xf9);
+        out.push(F16);
         out.extend_from_slice(&h.to_be_bytes());
     } else if f64::from(v as f32).to_bits() == v.to_bits() {
-        out.push(0xfa);
+        out.push(F32);
         out.extend_from_slice(&(v as f32).to_be_bytes());
     } else {
-        out.push(0xfb);
+        out.push(F64);
         out.extend_from_slice(&v.to_be_bytes());
     }
     Ok(())
 }
 
-/// An integer past 64 bits: tag 2 (positive) or 3 (negative) over its big-endian bytes,
-/// leading zeros dropped.
-fn big(out: &mut Vec<u8>, tag: u64, raw: u128) {
-    let bytes = raw.to_be_bytes();
-    let start = bytes.iter().position(|b| *b != 0).unwrap_or(bytes.len());
-    head(out, 6, tag);
-    head(out, 2, (bytes.len() - start) as u64);
-    out.extend_from_slice(&bytes[start..]);
+/// A byte or text string (`major`) holding `b`.
+fn bytes(out: &mut Vec<u8>, major: u8, b: &[u8]) {
+    head(out, major, b.len() as u64);
+    out.extend_from_slice(b);
 }
 
 fn text(out: &mut Vec<u8>, s: &str) {
-    head(out, 3, s.len() as u64);
-    out.extend_from_slice(s.as_bytes());
+    bytes(out, TEXT, s.as_bytes());
 }
 
-/// `v` encoded on its own, for a map key or entry to be sorted, or a tag number.
-fn encoded<T: Serialize + ?Sized>(v: &T, sorted: bool) -> Result<Vec<u8>, Error> {
-    let mut out = Vec::new();
-    v.serialize(Encoder {
-        out: &mut out,
-        sorted,
-    })?;
-    Ok(out)
+/// The start of an enum variant with content: a one-entry map and the variant's name. The
+/// content follows as the entry's value.
+fn variant_key(out: &mut Vec<u8>, variant: &str) {
+    head(out, MAP, 1);
+    text(out, variant);
 }
 
-/// The serde serializer, writing into a buffer: maps sorted by their encoded keys
-/// (deterministic), or in the order the value gives them.
-pub(crate) struct Encoder<'a> {
-    pub(crate) out: &'a mut Vec<u8>,
-    pub(crate) sorted: bool,
-}
-
-/// A sequence: its items written in place, or held to count them when its length is unknown.
-pub(crate) struct Seq<'a> {
+/// The serde serializer, writing into `out`.
+struct Encoder<'a> {
     out: &'a mut Vec<u8>,
-    sorted: bool,
-    held: Option<(Vec<u8>, u64)>,
-}
-
-/// A map or struct. Sorted, or of unknown length: its entries held, each encoded, then
-/// written (sorted when asked). In order with a known length: written in place.
-pub(crate) struct Map<'a> {
-    out: &'a mut Vec<u8>,
-    sorted: bool,
-    /// The entries held, `None` when written in place.
-    held: Option<Vec<(Vec<u8>, Vec<u8>)>>,
-    key: Option<Vec<u8>>,
-}
-
-/// A tuple variant: a tag (`TAG_ENUM`'s `TAGGED`, whose first field is the tag number) or an
-/// enum's variant, written as an array under its name.
-pub(crate) struct Variant<'a> {
-    out: &'a mut Vec<u8>,
-    sorted: bool,
-    tag_number_next: bool,
+    order: Order,
 }
 
 impl<'a> ser::Serializer for Encoder<'a> {
@@ -118,43 +141,29 @@ impl<'a> ser::Serializer for Encoder<'a> {
     type SerializeStructVariant = Map<'a>;
 
     fn serialize_bool(self, v: bool) -> Result<(), Error> {
-        self.out.push(if v { 0xf5 } else { 0xf4 });
+        self.out.push(if v { TRUE } else { FALSE });
         Ok(())
     }
 
     fn serialize_i8(self, v: i8) -> Result<(), Error> {
-        self.serialize_i64(v.into())
+        self.serialize_i128(v.into())
     }
 
     fn serialize_i16(self, v: i16) -> Result<(), Error> {
-        self.serialize_i64(v.into())
+        self.serialize_i128(v.into())
     }
 
     fn serialize_i32(self, v: i32) -> Result<(), Error> {
-        self.serialize_i64(v.into())
+        self.serialize_i128(v.into())
     }
 
     fn serialize_i64(self, v: i64) -> Result<(), Error> {
-        if v < 0 {
-            head(self.out, 1, v as u64 ^ !0);
-        } else {
-            head(self.out, 0, v as u64);
-        }
-        Ok(())
+        self.serialize_i128(v.into())
     }
 
     fn serialize_i128(self, v: i128) -> Result<(), Error> {
-        let (negative, raw) = if v < 0 {
-            (true, v as u128 ^ !0)
-        } else {
-            (false, v as u128)
-        };
-        match (u64::try_from(raw), negative) {
-            (Ok(n), false) => head(self.out, 0, n),
-            (Ok(n), true) => head(self.out, 1, n),
-            (Err(_), false) => big(self.out, 2, raw),
-            (Err(_), true) => big(self.out, 3, raw),
-        }
+        let (negative, magnitude) = wire::magnitude(v);
+        integer(self.out, negative, magnitude);
         Ok(())
     }
 
@@ -171,15 +180,12 @@ impl<'a> ser::Serializer for Encoder<'a> {
     }
 
     fn serialize_u64(self, v: u64) -> Result<(), Error> {
-        head(self.out, 0, v);
+        head(self.out, UINT, v);
         Ok(())
     }
 
     fn serialize_u128(self, v: u128) -> Result<(), Error> {
-        match u64::try_from(v) {
-            Ok(n) => head(self.out, 0, n),
-            Err(_) => big(self.out, 2, v),
-        }
+        integer(self.out, false, v);
         Ok(())
     }
 
@@ -202,13 +208,12 @@ impl<'a> ser::Serializer for Encoder<'a> {
     }
 
     fn serialize_bytes(self, v: &[u8]) -> Result<(), Error> {
-        head(self.out, 2, v.len() as u64);
-        self.out.extend_from_slice(v);
+        bytes(self.out, BYTES, v);
         Ok(())
     }
 
     fn serialize_none(self) -> Result<(), Error> {
-        self.out.push(0xf6);
+        self.out.push(NULL);
         Ok(())
     }
 
@@ -249,27 +254,12 @@ impl<'a> ser::Serializer for Encoder<'a> {
         variant: &'static str,
         v: &T,
     ) -> Result<(), Error> {
-        head(self.out, 5, 1);
-        text(self.out, variant);
+        variant_key(self.out, variant);
         v.serialize(self)
     }
 
     fn serialize_seq(self, len: Option<usize>) -> Result<Seq<'a>, Error> {
-        match len {
-            Some(n) => {
-                head(self.out, 4, n as u64);
-                Ok(Seq {
-                    out: self.out,
-                    sorted: self.sorted,
-                    held: None,
-                })
-            }
-            None => Ok(Seq {
-                out: self.out,
-                sorted: self.sorted,
-                held: Some((Vec::new(), 0)),
-            }),
-        }
+        Ok(Seq::new(self.out, self.order, len))
     }
 
     fn serialize_tuple(self, len: usize) -> Result<Seq<'a>, Error> {
@@ -288,36 +278,15 @@ impl<'a> ser::Serializer for Encoder<'a> {
         len: usize,
     ) -> Result<Variant<'a>, Error> {
         if (name, variant) == (TAG_ENUM, TAGGED) {
-            return Ok(Variant {
-                out: self.out,
-                sorted: self.sorted,
-                tag_number_next: true,
-            });
+            return Ok(Variant::tag(self.out, self.order));
         }
-        head(self.out, 5, 1);
-        text(self.out, variant);
-        head(self.out, 4, len as u64);
-        Ok(Variant {
-            out: self.out,
-            sorted: self.sorted,
-            tag_number_next: false,
-        })
+        variant_key(self.out, variant);
+        head(self.out, ARRAY, len as u64);
+        Ok(Variant::fields(self.out, self.order))
     }
 
     fn serialize_map(self, len: Option<usize>) -> Result<Map<'a>, Error> {
-        let held = match (self.sorted, len) {
-            (false, Some(n)) => {
-                head(self.out, 5, n as u64);
-                None
-            }
-            (_, n) => Some(Vec::with_capacity(n.unwrap_or(0))),
-        };
-        Ok(Map {
-            out: self.out,
-            sorted: self.sorted,
-            held,
-            key: None,
-        })
+        Ok(Map::new(self.out, self.order, len))
     }
 
     fn serialize_struct(self, _: &'static str, len: usize) -> Result<Map<'a>, Error> {
@@ -331,194 +300,11 @@ impl<'a> ser::Serializer for Encoder<'a> {
         variant: &'static str,
         len: usize,
     ) -> Result<Map<'a>, Error> {
-        head(self.out, 5, 1);
-        text(self.out, variant);
+        variant_key(self.out, variant);
         self.serialize_map(Some(len))
     }
 
     fn is_human_readable(&self) -> bool {
         false
-    }
-}
-
-impl Seq<'_> {
-    fn item<T: Serialize + ?Sized>(&mut self, v: &T) -> Result<(), Error> {
-        match &mut self.held {
-            Some((buf, n)) => {
-                *n += 1;
-                v.serialize(Encoder {
-                    out: buf,
-                    sorted: self.sorted,
-                })
-            }
-            None => v.serialize(Encoder {
-                out: self.out,
-                sorted: self.sorted,
-            }),
-        }
-    }
-
-    fn finish(self) -> Result<(), Error> {
-        if let Some((buf, n)) = self.held {
-            head(self.out, 4, n);
-            self.out.extend_from_slice(&buf);
-        }
-        Ok(())
-    }
-}
-
-impl ser::SerializeSeq for Seq<'_> {
-    type Ok = ();
-    type Error = Error;
-
-    fn serialize_element<T: Serialize + ?Sized>(&mut self, v: &T) -> Result<(), Error> {
-        self.item(v)
-    }
-
-    fn end(self) -> Result<(), Error> {
-        self.finish()
-    }
-}
-
-impl ser::SerializeTuple for Seq<'_> {
-    type Ok = ();
-    type Error = Error;
-
-    fn serialize_element<T: Serialize + ?Sized>(&mut self, v: &T) -> Result<(), Error> {
-        self.item(v)
-    }
-
-    fn end(self) -> Result<(), Error> {
-        self.finish()
-    }
-}
-
-impl ser::SerializeTupleStruct for Seq<'_> {
-    type Ok = ();
-    type Error = Error;
-
-    fn serialize_field<T: Serialize + ?Sized>(&mut self, v: &T) -> Result<(), Error> {
-        self.item(v)
-    }
-
-    fn end(self) -> Result<(), Error> {
-        self.finish()
-    }
-}
-
-impl ser::SerializeTupleVariant for Variant<'_> {
-    type Ok = ();
-    type Error = Error;
-
-    fn serialize_field<T: Serialize + ?Sized>(&mut self, v: &T) -> Result<(), Error> {
-        if self.tag_number_next {
-            // The tag number, an unsigned integer: its head under major type 6.
-            self.tag_number_next = false;
-            let mut n = encoded(v, self.sorted)?;
-            if n.first().is_none_or(|b| b >> 5 != 0) {
-                return Err(Error::Custom("a tag number is an unsigned integer".into()));
-            }
-            n[0] = (n[0] & 0x1f) | (6 << 5);
-            self.out.extend_from_slice(&n);
-            return Ok(());
-        }
-        v.serialize(Encoder {
-            out: self.out,
-            sorted: self.sorted,
-        })
-    }
-
-    fn end(self) -> Result<(), Error> {
-        Ok(())
-    }
-}
-
-impl Map<'_> {
-    /// One entry, its key already encoded.
-    fn entry<T: Serialize + ?Sized>(&mut self, key: Vec<u8>, v: &T) -> Result<(), Error> {
-        match &mut self.held {
-            Some(entries) => entries.push((key, encoded(v, self.sorted)?)),
-            None => {
-                self.out.extend_from_slice(&key);
-                v.serialize(Encoder {
-                    out: self.out,
-                    sorted: self.sorted,
-                })?;
-            }
-        }
-        Ok(())
-    }
-
-    fn finish(self) -> Result<(), Error> {
-        let Some(mut entries) = self.held else {
-            return Ok(());
-        };
-        if self.sorted {
-            entries.sort_by(|a, b| a.0.cmp(&b.0));
-        }
-        head(self.out, 5, entries.len() as u64);
-        for (k, v) in &entries {
-            self.out.extend_from_slice(k);
-            self.out.extend_from_slice(v);
-        }
-        Ok(())
-    }
-}
-
-impl ser::SerializeMap for Map<'_> {
-    type Ok = ();
-    type Error = Error;
-
-    fn serialize_key<T: Serialize + ?Sized>(&mut self, k: &T) -> Result<(), Error> {
-        self.key = Some(encoded(k, self.sorted)?);
-        Ok(())
-    }
-
-    fn serialize_value<T: Serialize + ?Sized>(&mut self, v: &T) -> Result<(), Error> {
-        let k = self
-            .key
-            .take()
-            .ok_or_else(|| Error::Custom("a map value before its key".into()))?;
-        self.entry(k, v)
-    }
-
-    fn end(self) -> Result<(), Error> {
-        self.finish()
-    }
-}
-
-impl ser::SerializeStruct for Map<'_> {
-    type Ok = ();
-    type Error = Error;
-
-    fn serialize_field<T: Serialize + ?Sized>(
-        &mut self,
-        k: &'static str,
-        v: &T,
-    ) -> Result<(), Error> {
-        let mut key = Vec::with_capacity(k.len() + 2);
-        text(&mut key, k);
-        self.entry(key, v)
-    }
-
-    fn end(self) -> Result<(), Error> {
-        self.finish()
-    }
-}
-
-impl ser::SerializeStructVariant for Map<'_> {
-    type Ok = ();
-    type Error = Error;
-
-    fn serialize_field<T: Serialize + ?Sized>(
-        &mut self,
-        k: &'static str,
-        v: &T,
-    ) -> Result<(), Error> {
-        ser::SerializeStruct::serialize_field(self, k, v)
-    }
-
-    fn end(self) -> Result<(), Error> {
-        self.finish()
     }
 }

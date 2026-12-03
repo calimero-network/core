@@ -59,7 +59,6 @@ changing these.
 | `crates/app-host` | `calimero-app-host` | The engine-neutral host core of `calimero:app`: state, policy, time and randomness. | [App execution](/protocol/execution/), [The env API](/build/host-functions/) |
 | `crates/app-engine-wasmtime` | `calimero-app-engine-wasmtime` | The wasmtime engine for components: fuel, epochs, limits and a checked cache. | [One run](/protocol/execution/#one-run), [Limits](/protocol/limits/) |
 | `crates/sdk` (+ `sdk-macros`) | `calimero-sdk`, `calimero-sdk-macros` | The Rust app SDK for `calimero:app`: app attributes, encoding, tables, collections, env and the embedded ABI. | [Build Calimero apps](/build/), [SDK macros](/build/sdk-macros/), [Tables & collections](/build/collections/) |
-| `crates/app-sdk` | `calimero-app-sdk` | The SDK's old name: re-exports `calimero-sdk`, kept until no app depends on it. | [Build Calimero apps](/build/) |
 | `crates/app-build` | `calimero-app-build` | Builds Rust guests into `calimero:app` components; behind `meroctl app build`, `meroctl app codegen` and `meroctl app abi diff`. | [Packaging & signing](/build/packaging-signing/) |
 | `crates/app-abi` | `calimero-app-abi` | An app's ABI for clients: the OpenAPI document the node serves, typed TS/Python clients, breaking-change checks. | [App interface (ABI)](/build/app-abi/), [Typed clients](/build/guides/typed-clients/) |
 
@@ -74,7 +73,7 @@ changing these.
 
 | Crate | Package | What it is | Spec |
 | --- | --- | --- | --- |
-| `crates/build-utils` | `calimero-build-utils` | `build.rs` helpers: release version, git and rustc metadata. | [Development workflow](/contribute/development/) |
+| `crates/build-utils` | `calimero-build-utils` | `build.rs` helpers that stamp the release version and git source into a binary. | [Development workflow](/contribute/development/) |
 | `crates/git-hooks` | `calimero-git-hooks` | Installs `.githooks/pre-commit` (`cargo fmt --check`) on any build. | [Development workflow](/contribute/development/) |
 | `crates/utils/fs` | `calimero-utils-fs` | Writing a secret file only its owner can read, on Unix and Windows; used by `merod`, `meroctl` and `meroctl-sign`. | [Hardening & security](/operate/security/) |
 

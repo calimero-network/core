@@ -1,21 +1,9 @@
-// The release a bundle's `minRuntimeVersion` is checked against (`packages.rs`).
-// Prefer workspace metadata when building in-repo, but fall back to package version
-// when building from a published crate tarball.
-
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 
 fn main() {
-    let version = read_workspace_version().unwrap_or_else(|| {
-        let pkg_version = std::env::var("CARGO_PKG_VERSION")
-            .expect("CARGO_PKG_VERSION is not set by Cargo for build script");
-        println!(
-            "cargo:warning=unable to resolve workspace metadata version; \
-             using CARGO_PKG_VERSION={pkg_version}"
-        );
-        pkg_version
-    });
-
-    println!("cargo:rustc-env=CALIMERO_RELEASE_VERSION={version}");
+    // The release a bundle's `minRuntimeVersion` is checked against
+    // (`crates/node/src/packages.rs`).
+    calimero_build_utils::emit_release_version();
     deprecated_routes();
 }
 
@@ -61,48 +49,4 @@ fn days_from_civil(year: i64, month: i64, day: i64) -> i64 {
     let day_of_year = (153 * ((month + 9) % 12) + 2) / 5 + day - 1;
     let day_of_era = year_of_era * 365 + year_of_era / 4 - year_of_era / 100 + day_of_year;
     era * 146_097 + day_of_era - 719_468
-}
-
-fn read_workspace_version() -> Option<String> {
-    let manifest_dir = std::env::var("CARGO_MANIFEST_DIR").ok()?;
-    let (version, version_file) = read_workspace_version_for_dir(Path::new(&manifest_dir))?;
-
-    // Re-run build script when workspace version changes.
-    println!("cargo:rerun-if-changed={}", version_file.display());
-    Some(version)
-}
-
-fn read_workspace_version_for_dir(manifest_dir: &Path) -> Option<(String, PathBuf)> {
-    let mut dir = manifest_dir.to_path_buf();
-
-    loop {
-        let cargo_toml = dir.join("Cargo.toml");
-
-        if cargo_toml.exists() {
-            if let Ok(content) = std::fs::read_to_string(&cargo_toml) {
-                if let Some(version) = parse_workspace_metadata_version(&content) {
-                    return Some((version, cargo_toml));
-                }
-            }
-        }
-
-        if !dir.pop() {
-            break;
-        }
-    }
-
-    None
-}
-
-fn parse_workspace_metadata_version(content: &str) -> Option<String> {
-    let value: toml::Value = toml::from_str(content).ok()?;
-    let version = value
-        .get("workspace")?
-        .get("metadata")?
-        .get("workspaces")?
-        .get("version")?
-        .as_str()?
-        .trim();
-
-    (!version.is_empty()).then(|| version.to_string())
 }

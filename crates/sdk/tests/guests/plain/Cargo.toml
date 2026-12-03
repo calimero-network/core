@@ -1,0 +1,14 @@
+[package]
+name = "plain-guest"
+version = "0.0.0"
+edition = "2021"
+publish = false
+
+[lib]
+crate-type = ["cdylib"]
+
+# The SDK under its own name: the `app` attributes expand to `::calimero_sdk` paths.
+[dependencies]
+calimero-sdk = { path = "../../.." }
+
+[workspace]

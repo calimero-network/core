@@ -51,27 +51,16 @@ impl BlobHost for NoBlobs {
     }
 }
 
-/// A blob id as the WIT `blob-id` carries it: 64 lowercase hex digits.
+/// A blob id as the WIT `blob-id` carries it: 64 lowercase hex digits (`hex::encode` spells
+/// one).
 #[must_use]
 pub fn parse_blob_id(id: &str) -> Option<[u8; 32]> {
-    if id.len() != 64 || !id.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')) {
+    if !id.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')) {
         return None;
     }
     let mut out = [0_u8; 32];
-    for (i, byte) in out.iter_mut().enumerate() {
-        let pair = id.get(2 * i..2 * i + 2)?;
-        *byte = u8::from_str_radix(pair, 16).ok()?;
-    }
+    hex::decode_to_slice(id, &mut out).ok()?;
     Some(out)
-}
-
-/// A blob id as the WIT `blob-id` spells it: 64 lowercase hex digits.
-pub(crate) fn blob_id_hex(id: &[u8; 32]) -> String {
-    use std::fmt::Write as _;
-    id.iter().fold(String::with_capacity(64), |mut s, b| {
-        let _ = write!(s, "{b:02x}");
-        s
-    })
 }
 
 /// The blobs a stored value refers to, each once per reference, in the order they appear.
@@ -109,30 +98,4 @@ fn collect(value: &Value, out: &mut Vec<[u8; 32]>) {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn tagged(id: [u8; 32]) -> Vec<u8> {
-        calimero_cbor::to_vec(&Value::Map(vec![(
-            Value::Text("file".into()),
-            Value::Tag(BLOB_REF_TAG, Box::new(Value::Bytes(id.to_vec()))),
-        )]))
-        .unwrap()
-    }
-
-    #[test]
-    fn a_tagged_reference_is_found_and_plain_bytes_are_not() {
-        assert_eq!(blob_refs(&tagged([7; 32])), vec![[7; 32]]);
-        let plain = calimero_cbor::to_vec(&Value::Bytes(vec![7; 32])).unwrap();
-        assert!(blob_refs(&plain).is_empty());
-        assert!(blob_refs(b"\xD9\xCA\x1B\x58\x20 not cbor").is_empty());
-    }
-
-    #[test]
-    fn blob_ids_are_lowercase_hex() {
-        let id = "ab".repeat(32);
-        assert_eq!(parse_blob_id(&id), Some([0xAB; 32]));
-        assert_eq!(parse_blob_id(&"AB".repeat(32)), None);
-        assert_eq!(parse_blob_id("ab"), None);
-    }
-}
+mod tests;

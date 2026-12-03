@@ -33,19 +33,9 @@ pub fn fixture(dir: &str) -> Vec<u8> {
     let _one_at_a_time = BUILDING
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
-    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
-    let sdk = root.join("crates/sdk");
-    let macros = root.join("crates/sdk-macros");
-    let alias = root.join("crates/app-sdk");
-    let wit = root.join("crates/app-wit");
-    let target = std::env::var_os("CARGO_TARGET_DIR")
-        .map_or_else(|| root.join("target"), std::path::PathBuf::from);
-    calimero_app_build::build_component_cached(
-        &root.join(dir),
-        &[&sdk, &macros, &alias, &wit],
-        &target.join("app-components"),
-    )
-    .unwrap_or_else(|e| panic!("build {dir}: {e}"))
+    calimero_app_build::build_bytes_in_repo_cache(Path::new(dir))
+        .unwrap_or_else(|e| panic!("build {dir}: {e}"))
+        .app
 }
 
 /// The operator key test clusters start with (`Config::operator_key`).

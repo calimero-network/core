@@ -8,7 +8,7 @@ use std::collections::BTreeMap;
 use std::fmt::Write;
 
 use crate::abi::{AppAbi, EnumRepr, Field, Fields, Kind, Shape, TypeDef, VariantData};
-use crate::openapi::{all_events, args_name, error_name, event_name, Names};
+use crate::names::{args_name, error_name, event_name, Names};
 use crate::ty::Type;
 
 /// The names every module declares, kept from app types.
@@ -35,6 +35,7 @@ enum Side {
     Output,
 }
 
+/// The generator's state while it writes one TypeScript module.
 struct Ts<'a> {
     abi: &'a AppAbi,
     names: Names,
@@ -421,7 +422,7 @@ pub(super) fn module(abi: &AppAbi, class: &str) -> String {
             codes.join(" | ")
         }
     );
-    let events = all_events(abi);
+    let events = abi.all_events();
     for (event, fields) in &events {
         ts.interface(
             &mut body,
@@ -564,66 +565,4 @@ pub(super) fn module(abi: &AppAbi, class: &str) -> String {
 }
 
 #[cfg(test)]
-mod tests {
-    use serde_json::json;
-
-    use super::*;
-
-    #[test]
-    fn an_app_type_named_like_the_module_s_own_is_renamed() {
-        let abi = AppAbi::from_json(&json!({
-            "abiVersion": 1,
-            "methods": { "get": { "kind": "view", "params": [], "returns": "CallOptions" } },
-        }))
-        .unwrap();
-        let ts = module(&abi, "AppClient");
-        assert!(
-            ts.contains("export type CallOptionsType = unknown;"),
-            "{ts}"
-        );
-        assert!(ts.contains("Promise<CallOptionsType>"), "{ts}");
-        assert_eq!(ts.matches("export interface CallOptions ").count(), 1);
-    }
-
-    #[test]
-    fn a_method_named_raw_keeps_its_name_and_the_whole_answers_move() {
-        let abi = AppAbi::from_json(&json!({
-            "abiVersion": 1,
-            "methods": { "raw": { "kind": "view", "params": [], "returns": "string" } },
-        }))
-        .unwrap();
-        let ts = module(&abi, "AppClient");
-        assert!(
-            ts.contains("  async raw(options: ViewOptions = {}): Promise<string> {"),
-            "{ts}"
-        );
-        assert!(ts.contains("  readonly rawAnswers: AppRawApi;"), "{ts}");
-        assert!(ts.contains("this.rawAnswers = {"), "{ts}");
-    }
-
-    #[test]
-    fn init_args_are_declared_only_when_init_takes_some() {
-        let none = AppAbi::from_json(&json!({
-            "abiVersion": 1,
-            "methods": { "init": { "kind": "init", "params": [] } },
-        }))
-        .unwrap();
-        assert!(!module(&none, "AppClient").contains("InitArgs"));
-        let some = AppAbi::from_json(&json!({
-            "abiVersion": 1,
-            "methods": {
-                "init": { "kind": "init", "params": [["limit", "u64"], ["note", "option<string>"]] },
-                "get": { "kind": "view", "params": [], "returns": "InitArgs" },
-            },
-        }))
-        .unwrap();
-        let ts = module(&some, "AppClient");
-        assert!(
-            ts.contains(
-                "export interface InitArgs {\n  limit: string;\n  note?: string | null;\n}"
-            ),
-            "{ts}"
-        );
-        assert!(ts.contains("export type InitArgsType = unknown;"), "{ts}");
-    }
-}
+mod tests;

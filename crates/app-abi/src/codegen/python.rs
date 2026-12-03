@@ -8,9 +8,10 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write;
 
 use crate::abi::{AppAbi, EnumRepr, Field, Fields, Shape, VariantData};
-use crate::openapi::{all_events, error_name, event_name, Names};
+use crate::names::{error_name, event_name, Names};
 use crate::ty::Type;
 
+/// Python's keywords (and `self`): a name spelled like one gets `_` appended.
 const KEYWORDS: &[&str] = &[
     "False", "None", "True", "and", "as", "assert", "async", "await", "break", "class", "continue",
     "def", "del", "elif", "else", "except", "finally", "for", "from", "global", "if", "import",
@@ -57,6 +58,7 @@ const CLASS_HEAD: &str = r#"    def __init__(self, client: Client, app: str) -> 
         return answer["result"]
 "#;
 
+/// The generator's state while it writes one Python module.
 struct Py<'a> {
     abi: &'a AppAbi,
     names: Names,
@@ -340,7 +342,7 @@ pub(super) fn module(abi: &AppAbi, class: &str) -> String {
         body,
         "\"\"\"The app's error codes: `details[\"code\"]` of a 422 APP_ERROR.\"\"\"\n"
     );
-    let events = all_events(abi);
+    let events = abi.all_events();
     for (event, fields) in &events {
         py.typed_dict(&mut body, &event_name(event), fields);
     }
@@ -482,34 +484,4 @@ pub(super) fn module(abi: &AppAbi, class: &str) -> String {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn snake_names() {
-        assert_eq!(snake("roomId"), "room_id");
-        assert_eq!(snake("getOrInsert"), "get_or_insert");
-        assert_eq!(snake("from"), "from_");
-        assert_eq!(snake("len"), "len");
-    }
-
-    #[test]
-    fn app_methods_keep_clear_of_the_class_s_own_names() {
-        let abi = AppAbi::from_json(&serde_json::json!({
-            "abiVersion": 1,
-            "methods": {
-                "_call": { "kind": "call", "params": [] },
-                "getX": { "kind": "view", "params": [] },
-                "get_x": { "kind": "view", "params": [] },
-            },
-        }))
-        .unwrap();
-        let py = module(&abi, "AppClient");
-        assert!(
-            py.contains("    def _call_(self, *, idempotency_key"),
-            "{py}"
-        );
-        assert!(py.contains("    def get_x(self, *,"), "{py}");
-        assert!(py.contains("    def get_x_(self, *,"), "{py}");
-    }
-}
+mod tests;

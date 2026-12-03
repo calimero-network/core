@@ -4,21 +4,30 @@
 use std::fmt;
 
 use serde::de::{self, Deserialize, Deserializer, Visitor};
-use serde::ser::{Serialize, SerializeMap, SerializeSeq, SerializeTupleVariant, Serializer};
+use serde::ser::{Serialize, SerializeMap, SerializeSeq, Serializer};
 
-use crate::{TAGGED, TAG_ENUM, UNTAGGED};
+use crate::tag::{read_tag, serialize_tag};
 
 /// Any CBOR item. An integer is held whole; one past 64 bits is written as tag 2 or 3.
+/// `undefined` reads as [`Value::Null`].
 #[derive(Clone, Debug, PartialEq)]
 pub enum Value {
+    /// Major types 0 and 1, or a big number (tag 2 or 3) up to 128 bits.
     Integer(i128),
+    /// Major type 2.
     Bytes(Vec<u8>),
+    /// A half, single or double float, held as `f64`.
     Float(f64),
+    /// Major type 3.
     Text(String),
     Bool(bool),
+    /// `null` (or `undefined`, read).
     Null,
+    /// A tag number and the item it applies to.
     Tag(u64, Box<Value>),
+    /// Major type 4.
     Array(Vec<Value>),
+    /// Major type 5, its entries in the order read (written sorted by [`crate::to_vec`]).
     Map(Vec<(Value, Value)>),
 }
 
@@ -52,12 +61,7 @@ impl Serialize for Value {
             Self::Text(t) => s.serialize_str(t),
             Self::Bool(b) => s.serialize_bool(*b),
             Self::Null => s.serialize_unit(),
-            Self::Tag(tag, item) => {
-                let mut t = s.serialize_tuple_variant(TAG_ENUM, 0, TAGGED, 2)?;
-                t.serialize_field(tag)?;
-                t.serialize_field(item)?;
-                t.end()
-            }
+            Self::Tag(tag, item) => serialize_tag(s, *tag, item),
             Self::Array(items) => {
                 let mut a = s.serialize_seq(Some(items.len()))?;
                 for item in items {
@@ -162,38 +166,9 @@ impl<'de> Visitor<'de> for ValueVisitor {
     }
 
     fn visit_enum<A: de::EnumAccess<'de>>(self, data: A) -> Result<Value, A::Error> {
-        use de::VariantAccess as _;
-        let (variant, access) = data.variant::<String>()?;
-        match variant.as_str() {
-            TAGGED => {
-                let (tag, item): (u64, Value) = access.tuple_variant(2, PairVisitor)?;
-                Ok(Value::Tag(tag, Box::new(item)))
-            }
-            UNTAGGED => access.newtype_variant(),
-            other => Err(de::Error::custom(format!(
-                "an enum `{other}` is not a CBOR item"
-            ))),
-        }
-    }
-}
-
-/// A tag's number and item.
-pub(crate) struct PairVisitor;
-
-impl<'de> Visitor<'de> for PairVisitor {
-    type Value = (u64, Value);
-
-    fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str("a tag number and its item")
-    }
-
-    fn visit_seq<A: de::SeqAccess<'de>>(self, mut seq: A) -> Result<(u64, Value), A::Error> {
-        let tag = seq
-            .next_element()?
-            .ok_or_else(|| de::Error::custom("a tag without its number"))?;
-        let item = seq
-            .next_element()?
-            .ok_or_else(|| de::Error::custom("a tag without its item"))?;
-        Ok((tag, item))
+        Ok(match read_tag(data)? {
+            (Some(tag), item) => Value::Tag(tag, Box::new(item)),
+            (None, item) => item,
+        })
     }
 }
