@@ -764,6 +764,9 @@ pub struct Node {
     /// Entries this node appended that applied as conflicts (built on state
     /// that changed before they applied) and were run again.
     pub conflicts: std::sync::atomic::AtomicU64,
+    /// Segments the apps hosted here list that this node did not hold at its last repair pass
+    /// (`calimero_segments_missing`).
+    pub segments_missing: std::sync::atomic::AtomicU64,
     /// Per-app usage of the runs this node made, for `/metrics` ([`crate::usage`]).
     pub usage: Usage,
     /// The outbound requests this node's runs made, per instance, for the
@@ -1329,6 +1332,7 @@ impl Node {
             app_read_rounds: std::sync::atomic::AtomicU64::new(0),
             replica_strong_views: std::sync::atomic::AtomicU64::new(0),
             conflicts: std::sync::atomic::AtomicU64::new(0),
+            segments_missing: std::sync::atomic::AtomicU64::new(0),
             usage: Usage::default(),
             outbound_audit: Arc::default(),
             starting: tokio::sync::Mutex::new(()),

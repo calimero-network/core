@@ -2681,6 +2681,11 @@ fn metrics_response(node: &Node, disk: (u64, u64)) -> Response {
         hosted.iter().filter(|(_, s)| s.is_leader).count() as u64,
     );
     gauge(
+        "calimero_segments_missing",
+        "File segments the apps hosted here list that this node did not hold at its last repair pass.",
+        node.segments_missing.load(std::sync::atomic::Ordering::Relaxed),
+    );
+    gauge(
         "calimero_event_streams",
         "Event and presence streams open on this node.",
         node.event_streams.open() as u64,

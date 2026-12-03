@@ -4,7 +4,7 @@ use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use tracing::warn;
+use tracing::{info, warn};
 
 use super::Node;
 
@@ -13,6 +13,14 @@ use super::Node;
 pub const SEGMENT_GRACE: Duration = Duration::from_secs(24 * 60 * 60);
 /// How often every node sweeps its segments.
 pub const SWEEP_EVERY: Duration = Duration::from_secs(10 * 60);
+
+/// Segments fetched at most per repair pass, one at a time: a pass moves at most 256 MiB.
+const REPAIR_PER_PASS: usize = 16;
+
+/// The `listed` hashes not in `stored`, once each.
+fn missing(listed: Vec<String>, stored: &HashSet<String>) -> HashSet<String> {
+    listed.into_iter().filter(|h| !stored.contains(h)).collect()
+}
 
 /// When each segment was first seen listed by no app; in memory only.
 #[derive(Default)]
@@ -47,6 +55,54 @@ impl Drop for SegmentPin {
 }
 
 impl Node {
+    /// [`Self::repair_segments_up_to`] with [`REPAIR_PER_PASS`].
+    pub async fn repair_segments(&self) {
+        self.repair_segments_up_to(REPAIR_PER_PASS).await;
+    }
+
+    /// Fetches, one at a time, up to `max` of the segments the files of the apps hosted here list
+    /// and this node does not store, each from the other replicas of an app that lists it, and
+    /// records how many are still missing. A segment is tried once a pass, so one nobody holds
+    /// costs one round of requests.
+    pub async fn repair_segments_up_to(&self, max: usize) {
+        let stored = match self.engine.list_segments() {
+            Ok(stored) => stored.into_iter().collect::<HashSet<_>>(),
+            Err(e) => {
+                warn!(error = %e, "the stored segments could not be listed");
+                return;
+            }
+        };
+        let apps: Vec<_> = self.sys(|s| s.apps.values().cloned().collect());
+        // Peers by hash: the map's order is fresh each pass, so an unobtainable segment does not
+        // hold the limit's places for good.
+        let mut wanted: HashMap<String, Vec<String>> = HashMap::new();
+        for app in apps {
+            let Some(g) = self.replica_group(&app) else {
+                continue;
+            };
+            let listed = g.read_local(|m, _| m.listed_segments());
+            for hash in missing(listed, &stored) {
+                let _first = wanted
+                    .entry(hash)
+                    .or_insert_with(|| self.other_replicas(&app));
+            }
+        }
+        let (mut missed, mut repaired) = (wanted.len(), 0);
+        for (hash, peers) in wanted.into_iter().take(max) {
+            if self.segment_from(&hash, &peers).await.is_ok() {
+                repaired += 1;
+                missed -= 1;
+                // The file may have been collected meanwhile: keep nothing no app lists.
+                self.delete_unheld_segments([hash.as_str()]);
+            }
+        }
+        self.segments_missing
+            .store(missed as u64, std::sync::atomic::Ordering::Relaxed);
+        if repaired > 0 || missed > 0 {
+            info!(repaired, missed, "segment repair pass");
+        }
+    }
+
     /// Holds `hashes` out of the sweep until the returned pin drops.
     pub fn pin_segments(&self, hashes: &[String]) -> SegmentPin {
         let mut pinned = self
@@ -113,5 +169,18 @@ impl Node {
                 Err(e) => warn!(segment = %hash, error = %e, "segment not deleted"),
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn missing_is_what_is_listed_and_not_stored_once_each() {
+        let stored: HashSet<String> = ["a".to_owned()].into();
+        let listed = vec!["a".to_owned(), "b".to_owned(), "b".to_owned()];
+        assert_eq!(missing(listed, &stored), HashSet::from(["b".to_owned()]));
+        assert!(missing(Vec::new(), &stored).is_empty());
     }
 }
