@@ -7,7 +7,7 @@ The sealed transport (wire format v2) between clients and the node.
   on the router), never `Router::layer`: the opened request must be routed afresh.
 - `client`: `SealedTransport` that seals `reqwest::Request`s; the key comes from
   `with_key` or an `Attest` implementation that verifies the node's quote.
-- The wire format is byte-compatible with mero-js `src/sealed/`; change both or neither.
+- The wire format is byte-compatible with the SDK clients' (mero-js `src/sealed/`, mero-kotlin, mero-swift); change them together or not at all.
 - **Paths**: `/sealed/handshake` and `/sealed`, and nothing else. The paths
   of 1.0.0-rc.24 and earlier, `/sealed/v2/handshake` and `/sealed/v2`
   (served deprecated from rc.25 to rc.29), are gone from both halves: the
@@ -34,8 +34,11 @@ The sealed transport (wire format v2) between clients and the node.
   `SealedMetrics::hybrid_handshakes`. The client's `PostQuantum` (`.post_quantum(..)`)
   is `Prefer` by default: hybrid, classic with a node that answers it `malformed` or
   `unsupported_version` (a release before it), asked again when the transport key
-  changes; `Require` refuses that fallback, `Off` never asks. mero-js stays on
-  version 2. Tests: `sessions_are_hybrid_unless_turned_off`,
+  changes; `Require` refuses that fallback, `Off` never asks. The SDK clients
+  (`sdks/clients/mero-js/src/sealed/hybrid.ts`,
+  `sdks/clients/mero-kotlin/mero-core/src/main/kotlin/com/calimero/mero/tee/Hybrid.kt`,
+  `sdks/clients/mero-swift/Sources/MeroKit/Tee/Hybrid.swift`) do the same, `postQuantum` `prefer` by default; each pins
+  `hybrid::tests::the_mix_is_the_pinned_vector`. Tests: `sessions_are_hybrid_unless_turned_off`,
   `a_node_without_the_hybrid_handshake_gets_classic_only_when_preferred`,
   `a_hybrid_handshake_with_a_bad_kem_key_is_refused`.
 - **Session on the request**: `intercept` puts the session an opened request

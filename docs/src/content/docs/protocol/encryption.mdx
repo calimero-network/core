@@ -25,8 +25,8 @@ K_r. In between, data exists in plaintext only inside the TD's memory.
 
 The session keys come from ephemeral keys on both sides, so a session that has
 ended (after an hour at most) cannot be opened later, not even with the node's
-transport key. A hybrid session (handshake `0x04`/`0x05`, which the Rust client
-and peers prefer) also mixes an ML-KEM-1024 secret into its keys, so a
+transport key. A hybrid session (handshake `0x04`/`0x05`, which the Rust client,
+peers and the SDK clients prefer) also mixes an ML-KEM-1024 secret into its keys, so a
 handshake recorded today stays closed to a quantum computer later. See
 [Networking & sealed channels](/protocol/networking/#the-sealed-channel).
 

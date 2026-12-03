@@ -48,8 +48,10 @@ binds, and only the attested process can open it.
   (`PostQuantum::Prefer`) and opens a classic session with a node of an earlier
   release, which answers the longer handshake `400 malformed`; it asks again
   once the node's transport key changes. `PostQuantum::Require` opens none
-  instead, `PostQuantum::Off` never asks. A node answers both; mero-js stays on
-  `0x02`. It costs about 3 KiB more on the wire and some 50–200 µs once per
+  instead, `PostQuantum::Off` never asks. A node answers both. The SDK clients
+  do the same (`postQuantum` in mero-js, mero-kotlin and mero-swift, `prefer`
+  by default; mero-swift only where CryptoKit has ML-KEM, iOS 26 / macOS 26,
+  and classic before). It costs about 3 KiB more on the wire and some 50–200 µs once per
   session.
 - **Exchange.** The client wraps a whole HTTP request — method, path, headers
   (the bearer token among them), body — seals it under the session's request
