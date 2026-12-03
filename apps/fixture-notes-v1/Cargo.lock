@@ -42,12 +42,24 @@ dependencies = [
 ]
 
 [[package]]
+name = "calimero-collections"
+version = "0.0.0"
+dependencies = [
+ "base64",
+ "calimero-cbor",
+ "serde",
+ "sha2",
+ "thiserror",
+]
+
+[[package]]
 name = "calimero-sdk"
 version = "0.0.0"
 dependencies = [
  "base64",
  "calimero-app-wit",
  "calimero-cbor",
+ "calimero-collections",
  "calimero-sdk-macros",
  "hex",
  "rand",
@@ -55,7 +67,6 @@ dependencies = [
  "serde_json",
  "serde_path_to_error",
  "sha2",
- "thiserror",
  "wit-bindgen",
 ]
 

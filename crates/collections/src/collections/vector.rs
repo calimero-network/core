@@ -6,7 +6,7 @@ use core::marker::PhantomData;
 use serde::de::DeserializeOwned;
 use serde::Serialize;
 
-use crate::app::StateField;
+use crate::collections::StateField;
 use crate::commons::{collection_key, iter_entries, read_count, read_page, KeyPath};
 use crate::encoding::key::KeyPart;
 use crate::encoding::value;

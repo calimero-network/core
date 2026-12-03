@@ -15,10 +15,12 @@ state each node holds and applies.
   are one row per entry, read from the store when asked for, never held whole in memory. A
   restart reads only the small fields (about 35 ms at 100,000 people, against ~500 ms of
   decoding plus a log replay before); a snapshot streams the rows.
-- **Every organization is its own row** (`r/orgs/<id>`, a `TrackedMap`): held decoded in
-  memory, since many readers walk them, but an entry writes only the organizations it changed.
-  At 20,000 organizations with 100,000 memberships, a membership change wrote 9.1 MB (the whole
-  map, 73 ms to encode) and now writes 572 bytes (35 µs).
+- **Every organization is its own row** (`(orgs, "m", org)`, a `TrackedMap`), and its members,
+  capabilities and member metadata are maps of their own (`orgMembers`, `orgCapabilities`,
+  `orgMemberMetadata`): held decoded in memory, since many readers walk them, but an entry
+  writes only the keys it changed, so a membership change writes the member's row. At 20,000
+  organizations with 100,000 memberships, a membership change wrote 9.1 MB (the whole map,
+  73 ms to encode) when every organization was one row.
 
 Root before #5725, projected by `scale_load` to 300,000 accounts: a 219 MiB checkpoint, 1.05 s
 to write and 1.54 s to read, 1.34 GiB in memory for one copy. Those costs are gone; the rows

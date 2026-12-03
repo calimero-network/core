@@ -3,7 +3,7 @@
 
 use core::marker::PhantomData;
 
-use crate::app::StateField;
+use crate::collections::StateField;
 use crate::commons::{
     bounds, clear_prefix, collection_key, iter_entries, key_after, read_count, read_page, Entry,
     KeyPath,

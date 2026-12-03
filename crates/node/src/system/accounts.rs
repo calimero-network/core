@@ -243,7 +243,7 @@ fn check_sign_up_invite(
         redemption.now,
         &redemption.signature,
     )?;
-    if state.used_proofs.contains(&redeemed) {
+    if state.used_proofs.contains_key(&redeemed) {
         return Err(REDEMPTION_USED);
     }
     Ok(())
@@ -324,16 +324,11 @@ fn authorize_reuse(
     now: u64,
     holder_proof: Option<&crate::types::HolderProof>,
 ) -> Result<Option<String>, Rejection> {
-    let Some(holder) = proofs
-        .s
-        .rotated_refresh
-        .get(hash)
-        .and_then(|r| r.holder.as_deref())
-    else {
+    let Some(holder) = proofs.s.rotated(hash).and_then(|r| r.holder) else {
         return Ok(None);
     };
     let proof = holder_proof.ok_or(NO_HOLDER_PROOF)?;
-    crate::proof::verify_refresh_holder(holder, hash, proof.at, &proof.signature, now)
+    crate::proof::verify_refresh_holder(&holder, hash, proof.at, &proof.signature, now)
         .map_err(|_| NO_HOLDER_PROOF)?;
     Ok(None)
 }
@@ -433,11 +428,7 @@ pub(super) fn apply(m: &mut SystemMachine, cmd: SystemCmd) -> Result<Value, Reje
             Ok(json!(SessionsRevoked { revoked }))
         }
         SystemCmd::RefreshReused { hash, now, .. } => {
-            let reused = state
-                .rotated_refresh
-                .get(&hash)
-                .cloned()
-                .ok_or(UNKNOWN_REFRESH_TOKEN)?;
+            let reused = state.rotated(&hash).ok_or(UNKNOWN_REFRESH_TOKEN)?;
             state.revoke_session(&reused.session, now);
             Ok(json!({ "revoked": reused.session }))
         }
@@ -650,11 +641,10 @@ fn redeem_sign_up_invite(
     invite: Option<SignUpRedemption>,
 ) -> Result<Option<OrgId>, Rejection> {
     if let Some(redemption) = &invite {
-        let _new = state.used_proofs.insert(crate::proof::invite_redeem_used(
-            &redemption.invite_key,
-            account_id,
-            redemption.now,
-        ));
+        let _new = state.used_proofs.insert(
+            crate::proof::invite_redeem_used(&redemption.invite_key, account_id, redemption.now),
+            None,
+        );
     }
     match (admission, invite) {
         // A new account is never a member yet: every use is spent, as before
@@ -922,108 +912,64 @@ impl SystemState {
 
     /// Revoke `session`: its refresh tokens go and its tokens stop verifying.
     pub(super) fn revoke_session(&mut self, session: &str, now: u64) {
-        if self.cluster_brings(cluster_version::Feature::IndexedSessions) {
-            self.index_refresh();
-            for hash in self.refresh_by_session.remove(session).unwrap_or_default() {
-                let _gone = self.refresh.remove(&hash);
-            }
-        } else {
-            self.refresh.retain(|_, r| r.session != session);
+        for (hash, _) in self
+            .refresh
+            .find("session", &[KeyPart::Str(session.into())], None, None)
+        {
+            let _gone = self.refresh.remove(&hash);
         }
         let _new = self.revoked_sessions.insert(session.to_owned());
         let _prev = self.revoked_at.insert(session.to_owned(), now);
     }
 
-    /// Put live refresh token `hash`, indexed by its session from `IndexedSessions` on.
+    /// Put live refresh token `hash` (the table indexes it by account and session).
     pub(crate) fn insert_refresh(&mut self, hash: String, record: RefreshRecord) {
-        if self.cluster_brings(cluster_version::Feature::IndexedSessions) {
-            self.index_refresh();
-            let _new = self
-                .refresh_by_session
-                .entry(record.session.clone())
-                .or_default()
-                .insert(hash.clone());
-        }
-        let prev = self.refresh.get(&hash);
-        let _new = self.refresh.insert(hash.clone(), record);
-        if let Some(prev) = prev {
-            self.unindex_refresh(&hash, &prev.session);
-        }
+        let _new = self.refresh.insert(hash, record);
     }
 
-    /// Take live refresh token `hash` out, and out of its session's index.
+    /// Take live refresh token `hash` out.
     pub(crate) fn remove_refresh(&mut self, hash: &str) -> Option<RefreshRecord> {
-        if self.cluster_brings(cluster_version::Feature::IndexedSessions) {
-            self.index_refresh();
-        }
-        let gone = self.refresh.remove(hash)?;
-        self.unindex_refresh(hash, &gone.session);
-        Some(gone)
+        self.refresh.remove(hash)
     }
 
-    /// Drop `hash` from `session`'s index, if it is indexed.
-    fn unindex_refresh(&mut self, hash: &str, session: &str) {
-        if !*self.refresh_indexed {
-            return;
-        }
-        // A token re-put under another session (never, in practice) keeps the new one indexed.
-        let still = self.refresh.get(hash).is_some_and(|r| r.session == session);
-        if still {
-            return;
-        }
-        if let Some(hashes) = self.refresh_by_session.get_mut(session) {
-            let _gone = hashes.remove(hash);
-            if hashes.is_empty() {
-                let _gone = self.refresh_by_session.remove(session);
-            }
-        }
-    }
-
-    /// The live tokens of `session` (their records), by the index from `IndexedSessions` on,
-    /// else by reading every live token.
+    /// The live tokens of `session` (their records), by the session index.
     pub(crate) fn session_tokens(&self, session: &str) -> Vec<RefreshRecord> {
-        if *self.refresh_indexed {
-            return self
-                .refresh_by_session
-                .get(session)
-                .into_iter()
-                .flatten()
-                .filter_map(|h| self.refresh.get(h))
-                .collect();
-        }
         self.refresh
-            .values()
-            .filter(|r| r.session == session)
+            .find("session", &[KeyPart::Str(session.into())], None, None)
+            .into_iter()
+            .map(|(_, r)| r)
             .collect()
-    }
-
-    /// Index the live tokens issued before `IndexedSessions`, once: every replica does it at the
-    /// same entry, so they end alike.
-    fn index_refresh(&mut self) {
-        if *self.refresh_indexed {
-            return;
-        }
-        *self.refresh_indexed = true;
-        self.refresh_by_session.clear();
-        for (hash, record) in &self.refresh {
-            let _new = self
-                .refresh_by_session
-                .entry(record.session.clone())
-                .or_default()
-                .insert(hash.clone());
-        }
     }
 
     /// Note refresh token `hash` exchanged: before `IndexedSessions`, its whole record; from
     /// it on, only what a second use is judged by (`accounts::authorize_reuse` reads the holder
-    /// key, `RefreshReused` the session), indexed by session and expiry, and the session's
-    /// oldest exchanged token dropped past [`MAX_ROTATED_PER_SESSION`].
+    /// key, `RefreshReused` the session), and the session's oldest exchanged tokens dropped past
+    /// [`MAX_ROTATED_PER_SESSION`], read through the session index.
     pub(crate) fn note_rotated(&mut self, hash: String, record: RefreshRecord) {
-        if !self.cluster_brings(cluster_version::Feature::IndexedSessions) {
-            let _prev = self.rotated_refresh.insert(hash, record);
+        let bounded = self.cluster_brings(cluster_version::Feature::IndexedSessions);
+        let record = if bounded {
+            rotated_only(record)
+        } else {
+            record
+        };
+        *self.rotated_seq += 1;
+        let session = record.session.clone();
+        let _new = self.rotated_refresh.insert(
+            hash,
+            Rotated {
+                seq: *self.rotated_seq,
+                record,
+            },
+        );
+        if !bounded {
             return;
         }
-        self.index_rotated();
-        self.insert_rotated(hash, record);
+        let held = self
+            .rotated_refresh
+            .find("session", &[KeyPart::Str(session)], None, None);
+        let over = held.len().saturating_sub(MAX_ROTATED_PER_SESSION);
+        for (old, _) in held.into_iter().take(over) {
+            let _gone = self.rotated_refresh.remove(&old);
+        }
     }
 }

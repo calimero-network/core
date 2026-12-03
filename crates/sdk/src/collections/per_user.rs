@@ -2,6 +2,7 @@
 
 use core::marker::PhantomData;
 
+use calimero_collections::collections::slots::{decode_account, UserValue};
 use serde::de::DeserializeOwned;
 use serde::Serialize;
 
@@ -13,8 +14,6 @@ use crate::env::{self, Caller};
 use crate::error::{AppError, StorageError};
 use crate::store::{DefaultStore, Store};
 use crate::table::{FindOpts, Iter, Page};
-
-use super::slots::{decode_account, UserValue};
 
 /// A value per account. Writes always go to the caller's own value (`env::caller()`'s
 /// account, or the account an API key acts for); any account's value can be read with
@@ -189,6 +188,65 @@ mod tests {
             assert_eq!(p.set(&"v".into()).unwrap_err(), AppError::login_required());
             assert_eq!(p.get().unwrap_err(), AppError::login_required());
         }
+        mock::reset();
+    }
+
+    use crate::collections::{UnorderedMap, Vector};
+    use crate::env::Caller;
+
+    #[test]
+    fn a_collection_per_account() {
+        mock::reset();
+        let store = MemStore::new();
+        let mut inbox: PerUser<Vector<String, MemStore>, MemStore> =
+            PerUser::with_store("inbox", store);
+        for account in ["bo", "ann"] {
+            mock::with_mut(|s| s.caller = Caller::Account(account.into()));
+            let mut mine = inbox.get().unwrap();
+            let _ = mine.push(&format!("hi {account}")).unwrap();
+        }
+        assert_eq!(inbox.get_for("ann").unwrap().len().unwrap(), 1);
+        assert!(inbox.contains_for("bo").unwrap());
+        assert!(!inbox.contains_for("cy").unwrap());
+        let accounts: Vec<String> = inbox
+            .iter()
+            .map(|e| e.map(|(a, _)| a))
+            .collect::<Result<_, _>>()
+            .unwrap();
+        assert_eq!(accounts, ["ann", "bo"]);
+        // The caller (ann) removes her own inbox only.
+        assert_eq!(inbox.remove().unwrap(), 2);
+        assert!(!inbox.contains_for("ann").unwrap());
+        assert!(inbox.contains_for("bo").unwrap());
+        mock::reset();
+    }
+
+    #[test]
+    fn a_map_of_per_user_and_a_per_user_of_maps() {
+        mock::reset();
+        mock::with_mut(|s| s.caller = Caller::Account("ann".into()));
+        let store = MemStore::new();
+        let rooms: UnorderedMap<String, PerUser<u32, MemStore>, MemStore> =
+            UnorderedMap::with_store("rooms", store.clone());
+        let mut lobby = rooms.get(&"lobby".into()).unwrap();
+        let _ = lobby.set(&3).unwrap();
+        assert_eq!(
+            rooms.get(&"lobby".into()).unwrap().get_for("ann").unwrap(),
+            Some(3)
+        );
+        let prefs: PerUser<UnorderedMap<String, String, MemStore>, MemStore> =
+            PerUser::with_store("prefs", store);
+        let mut mine = prefs.get().unwrap();
+        let _ = mine.insert(&"theme".into(), &"dark".into()).unwrap();
+        assert_eq!(
+            prefs
+                .get_for("ann")
+                .unwrap()
+                .get(&"theme".into())
+                .unwrap()
+                .as_deref(),
+            Some("dark")
+        );
         mock::reset();
     }
 }

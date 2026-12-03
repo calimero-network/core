@@ -28,27 +28,36 @@ that implements it. A module's own detail is in its `//!` doc. Read
   `Executor::Wasmer` stays only so records written before still read (no executor = wasmer).
 - **The system group** (`system.rs`, group 1) holds the fleet, app directory, bundles and
   releases, accounts and credentials, organizations, teams, invites and used proofs.
-- **The system state is rows** (`system/rows.rs`; [storage](../../docs/src/content/docs/protocol/storage.mdx),
-  "The system group's rows"). `SystemMachine` is a disk machine like `AppMachine`: the
-  collections that grow with people (`accounts`, `activity`, `credentials`, `refresh`,
-  `used_proofs`, `proof_expiry`) are `Rows`/`RowSet`, one row per entry (`r/<collection>/<key>`,
-  count `n/<collection>`), read from the store (`get` answers an owned value; `get_mut` and
-  `entry` answer a guard that writes back as it drops; `iter`/`keys`/`values` scan); `orgs`
-  is a `TrackedMap`: held decoded (read as a `BTreeMap`), one row per organization
-  (`r/orgs/<id>`), its methods that change it (`get_mut`, `insert`, `remove`, `entry`,
-  `values_mut`, `retain`, `replace`) noting the keys whose rows the entry writes; every
-  other field is a `Tracked` small field, decoded in memory and one row (`f/<field>`),
-  rewritten when an entry took it through `DerefMut` and its bytes changed (so assign through
-  `*`: `*s.next_group += 1`). An entry's writes stay decoded in each collection's `pending`
-  until the batch commits (`Machine::committed`): the entry and the later entries of its batch
-  read them there; `apply` hands them to the `StateTx` as it ends (`SystemState::flush`), and a
-  read fault (`rows::Store::take_fault`) fails the entry. A state with no store
-  (`SystemState::default()`, a unit test's, a backup read whole) keeps everything in `pending`:
-  one code path. `Clone` reads everything into such a copy. Snapshots stream the rows, installs
-  work, digests are compared like an app group's. Regressions: `system/rows_tests.rs`,
-  `system/prop_tests.rs` (batches committed, a replica restored from copied rows),
-  `tests/it/cluster/system_group.rs`'s `a_restarted_node_reads_its_system_state_from_its_rows_without_replaying`
-  and `a_lagging_system_replica_installs_a_snapshot_of_roots_rows`.
+- **The system state is tables** (`system/rows.rs`; [storage](../../docs/src/content/docs/protocol/storage.mdx),
+  "The system group's tables"): `calimero-collections`' tables, maps, sets and cells over the
+  group's rows (`rows::Store`, the collections' `Store`), the layout an app's state has.
+  `SystemState` is a disk machine's state like `AppMachine`'s: the collections that grow with
+  people (`accounts`, `activity`, `credentials`, `refresh`, `rotated_refresh`, `used_proofs`) are
+  `Rows`, a
+  `Table` each with the indexes its `rows::Collection` declares (`refresh` by account and by
+  session, `rotated_refresh` by session in exchange order and by expiry, `credentials` by
+  account, `used_proofs` by expiry), read from the store (`get`
+  answers an owned value; `get_mut` and `entry` answer a guard that writes back as it drops;
+  `iter`/`keys`/`values` scan; `find` reads an index range); the fields that grow with
+  organizations, apps, invites and bundles are `TrackedMap`/`TrackedSet`, held decoded (read
+  through `Deref`, changed through their own methods, which note each key's value before) and
+  stored one row per key, so an entry writes only the keys it changed; `orgs` keeps each
+  organization's members, capabilities and member metadata in maps of their own
+  (`system::OrgRows`), so a membership change writes the member's row; fixed-size settings are
+  `Tracked`, one `Cell` row each, rewritten when an entry took it through `DerefMut` and its
+  bytes changed (so assign through `*`: `*s.next_group += 1`). An entry's writes stay in the
+  store's `pending` rows until the batch commits (`Machine::committed`): the entry and the
+  later entries of its batch read them there; `apply` writes the maps and fields into the
+  store and hands every changed row to the `StateTx` as it ends (`SystemState::flush`), and a
+  read fault (`rows::Store::take_fault`) fails the entry. A state with no group
+  (`SystemState::default()`, a unit test's, a backup read whole) keeps every row in its store's
+  `pending`: one code path. `Clone`, `to_rows` and `from_rows` copy every row. Snapshots stream
+  the rows, installs work, digests are compared like an app group's. Regressions:
+  `system/rows_tests.rs` (each shape round-trips; a membership change writes two rows; revoking
+  an account's sessions reads only theirs), `system/prop_tests.rs` (batches committed, a
+  replica restored from copied rows), `tests/it/cluster/system_group.rs`'s
+  `a_restarted_node_reads_its_system_state_from_its_rows_without_replaying` and
+  `a_lagging_system_replica_installs_a_snapshot_of_roots_rows`.
 - **The log decides authority.** System commands carry their `actor` and their proof; `apply`
   judges them on every node, so a node that only sees the log cannot forge a decision
   (`proof.rs`, `system::authorize`).

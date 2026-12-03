@@ -379,7 +379,7 @@ impl calimero_log::Transport for Nowhere {
 }
 
 /// Root's rows on the node that holds them (the system group keeps its state as rows,
-/// [storage](https://calimero-network.github.io/core/protocol/storage/#the-system-groups-rows)):
+/// [storage](https://calimero-network.github.io/core/protocol/storage/#the-system-groups-tables)):
 /// how many and how many bytes, and what one snapshot of them costs to build (the group's
 /// own build) and weighs.
 async fn root_rows_cost(node: &calimero_node::Node) -> Value {

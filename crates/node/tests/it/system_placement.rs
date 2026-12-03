@@ -189,10 +189,31 @@ async fn a_node_is_drained_of_its_votes_before_it_is_removed() {
     .await;
     for org in &made {
         let voters = voters_of(&c, org, 3).await;
-        assert!(
-            !voters.contains(&gone),
-            "{org} still votes on {gone}: {voters:?}"
-        );
+        if voters.contains(&gone) {
+            let seen: Vec<String> = c
+                .nodes
+                .iter()
+                .flatten()
+                .map(|r| {
+                    format!(
+                        "node {}: (leader, is_leader, voters, learners, applied) {:?}",
+                        r.node.config.node_id,
+                        r.node.tenant_status(org).map(|s| (
+                            s.leader,
+                            s.is_leader,
+                            s.voters,
+                            s.learners,
+                            s.applied
+                        ))
+                    )
+                })
+                .collect();
+            panic!(
+                "{org} still votes on {gone}: {voters:?} (system leader {})\n{}",
+                sys_leader + 1,
+                seen.join("\n")
+            );
+        }
         if let Err(e) = alice.orgs().metadata(org, json!({ "after": gone })).await {
             let seen: Vec<String> = c
                 .nodes

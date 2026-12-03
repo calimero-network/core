@@ -28,19 +28,21 @@ pub mod action;
 pub mod app;
 pub mod blob;
 pub mod collections;
-mod commons;
 pub mod compute;
-pub mod encoding;
 pub mod env;
 pub mod error;
 pub mod files;
 pub mod guards;
 pub mod json;
 pub mod pipeline;
-pub mod search;
 pub mod store;
 pub mod table;
 pub mod xcall;
+
+// The storage encoding and the search types are `calimero-collections`', named here as the
+// SDK's own modules; `commons` holds the helpers the collections defined here share with it.
+use calimero_collections::commons;
+pub use calimero_collections::{encoding, search};
 
 #[cfg(all(feature = "testing", not(target_arch = "wasm32")))]
 pub mod testing;

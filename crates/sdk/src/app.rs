@@ -43,15 +43,8 @@ pub trait AppState: Sized {
     fn load() -> Self;
 }
 
-/// A table or collection that can be a field of the app state; `#[app::state]` lists each
-/// field's [`StateField::KIND`] under `"fields"` in the ABI's `"state"`.
-pub trait StateField {
-    /// The kind of field, in camelCase: `table`, `unorderedMap`, `counter`, `cell`, ..
-    const KIND: &'static str;
-    /// The fields the host indexes for full-text search, as a JSON list: a table's
-    /// `#[table(search = [..])]`, empty for everything else.
-    const SEARCH: &'static str = "[]";
-}
+/// A table or collection that can be a field of the app state (`calimero-collections`').
+pub use calimero_collections::StateField;
 
 /// An event enum. Implemented by `#[app::event]`.
 pub trait AppEvent {
