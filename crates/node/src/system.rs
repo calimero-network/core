@@ -6226,6 +6226,19 @@ impl Proofs<'_> {
         }
     }
 
+    /// The operator's signature, not used before, stating `method` on the
+    /// cluster with arguments `accepts` takes.
+    fn operator_signed(
+        &self,
+        proof: &Value,
+        method: &str,
+        accepts: &dyn Fn(&Value) -> bool,
+    ) -> Result<Option<String>, Rejection> {
+        let (statement, used) = self.fresh(self.operator(proof)?)?;
+        self.states(&statement, "cluster", method, accepts)?;
+        Ok(Some(used))
+    }
+
     /// A deployer grant or revocation: the operator's signature while it
     /// grants deployers, else the passkey consent of the account acting for
     /// the cluster's owner; never the other one's.
