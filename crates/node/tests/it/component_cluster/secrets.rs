@@ -908,3 +908,159 @@ async fn an_owner_sets_its_instances_own_secret_and_it_goes_only_where_declared(
         "{listed}"
     );
 }
+
+/// The cluster operator's secret is set, read and cleared only over the Ops API, with the ops
+/// token and the operator's signature: no token, an account's session, or the token alone
+/// (`428`) sets nothing. Its answers carry a fingerprint, never the value, and an instance it
+/// is not granted to gets no value from it: the request still never leaves.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn an_operator_secret_needs_the_operator_and_reaches_no_instance_it_does_not_grant() {
+    const PREFIX: &str = "https://echo.outbound.test/v1/";
+    const HOST: &str = "echo.outbound.test";
+    const PACKAGE: &str = "com.calimero.operator-echo";
+    const VALUE: &str = "the-operators-cluster-value";
+    let publisher = ed25519_dalek::SigningKey::from_bytes(&[25; 32]);
+    let signer = calimero_bundle::derive_signer_id_did_key(publisher.verifying_key().as_bytes());
+    let settings = calimero_outbound::OutboundSettings {
+        enabled: true,
+        hosts: vec![HOST.to_owned()],
+        testing: Some(calimero_outbound::OutboundTestSettings {
+            echo: true,
+            ..calimero_outbound::OutboundTestSettings::default()
+        }),
+        ..calimero_outbound::OutboundSettings::default()
+    };
+    let service = calimero_outbound::OutboundService::from_settings(&settings).unwrap();
+    let c = Cluster::start_with(3, |cfg| cfg.outbound.clone_from(&service)).await;
+    let (alice, mut pk) = signed_up(&c, 0, "alice").await;
+    let _org = alice.orgs().create("alice org", None, None).await.unwrap();
+    let path = "ops/secrets/ECHO_KEY";
+    let body =
+        json!({ "value": VALUE, "packages": [PACKAGE], "signers": [signer], "hosts": [HOST] });
+    let put = || Request::new(Method::PUT, path).json(body.clone());
+
+    let e = c.client(0).transport().json(put()).await.unwrap_err();
+    assert_eq!(e.code(), Some("FORBIDDEN"), "{e}");
+    let e = alice.transport().json(put()).await.unwrap_err();
+    assert_eq!(e.code(), Some("FORBIDDEN"), "{e}");
+    let ops = c.client(0);
+    ops.use_api_key("ops-secret").await;
+    let e = ops.transport().json(put()).await.unwrap_err();
+    assert_eq!(e.code(), Some("OPERATOR_SIGNATURE_REQUIRED"), "{e}");
+    let e = ops
+        .transport()
+        .json(Request::new(Method::GET, path))
+        .await
+        .unwrap_err();
+    assert_eq!(e.code(), Some("NOT_FOUND"), "{e}");
+
+    let set = ops
+        .transport()
+        .approved(put(), None, Some(&common::operator_sign))
+        .await
+        .unwrap();
+    assert_eq!(set["fingerprint"].as_str().map(str::len), Some(16), "{set}");
+    assert_eq!(set["grants"], json!([]), "{set}");
+    let one = ops
+        .transport()
+        .json(Request::new(Method::GET, path))
+        .await
+        .unwrap();
+    let all = ops
+        .transport()
+        .json(Request::new(Method::GET, "ops/secrets"))
+        .await
+        .unwrap();
+    assert_eq!(all["secrets"]["ECHO_KEY"], one, "{all}");
+    for answer in [&set, &one, &all] {
+        assert!(!answer.to_string().contains(VALUE), "{answer}");
+    }
+
+    let _ = alice
+        .packages()
+        .upload(
+            mpk_with_secrets(
+                PACKAGE,
+                "0.1.0",
+                &kv_wasm(),
+                &publisher,
+                &[PREFIX],
+                Some(&[("ECHO_KEY", HOST)]),
+            ),
+            None,
+        )
+        .await
+        .unwrap();
+    let _ = alice
+        .orgs()
+        .outbound_approval(
+            &home_org(&alice).await,
+            PACKAGE,
+            Some(typed(json!("manifest"))),
+            Some(false),
+            Some(&mut pk),
+        )
+        .await
+        .map(wire)
+        .unwrap();
+    let app = alice
+        .apps()
+        .create(typed(json!({ "name": "ungranted", "package": PACKAGE })))
+        .await
+        .map(wire)
+        .unwrap()["appId"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let listed = alice.apps().secrets(&app).await.map(wire).unwrap();
+    assert_eq!(
+        listed["secrets"]["ECHO_KEY"]["source"],
+        json!("cluster"),
+        "{listed}"
+    );
+    let _r = alice
+        .apps()
+        .call(
+            &app,
+            "set",
+            Some(json!({ "key": "acme", "value": "acme.com" })),
+            None,
+            None,
+        )
+        .await
+        .unwrap();
+    let _r = alice
+        .apps()
+        .call(
+            &app,
+            "startEnrich",
+            Some(json!({ "key": "acme" })),
+            None,
+            None,
+        )
+        .await
+        .unwrap();
+    let failures = eventually(&alice, &app, "actionFailures", json!({}), |f| {
+        f["enrich"].is_string()
+    })
+    .await;
+    assert!(
+        failures["enrich"].as_str().unwrap().contains("ECHO_KEY"),
+        "{failures}"
+    );
+
+    let e = alice
+        .transport()
+        .json(Request::new(Method::DELETE, path).json(json!({})))
+        .await
+        .unwrap_err();
+    assert_eq!(e.code(), Some("FORBIDDEN"), "{e}");
+    let cleared = common::ops_signed_delete(&ops, path).await.unwrap();
+    assert_eq!(cleared, json!({ "name": "ECHO_KEY" }));
+    let e = ops
+        .transport()
+        .json(Request::new(Method::GET, path))
+        .await
+        .unwrap_err();
+    assert_eq!(e.code(), Some("NOT_FOUND"), "{e}");
+}
