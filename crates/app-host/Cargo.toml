@@ -10,12 +10,12 @@ publish = false
 
 [features]
 # Exposes diagnostic counters (`HostCore::peak_buffered`) and `MemoryFiles` to tests.
-testing = ["dep:hex"]
+testing = []
 
 [dependencies]
 calimero-app-wit.workspace = true
 calimero-cbor.workspace = true
-hex = { workspace = true, optional = true }
+hex.workspace = true
 rand.workspace = true
 rand_chacha.workspace = true
 serde_json.workspace = true
