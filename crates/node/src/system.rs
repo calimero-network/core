@@ -642,9 +642,8 @@ pub struct PackageVersion {
     pub frontend_connect: Vec<String>,
     /// The ways its runs may let a file leave beyond the owner and the organization's
     /// members, from its signed manifest (`files.grants`, [`calimero_bundle::FileGrants`]):
-    /// `export` installed only from `Feature::FileGrants`, `public` only from
-    /// `Feature::PublicFiles`; left out when empty. A record of the single word reads as a
-    /// list of it.
+    /// `export`, installed only from `Feature::FileGrants`; left out when empty. A record of the
+    /// single word reads as a list of it.
     #[serde(
         default,
         skip_serializing_if = "Vec::is_empty",

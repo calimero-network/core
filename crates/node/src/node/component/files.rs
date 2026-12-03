@@ -369,9 +369,8 @@ pub(super) struct NodeFiles {
     /// Logged runs wait a little for the node-wide budget; views do not.
     waits: bool,
     /// The bundle the run runs, which decides whether it may mint export grants
-    /// ([`Node::grants_exports`]) or ask for a public file ([`Node::declares_public`]), asked
-    /// only when the run asks; none for a run that does neither (a compute run, a background
-    /// read).
+    /// ([`Node::grants_exports`]), asked only when the run asks; none for a run that does not (a
+    /// compute run, a background read).
     bundle: Option<String>,
     /// The call's byte body as a record not yet in the app's state, which `bytes.body` answers.
     body: Option<([u8; 32], BlobRecord)>,
@@ -547,19 +546,6 @@ impl Files for NodeFiles {
 
     fn bytes_readable(&self) -> bool {
         self.bytes_readable
-    }
-
-    fn declares_public(&self) -> bool {
-        let Some(node) = self.node.upgrade() else {
-            return false;
-        };
-        (self.bundle.as_deref()).is_some_and(|b| node.declares_public(&self.app_id, b))
-    }
-
-    fn public_enabled(&self) -> bool {
-        self.node.upgrade().is_some_and(|node| {
-            node.sys(|s| s.cluster_brings(crate::system::cluster_version::Feature::PublicFiles))
-        })
     }
 
     fn uploader(&self, id: &str) -> Option<String> {
@@ -1690,7 +1676,6 @@ mod tests {
         let permit = || Arc::new(Semaphore::new(1)).try_acquire_owned().unwrap();
         let seal = FileSeal {
             content_type: None,
-            public: None,
             sha256: mark.sha256.clone(),
             segments: mark.segments.clone(),
             output: false,

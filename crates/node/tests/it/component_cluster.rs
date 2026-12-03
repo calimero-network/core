@@ -3778,6 +3778,7 @@ async fn oversized_view_args_are_refused_before_running() {
                 min_index: 0,
                 via: None,
                 action: None,
+                public_view: false,
             })
             .await
             .unwrap_err();

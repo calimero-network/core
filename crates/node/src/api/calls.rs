@@ -156,6 +156,7 @@ async fn component_intents(
                 min_index: 0,
                 via: None,
                 action: None,
+                public_view: false,
             })
             .await?;
         return Ok(component_answer(
@@ -358,13 +359,14 @@ async fn views(
             min_index: body.min_index,
             via: None,
             action: None,
+            public_view: false,
         })
         .await?;
     Ok(
         match component_failure(a.index, &a.status, &a.error, a.timeout) {
             Some(e) => e.into_response(),
             None if !a.stream.is_empty() => {
-                return super::view_stream::serve(&node, &app, &caller, &a.stream).await;
+                return super::view_stream::serve(&node, &app, &caller, &a.stream, false).await;
             }
             None => {
                 let receipt = node.receipt(&app_id, a.index, &a.result);
@@ -738,6 +740,7 @@ async fn app_run(
             min_index: 0,
             via: None,
             action: None,
+            public_view: false,
         })
         .await?;
     if answer.result.is_null() {
@@ -766,6 +769,7 @@ async fn app_run_logs(
             min_index: 0,
             via: None,
             action: None,
+            public_view: false,
         })
         .await?;
     if answer.result.is_null() {
@@ -814,6 +818,7 @@ async fn app_runs(
             min_index: 0,
             via: None,
             action: None,
+            public_view: false,
         })
         .await?;
     Ok(Json(answer.result))

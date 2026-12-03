@@ -95,8 +95,8 @@ mod passkeys;
 mod pipeline_events;
 pub(crate) mod pipeline_receipt;
 pub(crate) mod pipelines;
-pub(crate) mod public_files;
 mod public_links;
+pub(crate) mod public_views;
 mod recovery;
 mod restore;
 mod sign_up;
@@ -180,6 +180,7 @@ pub(crate) const AREA_SOURCES: &[(&str, &str)] = &[
     ("orgs", include_str!("api/orgs.rs")),
     ("packages", include_str!("api/packages.rs")),
     ("public_links", include_str!("api/public_links.rs")),
+    ("public_views", include_str!("api/public_views.rs")),
     ("recovery", include_str!("api/recovery.rs")),
     ("sign_up", include_str!("api/sign_up.rs")),
     ("undo", include_str!("api/undo.rs")),
@@ -3237,6 +3238,7 @@ pub fn router(node: Arc<Node>) -> Router {
         .merge(calls::routes())
         .merge(files::routes())
         .merge(bytes_egress::routes())
+        .merge(public_views::routes())
         .merge(upgrades::routes())
         .merge(update_policies::routes())
         .merge(undo::routes())

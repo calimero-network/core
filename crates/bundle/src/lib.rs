@@ -459,9 +459,6 @@ pub enum FileGrants {
     /// The app's runs may grant one caller the export of one file for a few minutes
     /// (`runs.grant-export`): the caller then exports it as the owner would.
     Export,
-    /// The app's runs may ask that a file be readable by anyone (`runs.request-public`); a
-    /// person (the instance's owner or an admin of its organization) approves each request.
-    Public,
 }
 
 impl FileGrants {
@@ -470,7 +467,6 @@ impl FileGrants {
     pub const fn as_str(self) -> &'static str {
         match self {
             Self::Export => "export",
-            Self::Public => "public",
         }
     }
 }
@@ -523,7 +519,7 @@ pub fn file_grants<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Vec<FileGra
     grants.dedup();
     if grants.is_empty() || grants.len() != named {
         return Err(serde::de::Error::custom(
-            "files.grants names each of export and public at most once, and at least one",
+            "files.grants names export at most once, and at least one",
         ));
     }
     Ok(grants)
@@ -1501,11 +1497,10 @@ mod tests {
         assert!(verify_manifest_signature(&signed).is_err());
     }
 
-    /// `files.grants` takes `export` and `public`, as a list or the single word `export`: a
-    /// release cannot declare a way out this node does not know, nor anything else under
-    /// `files`.
+    /// `files.grants` takes `export`, as a list or the single word: a release cannot declare a
+    /// way out this node does not know (`public` included), nor anything else under `files`.
     #[test]
-    fn file_grants_are_export_and_public_only() {
+    fn file_grants_are_export_only() {
         let parse = |block: &str| serde_json::from_str::<BundleManifest>(&manifest_json(block));
         let grants = |block: &str| parse(block).unwrap().files.unwrap().grants;
         assert_eq!(parse("").unwrap().files, None);
@@ -1514,23 +1509,16 @@ mod tests {
             [FileGrants::Export]
         );
         assert_eq!(
-            grants(r#""files": { "grants": ["public"] },"#),
-            [FileGrants::Public]
+            grants(r#""files": { "grants": ["export"] },"#),
+            [FileGrants::Export]
         );
-        assert_eq!(
-            grants(r#""files": { "grants": ["public", "export"] },"#),
-            [FileGrants::Export, FileGrants::Public]
-        );
-        let both = parse(r#""files": { "grants": ["public", "export"] },"#)
-            .unwrap()
-            .files
-            .unwrap();
-        assert!(both.declares(FileGrants::Public) && both.declares(FileGrants::Export));
         for bad in [
+            r#""files": { "grants": "public" },"#,
+            r#""files": { "grants": ["public", "export"] },"#,
+            r#""files": { "grants": ["export", "export"] },"#,
             r#""files": { "grants": "plain" },"#,
             r#""files": { "grants": ["plain"] },"#,
             r#""files": { "grants": [] },"#,
-            r#""files": { "grants": ["public", "public"] },"#,
             r#""files": { "grants": "export", "more": 1 },"#,
         ] {
             assert!(parse(bad).is_err(), "{bad}");

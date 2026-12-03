@@ -4,15 +4,14 @@ use std::collections::BTreeMap;
 
 use super::HostCore;
 use crate::files::{
-    is_content_type, FileError, FileInfo, FileRead, FileWrite, NewFile, PublicChange,
-    PublishedFile, ReadError, StreamPart, BAD_CONTENT_TYPE, EGRESS_OFF, FILE_CORRUPT, FILE_FAILED,
-    FILE_FINISHED, FILE_TOO_LARGE, FILE_TOO_MANY_NEW, FILE_TOO_MANY_OPEN, FILE_UNAVAILABLE,
-    GRANT_NO_HOLDER, GRANT_TTL, MAX_COMPUTE_FILE_BYTES, MAX_EXPORT_GRANT_SECS, MAX_FILE_BYTES,
-    MAX_NEW_FILES, MAX_OPEN_FILES, MAX_PUBLIC_CHANGES_PER_RUN, MAX_PUBLISHED_BYTES,
-    MAX_PUBLISHED_PER_RUN, MAX_READ_CHUNK, MAX_RUN_FILE_BYTES, MAX_RUN_READ_BYTES,
-    MAX_STREAM_PARTS, NO_SUCH_FILE, PUBLIC_DISABLED, PUBLIC_NOT_DECLARED, PUBLIC_TOO_MANY,
-    READ_TOO_LARGE, RUN_PUBLISHED_TOO_MUCH, RUN_READ_TOO_MUCH, RUN_WROTE_TOO_MUCH,
-    STREAM_BAD_RANGE, STREAM_NO_PARTS, STREAM_TOO_MANY_PARTS, STREAM_TWICE,
+    is_content_type, FileError, FileInfo, FileRead, FileWrite, NewFile, PublishedFile, ReadError,
+    StreamPart, BAD_CONTENT_TYPE, EGRESS_OFF, FILE_CORRUPT, FILE_FAILED, FILE_FINISHED,
+    FILE_TOO_LARGE, FILE_TOO_MANY_NEW, FILE_TOO_MANY_OPEN, FILE_UNAVAILABLE, GRANT_NO_HOLDER,
+    GRANT_TTL, MAX_COMPUTE_FILE_BYTES, MAX_EXPORT_GRANT_SECS, MAX_FILE_BYTES, MAX_NEW_FILES,
+    MAX_OPEN_FILES, MAX_PUBLISHED_BYTES, MAX_PUBLISHED_PER_RUN, MAX_READ_CHUNK, MAX_RUN_FILE_BYTES,
+    MAX_RUN_READ_BYTES, MAX_STREAM_PARTS, NO_SUCH_FILE, READ_TOO_LARGE, RUN_PUBLISHED_TOO_MUCH,
+    RUN_READ_TOO_MUCH, RUN_WROTE_TOO_MUCH, STREAM_BAD_RANGE, STREAM_NO_PARTS,
+    STREAM_TOO_MANY_PARTS, STREAM_TWICE,
 };
 use crate::fuel::{per_byte, FUEL_HOST_CALL};
 use crate::read_set::ReadSet;
@@ -59,7 +58,6 @@ pub(crate) struct FileTable {
     written: u64,
     created: Vec<NewFile>,
     published: Vec<PublishedFile>,
-    public: Vec<PublicChange>,
     /// What `bytes.open` readers returned so far.
     read: u64,
     /// The parts the view streams; none until it does.
@@ -77,8 +75,8 @@ impl FileTable {
         self.stream.take().unwrap_or_default()
     }
 
-    pub(crate) fn into_outputs(self) -> (Vec<NewFile>, Vec<PublishedFile>, Vec<PublicChange>) {
-        (self.created, self.published, self.public)
+    pub(crate) fn into_outputs(self) -> (Vec<NewFile>, Vec<PublishedFile>) {
+        (self.created, self.published)
     }
 
     /// Whether this run published the blob `id` (hex).
@@ -524,46 +522,6 @@ impl HostCore {
             return Ok(Err(NO_SUCH_FILE.to_owned()));
         }
         Ok(self.provider.grant_export(id, &holder, ttl_secs))
-    }
-
-    /// Asks that the file `id`, one the app holds, be readable by anyone; a person approves it
-    /// before it is. Logged writes only, and only a release that declares public files.
-    pub fn files_request_public(&mut self, id: &str) -> Result<Result<(), String>, HostDenied> {
-        self.burn(per_byte(id.len()));
-        if !self.is_logged_write() {
-            return Err(self.denied("runs.request-public"));
-        }
-        if !self.provider.declares_public() {
-            return Ok(Err(PUBLIC_NOT_DECLARED.to_owned()));
-        }
-        self.change_public(id, true)
-    }
-
-    /// Makes the file `id`, one the app holds, private again and drops a pending request; no
-    /// approval needed. Logged writes only.
-    pub fn files_make_private(&mut self, id: &str) -> Result<Result<(), String>, HostDenied> {
-        self.burn(per_byte(id.len()));
-        if !self.is_logged_write() {
-            return Err(self.denied("runs.make-private"));
-        }
-        if !self.provider.public_enabled() {
-            return Ok(Err(PUBLIC_DISABLED.to_owned()));
-        }
-        self.change_public(id, false)
-    }
-
-    fn change_public(&mut self, id: &str, public: bool) -> Result<Result<(), String>, HostDenied> {
-        if self.provider.info(id).is_none() {
-            return Ok(Err(NO_SUCH_FILE.to_owned()));
-        }
-        if self.files.public.len() >= MAX_PUBLIC_CHANGES_PER_RUN {
-            return Ok(Err(PUBLIC_TOO_MANY.to_owned()));
-        }
-        self.files.public.push(PublicChange {
-            id: id.to_owned(),
-            public,
-        });
-        Ok(Ok(()))
     }
 
     /// A file's metadata: one the provider holds or this run finished.

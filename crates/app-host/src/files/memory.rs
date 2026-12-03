@@ -19,7 +19,6 @@ pub struct MemoryFiles(
     Arc<Mutex<BTreeSet<String>>>,
     Arc<Mutex<BTreeMap<String, String>>>,
     Arc<AtomicBool>,
-    Arc<AtomicBool>,
     Arc<Mutex<BTreeMap<String, String>>>,
     Arc<Mutex<Option<String>>>,
 );
@@ -46,7 +45,7 @@ impl MemoryFiles {
     /// Stores `bytes` as the byte body of the call: `body` answers its id.
     pub fn insert_body(&self, bytes: &[u8]) -> String {
         let id = self.insert(bytes);
-        *self.6.lock().unwrap_or_else(PoisonError::into_inner) = Some(id.clone());
+        *self.5.lock().unwrap_or_else(PoisonError::into_inner) = Some(id.clone());
         id
     }
 
@@ -65,12 +64,6 @@ impl MemoryFiles {
         self.3.store(true, Ordering::Relaxed);
     }
 
-    /// Plays a release that declares `files.grants` `public` on a cluster that serves public
-    /// files: `runs.request-public` and `runs.make-private` then record instead of refusing.
-    pub fn declare_public(&self) {
-        self.4.store(true, Ordering::Relaxed);
-    }
-
     #[must_use]
     pub fn get(&self, id: &str) -> Option<Vec<u8>> {
         self.lock().get(id).cloned()
@@ -79,7 +72,7 @@ impl MemoryFiles {
     /// What the node does with an applied entry: keeps the new files.
     pub fn apply(&self, new_files: &[NewFile]) {
         let mut files = self.lock();
-        let mut types = self.5.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut types = self.4.lock().unwrap_or_else(PoisonError::into_inner);
         for file in new_files {
             let joined = file.segments.iter().flat_map(|s| s.bytes.clone()).collect();
             if files.insert(file.id.clone(), joined).is_none() {
@@ -150,7 +143,7 @@ impl Files for MemoryFiles {
 
     fn info(&self, id: &str) -> Option<FileInfo> {
         let bytes = self.get(id)?;
-        let content_type = (self.5.lock().unwrap_or_else(PoisonError::into_inner))
+        let content_type = (self.4.lock().unwrap_or_else(PoisonError::into_inner))
             .get(id)
             .cloned()
             .unwrap_or_default();
@@ -165,14 +158,6 @@ impl Files for MemoryFiles {
         Ok(Box::new(Writer(Vec::new())))
     }
 
-    fn declares_public(&self) -> bool {
-        self.4.load(Ordering::Relaxed)
-    }
-
-    fn public_enabled(&self) -> bool {
-        self.4.load(Ordering::Relaxed)
-    }
-
     fn uploader(&self, id: &str) -> Option<String> {
         self.2
             .lock()
@@ -182,7 +167,7 @@ impl Files for MemoryFiles {
     }
 
     fn body(&self) -> Option<String> {
-        self.6
+        self.5
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .clone()
