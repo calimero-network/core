@@ -31,7 +31,7 @@ SUMMARY="${GITHUB_STEP_SUMMARY:-/dev/null}"
 python3 -I crates/node/tests/fault/upgrade_deep.py --matrix >/dev/null
 python3 -I crates/node/tests/fault/upgrade_runner_test.py
 
-pinned=$(grep -v '^[[:space:]]*#' .github/upgrade-from | grep -v '^[[:space:]]*$' | head -n 1)
+pinned=$(scripts/pinned-release.sh)
 FROM="${FROM:-$pinned}"
 case "$FROM" in
   hard-cutover:*)
