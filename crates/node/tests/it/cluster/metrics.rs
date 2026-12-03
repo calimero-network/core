@@ -263,6 +263,7 @@ async fn app_usage_is_counted_on_the_node_that_ran_the_wasm() {
             min_index: at,
             via: None,
             action: None,
+            public_view: false,
         })
         .await
         .unwrap();
@@ -418,6 +419,7 @@ async fn a_runs_memory_is_billed_at_its_peak_not_its_declared_memory() {
                 min_index: 0,
                 via: None,
                 action: None,
+                public_view: false,
             })
             .await
             .unwrap();

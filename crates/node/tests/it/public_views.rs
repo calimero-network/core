@@ -1,0 +1,472 @@
+//! Public views ([Public views](https://calimero-network.github.io/core/protocol/blobs/#public-views)):
+//! a view the release marks `public_view` is served to anyone, in the clear, as a JSON value or as
+//! the bytes of its stream, once the release declares `bytes.egress` and the owner has it on.
+//!
+//! Builds the files fixture `apps/fixture-files` from this checkout.
+
+use calimero_client::Request;
+use futures_util::StreamExt;
+use reqwest::header::HeaderMap;
+use reqwest::Method;
+use serde_json::{json, Value};
+
+use crate::common::egress::{
+    applied_everywhere, big_file, file_bytes, log, open, s, set, World, BIG_LEN, BIG_PARTS,
+    FILE_LEN, PACKAGE,
+};
+use crate::common::{typed, wire};
+
+const CSP: &str = "sandbox; default-src 'none'";
+const RATE_BURST: usize = 7_000; // past the node's 6,000 reads a minute
+const APP_RATE: usize = 600; // reads a minute one app takes from one node
+
+struct Got {
+    status: u16,
+    headers: HeaderMap,
+    body: Vec<u8>,
+}
+
+impl Got {
+    fn header(&self, name: &str) -> Option<&str> {
+        self.headers.get(name).and_then(|v| v.to_str().ok())
+    }
+
+    fn json(&self) -> Value {
+        serde_json::from_slice(&self.body).unwrap_or_else(|e| panic!("{e}: {:?}", self.body))
+    }
+}
+
+fn url(w: &World, node: usize, app: &str, method: &str, query: &[(&str, String)]) -> reqwest::Url {
+    let base = format!("{}apps/{app}/public/{method}", w.c.urls[node]);
+    reqwest::Url::parse_with_params(&base, query).unwrap()
+}
+
+fn args(value: &Value) -> Vec<(&'static str, String)> {
+    vec![("args", value.to_string())]
+}
+
+async fn send(client: &reqwest::Client, method: Method, url: reqwest::Url) -> Got {
+    let r = client.request(method, url).send().await.unwrap();
+    let (status, headers) = (r.status().as_u16(), r.headers().clone());
+    Got {
+        status,
+        headers,
+        body: r.bytes().await.unwrap().to_vec(),
+    }
+}
+
+/// A plain `GET` with no credentials.
+async fn get(w: &World, node: usize, method: &str, query: &[(&str, String)]) -> Got {
+    let u = url(w, node, &w.app, method, query);
+    send(&reqwest::Client::new(), Method::GET, u).await
+}
+
+/// The headers every answer of the route carries, an error too.
+fn guarded(got: &Got, cache: &str) {
+    assert_eq!(got.header("access-control-allow-origin"), Some("*"));
+    assert_eq!(got.header("content-security-policy"), Some(CSP));
+    assert_eq!(got.header("x-content-type-options"), Some("nosniff"));
+    assert_eq!(got.header("cache-control"), Some(cache));
+    assert!(!got.headers.contains_key("access-control-allow-credentials"));
+    assert!(!got.headers.contains_key("set-cookie"));
+}
+
+fn whole(w: &World) -> Vec<(&'static str, String)> {
+    args(&json!({ "parts": [{ "id": w.file }] }))
+}
+
+fn sha256_hex(bytes: &[u8]) -> String {
+    use sha2::Digest;
+    hex::encode(sha2::Sha256::digest(bytes))
+}
+
+/// A value and a stream reach a plain HTTP client with no credentials on every node, with the
+/// route's headers and a stream's stored content type; a stream is logged as `public`, a value
+/// is not; `HEAD` sends no body, and a view reads bytes as any view does.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_public_views_value_and_stream_are_served_in_the_clear() {
+    let mut w = open(true).await;
+    set(&mut w, true).await;
+    let mut streams = 0;
+    for node in 0..3 {
+        let echo = get(
+            &w,
+            node,
+            "publicEcho",
+            &args(&json!({ "text": "h\u{e9}llo" })),
+        )
+        .await;
+        assert_eq!((echo.status, echo.json()), (200, json!("h\u{e9}llo")));
+        assert_eq!(echo.header("content-type"), Some("application/json"));
+        guarded(&echo, "public, max-age=60");
+
+        let stream = get(&w, node, "publicParts", &whole(&w)).await;
+        streams += 1;
+        assert_eq!((stream.status, &stream.body), (200, &file_bytes()));
+        assert_eq!(
+            stream.header("content-type"),
+            Some("application/octet-stream")
+        );
+        assert_eq!(
+            stream.header("content-length"),
+            Some(FILE_LEN.to_string().as_str())
+        );
+        guarded(&stream, "public, max-age=60");
+    }
+    let read = get(&w, 0, "publicRead", &args(&json!({ "id": w.file }))).await;
+    let want = json!({ "size": FILE_LEN.to_string(), "sha256": sha256_hex(&file_bytes()) });
+    assert_eq!(
+        (read.status, read.json()),
+        (200, want),
+        "bytes.open in a public view"
+    );
+
+    let u = url(&w, 1, &w.app, "publicParts", &whole(&w));
+    let head = send(&reqwest::Client::new(), Method::HEAD, u).await;
+    streams += 1;
+    assert_eq!((head.status, head.body.len()), (200, 0));
+    assert_eq!(
+        head.header("content-length"),
+        Some(FILE_LEN.to_string().as_str())
+    );
+    guarded(&head, "public, max-age=60");
+    let u = url(&w, 1, &w.app, "publicEcho", &args(&json!({ "text": "x" })));
+    let head = send(&reqwest::Client::new(), Method::HEAD, u).await;
+    assert_eq!((head.status, head.body.len()), (200, 0));
+
+    // Range is not supported: the whole answer comes back.
+    let u = url(&w, 0, &w.app, "publicParts", &whole(&w));
+    let ranged = reqwest::Client::new()
+        .get(u)
+        .header("range", "bytes=0-9")
+        .send()
+        .await
+        .unwrap();
+    streams += 1;
+    assert_eq!(ranged.status().as_u16(), 200);
+    assert_eq!(ranged.bytes().await.unwrap().to_vec(), file_bytes());
+
+    // The object's own content type, however active: the sandbox and `nosniff` hold regardless.
+    for (kind, len) in [("image/png", 3_000_u64), ("text/html", 2_000)] {
+        let put = w
+            .alice
+            .apps()
+            .call(
+                &w.app,
+                "putTyped",
+                Some(json!({ "contentType": kind, "len": len.to_string(), "seed": "7" })),
+                None,
+                None,
+            )
+            .await
+            .unwrap();
+        let (id, sha) = (s(&put.result["id"]), s(&put.result["sha256"]));
+        applied_everywhere(&w.c, &w.app, put.index).await;
+        let typed = get(
+            &w,
+            2,
+            "publicParts",
+            &args(&json!({ "parts": [{ "id": id }] })),
+        )
+        .await;
+        streams += 1;
+        assert_eq!(typed.status, 200, "{kind}");
+        assert_eq!(typed.header("content-type"), Some(kind));
+        assert_eq!(sha256_hex(&typed.body), sha);
+        guarded(&typed, "public, max-age=60");
+    }
+
+    let rows = log(&w).await;
+    assert_eq!(rows.len(), streams, "one row per stream: {rows:?}");
+    assert!(rows.iter().all(|r| r.by == "public"), "{rows:?}");
+    assert_eq!(
+        (rows[0].refs.clone(), rows[0].bytes),
+        (vec![w.file.clone()], FILE_LEN as u64)
+    );
+
+    let card = w
+        .alice
+        .packages()
+        .capabilities(PACKAGE, "1.0.0", None)
+        .await
+        .map(wire)
+        .unwrap();
+    assert_eq!(
+        card["publicViews"],
+        json!(["publicEcho", "publicParts", "publicRead"]),
+        "the consent page lists the public views"
+    );
+}
+
+/// Only a view marked `public_view` answers; whatever else is named gets the same `404`, and
+/// the route takes no method but `GET` and `HEAD`.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn only_a_marked_view_answers_and_every_refusal_says_the_same() {
+    let mut w = open(true).await;
+    set(&mut w, true).await;
+    let id = json!({ "id": w.file });
+    let stream = json!({ "parts": [{ "id": w.file }] });
+    let marked = get(&w, 0, "publicEcho", &args(&json!({ "text": "ok" }))).await;
+    assert_eq!(marked.status, 200);
+    let mut bodies = Vec::new();
+    for (what, method, a) in [
+        ("a view that is not marked", "streamParts", stream),
+        ("another unmarked view", "readFile", id.clone()),
+        ("a call", "putFile", json!({ "len": "1", "seed": "1" })),
+        ("a call marked public", "publicBody", json!({})),
+        ("a view marked public", "linkOnly", json!({})),
+        ("an unknown method", "nope", json!({})),
+        ("a reserved method", "__upgrade", json!({})),
+    ] {
+        let got = get(&w, 0, method, &args(&a)).await;
+        assert_eq!(got.status, 404, "{what}");
+        guarded(&got, "no-store");
+        bodies.push(got.body);
+    }
+    let u = url(&w, 0, "no-such-app", "publicEcho", &[]);
+    let missing = send(&reqwest::Client::new(), Method::GET, u).await;
+    assert_eq!(missing.status, 404, "an unknown app");
+    bodies.push(missing.body);
+    assert!(
+        bodies.windows(2).all(|p| p[0] == p[1]),
+        "a refusal does not say which of them it is: {bodies:?}"
+    );
+    assert!(log(&w).await.is_empty(), "nothing was streamed");
+
+    for method in [Method::POST, Method::PUT, Method::DELETE, Method::PATCH] {
+        let u = url(&w, 0, &w.app, "publicEcho", &args(&json!({ "text": "x" })));
+        let got = send(&reqwest::Client::new(), method.clone(), u).await;
+        assert_eq!(got.status, 405, "{method}");
+        assert_eq!(got.header("allow"), Some("GET, HEAD"));
+        guarded(&got, "no-store");
+    }
+}
+
+/// No declaration, or a declaration with the switch off, is the same `404` as an unknown method;
+/// turning the switch on opens it and off closes it at once, on every node.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn an_undeclared_or_switched_off_egress_answers_not_found() {
+    let w = open(false).await;
+    let unknown = get(&w, 0, "nope", &[]).await;
+    let echo = args(&json!({ "text": "x" }));
+    let got = get(&w, 0, "publicEcho", &echo).await;
+    assert_eq!((got.status, &got.body), (404, &unknown.body), "undeclared");
+    guarded(&got, "no-store");
+
+    let mut w = open(true).await;
+    let unknown = get(&w, 0, "nope", &[]).await;
+    for node in 0..3 {
+        let got = get(&w, node, "publicEcho", &echo).await;
+        assert_eq!(
+            (got.status, &got.body),
+            (404, &unknown.body),
+            "declared, off"
+        );
+        let got = get(&w, node, "publicParts", &whole(&w)).await;
+        assert_eq!(got.status, 404, "a stream, declared, off");
+    }
+    set(&mut w, true).await;
+    for node in 0..3 {
+        assert_eq!(get(&w, node, "publicEcho", &echo).await.status, 200, "on");
+    }
+    set(&mut w, false).await;
+    for node in 0..3 {
+        let got = get(&w, node, "publicEcho", &echo).await;
+        assert_eq!((got.status, &got.body), (404, &unknown.body), "off again");
+        assert_eq!(get(&w, node, "publicParts", &whole(&w)).await.status, 404);
+    }
+    assert!(log(&w).await.is_empty(), "refused streams are not logged");
+}
+
+/// Reads the rest of `resp`: its bytes and whether the body ended without an error.
+async fn drain(resp: reqwest::Response) -> (usize, bool) {
+    let mut body = resp.bytes_stream();
+    let mut bytes = 0;
+    while let Some(chunk) = body.next().await {
+        match chunk {
+            Ok(chunk) => bytes += chunk.len(),
+            Err(_) => return (bytes, false),
+        }
+    }
+    (bytes, true)
+}
+
+/// Turning egress off cuts a public stream in progress and the next request is `404`.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn turning_egress_off_cuts_a_public_stream_in_progress() {
+    let mut w = open(true).await;
+    set(&mut w, true).await;
+    let file = big_file(&w).await;
+    let parts = vec![json!({ "id": file }); BIG_PARTS];
+    let u = url(
+        &w,
+        0,
+        &w.app,
+        "publicParts",
+        &args(&json!({ "parts": parts })),
+    );
+    let mut resp = reqwest::Client::new().get(u).send().await.unwrap();
+    assert_eq!(resp.status().as_u16(), 200);
+    let first = resp.chunk().await.unwrap().unwrap();
+    set(&mut w, false).await;
+    tokio::time::sleep(std::time::Duration::from_millis(800)).await;
+    let (rest, ended_whole) = drain(resp).await;
+    assert!(!ended_whole, "the stream ended whole");
+    assert!(
+        first.len() + rest < BIG_PARTS * BIG_LEN,
+        "{}",
+        first.len() + rest
+    );
+    let again = get(&w, 0, "publicParts", &whole(&w)).await;
+    assert_eq!(again.status, 404, "the next request");
+    let rows = log(&w).await;
+    assert!(rows.iter().all(|r| r.by == "public"), "{rows:?}");
+    assert_eq!(rows.len(), 1, "the cut stream was logged once: {rows:?}");
+}
+
+/// The answer is never a guess: with no majority to say whether egress is on, `503`.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn without_a_majority_to_read_the_switch_the_answer_is_unavailable() {
+    let mut w = open(true).await;
+    set(&mut w, true).await;
+    let echo = args(&json!({ "text": "x" }));
+    assert_eq!(get(&w, 0, "publicEcho", &echo).await.status, 200);
+    w.c.stop(1).await;
+    w.c.stop(2).await;
+    // The leader's read lease runs out within seconds; from then on it cannot say.
+    let mut got = get(&w, 0, "publicEcho", &echo).await;
+    for _ in 0..80 {
+        if got.status != 200 {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+        got = get(&w, 0, "publicEcho", &echo).await;
+    }
+    assert_eq!(got.status, 503, "{:?}", String::from_utf8_lossy(&got.body));
+    guarded(&got, "no-store");
+}
+
+/// Arguments are capped, JSON and nothing else; `minIndex` waits for an entry and a node behind
+/// it answers `503`.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn the_query_is_bounded_json_and_min_index_is_honoured() {
+    let mut w = open(true).await;
+    set(&mut w, true).await;
+    let bad = |got: &Got| {
+        assert_eq!(got.status, 400, "{:?}", String::from_utf8_lossy(&got.body));
+        assert_eq!(got.json()["error"], "BAD_QUERY");
+        guarded(got, "no-store");
+    };
+    let long = json!({ "text": "a".repeat(20 << 10) });
+    bad(&get(&w, 0, "publicEcho", &args(&long)).await);
+    bad(&get(&w, 0, "publicEcho", &[("args", "not json".to_owned())]).await);
+    bad(&get(&w, 0, "publicEcho", &[("other", "1".to_owned())]).await);
+    let twice = [("args", "1".to_owned()), ("args", "2".to_owned())];
+    bad(&get(&w, 0, "publicEcho", &twice).await);
+    bad(&get(&w, 0, "publicEcho", &[("minIndex", "x".to_owned())]).await);
+
+    let echo = json!({ "text": "x" });
+    let now = w
+        .alice
+        .apps()
+        .view(&w.app, "publicEcho", Some(echo.clone()), None, None)
+        .await
+        .unwrap()
+        .index;
+    let mut q = args(&echo);
+    q.push(("minIndex", now.to_string()));
+    assert_eq!(
+        get(&w, 0, "publicEcho", &q).await.status,
+        200,
+        "an entry it has"
+    );
+    q[1] = ("minIndex", (now + 1_000).to_string());
+    let got = get(&w, 0, "publicEcho", &q).await;
+    assert_eq!(got.status, 503, "an entry it has not");
+    assert_eq!(got.json()["error"], "NOT_CAUGHT_UP");
+}
+
+/// Past the app's reads a minute on one node the answer is `429`; past the node's, any app on it
+/// is, while another node still answers.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn reads_past_the_per_app_and_per_node_caps_are_refused() {
+    let mut w = open(true).await;
+    set(&mut w, true).await;
+    let second = s(&w
+        .alice
+        .apps()
+        .create(typed(json!({
+            "name": "files2", "org": w.org, "package": PACKAGE, "version": "1.0.0",
+            "grants": [{ "kind": "anyone" }]
+        })))
+        .await
+        .map(wire)
+        .unwrap()["appId"]);
+    let _ = w
+        .alice
+        .transport()
+        .json(
+            Request::new(Method::POST, format!("apps/{second}/egress/bytes"))
+                .json(json!({ "on": false })),
+        )
+        .await;
+    let client = reqwest::Client::new();
+    let echo = args(&json!({ "text": "x" }));
+    let started = std::time::Instant::now();
+    let burst = futures_util::stream::iter(0..RATE_BURST)
+        .map(|_| {
+            send(
+                &client,
+                Method::GET,
+                url(&w, 0, &w.app, "publicEcho", &echo),
+            )
+        })
+        .buffer_unordered(64)
+        .collect::<Vec<_>>()
+        .await;
+    let took = started.elapsed().as_secs_f64();
+    let ok = burst.iter().filter(|g| g.status == 200).count();
+    let refused: Vec<_> = burst.iter().filter(|g| g.status == 429).collect();
+    assert!(
+        ok > 0 && ok as f64 <= APP_RATE as f64 + 10.0 * took + 2.0,
+        "{ok} ok in {took}s"
+    );
+    assert_eq!(ok + refused.len(), RATE_BURST);
+    assert_eq!(refused[0].json()["error"], "TOO_MANY_READS");
+    guarded(refused[0], "no-store");
+
+    let other = send(
+        &client,
+        Method::GET,
+        url(&w, 0, &second, "publicEcho", &echo),
+    )
+    .await;
+    assert_eq!(other.status, 429, "another app of a node that took its cap");
+    assert_eq!(other.json()["error"], "TOO_MANY_READS");
+    let elsewhere = get(&w, 1, "publicEcho", &echo).await;
+    assert_eq!(elsewhere.status, 200, "the cap is the node's own");
+}
+
+/// The routes of public files are gone: a file is not readable in the clear and nobody approves
+/// one.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn the_public_file_routes_are_gone() {
+    let mut w = open(true).await;
+    set(&mut w, true).await;
+    let file = format!("apps/{}/files/{}/public", w.app, w.file);
+    for method in [Method::GET, Method::POST, Method::DELETE] {
+        let req = Request::new(method.clone(), file.clone());
+        let got = w.alice.transport().send(req).await.unwrap();
+        assert_eq!(got.status().as_u16(), 404, "{method}");
+    }
+    let list = Request::new(Method::GET, format!("apps/{}/files/public", w.app));
+    let got = w.alice.transport().send(list).await.unwrap();
+    assert!(!got.status().is_success(), "{}", got.status());
+    let plain = send(
+        &reqwest::Client::new(),
+        Method::GET,
+        format!("{}{file}", w.c.urls[0]).parse().unwrap(),
+    )
+    .await;
+    assert!(!(200..300).contains(&plain.status), "{}", plain.status);
+}

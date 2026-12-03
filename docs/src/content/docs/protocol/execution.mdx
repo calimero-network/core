@@ -126,7 +126,7 @@ The `calimero:app` world (`crates/app-wit/wit/calimero-app.wit`):
 | `search` | The app's own full-text indexes, in views |
 | `crypto` | `sign` and `verify` an HMAC-SHA256 tag under a key derived from the cluster key and the app (0.5.10): every node of the cluster checks a tag, no other cluster or app does, and the key never reaches the app; data over 64 KiB is refused; allowed in every run but a migration and a compute run |
 | `xcall` | Send a call into another app (outbox), or call or view one synchronously |
-| `runs` | Start or cancel a [compute run](/protocol/compute-actions/) on a job node, the uploader of a file, publish a done run's output (logged writes only), an [export grant](/protocol/blobs/#export-grants) of a file for the run's caller (0.5.8; calls and views), and a request that a file be [public](/protocol/blobs/#public-files), or private again (0.5.9; logged writes only) |
+| `runs` | Start or cancel a [compute run](/protocol/compute-actions/) on a job node, the uploader of a file, publish a done run's output (logged writes only), an [export grant](/protocol/blobs/#export-grants) of a file for the run's caller (0.5.8; calls and views) |
 | `rebuild` | A migration's new key space; migrations are refused (`MigrationsNotSupported`), so no run gets it |
 | `action` | Inside an action: its key, views and calls of the app, and `usage`, which adds to the app's counter of a unit (0.5.13) |
 | `wasi:clocks`, `wasi:random` | The run's clock and randomness, served by the host ([Time and randomness](#time-and-randomness)) |

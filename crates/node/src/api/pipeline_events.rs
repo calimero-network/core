@@ -145,6 +145,7 @@ pub(super) async fn events(
         min_index: 0,
         via: None,
         action: None,
+        public_view: false,
     };
     let first = node.view(&req).await?;
     let name = first.result["pipeline"].as_str();

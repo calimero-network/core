@@ -13,6 +13,8 @@ use super::{self as common, code, sha256_hex, signed_up, typed, wire, Cluster};
 pub const PACKAGE: &str = "com.test.egress-files";
 pub const FILE_LEN: usize = 5000; // one small file, streamed whole
 pub const SHORT_READ_WAIT: Duration = Duration::from_millis(500); // a lagging node's answer, not the 2 s default
+pub const BIG_LEN: usize = 8 << 20; // a file that cannot sit in the socket buffers
+pub const BIG_PARTS: usize = 6; // times the stream names it
 
 pub fn s(v: &Value) -> String {
     v.as_str()
@@ -272,4 +274,15 @@ pub async fn member_on_page(w: &mut World) -> (Client, Client) {
     join(&w.alice, &mut w.alice_pk, &w.org, "member", &dave).await;
     let _s = dave.sign_in(&mut dave_pk).await;
     (on_own_page(&w.c, 0, &dave_pk).await, dave)
+}
+
+pub async fn big_file(w: &World) -> String {
+    let body: Vec<u8> = (0..BIG_LEN).map(|n| (n % 253) as u8).collect();
+    let put = w
+        .alice
+        .call_with_body(&w.app, "putBody", &json!({}), None, body)
+        .await
+        .unwrap();
+    applied_everywhere(&w.c, &w.app, put.index).await;
+    s(&put.result)
 }

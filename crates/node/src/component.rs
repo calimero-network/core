@@ -121,9 +121,6 @@ pub struct Outcome {
     /// enters the log; empty unless `Ok`.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub published: Vec<PublishedMark>,
-    /// The files the run asked to make public or made private, in order; empty unless `Ok`.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub public: Vec<PublicMark>,
     /// The parts a view answered as a stream (a file's id and byte range); never logged.
     #[serde(skip)]
     pub stream: Vec<(String, Option<(u64, u64)>)>,
@@ -225,17 +222,6 @@ pub struct FileMark {
 pub struct CallBody {
     pub mark: FileMark,
     pub uploader: String,
-}
-
-/// A file a logged run asked to make public (`public`), or made private again: applied in
-/// order after the entry's new files
-/// ([Public files](https://calimero-network.github.io/core/protocol/blobs/#public-files)).
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct PublicMark {
-    /// Hex file id.
-    pub id: String,
-    pub public: bool,
 }
 
 impl FileMark {
@@ -407,7 +393,6 @@ impl Outcome {
         let http = out.http.into_iter().map(HttpRecord::from).collect();
         let files = out.new_files;
         let published = out.published;
-        let public = out.public_changes;
         let stream = out.stream;
         let (starts, cancels) = (out.compute_starts, out.compute_cancels);
         let mut outcome = match out.status {
@@ -426,12 +411,6 @@ impl Outcome {
         if outcome.status == Status::Ok {
             outcome.files = files.into_iter().map(FileMark::from).collect();
             outcome.published = published.into_iter().map(PublishedMark::from).collect();
-            outcome.public = (public.into_iter())
-                .map(|c| PublicMark {
-                    id: c.id,
-                    public: c.public,
-                })
-                .collect();
             outcome.compute_starts = starts.into_iter().map(ComputeStart::from).collect();
             outcome.compute_cancels = cancels;
             outcome.stream = stream.into_iter().map(|p| (p.id, p.range)).collect();
@@ -547,7 +526,6 @@ impl Outcome {
             http: Vec::new(),
             files: Vec::new(),
             published: Vec::new(),
-            public: Vec::new(),
             stream: Vec::new(),
             compute_starts: Vec::new(),
             compute_cancels: Vec::new(),
@@ -805,18 +783,6 @@ pub enum ComponentCmd {
         /// The authenticated account that uploaded it.
         #[serde(default)]
         uploader: Option<String>,
-    },
-    /// A person (the instance's owner or an admin of its organization) approved, with a
-    /// passkey, a run's request to make file `id` public (`by` set), or made it private (`by`
-    /// none): the node's own command, built by the API after judging who may
-    /// ([Public files](https://calimero-network.github.io/core/protocol/blobs/#public-files)).
-    #[serde(rename = "componentFilePublic")]
-    FilePublic {
-        id: String,
-        /// `account:<id>` of the approver; none to make it private.
-        #[serde(default)]
-        by: Option<String>,
-        ts_ms: u64,
     },
     /// The owner or an admin turned the app's bytes egress on or off, with a passkey: the node's
     /// own command, built by the API after judging who may.
@@ -1500,11 +1466,6 @@ impl AppMachine {
                     c.blobs.add_published(tx, id, mark.size, ts_ms);
                 }
             }
-            for mark in &outcome.public {
-                if let Some(id) = parse_hex32(&mark.id) {
-                    c.blobs.set_public_request(tx, &id, mark.public, ts_ms);
-                }
-            }
             if !outcome.diff.is_empty() {
                 // References to blobs move with the values that hold them.
                 let mut deltas = BTreeMap::new();
@@ -1762,7 +1723,6 @@ impl AppMachine {
             Ok(
                 ComponentCmd::Blob { ts_ms, .. }
                 | ComponentCmd::File { ts_ms, .. }
-                | ComponentCmd::FilePublic { ts_ms, .. }
                 | ComponentCmd::BytesEgress { ts_ms, .. }
                 | ComponentCmd::Egressed { ts_ms, .. }
                 | ComponentCmd::Sweep { ts_ms }
@@ -1947,21 +1907,6 @@ impl AppMachine {
                 };
                 self.remember_command(tx, ts_ms, key.as_deref(), &a);
                 a
-            }
-            Ok(ComponentCmd::FilePublic { id, by, ts_ms }) => {
-                let c = &mut self.state.component;
-                c.head.last_ts_ms = c.head.last_ts_ms.max(ts_ms);
-                match (parse_hex32(&id), by) {
-                    (Some(raw), Some(by)) => {
-                        let approved = c.blobs.approve_public(tx, &raw, by, ts_ms);
-                        host_answer(index, approved, "no public request for that file")
-                    }
-                    (Some(raw), None) => {
-                        let held = c.blobs.set_public_request(tx, &raw, false, ts_ms);
-                        host_answer(index, held, "no such file in this app")
-                    }
-                    (None, _) => host_answer(index, false, "no such file in this app"),
-                }
             }
             Ok(ComponentCmd::BytesEgress {
                 on,
@@ -2560,7 +2505,6 @@ mod tests {
             host::HttpExchange::record(&request, &response)
         };
         let ok = host::Outcome {
-            public_changes: Vec::new(),
             stream: Vec::new(),
             status: host::Status::Ok,
             result: br#"{"id":"7","n":[1,2.5,"\u00e9"]}"#.to_vec(),
@@ -2830,7 +2774,6 @@ mod tests {
             body: br#"{"success":true}"#.to_vec(),
         });
         let out = Outcome::from_host(host::Outcome {
-            public_changes: Vec::new(),
             stream: Vec::new(),
             status: host::Status::AppError {
                 code: "No".into(),
@@ -2865,7 +2808,6 @@ mod tests {
     #[test]
     fn the_outcome_of_a_run_carries_its_new_files_as_marks_and_only_when_ok() {
         let run = |status| host::Outcome {
-            public_changes: Vec::new(),
             stream: Vec::new(),
             status,
             result: Vec::new(),
@@ -2909,7 +2851,6 @@ mod tests {
     fn a_runs_log_lines_never_reach_its_entry() {
         const LINE: &str = "user typed: my secret diagnosis";
         let run = |status| host::Outcome {
-            public_changes: Vec::new(),
             stream: Vec::new(),
             status,
             result: b"null".to_vec(),

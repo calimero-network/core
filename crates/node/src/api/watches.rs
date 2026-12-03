@@ -569,6 +569,7 @@ async fn run_view(
         min_index: 0,
         via: None,
         action: None,
+        public_view: false,
     };
     let run = {
         let _permit = node.watches.runs.permits.acquire().await.ok()?;
@@ -848,6 +849,7 @@ async fn add_local(node: &Arc<Node>, add: AddWatch) -> Result<Value, ApiError> {
         min_index: 0,
         via: None,
         action: None,
+        public_view: false,
     };
     let run = node.view_component(&g, &req, None, true).await?;
     let a = &run.answer;

@@ -3,7 +3,7 @@
 //! Spec: [Node limits](https://calimero-network.github.io/core/protocol/limits/#node-limits)
 //!
 //! [`ApiLimits`] holds the four in-memory limiters requests meet before they
-//! cost the node work: sealed-file exports and public file reads
+//! cost the node work: sealed-file exports and public view reads
 //! ([`ExportLimits`]), sign-ups ([`SignUpLimit`]), visitors' calls through
 //! public links ([`VisitorLimits`]) and API keys a fresh read found missing
 //! ([`UnknownApiKeys`]). Each keeps its own private state and lock; nothing is
@@ -16,7 +16,7 @@ pub(crate) const EGRESS_STARTS_PER_MINUTE: u32 = 120; // starts of bytes egress 
 /// The API layer's limiters, one per kind of request they bound.
 pub(crate) struct ApiLimits {
     /// How many exports each account (and each app with a grant, and public
-    /// file reads) has asked of this node lately.
+    /// view reads) has asked of this node lately.
     exports: ExportLimits,
     /// The accounts this node created lately.
     sign_ups: SignUpLimit,
@@ -39,7 +39,7 @@ impl ApiLimits {
         }
     }
 
-    /// Exports and public file reads, per bucket key.
+    /// Exports and public view reads, per bucket key.
     pub(crate) fn exports(&self) -> &ExportLimits {
         &self.exports
     }

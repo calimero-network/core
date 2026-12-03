@@ -7,7 +7,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use axum::body::{Body, Bytes};
-use axum::http::header;
+use axum::http::{header, HeaderValue};
 use axum::response::{IntoResponse, Response};
 use calimero_sealed::file::{StreamPiece, StreamRecord, SEGMENT_BYTES, STREAM_CONTENT_TYPE};
 use futures_util::{stream, StreamExt};
@@ -159,7 +159,7 @@ async fn plan(
     node: &Node,
     app: &AppRecord,
     parts: &[Part],
-) -> Result<(StreamRecord, Scoped), ApiError> {
+) -> Result<(StreamRecord, Scoped, Option<String>), ApiError> {
     let ids: Vec<String> = parts
         .iter()
         .map(|(id, _)| id.clone())
@@ -193,7 +193,10 @@ async fn plan(
                 .map(|h| (h.clone(), Arc::clone(&shared))),
         );
     }
-    Ok((StreamRecord { size, pieces }, scoped))
+    let content_type = parts
+        .first()
+        .and_then(|(id, _)| records[id].1.content_type.clone());
+    Ok((StreamRecord { size, pieces }, scoped, content_type))
 }
 
 /// The streams a node serves, with its shares for one account and one app.
@@ -218,6 +221,8 @@ struct Sending {
     rest: Bytes,
     hasher: Context,
     done: bool,
+    /// Only the bytes, with no record and no trailer: a public view's answer.
+    raw: bool,
     last: Option<(String, Bytes)>,
     /// A stream to a non-member: its check that egress is still on.
     egress: Option<EgressWatch>,
@@ -236,6 +241,9 @@ async fn next(mut s: Sending) -> Option<(Result<Bytes, io::Error>, Sending)> {
     if s.rest.is_empty() {
         let Some(piece) = s.pieces.pop_front() else {
             s.done = true;
+            if s.raw {
+                return None;
+            }
             let trailer = Bytes::copy_from_slice(s.hasher.clone().finish().as_ref());
             return Some((Ok(trailer), s));
         };
@@ -362,16 +370,29 @@ pub(super) async fn serve_session(
     p: &Principal,
     parts: &[Part],
 ) -> Result<Response, ApiError> {
-    answer(node, app, &p.caller, parts, p.bound_app().is_some()).await
+    answer(node, app, &p.caller, parts, false, p.bound_app().is_some()).await
+}
+
+/// The streamed answer for `parts` of `app` to `caller`, who is on no page of the app.
+pub(crate) async fn serve(
+    node: &Arc<Node>,
+    app: &AppRecord,
+    caller: &Caller,
+    parts: &[Part],
+    raw: bool,
+) -> Result<Response, ApiError> {
+    answer(node, app, caller, parts, raw, false).await
 }
 
 /// The streamed answer for `parts` of `app` to `caller`: refused before any byte unless a non-member
 /// has open, logged egress ([Bytes egress](https://calimero-network.github.io/core/protocol/blobs/#bytes-egress)).
+/// With `raw`, only the bytes, as the first file's content type and length.
 async fn answer(
     node: &Arc<Node>,
     app: &AppRecord,
     caller: &Caller,
     parts: &[Part],
+    raw: bool,
     own_page: bool,
 ) -> Result<Response, ApiError> {
     let slot = slot(node, caller.account(), &app.app_id)?;
@@ -380,25 +401,33 @@ async fn answer(
     if egress && !node.declares_bytes_egress(&app.app_id, &app.bundle) {
         return Err(ApiError::not_found("no such stream"));
     }
-    let (record, scoped) = plan(node, app, parts).await?;
+    let (record, scoped, content_type) = plan(node, app, parts).await?;
     if egress {
         node.egress_stream(app, caller, refs_of(parts)?, record.size)
             .await?;
     }
     let limits = time_limits(node, record.size);
-    let head = record
-        .head()
-        .map_err(|e| ApiError::internal(&e.to_string()))?;
+    let head = if raw {
+        None
+    } else {
+        Some(
+            record
+                .head()
+                .map_err(|e| ApiError::internal(&e.to_string()))?,
+        )
+    };
+    let size = record.size;
     let sending = Sending {
         node: Arc::clone(node),
         app: app.app_id.clone(),
         peers: node.other_replicas(app),
         scoped,
-        head: Some(head),
+        head,
         pieces: record.pieces.into(),
         rest: Bytes::new(),
         hasher: Context::new(&SHA256),
         done: false,
+        raw,
         last: None,
         egress: egress.then(|| EgressWatch::new(app.clone())),
         _slot: slot,
@@ -413,9 +442,19 @@ async fn answer(
             .map(|_| Err(io::Error::other("the stream was cut")))
     })
     .filter_map(std::future::ready);
+    let body = Body::from_stream(ReceiverStream::new(rx).chain(cut));
+    if !raw {
+        return Ok(([(header::CONTENT_TYPE, STREAM_CONTENT_TYPE)], body).into_response());
+    }
+    let content_type = (content_type.as_deref())
+        .and_then(|t| HeaderValue::from_str(t).ok())
+        .unwrap_or_else(|| HeaderValue::from_static("application/octet-stream"));
     Ok((
-        [(header::CONTENT_TYPE, STREAM_CONTENT_TYPE)],
-        Body::from_stream(ReceiverStream::new(rx).chain(cut)),
+        [
+            (header::CONTENT_TYPE, content_type),
+            (header::CONTENT_LENGTH, HeaderValue::from(size)),
+        ],
+        body,
     )
         .into_response())
 }

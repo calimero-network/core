@@ -66,7 +66,7 @@ flowchart TB
 | `search` | ✓ | | Full-text queries over the app's own indexes, views only |
 | `xcall` | ✓ | | Other apps: `send` (outbox), synchronous `call`/`view`, `batch` |
 | `action` | ✓ | | Inside an action: its key, views and calls of the app, `usage` |
-| `runs` | ✓ | | Start/cancel compute runs, `uploader`, `publish`, `grant-export`, `request-public`, `make-private` |
+| `runs` | ✓ | | Start/cancel compute runs, `uploader`, `publish`, `grant-export` |
 | `job` | | ✓ | What a compute run sees of itself: `run-id`, `inputs`, `progress` |
 | `wasi:http/*` | ✓ | | Outbound HTTPS from calls, timers, deliveries and actions |
 
@@ -81,8 +81,7 @@ see, about a file is therefore declared in `runs`, which the compute world does 
 - `runs.uploader` (who uploaded a sealed file), rather than a field of `blob-info`;
 - `runs.publish` (a done run's output as a plain blob); the engine test
   `a_compute_component_that_imports_the_publish_call_is_refused_at_prepare` pins the refusal;
-- `runs.grant-export` ([Export grants](https://calimero-network.github.io/core/protocol/blobs/#export-grants));
-- `runs.request-public` and `runs.make-private` ([Public files](https://calimero-network.github.io/core/protocol/blobs/#public-files)).
+- `runs.grant-export` ([Export grants](https://calimero-network.github.io/core/protocol/blobs/#export-grants)).
 
 Nor can a run start runs: `start` and `cancel` are in `runs` too.
 

@@ -107,10 +107,10 @@ fn lineage_is_free_unless_the_manifest_pins_it() {
     assert_signed("lineage", "pinned", "free");
 }
 
-/// `files.grants` takes `export` and `public`, as a list or the single word `export`: a
-/// release cannot declare a way out this node does not know, nor anything else under `files`.
+/// `files.grants` takes `export`, as a list or the single word: a release cannot declare a way
+/// out this node does not know (`public` included), nor anything else under `files`.
 #[test]
-fn file_grants_are_export_and_public_only() {
+fn file_grants_are_export_only() {
     let grants = |files: Value| {
         parse(json!({ "files": files }))
             .unwrap()
@@ -121,23 +121,16 @@ fn file_grants_are_export_and_public_only() {
     assert_eq!(parse(json!({})).unwrap().files, None);
     assert_eq!(grants(json!({ "grants": "export" })), [FileGrants::Export]);
     assert_eq!(
-        grants(json!({ "grants": ["public"] })),
-        [FileGrants::Public]
+        grants(json!({ "grants": ["export"] })),
+        [FileGrants::Export]
     );
-    assert_eq!(
-        grants(json!({ "grants": ["public", "export"] })),
-        [FileGrants::Export, FileGrants::Public]
-    );
-    let both = parse(json!({ "files": { "grants": ["public", "export"] } }))
-        .unwrap()
-        .files
-        .unwrap();
-    assert!(both.declares(FileGrants::Public) && both.declares(FileGrants::Export));
     for bad in [
+        json!({ "grants": "public" }),
+        json!({ "grants": ["public", "export"] }),
+        json!({ "grants": ["export", "export"] }),
         json!({ "grants": "plain" }),
         json!({ "grants": ["plain"] }),
         json!({ "grants": [] }),
-        json!({ "grants": ["public", "public"] }),
         json!({ "grants": "export", "more": 1 }),
     ] {
         assert!(parse(json!({ "files": bad })).is_err(), "{bad}");

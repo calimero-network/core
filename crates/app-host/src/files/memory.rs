@@ -28,8 +28,6 @@ struct Store {
     content_types: BTreeMap<String, String>,
     /// The release declares `files.grants = export`.
     grants_exports: bool,
-    /// The release declares public files and the cluster serves them.
-    declares_public: bool,
     /// The file the call's request body made.
     body: Option<String>,
 }
@@ -68,12 +66,6 @@ impl MemoryFiles {
     /// `grant.<holder>.<id>.<ttl>` instead of refusing.
     pub fn grant_exports(&self) {
         self.store().grants_exports = true;
-    }
-
-    /// Plays a release that declares `files.grants` `public` on a cluster that serves public
-    /// files: `runs.request-public` and `runs.make-private` then record instead of refusing.
-    pub fn declare_public(&self) {
-        self.store().declares_public = true;
     }
 
     #[must_use]
@@ -151,14 +143,6 @@ impl Files for MemoryFiles {
             return Err(GRANTS_NOT_DECLARED.to_owned());
         }
         Ok(format!("grant.{holder}.{id}.{ttl_secs}"))
-    }
-
-    fn declares_public(&self) -> bool {
-        self.store().declares_public
-    }
-
-    fn public_enabled(&self) -> bool {
-        self.store().declares_public
     }
 }
 

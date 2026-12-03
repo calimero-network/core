@@ -159,7 +159,7 @@ system, a socket or the network except through these.
 | `files` | `files::create`, `files::open` (a compute run), `files::info` |
 | `xcall` (`send`, `batch`; `call` and `view` for components built before 0.5.4) | `env::xcall`; `env::xcall_call`, `env::xcall_view` and typed clients, awaited, through `batch` |
 | `action` | `ActionCtx::key`, `view`, `call` inside an `#[app::action]`; `env::usage` (0.5.13): add to the app's counter of a unit it names, for the node's [usage metrics](/operate/observability/#usage-an-app-reports), actions only |
-| `runs` | `compute::start`, `cancel`, `publish`, `files::uploader`, `files::grant_export` (0.5.8), `files::request_public` and `files::make_private` (0.5.9) |
+| `runs` | `compute::start`, `cancel`, `publish`, `files::uploader`, `files::grant_export` (0.5.8) |
 | `wasi:clocks`, `wasi:random` | `env::time_now`, `env::random_bytes` (and `std`'s clock and `HashMap` seed), served by the host so a logged run is deterministic |
 | `wasi:cli/stdout`, `stderr` | `env::log` |
 | `wasi:http` | `env::fetch`, `ActionCtx::fetch` |

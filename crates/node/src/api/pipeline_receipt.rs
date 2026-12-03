@@ -161,6 +161,7 @@ pub(super) async fn ended_run(
             min_index: 0,
             via: None,
             action: None,
+            public_view: false,
         })
         .await?;
     if answer.result.is_null() {

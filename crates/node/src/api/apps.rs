@@ -2121,6 +2121,7 @@ async fn app_secrets(
             min_index: 0,
             via: None,
             action: None,
+            public_view: false,
         })
         .await?
         .result;
@@ -2322,6 +2323,7 @@ async fn app_pipeline_settings(
             min_index: 0,
             via: None,
             action: None,
+            public_view: false,
         })
         .await?
         .result;

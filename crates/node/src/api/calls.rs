@@ -157,6 +157,7 @@ async fn component_intents(
                 min_index: 0,
                 via: None,
                 action: None,
+                public_view: false,
             })
             .await?;
         node.egress_reads(&app_id, &p.caller, p.bound_app().is_some(), &a.opened, true)
@@ -333,6 +334,7 @@ async fn views(
             min_index: body.min_index,
             via: None,
             action: None,
+            public_view: false,
         })
         .await?;
     node.egress_reads(&app_id, &p.caller, p.bound_app().is_some(), &a.opened, true)
@@ -667,6 +669,7 @@ async fn app_run(
             min_index: 0,
             via: None,
             action: None,
+            public_view: false,
         })
         .await?;
     if answer.result.is_null() {
@@ -695,6 +698,7 @@ async fn app_run_logs(
             min_index: 0,
             via: None,
             action: None,
+            public_view: false,
         })
         .await?;
     if answer.result.is_null() {
@@ -743,6 +747,7 @@ async fn app_runs(
             min_index: 0,
             via: None,
             action: None,
+            public_view: false,
         })
         .await?;
     Ok(Json(answer.result))

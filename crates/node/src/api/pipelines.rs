@@ -719,6 +719,7 @@ async fn started_before(
             min_index: 0,
             via: None,
             action: None,
+            public_view: false,
         })
         .await?
         .result;
@@ -884,6 +885,7 @@ async fn run_view(
             min_index: 0,
             via: None,
             action: None,
+            public_view: false,
         })
         .await?;
     Ok(answer.result)
@@ -987,6 +989,7 @@ pub(super) async fn retry(
             min_index: 0,
             via: None,
             action: None,
+            public_view: false,
         })
         .await?;
     let original = answer.result;
@@ -1062,6 +1065,7 @@ pub(super) async fn get(
             min_index: 0,
             via: None,
             action: None,
+            public_view: false,
         })
         .await?;
     match answer.result {
@@ -1105,6 +1109,7 @@ pub(super) async fn list(
             min_index: 0,
             via: None,
             action: None,
+            public_view: false,
         })
         .await?;
     let mut result = answer.result;
