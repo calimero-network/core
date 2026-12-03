@@ -3,7 +3,7 @@
 //! ([Cross-app calls](https://calimero-network.github.io/core/protocol/xcall/)).
 //!
 //! - **Outbox**: an `Ok` entry's xcalls (`Outcome::xcalls`) are appended, in order, to the
-//!   source app's outbox: host rows `rows::COUT ‖ seq`, `ComponentHead::outbox`
+//!   source app's outbox: the app table `outbox` by `seq` (`super::tables::Outbox`), `ComponentHead::outbox`
 //!   naming the first and next sequence numbers. A failed run sends nothing.
 //! - **Delivery**: the source's leader delivers the outbox head, one message at a time, so
 //!   messages leave each source in order (`Node::deliver_xcalls`). The target runs the
@@ -16,7 +16,7 @@
 //! - **Retry and dead letters**: a timeout or an unreachable target is retried with
 //!   backoff for up to [`XCALL_WINDOW_MS`] from the send; then, or at once for a deleted
 //!   target, one outside the organization, or one that is not a component, the message
-//!   goes to the source's dead letters (`rows::CDEAD`, the newest [`MAX_DEAD_LETTERS`]) and
+//!   goes to the source's dead letters (the table `deadLetters`, the newest [`MAX_DEAD_LETTERS`]) and
 //!   the source's `onXcallFailed`, if its ABI has one that allows the system, runs.
 //!   Anything the target answered, an app error or a trap included, is a final answer.
 //! - **Chain budget**: a message carries how many deliveries it and every xcall it leads
@@ -25,11 +25,10 @@
 
 use std::collections::BTreeMap;
 
-use calimero_log::StateTx;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use crate::app::rows;
+use super::tables::AppTables;
 
 /// Messages one app's outbox holds; an xcall past it goes to the dead letters at once.
 pub const MAX_OUTBOX: u64 = 10_000;
@@ -135,12 +134,6 @@ pub struct XcallHead {
     pub watermarks: BTreeMap<String, u64>,
 }
 
-fn row(tag: u8, seq: u64) -> Vec<u8> {
-    let mut k = vec![tag];
-    k.extend_from_slice(&seq.to_be_bytes());
-    k
-}
-
 impl XcallHead {
     /// Messages waiting.
     #[must_use]
@@ -152,23 +145,24 @@ impl XcallHead {
     /// no budget left, is dead-lettered at once. With `keep_queue` (the entry's
     /// `Outcome::keep_queue`) one past a full outbox goes alone; without it, as an earlier
     /// release applied it, the outbox also skips every message queued before it.
-    pub fn send(
-        &mut self,
-        tx: &mut StateTx<'_>,
-        xcalls: &[XcallOut],
-        keep_queue: bool,
-        ts_ms: u64,
-    ) {
+    pub fn send(&mut self, tables: &AppTables, xcalls: &[XcallOut], keep_queue: bool, ts_ms: u64) {
         for x in xcalls {
             if x.budget == Some(0) {
                 // Never queued, so it takes no sequence number: the outbox keeps no gap.
-                self.dead(tx, self.next, &x.app, &x.method, XCALL_CHAIN_SPENT, ts_ms);
+                self.dead(
+                    tables,
+                    self.next,
+                    &x.app,
+                    &x.method,
+                    XCALL_CHAIN_SPENT,
+                    ts_ms,
+                );
                 continue;
             }
             if keep_queue && self.pending() >= MAX_OUTBOX {
                 // Never queued, so it takes no sequence number, and the queue stays whole.
                 self.dead(
-                    tx,
+                    tables,
                     self.next,
                     &x.app,
                     &x.method,
@@ -182,7 +176,7 @@ impl XcallHead {
             if self.next - self.first > MAX_OUTBOX {
                 // An earlier release's entry: it skips the queued messages as it did then.
                 self.first = self.next;
-                self.dead(tx, seq, &x.app, &x.method, "the outbox is full", ts_ms);
+                self.dead(tables, seq, &x.app, &x.method, "the outbox is full", ts_ms);
                 continue;
             }
             let out = Outgoing {
@@ -194,10 +188,7 @@ impl XcallHead {
                 on_behalf_of: x.on_behalf_of.clone(),
                 budget: x.budget,
             };
-            match crate::stored::row(&out) {
-                Ok(v) => tx.put_hidden(rows::COUT, &row(rows::COUT, seq), &v),
-                Err(e) => tx.fail(e),
-            }
+            let _new = tables.outbox().insert(seq, out);
         }
     }
 
@@ -205,7 +196,7 @@ impl XcallHead {
     /// dead-lettered. Any other `seq` changes nothing (an older leader's answer).
     pub fn done(
         &mut self,
-        tx: &mut StateTx<'_>,
+        tables: &AppTables,
         head: Option<Outgoing>,
         seq: u64,
         dead: Option<&str>,
@@ -214,17 +205,17 @@ impl XcallHead {
         if seq != self.first || self.first == self.next {
             return false;
         }
-        tx.delete_hidden(rows::COUT, &row(rows::COUT, seq));
+        let _gone = tables.outbox().remove(&seq);
         self.first += 1;
         if let (Some(reason), Some(h)) = (dead, head) {
-            self.dead(tx, seq, &h.app, &h.method, reason, ts_ms);
+            self.dead(tables, seq, &h.app, &h.method, reason, ts_ms);
         }
         true
     }
 
     fn dead(
         &mut self,
-        tx: &mut StateTx<'_>,
+        tables: &AppTables,
         seq: u64,
         app: &str,
         method: &str,
@@ -246,13 +237,10 @@ impl XcallHead {
             reason,
             at_ms,
         };
-        match crate::stored::row(&letter) {
-            Ok(v) => tx.put_hidden(rows::CDEAD, &row(rows::CDEAD, self.dead_next), &v),
-            Err(e) => tx.fail(e),
-        }
+        let _new = tables.dead_letters().insert(self.dead_next, letter);
         self.dead_next += 1;
         while self.dead_next - self.dead_first > MAX_DEAD_LETTERS {
-            tx.delete_hidden(rows::CDEAD, &row(rows::CDEAD, self.dead_first));
+            let _gone = tables.dead_letters().remove(&self.dead_first);
             self.dead_first += 1;
         }
     }
@@ -306,18 +294,6 @@ pub fn share_budget(incoming: Option<u32>, xcalls: &mut [XcallOut]) {
     for (i, x) in (0_u32..).zip(xcalls.iter_mut()) {
         x.budget = Some(each + u32::from(i < extra));
     }
-}
-
-/// The outbox row of `seq`, as `get_hidden` takes it.
-#[must_use]
-pub fn outbox_key(seq: u64) -> Vec<u8> {
-    row(rows::COUT, seq)
-}
-
-/// The dead-letter row of position `n`.
-#[must_use]
-pub fn dead_key(n: u64) -> Vec<u8> {
-    row(rows::CDEAD, n)
 }
 
 /// Exponential backoff after `attempts` failures: 200 ms doubling, at most

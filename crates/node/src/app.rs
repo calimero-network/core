@@ -80,24 +80,11 @@ pub(crate) mod rows {
 
     /// A component's storage (`crate::component`): its stored keys.
     pub const CKV: u8 = b'c';
-    /// A component's compute runs: one record per run, keyed by run id.
-    pub const CRUN: u8 = b'u';
-    /// A component's pipeline runs: one record per run, keyed by pipeline run id.
-    pub const CPIPE: u8 = b'p';
-    /// The run a keyed pipeline start made, keyed by the key's hash; dropped with the run.
-    pub const CPKEY: u8 = b'i';
-    /// A component's pipeline step runs: one row per run, keyed `<pipeline run>/<step>/<index>`.
-    pub const CITEM: u8 = b'y';
-    /// A component's step run proofs: one per step run that ran, keyed by run id.
-    pub const CPROOF: u8 = b'v';
-    /// The attestation of each job node a pipeline run's steps ran on: one per pipeline run and
-    /// job key, keyed [`cjob`].
-    pub const CJOB: u8 = b'w';
-    /// What each step run's job report signs beyond its proof, keyed by run id. Kept apart from
-    /// the proof so a release before this reads its proof rows unchanged.
-    pub const CREPORT: u8 = b'g';
-    /// A component's pipeline step cache: one entry per cache key.
-    pub const CCACHE: u8 = b'x';
+    /// The node's own records of a component app, `calimero-collections` tables (actions, the
+    /// xcall outbox and dead letters, compute and pipeline runs, step items, proofs, reports,
+    /// job attestations and the step cache; `crate::component::tables`): each row's hidden key
+    /// is its tuple key, led by the table's name.
+    pub const TABLES: u8 = b't';
     /// A component's idempotency records, by `caller|key`.
     pub const CIDEM: u8 = b'j';
     /// A component's idempotency keys per class in the order they were recorded:
@@ -105,22 +92,12 @@ pub(crate) mod rows {
     pub const CORDER: u8 = b'q';
     /// A component's blobs (`crate::component::blobs`): its record of each, by SHA-256.
     pub const CBLOB: u8 = b'b';
-    /// A component's xcall outbox (`crate::component::xcall`): `o ‖ seq`.
-    pub const COUT: u8 = b'o';
-    /// A component's dead letters, xcalls that were never delivered: `d ‖ n`.
-    pub const CDEAD: u8 = b'd';
-    /// A component's pending actions (`crate::component::action`): `a ‖ id`.
-    pub const CACT: u8 = b'a';
     /// A component's own secret values (`crate::component::InstanceSecrets`), one row:
     /// `s ‖ all`. Never in the app's storage: no run reads it, only the node's outbound gate.
     pub const CSECRET: u8 = b's';
     /// A pipeline run's scope, the runs that hold it (`crate::component::run_scope`), keyed by
     /// the run id. Never in a backup or a recovery file.
     pub const CRUNSCOPE: u8 = b'r';
-
-    pub fn cjob(pipeline_run: &str, job_key: &str) -> String {
-        format!("{pipeline_run}/{job_key}")
-    }
 
     pub fn corder(class: u8, n: u64) -> Vec<u8> {
         let mut k = vec![CORDER, class];
@@ -579,6 +556,10 @@ pub(crate) fn applied_bytes<T: Serialize>(index: u64, answer: &T) -> Vec<u8> {
 
 impl Machine for AppMachine {
     fn attach(&mut self, state: GroupState) {
+        // The tables read the group from here; `restore`, which follows, opens them again and
+        // answers a table it cannot open (a row that does not read, another version).
+        self.state.component.tables =
+            crate::component::tables::AppTables::open(state.clone()).unwrap_or_default();
         self.state.kv.state = Some(state);
     }
 
@@ -596,11 +577,15 @@ impl Machine for AppMachine {
         let blobs_before = self.state.component.blobs.visible_changes;
         let bundle_before = self.state.bundle.clone();
         self.changed_keys.clear();
+        self.state.component.tables.forget_fault();
         let out = if component {
             self.apply_component(tx, index, command)
         } else {
             Self::unsupported(index)
         };
+        // The rows the entry wrote to the node's tables join its batch; a row it could not
+        // read or write fails it.
+        self.state.component.tables.flush(tx);
         let keys = std::mem::take(&mut self.changed_keys);
         // Every entry that applies moves the index (and maybe the clock) a view reads, so
         // each one is sent, once, with the keys it wrote; a new bundle changes every view.
@@ -637,6 +622,10 @@ impl Machine for AppMachine {
         // A component's storage, in memory again from its rows.
         self.state.component.kv = crate::component::Kv::default();
         self.state.component.blobs = crate::component::blobs::BlobTable::default();
+        self.state.component.tables = match self.state.kv.state.clone() {
+            Some(state) => crate::component::tables::AppTables::open(state)?,
+            None => crate::component::tables::AppTables::default(),
+        };
         if self.is_component() {
             if let Some(state) = self.state.kv.state.clone() {
                 self.state.component.load(&state)?;
@@ -655,6 +644,11 @@ impl Machine for AppMachine {
         }
         Ok(())
     }
+
+    fn committed(&mut self) {
+        self.state.component.tables.committed();
+    }
+
     /// A copy that reads `state` (the group's rows with those of the calls in flight over them),
     /// for the leader to run the next call on before the ones ahead of it commit
     /// (`calimero_log::Group::propose_pipelined`). Its storage, blobs and records are shared
@@ -675,6 +669,7 @@ impl Machine for AppMachine {
             ticks: crate::component::Ticks::new(),
             idem_limits: self.idem_limits,
         };
+        copy.state.component.tables = self.state.component.tables.fork(state.clone());
         copy.state.kv.state = Some(state);
         Some(copy)
     }

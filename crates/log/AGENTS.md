@@ -247,12 +247,13 @@ app instance plus a system group per cluster, on [openraft](https://docs.rs/open
   synced like a vote: the node's rollback counter lives in the same store as the
   data, so a copy of the store carries the counter it had.
 - Format versions (`format.rs`, `machine::SNAPSHOT_FORMAT`): the store keeps its format in
-  the sealed node row `format` (`STORE_FORMAT`, 7). `Engine::open` settles it before anything
+  the sealed node row `format` (`STORE_FORMAT`, 8). `Engine::open` settles it before anything
   else: an empty one is marked current, any other format is refused.
-  This release reads format 7 only (format 3, 1.0.0-rc.40's development, shards the system group;
+  This release reads format 8 only (format 3, 1.0.0-rc.40's development, shards the system group;
   format 4 makes every row CBOR; format 5 holds openraft 0.10's vote and snapshot rows; format 6,
   1.0.0-rc.41's development, keeps the node's system state as rows, where it was one checkpoint
-  row; format 7 lays those rows out as `calimero-collections`' tables, maps, sets and cells:
+  row; format 7 lays those rows out as `calimero-collections`' tables, maps, sets and cells;
+  format 8 keeps the node's own records in an app group as such tables over hidden rows:
   hard cutovers), and
   refuses any other (`OtherStore`, the node does not
   start); there is no migration step, and no reader of the redb store before RocksDB. A
@@ -261,7 +262,7 @@ app instance plus a system group per cluster, on [openraft](https://docs.rs/open
   unchanged; only a node restarted in place on an older directory (development) is refused. Tests: `format::tests`
   (`any_other_store_format_is_refused_and_left_as_it_was`).
   A snapshot file's first line is `CALIMERO-SNAPSHOT-<n>`; any format but `SNAPSHOT_FORMAT`
-  (4) is refused by it, not by its frames (a later one, or one from before the CBOR or the
+  (6) is refused by it, not by its frames (a later one, or one from before the CBOR or the
   system-rows cutover, backups included). A row may span frames (pieces of `FRAME_BYTES`, the value length's top
   bit marking "continued"): a reader refuses a frame over `MAX_FRAME_BYTES` (64 MiB), and an
   in-memory machine's checkpoint is one row. Regression:

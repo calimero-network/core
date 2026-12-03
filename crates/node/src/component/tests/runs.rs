@@ -1589,9 +1589,44 @@ fn an_unreadable_run_record_makes_the_host_fail_closed() {
     w.start("r1");
     let state = w.r.engine.group_state(5);
     let mut tx = StateTx::new(&state);
-    tx.put_hidden(rows::CRUN, b"r1", b"not json");
+    let key = tables::record_key("runs", &[KeyPart::Str("r1".into())]);
+    tx.put_hidden(rows::TABLES, &key, b"not cbor");
     tx.commit().unwrap();
     assert!(w.r.machine.runs_provider(None).active().is_err());
+}
+
+/// Each table records its layout's version with its first write, and a group whose table holds
+/// another version than this release reads is refused as it opens, naming the table
+/// ([An app group's tables](https://calimero-network.github.io/core/protocol/storage/#an-app-groups-tables)).
+#[test]
+fn a_table_at_another_version_is_refused_as_the_group_opens() {
+    use calimero_collections::encoding::value;
+    let mut w = World::new();
+    w.start("r1");
+    let state = w.r.engine.group_state(5);
+    let version = crate::system::rows::version_key("runs");
+    let written = state.try_get_hidden(rows::TABLES, &version).unwrap();
+    assert_eq!(
+        written,
+        Some(value::to_vec(&1_u32).unwrap()),
+        "written with the first run"
+    );
+    calimero_log::Machine::restore(&mut w.r.machine, &[]).unwrap();
+    assert!(
+        w.r.machine.run_record("r1").is_some(),
+        "the same version opens"
+    );
+
+    let mut tx = StateTx::new(&state);
+    tx.put_hidden(rows::TABLES, &version, &value::to_vec(&2_u32).unwrap());
+    tx.commit().unwrap();
+    let e = calimero_log::Machine::restore(&mut w.r.machine, &[])
+        .unwrap_err()
+        .to_string();
+    assert!(
+        e.contains("table runs is at version 2, and this release reads version 1"),
+        "{e}"
+    );
 }
 
 #[test]

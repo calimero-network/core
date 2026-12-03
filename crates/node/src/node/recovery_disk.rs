@@ -523,7 +523,7 @@ mod segment_tests {
             value: b"v".to_vec(),
         };
         assert!(!on_disk(&hidden(rows::CRUNSCOPE)));
-        assert!(on_disk(&hidden(rows::CPIPE)));
+        assert!(on_disk(&hidden(rows::TABLES)));
         assert!(on_disk(&hidden(rows::CBLOB)));
         assert!(on_disk(&calimero_log::PortableRow::Plain {
             key: b"h".to_vec(),

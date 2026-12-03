@@ -1,8 +1,10 @@
 //! The system state's tables: what a system group (root, a tenant, a session group) keeps in
 //! its group's store, as `calimero-collections`' tables, maps, sets and cells, written
-//! through the batch of the entry that changes it.
+//! through the batch of the entry that changes it. An app group's own records sit on the
+//! same [`Store`] over its hidden rows ([`Store::hidden`], `crate::component::tables`).
 //!
-//! Spec: [The system group's tables](https://calimero-network.github.io/core/protocol/storage/#the-system-groups-tables)
+//! Spec: [The system group's tables](https://calimero-network.github.io/core/protocol/storage/#the-system-groups-tables),
+//! [An app group's tables](https://calimero-network.github.io/core/protocol/storage/#an-app-groups-tables)
 //!
 //! [`Store`] is the collections' store over the group's rows: an entry's writes stay in its
 //! `pending` rows until the batch they are in commits ([`calimero_log::Machine::committed`]),
@@ -43,7 +45,21 @@ use tracing::{debug, error};
 /// The rows a store holds, `(key, value)`.
 pub type RowPairs = Vec<(Vec<u8>, Vec<u8>)>;
 
-#[derive(Default)]
+/// A store over an app group's hidden rows ([`Store::hidden`]): the disk keeps no key in order,
+/// so the keys are held here, and a range reads them in order and each row by its key.
+#[derive(Clone)]
+struct Hidden {
+    /// The hidden-row tag every row of the store is under.
+    tag: u8,
+    /// Every key the store holds, its pending writes included.
+    keys: imbl::OrdSet<Vec<u8>>,
+    /// Each table the store keeps, with the version of its layout this release reads.
+    versions: &'static [(&'static str, u32)],
+    /// The tables whose version row the store holds.
+    recorded: BTreeSet<&'static str>,
+}
+
+#[derive(Clone, Default)]
 struct Inner {
     /// The group's rows; `None`: every row is in `pending`.
     state: Option<GroupState>,
@@ -57,11 +73,18 @@ struct Inner {
     reads: u64,
     /// Rows handed to batches, for cost tests.
     handed: u64,
+    /// The rows are hidden rows of an app group (`None`: plain rows of a system group).
+    hidden: Option<Hidden>,
 }
 
 impl Inner {
     /// Up to `max` rows of `[from, end)`, in key order: `pending`'s over the group's.
     fn read_range(&mut self, from: &[u8], end: &[u8], max: usize) -> RowPairs {
+        if let Some(h) = &self.hidden {
+            let keys = h.keys.clone();
+            let tag = h.tag;
+            return self.read_hidden_range(&keys, tag, from, end, max);
+        }
         let mut out = Vec::new();
         if max == 0 || from >= end {
             return out;
@@ -109,22 +132,77 @@ impl Inner {
             }
         }
         if let Some(e) = failed {
-            self.fault(format_args!("a system rows scan failed: {e}"));
+            self.fault(format_args!("a rows scan failed: {e}"));
         }
         self.reads += out.len() as u64;
         out
     }
 
+    /// [`Inner::read_range`] over hidden rows: the keys of the range in order, each row read by
+    /// its key.
+    fn read_hidden_range(
+        &mut self,
+        keys: &imbl::OrdSet<Vec<u8>>,
+        tag: u8,
+        from: &[u8],
+        end: &[u8],
+        max: usize,
+    ) -> RowPairs {
+        let mut out = Vec::new();
+        if max == 0 || from >= end {
+            return out;
+        }
+        let range = keys.range::<_, [u8]>((
+            std::ops::Bound::Included(from),
+            std::ops::Bound::Excluded(end),
+        ));
+        for k in range {
+            if out.len() >= max {
+                break;
+            }
+            if let Some(v) = self.read_hidden(tag, k) {
+                out.push((k.clone(), v));
+            }
+            if self.fault.is_some() {
+                break;
+            }
+        }
+        self.reads += out.len() as u64;
+        out
+    }
+
+    /// The hidden row `k` as the store holds it: `pending`'s, else the group's.
+    fn read_hidden(&mut self, tag: u8, k: &[u8]) -> Option<Vec<u8>> {
+        if let Some(v) = self.pending.get(k) {
+            return v.clone();
+        }
+        let state = self.state.as_ref()?;
+        match state.try_get_hidden(tag, k) {
+            Ok(v) => v,
+            Err(e) => {
+                self.fault(format_args!("a hidden row read failed: {e}"));
+                None
+            }
+        }
+    }
+
     fn fault(&mut self, why: impl std::fmt::Display) {
         let group = self.state.as_ref().map_or(0, GroupState::group);
-        error!(group, "a system row could not be read");
-        debug!(group, error = %why, "system row fault");
+        error!(group, "a stored row could not be read");
+        debug!(group, error = %why, "stored row fault");
         if self.fault.is_none() {
             self.fault = Some(why.to_string());
         }
     }
 
     fn set(&mut self, k: &[u8], v: Option<Vec<u8>>) {
+        if let Some(h) = &mut self.hidden {
+            if v.is_some() {
+                let _new = h.keys.insert(k.to_vec());
+            } else {
+                let _gone = h.keys.remove(k);
+            }
+        }
         if self.state.is_some() {
             let _new = self.dirty.insert(k.to_vec());
             let _prev = self.pending.insert(k.to_vec(), v);
@@ -137,6 +215,10 @@ impl Inner {
 
     fn get(&mut self, k: &[u8]) -> Option<Vec<u8>> {
         self.reads += 1;
+        if let Some(h) = &self.hidden {
+            let tag = h.tag;
+            return self.read_hidden(tag, k);
+        }
         if let Some(v) = self.pending.get(k) {
             return v.clone();
         }
@@ -144,14 +226,46 @@ impl Inner {
         match state.try_get(k) {
             Ok(v) => v,
             Err(e) => {
-                self.fault(format_args!("a system row read failed: {e}"));
+                self.fault(format_args!("a row read failed: {e}"));
                 None
+            }
+        }
+    }
+
+    /// Write the version row of each table the dirty rows are in that has none yet.
+    fn record_versions(&mut self) {
+        let Some(h) = &self.hidden else {
+            return;
+        };
+        let mut new = Vec::new();
+        for (name, version) in h.versions {
+            if h.recorded.contains(name) {
+                continue;
+            }
+            let prefix = encoded(&[name_part(name)]);
+            if self.dirty.iter().any(|k| k.starts_with(&prefix)) {
+                new.push((*name, *version));
+            }
+        }
+        for (name, version) in new {
+            match value::to_vec(&version) {
+                Ok(v) => self.set(&version_key(name), Some(v)),
+                Err(e) => self.fault(format_args!("a table version does not encode: {e}")),
+            }
+            if let Some(h) = &mut self.hidden {
+                let _new = h.recorded.insert(name);
             }
         }
     }
 }
 
-/// The collections' store over a system group's rows (see the module doc). Cheap to clone:
+/// The row a table's layout version is kept in: `(table, "version")`.
+#[must_use]
+pub fn version_key(table: &str) -> Vec<u8> {
+    encoded(&[name_part(table), KeyPart::Str("version".into())])
+}
+
+/// The collections' store over a group's rows (see the module doc). Cheap to clone:
 /// every clone is the same store.
 #[derive(Clone, Default)]
 pub struct Store(Arc<Mutex<Inner>>);
@@ -173,6 +287,79 @@ impl Store {
         Self(Arc::new(Mutex::new(Inner {
             state: Some(state),
             ..Inner::default()
+        })))
+    }
+
+    /// A store over `state`'s rows hidden under `tag` (an app group's), keeping the tables
+    /// `versions` names: every key under `tag` is read into memory, and a table whose version
+    /// row holds another version than `versions` gives is refused, by name.
+    ///
+    /// # Errors
+    /// A row that does not read, or a table at another version.
+    pub fn hidden(
+        state: GroupState,
+        tag: u8,
+        versions: &'static [(&'static str, u32)],
+    ) -> eyre::Result<Self> {
+        let mut keys = imbl::OrdSet::new();
+        state.scan_hidden(tag, |k, _| {
+            let _new = keys.insert(k.to_vec());
+            Ok(true)
+        })?;
+        let mut recorded = BTreeSet::new();
+        for (name, version) in versions {
+            let Some(raw) = state.try_get_hidden(tag, &version_key(name))? else {
+                continue;
+            };
+            let found: u32 = value::from_slice(&raw)
+                .map_err(|e| eyre::eyre!("the version row of table {name} does not decode: {e}"))?;
+            if found != *version {
+                eyre::bail!(
+                    "the app group's table {name} is at version {found}, and this release reads \
+                     version {version}"
+                );
+            }
+            let _new = recorded.insert(*name);
+        }
+        Ok(Self(Arc::new(Mutex::new(Inner {
+            state: Some(state),
+            hidden: Some(Hidden {
+                tag,
+                keys,
+                versions,
+                recorded,
+            }),
+            ..Inner::default()
+        }))))
+    }
+
+    /// A copy: the same rows, read from the same group, and nothing either writes reaches the
+    /// other. Cheap for a hidden store (its keys are a persistent set).
+    #[must_use]
+    pub fn copy(&self) -> Self {
+        let inner = self.lock();
+        Self(Arc::new(Mutex::new(Inner {
+            fault: None,
+            reads: 0,
+            handed: 0,
+            ..inner.clone()
+        })))
+    }
+
+    /// A copy that reads `state`, which holds every row this store handed to batches so far
+    /// (the group's rows with those of the entries in flight over them).
+    #[must_use]
+    pub fn rebase(&self, state: GroupState) -> Self {
+        let inner = self.lock();
+        debug_assert!(inner.dirty.is_empty(), "rows not handed over");
+        Self(Arc::new(Mutex::new(Inner {
+            state: Some(state),
+            pending: BTreeMap::new(),
+            dirty: BTreeSet::new(),
+            fault: None,
+            reads: 0,
+            handed: 0,
+            hidden: inner.hidden.clone(),
         })))
     }
 
@@ -200,12 +387,16 @@ impl Store {
     /// Hand the rows written since the last call to `tx`.
     pub(crate) fn flush(&self, tx: &mut StateTx<'_>) {
         let mut inner = self.lock();
+        inner.record_versions();
         let dirty = std::mem::take(&mut inner.dirty);
         inner.handed += dirty.len() as u64;
+        let tag = inner.hidden.as_ref().map(|h| h.tag);
         for k in dirty {
-            match inner.pending.get(&k) {
-                Some(Some(v)) => tx.put(k, v.clone()),
-                _ => tx.delete(k),
+            match (inner.pending.get(&k), tag) {
+                (Some(Some(v)), None) => tx.put(k, v.clone()),
+                (_, None) => tx.delete(k),
+                (Some(Some(v)), Some(tag)) => tx.put_hidden(tag, &k, v),
+                (_, Some(tag)) => tx.delete_hidden(tag, &k),
             }
         }
     }
@@ -1037,6 +1228,9 @@ pub trait Collection {
     type Value: Clone + Serialize + DeserializeOwned;
     /// Indexes: a name and the value's fields ([`Collection::field`]) it orders records by.
     const INDEXES: &'static [FieldSet] = &[];
+    /// The version of the table's layout (its key, value and indexes): a store that records
+    /// versions ([`Store::hidden`]) refuses a table at another one.
+    const VERSION: u32 = 1;
 
     /// The key part of `value`'s field `field`, one an index names.
     fn field(_value: &Self::Value, _field: &str) -> KeyPart {
@@ -1112,6 +1306,11 @@ impl<C: Collection> std::fmt::Debug for Rows<C> {
 }
 
 impl<C: Collection> Rows<C> {
+    /// The collection over `store`'s rows.
+    pub(crate) fn over(store: Store) -> Self {
+        Self::on(store)
+    }
+
     fn on(store: Store) -> Self {
         Self {
             table: Table::with_store(C::NAME, store.clone()),
@@ -1142,7 +1341,7 @@ impl<C: Collection> Rows<C> {
             Ok(v) => Some(v),
             Err(e) => {
                 self.store
-                    .fault(format_args!("the system table {} failed: {e}", C::NAME));
+                    .fault(format_args!("the table {} failed: {e}", C::NAME));
                 None
             }
         }
@@ -1265,6 +1464,36 @@ impl<C: Collection> Rows<C> {
                     let _ = self.failed::<()>(Err(e));
                     break;
                 }
+            }
+        }
+        out
+    }
+
+    /// The first entry of `index` whose fields start with `prefix`: a read of one index entry
+    /// and its record.
+    #[must_use]
+    pub fn first(&self, index: &str, prefix: &[KeyPart]) -> Option<(C::Key, C::Value)> {
+        let opts = FindOpts::default().limit(1);
+        let page = self.failed(self.table.find(index, prefix, opts))?;
+        page.items
+            .into_iter()
+            .next()
+            .map(|row| (row.key, row.value))
+    }
+
+    /// The entries whose keys start with the parts `prefix`, in key order: a read of that key
+    /// range of the records, nothing else.
+    #[must_use]
+    pub fn under(&self, prefix: &[KeyPart]) -> Vec<(C::Key, C::Value)> {
+        let mut parts = vec![name_part(C::NAME), KeyPart::Str("r".into())];
+        parts.extend_from_slice(prefix);
+        let mut out = Vec::new();
+        for (_, v) in self.store.rows_under(&encoded(&parts)) {
+            match value::from_slice::<Row<C>>(&v) {
+                Ok(row) => out.push((row.key, row.value)),
+                Err(_) => self
+                    .store
+                    .fault(format_args!("a row of table {} does not decode", C::NAME)),
             }
         }
         out

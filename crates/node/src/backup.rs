@@ -741,7 +741,7 @@ mod tests {
         let kept = vec![
             (b"h".to_vec(), b"head".to_vec()),
             hidden(rows::CBLOB, &[1; 32], b"{\"record\":1}"),
-            hidden(rows::CPIPE, b"run-1", b"{\"pipeline\":1}"),
+            hidden(rows::TABLES, b"run-1", b"{\"pipeline\":1}"),
         ];
         let mut all = kept.clone();
         all.push(hidden(
@@ -769,7 +769,7 @@ mod tests {
             "a run scope is in the backup"
         );
         assert_eq!(seen.len(), kept.len(), "{seen:?}");
-        assert!(tags.contains(&rows::CBLOB) && tags.contains(&rows::CPIPE));
+        assert!(tags.contains(&rows::CBLOB) && tags.contains(&rows::TABLES));
     }
 
     #[test]
