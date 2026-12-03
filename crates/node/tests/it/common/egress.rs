@@ -43,7 +43,8 @@ pub struct World {
 
 pub async fn applied_everywhere(c: &Cluster, app: &str, index: u64) {
     for _ in 0..100 {
-        if (0..c.nodes.len()).all(|i| c.applied_on(i, app) >= index) {
+        let hosting = |i: usize| c.nodes[i].as_ref().unwrap().node.hosted(app);
+        if (0..c.nodes.len()).all(|i| hosting(i).is_none_or(|g| g.applied() >= index)) {
             return;
         }
         tokio::time::sleep(std::time::Duration::from_millis(100)).await;
