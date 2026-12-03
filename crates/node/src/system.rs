@@ -651,6 +651,10 @@ pub struct PackageVersion {
         deserialize_with = "file_grants_of"
     )]
     pub file_grants: Vec<calimero_bundle::FileGrants>,
+    /// Its signed manifest declares `bytes.egress`: its views may stream bytes to callers
+    /// outside the owner and the organization's members, once the owner turns that on.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub bytes_egress: bool,
     /// The oldest runtime its signed manifest says it runs on
     /// (`minRuntimeVersion`), kept so placement and the reports judge it
     /// without the `.mpk` ([`crate::runtime`]). Absent in releases recorded

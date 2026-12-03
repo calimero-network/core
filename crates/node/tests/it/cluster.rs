@@ -1202,6 +1202,7 @@ fn mpk_full(
         instance_org: None,
         guests: None,
         files: None,
+        bytes: None,
         lineage: None,
         outbound: outbound.iter().map(|u| (*u).to_owned()).collect(),
         secrets: None,

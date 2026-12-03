@@ -816,6 +816,25 @@ pub enum ComponentCmd {
         by: Option<String>,
         ts_ms: u64,
     },
+    /// A person (the instance's owner or an admin of its organization) turned the app's bytes
+    /// egress on or off, with a passkey: the node's own command, built by the API after judging
+    /// who may.
+    #[serde(rename = "componentBytesEgress")]
+    BytesEgress {
+        on: bool,
+        /// `account:<id>` of the person.
+        by: String,
+        ts_ms: u64,
+    },
+    /// A stream started to a caller outside the owner and the organization's members: the
+    /// node's own command, built by the stream's route.
+    #[serde(rename = "componentEgressed")]
+    Egressed {
+        refs: Vec<String>,
+        by: String,
+        bytes: u64,
+        ts_ms: u64,
+    },
     /// Applies as nothing: committed through the leader to settle which earlier entries stand.
     /// The app's owner set its own value of a secret its release declares (`PUT
     /// /apps/{app}/secrets/{name}`): the node's own command, built by the API after judging
@@ -1753,6 +1772,8 @@ impl AppMachine {
                 ComponentCmd::Blob { ts_ms, .. }
                 | ComponentCmd::File { ts_ms, .. }
                 | ComponentCmd::FilePublic { ts_ms, .. }
+                | ComponentCmd::BytesEgress { ts_ms, .. }
+                | ComponentCmd::Egressed { ts_ms, .. }
                 | ComponentCmd::Sweep { ts_ms }
                 | ComponentCmd::XcallDone { ts_ms, .. }
                 | ComponentCmd::ActionEnd { ts_ms, .. }
@@ -1950,6 +1971,48 @@ impl AppMachine {
                     }
                     (None, _) => host_answer(index, false, "no such file in this app"),
                 }
+            }
+            Ok(ComponentCmd::BytesEgress { on, by, ts_ms }) => {
+                let c = &mut self.state.component;
+                c.head.last_ts_ms = c.head.last_ts_ms.max(ts_ms);
+                c.blobs.set_egress(
+                    tx,
+                    blobs::EgressSwitch {
+                        on,
+                        by,
+                        at_ms: ts_ms,
+                    },
+                );
+                host_answer(index, true, "")
+            }
+            Ok(ComponentCmd::Egressed {
+                refs,
+                by,
+                bytes,
+                ts_ms,
+            }) => {
+                let c = &mut self.state.component;
+                c.head.last_ts_ms = c.head.last_ts_ms.max(ts_ms);
+                let distinct: std::collections::BTreeSet<_> = refs.iter().collect();
+                let fits = !refs.is_empty()
+                    && distinct.len() == refs.len()
+                    && refs.iter().all(|r| parse_hex32(r).is_some())
+                    && by.len() <= blobs::MAX_EGRESS_BY_BYTES;
+                if fits {
+                    let ref_count = refs.len() as u64;
+                    c.blobs.log_egress(
+                        tx,
+                        blobs::EgressRow {
+                            seq: 0,
+                            refs: refs.into_iter().take(blobs::MAX_EGRESS_ROW_REFS).collect(),
+                            ref_count,
+                            by,
+                            bytes,
+                            at_ms: ts_ms,
+                        },
+                    );
+                }
+                host_answer(index, fits, "not an egress of files")
             }
             Ok(ComponentCmd::Barrier) => host_answer(index, true, ""),
             Ok(ComponentCmd::Restored { .. }) => {

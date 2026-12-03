@@ -16,12 +16,12 @@ use tokio::sync::mpsc;
 use tokio_stream::wrappers::ReceiverStream;
 use tracing::{debug, warn};
 
-use super::parse_blob_id;
+use super::{may_handle_files, parse_blob_id};
 use crate::component::blobs::FileSeal;
 use crate::error::ApiError;
 use crate::event_streams::{EventStreams, Full, StreamSlot};
 use crate::node::{Node, FORWARD_TIMEOUT};
-use crate::types::AppRecord;
+use crate::types::{AppRecord, Caller};
 
 pub(crate) const MAX_CONCURRENT_STREAMS: usize = 16; // streams one node serves at once
 const MAX_STREAMS_PER_ACCOUNT: usize = 4; // one account's share of them
@@ -285,16 +285,39 @@ fn slot(node: &Node, account: Option<&str>, app: &str) -> Result<StreamSlot, Api
         })
 }
 
-/// The streamed answer for `parts` of `app` to `account`: refused before any byte if a ref is
-/// not held or a share of the node's streams is taken (`429 RATE_LIMITED`, `503 BUSY`).
+/// The files `parts` name, each once, as hex.
+fn refs_of(parts: &[Part]) -> Result<Vec<String>, ApiError> {
+    let mut refs = Vec::new();
+    for (id, _) in parts {
+        let hex = hex::encode(parse_blob_id(id)?);
+        if !refs.contains(&hex) {
+            refs.push(hex);
+        }
+    }
+    Ok(refs)
+}
+
+/// The streamed answer for `parts` of `app` to `caller`: refused before any byte if a ref is
+/// not held, a share of the node's streams is taken (`429 RATE_LIMITED`, `503 BUSY`), or the
+/// caller is outside the owner and the organization's members and the app has no declared,
+/// switched-on egress (`404`), which also logs the stream
+/// ([Bytes egress](https://calimero-network.github.io/core/protocol/blobs/#bytes-egress)).
 pub(crate) async fn serve(
     node: &Arc<Node>,
     app: &AppRecord,
-    account: Option<&str>,
+    caller: &Caller,
     parts: &[Part],
 ) -> Result<Response, ApiError> {
-    let slot = slot(node, account, &app.app_id)?;
+    let slot = slot(node, caller.account(), &app.app_id)?;
+    let egress = !node.sys(|s| may_handle_files(s, app, caller.account()));
+    if egress && !node.declares_bytes_egress(&app.app_id, &app.bundle) {
+        return Err(ApiError::not_found("no such stream"));
+    }
     let (record, scoped) = plan(node, app, parts).await?;
+    if egress {
+        node.egress_stream(app, caller, refs_of(parts)?, record.size)
+            .await?;
+    }
     let limits = time_limits(node, record.size);
     let head = record
         .head()

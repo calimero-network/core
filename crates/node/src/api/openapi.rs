@@ -891,7 +891,7 @@ fn components() -> Vec<Component> {
         component(
             "CapabilityCard",
             "`GET /packages/{package}/{version}/capabilities`: a release's capability card (the release, its signer, outbound prefixes, the origins its page may connect to (`connect`), secrets, `uses`, `fileGrants` (`export` when its runs may grant a caller the export of a file) and ABI, as the consent page shows each side of an upgrade), and where an instance of it could send data (`null`: a member release is not installed here).",
-            "{ package: string, version: string, service: string | null, bundle: string, mpk: string, manifestHash: string, signer: string, name: string | null, author: string | null, outbound: string[], connect?: string[], secrets: any, secretBindings: string[], uses: any, abi: any, fileGrants?: (\"export\" | \"public\")[], destinations: string[] | null, members: { [string]: #UnitMember } | null }",
+            "{ package: string, version: string, service: string | null, bundle: string, mpk: string, manifestHash: string, signer: string, name: string | null, author: string | null, outbound: string[], connect?: string[], secrets: any, secretBindings: string[], uses: any, abi: any, fileGrants?: (\"export\" | \"public\")[], bytesEgress?: bool, destinations: string[] | null, members: { [string]: #UnitMember } | null }",
         )
         .of::<super::packages::CapabilityCard>(),
         component(
@@ -1302,6 +1302,18 @@ fn components() -> Vec<Component> {
             "{ files: { id: string, size: uint, contentType?: string | null, uploader?: string | null, requestedMs: uint, approvedBy?: string | null, approvedMs?: uint | null }[] }",
         )
         .of::<super::public_files::PublicFiles>(),
+        component(
+            "BytesEgress",
+            "`GET /apps/{app}/egress/bytes`: whether the app's release declares `bytes.egress`, and the owner's switch as last set (absent while it never was: off).",
+            "{ declared: bool, switch: { on: bool, by: string, atMs: uint } | null }",
+        )
+        .of::<super::bytes_egress::BytesEgress>(),
+        component(
+            "BytesEgressLog",
+            "`GET /apps/{app}/egress/bytes/log`: the last 1,000 streams to callers outside the owner and the organization's members, oldest first: `refs` (the first 16 distinct files, hex), `refCount`, `by` (`account:<id>`, `key:<id>`, `visitor:<key>` or `public`), `bytes` and `atMs`.",
+            "{ rows: { seq: uint, refs: string[], refCount: uint, by: string, bytes: uint, atMs: uint }[] }",
+        )
+        .of::<super::bytes_egress::BytesEgressLog>(),
         component(
             "Logged",
             "A change logged on the app: the index of its entry.",
@@ -2094,8 +2106,8 @@ fn components() -> Vec<Component> {
         .of::<crate::egress::UnitMember>(),
         component(
             "UpdateReason",
-            "Why an update is red (`calimero_bundle::update::Reason`): `member` names a member by its path, `null` for the instance itself. `secretBindingChanged`: the release declares secret `name` it did not (`before` null) or binds it elsewhere (another host or place, or a path its earlier binding did not cover; fewer paths is not a change), each binding in one line. `unclassified`: the release a part runs or moves to (`package`, `version`) is no longer installed, so the update could not be classified and is taken as red. `pinsLineage`: the part, not pinned yet, moves into a release of `package` declaring `lineage: pinned`, so from then on it moves only to that package's newer releases by the same publisher. `grantsFileExports`: the part moves into a release of `package` declaring `files.grants = export` from one that does not, so its runs may let someone other than the owner and the organization's members export one of its files.",
-            r#"{ code: "signerChanged", member: string | null, from: string, to: string } | { code: "egressAdded", destinations: string[] } | { code: "stateVersionChanged", member: string | null, from: uint | null, to: uint | null } | { code: "memberAdded", member: string, package: string, egress: string[] } | { code: "memberRemoved", member: string, package: string, egress: string[] } | { code: "delegatedMethodsAdded", member: string | null, package: string, methods: string[] } | { code: "secretBindingChanged", member: string | null, name: string, before: string | null, after: string } | { code: "pinsLineage", member: string | null, package: string } | { code: "unclassified", member: string | null, package: string, version: string }"#,
+            "Why an update is red (`calimero_bundle::update::Reason`): `member` names a member by its path, `null` for the instance itself. `secretBindingChanged`: the release declares secret `name` it did not (`before` null) or binds it elsewhere (another host or place, or a path its earlier binding did not cover; fewer paths is not a change), each binding in one line. `unclassified`: the release a part runs or moves to (`package`, `version`) is no longer installed, so the update could not be classified and is taken as red. `pinsLineage`: the part, not pinned yet, moves into a release of `package` declaring `lineage: pinned`, so from then on it moves only to that package's newer releases by the same publisher. `grantsFileExports`: the part moves into a release of `package` declaring `files.grants = export` from one that does not, so its runs may let someone other than the owner and the organization's members export one of its files. `bytesEgress`: the part moves into a release of `package` declaring `bytes.egress` from one that does not, so its views may stream bytes to callers outside the organization once the owner turns that on.",
+            r#"{ code: "signerChanged", member: string | null, from: string, to: string } | { code: "egressAdded", destinations: string[] } | { code: "stateVersionChanged", member: string | null, from: uint | null, to: uint | null } | { code: "memberAdded", member: string, package: string, egress: string[] } | { code: "memberRemoved", member: string, package: string, egress: string[] } | { code: "delegatedMethodsAdded", member: string | null, package: string, methods: string[] } | { code: "secretBindingChanged", member: string | null, name: string, before: string | null, after: string } | { code: "pinsLineage", member: string | null, package: string } | { code: "bytesEgress", member: string | null, package: string } | { code: "unclassified", member: string | null, package: string, version: string }"#,
         )
         .of::<calimero_bundle::update::Reason>(),
         component(
@@ -3175,6 +3187,20 @@ fn operations() -> Vec<Op> {
             .ok("#EgressSet")
             .step_up()
             .errors(&[(403, "FORBIDDEN"), (403, "CONSENT_PAGE_REQUIRED"), (404, "NOT_FOUND")]),
+        get("/apps/{app}/egress/bytes", "bytes_egress_read", AccountHolder, "An app's bytes egress switch")
+            .about("Whether the app's release declares `bytes.egress` and the owner's switch as last set (none while it never was: off); the app's owner or an admin of its organization.")
+            .ok("#BytesEgress")
+            .errors(&[(403, "FORBIDDEN"), (404, "NOT_FOUND")]),
+        post("/apps/{app}/egress/bytes", "bytes_egress_set", AccountHolder, "Turn an app's bytes egress on or off")
+            .about("Whether a view's stream may go to a caller who is neither the app's owner nor a member of its organization: off on every new install, even when the release declares `bytes.egress`; while off or undeclared such a stream is `404`, and the owner's and members' streams are never affected. The app's owner or an admin of its organization, with a passkey over `{ on }` either way (`412` first; the retry's body adds `confirm`). Turning it on for a release that does not declare it is `409 BYTES_EGRESS_NOT_DECLARED`.")
+            .json::<super::bytes_egress::EgressBody>("{ on: bool, confirm?: #Confirm }")
+            .ok("#Logged")
+            .step_up()
+            .errors(&[(403, "FORBIDDEN"), (404, "NOT_FOUND"), (409, "BYTES_EGRESS_NOT_DECLARED")]),
+        get("/apps/{app}/egress/bytes/log", "bytes_egress_log", AccountHolder, "An app's bytes egress log")
+            .about("Every stream that started to a caller who is neither the app's owner nor a member of its organization, as core logged it (the app cannot write or drop a row), the last 1,000; the app's owner or an admin of its organization.")
+            .ok("#BytesEgressLog")
+            .errors(&[(403, "FORBIDDEN"), (404, "NOT_FOUND")]),
         post("/apps/{app}/egress", "app_set_egress", AccountHolder, "Turn one app's egress off or on")
             .about("As `POST /orgs/{org}/egress`, for this instance alone, by its organization's owner or an admin: off, it sends nothing out of the cluster whatever was approved; on again (the consent page only, `kind: setEgress` with `app`) lets it send only while its organization's egress is on too.")
             .json::<super::EgressBody>(EGRESS)
