@@ -285,8 +285,8 @@ pub fn build_components_cached(
 /// engine's, the SDK's, meroctl-compute's), so a guest is compiled once per tree, by whichever
 /// test process gets there first, rather than once per test binary into its own target dir,
 /// and every other process reads the result instead of running cargo again. The key hashes
-/// the crate and the SDK, its macros, its old name and the WIT (`calimero:app`), which are
-/// every path a guest here reaches outside its own directory; see [`cache_key`].
+/// the crate and the SDK, its macros and the WIT (`calimero:app`), which are every path a
+/// guest here reaches outside its own directory; see [`cache_key`].
 pub fn build_in_repo_cache(crate_dir: &Path) -> EyreResult<BuiltApp> {
     build_in_repo_cache_with(crate_dir, &[])
 }
@@ -294,22 +294,32 @@ pub fn build_in_repo_cache(crate_dir: &Path) -> EyreResult<BuiltApp> {
 /// [`build_in_repo_cache`] for a guest with path dependencies beyond the SDK (`path_deps`,
 /// e.g. the crate a test guest exercises), which the cache key then hashes too.
 pub fn build_in_repo_cache_with(crate_dir: &Path, path_deps: &[&Path]) -> EyreResult<BuiltApp> {
+    let cached = build_bytes_in_repo_cache_with(crate_dir, path_deps)?;
+    Ok(BuiltApp {
+        app: Built::from_component(cached.app)?,
+        compute: cached.compute.map(Built::from_component).transpose()?,
+    })
+}
+
+/// [`build_in_repo_cache`] as the cache keeps it: the components' bytes, without reading
+/// their ABI back. `crate_dir` is absolute, or relative to the repository root.
+pub fn build_bytes_in_repo_cache(crate_dir: &Path) -> EyreResult<CachedApp> {
+    build_bytes_in_repo_cache_with(crate_dir, &[])
+}
+
+fn build_bytes_in_repo_cache_with(crate_dir: &Path, path_deps: &[&Path]) -> EyreResult<CachedApp> {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
     let crates = root.join("crates");
-    let sdk = ["sdk", "sdk-macros", "app-sdk", "app-wit"].map(|c| crates.join(c));
+    let sdk = ["sdk", "sdk-macros", "app-wit"].map(|c| crates.join(c));
     let also: Vec<&Path> = sdk
         .iter()
         .map(PathBuf::as_path)
         .chain(path_deps.iter().copied())
         .collect();
-    // The target dir cargo would use, as the node's test harness reads it.
+    // The target dir cargo would use.
     let target =
         std::env::var_os("CARGO_TARGET_DIR").map_or_else(|| root.join("target"), PathBuf::from);
-    let cached = build_components_cached(crate_dir, &also, &target.join("app-components"))?;
-    Ok(BuiltApp {
-        app: Built::from_component(cached.app)?,
-        compute: cached.compute.map(Built::from_component).transpose()?,
-    })
+    build_components_cached(&root.join(crate_dir), &also, &target.join("app-components"))
 }
 
 /// Bump when [`build_component`]'s post-processing (the ABI lift) changes behaviour without

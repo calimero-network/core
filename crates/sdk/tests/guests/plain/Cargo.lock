@@ -30,13 +30,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "calimero-app-sdk"
-version = "0.0.0"
-dependencies = [
- "calimero-sdk",
-]
-
-[[package]]
 name = "calimero-app-wit"
 version = "0.0.0"
 
@@ -74,7 +67,6 @@ dependencies = [
  "serde_json",
  "serde_path_to_error",
  "sha2",
- "thiserror",
  "wit-bindgen",
 ]
 
@@ -255,10 +247,10 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "cf8baf1c55e62ffcace7a9f06f4bd9cd3f0c4beb022d3b367256b91b87513d98"
 
 [[package]]
-name = "old-name-guest"
+name = "plain-guest"
 version = "0.0.0"
 dependencies = [
- "calimero-app-sdk",
+ "calimero-sdk",
 ]
 
 [[package]]

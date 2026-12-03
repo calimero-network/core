@@ -19,20 +19,9 @@ fn kv_wasm() -> Vec<u8> {
     if let Some(path) = std::env::var_os("KV_STORE_WASM") {
         return std::fs::read(&path).unwrap();
     }
-    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
-    let target =
-        std::env::var_os("CARGO_TARGET_DIR").map_or_else(|| root.join("target"), PathBuf::from);
-    calimero_app_build::build_component_cached(
-        &root.join("apps/fixture-kv"),
-        &[
-            &root.join("crates/sdk"),
-            &root.join("crates/sdk-macros"),
-            &root.join("crates/app-sdk"),
-            &root.join("crates/app-wit"),
-        ],
-        &target.join("app-components"),
-    )
-    .unwrap_or_else(|e| panic!("build apps/fixture-kv: {e}"))
+    calimero_app_build::build_bytes_in_repo_cache(Path::new("apps/fixture-kv"))
+        .unwrap_or_else(|e| panic!("build apps/fixture-kv: {e}"))
+        .app
 }
 
 /// How many nodes the test cluster runs, on `base + 1 ..= base + NODES`.

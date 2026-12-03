@@ -333,10 +333,11 @@ itself does); describe one of them by hand (`impl AbiType`) or not at all.
 
 ## The SDK's name
 
-The crate is `calimero-sdk`. Its old name, `calimero-app-sdk`, still works while
-apps move over: it re-exports `calimero-sdk`, and the attributes expand to paths
-through whichever name the app's `Cargo.toml` lists (or the name a renamed
-dependency gives it).
+The crate is `calimero-sdk`. The attributes expand to paths through the name the
+app's `Cargo.toml` lists it under, so a renamed dependency
+(`sdk = { package = "calimero-sdk", .. }`) works too. Its old name,
+`calimero-app-sdk`, is gone: an app that still depends on it moves to
+`calimero-sdk` and changes `calimero_app_sdk::` to `calimero_sdk::`.
 
 <Aside type="note">
   Not in this version: migrations between state versions (`#[app::migrate]`),
