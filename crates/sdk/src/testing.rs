@@ -1327,7 +1327,7 @@ impl TestApp {
         if matches!(caller, HostCaller::Public) {
             let public_view =
                 view && (self.prepared.abi.methods.get(method)).is_some_and(|m| m.public_view);
-            let (status, code) = match (public_view, self.files.bytes_readable()) {
+            let (status, code) = match (public_view, self.files.bytes_readable().unwrap_or(false)) {
                 (true, true) => (0, ""),
                 (true, false) => (404, "NOT_FOUND"),
                 (false, _) => (401, "UNAUTHENTICATED"),
@@ -1570,7 +1570,9 @@ impl As<'_> {
                 out
             };
         }
-        if self.app.streams_need_egress(&self.caller) && !self.app.files.bytes_readable() {
+        if self.app.streams_need_egress(&self.caller)
+            && !self.app.files.bytes_readable().unwrap_or(false)
+        {
             self.app.stream.clear();
             return Err(refused(404, "NOT_FOUND"));
         }

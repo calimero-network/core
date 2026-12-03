@@ -153,8 +153,8 @@ impl Files for MemoryFiles {
         })
     }
 
-    fn bytes_readable(&self) -> bool {
-        !self.store().egress_off
+    fn bytes_readable(&self) -> Result<bool, FileError> {
+        Ok(!self.store().egress_off)
     }
 
     fn body(&self) -> Option<String> {
