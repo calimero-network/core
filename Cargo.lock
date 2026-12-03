@@ -653,14 +653,12 @@ dependencies = [
 name = "calimero-app-downloader"
 version = "0.0.0"
 dependencies = [
- "async-trait",
  "calimero-primitives",
  "eyre",
  "reqwest 0.12.28",
  "serde",
  "serde_json",
  "tokio",
- "toml",
  "tracing",
  "url",
 ]
@@ -703,16 +701,10 @@ dependencies = [
  "hex",
  "rand 0.10.4",
  "rand_chacha 0.10.0",
+ "ring",
  "serde_json",
  "sha2 0.11.1",
  "thiserror 2.0.21",
-]
-
-[[package]]
-name = "calimero-app-sdk"
-version = "0.0.0"
-dependencies = [
- "calimero-sdk",
 ]
 
 [[package]]
@@ -726,7 +718,6 @@ dependencies = [
 name = "calimero-build-utils"
 version = "0.0.0"
 dependencies = [
- "rustc_version",
  "tempfile",
  "toml",
 ]
@@ -910,6 +901,7 @@ dependencies = [
  "calimero-app-downloader",
  "calimero-app-engine-wasmtime",
  "calimero-app-host",
+ "calimero-build-utils",
  "calimero-bundle",
  "calimero-cbor",
  "calimero-client",

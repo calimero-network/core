@@ -55,8 +55,8 @@ slow-timeout = { period = "15s", terminate-after = 20 }
 
 [[profile.ci.overrides]]
 # slowest 37 s
-filter = """binary_id(calimero-app-host::compute) & (
-    test(=a_run_creates_outputs_up_to_the_compute_cap_not_the_logged_one)
+filter = """binary_id(calimero-app-host::it) & (
+    test(=compute::a_run_creates_outputs_up_to_the_compute_cap_not_the_logged_one)
 )"""
 slow-timeout = { period = "15s", terminate-after = 4 }
 
@@ -108,8 +108,8 @@ slow-timeout = { period = "15s", terminate-after = 18 }
 [[profile.ci.overrides]]
 # slowest 28 s
 filter = """binary_id(calimero-node::it) & (
-    test(=pipeline_runs::a_fan_out_over_many_items_with_a_few_failures_succeeds_with_failures)
-    | test(=pipeline_runs::killing_the_leader_mid_fan_out_creates_no_run_index_twice)
+    test(=pipeline_runs::fan_out::a_fan_out_over_many_items_with_a_few_failures_succeeds_with_failures)
+    | test(=pipeline_runs::fan_out::killing_the_leader_mid_fan_out_creates_no_run_index_twice)
 )"""
 slow-timeout = { period = "15s", terminate-after = 3 }
 

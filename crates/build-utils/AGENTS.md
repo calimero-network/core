@@ -1,59 +1,111 @@
-# calimero-build-utils - Build Script Helpers
+# calimero-build-utils - Version stamping for build scripts
 
-Shared helpers for `build.rs` scripts: reads the workspace release version and stamps git/rustc metadata into `cargo:rustc-env` vars.
+Every crate's own `Cargo.toml` says `version = "0.0.0"`: the real release lives in one place, `[workspace.metadata.workspaces].version` in the root `Cargo.toml` ([RELEASING.md](../../RELEASING.md)). This crate is what a `build.rs` calls so a binary still knows which release it is, and which git commit it was built from.
 
-## Package Identity
-
-- **Crate**: `calimero-build-utils`
+- **Crate**: `calimero-build-utils` (`publish = false`, a build-dependency only)
 - **Entry**: `src/lib.rs`
-- **Key deps**: `rustc_version` (compiler version string), `toml` (parse workspace `Cargo.toml`)
+- **Dependency**: `toml`; `tempfile` for tests
+- **Spec**: [What has a version](https://calimero-network.github.io/core/operate/compatibility/#what-has-a-version)
+
+## What it does
+
+A build script calls one function. The function prints `cargo:` lines on stdout; Cargo turns `rustc-env` lines into compile-time variables the crate reads with `env!`.
+
+```mermaid
+flowchart LR
+    subgraph build["build.rs (runs before the crate compiles)"]
+        rel["emit_release_version()"]
+        info["emit_build_info()"]
+    end
+    info --> rel
+    rel -->|"walks up to the root Cargo.toml"| ws["workspace.rs<br/>release_version()"]
+    info -->|"git describe, status, rev-parse"| git["git.rs<br/>GitInfo::of_or_unknown()"]
+    git --> cmd["command.rs<br/>run()"]
+    ws --> out["cargo:rustc-env=…<br/>cargo:rerun-if-changed=…"]
+    git --> out
+    out --> code["env!(&quot;CALIMERO_RELEASE_VERSION&quot;)<br/>in the crate's source"]
+```
+
+| Function | Sets | Called by |
+| --- | --- | --- |
+| `emit_release_version()` | `CALIMERO_RELEASE_VERSION` | `crates/node/build.rs` (checked against a bundle's `minRuntimeVersion` in `crates/node/src/packages.rs`) |
+| `emit_build_info()` | `CALIMERO_RELEASE_VERSION`, `CALIMERO_BUILD_DESCRIBE`, `CALIMERO_BUILD_COMMIT` | `crates/meroctl/build.rs` (`meroctl --version`, `crates/meroctl/src/main.rs`) |
+
+Those two functions are the whole public API; everything else is `pub(crate)`.
+
+Example values:
+
+```text
+CALIMERO_RELEASE_VERSION=1.0.0-rc.40
+CALIMERO_BUILD_DESCRIBE=1.0.0-rc.40-12-gabc1234-modified   # 12 commits past the tag, uncommitted changes
+CALIMERO_BUILD_COMMIT=abc1234
+```
+
+## How each value is found
+
+### Release version (`src/workspace.rs`)
+
+```text
+crates/meroctl/Cargo.toml        version.workspace = true → "0.0.0"   skip: no metadata
+crates/                          no Cargo.toml                         skip
+Cargo.toml                       [workspace.metadata.workspaces]
+                                 version = "1.0.0-rc.40"               ← found, stop
+```
+
+Starting at `CARGO_MANIFEST_DIR`, it checks that directory and then each parent, and takes the first `Cargo.toml` with a non-empty `[workspace.metadata.workspaces].version`. It prints `cargo:rerun-if-changed` for that file, so a release bump rebuilds the crate.
+
+A build from a published crate tarball has no workspace above it. Then the version falls back to `CARGO_PKG_VERSION` and the build prints a `cargo:warning`.
+
+### Git source (`src/git.rs`)
+
+```mermaid
+sequenceDiagram
+    participant B as GitInfo::of(dir)
+    participant G as git (read-only)
+    participant C as Cargo
+    B->>G: rev-parse --git-dir
+    B->>C: rerun-if-changed: HEAD, logs/HEAD, index
+    B->>G: describe --always --tags --match [0-9]*
+    B->>G: --no-optional-locks status --porcelain --untracked-files=no
+    Note over B: any output → append "-modified"
+    B->>G: rev-parse --short HEAD
+    B-->>C: describe + commit
+```
+
+Outside a git checkout (a source tarball), `GitInfo::of_or_unknown` gives `unknown` for both and prints a `cargo:warning` instead of failing the build.
+
+## Gotchas
+
+- **Never write a watched file.** The script watches `.git/index`. If it rewrote the index, Cargo would rerun the script on its next command and recompile that crate and every crate that depends on it. `git describe --dirty` does rewrite the index when its stat data is stale (a fresh checkout, or files re-dated by a CI cache restore). So dirtiness comes from a read-only `status --no-optional-locks`. `leaves_the_watched_index_unwritten` in `src/git/tests.rs` guards this and fails if `--dirty` comes back.
+- **`--git-dir` can be relative.** It prints `.git` when run at the repository root. It is joined onto the crate directory before the watched paths are printed (`Path::join` keeps an absolute path as it is). Getting this wrong makes Cargo reuse a stale build across commits.
+- **Two different versions.** `[workspace.metadata.workspaces].version` is the release. `[workspace.package].version` stays `0.0.0` and is managed by `cargo-workspaces`. A wrong version string usually means something read the second one.
+- **Untracked files don't count.** `-modified` means a tracked file differs from `HEAD`. A new file you haven't added doesn't change it.
+- **Output is trimmed.** `command::run` trims stdout, so `GitInfo` fields carry no trailing newline and callers print them as they are.
+
+## Layout
+
+| Path | What's there |
+| --- | --- |
+| `src/lib.rs` | Crate docs and the public API: `emit_release_version`, `emit_build_info` |
+| `src/workspace.rs` | `release_version`: walk up to the manifest and parse the version |
+| `src/git.rs` | `GitInfo`: `describe` and `commit`, the watched files, the `unknown` fallback |
+| `src/command.rs` | `run`: spawn a program, return trimmed stdout, or an error naming the command and its stderr |
+| `src/*/tests.rs` | Unit tests for the module of the same name; `src/git/tests.rs` builds throwaway repositories with its `Repo` helper |
 
 ## Commands
 
 ```bash
-# Build
-cargo build -p calimero-build-utils
-
-# Test
 cargo test -p calimero-build-utils
-
-# Test a single case
-cargo test -p calimero-build-utils git_details_or_unknown_returns_unknown_outside_git_repo -- --nocapture
 ```
 
-## Helper Inventory
+```bash
+cargo clippy -p calimero-build-utils --all-targets -- -D warnings
+```
 
-| Item | Kind | Purpose |
-| --- | --- | --- |
-| `set_version_env_vars(prefix)` | fn | The one-call entry point for a `build.rs`: sets `<PREFIX>_VERSION`, `<PREFIX>_BUILD`, `<PREFIX>_COMMIT`, `<PREFIX>_RUSTC_VERSION` |
-| `read_workspace_version()` | fn | Walks up from `CARGO_MANIFEST_DIR` to find `[workspace.metadata.workspaces].version` in a `Cargo.toml`; emits `cargo:rerun-if-changed` on the file it found; `None` if not found |
-| `git_details(pkg_dir)` | fn | Runs `git describe --always --tags --match [0-9]*` (plus `-modified` when `git --no-optional-locks status` lists a change) and `git rev-parse --short HEAD` from `pkg_dir`, writing nothing in the repository; emits `cargo:rerun-if-changed` for `HEAD`/`logs/HEAD`/`index`; returns `Result<GitInfo, _>` |
-| `git_details_or_unknown(pkg_dir)` | fn | Same as above but swallows errors into `GitInfo { describe: "unknown", commit: "unknown" }` and emits `cargo:warning` instead of failing the build |
-| `GitInfo` | struct | `{ describe: String, commit: String }` |
-| `run_command(cmd, args, cwd)` | fn | Thin wrapper over `std::process::Command`; returns stdout as `String`, error includes stderr on non-zero exit |
+To see what a build script emitted, read its output file after a build:
 
-`read_workspace_version_for_dir` and `parse_workspace_metadata_version` are private helpers used only by `read_workspace_version` and the test suite.
-
-## Mental Model
-
-`meroctl` calls it from its `build.rs` (`crates/meroctl/build.rs`): `read_workspace_version()` (falling back to `CARGO_PKG_VERSION` when built from a published tarball) becomes `CALIMERO_RELEASE_VERSION`, and `git_details_or_unknown` becomes `CALIMERO_BUILD_DESCRIBE` and `CALIMERO_BUILD_COMMIT`, which the code reads with `env!(...)` (`--version`, `crates/meroctl/src/local.rs`, `crates/meroctl/src/make.rs`). `merod` has no `build.rs`; the node library sets `CALIMERO_RELEASE_VERSION` itself (`crates/node/build.rs`, its own copy of the reader).
-
-The workspace release version is `[workspace.metadata.workspaces].version` in the root `Cargo.toml`, not the placeholder `0.0.0` in each crate's own `Cargo.toml`. Git info resolves relative to `CARGO_MANIFEST_DIR` and falls back to `"unknown"` outside a git checkout (e.g. a source tarball) rather than failing the build.
-
-`set_version_env_vars(prefix)` (which also stamps the `rustc` version) has no caller in the workspace today.
-
-## Key Files
-
-| Path | What's there |
-| --- | --- |
-| `src/lib.rs` | Version/git helpers, `GitInfo`, and their tests |
-
-## Gotchas
-
-- `git_details` resolves `git rev-parse --git-dir` and joins it onto `pkg_dir` before reading `HEAD`/`logs/HEAD`/`index` for `rerun-if-changed` - this is deliberate because `--git-dir` can print a relative path, and getting this wrong means cargo caches a stale build across git commits instead of re-running.
-- `read_workspace_version` walks *up* the directory tree from `CARGO_MANIFEST_DIR` looking for a `Cargo.toml` with `[workspace.metadata.workspaces].version` - it will find the first ancestor `Cargo.toml` that has that key, so a crate must actually be inside the workspace for this to resolve; outside a workspace it returns `None` and `set_version_env_vars` turns that into a hard `Err`.
-- `git_details` must not write the files it names in `rerun-if-changed`: cargo would run the build script again on its next command and recompile that crate and every crate that depends on it. `git describe --dirty` writes the index back when its stat data is stale (a fresh checkout), so dirtiness comes from a read-only `status` instead.
-- `git_details_or_unknown` exists specifically so binaries still build (with `"unknown"` version metadata) when packaged/built outside a git repo; `git_details` itself is strict and returns `Err` in that case.
-- The workspace version lives in the root `Cargo.toml` under `[workspace.metadata.workspaces]`, separate from `[workspace.package].version` (which stays `"0.0.0"`, managed by `cargo-workspaces` per [RELEASING.md](../../RELEASING.md)) - don't confuse the two when debugging a wrong version string.
+```bash
+cat target/debug/build/meroctl-*/output
+```
 
 Part of [crates/](../AGENTS.md).

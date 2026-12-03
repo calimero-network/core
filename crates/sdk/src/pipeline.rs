@@ -20,17 +20,29 @@ pub struct Start {
     /// Per param of the pipeline, its value.
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub params: BTreeMap<String, Value>,
-    /// The most the run may cost, in micro-units. A start without it is refused
-    /// `MAX_COST_REQUIRED`.
-    #[serde(
-        skip_serializing_if = "Option::is_none",
-        serialize_with = "decimal_string"
-    )]
-    pub max_cost: Option<u64>,
+    /// The most all the run's jobs may use together. A start without it is refused
+    /// `MAX_USAGE_REQUIRED`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub max_usage: Option<Usage>,
     /// Starts with this app's same key are one run. Without it, only a re-run of the calling
     /// method answers the run it already started.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub idempotency_key: Option<String>,
+}
+
+/// An amount of fuel and wall time, serialized as decimal strings.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Usage {
+    pub fuel: u64,
+    /// The total of the jobs' own wall time, in milliseconds.
+    pub wall_ms: u64,
+}
+
+impl Serialize for Usage {
+    fn serialize<S: Serializer>(&self, s: S) -> std::result::Result<S::Ok, S::Error> {
+        json!({ "fuel": self.fuel.to_string(), "wallMs": self.wall_ms.to_string() }).serialize(s)
+    }
 }
 
 /// A started run.
@@ -39,12 +51,16 @@ pub struct Start {
 pub struct Started {
     /// The run's id.
     pub run: String,
-    /// Under a cost cap, the most the run could cost, in micro-units as a decimal string.
-    pub worst_case: Option<String>,
+    /// Under a usage budget, the most the pipeline could use at its caps, as decimal strings.
+    pub worst_case: Option<WorstCase>,
 }
 
-fn decimal_string<S: Serializer>(n: &Option<u64>, s: S) -> std::result::Result<S::Ok, S::Error> {
-    n.map(|n| n.to_string()).serialize(s)
+/// What a pipeline could use at its caps, as decimal strings.
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WorstCase {
+    pub fuel: String,
+    pub wall_ms: String,
 }
 
 /// Starts a run of `pipeline` on the linked pipeline app `app`. Calls, timers and actions.
@@ -80,7 +96,9 @@ mod tests {
         mock::with_mut(|s| {
             s.sync_xcalls = Some(Arc::new(|r: &Request| {
                 let answer = match r.method.as_str() {
-                    "pipeline.start" => json!({ "run": "r1", "worstCase": "7" }),
+                    "pipeline.start" => {
+                        json!({ "run": "r1", "worstCase": { "fuel": "7", "wallMs": "8" } })
+                    }
                     "pipeline.get" => json!({ "state": "running" }),
                     _ => json!(null),
                 };
@@ -90,13 +108,21 @@ mod tests {
         let full = Start {
             inputs: [("docs".to_owned(), vec!["f1".to_owned()])].into(),
             params: [("min-len".to_owned(), json!(4))].into(),
-            max_cost: Some(u64::MAX),
+            max_usage: Some(Usage {
+                fuel: u64::MAX,
+                wall_ms: 5_000,
+            }),
             idempotency_key: Some("k".to_owned()),
         };
         let started = block_on(start("jobs", "count", &full)).unwrap();
+        let worst = started.worst_case.unwrap();
         assert_eq!(
-            (started.run.as_str(), started.worst_case.as_deref()),
-            ("r1", Some("7"))
+            (
+                started.run.as_str(),
+                worst.fuel.as_str(),
+                worst.wall_ms.as_str()
+            ),
+            ("r1", "7", "8")
         );
         let _bare = block_on(start("jobs", "count", &Start::default())).unwrap();
         assert_eq!(block_on(get("jobs", "r1")).unwrap()["state"], "running");
@@ -121,7 +147,8 @@ mod tests {
                     "pipeline.start",
                     json!({ "pipeline": "count", "start": {
                         "inputs": { "docs": ["f1"] }, "params": { "min-len": 4 },
-                        "maxCost": "18446744073709551615", "idempotencyKey": "k" } })
+                        "maxUsage": { "fuel": "18446744073709551615", "wallMs": "5000" },
+                        "idempotencyKey": "k" } })
                 ),
                 want(
                     Kind::Call,

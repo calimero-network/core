@@ -129,27 +129,8 @@ pub fn subcall_key(action_key: &str, method: &str, args: &[u8], occurrence: u32)
     h.update([0]);
     h.update(args_hash);
     h.update(occurrence.to_be_bytes());
-    let digest = h.finalize();
-    let mut out = String::with_capacity(4 + 64);
-    out.push_str("act:");
-    for b in digest {
-        out.push_str(&format!("{b:02x}"));
-    }
-    out
+    format!("act:{}", hex::encode(h.finalize()))
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn subcall_keys_differ_by_method_args_and_occurrence() {
-        let a = subcall_key("k", "m", b"{}", 0);
-        assert_eq!(a, subcall_key("k", "m", b"{}", 0));
-        assert_ne!(a, subcall_key("k", "m", b"{}", 1));
-        assert_ne!(a, subcall_key("k", "n", b"{}", 0));
-        assert_ne!(a, subcall_key("k", "m", b"{\"a\":1}", 0));
-        assert_ne!(a, subcall_key("j", "m", b"{}", 0));
-        assert!(a.starts_with("act:"));
-    }
-}
+mod tests;

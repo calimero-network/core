@@ -10,6 +10,8 @@
 //!
 //! The wrappers shadow the plain functions `bindgen!` linked (`Linker::allow_shadowing`);
 //! resource drops stay plain, and what they owe is paid at the next call or at the end.
+//!
+//! Spec: [What host work costs](https://calimero-network.github.io/core/protocol/limits/#what-host-work-costs).
 
 use calimero_app_host::{FUEL_HOST_CALL, FUEL_PER_BYTE};
 use wasmtime::component::{Linker, LinkerInstance, Resource, ResourceTable};
@@ -17,10 +19,11 @@ use wasmtime::{StoreContextMut, Trap};
 use wasmtime_wasi::p2::bindings::sync::io::streams;
 use wasmtime_wasi::p2::{DynInputStream, DynOutputStream, StreamResult};
 
-use crate::{StoreData, World};
+use crate::store::StoreData;
+use crate::World;
 
 /// Takes `fuel` out of the run's fuel, or ends the run out of fuel when it cannot pay.
-pub(crate) fn pay(store: &mut StoreContextMut<'_, StoreData>, fuel: u64) -> wasmtime::Result<()> {
+pub(crate) fn pay(store: &mut Ctx<'_>, fuel: u64) -> wasmtime::Result<()> {
     if fuel == 0 {
         return Ok(());
     }
@@ -33,12 +36,13 @@ pub(crate) fn pay(store: &mut StoreContextMut<'_, StoreData>, fuel: u64) -> wasm
 }
 
 /// Pays what the host core says the run's calls owe.
-pub(crate) fn settle(store: &mut StoreContextMut<'_, StoreData>) -> wasmtime::Result<()> {
+pub(crate) fn settle(store: &mut Ctx<'_>) -> wasmtime::Result<()> {
     let owed = store.data_mut().host.take_host_fuel();
     pay(store, owed)
 }
 
-fn bytes(n: u64) -> u64 {
+/// The fuel `n` bytes cost.
+fn per_byte(n: u64) -> u64 {
     n.saturating_mul(FUEL_PER_BYTE)
 }
 
@@ -48,7 +52,7 @@ macro_rules! charged {
     ($inst:ident, $name:literal, |$d:ident $(, $a:ident : $t:ty)*| -> () $body:expr) => {
         $inst.func_wrap(
             $name,
-            |mut store: ::wasmtime::StoreContextMut<'_, $crate::StoreData>, ($($a,)*): ($($t,)*)| -> ::wasmtime::Result<()> {
+            |mut store: ::wasmtime::StoreContextMut<'_, $crate::store::StoreData>, ($($a,)*): ($($t,)*)| -> ::wasmtime::Result<()> {
                 $crate::fuel::pay(&mut store, ::calimero_app_host::FUEL_HOST_CALL)?;
                 let out = {
                     let $d = store.data_mut();
@@ -62,7 +66,7 @@ macro_rules! charged {
     ($inst:ident, $name:literal, |$d:ident $(, $a:ident : $t:ty)*| $body:expr) => {
         $inst.func_wrap(
             $name,
-            |mut store: ::wasmtime::StoreContextMut<'_, $crate::StoreData>, ($($a,)*): ($($t,)*)| {
+            |mut store: ::wasmtime::StoreContextMut<'_, $crate::store::StoreData>, ($($a,)*): ($($t,)*)| {
                 $crate::fuel::pay(&mut store, ::calimero_app_host::FUEL_HOST_CALL)?;
                 let out = {
                     let $d = store.data_mut();
@@ -114,92 +118,108 @@ fn charge_wasi(linker: &mut Linker<StoreData>) -> wasmtime::Result<()> {
             d
         ));
     }
+    // A write pays for the bytes it is handed before it looks at them; a read pays its
+    // base first and then for the bytes it returns.
     let mut i = linker.instance("wasi:io/streams@0.2.12")?;
     i.func_wrap(
         "[method]output-stream.write",
-        |mut s: StoreContextMut<'_, StoreData>,
-         (this, contents): (Resource<DynOutputStream>, Vec<u8>)| {
-            pay(
-                &mut s,
-                FUEL_HOST_CALL.saturating_add(bytes(contents.len() as u64)),
-            )?;
-            let t = &mut s.data_mut().table;
-            let r = streams::HostOutputStream::write(t, this, contents);
-            Ok((stream(t, r)?,))
+        |mut s: Ctx<'_>, (this, contents): (Resource<DynOutputStream>, Vec<u8>)| {
+            let fuel = per_byte(contents.len() as u64);
+            write(&mut s, fuel, |t| {
+                streams::HostOutputStream::write(t, this, contents)
+            })
         },
     )?;
     i.func_wrap(
         "[method]output-stream.blocking-write-and-flush",
-        |mut s: StoreContextMut<'_, StoreData>,
-         (this, contents): (Resource<DynOutputStream>, Vec<u8>)| {
-            pay(
-                &mut s,
-                FUEL_HOST_CALL.saturating_add(bytes(contents.len() as u64)),
-            )?;
-            let t = &mut s.data_mut().table;
-            let r = streams::HostOutputStream::blocking_write_and_flush(t, this, contents);
-            Ok((stream(t, r)?,))
+        |mut s: Ctx<'_>, (this, contents): (Resource<DynOutputStream>, Vec<u8>)| {
+            let fuel = per_byte(contents.len() as u64);
+            write(&mut s, fuel, |t| {
+                streams::HostOutputStream::blocking_write_and_flush(t, this, contents)
+            })
         },
     )?;
     i.func_wrap(
         "[method]output-stream.write-zeroes",
-        |mut s: StoreContextMut<'_, StoreData>, (this, len): (Resource<DynOutputStream>, u64)| {
-            pay(&mut s, FUEL_HOST_CALL.saturating_add(bytes(len)))?;
-            let t = &mut s.data_mut().table;
-            let r = streams::HostOutputStream::write_zeroes(t, this, len);
-            Ok((stream(t, r)?,))
+        |mut s: Ctx<'_>, (this, len): (Resource<DynOutputStream>, u64)| {
+            write(&mut s, per_byte(len), |t| {
+                streams::HostOutputStream::write_zeroes(t, this, len)
+            })
         },
     )?;
     i.func_wrap(
         "[method]output-stream.blocking-write-zeroes-and-flush",
-        |mut s: StoreContextMut<'_, StoreData>, (this, len): (Resource<DynOutputStream>, u64)| {
-            pay(&mut s, FUEL_HOST_CALL.saturating_add(bytes(len)))?;
-            let t = &mut s.data_mut().table;
-            let r = streams::HostOutputStream::blocking_write_zeroes_and_flush(t, this, len);
-            Ok((stream(t, r)?,))
+        |mut s: Ctx<'_>, (this, len): (Resource<DynOutputStream>, u64)| {
+            write(&mut s, per_byte(len), |t| {
+                streams::HostOutputStream::blocking_write_zeroes_and_flush(t, this, len)
+            })
         },
     )?;
     i.func_wrap(
         "[method]output-stream.splice",
-        |mut s: StoreContextMut<'_, StoreData>,
+        |mut s: Ctx<'_>,
          (this, src, len): (Resource<DynOutputStream>, Resource<DynInputStream>, u64)| {
-            pay(&mut s, FUEL_HOST_CALL.saturating_add(bytes(len)))?;
-            let t = &mut s.data_mut().table;
-            let r = streams::HostOutputStream::splice(t, this, src, len);
-            Ok((stream(t, r)?,))
+            write(&mut s, per_byte(len), |t| {
+                streams::HostOutputStream::splice(t, this, src, len)
+            })
         },
     )?;
     i.func_wrap(
         "[method]output-stream.blocking-splice",
-        |mut s: StoreContextMut<'_, StoreData>,
+        |mut s: Ctx<'_>,
          (this, src, len): (Resource<DynOutputStream>, Resource<DynInputStream>, u64)| {
-            pay(&mut s, FUEL_HOST_CALL.saturating_add(bytes(len)))?;
-            let t = &mut s.data_mut().table;
-            let r = streams::HostOutputStream::blocking_splice(t, this, src, len);
-            Ok((stream(t, r)?,))
+            write(&mut s, per_byte(len), |t| {
+                streams::HostOutputStream::blocking_splice(t, this, src, len)
+            })
         },
     )?;
     i.func_wrap(
         "[method]input-stream.read",
-        |mut s: StoreContextMut<'_, StoreData>, (this, len): (Resource<DynInputStream>, u64)| {
-            pay(&mut s, FUEL_HOST_CALL)?;
-            let r = streams::HostInputStream::read(&mut s.data_mut().table, this, len);
-            pay(&mut s, bytes(r.as_ref().map_or(0, |b| b.len() as u64)))?;
-            let t = &mut s.data_mut().table;
-            Ok((stream(t, r)?,))
+        |mut s: Ctx<'_>, (this, len): (Resource<DynInputStream>, u64)| {
+            read(&mut s, |t| streams::HostInputStream::read(t, this, len))
         },
     )?;
     i.func_wrap(
         "[method]input-stream.blocking-read",
-        |mut s: StoreContextMut<'_, StoreData>, (this, len): (Resource<DynInputStream>, u64)| {
-            pay(&mut s, FUEL_HOST_CALL)?;
-            let r = streams::HostInputStream::blocking_read(&mut s.data_mut().table, this, len);
-            pay(&mut s, bytes(r.as_ref().map_or(0, |b| b.len() as u64)))?;
-            let t = &mut s.data_mut().table;
-            Ok((stream(t, r)?,))
+        |mut s: Ctx<'_>, (this, len): (Resource<DynInputStream>, u64)| {
+            read(&mut s, |t| {
+                streams::HostInputStream::blocking_read(t, this, len)
+            })
         },
     )?;
     Ok(())
+}
+
+/// The store a linked host function is handed.
+type Ctx<'a> = StoreContextMut<'a, StoreData>;
+
+/// What a stream method returns to the guest.
+type StreamAnswer<T> = wasmtime::Result<(Result<T, streams::StreamError>,)>;
+
+/// A stream write: pays the base and `bytes_fuel` before it runs `call`.
+fn write<T>(
+    store: &mut Ctx<'_>,
+    bytes_fuel: u64,
+    call: impl FnOnce(&mut ResourceTable) -> StreamResult<T>,
+) -> StreamAnswer<T> {
+    pay(store, FUEL_HOST_CALL.saturating_add(bytes_fuel))?;
+    let table = &mut store.data_mut().table;
+    let result = call(table);
+    Ok((stream(table, result)?,))
+}
+
+/// A stream read: pays the base before it runs `call`, then for the bytes it returned.
+fn read(
+    store: &mut Ctx<'_>,
+    call: impl FnOnce(&mut ResourceTable) -> StreamResult<Vec<u8>>,
+) -> StreamAnswer<Vec<u8>> {
+    pay(store, FUEL_HOST_CALL)?;
+    let result = call(&mut store.data_mut().table);
+    pay(
+        store,
+        per_byte(result.as_ref().map_or(0, |b| b.len() as u64)),
+    )?;
+    Ok((stream(&mut store.data_mut().table, result)?,))
 }
 
 /// A stream call's answer as the guest sees it: the error in the WIT result, a trap as a trap.

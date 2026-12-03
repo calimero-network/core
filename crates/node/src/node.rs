@@ -764,6 +764,9 @@ pub struct Node {
     /// Entries this node appended that applied as conflicts (built on state
     /// that changed before they applied) and were run again.
     pub conflicts: std::sync::atomic::AtomicU64,
+    /// Segments the apps hosted here list that this node did not hold at its last completed repair
+    /// pass (`calimero_segments_missing`).
+    pub segments_missing: std::sync::atomic::AtomicU64,
     /// Per-app usage of the runs this node made, for `/metrics` ([`crate::usage`]).
     pub usage: Usage,
     /// The outbound requests this node's runs made, per instance, for the
@@ -967,6 +970,10 @@ pub enum PeerBlobs {
     StoreThenFail,
     /// Waits this many milliseconds before it stores a segment: a slow replica.
     Delay(u64),
+    /// Waits this many milliseconds before it serves a segment to a peer: a slow source.
+    DelayServe(u64),
+    /// Serves a segment's bytes zeroed: a peer that answers the wrong bytes.
+    ServeWrong,
 }
 
 /// What a view forwarded to a peer answers when the peer did not serve it. A peer's refusal
@@ -1329,6 +1336,7 @@ impl Node {
             app_read_rounds: std::sync::atomic::AtomicU64::new(0),
             replica_strong_views: std::sync::atomic::AtomicU64::new(0),
             conflicts: std::sync::atomic::AtomicU64::new(0),
+            segments_missing: std::sync::atomic::AtomicU64::new(0),
             usage: Usage::default(),
             outbound_audit: Arc::default(),
             starting: tokio::sync::Mutex::new(()),
@@ -2470,6 +2478,7 @@ impl Node {
             self.write_tenant(g, &format!("session:{k}"), &cmd).await;
         }
         self.tend_family_voters(g).await;
+        self.record_group_voters(g).await;
         self.add_system_learners(g).await;
         // Spread leadership only over a membership that has settled on the
         // system voters: handing a group to a voter on its way out (removed, or
@@ -4118,6 +4127,7 @@ impl Node {
             // registries and root's mirror of the tenant, each brought
             // level when a write did not (a node that failed between).
             self.tend_family_voters(&g).await;
+            self.record_group_voters(&g).await;
             self.add_system_learners(&g).await;
             let soon = tokio::time::Instant::now() + Duration::from_secs(1);
             let _through = self
@@ -4530,6 +4540,36 @@ impl Node {
             self.tend_placed_voters(g).await;
         } else {
             self.follow_system_voters(g).await;
+        }
+    }
+
+    /// Record tenant or session group `g`'s voters on root (`NoteGroupVoters`), on its leader,
+    /// once the cluster version brings `TenantsOnReplicas` and root's record differs, so a node
+    /// that holds no copy of the group knows whom to ask
+    /// ([design](https://github.com/calimero-network/core/blob/master/docs/design/organizations-on-their-replicas.md)).
+    /// A write that does not land is tried again on the next reconcile.
+    async fn record_group_voters(&self, g: &Group<SystemMachine>) {
+        use crate::system::cluster_version::Feature;
+        let st = g.status();
+        if !st.is_leader || !st.voters.contains(&self.config.node_id) {
+            return;
+        }
+        let mut voters = st.voters;
+        voters.sort_unstable();
+        let group = g.id();
+        let recorded = self.sys(|s| {
+            (s.cluster_brings(Feature::TenantsOnReplicas) && s.formed_groups.contains(&group))
+                .then(|| s.group_voters.get(&group).cloned())
+        });
+        let Some(recorded) = recorded else {
+            return;
+        };
+        if voters.is_empty() || recorded.as_ref() == Some(&voters) {
+            return;
+        }
+        let cmd = SystemCmd::NoteGroupVoters { group, voters };
+        if let Err(e) = Box::pin(self.sys_write(&cmd)).await {
+            debug!(group, error = %e.message, "group voters not yet recorded");
         }
     }
 

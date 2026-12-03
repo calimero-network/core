@@ -314,6 +314,18 @@ impl Rooms {
         files::grant_export(&id, ttl)
     }
 
+    /// The app's tag of `data`.
+    #[app::view]
+    pub fn mac_sign(&self, data: Vec<u8>) -> app::Result<Vec<u8>> {
+        env::sign(&data)
+    }
+
+    /// Whether `tag` is the app's tag of `data`.
+    #[app::view]
+    pub fn mac_verify(&self, data: Vec<u8>, tag: Vec<u8>) -> app::Result<bool> {
+        env::verify(&data, &tag)
+    }
+
     /// Publishes the compute output `id` as a plain blob.
     pub fn publish_output(&mut self, id: BlobRef) -> app::Result<BlobRef> {
         compute::publish(&id)

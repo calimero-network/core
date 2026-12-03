@@ -16,8 +16,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
-use calimero_app_downloader::source::http::{HttpRegistry, RegistryStatus};
-use calimero_app_downloader::{AppRequest, AppSource};
+use calimero_app_downloader::{HttpRegistry, RegistryStatus};
 use calimero_app_host::{Abi, MethodKind};
 use calimero_bundle::VerifiedBundle;
 use reqwest::StatusCode;
@@ -235,24 +234,10 @@ impl Node {
         package: &str,
         version: &str,
     ) -> Result<Option<Arc<[u8]>>, ApiError> {
-        Self::fetch_raw(registry, package, version)
+        registry
+            .fetch(package, version)
             .await
             .map_err(unreachable_registry)
-    }
-
-    async fn fetch_raw(
-        registry: HttpRegistry,
-        package: &str,
-        version: &str,
-    ) -> eyre::Result<Option<Arc<[u8]>>> {
-        let req = AppRequest {
-            application_id: None,
-            package,
-            version,
-            bytecode_id: None,
-            context_id: None,
-        };
-        registry.fetch(&req).await
     }
 
     /// `package@version` for an install by `actor`, and whether it is public: served without
@@ -265,7 +250,7 @@ impl Node {
         actor: &str,
     ) -> Result<(Arc<[u8]>, Visibility), ApiError> {
         // A registry that asks for a sign-in (401, 403) serves no public release.
-        match Self::fetch_raw(self.registry(false)?, package, version).await {
+        match self.registry(false)?.fetch(package, version).await {
             Ok(Some(mpk)) => return Ok((mpk, Visibility::Public)),
             Ok(None) => {}
             Err(e) if asks_sign_in(&e) => {}
@@ -283,7 +268,7 @@ impl Node {
                 .with_header(INSTALL_ACCOUNT_HEADER, actor)
                 .map_err(|e| ApiError::internal(&format!("{e:#}")))?;
         }
-        match Self::fetch_raw(registry, package, version).await {
+        match registry.fetch(package, version).await {
             Ok(Some(mpk)) => Ok((mpk, Visibility::Private)),
             Ok(None) => Err(not_for_this_account(package, version)),
             Err(e) if actor != OPERATOR && refused_as_not_linked(&e) => Err(account_not_linked()),
@@ -836,7 +821,7 @@ impl Node {
             BundleSource::Registry => {
                 let public = v.visibility == Some(Visibility::Public);
                 let anonymous = if public {
-                    match Self::fetch_raw(self.registry(false)?, package, &v.version).await {
+                    match self.registry(false)?.fetch(package, &v.version).await {
                         Ok(found) => found,
                         Err(e) if asks_sign_in(&e) => None,
                         Err(e) => return Err(unreachable_registry(e)),

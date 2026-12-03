@@ -35,7 +35,7 @@ const BUILD_SOURCES: &[&str] = &[
 ];
 
 /// The crates every guest in this repository builds against, relative to `crates/`.
-const REPO_SDK_CRATES: [&str; 4] = ["sdk", "sdk-macros", "app-sdk", "app-wit"];
+const REPO_SDK_CRATES: [&str; 3] = ["sdk", "sdk-macros", "app-wit"];
 
 /// An app's components as the cache keeps them.
 #[derive(Clone, Debug)]
@@ -94,8 +94,8 @@ pub fn build_components_cached(
 /// component cache, `target/app-components` (under `CARGO_TARGET_DIR` when set), for tests.
 ///
 /// Every test binary that builds a guest goes through it, so a guest compiles once per tree,
-/// by whichever process gets there first. The key hashes the SDK, its macros, its old name
-/// and the WIT, every path a guest here reaches outside its own directory.
+/// by whichever process gets there first. The key hashes the SDK, its macros and the WIT,
+/// every path a guest here reaches outside its own directory.
 pub fn build_in_repo_cache(crate_dir: &Path) -> EyreResult<BuiltApp> {
     build_in_repo_cache_with(crate_dir, &[])
 }
@@ -103,6 +103,20 @@ pub fn build_in_repo_cache(crate_dir: &Path) -> EyreResult<BuiltApp> {
 /// [`build_in_repo_cache`] for a guest with path dependencies beyond the SDK (`path_deps`,
 /// the crate a test guest exercises), which the key then hashes too.
 pub fn build_in_repo_cache_with(crate_dir: &Path, path_deps: &[&Path]) -> EyreResult<BuiltApp> {
+    let cached = build_bytes_in_repo_cache_with(crate_dir, path_deps)?;
+    Ok(BuiltApp {
+        app: Built::from_component(cached.app)?,
+        compute: cached.compute.map(Built::from_component).transpose()?,
+    })
+}
+
+/// [`build_in_repo_cache`] as the cache keeps it: the components' bytes, without reading
+/// their ABI back. `crate_dir` is absolute, or relative to the repository root.
+pub fn build_bytes_in_repo_cache(crate_dir: &Path) -> EyreResult<CachedApp> {
+    build_bytes_in_repo_cache_with(crate_dir, &[])
+}
+
+fn build_bytes_in_repo_cache_with(crate_dir: &Path, path_deps: &[&Path]) -> EyreResult<CachedApp> {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
     let sdk = REPO_SDK_CRATES.map(|c| root.join("crates").join(c));
     let also: Vec<&Path> = sdk
@@ -112,11 +126,7 @@ pub fn build_in_repo_cache_with(crate_dir: &Path, path_deps: &[&Path]) -> EyreRe
         .collect();
     let target =
         std::env::var_os("CARGO_TARGET_DIR").map_or_else(|| root.join("target"), PathBuf::from);
-    let cached = build_components_cached(crate_dir, &also, &target.join("app-components"))?;
-    Ok(BuiltApp {
-        app: Built::from_component(cached.app)?,
-        compute: cached.compute.map(Built::from_component).transpose()?,
-    })
+    build_components_cached(&root.join(crate_dir), &also, &target.join("app-components"))
 }
 
 /// The first 16 hex digits of a SHA-256 over everything that decides the built component:

@@ -21,97 +21,83 @@ use serde_json::Value;
 
 const APPS: &[&str] = &["kv-store", "rooms", "forum", "kitchen-sink"];
 
+/// The app whose ABI covers every type: its extra outputs are pinned too.
+const KITCHEN_SINK: &str = "kitchen-sink";
+
 fn dir(sub: &str) -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("tests")
         .join(sub)
 }
 
-fn check(path: &Path, actual: &str, stale: &mut Vec<String>) {
-    if std::env::var_os("UPDATE_GOLDEN").is_some() {
-        fs::write(path, actual).unwrap();
-        return;
+/// `tests/fixtures/<app>.abi.json`, as JSON and read.
+fn fixture(app: &str) -> (Value, AppAbi) {
+    let path = dir("fixtures").join(format!("{app}.abi.json"));
+    let json: Value = serde_json::from_slice(&fs::read(path).unwrap()).unwrap();
+    let abi = AppAbi::from_json(&json).unwrap();
+    (json, abi)
+}
+
+/// The app's OpenAPI document, served under `app` when given.
+fn openapi(app: &str, abi: &AppAbi, version: &str, instance: Option<&str>) -> Value {
+    document(
+        abi,
+        &Info {
+            title: app.to_owned(),
+            version: version.to_owned(),
+            app: instance.map(str::to_owned),
+        },
+    )
+}
+
+/// Every output pinned for `app`: (golden file name, generated text).
+fn outputs(app: &str) -> Vec<(String, String)> {
+    let (json, abi) = fixture(app);
+    let doc = openapi(app, &abi, "1.0.0", None);
+    let doc = format!("{}\n", serde_json::to_string_pretty(&doc).unwrap());
+    // The keys are sorted whatever serde_json's features (`openapi::sorted`).
+    assert!(
+        doc.find("\"components\"") < doc.find("\"info\""),
+        "{app}: keys not sorted"
+    );
+    let target = Target { name: app };
+    let mut out = vec![
+        ("openapi.json", doc),
+        ("ts", typescript(&abi, &target)),
+        ("py", python(&abi, &target)),
+        ("swift", swift(&abi, &target)),
+        ("kt", kotlin(&abi, &target, &KotlinOptions::default())),
+    ];
+    if app == KITCHEN_SINK {
+        let plugin = KotlinOptions {
+            serialization_plugin: true,
+            ..KotlinOptions::default()
+        };
+        out.push(("plugin.kt", kotlin(&abi, &target, &plugin)));
+        out.push(("uses.rs", uses_client(&json)));
     }
-    let expected = fs::read_to_string(path).unwrap_or_default();
-    if expected != actual {
-        stale.push(path.display().to_string());
-    }
+    out.into_iter()
+        .map(|(ext, text)| (format!("{app}.{ext}"), text))
+        .collect()
 }
 
 #[test]
 fn generated_documents_and_clients_match_the_golden_files() {
+    let update = std::env::var_os("UPDATE_GOLDEN").is_some();
     let mut stale = Vec::new();
     for app in APPS {
-        let json: Value = serde_json::from_slice(
-            &fs::read(dir("fixtures").join(format!("{app}.abi.json"))).unwrap(),
-        )
-        .unwrap();
-        let abi = AppAbi::from_json(&json).unwrap();
-        let doc = document(
-            &abi,
-            &Info {
-                title: (*app).to_owned(),
-                version: "1.0.0".to_owned(),
-                app: None,
-            },
-        );
-        let doc = format!("{}\n", serde_json::to_string_pretty(&doc).unwrap());
-        // The keys are sorted whatever serde_json's features (`openapi::sorted`).
-        assert!(
-            doc.find("\"components\"") < doc.find("\"info\""),
-            "{app}: keys not sorted"
-        );
-        let golden = dir("golden");
-        check(
-            &golden.join(format!("{app}.openapi.json")),
-            &doc,
-            &mut stale,
-        );
-        let target = Target { name: app };
-        check(
-            &golden.join(format!("{app}.ts")),
-            &typescript(&abi, &target),
-            &mut stale,
-        );
-        check(
-            &golden.join(format!("{app}.py")),
-            &python(&abi, &target),
-            &mut stale,
-        );
-        check(
-            &golden.join(format!("{app}.swift")),
-            &swift(&abi, &target),
-            &mut stale,
-        );
-        check(
-            &golden.join(format!("{app}.kt")),
-            &kotlin(&abi, &target, &KotlinOptions::default()),
-            &mut stale,
-        );
-        // The same client for a module that applies the kotlinx.serialization plugin.
-        if *app == "kitchen-sink" {
-            check(
-                &golden.join(format!("{app}.plugin.kt")),
-                &kotlin(
-                    &abi,
-                    &target,
-                    &KotlinOptions {
-                        serialization_plugin: true,
-                        ..KotlinOptions::default()
-                    },
-                ),
-                &mut stale,
-            );
-            check(
-                &golden.join(format!("{app}.uses.rs")),
-                &uses_client(&json),
-                &mut stale,
-            );
+        for (file, actual) in outputs(app) {
+            let path = dir("golden").join(&file);
+            if update {
+                fs::write(&path, actual).unwrap();
+            } else if fs::read_to_string(&path).unwrap_or_default() != actual {
+                stale.push(file);
+            }
         }
     }
     assert!(
         stale.is_empty(),
-        "generated output differs from {stale:?}; rerun with UPDATE_GOLDEN=1 and review the diff"
+        "generated output differs from {stale:?} in tests/golden; rerun with UPDATE_GOLDEN=1 and review the diff"
     );
 }
 
@@ -153,19 +139,8 @@ fn every_reference_resolves() {
         }
     }
     for app in APPS {
-        let json: Value = serde_json::from_slice(
-            &fs::read(dir("fixtures").join(format!("{app}.abi.json"))).unwrap(),
-        )
-        .unwrap();
-        let abi = AppAbi::from_json(&json).unwrap();
-        let doc = document(
-            &abi,
-            &Info {
-                title: (*app).to_owned(),
-                version: "1".to_owned(),
-                app: Some("app-1".to_owned()),
-            },
-        );
+        let (_, abi) = fixture(app);
+        let doc = openapi(app, &abi, "1", Some("app-1"));
         let mut missing = Vec::new();
         walk(&doc, &doc, &mut missing);
         assert!(missing.is_empty(), "{app}: unresolved {missing:?}");

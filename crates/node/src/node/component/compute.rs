@@ -28,7 +28,7 @@ use super::{entry_bytes, LoggedRun, Node, Ran, RunExtras};
 use crate::app::{AppMachine, Status};
 use crate::component::{
     Applied, Attempt, AttemptEntry, ComponentCmd, FailedReason, FileMark, FinalEntry, FinalOutcome,
-    Outcome, RunCaps, RunRecord, RunState, DEADLINE_GRACE, MAX_ATTEMPTS,
+    Outcome, RunCaps, RunRecord, RunState, Units, DEADLINE_GRACE, MAX_ATTEMPTS,
 };
 use crate::error::ApiError;
 use crate::job_wire::{assignment_digest, FailReason, Report, ReportStatus, ReportUsage};
@@ -1308,11 +1308,29 @@ impl Drive<'_> {
         if self.rec.cancel_requested {
             self.end_cancelled(watch).await;
         } else if self.rec.attempts.len() < usize::try_from(MAX_ATTEMPTS).unwrap_or(usize::MAX) {
-            let _placed = self.assign(&[attempt.node], watch).await;
+            if self.retry_affordable() {
+                let _placed = self.assign(&[attempt.node], watch).await;
+            } else {
+                // Apply takes `lost` only once every attempt is used, so this ends as a timeout.
+                self.end_timeout(watch).await;
+            }
         } else {
             let plan = FinalPlan::failed(self.rec, FailedReason::Lost);
             self.end(&plan, watch).await;
         }
+    }
+
+    /// Whether the run's pipeline budget has what another attempt would hold; a run outside a
+    /// budgeted pipeline run always does. A retry it could not hold ends the run `timeout`.
+    fn retry_affordable(&self) -> bool {
+        let Some(link) = &self.rec.pipeline else {
+            return true;
+        };
+        let left = self
+            .g
+            .read_local(|m, _| m.pipeline_run(&link.run))
+            .and_then(|p| p.usage_left());
+        left.is_none_or(|left| left.covers(Units::of(self.rec.caps)))
     }
 
     /// Whether the app clock, less this leader's outages, is past the attempt's wall cap and

@@ -4,8 +4,10 @@
 //! ([Access is judged fresh](https://calimero-network.github.io/core/protocol/reads/#access-is-judged-fresh)).
 
 use std::sync::Arc;
+use std::time::Duration;
 
 use calimero_client::Client;
+use calimero_node::Node;
 
 use crate::harness;
 
@@ -55,10 +57,40 @@ async fn read_together(clients: &[Arc<Client>]) {
     }
 }
 
+/// How long [`read_together_queued`] waits for two requests to one leader to queue.
+const QUEUE_WAIT: Duration = Duration::from_secs(30);
+
+/// [`read_together`] with `node`'s read-index requests to other groups' leaders held
+/// (`Node::hold_leader_indexes`) until two wait for one leader, then let go: the requests a
+/// round queues behind each other then go together, rather than only when the runner happens to
+/// start them while another is in flight. A slow or busy runner spaces the access checks out, and
+/// each could find its leader idle and go alone.
+async fn read_together_queued(node: &Arc<Node>, clients: &[Arc<Client>]) {
+    node.hold_leader_indexes(true);
+    let reads = tokio::spawn({
+        let clients = clients.to_vec();
+        async move { read_together(&clients).await }
+    });
+    let queued = tokio::time::timeout(QUEUE_WAIT, async {
+        while node.longest_leader_index_queue() < 2 {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await;
+    node.hold_leader_indexes(false);
+    assert!(
+        queued.is_ok(),
+        "no two read-index requests to one leader queued in {QUEUE_WAIT:?}"
+    );
+    reads.await.expect("the reads answer");
+}
+
 /// Access checks made together on a follower ask root's leader, and the session groups' leaders,
 /// in fewer requests than groups: rounds of several groups led by one peer go in one
 /// `internal/read-index`. Every group gets an index, and a session ended through another node is
-/// refused on the follower at once. Before, each round of each group was its own request.
+/// refused on the follower at once. Before, each round of each group was its own request. The
+/// follower's requests are held until two wait for one leader (`read_together_queued`), so the
+/// count does not depend on the runner starting the checks close enough together.
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
 async fn a_follower_asks_one_leader_about_several_groups_in_one_request() {
     let c = Cluster::start(3).await;
@@ -66,7 +98,7 @@ async fn a_follower_asks_one_leader_about_several_groups_in_one_request() {
     let clients = sessions_on(&c, follower).await;
     let node = &c.nodes[follower].as_ref().unwrap().node;
     let before = node.leader_index_counts();
-    read_together(&clients).await;
+    read_together_queued(node, &clients).await;
     let after = node.leader_index_counts();
     let (requests, groups) = (
         after.requests - before.requests,
@@ -98,7 +130,8 @@ async fn a_follower_asks_one_leader_about_several_groups_in_one_request() {
 /// A peer with no `internal/read-index` (a release before it, through a rollout) answers `404`:
 /// its groups are asked one by one instead, and every access check still gets its index. Without
 /// the fallback every grouped request would come back with none, and each check would go ahead
-/// on a state it could not show fresh.
+/// on a state it could not show fresh. Held as the test above holds them, the requests queued
+/// together are sure to try the route.
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
 async fn a_peer_without_the_route_is_asked_group_by_group() {
     let c = Cluster::start(3).await;
@@ -109,7 +142,7 @@ async fn a_peer_without_the_route_is_asked_group_by_group() {
     let clients = sessions_on(&c, follower).await;
     let node = &c.nodes[follower].as_ref().unwrap().node;
     let before = node.leader_index_counts();
-    read_together(&clients).await;
+    read_together_queued(node, &clients).await;
     let after = node.leader_index_counts();
     assert_eq!(
         after.unanswered, before.unanswered,

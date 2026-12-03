@@ -135,6 +135,13 @@ impl LeaderIndexes {
         Some((batch, together))
     }
 
+    /// The most requests waiting in any one leader's queue now.
+    #[cfg(feature = "testing")]
+    fn longest_queue(&self) -> usize {
+        let queues = self.queues.lock().unwrap_or_else(PoisonError::into_inner);
+        queues.values().map(|q| q.waiting.len()).max().unwrap_or(0)
+    }
+
     /// `addr` answered `internal/read-index` with `404`.
     fn refuses_batches(&self, addr: &str) {
         let mut queues = self.queues.lock().unwrap_or_else(PoisonError::into_inner);
@@ -153,6 +160,39 @@ impl Node {
             requests: q.requests.load(Ordering::Relaxed),
             groups: q.groups.load(Ordering::Relaxed),
             unanswered: q.unanswered.load(Ordering::Relaxed),
+        }
+    }
+
+    /// Hold every read-index request this node sends to other groups' leaders in its queue
+    /// while `on`, and send the queues as they stand once it is lifted, so a test sees
+    /// requests to one leader go together however the runner spaces the access checks out.
+    /// Tests only.
+    #[cfg(feature = "testing")]
+    pub fn hold_leader_indexes(&self, on: bool) {
+        self.probes.leader_indexes_held.store(on, Ordering::SeqCst);
+        if !on {
+            self.probes.leader_indexes_go.notify_waiters();
+        }
+    }
+
+    /// The most read-index requests waiting in the queue of any one leader now, as
+    /// [`Node::hold_leader_indexes`] keeps them. Tests only.
+    #[cfg(feature = "testing")]
+    #[must_use]
+    pub fn longest_leader_index_queue(&self) -> usize {
+        self.leader_indexes.longest_queue()
+    }
+
+    /// Waits while [`Node::hold_leader_indexes`] holds this node's requests.
+    #[cfg(feature = "testing")]
+    async fn leader_indexes_held(&self) {
+        loop {
+            // Made before the flag is read, so a lift between the two still wakes it.
+            let go = self.probes.leader_indexes_go.notified();
+            if !self.probes.leader_indexes_held.load(Ordering::SeqCst) {
+                return;
+            }
+            go.await;
         }
     }
 
@@ -182,6 +222,8 @@ impl Node {
 
     /// Send `addr`'s queue until it is empty, one request at a time.
     async fn send_leader_indexes(&self, addr: &str) {
+        #[cfg(feature = "testing")]
+        self.leader_indexes_held().await;
         while let Some((batch, together)) = self.leader_indexes.next(addr) {
             let groups: Vec<IndexOf> = batch.iter().map(|(of, _)| of.clone()).collect();
             let indexes = match (groups.len(), together) {

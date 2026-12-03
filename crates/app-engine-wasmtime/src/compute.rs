@@ -3,6 +3,8 @@
 //! The interfaces it shares with the app world (`types`, `files`) reuse `bindings.rs`'s
 //! implementations; only `job` is new. No state, xcall or `wasi:http` is linked, so a component
 //! asking for one fails to prepare.
+//!
+//! Spec: [The job node](https://calimero-network.github.io/core/protocol/compute-actions/#the-job-node).
 
 use wasmtime::component::HasSelf;
 use wasmtime::component::Linker;
@@ -10,7 +12,7 @@ use wasmtime::Result;
 
 use crate::bindings::calimero::app::{files, types};
 use crate::errors::denied;
-use crate::StoreData;
+use crate::store::StoreData;
 
 wasmtime::component::bindgen!({
     // The same directory as `calimero_app_wit::WIT_DIR`; bindgen needs a literal.

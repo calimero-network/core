@@ -23,8 +23,8 @@ pub mod uses;
 mod wasm;
 
 pub use cache::{
-    build_component_cached, build_components_cached, build_in_repo_cache, build_in_repo_cache_with,
-    cache_key, CachedApp,
+    build_bytes_in_repo_cache, build_component_cached, build_components_cached,
+    build_in_repo_cache, build_in_repo_cache_with, cache_key, CachedApp,
 };
 pub use cargo::TARGET;
 pub use component::{build_component, build_components, build_compute_component, Built, BuiltApp};
