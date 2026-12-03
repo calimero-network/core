@@ -25,7 +25,8 @@ have signed it. Consumers:
 - **Crate**: `calimero-tee-release`
 - **Entry**: `src/lib.rs`
 - **Key deps**: `sigstore` (keyless verification: Fulcio certificate, Rekor
-  inclusion, workflow identity extensions), `reqwest` (release downloads),
+  inclusion, workflow identity extensions), `reqwest` (release downloads, its TLS `calimero-utils-tls`'s, offering
+  `X25519MLKEM768` first; sigstore's own TUF fetch runs on aws-lc-rs too),
   `x509-cert`, `tokio` (the per-process release cache)
 
 ## Commands

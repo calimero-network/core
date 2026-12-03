@@ -60,6 +60,7 @@ node refuses its bundles and answers `410 UNSUPPORTED_ENGINE` for an app it left
 - [build-utils](build-utils/AGENTS.md) (`calimero-build-utils`) - `build.rs` helpers: release version, git and rustc metadata.
 - [git-hooks](git-hooks/AGENTS.md) (`calimero-git-hooks`) - installs `.githooks/pre-commit` on any build.
 - `utils/fs` (`calimero-utils-fs`) - writing an owner-only secret file on Unix and Windows; used by `merod`, `meroctl` and `crates/meroctl/sign`.
+- `utils/tls` (`calimero-utils-tls`) - the one TLS configuration every HTTPS client builds on: rustls on aws-lc-rs offering the hybrid `X25519MLKEM768` first; [utils](utils/AGENTS.md).
 
 ## Tools
 

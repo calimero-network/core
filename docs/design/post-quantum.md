@@ -117,7 +117,8 @@ a node that predates it still gets `["rollback/v1"]`, and a KMS without `pq/v1`
 is spoken to in v1 or v2 as before. A relay that drops `acceptCapabilities`
 gets the same answer as an older KMS, so a release whose signed policy lists
 `pq/v1` in `kms.required_capabilities` is refused without it. The KMS client's
-TLS uses rustls' aws-lc-rs provider, offering `X25519MLKEM768` first.
+TLS uses rustls' aws-lc-rs provider, offering `X25519MLKEM768` first
+(section 5).
 
 ## 4. Signatures
 
@@ -180,6 +181,28 @@ clients sign v2 and fall back to v1 on that answer. The vector is
 
 WebAuthn passkeys stay ES256/EdDSA until authenticators offer ML-DSA. TDX
 quotes stay ECDSA P-256 (Intel's).
+
+## 5. TLS (done: `calimero-utils-tls`)
+
+Every HTTPS client core builds (outbound app calls, peers and job nodes,
+the package registry, mero-kms, collateral sources, mero-tee release fetches,
+`calimero-client`, `meroctl`, mero-py) takes its rustls configuration from
+`calimero-utils-tls`: aws-lc-rs, key exchanges in this order:
+
+```text
+X25519MLKEM768, X25519, secp256r1, secp384r1
+```
+
+TLS 1.2 and 1.3, the Mozilla roots (`webpki-roots`) plus a client's extra
+roots, HTTP/1.1. reqwest's own `rustls-tls` runs on ring (X25519 only), so
+clippy's `disallowed-methods` (root `clippy.toml`, `crates/node/clippy.toml`)
+refuses `reqwest::Client::new`, `reqwest::Client::builder`,
+`reqwest::ClientBuilder::new` and `reqwest::get` outside
+`calimero_utils_tls::http_client_with`. A server without ML-KEM negotiates
+X25519 from the same hello; one with only NIST curves gets a
+`HelloRetryRequest` for P-256. sigstore's TUF fetch (reqwest 0.13) already
+runs on aws-lc-rs with rustls' `prefer-post-quantum` default. merod serves no
+TLS; Traefik in the TD terminates it (mero-tee).
 
 ## Costs
 

@@ -12,7 +12,7 @@ Verification, the install and the release record are the node's
 - **Crate**: `calimero-app-downloader`
 - **Entry**: `src/lib.rs`
 - **Consumer**: `calimero-node` only (`packages.rs`: `HttpRegistry`, `RegistryStatus`, `AppRequest`, `AppSource`)
-- **Deps**: `reqwest`, `url`, `async-trait`, `calimero-primitives` (`ApplicationId`, `BlobId`, `ContextId`, `ApplicationSource`, `utils::loggable_url`)
+- **Deps**: `reqwest` (its TLS from `calimero-utils-tls`, offering `X25519MLKEM768` first), `url`, `async-trait`, `calimero-primitives` (`ApplicationId`, `BlobId`, `ContextId`, `ApplicationSource`, `utils::loggable_url`)
 
 ## Commands
 
