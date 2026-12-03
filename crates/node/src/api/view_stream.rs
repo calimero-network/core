@@ -368,19 +368,8 @@ fn refs_of(parts: &[Part]) -> Result<Vec<String>, ApiError> {
     Ok(refs)
 }
 
-/// The streamed answer for `parts` of `app` to `caller`: refused before any byte unless a non-member
-/// has open, logged egress ([Bytes egress](https://calimero-network.github.io/core/protocol/blobs/#bytes-egress)).
-pub(crate) async fn serve(
-    node: &Arc<Node>,
-    app: &AppRecord,
-    caller: &Caller,
-    parts: &[Part],
-) -> Result<Response, ApiError> {
-    answer(node, app, caller, parts, false).await
-}
-
-/// [`serve`] for the signed-in `p`. A session opened on the app's own page runs the release's
-/// code, so it is outside the organization whoever signed in.
+/// The streamed answer for the signed-in `p`. A session opened on the app's own page runs the
+/// release's code, so it is outside the organization whoever signed in.
 pub(super) async fn serve_session(
     node: &Arc<Node>,
     app: &AppRecord,
@@ -390,6 +379,8 @@ pub(super) async fn serve_session(
     answer(node, app, &p.caller, parts, p.bound_app().is_some()).await
 }
 
+/// The streamed answer for `parts` of `app` to `caller`: refused before any byte unless a non-member
+/// has open, logged egress ([Bytes egress](https://calimero-network.github.io/core/protocol/blobs/#bytes-egress)).
 async fn answer(
     node: &Arc<Node>,
     app: &AppRecord,
