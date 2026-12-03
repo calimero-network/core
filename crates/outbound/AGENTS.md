@@ -38,7 +38,8 @@ form-urlencoded or JSON body (Turnstile's `secret`). `prepare` attaches each bin
 of the request's host and path itself (another path of the host gets none and goes
 out as an ordinary request: nothing of the key rides on it) (`value_of`: `AppIdentity::own`, `OwnSecrets`, the
 instance owner's else its deployment managers', `calimero_node::component::run_secrets`;
-else `EnvSecrets` or a loopback `SidecarSecrets`, scoped by package, signer and a host
+else `AppIdentity::operator`, the cluster operator's value granted to the instance, held to
+its hosts; else `EnvSecrets` or a loopback `SidecarSecrets`, scoped by package, signer and a host
 list that must hold the binding's host), and refuses a request that sets a bound
 header (any case) or body field (however spelled: decoded form keys, parsed JSON
 keys), or that writes `{{secret:` anywhere, URL (also percent-encoded), header or
