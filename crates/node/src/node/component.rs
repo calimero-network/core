@@ -1102,7 +1102,6 @@ impl Node {
                 handle,
                 read_only: extras.read_only,
                 person: forward.clone(),
-                max_usage,
                 searches: searches.clone(),
                 deadline,
                 ahead: extras.ahead.clone(),
@@ -3339,7 +3338,6 @@ impl Node {
             searches: searches.clone(),
             deadline,
             ahead: None,
-            max_usage: None,
         });
         let meter = self.meter(app_id, &prepared.hash);
         let units = self.usage.units(&meter.app, &meter.billed);
@@ -3572,7 +3570,6 @@ impl Node {
             }),
             via,
             refs,
-            max_usage: msg.max_usage,
             ..CallRequest::new(
                 target.app_id.clone(),
                 msg.method.clone(),
@@ -4055,8 +4052,8 @@ struct RunExtras {
     /// The app a person's call came through, for a call another app made as them
     /// (`CallRequest::via`): `env::via()` here.
     via: Option<String>,
-    /// The budget the caller stated (`CallRequest::max_usage`): the most a run group it
-    /// creates, and the calls it makes synchronously, may take.
+    /// The budget the caller stated (`CallRequest::max_usage`): the most a run group the call
+    /// creates may take. No xcall carries it, so no other app spends it.
     max_usage: Option<crate::component::budget::Units>,
     /// The instance's own secret values (`AppMachine::instance_secrets`), read with the
     /// state the run sees, for the outbound gate.
@@ -4161,8 +4158,6 @@ struct NodeXcall {
     deadline: Instant,
     /// A run built ahead of the log ([`RunExtras::ahead`]): a call sets it and fails.
     ahead: Option<Arc<AtomicBool>>,
-    /// The budget the run's caller stated ([`RunExtras::max_usage`]), which its calls carry.
-    max_usage: Option<crate::component::budget::Units>,
 }
 
 /// The node's refusal of a synchronous xcall, for the guest: the target's ABI refusal as
@@ -4238,7 +4233,6 @@ impl NodeXcall {
             idempotency_key: Some(key.to_owned()),
             sync_from: Some(self.source.clone()),
             via,
-            max_usage: self.max_usage,
             ..CallRequest::new(target, method.to_owned(), args, caller)
         };
         let node = Arc::clone(&self.node);

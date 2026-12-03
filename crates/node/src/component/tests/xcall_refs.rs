@@ -178,7 +178,7 @@ fn a_send_naming_a_ref_it_cannot_resolve_is_dead_lettered_whole_and_takes_no_num
     let mut head = XcallHead::default();
     for unresolved in [fid(9), "not hex".to_owned()] {
         let refs = [fid(1), unresolved];
-        head.send(&mut tx, tables, &sends(&refs), true, 5, &mut table, None);
+        head.send(&mut tx, tables, &sends(&refs), true, 5, &mut table);
     }
     assert_eq!((head.first, head.next, head.dead_next), (0, 0, 2));
     let letter = tables.dead_letters().get(&0).unwrap();
@@ -201,15 +201,7 @@ fn a_send_of_a_run_scoped_file_is_dead_lettered() {
     assert!(table.is_scoped(&FileMark::fixture_id(1)));
     let tables = &rig.machine.state.component.tables;
     let mut head = XcallHead::default();
-    head.send(
-        &mut tx,
-        tables,
-        &sends(&[fid(1)]),
-        true,
-        5,
-        &mut table,
-        None,
-    );
+    head.send(&mut tx, tables, &sends(&[fid(1)]), true, 5, &mut table);
     assert_eq!((head.next, head.dead_next), (0, 1));
 }
 
@@ -230,7 +222,6 @@ fn a_send_carries_the_sources_the_record_names_of_each_ref() {
         true,
         5,
         &mut table,
-        None,
     );
     let out = tables.outbox().get(&0).unwrap();
     let refs: Vec<(&str, &[String])> = (out.refs.iter())
@@ -279,15 +270,7 @@ fn a_log_or_held_file_is_dead_lettered_not_queued() {
         }
         let mut head = XcallHead::default();
         let tables = &rig.machine.state.component.tables;
-        head.send(
-            &mut tx,
-            tables,
-            &sends(&[fid(1)]),
-            true,
-            5,
-            &mut table,
-            None,
-        );
+        head.send(&mut tx, tables, &sends(&[fid(1)]), true, 5, &mut table);
         assert_eq!((head.next, head.dead_next), (0, 1), "log {log} held {held}");
     }
 }

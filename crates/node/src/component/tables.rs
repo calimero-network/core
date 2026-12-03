@@ -1,6 +1,7 @@
 //! The node's own records in a component app's group, as `calimero-collections` tables over the
 //! group's hidden rows: actions, the xcall outbox and dead letters, compute runs, pipeline runs
-//! with their keys, step items, proofs, reports and job attestations, and the step cache.
+//! with their keys, step items, proofs, reports and job attestations, the step cache, and run
+//! groups.
 //!
 //! Spec: [An app group's tables](https://calimero-network.github.io/core/protocol/storage/#an-app-groups-tables)
 //!
@@ -21,6 +22,7 @@ use calimero_log::{GroupState, StateTx};
 
 use super::action::ActionRecord;
 use super::pipelines::{ItemRow, PipelineRun};
+use super::run_groups::RunGroup;
 use super::runs::RunRecord;
 use super::step_cache::CacheEntry;
 use super::xcall::{DeadLetter, Outgoing};
@@ -74,6 +76,10 @@ table!(
 table!(
     /// What each step run's job report signs beyond its proof, by step run id.
     JobReports, "jobReports", String, JobEvidence
+);
+table!(
+    /// Run groups, open or ended, by group id.
+    RunGroups, "runGroups", String, RunGroup
 );
 table!(
     /// The attestation of each job node a pipeline run's steps ran on, by `(pipeline run, job key)`.
@@ -136,6 +142,7 @@ pub const VERSIONS: &[(&str, u32)] = &[
     (JobReports::NAME, JobReports::VERSION),
     (JobAttestations::NAME, JobAttestations::VERSION),
     (StepCache::NAME, StepCache::VERSION),
+    (RunGroups::NAME, RunGroups::VERSION),
 ];
 
 /// An app group's tables over its store. With no group (a state not yet opened) the store holds
@@ -228,6 +235,10 @@ impl AppTables {
     }
 
     pub fn step_cache(&self) -> Rows<StepCache> {
+        Rows::over(self.store.clone())
+    }
+
+    pub fn run_groups(&self) -> Rows<RunGroups> {
         Rows::over(self.store.clone())
     }
 
