@@ -11,7 +11,7 @@ use calimero_identity::testing::SoftAuthenticator;
 use reqwest::Method;
 use serde_json::json;
 
-use crate::bytes_egress::{file_bytes, join, open, s};
+use crate::bytes_egress::{file_bytes, join, open, open_with, s, SHORT_READ_WAIT};
 use crate::common::{signed_up, typed, wire, Cluster};
 
 const BIG_LEN: usize = 16 * 1024 * 1024 + 1000; // a file of two segments
@@ -324,7 +324,7 @@ async fn only_members_export_a_ref_and_a_removed_one_is_refused() {
 /// applied the removal: `503`, on both routes.
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
 async fn a_removed_admin_gets_nothing_from_a_node_behind_the_removal() {
-    let mut w = open(false).await;
+    let mut w = open_with(false, |cfg| cfg.read_wait = SHORT_READ_WAIT).await;
     let behind = (0..3)
         .find(|i| {
             let n = &w.c.nodes[*i].as_ref().unwrap().node;
