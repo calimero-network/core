@@ -38,6 +38,10 @@
 //! An app's series go once it leaves this node (deleted, or its replica moved).
 //! Counters start at zero when the process starts.
 //!
+//! `calimero_operator_units_total{secret,label,unit}` counts the same reports again under each
+//! cluster operator's secret attached to the run through a labelled grant ([`Usage::run_units`]):
+//! at most 33 series per secret and label (32 units, then `_other`), gone once no grant names them.
+//!
 //! A compute run's usage is what its job nodes signed they used, for every
 //! attempt that left a signed report however the run ended, counted by the one
 //! node that built the entry leaving that attempt behind (the leader of its
@@ -224,6 +228,8 @@ pub struct Usage {
     memories: Mutex<HashMap<String, u64>>,
     /// Every app's egress on this node, by series key ([`egress`]).
     egress: Mutex<HashMap<String, egress::AppEgress>>,
+    /// What actions reported while an operator's secret was attached, by (secret, grant label).
+    operator: Mutex<HashMap<(String, String), UnitMeter>>,
 }
 
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -317,6 +323,29 @@ impl Usage {
     pub fn units(&self, app: &str, billed: &Billed) -> UnitMeter {
         let mut apps = lock(&self.apps);
         Self::entry(&mut apps, app, billed).units.clone()
+    }
+
+    /// `app`'s counters for a run with the operator's secrets `attached` (each `(secret,
+    /// label)`): a report the app's meter accepts counts under each of them too.
+    #[must_use]
+    pub fn run_units(
+        &self,
+        app: &str,
+        billed: &Billed,
+        attached: &[(String, String)],
+    ) -> UnitMeter {
+        // `apps` before `operator`, the order `render` takes them in.
+        let units = self.units(app, billed);
+        let mut operator = lock(&self.operator);
+        let meters = (attached.iter())
+            .map(|key| operator.entry(key.clone()).or_default().clone())
+            .collect();
+        units.also_into(meters)
+    }
+
+    /// Drop the operator series of every `(secret, label)` `granted` does not name.
+    pub fn retain_operator(&self, granted: impl Fn(&str, &str) -> bool) {
+        lock(&self.operator).retain(|(secret, label), _| granted(secret, label));
     }
 
     /// Record a sample of `app`'s state and blob bytes.
@@ -456,6 +485,28 @@ impl Usage {
                 })
                 .collect(),
         );
+        let operator = lock(&self.operator);
+        let mut keys: Vec<&(String, String)> = operator.keys().collect();
+        keys.sort_unstable();
+        family(
+            "calimero_operator_units_total",
+            "counter",
+            "What actions reported they used (`env::usage`) while the operator's secret was attached under its grant's label, by unit.",
+            keys.into_iter()
+                .flat_map(|key @ (secret, label)| {
+                    operator[key].totals().into_iter().map(move |(unit, n)| {
+                        let labels = format!(
+                            "secret=\"{}\",label=\"{}\",unit=\"{}\"",
+                            escape(secret),
+                            escape(label),
+                            escape(&unit)
+                        );
+                        (labels, n.to_string())
+                    })
+                })
+                .collect(),
+        );
+        drop(operator);
         family(
             "calimero_app_state_bytes",
             "gauge",

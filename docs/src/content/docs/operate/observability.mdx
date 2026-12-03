@@ -146,6 +146,7 @@ group's read index, so a read made right after a call counts it on any node
 | `calimero_app_egress_bytes_total` | counter | `app`, `org`, `developer`, `via`, `status` | Body bytes this node sent on the app's behalf ([Egress](#egress)). `via` is `api`, `events`, `blobs`, `frontend` or `outbound`; `status` is the answer's class (`2xx`, `3xx`, `4xx`, `5xx`): error answers count too. |
 | `calimero_app_outbound_bytes_total` | counter | `app`, `org`, `developer`, `direction` | Body bytes of the app's outbound HTTPS requests on this node: `sent` (as handed to the network, credentials attached) and `received` (before redaction). Headers are not counted. |
 | `calimero_app_units_total` | counter | `app`, `org`, `developer`, `unit` | What the app's actions on this node reported they used, by the unit the app named ([Usage an app reports](#usage-an-app-reports)). |
+| `calimero_operator_units_total` | counter | `secret`, `label`, `unit` | What actions on this node reported they used while the cluster operator's `secret` was attached to their run through a grant labelled `label`, by unit; past 32 units of a `secret` and `label`, a new one counts as `_other` ([Usage an app reports](#usage-an-app-reports)). |
 | `calimero_app_state_bytes` | gauge | `app`, `org`, `developer` | Key and value bytes of the app's state on this replica (blob marks excluded), sampled every 5 minutes. Logical bytes: the store's sealing and indexes are not counted. |
 | `calimero_app_blob_bytes` | gauge | `app`, `org`, `developer` | Bytes of the blobs the app holds, on this replica, sampled with the state. |
 
@@ -209,6 +210,12 @@ A unit name is a label every scraper of the node sees: name what was used (`toke
 The counters are the node's memory, as every counter here is: they start at zero when the process starts, and an app's go once it leaves the node; a report an action makes while its app changes payer or leaves the node is lost with them.
 Below the cluster version that brings `reportedUsage` an action's report is refused (`Usage`), so no node counts what another drops while a rollout is under way.
 The NEAR AI connector reports `tokens_in:<model>` and `tokens_out:<model>` for each answer.
+
+A report the app's own counter takes also counts in `calimero_operator_units_total{secret,label,unit}` for each of the [cluster operator's secrets](/protocol/secrets/#the-cluster-operators-secrets) attached to the action's run: those the node's outbound gate holds for it, which needs outbound turned on and a release that declares a prefix and binds the name, approved or still awaiting approval.
+`label` is that of the grant reaching the instance, taking the instance's own grant, then its owner account's, then its organization's, and the first of them that carries a label; a secret reached only through unlabelled grants is not counted here.
+A run with several such secrets counts the amount under each, so summing across secrets counts a report more than once.
+These counters never refuse a report: past 32 units of one `secret` and `label`, a new unit counts as `_other`, so no app can fill another's.
+`secret` and `label` are the operator's own names, never a value or a fingerprint; a pair's series go once the secret is cleared or no grant carries that label.
 
 ### Egress
 
@@ -279,6 +286,9 @@ sum by (developer, app) (increase(calimero_app_outbound_requests_total[1h]))
 
 # What apps' actions reported, by unit, over the last hour
 sum by (developer, app, unit) (increase(calimero_app_units_total[1h]))
+
+# What actions reported while an operator's secret was attached, by grant label
+sum by (secret, label, unit) (increase(calimero_operator_units_total[1h]))
 
 # Egress GB, by where it went, over the last hour
 sum by (developer, app, via) (increase(calimero_app_egress_bytes_total[1h])) / 1e9

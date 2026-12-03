@@ -4872,7 +4872,8 @@ impl Node {
     /// still gets a client, whose refusal (`AWAITING_APPROVAL`, `NOT_APPROVED`)
     /// the app can show. Every client asks the egress switch before each request
     /// (`SystemState::egress_off`) and refuses with `EGRESS_OFF` while it is off.
-    /// Each request waits at most `timeout`.
+    /// Each request waits at most `timeout`. With it, each `(secret, label)` the client attaches
+    /// an operator's secret under ([`crate::system::SystemState::operator_label`]).
     fn outbound_for(
         &self,
         app_id: &str,
@@ -4881,7 +4882,13 @@ impl Node {
         own: &crate::component::InstanceSecrets,
         timeout: Duration,
         texts: Option<Arc<dyn calimero_outbound::TextSink>>,
-    ) -> Result<Arc<dyn calimero_outbound::OutboundHost>, NoOutbound> {
+    ) -> Result<
+        (
+            Arc<dyn calimero_outbound::OutboundHost>,
+            Vec<(String, String)>,
+        ),
+        NoOutbound,
+    > {
         let service = self
             .config
             .outbound
@@ -4896,7 +4903,7 @@ impl Node {
             .and_then(|a| self.release_of_app(&a))
             .or_else(|| self.release_of(bundle))
             .ok_or(NoOutbound::NoSignedRelease)?;
-        let (identity, approval) = self
+        let (identity, approval, labelled) = self
             .sys(|s| {
                 let signer = s.packages.get(&release.at.package)?.signer_id.clone();
                 let approval = s.apps.get(app_id).and_then(|app| {
@@ -4906,6 +4913,20 @@ impl Node {
                             reviewed: a.reviewed.clone(),
                         })
                 });
+                let attached: Vec<_> = s
+                    .operator_secrets_for(
+                        app_id,
+                        (release.at.package.as_str(), signer.as_str()),
+                        &release.version.secrets,
+                    )
+                    .collect();
+                // Each attached secret's grant label, under which the run's reported usage counts.
+                let labelled = (attached.iter())
+                    .filter_map(|(name, o)| {
+                        let label = s.operator_label(app_id, o)?;
+                        Some((String::clone(name), label.to_owned()))
+                    })
+                    .collect();
                 Some((
                     calimero_outbound::AppIdentity {
                         package: release.at.package.clone(),
@@ -4930,12 +4951,7 @@ impl Node {
                         },
                         // Then the cluster operator's, for an instance it grants; then this
                         // node's own operator values.
-                        operator: s
-                            .operator_secrets_for(
-                                app_id,
-                                (release.at.package.as_str(), signer.as_str()),
-                                &release.version.secrets,
-                            )
+                        operator: (attached.into_iter())
                             .map(|(name, o)| {
                                 let secret = calimero_outbound::Secret {
                                     value: zeroize::Zeroizing::new(o.value.0.clone()),
@@ -4946,6 +4962,7 @@ impl Node {
                             .collect(),
                     },
                     approval,
+                    labelled,
                 ))
             })
             .ok_or(NoOutbound::NoSignedRelease)?;
@@ -4974,7 +4991,7 @@ impl Node {
         // turned off refuses the next request of a run already going, over every approval.
         let system = Arc::clone(&self.system);
         let app = app_id.to_owned();
-        Ok(calimero_outbound::egress_gated(
+        let host = calimero_outbound::egress_gated(
             gate,
             Arc::new(move || {
                 system.read_local(|m, _| {
@@ -4987,7 +5004,8 @@ impl Node {
             }),
             Arc::clone(&self.outbound_audit),
             app_id.to_owned(),
-        ))
+        );
+        Ok((host, labelled))
     }
 
     /// `app`'s outbound audit: the entries of every replica that answers and of

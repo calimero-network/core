@@ -4712,6 +4712,20 @@ impl SystemState {
         (package, signer): (&'a str, &'a str),
         declared: &'a BTreeMap<String, calimero_bundle::BundleSecret>,
     ) -> impl Iterator<Item = (&'a String, &'a OperatorSecret)> + 'a {
+        let grantees = self.operator_grantees(app_id);
+        self.operator_secrets.iter().filter(move |(name, s)| {
+            declared
+                .get(*name)
+                .is_some_and(|d| s.hosts.contains(&d.host))
+                && s.packages.contains(package)
+                && s.signers.contains(signer)
+                && grantees.iter().flatten().any(|g| s.grants.contains(g))
+        })
+    }
+
+    /// Whom an operator's grant may name to reach `app_id`: the instance, the account that made
+    /// and owns it, then its organization.
+    fn operator_grantees(&self, app_id: &str) -> [Option<Grantee>; 3] {
         let record = self.apps.get(app_id);
         let org = record.map(|a| Grantee::Org(a.org.clone()));
         // A hand-over needs only the giver's consent, so an account pays only for what it made
@@ -4724,15 +4738,16 @@ impl SystemState {
                     .is_some_and(|r| r >= OrgRole::Member)
             })
             .map(|a| Grantee::Account(a.owner.clone()));
-        let grantees = [Some(Grantee::App(app_id.to_owned())), org, account];
-        self.operator_secrets.iter().filter(move |(name, s)| {
-            declared
-                .get(*name)
-                .is_some_and(|d| s.hosts.contains(&d.host))
-                && s.packages.contains(package)
-                && s.signers.contains(signer)
-                && grantees.iter().flatten().any(|g| s.grants.contains(g))
-        })
+        [Some(Grantee::App(app_id.to_owned())), account, org]
+    }
+
+    /// The label of the first of [`Self::operator_grantees`] whose grant of `secret` carries one.
+    ///
+    /// Spec: [Usage an app reports](https://calimero-network.github.io/core/operate/observability/#usage-an-app-reports)
+    pub fn operator_label<'a>(&self, app_id: &str, secret: &'a OperatorSecret) -> Option<&'a str> {
+        (self.operator_grantees(app_id).into_iter().flatten())
+            .filter(|g| secret.grants.contains(g))
+            .find_map(|g| secret.labels.get(&g).map(String::as_str))
     }
 
     /// Drop `grantee`'s grants of the operator's secrets: an instance deleted, moved or handed

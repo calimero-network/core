@@ -5,6 +5,12 @@ use super::*;
 /// `family`'s value for `app` on each node (0 for a stopped node or none), summed over
 /// the series whose labels contain `select` (`""`: all of them).
 async fn metric_on_each_node(c: &Cluster, family: &str, app: &str, select: &str) -> Vec<f64> {
+    series_on_each_node(c, family, &[&format!("app=\"{app}\""), select]).await
+}
+
+/// `family`'s value on each node (0 for a stopped node or none), summed over the series whose
+/// labels contain every one of `select`.
+async fn series_on_each_node(c: &Cluster, family: &str, select: &[&str]) -> Vec<f64> {
     let http = reqwest::Client::new();
     let mut out = Vec::new();
     for r in &c.nodes {
@@ -23,9 +29,7 @@ async fn metric_on_each_node(c: &Cluster, family: &str, app: &str, select: &str)
         out.push(
             text.lines()
                 .filter(|l| {
-                    l.starts_with(&format!("{family}{{"))
-                        && l.contains(&format!("app=\"{app}\""))
-                        && l.contains(select)
+                    l.starts_with(&format!("{family}{{")) && select.iter().all(|s| l.contains(s))
                 })
                 .map(|l| l.rsplit(' ').next().unwrap().parse::<f64>().unwrap())
                 .sum(),
@@ -769,4 +773,144 @@ async fn an_actions_reported_usage_is_counted_on_the_leader_that_ran_it() {
     )
     .await;
     assert_eq!(named, counted, "one series, the unit the app named");
+}
+
+/// What an action reports also counts in `calimero_operator_units_total` under each operator's
+/// secret its run attaches through a labelled grant, by that label: not through a grant
+/// without one, and not for an instance the secret does not reach.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn an_actions_usage_counts_under_the_label_of_the_operator_secret_it_runs_with() {
+    const PREFIX: &str = "https://echo.outbound.test/v1/";
+    const HOST: &str = "echo.outbound.test";
+    const PACKAGE: &str = "com.calimero.granted-echo";
+    const LOOSE: &str = "com.calimero.ungoverned-echo";
+    let publisher = ed25519_dalek::SigningKey::from_bytes(&[26; 32]);
+    let signer = calimero_bundle::derive_signer_id_did_key(publisher.verifying_key().as_bytes());
+    let service =
+        calimero_outbound::OutboundService::from_settings(&calimero_outbound::OutboundSettings {
+            enabled: true,
+            hosts: vec![HOST.to_owned()],
+            ..calimero_outbound::OutboundSettings::default()
+        })
+        .unwrap();
+    let c = Cluster::start_with(3, |cfg| {
+        cfg.metrics_listen = Some("127.0.0.1:0".parse().unwrap());
+        cfg.outbound.clone_from(&service);
+    })
+    .await;
+    metered_runs_everywhere(&c).await;
+    let (alice, _pk) = signed_up(&c, 0, "alice").await;
+    let home = home_org(&alice).await;
+    for package in [PACKAGE, LOOSE] {
+        let mpk = mpk_with_secrets(
+            package,
+            "0.1.0",
+            &kv_wasm(),
+            &publisher,
+            &[PREFIX],
+            Some(&[("ECHO_KEY", HOST)]),
+        );
+        let _ = alice.packages().upload(mpk, Some(&home)).await.unwrap();
+    }
+    let mut apps = Vec::new();
+    for (name, package) in [("granted", PACKAGE), ("loose", LOOSE)] {
+        let request = AppCreateRequest {
+            name: Some(name.to_owned()),
+            package: Some(package.to_owned()),
+            org: Some(home.clone()),
+            ..AppCreateRequest::default()
+        };
+        apps.push(alice.apps().create(request).await.unwrap().app_id);
+    }
+    let [app, loose] = &apps[..] else {
+        unreachable!()
+    };
+    let ops = c.client(0);
+    ops.use_api_key("ops-secret").await;
+    let put = async |path: &str, body: Value| {
+        ops.transport()
+            .approved(
+                Request::new(Method::PUT, path).json(body),
+                None,
+                Some(&common::operator_sign),
+            )
+            .await
+            .unwrap()
+    };
+    let report = async |app: &str, amount: &str| {
+        let _r = alice
+            .apps()
+            .call(
+                app,
+                "reportUsage",
+                Some(json!({ "unit": "tokens_in:m-1", "amount": amount })),
+                None,
+                None,
+            )
+            .await
+            .unwrap();
+    };
+    let counted = async |app: &str, total: f64| {
+        crate::harness::poll::eventually(
+            crate::harness::poll::EVENTUALLY,
+            "the app's report counted",
+            || async {
+                let all = metric_on_each_node(&c, "calimero_app_units_total", app, "").await;
+                let sum: f64 = all.iter().sum();
+                if sum == total {
+                    Ok(())
+                } else {
+                    Err(sum)
+                }
+            },
+        )
+        .await;
+    };
+    let operator = async || {
+        let all = series_on_each_node(&c, "calimero_operator_units_total", &[]).await;
+        all.iter().sum::<f64>()
+    };
+
+    let _ = put(
+        "ops/secrets/ECHO_KEY",
+        json!({ "value": "v", "packages": [PACKAGE], "signers": [signer], "hosts": [HOST] }),
+    )
+    .await;
+    // Granted to the instance without a label: attached, but counted under no label.
+    let _ = put(&format!("ops/secrets/ECHO_KEY/grants/app:{app}"), json!({})).await;
+    report(app, "7").await;
+    counted(app, 7.0).await;
+    assert_eq!(operator().await, 0.0, "an unlabelled grant counts nothing");
+
+    // Also granted to its owner's account under a label: counted there; the instance the
+    // secret does not reach counts nothing.
+    let account = alice.auth().me().await.map(wire).unwrap()["accountId"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let _ = put(
+        &format!("ops/secrets/ECHO_KEY/grants/account:{account}"),
+        json!({ "label": "ws_1" }),
+    )
+    .await;
+    report(app, "12").await;
+    report(loose, "5").await;
+    counted(app, 19.0).await;
+    counted(loose, 5.0).await;
+    let labelled = series_on_each_node(
+        &c,
+        "calimero_operator_units_total",
+        &[
+            "secret=\"ECHO_KEY\"",
+            "label=\"ws_1\"",
+            "unit=\"tokens_in:m-1\"",
+        ],
+    )
+    .await;
+    let leader = c.app_leader(app).unwrap();
+    assert_eq!(
+        labelled[leader], 12.0,
+        "on the leader that ran it: {labelled:?}"
+    );
+    assert_eq!(operator().await, 12.0, "no other series");
 }

@@ -35,3 +35,29 @@ fn a_meter_sums_per_unit_and_refuses_a_33rd_unit_but_not_a_known_one() {
     assert!(!totals.contains_key("one-more"));
     assert_eq!(m.add("BAD", 1), Err(USAGE_BAD_UNIT));
 }
+
+#[test]
+fn a_meter_it_also_counts_into_takes_what_it_accepts_and_counts_past_its_bound_as_other() {
+    let app = UnitMeter::default();
+    let attached = UnitMeter::default();
+    let run = app.also_into(vec![attached.clone()]);
+    for i in 0..MAX_USAGE_UNITS {
+        run.add(&format!("u{i}"), 1).unwrap();
+    }
+    assert_eq!(run.add("BAD", 5), Err(USAGE_BAD_UNIT));
+    assert_eq!(run.add("refused", 5), Err(USAGE_TOO_MANY_UNITS));
+    assert_eq!(
+        app.totals(),
+        attached.totals(),
+        "a refused report counts nowhere"
+    );
+
+    let other_app = UnitMeter::default().also_into(vec![attached.clone()]);
+    other_app.add("new-1", 2).unwrap();
+    other_app.add("new-2", 3).unwrap();
+    other_app.add("u0", 4).unwrap();
+    let totals = attached.totals();
+    assert_eq!(totals.len(), MAX_USAGE_UNITS + 1);
+    assert_eq!((totals[USAGE_OTHER_UNIT], totals["u0"]), (5, 5));
+    assert_eq!(app.totals()["u0"], 1, "the app's own meter is its own");
+}

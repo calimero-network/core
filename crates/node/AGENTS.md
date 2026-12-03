@@ -225,7 +225,7 @@ All paths are under `src/`. Each file's `//!` says what it owns; this is the ind
 | State on disk, backups, recovery | [storage](../../docs/src/content/docs/protocol/storage.mdx) | `backup.rs`, `recovery_disk.rs` |
 | Quotas and limits | [limits](../../docs/src/content/docs/protocol/limits.mdx) | `system.rs` (`Quotas`) |
 | Presence | [presence](../../docs/src/content/docs/protocol/presence.mdx) | `presence.rs` |
-| Metrics, usage, operator logs | [observability](../../docs/src/content/docs/operate/observability.mdx) | `metrics.rs`, `usage.rs` |
+| Metrics, usage, operator logs | [observability](../../docs/src/content/docs/operate/observability.mdx) | `metrics.rs`, `usage.rs` (`Usage::run_units`: an action's units, also counted per attached operator secret and grant label) |
 | Ops reports and placement read | [admin API](../../docs/src/content/docs/operate/admin-api.mdx) | `report.rs`, `api/ops.rs` |
 | Old data and API removals | [compatibility](../../docs/src/content/docs/operate/compatibility.mdx) | `api-deprecations.toml` |
 | Tests, scenarios, the process suite | [testing](../../docs/src/content/docs/contribute/testing.mdx) | `tests/` |

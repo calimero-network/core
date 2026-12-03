@@ -96,7 +96,9 @@ pub use types::{
     InvalidInvocation, Invocation, InvocationKind, OrgRole, Outcome, Status, TimerCtx, TrapKind,
     Usage, Write, Xcall, CALL_WALL_CLOCK, DEFAULT_FUEL, DEFAULT_MEMORY_PAGES, WALL_CLOCK_EXCEEDED,
 };
-pub use units::{UnitMeter, USAGE_BAD_UNIT, USAGE_NOT_METERED, USAGE_TOO_MANY_UNITS};
+pub use units::{
+    UnitMeter, USAGE_BAD_UNIT, USAGE_NOT_METERED, USAGE_OTHER_UNIT, USAGE_TOO_MANY_UNITS,
+};
 pub use xcall::{
     sync_xcall_key, SyncXcall, XcallHost, XcallKind, XcallRequest, MAX_SYNC_XCALLS,
     MAX_SYNC_XCALL_ARGS_BYTES, MAX_SYNC_XCALL_RESULT_BYTES, XCALL_SYNC_SELF, XCALL_SYNC_TOO_MANY,

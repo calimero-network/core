@@ -1014,14 +1014,17 @@ impl Node {
         let http = extras.outbound.then(|| {
             let meter = self.meter(app_id, &prepared.hash);
             Arc::new(TimedHttp {
-                inner: Arc::new(NodeHttp(self.outbound_for(
-                    app_id,
-                    &prepared.hash,
-                    self.usage.outbound(&meter.app, &meter.billed),
-                    &extras.secrets,
-                    Duration::from_millis(calimero_primitives::outbound::TIMEOUT_MS),
-                    None,
-                ))),
+                inner: Arc::new(NodeHttp(
+                    self.outbound_for(
+                        app_id,
+                        &prepared.hash,
+                        self.usage.outbound(&meter.app, &meter.billed),
+                        &extras.secrets,
+                        Duration::from_millis(calimero_primitives::outbound::TIMEOUT_MS),
+                        None,
+                    )
+                    .map(|(host, _)| host),
+                )),
                 timeout: CALL_FETCH_TIMEOUT,
                 deadline,
                 ahead: extras.ahead.clone(),
@@ -3009,9 +3012,6 @@ impl Node {
             ahead: None,
         });
         let meter = self.meter(app_id, &prepared.hash);
-        let units = self
-            .sys(|s| s.cluster_brings(crate::system::cluster_version::Feature::ReportedUsage))
-            .then(|| self.usage.units(&meter.app, &meter.billed));
         // An action runs outside the machine's lock: the instance's own secrets as applied here.
         let own_secrets = self
             .hosted(app_id)
@@ -3020,15 +3020,20 @@ impl Node {
         let texts =
             self.action_streams
                 .begin(app_id, &record.id, record.caller.account(), record.attempts);
+        let outbound = self.outbound_for(
+            app_id,
+            &prepared.hash,
+            self.usage.outbound(&meter.app, &meter.billed),
+            &own_secrets,
+            budget.wall_clock,
+            texts,
+        );
+        let attached = outbound.as_ref().map_or(&[][..], |(_, l)| l.as_slice());
+        let units = self
+            .sys(|s| s.cluster_brings(crate::system::cluster_version::Feature::ReportedUsage))
+            .then(|| self.usage.run_units(&meter.app, &meter.billed, attached));
         let http = Arc::new(TimedHttp {
-            inner: Arc::new(NodeHttp(self.outbound_for(
-                app_id,
-                &prepared.hash,
-                self.usage.outbound(&meter.app, &meter.billed),
-                &own_secrets,
-                budget.wall_clock,
-                texts,
-            ))),
+            inner: Arc::new(NodeHttp(outbound.map(|(host, _)| host))),
             timeout: budget.wall_clock,
             deadline,
             ahead: None,

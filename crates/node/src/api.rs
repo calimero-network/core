@@ -2804,6 +2804,11 @@ fn metrics_response(node: &Node, disk: (u64, u64)) -> Response {
     // Per-app usage: only the apps this node hosts keep their series.
     let here: std::collections::HashSet<&str> = hosted.iter().map(|(a, _)| a.as_str()).collect();
     node.usage.retain(|app| here.contains(app));
+    node.sys(|s| {
+        node.usage.retain_operator(|secret, label| {
+            (s.operator_secrets.get(secret)).is_some_and(|o| o.labels.values().any(|l| l == label))
+        });
+    });
     node.usage.render(&mut out);
     // Egress: an app's series stay while the cluster knows it, hosted here or not.
     node.sys(|s| {
