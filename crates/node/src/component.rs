@@ -628,6 +628,10 @@ pub struct CallEntry {
     /// The app a person's call came through (`CallRequest::via`), as the leader ran it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub via: Option<String>,
+    /// The budget the caller stated for the compute this call starts (`CallRequest::max_usage`),
+    /// as the leader ran it; the call's xcalls carry it on.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_usage: Option<budget::Units>,
 }
 
 /// The files a call opened, as its egress row keeps them.
@@ -2734,6 +2738,7 @@ mod tests {
                     page_key: false,
                     judged: false,
                     via: None,
+                    max_usage: None,
                     method: "addNote".into(),
                     args: serde_json::from_slice(args).expect("json"),
                     caller: caller.clone(),
@@ -2992,6 +2997,7 @@ mod tests {
                 page_key: false,
                 judged: false,
                 via: None,
+                max_usage: None,
                 method: "m".into(),
                 args: Value::Null,
                 caller: Caller::Account {
@@ -3238,6 +3244,7 @@ mod tests {
             page_key: false,
             judged: false,
             via: None,
+            max_usage: None,
             method: "m".into(),
             args: Value::Null,
             caller: Caller::Account {

@@ -98,6 +98,10 @@ pub struct Outgoing {
     /// [`XcallOut::budget`]: a row an earlier release wrote has none.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub budget: Option<u32>,
+    /// The compute budget the sending entry's caller stated (`CallEntry::max_usage`); the
+    /// delivery runs under it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_usage: Option<super::budget::Units>,
     /// The ids of [`XcallOut::refs`]: the delivery reads each one's mark and origins from the
     /// source's record then, so a row stays small however large the files are.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -240,6 +244,7 @@ impl XcallHead {
                 on_behalf_of: x.on_behalf_of.clone(),
                 budget: x.budget,
                 refs: x.refs.clone(),
+                max_usage: None,
             };
             let _new = tables.outbox().insert(seq, out);
         }

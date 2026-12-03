@@ -1606,6 +1606,7 @@ async fn a_run_whose_compute_component_is_missing_is_refused_promptly_without_a_
             page_key: false,
             judged: false,
             via: None,
+            max_usage: None,
             method: "ping".into(),
             args: json!({}),
             caller: Caller::System,
