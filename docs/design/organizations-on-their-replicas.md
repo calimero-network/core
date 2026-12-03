@@ -108,7 +108,8 @@ follows `NotLeader` redirects.
 ### 3. A node that holds no copy: ask the leader, or send the client to a holder
 
 Every node still answers every request. A request for organization X that reaches a node holding
-no copy of X is answered one of two ways.
+no copy of X is answered one of two ways: the node asks X's leader a question, or it passes the
+whole request to a node that holds X.
 
 **Ask the leader (`internal/org-read`).** A new peer route answers a small typed question about
 one organization, with the read index it answered at:
@@ -128,10 +129,23 @@ OrgQuery::Standing { accounts }          -> standing_of(accounts)
 - An answer is reused within `Config::sys_read_lease`, as an index is today (zero by default:
   each request asks), and a write to X through this node drops X's answers.
 
-**Send the client to a holder (`421`).** The rest of the requests about X answer `421` naming
-X's voters, and the client (or mdma) retries on one of them, which answers from its own copy; the
-requests that follow read locally. `MayGrant`, `Invite` and the whole `Record` (pages listing
-members or teams) are added as queries only if step 4's count shows the redirects are common.
+**Pass the request to a holder (`api/relay.rs`).** A route naming X (`{org}`) or one of its
+apps (`{app}`) goes whole to a node that holds X: the method, path, query, headers and body over
+the peer channel, and the answer streams back, so an event stream passes through. For `{org}`
+that is the leader that last answered for X's tenant group, then its voters; for `{app}`, the
+app's replicas, each of which holds X. The holder judges the caller's credential (a bearer token
+every node reads) and the request as if the client had reached it, and a passkey challenge it
+begins is taken from it by whichever node the approval reaches (`internal/challenge/take`). A
+read that reaches no holder tries the next; any other request is sent once, so a write that may
+have applied is never sent twice. A relayed request is marked (`x-calimero-relayed`), and a node
+that receives one for an organization it holds no copy of answers `503` rather than relay it on.
+`internal/` and `ops/` routes are never relayed.
+
+Why relay rather than answer `421` naming a holder: the clients follow `421 NOT_LEADER` only for
+an app's calls, and only when asked to (`Transport::follow_leaders`, mero-js `followLeaders`);
+mero-js moves on only on `421 WRONG_NODE`. A `421` for organization pages would have needed every
+client changed and released. A relay changes no client, and it is how an app's calls already
+reach its leader.
 
 **Which cases take which path.** With mdma sending clients to a holder, these remain:
 
@@ -140,8 +154,9 @@ members or teams) are added as queries only if step 4's count shows the redirect
 | A page across organizations | a person in five organizations; no node holds all five | org-read |
 | A governance command judged in several organizations (`Node::standing`: approvals, undo, update policies, deployments) | the actor's standing in each organization the rules name | org-read |
 | Account and session routes | any node serves them, and they read the person's standing | org-read |
-| Sign-up with an invite | the client arrives before it knows the organization; root's `invite_org` names it | 421 |
-| A copy just moved | an app moved or a voter was drained after the client was routed | 421 |
+| Any route naming one organization or one app (`{org}`, `{app}`) | the client reached a node without a copy | relay |
+| A copy just moved | an app moved or a voter was drained after the client was routed | relay |
+| Sign-up with an invite | the client arrives before it knows the organization; root's `invite_org` names it | relay (later) |
 
 An xcall needs nothing new: it reaches only apps of the calling app's organization
 (`same_boundary`), and the calling app's leader runs an app of that organization, so it holds a
@@ -177,7 +192,8 @@ confirmation), and one extra hop after a leader moves.
 `Node::sys_org`, `org_of`, `standing` and `org_fresh` keep their signatures where they can. A
 caller that only needs a role or a standing (governance standings, account routes, pages across
 organizations) moves to the queries; the callers that pass a closure over the whole
-`SystemState` (`sys_org(org, |s| ...)`) answer `421` on a node without a copy.
+`SystemState` (`sys_org(org, |s| ...)`) are on routes that name the organization, so the request
+is relayed before they run.
 
 The answer is the organization as the accounts asked about see it (`Org::as_seen_by`): every
 field as it stands, each roster (members, capabilities, member metadata, each team's rows) cut to
@@ -239,8 +255,9 @@ is the exception.
   `a_member_removed_from_the_org_does_not_reach_its_app_on_a_follower_behind`, run against a
   non-holder).
 - **Leader moves:** the tenant's leader changes; node 5's next query follows the redirect.
-- **Redirect:** a request that needs more than a role or a standing, on a node without a copy,
-  answers `421` naming the tenant's voters, and the same request on one of them answers.
+- **Relay:** a read, a write and a passkey-confirmed write of an organization through a node
+  without a copy are answered by a holder; an app's call and strong view likewise reach a
+  replica; and with no holder left a relayed request answers `503`, never relayed on.
 - **Rollout:** a cluster below the version keeps every learner; raising it removes them, and
   every org route still answers on every node.
 - **Upgrade case:** `group_voters` is a new kind of stored data: a case in
@@ -253,11 +270,12 @@ is the exception.
 1. `NoteGroupVoters` and `group_voters` on root (gated), written by each tenant and session
    group's leader Done:
    [calimero-network/core#5816](https://github.com/calimero-network/core/pull/5816).
-2. `internal/org-read` with `Role` and `Standing`, the callers that need only those moved to
-   them, and `421` naming the holders for the rest (behaviour-preserving: a node that holds the
-   tenant answers locally, and every node holds every tenant until step 3). In two parts:
-   the route, finding the leader and `Node::standing` first; then the access checks
-   (`org_of`, `still_admitted`, the org routes) and the `421`.
+2. `internal/org-read` for `Node::standing`, and a relay of every route naming an organization
+   or an app to a node that holds it (behaviour-preserving: a node that holds the tenant answers
+   locally, and every node holds every tenant until step 3). Left for later: requests that read
+   several organizations without naming one (`/orgs` listings, `auth/me`, `scope_report`,
+   `release_org_view`) and invite redemption, which still read root's mirror on a node without
+   a copy.
 3. `tend_tenant_learners` (voters plus app replica nodes) behind the version; drop a tenant's data
    when the node leaves it.
 4. Tests above, docs ([replication](https://calimero-network.github.io/core/protocol/replication/),

@@ -55,6 +55,8 @@ pub struct OrgLeaders {
     by_group: Mutex<HashMap<u64, u64>>,
     /// Reads a leader answered (`Node::remote_org_reads`).
     answered: AtomicU64,
+    /// Client requests passed on to a node that holds the organization (`Node::relayed_requests`).
+    relayed: AtomicU64,
 }
 
 impl OrgLeaders {
@@ -110,6 +112,13 @@ impl Node {
         }
     }
 
+    /// [`Node::standing`] of `accounts` in `org`, as a governance command carries it, for a
+    /// test to read. Tests only.
+    #[cfg(feature = "testing")]
+    pub async fn standing_for_test(&self, org: &str, accounts: &[&str]) -> Option<Org> {
+        self.standing(org, accounts).await.map(|b| *b)
+    }
+
     /// [`Node::org_from_leader`], for a test to read the answer itself. Tests only.
     #[cfg(feature = "testing")]
     pub async fn ask_org_leader(&self, org: &str, accounts: &[&str]) -> Option<Option<Org>> {
@@ -121,6 +130,29 @@ impl Node {
     #[must_use]
     pub fn remote_org_reads(&self) -> u64 {
         self.org_leaders.answered.load(Ordering::Relaxed)
+    }
+
+    /// How many client requests this node passed on to a node that holds their organization
+    /// since it started (`api/relay.rs`).
+    #[must_use]
+    pub fn relayed_requests(&self) -> u64 {
+        self.org_leaders.relayed.load(Ordering::Relaxed)
+    }
+
+    pub(crate) fn note_relayed(&self) {
+        let _prev = self.org_leaders.relayed.fetch_add(1, Ordering::Relaxed);
+    }
+
+    /// The nodes that hold organization `org`, in the order a request for it goes to them: the
+    /// leader that last answered for its tenant group, then its voters, never this node.
+    pub(crate) fn org_holders(&self, org: &str) -> Vec<u64> {
+        let Some((group, voters)) = self.sys(|s| {
+            let g = *s.tenant_groups.get(org)?;
+            Some((g, s.group_voters.get(&g).cloned().unwrap_or_default()))
+        }) else {
+            return Vec::new();
+        };
+        ask_order(self.org_leaders.get(group), &voters, self.config.node_id)
     }
 
     /// Whether this node reads organization `org` from its tenant group's leader rather than

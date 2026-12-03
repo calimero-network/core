@@ -327,7 +327,14 @@ answered (`node/org_read.rs`); a voter that does not lead answers `421 NOT_LEADE
 leader it knows. No answer judges as no organization, never from root's mirror. It costs the one
 round trip a follower's access check already pays
 ([design](https://github.com/calimero-network/core/blob/master/docs/design/organizations-on-their-replicas.md)).
-Regression: `a_node_without_a_copy_reads_standing_from_the_organizations_leader`.
+Any other request naming such an organization (`{org}`) or one of its apps (`{app}`) is
+passed whole to a node that holds it (`api/relay.rs`): the organization's leader or voters, or
+the app's replicas. That node judges the caller and the request, and its answer streams back; a
+read tries the next holder when one does not answer, a write is sent once, and a relayed request
+that reaches another node without a copy is answered `503`. Regressions:
+`a_node_without_a_copy_reads_standing_from_the_organizations_leader`,
+`a_request_for_an_organization_a_node_holds_no_copy_of_is_relayed_to_one_that_does` and
+`an_apps_request_through_a_node_without_its_organization_reaches_a_replica`.
 
 ### Read-your-writes across nodes
 
