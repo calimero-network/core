@@ -56,7 +56,8 @@ import java.util.concurrent.atomic.AtomicLong
  * "calimero/sealed-http/v2+mlkem1024", message 1 carrying an ML-KEM-1024 encapsulation key and
  * message 2 its ciphertext after the lifetime, the session keys mixed from the split, the ML-KEM
  * secret and the handshake hash. Envelopes keep version 2. A node of a release before it answers
- * `400 malformed`, and is then spoken to classic.
+ * `400 malformed`, and is then spoken to classic, once a sealed `GET /health` in the classic
+ * session shows its answers name no hybrid handshake ([DowngradeDetectedException] when they do).
  *
  * A node speaks plain HTTP and any TLS in front of it ends outside the enclave, at whatever
  * proxy or relay the operator runs, so everything crossing that hop (the bearer token,
@@ -103,6 +104,13 @@ private const val DEFAULT_BUSY_WAIT_MS = 1_000L
 private const val MAX_RETRY_AFTER_SECS = 5.0
 private const val TRANSPORT_BINDING_DOMAIN = "calimero.tee-attest.transport-key.v1"
 private val NULL_BODY_STATUSES = setOf(101, 204, 205, 304)
+
+/**
+ * What the client asks, inside a classic session opened after a refused hybrid handshake, before
+ * anything of its caller's: a cheap route every node serves, whose sealed answer names the node's
+ * [CAPABILITIES_HEADER].
+ */
+private const val PROBE_PATH = "/health"
 private val SEALED_MEDIA = SEALED_CONTENT_TYPE.toMediaType()
 private val sealedJson = Json { ignoreUnknownKeys = true }
 
@@ -112,6 +120,19 @@ private val sealedJson = Json { ignoreUnknownKeys = true }
  * one given fixed key bytes throws this.
  */
 class StaleTransportKeyException : IOException("The node no longer holds the attested transport key; attest again for the current one")
+
+/**
+ * A node refused the hybrid handshake as a release before it does, yet its sealed answer in the
+ * classic session that followed names the hybrid handshake: someone on the path forged the refusal
+ * to record a session a quantum computer could open later. The classic session is dropped before
+ * anything of the caller's is sent in it; core's `DowngradeDetected`
+ * (https://calimero-network.github.io/core/protocol/networking/#downgrade-protection).
+ */
+class DowngradeDetectedException :
+    IOException(
+        "A refusal of the hybrid handshake was forged on the path (the node has it); the classic session it forced " +
+            "was dropped unused",
+    )
 
 /**
  * The sealed transport failed: the node refused the envelope itself, before anything inside it
@@ -203,7 +224,7 @@ class SealedTransport private constructor(
     private var transportKey: ByteArray? = fixedKey
     private var session: Session? = null
 
-    /** The node holding the current transport key refused the hybrid handshake. */
+    /** The node holding the current transport key refused the hybrid handshake, and said inside a classic session it has none. */
     private var classicOnly = false
 
     /** [httpClient] with this interceptor in front of its own. */
@@ -322,8 +343,30 @@ class SealedTransport private constructor(
             // A release before the hybrid handshake reads at most a classic one's length and
             // answers `malformed`, or names the version it does not know.
             if (postQuantum != PostQuantum.PREFER || (e.code != "malformed" && e.code != "unsupported_version")) throw e
+            val classic = handshake(carrier, transportKey, false)
+            // The refusal came in the clear: ask the node, inside the session, before anything
+            // of the caller's goes in it.
+            if (answersHybrid(carrier, classic)) throw DowngradeDetectedException()
             classicOnly = true
-            handshake(carrier, transportKey, false)
+            classic
+        }
+    }
+
+    /**
+     * Whether the node says, in the head of a sealed answer in [session], that it has the hybrid
+     * handshake ([CAPABILITIES_HEADER]). Anything but a sealed answer is an error, never a node
+     * of an earlier release.
+     */
+    private fun answersHybrid(
+        carrier: OkHttpClient,
+        session: Session,
+    ): Boolean {
+        val probe = Request.Builder().url("$nodeUrl$PROBE_PATH").build()
+        send(carrier, session, head("GET", PROBE_PATH, emptyList()), ByteArray(0), probe).use { answer ->
+            return answer
+                .headers(CAPABILITIES_HEADER)
+                .flatMap { it.split(',') }
+                .any { it.trim() == HANDSHAKE_CAPABILITY }
         }
     }
 

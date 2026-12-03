@@ -44,8 +44,11 @@ internal const val OLD_NODE_HANDSHAKE_READ = 1 + 32 + 32 + 32 + 16 + 16
 
 /**
  * Answers the Noise handshake, classic (version 2) and hybrid (version 4), with its transport
- * secret and seals its answers frame by frame, as core does. [classicOnly] answers as a release
- * before the hybrid handshake: a handshake longer than [OLD_NODE_HANDSHAKE_READ] is `malformed`.
+ * secret and seals its answers frame by frame, as core does, each head naming its post-quantum
+ * capabilities ([CAPABILITIES_HEADER]). [classicOnly] answers as a release before the hybrid
+ * handshake: a handshake longer than [OLD_NODE_HANDSHAKE_READ] is `malformed`, and no head names
+ * a capability. [forgedRefusal] stands something on the path in front of a current node, answering
+ * every hybrid handshake with that refusal in the clear.
  */
 internal class StandInNode(
     val base: String = BASE,
@@ -56,6 +59,8 @@ internal class StandInNode(
     var hybridHandshakes = 0
 
     @Volatile var classicOnly = false
+
+    @Volatile var forgedRefusal: String? = null
     val requests: MutableList<Pair<JsonObject, String>> = java.util.Collections.synchronizedList(mutableListOf())
     private val sessions = ConcurrentHashMap<String, Pair<ByteArray, ByteArray>>()
 
@@ -83,6 +88,7 @@ internal class StandInNode(
         request: Request,
         body: ByteArray,
     ): Response {
+        forgedRefusal?.let { if (body[0].toInt() == HYBRID_VERSION) return refusal(request, 400, it) }
         if (classicOnly && body.size > OLD_NODE_HANDSHAKE_READ) return refusal(request, 400, "malformed")
         val hybrid = body[0].toInt() == HYBRID_VERSION && !classicOnly
         if (body[0].toInt() != 2 && !hybrid) return refusal(request, 400, "unsupported_version")
@@ -140,7 +146,8 @@ internal class StandInNode(
         val headJson =
             buildJsonObject {
                 put("status", reply.status)
-                put("headers", JsonArray(reply.headers.map { (k, v) -> JsonArray(listOf(JsonPrimitive(k), JsonPrimitive(v))) }))
+                val capabilities = if (classicOnly) emptyList() else listOf(CAPABILITIES_HEADER to HANDSHAKE_CAPABILITY)
+                put("headers", JsonArray((reply.headers + capabilities).map { (k, v) -> JsonArray(listOf(JsonPrimitive(k), JsonPrimitive(v))) }))
             }.toString()
         val pipe = Pipe(1 shl 20)
         val sink = pipe.sink.buffer()
