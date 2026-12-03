@@ -452,6 +452,7 @@ A done final that arrives after its step settled, or after its run record is gon
 A held file that leaves no more is not in the files list, and its info, export and segments answer `404` as for an id the app does not hold, to every caller; the app's own code sees it as missing, and `compute::publish` (so a grant) refuses it as `NOT_A_RUN_OUTPUT`, in the leader's check and again in apply (`BlobsState::is_output_of`).
 Held files count toward the app's file cap.
 A new run takes a file as an input only if it may leave, or it is a held upload of the caller's own (`FileSeal::named_by`; a pipeline key's uploads are its own, not its person's): the API checks it against the leader's record and `pipelineStart` judges it again in apply, so no pipeline passes another run's intermediate output, or another member's upload a run holds, on as a final output.
+A file is named by its bytes, so a step that writes its input back out makes the very file the caller uploaded, which is then also a held output; it stays the uploader's to name, who has its bytes already, on a `pipelineStart` the leader logged with `ownUploads` (from the cluster version that brings `ownUploadsAsInputs`). An entry without the flag refuses any run's output, as before.
 An app's own `runs.start` takes only files that may leave.
 A run's view shows the `result` and `results` of the steps it hands out only, as it shows their files.
 Steps still read held files as inputs inside the run.

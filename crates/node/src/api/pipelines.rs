@@ -591,11 +591,13 @@ async fn start_launch(
     }
     let run = typed_id::<12>();
     let names: Vec<&str> = uploader.as_deref().into_iter().collect();
+    // The leader judges the start by the same rule from the same logged version, which only rises.
+    let own_outputs = node.names_own_uploads();
     for id in launch.inputs.values().flatten() {
         let raw = parse_hex32(id)
             .ok_or_else(|| ApiError::bad_request(BAD_INPUTS, "an input is not a file id"))?;
         match node.file_record_strong(app, &raw).await {
-            Some(Some((_, seal))) if !seal.log && seal.named_by(&names) => {}
+            Some(Some((_, seal))) if !seal.log && seal.named_by(&names, own_outputs) => {}
             Some(_) => return Err(expired(&caller)),
             None => return Err(ApiError::unavailable("the app's leader did not answer")),
         }
@@ -634,6 +636,7 @@ async fn start_launch(
             .collect(),
         final_steps: Some(launch.pipeline.final_steps()),
         run_scope: None,
+        own_uploads: false, // the leader sets it from its logged version
         ts_ms: 0,
     };
     let a = node

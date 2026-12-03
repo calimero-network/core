@@ -43,6 +43,7 @@ fn start_entry(id: &str, steps: &[&str]) -> PipelineStartEntry {
         final_steps: None,
         retention: None,
         run_scope: None,
+        own_uploads: false,
         ts_ms: 5,
     }
 }
@@ -2281,6 +2282,59 @@ fn a_start_names_a_file_that_leaves_or_its_own_held_upload_and_no_other() {
     assert_eq!(
         why(&begin_with(&mut w, "p3", &[7], "bob", &[])),
         INPUT_NOT_HELD
+    );
+}
+
+/// A file is named by its bytes, so a step that writes its input back out makes the very file
+/// alice uploaded, now also a held output. From `Feature::OwnUploadsAsInputs` (`ownUploads`) she
+/// still names her upload; an entry without the flag is judged as it was, and bob never names it.
+#[test]
+fn an_upload_a_run_also_made_stays_its_uploaders_to_name_with_own_uploads() {
+    let mut w = World::new();
+    upload_by(&mut w, 7, "alice");
+    let _a = begin_final(&mut w, "p5", &["a", "b"], &["b"]);
+    let _s = start_step(&mut w, "p5", "a");
+    let made = run_done(&mut w, "p5.a.0", 7);
+    assert_eq!(made.status, Status::Ok, "{made:?}");
+    assert!(
+        held(&w, 7) && !leaves(&w, 7),
+        "an intermediate output is held"
+    );
+    let seal = |w: &World| {
+        w.r.machine.state.component.blobs.records[&FileMark::fixture_id(7)]
+            .file
+            .clone()
+            .unwrap()
+    };
+    assert!(seal(&w).output, "the upload is also the step's output");
+    assert_eq!(seal(&w).uploader.as_deref(), Some("alice"));
+
+    let own = |w: &mut World, id: &str, account: &str, own_uploads: bool| {
+        w.push(&ComponentCmd::PipelineStart(Box::new(PipelineStartEntry {
+            inputs: BTreeMap::from([("in".to_owned(), vec![fid(7)])]),
+            caller: Caller::Account {
+                account: account.into(),
+            },
+            final_steps: Some(BTreeSet::from(["a".to_owned()])),
+            own_uploads,
+            ..start_entry(id, &["a"])
+        })))
+    };
+    assert_eq!(
+        why(&own(&mut w, "p6", "alice", false)),
+        INPUT_NOT_HELD,
+        "the earlier rule replays"
+    );
+    assert_eq!(
+        why(&own(&mut w, "p7", "bob", true)),
+        INPUT_NOT_HELD,
+        "not bob's upload"
+    );
+    let again = own(&mut w, "p8", "alice", true);
+    assert_eq!(
+        again.status,
+        Status::Ok,
+        "alice names her own upload: {again:?}"
     );
 }
 

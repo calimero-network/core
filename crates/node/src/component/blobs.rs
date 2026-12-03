@@ -191,10 +191,15 @@ impl FileSeal {
     /// an input of a new run: any file that may leave, or a held upload of its own. Another run's
     /// held output, and another caller's held upload, are never an input, so no pipeline passes
     /// them on as a final output.
+    ///
+    /// `own_outputs`: a file is named by its bytes, so a run's output can be a file the caller
+    /// uploaded (a step that writes its input back out); with it set, that upload stays the
+    /// caller's to name, as it has the bytes already. Without it (a `pipelineStart` logged
+    /// before `Feature::OwnUploadsAsInputs`) any run output is refused, as it was.
     #[must_use]
-    pub fn named_by(&self, uploaders: &[&str]) -> bool {
+    pub fn named_by(&self, uploaders: &[&str], own_outputs: bool) -> bool {
         self.leaves()
-            || (!self.output
+            || ((own_outputs || !self.output)
                 && self
                     .uploader
                     .as_deref()

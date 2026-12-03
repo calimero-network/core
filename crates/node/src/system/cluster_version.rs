@@ -389,6 +389,13 @@ pub enum Feature {
     /// the quiet, wake and alive notices are Raft messages an earlier release cannot decode,
     /// so a node sends them only from this version (`Node::reconcile`). No entry names it.
     QuietGroups,
+    /// `ownUploads` on a `pipelineStart`: a caller names a file it uploaded as an input even when
+    /// a run also made the same bytes as a held output (a file is named by its bytes). An earlier
+    /// release refuses such an input, so the app's leader sets the flag only from this version,
+    /// and apply judges an entry without it by the earlier rule
+    /// ([Compute actions](https://calimero-network.github.io/core/protocol/compute-actions/#events-receipts-and-exports)).
+    /// An app's entry, not a system one.
+    OwnUploadsAsInputs,
 }
 
 /// Every feature, oldest first.
@@ -476,6 +483,7 @@ pub const FEATURES: &[Feature] = &[
     Feature::MeteredRuns,
     Feature::IndexedSessions,
     Feature::QuietGroups,
+    Feature::OwnUploadsAsInputs,
 ];
 
 impl Feature {
@@ -566,14 +574,15 @@ impl Feature {
             Self::MeteredRuns => "meteredRuns",
             Self::IndexedSessions => "indexedSessions",
             Self::QuietGroups => "quietGroups",
+            Self::OwnUploadsAsInputs => "ownUploadsAsInputs",
         }
     }
 
     /// Whether a system entry carries it ([`SystemCmd::features`] names it). `HeldTeamGrants`,
     /// `InviteCreatorStanding`, `BackupKeyApprovers` and `StateCaps` are rules apply reads from
     /// the logged version, and `MeteredBlobs`, `XcallBudget`, `XcallKeepsQueue`,
-    /// `PipelinedCalls`, `PipelineAppCaller`, `FinalOutputsOnly`, `FileRetention`, `RunScopedFiles` and
-    /// `MeteredRuns` shape an app's entry (and `IndexedSessions` is a rule apply reads, `QuietGroups` a
+    /// `PipelinedCalls`, `PipelineAppCaller`, `FinalOutputsOnly`, `FileRetention`, `RunScopedFiles`,
+    /// `MeteredRuns` and `OwnUploadsAsInputs` shape an app's entry (and `IndexedSessions` is a rule apply reads, `QuietGroups` a
     /// Raft message a node sends by the logged version), which the node writes by the logged version:
     /// no system entry names them.
     #[must_use]
@@ -596,6 +605,7 @@ impl Feature {
                 | Self::MeteredRuns
                 | Self::IndexedSessions
                 | Self::QuietGroups
+                | Self::OwnUploadsAsInputs
         )
     }
 
@@ -685,7 +695,8 @@ impl Feature {
             | Self::IndexedSessions
             | Self::FileGrants
             | Self::PublicFiles
-            | Self::QuietGroups => "1.0.0-rc.41",
+            | Self::QuietGroups
+            | Self::OwnUploadsAsInputs => "1.0.0-rc.41",
         }
     }
 }
@@ -1923,7 +1934,8 @@ mod tests {
             | Feature::RunScopedFiles
             | Feature::MeteredRuns
             | Feature::IndexedSessions
-            | Feature::QuietGroups => unreachable!("no system entry names {feature:?}"),
+            | Feature::QuietGroups
+            | Feature::OwnUploadsAsInputs => unreachable!("no system entry names {feature:?}"),
             Feature::NamedPool => entry(json!({
                 "op": "acquireRun", "args": { "app": "app", "run": "r", "payer": "p", "fuel": 1,
                 "memory_mib": 1, "pool": "big" }

@@ -2051,6 +2051,7 @@ async fn a_pipeline_whose_definition_is_gone_fails() {
         final_steps: None,
         retention: None,
         run_scope: None,
+        own_uploads: false,
         ts_ms: 0,
     };
     let req = CallRequest::host(
@@ -2768,6 +2769,36 @@ async fn a_fan_out_reuses_its_cached_items() {
     assert_eq!(again["steps"]["each"]["cachedItems"], 2);
     assert_eq!(rig.rest_of(&again, "each"), rig.rest_of(&first, "each"));
     assert_eq!(rig.all_records().len(), 2, "no new run");
+}
+
+/// A step that writes its input back out makes the file its caller uploaded (a file is named by
+/// its bytes), held as the run's intermediate output: the uploader still starts a run over it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_run_restarts_over_an_upload_a_step_wrote_back_out() {
+    let rig = Rig::start(&[JOB_A]).await;
+    let file = rig.upload(b"written back out by check").await;
+    let docs = json!({ "docs": [file] });
+    let first = rig.start_run("resume", docs.clone(), json!({})).await;
+    let first = rig.ended(&first).await;
+    assert_eq!(first["state"], "succeeded", "{first}");
+    let raw: [u8; 32] = hex::decode(&file).unwrap().try_into().unwrap();
+    let seal = rig
+        .leader()
+        .hosted(&rig.app)
+        .unwrap()
+        .read_local(|m, _| m.file_record(&raw));
+    let (_, seal) = seal.expect("the upload is still a file");
+    assert!(
+        seal.output && seal.held,
+        "each's output is the upload itself, held: {seal:?}"
+    );
+    let again = rig
+        .alice
+        .start_pipeline_run(&rig.app, "resume", docs, json!({}))
+        .await
+        .unwrap_or_else(|e| panic!("the uploader starts a run over its own file: {e}"));
+    let again = rig.ended(again["run"].as_str().unwrap()).await;
+    assert_eq!(again["state"], "succeeded", "{again}");
 }
 
 /// A start naming a file the app forgot answers `410 INPUT_EXPIRED` and starts nothing.
