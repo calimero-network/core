@@ -288,16 +288,6 @@ pub(crate) fn clear_leftovers(data_dir: &FsPath) {
     let _gone = std::fs::remove_dir_all(data_dir.join(EXPORT_TMP_DIR));
 }
 
-/// How long the search for an export's files' segments may take.
-fn probe_deadline(node: &Node) -> Duration {
-    #[cfg(feature = "testing")]
-    if let Some(deadline) = crate::testing::export_probe_deadline_override(&node.config.data_dir) {
-        return deadline;
-    }
-    let _ = node;
-    PROBE_DEADLINE
-}
-
 /// The files of `files` whose segments are all stored here or fetched from a replica within [`PROBE_DEADLINE`], and the ids of the rest, which an export lists as missing.
 async fn reachable(
     node: &Node,
@@ -306,7 +296,7 @@ async fn reachable(
 ) -> (Vec<ExportRef>, Vec<String>) {
     let peers = node.other_replicas(app);
     let peers = &peers;
-    let deadline = tokio::time::Instant::now() + probe_deadline(node);
+    let deadline = tokio::time::Instant::now() + tuned!(node, EXPORT_PROBE, PROBE_DEADLINE);
     let mut found = vec![false; files.len()];
     {
         let lists: Vec<Vec<String>> = files.iter().map(|f| f.segments.clone()).collect();

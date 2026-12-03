@@ -283,26 +283,13 @@ pub(crate) fn segment_read_delay(public_url: &str) -> Option<Duration> {
         .map(|(_, d)| *d)
 }
 
-/// The time nodes give a whole-app export to find its files' segments, by data directory.
-static EXPORT_PROBE_DEADLINES: Mutex<Vec<(std::path::PathBuf, Duration)>> = Mutex::new(Vec::new());
+/// The time nodes give a whole-app export to find its files' segments.
+pub(crate) static EXPORT_PROBE: PerNode<Duration> = PerNode::new();
 
 /// Make the node whose data directory is `data_dir` stop looking for an export's files after
 /// `deadline`, so a test shows what a slow replica costs without waiting out the real one.
 pub fn export_probe_deadline(data_dir: &std::path::Path, deadline: Duration) {
-    if let Ok(mut t) = EXPORT_PROBE_DEADLINES.lock() {
-        t.retain(|(d, _)| d != data_dir);
-        t.push((data_dir.to_owned(), deadline));
-    }
-}
-
-/// The deadline [`export_probe_deadline`] set for the node whose data directory is `data_dir`.
-pub(crate) fn export_probe_deadline_override(data_dir: &std::path::Path) -> Option<Duration> {
-    EXPORT_PROBE_DEADLINES
-        .lock()
-        .ok()?
-        .iter()
-        .find(|(d, _)| d == data_dir)
-        .map(|(_, t)| *t)
+    EXPORT_PROBE.set(data_dir, deadline);
 }
 
 /// Backup directories whose file writes take long, each with its delay, and
