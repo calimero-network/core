@@ -142,18 +142,49 @@ pub struct OperatorSecretCleared {
     pub name: String,
 }
 
-/// What the operator signs to set secret `name`: its value's fingerprint, never the value,
-/// and its scope.
+/// The method and arguments the operator signs for a change of its secrets: the change
+/// (a value by its fingerprint, never the value) and the version it makes, so a signature
+/// another change outdated is stale. `None` for any other command.
 #[must_use]
-pub fn operator_secret_args(
-    name: &str,
-    fingerprint: &str,
-    packages: &BTreeSet<String>,
-    signers: &BTreeSet<String>,
-    hosts: &BTreeSet<String>,
-) -> Value {
-    json!({ "name": name, "fingerprint": fingerprint, "packages": packages,
-        "signers": signers, "hosts": hosts })
+pub fn operator_secret_statement(cmd: &SystemCmd) -> Option<(&'static str, Value)> {
+    Some(match cmd {
+        SystemCmd::SetOperatorSecret {
+            name,
+            value,
+            packages,
+            signers,
+            hosts,
+            version,
+            ..
+        } => (
+            "__set_operator_secret",
+            json!({ "name": name, "fingerprint": value.fingerprint(), "packages": packages,
+                "signers": signers, "hosts": hosts, "version": version }),
+        ),
+        SystemCmd::ClearOperatorSecret { name, version, .. } => (
+            "__clear_operator_secret",
+            json!({ "name": name, "version": version }),
+        ),
+        SystemCmd::GrantOperatorSecret {
+            name,
+            grantee,
+            version,
+            ..
+        } => (
+            "__grant_operator_secret",
+            json!({ "name": name, "grantee": grantee, "version": version }),
+        ),
+        SystemCmd::RevokeOperatorSecret {
+            name,
+            grantee,
+            version,
+            ..
+        } => (
+            "__revoke_operator_secret",
+            json!({ "name": name, "grantee": grantee, "version": version }),
+        ),
+        _ => return None,
+    })
 }
 
 /// An operator secret's name, value and scope as apply takes them, judged by the API first
@@ -179,9 +210,11 @@ pub fn check_operator_secret(
         (1..=MAX_OPERATOR_SECRET_SCOPE).contains(&list.len()) && list.iter().all(|i| ok(i))
     };
     let named = |i: &str| !i.is_empty() && i.len() <= calimero_bundle::MAX_USE_FIELD_BYTES;
-    let signer = |i: &str| named(i) && i.starts_with("did:key:z");
-    let host =
-        |i: &str| calimero_bundle::outbound_host(&format!("https://{i}/")).as_deref() == Some(i);
+    let signer = |i: &str| named(i) && calimero_bundle::is_signer_id_did_key(i);
+    let host = |i: &str| {
+        i.len() <= MAX_OPERATOR_SECRET_HOST_BYTES
+            && calimero_bundle::outbound_host(&format!("https://{i}/")).as_deref() == Some(i)
+    };
     if !sized(packages, &named) || !sized(signers, &signer) || !sized(hosts, &host) {
         return Err(bad_operator_scope());
     }
@@ -277,6 +310,11 @@ const NOT_AN_END_OF_THE_OFFER: Rejection = Rejection::new(
 const BAD_SECRET_NAME: Rejection = Rejection::new(
     RejectionKind::Rejected,
     "a secret's name is A-Z, 0-9 and _, starting with a letter",
+);
+/// A grant of an operator secret to an id this cluster never mints.
+pub const BAD_GRANTEE: Rejection = Rejection::new(
+    RejectionKind::Rejected,
+    "a grantee is `app:<id>` or `org:<id>`, an id as the cluster mints them",
 );
 /// An operator secret whose packages, signers or hosts are none, too many or malformed.
 fn bad_operator_scope() -> Rejection {
@@ -455,23 +493,17 @@ pub(super) fn authorize(proofs: &Proofs<'_>, cmd: &SystemCmd) -> Result<Option<S
             "__clear_secret",
             &|args| args["name"] == json!(name),
         ),
-        SystemCmd::SetOperatorSecret {
-            name,
-            value,
-            packages,
-            signers,
-            hosts,
-            proof,
-            ..
-        } => {
-            // Over the fingerprint of the value the entry carries: no node swaps in another.
-            let args = operator_secret_args(name, &value.fingerprint(), packages, signers, hosts);
-            operator_signed(proofs, proof, "__set_operator_secret", &|a| *a == args)
-        }
-        SystemCmd::ClearOperatorSecret { name, proof } => {
-            operator_signed(proofs, proof, "__clear_operator_secret", &|args| {
-                *args == json!({ "name": name })
-            })
+        cmd @ (SystemCmd::SetOperatorSecret { version, proof, .. }
+        | SystemCmd::ClearOperatorSecret { version, proof, .. }
+        | SystemCmd::GrantOperatorSecret { version, proof, .. }
+        | SystemCmd::RevokeOperatorSecret { version, proof, .. }) => {
+            // SAFETY: the arm matched one of the commands the statement names.
+            let (method, args) = operator_secret_statement(cmd).expect("an operator secret change");
+            let used = operator_signed(proofs, proof, method, &|a| *a == args)?;
+            if *version != *proofs.s.operator_secrets_version + 1 {
+                return Err(OPERATOR_SECRET_VERSION);
+            }
+            Ok(used)
         }
         _ => Ok(None),
     }
@@ -673,7 +705,14 @@ pub(super) fn apply(m: &mut SystemMachine, cmd: SystemCmd) -> Result<Value, Reje
                 .operator_secrets
                 .remove(&name)
                 .ok_or(NO_OPERATOR_SECRET)?;
+            *state.operator_secrets_version += 1;
             Ok(json!(OperatorSecretCleared { name }))
+        }
+        SystemCmd::GrantOperatorSecret { name, grantee, .. } => {
+            change_operator_grant(state, &name, grantee, true)
+        }
+        SystemCmd::RevokeOperatorSecret { name, grantee, .. } => {
+            change_operator_grant(state, &name, grantee, false)
         }
         // SAFETY: `SystemCmd::area` sends a command only to the module of
         // its area, and this match has an arm for each command of it.
@@ -1177,10 +1216,60 @@ fn set_operator_secret(
     };
     let out = json!(OperatorSecretView::of(&name, &secret));
     let _prev = state.operator_secrets.insert(name, secret);
+    *state.operator_secrets_version += 1;
+    Ok(out)
+}
+
+/// Grant the operator's secret `name` to `grantee`, within [`MAX_OPERATOR_SECRET_GRANTS`], or
+/// revoke its grant. A grant already as asked changes nothing, the version included.
+fn change_operator_grant(
+    state: &mut SystemState,
+    name: &str,
+    grantee: Grantee,
+    grant: bool,
+) -> Result<Value, Rejection> {
+    if !grantee.is_well_formed() {
+        return Err(BAD_GRANTEE);
+    }
+    state.operator_grant_room(name, &grantee, grant)?;
+    let secret = state
+        .operator_secrets
+        .get_mut(name)
+        .ok_or(NO_OPERATOR_SECRET)?;
+    let changed = if grant {
+        secret.grants.insert(grantee)
+    } else {
+        secret.grants.remove(&grantee)
+    };
+    let out = json!(OperatorSecretView::of(name, secret));
+    if changed {
+        *state.operator_secrets_version += 1;
+    }
     Ok(out)
 }
 
 impl SystemState {
+    /// Whether the operator may grant (`grant`) or revoke `grantee`'s grant of its secret
+    /// `name`: one it holds, a new grant within [`MAX_OPERATOR_SECRET_GRANTS`].
+    ///
+    /// # Errors
+    /// `404` for a secret it does not hold, `429 QUOTA_EXCEEDED` for a new grant past the bound.
+    pub fn operator_grant_room(
+        &self,
+        name: &str,
+        grantee: &Grantee,
+        grant: bool,
+    ) -> Result<(), Rejection> {
+        let secret = self.operator_secrets.get(name).ok_or(NO_OPERATOR_SECRET)?;
+        if grant
+            && !secret.grants.contains(grantee)
+            && secret.grants.len() >= MAX_OPERATOR_SECRET_GRANTS
+        {
+            return Err(Rejection::quota("operator secret grants"));
+        }
+        Ok(())
+    }
+
     /// Whether the operator may set secret `name`: one it holds, or a new one within
     /// [`MAX_OPERATOR_SECRETS`].
     ///

@@ -49,10 +49,10 @@ pub use approvals::{
     egress_args, ApprovedReleases, Deadlines, EgressSet, OutboundApproved, VersionDeadline,
 };
 pub use deployments::{
-    check_operator_secret, operator_secret_args, AppOffered, AppWithdrawn, ClusterOwnerNamed,
+    check_operator_secret, operator_secret_statement, AppOffered, AppWithdrawn, ClusterOwnerNamed,
     DeployerGranted, DeployerRevoked, DeploymentAccepted, DeploymentDeleted, DeploymentMade,
     DeploymentOffered, DeploymentSecretCleared, DeploymentSecretSet, DeploymentTransferCancelled,
-    GovernanceSet, OperatorSecretCleared, OperatorSecretView,
+    GovernanceSet, OperatorSecretCleared, OperatorSecretView, BAD_GRANTEE,
 };
 pub(crate) use orgs::tenant_marks_lag;
 pub use orgs::{
@@ -1248,6 +1248,10 @@ pub struct SystemState {
     /// Left out when empty, so state from before reads and writes as it did.
     #[serde(default, skip_serializing_if = "rows::skip::empty_map")]
     pub operator_secrets: TrackedMap<String, OperatorSecret>,
+    /// How many changes the operator's secrets took: each signed change names the next, so an
+    /// unused signature goes stale once another lands. Left out when 0.
+    #[serde(default, skip_serializing_if = "rows::skip::zero")]
+    pub operator_secrets_version: Tracked<u64>,
     /// Web origins packages' managers registered for their frontends
     /// (`AddPackageOrigin`), by origin: a passkey ceremony there opens a
     /// session bound to the package ([`crate::origins`]). Left out when
@@ -1523,7 +1527,8 @@ macro_rules! small_fields {
             cluster_version,
             cluster_owner,
             next_run_seq,
-            run_grants
+            run_grants,
+            operator_secrets_version
         )
     };
 }
@@ -2287,12 +2292,18 @@ pub const NO_DEPLOYMENT_SECRET: Rejection = Rejection::new(
     "this deployment holds no value of that secret",
 );
 
-/// How many secrets the cluster operator keeps ([`SystemState::operator_secrets`]): as many
-/// as one release declares.
-pub const MAX_OPERATOR_SECRETS: usize = calimero_bundle::MAX_SECRETS;
+pub const MAX_OPERATOR_SECRETS: usize = 16; // secrets the cluster operator keeps
+pub const MAX_OPERATOR_SECRET_SCOPE: usize = 16; // packages, signers or hosts one secret names
+pub const MAX_OPERATOR_SECRET_HOST_BYTES: usize = 253; // a DNS name's longest
+pub const MAX_OPERATOR_SECRET_GRANTS: usize = 4096; // instances and organizations one secret names
+pub const TYPED_ID_CHARS: usize = 22; // an app or organization id: 16 random bytes, base64url
 
-/// How many packages, signers or hosts one operator secret names, each list at least one.
-pub const MAX_OPERATOR_SECRET_SCOPE: usize = 16;
+/// Why a change of the operator's secrets is refused: its signature names another version
+/// than the next, so another change landed since it was signed.
+pub const OPERATOR_SECRET_VERSION: Rejection = Rejection::new(
+    RejectionKind::OperatorSecretVersion,
+    "the operator's secrets changed since this was signed: sign it again",
+);
 
 /// Why clearing an operator secret is refused: the cluster holds none of that name.
 pub const NO_OPERATOR_SECRET: Rejection = Rejection::new(
@@ -2424,6 +2435,20 @@ pub struct OperatorSecret {
 pub enum Grantee {
     App(AppId),
     Org(OrgId),
+}
+
+impl Grantee {
+    /// Whether it names an id shaped as this cluster mints them: [`TYPED_ID_CHARS`]
+    /// base64url characters, not starting with `-`.
+    #[must_use]
+    pub fn is_well_formed(&self) -> bool {
+        let (Self::App(id) | Self::Org(id)) = self;
+        id.len() == TYPED_ID_CHARS
+            && !id.starts_with('-')
+            && id
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+    }
 }
 
 impl From<Grantee> for String {
@@ -2833,7 +2858,7 @@ impl SystemState {
         self.set_app_file_bytes(app_id, 0);
         let _gone = self.apps.remove(app_id);
         self.forget_app_origins(app_id);
-        self.forget_operator_grants(app_id);
+        self.forget_operator_grants(&Grantee::App(app_id.to_owned()));
         // A grant from or to the app goes with it. The accounts and apps that name it are
         // found by reading, so only their rows are written.
         let granting: Vec<AccountId> = self
@@ -4654,20 +4679,23 @@ impl SystemState {
         })
     }
 
-    /// Drop instance `app`'s own grants of the operator's secrets: deleted, moved or handed
-    /// on, it is not the instance granted, and an id used again inherits nothing.
-    pub(crate) fn forget_operator_grants(&mut self, app: &str) {
-        let grantee = Grantee::App(app.to_owned());
+    /// Drop `grantee`'s grants of the operator's secrets: an instance deleted, moved or handed
+    /// on, or an organization deleted, is not the one granted, and an id used again inherits
+    /// nothing. A drop moves the version, so a grant signed before it is stale.
+    pub(crate) fn forget_operator_grants(&mut self, grantee: &Grantee) {
         let held: Vec<String> = self
             .operator_secrets
             .iter()
-            .filter(|(_, s)| s.grants.contains(&grantee))
+            .filter(|(_, s)| s.grants.contains(grantee))
             .map(|(name, _)| name.clone())
             .collect();
-        for name in held {
-            if let Some(s) = self.operator_secrets.get_mut(&name) {
-                let _gone = s.grants.remove(&grantee);
+        for name in &held {
+            if let Some(s) = self.operator_secrets.get_mut(name) {
+                let _gone = s.grants.remove(grantee);
             }
+        }
+        if !held.is_empty() {
+            *self.operator_secrets_version += 1;
         }
     }
 
@@ -6302,7 +6330,10 @@ impl SystemCmd {
             | Self::CancelDeploymentTransfer { .. } => Area::Deployments,
             Self::SetDeploymentSecret { .. } => Area::Deployments,
             Self::ClearDeploymentSecret { .. } => Area::Deployments,
-            Self::SetOperatorSecret { .. } | Self::ClearOperatorSecret { .. } => Area::Deployments,
+            Self::SetOperatorSecret { .. }
+            | Self::ClearOperatorSecret { .. }
+            | Self::GrantOperatorSecret { .. }
+            | Self::RevokeOperatorSecret { .. } => Area::Deployments,
             Self::SetOutboundApproval { .. } => Area::Approvals,
             Self::SetEgress { .. } => Area::Approvals,
             Self::DeleteOrg { .. } => Area::Orgs,
@@ -8313,9 +8344,8 @@ pub enum SystemCmd {
         standings: Vec<crate::types::Org>,
     },
     /// The operator sets its value of secret `name`, scoped to `packages`, `signers` and
-    /// `hosts` (`cluster / __set_operator_secret /` [`operator_secret_args`]: the value's
-    /// fingerprint, never the value). A name it holds keeps its grants. `value` never shows
-    /// in `Debug`.
+    /// `hosts`, signed over [`operator_secret_statement`] (the value's fingerprint, never the
+    /// value). A name it holds keeps its grants. `value` never shows in `Debug`.
     SetOperatorSecret {
         name: String,
         value: crate::component::SecretValue,
@@ -8323,13 +8353,34 @@ pub enum SystemCmd {
         signers: BTreeSet<String>,
         hosts: BTreeSet<String>,
         at: u64,
+        /// [`SystemState::operator_secrets_version`] once it applies.
+        version: u64,
         /// The operator's signature over it ([`crate::proof`]).
         #[serde(default)]
         proof: Value,
     },
-    /// The operator removes its secret `name` (`cluster / __clear_operator_secret / { name }`).
+    /// The operator removes its secret `name`, signed over [`operator_secret_statement`].
     ClearOperatorSecret {
         name: String,
+        version: u64,
+        #[serde(default)]
+        proof: Value,
+    },
+    /// The operator grants its secret `name` to `grantee`, signed over
+    /// [`operator_secret_statement`]; a grant it holds changes nothing.
+    GrantOperatorSecret {
+        name: String,
+        grantee: Grantee,
+        version: u64,
+        #[serde(default)]
+        proof: Value,
+    },
+    /// The operator revokes `grantee`'s grant of its secret `name`, signed over
+    /// [`operator_secret_statement`]; a grant it does not hold changes nothing.
+    RevokeOperatorSecret {
+        name: String,
+        grantee: Grantee,
+        version: u64,
         #[serde(default)]
         proof: Value,
     },

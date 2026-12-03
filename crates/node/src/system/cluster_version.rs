@@ -399,7 +399,8 @@ pub enum Feature {
     /// An earlier release ignores the field and would run the jobs unbudgeted. An app's entry, not
     /// a system one: the leader writes it from the logged version.
     PipelineUsageBudget,
-    /// `SetOperatorSecret` and `ClearOperatorSecret`, the cluster operator's secrets kept in
+    /// `SetOperatorSecret`, `ClearOperatorSecret`, `GrantOperatorSecret` and
+    /// `RevokeOperatorSecret`, the cluster operator's secrets kept in
     /// the system state (`SystemState::operator_secrets`): an earlier release cannot decode
     /// them, so an instance led from it would send no cluster value where another leader does.
     OperatorSecrets,
@@ -1159,9 +1160,10 @@ impl SystemCmd {
             Self::SetDeploymentSecret { .. } | Self::ClearDeploymentSecret { .. } => {
                 vec![Feature::DeploymentSecrets]
             }
-            Self::SetOperatorSecret { .. } | Self::ClearOperatorSecret { .. } => {
-                vec![Feature::OperatorSecrets]
-            }
+            Self::SetOperatorSecret { .. }
+            | Self::ClearOperatorSecret { .. }
+            | Self::GrantOperatorSecret { .. }
+            | Self::RevokeOperatorSecret { .. } => vec![Feature::OperatorSecrets],
             Self::SetPools { .. } => vec![Feature::ComputePools],
             Self::CreateDeployment {
                 deployment_needs_recovery: true,
@@ -1942,7 +1944,7 @@ mod tests {
             })),
             Feature::OperatorSecrets => entry(json!({ "op": "setOperatorSecret", "args": {
                 "name": "API_KEY", "value": "v", "packages": ["p"], "signers": ["did:key:z"],
-                "hosts": ["api.example.com"], "at": 1 } })),
+                "hosts": ["api.example.com"], "at": 1, "version": 1 } })),
             Feature::HeldTeamGrants
             | Feature::InviteCreatorStanding
             | Feature::BackupKeyApprovers
