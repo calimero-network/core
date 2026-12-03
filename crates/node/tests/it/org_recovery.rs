@@ -339,7 +339,11 @@ async fn a_hybrid_recovery_key_takes_only_hybrid_signatures() {
     // Rotated to the same seed's hybrid key, by the owner with a passkey.
     let _ = alice
         .orgs()
-        .recovery_set(&org, Some(Some(&recovery_hybrid_public(&seed))), Some(&mut apk))
+        .recovery_set(
+            &org,
+            Some(Some(&recovery_hybrid_public(&seed))),
+            Some(&mut apk),
+        )
         .await
         .unwrap();
     let o = alice
@@ -348,7 +352,10 @@ async fn a_hybrid_recovery_key_takes_only_hybrid_signatures() {
         .await
         .map(wire)
         .unwrap();
-    assert_eq!(o["recovery"]["publicKey"], json!(recovery_hybrid_public(&seed)));
+    assert_eq!(
+        o["recovery"]["publicKey"],
+        json!(recovery_hybrid_public(&seed))
+    );
 
     let e = bob
         .orgs()
@@ -357,7 +364,8 @@ async fn a_hybrid_recovery_key_takes_only_hybrid_signatures() {
         .unwrap_err();
     assert_eq!(code(&e), Some("WRONG_RECOVERY_KEY"), "a v1 signature: {e}");
     // A hybrid signature by another seed whose Ed25519 half is this seed's.
-    let mine = calimero_identity::from_b64url(&sign_recovery_v2(&seed, &org, &bob_id, "n-2")).unwrap();
+    let mine =
+        calimero_identity::from_b64url(&sign_recovery_v2(&seed, &org, &bob_id, "n-2")).unwrap();
     let theirs =
         calimero_identity::from_b64url(&sign_recovery_v2(&[8; 32], &org, &bob_id, "n-2")).unwrap();
     let mixed = calimero_identity::b64url(&[&mine[..64], &theirs[64..]].concat());
@@ -366,7 +374,11 @@ async fn a_hybrid_recovery_key_takes_only_hybrid_signatures() {
         .recovery_start(&org, "n-2", &mixed)
         .await
         .unwrap_err();
-    assert_eq!(code(&e), Some("WRONG_RECOVERY_KEY"), "a mixed signature: {e}");
+    assert_eq!(
+        code(&e),
+        Some("WRONG_RECOVERY_KEY"),
+        "a mixed signature: {e}"
+    );
 
     let started = bob.start_recovery(&org, &bob_id, &seed).await.unwrap();
     assert!(started["readyAt"].as_u64().is_some(), "{started}");
