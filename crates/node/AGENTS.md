@@ -32,11 +32,11 @@ that implements it. A module's own detail is in its `//!` doc. Read
   "The system group's tables"): `calimero-collections`' tables, maps, sets and cells over the
   group's rows (`rows::Store`, the collections' `Store`), the layout an app's state has.
   `SystemState` is a disk machine's state like `AppMachine`'s: the collections that grow with
-  people (`accounts`, `activity`, `credentials`, `refresh`, `rotated_refresh`, `used_proofs`) are
+  people (`accounts`, `activity`, `credentials`, `refresh`, `rotated_refresh`, `used_proofs`, `revoked_at`) are
   `Rows`, a
   `Table` each with the indexes its `rows::Collection` declares (`refresh` by account and by
   session, `rotated_refresh` by session in exchange order and by expiry, `credentials` by
-  account, `used_proofs` by expiry), read from the store (`get`
+  account, `used_proofs` by expiry, `revoked_at` by when), read from the store (`get`
   answers an owned value; `get_mut` and `entry` answer a guard that writes back as it drops;
   `iter`/`keys`/`values` scan; `find` reads an index range); the fields that grow with
   organizations, apps, invites and bundles are `TrackedMap`/`TrackedSet`, held decoded (read

@@ -928,8 +928,7 @@ pub fn fold_sessions(root: &mut SystemState, group: &SystemState) {
     *root.rotated_seq = (*root.rotated_seq).max(*group.rotated_seq);
     root.revoked_sessions
         .extend(group.revoked_sessions.iter().cloned());
-    root.revoked_at
-        .extend(group.revoked_at.iter().map(|(s, t)| (s.clone(), *t)));
+    root.revoked_at.extend(group.revoked_at.iter());
     root.used_proofs.extend(group.used_proofs.iter());
 }
 
@@ -1133,10 +1132,10 @@ pub struct SystemState {
     /// so state from before reads and writes as it did.
     #[serde(default, skip_serializing_if = "rows::skip::empty_map")]
     pub held_deleted_orgs: TrackedMap<OrgId, HeldDeletedOrg>,
-    /// When each session in `revoked_sessions` was revoked (Unix seconds), so
-    /// it can be forgotten once no token of it can still be valid.
+    /// When each session in `revoked_sessions` was revoked (Unix seconds), indexed by that
+    /// time, so a prune forgets the ones no token can still outlive by reading only them.
     #[serde(default)]
-    pub revoked_at: TrackedMap<String, u64>,
+    pub revoked_at: Rows<RevokedAtRows>,
     /// Refresh tokens already exchanged (hash -> whose session, until when), indexed by
     /// session (in the order they were exchanged) and by expiry: a second use is a stolen
     /// token, and revokes the session. From `IndexedSessions` on, each holds only what that
@@ -1354,6 +1353,19 @@ impl rows::Collection for RotatedRows {
     }
 }
 
+/// [`SystemState::revoked_at`]'s table: a revoked session -> when it was revoked (Unix seconds),
+/// indexed by that time, so the revocations old enough to forget are a range of the index.
+pub struct RevokedAtRows;
+impl rows::Collection for RevokedAtRows {
+    const NAME: &'static str = "revokedAt";
+    type Key = String;
+    type Value = u64;
+    const INDEXES: &'static [calimero_collections::table::FieldSet] = &[("at", &["at"])];
+    fn field(value: &u64, _field: &str) -> KeyPart {
+        KeyPart::Int((*value).into())
+    }
+}
+
 /// [`SystemState::used_proofs`]'s table: a proof spent -> when it is forgotten (Unix seconds;
 /// `None`: kept for good), indexed by that time, so the expired ones are a range of the index.
 pub struct UsedProofRows;
@@ -1522,7 +1534,6 @@ macro_rules! map_fields {
             publishers,
             unbound_publishers,
             held_deleted_orgs,
-            revoked_at,
             deployers,
             deployments,
             deployment_secrets,
@@ -1554,7 +1565,8 @@ macro_rules! table_fields {
             credentials,
             refresh,
             rotated_refresh,
-            used_proofs
+            used_proofs,
+            revoked_at
         )
     };
 }
@@ -5623,15 +5635,19 @@ impl SystemState {
     /// Forget revocations no token can outlive, and exchanged refresh tokens
     /// past their expiry.
     fn prune_sessions(&mut self, now: u64) {
-        let old: Vec<String> = self
-            .revoked_at
-            .iter()
-            .filter(|(_, at)| **at + REVOKED_SESSION_KEEP_SECS <= now)
-            .map(|(s, _)| s.clone())
-            .collect();
-        for s in old {
-            let _gone = self.revoked_at.remove(&s);
-            let _gone = self.revoked_sessions.remove(&s);
+        // Revoked at or before `now - REVOKED_SESSION_KEEP_SECS`: a range of the time index, so
+        // a prune reads only the revocations it forgets.
+        if let Some(through) = now.checked_sub(REVOKED_SESSION_KEEP_SECS) {
+            let old = self.revoked_at.find(
+                "at",
+                &[],
+                None,
+                Some(vec![KeyPart::Int(i128::from(through) + 1)]),
+            );
+            for (s, _) in old {
+                let _gone = self.revoked_at.remove(&s);
+                let _gone = self.revoked_sessions.remove(&s);
+            }
         }
         self.forget_expired_rotated(now);
         if *self.expires_proofs {

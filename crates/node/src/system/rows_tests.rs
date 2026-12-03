@@ -416,6 +416,33 @@ fn revoking_an_accounts_sessions_reads_only_its_sessions() {
         .is_empty());
 }
 
+/// A prune forgets the revocations no token can outlive by reading the time index's range of
+/// them, not every revocation the group holds.
+#[test]
+fn a_prune_reads_only_the_revocations_it_forgets() {
+    let (_dir, _engine, group, mut state) = attached();
+    for i in 0..2000u64 {
+        let session = format!("s{i:05}");
+        let _new = state.revoked_sessions.insert(session.clone());
+        let _new = state.revoked_at.insert(session, 10_000 + i);
+    }
+    commit(&group, &mut state);
+    let store = state.store().unwrap().clone();
+    let before = store.reads();
+    // Revoked at 10,000 through 10,004: the five old enough to forget.
+    state.prune_sessions(10_004 + super::REVOKED_SESSION_KEEP_SECS);
+    let read = store.reads() - before;
+    assert!(
+        read < 100,
+        "{read} rows read to forget 5 revocations of 2000"
+    );
+    commit(&group, &mut state);
+    let back = reopened(&group);
+    assert_eq!(back.revoked_at.len(), 1995);
+    assert!(back.revoked_at.get("s00004").is_none() && back.revoked_at.get("s00005").is_some());
+    assert!(!back.revoked_sessions.contains("s00000") && back.revoked_sessions.contains("s00005"));
+}
+
 /// A row the machine cannot decode reads as absent and is kept as a fault, which fails the
 /// entry applying ([`calimero_log::StateTx::fail`]) rather than letting it apply
 /// differently from the other replicas.
