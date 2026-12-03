@@ -7,7 +7,7 @@
 //! [`Store`] is the collections' store over the group's rows: an entry's writes stay in its
 //! `pending` rows until the batch they are in commits ([`calimero_log::Machine::committed`]),
 //! so a later read in the same entry or batch sees them; each entry hands its writes to the
-//! batch ([`Store::flush`]) as it ends. A store with no group (`Store::default()`: tests, a
+//! batch (`Store::flush`) as it ends. A store with no group (`Store::default()`: tests, a
 //! backup read whole, a copy) keeps every row in `pending`: the same code, over no rows.
 //!
 //! Three shapes sit on it:

@@ -1,5 +1,5 @@
 //! What a container holds in each slot (an [`UnorderedMap`](super::UnorderedMap) under a key,
-//! a [`Vector`](super::Vector) at a position, a [`PerUser`](super::PerUser) per account): a
+//! a [`Vector`](super::Vector) at a position, a `PerUser` (in `calimero-sdk`) per account): a
 //! plain value, stored as one CBOR entry, or a whole collection with its own keys.
 //!
 //! A collection in a slot lives at the container's path, then `"c"` and the slot's key as
@@ -154,7 +154,7 @@ pub trait VecElement<S: Store>: Sized {
         Self: 'a;
 }
 
-/// A type a [`PerUser`] can hold per account: any serde value, or any collection.
+/// A type a `PerUser` (in `calimero-sdk`) can hold per account: any serde value, or any collection.
 ///
 /// `get`, `get_for`, `contains_for`, `remove` and `iter` work for both and answer per kind;
 /// `set`, `page` and `iter_with` are for plain values.

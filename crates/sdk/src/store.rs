@@ -1,5 +1,6 @@
-//! The ordered key-value store the SDK runs on: [`HostStore`] in the guest, [`MemStore`] in
-//! tests. The trait, the in-memory store and the limits are `calimero-collections`'.
+//! The ordered key-value store the SDK runs on ([`DefaultStore`]): `HostStore` in the guest
+//! (wasm32 only), [`MemStore`] in tests. The trait, the in-memory store and the limits are
+//! `calimero-collections`'.
 
 #[cfg(target_arch = "wasm32")]
 #[cfg_attr(calimero_compute, path = "store/host_denied.rs")]

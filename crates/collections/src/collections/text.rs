@@ -39,7 +39,7 @@ const NEXT: &str = "i";
 /// What the host charges for the value `Store::add` leaves at most: a CBOR integer.
 const ADD_VALUE_BYTES: usize = 9;
 
-/// An edit, applied to a [`Doc`].
+/// An edit, applied to a `Doc`.
 pub enum Edit<'e> {
     InsertAfter(Option<u64>, &'e str),
     Insert(u64, &'e str),
