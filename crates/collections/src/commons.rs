@@ -1,7 +1,11 @@
 //! Helpers tables and collections share: checked keys, paged reads, counts and clears.
+//!
+//! `#[doc(hidden)]` at the crate root: `calimero-sdk`'s own collections (`List`, `PerUser`)
+//! use these too, so a change here is a change to them.
 
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use base64::Engine;
+use serde::de::DeserializeOwned;
 
 use crate::encoding::key::{self, KeyPart};
 use crate::encoding::value;
@@ -89,6 +93,76 @@ pub fn bounds(prefix: &[u8]) -> (Vec<u8>, Vec<u8>) {
     (prefix.to_vec(), [prefix, &[0xFF]].concat())
 }
 
+/// The value stored at `key`, decoded; `None` when there is none.
+pub fn read_value<S: Store, T: DeserializeOwned>(
+    store: &S,
+    key: &[u8],
+) -> Result<Option<T>, StorageError> {
+    store
+        .get(key)
+        .map(|bytes| value::from_slice(&bytes))
+        .transpose()
+}
+
+/// Move the count at `key` by `delta` with one `Store::add`; nothing, not even a write, when
+/// `delta` is 0.
+pub fn add_count<S: Store>(store: &mut S, key: &[u8], delta: i64) -> Result<(), StorageError> {
+    if delta != 0 {
+        store.add(key, delta)?;
+    }
+    Ok(())
+}
+
+/// A number of stored entries as a negative count change: a run removes far fewer than
+/// `i64::MAX`.
+pub fn removed_delta(n: u64) -> i64 {
+    -i64::try_from(n).unwrap_or(i64::MAX)
+}
+
+/// Every entry a cursor reads, pulled [`MAX_RANGE_BATCH`] at a time as the loop reaches it:
+/// one host call per batch, none ahead of the loop, and none once it stops.
+///
+/// It holds the cursor, not the store, so the loop may write to the store as it goes; the
+/// cursor still reads the state as of its first batch.
+pub struct Entries<C> {
+    cursor: C,
+    batch: std::vec::IntoIter<Entry>,
+    done: bool,
+}
+
+impl<C: RangeCursor> Iterator for Entries<C> {
+    type Item = Entry;
+
+    fn next(&mut self) -> Option<Entry> {
+        loop {
+            if let Some(entry) = self.batch.next() {
+                return Some(entry);
+            }
+            if self.done {
+                return None;
+            }
+            let batch = self.cursor.next(MAX_RANGE_BATCH);
+            self.done = batch.is_empty();
+            self.batch = batch.into_iter();
+        }
+    }
+}
+
+/// Every entry `cursor` reads; see [`Entries`].
+pub fn entries<C: RangeCursor>(cursor: C) -> Entries<C> {
+    Entries {
+        cursor,
+        batch: Vec::new().into_iter(),
+        done: false,
+    }
+}
+
+/// Every entry under the encoded `base`, in key order, through one cursor.
+pub fn scan<S: Store>(store: &S, base: &[u8]) -> Entries<S::Range> {
+    let (start, end) = bounds(base);
+    entries(store.range(&start, &end, false))
+}
+
 /// The non-negative count at `key` (absent is 0), as `Store::add` keeps it; `name` names it
 /// in the error.
 pub fn read_count<S: Store>(store: &S, key: &[u8], name: &str) -> Result<u64, StorageError> {
@@ -102,19 +176,10 @@ pub fn read_count<S: Store>(store: &S, key: &[u8], name: &str) -> Result<u64, St
 /// Delete every key under `prefix`, a batch of at most [`MAX_RANGE_BATCH`] at a time, and
 /// return how many there were.
 pub fn clear_prefix<S: Store>(store: &mut S, prefix: &[u8]) -> Result<u64, StorageError> {
-    let (start, end) = bounds(prefix);
-    let mut removed = 0;
-    loop {
-        // A fresh cursor per batch: the previous batch is gone, so this one starts after it.
-        let batch = store.range(&start, &end, false).next(MAX_RANGE_BATCH);
-        if batch.is_empty() {
-            return Ok(removed);
-        }
-        for (k, _) in batch {
-            store.delete(&k)?;
-            removed += 1;
-        }
-    }
+    // With no cap, `delete_some` stops only on an empty batch, so the extra read it makes
+    // after reaching a cap never happens.
+    let (removed, _done) = delete_some(store, prefix, u64::MAX)?;
+    Ok(removed)
 }
 
 /// Delete at most `max` keys under `prefix`, in key order, a batch at a time; returns how
