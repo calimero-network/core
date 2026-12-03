@@ -103,6 +103,19 @@ fn sha256_hex(bytes: &[u8]) -> String {
     hex::encode(sha2::Sha256::digest(bytes))
 }
 
+/// A second app of the world's package, its switch at the default (off).
+async fn another_app(w: &World) -> String {
+    s(&w.alice
+        .apps()
+        .create(typed(json!({
+            "name": "files2", "org": w.org, "package": PACKAGE, "version": "1.0.0",
+            "grants": [{ "kind": "anyone" }]
+        })))
+        .await
+        .map(wire)
+        .unwrap()["appId"])
+}
+
 /// A value and a stream reach a plain HTTP client with no credentials on every node, with the
 /// route's headers and a stream's stored content type; a stream is logged as `public`, a value
 /// is not; `HEAD` sends no body and is not logged, and a view reads bytes as any view does.
@@ -346,10 +359,13 @@ async fn turning_egress_off_cuts_a_public_stream_in_progress() {
     assert_eq!(rows.len(), 1, "the cut stream was logged once: {rows:?}");
 }
 
-/// The answer is never a guess: with no majority to say whether egress is on, `503`.
+/// The answer is never a guess: with no majority to say whether egress is on, `503`; for an app
+/// whose switch is off, this node says so itself and the answer stays the plain `404`.
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
 async fn without_a_majority_to_read_the_switch_the_answer_is_unavailable() {
     let mut w = open_with(true, |cfg| cfg.read_wait = SHORT_READ_WAIT).await;
+    let off = another_app(&w).await;
+    let missing = missing_app(&w).await;
     set(&mut w, true).await;
     let echo = args(&json!({ "text": "x" }));
     assert_eq!(get(&w, 0, "publicEcho", &echo).await.status, 200);
@@ -366,6 +382,9 @@ async fn without_a_majority_to_read_the_switch_the_answer_is_unavailable() {
     }
     assert_eq!(got.status, 503, "{:?}", String::from_utf8_lossy(&got.body));
     guarded(&got, "no-store");
+    let u = url(&w, 0, &off, "publicEcho", &echo);
+    let switched_off = send(&reqwest::Client::new(), Method::GET, u).await;
+    identical(&switched_off, &missing, "switch off, no leader");
     let unmarked = get(&w, 0, "readFile", &echo).await;
     assert_eq!(
         unmarked.status, 404,
@@ -420,16 +439,7 @@ async fn the_query_is_bounded_json_and_min_index_is_honoured() {
 async fn reads_past_the_per_app_and_per_node_caps_are_refused() {
     let mut w = open(true).await;
     set(&mut w, true).await;
-    let second = s(&w
-        .alice
-        .apps()
-        .create(typed(json!({
-            "name": "files2", "org": w.org, "package": PACKAGE, "version": "1.0.0",
-            "grants": [{ "kind": "anyone" }]
-        })))
-        .await
-        .map(wire)
-        .unwrap()["appId"]);
+    let second = another_app(&w).await;
     let _ = w
         .alice
         .transport()
@@ -640,42 +650,6 @@ async fn a_switched_off_app_never_answers_too_many_reads() {
     for _ in 0..APP_RATE - 20 {
         assert_eq!(get(&w, 0, "publicEcho", &echo).await.status, 200);
     }
-}
-
-/// With the switch off and no majority to read it from, the answer is still the plain `404`:
-/// a `503` would tell the same.
-#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
-async fn a_switched_off_app_is_not_found_even_without_a_leader() {
-    let mut w = open(true).await;
-    let missing = missing_app(&w).await;
-    set(&mut w, true).await;
-    set(&mut w, false).await;
-    w.c.stop(1).await;
-    w.c.stop(2).await;
-    let echo = args(&json!({ "text": "x" }));
-    // Once the leader's read lease runs out, a read through it fails.
-    for _ in 0..80 {
-        let seen = w
-            .alice
-            .apps()
-            .view(
-                &w.app,
-                "publicEcho",
-                Some(json!({ "text": "x" })),
-                None,
-                None,
-            )
-            .await;
-        if seen.is_err() {
-            break;
-        }
-        tokio::time::sleep(std::time::Duration::from_millis(500)).await;
-    }
-    identical(
-        &get(&w, 0, "publicEcho", &echo).await,
-        &missing,
-        "switch off, no leader",
-    );
 }
 
 /// Requests that fail the checks cost no read token, however many are sent.

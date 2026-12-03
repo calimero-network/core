@@ -9,6 +9,7 @@ use std::time::Duration;
 use calimero_client::types::ViewsRequestConsistency;
 use calimero_client::{Client, Passkey, Request};
 use calimero_identity::testing::SoftAuthenticator;
+use calimero_node::Config;
 use reqwest::Method;
 use serde_json::{json, Value};
 
