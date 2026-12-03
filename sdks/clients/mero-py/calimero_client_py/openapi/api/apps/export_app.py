@@ -44,6 +44,11 @@ def _parse_response(
 
         return response_200
 
+    if response.status_code == 400:
+        response_400 = Error.from_dict(response.json())
+
+        return response_400
+
     if response.status_code == 401:
         response_401 = Error.from_dict(response.json())
 
@@ -126,7 +131,9 @@ def sync_detailed(
     `503`; so does one that cannot show the caller still manages the app, and a stream already going
     stops when they no longer do.
 
-    **Who:** an account holder (a passkey session not bound to an app's frontend).
+    **Who:** an account holder (a passkey session not bound to an app's frontend). **Step-up:** answers
+    `412 CONFIRM_REQUIRED` first; send the same request again with `confirm`, a passkey assertion over
+    `details.challenge`.
 
     Args:
         app (str):
@@ -177,7 +184,9 @@ def sync(
     `503`; so does one that cannot show the caller still manages the app, and a stream already going
     stops when they no longer do.
 
-    **Who:** an account holder (a passkey session not bound to an app's frontend).
+    **Who:** an account holder (a passkey session not bound to an app's frontend). **Step-up:** answers
+    `412 CONFIRM_REQUIRED` first; send the same request again with `confirm`, a passkey assertion over
+    `details.challenge`.
 
     Args:
         app (str):
@@ -223,7 +232,9 @@ async def asyncio_detailed(
     `503`; so does one that cannot show the caller still manages the app, and a stream already going
     stops when they no longer do.
 
-    **Who:** an account holder (a passkey session not bound to an app's frontend).
+    **Who:** an account holder (a passkey session not bound to an app's frontend). **Step-up:** answers
+    `412 CONFIRM_REQUIRED` first; send the same request again with `confirm`, a passkey assertion over
+    `details.challenge`.
 
     Args:
         app (str):
@@ -272,7 +283,9 @@ async def asyncio(
     `503`; so does one that cannot show the caller still manages the app, and a stream already going
     stops when they no longer do.
 
-    **Who:** an account holder (a passkey session not bound to an app's frontend).
+    **Who:** an account holder (a passkey session not bound to an app's frontend). **Step-up:** answers
+    `412 CONFIRM_REQUIRED` first; send the same request again with `confirm`, a passkey assertion over
+    `details.challenge`.
 
     Args:
         app (str):
