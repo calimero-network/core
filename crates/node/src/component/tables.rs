@@ -4,7 +4,7 @@
 //!
 //! Spec: [An app group's tables](https://calimero-network.github.io/core/protocol/storage/#an-app-groups-tables)
 //!
-//! Every row is a hidden row under [`rows::TABLES`] whose hidden key is the collections' tuple
+//! Every row is a hidden row under `app::rows::TABLES` whose hidden key is the collections' tuple
 //! key (`(table, "r", key..)`, `(table, "i", index, fields.., key..)`, `(table, "n")`), so the
 //! disk shows no id and no order. The store keeps the keys in memory to read a range in order
 //! ([`Store::hidden`]); an entry's writes stay in its pending rows until its batch commits, as the
