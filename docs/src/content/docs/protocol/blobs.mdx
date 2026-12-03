@@ -388,7 +388,7 @@ The consent page lists a release's public views (`publicViews` on its capability
   Otherwise the answer is `404`, the same one a method that is not a public view gets, so it never says whether the method exists.
   Anything short of an app that declares `bytes.egress`, a method its release marks and the switch on is that same `404` (same body, same headers), before `args` is read and before a read token is taken.
   The switch is first read from the node's own copy of the app, so a switch that is off never costs a leader read; a copy that lags the owner's change answers by its own state for a short window.
-  A node that holds no copy asks a replica instead, at most 6,000 such reads a minute, and answers the `404` when it cannot tell, so a switched-on app is `404` there while its replicas are unreachable.
+  A node that holds no copy asks a replica instead, at most 6,000 such reads a minute per app, and answers the `404` when it cannot tell, so a switched-on app is `404` there while its replicas are unreachable.
   A node-reserved name (`__secrets`, `__run`) is never a public view, and a release that declares one is refused at upload.
   When the node's own copy says the switch is on and the app's leader cannot confirm it, the answer is `503`, never a guess.
 - **The caller.** The view runs as the anonymous `public` caller of the WIT, with no account and no sealed channel.
