@@ -394,7 +394,7 @@ async fn a_pipeline_key_exports_only_its_pipelines_files_and_never_the_whole_app
     let theirs = theirs["id"].as_str().unwrap().to_owned();
     let mine = key.upload_bytes(&rig.app, b"mine".to_vec()).await.unwrap();
     let mine = mine["id"].as_str().unwrap().to_owned();
-    let body = json!({ "inputs": { "docs": [mine] }, "maxCost": AMPLE_COST.to_string() });
+    let body = json!({ "inputs": { "docs": [mine] }, "maxUsage": ample_usage() });
     let run = key
         .start_pipeline_run_with(&rig.app, "chain", body)
         .await
