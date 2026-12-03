@@ -163,9 +163,12 @@ by a release that one references in its `uses` (for the apps an instance creates
 with it). The value is kept in the system group's state and read by the outbound
 gate on the node that runs the request.
 
-A request gets the instance's own value, else its deployment's, else the cluster
-operator's value granted to it, else a node's operator value, each only for a name
-the release binds and only where it binds it.
+A request gets the instance's own value, else its deployment's, else a node's
+operator value, each only for a name the release binds and only where it binds it.
+A secret of the cluster operator's whose scope covers the release takes the place
+of the first two: granted to the instance, its value goes; else neither the own
+nor the deployment's value does
+([The cluster operator's secrets](/protocol/secrets/#the-cluster-operators-secrets)).
 The deployment's applies only to a release of a package the deployment offers.
 An instance's `GET /apps/{app}/secrets` then says `source: deployment`, nothing
 more of it. See [Deployments](/protocol/governance/#deployments).
