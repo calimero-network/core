@@ -98,6 +98,10 @@ pub struct Release {
     /// instance's files be readable by anyone, which a person then approves.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub grants_public: bool,
+    /// Its manifest declares `bytes.egress`: its views may stream bytes to callers outside the
+    /// owner and the organization's members, once the owner turns that on.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub bytes_egress: bool,
 }
 
 impl Release {
@@ -138,6 +142,7 @@ impl Release {
                 .is_some_and(|f| f.declares(crate::FileGrants::Export)),
             grants_public: (manifest.files.as_ref())
                 .is_some_and(|f| f.declares(crate::FileGrants::Public)),
+            bytes_egress: manifest.bytes.is_some_and(|b| b.egress),
         }
     }
 
@@ -337,6 +342,14 @@ pub enum Reason {
         member: Option<String>,
         package: String,
     },
+    /// It moves into a release declaring `bytes.egress` from one that does not: its views may
+    /// then stream bytes to callers outside the owner and the organization's members, once the
+    /// owner turns it on.
+    #[serde(rename_all = "camelCase")]
+    BytesEgress {
+        member: Option<String>,
+        package: String,
+    },
     /// Not classified: `package`@`version`, which the app (or the member) runs or moves to,
     /// is no longer installed, so what it declared cannot be read. Taken as red. The node
     /// says it (a release uninstalled while another ships its WASM); [`classify`] never
@@ -407,6 +420,12 @@ pub fn classify(before: &Unit, after: &Unit) -> Classification {
         }
         if to.grants_public && !was.get(path).is_some_and(|f| f.grants_public) {
             reasons.push(Reason::GrantsPublicFiles {
+                member: member(path),
+                package: to.package.clone(),
+            });
+        }
+        if to.bytes_egress && !was.get(path).is_some_and(|f| f.bytes_egress) {
+            reasons.push(Reason::BytesEgress {
                 member: member(path),
                 package: to.package.clone(),
             });
@@ -641,6 +660,32 @@ mod tests {
         assert_eq!(codes(&c), ["grantsPublicFiles"]);
         let again = classify(&public(local_unit("1.0.0")), &public(local_unit("1.1.0")));
         assert_eq!(again.class, Class::Green, "{again:?}");
+    }
+
+    /// Moving into a release declaring `bytes.egress` from one that does not is red: its views
+    /// may then stream bytes to callers outside the organization, once the owner turns it on.
+    #[test]
+    fn moving_into_a_release_that_declares_bytes_egress_is_red() {
+        let declares = |mut u: Unit| {
+            u.app.bytes_egress = true;
+            u
+        };
+        let c = classify(&local_unit("1.0.0"), &declares(local_unit("1.1.0")));
+        assert_eq!(c.class, Class::Red);
+        assert_eq!(codes(&c), ["bytesEgress"]);
+        let mut member = local_unit("1.1.0");
+        member.members.get_mut("store").unwrap().bytes_egress = true;
+        assert_eq!(
+            codes(&classify(&local_unit("1.0.0"), &member)),
+            ["bytesEgress"]
+        );
+        let again = classify(
+            &declares(local_unit("1.0.0")),
+            &declares(local_unit("1.1.0")),
+        );
+        assert_eq!(again.class, Class::Green, "{again:?}");
+        let back = classify(&declares(local_unit("1.0.0")), &local_unit("1.1.0"));
+        assert_eq!(back.class, Class::Green, "{back:?}");
     }
 
     /// Moving into a release declaring `lineage: pinned` from one that does not is red: the

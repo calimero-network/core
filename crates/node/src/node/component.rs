@@ -405,6 +405,8 @@ fn entry_bytes(cmd: &mut ComponentCmd) -> (Vec<u8>, bool) {
         | ComponentCmd::Sweep { .. }
         | ComponentCmd::File { .. }
         | ComponentCmd::FilePublic { .. }
+        | ComponentCmd::BytesEgress { .. }
+        | ComponentCmd::Egressed { .. }
         | ComponentCmd::Barrier
         | ComponentCmd::Restored { .. }
         | ComponentCmd::XcallDone { .. }
@@ -2885,7 +2887,7 @@ impl Node {
 
     /// A component's blob command on its leader: `__blob { id, size, mime, metered }` (an upload),
     /// `__blob_forget` or `__blob_revoke` (`{ id }`, the owner's), `__file_public` (`{ id, by }`)
-    /// or `__file_private` (`{ id }`), built by the API after judging who may.
+    /// or `__file_private` (`{ id }`), `__bytes_egress` (`{ on, by }`) or `__egressed` (`{ refs, by, bytes }`), built by the API after judging who may.
     pub(super) async fn component_blob_cmd(
         &self,
         g: &Group<AppMachine>,
@@ -2911,6 +2913,17 @@ impl Node {
                     "__file_private" => ComponentCmd::FilePublic {
                         id: id.clone(),
                         by: None,
+                        ts_ms: self.stamp(m),
+                    },
+                    "__bytes_egress" => ComponentCmd::BytesEgress {
+                        on: req.args["on"].as_bool().unwrap_or(false),
+                        by: req.args["by"].as_str().unwrap_or_default().to_owned(),
+                        ts_ms: self.stamp(m),
+                    },
+                    "__egressed" => ComponentCmd::Egressed {
+                        refs: serde_json::from_value(req.args["refs"].clone()).unwrap_or_default(),
+                        by: req.args["by"].as_str().unwrap_or_default().to_owned(),
+                        bytes: req.args["bytes"].as_u64().unwrap_or_default(),
                         ts_ms: self.stamp(m),
                     },
                     _ => ComponentCmd::BlobForget { id: id.clone() },

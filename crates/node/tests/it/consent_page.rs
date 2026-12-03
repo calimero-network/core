@@ -99,6 +99,7 @@ fn release_of(
         services: None,
         pipelines: Vec::new(),
         files: None,
+        bytes: None,
         recipes: Vec::new(),
         signature: None,
     };
@@ -587,6 +588,7 @@ async fn an_app_asks_and_the_person_approves_on_the_nodes_page() {
     // from the literal above, which is at `json!`'s recursion limit.
     expected["upgrade"]["frontend"]["connect"] = json!({ "added": [], "removed": [], "kept": [] });
     expected["upgrade"]["fileGrants"] = json!({ "from": null, "to": null, "added": false });
+    expected["upgrade"]["bytesEgress"] = json!({ "from": false, "to": false, "added": false });
     assert_eq!(
         snapshot,
         expected,
