@@ -908,7 +908,7 @@ The consent page's `stateVersion` comes from each side's `calimero:abi`.
 
 ### Pinned instances
 
-Code: `system.rs` (`SystemState::within_lineage`, `SystemState::lineage_of`), `system/apps.rs`, `api/upgrades.rs`.
+Code: `system.rs` (`SystemState::within_lineage`), `system/apps.rs` (`SystemState::lineage_of`), `api/upgrades.rs`.
 
 - `PackageVersion::lineage` records the manifest's `lineage`; `Feature::PinnedLineage` gates installing a pinning release.
 - `CreateApp` and `UpgradeApp` set `AppRecord::lineage` from the release that governs the instance, and never clear it; the classifier's `pinsLineage` (`Release::pinned`) is judged at apply from `PackageVersion::lineage`.

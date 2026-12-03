@@ -4,6 +4,7 @@
 //! `system.rs` sends a command here by its [`super::Area`]. Each arm of either
 //! is one call to a function of its own, in the order of the arms, and each
 //! refusal of this area's own rules is a named [`Rejection`] below.
+//! The `SystemState` queries only this area calls are in its `impl SystemState` block.
 
 #[allow(
     clippy::wildcard_imports,
@@ -892,4 +893,137 @@ fn set_passkey_label(
         let _prev = record.passkey_labels.insert(credential, label);
     }
     Ok(Value::Null)
+}
+
+impl SystemState {
+    /// Whether the cluster's sign-up policy lets an account in with `invite`
+    /// (none, an organization invite or a cluster sign-up invite), and how.
+    /// `open` takes anyone, `invite` an invite of either kind, `closed` a
+    /// cluster sign-up invite only. An invite presented is checked whatever
+    /// the policy: unknown, expired or used up is a refusal, never an account
+    /// created without it.
+    ///
+    /// # Errors
+    /// The refusal ([`RejectionKind::SignUpRefused`]).
+    pub fn admits(&self, invite: Option<&SignUpRedemption>) -> Result<Admission, Rejection> {
+        self.admits_key(invite.map(|r| (r.invite_key.as_str(), r.now)))
+    }
+
+    /// Spend one use of a cluster sign-up invite; the last use removes it.
+    fn spend_sign_up_invite(&mut self, invite_key: &str) {
+        let Some(i) = self.sign_up_invites.get_mut(invite_key) else {
+            return;
+        };
+        i.uses_left = i.uses_left.saturating_sub(1);
+        if i.uses_left == 0 {
+            let _gone = self.sign_up_invites.remove(invite_key);
+        }
+    }
+
+    /// Revoke `session`: its refresh tokens go and its tokens stop verifying.
+    pub(super) fn revoke_session(&mut self, session: &str, now: u64) {
+        if self.cluster_brings(cluster_version::Feature::IndexedSessions) {
+            self.index_refresh();
+            for hash in self.refresh_by_session.remove(session).unwrap_or_default() {
+                let _gone = self.refresh.remove(&hash);
+            }
+        } else {
+            self.refresh.retain(|_, r| r.session != session);
+        }
+        let _new = self.revoked_sessions.insert(session.to_owned());
+        let _prev = self.revoked_at.insert(session.to_owned(), now);
+    }
+
+    /// Put live refresh token `hash`, indexed by its session from `IndexedSessions` on.
+    pub(crate) fn insert_refresh(&mut self, hash: String, record: RefreshRecord) {
+        if self.cluster_brings(cluster_version::Feature::IndexedSessions) {
+            self.index_refresh();
+            let _new = self
+                .refresh_by_session
+                .entry(record.session.clone())
+                .or_default()
+                .insert(hash.clone());
+        }
+        let prev = self.refresh.get(&hash);
+        let _new = self.refresh.insert(hash.clone(), record);
+        if let Some(prev) = prev {
+            self.unindex_refresh(&hash, &prev.session);
+        }
+    }
+
+    /// Take live refresh token `hash` out, and out of its session's index.
+    pub(crate) fn remove_refresh(&mut self, hash: &str) -> Option<RefreshRecord> {
+        if self.cluster_brings(cluster_version::Feature::IndexedSessions) {
+            self.index_refresh();
+        }
+        let gone = self.refresh.remove(hash)?;
+        self.unindex_refresh(hash, &gone.session);
+        Some(gone)
+    }
+
+    /// Drop `hash` from `session`'s index, if it is indexed.
+    fn unindex_refresh(&mut self, hash: &str, session: &str) {
+        if !*self.refresh_indexed {
+            return;
+        }
+        // A token re-put under another session (never, in practice) keeps the new one indexed.
+        let still = self.refresh.get(hash).is_some_and(|r| r.session == session);
+        if still {
+            return;
+        }
+        if let Some(hashes) = self.refresh_by_session.get_mut(session) {
+            let _gone = hashes.remove(hash);
+            if hashes.is_empty() {
+                let _gone = self.refresh_by_session.remove(session);
+            }
+        }
+    }
+
+    /// The live tokens of `session` (their records), by the index from `IndexedSessions` on,
+    /// else by reading every live token.
+    pub(crate) fn session_tokens(&self, session: &str) -> Vec<RefreshRecord> {
+        if *self.refresh_indexed {
+            return self
+                .refresh_by_session
+                .get(session)
+                .into_iter()
+                .flatten()
+                .filter_map(|h| self.refresh.get(h))
+                .collect();
+        }
+        self.refresh
+            .values()
+            .filter(|r| r.session == session)
+            .collect()
+    }
+
+    /// Index the live tokens issued before `IndexedSessions`, once: every replica does it at the
+    /// same entry, so they end alike.
+    fn index_refresh(&mut self) {
+        if *self.refresh_indexed {
+            return;
+        }
+        *self.refresh_indexed = true;
+        self.refresh_by_session.clear();
+        for (hash, record) in &self.refresh {
+            let _new = self
+                .refresh_by_session
+                .entry(record.session.clone())
+                .or_default()
+                .insert(hash.clone());
+        }
+    }
+
+    /// Note refresh token `hash` exchanged: before `IndexedSessions`, its whole record; from
+    /// it on, only what a second use is judged by (`accounts::authorize_reuse` reads the holder
+    /// key, `RefreshReused` the session), indexed by session and expiry, and the session's
+    /// oldest exchanged token dropped past [`MAX_ROTATED_PER_SESSION`].
+    pub(crate) fn note_rotated(&mut self, hash: String, record: RefreshRecord) {
+        if !self.cluster_brings(cluster_version::Feature::IndexedSessions) {
+            let _prev = self.rotated_refresh.insert(hash, record);
+            return;
+        }
+        self.index_rotated();
+        self.insert_rotated(hash, record);
+    }
 }
