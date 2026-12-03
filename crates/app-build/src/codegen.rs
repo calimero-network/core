@@ -23,6 +23,8 @@ use calimero_app_abi::load::{load_one, load_path, Loaded};
 use calimero_app_abi::openapi::{document, Info};
 use eyre::{bail, eyre, Result as EyreResult};
 
+use crate::commons::read_toml;
+
 /// File stems that name no app: what a build writes (`abi.json`, `app.component.wasm`) rather
 /// than what the app is called. A client named after one would be `AbiClient` in every app.
 const GENERIC_STEMS: &[&str] = &["abi", "app", "component", "compute", "manifest"];
@@ -226,8 +228,7 @@ fn name_of_file(path: &Path) -> EyreResult<String> {
 }
 
 fn package_name(manifest: &Path) -> Option<String> {
-    let text = fs::read_to_string(manifest).ok()?;
-    let doc: toml::Table = text.parse().ok()?;
+    let doc = read_toml(manifest).ok()?;
     doc.get("package")?.get("name")?.as_str().map(str::to_owned)
 }
 

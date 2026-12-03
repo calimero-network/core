@@ -38,7 +38,8 @@ wasmtime::component::bindgen!({
 });
 
 use self::calimero::app::{
-    action, blobs, context, crypto, events, files, rebuild, runs, search, storage, types, xcall,
+    action, blobs, bytes, context, crypto, events, files, rebuild, runs, search, storage, types,
+    xcall,
 };
 
 /// Links the `calimero:app` interfaces of the app world and `wasi:http` onto `StoreData`.
@@ -354,6 +355,12 @@ impl blobs::Host for StoreData {
 
     fn grant(&mut self, id: String, ttl_seconds: u32) -> Result<String> {
         self.host.blobs_grant(&id, ttl_seconds).map_err(denied)
+    }
+}
+
+impl bytes::Host for StoreData {
+    fn body(&mut self) -> Result<Option<String>> {
+        Ok(self.host.bytes_body())
     }
 }
 
@@ -681,6 +688,10 @@ pub(crate) fn charge_calls(linker: &mut Linker<StoreData>) -> Result<()> {
         charged!(i, "grant", |d, id: String, ttl: u32| blobs::Host::grant(
             d, id, ttl
         ));
+    }
+    {
+        let mut i = calimero(linker, "bytes")?;
+        charged!(i, "body", |d| bytes::Host::body(d));
     }
     {
         let mut i = calimero(linker, "crypto")?;

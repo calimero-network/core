@@ -894,6 +894,34 @@ fn the_uploader_of_a_file_is_known_to_the_app_and_not_to_a_compute_run() {
 }
 
 #[test]
+fn the_byte_body_is_known_to_a_call_and_to_no_other_run() {
+    let files = MemoryFiles::default();
+    let id = files.insert_body(b"the body");
+    let kinds = [
+        InvocationKind::View,
+        InvocationKind::Action,
+        InvocationKind::Timer,
+        InvocationKind::XcallDeliver,
+        InvocationKind::Init,
+    ];
+    assert_eq!(
+        host(inv(InvocationKind::Call), Arc::new(files.clone())).bytes_body(),
+        Some(id)
+    );
+    for kind in kinds {
+        assert_eq!(
+            host(inv(kind), Arc::new(files.clone())).bytes_body(),
+            None,
+            "{kind:?}"
+        );
+    }
+    assert_eq!(
+        host(inv(InvocationKind::Call), Arc::new(MemoryFiles::default())).bytes_body(),
+        None
+    );
+}
+
+#[test]
 fn a_run_may_publish_a_bounded_number_of_bytes() {
     let files = MemoryFiles::default();
     let big = |n: u8| {

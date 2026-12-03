@@ -85,11 +85,16 @@ pub trait Attest: Send + Sync + std::fmt::Debug {
     ) -> futures_util::future::BoxFuture<'a, Result<[u8; 32]>>;
 }
 
-/// `api_url` with `path` appended to its path (keeps a reverse-proxy mount).
+/// `api_url` with `path` appended to its path (keeps a reverse-proxy mount); a `?query` in
+/// `path` stays the query.
 pub fn resolve_path(api_url: &Url, path: &str) -> Result<Url> {
+    let (path, query) = path
+        .split_once('?')
+        .map_or((path, None), |(p, q)| (p, Some(q)));
     let mut url = api_url.clone();
     let base = url.path().trim_end_matches('/').to_owned();
     url.set_path(&format!("{base}/{}", path.trim_start_matches('/')));
+    url.set_query(query);
     Ok(url)
 }
 
@@ -925,6 +930,15 @@ fn refusal_code(err: &eyre::Report) -> Option<&str> {
 #[cfg(test)]
 mod pause_tests {
     use super::*;
+
+    #[test]
+    fn a_query_in_the_path_stays_a_query() {
+        let base: Url = "https://node.test/mount".parse().unwrap();
+        let url = resolve_path(&base, "internal/x/1?contentType=image%2Fpng").unwrap();
+        assert_eq!(url.path(), "/mount/internal/x/1");
+        assert_eq!(url.query(), Some("contentType=image%2Fpng"));
+        assert_eq!(resolve_path(&base, "a/b").unwrap().query(), None);
+    }
 
     /// A refused handshake waits at least the longer of the node's `Retry-After` and the
     /// client's backoff, which grows to `MAX_HANDSHAKE_BACKOFF` while the node keeps

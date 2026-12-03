@@ -63,12 +63,13 @@ pub use peers::{
     PEER_NODE_HEADER,
 };
 
+pub use component::BodyHold;
 use component::NoOutbound;
 pub use component::{
     app_refusal, args_bytes, args_too_large, due_slot, timeout_error, Clock, BAD_BUNDLE, JOB_POLL,
     MAX_ARGS_BYTES, NOT_REACHED, TIMER_POLL, USAGE_REFRESH,
 };
-pub(crate) use component::{key_uploader, valid_uploader, UploadOp, Uploaded};
+pub(crate) use component::{key_body_mismatch, key_uploader, valid_uploader, UploadOp, Uploaded};
 pub(crate) use component::{secret_params_key, shown_params, PIPELINE_VIEW, RUN_VIEW};
 /// The run view's types, which the API's OpenAPI registry names (`api::openapi`).
 #[cfg(test)]
@@ -92,7 +93,7 @@ pub struct SignedPipelineReceipt {
 }
 // The refusals the OpenAPI registry's tests build, to hold `details` to its schema.
 #[cfg(test)]
-pub(crate) use component::{files_unavailable, upload_refusal};
+pub(crate) use component::{bytes_unavailable, files_unavailable, upload_refusal};
 
 /// The system group's id.
 pub const SYSTEM_GROUP: GroupId = 1;
@@ -451,6 +452,10 @@ pub struct CallRequest {
     /// the leader judges the instance's site grant on it again. Set only by the API.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub site: Option<crate::origins::SiteSession>,
+    /// The call's byte body, on a majority of the app's voters but unlogged: the run reads it as
+    /// `bytes.body`. Set only by the API after it stored the body; replicas pass it along.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub body: Option<crate::component::CallBody>,
 }
 
 /// The node's own commands, run by [`Node::call`] only for a [`CallRequest::host`]
@@ -505,6 +510,7 @@ impl CallRequest {
             sys_index: None,
             chain_budget: None,
             site: None,
+            body: None,
         }
     }
 
@@ -5373,7 +5379,7 @@ impl Node {
     }
 
     /// Stores segment `hash` on this node, off the async workers: a synced write of up to a segment.
-    pub(crate) async fn keep_segment<B>(&self, hash: &str, bytes: B) -> Result<B, ApiError>
+    pub async fn keep_segment<B>(&self, hash: &str, bytes: B) -> Result<B, ApiError>
     where
         B: AsRef<[u8]> + Send + 'static,
     {
@@ -6206,6 +6212,22 @@ impl Node {
                 }),
             )
             .await
+    }
+
+    /// The answer recorded for `key` of `caller` and the body it was spent on, read at the app's
+    /// read index; none when this node cannot tell, which the app's leader then judges.
+    pub(crate) async fn recorded_call(
+        &self,
+        app_id: &str,
+        caller: &Caller,
+        key: &str,
+    ) -> Option<(crate::component::Applied, Option<String>)> {
+        let g = self.hosted(app_id)?;
+        let index = self.app_read_round(&g, app_id).await?;
+        g.wait_applied(index, self.config.read_wait)
+            .await
+            .then_some(())?;
+        g.read_local(|m, _| m.component_record(caller, key))
     }
 
     /// This node's applied index of `app_id`'s group, once it confirmed it

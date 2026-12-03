@@ -29,7 +29,7 @@ flowchart LR
 | Function | Sets | Called by |
 | --- | --- | --- |
 | `emit_release_version()` | `CALIMERO_RELEASE_VERSION` | `crates/node/build.rs` (checked against a bundle's `minRuntimeVersion` in `crates/node/src/packages.rs`) |
-| `emit_build_info()` | `CALIMERO_RELEASE_VERSION`, `CALIMERO_BUILD_DESCRIBE`, `CALIMERO_BUILD_COMMIT` | `crates/meroctl/build.rs` (`meroctl --version`, `crates/meroctl/src/main.rs`), `crates/app-build/build.rs` |
+| `emit_build_info()` | `CALIMERO_RELEASE_VERSION`, `CALIMERO_BUILD_DESCRIBE`, `CALIMERO_BUILD_COMMIT` | `crates/meroctl/build.rs` (`meroctl --version`, `crates/meroctl/src/main.rs`) |
 
 Those two functions are the whole public API; everything else is `pub(crate)`.
 
@@ -76,7 +76,7 @@ Outside a git checkout (a source tarball), `GitInfo::of_or_unknown` gives `unkno
 
 ## Gotchas
 
-- **Never write a watched file.** The script watches `.git/index`. If it rewrote the index, Cargo would rerun the script on its next command and recompile every crate above it (for `calimero-app-build`, all of `calimero-node`). `git describe --dirty` does rewrite the index when its stat data is stale (a fresh checkout, or files re-dated by a CI cache restore). So dirtiness comes from a read-only `status --no-optional-locks`. `leaves_the_watched_index_unwritten` in `src/git/tests.rs` guards this and fails if `--dirty` comes back.
+- **Never write a watched file.** The script watches `.git/index`. If it rewrote the index, Cargo would rerun the script on its next command and recompile that crate and every crate that depends on it. `git describe --dirty` does rewrite the index when its stat data is stale (a fresh checkout, or files re-dated by a CI cache restore). So dirtiness comes from a read-only `status --no-optional-locks`. `leaves_the_watched_index_unwritten` in `src/git/tests.rs` guards this and fails if `--dirty` comes back.
 - **`--git-dir` can be relative.** It prints `.git` when run at the repository root. It is joined onto the crate directory before the watched paths are printed (`Path::join` keeps an absolute path as it is). Getting this wrong makes Cargo reuse a stale build across commits.
 - **Two different versions.** `[workspace.metadata.workspaces].version` is the release. `[workspace.package].version` stays `0.0.0` and is managed by `cargo-workspaces`. A wrong version string usually means something read the second one.
 - **Untracked files don't count.** `-modified` means a tracked file differs from `HEAD`. A new file you haven't added doesn't change it.

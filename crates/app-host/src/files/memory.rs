@@ -30,6 +30,8 @@ struct Store {
     grants_exports: bool,
     /// The release declares public files and the cluster serves them.
     declares_public: bool,
+    /// The file the call's request body made.
+    body: Option<String>,
 }
 
 impl MemoryFiles {
@@ -47,6 +49,13 @@ impl MemoryFiles {
             .store()
             .uploaders
             .insert(id.clone(), uploader.to_owned());
+        id
+    }
+
+    /// Stores `bytes` as the byte body of the call: `body` answers its id.
+    pub fn insert_body(&self, bytes: &[u8]) -> String {
+        let id = self.insert(bytes);
+        self.store().body = Some(id.clone());
         id
     }
 
@@ -131,6 +140,10 @@ impl Files for MemoryFiles {
             size: bytes.len() as u64,
             bytes: bytes.clone(),
         })
+    }
+
+    fn body(&self) -> Option<String> {
+        self.store().body.clone()
     }
 
     fn grant_export(&self, id: &str, holder: &str, ttl_secs: u32) -> Result<String, String> {
