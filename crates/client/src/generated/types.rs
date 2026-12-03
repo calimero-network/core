@@ -7473,9 +7473,11 @@ pub struct AppCreateRequest {
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct IntentsRequestMaxUsage {
-    pub fuel: u64,
+    /// an unsigned 64-bit integer as a decimal string, exact past 2^53
+    pub fuel: String,
+    /// an unsigned 64-bit integer as a decimal string, exact past 2^53
     #[serde(rename = "wallMs")]
-    pub wall_ms: u64,
+    pub wall_ms: String,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -7486,9 +7488,11 @@ pub struct AppLinkRequest {
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct AppMethodRequestMaxUsage {
-    pub fuel: u64,
+    /// an unsigned 64-bit integer as a decimal string, exact past 2^53
+    pub fuel: String,
+    /// an unsigned 64-bit integer as a decimal string, exact past 2^53
     #[serde(rename = "wallMs")]
-    pub wall_ms: u64,
+    pub wall_ms: String,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]

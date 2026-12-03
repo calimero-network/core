@@ -427,8 +427,8 @@ pub struct CallRequest {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub refs: Vec<crate::component::CallBody>,
     /// The compute budget the caller stated for what this call starts: a run group takes at most
-    /// this. Set by the API from the client's request, and by the source's node for an xcall
-    /// (`Outgoing::max_usage`); peers pass it along on `internal/call`.
+    /// this. Set only by the API from the client's request, never for an xcall; peers pass it
+    /// along on `internal/call`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub max_usage: Option<crate::component::budget::Units>,
 }
