@@ -5,6 +5,7 @@
 //! [`apply`] is one call to a function of its own, in the order of the arms.
 //! `AcquireRun` answers its refusals as codes in its result
 //! (`acquire_refused`), not as a [`Rejection`].
+//! The `SystemState` queries only this area calls are in its `impl SystemState` block.
 
 #[allow(
     clippy::wildcard_imports,
@@ -175,4 +176,11 @@ fn release_run(state: &mut SystemState, app: &str, run: String) -> Result<Value,
         state.grant_runs();
     }
     Ok(json!({ "released": released }))
+}
+
+impl SystemState {
+    /// `name` when the cluster defines that pool and a run of `memory_mib` fits it.
+    fn named_pool_for(&self, name: String, memory_mib: u32) -> Option<String> {
+        named_pool_for(&self.pools, name, memory_mib)
+    }
 }

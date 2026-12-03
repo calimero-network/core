@@ -2697,11 +2697,6 @@ impl SystemState {
         pool_for(&self.pools, memory_mib)
     }
 
-    /// `name` when the cluster defines that pool and a run of `memory_mib` fits it.
-    fn named_pool_for(&self, name: String, memory_mib: u32) -> Option<String> {
-        named_pool_for(&self.pools, name, memory_mib)
-    }
-
     /// The pool `slot` counts against (a slot from before pools belongs to the default one).
     fn slot_pool<'a>(&self, slot: &'a RunSlot) -> &'a str {
         match (self.pools.is_empty(), slot.pool.as_str()) {
@@ -3412,30 +3407,6 @@ impl SystemState {
         self.packages.get(&to.package)?.versions.get(&to.version)
     }
 
-    /// Whether a WASM of `release`, to be installed under `package` signed by
-    /// `signer_id`, ships in a release of another package signed by another
-    /// key: a WASM belongs to one signer, whose packages alone may name it.
-    /// One signer may ship a WASM in several packages: each instance is
-    /// judged by the release it runs ([`AppRecord::release`]).
-    #[must_use]
-    pub fn ships_in_other_package(
-        &self,
-        package: &str,
-        signer_id: &str,
-        release: &PackageVersion,
-    ) -> bool {
-        release.parts(package).any(|(hash, _)| {
-            self.packages
-                .iter()
-                .filter(|(name, p)| name.as_str() != package && p.signer_id != signer_id)
-                .any(|(name, p)| {
-                    p.versions
-                        .values()
-                        .any(|v| v.parts(name).any(|(h, _)| h == hash))
-                })
-        })
-    }
-
     /// Whether a release of a package signed by `signer`, installed by `actor` and private to
     /// `private_for` (`None`: not private), may pin `m` of `module` as a pipeline module: one
     /// `actor` may use that is not recorded private, the operator's, its own signer's, or a
@@ -3454,55 +3425,6 @@ impl SystemState {
                 || m.installed_by_any(OPERATOR)
                 || module.signer_id == signer
                 || private_for.is_some_and(|orgs| orgs.is_subset(&m.orgs)))
-    }
-
-    /// Whether every module `release` pins passes [`Self::may_pin`].
-    #[must_use]
-    pub fn may_pin_all(
-        &self,
-        release: &PackageVersion,
-        actor: &str,
-        signer: &str,
-        private_for: Option<&BTreeSet<OrgId>>,
-    ) -> bool {
-        release
-            .pipelines
-            .values()
-            .flat_map(|r| r.modules.values())
-            .all(|pin| {
-                self.packages.get(&pin.package).is_some_and(|p| {
-                    p.versions
-                        .get(&pin.version)
-                        .is_some_and(|m| self.may_pin(p, m, actor, signer, private_for))
-                })
-            })
-    }
-
-    /// Whether a release other than `package`'s own pins `package@version` as a pipeline module.
-    #[must_use]
-    pub fn module_pinned(&self, package: &str, version: &str) -> bool {
-        self.packages
-            .iter()
-            .filter(|(name, _)| name.as_str() != package)
-            .flat_map(|(_, p)| p.versions.values())
-            .flat_map(|v| v.pipelines.values())
-            .flat_map(|r| r.modules.values())
-            .any(|m| m.package == package && m.version == version)
-    }
-
-    /// Whether every module `release` pins is an installed release with that compute component.
-    #[must_use]
-    pub fn modules_installed(&self, release: &PackageVersion) -> bool {
-        release
-            .pipelines
-            .values()
-            .flat_map(|r| r.modules.values())
-            .all(|m| {
-                self.packages
-                    .get(&m.package)
-                    .and_then(|p| p.versions.get(&m.version))
-                    .is_some_and(|v| v.compute.get("") == Some(&m.compute))
-            })
     }
 
     /// Whether `hash` is a release's compute component, which no app runs.
@@ -3575,24 +3497,6 @@ impl SystemState {
         app.release
             .clone()
             .or_else(|| self.sole_release_of(&app.bundle))
-    }
-
-    /// Whether a release ships `compute` (a compute bundle hash, or none) for the service
-    /// whose app component is `bundle`. Releases may share an app component and differ in
-    /// compute, so the caller names the compute hash and this checks the pair.
-    #[must_use]
-    pub fn ships_compute(&self, bundle: &str, compute: Option<&str>) -> bool {
-        let Some(compute) = compute else {
-            return true;
-        };
-        self.packages
-            .values()
-            .flat_map(|p| p.versions.values())
-            .any(|v| {
-                v.app_parts().iter().any(|(service, main)| {
-                    main == bundle && v.compute.get(service).is_some_and(|c| c == compute)
-                })
-            })
     }
 
     /// The compute component `bundle` alone names: the one every release `who` sees ships with it,
@@ -3862,26 +3766,6 @@ impl SystemState {
         Ok(())
     }
 
-    /// Note an app's upgrade on the organization-wide run it belongs to.
-    fn note_run(&mut self, run: Option<&str>, app: &str, error: Option<Value>) {
-        let Some(run) = run else {
-            return;
-        };
-        for o in self.orgs.values_mut() {
-            if let Some(r) = o.upgrade_runs.get_mut(run) {
-                r.failed.remove(app);
-                r.done.retain(|a| a != app);
-                match error {
-                    Some(e) => {
-                        let _prev = r.failed.insert(app.to_owned(), e);
-                    }
-                    None => r.done.push(app.to_owned()),
-                }
-                return;
-            }
-        }
-    }
-
     /// The rules this cluster was deployed with.
     #[must_use]
     pub fn governance(&self) -> Governance {
@@ -4118,19 +4002,6 @@ impl SystemState {
         Some(shown)
     }
 
-    /// Whether the cluster's sign-up policy lets an account in with `invite`
-    /// (none, an organization invite or a cluster sign-up invite), and how.
-    /// `open` takes anyone, `invite` an invite of either kind, `closed` a
-    /// cluster sign-up invite only. An invite presented is checked whatever
-    /// the policy: unknown, expired or used up is a refusal, never an account
-    /// created without it.
-    ///
-    /// # Errors
-    /// The refusal ([`RejectionKind::SignUpRefused`]).
-    pub fn admits(&self, invite: Option<&SignUpRedemption>) -> Result<Admission, Rejection> {
-        self.admits_key(invite.map(|r| (r.invite_key.as_str(), r.now)))
-    }
-
     /// [`Self::admits`] for an invite key presented at `now`.
     ///
     /// # Errors
@@ -4281,17 +4152,6 @@ impl SystemState {
                 .all(|t| o.sees_team(&inv.created_by, t))
     }
 
-    /// Spend one use of a cluster sign-up invite; the last use removes it.
-    fn spend_sign_up_invite(&mut self, invite_key: &str) {
-        let Some(i) = self.sign_up_invites.get_mut(invite_key) else {
-            return;
-        };
-        i.uses_left = i.uses_left.saturating_sub(1);
-        if i.uses_left == 0 {
-            let _gone = self.sign_up_invites.remove(invite_key);
-        }
-    }
-
     /// Whether `actor` runs the cluster's sign-up now (its policy and its
     /// sign-up invites): the operator until the cluster's owner is named
     /// (where governance says `deployers: owner`), then whoever acts for the
@@ -4315,33 +4175,6 @@ impl SystemState {
             Deployer::Account(a) => self.accounts.contains_key(a),
             Deployer::Org(o) => self.orgs.contains_key(o),
         }
-    }
-
-    /// Whether `actor` may grant or revoke deployers now: the operator while
-    /// it grants them, else whoever acts for the cluster's owner, that owner
-    /// organization read from `extra` when it holds it (the cross-shard read
-    /// convention at [`Self::member_of`]).
-    fn grants_deployers_with(
-        &self,
-        actor: &str,
-        extra: &BTreeMap<OrgId, Org>,
-    ) -> Result<(), &'static str> {
-        match self.deployers_owner() {
-            None if actor == OPERATOR => Ok(()),
-            None => Err("the operator grants this cluster's deployers"),
-            Some(owner) if actor != OPERATOR && self.acts_for_with(owner, actor, extra) => Ok(()),
-            Some(_) => Err("this cluster's owner grants its deployers"),
-        }
-    }
-
-    /// Whether some release of `package` ships the WASM `bundle`.
-    #[must_use]
-    pub fn ships(&self, package: &str, bundle: &str) -> bool {
-        self.packages.get(package).is_some_and(|p| {
-            p.versions
-                .values()
-                .any(|v| v.app_parts().values().any(|h| h == bundle))
-        })
     }
 
     /// The release `offer` names, if it is installed.
@@ -4414,25 +4247,6 @@ impl SystemState {
         candidates
             .into_iter()
             .any(|m| self.acts_for_with(&d.owner, m, extra) && self.sees_release_with(v, m, extra))
-    }
-
-    /// Whether `d` offers a release that ships `bundle`: what an instance
-    /// created from it must run.
-    #[must_use]
-    pub fn offers_bundle(&self, d: &Deployment, bundle: &str) -> bool {
-        d.apps.values().any(|o| {
-            self.offered_release(o)
-                .is_some_and(|v| v.app_parts().values().any(|h| h == bundle))
-        })
-    }
-
-    /// Whether some deployment offers `package@version`.
-    #[must_use]
-    pub fn offered(&self, package: &str, version: &str) -> bool {
-        self.deployments
-            .values()
-            .flat_map(|d| d.apps.values())
-            .any(|o| o.package == package && o.version == version)
     }
 
     /// Whether a release `d` offers declares secret `name`
@@ -4606,28 +4420,6 @@ impl SystemState {
             return Err(OUTSIDE_DEPLOYMENT);
         }
         Ok(())
-    }
-
-    /// The package and signer an instance running `bundle` as `release` (else the release the
-    /// bundle is recorded from, taken by `at`) is pinned to, where it declares `lineage: pinned`.
-    #[must_use]
-    pub fn lineage_of(
-        &self,
-        release: Option<&PackageRef>,
-        bundle: &str,
-        at: u64,
-    ) -> Option<AppLineage> {
-        let r = release.or_else(|| self.governing(None, bundle, at))?;
-        let record = self.packages.get(&r.package)?;
-        let _pinned = record
-            .versions
-            .get(&r.version)
-            .filter(|v| !v.lineage.is_free())?;
-        Some(AppLineage {
-            package: r.package.clone(),
-            signer_id: record.signer_id.clone(),
-            floor: r.version.clone(),
-        })
     }
 
     /// Whether moving `app` to `release` keeps it on its lineage ([`AppRecord::lineage`]): a
@@ -4880,12 +4672,6 @@ impl SystemState {
             .find_map(|a| a.access.link(link_key).map(|l| (a, l)))
     }
 
-    /// Public links the cluster holds ([`MAX_PUBLIC_LINKS`]).
-    #[must_use]
-    pub fn public_link_count(&self) -> usize {
-        self.apps.values().map(|a| a.access.links().len()).sum()
-    }
-
     /// The public link under `link_key`, with its instance, while it admits visitors at
     /// `now`: its instance holds it, it has not expired, the logged version brings public
     /// links and the instance's organization allows them
@@ -4918,12 +4704,6 @@ impl SystemState {
         self.owner_acts(app, actor, org) || self.may_set_access(app, &app.access, actor, org)
     }
 
-    /// [`Self::manages_grants`] reading the app's org from this state.
-    #[must_use]
-    pub fn manages_grants_self(&self, app: &AppRecord, actor: &str) -> bool {
-        self.manages_grants(app, actor, self.orgs.get(&app.org))
-    }
-
     /// Whether `org` is kept apart as a personal organization: flagged so, and only
     /// before [`Self::ordinary_orgs`].
     #[must_use]
@@ -4939,21 +4719,6 @@ impl SystemState {
             .filter(|(_, o)| o.role(account).is_some_and(|r| r >= OrgRole::Member))
             .map(|(id, _)| id)
             .collect()
-    }
-
-    /// Whether `actor` may change `d`: [`Self::acts_for`] its owner.
-    /// The owner organization is read from `extra` when it holds it (the
-    /// cross-shard read convention at [`Self::member_of`]).
-    fn manages_deployment_with(
-        &self,
-        d: &Deployment,
-        actor: &str,
-        extra: &BTreeMap<OrgId, Org>,
-    ) -> Result<(), &'static str> {
-        if actor == OPERATOR || !self.acts_for_with(&d.owner, actor, extra) {
-            return Err("only the deployment's owner, or MANAGE_APPLICATION in its organization, may manage it");
-        }
-        Ok(())
     }
 
     /// Who holds the key that opens `app`'s recovery-disk backups: whoever
@@ -5319,18 +5084,6 @@ impl SystemState {
             .map(|r| r.package.as_str())
     }
 
-    /// The package `app` is an instance of, as a [`SystemCmd::ScopeApps`]
-    /// judges it: with `by_release`, the release the instance records
-    /// (`AppRecord::release`), since two packages may ship one component and
-    /// its bundle's record names only the first; else, and for a record that
-    /// names no release, [`Self::package_of`].
-    fn instance_package<'a>(&'a self, app: &'a AppRecord, by_release: bool) -> Option<&'a str> {
-        match &app.release {
-            Some(r) if by_release => Some(r.package.as_str()),
-            _ => self.package_of(app),
-        }
-    }
-
     /// Whether `actor`, not `app`'s owner, may change its access to `to`:
     /// someone who manages the organization's apps (`MANAGE_APPLICATION`,
     /// [`Self::manages_apps`]) where the app is now and where it goes, on its
@@ -5401,12 +5154,6 @@ impl SystemState {
     #[must_use]
     pub fn manages_app(&self, app: &AppRecord, account: &str, org: Option<&Org>) -> bool {
         self.manages_app_as_logged(app, account, OwnerRule::CURRENT, org)
-    }
-
-    /// [`Self::manages_app`] reading the app's org from this state.
-    #[must_use]
-    pub fn manages_app_self(&self, app: &AppRecord, account: &str) -> bool {
-        self.manages_app(app, account, self.orgs.get(&app.org))
     }
 
     /// [`Self::manages_app`], with the owner judged as the release that
@@ -5677,735 +5424,6 @@ impl ScopeAsLogged {
 }
 
 impl SystemState {
-    /// [`SystemCmd::ScopeApps`], judged and applied as one step: everything
-    /// is checked and every person who reaches an instance now is found
-    /// before anything changes.
-    fn scope_apps(
-        &mut self,
-        org: &str,
-        apps: Option<Vec<ScopeApp>>,
-        shared: Option<bool>,
-        nonce: &str,
-        actor: &str,
-        logged: ScopeAsLogged,
-    ) -> Result<Value, Rejection> {
-        use crate::types::caps;
-
-        let o = self.orgs.get(org).ok_or("no such organization")?;
-        if !o.role(actor).is_some_and(|r| r >= OrgRole::Admin) {
-            return Err(ONLY_ADMINS_INSTALL.into());
-        }
-        let in_org = |a: &&AppRecord| a.org == org;
-        // A package named outright with no release the actor may use answers as a missing
-        // one; entries logged below the version that brings private releases apply as they did.
-        let gated = self.cluster_brings(cluster_version::Feature::PrivateReleases);
-        let named = apps.is_some();
-        let specs = match apps {
-            Some(specs) => specs,
-            None => self
-                .apps
-                .values()
-                .filter(in_org)
-                .filter(|a| a.access.org_wide())
-                .filter_map(|a| self.instance_package(a, logged.by_release))
-                .collect::<BTreeSet<_>>()
-                .into_iter()
-                .map(|package| ScopeApp {
-                    package: package.to_owned(),
-                    name: None,
-                    instances: None,
-                    join: None,
-                    keep: None,
-                    child_teams: None,
-                })
-                .collect(),
-        };
-        if specs.len() > MAX_SCOPE_PACKAGES {
-            return Err("too many packages in one step".into());
-        }
-        // A package's own `join` (or `childTeams`) decides its team and no
-        // other: `shared` then closes nothing more unless asked, and never
-        // one opened here.
-        let per_app = specs
-            .iter()
-            .any(|a| a.join.is_some() || a.child_teams.is_some());
-        if shared == Some(true) && specs.iter().any(|a| a.join == Some(TeamJoin::Everyone)) {
-            return Err("an app team cannot open while the step closes every app team".into());
-        }
-        // Each package: its team (found, or to make), name, instances, and
-        // who reaches those instances now.
-        struct Plan {
-            package: String,
-            team: Option<TeamId>,
-            name: String,
-            instances: Vec<AppId>,
-            reach: BTreeSet<AccountId>,
-            join: Option<TeamJoin>,
-            keep: Option<BTreeSet<AccountId>>,
-            child_teams: Option<bool>,
-        }
-        let mut plans: Vec<Plan> = Vec::with_capacity(specs.len());
-        for spec in specs {
-            if plans.iter().any(|p| p.package == spec.package) {
-                return Err("a package is named twice".into());
-            }
-            let record = self.packages.get(&spec.package).ok_or("no such package")?;
-            let newest = record.latest_where(|v| !gated || self.sees_release(v, actor));
-            if named && newest.is_none() {
-                return Err("no such package".into());
-            }
-            let name = match spec.name {
-                Some(n) => n,
-                None => newest
-                    .and_then(|v| v.metadata.get("name"))
-                    .and_then(Value::as_str)
-                    .unwrap_or(spec.package.as_str())
-                    .to_owned(),
-            };
-            if name.trim().is_empty() || name.chars().count() > MAX_APP_TEAM_NAME_CHARS {
-                return Err("an app team's name is 1 to 64 characters".into());
-            }
-            let keep = match spec.keep {
-                None => None,
-                Some(_) if spec.join != Some(TeamJoin::Invite) => {
-                    return Err("only closing an app team (join: invite) names who keeps it".into());
-                }
-                Some(list) => {
-                    if list.len() > MAX_SCOPE_KEEP {
-                        return Err("too many accounts kept in one step".into());
-                    }
-                    if list.iter().any(|a| o.role(a).is_none()) {
-                        return Err("only members of the organization keep an app".into());
-                    }
-                    Some(list.into_iter().collect::<BTreeSet<_>>())
-                }
-            };
-            let of_package = |a: &AppRecord| {
-                self.instance_package(a, logged.by_release) == Some(spec.package.as_str())
-            };
-            let instances: Vec<AppId> = match spec.instances {
-                Some(ids) => {
-                    if ids.len() > MAX_SCOPE_INSTANCES {
-                        return Err("too many instances in one step".into());
-                    }
-                    let ids: BTreeSet<AppId> = ids.into_iter().collect();
-                    for id in &ids {
-                        let a = self.apps.get(id).ok_or("no such app")?;
-                        if a.org != org || !of_package(a) {
-                            return Err(
-                                "an instance named is not of that package in this organization"
-                                    .into(),
-                            );
-                        }
-                    }
-                    ids.into_iter().collect()
-                }
-                None => self
-                    .apps
-                    .values()
-                    .filter(in_org)
-                    .filter(|a| a.access.org_wide() && of_package(a))
-                    .map(|a| a.app_id.clone())
-                    .collect(),
-            };
-            let reach = instances
-                .iter()
-                .filter_map(|id| self.apps.get(id))
-                .flat_map(|a| {
-                    o.members
-                        .keys()
-                        .filter(|m| self.may_reach(a, Some(m.as_str()), self.orgs.get(&a.org)))
-                        .cloned()
-                        .collect::<Vec<_>>()
-                })
-                .collect();
-            plans.push(Plan {
-                team: o.app_team(&spec.package).map(|t| t.team_id.clone()),
-                package: spec.package,
-                name,
-                instances,
-                reach,
-                join: spec.join,
-                keep,
-                child_teams: spec.child_teams,
-            });
-        }
-        let app_teams = o
-            .teams
-            .values()
-            .filter(|t| t.app_package().is_some())
-            .count()
-            + plans.iter().filter(|p| p.team.is_none()).count();
-        let shared = shared.unwrap_or(!per_app && app_teams >= 2);
-
-        let o = self.orgs.get_mut(org).ok_or("no such organization")?;
-        let mut report = Vec::with_capacity(plans.len());
-        for plan in plans {
-            let created = plan.team.is_none();
-            let team_id = match plan.team {
-                Some(t) => t,
-                None => {
-                    let id = app_team_id(o, nonce, &plan.package);
-                    let mut members = BTreeMap::new();
-                    let _lead = members.insert(actor.to_owned(), true);
-                    // Standalone, its members may invite others to it; shared,
-                    // only its leads and the admins, until an admin says so.
-                    // Either way they make private channels below it.
-                    let invite = (!shared).then_some(caps::INVITE_MEMBERS);
-                    let child = logged.member_child_teams.then_some(caps::CREATE_CHILD_TEAM);
-                    let default_capabilities = match (invite, child) {
-                        (None, None) => None,
-                        (a, b) => Some(a.unwrap_or(0) | b.unwrap_or(0)),
-                    };
-                    let _prev = o.teams.insert(
-                        id.clone(),
-                        Team {
-                            team_id: id.clone(),
-                            name: plan.name.clone(),
-                            parent: None,
-                            join: TeamJoin::Everyone,
-                            members,
-                            read_only: BTreeSet::new(),
-                            capabilities: BTreeMap::new(),
-                            metadata: json!({ "app": { "package": plan.package, "name": plan.name } }),
-                            removed: BTreeSet::new(),
-                            default_capabilities,
-                        },
-                    );
-                    id
-                }
-            };
-            // A new app team is an app added to the organization: whoever
-            // gets every app added later is in it, and stays in on a close
-            // with a list.
-            let all_apps: BTreeSet<AccountId> = if created && logged.all_apps_rows {
-                o.all_apps_members().into_iter().collect()
-            } else {
-                BTreeSet::new()
-            };
-            // Closing with a list: the people the admin keeps, whoever
-            // reaches the moved instances or not (the other rows go below).
-            // Otherwise everyone who reaches them, and, closing, everyone in
-            // the team now.
-            let mut seed: BTreeSet<AccountId> = match (&plan.keep, plan.join) {
-                (Some(keep), _) => keep.clone(),
-                (None, Some(TeamJoin::Invite)) => {
-                    let mut all = plan.reach.clone();
-                    all.extend(o.members.keys().filter(|m| o.in_team(m, &team_id)).cloned());
-                    all
-                }
-                (None, _) => plan.reach.clone(),
-            };
-            seed.extend(all_apps.iter().cloned());
-            let t = o.teams.get_mut(&team_id).ok_or("no such team")?;
-            // Its members make private channels below it, or no longer do,
-            // as the admin says: its default, and every row that sets its
-            // own capabilities (a row added one by one keeps what it got
-            // then). How an app team made before the default held
-            // `CREATE_CHILD_TEAM` gets it.
-            if let Some(on) = plan.child_teams {
-                let set = |c: u32| {
-                    if on {
-                        c | caps::CREATE_CHILD_TEAM
-                    } else {
-                        c & !caps::CREATE_CHILD_TEAM
-                    }
-                };
-                t.default_capabilities = match t.default_capabilities {
-                    None if !on => None,
-                    c => Some(set(c.unwrap_or(0))),
-                };
-                for c in t.capabilities.values_mut() {
-                    *c = set(*c);
-                }
-            }
-            let mut added = 0usize;
-            for a in &seed {
-                let _back = t.removed.remove(a);
-                if !t.members.contains_key(a) {
-                    let _prev = t.members.insert(a.clone(), false);
-                    added += 1;
-                }
-            }
-            let mut dropped = 0usize;
-            match plan.join {
-                Some(TeamJoin::Invite) => {
-                    let inside: Vec<AccountId> = o
-                        .members
-                        .keys()
-                        .filter(|m| o.in_team(m, &team_id))
-                        .cloned()
-                        .collect();
-                    let t = o.teams.get_mut(&team_id).ok_or("no such team")?;
-                    // A list names everyone but the leads who keeps it: the
-                    // other rows go (not barred: opening it again lets them
-                    // back in, as it does everyone).
-                    if let Some(keep) = &plan.keep {
-                        let out: Vec<AccountId> = t
-                            .members
-                            .iter()
-                            .filter(|(a, lead)| {
-                                !**lead && !keep.contains(*a) && !all_apps.contains(*a)
-                            })
-                            .map(|(a, _)| a.clone())
-                            .collect();
-                        for a in &out {
-                            let _prev = t.members.remove(a);
-                            let _was = t.read_only.remove(a);
-                            let _caps = t.capabilities.remove(a);
-                        }
-                    }
-                    t.join = TeamJoin::Invite;
-                    t.default_capabilities =
-                        t.default_capabilities.map(|c| c & !caps::INVITE_MEMBERS);
-                    // Who lost it leaves the teams below it too: a row there
-                    // would keep them in its private channels.
-                    let gone: Vec<AccountId> = inside
-                        .into_iter()
-                        .filter(|m| !o.in_team(m, &team_id))
-                        .collect();
-                    dropped = gone.len();
-                    o.drop_rows_below(&team_id, &gone);
-                }
-                Some(TeamJoin::Everyone) => t.join = TeamJoin::Everyone,
-                None => {}
-            }
-            let join = o.teams.get(&team_id).map(|t| t.join);
-            report.push(ScopedTeam {
-                package: plan.package.clone(),
-                team_id: team_id.clone(),
-                created,
-                apps: plan.instances.clone(),
-                added,
-                join,
-                dropped,
-            });
-            for id in &plan.instances {
-                if let Some(a) = self.apps.get_mut(id) {
-                    a.access = a.access.onto_team(team_id.clone());
-                }
-            }
-        }
-        if shared {
-            // Close every app team, its people kept as rows of their own.
-            let o = self.orgs.get(org).ok_or("no such organization")?;
-            let open: Vec<(TeamId, Vec<AccountId>)> = o
-                .teams
-                .values()
-                .filter(|t| t.app_package().is_some() && t.join == TeamJoin::Everyone)
-                .map(|t| {
-                    let inside = o
-                        .members
-                        .keys()
-                        .filter(|m| o.in_team(m, &t.team_id))
-                        .cloned()
-                        .collect();
-                    (t.team_id.clone(), inside)
-                })
-                .collect();
-            let o = self.orgs.get_mut(org).ok_or("no such organization")?;
-            for (id, inside) in open {
-                let Some(t) = o.teams.get_mut(&id) else {
-                    continue;
-                };
-                for a in inside {
-                    let _kept = t.members.entry(a).or_insert(false);
-                }
-                t.join = TeamJoin::Invite;
-                t.default_capabilities = t.default_capabilities.map(|c| c & !caps::INVITE_MEMBERS);
-            }
-        }
-        let mode = self
-            .orgs
-            .get(org)
-            .map_or(crate::types::OrgMode::Legacy, Org::mode);
-        Ok(json!(AppTeamsScoped {
-            mode,
-            teams: report
-        }))
-    }
-
-    /// [`SystemCmd::MoveApp`], judged and applied as one step: every rule is
-    /// checked, and everyone it brings is found, before anything changes.
-    ///
-    /// - **Who:** the actor manages the app where it is now
-    ///   ([`Self::manages_app`]: a personal app's owner, an organization's
-    ///   app's owner while a member, or an admin there) and is an admin or the
-    ///   owner of `to_org`.
-    /// - **Grants:** an `org` or app-team grant becomes a `team` grant on
-    ///   the target's app team of the app's package, made when missing: open,
-    ///   unless every app team of the target is closed (shared), where it is
-    ///   closed like the rest; an app team closed alone leaves it open. A legacy target (no app team) and a raw upload
-    ///   (no package) get an `org` grant, so moving an app in never
-    ///   changes how the target holds its other apps. Named people and
-    ///   `anyone` stay as they are; an instance only named people reach whose
-    ///   package has a closed app team in the target is reached there only through
-    ///   that team ([`Self::may_reach`]), so its owner and who it brings get
-    ///   a row on that team (`accounts_in_app_team`; none in an entry an
-    ///   earlier release logged). Any other team is refused
-    ///   ([`MOVE_NEEDS_APP_TEAM`]): its rows are grants of the source.
-    /// - **Owner:** stays, and must be a member of the target once the move
-    ///   is done ([`MOVE_OWNER_NOT_IN_TARGET`]); nobody's ownership changes
-    ///   without its own consented transfer. An owner who reaches the app now
-    ///   gets a row on the target's app team, so they keep reaching and
-    ///   managing it there (an owner does so only while in its team).
-    /// - **Members:** with `bring_members`, every member of the source who
-    ///   reaches the app joins the target at their role there, capped at
-    ///   member (a guest stays a guest, an admin comes in as a member: the
-    ///   target's admins grant more themselves), and gets a row in the target
-    ///   app team. Someone already in the target keeps their role.
-    /// - **Payer:** its file bytes and compute runs go to the target, within
-    ///   the target's quotas (`quota exceeded: ...` otherwise).
-    /// - **Releases:** refused when the target approves none of the releases
-    ///   that hold the app now ([`MOVE_RELEASES_DISJOINT`]).
-    /// - **Invites:** the source's invites naming the team the app leaves are
-    ///   revoked once no app of the source is on that team.
-    fn move_app(
-        &mut self,
-        app_id: &str,
-        to_org: &str,
-        bring_members: bool,
-        nonce: &str,
-        actor: &str,
-        rows: MoveRows,
-    ) -> Result<Value, Rejection> {
-        use crate::types::{caps, OrgMode};
-
-        let MoveRows {
-            all_apps_rows,
-            accounts_in_app_team,
-            org_quotas,
-        } = rows;
-
-        let app = self.apps.get(app_id).ok_or("no such app")?;
-        let from = app.org.clone();
-        if from == to_org {
-            return Err("the app is in that organization already".into());
-        }
-        if !self.manages_app_self(app, actor) {
-            return Err(ONLY_MANAGERS_MOVE.into());
-        }
-        let target = self.orgs.get(to_org).ok_or("no such organization")?;
-        if !target.role(actor).is_some_and(|r| r >= OrgRole::Admin) {
-            return Err(ONLY_ADMINS_MOVE_IN.into());
-        }
-        let source = self.orgs.get(&from);
-        let package = self.package_of(app).map(str::to_owned);
-        // A team grant moves only as the package's app team, which the target has its own of.
-        let source_team = match app.access.teams().as_slice() {
-            [] => None,
-            [team] => {
-                let app_team = source
-                    .and_then(|o| o.teams.get(*team))
-                    .and_then(Team::app_package)
-                    .is_some_and(|p| package.as_deref() == Some(p));
-                if !app_team {
-                    return Err(MOVE_NEEDS_APP_TEAM.into());
-                }
-                Some((*team).clone())
-            }
-            _ => return Err(MOVE_NEEDS_APP_TEAM.into()),
-        };
-        let to_app_team = (app.access.org_wide() || source_team.is_some())
-            && package.is_some()
-            && target.mode() != OrgMode::Legacy;
-
-        // Who comes along: the source's members who reach the app now.
-        let reached: Vec<(AccountId, OrgRole)> = match source {
-            Some(o) if bring_members => o
-                .members
-                .iter()
-                .filter(|(m, _)| self.may_reach(app, Some(m.as_str()), self.orgs.get(&app.org)))
-                .map(|(m, r)| (m.clone(), *r))
-                .collect(),
-            _ => Vec::new(),
-        };
-        // An owner who reaches the app now keeps reaching it on the target's
-        // app team (an owner reaches an app on a team only while in it), so
-        // a move never takes their app away without their consent.
-        let owner_keeps = self
-            .may_reach(app, Some(app.owner.as_str()), self.orgs.get(&app.org))
-            .then(|| app.owner.clone());
-        let joins: Vec<(AccountId, OrgRole)> = reached
-            .iter()
-            .filter(|(m, _)| target.role(m).is_none())
-            .map(|(m, r)| (m.clone(), (*r).min(OrgRole::Member)))
-            .collect();
-        let owner_role = target
-            .role(&app.owner)
-            .or_else(|| joins.iter().find(|(m, _)| *m == app.owner).map(|(_, r)| *r));
-        if !owner_role.is_some_and(|r| r >= OrgRole::Member) {
-            return Err(MOVE_OWNER_NOT_IN_TARGET.into());
-        }
-
-        let release = self.governing_release(app);
-        let before = self.approved_for_release(release, &from);
-        let after = self.approved_for_release(release, to_org);
-        if let (Some(b), Some(a)) = (before, after) {
-            if b.is_disjoint(a) {
-                return Err(MOVE_RELEASES_DISJOINT.into());
-            }
-        }
-
-        // The target pays from here on: its quotas hold what the app holds.
-        // Its own override where it has one; an entry from before
-        // `org_quotas` judged the cluster's limits, and replays so.
-        let (max_runs, max_fuel, max_bytes) = if org_quotas {
-            self.payer_quotas(to_org)
-        } else {
-            (
-                self.quotas.max_concurrent_runs_per_org,
-                self.quotas.compute_fuel_per_org,
-                self.quotas.max_file_bytes_per_org,
-            )
-        };
-        let held = self.app_file_bytes.get(app_id).copied().unwrap_or(0);
-        if self.file_bytes(to_org).saturating_add(held) > max_bytes {
-            return Err(Rejection::quota("file bytes"));
-        }
-        let granted = |slots: &mut dyn Iterator<Item = &RunSlot>| {
-            slots
-                .filter(|slot| slot.granted)
-                .fold((0u32, 0u64), |(n, f), slot| {
-                    (n.saturating_add(1), f.saturating_add(slot.fuel))
-                })
-        };
-        let (runs, fuel) = self
-            .compute
-            .get(app_id)
-            .map_or((0, 0), |r| granted(&mut r.values()));
-        let (target_runs, target_fuel) = granted(
-            &mut self
-                .compute
-                .values()
-                .flat_map(BTreeMap::values)
-                .filter(|slot| slot.payer == to_org),
-        );
-        if runs > 0
-            && (target_runs.saturating_add(runs) > max_runs
-                || target_fuel.saturating_add(fuel) > max_fuel)
-        {
-            return Err(Rejection::quota("compute runs"));
-        }
-
-        // The team whose invites lose their reason once the app leaves it.
-        let leaves_team = source_team.or_else(|| {
-            package
-                .as_deref()
-                .and_then(|p| source?.app_team(p))
-                .map(|t| t.team_id.clone())
-        });
-        let gated = self.cluster_brings(cluster_version::Feature::PrivateReleases);
-        let team_name = package.as_deref().map(|p| {
-            let name = self
-                .packages
-                .get(p)
-                .and_then(|r| r.latest_where(|v| !gated || self.sees_release(v, actor)))
-                .and_then(|v| v.metadata.get("name"))
-                .and_then(Value::as_str)
-                .filter(|n| !n.trim().is_empty())
-                .unwrap_or(p);
-            name.chars()
-                .take(MAX_APP_TEAM_NAME_CHARS)
-                .collect::<String>()
-        });
-        // Closed like the rest only where every app team is closed: an app
-        // team an admin closed alone (`ScopeApp::join`) leaves the others,
-        // and so the one made here, open.
-        let shared = target.mode() == OrgMode::Shared
-            && target
-                .teams
-                .values()
-                .filter(|t| t.app_package().is_some())
-                .all(|t| t.join == TeamJoin::Invite);
-        // An app team made here is an app added to the target: whoever
-        // there gets every app added later has a row on it.
-        let all_apps = if all_apps_rows {
-            target.all_apps_members()
-        } else {
-            Vec::new()
-        };
-        // An instance only named people reach (a DM, a private list) of a package whose
-        // app team in the target is closed is reached there only by those in
-        // that team: who comes along, and its owner, get a row on it, as
-        // they would on the app team an `org` or `team` instance goes to.
-        let accounts_team = match (app.access.named_only(), package.as_deref()) {
-            (true, Some(p)) if accounts_in_app_team => target
-                .app_team(p)
-                .filter(|t| t.join == TeamJoin::Invite)
-                .map(|t| t.team_id.clone()),
-            _ => None,
-        };
-        // App-team access without an app team to go to: the organization's.
-        let mut access = app.access.teams_to_org();
-
-        // Everything is judged: apply.
-        let o = self.orgs.get_mut(to_org).ok_or("no such organization")?;
-        for (m, r) in &joins {
-            let _prev = o.members.insert(m.clone(), *r);
-        }
-        let mut created = false;
-        if let (true, Some(package), Some(name)) = (to_app_team, package, team_name) {
-            let team_id = match o.app_team(&package) {
-                Some(t) => t.team_id.clone(),
-                None => {
-                    let id = app_team_id(o, nonce, &package);
-                    let mut members = BTreeMap::new();
-                    let _lead = members.insert(actor.to_owned(), true);
-                    let _prev = o.teams.insert(
-                        id.clone(),
-                        Team {
-                            team_id: id.clone(),
-                            name: name.clone(),
-                            parent: None,
-                            join: if shared {
-                                TeamJoin::Invite
-                            } else {
-                                TeamJoin::Everyone
-                            },
-                            members,
-                            read_only: BTreeSet::new(),
-                            capabilities: BTreeMap::new(),
-                            metadata: json!({ "app": { "package": package, "name": name } }),
-                            removed: BTreeSet::new(),
-                            // As `ScopeApps` makes one: its members make
-                            // private channels below it, and invite while
-                            // it is open.
-                            default_capabilities: Some(if shared {
-                                caps::CREATE_CHILD_TEAM
-                            } else {
-                                caps::INVITE_MEMBERS | caps::CREATE_CHILD_TEAM
-                            }),
-                        },
-                    );
-                    created = true;
-                    id
-                }
-            };
-            let t = o.teams.get_mut(&team_id).ok_or("no such team")?;
-            let new_team = if created { all_apps.as_slice() } else { &[] };
-            for m in reached
-                .iter()
-                .map(|(m, _)| m)
-                .chain(owner_keeps.iter())
-                .chain(new_team)
-            {
-                let _back = t.removed.remove(m);
-                let _row = t.members.entry(m.clone()).or_insert(false);
-            }
-            access = access.onto_team(team_id);
-        }
-        if let Some(team_id) = accounts_team {
-            let t = o.teams.get_mut(&team_id).ok_or("no such team")?;
-            for m in reached.iter().map(|(m, _)| m).chain(owner_keeps.iter()) {
-                let _back = t.removed.remove(m);
-                let _row = t.members.entry(m.clone()).or_insert(false);
-            }
-        }
-        self.set_app_file_bytes(app_id, 0);
-        if let Some(a) = self.apps.get_mut(app_id) {
-            a.org = to_org.to_owned();
-            a.access = access.clone();
-        }
-        self.forget_app_origins(app_id);
-        // Its update policy and a first approval of its update were the source's owner's
-        // and admins' decisions: the target's decide there.
-        if let Some(o) = self.orgs.get_mut(&from) {
-            let _policy = o.app_upgrade_policies.remove(app_id);
-            let _approval = o.pending_upgrades.remove(app_id);
-        }
-        self.set_app_file_bytes(app_id, held);
-        if let Some(slots) = self.compute.get_mut(app_id) {
-            for slot in slots.values_mut() {
-                to_org.clone_into(&mut slot.payer);
-            }
-            self.grant_runs();
-        }
-        let mut revoked = 0usize;
-        if let Some(team) = leaves_team.as_deref() {
-            let from = from.as_str();
-            let still = self
-                .apps
-                .values()
-                .any(|a| a.org == from && a.access.teams().iter().any(|t| t.as_str() == team));
-            if !still {
-                let before = self.invites.len();
-                self.invites
-                    .retain(|_, i| !(i.org == from && i.teams.iter().any(|t| t == team)));
-                revoked = before - self.invites.len();
-            }
-        }
-        Ok(json!(AppMoved {
-            app_id: app_id.to_owned(),
-            from,
-            org: to_org.to_owned(),
-            grants: access,
-            created,
-            added: joins.into_iter().map(|(m, _)| m).collect(),
-            revoked_invites: revoked as u64,
-        }))
-    }
-
-    /// [`SystemCmd::ReleaseApp`]: the source organization's tenant group lets
-    /// app `app_id` go to `to_org` after the target applied the move — its
-    /// manager's, as the move was; what the move dropped at the source goes
-    /// (the app's update policy and first approval, its invites, the source's
-    /// invites naming the team it left once no app of it is on that team), and
-    /// root's mirror re-homes the app rather than deleting it (`moved_out`).
-    pub(crate) fn release_moved_app(
-        &mut self,
-        app_id: &str,
-        to_org: &str,
-        actor: &str,
-    ) -> Result<Value, Rejection> {
-        let app = self.apps.get(app_id).ok_or("no such app")?;
-        if app.org == to_org {
-            return Err("the app is in that organization already".into());
-        }
-        if !self.manages_app_self(app, actor) {
-            return Err(ONLY_MANAGERS_MOVE.into());
-        }
-        let from = app.org.clone();
-        let package = self.package_of(app).map(str::to_owned);
-        let left_team = app
-            .access
-            .teams()
-            .first()
-            .map(|t| (*t).clone())
-            .or_else(|| {
-                package
-                    .as_deref()
-                    .and_then(|p| self.orgs.get(&from)?.app_team(p))
-                    .map(|t| t.team_id.clone())
-            });
-        let _gone = self.apps.remove(app_id);
-        self.app_invites.retain(|_, i| i.app != app_id);
-        if let Some(o) = self.orgs.get_mut(&from) {
-            let _policy = o.app_upgrade_policies.remove(app_id);
-            let _approval = o.pending_upgrades.remove(app_id);
-        }
-        let before_invites = self.invites.len();
-        if let Some(team) = left_team {
-            let still = self
-                .apps
-                .values()
-                .any(|a| a.org == from && a.access.teams().iter().any(|t| t.as_str() == team));
-            if !still {
-                self.invites
-                    .retain(|_, i| !(i.org == from && i.teams.contains(&team)));
-            }
-        }
-        let revoked = before_invites - self.invites.len();
-        // A handful at most wait for root's mirror at once: keep the newest.
-        while self.moved_out.len() >= 64 {
-            let _oldest = self.moved_out.pop_first();
-        }
-        let _prev = self.moved_out.insert(app_id.to_owned(), to_org.to_owned());
-        Ok(
-            json!({ "appId": app_id, "from": from, "org": to_org, "revokedInvites": revoked as u64 }),
-        )
-    }
-
     /// `MANAGE_APPLICATION`: whether `account` may upgrade `org`'s apps
     /// (on `team`, or org-wide when `None`) and approve its outbound hosts.
     /// The owner, an admin, a team's lead, or a member holding the capability
@@ -6608,27 +5626,6 @@ impl SystemState {
         self.refresh.contains_key(hash) || self.rotated_refresh.contains_key(hash)
     }
 
-    /// Revoke `session`: its refresh tokens go and its tokens stop verifying.
-    fn revoke_session(&mut self, session: &str, now: u64) {
-        if self.cluster_brings(cluster_version::Feature::IndexedSessions) {
-            self.index_refresh();
-            let hashes = self.refresh_by_session.remove(session).unwrap_or_default();
-            let mut account = None;
-            for hash in hashes {
-                if let Some(gone) = self.refresh.remove(&hash) {
-                    account = Some(gone.account);
-                }
-            }
-            if let Some(account) = account {
-                self.unindex_account_session(&account, session);
-            }
-        } else {
-            self.refresh.retain(|_, r| r.session != session);
-        }
-        let _new = self.revoked_sessions.insert(session.to_owned());
-        self.note_revoked_at(session.to_owned(), now);
-    }
-
     /// Note `session` revoked at `at`, in both of the revocations' rows.
     fn note_revoked_at(&mut self, session: String, at: u64) {
         if let Some(before) = self.revoked_at.get(&session) {
@@ -6727,20 +5724,6 @@ impl SystemState {
         }
     }
 
-    /// Put live refresh token `hash`, indexed by its session (and the session by its account)
-    /// from `IndexedSessions` on.
-    pub(crate) fn insert_refresh(&mut self, hash: String, record: RefreshRecord) {
-        if self.cluster_brings(cluster_version::Feature::IndexedSessions) {
-            self.index_refresh();
-            self.index_token(&hash, &record);
-        }
-        let prev = self.refresh.get(&hash);
-        let _new = self.refresh.insert(hash.clone(), record);
-        if let Some(prev) = prev {
-            self.unindex_refresh(&hash, &prev);
-        }
-    }
-
     /// Note live token `hash` (of `record`) in its session's and its account's index.
     fn index_token(&mut self, hash: &str, record: &RefreshRecord) {
         let _new = self
@@ -6755,43 +5738,6 @@ impl SystemState {
             .insert(record.session.clone());
     }
 
-    /// Take live refresh token `hash` out, and out of its session's index.
-    pub(crate) fn remove_refresh(&mut self, hash: &str) -> Option<RefreshRecord> {
-        if self.cluster_brings(cluster_version::Feature::IndexedSessions) {
-            self.index_refresh();
-        }
-        let gone = self.refresh.remove(hash)?;
-        self.unindex_refresh(hash, &gone);
-        Some(gone)
-    }
-
-    /// Drop `hash` (whose record was `record`) from its session's index, and the session from
-    /// its account's once it holds no live token, if they are indexed.
-    fn unindex_refresh(&mut self, hash: &str, record: &RefreshRecord) {
-        if !*self.refresh_indexed {
-            return;
-        }
-        // A token re-put under another session (never, in practice) keeps the new one indexed.
-        let still = self
-            .refresh
-            .get(hash)
-            .is_some_and(|r| r.session == record.session);
-        if still {
-            return;
-        }
-        let empty = match self.refresh_by_session.get_mut(&record.session) {
-            Some(mut hashes) => {
-                let _gone = hashes.remove(hash);
-                hashes.is_empty()
-            }
-            None => false,
-        };
-        if empty {
-            let _gone = self.refresh_by_session.remove(&record.session);
-            self.unindex_account_session(&record.account, &record.session);
-        }
-    }
-
     /// Drop `session` from `account`'s sessions.
     fn unindex_account_session(&mut self, account: &str, session: &str) {
         let empty = match self.sessions_by_account.get_mut(account) {
@@ -6804,52 +5750,6 @@ impl SystemState {
         if empty {
             let _gone = self.sessions_by_account.remove(account);
         }
-    }
-
-    /// The live tokens of `session` (their records), by the index from `IndexedSessions` on,
-    /// else by reading every live token.
-    pub(crate) fn session_tokens(&self, session: &str) -> Vec<RefreshRecord> {
-        if *self.refresh_indexed {
-            return self
-                .refresh_by_session
-                .get(session)
-                .into_iter()
-                .flatten()
-                .filter_map(|h| self.refresh.get(&h))
-                .collect();
-        }
-        self.refresh
-            .values()
-            .filter(|r| r.session == session)
-            .collect()
-    }
-
-    /// Index the live tokens issued before `IndexedSessions`, once: every replica does it at the
-    /// same entry, so they end alike.
-    fn index_refresh(&mut self) {
-        if *self.refresh_indexed {
-            return;
-        }
-        *self.refresh_indexed = true;
-        self.refresh_by_session.retain(|_, _| false);
-        self.sessions_by_account.retain(|_, _| false);
-        let all: Vec<(String, RefreshRecord)> = self.refresh.iter().collect();
-        for (hash, record) in all {
-            self.index_token(&hash, &record);
-        }
-    }
-
-    /// Note refresh token `hash` exchanged: before `IndexedSessions`, its whole record; from
-    /// it on, only what a second use is judged by (`accounts::authorize_reuse` reads the holder
-    /// key, `RefreshReused` the session), indexed by session and expiry, and the session's
-    /// oldest exchanged token dropped past [`MAX_ROTATED_PER_SESSION`].
-    pub(crate) fn note_rotated(&mut self, hash: String, record: RefreshRecord) {
-        if !self.cluster_brings(cluster_version::Feature::IndexedSessions) {
-            let _prev = self.rotated_refresh.insert(hash, record);
-            return;
-        }
-        self.index_rotated();
-        self.insert_rotated(hash, record);
     }
 
     /// [`Self::note_rotated`] from `IndexedSessions` on, the index complete.
@@ -7011,67 +5911,6 @@ impl SystemState {
             .is_some_and(|m| m.iter().any(|x| x == method))
     }
 
-    /// Refuses a grant list `org`'s instance cannot hold: a grant twice, the organization
-    /// beside a team (it covers them), a team not of `org`, an account the cluster does not
-    /// know (one name per account), a scope past [`crate::types::MAX_GRANT_SCOPE_BYTES`], or more than
-    /// [`crate::types::MAX_TEAM_GRANTS`] teams or [`crate::types::MAX_ACCOUNT_GRANTS`] names.
-    /// `baked` is the app's organization as its own shard (its tenant group)
-    /// holds it, resolved at propose; `None` reads it from this (root) state.
-    pub fn check_grants(
-        &self,
-        org: &str,
-        baked: Option<&Org>,
-        grants: &[Grant],
-    ) -> Result<(), Rejection> {
-        if grants.len() > crate::types::MAX_GRANTS {
-            return Err(Rejection::quota("an instance holds at most 1018 grants"));
-        }
-        let o = baked
-            .or_else(|| self.orgs.get(org))
-            .ok_or("no such organization")?;
-        let mut named: BTreeSet<&str> = BTreeSet::new();
-        let mut teams: BTreeSet<&str> = BTreeSet::new();
-        let (mut whole, mut anyone, mut site) = (false, false, false);
-        for g in grants {
-            let fresh = match g {
-                Grant::Org => !std::mem::replace(&mut whole, true),
-                Grant::Anyone => !std::mem::replace(&mut anyone, true),
-                Grant::Site => !std::mem::replace(&mut site, true),
-                Grant::Link(_) => {
-                    return Err("a public link is made with its own consent, not as a grant".into());
-                }
-                Grant::Team { team } => {
-                    if !o.teams.contains_key(team) {
-                        return Err("no such team in the app's organization".into());
-                    }
-                    teams.insert(team)
-                }
-                Grant::Account { account, scope } => {
-                    if !self.accounts.contains_key(account) {
-                        return Err("unknown account".into());
-                    }
-                    if scope.as_ref().is_some_and(|v| !crate::types::scope_fits(v)) {
-                        return Err("a grant's scope is at most 256 bytes of JSON".into());
-                    }
-                    named.insert(account)
-                }
-            };
-            if !fresh {
-                return Err("a grant is listed twice".into());
-            }
-        }
-        if whole && !teams.is_empty() {
-            return Err("a grant to the organization covers its teams: not both".into());
-        }
-        if teams.len() > crate::types::MAX_TEAM_GRANTS {
-            return Err(Rejection::quota("an instance names at most 16 teams"));
-        }
-        if named.len() > crate::types::MAX_ACCOUNT_GRANTS {
-            return Err(Rejection::quota("an instance names at most 1000 accounts"));
-        }
-        Ok(())
-    }
-
     /// [`Self::may_reach`] for a signed-in `a`: [`Grant::Anyone`] admits every account.
     /// Someone outside the organization reaches it as a guest
     /// ([`Self::guest_reaches`]: named here, or on the instance whose unit made it, while both
@@ -7166,14 +6005,6 @@ impl SystemState {
                 org(id).is_some_and(|o| o.role(a).is_some_and(|r| r >= OrgRole::Admin))
             }
         }
-    }
-
-    /// The apps deleting `team` takes with it: those of `org` on `team` or a
-    /// team below it, in id order. None for a team `org` does not hold. With
-    /// `DeleteTeam { keep_apps }` the same apps stay, without those teams' grants.
-    #[must_use]
-    pub fn team_apps(&self, org: &str, team: &str) -> Vec<AppId> {
-        self.team_apps_at(self.orgs.get(org), team)
     }
 
     /// [`Self::team_apps`] reading the organization from its own shard (its
