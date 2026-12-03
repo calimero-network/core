@@ -2451,6 +2451,19 @@ fn log_blob(w: &World) -> Option<crate::component::blobs::BlobRecord> {
     blobs.get(&FileMark::fixture_id(LOG)).cloned()
 }
 
+#[test]
+fn a_log_a_final_stores_takes_the_origins_of_the_run() {
+    let k = job_key(1);
+    let mut w = World::new();
+    w.start("r1");
+    let _a = w.assign("r1", &k);
+    let log = FileMark::fixture(LOG, 20);
+    let mut entry = logged_final(&w, "r1", &k, &log);
+    entry.origins.sources = vec!["a".to_owned()];
+    assert!(!w.finish(entry).conflict);
+    assert_eq!(log_blob(&w).unwrap().file.unwrap().sources, ["a"]);
+}
+
 /// A final an earlier leader logged with a run log still replays: the log is kept as a sealed file
 /// marked `log`, never as an output (which could be published) nor as a run input.
 #[test]
