@@ -231,7 +231,7 @@ class OrgsFacade internal constructor(
     /**
      * The organization's backup key
      *
-     * The X25519 public key its apps' recovery-disk backups are sealed to (`key`, `null` while none is set), and how many apps that covers. Any member; `404` outside the organization.
+     * The X25519 or X-Wing public key its apps' recovery-disk backups are sealed to (`key`, `null` while none is set), and how many apps that covers. Any member; `404` outside the organization.
      *
      * **Who:** an account holder (a passkey session not bound to an app's frontend).
      *
@@ -520,7 +520,7 @@ class OrgsFacade internal constructor(
     /**
      * Set the organization's backup key
      *
-     * `publicKey`: 64 lowercase hex, an X25519 public key whose private half its holder keeps (never a node). Those who upgrade all the organization's apps (org-wide `MANAGE_APPLICATION`), where owners upgrade apps; replaces the key before. `412` first.
+     * `publicKey`: lowercase hex of an X-Wing public key (2432 hex; its files are format 2; `409 FEATURE_NOT_ACTIVE` below cluster version 1.0.0-rc.41) or an X25519 one (64 hex, format 1), whose private half its holder keeps (never a node). Those who upgrade all the organization's apps (org-wide `MANAGE_APPLICATION`), where owners upgrade apps; replaces the key before. `412` first.
      *
      * **Who:** an account holder (a passkey session not bound to an app's frontend). **Step-up:** answers `412 CONFIRM_REQUIRED` first; send the same request again with `confirm`, a passkey assertion over `details.challenge`.
      *

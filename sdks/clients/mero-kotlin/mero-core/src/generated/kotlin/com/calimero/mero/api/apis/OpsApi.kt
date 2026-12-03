@@ -275,7 +275,7 @@ open class OpsApi(basePath: kotlin.String = defaultBasePath, client: Call.Factor
     /**
      * GET /ops/backup-key
      * The operator&#39;s backup key
-     * The X25519 public key every app&#39;s recovery-disk backups are sealed to where the operator upgrades apps (&#x60;key&#x60;, &#x60;null&#x60; while none is set).  **Who:** the ops token.
+     * The X25519 or X-Wing public key every app&#39;s recovery-disk backups are sealed to where the operator upgrades apps (&#x60;key&#x60;, &#x60;null&#x60; while none is set).  **Who:** the ops token.
      * @return BackupKeyAnswer
      * @throws IllegalStateException If the request is not correctly configured
      * @throws IOException Rethrows the OkHttp execute method exception
@@ -306,7 +306,7 @@ open class OpsApi(basePath: kotlin.String = defaultBasePath, client: Call.Factor
     /**
      * GET /ops/backup-key
      * The operator&#39;s backup key
-     * The X25519 public key every app&#39;s recovery-disk backups are sealed to where the operator upgrades apps (&#x60;key&#x60;, &#x60;null&#x60; while none is set).  **Who:** the ops token.
+     * The X25519 or X-Wing public key every app&#39;s recovery-disk backups are sealed to where the operator upgrades apps (&#x60;key&#x60;, &#x60;null&#x60; while none is set).  **Who:** the ops token.
      * @return ApiResponse<BackupKeyAnswer?>
      * @throws IllegalStateException If the request is not correctly configured
      * @throws IOException Rethrows the OkHttp execute method exception
@@ -2269,7 +2269,7 @@ open class OpsApi(basePath: kotlin.String = defaultBasePath, client: Call.Factor
     /**
      * GET /ops/recovery-files
      * The recovery files a node reads
-     * In &#x60;--recover-from&#x60;, else &#x60;--recovery-dir&#x60;, of &#x60;holder&#x60; (&#x60;operator&#x60;, the default; &#x60;org:&lt;id&gt;&#x60;; &#x60;account:&lt;id&gt;&#x60;): each file&#39;s name, its header as signed (JSON text) and the node&#39;s Ed25519 signature over &#x60;calimero.recovery-backup.v1\\0&#x60; and those bytes (hex), for the holder&#39;s device to check before it opens a key with its own.  **Who:** the ops token.
+     * In &#x60;--recover-from&#x60;, else &#x60;--recovery-dir&#x60;, of &#x60;holder&#x60; (&#x60;operator&#x60;, the default; &#x60;org:&lt;id&gt;&#x60;; &#x60;account:&lt;id&gt;&#x60;): each file&#39;s name, its header as signed (JSON text) and the node&#39;s Ed25519 signature over the format&#39;s label (&#x60;calimero.recovery-backup.v1\\0&#x60;, or &#x60;.v2\\0&#x60; for a file sealed to an X-Wing key) and those bytes (hex), for the holder&#39;s device to check before it opens a key with its own.  **Who:** the ops token.
      * @param holder  (optional)
      * @return RecoveryFiles
      * @throws IllegalStateException If the request is not correctly configured
@@ -2301,7 +2301,7 @@ open class OpsApi(basePath: kotlin.String = defaultBasePath, client: Call.Factor
     /**
      * GET /ops/recovery-files
      * The recovery files a node reads
-     * In &#x60;--recover-from&#x60;, else &#x60;--recovery-dir&#x60;, of &#x60;holder&#x60; (&#x60;operator&#x60;, the default; &#x60;org:&lt;id&gt;&#x60;; &#x60;account:&lt;id&gt;&#x60;): each file&#39;s name, its header as signed (JSON text) and the node&#39;s Ed25519 signature over &#x60;calimero.recovery-backup.v1\\0&#x60; and those bytes (hex), for the holder&#39;s device to check before it opens a key with its own.  **Who:** the ops token.
+     * In &#x60;--recover-from&#x60;, else &#x60;--recovery-dir&#x60;, of &#x60;holder&#x60; (&#x60;operator&#x60;, the default; &#x60;org:&lt;id&gt;&#x60;; &#x60;account:&lt;id&gt;&#x60;): each file&#39;s name, its header as signed (JSON text) and the node&#39;s Ed25519 signature over the format&#39;s label (&#x60;calimero.recovery-backup.v1\\0&#x60;, or &#x60;.v2\\0&#x60; for a file sealed to an X-Wing key) and those bytes (hex), for the holder&#39;s device to check before it opens a key with its own.  **Who:** the ops token.
      * @param holder  (optional)
      * @return ApiResponse<RecoveryFiles?>
      * @throws IllegalStateException If the request is not correctly configured
@@ -2873,7 +2873,7 @@ open class OpsApi(basePath: kotlin.String = defaultBasePath, client: Call.Factor
     /**
      * POST /ops/backup-key
      * Set the operator&#39;s backup key
-     * Signed over &#x60;operator / __set_backup_key / { publicKey }&#x60;, where the operator upgrades apps (else &#x60;403&#x60;). &#x60;publicKey&#x60;: 64 lowercase hex, an X25519 public key whose private half the operator keeps (never a node).  **Who:** the ops token. **Operator signature:** answers &#x60;428 OPERATOR_SIGNATURE_REQUIRED&#x60; first; send it again with &#x60;operatorProof&#x60;, the operator key&#39;s signature over &#x60;details.message&#x60; and its &#x60;nonce&#x60;.
+     * Signed over &#x60;operator / __set_backup_key / { publicKey }&#x60;, where the operator upgrades apps (else &#x60;403&#x60;). &#x60;publicKey&#x60;: lowercase hex of an X-Wing public key (2432 hex; its files are format 2; &#x60;409 FEATURE_NOT_ACTIVE&#x60; below cluster version 1.0.0-rc.41) or an X25519 one (64 hex, format 1), whose private half the operator keeps (never a node).  **Who:** the ops token. **Operator signature:** answers &#x60;428 OPERATOR_SIGNATURE_REQUIRED&#x60; first; send it again with &#x60;operatorProof&#x60;, the operator key&#39;s signature over &#x60;details.message&#x60; and its &#x60;nonce&#x60;.
      * @param opsSetBackupKeyRequest 
      * @return BackupKeyAnswer
      * @throws IllegalStateException If the request is not correctly configured
@@ -2905,7 +2905,7 @@ open class OpsApi(basePath: kotlin.String = defaultBasePath, client: Call.Factor
     /**
      * POST /ops/backup-key
      * Set the operator&#39;s backup key
-     * Signed over &#x60;operator / __set_backup_key / { publicKey }&#x60;, where the operator upgrades apps (else &#x60;403&#x60;). &#x60;publicKey&#x60;: 64 lowercase hex, an X25519 public key whose private half the operator keeps (never a node).  **Who:** the ops token. **Operator signature:** answers &#x60;428 OPERATOR_SIGNATURE_REQUIRED&#x60; first; send it again with &#x60;operatorProof&#x60;, the operator key&#39;s signature over &#x60;details.message&#x60; and its &#x60;nonce&#x60;.
+     * Signed over &#x60;operator / __set_backup_key / { publicKey }&#x60;, where the operator upgrades apps (else &#x60;403&#x60;). &#x60;publicKey&#x60;: lowercase hex of an X-Wing public key (2432 hex; its files are format 2; &#x60;409 FEATURE_NOT_ACTIVE&#x60; below cluster version 1.0.0-rc.41) or an X25519 one (64 hex, format 1), whose private half the operator keeps (never a node).  **Who:** the ops token. **Operator signature:** answers &#x60;428 OPERATOR_SIGNATURE_REQUIRED&#x60; first; send it again with &#x60;operatorProof&#x60;, the operator key&#39;s signature over &#x60;details.message&#x60; and its &#x60;nonce&#x60;.
      * @param opsSetBackupKeyRequest 
      * @return ApiResponse<BackupKeyAnswer?>
      * @throws IllegalStateException If the request is not correctly configured

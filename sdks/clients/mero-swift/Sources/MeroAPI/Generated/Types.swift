@@ -877,7 +877,7 @@ public protocol APIProtocol: Sendable {
     func accountApps(_ input: Operations.AccountApps.Input) async throws -> Operations.AccountApps.Output
     /// The account's backup key
     ///
-    /// The X25519 public key the recovery-disk backups of the account's personal apps are sealed to (`key`, `null` while none is set).
+    /// The X25519 or X-Wing public key the recovery-disk backups of the account's personal apps are sealed to (`key`, `null` while none is set).
     ///
     /// **Who:** an account holder (a passkey session not bound to an app's frontend).
     ///
@@ -886,7 +886,7 @@ public protocol APIProtocol: Sendable {
     func accountBackupKey(_ input: Operations.AccountBackupKey.Input) async throws -> Operations.AccountBackupKey.Output
     /// Set the account's backup key
     ///
-    /// `publicKey`: 64 lowercase hex, an X25519 public key whose private half the account holder keeps (never a node), for its personal apps, where owners upgrade apps. `412` first.
+    /// `publicKey`: lowercase hex of an X-Wing public key (2432 hex; its files are format 2; `409 FEATURE_NOT_ACTIVE` below cluster version 1.0.0-rc.41) or an X25519 one (64 hex, format 1), whose private half the account holder keeps (never a node), for its personal apps, where owners upgrade apps. `412` first.
     ///
     /// **Who:** an account holder (a passkey session not bound to an app's frontend). **Step-up:** answers `412 CONFIRM_REQUIRED` first; send the same request again with `confirm`, a passkey assertion over `details.challenge`.
     ///
@@ -1352,7 +1352,7 @@ public protocol APIProtocol: Sendable {
     func orgApps(_ input: Operations.OrgApps.Input) async throws -> Operations.OrgApps.Output
     /// The organization's backup key
     ///
-    /// The X25519 public key its apps' recovery-disk backups are sealed to (`key`, `null` while none is set), and how many apps that covers. Any member; `404` outside the organization.
+    /// The X25519 or X-Wing public key its apps' recovery-disk backups are sealed to (`key`, `null` while none is set), and how many apps that covers. Any member; `404` outside the organization.
     ///
     /// **Who:** an account holder (a passkey session not bound to an app's frontend).
     ///
@@ -1361,7 +1361,7 @@ public protocol APIProtocol: Sendable {
     func orgBackupKey(_ input: Operations.OrgBackupKey.Input) async throws -> Operations.OrgBackupKey.Output
     /// Set the organization's backup key
     ///
-    /// `publicKey`: 64 lowercase hex, an X25519 public key whose private half its holder keeps (never a node). Those who upgrade all the organization's apps (org-wide `MANAGE_APPLICATION`), where owners upgrade apps; replaces the key before. `412` first.
+    /// `publicKey`: lowercase hex of an X-Wing public key (2432 hex; its files are format 2; `409 FEATURE_NOT_ACTIVE` below cluster version 1.0.0-rc.41) or an X25519 one (64 hex, format 1), whose private half its holder keeps (never a node). Those who upgrade all the organization's apps (org-wide `MANAGE_APPLICATION`), where owners upgrade apps; replaces the key before. `412` first.
     ///
     /// **Who:** an account holder (a passkey session not bound to an app's frontend). **Step-up:** answers `412 CONFIRM_REQUIRED` first; send the same request again with `confirm`, a passkey assertion over `details.challenge`.
     ///
@@ -3595,7 +3595,7 @@ extension APIProtocol {
     }
     /// The account's backup key
     ///
-    /// The X25519 public key the recovery-disk backups of the account's personal apps are sealed to (`key`, `null` while none is set).
+    /// The X25519 or X-Wing public key the recovery-disk backups of the account's personal apps are sealed to (`key`, `null` while none is set).
     ///
     /// **Who:** an account holder (a passkey session not bound to an app's frontend).
     ///
@@ -3606,7 +3606,7 @@ extension APIProtocol {
     }
     /// Set the account's backup key
     ///
-    /// `publicKey`: 64 lowercase hex, an X25519 public key whose private half the account holder keeps (never a node), for its personal apps, where owners upgrade apps. `412` first.
+    /// `publicKey`: lowercase hex of an X-Wing public key (2432 hex; its files are format 2; `409 FEATURE_NOT_ACTIVE` below cluster version 1.0.0-rc.41) or an X25519 one (64 hex, format 1), whose private half the account holder keeps (never a node), for its personal apps, where owners upgrade apps. `412` first.
     ///
     /// **Who:** an account holder (a passkey session not bound to an app's frontend). **Step-up:** answers `412 CONFIRM_REQUIRED` first; send the same request again with `confirm`, a passkey assertion over `details.challenge`.
     ///
@@ -4486,7 +4486,7 @@ extension APIProtocol {
     }
     /// The organization's backup key
     ///
-    /// The X25519 public key its apps' recovery-disk backups are sealed to (`key`, `null` while none is set), and how many apps that covers. Any member; `404` outside the organization.
+    /// The X25519 or X-Wing public key its apps' recovery-disk backups are sealed to (`key`, `null` while none is set), and how many apps that covers. Any member; `404` outside the organization.
     ///
     /// **Who:** an account holder (a passkey session not bound to an app's frontend).
     ///
@@ -4503,7 +4503,7 @@ extension APIProtocol {
     }
     /// Set the organization's backup key
     ///
-    /// `publicKey`: 64 lowercase hex, an X25519 public key whose private half its holder keeps (never a node). Those who upgrade all the organization's apps (org-wide `MANAGE_APPLICATION`), where owners upgrade apps; replaces the key before. `412` first.
+    /// `publicKey`: lowercase hex of an X-Wing public key (2432 hex; its files are format 2; `409 FEATURE_NOT_ACTIVE` below cluster version 1.0.0-rc.41) or an X25519 one (64 hex, format 1), whose private half its holder keeps (never a node). Those who upgrade all the organization's apps (org-wide `MANAGE_APPLICATION`), where owners upgrade apps; replaces the key before. `412` first.
     ///
     /// **Who:** an account holder (a passkey session not bound to an app's frontend). **Step-up:** answers `412 CONFIRM_REQUIRED` first; send the same request again with `confirm`, a passkey assertion over `details.challenge`.
     ///
@@ -13871,7 +13871,7 @@ public enum Components {
                 case then
             }
         }
-        /// A holder's backup key: who holds it (`{ kind: "operator" }`, `{ kind: "org", id }` or `{ kind: "account", id }`), the X25519 public key the recovery disk seals their apps' backups to (`null` while none is set), and how many apps that covers.
+        /// A holder's backup key: who holds it (`{ kind: "operator" }`, `{ kind: "org", id }` or `{ kind: "account", id }`), the X25519 or X-Wing public key the recovery disk seals their apps' backups to (`null` while none is set), and how many apps that covers.
         ///
         /// - Remark: Generated from `#/components/schemas/BackupKeyAnswer`.
         public struct BackupKeyAnswer: Codable, Hashable, Sendable {
@@ -36860,7 +36860,7 @@ public enum Operations {
     }
     /// The account's backup key
     ///
-    /// The X25519 public key the recovery-disk backups of the account's personal apps are sealed to (`key`, `null` while none is set).
+    /// The X25519 or X-Wing public key the recovery-disk backups of the account's personal apps are sealed to (`key`, `null` while none is set).
     ///
     /// **Who:** an account holder (a passkey session not bound to an app's frontend).
     ///
@@ -36974,7 +36974,7 @@ public enum Operations {
     }
     /// Set the account's backup key
     ///
-    /// `publicKey`: 64 lowercase hex, an X25519 public key whose private half the account holder keeps (never a node), for its personal apps, where owners upgrade apps. `412` first.
+    /// `publicKey`: lowercase hex of an X-Wing public key (2432 hex; its files are format 2; `409 FEATURE_NOT_ACTIVE` below cluster version 1.0.0-rc.41) or an X25519 one (64 hex, format 1), whose private half the account holder keeps (never a node), for its personal apps, where owners upgrade apps. `412` first.
     ///
     /// **Who:** an account holder (a passkey session not bound to an app's frontend). **Step-up:** answers `412 CONFIRM_REQUIRED` first; send the same request again with `confirm`, a passkey assertion over `details.challenge`.
     ///
@@ -44677,7 +44677,7 @@ public enum Operations {
     }
     /// The organization's backup key
     ///
-    /// The X25519 public key its apps' recovery-disk backups are sealed to (`key`, `null` while none is set), and how many apps that covers. Any member; `404` outside the organization.
+    /// The X25519 or X-Wing public key its apps' recovery-disk backups are sealed to (`key`, `null` while none is set), and how many apps that covers. Any member; `404` outside the organization.
     ///
     /// **Who:** an account holder (a passkey session not bound to an app's frontend).
     ///
@@ -44809,7 +44809,7 @@ public enum Operations {
     }
     /// Set the organization's backup key
     ///
-    /// `publicKey`: 64 lowercase hex, an X25519 public key whose private half its holder keeps (never a node). Those who upgrade all the organization's apps (org-wide `MANAGE_APPLICATION`), where owners upgrade apps; replaces the key before. `412` first.
+    /// `publicKey`: lowercase hex of an X-Wing public key (2432 hex; its files are format 2; `409 FEATURE_NOT_ACTIVE` below cluster version 1.0.0-rc.41) or an X25519 one (64 hex, format 1), whose private half its holder keeps (never a node). Those who upgrade all the organization's apps (org-wide `MANAGE_APPLICATION`), where owners upgrade apps; replaces the key before. `412` first.
     ///
     /// **Who:** an account holder (a passkey session not bound to an app's frontend). **Step-up:** answers `412 CONFIRM_REQUIRED` first; send the same request again with `confirm`, a passkey assertion over `details.challenge`.
     ///
