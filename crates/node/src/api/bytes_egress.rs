@@ -24,7 +24,7 @@ use crate::app::Status;
 use crate::component::blobs::{EgressRow, EgressState, EgressSwitch, EgressTotals};
 use crate::error::ApiError;
 use crate::node::{require_caught_up, CallRequest, Node};
-use crate::types::{AppRecord, Caller, Executor};
+use crate::types::{AppRecord, Caller};
 
 const NOT_DECLARED: &str = "BYTES_EGRESS_NOT_DECLARED";
 pub(crate) const EGRESS_UNCONFIRMED: &str = "EGRESS_UNCONFIRMED"; // a view whose switch could not be confirmed
@@ -79,13 +79,7 @@ async fn manager(
     app_id: &str,
 ) -> Result<(super::Principal, AppRecord), ApiError> {
     let app = node.app(&node.canonical_app_id(app_id)).await?;
-    if app.executor != Executor::Component {
-        return Err(ApiError::new(
-            409,
-            "NOT_SUPPORTED",
-            "only a component app holds files",
-        ));
-    }
+    app.require_files_app()?;
     let p = holder(node, headers).await?;
     require_caught_up(node.org_fresh(&app.org).await)?;
     p.within(node, &app)?;

@@ -27,7 +27,7 @@ use crate::error::ApiError;
 use crate::files::export_grant_holds;
 use crate::node::Node;
 use crate::system::cluster_version::Feature;
-use crate::types::{AppRecord, Caller, Executor};
+use crate::types::{AppRecord, Caller};
 
 const MAX_EXPORTS_PER_MINUTE: f64 = 30.0; // exports one account may ask of one node per minute
 const MAX_GRANT_EXPORTS_PER_MINUTE: f64 = 300.0; // exports one app's grants may ask of one node per minute
@@ -103,13 +103,7 @@ async fn granted(
     grant: &str,
 ) -> Result<AppRecord, ApiError> {
     let app = node.app(&node.canonical_app_id(app_id)).await?;
-    if app.executor != Executor::Component {
-        return Err(ApiError::new(
-            409,
-            "NOT_SUPPORTED",
-            "only a component app holds files",
-        ));
-    }
+    app.require_files_app()?;
     node.require_features(&[Feature::FileGrants]).await?;
     let p = gate(node, headers, &app, "__blob", false).await?;
     let holder = match &p.caller {

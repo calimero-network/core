@@ -673,6 +673,19 @@ impl AppRecord {
             Err(crate::error::ApiError::no_app_component())
         }
     }
+
+    /// `409 NOT_SUPPORTED` unless the app is a component app, the only kind that holds files.
+    pub fn require_files_app(&self) -> Result<(), crate::error::ApiError> {
+        if self.executor == Executor::Component {
+            Ok(())
+        } else {
+            Err(crate::error::ApiError::new(
+                409,
+                "NOT_SUPPORTED",
+                "only a component app holds files",
+            ))
+        }
+    }
 }
 
 /// Which executor runs an app's code.
