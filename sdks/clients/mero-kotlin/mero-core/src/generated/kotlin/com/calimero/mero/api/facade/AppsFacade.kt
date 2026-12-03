@@ -364,9 +364,10 @@ class AppsFacade internal constructor(
         idempotencyKey: kotlin.String? = null,
         consistency: AppMethodRequest.Consistency? = null,
         minIndex: kotlin.Long? = null,
+        maxUsage: AppMethodRequestMaxUsage? = null,
         passkey: PasskeyProvider? = null,
     ): MethodResult =
-        api(passkey, null, emptySet()).apps.appMethod(app = app, method = method, appMethodRequest = AppMethodRequest(args = args, idempotencyKey = idempotencyKey, consistency = consistency, minIndex = minIndex))
+        api(passkey, null, emptySet()).apps.appMethod(app = app, method = method, appMethodRequest = AppMethodRequest(args = args, idempotencyKey = idempotencyKey, consistency = consistency, minIndex = minIndex, maxUsage = maxUsage))
 
     /**
      * Move an app to another organization
@@ -1006,7 +1007,7 @@ class AppsFacade internal constructor(
     /**
      * Call a method
      *
-     * A logged call: the result, the events of the call the caller receives, and the answering node's receipt. A `confirm` method answers `412` first. An app error is `422 APP_ERROR` with `details { index, code, fields }`; a trap `422 TRAP`. `args`, `result` and each event's `data` are the app's own JSON, free-form here: the app's ABI (`GET /apps/{app}/abi`, or its OpenAPI document) types them. An `idempotencyKey` starting `node:apikey:` is the node's own (an API key's follow-ups): `400 RESERVED_IDEMPOTENCY_KEY`.
+     * A logged call: the result, the events of the call the caller receives, and the answering node's receipt. A `confirm` method answers `412` first. An app error is `422 APP_ERROR` with `details { index, code, fields }`; a trap `422 TRAP`. `args`, `result` and each event's `data` are the app's own JSON, free-form here: the app's ABI (`GET /apps/{app}/abi`, or its OpenAPI document) types them. An `idempotencyKey` starting `node:apikey:` is the node's own (an API key's follow-ups): `400 RESERVED_IDEMPOTENCY_KEY`. `maxUsage` is the compute the call allows what it starts: a run group it creates, or one an app it calls creates, gets at most this budget (`400 BAD_MAX_USAGE` for a zero figure).
      *
      * **Who:** whoever the app's grants admit (`anyone`: any signed-in account). **Step-up:** when the method is a `confirm` method of the app's ABI, answers `412 CONFIRM_REQUIRED` first; send the same request again with `confirm`, a passkey assertion over `details.challenge`.
      *
@@ -1021,9 +1022,10 @@ class AppsFacade internal constructor(
         method: kotlin.String,
         args: kotlinx.serialization.json.JsonElement? = null,
         idempotencyKey: kotlin.String? = null,
+        maxUsage: IntentsRequestMaxUsage? = null,
         passkey: PasskeyProvider? = null,
     ): IntentResult =
-        api(passkey, null, emptySet()).apps.intents(app = app, intentsRequest = IntentsRequest(method = method, args = args, idempotencyKey = idempotencyKey))
+        api(passkey, null, emptySet()).apps.intents(app = app, intentsRequest = IntentsRequest(method = method, args = args, idempotencyKey = idempotencyKey, maxUsage = maxUsage))
 
     /**
      * A pipeline run as server-sent events

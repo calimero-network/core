@@ -23,6 +23,7 @@
 
 package com.calimero.mero.api.models
 
+import com.calimero.mero.api.models.AppMethodRequestMaxUsage
 import com.calimero.mero.api.models.Confirm
 
 import kotlinx.serialization.Serializable
@@ -37,6 +38,7 @@ import kotlinx.serialization.Contextual
  * @param confirm 
  * @param consistency 
  * @param minIndex 
+ * @param maxUsage 
  */
 @Serializable
 
@@ -56,7 +58,10 @@ data class AppMethodRequest (
     val consistency: AppMethodRequest.Consistency? = null,
 
     @SerialName(value = "minIndex")
-    val minIndex: kotlin.Long? = null
+    val minIndex: kotlin.Long? = null,
+
+    @SerialName(value = "maxUsage")
+    val maxUsage: AppMethodRequestMaxUsage? = null
 
 ) {
 

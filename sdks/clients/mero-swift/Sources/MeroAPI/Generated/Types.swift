@@ -197,7 +197,7 @@ public protocol APIProtocol: Sendable {
     func exportRef(_ input: Operations.ExportRef.Input) async throws -> Operations.ExportRef.Output
     /// Call a method
     ///
-    /// A logged call: the result, the events of the call the caller receives, and the answering node's receipt. A `confirm` method answers `412` first. An app error is `422 APP_ERROR` with `details { index, code, fields }`; a trap `422 TRAP`. `args`, `result` and each event's `data` are the app's own JSON, free-form here: the app's ABI (`GET /apps/{app}/abi`, or its OpenAPI document) types them. An `idempotencyKey` starting `node:apikey:` is the node's own (an API key's follow-ups): `400 RESERVED_IDEMPOTENCY_KEY`.
+    /// A logged call: the result, the events of the call the caller receives, and the answering node's receipt. A `confirm` method answers `412` first. An app error is `422 APP_ERROR` with `details { index, code, fields }`; a trap `422 TRAP`. `args`, `result` and each event's `data` are the app's own JSON, free-form here: the app's ABI (`GET /apps/{app}/abi`, or its OpenAPI document) types them. An `idempotencyKey` starting `node:apikey:` is the node's own (an API key's follow-ups): `400 RESERVED_IDEMPOTENCY_KEY`. `maxUsage` is the compute the call allows what it starts: a run group it creates, or one an app it calls creates, gets at most this budget (`400 BAD_MAX_USAGE` for a zero figure).
     ///
     /// **Who:** whoever the app's grants admit (`anyone`: any signed-in account). **Step-up:** when the method is a `confirm` method of the app's ABI, answers `412 CONFIRM_REQUIRED` first; send the same request again with `confirm`, a passkey assertion over `details.challenge`.
     ///
@@ -2109,7 +2109,7 @@ extension APIProtocol {
     }
     /// Call a method
     ///
-    /// A logged call: the result, the events of the call the caller receives, and the answering node's receipt. A `confirm` method answers `412` first. An app error is `422 APP_ERROR` with `details { index, code, fields }`; a trap `422 TRAP`. `args`, `result` and each event's `data` are the app's own JSON, free-form here: the app's ABI (`GET /apps/{app}/abi`, or its OpenAPI document) types them. An `idempotencyKey` starting `node:apikey:` is the node's own (an API key's follow-ups): `400 RESERVED_IDEMPOTENCY_KEY`.
+    /// A logged call: the result, the events of the call the caller receives, and the answering node's receipt. A `confirm` method answers `412` first. An app error is `422 APP_ERROR` with `details { index, code, fields }`; a trap `422 TRAP`. `args`, `result` and each event's `data` are the app's own JSON, free-form here: the app's ABI (`GET /apps/{app}/abi`, or its OpenAPI document) types them. An `idempotencyKey` starting `node:apikey:` is the node's own (an API key's follow-ups): `400 RESERVED_IDEMPOTENCY_KEY`. `maxUsage` is the compute the call allows what it starts: a run group it creates, or one an app it calls creates, gets at most this budget (`400 BAD_MAX_USAGE` for a zero figure).
     ///
     /// **Who:** whoever the app's grants admit (`anyone`: any signed-in account). **Step-up:** when the method is a `confirm` method of the app's ABI, answers `412 CONFIRM_REQUIRED` first; send the same request again with `confirm`, a passkey assertion over `details.challenge`.
     ///
@@ -24274,7 +24274,7 @@ public enum Operations {
     }
     /// Call a method
     ///
-    /// A logged call: the result, the events of the call the caller receives, and the answering node's receipt. A `confirm` method answers `412` first. An app error is `422 APP_ERROR` with `details { index, code, fields }`; a trap `422 TRAP`. `args`, `result` and each event's `data` are the app's own JSON, free-form here: the app's ABI (`GET /apps/{app}/abi`, or its OpenAPI document) types them. An `idempotencyKey` starting `node:apikey:` is the node's own (an API key's follow-ups): `400 RESERVED_IDEMPOTENCY_KEY`.
+    /// A logged call: the result, the events of the call the caller receives, and the answering node's receipt. A `confirm` method answers `412` first. An app error is `422 APP_ERROR` with `details { index, code, fields }`; a trap `422 TRAP`. `args`, `result` and each event's `data` are the app's own JSON, free-form here: the app's ABI (`GET /apps/{app}/abi`, or its OpenAPI document) types them. An `idempotencyKey` starting `node:apikey:` is the node's own (an API key's follow-ups): `400 RESERVED_IDEMPOTENCY_KEY`. `maxUsage` is the compute the call allows what it starts: a run group it creates, or one an app it calls creates, gets at most this budget (`400 BAD_MAX_USAGE` for a zero figure).
     ///
     /// **Who:** whoever the app's grants admit (`anyone`: any signed-in account). **Step-up:** when the method is a `confirm` method of the app's ABI, answers `412 CONFIRM_REQUIRED` first; send the same request again with `confirm`, a passkey assertion over `details.challenge`.
     ///
@@ -24322,6 +24322,31 @@ public enum Operations {
                     public var idempotencyKey: Swift.String?
                     /// - Remark: Generated from `#/paths/apps/{app}/intents/POST/requestBody/json/confirm`.
                     public var confirm: Components.Schemas.Confirm?
+                    /// - Remark: Generated from `#/paths/apps/{app}/intents/POST/requestBody/json/maxUsage`.
+                    public struct MaxUsagePayload: Codable, Hashable, Sendable {
+                        /// - Remark: Generated from `#/paths/apps/{app}/intents/POST/requestBody/json/maxUsage/fuel`.
+                        public var fuel: Swift.Int64
+                        /// - Remark: Generated from `#/paths/apps/{app}/intents/POST/requestBody/json/maxUsage/wallMs`.
+                        public var wallMs: Swift.Int64
+                        /// Creates a new `MaxUsagePayload`.
+                        ///
+                        /// - Parameters:
+                        ///   - fuel:
+                        ///   - wallMs:
+                        public init(
+                            fuel: Swift.Int64,
+                            wallMs: Swift.Int64
+                        ) {
+                            self.fuel = fuel
+                            self.wallMs = wallMs
+                        }
+                        public enum CodingKeys: String, CodingKey {
+                            case fuel
+                            case wallMs
+                        }
+                    }
+                    /// - Remark: Generated from `#/paths/apps/{app}/intents/POST/requestBody/json/maxUsage`.
+                    public var maxUsage: Operations.Intents.Input.Body.JsonPayload.MaxUsagePayload?
                     /// Creates a new `JsonPayload`.
                     ///
                     /// - Parameters:
@@ -24329,22 +24354,26 @@ public enum Operations {
                     ///   - args: Free-form JSON: its shape is not this API's (see the description around it for whose it is).
                     ///   - idempotencyKey:
                     ///   - confirm:
+                    ///   - maxUsage:
                     public init(
                         method: Swift.String,
                         args: OpenAPIRuntime.OpenAPIValueContainer? = nil,
                         idempotencyKey: Swift.String? = nil,
-                        confirm: Components.Schemas.Confirm? = nil
+                        confirm: Components.Schemas.Confirm? = nil,
+                        maxUsage: Operations.Intents.Input.Body.JsonPayload.MaxUsagePayload? = nil
                     ) {
                         self.method = method
                         self.args = args
                         self.idempotencyKey = idempotencyKey
                         self.confirm = confirm
+                        self.maxUsage = maxUsage
                     }
                     public enum CodingKeys: String, CodingKey {
                         case method
                         case args
                         case idempotencyKey
                         case confirm
+                        case maxUsage
                     }
                 }
                 /// - Remark: Generated from `#/paths/apps/{app}/intents/POST/requestBody/content/application\/json`.
@@ -25629,6 +25658,31 @@ public enum Operations {
                     public var consistency: Operations.AppMethod.Input.Body.JsonPayload.ConsistencyPayload?
                     /// - Remark: Generated from `#/paths/apps/{app}/methods/{method}/POST/requestBody/json/minIndex`.
                     public var minIndex: Swift.Int64?
+                    /// - Remark: Generated from `#/paths/apps/{app}/methods/{method}/POST/requestBody/json/maxUsage`.
+                    public struct MaxUsagePayload: Codable, Hashable, Sendable {
+                        /// - Remark: Generated from `#/paths/apps/{app}/methods/{method}/POST/requestBody/json/maxUsage/fuel`.
+                        public var fuel: Swift.Int64
+                        /// - Remark: Generated from `#/paths/apps/{app}/methods/{method}/POST/requestBody/json/maxUsage/wallMs`.
+                        public var wallMs: Swift.Int64
+                        /// Creates a new `MaxUsagePayload`.
+                        ///
+                        /// - Parameters:
+                        ///   - fuel:
+                        ///   - wallMs:
+                        public init(
+                            fuel: Swift.Int64,
+                            wallMs: Swift.Int64
+                        ) {
+                            self.fuel = fuel
+                            self.wallMs = wallMs
+                        }
+                        public enum CodingKeys: String, CodingKey {
+                            case fuel
+                            case wallMs
+                        }
+                    }
+                    /// - Remark: Generated from `#/paths/apps/{app}/methods/{method}/POST/requestBody/json/maxUsage`.
+                    public var maxUsage: Operations.AppMethod.Input.Body.JsonPayload.MaxUsagePayload?
                     /// Creates a new `JsonPayload`.
                     ///
                     /// - Parameters:
@@ -25637,18 +25691,21 @@ public enum Operations {
                     ///   - confirm:
                     ///   - consistency:
                     ///   - minIndex:
+                    ///   - maxUsage:
                     public init(
                         args: OpenAPIRuntime.OpenAPIValueContainer? = nil,
                         idempotencyKey: Swift.String? = nil,
                         confirm: Components.Schemas.Confirm? = nil,
                         consistency: Operations.AppMethod.Input.Body.JsonPayload.ConsistencyPayload? = nil,
-                        minIndex: Swift.Int64? = nil
+                        minIndex: Swift.Int64? = nil,
+                        maxUsage: Operations.AppMethod.Input.Body.JsonPayload.MaxUsagePayload? = nil
                     ) {
                         self.args = args
                         self.idempotencyKey = idempotencyKey
                         self.confirm = confirm
                         self.consistency = consistency
                         self.minIndex = minIndex
+                        self.maxUsage = maxUsage
                     }
                     public enum CodingKeys: String, CodingKey {
                         case args
@@ -25656,6 +25713,7 @@ public enum Operations {
                         case confirm
                         case consistency
                         case minIndex
+                        case maxUsage
                     }
                     public init(from decoder: any Decoder) throws {
                         let container = try decoder.container(keyedBy: CodingKeys.self)
@@ -25679,12 +25737,17 @@ public enum Operations {
                             Swift.Int64.self,
                             forKey: .minIndex
                         )
+                        self.maxUsage = try container.decodeIfPresent(
+                            Operations.AppMethod.Input.Body.JsonPayload.MaxUsagePayload.self,
+                            forKey: .maxUsage
+                        )
                         try decoder.ensureNoAdditionalProperties(knownKeys: [
                             "args",
                             "idempotencyKey",
                             "confirm",
                             "consistency",
-                            "minIndex"
+                            "minIndex",
+                            "maxUsage"
                         ])
                     }
                 }

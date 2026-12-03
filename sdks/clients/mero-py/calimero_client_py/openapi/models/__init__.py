@@ -64,6 +64,7 @@ from .app_list import AppList
 from .app_metadata_response_200 import AppMetadataResponse200
 from .app_method_body import AppMethodBody
 from .app_method_body_consistency import AppMethodBodyConsistency
+from .app_method_body_max_usage import AppMethodBodyMaxUsage
 from .app_move_body import AppMoveBody
 from .app_moved import AppMoved
 from .app_offered import AppOffered
@@ -340,6 +341,7 @@ from .holder_recovered import HolderRecovered
 from .init_failed import InitFailed
 from .intent_result import IntentResult
 from .intents_body import IntentsBody
+from .intents_body_max_usage import IntentsBodyMaxUsage
 from .interval_proof import IntervalProof
 from .invite_body import InviteBody
 from .invite_key import InviteKey
@@ -872,6 +874,7 @@ __all__ = (
     "AppMetadataResponse200",
     "AppMethodBody",
     "AppMethodBodyConsistency",
+    "AppMethodBodyMaxUsage",
     "AppMoveBody",
     "AppMoved",
     "AppOffered",
@@ -1120,6 +1123,7 @@ __all__ = (
     "InitFailed",
     "IntentResult",
     "IntentsBody",
+    "IntentsBodyMaxUsage",
     "IntervalProof",
     "InviteBody",
     "InviteKey",
