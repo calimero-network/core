@@ -131,7 +131,8 @@ async fn marked_view(node: &Node, app_id: &str, method: &str) -> Result<AppRecor
 }
 
 /// Runs the public view `method` as the anonymous caller and answers its value or its stream.
-/// Anything short of a declaring app, a marked method and the switch on is `404`, tokenless.
+/// Anything short of a declaring app, a marked method and the switch on as this node holds it is
+/// `404` and takes no token; only then the leader confirms it, and `429` and `503` can follow.
 async fn serve(
     node: &Arc<Node>,
     app_id: &str,
@@ -151,6 +152,9 @@ async fn serve(
     let app = marked_view(node, app_id, method)
         .await
         .map_err(|_| not_found())?;
+    if !node.egress_open_here(&app) {
+        return Err(not_found());
+    }
     if !app_may_run(limits, &app.app_id) {
         return Err(too_many());
     }

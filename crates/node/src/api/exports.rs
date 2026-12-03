@@ -38,8 +38,8 @@ const RUN_EXPORT_READS: usize = 16; // file records one run export asks the lead
 const TOO_MANY_EXPORTS: &str = "TOO_MANY_EXPORTS";
 const NO_SUCH_SEGMENT: &str = "NO_SUCH_SEGMENT";
 
-/// A token bucket per account (`MAX_EXPORTS_PER_MINUTE`) and per app whose grants are used
-/// (`app:<id>`, `MAX_GRANT_EXPORTS_PER_MINUTE`), each refilled evenly over a minute.
+/// A token bucket per account, per app whose grants are used (`app:<id>`) and per public read
+/// scope (`public:<id>`, `public:*`), each refilled evenly over a minute.
 #[derive(Default)]
 pub struct ExportLimits(Mutex<HashMap<String, (f64, Instant, f64)>>);
 
