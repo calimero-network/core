@@ -12,7 +12,9 @@ use calimero_identity::testing::SoftAuthenticator;
 use reqwest::Method;
 use serde_json::json;
 
-use crate::bytes_egress::{file_bytes, join, open, open_with, s, PACKAGE, SHORT_READ_WAIT};
+use crate::bytes_egress::{
+    file_bytes, hold_mirrors, join, open, open_with, s, set_role, PACKAGE, SHORT_READ_WAIT,
+};
 use crate::common::{signed_up, typed, wire, Cluster};
 
 const BIG_LEN: usize = 16 * 1024 * 1024 + 1000; // a file of two segments
@@ -885,4 +887,38 @@ async fn a_member_removed_during_an_export_is_cut_off() {
         }
     }
     assert!(cut, "the stream ended with an error after the removal");
+}
+
+/// A demotion counts for exports before root's mirror has it: a ref is refused, and one
+/// already streaming is cut.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_member_demoted_to_guest_exports_nothing_before_roots_mirror_has_it() {
+    let mut w = open(false).await;
+    let big = put(&w.alice, &w.app, BIG_LEN, 13).await;
+    let path = format!("apps/{}/export/{big}", w.app);
+    let resp = w
+        .bob
+        .transport()
+        .send(Request::new(Method::POST, path))
+        .await
+        .unwrap();
+    assert_eq!(resp.status().as_u16(), 200);
+    let mut chunks = futures_util::StreamExt::boxed(resp.bytes_stream());
+    let _first = futures_util::StreamExt::next(&mut chunks).await.unwrap();
+
+    let bob_id = w.bob_id.clone();
+    hold_mirrors(&w.c, true);
+    set_role(&w.alice, &mut w.alice_pk, &w.org, &bob_id, "guest").await;
+    let e = export_ref(&w.bob, &w.app, &w.file).await.unwrap_err();
+    assert_eq!(refusal(&e).0, 404, "{e}");
+    tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+    let mut cut = false;
+    while let Some(chunk) = futures_util::StreamExt::next(&mut chunks).await {
+        if chunk.is_err() {
+            cut = true;
+            break;
+        }
+    }
+    hold_mirrors(&w.c, false);
+    assert!(cut, "the export under way was cut");
 }
