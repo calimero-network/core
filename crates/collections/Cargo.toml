@@ -1,0 +1,19 @@
+[package]
+name = "calimero-collections"
+version.workspace = true
+authors.workspace = true
+edition.workspace = true
+repository.workspace = true
+license.workspace = true
+description = "Tables and collections over an ordered key-value store, and the storage encoding apps and the node share"
+publish = false
+
+[dependencies]
+base64.workspace = true
+calimero-cbor.workspace = true
+serde = { workspace = true, features = ["derive"] }
+sha2.workspace = true
+thiserror.workspace = true
+
+[lints]
+workspace = true

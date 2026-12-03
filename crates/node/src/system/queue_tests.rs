@@ -330,7 +330,7 @@ fn an_accepted_acquire_answers_its_state_with_no_code() {
 fn acquiring_twice_answers_the_state_and_changes_nothing() {
     let mut m = machine();
     m.run(acquire("a1", "r1", 5)).unwrap();
-    let before = m.state.compute.clone();
+    let before = m.state.compute.clone().into_inner();
     let seq = *m.state.next_run_seq;
     let again = m.run(acquire("a1", "r1", 99)).unwrap();
     assert_eq!(again["state"], json!("queued"));
@@ -1055,7 +1055,7 @@ fn a_stored_price_table_survives_a_snapshot_and_an_old_snapshot_reads_none() {
     let without = m.snapshot_rows();
     let row = |rows: &[(Vec<u8>, Vec<u8>)]| {
         rows.iter()
-            .find(|(k, _)| k == &crate::system::rows::field_key("price_table"))
+            .find(|(k, _)| k == &crate::system::rows::Tracked::<()>::key("price_table"))
             .map(|(_, v)| v.clone())
     };
     assert_eq!(row(&without), Some(vec![0xf6]), "none: CBOR null");

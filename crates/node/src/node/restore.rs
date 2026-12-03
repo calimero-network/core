@@ -123,22 +123,21 @@ fn state_of_group(cluster_key: &[u8; 32], found: &Found, group: u64) -> eyre::Re
     if found.group != group {
         eyre::bail!("{} is not a backup of group {group}", found.name);
     }
-    let mut state = SystemState::default();
-    let mut rows = 0_u64;
+    let mut rows = Vec::new();
     calimero_log::read_snapshot_file(
         cluster_key,
         found.group,
         &found.snapshot_id,
         &found.path,
         |key, value| {
-            rows += 1;
-            state.take_row(key, value)
+            rows.push((key.to_vec(), value.to_vec()));
+            Ok(())
         },
     )?;
-    if rows == 0 {
+    if rows.is_empty() {
         eyre::bail!("{} holds no system state", found.name);
     }
-    Ok(state)
+    SystemState::from_rows(rows.iter().map(|(k, v)| (k.as_slice(), v.as_slice())))
 }
 
 /// Refuse a system backup an earlier release than the sharded system group wrote: it holds
@@ -220,7 +219,7 @@ impl Node {
                 .into_iter()
                 .filter(|(_, i)| i.org == org)
                 .collect();
-            let used: Vec<String> = tenant.used_proofs.iter().collect();
+            let used: Vec<String> = tenant.used_proofs.keys().collect();
             if !invites.is_empty() || !used.is_empty() {
                 let _prev = self
                     .tenant_restores

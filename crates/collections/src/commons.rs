@@ -10,11 +10,11 @@ use crate::store::{check_key, RangeCursor, Store, MAX_RANGE_BATCH, MAX_SDK_KEY_B
 use crate::table::{FindOpts, Iter, DEFAULT_LIMIT, MAX_LIMIT};
 
 /// One key-value entry read from the store.
-pub(crate) type Entry = (Vec<u8>, Vec<u8>);
+pub type Entry = (Vec<u8>, Vec<u8>);
 
 /// `parts` encoded, refused over [`MAX_SDK_KEY_BYTES`], one byte under the host's
 /// 1,024-byte key limit.
-pub(crate) fn encode(parts: &[KeyPart]) -> Result<Vec<u8>, StorageError> {
+pub fn encode(parts: &[KeyPart]) -> Result<Vec<u8>, StorageError> {
     let encoded = key::encode(parts);
     check_key(&encoded)?;
     Ok(encoded)
@@ -43,7 +43,7 @@ impl KeyPath {
     }
 
     /// The path of the collection nested under the key `key` here.
-    pub(crate) fn child(&self, key: &[KeyPart]) -> Self {
+    pub fn child(&self, key: &[KeyPart]) -> Self {
         let mut parts = self.parts.clone();
         parts.push(KeyPart::Str(NESTED.into()));
         parts.push(KeyPart::Bytes(key::encode(key)));
@@ -54,26 +54,26 @@ impl KeyPath {
     }
 
     /// The state field this path starts at, for error messages.
-    pub(crate) fn label(&self) -> &str {
+    pub fn label(&self) -> &str {
         &self.label
     }
 
     /// The key parts every key of the collection starts with.
-    pub(crate) fn parts(&self) -> &[KeyPart] {
+    pub fn parts(&self) -> &[KeyPart] {
         &self.parts
     }
 
     /// Whether this is a nested collection's path rather than a state field's.
-    pub(crate) fn is_nested(&self) -> bool {
+    pub fn is_nested(&self) -> bool {
         self.parts.len() > 1
     }
 }
 
 /// The kind part under which a map of collections keeps each key's collection.
-pub(crate) const NESTED: &str = "c";
+pub const NESTED: &str = "c";
 
 /// The key `(path.., kind, rest..)` of a collection, checked.
-pub(crate) fn collection_key(
+pub fn collection_key(
     path: &KeyPath,
     kind: &str,
     rest: &[KeyPart],
@@ -85,13 +85,13 @@ pub(crate) fn collection_key(
 }
 
 /// The range covering every key that starts with `prefix`: tags never reach `0xFF`.
-pub(crate) fn bounds(prefix: &[u8]) -> (Vec<u8>, Vec<u8>) {
+pub fn bounds(prefix: &[u8]) -> (Vec<u8>, Vec<u8>) {
     (prefix.to_vec(), [prefix, &[0xFF]].concat())
 }
 
 /// The non-negative count at `key` (absent is 0), as `Store::add` keeps it; `name` names it
 /// in the error.
-pub(crate) fn read_count<S: Store>(store: &S, key: &[u8], name: &str) -> Result<u64, StorageError> {
+pub fn read_count<S: Store>(store: &S, key: &[u8], name: &str) -> Result<u64, StorageError> {
     let n = match store.get(key) {
         Some(bytes) => value::int_from_slice(&bytes)?,
         None => 0,
@@ -101,7 +101,7 @@ pub(crate) fn read_count<S: Store>(store: &S, key: &[u8], name: &str) -> Result<
 
 /// Delete every key under `prefix`, a batch of at most [`MAX_RANGE_BATCH`] at a time, and
 /// return how many there were.
-pub(crate) fn clear_prefix<S: Store>(store: &mut S, prefix: &[u8]) -> Result<u64, StorageError> {
+pub fn clear_prefix<S: Store>(store: &mut S, prefix: &[u8]) -> Result<u64, StorageError> {
     let (start, end) = bounds(prefix);
     let mut removed = 0;
     loop {
@@ -119,7 +119,7 @@ pub(crate) fn clear_prefix<S: Store>(store: &mut S, prefix: &[u8]) -> Result<u64
 
 /// Delete at most `max` keys under `prefix`, in key order, a batch at a time; returns how
 /// many were deleted and whether none is left.
-pub(crate) fn delete_some<S: Store>(
+pub fn delete_some<S: Store>(
     store: &mut S,
     prefix: &[u8],
     max: u64,
@@ -145,7 +145,7 @@ pub(crate) fn delete_some<S: Store>(
 ///
 /// `from` and `to` are further parts after `base`; the cursor is the base64url of the last
 /// key of the previous page and must lie under `base`.
-pub(crate) fn read_page<S: Store>(
+pub fn read_page<S: Store>(
     store: &S,
     base: &[u8],
     opts: &FindOpts,
@@ -207,7 +207,7 @@ fn read_bounds(base: &[u8], opts: &FindOpts) -> Result<(Vec<u8>, Vec<u8>), Stora
 /// Every entry under `base` within `opts`' bounds, decoded, through one cursor: one range
 /// open, then one host call per batch of `opts.limit` (1,000 unset), with no entry read
 /// twice and none read ahead of the batch.
-pub(crate) fn iter_entries<'a, S: Store, T: 'a>(
+pub fn iter_entries<'a, S: Store, T: 'a>(
     store: &'a S,
     base: &[u8],
     opts: &FindOpts,
@@ -230,7 +230,7 @@ pub(crate) fn iter_entries<'a, S: Store, T: 'a>(
 }
 
 /// The parts of a stored key after its `base` bytes; `Decode` when they are not a key.
-pub(crate) fn key_after(stored: &[u8], base: &[u8]) -> Result<Vec<KeyPart>, StorageError> {
+pub fn key_after(stored: &[u8], base: &[u8]) -> Result<Vec<KeyPart>, StorageError> {
     stored
         .strip_prefix(base)
         .and_then(key::decode)

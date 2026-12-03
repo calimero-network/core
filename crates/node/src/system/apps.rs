@@ -536,7 +536,7 @@ fn authorize_invite_redemption(
         return Err(super::APP_INVITE_GONE.into());
     }
     let used = crate::proof::verify_invite_redeem(invite_key, account, now, signature)?;
-    if state.used_proofs.contains(&used) {
+    if state.used_proofs.contains_key(&used) {
         return Err(REDEMPTION_USED);
     }
     Ok(Some(used))
@@ -710,9 +710,9 @@ pub(super) fn apply(m: &mut SystemMachine, cmd: SystemCmd) -> Result<Value, Reje
             let held = payer.map(|p| {
                 let p = *p;
                 (
-                    std::mem::replace(&mut *state.app_file_bytes, p.app_file_bytes),
-                    std::mem::replace(&mut *state.payer_file_bytes, p.payer_file_bytes),
-                    std::mem::replace(&mut *state.compute, p.compute),
+                    state.app_file_bytes.replace(p.app_file_bytes),
+                    state.payer_file_bytes.replace(p.payer_file_bytes),
+                    state.compute.replace(p.compute),
                 )
             });
             let rows = MoveRows {
@@ -735,9 +735,9 @@ pub(super) fn apply(m: &mut SystemMachine, cmd: SystemCmd) -> Result<Value, Reje
                 }
             }
             if let Some((files, payers, compute)) = held {
-                *state.app_file_bytes = files;
-                *state.payer_file_bytes = payers;
-                *state.compute = compute;
+                let _loaded = state.app_file_bytes.replace(files);
+                let _loaded = state.payer_file_bytes.replace(payers);
+                let _loaded = state.compute.replace(compute);
             }
             moved
         }
@@ -2147,7 +2147,16 @@ impl SystemState {
         let Some(run) = run else {
             return;
         };
-        for o in self.orgs.values_mut() {
+        // Found by reading, then changed: only that organization's row is written.
+        let Some(org) = self
+            .orgs
+            .iter()
+            .find(|(_, o)| o.upgrade_runs.contains_key(run))
+            .map(|(id, _)| id.clone())
+        else {
+            return;
+        };
+        if let Some(o) = self.orgs.get_mut(&org) {
             if let Some(r) = o.upgrade_runs.get_mut(run) {
                 r.failed.remove(app);
                 r.done.retain(|a| a != app);
@@ -2157,7 +2166,6 @@ impl SystemState {
                     }
                     None => r.done.push(app.to_owned()),
                 }
-                return;
             }
         }
     }

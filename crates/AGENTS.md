@@ -39,6 +39,7 @@ list with more detail: [crate guide](../docs/src/content/docs/contribute/crate-g
 - [app-host](app-host/AGENTS.md) (`calimero-app-host`) - the host core of `calimero:app`.
 - [app-engine-wasmtime](app-engine-wasmtime/AGENTS.md) (`calimero-app-engine-wasmtime`) - the wasmtime engine for `calimero:app`.
 - [sdk](sdk/AGENTS.md) (`calimero-sdk`) - the Rust app SDK runtime for components.
+- [collections](collections/AGENTS.md) (`calimero-collections`) - the SDK's storage half with no host bindings: the key and value encoding, the `Store` trait, tables with indexes and the nestable collections; `calimero-sdk` re-exports it on the host's store, and the node keeps its system state in it.
 - [app-sdk](app-sdk/AGENTS.md) (`calimero-app-sdk`) - the SDK's old name: a re-export of `calimero-sdk`, kept while apps move over.
 - [sdk-macros](sdk-macros/AGENTS.md) (`calimero-sdk-macros`) - the `app` attributes.
 - [app-build](app-build/AGENTS.md) (`calimero-app-build`) - Rust guest to `calimero:app` component; behind `meroctl app build <crate-dir> --out <file>`, `meroctl app codegen` and `meroctl app abi diff`.

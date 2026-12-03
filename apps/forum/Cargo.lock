@@ -289,6 +289,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "calimero-collections"
+version = "0.0.0"
+dependencies = [
+ "base64",
+ "calimero-cbor",
+ "serde",
+ "sha2 0.11.1",
+ "thiserror",
+]
+
+[[package]]
 name = "calimero-primitives"
 version = "0.0.0"
 dependencies = [
@@ -311,6 +322,7 @@ dependencies = [
  "calimero-app-host",
  "calimero-app-wit",
  "calimero-cbor",
+ "calimero-collections",
  "calimero-primitives",
  "calimero-sdk-macros",
  "calimero-search",
@@ -322,7 +334,6 @@ dependencies = [
  "serde_path_to_error",
  "sha2 0.11.1",
  "tempfile",
- "thiserror",
  "wit-bindgen 0.63.0",
 ]
 

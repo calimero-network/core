@@ -247,11 +247,13 @@ app instance plus a system group per cluster, on [openraft](https://docs.rs/open
   synced like a vote: the node's rollback counter lives in the same store as the
   data, so a copy of the store carries the counter it had.
 - Format versions (`format.rs`, `machine::SNAPSHOT_FORMAT`): the store keeps its format in
-  the sealed node row `format` (`STORE_FORMAT`, 6). `Engine::open` settles it before anything
+  the sealed node row `format` (`STORE_FORMAT`, 7). `Engine::open` settles it before anything
   else: an empty one is marked current, any other format is refused.
-  This release reads format 6 only (format 3, 1.0.0-rc.40's development, shards the system group;
-  format 4 makes every row CBOR; format 5 holds openraft 0.10's vote and snapshot rows; format 6
-  keeps the node's system state as rows, where it was one checkpoint row: hard cutovers), and
+  This release reads format 7 only (format 3, 1.0.0-rc.40's development, shards the system group;
+  format 4 makes every row CBOR; format 5 holds openraft 0.10's vote and snapshot rows; format 6,
+  1.0.0-rc.41's development, keeps the node's system state as rows, where it was one checkpoint
+  row; format 7 lays those rows out as `calimero-collections`' tables, maps, sets and cells:
+  hard cutovers), and
   refuses any other (`OtherStore`, the node does not
   start); there is no migration step, and no reader of the redb store before RocksDB. A
   rollout never meets an older store: a new release's nodes start on empty data directories
