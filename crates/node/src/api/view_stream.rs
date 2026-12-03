@@ -1,7 +1,7 @@
 //! A view answered as a stream of byte parts (`bytes.answer-stream`), as the chunked body of
 //! the record, the bytes and their SHA-256 ([Byte streams of views](https://calimero-network.github.io/core/protocol/blobs/#byte-streams-of-views)).
 
-use std::collections::{HashMap, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::io;
 use std::sync::Arc;
 use std::time::Duration;
@@ -17,6 +17,7 @@ use tokio_stream::wrappers::ReceiverStream;
 use tracing::{debug, warn};
 
 use super::parse_blob_id;
+use crate::component::blobs::FileSeal;
 use crate::error::ApiError;
 use crate::event_streams::{EventStreams, Full, StreamSlot};
 use crate::node::{Node, FORWARD_TIMEOUT};
@@ -25,7 +26,12 @@ use crate::types::AppRecord;
 pub(crate) const MAX_CONCURRENT_STREAMS: usize = 16; // streams one node serves at once
 const MAX_STREAMS_PER_ACCOUNT: usize = 4; // one account's share of them
 const MAX_STREAMS_PER_APP: usize = 8; // one app's share of them
+const MAX_STREAMS_ANONYMOUS: usize = 2; // the share of callers without an account, per app
 const SEND_IDLE: Duration = Duration::from_secs(30); // a reader that takes nothing this long is dropped
+const SUB_CHUNK: usize = 256 << 10; // the most bytes one chunk of a stream carries
+const DEADLINE_FLOOR: Duration = Duration::from_secs(60); // a stream's time before its size counts
+const MIN_RATE: u64 = 64 << 10; // bytes a second a stream's deadline allows for
+const LOAD_SLACK: u64 = 64 << 20; // what an answer may load beyond the bytes it sends
 const RECORD_READS: usize = 16; // file records asked of the leader at once
 
 /// A part of the answer as the view named it: a file's id and its byte range, if any.
@@ -61,24 +67,52 @@ fn pieces_of(
         .collect()
 }
 
-/// The size and segments of `app`'s file `id` as its leader holds it, else 404.
-async fn record_of(node: &Node, app: &AppRecord, id: &str) -> Result<(u64, Vec<String>), ApiError> {
+/// A file as its leader holds it: its size and its record.
+type Record = (u64, FileSeal);
+
+/// The size and record of `app`'s file `id` as its leader holds it, else 404.
+async fn record_of(node: &Node, app: &AppRecord, id: &str) -> Result<Record, ApiError> {
     match node.file_record_strong(app, &parse_blob_id(id)?).await {
         Some(Some((size, seal)))
             if !seal.log
                 && seal.leaves()
                 && !(seal.scope.is_some() && node.scope_lost(&app.app_id, &seal)) =>
         {
-            Ok((size, seal.segments))
+            Ok((size, seal))
         }
         Some(_) => Err(ApiError::not_found("no such file in this app")),
         None => Err(ApiError::unavailable("the app's leader did not answer")),
     }
 }
 
-/// What the stream sends, in order: every part's pieces. Refused before any byte if a ref is
-/// not one the app holds.
-async fn plan(node: &Node, app: &AppRecord, parts: &[Part]) -> Result<StreamRecord, ApiError> {
+/// `422` when the distinct segments `pieces` load come to more than the `size` bytes sent and the
+/// slack: a few bytes of each of many segments would load gigabytes.
+fn loads_bounded(pieces: &[StreamPiece], size: u64) -> Result<(), ApiError> {
+    let mut seen = HashSet::new();
+    let loaded: u64 = (pieces.iter())
+        .filter(|p| seen.insert(&p.segment))
+        .map(|p| p.segment_len)
+        .sum();
+    if loaded > size.saturating_add(LOAD_SLACK) {
+        return Err(ApiError::new(
+            422,
+            "STREAM_TOO_SPARSE",
+            "the stream would load far more bytes than it sends: name larger ranges",
+        ));
+    }
+    Ok(())
+}
+
+/// The segments of the run-scoped files a stream reads, with the record that names the scope.
+type Scoped = HashMap<String, Arc<FileSeal>>;
+
+/// What the stream sends, in order: every part's pieces, and the run-scoped files among them.
+/// Refused before any byte if a ref is not one the app holds or the answer loads too much.
+async fn plan(
+    node: &Node,
+    app: &AppRecord,
+    parts: &[Part],
+) -> Result<(StreamRecord, Scoped), ApiError> {
     let ids: Vec<String> = parts
         .iter()
         .map(|(id, _)| id.clone())
@@ -90,18 +124,28 @@ async fn plan(node: &Node, app: &AppRecord, parts: &[Part]) -> Result<StreamReco
         .buffered(RECORD_READS)
         .collect()
         .await;
-    let records: HashMap<&String, (u64, Vec<String>)> = ids
+    let records: HashMap<&String, Record> = ids
         .iter()
         .zip(results)
         .map(|(id, record)| Ok((id, record?)))
         .collect::<Result<_, ApiError>>()?;
     let mut pieces = Vec::new();
     for (id, range) in parts {
-        let (size, segments) = &records[id];
-        pieces.extend(pieces_of(*size, segments, *range)?);
+        let (size, seal) = &records[id];
+        pieces.extend(pieces_of(*size, &seal.segments, *range)?);
     }
     let size = pieces.iter().map(|p| p.len).sum();
-    Ok(StreamRecord { size, pieces })
+    loads_bounded(&pieces, size)?;
+    let mut scoped = Scoped::new();
+    for (_, seal) in records.values().filter(|(_, s)| s.scope.is_some()) {
+        let shared = Arc::new(seal.clone());
+        scoped.extend(
+            seal.segments
+                .iter()
+                .map(|h| (h.clone(), Arc::clone(&shared))),
+        );
+    }
+    Ok((StreamRecord { size, pieces }, scoped))
 }
 
 /// The streams a node serves, with its shares for one account and one app.
@@ -110,6 +154,7 @@ pub(crate) fn streams() -> EventStreams {
         MAX_CONCURRENT_STREAMS,
         MAX_STREAMS_PER_ACCOUNT,
         MAX_STREAMS_PER_APP,
+        MAX_STREAMS_ANONYMOUS,
     )
 }
 
@@ -117,17 +162,21 @@ pub(crate) fn streams() -> EventStreams {
 /// client left or its reader stalled.
 struct Sending {
     node: Arc<Node>,
+    app: String,
     peers: Vec<String>,
+    scoped: Scoped,
     head: Option<Vec<u8>>,
     pieces: VecDeque<StreamPiece>,
+    rest: Bytes,
     hasher: Context,
     done: bool,
     last: Option<(String, Bytes)>,
     _slot: StreamSlot,
 }
 
-/// The next chunk: the record, each piece, the trailer. A segment that cannot be had ends the
-/// body with an error, so the client sees a cut stream and never a short one that looks whole.
+/// The next chunk: the record, each piece in sub-chunks, the trailer. A segment that cannot be
+/// had ends the body with an error, so the client sees a cut stream and never a short one that
+/// looks whole.
 async fn next(mut s: Sending) -> Option<(Result<Bytes, io::Error>, Sending)> {
     if s.done {
         return None;
@@ -135,26 +184,32 @@ async fn next(mut s: Sending) -> Option<(Result<Bytes, io::Error>, Sending)> {
     if let Some(head) = s.head.take() {
         return Some((Ok(head.into()), s));
     }
-    let Some(piece) = s.pieces.pop_front() else {
-        s.done = true;
-        let trailer = Bytes::copy_from_slice(s.hasher.clone().finish().as_ref());
-        return Some((Ok(trailer), s));
-    };
-    let from = usize::try_from(piece.offset).unwrap_or(usize::MAX);
-    let to = from.saturating_add(usize::try_from(piece.len).unwrap_or(usize::MAX));
-    match segment(&mut s, &piece).await {
-        Ok(bytes) => {
-            let chunk = bytes.slice(from..to);
-            s.hasher.update(&chunk);
-            Some((Ok(chunk), s))
-        }
-        Err(why) => {
-            warn!(segment = %piece.segment, "a segment could not be read; the stream ends cut short");
-            debug!(segment = %piece.segment, "{why}");
+    if s.rest.is_empty() {
+        let Some(piece) = s.pieces.pop_front() else {
             s.done = true;
-            Some((Err(io::Error::other(why)), s))
+            let trailer = Bytes::copy_from_slice(s.hasher.clone().finish().as_ref());
+            return Some((Ok(trailer), s));
+        };
+        let from = usize::try_from(piece.offset).unwrap_or(usize::MAX);
+        let to = from.saturating_add(usize::try_from(piece.len).unwrap_or(usize::MAX));
+        match segment(&mut s, &piece).await {
+            Ok(bytes) => s.rest = bytes.slice(from..to),
+            Err(why) => {
+                warn!(segment = %piece.segment, "a segment could not be read; the stream ends cut short");
+                debug!(segment = %piece.segment, "{why}");
+                s.done = true;
+                return Some((Err(io::Error::other(why)), s));
+            }
         }
     }
+    let chunk = s.rest.split_to(SUB_CHUNK.min(s.rest.len()));
+    s.hasher.update(&chunk);
+    Some((Ok(chunk), s))
+}
+
+/// Whether `segment` belongs to a run-scoped file whose scope `lost` says is gone.
+fn scope_cut(scoped: &Scoped, segment: &str, lost: impl Fn(&FileSeal) -> bool) -> bool {
+    scoped.get(segment).is_some_and(|seal| lost(seal.as_ref()))
 }
 
 /// The segment `piece` names: the one the last piece loaded, else read, checked and kept.
@@ -163,6 +218,11 @@ async fn segment(s: &mut Sending, piece: &StreamPiece) -> Result<Bytes, &'static
         if *hash == piece.segment {
             return Ok(bytes.clone());
         }
+    }
+    if scope_cut(&s.scoped, &piece.segment, |seal| {
+        s.node.scope_lost(&s.app, seal)
+    }) {
+        return Err("the run scope of a file of the stream is gone");
     }
     let loading = s.node.segment_from(&piece.segment, &s.peers);
     let bytes = match tokio::time::timeout(FORWARD_TIMEOUT, loading).await {
@@ -174,45 +234,54 @@ async fn segment(s: &mut Sending, piece: &StreamPiece) -> Result<Bytes, &'static
     Ok(bytes)
 }
 
-/// Sends the stream's chunks as its reader takes them, and stops when the reader leaves or
-/// takes nothing for `idle`.
-async fn feed(mut s: Sending, tx: mpsc::Sender<Result<Bytes, io::Error>>, idle: Duration) {
-    while let Some((chunk, rest)) = next(s).await {
-        s = rest;
-        let failed = chunk.is_err();
-        if !matches!(tokio::time::timeout(idle, tx.send(chunk)).await, Ok(Ok(()))) || failed {
-            return;
+/// Sends the stream's chunks as its reader takes them, and stops when the reader leaves, takes
+/// nothing for `idle` or the whole takes longer than `deadline`.
+async fn feed(
+    mut s: Sending,
+    tx: mpsc::Sender<Result<Bytes, io::Error>>,
+    (idle, deadline): (Duration, Duration),
+) {
+    let sending = async {
+        while let Some((chunk, rest)) = next(s).await {
+            s = rest;
+            let failed = chunk.is_err();
+            if !matches!(tokio::time::timeout(idle, tx.send(chunk)).await, Ok(Ok(()))) || failed {
+                return;
+            }
         }
-    }
+    };
+    let _cut = tokio::time::timeout(deadline, sending).await;
 }
 
-fn send_idle(node: &Node) -> Duration {
+/// How long a reader may take nothing, and how long a stream of `size` bytes may last.
+fn time_limits(node: &Node, size: u64) -> (Duration, Duration) {
     #[cfg(feature = "testing")]
-    if let Some(idle) = crate::testing::view_stream_idle_override(&node.config.data_dir) {
-        return idle;
+    if let Some(limits) = crate::testing::view_stream_limits_override(&node.config.data_dir) {
+        return limits;
     }
     let _ = node;
-    SEND_IDLE
+    (
+        SEND_IDLE,
+        DEADLINE_FLOOR + Duration::from_secs(size / MIN_RATE),
+    )
 }
 
 /// A slot for one stream of `account` on `app`, or the share it would go past.
 fn slot(node: &Node, account: Option<&str>, app: &str) -> Result<StreamSlot, ApiError> {
     node.view_streams
         .take(account, app)
-        .map_err(|full| {
-            match full {
-        Full::Node => ApiError::busy("this node serves as many streams as it can; try again"),
-        Full::Account => ApiError::new(
-            429,
-            "RATE_LIMITED",
-            "this account has reached its share of streams on this node; close one or try later",
-        ),
-        Full::App => ApiError::new(
-            429,
-            "RATE_LIMITED",
-            "this app has reached its share of streams on this node; try another node or later",
-        ),
-    }
+        .map_err(|full| match full {
+            Full::Node => ApiError::busy("this node serves as many streams as it can; try again"),
+            Full::Account => ApiError::new(
+                429,
+                "RATE_LIMITED",
+                "this caller has reached its share of streams on this node; close one or try later",
+            ),
+            Full::App => ApiError::new(
+                429,
+                "RATE_LIMITED",
+                "this app has reached its share of streams on this node; try another node or later",
+            ),
         })
 }
 
@@ -225,22 +294,26 @@ pub(crate) async fn serve(
     parts: &[Part],
 ) -> Result<Response, ApiError> {
     let slot = slot(node, account, &app.app_id)?;
-    let record = plan(node, app, parts).await?;
+    let (record, scoped) = plan(node, app, parts).await?;
+    let limits = time_limits(node, record.size);
     let head = record
         .head()
         .map_err(|e| ApiError::internal(&e.to_string()))?;
     let sending = Sending {
         node: Arc::clone(node),
+        app: app.app_id.clone(),
         peers: node.other_replicas(app),
+        scoped,
         head: Some(head),
         pieces: record.pieces.into(),
+        rest: Bytes::new(),
         hasher: Context::new(&SHA256),
         done: false,
         last: None,
         _slot: slot,
     };
     let (tx, rx) = mpsc::channel(1);
-    let _feeder = tokio::spawn(feed(sending, tx, send_idle(node)));
+    let _feeder = tokio::spawn(feed(sending, tx, limits));
     Ok((
         [(header::CONTENT_TYPE, STREAM_CONTENT_TYPE)],
         Body::from_stream(ReceiverStream::new(rx)),
@@ -305,5 +378,40 @@ mod tests {
         }
         assert!(pieces_of(size, &segments(1), None).is_err());
         assert!(pieces_of(size, &segments(3), None).is_err());
+    }
+
+    fn piece(segment: usize, len: u64) -> StreamPiece {
+        StreamPiece {
+            segment: format!("{segment:064x}"),
+            segment_len: SEG,
+            offset: 0,
+            len,
+        }
+    }
+
+    #[test]
+    fn an_answer_loading_far_more_than_it_sends_is_refused_and_ordinary_ones_are_served() {
+        let sparse: Vec<_> = (0..1024).map(|k| piece(k, 1)).collect();
+        let e = loads_bounded(&sparse, 1024).unwrap_err();
+        assert_eq!((e.status, e.code.as_str()), (422, "STREAM_TOO_SPARSE"));
+        let few: Vec<_> = (0..4).map(|k| piece(k, 1)).collect();
+        loads_bounded(&few, 4).expect("within the slack");
+        let whole: Vec<_> = (0..1024).map(|k| piece(k, SEG)).collect();
+        loads_bounded(&whole, 1024 * SEG).expect("a large object sends what it loads");
+        let one_segment: Vec<_> = (0..1024).map(|k| piece(0, 1 + k)).collect();
+        loads_bounded(&one_segment, 1).expect("many ranges of one segment load it once");
+        loads_bounded(&[piece(0, 1)], 1).expect("a range inside one segment");
+    }
+
+    #[test]
+    fn a_segment_of_a_scoped_file_is_cut_when_its_scope_is_gone_and_others_are_not() {
+        let seal: FileSeal = serde_json::from_value(serde_json::json!({
+            "sha256": "", "segments": ["aa"], "scope": "run"
+        }))
+        .unwrap();
+        let scoped = Scoped::from([("aa".to_owned(), Arc::new(seal))]);
+        assert!(scope_cut(&scoped, "aa", |_| true));
+        assert!(!scope_cut(&scoped, "aa", |_| false));
+        assert!(!scope_cut(&scoped, "bb", |_| true), "a file with no scope");
     }
 }

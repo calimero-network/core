@@ -181,21 +181,25 @@ pub(crate) fn shared_http_timeout_override(data_dir: &std::path::Path) -> Option
         .map(|(_, t)| *t)
 }
 
-/// Nodes whose view streams drop a reader that takes nothing for `Duration`, by data directory.
-static VIEW_STREAM_IDLE: Mutex<Vec<(std::path::PathBuf, Duration)>> = Mutex::new(Vec::new());
+/// The `(idle, deadline)` of the view streams of nodes that cut them sooner, by data directory.
+static VIEW_STREAM_LIMITS: Mutex<Vec<(std::path::PathBuf, (Duration, Duration))>> =
+    Mutex::new(Vec::new());
 
 /// Make the node whose data directory is `data_dir` drop a view stream whose reader takes no
-/// bytes for `idle`. Set it in `Cluster::start_with`'s `configure`.
-pub fn view_stream_idle(data_dir: &std::path::Path, idle: Duration) {
-    if let Ok(mut t) = VIEW_STREAM_IDLE.lock() {
+/// bytes for `idle`, or that lasts longer than `deadline`. Set it in `Cluster::start_with`'s
+/// `configure`.
+pub fn view_stream_limits(data_dir: &std::path::Path, idle: Duration, deadline: Duration) {
+    if let Ok(mut t) = VIEW_STREAM_LIMITS.lock() {
         t.retain(|(d, _)| d != data_dir);
-        t.push((data_dir.to_owned(), idle));
+        t.push((data_dir.to_owned(), (idle, deadline)));
     }
 }
 
-/// The idle time [`view_stream_idle`] set for the node whose data directory is `data_dir`.
-pub(crate) fn view_stream_idle_override(data_dir: &std::path::Path) -> Option<Duration> {
-    VIEW_STREAM_IDLE
+/// The limits [`view_stream_limits`] set for the node whose data directory is `data_dir`.
+pub(crate) fn view_stream_limits_override(
+    data_dir: &std::path::Path,
+) -> Option<(Duration, Duration)> {
+    VIEW_STREAM_LIMITS
         .lock()
         .ok()?
         .iter()

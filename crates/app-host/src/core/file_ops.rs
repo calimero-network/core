@@ -296,7 +296,7 @@ impl HostCore {
 
     /// Opens a file the app holds, in a call, a view or a timer.
     pub fn bytes_open(&mut self, id: &str) -> Result<Result<ReaderId, String>, HostDenied> {
-        self.burn(per_byte(id.len()));
+        self.burn_bytes(id.len());
         if !matches!(
             self.inv.kind,
             InvocationKind::Call | InvocationKind::View | InvocationKind::Timer
@@ -309,7 +309,7 @@ impl HostCore {
     /// Answers the view with the concatenation of `parts` instead of a value, for the node to
     /// send. Views only, once, and every ref must be a file the app holds.
     pub fn bytes_stream(&mut self, parts: &[StreamPart]) -> Result<Result<(), String>, HostDenied> {
-        self.burn(per_byte(parts.iter().map(|p| p.id.len()).sum()));
+        self.burn_bytes(parts.iter().map(|p| p.id.len()).sum());
         if self.inv.kind != InvocationKind::View {
             return Err(self.denied("bytes.stream"));
         }
@@ -382,20 +382,32 @@ impl HostCore {
             if max > MAX_READ_CHUNK {
                 return Ok(Err(READ_TOO_LARGE.to_owned()));
             }
-            let asked = u64::from(max.max(1));
-            if self.files.read.saturating_add(asked) > MAX_RUN_READ_BYTES {
+            if self.files.read.saturating_add(u64::from(max.max(1))) > MAX_RUN_READ_BYTES {
                 return Ok(Err(RUN_READ_TOO_MUCH.to_owned()));
             }
-            self.files.read += asked;
         }
-        let Some(reader) = self.files.readers.get_mut(&id.0) else {
-            return Err(HostDenied::new("unknown reader"));
-        };
         let max = max.clamp(1, MAX_READ_CHUNK) as usize;
-        let take = max.min(reader.pending.len());
-        let rest = reader.pending.split_off(take);
-        let mut out = std::mem::replace(&mut reader.pending, rest);
-        while out.len() < max && !reader.ended {
+        let mut out = {
+            let Some(reader) = self.files.readers.get_mut(&id.0) else {
+                return Err(HostDenied::new("unknown reader"));
+            };
+            let take = max.min(reader.pending.len());
+            let rest = reader.pending.split_off(take);
+            std::mem::replace(&mut reader.pending, rest)
+        };
+        loop {
+            let Some(reader) = self.files.readers.get(&id.0) else {
+                return Err(HostDenied::new("unknown reader"));
+            };
+            if out.len() >= max || reader.ended {
+                break;
+            }
+            if !compute && !self.charge_load(id) {
+                return Ok(Err(RUN_READ_TOO_MUCH.to_owned()));
+            }
+            let Some(reader) = self.files.readers.get_mut(&id.0) else {
+                return Err(HostDenied::new("unknown reader"));
+            };
             let failure = match reader.failed.take() {
                 Some(failure) => failure,
                 None => match reader.source.read(max - out.len()) {
@@ -417,7 +429,6 @@ impl HostCore {
                 reader.failed = Some(failure);
                 break;
             }
-            self.charge_fetched(id);
             return match failure {
                 ReadError::Failed(_) | ReadError::Unavailable if compute || logged => {
                     Err(self.unavailable())
@@ -427,19 +438,24 @@ impl HostCore {
                 ReadError::Corrupt => Err(HostDenied::new(FILE_CORRUPT)),
             };
         }
-        self.charge_fetched(id);
         self.burn_bytes(out.len());
         Ok(Ok(out))
     }
 
-    /// Charges what the reader loaded from storage to the run's read budget and fuel.
-    fn charge_fetched(&mut self, id: ReaderId) {
-        let Some(reader) = self.files.readers.get_mut(&id.0) else {
-            return;
+    /// Charges the segment the reader's next read loads, before it is fetched, to the run's read
+    /// budget and fuel; false when it would pass the budget.
+    fn charge_load(&mut self, id: ReaderId) -> bool {
+        let Some(reader) = self.files.readers.get(&id.0) else {
+            return true;
         };
-        let loaded = reader.source.fetched();
-        self.files.read = self.files.read.saturating_add(loaded);
-        self.burn(per_byte(usize::try_from(loaded).unwrap_or(usize::MAX)));
+        let load = reader.source.next_load();
+        let read = self.files.read.saturating_add(load);
+        if read > MAX_RUN_READ_BYTES {
+            return false;
+        }
+        self.files.read = read;
+        self.burn_bytes(usize::try_from(load).unwrap_or(usize::MAX));
+        true
     }
 
     /// Drops a reader (the WIT resource's destructor).
