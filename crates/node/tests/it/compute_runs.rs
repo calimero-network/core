@@ -3118,3 +3118,23 @@ async fn a_wall_capped_attempt_whose_final_was_lost_is_not_retried_when_its_job_
     assert_eq!(rec.final_.unwrap().outcome, failed(FailedReason::Timeout));
     assert_eq!(rec.attempts.len(), 1, "a wall cap is not retried");
 }
+
+/// A run on a job node started with the cluster's hybrid identity, which takes
+/// nothing without both halves' signature, ends as on any other: the leader
+/// signs every component and assignment it sends with both.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_run_ends_on_a_job_node_that_requires_the_hybrid_signature() {
+    let rig = Rig::start(&[]).await;
+    let hybrid = rig.leader().cluster_identity_hybrid().clone();
+    let job = rig
+        .c
+        .start_job_node(JOB_A, |cfg| {
+            cfg.cluster_identity_hybrid = Some(hybrid.clone())
+        })
+        .await;
+    rig.c.register_job_node(JOB_A, &job.url).await;
+    let file = rig.upload(&input()).await;
+    let run = rig.begin("startDigest", json!({ "inputs": [file] })).await;
+    let outcome = rig.outcome(&run).await;
+    assert_eq!(outcome["status"], "done", "{outcome}");
+}
