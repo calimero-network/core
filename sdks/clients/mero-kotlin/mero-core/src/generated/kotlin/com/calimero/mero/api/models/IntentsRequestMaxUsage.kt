@@ -31,18 +31,20 @@ import kotlinx.serialization.Contextual
 /**
  * 
  *
- * @param fuel 
- * @param wallMs 
+ * @param fuel an unsigned 64-bit integer as a decimal string, exact past 2^53
+ * @param wallMs an unsigned 64-bit integer as a decimal string, exact past 2^53
  */
 @Serializable
 
 data class IntentsRequestMaxUsage (
 
+    /* an unsigned 64-bit integer as a decimal string, exact past 2^53 */
     @SerialName(value = "fuel")
-    val fuel: kotlin.Long,
+    val fuel: kotlin.String,
 
+    /* an unsigned 64-bit integer as a decimal string, exact past 2^53 */
     @SerialName(value = "wallMs")
-    val wallMs: kotlin.Long
+    val wallMs: kotlin.String
 
 ) {
 
