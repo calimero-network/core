@@ -38,6 +38,22 @@ pub fn derive_signer_id_did_key(pubkey: &[u8; 32]) -> String {
     format!("did:key:z{encoded}")
 }
 
+/// Whether `id` is the did:key of an Ed25519 key, spelled as [`derive_signer_id_did_key`]
+/// spells it.
+#[must_use]
+pub fn is_signer_id_did_key(id: &str) -> bool {
+    let Some(encoded) = id.strip_prefix("did:key:z") else {
+        return false;
+    };
+    let Ok(bytes) = bs58::decode(encoded).into_vec() else {
+        return false;
+    };
+    bytes
+        .strip_prefix(&ED25519_PUB_MULTICODEC)
+        .and_then(|key| <[u8; 32]>::try_from(key).ok())
+        .is_some_and(|key| derive_signer_id_did_key(&key) == id)
+}
+
 /// RFC 8785 canonical bytes of the manifest without `signature` and `_`-prefixed fields.
 pub fn canonicalize_manifest(manifest_json: &serde_json::Value) -> Result<Vec<u8>> {
     let mut signing_view = manifest_json.clone();
