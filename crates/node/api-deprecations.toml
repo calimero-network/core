@@ -112,25 +112,25 @@ why = "a job node's outputs are their bytes, so it has no output key to hand ove
 
 [[cutover]]
 route = "GET /apps/{app}/files/{id}/public"
-pr = 0
+pr = 5783
 why = "public views replace public files: a file is no longer made public by a run's request and a person's approval, an app marks a view `public_view` and it is served at GET /apps/{app}/public/{method}"
 
 [[cutover]]
 route = "POST /apps/{app}/files/{id}/public"
-pr = 0
+pr = 5783
 why = "public views replace public files: there is no request to approve"
 
 [[cutover]]
 route = "DELETE /apps/{app}/files/{id}/public"
-pr = 0
+pr = 5783
 why = "public views replace public files: there is no approval to withdraw"
 
 [[cutover]]
 route = "GET /apps/{app}/files/public"
-pr = 0
+pr = 5783
 why = "public views replace public files: there is no list of requests and approvals"
 
 [[cutover]]
 field = "public"
-pr = 0
+pr = 5783
 why = "the storage answer of an app no longer lists public files, as there are none"
