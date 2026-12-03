@@ -12,6 +12,8 @@ mod views;
 mod wave;
 
 #[cfg(test)]
+mod hard;
+#[cfg(test)]
 mod mock;
 #[cfg(test)]
 mod parity;
