@@ -16,8 +16,8 @@ use tokio::sync::{mpsc, oneshot};
 use tokio_stream::wrappers::ReceiverStream;
 use tracing::{debug, warn};
 
-use super::files::sealed_file;
 use super::bytes_egress::EgressWatch;
+use super::files::sealed_file;
 use super::{may_handle_files, parse_blob_id, Principal};
 use crate::component::blobs::FileSeal;
 use crate::error::ApiError;
@@ -38,20 +38,6 @@ const LOAD_SLACK: u64 = 64 << 20; // what an answer may load beyond the bytes it
 const RECORD_READS: usize = 16; // file records asked of the leader at once
 const LOAD_BUDGET_MIB: u64 = 4096; // MiB an app's streams may load a minute beyond what they send
 const MIB: u64 = 1 << 20; // the unit loads are charged in
-
-/// What a test set in `testing::$hook` for `$node`, else `$default`.
-macro_rules! tuned {
-    ($node:expr, $hook:ident, $default:expr) => {{
-        #[cfg(feature = "testing")]
-        let set = crate::testing::$hook.get(&$node.config.data_dir);
-        #[cfg(not(feature = "testing"))]
-        let set = {
-            let _ = &$node;
-            None
-        };
-        set.unwrap_or($default)
-    }};
-}
 
 /// A part of the answer as the view named it: a file's id and its byte range, if any.
 pub(crate) type Part = (String, Option<(u64, u64)>);

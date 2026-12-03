@@ -210,20 +210,11 @@ impl EgressWatch {
                 async move { node.egress_open_now(&app).await },
             ));
         }
-        if self.confirmed.elapsed() >= grace(node) {
+        if self.confirmed.elapsed() >= tuned!(node, EGRESS_GRACE, EGRESS_GRACE) {
             return Err("bytes egress could not be confirmed");
         }
         Ok(())
     }
-}
-
-fn grace(node: &Node) -> Duration {
-    #[cfg(feature = "testing")]
-    if let Some(grace) = crate::testing::egress_grace_override(&node.config.data_dir) {
-        return grace;
-    }
-    let _ = node;
-    EGRESS_GRACE
 }
 
 /// How a row names `caller`.

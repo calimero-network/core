@@ -243,26 +243,13 @@ pub fn view_stream_scope_lost_after(data_dir: &std::path::Path, checks: usize) {
     VIEW_STREAM_SCOPE.set(data_dir, checks);
 }
 
-/// The grace before a non-member stream is cut without a confirmation, by data directory.
-static EGRESS_GRACE: Mutex<Vec<(std::path::PathBuf, Duration)>> = Mutex::new(Vec::new());
+/// The grace before a non-member's stream is cut without a confirmation of bytes egress.
+pub(crate) static EGRESS_GRACE: PerNode<Duration> = PerNode::new();
 
 /// Make the node whose data directory is `data_dir` cut a non-member's stream after `grace`
 /// without a confirmation that bytes egress is on. Set it in `Cluster::start_with`'s `configure`.
 pub fn egress_grace(data_dir: &std::path::Path, grace: Duration) {
-    if let Ok(mut t) = EGRESS_GRACE.lock() {
-        t.retain(|(d, _)| d != data_dir);
-        t.push((data_dir.to_owned(), grace));
-    }
-}
-
-/// The grace [`egress_grace`] set for the node whose data directory is `data_dir`.
-pub(crate) fn egress_grace_override(data_dir: &std::path::Path) -> Option<Duration> {
-    EGRESS_GRACE
-        .lock()
-        .ok()?
-        .iter()
-        .find(|(d, _)| d == data_dir)
-        .map(|(_, g)| *g)
+    EGRESS_GRACE.set(data_dir, grace);
 }
 
 /// Backup directories whose file writes take long, each with its delay, and
