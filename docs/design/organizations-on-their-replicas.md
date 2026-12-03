@@ -138,10 +138,14 @@ members or teams) are added as queries only if step 4's count shows the redirect
 | Case | Why no single node fits | Path |
 |---|---|---|
 | A page across organizations | a person in five organizations; no node holds all five | org-read |
-| An xcall to another organization's app | the calling app's leader judges with the target's organization; node to node, no client to move | org-read |
+| A governance command judged in several organizations (`Node::standing`: approvals, undo, update policies, deployments) | the actor's standing in each organization the rules name | org-read |
 | Account and session routes | any node serves them, and they read the person's standing | org-read |
 | Sign-up with an invite | the client arrives before it knows the organization; root's `invite_org` names it | 421 |
 | A copy just moved | an app moved or a voter was drained after the client was routed | 421 |
+
+An xcall needs nothing new: it reaches only apps of the calling app's organization
+(`same_boundary`), and the calling app's leader runs an app of that organization, so it holds a
+copy (section 1).
 
 **Why a client reaches a node without a copy.** A client attests a node and keeps its sealed
 channel, since a new one costs a new attestation check, so it stays on the node it signed in
@@ -171,9 +175,16 @@ between regions), more questions on tenant leaders (those that arrive together s
 confirmation), and one extra hop after a leader moves.
 
 `Node::sys_org`, `org_of`, `standing` and `org_fresh` keep their signatures where they can. A
-caller that only needs a role or a standing (the xcall check, account routes, pages across
+caller that only needs a role or a standing (governance standings, account routes, pages across
 organizations) moves to the queries; the callers that pass a closure over the whole
 `SystemState` (`sys_org(org, |s| ...)`) answer `421` on a node without a copy.
+
+The answer is the organization as the accounts asked about see it (`Org::as_seen_by`): every
+field as it stands, each roster (members, capabilities, member metadata, each team's rows) cut to
+those accounts, so every check that judges one of them (a role, a team, an app team, the
+organization's mode) answers on it as on the whole record, and its size is that of the accounts
+asked about (at most `MAX_ORG_READ_ACCOUNTS`, 16), not of the organization. `Role` and
+`Standing` are both read from it.
 
 **Why not forward the whole request** to a member, as app calls are forwarded? The request's
 other reads (root, the caller's session) are on the node the client reached, an org page mixes
@@ -244,7 +255,9 @@ is the exception.
    [calimero-network/core#5816](https://github.com/calimero-network/core/pull/5816).
 2. `internal/org-read` with `Role` and `Standing`, the callers that need only those moved to
    them, and `421` naming the holders for the rest (behaviour-preserving: a node that holds the
-   tenant answers locally, and every node holds every tenant until step 3).
+   tenant answers locally, and every node holds every tenant until step 3). In two parts:
+   the route, finding the leader and `Node::standing` first; then the access checks
+   (`org_of`, `still_admitted`, the org routes) and the `421`.
 3. `tend_tenant_learners` (voters plus app replica nodes) behind the version; drop a tenant's data
    when the node leaves it.
 4. Tests above, docs ([replication](https://calimero-network.github.io/core/protocol/replication/),

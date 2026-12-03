@@ -313,6 +313,22 @@ The owner, admin and read-only checks made after `gate` (`manages_app`, `may_han
 `read_only_in`) read the app's record again from that state (`api::fresh_record`), never the one the
 handler read before the round, so a transfer or move committed elsewhere holds too.
 
+### An organization a node holds no copy of
+
+Once the cluster version brings `tenantsOnReplicas`, a node that holds no copy of an
+organization's tenant group reads the standing a governance command carries (`Node::standing`)
+from the group's leader: `internal/org-read` names the organization and at most
+`org_read::MAX_ORG_READ_ACCOUNTS` (16) accounts, and the leader answers the organization as those
+accounts see it (`Org::as_seen_by`, every roster cut to them) once it confirmed it leads, from a
+round begun after the request arrived (`Node::tenant_read_index`), so the answer is as fresh as
+`org_fresh` is on a node with a copy. The asking node finds the leader without a round trip:
+root names the group and its voters (`group_voters`), and the node keeps the leader that last
+answered (`node/org_read.rs`); a voter that does not lead answers `421 NOT_LEADER` naming the
+leader it knows. No answer judges as no organization, never from root's mirror. It costs the one
+round trip a follower's access check already pays
+([design](https://github.com/calimero-network/core/blob/master/docs/design/organizations-on-their-replicas.md)).
+Regression: `a_node_without_a_copy_reads_standing_from_the_organizations_leader`.
+
 ### Read-your-writes across nodes
 
 Lookups of system objects (`Node::sys_until`) wait up to `Config::read_wait` (2 s) for the local

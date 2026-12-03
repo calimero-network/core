@@ -302,3 +302,89 @@ async fn below_the_feature_groups_stay_on_the_system_voters() {
         .flatten()
         .all(|r| r.node.sys(|s| s.group_voters.is_empty())));
 }
+
+/// A node that holds no copy of an organization (here one told to read it as such a node does,
+/// `Node::read_org_remotely`) reads the standing a governance command carries from the
+/// organization's tenant group's leader (`internal/org-read`): an admin added through another
+/// node sets the organization's update policy through it at once, the leader names a demotion
+/// made through another node at once, and the demoted member is refused. Before, such a node
+/// read the standing from its own copy, or from root's mirror without one.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_node_without_a_copy_reads_standing_from_the_organizations_leader() {
+    use calimero_client::types::OrgRole;
+
+    let c = Cluster::start(5).await;
+    placement_on(&c).await;
+    let (alice, mut alice_pk) = signed_up(&c, 0, "alice").await;
+    let org = alice
+        .orgs()
+        .create("Acme", None, None)
+        .await
+        .unwrap()
+        .org_id;
+    let voters = voters_of(&c, &org, 3).await;
+    let outside = (0..5).find(|i| !voters.contains(&(*i as u64 + 1))).unwrap();
+    // Root records where the group votes, so the node knows whom to ask.
+    harness::poll::until(FOUNDED, "root records the group's voters", || {
+        c.nodes[outside].as_ref().unwrap().node.sys(|s| {
+            s.tenant_groups
+                .get(&org)
+                .is_some_and(|g| s.group_voters.contains_key(g))
+        })
+    })
+    .await;
+    let node = &c.nodes[outside].as_ref().unwrap().node;
+    node.read_org_remotely(&org, true);
+
+    let (bob, mut bob_pk) = signed_up(&c, outside, "bob").await;
+    let bob_id = harness::wire(bob.auth().me().await.unwrap())["accountId"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let _ = alice
+        .orgs()
+        .set_member(&org, &bob_id, OrgRole::Admin, Some(&mut alice_pk))
+        .await
+        .unwrap();
+    let asked = node.remote_org_reads();
+    let policy = crate::egress::post(
+        &bob,
+        &format!("orgs/{org}/upgrade-policy"),
+        json!({ "policy": { "secondApprover": true } }),
+        Some(&mut bob_pk),
+    )
+    .await;
+    assert!(policy.is_ok(), "an admin's update policy: {policy:?}");
+    assert!(
+        node.remote_org_reads() > asked,
+        "the standing came from the organization's leader"
+    );
+    let role =
+        |o: Option<Option<calimero_node::types::Org>>| o.flatten().and_then(|o| o.role(&bob_id));
+    assert_eq!(
+        role(node.ask_org_leader(&org, &[&bob_id]).await),
+        Some(calimero_node::types::OrgRole::Admin)
+    );
+
+    let _ = alice
+        .orgs()
+        .set_member(&org, &bob_id, OrgRole::Member, Some(&mut alice_pk))
+        .await
+        .unwrap();
+    // The leader answers as of a round begun after the question: the demotion holds at once.
+    assert_eq!(
+        role(node.ask_org_leader(&org, &[&bob_id]).await),
+        Some(calimero_node::types::OrgRole::Member)
+    );
+    let refused = crate::egress::post(
+        &bob,
+        &format!("orgs/{org}/upgrade-policy"),
+        json!({ "policy": null }),
+        Some(&mut bob_pk),
+    )
+    .await;
+    assert!(
+        refused.is_err(),
+        "a demoted member's update policy: {refused:?}"
+    );
+}
