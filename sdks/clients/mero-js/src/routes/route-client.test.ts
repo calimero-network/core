@@ -225,6 +225,28 @@ describe('the 428 operator-signature middleware', () => {
     expect(node.requests[1].body).toEqual({ after: '2030-01-01T00:00:00Z', operatorProof: { nonce: 'n-1', signature: 'ab'.repeat(64) } });
   });
 
+  it('sends the integer version the statement names, and leaves a string one to the body', async () => {
+    const statement = (version: unknown) => ({
+      subject: 'cluster',
+      method: '__set_operator_secret',
+      args: JSON.stringify({ name: 'K', version }),
+      nonce: 'n-2',
+      cluster: 'c',
+      message: 'AAEC',
+    });
+    let version: unknown = 7;
+    node.answer = (_, body) =>
+      body.operatorProof
+        ? { status: 200, json: {} }
+        : { status: 428, json: { status: 428, error: 'OPERATOR_SIGNATURE_REQUIRED', message: 'sign', details: statement(version) } };
+    const api = createRouteClient(transport(), { operatorProof: async (s) => ({ nonce: s.nonce, signature: '00' }) });
+    await api.PUT('/ops/secrets/{name}', { params: { path: { name: 'K' } }, body: { value: 'v' } as never });
+    expect(node.requests[1].body).toMatchObject({ value: 'v', version: 7 });
+    version = '2.3.0';
+    await api.PUT('/ops/secrets/{name}', { params: { path: { name: 'K' } }, body: { value: 'v' } as never });
+    expect(node.requests[3].body).not.toHaveProperty('version');
+  });
+
   it('answers per request as well', async () => {
     node.answer = (_, body) =>
       body.operatorProof
