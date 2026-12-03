@@ -1064,7 +1064,8 @@ impl Node {
     }
 
     /// Puts the segments of `marks`, files of `source`, on a majority of `target`'s replicas, from
-    /// this node's store or `source`'s replicas: `503` within [`PUSH_WAIT`], else the sweep takes them.
+    /// this node's store or `source`'s replicas: `503` within [`PUSH_WAIT`], else the sweep
+    /// takes them.
     pub(crate) async fn push_marks_to(
         &self,
         source: &str,

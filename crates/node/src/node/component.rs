@@ -2044,12 +2044,12 @@ impl Node {
                         .methods
                         .get(&req.method)
                         .is_some_and(|m| matches!(m.kind, MethodKind::Action { .. }));
-                    // A body the app holds already is charged already: its entry only makes it the app's own.
+                    // A body held already is charged already: its entry only makes it the app's.
                     let body_held = req.body.as_ref().is_some_and(|b| {
                         parse_hex32(&b.mark.id)
                             .is_some_and(|id| state.1.get(&id).is_some_and(|r| r.file.is_some()))
                     });
-                    // The refs the app holds already are charged already: its entry only adds their sources.
+                    // Refs held already are charged already: its entry only adds their sources.
                     let received: Vec<CallBody> = (req.refs.iter())
                         .map(|b| CallBody {
                             known: parse_hex32(&b.mark.id).is_some_and(|id| {
@@ -2818,7 +2818,7 @@ impl Node {
         if !req.refs.iter().all(named) {
             return Some(ApiError::bad_request(
                 "BAD_BODY",
-                "a ref names an uploader other than the sending app, or sources that do not include it",
+                "a ref names another uploader than the sending app, or sources without it",
             ));
         }
         req.refs
@@ -3590,7 +3590,7 @@ impl Node {
             .collect();
         if !refs.is_empty() {
             // The system may have changed since the send: a release or link that no longer
-            // lets the bytes through stops them, and the target's replicas hold them before it runs.
+            // lets the bytes through stops them; the target's replicas hold them before it runs.
             if let Some(why) = self.sys(|s| xcall_bytes_refusal(s, source, &target.app_id)) {
                 return Ok(Some(why.to_owned()));
             }
@@ -4594,8 +4594,8 @@ fn over_blob_limit(max: usize, held: usize, new: usize) -> bool {
     held.saturating_add(new) > max
 }
 
-/// An early refusal of a send of byte refs from `source` to `target`, at the send and each delivery:
-/// the egress gates, not this, keep received bytes in.
+/// An early refusal of a send of byte refs from `source` to `target`, at the send and each
+/// delivery: the egress gates, not this, keep received bytes in.
 pub(crate) fn xcall_bytes_refusal(
     s: &crate::system::SystemState,
     source: &str,

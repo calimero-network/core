@@ -114,7 +114,7 @@ pub struct OutRef {
 }
 
 impl OutRef {
-    /// The apps a delivery of the ref from `source` names: its own and the sending app, sorted once.
+    /// The apps a delivery of the ref from `source` names: its own and the sender, sorted once.
     #[must_use]
     pub fn via(&self, source: &str) -> Vec<String> {
         (self.sources.iter().cloned())
@@ -215,7 +215,7 @@ impl XcallHead {
                 continue;
             }
             let Some(refs) = out_refs(&x.refs, blobs) else {
-                // Never queued, so it takes no sequence number, and the message goes whole or not at all.
+                // Never queued, so it takes no sequence number: the message goes whole or not.
                 self.dead(tables, self.next, &x.app, &x.method, UNRESOLVED_REF, ts_ms);
                 continue;
             };

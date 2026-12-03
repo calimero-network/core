@@ -286,7 +286,7 @@ impl World {
         assert_eq!(up["status"], "ok", "{up}");
     }
 
-    /// What `who` receives streaming `id` of `app` whole, a non-member's stream when `who` is carol.
+    /// What `who` receives streaming `id` of `app` whole: a non-member's stream for carol.
     #[allow(clippy::result_large_err, reason = "the client's own error type")]
     async fn stream_by(
         &self,
@@ -1136,7 +1136,7 @@ async fn a_run_that_copies_a_received_file_keeps_its_origins_and_its_result_clos
     assert_eq!(out["output"], json!(id), "identical bytes are one file");
     assert_eq!(out["reason"], "origins-closed", "{out}");
     assert!(out["result"].is_null(), "{out}");
-    assert_eq!(w.origins(&peer, &id), [sender.clone()]);
+    assert_eq!(w.origins(&peer, &id), std::slice::from_ref(&sender));
     w.assert_carol_refused_one(&peer, &id).await;
     w.assert_read(&id, None).await;
 
@@ -1163,7 +1163,7 @@ async fn a_run_that_writes_other_bytes_from_a_received_file_makes_a_file_with_it
     let made = id_of(&out["output"]);
     let derived = [&w.bytes[..], b"!"].concat();
     assert_eq!(out["sha256"], json!(sha256_hex(&derived)), "{out}");
-    assert_eq!(w.origins(&peer, &made), [sender.clone()]);
+    assert_eq!(w.origins(&peer, &made), std::slice::from_ref(&sender));
     w.assert_carol_refused_one(&peer, &made).await;
     w.assert_read(&made, None).await;
 
@@ -1188,7 +1188,7 @@ async fn a_run_over_an_own_file_and_a_received_one_inherits_only_the_received_or
 
     let both = w.run("startCheck", &[own.clone(), id.clone()]).await;
     let joined = id_of(&both["output"]);
-    assert_eq!(w.origins(&peer, &joined), [sender.clone()]);
+    assert_eq!(w.origins(&peer, &joined), std::slice::from_ref(&sender));
     w.assert_carol_refused_one(&peer, &joined).await;
 
     let alone = w.run("startAppend", std::slice::from_ref(&own)).await;

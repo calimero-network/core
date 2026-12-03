@@ -299,8 +299,13 @@ A source whose switch is off, whose release no longer declares egress, that move
 A source that cannot be read now is `503` on a stream and an unavailable `bytes.open` in a logged run, never open.
 A stream already running asks about each source with the holder, and ends when one is closed.
 Streams to the owner and to members, and exports by members outside the app's own page, do not look at origins.
-An export grant never covers received bytes: the file answers as missing.
-A compute result up to its size cap is returned to app code and can be stored in state, so the switch does not cover it.
+A `HEAD` of a public view answers as the `GET` does: `404` while an origin is closed.
+A compute run gives the origins of the files it opens to its outputs ([Bytes in xcalls](/protocol/xcall/#where-received-bytes-may-go)), so a copy or a derivation of received bytes is gated the same.
+
+The switch governs the reads and streams above and nothing else.
+Compute `runs.publish` with a blob grant does not read it and is governed by its own manifest declaration, as an export grant is by `files.grants`.
+Both refuse a file that names an origin: an export grant of received bytes is refused when the app mints it and when it is presented, and `runs.publish` refuses an output that carries origins.
+A compute result up to its size cap is returned to app code and can be stored in state, so the switch does not cover it, unless the run read received files whose origin is closed: the result is then withheld.
 An upgrade between two releases that both declare egress keeps the switch as it is.
 
 Core logs every egress stream, and every run of a view or call that opened a file with `bytes.open` for a caller outside the owner and organization (or on the app's own page), as a row of the app's own state that the app cannot write or drop: `seq`, `refs` (the first 16 distinct files, hex), `refCount`, `by` (`account:<id>`, `key:<id>`, `visitor:<key>` or `public`, as core authenticated the caller), `bytes` (what the stream sends, or the sizes of the files the run opened), `atMs` and `count`.
@@ -515,6 +520,8 @@ A logged run fences its system state before it runs: where that fails and the sw
 A non-member's stream asks in a task apart from its send loop.
 The node gives each non-compute run `Files::bytes_readable(id)` from that and from `Node::sources_open` for the origins the record of `id` names (`FileSeal::sources`).
 `Node::egress_stream` asks `Node::sources_open` for the origins of every ref of the stream, `Node::egress_reads` for those of the files a run opened, and a running stream asks again with the holder.
+A compute final carries `origins` (`RunOrigins`): the union of the origins of the run's inputs, which `add_output`, `add_log` and `add_file` add to the records, and whether they were closed when the leader ended the run.
+Only `add_uploaded`, for a client's body or upload, clears the origins of a record.
 
 ### Blob routes and deletion
 
