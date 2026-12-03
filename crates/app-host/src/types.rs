@@ -54,6 +54,17 @@ pub enum Caller {
     },
 }
 
+impl Caller {
+    /// The account a person's or an API key's call acts for; none for any other caller.
+    #[must_use]
+    pub fn account(&self) -> Option<&str> {
+        match self {
+            Self::Account(account) | Self::ApiKey { account, .. } => Some(account),
+            Self::Public | Self::System | Self::App(_) | Self::Visitor { .. } => None,
+        }
+    }
+}
+
 /// A timer tick's slot.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct TimerCtx {

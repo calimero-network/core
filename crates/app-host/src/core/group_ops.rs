@@ -3,9 +3,9 @@
 
 use super::HostCore;
 use crate::groups::{
-    GroupChange, GroupPolicy, BAD_MAX_USAGE, GROUP_RECORDS_UNREADABLE, MAX_OPEN_GROUPS,
-    MAX_OPEN_GROUPS_PER_CREATOR, MAX_USAGE_REQUIRED, NOT_IN_RESULT_METHOD, ONE_GROUP_PER_CALL,
-    TOO_MANY_GROUPS,
+    GroupChange, GroupPolicy, BAD_MAX_USAGE, GROUP_CREATOR_UNKNOWN, GROUP_RECORDS_UNREADABLE,
+    MAX_OPEN_GROUPS, MAX_OPEN_GROUPS_PER_CREATOR, MAX_USAGE_REQUIRED, NOT_IN_RESULT_METHOD,
+    ONE_GROUP_PER_CALL, TOO_MANY_GROUPS,
 };
 use crate::types::{Caller, HostDenied, InvocationKind};
 
@@ -25,6 +25,9 @@ impl HostCore {
         }
         if !self.group_changes.is_empty() {
             return Ok(Err(ONE_GROUP_PER_CALL.to_owned()));
+        }
+        if self.inv.caller.account().is_none() {
+            return Ok(Err(GROUP_CREATOR_UNKNOWN.to_owned()));
         }
         if self.max_usage.is_none() {
             return Ok(Err(MAX_USAGE_REQUIRED.to_owned()));
