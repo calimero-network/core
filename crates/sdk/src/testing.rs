@@ -19,9 +19,9 @@ use calimero_app_engine_wasmtime::WasmtimeEngine;
 use calimero_app_host::SearchMode as HostSearchMode;
 use calimero_app_host::{
     blob_refs, stored_key as host_key, Audience as HostAudience, BlobHost, BlobInfo, Budget,
-    Caller as HostCaller, Engine, Files, HostCore, Invocation, InvocationKind, MemoryFiles,
-    MethodKind, OrgRole, Outcome, Prepared, SearchHit as HostHit, SearchHost, SearchPage,
-    SearchQuery, Status, TimerCtx, UnitMeter, Usage,
+    Caller as HostCaller, Engine, HostCore, Invocation, InvocationKind, MemoryFiles, MethodKind,
+    OrgRole, Outcome, Prepared, SearchHit as HostHit, SearchHost, SearchPage, SearchQuery, Status,
+    TimerCtx, UnitMeter, Usage,
 };
 use calimero_app_host::{
     entry_bytes, EntryIds, EntryOf, ENTRY_TOO_LARGE, MAX_ARGS_HEADER_BYTES, MAX_ENTRY_BYTES,
@@ -1337,7 +1337,7 @@ impl TestApp {
         if matches!(caller, HostCaller::Public) {
             let public_view =
                 view && (self.prepared.abi.methods.get(method)).is_some_and(|m| m.public_view);
-            let (status, code) = match (public_view, self.files.bytes_readable().unwrap_or(false)) {
+            let (status, code) = match (public_view, self.files.egress_on()) {
                 (true, true) => (0, ""),
                 (true, false) => (404, "NOT_FOUND"),
                 (false, _) => (401, "UNAUTHENTICATED"),
@@ -1578,9 +1578,7 @@ impl As<'_> {
                 out
             };
         }
-        if self.app.streams_need_egress(&self.caller)
-            && !self.app.files.bytes_readable().unwrap_or(false)
-        {
+        if self.app.streams_need_egress(&self.caller) && !self.app.files.egress_on() {
             self.app.stream.clear();
             return Err(refused(404, "NOT_FOUND"));
         }

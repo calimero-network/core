@@ -80,6 +80,12 @@ impl MemoryFiles {
         self.store().egress_off = !on;
     }
 
+    /// Whether the app's bytes egress is on.
+    #[must_use]
+    pub fn egress_on(&self) -> bool {
+        !self.store().egress_off
+    }
+
     /// Stores `bytes` as a ref an xcall delivered to the run: `received` lists its id.
     pub fn insert_received(&self, bytes: &[u8]) -> String {
         let id = self.insert(bytes);
@@ -169,8 +175,8 @@ impl Files for MemoryFiles {
         })
     }
 
-    fn bytes_readable(&self) -> Result<bool, FileError> {
-        Ok(!self.store().egress_off)
+    fn bytes_readable(&self, _id: &str) -> Result<bool, FileError> {
+        Ok(self.egress_on())
     }
 
     fn body(&self) -> Option<String> {
