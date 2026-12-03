@@ -307,7 +307,11 @@ async fn a_reader_that_takes_no_bytes_is_dropped_and_its_slot_serves_another_str
     let f = start_with(
         Cluster::start_with(3, |cfg| {
             more_time(cfg);
-            calimero_node::testing::view_stream_idle(&cfg.data_dir, Duration::from_secs(1));
+            calimero_node::testing::view_stream_limits(
+                &cfg.data_dir,
+                Duration::from_secs(1),
+                Duration::from_secs(600),
+            );
         })
         .await,
     )
@@ -337,6 +341,79 @@ async fn a_reader_that_takes_no_bytes_is_dropped_and_its_slot_serves_another_str
     }
     assert!(served, "a stalled reader kept its slots");
     drop(stalled);
+}
+
+/// Reads a stream's body at about `rate` bytes a second, as far as it goes: the bytes and how
+/// long that took.
+async fn read_at(mut resp: reqwest::Response, rate: f64) -> (Vec<u8>, Duration) {
+    let (start, mut body) = (std::time::Instant::now(), Vec::new());
+    while let Ok(Some(chunk)) = resp.chunk().await {
+        body.extend_from_slice(&chunk);
+        let due = start + Duration::from_secs_f64(body.len() as f64 / rate);
+        tokio::time::sleep_until(due.into()).await;
+    }
+    (body, start.elapsed())
+}
+
+fn ends_with_trailer(body: &[u8], len: usize, seed: u64) -> bool {
+    let trailer = hex::decode(sha256_hex(&stream(len, seed))).unwrap();
+    body.len() > len && body.ends_with(&trailer)
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_slow_but_steady_reader_takes_a_whole_segment_though_it_takes_longer_than_the_idle_time()
+{
+    let f = start_with(
+        Cluster::start_with(3, |cfg| {
+            more_time(cfg);
+            let limits = (Duration::from_millis(500), Duration::from_secs(600));
+            calimero_node::testing::view_stream_limits(&cfg.data_dir, limits.0, limits.1);
+        })
+        .await,
+    )
+    .await;
+    let up = f.upload(0, 2 * BODY_MAX, 55).await.unwrap();
+    let id = up["id"].as_str().unwrap().to_owned();
+    f.node_applied(1, up["index"].as_u64().unwrap()).await;
+    let resp = open_stream(&f.clients[1], &f.app, &json!([whole(&id)])).await;
+    assert_eq!(resp.status().as_u16(), 200);
+    let (body, took) = read_at(resp, (4 * MIB) as f64).await;
+    assert!(
+        ends_with_trailer(&body, 2 * BODY_MAX, 55),
+        "cut after {took:?}"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_stream_past_its_deadline_is_cut_and_its_slots_serve_others() {
+    let f = start_with(
+        Cluster::start_with(3, |cfg| {
+            more_time(cfg);
+            let limits = (Duration::from_secs(2), Duration::from_secs(4));
+            calimero_node::testing::view_stream_limits(&cfg.data_dir, limits.0, limits.1);
+        })
+        .await,
+    )
+    .await;
+    let (id, index) = f.kept_body(BODY_MAX, 56).await;
+    f.node_applied(1, index).await;
+    let parts = json!([whole(&id)]);
+    let readers: Vec<_> =
+        futures_util::future::join_all((0..MAX_STREAMS_PER_ACCOUNT).map(|_| async {
+            let resp = open_stream(&f.clients[1], &f.app, &parts).await;
+            read_at(resp, (512 * 1024) as f64).await
+        }))
+        .await;
+    for (body, took) in readers {
+        assert!(
+            !ends_with_trailer(&body, BODY_MAX, 56),
+            "the stream was not cut"
+        );
+        assert!(took < Duration::from_secs(25), "{took:?}");
+    }
+    let (got, out) = streamed(&f.clients[1], &f.app, parts, None).await;
+    got.unwrap();
+    assert_eq!(out.len(), BODY_MAX, "the cut streams' slots serve another");
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -426,11 +503,32 @@ async fn a_call_and_a_view_read_a_file_within_the_bounds_and_are_refused_past_th
         format!("{:?}", e.details()).contains("read too large"),
         "{e}"
     );
-    let e = f.clients[0]
-        .apps()
-        .call(&f.app, "touchSum", Some(args(&mib, "65")), None, None)
-        .await
-        .unwrap_err();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_sequential_read_is_charged_once_for_the_bytes_it_loads() {
+    let f = start_with(Cluster::start_with(3, more_fuel).await).await;
+    let sum = |id: &str, rounds: &str| {
+        f.clients[1].apps().view(
+            &f.app,
+            "readSum",
+            Some(json!({ "id": id, "max": MIB.to_string(), "rounds": rounds })),
+            Some(ViewsRequestConsistency::Strong),
+            None,
+        )
+    };
+    let up = f.upload(0, 63 * MIB, 11).await.unwrap();
+    let under = up["id"].as_str().unwrap().to_owned();
+    f.node_applied(1, up["index"].as_u64().unwrap()).await;
+    assert_eq!(
+        sum(&under, "64").await.unwrap().result,
+        json!((63 * MIB).to_string()),
+        "a read of just under the budget"
+    );
+    let up = f.upload(0, 65 * MIB, 12).await.unwrap();
+    let over = up["id"].as_str().unwrap().to_owned();
+    f.node_applied(1, up["index"].as_u64().unwrap()).await;
+    let e = sum(&over, "65").await.unwrap_err();
     assert!(
         format!("{:?}", e.details()).contains("run read too much"),
         "{e}"

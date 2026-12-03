@@ -1281,10 +1281,11 @@ struct Loading(bool);
 
 impl FileRead for Loading {
     fn read(&mut self, _max: usize) -> Result<Vec<u8>, ReadError> {
+        self.0 = false;
         Ok(vec![1])
     }
-    fn fetched(&mut self) -> u64 {
-        if std::mem::replace(&mut self.0, false) {
+    fn next_load(&self) -> u64 {
+        if self.0 {
             LOAD
         } else {
             0
@@ -1324,4 +1325,64 @@ fn open_read_one_byte_close_pays_for_the_segment_it_loaded() {
     }
     assert!(done >= 1);
     assert!(h.take_host_fuel() >= done * LOAD);
+}
+
+/// Loads one segment of `loads` per read, and counts the fetches.
+struct Segments(Vec<u64>, Arc<std::sync::atomic::AtomicUsize>);
+
+impl FileRead for Segments {
+    fn read(&mut self, _max: usize) -> Result<Vec<u8>, ReadError> {
+        let _loaded = self.0.pop();
+        self.1.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        Ok(vec![1])
+    }
+    fn next_load(&self) -> u64 {
+        self.0.last().copied().unwrap_or(0)
+    }
+}
+
+struct SegmentFiles(Vec<u64>, Arc<std::sync::atomic::AtomicUsize>);
+
+impl Files for SegmentFiles {
+    fn open(&self, _id: &str) -> Result<Box<dyn FileRead>, FileError> {
+        Ok(Box::new(Segments(self.0.clone(), self.1.clone())))
+    }
+    fn info(&self, _id: &str) -> Option<FileInfo> {
+        None
+    }
+    fn create(&self) -> Result<Box<dyn FileWrite>, FileError> {
+        Err(FileError::Failed(FILES_DISABLED.to_owned()))
+    }
+}
+
+#[test]
+fn a_sequential_read_just_under_the_budget_succeeds_and_a_segment_past_it_is_refused_unfetched() {
+    let mib = 1024 * 1024;
+    let fetches = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let loads = vec![mib, 16 * mib, 16 * mib, 16 * mib, 15 * mib];
+    let mut h = host(
+        inv(InvocationKind::View),
+        Arc::new(SegmentFiles(loads, fetches.clone())),
+    );
+    let r = h.bytes_open("f").unwrap().unwrap();
+    for _ in 0..4 {
+        assert_eq!(h.reader_read(r, 1).unwrap().unwrap(), [1]);
+    }
+    let fuel = h.take_host_fuel();
+    assert!(fuel >= 63 * mib, "{fuel}");
+    // The loop of the segment that no longer fits: refused before any fetch.
+    let before = fetches.load(std::sync::atomic::Ordering::SeqCst);
+    let mut h = host(
+        inv(InvocationKind::View),
+        Arc::new(SegmentFiles(vec![16 * mib; 5], fetches.clone())),
+    );
+    let r = h.bytes_open("f").unwrap().unwrap();
+    for _ in 0..4 {
+        h.reader_read(r, 1).unwrap().unwrap();
+    }
+    assert_eq!(h.reader_read(r, 1).unwrap().unwrap_err(), RUN_READ_TOO_MUCH);
+    assert_eq!(
+        fetches.load(std::sync::atomic::Ordering::SeqCst),
+        before + 4
+    );
 }
