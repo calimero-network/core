@@ -254,6 +254,13 @@ impl Compute {
         compute::start(&method, &(), &[])
     }
 
+    /// Creates a run group, its fuel lowered to `fuel` when given; answers its id, or
+    /// `refused:<code>`.
+    pub fn open_group(&mut self, fuel: Option<u64>) -> app::Result<String> {
+        let lowered = fuel.map(|f| (f, u64::MAX));
+        Ok(compute::create_group(lowered).unwrap_or_else(|code| format!("refused:{code}")))
+    }
+
     /// Asks for the active run `run` to end.
     pub fn cancel(&mut self, run: RunId) -> app::Result<()> {
         compute::cancel(&run)
