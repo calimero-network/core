@@ -40,7 +40,7 @@ pub(crate) struct NewRun {
 pub(crate) struct Run {
     pub head: Head,
     pub steps: BTreeMap<String, StepRow>,
-    loaded: (Head, BTreeMap<String, StepRow>),
+    pub(crate) loaded: (Head, BTreeMap<String, StepRow>),
 }
 
 pub(crate) fn plus(a: Units, b: Units) -> Units {
@@ -82,6 +82,7 @@ impl Pipelines {
 
     /// Writes the rows of `run` that changed since it was loaded.
     pub(crate) fn save(&self, host: &mut impl Host, run: &mut Run) {
+        crate::events::emit(host, run);
         if run.head != run.loaded.0 {
             self.put_head(host, &run.head);
         }
