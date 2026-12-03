@@ -58,7 +58,9 @@ names and binds the hybrid form only when the caller asks with `hybrid=true`
 refuses a document field it does not know, and a node of an earlier release
 ignores the parameter and answers the v3 / v1 form, which a verifier then
 reads as Ed25519 only (`verify_receipt_keys`, `verify_orchestrator_keys`).
-`GET /apps/{app}/attestation?hybrid=true` asks every replica so.
+`GET /apps/{app}/attestation?hybrid=true` asks every replica so, through the
+node's sealed channel to each, where nobody on the path can drop the parameter
+([Downgrade protection](/protocol/networking/#downgrade-protection)).
 
 A receipt-key's hybrid form signs what the Ed25519 key signs, beside it, when
 the request asks with `x-calimero-signatures: ed25519+ml-dsa-65`

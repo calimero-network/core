@@ -4,7 +4,9 @@ import { concat, fromHex, fromHexUnsized, hex } from '../crypto/internal.js';
 import { initiate, x25519KeyPair, type X25519KeyPair } from './noise.js';
 import { answerHandshake } from '../../tests/support/sealed-handshake.js';
 import { StandInNode as HttpStandInNode } from '../../tests/support/stand-in-node.js';
+import { CAPABILITIES_HEADER, HANDSHAKE_CAPABILITY } from './hybrid.js';
 import {
+  DowngradeDetectedError,
   HANDSHAKE_PATH,
   SEALED_CONTENT_TYPE,
   SEALED_PATH,
@@ -154,8 +156,16 @@ class StandInNode {
   static readonly baseUrl = 'https://tee-node.example/node';
   handshakes = 0;
   hybridHandshakes = 0;
-  /** Answer as a node of a release before the hybrid handshake (`answerHandshake`'s `classicOnly`). */
+  /**
+   * Answer as a node of a release before the hybrid handshake (`answerHandshake`'s `classicOnly`),
+   * whose sealed heads name no {@link CAPABILITIES_HEADER}.
+   */
   classicOnly = false;
+  /**
+   * Something on the path answers every hybrid handshake with this refusal, in the clear, as a
+   * release before it would, and passes the rest on to this (current) node.
+   */
+  forgedRefusal: string | undefined;
   requests: Array<{ head: RequestHead; body: string }> = [];
   private sessions = new Map<string, { requestKey: CryptoKey; responseKey: CryptoKey }>();
 
@@ -189,6 +199,7 @@ class StandInNode {
   });
 
   private async handshake(body: Uint8Array): Promise<Response> {
+    if (this.forgedRefusal && body[0] === 4) return refusal(400, this.forgedRefusal);
     const answer = await answerHandshake(this.transport, body, this.classicOnly);
     if ('refused' in answer) return refusal(answer.refused.status, answer.refused.code);
     this.handshakes += 1;
@@ -233,9 +244,12 @@ class StandInNode {
       return concat(length, sealed);
     };
     const encode = (text: string) => new TextEncoder().encode(text);
+    const classicOnly = this.classicOnly;
     const stream = new ReadableStream<Uint8Array>({
       async start(controller) {
-        controller.enqueue(await frame(0, encode(JSON.stringify({ status: reply.status, headers: reply.headers }))));
+        const capabilities: Array<[string, string]> = classicOnly ? [] : [[CAPABILITIES_HEADER, HANDSHAKE_CAPABILITY]];
+        const headers = [...reply.headers, ...capabilities];
+        controller.enqueue(await frame(0, encode(JSON.stringify({ status: reply.status, headers }))));
         for (const chunk of reply.chunks) {
           if (reply.delayMs) await new Promise((resolve) => setTimeout(resolve, reply.delayMs));
           controller.enqueue(await frame(1, encode(chunk)));
@@ -388,6 +402,39 @@ describe('createSealedFetch', () => {
     expect(await (await sealedFetch(`${baseUrl}/admin-api/health`)).json()).toBe('classic');
     expect([node.handshakes, node.hybridHandshakes]).toEqual([2, 0]);
     expect(handshakesSent(node.fetch).map(([version]) => version)).toEqual([4, 2, 2]);
+    // One probe, in the first classic session, before the caller's request; none once it is known old.
+    expect(node.requests.map((r) => r.head.path)).toEqual(['/health', '/admin-api/health', '/admin-api/health']);
+  });
+
+  it.each(['unsupported_version', 'malformed'])(
+    'drops the classic session a forged %s refusal of the hybrid handshake opens, before any request of the caller',
+    async (code) => {
+      const node = await StandInNode.start(() => ok());
+      node.forgedRefusal = code;
+      const sealedFetch = createSealedFetch({ baseUrl, transportPublicKey: node.transportKey, fetch: node.fetch as never });
+      for (const _ of [1, 2]) {
+        const error = await sealedFetch(`${baseUrl}/apps/x/intents`, { method: 'POST', body: 'secret' }).catch(
+          (e: unknown) => e,
+        );
+        expect(error).toBeInstanceOf(DowngradeDetectedError);
+      }
+      // Asked hybrid again each time, never settling for classic; only the probes reached the node.
+      expect(handshakesSent(node.fetch).map(([version]) => version)).toEqual([4, 2, 4, 2]);
+      expect(node.requests.map((r) => r.head.path)).toEqual(['/health', '/health']);
+    },
+  );
+
+  it('sends no probe when post-quantum is off', async () => {
+    const node = await StandInNode.start(() => ok());
+    node.classicOnly = true;
+    const sealedFetch = createSealedFetch({
+      baseUrl,
+      transportPublicKey: node.transportKey,
+      fetch: node.fetch as never,
+      postQuantum: 'off',
+    });
+    await sealedFetch(`${baseUrl}/admin-api/health`);
+    expect(node.requests.map((r) => r.head.path)).toEqual(['/admin-api/health']);
   });
 
   it('asks for the hybrid handshake again once the node restarted with another key', async () => {

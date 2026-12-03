@@ -24,6 +24,11 @@ Gradle (Kotlin DSL), `rootProject.name = "mero-kotlin"` (`settings.gradle.kts`):
 
 - `mero-core/`: `CalimeroClient`, attestation, sealed transport, passkeys, sealed files
   (`Files.kt`, `tee/SealedFile.kt`), pipeline receipts (`Receipts.kt`, `crypto/Jcs.kt`), the app layer.
+  `tee/SealedTransport.kt` checks a refused hybrid handshake inside the classic session (a sealed
+  `GET /health` whose head must not name `x-calimero-pq: handshake`, `CAPABILITIES_HEADER` in `tee/Hybrid.kt`)
+  before the caller's request, and throws `DowngradeDetectedException` when it does
+  ([Downgrade protection](https://calimero-network.github.io/core/protocol/networking/#downgrade-protection)); the test stand-in `tee/StandInNode.kt` names the header unless
+  `classicOnly`, and `forgedRefusal` forges the refusal in front of a current node.
   The organization recovery seed (`Recovery.kt`) also makes a hybrid key and v2 signatures through
   `crypto/HybridSigner.kt` (BouncyCastle's `MLDSAPrivateKeyParameters(ml_dsa_65, seed)` from the
   HKDF seed); its vectors `src/test/resources/fixtures/hybrid-signature-v1.json` and

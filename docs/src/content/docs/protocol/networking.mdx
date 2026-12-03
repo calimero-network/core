@@ -46,8 +46,9 @@ binds, and only the attested process can open it.
   holds; authentication is still the attested X25519 transport key. The Rust
   client (`meroctl`, peers, the cluster-key delivery) prefers it
   (`PostQuantum::Prefer`) and opens a classic session with a node of an earlier
-  release, which answers the longer handshake `400 malformed`; it asks again
-  once the node's transport key changes. `PostQuantum::Require` opens none
+  release, which answers the longer handshake `400 malformed`, once that node
+  shows it has no hybrid handshake ([Downgrade protection](#downgrade-protection));
+  it asks again once the node's transport key changes. `PostQuantum::Require` opens none
   instead, `PostQuantum::Off` never asks. A node answers both. The SDK clients
   do the same (`postQuantum` in mero-js, mero-kotlin and mero-swift, `prefer`
   by default; mero-swift only where CryptoKit has ML-KEM, iOS 26 / macOS 26,
@@ -77,6 +78,51 @@ binds, and only the attested process can open it.
 | Replay window | 4096 request ids per session; ids below the window are refused too |
 | Largest sealed request | 64 MiB; 256 MiB of sealed bodies in flight per node |
 | Response frame | at most 64 KiB of data |
+
+### Downgrade protection
+
+A node refuses a handshake in the clear: before the handshake there are no keys
+to seal a refusal under. So anyone on the path can answer a current node's hybrid
+handshake `400 unsupported_version` (or `malformed`), as a node of an earlier
+release would, pass the classic handshake that follows on to the node, and record
+a session that only X25519 protects, to open once a quantum computer breaks it.
+The answer has to come from inside the channel, where nobody on the path can
+write:
+
+- **The node names its capabilities.** Every sealed response's head carries
+  `x-calimero-pq`, a comma-separated list of the node's post-quantum
+  capabilities: `handshake` (it answers the hybrid handshake). `calimero-sealed`'s
+  server sets it last, in place of any value the route behind the envelope set,
+  and it travels under the session keys, so nobody on the path adds or strips
+  it. A client that predates it ignores an unknown header.
+- **The client checks a refusal before it trusts it.** A client in `Prefer` mode
+  whose hybrid handshake was refused opens the classic session, and before it
+  sends anything of its caller's it sends a sealed `GET /health` in that session.
+  An answer that names `handshake` proves the refusal forged: the client drops
+  the session and fails with `DowngradeDetected` (`DowngradeDetectedError` in
+  mero-js and mero-swift, `DowngradeDetectedException` in mero-kotlin), and asks
+  hybrid again on the next request rather than settling for classic. An answer
+  without it is a node of an earlier release, which the client then speaks to
+  classic without asking again until its transport key changes, so the probe
+  costs one round trip once per transport key, and only on that path. Anything
+  but a sealed answer to the probe is an error, never an earlier release. `Off`
+  (the caller chose classic) sends no probe, and `Require` has no fallback to
+  check.
+- **Peers.** A node's channel to a peer (Noise IK) runs the same check. Once the
+  cluster brings `hybridSignatures` (1.0.0-rc.41, the release that brings the
+  hybrid handshake), every node has the hybrid handshake, and a channel the node
+  opens from then on uses `Require`.
+- **Receipt keys.** A client asks `GET /apps/{app}/attestation?hybrid=true`
+  through its sealed session, and the node it asks fetches each replica's
+  `GET /attestation?purpose=receipts&hybrid=true` through its sealed channel to
+  that replica, not in the clear, so nobody on the path can drop `hybrid=true` and
+  pass on an Ed25519-only attestation that would make the client accept
+  Ed25519-only receipts from a replica with a hybrid key. A node of an earlier
+  release still fetches them in the clear.
+
+The same holds for every client of the wire format: `calimero-sealed`
+(`meroctl`, peers, mero-py through `calimero-client`), mero-js, mero-kotlin and
+mero-swift.
 
 ### The handshake and one request
 

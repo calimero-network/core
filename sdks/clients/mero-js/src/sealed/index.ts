@@ -1,4 +1,5 @@
 export {
+  DowngradeDetectedError,
   HANDSHAKE_PATH,
   SEALED_CONTENT_TYPE,
   SEALED_PATH,
@@ -9,6 +10,7 @@ export {
 } from './sealed.js';
 export type { SealedFetchOptions, VerifyTransportQuote } from './sealed.js';
 export type { PostQuantum } from './hybrid.js';
+export { CAPABILITIES_HEADER, HANDSHAKE_CAPABILITY } from './hybrid.js';
 export {
   DEFAULT_MIN_TCB_EVALUATION_DATA_NUMBER,
   PRODUCTION_PROFILE,

@@ -62,6 +62,33 @@ mode then opens a classic session (asked again once the transport key
 changes), `Require` refuses, `Off` never asks. SDK clients (mero-js,
 mero-kotlin, mero-swift) default to `Prefer`.
 
+### Downgrade protection
+
+The refusal comes in the clear, so an active attacker could forge it against
+a current node and record a classic session. The signal that tells the two
+apart travels inside the channel
+([Downgrade protection](https://calimero-network.github.io/core/protocol/networking/#downgrade-protection)):
+
+```text
+node      every sealed response head ends in ["x-calimero-pq", "handshake"]
+          (set last by the sealed server, replacing any the route set)
+client    Prefer, hybrid refused (malformed / unsupported_version):
+            open classic, send sealed GET /health in it before anything of the caller's
+            head lists "handshake"  -> drop the session, DowngradeDetected, try hybrid next time
+            head without it         -> earlier release: classic until the transport key changes
+            no sealed answer        -> error
+          Off: no probe; Require: no fallback
+peers     Require once the cluster brings hybridSignatures (1.0.0-rc.41, the
+          hybrid handshake's release); Prefer with the probe before
+receipts  the entry node fetches each replica's purpose=receipts&hybrid=true
+          attestation through its sealed peer channel, so hybrid=true cannot be
+          stripped on the way
+```
+
+Every client of the wire format does the same: `calimero-sealed` (and so
+`meroctl`, peers and mero-py), mero-js, mero-kotlin and mero-swift. A client
+that predates the header ignores it.
+
 ## 2. Recovery disk (`.rbak` format 2; done: `calimero_client::recovery`, mero-js, mero-py)
 
 - A holder's backup key may be an **X-Wing public key** (1216 bytes, 2432 hex)

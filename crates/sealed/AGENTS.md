@@ -41,6 +41,21 @@ The sealed transport (wire format v2) between clients and the node.
   `hybrid::tests::the_mix_is_the_pinned_vector`. Tests: `sessions_are_hybrid_unless_turned_off`,
   `a_node_without_the_hybrid_handshake_gets_classic_only_when_preferred`,
   `a_hybrid_handshake_with_a_bad_kem_key_is_refused`.
+- **Downgrade protection** ([Downgrade protection](https://calimero-network.github.io/core/protocol/networking/#downgrade-protection)):
+  the refusal of a hybrid handshake comes in the clear, so the server names its capabilities
+  inside every sealed response head (`hybrid::CAPABILITIES_HEADER`, `x-calimero-pq: handshake`,
+  set last by `SealedTransport::response_head` in place of any the route set), and a
+  `Prefer` client whose hybrid handshake was refused sends a sealed `GET /health`
+  (`client::PROBE_PATH`) in the classic session before anything of its caller's
+  (`SealedTransport::probe`): an answer naming `handshake` drops the session with
+  `client::DowngradeDetected`; one without it is an earlier release, kept classic until the
+  transport key changes (one probe per transport key). `Off` sends none. The feature
+  `testing` adds `server::SealedTransport::predating_hybrid`, a node of a release before the
+  hybrid handshake (refuses versions 4 and 5 `malformed`, names no capability), which this
+  crate's own tests take through a dev-dependency on itself. Tests:
+  `a_forged_refusal_of_the_hybrid_handshake_is_detected` (a forging layer in front of a
+  current node, anonymous and identified), `a_node_without_the_hybrid_handshake_gets_classic_only_when_preferred`
+  (one probe, none with `Off`).
 - **Session on the request**: `intercept` puts the session an opened request
   came in on it as a `SealedSession` extension, set last like `PeerKey`, and on
   no plain request; the node keys per-client limits on it (anonymous passkey

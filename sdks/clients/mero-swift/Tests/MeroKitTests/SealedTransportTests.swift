@@ -373,6 +373,27 @@ final class SealedTransportTests: XCTestCase {
         XCTAssertEqual(String(decoding: body, as: UTF8.self), #""classic""#)
         XCTAssertEqual([node.handshakes, node.hybridHandshakes], [2, 0])
         XCTAssertEqual(node.handshakesSent.map(\.first), [4, 2, 2])
+        // One probe, in the first classic session, before the caller's request; none once it is known old.
+        XCTAssertEqual(node.requests.map(\.path), ["/health", "/admin-api/health", "/admin-api/health"])
+    }
+
+    func testDropsTheClassicSessionAForgedRefusalOfTheHybridHandshakeOpensBeforeAnyRequestOfTheCaller() async throws {
+        try XCTSkipUnless(Self.kemAvailable, "CryptoKit has no ML-KEM-1024 here (iOS 26 / macOS 26)")
+        for code in ["unsupported_version", "malformed"] {
+            let node = SealedStandInNode { _ in .ok() }
+            node.forgedRefusal = code
+            node.install()
+            let sealed = try transport(node)
+            for _ in 1...2 {
+                do {
+                    _ = try await sealed.data(for: request("/apps/x/intents", method: "POST", body: "secret"))
+                    XCTFail("expected the downgrade to be detected")
+                } catch is DowngradeDetectedError {}
+            }
+            // Asked hybrid again each time, never settling for classic; only the probes reached the node.
+            XCTAssertEqual(node.handshakesSent.map(\.first), [4, 2, 4, 2])
+            XCTAssertEqual(node.requests.map(\.path), ["/health", "/health"])
+        }
     }
 
     func testAsksForTheHybridHandshakeAgainOnceTheNodeRestartedWithAnotherKey() async throws {
@@ -572,6 +593,7 @@ final class SealedStandInNode: @unchecked Sendable {
     private var _hybridHandshakes = 0
     private var _handshakesSent: [Data] = []
     private var _classicOnly = false
+    private var _forgedRefusal: String?
     private var _attests = 0
     private var _plain = 0
     private var _requests: [SealedStandInRequest] = []
@@ -592,6 +614,12 @@ final class SealedStandInNode: @unchecked Sendable {
     var classicOnly: Bool {
         get { locked { _classicOnly } }
         set { locked { _classicOnly = newValue } }
+    }
+    /// Something on the path answers every hybrid handshake with this refusal,
+    /// in the clear, as a release before it would, and passes the rest on.
+    var forgedRefusal: String? {
+        get { locked { _forgedRefusal } }
+        set { locked { _forgedRefusal = newValue } }
     }
     var attests: Int { locked { _attests } }
     /// Requests that reached the node outside the envelope.
@@ -659,7 +687,8 @@ final class SealedStandInNode: @unchecked Sendable {
 
     private func handshake(_ body: Data) throws -> MockURLProtocol.Stub {
         let bytes = [UInt8](body)
-        let (secret, classicOnly) = locked { (self.secret, _classicOnly) }
+        let (secret, classicOnly, forged) = locked { (self.secret, _classicOnly, _forgedRefusal) }
+        if let forged, bytes.first == HybridHandshake.version { return Self.refusal(400, forged) }
         if classicOnly, bytes.count > FakeCloudNode.oldNodeHandshakeRead { return Self.refusal(400, "malformed") }
         let hybrid = bytes.first == HybridHandshake.version && !classicOnly
         guard bytes.first == SealedTransport.version || hybrid else {
@@ -741,9 +770,13 @@ final class SealedStandInNode: @unchecked Sendable {
             let framed = box.ciphertext + box.tag
             out.append(BigEndian.u32(UInt32(framed.count)) + framed)
         }
+        // A current node names its post-quantum capabilities in every sealed head;
+        // one of an earlier release does not.
+        let capabilities: [(String, String)] =
+            locked { _classicOnly } ? [] : [(HybridHandshake.capabilitiesHeader, "handshake")]
         let replyHead = CanonicalJSON.string([
             "status": .number(Double(reply.status)),
-            "headers": .array(reply.headers.map { .array([.string($0.0), .string($0.1)]) }),
+            "headers": .array((reply.headers + capabilities).map { .array([.string($0.0), .string($0.1)]) }),
         ])
         try frame(0, Data(replyHead.utf8))
         for chunk in reply.chunks { try frame(1, Data(chunk.utf8)) }

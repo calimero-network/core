@@ -363,6 +363,25 @@ class SealedTransportTest {
         get(sealed.client, "/admin-api/health").use { assertEquals("\"classic\"", it.body!!.string()) }
         assertEquals(2 to 0, node.handshakes to node.hybridHandshakes)
         assertEquals(listOf(4, 2, 2), handshakesSent(net).map { it.first })
+        // One probe, in the first classic session, before the caller's request; none once it is known old.
+        assertEquals(listOf("/health", "/admin-api/health", "/admin-api/health"), node.requests.map { it.first["path"]!!.jsonPrimitive.content })
+    }
+
+    @Test
+    fun `drops the classic session a forged refusal of the hybrid handshake opens, before any request of the caller`() {
+        for (code in listOf("unsupported_version", "malformed")) {
+            val node = StandInNode { _, _ -> ok() }
+            node.forgedRefusal = code
+            val net = FakeNet(node::handle)
+            val sealed = SealedTransport(base, node.transportKey, net.client)
+            repeat(2) {
+                val error = assertRefuses("was forged on the path") { get(sealed.client, "/apps/x/intents") }
+                assertTrue(error is DowngradeDetectedException)
+            }
+            // Asked hybrid again each time, never settling for classic; only the probes reached the node.
+            assertEquals(listOf(4, 2, 4, 2), handshakesSent(net).map { it.first })
+            assertEquals(listOf("/health", "/health"), node.requests.map { it.first["path"]!!.jsonPrimitive.content })
+        }
     }
 
     @Test
@@ -397,6 +416,7 @@ class SealedTransportTest {
         get(sealed.client, "/admin-api/health").use { assertEquals(200, it.code) }
         assertEquals(1 to 0, node.handshakes to node.hybridHandshakes)
         assertEquals(listOf(2 to 1 + 32 + 32 + 16), handshakesSent(net))
+        assertEquals(listOf("/admin-api/health"), node.requests.map { it.first["path"]!!.jsonPrimitive.content })
     }
 
     @Test

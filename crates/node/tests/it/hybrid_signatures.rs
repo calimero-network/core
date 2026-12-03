@@ -3,15 +3,18 @@
 //! session tokens turn `v3` with the cluster version, a `v2` one is taken for
 //! one session lifetime after; a token from a peer attested without a hybrid
 //! key is refused once the cluster signs hybrid; `hybrid=true` attestations
-//! bind the hybrid receipt key; receipts carry the hybrid signature only when
-//! asked.
+//! bind the hybrid receipt key, and the entry node asks each replica for its
+//! own through their sealed channel, where nobody on the path can drop
+//! `hybrid=true`; receipts carry the hybrid signature only when asked.
 
 use std::time::Duration;
 
 use calimero_client::attest::{verify_receipt_keys, AttestationDoc, Receipt, SIGNATURES_HEADER};
 use calimero_client::{Client, Error, Policy, Request, Session};
 use calimero_node::system::cluster_version::Feature;
-use calimero_node::testing::{advertise_cluster_version, attest_without_hybrid};
+use calimero_node::testing::{
+    advertise_cluster_version, attest_without_hybrid, strip_hybrid_in_the_clear,
+};
 use reqwest::header::{HeaderName, HeaderValue};
 use reqwest::Method;
 use serde_json::{json, Value};
@@ -236,4 +239,36 @@ async fn a_receipt_carries_the_hybrid_signature_only_when_asked() {
     assert!(receipt.verify(&cluster.keys[&receipt.node], &asked["result"]));
     assert!(receipt.verify_hybrid(key, &asked["result"]), "{asked}");
     assert!(!receipt.verify_hybrid(key, &json!("forged")));
+}
+
+/// The entry node asks every replica for its receipt-key attestation, `hybrid=true`
+/// included, through its sealed channel to that replica: an attacker on the path, who can
+/// drop `hybrid=true` from a request in the clear, reaches nothing, and every replica's
+/// hybrid key reaches the client, which then requires hybrid receipts from it
+/// ([Downgrade protection](https://calimero-network.github.io/core/protocol/networking/#downgrade-protection)).
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_replica_attestation_keeps_hybrid_true_against_the_path() {
+    let c = Cluster::start_with(3, |cfg| strip_hybrid_in_the_clear(&cfg.public_url, true)).await;
+    let (alice, _pk) = signed_up(&c, 0, "alice").await;
+    let bundle = alice
+        .packages()
+        .bundle_put(crate::harness::kv_wasm())
+        .await
+        .map(|b| b.hash)
+        .unwrap();
+    let app = alice
+        .apps()
+        .create(typed(json!({ "name": "kv", "bundle": &bundle })))
+        .await
+        .map(|a| a.app_id)
+        .unwrap();
+    let cluster = alice.verify_app_cluster(&app).await.unwrap();
+    for url in &c.urls {
+        strip_hybrid_in_the_clear(url, false);
+    }
+    assert_eq!(
+        (cluster.keys.len(), cluster.hybrid.len()),
+        (3, 3),
+        "every replica's hybrid key arrives, though hybrid=true is dropped in the clear"
+    );
 }

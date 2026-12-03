@@ -33,6 +33,13 @@ module or product: that breaks every app that imports it.
   also makes the hybrid recovery key and v2 signatures with CryptoKit's `MLDSA65`, gated as
   `HybridSignature.available` (iOS 26 / macOS 26); its vector `Tests/MeroKitTests/Fixtures/recovery/org-recovery-v2.json`
   is a copy of core's `crates/identity/tests/fixtures/org-recovery-v2.json`.
+- `Sources/MeroKit/Tee/SealedTransport.swift` checks a refused hybrid handshake inside the
+  classic session (a sealed `GET /health` whose head must not name `x-calimero-pq: handshake`,
+  `HybridHandshake.capabilitiesHeader`) before the caller's request, and throws
+  `DowngradeDetectedError` when it does
+  ([Downgrade protection](https://calimero-network.github.io/core/protocol/networking/#downgrade-protection)); the test stand-ins
+  (`SealedStandInNode`, `MeroKitTestSupport/FakeCloudNode.swift`) name the header unless
+  `classicOnly`.
 - `Sources/MeroAPI/Generated/` and `Sources/MeroKit/Api/Generated/`: **generated, do not edit** (below).
 - `Sources/MeroKitUI/`: SwiftUI session, platform passkeys, consent page.
 - `Sources/MeroKitTestSupport/`: fakes (`FakeCloudNode`, `FakeCloud`, `MockURLProtocol`, ...).

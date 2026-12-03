@@ -38,15 +38,28 @@ enum class PostQuantum {
 
     /**
      * Hybrid, and classic with a node that refuses it (a release before the hybrid handshake
-     * answers `malformed`), asked again whenever the node's transport key changes. An attacker on
-     * the path can force that fallback, so it guards against recording, not against an active
-     * attacker who can already break X25519.
+     * answers `malformed`), asked again whenever the node's transport key changes. The refusal
+     * comes in the clear, so before the classic session carries anything of the caller's the
+     * client asks the node inside it whether it has the hybrid handshake ([CAPABILITIES_HEADER]);
+     * a node that says so had its refusal forged, and the request fails with
+     * [DowngradeDetectedException].
      */
     PREFER,
 
     /** Hybrid only: a node that refuses it is not talked to. */
     REQUIRE,
 }
+
+/**
+ * The response header a node with the hybrid handshake puts in the head of every sealed response:
+ * a comma-separated list of its post-quantum capabilities, sealed under the session keys, so
+ * nobody on the path adds or strips it; core's `hybrid::CAPABILITIES_HEADER`
+ * (https://calimero-network.github.io/core/protocol/networking/#downgrade-protection).
+ */
+const val CAPABILITIES_HEADER: String = "x-calimero-pq"
+
+/** The [CAPABILITIES_HEADER] token of a node that answers the hybrid handshake. */
+const val HANDSHAKE_CAPABILITY: String = "handshake"
 
 /** The handshake version byte of a hybrid session (Noise NK + ML-KEM-1024). */
 internal const val HYBRID_VERSION = 4

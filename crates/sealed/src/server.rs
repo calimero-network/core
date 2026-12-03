@@ -66,8 +66,14 @@
 //!             a response that stops without an end frame was cut short
 //!   inner     u32 BE head length || head (JSON) || body
 //!   req head  {"method": "POST", "path": "/apps/{app}/views?x=y", "headers": [[name, value], ..]}
-//!   resp head {"status": 200, "headers": [[name, value], ..]}
+//!   resp head {"status": 200, "headers": [[name, value], ..]}, the headers ending in
+//!             ["x-calimero-pq", "handshake"] (`crate::hybrid::CAPABILITIES_HEADER`)
 //! ```
+//!
+//! A refusal of the hybrid handshake comes in the clear, so anyone on the path
+//! can forge one; the capability header inside every sealed head is what a
+//! client that fell back to classic checks before it trusts the refusal
+//! ([Downgrade protection](https://calimero-network.github.io/core/protocol/networking/#downgrade-protection)).
 //!
 //! Releases up to 1.0.0-rc.24 served the two endpoints at `/sealed/v2/handshake`
 //! and `/sealed/v2`; 1.0.0-rc.25 to 1.0.0-rc.29 served those too, deprecated, and
@@ -104,7 +110,10 @@ use tokio_util::sync::CancellationToken;
 use tracing::debug;
 use zeroize::{Zeroize, Zeroizing};
 
-use crate::hybrid::{ENCAPSULATION_KEY_LEN, HYBRID_IDENTIFIED_VERSION, HYBRID_VERSION};
+use crate::hybrid::{
+    CAPABILITIES_HEADER, ENCAPSULATION_KEY_LEN, HANDSHAKE_CAPABILITY, HYBRID_IDENTIFIED_VERSION,
+    HYBRID_VERSION,
+};
 use crate::identity::{PeerKey, StaticKey, IDENTIFIED_VERSION};
 pub use crate::session::SESSION_LIFETIME;
 use crate::session::{
@@ -253,6 +262,10 @@ pub struct SealedTransport {
     /// The unsealed paths still served when sealing is required; `None` when
     /// it is not.
     unsealed_allowed: Option<Vec<String>>,
+    /// Answers as a release before the hybrid handshake: refuses it
+    /// `malformed` and names no [`CAPABILITIES_HEADER`]. Only
+    /// [`SealedTransport::predating_hybrid`] sets it.
+    predates_hybrid: bool,
     metrics: SealedMetrics,
 }
 
@@ -302,8 +315,20 @@ impl SealedTransport {
             in_flight: Arc::new(Semaphore::new(MAX_SEALED_IN_FLIGHT)),
             mounts: vec![String::new()],
             unsealed_allowed,
+            predates_hybrid: false,
             metrics,
         }
+    }
+
+    /// A transport that answers as a node of a release before the hybrid
+    /// handshake: it refuses versions 4 and 5 `malformed` and seals no
+    /// [`CAPABILITIES_HEADER`], so a test stands in an old node with it.
+    #[cfg(feature = "testing")]
+    #[must_use]
+    pub fn predating_hybrid(options: &SealedOptions) -> Self {
+        let mut transport = Self::generate(options);
+        transport.predates_hybrid = true;
+        transport
     }
 
     #[must_use]
@@ -334,6 +359,27 @@ impl SealedTransport {
     #[must_use]
     pub const fn metrics(&self) -> &SealedMetrics {
         &self.metrics
+    }
+
+    /// A sealed response's head: the inner response's status and headers, and
+    /// this node's [`CAPABILITIES_HEADER`] in place of any the inner response
+    /// set, so nothing behind the envelope chooses it
+    /// ([Downgrade protection](https://calimero-network.github.io/core/protocol/networking/#downgrade-protection)).
+    fn response_head(&self, status: StatusCode, headers: &HeaderMap) -> ResponseHead {
+        let mut headers: Vec<_> = header_pairs(headers)
+            .into_iter()
+            .filter(|(name, _)| !name.eq_ignore_ascii_case(CAPABILITIES_HEADER))
+            .collect();
+        if !self.predates_hybrid {
+            headers.push((
+                CAPABILITIES_HEADER.to_owned(),
+                HANDSHAKE_CAPABILITY.to_owned(),
+            ));
+        }
+        ResponseHead {
+            status: status.as_u16(),
+            headers,
+        }
     }
 
     fn sessions(&self) -> std::sync::MutexGuard<'_, Sessions> {
@@ -535,6 +581,9 @@ async fn handshake(transport: &SealedTransport, request: Request) -> Result<Resp
     if !identified && !hybrid {
         check_version(version)?;
     }
+    if hybrid && transport.predates_hybrid {
+        return Err(malformed());
+    }
     let expected = match (identified, hybrid) {
         (false, false) => HANDSHAKE_LEN,
         (true, false) => IDENTIFIED_HANDSHAKE_LEN,
@@ -617,7 +666,7 @@ async fn open_and_dispatch(
             StatusCode::NOT_IMPLEMENTED,
             "a WebSocket cannot be sealed; subscribe over server-sent events instead",
         );
-        return Ok(seal_response(frames, refused, expires));
+        return Ok(seal_response(transport, frames, refused, expires));
     }
 
     let mut inner = inner_request(head, take_body(sealed, body), mount)?;
@@ -649,7 +698,7 @@ async fn open_and_dispatch(
     let _previous = transport.metrics.requests.fetch_add(1, Ordering::Relaxed);
 
     let response = next.run(inner).await;
-    Ok(seal_response(frames, response, expires))
+    Ok(seal_response(transport, frames, response, expires))
 }
 
 fn live_session(
@@ -955,12 +1004,14 @@ impl FrameSealer {
 /// produced, then an end frame. At `expires` the session's keys are due to be
 /// gone, so a response still streaming then is cut off without an end frame,
 /// and its client reconnects under a new session.
-fn seal_response(mut frames: FrameSealer, response: Response, expires: Instant) -> Response {
+fn seal_response(
+    transport: &SealedTransport,
+    mut frames: FrameSealer,
+    response: Response,
+    expires: Instant,
+) -> Response {
     let (parts, body) = response.into_parts();
-    let head = ResponseHead {
-        status: parts.status.as_u16(),
-        headers: header_pairs(&parts.headers),
-    };
+    let head = transport.response_head(parts.status, &parts.headers);
     // SAFETY: a plain struct of an integer and strings always serializes.
     let mut head = serde_json::to_vec(&head).expect("response head serializes");
     let mut body = body;
@@ -972,10 +1023,7 @@ fn seal_response(mut frames: FrameSealer, response: Response, expires: Instant) 
             "the response headers are too large to seal",
         )
         .into_parts();
-        head = serde_json::to_vec(&ResponseHead {
-            status: parts.status.as_u16(),
-            headers: header_pairs(&parts.headers),
-        })
+        head = serde_json::to_vec(&transport.response_head(parts.status, &parts.headers))
         // SAFETY: as above.
         .expect("response head serializes");
         body = error;

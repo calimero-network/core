@@ -38,14 +38,26 @@
  * an ML-KEM-1024 encapsulation key and message 2 its ciphertext after the
  * lifetime, the session keys mixed from the split, the ML-KEM secret and the
  * handshake hash. Envelopes keep version 2. A node of a release before it
- * answers `400 malformed`, and is then spoken to classic.
+ * answers `400 malformed`, and is then spoken to classic, once a sealed
+ * `GET /health` in the classic session shows its answers name no hybrid
+ * handshake ({@link DowngradeDetectedError} when they do).
  *
  * `CalimeroClient` seals every request this way; {@link createSealedFetch} is
  * the same channel as a plain `fetch`.
  */
 
 import { concat } from '../crypto/internal.js';
-import { HYBRID_PROLOGUE, HYBRID_VERSION, CIPHERTEXT_LEN, kemInitiator, mix, type KemInitiator, type PostQuantum } from './hybrid.js';
+import {
+  CAPABILITIES_HEADER,
+  CIPHERTEXT_LEN,
+  HANDSHAKE_CAPABILITY,
+  HYBRID_PROLOGUE,
+  HYBRID_VERSION,
+  kemInitiator,
+  mix,
+  type KemInitiator,
+  type PostQuantum,
+} from './hybrid.js';
 import { initiate } from './noise.js';
 import type { DcapCollateral } from './verify.js';
 
@@ -75,6 +87,12 @@ const MAX_HANDSHAKE_REPLY = 4096;
 const RENEW_BEFORE_MS = 60_000;
 const TRANSPORT_BINDING_DOMAIN = 'calimero.tee-attest.transport-key.v1';
 const NULL_BODY_STATUSES = [101, 204, 205, 304];
+/**
+ * What the client asks, inside a classic session opened after a refused hybrid
+ * handshake, before anything of its caller's: a cheap route every node serves,
+ * whose sealed answer names the node's {@link CAPABILITIES_HEADER}.
+ */
+const PROBE_PATH = '/health';
 
 const utf8 = new TextEncoder();
 
@@ -84,6 +102,24 @@ export class StaleTransportKeyError extends Error {
 
   constructor() {
     super('The node no longer holds the attested transport key; attest again for the current one');
+  }
+}
+
+/**
+ * A node refused the hybrid handshake as a release before it does, yet its
+ * sealed answer in the classic session that followed names the hybrid
+ * handshake: someone on the path forged the refusal to record a session a
+ * quantum computer could open later. The classic session is dropped before
+ * anything of the caller's is sent in it; core's `DowngradeDetected`
+ * ([Downgrade protection](https://calimero-network.github.io/core/protocol/networking/#downgrade-protection)).
+ */
+export class DowngradeDetectedError extends Error {
+  name = 'DowngradeDetectedError';
+
+  constructor() {
+    super(
+      'A refusal of the hybrid handshake was forged on the path (the node has it); the classic session it forced was dropped unused',
+    );
   }
 }
 
@@ -199,8 +235,12 @@ export function createSealedFetch(options: SealedFetchOptions): typeof fetch {
         error instanceof SealedTransportError &&
         (error.code === 'malformed' || error.code === 'unsupported_version');
       if (postQuantum !== 'prefer' || !refused) throw error;
+      const classic = await handshake(baseFetch, nodeUrl, key, false);
+      // The refusal came in the clear: ask the node, inside the session, before
+      // anything of the caller's goes in it.
+      if (await answersHybrid(baseFetch, nodeUrl, classic)) throw new DowngradeDetectedError();
       classicOnly = true;
-      return handshake(baseFetch, nodeUrl, key, false);
+      return classic;
     }
   };
   const openSession = async (): Promise<Session> => {
@@ -276,6 +316,33 @@ export function createSealedFetch(options: SealedFetchOptions): typeof fetch {
       return send(await renew(pending));
     }
   };
+}
+
+/**
+ * Whether the node says, in the head of a sealed answer in `session`, that it
+ * has the hybrid handshake ({@link CAPABILITIES_HEADER}). Anything but a sealed
+ * answer is an error, never a node of an earlier release.
+ */
+async function answersHybrid(baseFetch: typeof fetch, nodeUrl: string, session: Session): Promise<boolean> {
+  const { requestId, header, envelope } = await sealRequest(
+    session,
+    { method: 'GET', path: PROBE_PATH, headers: [] },
+    new Uint8Array(),
+  );
+  const response = await baseFetch(`${nodeUrl}${SEALED_PATH}`, {
+    method: 'POST',
+    headers: { 'content-type': SEALED_CONTENT_TYPE },
+    body: envelope,
+  });
+  if (response.headers.get('content-type') !== SEALED_CONTENT_TYPE) {
+    throw await envelopeRefusal(response);
+  }
+  const answer = await openResponse(response, session.responseKey, header, requestId);
+  // The head is all that counts, and it opened.
+  await answer.body?.cancel();
+  return (answer.headers.get(CAPABILITIES_HEADER) ?? '')
+    .split(',')
+    .some((token) => token.trim() === HANDSHAKE_CAPABILITY);
 }
 
 async function checkedKey(key: Promise<Uint8Array>): Promise<Uint8Array> {
