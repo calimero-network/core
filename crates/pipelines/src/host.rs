@@ -3,15 +3,17 @@
 
 use std::collections::BTreeMap;
 
+use serde::{Deserialize, Serialize};
+
 /// Fuel and wall time, the only units a budget or a run's usage is counted in.
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
 pub struct Units {
     pub fuel: u64,
     pub wall_ms: u64,
 }
 
 /// A method's caps, or a step's limits lowering them.
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
 pub struct Caps {
     pub fuel: u64,
     pub memory_mib: u32,

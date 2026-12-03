@@ -9,6 +9,9 @@ description = "Runs pipelines inside an app on top of the node's run groups: the
 publish = false
 
 [dependencies]
+calimero-cbor.workspace = true
+calimero-pipeline.workspace = true
+serde = { workspace = true, features = ["derive"] }
 
 [lints]
 workspace = true
