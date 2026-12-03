@@ -59,7 +59,7 @@ It prints progress as the run reports it, then the result, each output and the u
 | `fixture-kv`             | The node's kv fixture | Calls, views, a `confirm` method (`clear`), files, blobs, xcalls (`bumpBoth` joins two synchronous calls, `slowBump` is their slow target, `hop` xcalls itself), actions, timers; `crates/node/tests` (`harness::kv_wasm`), `meroctl`'s tests, the process suite and the release's `kv-store-test-fixture.mpk` |
 | `fixture-compute`        | The compute fixture | Compute methods that stream files, report progress and break each cap; `crates/node/tests/it/job_runs.rs` and `crates/meroctl/tests/compute_run.rs` |
 | `fixture-notes-v1`, `fixture-notes-v2` | Two releases of one app | The consent page's upgrade diff (`an_upgrades_page_names_what_the_components_abis_change` in `crates/node/tests/it/consent_page.rs`) |
-| `fixture-captcha`        | Captcha service | Synchronous xcalls (`env::xcall_call`) from other apps of the org, and a Turnstile check with `env::fetch`; `crates/node/tests/it/component_cluster.rs` |
+| `fixture-captcha`        | Captcha service | Synchronous xcalls (`env::xcall_call`) from other apps of the org, and a Turnstile check with `env::fetch`; `crates/node/tests/it/component_cluster/xcalls.rs` |
 | `fixture-files`          | The files fixture | Deterministic files kept by `BlobRef`, and the refusal to stream them back outside a compute run; `crates/node/tests` |
 
 ## Component apps

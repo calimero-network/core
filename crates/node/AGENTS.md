@@ -47,7 +47,7 @@ that implements it. A module's own detail is in its `//!` doc. Read
   one code path. `Clone` reads everything into such a copy. Snapshots stream the rows, installs
   work, digests are compared like an app group's. Regressions: `system/rows_tests.rs`,
   `system/prop_tests.rs` (batches committed, a replica restored from copied rows),
-  `tests/it/cluster.rs`'s `a_restarted_node_reads_its_system_state_from_its_rows_without_replaying`
+  `tests/it/cluster/system_group.rs`'s `a_restarted_node_reads_its_system_state_from_its_rows_without_replaying`
   and `a_lagging_system_replica_installs_a_snapshot_of_roots_rows`.
 - **The log decides authority.** System commands carry their `actor` and their proof; `apply`
   judges them on every node, so a node that only sees the log cannot forge a decision
@@ -255,7 +255,7 @@ All paths are under `src/`. Each file's `//!` says what it owns; this is the ind
 ```bash
 cargo test -p calimero-node                         # 3-node clusters in process, sealed, real WASM
 cargo test -p calimero-node --test it cluster::     # the integration tests are one binary, `it`
-cargo test -p calimero-node --test it component_cluster::end_to_end -- --exact --nocapture
+cargo test -p calimero-node --test it component_cluster::calls::end_to_end -- --exact --nocapture
 cargo test -p calimero-node --test auto_updates -- --test-threads 1
 cargo test -p calimero-node --test scenarios [-- FILTER]   # every scenario file
 python3 -I crates/node/tests/fault/suite.py [--only NAME,..]  # the process suite
