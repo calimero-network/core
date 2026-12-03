@@ -7,17 +7,16 @@
 //!   release declares `bytes.egress` and the owner has it on, else `404`.
 //! - Only `GET` and `HEAD`; any other method is `405`.
 
-use std::net::{IpAddr, SocketAddr};
 use std::sync::Arc;
 
 use axum::body::Body;
 use axum::extract::rejection::QueryRejection;
-use axum::extract::{ConnectInfo, Path, Query, Request, State};
+use axum::extract::{Path, Query, Request, State};
 use axum::http::{header, HeaderValue, Method, Uri};
 use axum::middleware::Next;
 use axum::response::{IntoResponse, Response};
 use axum::routing::get;
-use axum::{Json, Router};
+use axum::Router;
 use serde::Deserialize;
 use serde_json::Value;
 
@@ -26,11 +25,11 @@ use super::{view_stream, ExportLimits};
 use crate::error::ApiError;
 use crate::node::{Node, ViewRequest};
 use crate::types::{AppRecord, Caller};
+use crate::watch::MAX_PUSHED_ANSWER_BYTES;
 
 const MAX_PUBLIC_READS_PER_MINUTE: f64 = 600.0; // public reads one app takes from one node
 const MAX_NODE_PUBLIC_READS_PER_MINUTE: f64 = 6_000.0; // public reads one node serves across every app
 const PUBLIC_MAX_AGE_SECS: u32 = 60; // how long a cache may keep an answer: a switch-off reaches readers within this
-const MAX_CLIENT_PUBLIC_READS_PER_MINUTE: f64 = 1_200.0; // requests of this route one client address makes of one node
 const MAX_QUERY_BYTES: usize = 16 << 10; // the raw query, `args` included
 
 const TOO_MANY_READS: &str = "TOO_MANY_READS";
@@ -49,7 +48,7 @@ async fn public_view_read(
     req: Request,
 ) -> Result<Response, ApiError> {
     let head = req.method() == Method::HEAD;
-    serve(&node, &app, &method, req.uri(), &client_of(&req), head).await
+    serve(&node, &app, &method, req.uri(), head).await
 }
 
 fn not_found() -> ApiError {
@@ -105,26 +104,6 @@ async fn require_egress(node: &Node, app: &AppRecord) -> Result<(), ApiError> {
     Ok(())
 }
 
-/// The address `req` came from, as its bucket's key: an IPv6 client by its /64, which one host
-/// owns whole. Behind a proxy this is the proxy's address, as the node trusts no forwarding header.
-fn client_of(req: &Request) -> String {
-    match req.extensions().get::<ConnectInfo<SocketAddr>>() {
-        Some(ConnectInfo(at)) => match at.ip() {
-            IpAddr::V6(v6) => format!("{:x}", u128::from(v6) >> 64),
-            ip @ IpAddr::V4(_) => ip.to_string(),
-        },
-        None => "unknown".to_owned(),
-    }
-}
-
-/// A token of `client`'s bucket: every request of the route takes one, so a refused one costs little.
-fn client_may_ask(limits: &ExportLimits, client: &str) -> bool {
-    limits.take(
-        &format!("public-client:{client}"),
-        MAX_CLIENT_PUBLIC_READS_PER_MINUTE,
-    )
-}
-
 /// Tokens of the app's and the node's buckets, for a read that reaches a public view.
 fn app_may_run(limits: &ExportLimits, app_id: &str) -> bool {
     limits.take("public:*", MAX_NODE_PUBLIC_READS_PER_MINUTE)
@@ -151,15 +130,13 @@ async fn marked_view(node: &Node, app_id: &str, method: &str) -> Result<AppRecor
     Ok(app)
 }
 
-/// Runs the public view `method` as the anonymous caller and answers its value or its stream;
-/// with `head`, a stream's headers only. The checks come in the order that says least:
-/// anything short of an app that declares egress, a marked method and the switch on is `404`.
+/// Runs the public view `method` as the anonymous caller and answers its value or its stream.
+/// Anything short of a declaring app, a marked method and the switch on is `404`, tokenless.
 async fn serve(
     node: &Arc<Node>,
     app_id: &str,
     method: &str,
     uri: &Uri,
-    client: &str,
     head: bool,
 ) -> Result<Response, ApiError> {
     let too_many = || {
@@ -170,9 +147,6 @@ async fn serve(
         )
     };
     let limits = node.api_limits.exports();
-    if !client_may_ask(limits, client) {
-        return Err(too_many());
-    }
     not_reserved(method).map_err(|_| not_found())?;
     let app = marked_view(node, app_id, method)
         .await
@@ -200,12 +174,30 @@ async fn serve(
         return Err(e);
     }
     if a.stream.is_empty() {
-        return Ok(Json(a.result).into_response());
+        return json_value(&a.result);
     }
     if head {
         return view_stream::head(node, &app, &a.stream).await;
     }
     view_stream::serve(node, &app, &Caller::Public, &a.stream, true).await
+}
+
+/// A public view's value as JSON, at most [`MAX_PUSHED_ANSWER_BYTES`]; `413` over it.
+fn json_value(value: &Value) -> Result<Response, ApiError> {
+    let body = serde_json::to_vec(value).map_err(|_| ApiError::internal("unencodable value"))?;
+    if body.len() > MAX_PUSHED_ANSWER_BYTES {
+        return Err(ApiError::new(
+            413,
+            "TOO_LARGE",
+            "the view's value is over 64 KiB",
+        ));
+    }
+    let mut response = Body::from(body).into_response();
+    let _ = response.headers_mut().insert(
+        header::CONTENT_TYPE,
+        HeaderValue::from_static("application/json"),
+    );
+    Ok(response)
 }
 
 /// `/apps/{app}/public/{method}`'s app and method, for a path of that shape.
@@ -221,7 +213,7 @@ fn public_path(path: &str) -> Option<(String, String)> {
 
 /// A refusal says no more than its status: whether the app or method exists is not said.
 fn refusal(e: ApiError) -> Response {
-    let open = [400, 422, 429, 503];
+    let open = [400, 413, 422, 429, 503];
     if open.contains(&e.status) {
         e.into_response()
     } else {
@@ -268,7 +260,7 @@ pub async fn layer(State(node): State<Arc<Node>>, req: Request, next: Next) -> R
             let served = if app.contains('%') || method.contains('%') {
                 Err(not_found())
             } else {
-                serve(&node, &app, &method, req.uri(), &client_of(&req), head).await
+                serve(&node, &app, &method, req.uri(), head).await
             };
             match served {
                 Ok(mut response) if head => {
@@ -326,33 +318,13 @@ mod tests {
     }
 
     #[test]
-    fn one_client_at_its_cap_is_refused_while_another_still_asks() {
-        let limits = ExportLimits::default();
-        let asked = (0..2_000)
-            .filter(|_| client_may_ask(&limits, "10.0.0.1"))
-            .count();
-        assert!(
-            (1_200..=1_201).contains(&asked),
-            "{asked} of 2000 asked within the cap"
-        );
-        assert!(client_may_ask(&limits, "10.0.0.2"));
-    }
-
-    #[test]
-    fn one_client_cannot_drain_the_node_bucket_across_apps() {
-        let limits = ExportLimits::default();
-        let ran = (0..20_000)
-            .filter(|n| {
-                client_may_ask(&limits, "10.0.0.1") && app_may_run(&limits, &format!("a{n}"))
-            })
-            .count();
-        assert!(ran <= 1_201, "{ran}");
-        assert!(
-            (0..1_000).all(|n| {
-                client_may_ask(&limits, &format!("c{n}")) && app_may_run(&limits, &format!("b{n}"))
-            }),
-            "the node's bucket still has its other reads"
-        );
+    fn a_value_at_the_cap_is_served_and_one_byte_over_is_refused() {
+        let fits = Value::String("a".repeat(MAX_PUSHED_ANSWER_BYTES - 2));
+        assert_eq!(json_value(&fits).unwrap().status(), 200);
+        let over = Value::String("a".repeat(MAX_PUSHED_ANSWER_BYTES - 1));
+        let e = json_value(&over).unwrap_err();
+        assert_eq!((e.status, e.code.as_str()), (413, "TOO_LARGE"));
+        assert_eq!(refusal(e).status(), 413);
     }
 
     fn parsed(q: &str) -> Result<(Value, u64), String> {
