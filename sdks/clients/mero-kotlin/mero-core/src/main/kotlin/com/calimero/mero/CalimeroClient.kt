@@ -23,6 +23,7 @@ import com.calimero.mero.http.MeroCallFactory
 import com.calimero.mero.http.NetworkException
 import com.calimero.mero.http.PlainJsonHttp
 import com.calimero.mero.http.trimBase
+import com.calimero.mero.tee.PostQuantum
 import com.calimero.mero.tee.SealedTransport
 import com.calimero.mero.tee.SealedTransportException
 import com.calimero.mero.tee.StaleTransportKeyException
@@ -101,6 +102,13 @@ data class CalimeroClientOptions(
      * API, when a call is given no signer of its own. Also [CalimeroClient.operator].
      */
     val operator: DeviceSigner? = null,
+    /**
+     * Whether sealed sessions also agree an ML-KEM-1024 key, so one recorded now stays closed to a
+     * quantum computer later ([PostQuantum]): [PostQuantum.PREFER] (the default) falls back to
+     * classic with a node of a release before it, [PostQuantum.REQUIRE] refuses such a node,
+     * [PostQuantum.OFF] never asks.
+     */
+    val postQuantum: PostQuantum = PostQuantum.PREFER,
 ) {
     companion object {
         /** 30 s to connect and to wait for an answer. */
@@ -128,6 +136,8 @@ data class CalimeroConnectOptions(
     val random: () -> Double = Math::random,
     /** The current time in milliseconds. For tests. */
     val now: () -> Long = System::currentTimeMillis,
+    /** As [CalimeroClientOptions.postQuantum]. */
+    val postQuantum: PostQuantum = PostQuantum.PREFER,
 )
 
 /**
@@ -256,7 +266,7 @@ class CalimeroClient(
     private fun channel(url: String): SealedTransport =
         synchronized(lock) {
             channels.getOrPut(url) {
-                SealedTransport(url, options.httpClient) { fetchAttestedKey(url, options.policy, options.httpClient) }
+                SealedTransport(url, options.httpClient, options.postQuantum) { fetchAttestedKey(url, options.policy, options.httpClient) }
             }
         }
 
@@ -1588,6 +1598,7 @@ class CalimeroClient(
                         httpClient = options.httpClient,
                         retry = options.retry,
                         onSession = options.onSession,
+                        postQuantum = options.postQuantum,
                     ),
                 )
             client.source = DirectorySource(options, options.now() + (listing.refreshAfterSeconds * 1000).toLong())

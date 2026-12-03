@@ -9,7 +9,7 @@ description: What Calimero 1.0 is, and how mero-kotlin's layers map onto it — 
   **app instance** is its own Raft group: the leader runs a call and the followers apply it.
 - Only `GET /health` and `GET /attestation` are plaintext. Everything else goes through the
   **sealed channel** `calimero/sealed-http/v2` (Noise NK to the transport key the node's quote
-  binds), opened after the client verifies that quote.
+  binds, with an ML-KEM-1024 exchange mixed in by default), opened after the client verifies that quote.
 - People sign in with **passkeys**; approvals happen only on the node's own **consent page**.
 - Apps expose `/apps/{app}/intents` (calls), `/views` (reads) and `/events` (SSE).
 

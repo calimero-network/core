@@ -9,7 +9,7 @@ the node's attestation against Sigstore-signed releases before they send it anyt
 mero-kotlin is the Android client for **Calimero 1.0**. It gives an Android app what
 [`@calimero-network/mero-js`](https://github.com/calimero-network/mero-js) ≥ 27 gives a web app,
 with the same names: `CalimeroClient` verifies a node's TDX attestation, seals every request to it
-(`calimero/sealed-http/v2`, Noise NK), signs people in with **passkeys** (Android Credential
+(`calimero/sealed-http/v2`, Noise NK with an ML-KEM-1024 exchange mixed in by default), signs people in with **passkeys** (Android Credential
 Manager) and machines with API keys, manages **organizations and teams**, calls apps' **intents**
 and **views**, streams their **events** as a `Flow`, uploads and exports **sealed files**, and
 verifies **pipeline receipts**. `mero-compose` adds the signed-in app

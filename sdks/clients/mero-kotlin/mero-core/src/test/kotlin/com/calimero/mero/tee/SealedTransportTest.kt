@@ -45,6 +45,11 @@ class SealedTransportTest {
             "93415592"
     private val transportBindingVector = "30274595433e8afc5d4035e30a2b599d93caf0d470867527f13dc6af92fa12a8"
 
+    // Core's vector for the hybrid key mix (`crates/sealed/src/hybrid.rs`,
+    // `the_mix_is_the_pinned_vector`), repeated verbatim.
+    private val mixRequestVector = "7c14d29f9bf84a046547af8cc548ce8c4046d9a059aed765c83dd3e7c0540db7"
+    private val mixResponseVector = "fb177fa278c970ae8acc06fad3322b5a5e5cdb0624d37e23863dcd264f326cc2"
+
     private val prologue = "calimero/sealed-http/v2".encodeToByteArray()
     private val transportKey = Hex.decode(transportPublicVector, "transport", 32)
     private val vectorHead = SealedTransport.head("POST", "/jsonrpc", listOf("content-type" to "application/json"))
@@ -149,6 +154,13 @@ class SealedTransportTest {
     @Test
     fun `computes the transport binding the node puts in its quote`() {
         assertEquals(transportBindingVector, Hex.encode(transportKeyBinding(ByteArray(32) { 0x11 }, ByteArray(32) { 0x22 })))
+    }
+
+    @Test
+    fun `mixes the hybrid session keys exactly as the node does`() {
+        val (request, response) = hybridMix(ByteArray(32) { it.toByte() }, ByteArray(32) { 0x11 }, ByteArray(32) { 0x22 }, ByteArray(32) { 0x33 })
+        assertEquals(mixRequestVector, Hex.encode(request))
+        assertEquals(mixResponseVector, Hex.encode(response))
     }
 
     // ---- a stand-in node ---------------------------------------------------------------------
@@ -305,8 +317,86 @@ class SealedTransportTest {
             val net = FakeNet { request, _ -> refusal(request, status, code) }
             val sealed = SealedTransport(base, transportKey, net.client)
             assertRefuses("") { get(sealed.client, "/admin-api/health") }
-            assertEquals("$status", listOf("$base$HANDSHAKE_PATH"), net.requests.toList())
+            // `malformed` is what a node before the hybrid handshake answers it: classic is asked next.
+            val handshakes = if (code == "malformed") 2 else 1
+            assertEquals("$status", List(handshakes) { "$base$HANDSHAKE_PATH" }, net.requests.toList())
         }
+    }
+
+    /** The version byte and length of each handshake the client sent. */
+    private fun handshakesSent(net: FakeNet): List<Pair<Int, Int>> =
+        net.requests
+            .zip(net.bodies)
+            .filter { it.first.endsWith(HANDSHAKE_PATH) }
+            .map { (_, body) -> body[0].toInt() to body.size }
+
+    @Test
+    fun `opens a hybrid session by default, and requests round trip in it`() {
+        val node = StandInNode { head, body -> ok("\"${head["path"]!!.jsonPrimitive.content} $body\"") }
+        val net = FakeNet(node::handle)
+        val sealed = SealedTransport(base, node.transportKey, net.client)
+        for (n in 1..2) {
+            val request =
+                Request
+                    .Builder()
+                    .url("$base/echo/$n")
+                    .post("call $n".toRequestBody())
+                    .build()
+            sealed.client
+                .newCall(request)
+                .execute()
+                .use { assertEquals("\"/echo/$n call $n\"", it.body!!.string()) }
+        }
+        assertEquals(1 to 1, node.handshakes to node.hybridHandshakes)
+        // version 4 ‖ transport key ‖ ephemeral ‖ (ML-KEM-1024 key, tag)
+        assertEquals(listOf(4 to 1 + 32 + 32 + 1568 + 16), handshakesSent(net))
+    }
+
+    @Test
+    fun `opens a classic session with a node that answers the hybrid handshake malformed, and keeps to classic`() {
+        val node = StandInNode { _, _ -> ok("\"classic\"") }
+        node.classicOnly = true
+        val net = FakeNet(node::handle)
+        val sealed = SealedTransport(base, node.transportKey, net.client)
+        get(sealed.client, "/admin-api/health").use { assertEquals("\"classic\"", it.body!!.string()) }
+        node.forgetSessions()
+        get(sealed.client, "/admin-api/health").use { assertEquals("\"classic\"", it.body!!.string()) }
+        assertEquals(2 to 0, node.handshakes to node.hybridHandshakes)
+        assertEquals(listOf(4, 2, 2), handshakesSent(net).map { it.first })
+    }
+
+    @Test
+    fun `asks for the hybrid handshake again once the node restarted with another key`() {
+        val node = StandInNode { _, _ -> ok() }
+        node.classicOnly = true
+        val sealed = SealedTransport(base, FakeNet(node::handle).client) { node.transportKey }
+        get(sealed.client, "/admin-api/health").use { assertEquals(200, it.code) }
+        node.restart()
+        node.classicOnly = false
+        get(sealed.client, "/admin-api/health").use { assertEquals(200, it.code) }
+        assertEquals(2 to 1, node.handshakes to node.hybridHandshakes)
+    }
+
+    @Test
+    fun `opens no session with a node without the hybrid handshake when it is required`() {
+        val node = StandInNode { _, _ -> ok() }
+        node.classicOnly = true
+        val net = FakeNet(node::handle)
+        val sealed = SealedTransport(base, node.transportKey, net.client, PostQuantum.REQUIRE)
+        val error = assertRefuses("") { get(sealed.client, "/admin-api/health") }
+        assertEquals("malformed", (error as SealedTransportException).code)
+        assertEquals(listOf(4), handshakesSent(net).map { it.first })
+        assertEquals(0, node.handshakes)
+    }
+
+    @Test
+    fun `never asks for the hybrid handshake when post-quantum is off`() {
+        val node = StandInNode { _, _ -> ok() }
+        val net = FakeNet(node::handle)
+        val sealed = SealedTransport(base, node.transportKey, net.client, PostQuantum.OFF)
+        get(sealed.client, "/admin-api/health").use { assertEquals(200, it.code) }
+        assertEquals(1 to 0, node.handshakes to node.hybridHandshakes)
+        assertEquals(listOf(2 to 1 + 32 + 32 + 16), handshakesSent(net))
     }
 
     @Test

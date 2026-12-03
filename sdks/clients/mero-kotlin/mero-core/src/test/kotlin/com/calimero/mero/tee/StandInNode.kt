@@ -17,6 +17,10 @@ import okhttp3.Response
 import okhttp3.ResponseBody.Companion.asResponseBody
 import okio.Pipe
 import okio.buffer
+import org.bouncycastle.crypto.kems.MLKEMGenerator
+import org.bouncycastle.crypto.params.MLKEMParameters
+import org.bouncycastle.crypto.params.MLKEMPublicKeyParameters
+import java.security.SecureRandom
 import java.util.concurrent.ConcurrentHashMap
 import kotlin.concurrent.thread
 
@@ -32,13 +36,26 @@ internal class Answer(
 
 internal fun ok(body: String = "{}") = Answer(200, listOf("content-type" to "application/json"), listOf(body))
 
-/** Answers the Noise handshake with its transport secret and seals its answers frame by frame, as core does. */
+/**
+ * The most of a handshake a node of a release before the hybrid one reads (an identified, Noise
+ * IK, handshake's length) before it answers `400 malformed` with the rest unread.
+ */
+internal const val OLD_NODE_HANDSHAKE_READ = 1 + 32 + 32 + 32 + 16 + 16
+
+/**
+ * Answers the Noise handshake, classic (version 2) and hybrid (version 4), with its transport
+ * secret and seals its answers frame by frame, as core does. [classicOnly] answers as a release
+ * before the hybrid handshake: a handshake longer than [OLD_NODE_HANDSHAKE_READ] is `malformed`.
+ */
 internal class StandInNode(
     val base: String = BASE,
     val answer: (JsonObject, String) -> Answer,
 ) {
     @Volatile var transport = X25519KeyPair.of()
     var handshakes = 0
+    var hybridHandshakes = 0
+
+    @Volatile var classicOnly = false
     val requests: MutableList<Pair<JsonObject, String>> = java.util.Collections.synchronizedList(mutableListOf())
     private val sessions = ConcurrentHashMap<String, Pair<ByteArray, ByteArray>>()
 
@@ -66,23 +83,39 @@ internal class StandInNode(
         request: Request,
         body: ByteArray,
     ): Response {
+        if (classicOnly && body.size > OLD_NODE_HANDSHAKE_READ) return refusal(request, 400, "malformed")
+        val hybrid = body[0].toInt() == HYBRID_VERSION && !classicOnly
+        if (body[0].toInt() != 2 && !hybrid) return refusal(request, 400, "unsupported_version")
+        if (body.size != 1 + 32 + 48 + (if (hybrid) ENCAPSULATION_KEY_LEN else 0)) return refusal(request, 400, "malformed")
         if (!body.copyOfRange(1, 33).contentEquals(transport.publicKey)) return refusal(request, 409, "stale_transport_key")
         handshakes += 1
+        if (hybrid) hybridHandshakes += 1
         val message1 = body.copyOfRange(33, body.size)
         val state = SymmetricState()
-        state.mixHash("calimero/sealed-http/v2".encodeToByteArray())
+        state.mixHash(if (hybrid) HYBRID_PROLOGUE else "calimero/sealed-http/v2".encodeToByteArray())
         state.mixHash(transport.publicKey)
         val remote = message1.copyOfRange(0, 32)
         state.mixHash(remote)
         state.mixKey(transport.dh(remote))
-        state.decryptAndHash(message1.copyOfRange(32, message1.size))
+        val encapsulationKey = state.decryptAndHash(message1.copyOfRange(32, message1.size))
         val ephemeral = X25519KeyPair.of()
         state.mixHash(ephemeral.publicKey)
         state.mixKey(ephemeral.dh(remote))
         val sessionId = randomBytes(16)
-        val message2 = concat(ephemeral.publicKey, state.encryptAndHash(concat(sessionId, byteArrayOf(0, 0, 0x0e, 0x10))))
-        sessions[Hex.encode(sessionId)] = state.split()
-        return FakeNet.respondBytes(request, 200, concat(byteArrayOf(2), message2), SEALED_CONTENT_TYPE)
+        var payload = concat(sessionId, byteArrayOf(0, 0, 0x0e, 0x10))
+        val encapsulated =
+            if (hybrid) {
+                MLKEMGenerator(SecureRandom())
+                    .generateEncapsulated(MLKEMPublicKeyParameters(MLKEMParameters.ml_kem_1024, encapsulationKey))
+            } else {
+                null
+            }
+        if (encapsulated != null) payload = concat(payload, encapsulated.encapsulation)
+        val message2 = concat(ephemeral.publicKey, state.encryptAndHash(payload))
+        val split = state.split()
+        sessions[Hex.encode(sessionId)] =
+            if (encapsulated == null) split else hybridMix(state.handshakeHash(), split.first, split.second, encapsulated.secret)
+        return FakeNet.respondBytes(request, 200, concat(byteArrayOf((if (hybrid) HYBRID_VERSION else 2).toByte()), message2), SEALED_CONTENT_TYPE)
     }
 
     private fun exchange(
