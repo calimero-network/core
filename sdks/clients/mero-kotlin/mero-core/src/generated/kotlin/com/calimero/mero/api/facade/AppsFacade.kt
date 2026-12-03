@@ -981,6 +981,58 @@ class AppsFacade internal constructor(
         api(null, null, emptySet()).apps.blobUpload(app = app, body = body, sealed = sealed)
 
     /**
+     * An app's bytes egress log
+     *
+     * Every stream that started to a caller who is neither the app's owner nor a member of its organization, as core logged it (the app cannot write or drop a row), the last 1,000; the app's owner or an admin of its organization.
+     *
+     * **Who:** an account holder (a passkey session not bound to an app's frontend).
+     *
+     * `GET /apps/{app}/egress/bytes/log` (`bytes_egress_log`).
+     *
+     * @throws com.calimero.mero.CalimeroError the node's refusal, typed by [com.calimero.mero.errorFrom].
+     */
+    suspend fun bytesEgressLog(
+        app: kotlin.String,
+    ): BytesEgressLog =
+        api(null, null, emptySet()).apps.bytesEgressLog(app = app)
+
+    /**
+     * An app's bytes egress switch
+     *
+     * Whether the app's release declares `bytes.egress` and the owner's switch as last set (none while it never was: off); the app's owner or an admin of its organization.
+     *
+     * **Who:** an account holder (a passkey session not bound to an app's frontend).
+     *
+     * `GET /apps/{app}/egress/bytes` (`bytes_egress_read`).
+     *
+     * @throws com.calimero.mero.CalimeroError the node's refusal, typed by [com.calimero.mero.errorFrom].
+     */
+    suspend fun bytesEgressRead(
+        app: kotlin.String,
+    ): BytesEgress =
+        api(null, null, emptySet()).apps.bytesEgressRead(app = app)
+
+    /**
+     * Turn an app's bytes egress on or off
+     *
+     * Whether a view's stream may go to a caller who is neither the app's owner nor a member of its organization: off on every new install, even when the release declares `bytes.egress`; while off or undeclared such a stream is `404`, and the owner's and members' streams are never affected. The app's owner or an admin of its organization, with a passkey over `{ on }` either way (`412` first; the retry's body adds `confirm`). Turning it on for a release that does not declare it is `409 BYTES_EGRESS_NOT_DECLARED`.
+     *
+     * **Who:** an account holder (a passkey session not bound to an app's frontend). **Step-up:** answers `412 CONFIRM_REQUIRED` first; send the same request again with `confirm`, a passkey assertion over `details.challenge`.
+     *
+     * `POST /apps/{app}/egress/bytes` (`bytes_egress_set`).
+     *
+     * Answers `412 CONFIRM_REQUIRED` first: approved with [passkey], else the client's ([CalimeroClient.passkey]); with neither, [com.calimero.mero.ConfirmRequired] reaches the caller.
+     *
+     * @throws com.calimero.mero.CalimeroError the node's refusal, typed by [com.calimero.mero.errorFrom].
+     */
+    suspend fun bytesEgressSet(
+        app: kotlin.String,
+        on: kotlin.Boolean,
+        passkey: PasskeyProvider? = null,
+    ): Logged =
+        api(passkey, null, emptySet()).apps.bytesEgressSet(app = app, bytesEgressSetRequest = BytesEgressSetRequest(on = on))
+
+    /**
      * An app's events as server-sent events
      *
      * Committed events from index `from`, then live ones, each to its audience. With `watch=true`, a watch stream instead: its first frame is `event: stream` with `{ stream }`, then `event: view-result` (`id: <index>:<seq>`, `{ sub, index, answer }`, or `{ sub, index, error }` for an app error) when a watched view's answer changed (the first change at once, then at most one per the watch's interval), `event: view-changed` (`{ sub, index }`) when the new answer is over 64 KiB (read it), and `event: watch-ended` (`{ sub, reason }`: `access-lost`, `view-refused` or `read-set-unbounded`) when a watch is dropped. `stream` with `last` (or `Last-Event-ID`) resumes a stream within 30 s: each watch touched after `last` is sent its current answer again; a stream that is gone comes back as a new one followed by `event: watch-reset` (`{}`), and its watches must be added again.
