@@ -640,7 +640,7 @@ version = "0.0.0"
 dependencies = [
  "calimero-app-abi",
  "calimero-app-wit",
- "calimero-build-utils",
+ "calimero-bundle",
  "eyre",
  "serde_json",
  "sha2 0.11.1",
