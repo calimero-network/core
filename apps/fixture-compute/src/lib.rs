@@ -295,14 +295,10 @@ impl Compute {
         Ok(())
     }
 
-    /// Keeps the byte body of the call and answers its id; none for a call without one.
+    /// Answers the id of the call's byte body and keeps nothing: the file goes after its hold.
     #[app::accepts_body]
-    pub fn put_body(&mut self) -> app::Result<Option<String>> {
-        let Some(blob) = calimero_sdk::files::body() else {
-            return Ok(None);
-        };
-        self.kept.insert(&blob.id(), &blob)?;
-        Ok(Some(blob.id()))
+    pub fn drop_body(&mut self) -> app::Result<Option<String>> {
+        Ok(calimero_sdk::files::body().map(|blob| blob.id()))
     }
 
     /// Logs an entry that changes nothing else.

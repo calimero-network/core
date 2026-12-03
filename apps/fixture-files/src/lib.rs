@@ -149,6 +149,22 @@ impl Files {
         Ok(out)
     }
 
+    /// [`Self::put_file`] without the SHA-256, which a file past one body's size costs too much
+    /// fuel to hash in the guest: the caller hashes the stream itself.
+    pub fn put_big(&mut self, len: u64, seed: u64) -> app::Result<PutOut> {
+        self.puts.add(1)?;
+        let mut writer = calimero_sdk::files::create()?;
+        for piece in stream(len, seed) {
+            writer.write_all(&piece)?;
+        }
+        let id = writer.finish()?;
+        self.kept.insert(&id.to_string(), &id)?;
+        Ok(PutOut {
+            id: id.to_string(),
+            sha256: String::new(),
+        })
+    }
+
     /// Writes `len` bytes of `seed`'s stream as a file of `content_type` and keeps it.
     pub fn put_typed(&mut self, content_type: String, len: u64, seed: u64) -> app::Result<PutOut> {
         self.puts.add(1)?;

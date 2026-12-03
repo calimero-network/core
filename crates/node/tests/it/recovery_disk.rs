@@ -23,7 +23,7 @@ use calimero_node::recovery_disk::{self as disk, Kind};
 use calimero_node::system::{Authority, BackupHolder};
 use serde_json::{json, Value};
 
-use crate::common::{ExportFile, UploadBytes};
+use crate::common::ExportFile;
 use crate::harness;
 
 use harness::{home_org, kv_wasm, operator_sign, signed_up, typed, wire, Cluster};
@@ -328,8 +328,11 @@ async fn an_accounts_apps_come_back_with_its_own_key_on_a_new_cluster() {
     // A file of the app: its segments go to the disk beside the app's file,
     // each sealed under a key of the app's.
     let plain: Vec<u8> = (0..5_000_u32).map(|i| (i % 251) as u8).collect();
-    let uploaded = alice.upload_bytes(&kv, plain.clone()).await.unwrap();
-    let file_id = uploaded["id"].as_str().unwrap().to_owned();
+    let uploaded = alice
+        .call_with_body(&kv, "putBody", &json!({}), None, plain.clone())
+        .await
+        .unwrap();
+    let file_id = uploaded.result.as_str().unwrap().to_owned();
 
     let (secret, public) = disk::new_keypair();
     let set = alice

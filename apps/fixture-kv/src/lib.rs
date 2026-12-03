@@ -485,6 +485,12 @@ impl Kv {
         Ok(Some(blob.id()))
     }
 
+    /// Answers the id of the call's byte body and keeps nothing: the file goes after its hold.
+    #[app::accepts_body]
+    pub fn drop_body(&mut self) -> app::Result<Option<String>> {
+        Ok(files::body().map(|blob| blob.id()))
+    }
+
     /// Drops the name; the file goes once nothing refers to it.
     pub fn detach(&mut self, name: String) -> app::Result<bool> {
         Ok(self.files.remove(&name)?.is_some())

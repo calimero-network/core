@@ -124,34 +124,6 @@ async fn each_app_answer_counts_the_bytes_its_client_received() {
     let api_ok = (call + view) as u64;
     assert!(api_ok > 0 && refused > 0);
 
-    // blobs: a download. Its upload's answer is `api`.
-    let blob = vec![7_u8; 3000];
-    let resp = alice
-        .transport()
-        .send(
-            Request::new(Method::POST, format!("apps/{app}/blobs"))
-                .bytes("application/octet-stream", blob.clone()),
-        )
-        .await
-        .unwrap();
-    assert_eq!(resp.status(), 200);
-    let stored = resp.bytes().await.unwrap();
-    let upload_answer = stored.len() as u64;
-    let id = serde_json::from_slice::<serde_json::Value>(&stored).unwrap()["id"]
-        .as_str()
-        .unwrap()
-        .to_owned();
-    let (status, downloaded) = raw(
-        &alice,
-        Request::new(Method::GET, format!("apps/{app}/blobs/{id}")),
-    )
-    .await;
-    assert_eq!((status, downloaded), (200, blob.len()));
-    assert_eq!(
-        egress(&c, &app, "blobs", "2xx").await,
-        Some(blob.len() as u64)
-    );
-
     // events: the stream from the log's start, read until the call's event.
     let resp = alice
         .transport()
@@ -180,10 +152,7 @@ async fn each_app_answer_counts_the_bytes_its_client_received() {
     }
     assert_eq!(events, Some(received.len() as u64));
 
-    assert_eq!(
-        egress(&c, &app, "api", "2xx").await,
-        Some(api_ok + upload_answer)
-    );
+    assert_eq!(egress(&c, &app, "api", "2xx").await, Some(api_ok));
     assert_eq!(egress(&c, &app, "api", "4xx").await, Some(refused as u64));
     let lines = egress_lines(&c).await;
     assert!(

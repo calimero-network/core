@@ -100,13 +100,13 @@ fn a_call_without_a_body_sees_none_even_after_one_with() {
 }
 
 #[test]
-fn a_body_is_attributed_to_its_first_uploader() {
+fn a_body_is_attributed_to_its_caller() {
     let mut t = app();
     let same = b"one body, two senders";
     let first = t.as_("ada").call_with_body("bodyOwner", json!({}), same);
-    assert_eq!(first, Ok(json!({ "caller": "ada", "uploader": "ada" })));
+    assert_eq!(first, Ok(json!({ "caller": "ada" })));
     let second = t.as_("bob").call_with_body("bodyOwner", json!({}), same);
-    assert_eq!(second, Ok(json!({ "caller": "bob", "uploader": "ada" })));
+    assert_eq!(second, Ok(json!({ "caller": "bob" })));
 }
 
 #[test]

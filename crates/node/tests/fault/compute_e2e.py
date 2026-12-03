@@ -165,7 +165,7 @@ def upload(cl, key, app, mib=0, length=0, data=None):
     piece = bytes((i * 7 + 3) % 251 for i in range(1 << 20))
     data = data if data is not None else piece * mib if mib else piece[:length]
     assert len(data) <= PART_BYTES, "a call body is at most one part"
-    answer = _send(lambda: call_with_body(cl, key, app, "putBody", {}, data))
+    answer = _send(lambda: call_with_body(cl, key, app, "dropBody", {}, data))
     return answer["result"], hashlib.sha256(data).hexdigest()
 
 

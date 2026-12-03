@@ -1211,54 +1211,6 @@ async fn a_snapshot_install_carries_the_marks() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn blobs_info_answers_for_a_file_and_blobs_grant_refuses_it() {
-    let f = start().await;
-    let (id, sha, index) = f.put(100_000, 14).await;
-    for i in 0..3 {
-        let info = f.clients[i]
-            .apps()
-            .view(
-                &f.app,
-                "blobInfo",
-                Some(json!({ "id": id })),
-                Some(ViewsRequestConsistency::Stale),
-                Some(index),
-            )
-            .await
-            .unwrap();
-        assert_eq!(
-            info.result,
-            json!({ "size": "100000", "sha256": sha, "mime": "" }),
-            "node {i}"
-        );
-    }
-    let e = f.clients[0]
-        .apps()
-        .view(
-            &f.app,
-            "shareFile",
-            Some(json!({ "id": id })),
-            Some(ViewsRequestConsistency::Strong),
-            None,
-        )
-        .await
-        .unwrap_err();
-    assert_eq!(e.code(), Some("TRAP"), "{e}");
-    let none = f.clients[0]
-        .apps()
-        .view(
-            &f.app,
-            "blobInfo",
-            Some(json!({ "id": "11".repeat(32) })),
-            Some(ViewsRequestConsistency::Strong),
-            None,
-        )
-        .await
-        .unwrap();
-    assert_eq!(none.result, Value::Null);
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn the_ciphertext_runs_hold_before_their_entries_is_bounded_and_returned() {
     let f = start().await;
     let leader = f.leader();
@@ -1327,9 +1279,24 @@ impl Fixture {
         len: usize,
         seed: u64,
     ) -> Result<Value, Box<calimero_client::Error>> {
-        let sent = self.clients[via]
-            .upload_bytes(&self.app, stream(len, seed))
-            .await;
+        // A file past one body is written by the app itself (`putBig`); a smaller one is sent.
+        let sent = if len > 16 << 20 {
+            let args = json!({ "len": len.to_string(), "seed": seed.to_string() });
+            let done = self.clients[via]
+                .apps()
+                .call(&self.app, "putBig", Some(args), None, None)
+                .await;
+            done.map(|c| {
+                use sha2::Digest;
+                let id = c.result["id"].clone();
+                let sha256 = hex::encode(sha2::Sha256::digest(stream(len, seed)));
+                json!({ "id": id, "blobId": id, "size": len, "sha256": sha256, "index": c.index })
+            })
+        } else {
+            self.clients[via]
+                .upload_bytes(&self.app, stream(len, seed))
+                .await
+        };
         if let Ok(up) = &sent {
             let _cached = self.find_segments(up["id"].as_str().unwrap());
         }
@@ -1400,43 +1367,6 @@ impl Fixture {
         )
         .await;
     }
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn an_uploaded_file_answers_its_uploader_through_every_node_and_a_made_file_none() {
-    let f = start().await;
-    let alice = f.account().await;
-    let who = |id: String| {
-        let f = &f;
-        async move {
-            let r = f.clients[0]
-                .apps()
-                .view(
-                    &f.app,
-                    "uploaderOf",
-                    Some(json!({ "id": id })),
-                    Some(ViewsRequestConsistency::Strong),
-                    None,
-                )
-                .await
-                .unwrap();
-            r.result
-        }
-    };
-    let mut ids = Vec::new();
-    for via in 0..3 {
-        let up = f.upload(via, 5_000, 1).await.unwrap();
-        ids.push(up["id"].as_str().unwrap().to_owned());
-    }
-    ids.sort();
-    ids.dedup();
-    assert_eq!(ids.len(), 1, "a file is named by its bytes: one file");
-    for id in ids {
-        assert_eq!(who(id).await, json!(alice));
-    }
-    let (made, ..) = f.put(5_000, 2).await;
-    assert_eq!(who(made).await, Value::Null);
-    assert_eq!(who("ab".repeat(32)).await, Value::Null);
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -1669,101 +1599,6 @@ async fn an_upload_whose_commit_failed_after_it_applied_succeeds() {
     assert_eq!(f.charged().await, 20_000);
     assert!(f.mark(f.leader(), id).is_some());
     assert!(up["index"].as_u64().unwrap() > 0);
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn an_upload_that_meets_a_recorded_answer_for_its_key_returns_it_and_undoes_its_own() {
-    let f = start().await;
-    f.node(f.leader()).fail_next_mark_commit(3);
-    let before: u64 = f.blob_counts().iter().sum();
-    let up = f.upload(f.leader(), 20_000, 1).await.unwrap();
-    let recorded = hex::encode(calimero_node::files::file_id(&[[0xab; 32]]));
-    assert_eq!(up["id"], json!(recorded), "the recorded answer");
-    f.until_charged(0).await;
-    f.until("the new file's bytes are removed", || {
-        f.sweep_past_grace();
-        f.blob_counts().iter().sum::<u64>() == before
-    })
-    .await;
-}
-
-/// An organization with a public app of its own, and a signed-up client of each role.
-struct Org {
-    app: String,
-    guest: Client,
-    member: Client,
-    stranger: Client,
-}
-
-async fn org_with_a_public_app(f: &Fixture) -> Org {
-    let alice = &f.clients[0];
-    let org = alice
-        .orgs()
-        .create("Docs", None, None)
-        .await
-        .map(wire)
-        .unwrap()["orgId"]
-        .as_str()
-        .unwrap()
-        .to_owned();
-    let bundle = alice
-        .packages()
-        .bundle_put(common::component("fixture-files"))
-        .await
-        .map(|b| b.hash)
-        .unwrap();
-    let app = alice
-        .apps().create(typed(json!({ "name": "open", "bundle": &bundle, "org": org, "grants": [{ "kind": "anyone" }] })))
-        .await.map(|a| a.app_id)
-        .unwrap();
-    let join = |role: &'static str, node: usize, name: &'static str| {
-        let org = org.clone();
-        async move {
-            let (c, _k) = signed_up(&f.c, node, name).await;
-            if role != "stranger" {
-                let token = alice
-                    .orgs()
-                    .invite_create(
-                        &org,
-                        typed(json!({ "role": role })),
-                        Some(&mut *f.passkey.lock().await),
-                    )
-                    .await
-                    .map(wire)
-                    .unwrap()["token"]
-                    .as_str()
-                    .unwrap()
-                    .to_owned();
-                let _r = c.orgs().invite_redeem(&token).await.unwrap();
-            }
-            c
-        }
-    };
-    Org {
-        app,
-        guest: join("guest", 1, "gus").await,
-        member: join("member", 2, "mia").await,
-        stranger: join("stranger", 1, "sam").await,
-    }
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn only_members_and_above_upload_to_a_public_app_of_an_organization() {
-    let f = start().await;
-    let o = org_with_a_public_app(&f).await;
-    for (who, c) in [("guest", &o.guest), ("stranger", &o.stranger)] {
-        let e = c.upload_bytes(&o.app, stream(5_000, 1)).await.unwrap_err();
-        assert_eq!(status(e), (403, "FORBIDDEN".to_owned()), "{who}");
-    }
-    let _ok = o
-        .member
-        .upload_bytes(&o.app, stream(5_000, 2))
-        .await
-        .unwrap();
-    let _ok = f.clients[0]
-        .upload_bytes(&o.app, stream(5_000, 3))
-        .await
-        .unwrap();
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]

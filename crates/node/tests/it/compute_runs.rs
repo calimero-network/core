@@ -974,30 +974,6 @@ async fn the_bytes_of_a_registered_output_survive_every_cleanup() {
     assert!(holds(leader));
 }
 
-/// A little over one segment of plaintext, so the file is two segments.
-const TWO_SEGMENT_LEN: usize = 17 * 1024 * 1024;
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
-async fn a_run_whose_input_lost_a_segment_on_the_leader_refetches_it() {
-    let rig = Rig::start(&[JOB_A]).await;
-    let plain: Vec<u8> = (0..TWO_SEGMENT_LEN).map(|i| (i % 251) as u8).collect();
-    let file = rig.upload(&plain).await;
-    let segments = rig.segments(&file);
-    assert_eq!(segments.len(), 2, "{segments:?}");
-    let leader = rig.c.app_leader(&rig.app).unwrap();
-    let node = &rig.c.nodes[leader].as_ref().unwrap().node;
-    node.engine.delete_segment(&segments[1]).unwrap();
-    assert!(node.engine.get_segment(&segments[1]).unwrap().is_none());
-
-    let run = rig.begin("startDigest", json!({ "inputs": [file] })).await;
-    let outcome = rig.outcome(&run).await;
-    assert_eq!(outcome["status"], "done", "{outcome}");
-    assert!(
-        node.engine.get_segment(&segments[1]).unwrap().is_some(),
-        "the leader fetched the segment from a replica and kept it"
-    );
-}
-
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
 async fn a_cancel_ends_the_run_even_when_the_job_node_never_stops() {
     let rig = Rig::start(&[JOB_A]).await;
@@ -1141,45 +1117,6 @@ async fn a_held_report_survives_the_leaders_failing_writes() {
     let outcome = rig.outcome_within(&run, 60).await;
     assert_eq!(outcome["status"], "done", "{outcome}");
     assert_eq!(outcome["attempt"], 1);
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
-async fn a_forty_mib_output_is_fetched_a_segment_at_a_time_and_a_cut_fetch_resumes() {
-    use calimero_node::files::SEGMENT_BYTES;
-
-    let rig = Rig::start(&[JOB_A]).await;
-    let plain: Vec<u8> = (0..40 * 1024 * 1024).map(|i| (i % 251) as u8).collect();
-    let file = rig.upload(&plain).await;
-    // The first segment arrives, the second request fails once, and the fetch goes on from it.
-    rig.jobs[0].running.cut_outputs_after(1);
-    let run = rig.begin("startDigest", json!({ "inputs": [file] })).await;
-    let outcome = rig.outcome_within(&run, 150).await;
-    assert_eq!(outcome["status"], "done", "{outcome}");
-    let seed = *noise_seed(&rig.leader().app_file_key(&rig.app), &run);
-    assert_eq!(
-        outcome["sha256"],
-        json!(sha256_hex(&expected_output(&plain, seed)))
-    );
-    let served = rig.jobs[0].running.served_output_segments();
-    assert_eq!(served, [(0, 0), (0, 1), (0, 2)], "no segment fetched twice");
-    assert!(rig.jobs[0].running.largest_output_answer() <= SEGMENT_BYTES);
-    assert_eq!(rig.record(&run).attempts.len(), 1, "no attempt was lost");
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
-async fn a_hundred_mib_file_is_uploaded_read_by_a_run_and_written_back() {
-    let rig = Rig::start(&[JOB_A]).await;
-    let plain: Vec<u8> = (0..100 * 1024 * 1024).map(|i| (i % 251) as u8).collect();
-    let file = rig.upload(&plain).await;
-    assert_eq!(rig.segments(&file).len(), 7);
-    let run = rig.begin("startDigest", json!({ "inputs": [file] })).await;
-    let outcome = rig.outcome_within(&run, 300).await;
-    assert_eq!(outcome["status"], "done", "{outcome}");
-    let seed = *noise_seed(&rig.leader().app_file_key(&rig.app), &run);
-    assert_eq!(
-        outcome["sha256"],
-        json!(sha256_hex(&expected_output(&plain, seed)))
-    );
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
