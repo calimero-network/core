@@ -444,6 +444,7 @@ pub const HOST_METHODS: &[&str] = &[
     "__blob_revoke",
     "__bytes_egress",
     "__egressed",
+    "__exported",
     "__pipeline_start",
     "__pipeline_cancel",
     "__secret_set",
@@ -1233,6 +1234,7 @@ impl Node {
             .is_some()
             .then(|| config.data_dir.join("search"));
         std::fs::create_dir_all(&config.data_dir)?;
+        crate::api::clear_leftovers(&config.data_dir);
         let receipt_key =
             crate::signing_key::load_or_create(&config.data_dir, &config.storage_key)?;
         let peer_transport = Arc::new(PeerTransport {
@@ -5872,7 +5874,12 @@ impl Node {
             && req.host
             && matches!(
                 req.method.as_str(),
-                "__blob" | "__blob_forget" | "__blob_revoke" | "__bytes_egress" | "__egressed"
+                "__blob"
+                    | "__blob_forget"
+                    | "__blob_revoke"
+                    | "__bytes_egress"
+                    | "__egressed"
+                    | "__exported"
             )
         {
             return self.component_blob_cmd(g, req).await;

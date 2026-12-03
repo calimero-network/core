@@ -57,9 +57,13 @@ pub(crate) const EGRESS_TOTALS_KEY: &[u8] = b"egrsum";
 /// Prefix of an egress log row's key in `rows::CBLOB`, before its sequence number (8 bytes,
 /// big-endian): 14 bytes, never a blob id.
 pub(crate) const EGRESS_LOG_KEY: &[u8] = b"egrlog";
-/// How long a stream of the same caller and files folds into the newest row of the log.
+/// Key of the export log's running totals in `rows::CBLOB` ([`EgressTotals`]).
+pub(crate) const EXPORT_TOTALS_KEY: &[u8] = b"expsum";
+/// Prefix of an export log row's key in `rows::CBLOB`, laid out as [`EGRESS_LOG_KEY`].
+pub(crate) const EXPORT_LOG_KEY: &[u8] = b"explog";
+/// How long a stream of the same caller and files folds into the newest row of the egress log.
 pub const EGRESS_FOLD_MS: u64 = 60_000;
-/// Rows of an app's egress log; a row past it drops the oldest.
+/// Rows of an app's egress log and of its export log; a row past it drops the oldest.
 pub const MAX_EGRESS_LOG: usize = 1_000;
 /// Bytes of who took the bytes out, as a row names it (`account:<id>`, `key:<id>`, `public`).
 pub const MAX_EGRESS_BY_BYTES: usize = 160;
@@ -87,6 +91,11 @@ pub struct EgressState {
     pub switch: Option<EgressSwitch>,
     pub rows: Vec<EgressRow>,
     pub totals: EgressTotals,
+    /// The export log: exports by the owner and the organization's members.
+    #[serde(default)]
+    pub export_rows: Vec<EgressRow>,
+    #[serde(default)]
+    pub export_totals: EgressTotals,
 }
 
 impl EgressState {
@@ -304,9 +313,10 @@ pub struct BlobTable {
     pub visible_changes: u64,
     /// The owner's switch of the app's bytes egress; none until first set (off).
     pub egress: Option<EgressSwitch>,
-    /// The app's egress log, oldest first, at most [`MAX_EGRESS_LOG`] rows.
-    pub egress_log: VecDeque<EgressRow>,
-    pub egress_totals: EgressTotals,
+    /// The app's egress log: streams to callers outside the organization.
+    pub egress_log: StreamLog,
+    /// The app's export log: exports by the owner and the organization's members.
+    pub export_log: StreamLog,
 }
 
 impl BlobTable {
@@ -330,35 +340,14 @@ impl BlobTable {
         self.egress = Some(switch);
     }
 
-    /// Log a stream (its `seq` is set here): into the newest row when that is the same caller and
-    /// files (`EgressRow::folds`), else as a new row, dropping the oldest past [`MAX_EGRESS_LOG`].
-    pub fn log_egress(&mut self, tx: &mut StateTx<'_>, mut row: EgressRow) {
-        self.egress_totals.rows += 1;
-        self.egress_totals.bytes = self.egress_totals.bytes.saturating_add(row.bytes);
-        match crate::stored::row(&self.egress_totals) {
-            Ok(v) => tx.put_hidden(rows::CBLOB, EGRESS_TOTALS_KEY, &v),
-            Err(e) => tx.fail(e),
-        }
-        if let Some(last) = self.egress_log.back_mut().filter(|l| l.folds(&row)) {
-            last.count += row.count;
-            last.bytes = last.bytes.saturating_add(row.bytes);
-            match crate::stored::row(last) {
-                Ok(v) => tx.put_hidden(rows::CBLOB, &egress_log_key(last.seq), &v),
-                Err(e) => tx.fail(e),
-            }
-            return;
-        }
-        row.seq = self.egress_log.back().map_or(1, |r| r.seq + 1);
-        match crate::stored::row(&row) {
-            Ok(v) => tx.put_hidden(rows::CBLOB, &egress_log_key(row.seq), &v),
-            Err(e) => tx.fail(e),
-        }
-        self.egress_log.push_back(row);
-        while self.egress_log.len() > MAX_EGRESS_LOG {
-            if let Some(old) = self.egress_log.pop_front() {
-                tx.delete_hidden(rows::CBLOB, &egress_log_key(old.seq));
-            }
-        }
+    /// Append a row to the egress log (its `seq` is set here).
+    pub fn log_egress(&mut self, tx: &mut StateTx<'_>, row: EgressRow) {
+        self.egress_log.push(tx, &EGRESS_KEYS, row);
+    }
+
+    /// Append a row to the export log (its `seq` is set here).
+    pub fn log_export(&mut self, tx: &mut StateTx<'_>, row: EgressRow) {
+        self.export_log.push(tx, &EXPORT_KEYS, row);
     }
 
     /// Whether `id` is a file that goes with a pipeline run.
@@ -409,8 +398,7 @@ impl BlobTable {
         let mut records = BTreeMap::new();
         let mut floor = 0;
         let mut egress = None;
-        let mut log = BTreeMap::new();
-        let mut totals = EgressTotals::default();
+        let (mut egress_log, mut export_log) = (StreamLog::default(), StreamLog::default());
         state.scan_hidden(rows::CBLOB, |k, v| {
             if k == FLOOR_KEY {
                 floor = crate::stored::read(v)
@@ -422,15 +410,8 @@ impl BlobTable {
                         .map_err(|e| eyre::eyre!("the bytes egress switch is unreadable: {e}"))?,
                 );
             }
-            if k == EGRESS_TOTALS_KEY {
-                totals = crate::stored::read(v)
-                    .map_err(|e| eyre::eyre!("the egress totals are unreadable: {e}"))?;
-            }
-            if k.len() == EGRESS_LOG_KEY.len() + 8 && k.starts_with(EGRESS_LOG_KEY) {
-                let row = crate::stored::read::<EgressRow>(v)
-                    .map_err(|e| eyre::eyre!("an egress log row is unreadable: {e}"))?;
-                let _prev = log.insert(row.seq, row);
-            }
+            egress_log.read(&EGRESS_KEYS, k, v)?;
+            export_log.read(&EXPORT_KEYS, k, v)?;
             if let Ok(id) = <[u8; 32]>::try_from(k) {
                 let r = crate::stored::read::<BlobRecord>(v)
                     .map_err(|e| eyre::eyre!("a blob record is unreadable: {e}"))?;
@@ -453,8 +434,8 @@ impl BlobTable {
         self.records = Arc::new(records);
         self.floor = floor;
         self.egress = egress;
-        self.egress_log = log.into_values().collect();
-        self.egress_totals = totals;
+        self.egress_log = egress_log.settled();
+        self.export_log = export_log.settled();
         Ok(())
     }
 
@@ -775,9 +756,88 @@ impl BlobTable {
     }
 }
 
-/// The key of egress log row `seq` in `rows::CBLOB`.
-fn egress_log_key(seq: u64) -> Vec<u8> {
-    let mut key = EGRESS_LOG_KEY.to_vec();
+/// The keys of a log in `rows::CBLOB`: its rows' prefix and its totals, and whether a stream
+/// folds into the newest row when it is the same caller and files (`EgressRow::folds`).
+struct LogKeys {
+    rows: &'static [u8],
+    totals: &'static [u8],
+    folds: bool,
+}
+
+const EGRESS_KEYS: LogKeys = LogKeys {
+    rows: EGRESS_LOG_KEY,
+    totals: EGRESS_TOTALS_KEY,
+    folds: true,
+};
+const EXPORT_KEYS: LogKeys = LogKeys {
+    rows: EXPORT_LOG_KEY,
+    totals: EXPORT_TOTALS_KEY,
+    folds: false,
+};
+
+/// A capped log of streams, oldest first, with the totals trimming does not lower.
+#[derive(Clone, Debug, Default)]
+pub struct StreamLog {
+    pub rows: VecDeque<EgressRow>,
+    pub totals: EgressTotals,
+}
+
+impl StreamLog {
+    /// Appends `row` (its `seq` is set here), dropping the oldest past [`MAX_EGRESS_LOG`]; into
+    /// the newest row instead when the log folds and `row` is the same caller and files.
+    fn push(&mut self, tx: &mut StateTx<'_>, keys: &LogKeys, mut row: EgressRow) {
+        self.totals.rows += 1;
+        self.totals.bytes = self.totals.bytes.saturating_add(row.bytes);
+        match crate::stored::row(&self.totals) {
+            Ok(v) => tx.put_hidden(rows::CBLOB, keys.totals, &v),
+            Err(e) => tx.fail(e),
+        }
+        if let Some(last) = (self.rows.back_mut()).filter(|l| keys.folds && l.folds(&row)) {
+            last.count += row.count;
+            last.bytes = last.bytes.saturating_add(row.bytes);
+            match crate::stored::row(last) {
+                Ok(v) => tx.put_hidden(rows::CBLOB, &log_key(keys.rows, last.seq), &v),
+                Err(e) => tx.fail(e),
+            }
+            return;
+        }
+        row.seq = self.rows.back().map_or(1, |r| r.seq + 1);
+        match crate::stored::row(&row) {
+            Ok(v) => tx.put_hidden(rows::CBLOB, &log_key(keys.rows, row.seq), &v),
+            Err(e) => tx.fail(e),
+        }
+        self.rows.push_back(row);
+        while self.rows.len() > MAX_EGRESS_LOG {
+            if let Some(old) = self.rows.pop_front() {
+                tx.delete_hidden(rows::CBLOB, &log_key(keys.rows, old.seq));
+            }
+        }
+    }
+
+    /// Takes the row or the totals stored at `k`, if it is one of this log's.
+    fn read(&mut self, keys: &LogKeys, k: &[u8], v: &[u8]) -> eyre::Result<()> {
+        if k == keys.totals {
+            self.totals = crate::stored::read(v)
+                .map_err(|e| eyre::eyre!("the log's totals are unreadable: {e}"))?;
+        }
+        if k.len() == keys.rows.len() + 8 && k.starts_with(keys.rows) {
+            let row = crate::stored::read::<EgressRow>(v)
+                .map_err(|e| eyre::eyre!("a log row is unreadable: {e}"))?;
+            self.rows.push_back(row);
+        }
+        Ok(())
+    }
+
+    /// The log with its rows in order, once every stored row was read.
+    fn settled(mut self) -> Self {
+        self.rows.make_contiguous().sort_by_key(|r| r.seq);
+        self
+    }
+}
+
+/// The key of log row `seq` under `prefix` in `rows::CBLOB`.
+fn log_key(prefix: &[u8], seq: u64) -> Vec<u8> {
+    let mut key = prefix.to_vec();
     key.extend_from_slice(&seq.to_be_bytes());
     key
 }

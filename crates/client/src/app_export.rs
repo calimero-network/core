@@ -9,13 +9,14 @@ use calimero_sealed::file::{
 };
 use reqwest::Method;
 use ring::digest::{Context, SHA256};
+use serde_json::{json, Value};
 use tokio::fs::File;
 use tokio::io::AsyncWriteExt;
 use tokio::sync::Mutex;
 
 use super::files::{hex32, names_requested_file, write_plaintext};
-use super::{route, Client, ExportedFile, Result};
-use crate::transport::Request;
+use super::{route, Client, ExportedFile, Passkey, Result};
+use crate::transport::{confirmation, Request};
 use crate::view_stream::pump;
 
 /// Where a whole-app export puts the state's rows, under the directory it is given.
@@ -24,6 +25,12 @@ pub const STATE_FILE: &str = "state.rows";
 pub const REFS_DIR: &str = "refs";
 /// The manifest, written last: its presence says every file was checked.
 pub const MANIFEST_FILE: &str = "manifest.json";
+
+/// An export was asked to write into a directory that already holds something; it is the source
+/// of the [`crate::Error::Transport`] such a call answers.
+#[derive(Debug, thiserror::Error)]
+#[error("{} is not empty; export into an empty directory", .0.display())]
+pub struct DirNotEmpty(pub PathBuf);
 
 /// The pieces a part of `size` bytes with `segments` is sent as.
 fn pieces_of(size: u64, segments: &[String]) -> Vec<StreamPiece> {
@@ -63,6 +70,9 @@ fn check_manifest(record: &StreamRecord, manifest: &ExportManifest) -> eyre::Res
         expected.extend(pieces_of(part.size, &part.segments));
     }
     let size: u64 = parts.iter().map(|p| p.size).sum();
+    if manifest.complete != (manifest.missing.is_empty() && manifest.plain_blobs.is_empty()) {
+        eyre::bail!("the node's manifest says it is complete when it lists what it left out");
+    }
     if record.pieces != expected || record.size != size {
         eyre::bail!("the export's pieces are not the files its manifest lists");
     }
@@ -176,37 +186,54 @@ impl Client {
         Ok(ExportedFile { size, sha256 })
     }
 
-    /// Writes the whole of component app `app` under `dir`: `state.rows` (the app's state as the
-    /// node holds it at the log index the manifest names), `refs/<id>` for each file it holds, and
-    /// `manifest.json` last. The owner and the organization's members export, whatever the app's
-    /// code does. Every file is checked against the manifest's SHA-256 and segment hashes, so a
-    /// directory with a `manifest.json` is complete and authentic.
+    /// Writes the whole of component app `app` under `dir`, which must be empty: `state.rows` (the
+    /// app's state as the node holds it at the log index the manifest names), `refs/<id>` for each
+    /// file it holds, and `manifest.json` last. Only the app's owner or an admin of its
+    /// organization exports the whole app, with `passkey` answering the node's step-up. Every
+    /// file is checked against the manifest's SHA-256 and segment hashes, so a directory with a
+    /// `manifest.json` has every file the manifest lists, authentic; the manifest's `complete`
+    /// says whether it also lists nothing the app holds but the export lacks.
     ///
     /// # Errors
-    /// The node's refusal (`401`, `404`, `429 TOO_MANY_EXPORTS`, `503 BUSY`, ...), an answer that
-    /// does not check out or ends early (a file collected during the export), or a failed write.
-    pub async fn export_app(&self, app: &str, dir: &Path) -> Result<ExportManifest> {
+    /// [`DirNotEmpty`], the node's refusal (`401`, `403`, `404`, `412`, `429
+    /// TOO_MANY_EXPORTS`, `503 BUSY`, ...), an answer that does not check out or ends early (a
+    /// file collected during the export), or a failed write.
+    pub async fn export_app(
+        &self,
+        app: &str,
+        dir: &Path,
+        passkey: Option<&mut dyn Passkey>,
+    ) -> Result<ExportManifest> {
+        if std::fs::read_dir(dir).is_ok_and(|mut d| d.next().is_some()) {
+            return Err(eyre::Report::new(DirNotEmpty(dir.to_path_buf())).into());
+        }
         let path = format!("apps/{}/export", route::segment(app));
-        let resp = self
-            .transport()
-            .send(Request::new(Method::POST, path))
-            .await?;
+        let req = Request::new(Method::POST, path).json(json!({}));
         let split: Mutex<Option<(Splitter, ExportManifest)>> = Mutex::new(None);
-        pump(
-            resp,
-            async |record| {
-                let manifest = (record.manifest.clone())
-                    .ok_or_else(|| eyre::eyre!("the node answered no manifest"))?;
-                check_manifest(record, &manifest)?;
-                *split.lock().await = Some((Splitter::new(dir, &manifest).await?, manifest));
-                Ok(())
-            },
-            async |bytes| match &mut *split.lock().await {
-                Some((splitter, _)) => Ok(splitter.write(bytes).await?),
-                None => Ok(()),
-            },
-        )
-        .await?;
+        let mut on_record = async |record: &StreamRecord| {
+            let manifest = (record.manifest.clone())
+                .ok_or_else(|| eyre::eyre!("the node answered no manifest"))?;
+            check_manifest(record, &manifest)?;
+            *split.lock().await = Some((Splitter::new(dir, &manifest).await?, manifest));
+            Ok(())
+        };
+        let mut on_bytes = async |bytes: &[u8]| match &mut *split.lock().await {
+            Some((splitter, _)) => Ok(splitter.write(bytes).await?),
+            None => Ok(()),
+        };
+        let resp = self.transport().send(req.clone()).await?;
+        match (pump(resp, &mut on_record, &mut on_bytes).await, passkey) {
+            (Err(e), Some(pk)) if e.code() == Some("CONFIRM_REQUIRED") => {
+                let confirm = confirmation(e.details().unwrap_or(&Value::Null), pk)?;
+                let resp = (self.transport())
+                    .send(req.json(json!({ "confirm": confirm })))
+                    .await?;
+                let _proof = pump(resp, &mut on_record, &mut on_bytes).await?;
+            }
+            (done, _) => {
+                let _proof = done?;
+            }
+        }
         let Some((_, manifest)) = split.into_inner().filter(|(s, _)| s.done()) else {
             return Err(eyre::eyre!("the export ended before its files").into());
         };
@@ -232,4 +259,48 @@ fn check_ref(record: &StreamRecord, reference: &str) -> eyre::Result<()> {
         eyre::bail!("the node answered segments that are not the file {reference}");
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn empty_part() -> ExportRef {
+        ExportRef {
+            id: hex::encode(file_id(&[])),
+            size: 0,
+            sha256: "00".repeat(32),
+            content_type: None,
+            segments: Vec::new(),
+        }
+    }
+
+    fn manifest(missing: &[&str], complete: bool) -> (StreamRecord, ExportManifest) {
+        let manifest = ExportManifest {
+            app: "app".to_owned(),
+            index: 1,
+            at_ms: 1,
+            state: empty_part(),
+            refs: Vec::new(),
+            missing: missing.iter().map(|m| (*m).to_owned()).collect(),
+            plain_blobs: Vec::new(),
+            complete,
+        };
+        let record = StreamRecord {
+            size: 0,
+            pieces: Vec::new(),
+            manifest: Some(manifest.clone()),
+        };
+        (record, manifest)
+    }
+
+    #[test]
+    fn a_manifest_that_says_complete_while_listing_what_is_missing_is_refused() {
+        let (record, honest) = manifest(&["ab"], false);
+        check_manifest(&record, &honest).unwrap();
+        let (record, lying) = manifest(&["ab"], true);
+        assert!(check_manifest(&record, &lying).is_err());
+        let (record, wrong) = manifest(&[], false);
+        assert!(check_manifest(&record, &wrong).is_err());
+    }
 }

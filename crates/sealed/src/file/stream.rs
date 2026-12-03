@@ -43,6 +43,12 @@ pub struct ExportManifest {
     pub at_ms: u64,
     pub state: ExportRef,
     pub refs: Vec<ExportRef>,
+    /// Files (hex ids) the app holds whose segments the node could not fetch; none are in `refs`.
+    pub missing: Vec<String>,
+    /// Plain blobs (hex ids) whose records are in the state but whose bytes are not exported.
+    pub plain_blobs: Vec<String>,
+    /// Whether `missing` and `plain_blobs` are both empty.
+    pub complete: bool,
 }
 
 /// What a streamed answer opens with: its total length and the pieces it sends, in order, and
