@@ -404,6 +404,17 @@ mod tests {
     }
 
     #[test]
+    fn ranges_alternating_between_two_segments_are_charged_for_every_load() {
+        let alternating: Vec<_> = (0..1024).map(|k| piece(k % 2, 1)).collect();
+        let e = loads_bounded(&alternating, 1024).unwrap_err();
+        assert_eq!((e.status, e.code.as_str()), (422, "STREAM_TOO_SPARSE"));
+        let few: Vec<_> = (0..4).map(|k| piece(k % 2, 1)).collect();
+        loads_bounded(&few, 4).expect("a few reloads are within the slack");
+        let runs: Vec<_> = (0..1024).map(|k| piece(k / 512, 1)).collect();
+        loads_bounded(&runs, 1024).expect("two runs load two segments");
+    }
+
+    #[test]
     fn a_segment_of_a_scoped_file_is_cut_when_its_scope_is_gone_and_others_are_not() {
         let seal: FileSeal = serde_json::from_value(serde_json::json!({
             "sha256": "", "segments": ["aa"], "scope": "run"

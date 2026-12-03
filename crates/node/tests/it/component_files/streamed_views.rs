@@ -11,6 +11,7 @@ use super::bytes_bodies::{code, shared_app, BODY_MAX};
 
 const MAX_STREAMS_PER_ACCOUNT: usize = 4; // the node's share of streams for one account
 const TWO_SEGMENTS: usize = BODY_MAX + MIB; // a segment is 16 MiB: the second is a short one
+const SMALL_FILE: usize = 100_000; // bytes of a file whose one segment is that long
 
 /// What a stream of `parts` of the view `streamParts` delivered to a client, and what reached
 /// its writer on the way.
@@ -655,4 +656,25 @@ async fn a_node_that_hosts_no_replica_serves_a_stream_as_a_replica_does() {
     let (got, out) = streamed(&client, &f.app, json!([ranged(&id, 5, 4000)]), None).await;
     got.unwrap();
     assert_eq!(out, stream(5000, 83)[5..4000]);
+}
+
+/// `parts` of two files, `n` of them one byte each, alternating between the files.
+fn alternating(a: &str, b: &str, n: u64) -> Value {
+    json!((0..n)
+        .map(|k| ranged(if k % 2 == 0 { a } else { b }, k, k + 1))
+        .collect::<Vec<_>>())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn ranges_alternating_between_two_files_are_refused_as_too_sparse_before_any_byte() {
+    let f = start().await;
+    let (a, _) = f.kept_body(SMALL_FILE, 91).await;
+    let (b, index) = f.kept_body(SMALL_FILE, 92).await;
+    f.node_applied(1, index).await;
+    let (got, out) = streamed(&f.clients[1], &f.app, alternating(&a, &b, 1024), None).await;
+    is_error(&got.unwrap_err(), 422, "STREAM_TOO_SPARSE");
+    assert!(out.is_empty());
+    let (got, out) = streamed(&f.clients[1], &f.app, alternating(&a, &b, 40), None).await;
+    assert_eq!(got.unwrap().size, 40, "a few reloads are served");
+    assert_eq!(out.len(), 40);
 }
