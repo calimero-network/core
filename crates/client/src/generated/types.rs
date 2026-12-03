@@ -2552,6 +2552,7 @@ pub struct BytesEgressSwitch {
     pub by: String,
     #[serde(rename = "atMs")]
     pub at_ms: u64,
+    pub epoch: u64,
     /// The fields this client does not name, as the node sent them.
     #[serde(flatten)]
     pub extra: Map<String, Value>,
@@ -2582,10 +2583,20 @@ pub struct BytesEgressLogRowsItem {
     pub extra: Map<String, Value>,
 }
 
-/// `GET /apps/{app}/egress/bytes/log`: the last 1,000 streams to callers outside the owner and the organization's members, oldest first: `refs` (the first 16 distinct files, hex), `refCount`, `by` (`account:<id>`, `key:<id>`, `visitor:<key>` or `public`), `bytes` and `atMs`.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct BytesEgressLogTotals {
+    pub rows: u64,
+    pub bytes: u64,
+    /// The fields this client does not name, as the node sent them.
+    #[serde(flatten)]
+    pub extra: Map<String, Value>,
+}
+
+/// `GET /apps/{app}/egress/bytes/log`: the last 1,000 streams to callers outside the owner and the organization's members, oldest first: `refs` (the first 16 distinct files, hex), `refCount`, `by` (`account:<id>`, `key:<id>`, `visitor:<key>` or `public`), `bytes` and `atMs`; `totals` count every stream ever logged, which the trimming of `rows` does not lower.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct BytesEgressLog {
     pub rows: Vec<BytesEgressLogRowsItem>,
+    pub totals: BytesEgressLogTotals,
     /// The fields this client does not name, as the node sent them.
     #[serde(flatten)]
     pub extra: Map<String, Value>,
@@ -6172,7 +6183,7 @@ pub struct AppLineage {
     pub extra: Map<String, Value>,
 }
 
-/// An app instance as the directory records it. `executor` is absent for an SDK 0.12 app (wasmer), which this node lists but does not run; `release` is the package release it runs, absent for a record from before or a raw upload; `restore` is a restore from a backup under way; `restorePoint` the restore point of its last upgrade, which an owner or admin may undo for a week (`POST /apps/{app}/undo`); `egressOff`: the instance's own egress switch is off (`POST /apps/{app}/egress`), absent while on; `lineage`: the package and signer a release declaring `lineage: pinned` pinned it to, and `floor`, the newest version it has been judged at, absent while unpinned: it moves only to releases of that package, never one older than `floor`.
+/// An app instance as the directory records it. `executor` is absent for an SDK 0.12 app (wasmer), which this node lists but does not run; `release` is the package release it runs, absent for a record from before or a raw upload; `restore` is a restore from a backup under way; `restorePoint` the restore point of its last upgrade, which an owner or admin may undo for a week (`POST /apps/{app}/undo`); `egressEpoch` counts what ends the owner's bytes egress switch (a move, a release that does not declare it, an undo, a restore), absent at zero; `egressOff`: the instance's own egress switch is off (`POST /apps/{app}/egress`), absent while on; `lineage`: the package and signer a release declaring `lineage: pinned` pinned it to, and `floor`, the newest version it has been judged at, absent while unpinned: it moves only to releases of that package, never one older than `floor`.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct App {
     #[serde(rename = "appId")]
@@ -6219,6 +6230,9 @@ pub struct App {
     #[serde(rename = "restorePoint")]
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub restore_point: Option<RestorePoint>,
+    #[serde(rename = "egressEpoch")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub egress_epoch: Option<u64>,
     #[serde(rename = "egressOff")]
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub egress_off: Option<bool>,

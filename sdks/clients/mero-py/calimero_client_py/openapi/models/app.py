@@ -37,10 +37,11 @@ class App:
     """An app instance as the directory records it. `executor` is absent for an SDK 0.12 app (wasmer), which this node
     lists but does not run; `release` is the package release it runs, absent for a record from before or a raw upload;
     `restore` is a restore from a backup under way; `restorePoint` the restore point of its last upgrade, which an owner
-    or admin may undo for a week (`POST /apps/{app}/undo`); `egressOff`: the instance's own egress switch is off (`POST
-    /apps/{app}/egress`), absent while on; `lineage`: the package and signer a release declaring `lineage: pinned`
-    pinned it to, and `floor`, the newest version it has been judged at, absent while unpinned: it moves only to
-    releases of that package, never one older than `floor`.
+    or admin may undo for a week (`POST /apps/{app}/undo`); `egressEpoch` counts what ends the owner's bytes egress
+    switch (a move, a release that does not declare it, an undo, a restore), absent at zero; `egressOff`: the instance's
+    own egress switch is off (`POST /apps/{app}/egress`), absent while on; `lineage`: the package and signer a release
+    declaring `lineage: pinned` pinned it to, and `floor`, the newest version it has been judged at, absent while
+    unpinned: it moves only to releases of that package, never one older than `floor`.
 
         Attributes:
             app_id (str):
@@ -77,6 +78,7 @@ class App:
                 it) and by whom (`policy:auto-update` for an update that applied on its own), the run it was part of (a unit's
                 members undo with their instance), the app group's snapshot (`file`: the node that holds it, absent where the
                 upgrade ran nothing on the group) and `undoneAt` while an undo's restore is under way.
+            egress_epoch (Union[Unset, int]):
             egress_off (Union[Unset, bool]):
             lineage (Union[Unset, AppLineage]):
     """
@@ -113,6 +115,7 @@ class App:
     links: Union[Unset, "AppLinks"] = UNSET
     attached: Union[Unset, "AppAttached"] = UNSET
     restore_point: Union[Unset, "RestorePoint"] = UNSET
+    egress_epoch: Union[Unset, int] = UNSET
     egress_off: Union[Unset, bool] = UNSET
     lineage: Union[Unset, "AppLineage"] = UNSET
     additional_properties: dict[str, Any] = _attrs_field(init=False, factory=dict)
@@ -211,6 +214,8 @@ class App:
         if not isinstance(self.restore_point, Unset):
             restore_point = self.restore_point.to_dict()
 
+        egress_epoch = self.egress_epoch
+
         egress_off = self.egress_off
 
         lineage: Union[Unset, dict[str, Any]] = UNSET
@@ -257,6 +262,8 @@ class App:
             field_dict["attached"] = attached
         if restore_point is not UNSET:
             field_dict["restorePoint"] = restore_point
+        if egress_epoch is not UNSET:
+            field_dict["egressEpoch"] = egress_epoch
         if egress_off is not UNSET:
             field_dict["egressOff"] = egress_off
         if lineage is not UNSET:
@@ -434,6 +441,8 @@ class App:
         else:
             restore_point = RestorePoint.from_dict(_restore_point)
 
+        egress_epoch = d.pop("egressEpoch", UNSET)
+
         egress_off = d.pop("egressOff", UNSET)
 
         _lineage = d.pop("lineage", UNSET)
@@ -467,6 +476,7 @@ class App:
             links=links,
             attached=attached,
             restore_point=restore_point,
+            egress_epoch=egress_epoch,
             egress_off=egress_off,
             lineage=lineage,
         )

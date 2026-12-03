@@ -5844,9 +5844,11 @@ export interface components {
                 by: string;
                 /** Format: int64 */
                 atMs: number;
+                /** Format: int64 */
+                epoch: number;
             } | null;
         };
-        /** @description `GET /apps/{app}/egress/bytes/log`: the last 1,000 streams to callers outside the owner and the organization's members, oldest first: `refs` (the first 16 distinct files, hex), `refCount`, `by` (`account:<id>`, `key:<id>`, `visitor:<key>` or `public`), `bytes` and `atMs`. */
+        /** @description `GET /apps/{app}/egress/bytes/log`: the last 1,000 streams to callers outside the owner and the organization's members, oldest first: `refs` (the first 16 distinct files, hex), `refCount`, `by` (`account:<id>`, `key:<id>`, `visitor:<key>` or `public`), `bytes` and `atMs`; `totals` count every stream ever logged, which the trimming of `rows` does not lower. */
         BytesEgressLog: {
             rows: {
                 /** Format: int64 */
@@ -5860,6 +5862,12 @@ export interface components {
                 /** Format: int64 */
                 atMs: number;
             }[];
+            totals: {
+                /** Format: int64 */
+                rows: number;
+                /** Format: int64 */
+                bytes: number;
+            };
         };
         /** @description A change logged on the app: the index of its entry. */
         Logged: {
@@ -7338,7 +7346,7 @@ export interface components {
                 };
             };
         };
-        /** @description An app instance as the directory records it. `executor` is absent for an SDK 0.12 app (wasmer), which this node lists but does not run; `release` is the package release it runs, absent for a record from before or a raw upload; `restore` is a restore from a backup under way; `restorePoint` the restore point of its last upgrade, which an owner or admin may undo for a week (`POST /apps/{app}/undo`); `egressOff`: the instance's own egress switch is off (`POST /apps/{app}/egress`), absent while on; `lineage`: the package and signer a release declaring `lineage: pinned` pinned it to, and `floor`, the newest version it has been judged at, absent while unpinned: it moves only to releases of that package, never one older than `floor`. */
+        /** @description An app instance as the directory records it. `executor` is absent for an SDK 0.12 app (wasmer), which this node lists but does not run; `release` is the package release it runs, absent for a record from before or a raw upload; `restore` is a restore from a backup under way; `restorePoint` the restore point of its last upgrade, which an owner or admin may undo for a week (`POST /apps/{app}/undo`); `egressEpoch` counts what ends the owner's bytes egress switch (a move, a release that does not declare it, an undo, a restore), absent at zero; `egressOff`: the instance's own egress switch is off (`POST /apps/{app}/egress`), absent while on; `lineage`: the package and signer a release declaring `lineage: pinned` pinned it to, and `floor`, the newest version it has been judged at, absent while unpinned: it moves only to releases of that package, never one older than `floor`. */
         App: {
             appId: string;
             name: string;
@@ -7383,6 +7391,8 @@ export interface components {
                 [key: string]: string;
             };
             restorePoint?: components["schemas"]["RestorePoint"];
+            /** Format: int64 */
+            egressEpoch?: number;
             egressOff?: boolean;
             lineage?: {
                 package: string;
