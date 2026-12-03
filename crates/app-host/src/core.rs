@@ -78,6 +78,8 @@ pub struct HostCore {
     dir: Arc<dyn Directory>,
     /// The app a person's call came through ([`HostCore::with_via`]).
     via: Option<String>,
+    /// The budget the caller stated for the work this call starts, as the entry records it.
+    max_usage: Option<crate::groups::Units>,
 
     // --- the node's providers (each defaults to one that offers nothing) ----------
     /// The app's signing key ([`HostCore::with_mac_key`]); never handed to the guest.
@@ -187,6 +189,7 @@ impl HostCore {
             applied_index,
             dir,
             via: None,
+            max_usage: None,
             mac_key: None,
             search: Arc::new(NoSearch),
             action: None,
@@ -314,6 +317,13 @@ impl HostCore {
     #[must_use]
     pub fn with_logs(mut self, keep: bool) -> Self {
         self.keep_logs = keep;
+        self
+    }
+
+    /// The budget the caller stated (`CallRequest::max_usage`): a run group takes at most this.
+    #[must_use]
+    pub fn with_max_usage(mut self, max_usage: Option<crate::groups::Units>) -> Self {
+        self.max_usage = max_usage;
         self
     }
 

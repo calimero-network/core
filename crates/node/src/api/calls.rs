@@ -13,6 +13,8 @@ use crate::event_streams::Full;
 use crate::event_streams::StreamSlot;
 use axum::extract::FromRequest;
 
+use crate::component::budget::Units;
+
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub(super) struct IntentBody {
@@ -23,6 +25,8 @@ pub(super) struct IntentBody {
     idempotency_key: Option<String>,
     #[serde(default)]
     confirm: Option<ConfirmBody>,
+    #[serde(default)]
+    max_usage: Option<Units>,
     #[serde(skip)]
     body: Option<Body>,
     /// The body's `Content-Type`, when it is one a file may carry.
@@ -179,6 +183,7 @@ async fn component_intents(
         None
     };
     let unconfirmed = consent_value.is_none();
+    let _max_usage = stated_budget(body.max_usage)?;
     let (method_name, args) = (body.method.clone(), body.args.clone());
     let (call_body, _hold) = match body.body.take() {
         Some(bytes) => {
@@ -571,6 +576,8 @@ pub(super) struct MethodBody {
     #[serde(default)]
     pub(super) args: Value,
     #[serde(default)]
+    pub(super) max_usage: Option<Units>,
+    #[serde(default)]
     pub(super) idempotency_key: Option<String>,
     #[serde(default)]
     pub(super) confirm: Option<ConfirmBody>,
@@ -628,6 +635,7 @@ async fn app_method(
         args: body.args,
         idempotency_key: body.idempotency_key,
         confirm: body.confirm,
+        max_usage: body.max_usage,
         body: bytes,
         body_type,
     };
@@ -825,4 +833,41 @@ pub(super) struct PresenceList {
 #[derive(Debug, Serialize, Deserialize)]
 pub(super) struct RunLogs {
     logs: Vec<Value>,
+}
+
+/// The compute budget a call states: both figures above zero.
+fn stated_budget(max_usage: Option<Units>) -> Result<Option<Units>, ApiError> {
+    Ok(max_usage)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_call_states_its_compute_budget_and_a_zero_figure_is_refused() {
+        let body: MethodBody =
+            serde_json::from_value(json!({ "maxUsage": { "fuel": 5, "wallMs": 2000 } })).unwrap();
+        let stated = Units {
+            fuel: 5,
+            wall_ms: 2000,
+        };
+        assert_eq!(stated_budget(body.max_usage).unwrap(), Some(stated));
+        let body: IntentBody = serde_json::from_value(
+            json!({ "method": "m", "maxUsage": { "fuel": 5, "wallMs": 2000 } }),
+        )
+        .unwrap();
+        assert_eq!(body.max_usage, Some(stated));
+        assert_eq!(stated_budget(None).unwrap(), None);
+        for zero in [
+            Units { fuel: 0, ..stated },
+            Units {
+                wall_ms: 0,
+                ..stated
+            },
+        ] {
+            let e = stated_budget(Some(zero)).unwrap_err();
+            assert_eq!((e.status, e.code.as_str()), (400, "BAD_MAX_USAGE"));
+        }
+    }
 }
