@@ -158,8 +158,8 @@ fn commands_are_read_out_of_shell_lines() {
     one("target/debug/meroctl whoami > out.json", "meroctl whoami");
     one("meroctl ops quotas < key", "meroctl ops quotas");
     one(
-        "id=$(meroctl file upload a -i docs | jq -r .id)",
-        "meroctl file upload a -i docs",
+        "id=$(meroctl call -i a get | jq -r .id)",
+        "meroctl call -i a get",
     );
     one("run=$(meroctl whoami)", "meroctl whoami");
     one(

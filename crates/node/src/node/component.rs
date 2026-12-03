@@ -653,7 +653,7 @@ impl Node {
         }
     }
 
-    /// Fails the next segment an upload session stores here. Tests only.
+    /// Fails the next segment a body session stores here. Tests only.
     #[cfg(feature = "testing")]
     pub fn fail_next_segment_store(&self) {
         self.probes
@@ -661,7 +661,7 @@ impl Node {
             .store(true, Ordering::Relaxed);
     }
 
-    /// Lets an upload session hold `n` unpushed segments (default `UPLOAD_WINDOW`). Tests only.
+    /// Lets a body session hold `n` unpushed segments (default `UPLOAD_WINDOW`). Tests only.
     #[cfg(feature = "testing")]
     pub fn set_upload_window(&self, n: usize) {
         self.probes.upload_window.store(n, Ordering::Relaxed);
@@ -736,7 +736,7 @@ impl Node {
             .store(true, Ordering::Relaxed);
     }
 
-    /// Holds the next push of files or of a plain blob on this node once their bytes are stored, until the second
+    /// Holds the next push of files on this node once their bytes are stored, until the second
     /// notify is notified; the first is notified on arrival. Tests only.
     #[cfg(feature = "testing")]
     #[must_use]

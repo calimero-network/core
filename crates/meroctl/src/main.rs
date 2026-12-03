@@ -914,7 +914,6 @@ mod tests {
             "meroctl context create --name kv --path a.wasm",
             "meroctl call --context kv get",
             "meroctl call -c kv get",
-            "meroctl blob list -c kv",
             "meroctl namespace create acme",
             "meroctl ns list",
             "meroctl org groups o",

@@ -187,7 +187,7 @@ pub(crate) struct Probes {
     pub pending_low: Arc<std::sync::atomic::AtomicUsize>,
     /// The fewest bytes the push budget had left.
     pub push_low: std::sync::atomic::AtomicUsize,
-    /// How many unpushed segments an upload session may hold.
+    /// How many unpushed segments a body session may hold.
     pub upload_window: std::sync::atomic::AtomicUsize,
     /// How long an upload's `complete` waits for its segments to reach a majority.
     pub upload_complete_wait: std::sync::Mutex<Duration>,
@@ -197,7 +197,7 @@ pub(crate) struct Probes {
     pub upload_op_wait: std::sync::Mutex<Duration>,
     /// How long creating an app waits for its `init` to commit.
     pub app_start_wait: std::sync::Mutex<Duration>,
-    /// Fails the next segment an upload session stores.
+    /// Fails the next segment a body session stores.
     pub segment_store_fault: std::sync::atomic::AtomicBool,
     /// Fails the next barrier a failed mark commit asks for, leaving its outcome unknown.
     pub barrier_fault: std::sync::atomic::AtomicBool,
@@ -847,7 +847,7 @@ impl Node {
             .is_none_or(|g| g.read_local(|m, _| m.scope_lost(seal)))
     }
 
-    /// Whether an upload session or a pending entry holds `hash` out of the sweep.
+    /// Whether a body session or a pending entry holds `hash` out of the sweep.
     fn segment_pinned(&self, hash: &str) -> bool {
         (self.pinned_segments.lock())
             .unwrap_or_else(std::sync::PoisonError::into_inner)
