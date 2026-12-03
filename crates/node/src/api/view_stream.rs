@@ -132,6 +132,26 @@ fn charge_loads(node: &Node, app: &str, excess: u64) -> Result<(), ApiError> {
     Ok(())
 }
 
+/// Whether a test made every file of the node's streams run-scoped.
+fn scope_forced(node: &Node) -> bool {
+    #[cfg(feature = "testing")]
+    return crate::testing::view_stream_scope_forced(&node.config.data_dir);
+    #[cfg(not(feature = "testing"))]
+    return {
+        let _ = node;
+        false
+    };
+}
+
+/// Whether `seal`'s run scope is gone for `app` on this node.
+fn scope_gone(node: &Node, app: &str, seal: &FileSeal) -> bool {
+    #[cfg(feature = "testing")]
+    if let Some(lost) = crate::testing::view_stream_scope_check(&node.config.data_dir) {
+        return lost;
+    }
+    node.scope_lost(app, seal)
+}
+
 /// The segments of the run-scoped files a stream reads, with the record that names the scope.
 type Scoped = HashMap<String, Arc<FileSeal>>;
 
@@ -166,7 +186,8 @@ async fn plan(
     let size = pieces.iter().map(|p| p.len).sum();
     charge_loads(node, &app.app_id, excess_loads(&pieces, size)?)?;
     let mut scoped = Scoped::new();
-    for (_, seal) in records.values().filter(|(_, s)| s.scope.is_some()) {
+    let forced = scope_forced(node);
+    for (_, seal) in (records.values()).filter(|(_, s)| forced || s.scope.is_some()) {
         let shared = Arc::new(seal.clone());
         scoped.extend(
             seal.segments
@@ -249,7 +270,7 @@ async fn segment(s: &mut Sending, piece: &StreamPiece) -> Result<Bytes, &'static
         }
     }
     if scope_cut(&s.scoped, &piece.segment, |seal| {
-        s.node.scope_lost(&s.app, seal)
+        scope_gone(&s.node, &s.app, seal)
     }) {
         return Err("the run scope of a file of the stream is gone");
     }

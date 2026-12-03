@@ -783,3 +783,19 @@ async fn callers_without_an_account_share_two_streams_per_app_whatever_their_key
     assert_eq!(out.len(), BODY_MAX, "an account still gets a stream");
     drop(held);
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_stream_of_a_scoped_file_is_cut_at_the_piece_after_its_scope_is_lost() {
+    let f = start().await;
+    let (a, _) = f.kept_body(5000, 98).await;
+    let (b, index) = f.kept_body(5000, 99).await;
+    f.node_applied(1, index).await;
+    let same_segment = json!([ranged(&a, 0, 1), ranged(&a, 1, 2), ranged(&a, 2, 3)]);
+    let two_files = json!([whole(&a), whole(&b)]);
+    for (parts, most) in [(same_segment, 1), (two_files, 5000)] {
+        calimero_node::testing::view_stream_scope_lost_after(&f.node(1).config.data_dir, 1);
+        let (got, out) = streamed(&f.clients[1], &f.app, parts.clone(), None).await;
+        got.unwrap_err();
+        assert!(out.len() <= most, "{parts}: {} bytes", out.len());
+    }
+}
