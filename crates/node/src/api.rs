@@ -13,6 +13,7 @@ use std::collections::HashMap;
 use std::collections::{BTreeMap, BTreeSet};
 use std::convert::Infallible;
 use std::ops::Bound;
+use std::sync::atomic::Ordering;
 use std::sync::Arc;
 use std::sync::Mutex;
 use std::time::Duration;
@@ -2683,7 +2684,7 @@ fn metrics_response(node: &Node, disk: (u64, u64)) -> Response {
     gauge(
         "calimero_segments_missing",
         "File segments the apps hosted here list that this node did not hold at its last repair pass.",
-        node.segments_missing.load(std::sync::atomic::Ordering::Relaxed),
+        node.segments_missing.load(Ordering::Relaxed),
     );
     gauge(
         "calimero_event_streams",

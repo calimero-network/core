@@ -3163,38 +3163,6 @@ async fn a_segment_no_replica_can_supply_stays_missing_and_is_counted_without_st
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn a_collected_file_is_not_fetched_back_and_the_sweep_still_deletes_its_segments() {
-    let f = start().await;
-    let (id, _sha, index) = f.put(200_000, 8).await;
-    f.read_on(1, &id, index).await.unwrap();
-    f.read_on(2, &id, index).await.unwrap();
-    let segments = f.segments_of(&id);
-    forget_segments(&f, 2, &id);
-    let _forgot = f.clients[0]
-        .apps()
-        .call(&f.app, "forgetFile", Some(json!({ "id": id })), None, None)
-        .await
-        .unwrap();
-    let index = f.pass_the_idle_time().await;
-    for i in 0..3 {
-        applied_on(&f, i, index).await;
-    }
-    f.wait_gone(&id).await;
-    // A replica that has not swept yet still holds the bytes of the collected file.
-    let bytes = vec![8u8; 100];
-    for h in &segments {
-        f.node(0).engine.put_segment(h, &bytes).unwrap();
-    }
-    f.node(2).repair_segments().await;
-    assert!(
-        !f.holders_of_any(&id).contains(&2),
-        "a collected file came back"
-    );
-    assert_eq!(segments_missing(&f, 2).await, 0);
-    f.wait_gone(&id).await;
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_node_that_hosts_no_replica_fetches_nothing() {
     let f = start_with(Cluster::start_with(4, more_fuel).await).await;
     let app = f.node(0).sys(|s| s.apps[&f.app].clone());

@@ -372,7 +372,7 @@ pub async fn run(config: Config) -> eyre::Result<Running> {
                 warn!(error = %e, "segment sweep failed");
             }
             let Some(node) = weak.upgrade() else { return };
-            node.repair_segments().await;
+            node.repair_segments_until(&stop).await;
         }
     }));
 

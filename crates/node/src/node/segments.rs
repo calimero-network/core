@@ -1,13 +1,14 @@
 //! Sweeping the segments of sealed files that no app references.
 
 use std::collections::{HashMap, HashSet};
+use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use tokio_util::sync::CancellationToken;
 use tracing::{info, warn};
 
-use super::Node;
+use super::{off_workers, Node, SHARED_HTTP_TIMEOUT};
 
 /// How long a segment no app references stays before it is deleted: an upload's or a push's
 /// segments reach a node before the entry that lists them.
@@ -23,16 +24,24 @@ fn missing(listed: Vec<String>, stored: &HashSet<String>) -> HashSet<String> {
     listed.into_iter().filter(|h| !stored.contains(h)).collect()
 }
 
-/// Adds `hashes` to `wanted`, with `peers` to ask for them.
+/// Adds `hashes` to `wanted`, with each of `peers` not yet there to ask for them.
 fn want(wanted: &mut HashMap<String, Vec<String>>, hashes: HashSet<String>, peers: &[String]) {
     for hash in hashes {
-        let _first = wanted.entry(hash).or_insert_with(|| peers.to_vec());
+        let asked = wanted.entry(hash).or_default();
+        for peer in peers {
+            if !asked.contains(peer) {
+                asked.push(peer.clone());
+            }
+        }
     }
 }
 
-/// Up to `max` of `wanted` to fetch this pass.
+/// Up to `max` of `wanted` that have a peer to ask: one with none cannot be fetched.
 fn to_fetch(wanted: HashMap<String, Vec<String>>, max: usize) -> Vec<(String, Vec<String>)> {
-    wanted.into_iter().take(max).collect()
+    (wanted.into_iter())
+        .filter(|(_, peers)| !peers.is_empty())
+        .take(max)
+        .collect()
 }
 
 /// When each segment was first seen listed by no app; in memory only.
@@ -73,12 +82,10 @@ impl Node {
         self.repair_segments_up_to(REPAIR_PER_PASS).await;
     }
 
-    /// Fetches, one at a time, up to `max` of the segments the files of the apps hosted here list
-    /// and this node does not store, each from the other replicas of an app that lists it, and
-    /// records how many are still missing. A segment is tried once a pass, so one nobody holds
-    /// costs one round of requests.
+    /// Fetches, one at a time, up to `max` of the segments the apps hosted here list and this node
+    /// lacks, from the other replicas of the apps that list them; records how many are missing.
     pub async fn repair_segments_up_to(&self, max: usize) {
-        let stored = match self.engine.list_segments() {
+        let stored = match off_workers(|| self.engine.list_segments()) {
             Ok(stored) => stored.into_iter().collect::<HashSet<_>>(),
             Err(e) => {
                 warn!(error = %e, "the stored segments could not be listed");
@@ -102,7 +109,16 @@ impl Node {
         }
         let (mut missed, mut repaired) = (wanted.len(), 0);
         for (hash, peers) in to_fetch(wanted, max) {
-            if self.segment_from(&hash, &peers).await.is_ok() {
+            // On disk since the listing (an upload's part): not this pass's to fetch or delete.
+            if self.local_segment(&hash).is_some() {
+                missed -= 1;
+                continue;
+            }
+            let fetch = self.segment_from(&hash, &peers);
+            if matches!(
+                tokio::time::timeout(SHARED_HTTP_TIMEOUT, fetch).await,
+                Ok(Ok(_))
+            ) {
                 repaired += 1;
                 missed -= 1;
                 // The file may have been collected meanwhile: keep nothing no app lists.
@@ -110,15 +126,18 @@ impl Node {
             }
         }
         self.segments_missing
-            .store(missed as u64, std::sync::atomic::Ordering::Relaxed);
+            .store(missed as u64, Ordering::Relaxed);
         if repaired > 0 || missed > 0 {
             info!(repaired, missed, "segment repair pass");
         }
     }
 
     /// [`Self::repair_segments`], ended when `stop` is cancelled.
-    pub async fn repair_segments_until(&self, _stop: &CancellationToken) {
-        self.repair_segments().await;
+    pub async fn repair_segments_until(&self, stop: &CancellationToken) {
+        tokio::select! {
+            () = stop.cancelled() => {}
+            () = self.repair_segments() => {}
+        }
     }
 
     /// Holds `hashes` out of the sweep until the returned pin drops.
