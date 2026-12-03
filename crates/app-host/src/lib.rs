@@ -15,6 +15,7 @@ mod engine;
 mod entry;
 mod files;
 mod fuel;
+mod groups;
 mod overlay;
 mod read_set;
 mod runs;
@@ -78,6 +79,10 @@ pub use fuel::{
     SearchBudget, FUEL_HOST_CALL, FUEL_PER_BYTE, FUEL_PER_RANGE_ENTRY, FUEL_PER_SEARCH_BYTE,
     FUEL_PER_SEARCH_HIT, FUEL_PER_SEARCH_MATCH, FUEL_SEARCH_QUERY, FUEL_STATE_ACCESS,
     MAX_SEARCHES_PER_RUN, SEARCH_TOO_MANY,
+};
+pub use groups::{
+    GroupChange, GroupPolicy, Units, BAD_MAX_USAGE, GROUP_RECORDS_UNREADABLE, MAX_OPEN_GROUPS,
+    MAX_USAGE_REQUIRED, NOT_IN_RESULT_METHOD, TOO_MANY_GROUPS,
 };
 pub use read_set::{
     ReadSet, SystemRead, MAX_READ_SET_BYTES, MAX_READ_SET_KEYS, MAX_READ_SET_RANGES,
