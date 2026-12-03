@@ -240,7 +240,9 @@ final class SealedTransportTests: XCTestCase {
 
     func testRefusesAHandshakeReplyTooLongToBeOne() async throws {
         MockURLProtocol.setHandler { _ in
-            .init(status: 200, headers: ["Content-Type": SealedTransport.contentType], body: Data(count: 4096))
+            .init(
+                status: 200, headers: ["Content-Type": SealedTransport.contentType],
+                body: Data(count: SealedTransport.maxHandshakeReply + 1))
         }
         let sealed = try SealedTransport(baseURL: base, key: .key(transportKey), session: MockURLProtocol.makeSession())
         let call = request("/admin-api/health")
