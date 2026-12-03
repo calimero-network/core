@@ -746,7 +746,7 @@ async fn repeated_sparse_answers_hit_the_apps_load_budget_and_dense_downloads_do
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn callers_without_an_account_share_two_streams_per_app_whatever_their_keys() {
-    let f = start().await;
+    let f = start_reading().await;
     let (id, index) = f.kept_body(BODY_MAX, 97).await;
     f.node_applied(1, index).await;
     let made = f.clients[0]
