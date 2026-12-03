@@ -1141,8 +1141,8 @@ impl Files for Closed {
     fn create(&self) -> Result<Box<dyn FileWrite>, FileError> {
         self.0.create()
     }
-    fn bytes_readable(&self) -> bool {
-        false
+    fn bytes_readable(&self) -> Result<bool, FileError> {
+        Ok(false)
     }
 }
 

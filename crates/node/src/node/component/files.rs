@@ -391,8 +391,8 @@ pub(super) struct NodeFiles {
     /// The call's byte body as a record not yet in the app's state, which `bytes.body` answers.
     body: Option<([u8; 32], BlobRecord)>,
     /// Whether the app's release declares bytes egress and its owner has it on: only then does
-    /// `bytes.open` hand content to a call, view or timer.
-    bytes_readable: bool,
+    /// `bytes.open` hand content to a call, view or timer; none when that cannot be told.
+    bytes_readable: Option<bool>,
 }
 
 fn pending_of(node: &Node) -> PendingBytes {
@@ -422,11 +422,11 @@ impl NodeFiles {
             ),
             bundle: None,
             body: None,
-            bytes_readable: false,
+            bytes_readable: Some(false),
         }
     }
 
-    pub(super) fn reading(mut self, readable: bool) -> Self {
+    pub(super) fn reading(mut self, readable: Option<bool>) -> Self {
         self.bytes_readable = readable;
         self
     }
@@ -560,8 +560,8 @@ impl Files for NodeFiles {
         })
     }
 
-    fn bytes_readable(&self) -> bool {
-        self.bytes_readable
+    fn bytes_readable(&self) -> Result<bool, FileError> {
+        self.bytes_readable.ok_or(FileError::Unavailable)
     }
 
     fn declares_public(&self) -> bool {
@@ -1783,7 +1783,7 @@ mod tests {
             waits: false,
             bundle: None,
             body: None,
-            bytes_readable: false,
+            bytes_readable: Some(false),
         };
         (files, mark.id)
     }

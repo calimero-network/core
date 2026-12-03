@@ -194,9 +194,10 @@ pub trait Files: Send + Sync {
     fn uploader(&self, _id: &str) -> Option<String> {
         None
     }
-    /// Whether a call, view or timer may read file content through `bytes.open`.
-    fn bytes_readable(&self) -> bool {
-        true
+    /// Whether a call, view or timer may read file content through `bytes.open`; `Unavailable`
+    /// when that cannot be told now (a logged run is then aborted and retried).
+    fn bytes_readable(&self) -> Result<bool, FileError> {
+        Ok(true)
     }
     /// The ref of the byte body the call being run carried; none for any other run.
     fn body(&self) -> Option<String> {

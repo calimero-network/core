@@ -4,7 +4,7 @@
 use std::collections::{HashMap, VecDeque};
 use std::io;
 use std::sync::Arc;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use axum::body::{Body, Bytes};
 use axum::http::header;
@@ -17,6 +17,7 @@ use tokio_stream::wrappers::ReceiverStream;
 use tracing::{debug, warn};
 
 use super::files::sealed_file;
+use super::bytes_egress::EgressWatch;
 use super::{may_handle_files, parse_blob_id};
 use crate::component::blobs::FileSeal;
 use crate::error::ApiError;
@@ -37,7 +38,6 @@ const LOAD_SLACK: u64 = 64 << 20; // what an answer may load beyond the bytes it
 const RECORD_READS: usize = 16; // file records asked of the leader at once
 const LOAD_BUDGET_MIB: u64 = 4096; // MiB an app's streams may load a minute beyond what they send
 const MIB: u64 = 1 << 20; // the unit loads are charged in
-const EGRESS_RECHECK: Duration = Duration::from_millis(250); // how often a non-member's stream asks if egress is still on
 
 /// What a test set in `testing::$hook` for `$node`, else `$default`.
 macro_rules! tuned {
@@ -233,8 +233,8 @@ struct Sending {
     hasher: Context,
     done: bool,
     last: Option<(String, Bytes)>,
-    /// A stream to a non-member: the app, and when the owner's switch was last read.
-    egress: Option<(AppRecord, Instant)>,
+    /// A stream to a non-member: its check that egress is still on.
+    egress: Option<EgressWatch>,
     _slot: StreamSlot,
 }
 
@@ -265,13 +265,10 @@ async fn next(mut s: Sending) -> Option<(Result<Bytes, io::Error>, Sending)> {
             }
         }
     }
-    if let Some((app, checked)) = s.egress.as_mut() {
-        if checked.elapsed() >= EGRESS_RECHECK {
-            *checked = Instant::now();
-            if !s.node.egress_open_now(app).await {
-                s.done = true;
-                return Some((Err(io::Error::other("bytes egress was turned off")), s));
-            }
+    if let Some(watch) = s.egress.as_mut() {
+        if let Err(why) = watch.keep(&s.node).await {
+            s.done = true;
+            return Some((Err(io::Error::other(why)), s));
         }
     }
     let chunk = s.rest.split_to(SUB_CHUNK.min(s.rest.len()));
@@ -405,7 +402,7 @@ pub(crate) async fn serve(
         hasher: Context::new(&SHA256),
         done: false,
         last: None,
-        egress: egress.then(|| (app.clone(), Instant::now())),
+        egress: egress.then(|| EgressWatch::new(app.clone())),
         _slot: slot,
     };
     let (tx, rx) = mpsc::channel(1);

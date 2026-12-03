@@ -1543,6 +1543,7 @@ impl Drive<'_> {
         let args = finish::result_args(rec, plan);
         let (mut superseded, mut unfit) = (false, false);
         let mut persisted = Stored::default();
+        let egress_fenced = node.egress_fenced(app_id, &bundle).await;
         let proposed = self
             .g
             .propose_led_staged(|stage, leadership| {
@@ -1592,6 +1593,7 @@ impl Drive<'_> {
                                     runs: Some(runs),
                                     compute_component,
                                     egress_epoch,
+                                    egress_fenced,
                                     ..RunExtras::default()
                                 },
                             )

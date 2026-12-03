@@ -1130,10 +1130,13 @@ impl Node {
         let this = self.this.lock().map(|w| w.clone()).unwrap_or_default();
         let directory = Arc::new(SysDirectory::new(this, app_id.to_owned()));
         let held = Arc::clone(&blobs);
+        // Open on a system state not known to be caught up is not told: a read then fails
+        // `Unavailable` (a logged run is retried) instead of resting on a stale "on".
+        let open = self.egress_open(app_id, &prepared.hash, extras.egress_epoch);
         let files = NodeFiles::new(self, app_id, Arc::clone(&blobs), invocation.kind)
             .running(&prepared.hash)
             .with_body(extras.body.clone())
-            .reading(self.egress_open(app_id, &prepared.hash, extras.egress_epoch));
+            .reading((!open || extras.egress_fenced).then_some(open));
         let pending = files.pending();
         let files = Arc::new(files);
         let blobs = Arc::new(RunBlobs {
@@ -1740,6 +1743,7 @@ impl Node {
         // What each run that timed out used, a rebuild's included: a rebuild burns fuel again
         // and does not give back what the run before it burned.
         let mut timed_out = Vec::new();
+        let egress_fenced = self.egress_fenced(app_id, &prepared.hash).await;
         let proposed = g
             .propose_led_staged(|stage, leadership| {
                 let (m, applied) = match stage {
@@ -1789,6 +1793,7 @@ impl Node {
                                 via: None,
                                 secrets,
                                 egress_epoch,
+                                egress_fenced,
                                 searches: None,
                                 xcall_budget: None,
                                 read_set: false,
@@ -1986,6 +1991,7 @@ impl Node {
         // Built before the calls ahead of it commit, once every replica refuses such a call on
         // a state it did not run on (`CallEntry::base_digest`).
         let pipelined = self.pipelines_calls();
+        let egress_fenced = self.egress_fenced(&req.app_id, &bundle).await;
         let mut build = |stage: Stage<'_, AppMachine, LoggedRun>, basis: Basis| {
             let leadership = basis.leadership;
             let (m, applied) = match stage {
@@ -2075,6 +2081,7 @@ impl Node {
                                 via: req.via.clone(),
                                 secrets,
                                 egress_epoch,
+                                egress_fenced,
                                 searches: None,
                                 xcall_budget: req
                                     .xcall
@@ -2839,11 +2846,19 @@ impl Node {
             .ok()
             .and_then(|w| w.upgrade())
             .ok_or_else(|| ApiError::unavailable("the node is shutting down"))?;
-        // A replica behind may still hold the switch on: the leader confirms it, and a
-        // view that cannot be confirmed runs with reads closed.
+        // A replica behind may still hold the switch on: the leader confirms it, and a view that
+        // cannot be confirmed is `503`, not answered as off; its own code, as a view retries
+        // `UNAVAILABLE` 30 times, each waiting `read_wait` for this very check.
         let egress_epoch = match egress_epoch {
-            Some(_) if !node.egress_open_now(&node.app(&req.app_id).await?).await => None,
-            on => on,
+            Some(epoch) => {
+                let app = node.app(&req.app_id).await?;
+                let open = node
+                    .egress_open_now(&app)
+                    .await
+                    .map_err(|e| ApiError::new(503, crate::api::EGRESS_UNCONFIRMED, &e.message))?;
+                open.then_some(epoch)
+            }
+            None => None,
         };
         let (app_id, invocation) = (
             req.app_id.clone(),
@@ -2886,6 +2901,7 @@ impl Node {
                         via,
                         secrets: crate::component::InstanceSecrets::new(),
                         egress_epoch,
+                        egress_fenced: true,
                         searches,
                         xcall_budget: None,
                         read_set: record,
@@ -4021,6 +4037,9 @@ struct RunExtras {
     /// The `egress_epoch` the owner's bytes egress switch is on under, as applied where the run
     /// reads its state; none while it is off.
     egress_epoch: Option<u64>,
+    /// Whether that and the release's declaration rest on a caught-up system state
+    /// ([`Node::egress_fenced`]).
+    egress_fenced: bool,
     /// A call's byte body (`CallRequest::body`): `bytes.body` here.
     body: Option<crate::component::CallBody>,
 }

@@ -76,6 +76,7 @@ pub use auth::{MAX_ACCOUNT_NAME_CHARS, MAX_PASSKEY_CEREMONY_BYTES};
 mod backup_keys;
 mod bytes_egress;
 mod call_body;
+pub(crate) use bytes_egress::EGRESS_UNCONFIRMED;
 mod calls;
 mod deployments;
 mod deprecation;
