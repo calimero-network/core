@@ -693,10 +693,13 @@ impl SealedWriter {
     fn store(&mut self, segment: Segment) -> Result<(), FileError> {
         let node = self.node.upgrade().ok_or(FileError::Unavailable)?;
         let hash = hex::encode(segment.hash);
-        (node.disk().put_segment(&hash, &segment.bytes)).map_err(|_| FileError::Unavailable)?;
-        (self.made.lock())
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .push(hash);
+        let mut made = (self.made.lock()).unwrap_or_else(std::sync::PoisonError::into_inner);
+        // A second put would mark the run's own segment shared, and a failed run would leave it.
+        if !made.contains(&hash) {
+            (node.disk().put_segment(&hash, &segment.bytes)).map_err(|_| FileError::Unavailable)?;
+            made.push(hash);
+        }
+        drop(made);
         self.segments.push(NewSegment {
             hash: segment.hash,
             bytes: Vec::new(),

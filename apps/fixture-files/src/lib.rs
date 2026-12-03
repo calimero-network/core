@@ -191,9 +191,10 @@ impl Files {
         Ok(self.kept.remove(&id)?.is_some())
     }
 
-    /// Writes a file, then fails: the file must not outlive the call.
+    /// Writes the same file twice, then fails: the file must not outlive the call.
     pub fn put_and_fail(&mut self, len: u64) -> app::Result<()> {
         let _put = write_file(len, 1)?;
+        let _again = write_file(len, 1)?;
         app::bail!(Error::Failed)
     }
 
