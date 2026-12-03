@@ -118,13 +118,12 @@ async fn another_app(w: &World) -> String {
 }
 
 /// A value and a stream reach a plain HTTP client with no credentials on every node, with the
-/// route's headers and a stream's stored content type; a stream is logged as `public`, a value
-/// is not; `HEAD` sends no body and is not logged, and a view reads bytes as any view does.
+/// route's headers and a stream's stored content type; a stream, or a value that opens a file, is
+/// logged as `public`, any other value is not; `HEAD` sends no body and is not logged.
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
 async fn a_public_views_value_and_stream_are_served_in_the_clear() {
     let mut w = open(true).await;
     set(&mut w, true).await;
-    let mut streams = 0;
     for node in 0..3 {
         let echo = get(
             &w,
@@ -138,7 +137,6 @@ async fn a_public_views_value_and_stream_are_served_in_the_clear() {
         guarded(&echo, "public, max-age=60");
 
         let stream = get(&w, node, "publicParts", &whole(&w)).await;
-        streams += 1;
         assert_eq!((stream.status, &stream.body), (200, &file_bytes()));
         assert_eq!(
             stream.header("content-type"),
@@ -178,7 +176,6 @@ async fn a_public_views_value_and_stream_are_served_in_the_clear() {
         .send()
         .await
         .unwrap();
-    streams += 1;
     assert_eq!(ranged.status().as_u16(), 200);
     assert_eq!(ranged.bytes().await.unwrap().to_vec(), file_bytes());
 
@@ -205,7 +202,6 @@ async fn a_public_views_value_and_stream_are_served_in_the_clear() {
             &args(&json!({ "parts": [{ "id": id }] })),
         )
         .await;
-        streams += 1;
         assert_eq!(typed.status, 200, "{kind}");
         assert_eq!(typed.header("content-type"), Some(kind));
         assert_eq!(sha256_hex(&typed.body), sha);
@@ -213,11 +209,12 @@ async fn a_public_views_value_and_stream_are_served_in_the_clear() {
     }
 
     let rows = log(&w).await;
-    assert_eq!(rows.len(), streams, "one row per stream: {rows:?}");
+    // The file's four streams and the `publicRead` that opened it fold into one row.
+    assert_eq!(rows.len(), 3, "{rows:?}");
     assert!(rows.iter().all(|r| r.by == "public"), "{rows:?}");
     assert_eq!(
-        (rows[0].refs.clone(), rows[0].bytes),
-        (vec![w.file.clone()], FILE_LEN as u64)
+        (rows[0].refs.clone(), rows[0].bytes, rows[0].count),
+        (vec![w.file.clone()], 5 * FILE_LEN as u64, 5)
     );
 
     let card = w

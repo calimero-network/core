@@ -188,6 +188,8 @@ async fn serve(
             public_view: true,
         })
         .await?;
+    node.egress_reads(&app.app_id, &Caller::Public, false, &a.opened, true)
+        .await?;
     if let Some(e) = component_failure(a.index, &a.status, &a.error, a.timeout) {
         return Err(e);
     }
