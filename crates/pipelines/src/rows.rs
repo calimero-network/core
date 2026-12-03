@@ -106,8 +106,6 @@ pub struct Meta {
     pub finished: VecDeque<String>,
     /// Runs with a wave held back for room or budget.
     pub waiting: BTreeSet<String>,
-    /// Where the next tick starts in `active`.
-    pub rr: u32,
 }
 
 /// One pipeline run; its id is its group's.
