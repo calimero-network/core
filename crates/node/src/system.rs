@@ -2880,6 +2880,13 @@ impl SystemState {
             .map(|(id, _)| id)
     }
 
+    /// Whether `release` declares `bytes.egress`; a raw upload declares nothing.
+    #[must_use]
+    pub fn declares_bytes_egress(&self, release: Option<&PackageRef>) -> bool {
+        let version = release.and_then(|r| self.packages.get(&r.package)?.versions.get(&r.version));
+        version.is_some_and(|v| v.bytes_egress)
+    }
+
     /// The release whose rules govern an app running `app.bundle`: its
     /// upgrades, its publisher and so its release approvals
     /// ([`Self::governing`]).
@@ -6134,6 +6141,7 @@ impl SystemState {
         if let Some(a) = self.apps.get_mut(app_id) {
             a.org = to_org.to_owned();
             a.access = access.clone();
+            a.egress_epoch += 1;
         }
         self.forget_app_origins(app_id);
         // Its update policy and a first approval of its update were the source's owner's

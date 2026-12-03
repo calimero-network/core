@@ -81,7 +81,7 @@ async fn start() -> Fixture {
 }
 
 async fn start_with(c: Cluster) -> Fixture {
-    let (alice, mut pk) = signed_up(&c, 0, "alice").await;
+    let (alice, pk) = signed_up(&c, 0, "alice").await;
     let bundle = alice
         .packages()
         .bundle_put(common::component("fixture-files"))
@@ -94,6 +94,36 @@ async fn start_with(c: Cluster) -> Fixture {
         .await
         .map(|a| a.app_id)
         .unwrap();
+    fixture(c, (alice, pk), app).await
+}
+
+/// A fixture whose release declares `bytes.egress` and whose owner turned it on, which is what
+/// lets its calls and views read file bytes.
+async fn start_reading() -> Fixture {
+    let c = Cluster::start_with(3, more_fuel).await;
+    let (alice, mut pk) = signed_up(&c, 0, "alice").await;
+    let key = ed25519_dalek::SigningKey::from_bytes(&common::PUBLISHER);
+    let wasm = common::component("fixture-files");
+    let package = "com.test.reading-files";
+    let mpk = common::mpk_with_bytes_egress(package, "1.0.0", &wasm, &key);
+    let _ok = alice.packages().upload(mpk, None).await.unwrap();
+    let app = alice
+        .apps()
+        .create(typed(
+            json!({ "name": "files", "package": package, "version": "1.0.0" }),
+        ))
+        .await
+        .map(|a| a.app_id)
+        .unwrap();
+    let _on = alice
+        .apps()
+        .bytes_egress_set(&app, true, Some(&mut pk))
+        .await
+        .unwrap();
+    fixture(c, (alice, pk), app).await
+}
+
+async fn fixture(c: Cluster, (alice, mut pk): (Client, SoftAuthenticator), app: String) -> Fixture {
     let mut clients = vec![alice];
     for i in 1..c.nodes.len() {
         let client = c.client(i);

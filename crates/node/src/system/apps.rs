@@ -1207,6 +1207,7 @@ fn upgrade_app(state: &mut SystemState, index: u64, cmd: SystemCmd) -> Result<Va
         .apps
         .get(&app_id)
         .and_then(|app| state.transferred_at(app));
+    let declares_egress = state.declares_bytes_egress(release.as_ref());
     if let Some(app) = state.apps.get_mut(&app_id) {
         if person_saw && handed_over.is_some() {
             app.owner_seen_at = Some(at);
@@ -1250,6 +1251,7 @@ fn upgrade_app(state: &mut SystemState, index: u64, cmd: SystemCmd) -> Result<Va
         app.bundle = bundle;
         app.compute_bundle = compute_bundle;
         app.release = release;
+        app.egress_epoch += u64::from(!declares_egress);
         // Pinned once it runs a pinning release; nothing clears it.
         app.lineage = app.lineage.take().or(pins);
     }
@@ -1627,6 +1629,7 @@ fn restore_app(
         // Inferred from the bundle again (`report::release_of_bundle`).
         app.release = None;
     }
+    app.egress_epoch += 1;
     app.bundle = bundle;
     app.compute_bundle = compute_bundle;
     app.group = group;

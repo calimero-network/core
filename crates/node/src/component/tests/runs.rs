@@ -2460,12 +2460,13 @@ fn a_log_that_cannot_be_a_new_file_is_dropped_and_the_run_still_ends() {
 fn the_egress_switch_and_log_survive_a_restart_and_the_log_stays_bounded() {
     let mut w = World::new();
     assert!(
-        !w.r.machine.bytes_egress(false).0.is_some_and(|s| s.on),
+        w.r.machine.bytes_egress(false).on_under().is_none(),
         "off by default"
     );
     let switch = ComponentCmd::BytesEgress {
         on: true,
         by: "account:alice".to_owned(),
+        epoch: 0,
         ts_ms: 30,
     };
     assert_eq!(owner_cmd(&mut w, &switch).status, Status::Ok);
@@ -2497,10 +2498,20 @@ fn the_egress_switch_and_log_survive_a_restart_and_the_log_stays_bounded() {
     assert_eq!(why(&refused), "not an egress of files");
     let before = w.r.machine.bytes_egress(true);
     calimero_log::Machine::restore(&mut w.r.machine, &[]).unwrap();
-    let (switch, log) = w.r.machine.bytes_egress(true);
-    assert_eq!((switch.clone(), log.clone()), before);
+    let blobs::EgressState {
+        switch,
+        rows: log,
+        totals,
+    } = w.r.machine.bytes_egress(true);
+    assert_eq!((switch.clone(), log.clone()), (before.switch, before.rows));
     assert!(switch.is_some_and(|s| s.on && s.by == "account:alice" && s.at_ms == 30));
     assert_eq!(log.len(), blobs::MAX_EGRESS_LOG);
+    let streams = blobs::MAX_EGRESS_LOG as u64 + 5;
+    assert_eq!(
+        (totals.rows, totals.bytes),
+        (streams, streams * (streams + 1) / 2),
+        "the totals count the rows trimming dropped"
+    );
     assert_eq!(
         (log[0].seq, log[0].bytes),
         (6, 6),
@@ -2526,7 +2537,7 @@ fn an_egress_row_keeps_the_first_refs_and_counts_them_all() {
         ts_ms: 40,
     };
     assert_eq!(owner_cmd(&mut w, &egressed).status, Status::Ok);
-    let (_, log) = w.r.machine.bytes_egress(true);
+    let log = w.r.machine.bytes_egress(true).rows;
     assert_eq!(log[0].refs, refs[..blobs::MAX_EGRESS_ROW_REFS]);
     assert_eq!(log[0].ref_count, refs.len() as u64);
 }
