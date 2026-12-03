@@ -33,9 +33,9 @@ impl HostCore {
         }
         let open = self
             .runs
-            .open_groups()
+            .open_groups(&self.inv.caller)
             .map_err(|_| HostDenied::new(GROUP_RECORDS_UNREADABLE))?;
-        if open + self.group_changes.len() >= MAX_OPEN_GROUPS {
+        if open.all + self.group_changes.len() >= MAX_OPEN_GROUPS {
             return Ok(Err(TOO_MANY_GROUPS.to_owned()));
         }
         let group = format!("g{}", self.unique_id()?);
