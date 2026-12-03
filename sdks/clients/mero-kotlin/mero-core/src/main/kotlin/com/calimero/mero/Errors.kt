@@ -1,5 +1,6 @@
 package com.calimero.mero
 
+import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
@@ -143,6 +144,15 @@ class OperatorSignatureRequired(
 
     /** The exact bytes to sign, base64 (`details.message`). */
     val statement: String = details.string("message").orEmpty()
+
+    /** The integer `version` the statement's `args` (JSON text) name, which the retry's body repeats. */
+    val version: JsonPrimitive? =
+        details
+            .string("args")
+            ?.let { runCatching { Json.parseToJsonElement(it) }.getOrNull() as? JsonObject }
+            ?.get("version")
+            .let { it as? JsonPrimitive }
+            ?.takeIf { !it.isString && it.longOrNull != null }
 }
 
 /** `413 ARGS_TOO_LARGE`: the call's arguments are over the node's limit; it did not run. */
