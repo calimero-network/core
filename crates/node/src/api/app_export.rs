@@ -22,8 +22,8 @@ use serde_json::json;
 
 use super::bytes_egress::{manager, BytesEgressLog};
 use super::exports::spend_export;
-use super::files::reach_file;
-use super::view_stream::{export_slot, pieces_of, record_of, serve_export};
+use super::files::{reach_file, sealed_file};
+use super::view_stream::{export_slot, pieces_of, serve_export};
 use super::{
     consent, gate, manages_app, may_handle_files, parse_blob_id, ApiResult, ConfirmBody, Principal,
 };
@@ -145,10 +145,7 @@ async fn export_ref(
     reach_file(&node, &app, &p, &raw).await?;
     let slot = export_slot(&node, &account, &app.app_id)?;
     spend_export(&node, &account)?;
-    let (size, seal) = record_of(&node, &app, &reference).await?;
-    if !exportable(&seal) {
-        return Err(ApiError::not_found("no such file in this app"));
-    }
+    let (size, seal) = sealed_file(&node, &app, &raw, exportable).await?;
     node.log_export(&app, &account, vec![hex::encode(raw)], size)
         .await?;
     let record = StreamRecord {

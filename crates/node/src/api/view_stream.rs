@@ -60,7 +60,7 @@ pub(crate) fn pieces_of(
 type Record = (u64, FileSeal);
 
 /// The size and record of `app`'s file `id` as its leader holds it, else 404.
-pub(crate) async fn record_of(node: &Node, app: &AppRecord, id: &str) -> Result<Record, ApiError> {
+async fn record_of(node: &Node, app: &AppRecord, id: &str) -> Result<Record, ApiError> {
     let raw = parse_blob_id(id)?;
     sealed_file(node, app, &raw, |seal| {
         !seal.log && seal.leaves() && !(seal.scope.is_some() && node.scope_lost(&app.app_id, seal))
