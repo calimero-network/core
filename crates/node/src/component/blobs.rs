@@ -358,7 +358,7 @@ impl BlobTable {
     }
 
     /// Log a stream (its `seq` is set here): into the newest row when that is the same caller and
-    /// files ([`EgressRow::folds`]), else as a new row, dropping the oldest past [`MAX_EGRESS_LOG`].
+    /// files (`EgressRow::folds`), else as a new row, dropping the oldest past [`MAX_EGRESS_LOG`].
     pub fn log_egress(&mut self, tx: &mut StateTx<'_>, mut row: EgressRow) {
         self.egress_totals.rows += 1;
         self.egress_totals.bytes = self.egress_totals.bytes.saturating_add(row.bytes);
