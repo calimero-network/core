@@ -22,6 +22,15 @@ pub enum RowError {
     /// Written by a newer library; this one neither reads nor overwrites it.
     Unsupported(u16),
     Corrupt,
+    /// The host refused a write past the call's limits.
+    RunLimit,
+}
+
+impl From<crate::host::Refusal> for RowError {
+    /// A store refuses only a write past the call's limits.
+    fn from(_: crate::host::Refusal) -> Self {
+        Self::RunLimit
+    }
 }
 
 /// Where a pipeline run is in its life.
@@ -210,8 +219,9 @@ impl Pipelines {
         host.read(key).map(|b| decode(self.format, &b)).transpose()
     }
 
-    fn put<T: Serialize>(&self, host: &mut impl Host, key: &[u8], row: &T) {
-        host.write(key, &encode(self.format, row));
+    fn put<T: Serialize>(&self, host: &mut impl Host, key: &[u8], row: &T) -> Result<(), RowError> {
+        host.write(key, &encode(self.format, row))
+            .map_err(RowError::from)
     }
 
     pub(crate) fn meta(&self, host: &impl Host) -> Result<Meta, RowError> {
@@ -226,17 +236,17 @@ impl Pipelines {
         Ok(())
     }
 
-    pub(crate) fn put_meta(&self, host: &mut impl Host, meta: &mut Meta) {
+    pub(crate) fn put_meta(&self, host: &mut impl Host, meta: &mut Meta) -> Result<(), RowError> {
         meta.wrote = meta.wrote.max(self.format);
-        self.put(host, &self.key(&["meta"]), meta);
+        self.put(host, &self.key(&["meta"]), meta)
     }
 
     pub(crate) fn head(&self, host: &impl Host, run: &str) -> Result<Option<Head>, RowError> {
         self.get(host, &self.key(&["head", run]))
     }
 
-    pub(crate) fn put_head(&self, host: &mut impl Host, head: &Head) {
-        self.put(host, &self.key(&["head", &head.id]), head);
+    pub(crate) fn put_head(&self, host: &mut impl Host, head: &Head) -> Result<(), RowError> {
+        self.put(host, &self.key(&["head", &head.id]), head)
     }
 
     pub(crate) fn step(
@@ -248,20 +258,31 @@ impl Pipelines {
         self.get(host, &self.key(&["step", run, step]))
     }
 
-    pub(crate) fn put_step(&self, host: &mut impl Host, run: &str, step: &str, row: &StepRow) {
-        self.put(host, &self.key(&["step", run, step]), row);
+    pub(crate) fn put_step(
+        &self,
+        host: &mut impl Host,
+        run: &str,
+        step: &str,
+        row: &StepRow,
+    ) -> Result<(), RowError> {
+        self.put(host, &self.key(&["step", run, step]), row)
     }
 
     pub(crate) fn def(&self, host: &impl Host, hash: &str) -> Result<Option<Def>, RowError> {
         self.get(host, &self.key(&["def", hash]))
     }
 
-    pub(crate) fn put_def(&self, host: &mut impl Host, hash: &str, def: &Def) {
-        self.put(host, &self.key(&["def", hash]), def);
+    pub(crate) fn put_def(
+        &self,
+        host: &mut impl Host,
+        hash: &str,
+        def: &Def,
+    ) -> Result<(), RowError> {
+        self.put(host, &self.key(&["def", hash]), def)
     }
 
-    pub(crate) fn remove_def(&self, host: &mut impl Host, hash: &str) {
-        host.remove(&self.key(&["def", hash]));
+    pub(crate) fn remove_def(&self, host: &mut impl Host, hash: &str) -> Result<(), RowError> {
+        Ok(host.remove(&self.key(&["def", hash]))?)
     }
 
     pub(crate) fn key_row(
@@ -272,8 +293,13 @@ impl Pipelines {
         self.get(host, &self.key(&["key", key]))
     }
 
-    pub(crate) fn put_key_row(&self, host: &mut impl Host, key: &str, row: &crate::start::KeyRow) {
-        self.put(host, &self.key(&["key", key]), row);
+    pub(crate) fn put_key_row(
+        &self,
+        host: &mut impl Host,
+        key: &str,
+        row: &crate::start::KeyRow,
+    ) -> Result<(), RowError> {
+        self.put(host, &self.key(&["key", key]), row)
     }
 
     /// The refs each input of a run was bound to, as the caller gave them; a retry declares them
@@ -293,8 +319,8 @@ impl Pipelines {
         host: &mut impl Host,
         run: &str,
         inputs: &BTreeMap<String, Vec<String>>,
-    ) {
-        self.put(host, &self.key(&["inputs", run]), inputs);
+    ) -> Result<(), RowError> {
+        self.put(host, &self.key(&["inputs", run]), inputs)
     }
 
     /// A run's bound params, each as its JSON.
@@ -313,8 +339,8 @@ impl Pipelines {
         host: &mut impl Host,
         run: &str,
         params: &BTreeMap<String, String>,
-    ) {
-        self.put(host, &self.key(&["params", run]), params);
+    ) -> Result<(), RowError> {
+        self.put(host, &self.key(&["params", run]), params)
     }
 
     fn chunk_key(&self, run: &str, step: &str, index: u32) -> Vec<u8> {
@@ -346,24 +372,29 @@ impl Pipelines {
         chunk[bit / 8] |= mask;
         let mut row = self.format.to_be_bytes().to_vec();
         row.extend(chunk);
-        host.write(&key, &row);
+        host.write(&key, &row)?;
         Ok(true)
     }
 
     /// Deletes every row of a run: its head, steps and bitmap chunks.
-    pub(crate) fn drop_rows(&self, host: &mut impl Host, head: &Head, steps: &[(String, StepRow)]) {
+    pub(crate) fn drop_rows(
+        &self,
+        host: &mut impl Host,
+        head: &Head,
+        steps: &[(String, StepRow)],
+    ) -> Result<(), RowError> {
         for (name, row) in steps {
             for chunk in 0..row.started.div_ceil(BITMAP_CHUNK_ITEMS) {
-                host.remove(&self.chunk_key(&head.id, name, chunk * BITMAP_CHUNK_ITEMS));
+                host.remove(&self.chunk_key(&head.id, name, chunk * BITMAP_CHUNK_ITEMS))?;
             }
-            host.remove(&self.key(&["step", &head.id, name]));
+            host.remove(&self.key(&["step", &head.id, name]))?;
         }
-        host.remove(&self.key(&["params", &head.id]));
-        host.remove(&self.key(&["inputs", &head.id]));
+        host.remove(&self.key(&["params", &head.id]))?;
+        host.remove(&self.key(&["inputs", &head.id]))?;
         if let Some(key) = &head.key {
-            host.remove(&self.key(&["key", key]));
+            host.remove(&self.key(&["key", key]))?;
         }
-        host.remove(&self.key(&["head", &head.id]));
+        Ok(host.remove(&self.key(&["head", &head.id]))?)
     }
 }
 
@@ -389,14 +420,14 @@ mod tests {
     #[test]
     fn rows_read_back_as_written() {
         let (p, mut h) = (lib(), MockHost::default());
-        p.put_head(&mut h, &head("g1"));
+        p.put_head(&mut h, &head("g1")).unwrap();
         let row = StepRow {
             status: StepStatus::Running,
             fan: FanOut::SINGLE,
             started: 1,
             ..StepRow::default()
         };
-        p.put_step(&mut h, "g1", "a", &row);
+        p.put_step(&mut h, "g1", "a", &row).unwrap();
         assert_eq!(p.head(&h, "g1"), Ok(Some(head("g1"))));
         assert_eq!(p.step(&h, "g1", "a"), Ok(Some(row)));
         assert_eq!(p.step(&h, "g1", "b"), Ok(None));
@@ -434,7 +465,7 @@ mod tests {
         let (newer, mut h) = (Pipelines::with_format("p", FORMAT + 1), MockHost::default());
         let mut meta = newer.meta(&h).unwrap();
         assert_eq!(meta, Meta::default());
-        newer.put_meta(&mut h, &mut meta);
+        newer.put_meta(&mut h, &mut meta).unwrap();
         assert_eq!(meta.wrote, FORMAT + 1);
         let older = lib();
         assert_eq!(older.meta(&h), Err(RowError::Unsupported(FORMAT + 1)));
@@ -477,7 +508,7 @@ mod tests {
     #[test]
     fn two_fields_never_share_a_row() {
         let (a, b, mut h) = (lib(), Pipelines::new("q"), MockHost::default());
-        a.put_head(&mut h, &head("g1"));
+        a.put_head(&mut h, &head("g1")).unwrap();
         assert_eq!(b.head(&h, "g1"), Ok(None));
         assert_eq!(b.settle_bit(&mut h, "g1", "a", 0), Ok(true));
         assert_eq!(a.settle_bit(&mut h, "g1", "a", 0), Ok(true));
@@ -491,12 +522,13 @@ mod tests {
             ..StepRow::default()
         };
         for run in ["g1", "g2"] {
-            p.put_head(&mut h, &head(run));
-            p.put_step(&mut h, run, "a", &row);
+            p.put_head(&mut h, &head(run)).unwrap();
+            p.put_step(&mut h, run, "a", &row).unwrap();
             let _set = p.settle_bit(&mut h, run, "a", 8_999).unwrap();
             let _set = p.settle_bit(&mut h, run, "a", 0).unwrap();
         }
-        p.drop_rows(&mut h, &head("g1"), &[("a".into(), row)]);
+        p.drop_rows(&mut h, &head("g1"), &[("a".into(), row)])
+            .unwrap();
         assert_eq!(p.head(&h, "g1"), Ok(None));
         assert_eq!(p.step(&h, "g1", "a"), Ok(None));
         assert_eq!(p.settle_bit(&mut h, "g1", "a", 0), Ok(true));

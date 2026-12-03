@@ -145,6 +145,8 @@ pub enum Refusal {
     IndexTaken,
     /// A run is still active (`RUNS_ACTIVE`).
     RunsActive,
+    /// A write or event past the call's limits (`RUN_LIMIT`).
+    RunLimit,
     /// Any other code; it fails what asked for it.
     Other(String),
 }
@@ -158,6 +160,7 @@ impl Refusal {
             "BUDGET_EXHAUSTED" => Self::OverBudget,
             "INDEX_TAKEN" => Self::IndexTaken,
             "RUNS_ACTIVE" => Self::RunsActive,
+            "RUN_LIMIT" => Self::RunLimit,
             other => Self::Other(other.to_owned()),
         }
     }
@@ -170,6 +173,7 @@ impl Refusal {
             Self::OverBudget => "BUDGET_EXHAUSTED",
             Self::IndexTaken => "INDEX_TAKEN",
             Self::RunsActive => "RUNS_ACTIVE",
+            Self::RunLimit => "RUN_LIMIT",
             Self::Other(code) => code,
         }
     }
@@ -192,8 +196,9 @@ pub struct Room {
 /// together or not at all.
 pub trait Host {
     fn read(&self, key: &[u8]) -> Option<Vec<u8>>;
-    fn write(&mut self, key: &[u8], value: &[u8]);
-    fn remove(&mut self, key: &[u8]);
+    /// Refused (`RunLimit`) past the call's write limits, writing nothing.
+    fn write(&mut self, key: &[u8], value: &[u8]) -> Result<(), Refusal>;
+    fn remove(&mut self, key: &[u8]) -> Result<(), Refusal>;
 
     /// The entry's applied timestamp.
     fn now_ms(&self) -> u64;
@@ -220,7 +225,7 @@ pub trait Host {
     fn room(&self, pool: Option<&str>) -> Room;
 
     /// An app event, sent in this decision's outcome to whoever receives the app's events.
-    fn emit(&mut self, kind: &str, data: &serde_json::Value);
+    fn emit(&mut self, kind: &str, data: &serde_json::Value) -> Result<(), Refusal>;
 }
 
 #[cfg(test)]
@@ -235,6 +240,7 @@ mod tests {
             Refusal::OverBudget,
             Refusal::IndexTaken,
             Refusal::RunsActive,
+            Refusal::RunLimit,
             Refusal::Other("UNKNOWN_MODULE".into()),
         ] {
             assert_eq!(Refusal::parse(r.code()), r);

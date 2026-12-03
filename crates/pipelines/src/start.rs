@@ -193,7 +193,7 @@ impl Pipelines {
                 run: run.clone(),
                 request,
             };
-            self.put_key_row(host, &key, &row);
+            self.put_key_row(host, &key, &row)?;
         }
         Ok(RunStarted { run })
     }
@@ -432,12 +432,24 @@ mod tests {
     }
 
     #[test]
+    fn a_start_past_the_runs_write_limit_leaves_nothing_behind() {
+        let mut sim = Sim::new();
+        sim.publish(SRC);
+        sim.host.writes_left = Some(3);
+        let rows = sim.host.rows.clone();
+        assert_eq!(sim.launch("alice", &req(1)).unwrap_err().code, "RUN_LIMIT");
+        assert_eq!(sim.host.rows, rows);
+        sim.host.writes_left = None;
+        assert!(sim.launch("alice", &req(1)).is_ok());
+    }
+
+    #[test]
     fn an_older_library_refuses_to_start() {
         let mut sim = Sim::new();
         sim.publish(SRC);
         let newer = Pipelines::with_format("p", crate::rows::FORMAT + 1);
         let mut meta = newer.meta(&sim.host).unwrap();
-        newer.put_meta(&mut sim.host, &mut meta);
+        newer.put_meta(&mut sim.host, &mut meta).unwrap();
         assert_eq!(
             sim.launch("alice", &req(1)).unwrap_err().code,
             "UNSUPPORTED_FORMAT"

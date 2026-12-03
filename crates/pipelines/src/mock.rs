@@ -67,6 +67,8 @@ pub(crate) struct MockHost {
     pub room_cap: Option<u32>,
     /// The next starts are refused with these, in order.
     pub refuse: VecDeque<Refusal>,
+    /// Row writes the run may still make; past them a write is refused, as the host's limits do.
+    pub writes_left: Option<u64>,
     /// The next group create is refused with this.
     pub refuse_group: Option<Refusal>,
     /// `(method, args)` the memo answers.
@@ -108,6 +110,14 @@ impl MockHost {
             let item = self.end_run(&group, &key, ItemState::Cancelled, 0, Units::default());
             self.outbox.push_back((group, item));
         }
+    }
+
+    fn spend_write(&mut self) -> Result<(), Refusal> {
+        if let Some(left) = &mut self.writes_left {
+            *left = left.checked_sub(1).ok_or(Refusal::RunLimit)?;
+        }
+        self.counts.writes += 1;
+        Ok(())
     }
 
     /// What a run was started with.
@@ -218,14 +228,16 @@ impl Host for MockHost {
         self.rows.get(key).cloned()
     }
 
-    fn write(&mut self, key: &[u8], value: &[u8]) {
-        self.counts.writes += 1;
+    fn write(&mut self, key: &[u8], value: &[u8]) -> Result<(), Refusal> {
+        self.spend_write()?;
         let _prev = self.rows.insert(key.to_vec(), value.to_vec());
+        Ok(())
     }
 
-    fn remove(&mut self, key: &[u8]) {
-        self.counts.writes += 1;
+    fn remove(&mut self, key: &[u8]) -> Result<(), Refusal> {
+        self.spend_write()?;
         let _prev = self.rows.remove(key);
+        Ok(())
     }
 
     fn now_ms(&self) -> u64 {
@@ -404,8 +416,9 @@ impl Host for MockHost {
         })
     }
 
-    fn emit(&mut self, kind: &str, data: &serde_json::Value) {
+    fn emit(&mut self, kind: &str, data: &serde_json::Value) -> Result<(), Refusal> {
         self.events.push((kind.to_owned(), data.clone()));
+        Ok(())
     }
 
     fn room(&self, _pool: Option<&str>) -> Room {
@@ -596,7 +609,7 @@ mod tests {
         let mut h = host();
         let g = group(&mut h, None);
         let before = h.clone();
-        h.write(b"k", b"v");
+        h.write(b"k", b"v").unwrap();
         let _s = h.start(&g, &spec("a", 0)).unwrap();
         assert_eq!(h.read(b"k"), Some(b"v".to_vec()));
         h = before;
@@ -608,9 +621,9 @@ mod tests {
     #[test]
     fn rows_count_their_reads_and_writes() {
         let mut h = host();
-        h.write(b"a", b"1");
-        h.write(b"b", b"2");
-        h.remove(b"a");
+        h.write(b"a", b"1").unwrap();
+        h.write(b"b", b"2").unwrap();
+        h.remove(b"a").unwrap();
         assert_eq!(h.read(b"a"), None);
         assert_eq!(h.read(b"b"), Some(b"2".to_vec()));
         assert_eq!((h.counts.writes, h.counts.reads.get()), (3, 2));

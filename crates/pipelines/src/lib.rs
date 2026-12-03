@@ -50,6 +50,10 @@ impl From<rows::RowError> for PipelineError {
                 code: "UNSUPPORTED_FORMAT".into(),
                 message: format!("state written in format {v}, newer than this library reads"),
             },
+            rows::RowError::RunLimit => Self {
+                code: "RUN_LIMIT".into(),
+                message: "the call would pass its write limits".into(),
+            },
             rows::RowError::Corrupt => Self {
                 code: "ROW_UNREADABLE".into(),
                 message: "a state row failed to decode".into(),

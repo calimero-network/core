@@ -81,17 +81,18 @@ impl Pipelines {
     }
 
     /// Writes the rows of `run` that changed since it was loaded.
-    pub(crate) fn save(&self, host: &mut impl Host, run: &mut Run) {
-        crate::events::emit(host, run);
+    pub(crate) fn save(&self, host: &mut impl Host, run: &mut Run) -> Result<(), RowError> {
+        crate::events::emit(host, run)?;
         if run.head != run.loaded.0 {
-            self.put_head(host, &run.head);
+            self.put_head(host, &run.head)?;
         }
         for (name, row) in &run.steps {
             if run.loaded.1.get(name) != Some(row) {
-                self.put_step(host, &run.head.id, name, row);
+                self.put_step(host, &run.head.id, name, row)?;
             }
         }
         run.loaded = (run.head.clone(), run.steps.clone());
+        Ok(())
     }
 
     /// Ends a running step whose runs are all recorded and either all started or no longer
@@ -271,7 +272,7 @@ impl Pipelines {
             }
         }
         if run.steps.values().all(|s| s.status.is_settled()) {
-            self.end_run(host, meta, run);
+            self.end_run(host, meta, run)?;
         }
         Ok(())
     }
@@ -312,14 +313,14 @@ impl Pipelines {
             refs: 0,
         });
         def.refs += 1;
-        self.put_def(host, &new.hash, &def);
+        self.put_def(host, &new.hash, &def)?;
         let params = new
             .params
             .iter()
             .map(|(k, v)| (k.clone(), v.to_string()))
             .collect();
-        self.put_params(host, &id, &params);
-        self.put_inputs(host, &id, &new.inputs);
+        self.put_params(host, &id, &params)?;
+        self.put_inputs(host, &id, &new.inputs)?;
         let head = Head {
             id: id.clone(),
             pipeline: p.name.clone(),
@@ -349,13 +350,18 @@ impl Pipelines {
         };
         meta.active.push(id.clone());
         self.progress(host, &mut meta, &mut run, &mut Decision::call())?;
-        self.put_meta(host, &mut meta);
+        self.put_meta(host, &mut meta)?;
         Ok(id)
     }
 
     /// Ends a run whose steps all settled, ends its group, and keeps the record among the
     /// finished ones, dropping the oldest past `FINISHED_PIPELINE_RUNS_KEPT`.
-    fn end_run(&self, host: &mut impl Host, meta: &mut Meta, run: &mut Run) {
+    fn end_run(
+        &self,
+        host: &mut impl Host,
+        meta: &mut Meta,
+        run: &mut Run,
+    ) -> Result<(), RowError> {
         let state = RunState::of(run);
         run.head.state = state;
         run.head.end_ts_ms = Some(host.now_ms());
@@ -370,25 +376,26 @@ impl Pipelines {
                 break;
             };
             if let Ok(Some(dropped)) = self.load(host, &old) {
-                self.release_def(host, &dropped.head.hash);
+                self.release_def(host, &dropped.head.hash)?;
                 let steps: Vec<_> = dropped.steps.into_iter().collect();
-                self.drop_rows(host, &dropped.head, &steps);
+                self.drop_rows(host, &dropped.head, &steps)?;
             }
         }
+        Ok(())
     }
 }
 
 impl Pipelines {
     /// One run fewer names the definition; the last one deletes it.
-    fn release_def(&self, host: &mut impl Host, hash: &str) {
+    fn release_def(&self, host: &mut impl Host, hash: &str) -> Result<(), RowError> {
         let Ok(Some(mut def)) = self.def(host, hash) else {
-            return;
+            return Ok(());
         };
         def.refs = def.refs.saturating_sub(1);
         if def.refs == 0 {
-            self.remove_def(host, hash);
+            self.remove_def(host, hash)
         } else {
-            self.put_def(host, hash, &def);
+            self.put_def(host, hash, &def)
         }
     }
 }

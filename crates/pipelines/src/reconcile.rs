@@ -62,9 +62,9 @@ impl Pipelines {
             self.reconcile(host, run)?;
             self.advance(host, meta, run, d)?;
         }
-        self.save(host, run);
+        self.save(host, run)?;
         if *meta != before {
-            self.put_meta(host, meta);
+            self.put_meta(host, meta)?;
         }
         Ok(())
     }
@@ -330,7 +330,7 @@ mod tests {
         let g = sim.open_running(&[("a", fan(2, 0))]);
         let mut settled = sim.step(&g, "a");
         settled.status = StepStatus::Failed;
-        sim.lib.put_step(&mut sim.host, &g, "a", &settled);
+        sim.lib.put_step(&mut sim.host, &g, "a", &settled).unwrap();
         let _i = sim.finish(&g, "a", 0, ItemState::Done);
         sim.deliver_all();
         let late = sim.step(&g, "a");
@@ -347,7 +347,7 @@ mod tests {
         let g = sim.open_running(&[("a", FanOut::SINGLE), ("b", fan(2, 0))]);
         let mut head = sim.head(&g);
         head.fail_fast = true;
-        sim.lib.put_head(&mut sim.host, &head);
+        sim.lib.put_head(&mut sim.host, &head).unwrap();
         let _i = sim.finish(&g, "a", 0, ItemState::Failed);
         sim.deliver();
         assert!(sim.head(&g).stopping);
@@ -368,7 +368,7 @@ mod tests {
         let mut head = sim.head(&g);
         head.cancel_requested = true;
         head.steps.push("b".into());
-        sim.lib.put_head(&mut sim.host, &head);
+        sim.lib.put_head(&mut sim.host, &head).unwrap();
         sim.host.cancel_group(&g).unwrap();
         sim.deliver_all();
         assert_eq!(sim.step(&g, "b").status, StepStatus::Cancelled);
@@ -430,7 +430,7 @@ mod tests {
         let g = sim.open_running(&[("a", FanOut::SINGLE)]);
         let mut meta = sim.lib.meta(&sim.host).unwrap();
         let newer = crate::Pipelines::with_format("p", crate::rows::FORMAT + 1);
-        newer.put_meta(&mut sim.host, &mut meta);
+        newer.put_meta(&mut sim.host, &mut meta).unwrap();
         let _i = sim.finish(&g, "a", 0, ItemState::Done);
         let (group, item) = sim.host.outbox.pop_front().unwrap();
         let refused = sim.decide(|lib, host| lib.on_result(host, &group, &item));
