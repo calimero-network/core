@@ -859,6 +859,12 @@ async fn led_read_index(g: &Group<SystemMachine>, rounds: &ReadRounds) -> Result
     }
 }
 
+/// A run's outbound client, and each `(secret, label)` it attaches an operator's secret under.
+type RunOutbound = (
+    Arc<dyn calimero_outbound::OutboundHost>,
+    Vec<(String, String)>,
+);
+
 /// What a tenant group's backup holds that root's mirror does not: its pending
 /// invites (by key) and the proofs it used.
 pub(crate) type TenantRestore = (Vec<(String, crate::types::Invite)>, Vec<String>);
@@ -4882,13 +4888,7 @@ impl Node {
         own: &crate::component::InstanceSecrets,
         timeout: Duration,
         texts: Option<Arc<dyn calimero_outbound::TextSink>>,
-    ) -> Result<
-        (
-            Arc<dyn calimero_outbound::OutboundHost>,
-            Vec<(String, String)>,
-        ),
-        NoOutbound,
-    > {
+    ) -> Result<RunOutbound, NoOutbound> {
         let service = self
             .config
             .outbound
