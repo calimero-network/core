@@ -8,7 +8,7 @@ use std::time::{Duration, Instant};
 use tokio_util::sync::CancellationToken;
 use tracing::{info, warn};
 
-use super::{off_workers, Node, SHARED_HTTP_TIMEOUT};
+use super::{off_workers, Node};
 
 /// How long a segment no app references stays before it is deleted: an upload's or a push's
 /// segments reach a node before the entry that lists them.
@@ -109,20 +109,14 @@ impl Node {
         }
         let (mut missed, mut repaired) = (wanted.len(), 0);
         for (hash, peers) in to_fetch(wanted, max) {
-            // On disk since the listing (an upload's part): not this pass's to fetch or delete.
+            // On disk since the listing (an upload's part): nothing to fetch.
             if self.local_segment(&hash).is_some() {
                 missed -= 1;
                 continue;
             }
-            let fetch = self.segment_from(&hash, &peers);
-            if matches!(
-                tokio::time::timeout(SHARED_HTTP_TIMEOUT, fetch).await,
-                Ok(Ok(_))
-            ) {
+            if self.segment_from(&hash, &peers).await.is_ok() {
                 repaired += 1;
                 missed -= 1;
-                // The file may have been collected meanwhile: keep nothing no app lists.
-                self.delete_unheld_segments([hash.as_str()]);
             }
         }
         self.segments_missing

@@ -585,6 +585,12 @@ async fn internal_segment_get(
     let bytes = node
         .local_segment(&hash)
         .ok_or_else(|| ApiError::not_found("no such segment here"))?;
+    #[cfg(feature = "testing")]
+    let bytes = if node.peer_blobs_mode() == crate::node::PeerBlobs::ServeWrong {
+        vec![0; bytes.len()]
+    } else {
+        bytes
+    };
     Ok((
         [(axum::http::header::CONTENT_TYPE, "application/octet-stream")],
         bytes,

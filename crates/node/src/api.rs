@@ -2683,7 +2683,7 @@ fn metrics_response(node: &Node, disk: (u64, u64)) -> Response {
     );
     gauge(
         "calimero_segments_missing",
-        "File segments the apps hosted here list that this node did not hold at its last repair pass.",
+        "File segments the apps hosted here list that this node did not hold at its last completed repair pass (not updated when a pass ends early).",
         node.segments_missing.load(Ordering::Relaxed),
     );
     gauge(

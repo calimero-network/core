@@ -24,6 +24,8 @@ use common::{signed_up, typed, wire, Cluster};
 use serde_json::{json, Value};
 
 const MIB: usize = 1024 * 1024;
+const SLOW_SERVE_MS: u64 = 2_000; // a slow replica the pass waits on
+const STALLED_SERVE_MS: u64 = 5_000; // outlasts the test's 2 s peer timeout
 /// Not a multiple of the 64 KiB chunk, so the last chunk is a short one.
 const LEN: usize = 3 * MIB + MIB / 2 + 1000;
 
@@ -3210,8 +3212,6 @@ async fn the_missing_count_is_on_ops_metrics_and_returns_to_zero_after_repair() 
     assert_eq!(segments_missing(&f, 2).await, 0);
 }
 
-const SLOW_SERVE_MS: u64 = 2_000;
-
 impl Fixture {
     /// Runs node `r`'s repair pass while `during` runs, the other replicas slow to serve a segment.
     async fn repair_while(&self, r: usize, during: impl std::future::Future<Output = ()>) {
@@ -3250,7 +3250,7 @@ impl Fixture {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn a_pass_never_deletes_a_segment_that_was_on_disk_when_it_reached_it() {
+async fn a_pass_never_deletes_the_segments_an_upload_stores_meanwhile() {
     let f = start().await;
     let r = (f.leader() + 1) % 3;
     let (a, _, ia) = f.put(200_000, 21).await;
@@ -3275,15 +3275,16 @@ async fn a_pass_never_deletes_a_segment_that_was_on_disk_when_it_reached_it() {
         }
     })
     .await;
-    // The pass fetched the first and deleted it again; the second was already on disk.
-    let kept = (held.iter())
-        .filter(|(h, _)| f.node(r).engine.get_segment(h).unwrap().is_some())
-        .count();
-    assert_eq!(kept, 1, "the pass deleted a segment it did not fetch");
+    for (h, _) in &held {
+        assert!(
+            f.node(r).engine.get_segment(h).unwrap().is_some(),
+            "the pass deleted a segment an upload stored"
+        );
+    }
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn a_file_collected_while_the_pass_fetches_leaves_no_segment_behind() {
+async fn a_file_collected_while_the_pass_fetches_leaves_its_segment_to_the_sweep() {
     let f = start().await;
     let r = (f.leader() + 1) % 3;
     let (id, _sha, index) = f.put(200_000, 23).await;
@@ -3291,8 +3292,19 @@ async fn a_file_collected_while_the_pass_fetches_leaves_no_segment_behind() {
     forget_segments(&f, r, &id);
     f.repair_while(r, f.collect(r, &[&id])).await;
     assert!(
+        f.holders_of_any(&id).contains(&r),
+        "the pass fetched nothing or deleted it"
+    );
+    let now = std::time::Instant::now();
+    f.node(r).sweep_segments_at(now);
+    f.node(r)
+        .sweep_segments_at(now + SEGMENT_GRACE - Duration::from_secs(1));
+    assert!(f.holders_of_any(&id).contains(&r), "swept before its grace");
+    f.node(r)
+        .sweep_segments_at(now + SEGMENT_GRACE + Duration::from_secs(1));
+    assert!(
         !f.holders_of_any(&id).contains(&r),
-        "the pass kept the segment of a file collected meanwhile"
+        "the sweep kept the segment of a collected file"
     );
 }
 
@@ -3316,6 +3328,55 @@ async fn a_collected_file_a_lagging_peer_still_serves_is_not_fetched_back() {
         !f.holders_of_any(&id).contains(&r),
         "a collected file came back"
     );
+}
+
+/// A client timeout well under `STALLED_SERVE_MS`, so a stalled peer fails inside the test.
+fn short_peer_timeout(cfg: &mut calimero_node::Config) {
+    more_fuel(cfg);
+    calimero_node::testing::shared_http_timeout(&cfg.data_dir, Duration::from_secs(2));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_peer_that_stalls_does_not_keep_the_pass_from_asking_the_next() {
+    let f = start_with(Cluster::start_with(3, short_peer_timeout).await).await;
+    let r = (f.leader() + 1) % 3;
+    let (id, _sha, index) = f.put(200_000, 26).await;
+    f.read_on(r, &id, index).await.unwrap();
+    // Either peer may be asked first: each takes a turn at stalling.
+    for stalled in (0..3).filter(|i| *i != r) {
+        forget_segments(&f, r, &id);
+        f.node(stalled)
+            .set_peer_blobs(PeerBlobs::DelayServe(STALLED_SERVE_MS));
+        f.node(r).repair_segments().await;
+        f.node(stalled).set_peer_blobs(PeerBlobs::Accept);
+        assert!(
+            f.holders(&id).contains(&r),
+            "peer {stalled} stalled and the pass gave up on the file"
+        );
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_peer_that_answers_the_wrong_bytes_is_skipped_for_the_next() {
+    let f = start().await;
+    let r = (f.leader() + 1) % 3;
+    let (id, _sha, index) = f.put(200_000, 27).await;
+    f.read_on(r, &id, index).await.unwrap();
+    for wrong in (0..3).filter(|i| *i != r) {
+        forget_segments(&f, r, &id);
+        f.node(wrong).set_peer_blobs(PeerBlobs::ServeWrong);
+        f.node(r).repair_segments().await;
+        f.node(wrong).set_peer_blobs(PeerBlobs::Accept);
+        assert!(
+            f.holders(&id).contains(&r),
+            "peer {wrong} answered wrong bytes and the pass gave up on the file"
+        );
+    }
+    let other = (0..3).filter(|i| *i != r);
+    other.for_each(|i| f.node(i).set_peer_blobs(PeerBlobs::ServeWrong));
+    forget_segments(&f, r, &id);
+    f.node(r).repair_segments().await;
+    assert!(!f.holders_of_any(&id).contains(&r), "wrong bytes were kept");
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
