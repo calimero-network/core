@@ -228,9 +228,12 @@ The trailer is the SHA-256 of the bytes sent.
 The node reads the leader's record of each ref when the stream starts, so a ref that is not the app's is `404` before any byte.
 It then reads each segment from its own store, else from a replica, checks it against its hash and sends only the part the range covers, one segment at a time: it never reads the whole object before the first byte, and a range sends nothing outside it.
 A segment that no replica can supply ends the body with an error, so a client sees a cut stream and never a short one that looks whole.
-A client checks the record, each segment the stream sends whole against its hash, and the trailer; the part of a segment a range cuts is covered by the trailer alone.
-`Client::view_stream_to` does so, and writes each checked segment before it reads the next.
-A node serves at most 16 streams at once, and answers `503 BUSY` with `Retry-After` past that; a slot is freed when the stream ends or the client leaves.
+A client checks each segment the stream sends whole against its stored hash and, at the end, the trailer; the part of a segment a range cuts is confirmed by the trailer alone.
+`Client::view_stream_to` does so and writes each piece before it reads the next, so its output may hold unconfirmed ranged bytes until it returns `Ok`; it returns an error whenever the trailer does not match.
+The record is not tied to a ref: the node's attested channel is what authenticates it.
+A node serves at most 16 streams at once, 4 to one account and 8 to one app, and answers `503 BUSY` with `Retry-After` past the first and `429 RATE_LIMITED` past either share.
+A slot is freed when the stream ends, the client leaves, or the client takes no bytes for 30 seconds.
+A segment the node does not hold is asked of a replica for at most 5 seconds.
 `minIndex` with `consistency: "stale"` waits for the replica as for any view (`503 NOT_CAUGHT_UP`).
 
 ### Byte bodies of calls

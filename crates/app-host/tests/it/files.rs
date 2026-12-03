@@ -1151,3 +1151,77 @@ fn a_read_past_a_megabyte_or_a_run_past_its_cap_is_a_typed_error_in_an_app_run()
         RUN_READ_TOO_MUCH
     );
 }
+
+#[test]
+fn a_read_that_hits_an_unavailable_segment_aborts_a_logged_run_and_only_tells_a_view() {
+    for logged in [inv(InvocationKind::Call), timer_inv()] {
+        let kind = logged.kind;
+        let mut h = host(logged, Arc::new(FailingFiles(ReadError::Unavailable)));
+        let r = h.bytes_open("f").unwrap().unwrap();
+        assert_eq!(h.reader_read(r, 10).unwrap().unwrap(), b"ab");
+        assert_eq!(
+            h.reader_read(r, 10).unwrap_err(),
+            HostDenied(FILE_UNAVAILABLE.to_owned()),
+            "{kind:?}"
+        );
+        assert_unavailable(h);
+    }
+    let mut h = host(
+        inv(InvocationKind::View),
+        Arc::new(FailingFiles(ReadError::Unavailable)),
+    );
+    let r = h.bytes_open("f").unwrap().unwrap();
+    assert_eq!(h.reader_read(r, 10).unwrap().unwrap(), b"ab");
+    assert_eq!(h.reader_read(r, 10).unwrap().unwrap_err(), FILE_UNAVAILABLE);
+}
+
+const LOAD: u64 = 16 * 1024 * 1024; // what the loading reader below reports per first read
+
+struct Loading(bool);
+
+impl FileRead for Loading {
+    fn read(&mut self, _max: usize) -> Result<Vec<u8>, ReadError> {
+        Ok(vec![1])
+    }
+    fn fetched(&mut self) -> u64 {
+        if std::mem::replace(&mut self.0, false) {
+            LOAD
+        } else {
+            0
+        }
+    }
+}
+
+struct LoadingFiles;
+
+impl Files for LoadingFiles {
+    fn open(&self, _id: &str) -> Result<Box<dyn FileRead>, FileError> {
+        Ok(Box::new(Loading(true)))
+    }
+    fn info(&self, _id: &str) -> Option<FileInfo> {
+        None
+    }
+    fn create(&self) -> Result<Box<dyn FileWrite>, FileError> {
+        Err(FileError::Failed(FILES_DISABLED.to_owned()))
+    }
+}
+
+#[test]
+fn open_read_one_byte_close_pays_for_the_segment_it_loaded() {
+    let mut h = host(inv(InvocationKind::View), Arc::new(LoadingFiles));
+    let mut done = 0;
+    loop {
+        let r = h.bytes_open("f").unwrap().unwrap();
+        match h.reader_read(r, 1).unwrap() {
+            Ok(_) => done += 1,
+            Err(e) => {
+                assert_eq!(e, RUN_READ_TOO_MUCH);
+                break;
+            }
+        }
+        h.reader_close(r);
+        assert!(done <= MAX_RUN_READ_BYTES / LOAD, "never refused");
+    }
+    assert!(done >= 1);
+    assert!(h.take_host_fuel() >= done * LOAD);
+}

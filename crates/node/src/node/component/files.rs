@@ -186,6 +186,8 @@ pub(crate) struct Uploaded {
 pub(crate) struct Probes {
     pub peer_blobs: std::sync::Mutex<crate::node::PeerBlobs>,
     pub file_pushes: std::sync::atomic::AtomicU64,
+    /// Segments read off this node's disk and hashed.
+    pub segment_reads: std::sync::atomic::AtomicU64,
     pub run_kicks: std::sync::atomic::AtomicU64,
     pub blob_puts_seen: std::sync::atomic::AtomicU64,
     pub conflict_next_call: std::sync::atomic::AtomicBool,
@@ -274,6 +276,7 @@ impl Default for Probes {
         Self {
             peer_blobs: std::sync::Mutex::new(crate::node::PeerBlobs::Accept),
             file_pushes: std::sync::atomic::AtomicU64::new(0),
+            segment_reads: std::sync::atomic::AtomicU64::new(0),
             run_kicks: std::sync::atomic::AtomicU64::new(0),
             blob_puts_seen: std::sync::atomic::AtomicU64::new(0),
             conflict_next_call: std::sync::atomic::AtomicBool::new(false),
@@ -523,10 +526,7 @@ impl Files for NodeFiles {
             .ok_or_else(|| FileError::Failed(NO_SUCH_FILE.to_owned()))?;
         if seal.scope.is_some() {
             let node = self.node.upgrade().ok_or(FileError::Unavailable)?;
-            let lost = node
-                .hosted(&self.app_id)
-                .is_none_or(|g| g.read_local(|m, _| m.scope_lost(seal)));
-            if lost {
+            if node.scope_lost(&self.app_id, seal) {
                 return Err(FileError::Failed(LOST_IN_RESTORE.to_owned()));
             }
         }
@@ -759,6 +759,7 @@ struct SealedReader {
     check: Option<Check>,
     proven: bool,
     pending: Vec<u8>,
+    fetched: u64,
     /// Count the file's bytes against the run's and the node's open-bytes budgets until the reader drops.
     _held: (OwnedSemaphorePermit, OwnedSemaphorePermit),
 }
@@ -795,6 +796,7 @@ impl SealedReader {
             check,
             proven: false,
             pending: Vec::new(),
+            fetched: 0,
             _held: held,
         }
     }
@@ -805,6 +807,7 @@ impl SealedReader {
         if let Some(hash) = self.segments.get(self.next) {
             let bytes = (self.fetch)(hash).ok_or(ReadError::Unavailable)?;
             check.reader.check(&bytes).map_err(|_| ReadError::Corrupt)?;
+            self.fetched += bytes.len() as u64;
             self.pending = bytes;
             self.next += 1;
             return Ok(());
@@ -826,6 +829,10 @@ impl FileRead for SealedReader {
         }
         let rest = self.pending.split_off(max.min(self.pending.len()));
         Ok(std::mem::replace(&mut self.pending, rest))
+    }
+
+    fn fetched(&mut self) -> u64 {
+        std::mem::take(&mut self.fetched)
     }
 }
 
@@ -871,6 +878,13 @@ impl Node {
         self.disk().delete_segments(unheld, |hash, e| {
             warn!(segment = %hash, error = %e, "file bytes not deleted");
         });
+    }
+
+    /// Whether `seal` goes with a run scope that `app_id`'s group on this node no longer has; true
+    /// where the app is not hosted, as nothing can show the scope.
+    pub(crate) fn scope_lost(&self, app_id: &str, seal: &FileSeal) -> bool {
+        self.hosted(app_id)
+            .is_none_or(|g| g.read_local(|m, _| m.scope_lost(seal)))
     }
 
     /// Whether an upload session or a pending entry holds `hash` out of the sweep.

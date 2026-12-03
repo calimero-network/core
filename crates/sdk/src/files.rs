@@ -95,9 +95,8 @@ pub struct StreamPart {
     pub range: Option<std::ops::Range<u64>>,
 }
 
-/// Answers the view with the concatenation of `parts`, which the node sends to the caller in
-/// place of the view's value (what the view returns is dropped). Views only, once, at most 1,024
-/// parts; a range must be non-empty and inside its file. The soft errors are the `Files` error.
+/// Answers the view with the concatenation of `parts`, sent to the caller in place of its value.
+/// Views only, once, at most 1,024 parts, each range non-empty and inside its file; soft errors as `Files`.
 pub fn stream(parts: &[StreamPart]) -> Result<()> {
     backend::stream(parts).map_err(fail)
 }

@@ -40,11 +40,27 @@ struct Counts {
     by_app: HashMap<String, usize>,
 }
 
-/// The streams open on this node, in total, by account and by app.
-#[derive(Default)]
-pub struct EventStreams(Mutex<Counts>);
+/// The streams open on this node, in total, by account and by app, and the shares allowed
+/// (node, account, app).
+pub struct EventStreams(Mutex<Counts>, (usize, usize, usize));
+
+impl Default for EventStreams {
+    fn default() -> Self {
+        Self::with_limits(
+            MAX_EVENT_STREAMS,
+            MAX_EVENT_STREAMS_PER_ACCOUNT,
+            MAX_EVENT_STREAMS_PER_APP,
+        )
+    }
+}
 
 impl EventStreams {
+    /// Streams limited to `node` in all, `account` per account and `app` per app.
+    #[must_use]
+    pub fn with_limits(node: usize, account: usize, app: usize) -> Self {
+        Self(Mutex::default(), (node, account, app))
+    }
+
     fn counts(&self) -> MutexGuard<'_, Counts> {
         // A panic while holding the lock leaves only counters, which stay consistent.
         self.0
@@ -64,16 +80,17 @@ impl EventStreams {
     /// # Errors
     /// The share the stream would go past, the account's judged first.
     pub fn take(self: &Arc<Self>, account: Option<&str>, app: &str) -> Result<StreamSlot, Full> {
+        let (node, per_account, per_app) = self.1;
         let mut c = self.counts();
         if let Some(a) = account {
-            if c.by_account.get(a).copied().unwrap_or(0) >= MAX_EVENT_STREAMS_PER_ACCOUNT {
+            if c.by_account.get(a).copied().unwrap_or(0) >= per_account {
                 return Err(Full::Account);
             }
         }
-        if c.by_app.get(app).copied().unwrap_or(0) >= MAX_EVENT_STREAMS_PER_APP {
+        if c.by_app.get(app).copied().unwrap_or(0) >= per_app {
             return Err(Full::App);
         }
-        if c.total >= MAX_EVENT_STREAMS {
+        if c.total >= node {
             return Err(Full::Node);
         }
         c.total += 1;
