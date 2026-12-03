@@ -37,7 +37,8 @@ one place: a header in a
 form-urlencoded or JSON body (Turnstile's `secret`). `prepare` attaches each binding
 of the request's host and path itself (another path of the host gets none and goes
 out as an ordinary request: nothing of the key rides on it) (`value_of`: `AppIdentity::own`, `OwnSecrets`, the
-instance owner's else its deployment managers', `calimero_node::component::run_secrets`;
+instance owner's else its deployment managers', `calimero_node::component::run_secrets`, which the
+node leaves without a name a cluster operator's secret covers (`SystemState::operator_covers`);
 else `AppIdentity::operator`, the cluster operator's value granted to the instance, held to
 its hosts; else `EnvSecrets` or a loopback `SidecarSecrets`, scoped by package, signer and a host
 list that must hold the binding's host), and refuses a request that sets a bound
