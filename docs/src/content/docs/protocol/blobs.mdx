@@ -263,7 +263,8 @@ With egress off, no file content enters app code outside compute runs.
 `bytes.body` and `bytes.answer-stream` pass refs, not content, and work with egress off, as do `bytes.info` and `files.info`, which answer metadata.
 A compute run reads its inputs as before: it runs isolated from the app, and what it returns reaches the app as its result.
 With egress on, the app may read bytes in calls, views and timers, within the read bounds, and return them in ordinary answers.
-The egress log records streams only.
+The switch covers the file bytes core sends out: streams, `bytes.open` and the export routes from the app's own page, each logged.
+It cannot cover what a release's own code does with bytes it was allowed to read: it can copy them into its state and return them like any value, so approving a release is what guards against that.
 
 A streamed view whose caller is neither the app's owner nor a member of its organization is an egress stream.
 An API key is judged by the account that owns it, and a caller with no account is outside.
@@ -284,13 +285,18 @@ The switch also counts only on a node whose system state is caught up, so a swit
 A call, timer or compute result that runs on a leader whose system state is not caught up runs, but a `bytes.open` there ends the run unavailable: it is not logged and its idempotency key is not spent.
 Setting, reading or logging the switch is `503` on a node that cannot establish the organization's state, so an admin removed a moment ago does not reach it through a node behind.
 
-Only `bytes.open` and egress streams read the switch.
-These other ways bytes leave do not read it: a compute run's `runs.publish`, the file export routes (`POST /apps/{app}/files/{id}/export` with its export grants, and `POST /apps/{app}/pipeline-runs/{run}/export`), and per-file public approval.
+Only `bytes.open`, egress streams and the export routes from the app's own page read the switch.
+`POST /apps/{app}/files/{id}/export` (also with an export grant), `GET /apps/{app}/files/{id}/segments/{k}` and `POST /apps/{app}/pipeline-runs/{run}/export` answer a session opened on the app's own page as an egress stream is answered: `404` unless the release declares egress and it is on, and each release is logged before it goes.
+Members and the owner outside the app's own page export as before, with no log.
+These other ways bytes leave do not read it: a compute run's `runs.publish` and per-file public approval.
 A compute result up to its size cap is returned to app code and can be stored in state, so the switch does not cover it.
 An upgrade between two releases that both declare egress keeps the switch as it is.
 
-Core logs every egress stream when it starts, as a row of the app's own state that the app cannot write or drop: `seq`, `refs` (the first 16 distinct files, hex), `refCount`, `by` (`account:<id>`, `key:<id>`, `visitor:<key>` or `public`, as core authenticated the caller), `bytes` (what the stream sends) and `atMs`.
-A stream that could not be logged is not sent (`503`).
+Core logs every egress stream, and every run of a view or call that opened a file with `bytes.open` for a caller outside the owner and organization (or on the app's own page), as a row of the app's own state that the app cannot write or drop: `seq`, `refs` (the first 16 distinct files, hex), `refCount`, `by` (`account:<id>`, `key:<id>`, `visitor:<key>` or `public`, as core authenticated the caller), `bytes` (what the stream sends, or the sizes of the files the run opened), `atMs` and `count`.
+A stream that could not be logged is not sent (`503`), and a view that could not be logged is not answered.
+A call is logged after its entry committed and before its answer is returned: one whose read could not be logged answers `503` though it took effect, and a retry with the same idempotency key replays the recorded answer.
+A stream, read or export of the same caller and files that starts within a minute of the newest row's first folds into that row: `count` rises and `bytes` adds up, so a loop of identical requests does not push an earlier row out of the log.
+One caller starts at most 120 streams, reads and exports a minute on one app on one node (`429 RATE_LIMITED`); a call's read is logged but not counted, since its entry is already logged.
 The log keeps the last 1,000 rows, and `totals` (`rows` and `bytes`) count every stream ever logged, so trimming drops no evidence of how much left.
 `GET /apps/{app}/egress/bytes/log` reads it, for the owner and organization admins only.
 `GET /apps/{app}/egress` is unrelated: it names where the app's unit may send data over the network.
@@ -429,7 +435,9 @@ A call whose arguments pass `MAX_ARGS_BYTES` (512 KiB) is refused where it arriv
 
 ### Bytes egress
 
-`api/bytes_egress.rs` holds the three routes and `Node::egress_stream`, which `api/view_stream.rs` calls when a stream starts for a caller outside the owner and the organization's members (`may_handle_files` judges membership), or for a session bound to the app's own page (`view_stream::serve_session`).
+`api/bytes_egress.rs` holds the three routes, `Node::egress_stream`, which `api/view_stream.rs` calls when a stream starts for a caller outside the owner and the organization's members (`may_handle_files` judges membership), or for a session bound to the app's own page (`view_stream::serve_session`), and `Node::egress_reads`, which the view and call routes call with the files the run opened (`NodeFiles` records them; `ViewAnswer::opened`, and `internal/call` answers them as `opened`).
+`api/exports.rs` calls `egress_stream` for a session bound to the app's own page.
+The limit is `ApiLimits::egress_start`, and `EgressRow::folds` decides the folding where `Blobs::log_egress` applies the entry.
 The switch (`EgressSwitch`) and the log (`EgressRow`, at most `MAX_EGRESS_LOG`) are hidden rows of the app's group in `rows::CBLOB`, set by the node's own `componentBytesEgress` and `componentEgressed` commands.
 Both are reserved host methods (`__bytes_egress`, `__egressed`), so no call, view or xcall reaches them.
 `PackageVersion::bytes_egress` records the declaration, and `Node::declares_bytes_egress` reads it for the release the app runs.
