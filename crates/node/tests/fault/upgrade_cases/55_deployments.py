@@ -378,7 +378,7 @@ not_covered("Deployments", "A deployment's customer accepting its offer on the c
             "the page is approved in a browser, and a consent request lives in one node's memory for minutes; what it "
             "logs is the `UpgradeApp` that `POST /apps/{app}/upgrade` without a version logs, which "
             "`deployment-offer-upgrades` covers with `GET /apps/{app}/update`'s `source: deployment`. "
-            "`a_customer_accepts_its_deployments_offer_on_the_page` (`consent_page.rs`) covers the page on one build")
+            "`a_customer_accepts_its_deployments_offer_on_the_page` (`consent_page/upgrades.rs`) covers the page on one build")
 
 not_covered("Deployments", "A customer's instance outside every deployment on a granted cluster, refused at create and "
             "on an upgrade into a deployer's package (`403 DEPLOY_NOT_GRANTED`; `CreateApp { offers_only }` and "

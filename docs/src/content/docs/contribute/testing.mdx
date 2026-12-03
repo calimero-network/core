@@ -403,7 +403,7 @@ gates; latency gates nothing.
 
 ## The consent page in a browser
 
-`consent_page.rs` approves every kind of request with a software authenticator over plain HTTP, so it never sees the page itself: its script, its copy, a passkey prompt, a redirect back to the app.
+`crates/node/tests/it/consent_page/` approves every kind of request with a software authenticator over plain HTTP, so it never sees the page itself: its script, its copy, a passkey prompt, a redirect back to the app.
 `crates/node/tests/consent-page/` drives the page in Chromium (Playwright) against three real `merod run --dev` processes, and CI runs it.
 
 What it does:

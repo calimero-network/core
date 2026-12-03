@@ -108,8 +108,8 @@ slow-timeout = { period = "15s", terminate-after = 18 }
 [[profile.ci.overrides]]
 # slowest 28 s
 filter = """binary_id(calimero-node::it) & (
-    test(=pipeline_runs::a_fan_out_over_many_items_with_a_few_failures_succeeds_with_failures)
-    | test(=pipeline_runs::killing_the_leader_mid_fan_out_creates_no_run_index_twice)
+    test(=pipeline_runs::fan_out::a_fan_out_over_many_items_with_a_few_failures_succeeds_with_failures)
+    | test(=pipeline_runs::fan_out::killing_the_leader_mid_fan_out_creates_no_run_index_twice)
 )"""
 slow-timeout = { period = "15s", terminate-after = 3 }
 
