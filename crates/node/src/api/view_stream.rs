@@ -17,6 +17,7 @@ use tokio::sync::mpsc;
 use tokio_stream::wrappers::ReceiverStream;
 use tracing::{debug, warn};
 
+use super::app_export::Holder;
 use super::{may_handle_files, parse_blob_id};
 use crate::component::blobs::FileSeal;
 use crate::error::ApiError;
@@ -35,7 +36,7 @@ const DEADLINE_FLOOR: Duration = Duration::from_secs(60); // a stream's time bef
 const MIN_RATE: u64 = 64 << 10; // bytes a second a stream's deadline allows for
 const LOAD_SLACK: u64 = 64 << 20; // what an answer may load beyond the bytes it sends
 const RECORD_READS: usize = 16; // file records asked of the leader at once
-const EGRESS_RECHECK: Duration = Duration::from_millis(250); // how often a non-member's stream asks if egress is still on
+const EGRESS_RECHECK: Duration = Duration::from_millis(250); // how often a stream asks if its caller's right still holds (egress on, or membership)
 
 /// A part of the answer as the view named it: a file's id and its byte range, if any.
 pub(crate) type Part = (String, Option<(u64, u64)>);
@@ -190,6 +191,8 @@ struct Sending {
     last: Option<(String, Bytes)>,
     /// A stream to a non-member: the app, and when the owner's switch was last read.
     egress: Option<(AppRecord, Instant)>,
+    /// A member's export: whose right to it is asked about again, and when it last was.
+    holder: Option<(Holder, Instant)>,
     /// A directory holding segments the store lacks (a whole-app export's state).
     local: Option<PathBuf>,
     _slot: StreamSlot,
@@ -217,6 +220,7 @@ impl Sending {
             raw: false,
             last: None,
             egress: None,
+            holder: None,
             local: None,
             _slot: slot,
             _hold: None,
@@ -261,6 +265,15 @@ async fn next(mut s: Sending) -> Option<(Result<Bytes, io::Error>, Sending)> {
             if !s.node.egress_open_now(app).await {
                 s.done = true;
                 return Some((Err(io::Error::other("bytes egress was turned off")), s));
+            }
+        }
+    }
+    if let Some((holder, checked)) = s.holder.as_mut() {
+        if checked.elapsed() >= EGRESS_RECHECK {
+            *checked = Instant::now();
+            if !holder.holds(&s.node).await {
+                s.done = true;
+                return Some((Err(io::Error::other("the right to export was lost")), s));
             }
         }
     }
@@ -418,14 +431,16 @@ fn launch(sending: Sending, limits: (Duration, Duration)) -> Body {
     Body::from_stream(ReceiverStream::new(rx))
 }
 
-/// A whole-app export's stream: `record` (its manifest first), the segments `local` holds for
-/// the state and the store's for the refs. `hold` is dropped when the stream ends.
-pub(crate) fn serve_export(
+/// An export's stream: `record` (a whole-app export's manifest first), the segments `local` holds
+/// for the state and the store's for the files. `holder`'s right is asked about again as it
+/// goes; `hold` is dropped when the stream ends.
+pub(super) fn serve_export(
     node: &Arc<Node>,
     app: &AppRecord,
     slot: StreamSlot,
     record: StreamRecord,
-    local: PathBuf,
+    local: Option<PathBuf>,
+    holder: Holder,
     hold: Box<dyn Send>,
 ) -> Result<Response, ApiError> {
     let head = record
@@ -433,7 +448,8 @@ pub(crate) fn serve_export(
         .map_err(|e| ApiError::internal(&e.to_string()))?;
     let limits = time_limits(node, record.size);
     let mut sending = Sending::new(node, app, slot, Some(head), record.pieces);
-    sending.local = Some(local);
+    sending.local = local;
+    sending.holder = Some((holder, Instant::now()));
     sending._hold = Some(hold);
     let body = launch(sending, limits);
     Ok(([(header::CONTENT_TYPE, STREAM_CONTENT_TYPE)], body).into_response())

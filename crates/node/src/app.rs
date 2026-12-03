@@ -473,11 +473,17 @@ impl AppMachine {
         EgressState {
             switch: blobs.egress.clone(),
             rows: if log {
-                blobs.egress_log.iter().cloned().collect()
+                blobs.egress_log.rows.iter().cloned().collect()
             } else {
                 Vec::new()
             },
-            totals: blobs.egress_totals,
+            totals: blobs.egress_log.totals,
+            export_rows: if log {
+                blobs.export_log.rows.iter().cloned().collect()
+            } else {
+                Vec::new()
+            },
+            export_totals: blobs.export_log.totals,
         }
     }
 

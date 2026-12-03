@@ -176,11 +176,19 @@ export function createRoutes(api: RouteClient) {
       /**
        * Export the whole app.
        *
-       * `POST /apps/{app}/export` (`export_app`). **Who:** signed in (a session or an API key).
+       * `POST /apps/{app}/export` (`export_app`). **Who:** an account holder (a passkey session not bound to an app's frontend).
        * A `421 WRONG_NODE` moves the client to the next node of the cluster.
        */
-      exportApp: (args: operations['export_app']['parameters']['path'], options?: MethodOptions): Promise<Blob> =>
-        route(api, {"method":"POST","path":"/apps/{app}/export","pathParams":["app"],"query":[],"body":"none","optionalBody":false,"reply":"bytes"}, args as unknown as Record<string, unknown>, options) as Promise<Blob>,
+      exportApp: (args: operations['export_app']['parameters']['path'] & operations['export_app']['requestBody']['content']['application/json'], options?: MethodOptions): Promise<Blob> =>
+        route(api, {"method":"POST","path":"/apps/{app}/export","pathParams":["app"],"query":[],"body":"fields","optionalBody":false,"reply":"bytes"}, args as unknown as Record<string, unknown>, options) as Promise<Blob>,
+      /**
+       * An app's export log.
+       *
+       * `GET /apps/{app}/export/log` (`export_log`). **Who:** an account holder (a passkey session not bound to an app's frontend).
+       * A `421 WRONG_NODE` moves the client to the next node of the cluster.
+       */
+      exportLog: (args: operations['export_log']['parameters']['path'], options?: MethodOptions): Promise<operations['export_log']['responses'][200]['content']['application/json']> =>
+        route(api, {"method":"GET","path":"/apps/{app}/export/log","pathParams":["app"],"query":[],"body":"none","optionalBody":false,"reply":"json"}, args as unknown as Record<string, unknown>, options) as Promise<operations['export_log']['responses'][200]['content']['application/json']>,
       /**
        * Export one file of the app.
        *

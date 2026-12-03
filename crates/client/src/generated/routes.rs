@@ -326,10 +326,25 @@ impl Apps<'_> {
 
     /// Export the whole app.
     ///
-    /// `POST /apps/{app}/export` (`export_app`). Who: signed in (a session or an API key).
-    pub async fn export_app(self, app: &str) -> Result<Vec<u8>> {
-        let req = Request::new(Method::POST, format!("apps/{}/export", route::segment(app)));
+    /// `POST /apps/{app}/export` (`export_app`). Who: an account holder (a passkey session not bound to an app's frontend).
+    pub async fn export_app(self, app: &str, confirm: Option<Confirm>) -> Result<Vec<u8>> {
+        let mut fields = Map::new();
+        route::put_some(&mut fields, "confirm", confirm)?;
+        let body = Value::Object(fields);
+        let req =
+            Request::new(Method::POST, format!("apps/{}/export", route::segment(app))).json(body);
         route::bytes(self.client.transport(), req).await
+    }
+
+    /// An app's export log.
+    ///
+    /// `GET /apps/{app}/export/log` (`export_log`). Who: an account holder (a passkey session not bound to an app's frontend).
+    pub async fn export_log(self, app: &str) -> Result<BytesEgressLog> {
+        let req = Request::new(
+            Method::GET,
+            format!("apps/{}/export/log", route::segment(app)),
+        );
+        route::json(self.client.transport(), req, None, None, false).await
     }
 
     /// Export one file of the app.

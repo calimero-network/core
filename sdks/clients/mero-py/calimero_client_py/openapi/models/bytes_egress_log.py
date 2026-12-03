@@ -19,9 +19,10 @@ T = TypeVar("T", bound="BytesEgressLog")
 @_attrs_define
 class BytesEgressLog:
     """`GET /apps/{app}/egress/bytes/log`: the last 1,000 streams to callers outside the owner and the organization's
-    members, oldest first: `refs` (the first 16 distinct files, hex), `refCount`, `by` (`account:<id>`, `key:<id>`,
-    `visitor:<key>` or `public`), `bytes` and `atMs`; `totals` count every stream ever logged, which the trimming of
-    `rows` does not lower.
+    members, oldest first (`GET /apps/{app}/export/log` answers the same shape for the exports of the owner and
+    members): `refs` (the first 16 distinct files, hex), `refCount`, `by` (`account:<id>`, `key:<id>`, `visitor:<key>`
+    or `public`), `bytes` and `atMs`; `totals` count every stream ever logged, which the trimming of `rows` does not
+    lower.
 
         Attributes:
             rows (list['BytesEgressLogRowsItem']):

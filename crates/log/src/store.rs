@@ -796,6 +796,13 @@ impl Db {
         self.get_blob(&format!("{SEGMENT_BLOB}{hash}"))
     }
 
+    /// Whether segment `hash` is stored here, from its index row alone.
+    pub fn has_segment(&self, hash: &str) -> eyre::Result<bool> {
+        Ok(self
+            .raw_get(Column::Meta, &segment_index_key(hash))?
+            .is_some())
+    }
+
     /// The hash of every segment stored here, from the index rows alone.
     pub fn list_segments(&self) -> eyre::Result<Vec<String>> {
         let mut out = Vec::new();

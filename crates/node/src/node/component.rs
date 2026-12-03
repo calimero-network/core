@@ -411,6 +411,7 @@ fn entry_bytes(cmd: &mut ComponentCmd) -> (Vec<u8>, bool) {
         | ComponentCmd::File { .. }
         | ComponentCmd::BytesEgress { .. }
         | ComponentCmd::Egressed { .. }
+        | ComponentCmd::Exported { .. }
         | ComponentCmd::Barrier
         | ComponentCmd::Restored { .. }
         | ComponentCmd::XcallDone { .. }
@@ -2919,7 +2920,7 @@ impl Node {
     }
 
     /// A component's blob, file or bytes egress command on its leader (`__blob`, `__blob_forget`,
-    /// `__bytes_egress`, `__egressed`, ...), built by the API after judging who may.
+    /// `__bytes_egress`, `__egressed`, `__exported`, ...), built by the API after judging who may.
     pub(super) async fn component_blob_cmd(
         &self,
         g: &Group<AppMachine>,
@@ -2944,6 +2945,12 @@ impl Node {
                         ts_ms: self.stamp(m),
                     },
                     "__egressed" => ComponentCmd::Egressed {
+                        refs: serde_json::from_value(req.args["refs"].clone()).unwrap_or_default(),
+                        by: req.args["by"].as_str().unwrap_or_default().to_owned(),
+                        bytes: req.args["bytes"].as_u64().unwrap_or_default(),
+                        ts_ms: self.stamp(m),
+                    },
+                    "__exported" => ComponentCmd::Exported {
                         refs: serde_json::from_value(req.args["refs"].clone()).unwrap_or_default(),
                         by: req.args["by"].as_str().unwrap_or_default().to_owned(),
                         bytes: req.args["bytes"].as_u64().unwrap_or_default(),

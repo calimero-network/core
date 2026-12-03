@@ -573,13 +573,52 @@ fn scenario(root: &Path, url: &str) {
         .unwrap_err();
     assert!(missing.contains("NOT_FOUND"), "{missing}");
     let everything = root.join("everything");
-    let whole = alice.run(&["app", "export", "notes", "--out", path(&everything)]);
+    let whole = alice.run(&[
+        "app",
+        "export",
+        "notes",
+        "--out",
+        path(&everything),
+        "--dev-passkey",
+        pk,
+    ]);
     assert_eq!(whole["files"], json!(1), "{whole}");
     assert_eq!(
         std::fs::read(everything.join("refs").join(&id)).unwrap(),
         b"hello sealed file"
     );
     assert!(everything.join("manifest.json").exists());
+    assert_eq!(whole["complete"], json!(true), "{whole}");
+
+    // A plain blob's bytes are not in an export: it is not complete unless accepted.
+    let kept = write("kept.txt", b"plain bytes");
+    let _ = alice.run(&["blob", "upload", path(&kept), "--instance", "notes"]);
+    let partial = root.join("partial");
+    let incomplete = alice
+        .try_run(&[
+            "app",
+            "export",
+            "notes",
+            "--out",
+            path(&partial),
+            "--dev-passkey",
+            pk,
+        ])
+        .unwrap_err();
+    assert!(incomplete.contains("not complete"), "{incomplete}");
+    let accepted = root.join("accepted");
+    let allowed = alice.run(&[
+        "app",
+        "export",
+        "notes",
+        "--out",
+        path(&accepted),
+        "--dev-passkey",
+        pk,
+        "--allow-incomplete",
+    ]);
+    assert_eq!(allowed["complete"], json!(false), "{allowed}");
+    assert_eq!(allowed["plainBlobs"].as_array().map(Vec::len), Some(1));
 
     // pipeline: a release without pipelines has none to run; its list is empty.
     let none = alice

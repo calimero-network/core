@@ -57,21 +57,23 @@ pub struct BytesEgress {
     switch: Option<EgressSwitch>,
 }
 
-/// What `GET /apps/{app}/egress/bytes/log` answers.
+/// What `GET /apps/{app}/egress/bytes/log` and `GET /apps/{app}/export/log` answer.
 #[derive(Debug, Serialize, Deserialize)]
 pub struct BytesEgressLog {
     /// The newest rows, oldest first.
-    rows: Vec<EgressRow>,
+    pub(super) rows: Vec<EgressRow>,
     /// Streams and bytes ever logged, which trimming the rows does not lower.
-    totals: EgressTotals,
+    pub(super) totals: EgressTotals,
 }
 
 /// The caller and the app, when the caller is the app's owner or manages its organization's
-/// apps; anyone else is refused as for an app they cannot see.
-async fn manager(
+/// apps; anyone else is refused as for an app they cannot see. `what` finishes "only the app's
+/// owner or an admin of its organization ...".
+pub(super) async fn manager(
     node: &Node,
     headers: &HeaderMap,
     app_id: &str,
+    what: &str,
 ) -> Result<(super::Principal, AppRecord), ApiError> {
     let app = node.app(&node.canonical_app_id(app_id)).await?;
     if app.executor != Executor::Component {
@@ -85,9 +87,9 @@ async fn manager(
     require_caught_up(node.org_fresh(&app.org).await)?;
     p.within(node, &app)?;
     if !manages_app(node, &app, p.caller.account()) {
-        let refused = ApiError::forbidden(
-            "only the app's owner or an admin of its organization sets its bytes egress",
-        );
+        let refused = ApiError::forbidden(&format!(
+            "only the app's owner or an admin of its organization {what}"
+        ));
         return Err(super::apps::hidden_from(
             node,
             &app,
@@ -105,7 +107,7 @@ pub(super) async fn bytes_egress_set(
     Path(app_id): Path<String>,
     Json(body): Json<EgressBody>,
 ) -> ApiResult<Json<Logged>> {
-    let (p, app) = manager(&node, &headers, &app_id).await?;
+    let (p, app) = manager(&node, &headers, &app_id, "sets its bytes egress").await?;
     if body.on && !node.declares_bytes_egress(&app.app_id, &app.bundle) {
         return Err(ApiError::new(
             409,
@@ -146,7 +148,7 @@ pub(super) async fn bytes_egress_read(
     headers: HeaderMap,
     Path(app_id): Path<String>,
 ) -> ApiResult<Json<BytesEgress>> {
-    let (_p, app) = manager(&node, &headers, &app_id).await?;
+    let (_p, app) = manager(&node, &headers, &app_id, "reads its bytes egress").await?;
     let state = node.bytes_egress_strong(&app, false).await?;
     Ok(Json(BytesEgress {
         declared: node.declares_bytes_egress(&app.app_id, &app.bundle),
@@ -163,7 +165,7 @@ pub(super) async fn bytes_egress_log(
     headers: HeaderMap,
     Path(app_id): Path<String>,
 ) -> ApiResult<Json<BytesEgressLog>> {
-    let (_p, app) = manager(&node, &headers, &app_id).await?;
+    let (_p, app) = manager(&node, &headers, &app_id, "reads its bytes egress log").await?;
     let EgressState { rows, totals, .. } = node.bytes_egress_strong(&app, true).await?;
     Ok(Json(BytesEgressLog { rows, totals }))
 }
@@ -236,8 +238,8 @@ impl Node {
         )
     }
 
-    /// Records an export by `account` of `refs` (hex) and `bytes` in the app's log, as the app's
-    /// leader writes it, before any byte leaves: `503` when it was not logged.
+    /// Records an export by `account` of `refs` (hex) and `bytes` in the app's export log, as the
+    /// app's leader writes it, before any byte leaves: `503` when it was not logged.
     pub(crate) async fn log_export(
         &self,
         app: &AppRecord,
@@ -245,11 +247,11 @@ impl Node {
         refs: Vec<String>,
         bytes: u64,
     ) -> Result<(), ApiError> {
-        let by = format!("export:account:{account}");
+        let by = format!("account:{account}");
         let a = self
             .call(&CallRequest::host(
                 app.app_id.clone(),
-                "__egressed",
+                "__exported",
                 json!({ "refs": refs, "by": by, "bytes": bytes }),
                 Caller::System,
             ))

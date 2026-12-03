@@ -60,7 +60,13 @@ pub(crate) async fn applied_everywhere(c: &Cluster, app: &str, index: u64) {
 }
 
 /// Makes `who` a member of `org` at `role`, invited by `alice`.
-async fn join(alice: &Client, pk: &mut SoftAuthenticator, org: &str, role: &str, who: &Client) {
+pub(crate) async fn join(
+    alice: &Client,
+    pk: &mut SoftAuthenticator,
+    org: &str,
+    role: &str,
+    who: &Client,
+) {
     let token = alice
         .orgs()
         .invite_create(org, typed(json!({ "role": role })), Some(&mut *pk))
@@ -137,7 +143,7 @@ pub(crate) async fn open(declared: bool) -> World {
     clippy::result_large_err,
     reason = "the client's own error type, as its calls return it"
 )]
-async fn stream(w: &World, client: &Client) -> Result<Vec<u8>, calimero_client::Error> {
+pub(crate) async fn stream(w: &World, client: &Client) -> Result<Vec<u8>, calimero_client::Error> {
     let mut out = Vec::new();
     client
         .view_stream_to(

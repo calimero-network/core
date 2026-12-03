@@ -1979,6 +1979,11 @@ impl Engine {
         self.db.get_segment(hash)
     }
 
+    /// Whether segment `hash` is stored on this node.
+    pub fn has_segment(&self, hash: &str) -> eyre::Result<bool> {
+        self.db.has_segment(hash)
+    }
+
     /// The hash of every segment stored on this node.
     pub fn list_segments(&self) -> eyre::Result<Vec<String>> {
         self.db.list_segments()
