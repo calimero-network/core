@@ -32,7 +32,6 @@ const MAX_NODE_PUBLIC_READS_PER_MINUTE: f64 = 6_000.0; // public reads one node 
 const PUBLIC_MAX_AGE_SECS: u32 = 60; // how long a cache may keep an answer: a switch-off reaches readers within this
 const MAX_QUERY_BYTES: usize = 16 << 10; // the raw query, `args` included
 
-const SWITCH_READS: &str = "public:switch"; // the bucket of a node-without-replica's switch reads
 const TOO_MANY_READS: &str = "TOO_MANY_READS";
 const BAD_QUERY: &str = "BAD_QUERY";
 
@@ -112,11 +111,13 @@ fn app_may_run(limits: &ExportLimits, app_id: &str) -> bool {
 }
 
 /// Whether a replica says the switch is on, for a node that holds none: at most
-/// [`MAX_NODE_PUBLIC_READS_PER_MINUTE`] such reads a minute, and a read that cannot be made or
-/// completed counts as off, so that no answer tells more than `404`.
+/// [`MAX_NODE_PUBLIC_READS_PER_MINUTE`] such reads a minute per app, so one app's flood leaves
+/// the others alone, and a read that cannot be made or completed counts as off.
 async fn replica_says_open(node: &Node, limits: &ExportLimits, app: &AppRecord) -> bool {
-    limits.take(SWITCH_READS, MAX_NODE_PUBLIC_READS_PER_MINUTE)
-        && require_egress(node, app).await.is_ok()
+    limits.take(
+        &format!("switch:{}", app.app_id),
+        MAX_NODE_PUBLIC_READS_PER_MINUTE,
+    ) && require_egress(node, app).await.is_ok()
 }
 
 /// Whether `app` declares `bytes.egress` and its release marks `method` a public view: a
