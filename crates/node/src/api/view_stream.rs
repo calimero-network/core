@@ -262,17 +262,18 @@ fn scope_cut(scoped: &Scoped, segment: &str, lost: impl Fn(&FileSeal) -> bool) -
     scoped.get(segment).is_some_and(|seal| lost(seal.as_ref()))
 }
 
-/// The segment `piece` names: the one the last piece loaded, else read, checked and kept.
+/// The segment `piece` names: the one the last piece loaded, else read, checked and kept. A scoped
+/// file's scope is judged for every piece, a cached segment's too.
 async fn segment(s: &mut Sending, piece: &StreamPiece) -> Result<Bytes, &'static str> {
-    if let Some((hash, bytes)) = &s.last {
-        if *hash == piece.segment {
-            return Ok(bytes.clone());
-        }
-    }
     if scope_cut(&s.scoped, &piece.segment, |seal| {
         scope_gone(&s.node, &s.app, seal)
     }) {
         return Err("the run scope of a file of the stream is gone");
+    }
+    if let Some((hash, bytes)) = &s.last {
+        if *hash == piece.segment {
+            return Ok(bytes.clone());
+        }
     }
     let loading = s.node.segment_from(&piece.segment, &s.peers);
     let bytes = match tokio::time::timeout(FORWARD_TIMEOUT, loading).await {

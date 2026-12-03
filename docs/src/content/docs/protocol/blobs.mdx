@@ -240,7 +240,7 @@ Before any byte, an answer whose segment loads are longer than the bytes it send
 A segment counts each time a part names it after a part of another segment, because the node keeps only the last segment it read.
 The bytes an answer loads beyond the bytes it sends are also charged to the app, at 4,096 MiB a minute per node, and past that a stream is `429 RATE_LIMITED` before any byte.
 A download that sends what it loads is never charged.
-A run-scoped file's scope is judged when the stream starts and again at each segment; a stream whose scope is gone is cut.
+A run-scoped file's scope is judged when the stream starts and again at each part, a part of a segment already read included; a stream whose scope is gone is cut.
 A segment the node does not hold is asked of a replica for at most 5 seconds.
 `minIndex` with `consistency: "stale"` waits for the replica as for any view (`503 NOT_CAUGHT_UP`).
 
