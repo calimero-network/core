@@ -643,6 +643,78 @@ class OpsFacade internal constructor(
         api(null, operator, emptySet()).ops.opsRestore(app = app, opsRestoreRequest = OpsRestoreRequest(backup = backup, recovery = recovery))
 
     /**
+     * One of the operator's secrets
+     *
+     * Its fingerprint, scope and grants; never its value. `404` when the operator holds none of that name.
+     *
+     * **Who:** the ops token.
+     *
+     * `GET /ops/secrets/{name}` (`ops_secret`).
+     *
+     * @throws com.calimero.mero.CalimeroError the node's refusal, typed by [com.calimero.mero.errorFrom].
+     */
+    suspend fun secret(
+        name: kotlin.String,
+    ): OperatorSecretView =
+        api(null, null, emptySet()).ops.opsSecret(name = name)
+
+    /**
+     * Remove an operator's secret
+     *
+     * Its instances fall back to this node's operator values. Signed over `cluster / __clear_operator_secret / { name }`; `404` when the operator holds none of that name.
+     *
+     * **Who:** the ops token. **Operator signature:** answers `428 OPERATOR_SIGNATURE_REQUIRED` first; send it again with `operatorProof`, the operator key's signature over `details.message` and its `nonce`.
+     *
+     * `DELETE /ops/secrets/{name}` (`ops_secret_clear`).
+     *
+     * Answers `428 OPERATOR_SIGNATURE_REQUIRED` first: signed by [operator], else the client's ([CalimeroClient.operator]); with neither, [com.calimero.mero.OperatorSignatureRequired] reaches the caller.
+     *
+     * @throws com.calimero.mero.CalimeroError the node's refusal, typed by [com.calimero.mero.errorFrom].
+     */
+    suspend fun secretClear(
+        name: kotlin.String,
+        operator: DeviceSigner? = null,
+    ): OperatorSecretCleared =
+        api(null, operator, emptySet()).ops.opsSecretClear(name = name)
+
+    /**
+     * Set an operator's secret
+     *
+     * A value for every instance it grants whose release declares the name, runs a package in `packages` signed by one of `signers`, and binds it to one of `hosts`; an instance's own value and its deployment's come first. Setting it again keeps its grants. Signed over `cluster / __set_operator_secret / { name, fingerprint, packages, signers, hosts }`, never the value. `400 REJECTED` for a name outside A-Z, 0-9 and `_`, a value outside 1 to 4,096 bytes, or `packages`, `signers` (`did:key`) or `hosts` (lowercase, no port) not each 1 to 16; at most 16 secrets (`429 QUOTA_EXCEEDED`); `409 FEATURE_NOT_ACTIVE` below cluster version 1.0.0-rc.41.
+     *
+     * **Who:** the ops token. **Operator signature:** answers `428 OPERATOR_SIGNATURE_REQUIRED` first; send it again with `operatorProof`, the operator key's signature over `details.message` and its `nonce`.
+     *
+     * `PUT /ops/secrets/{name}` (`ops_secret_set`).
+     *
+     * Answers `428 OPERATOR_SIGNATURE_REQUIRED` first: signed by [operator], else the client's ([CalimeroClient.operator]); with neither, [com.calimero.mero.OperatorSignatureRequired] reaches the caller.
+     *
+     * @throws com.calimero.mero.CalimeroError the node's refusal, typed by [com.calimero.mero.errorFrom].
+     */
+    suspend fun secretSet(
+        name: kotlin.String,
+        value: kotlin.String,
+        packages: kotlin.collections.List<kotlin.String>,
+        signers: kotlin.collections.List<kotlin.String>,
+        hosts: kotlin.collections.List<kotlin.String>,
+        operator: DeviceSigner? = null,
+    ): OperatorSecretView =
+        api(null, operator, emptySet()).ops.opsSecretSet(name = name, opsSecretSetRequest = OpsSecretSetRequest(value = value, packages = packages, signers = signers, hosts = hosts))
+
+    /**
+     * The operator's secrets
+     *
+     * On fresh state: each secret's fingerprint, scope and grants; never a value.
+     *
+     * **Who:** the ops token.
+     *
+     * `GET /ops/secrets` (`ops_secrets`).
+     *
+     * @throws com.calimero.mero.CalimeroError the node's refusal, typed by [com.calimero.mero.errorFrom].
+     */
+    suspend fun secrets(): OperatorSecretList =
+        api(null, null, emptySet()).ops.opsSecrets()
+
+    /**
      * Custom domains to serve
      *
      * Every served origin a package's manager registered, by the package's label, never its name; `addedAt` is RFC 3339.

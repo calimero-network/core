@@ -89,12 +89,13 @@ data class AppSecretsSecretsValue (
     /**
      * 
      *
-     * Values: APP,DEPLOYMENT,CLUSTER
+     * Values: APP,DEPLOYMENT,OPERATOR,CLUSTER
      */
     @Serializable
     enum class Source(val value: kotlin.String) {
         @SerialName(value = "app") APP("app"),
         @SerialName(value = "deployment") DEPLOYMENT("deployment"),
+        @SerialName(value = "operator") OPERATOR("operator"),
         @SerialName(value = "cluster") CLUSTER("cluster");
     }
 

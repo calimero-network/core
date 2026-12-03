@@ -381,6 +381,10 @@ from .not_leader import NotLeader
 from .offer import Offer
 from .offer_body import OfferBody
 from .operator_proof import OperatorProof
+from .operator_secret_cleared import OperatorSecretCleared
+from .operator_secret_list import OperatorSecretList
+from .operator_secret_list_secrets import OperatorSecretListSecrets
+from .operator_secret_view import OperatorSecretView
 from .operator_signature_required import OperatorSignatureRequired
 from .ops_apps import OpsApps
 from .ops_cluster_owner_body import OpsClusterOwnerBody
@@ -414,6 +418,7 @@ from .ops_release_body import OpsReleaseBody
 from .ops_release_deadline_body import OpsReleaseDeadlineBody
 from .ops_restore_body import OpsRestoreBody
 from .ops_restore_body_recovery import OpsRestoreBodyRecovery
+from .ops_secret_set_body import OpsSecretSetBody
 from .ops_set_backup_key_body import OpsSetBackupKeyBody
 from .ops_set_replicas_body import OpsSetReplicasBody
 from .ops_sign_up_invite_create_body import OpsSignUpInviteCreateBody
@@ -1159,6 +1164,10 @@ __all__ = (
     "Offer",
     "OfferBody",
     "OperatorProof",
+    "OperatorSecretCleared",
+    "OperatorSecretList",
+    "OperatorSecretListSecrets",
+    "OperatorSecretView",
     "OperatorSignatureRequired",
     "OpsApps",
     "OpsClusterOwnerBody",
@@ -1190,6 +1199,7 @@ __all__ = (
     "OpsReleaseDeadlineBody",
     "OpsRestoreBody",
     "OpsRestoreBodyRecovery",
+    "OpsSecretSetBody",
     "OpsSetBackupKeyBody",
     "OpsSetReplicasBody",
     "OpsSignUpInviteCreateBody",

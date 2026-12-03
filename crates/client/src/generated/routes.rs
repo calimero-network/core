@@ -2835,6 +2835,66 @@ impl Ops<'_> {
         route::json(self.client.transport(), req, None, operator, false).await
     }
 
+    /// One of the operator's secrets.
+    ///
+    /// `GET /ops/secrets/{name}` (`ops_secret`). Who: the ops token.
+    pub async fn secret(self, name: &str) -> Result<OperatorSecretView> {
+        let req = Request::new(Method::GET, format!("ops/secrets/{}", route::segment(name)));
+        route::json(self.client.transport(), req, None, None, false).await
+    }
+
+    /// Remove an operator's secret.
+    ///
+    /// `DELETE /ops/secrets/{name}` (`ops_secret_clear`). Who: the ops token.
+    ///
+    /// Operator: answers `428 OPERATOR_SIGNATURE_REQUIRED` first where governance gives the decision to the operator; `operator` signs the statement it names, without it the refusal is returned.
+    pub async fn secret_clear(
+        self,
+        name: &str,
+        operator: Option<&OperatorSigner<'_>>,
+    ) -> Result<OperatorSecretCleared> {
+        let body = Value::Object(Map::new());
+        let req = Request::new(
+            Method::DELETE,
+            format!("ops/secrets/{}", route::segment(name)),
+        )
+        .json(body);
+        route::json(self.client.transport(), req, None, operator, false).await
+    }
+
+    /// Set an operator's secret.
+    ///
+    /// `PUT /ops/secrets/{name}` (`ops_secret_set`). Who: the ops token.
+    ///
+    /// Operator: answers `428 OPERATOR_SIGNATURE_REQUIRED` first where governance gives the decision to the operator; `operator` signs the statement it names, without it the refusal is returned.
+    pub async fn secret_set(
+        self,
+        name: &str,
+        value: &str,
+        packages: Vec<String>,
+        signers: Vec<String>,
+        hosts: Vec<String>,
+        operator: Option<&OperatorSigner<'_>>,
+    ) -> Result<OperatorSecretView> {
+        let mut fields = Map::new();
+        route::put(&mut fields, "value", &value)?;
+        route::put(&mut fields, "packages", &packages)?;
+        route::put(&mut fields, "signers", &signers)?;
+        route::put(&mut fields, "hosts", &hosts)?;
+        let body = Value::Object(fields);
+        let req =
+            Request::new(Method::PUT, format!("ops/secrets/{}", route::segment(name))).json(body);
+        route::json(self.client.transport(), req, None, operator, false).await
+    }
+
+    /// The operator's secrets.
+    ///
+    /// `GET /ops/secrets` (`ops_secrets`). Who: the ops token.
+    pub async fn secrets(self) -> Result<OperatorSecretList> {
+        let req = Request::new(Method::GET, "ops/secrets");
+        route::json(self.client.transport(), req, None, None, false).await
+    }
+
     /// Custom domains to serve.
     ///
     /// `GET /ops/served-origins` (`ops_served`). Who: the ops token.
