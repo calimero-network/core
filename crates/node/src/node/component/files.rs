@@ -2000,4 +2000,23 @@ mod tests {
         let (held, id) = files_with(true, 0);
         assert!(held.info(&id).is_none(), "a held file is not either");
     }
+
+    #[test]
+    fn a_file_received_from_another_app_is_neither_published_nor_granted() {
+        let (mut files, id) = files_with(false, 0);
+        let raw = parse_blob_id(&id).unwrap();
+        let records = Arc::make_mut(&mut files.blobs);
+        records
+            .get_mut(&raw)
+            .and_then(|r| r.file.as_mut())
+            .unwrap()
+            .sources = vec!["a".into()];
+        let published = files.publish(&id).err();
+        assert_eq!(
+            published,
+            Some(FileError::Failed(NOT_A_RUN_OUTPUT.to_owned()))
+        );
+        let granted = files.grant_export(&id, "account:x", 60).unwrap_err();
+        assert!(granted.contains("received"), "{granted}");
+    }
 }

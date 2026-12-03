@@ -1891,6 +1891,77 @@ fn the_result_method_sees_the_outputs_as_sealed_files_of_the_app() {
     );
 }
 
+/// Ends run `run` done with output 1, as a run that read files from `sources`.
+fn done_reading(w: &mut World, run: &str, sources: &[&str]) {
+    w.start(run);
+    let k = job_key(1);
+    let _a = w.assign(run, &k);
+    let mut entry = w.done(run, &k);
+    entry.origins.sources = sources.iter().map(|s| (*s).to_owned()).collect();
+    let a = w.finish(entry);
+    assert!(!a.conflict && a.status == Status::Ok, "{a:?}");
+}
+
+fn origins_of_output(w: &World) -> Vec<String> {
+    let records = &w.r.machine.state.component.blobs.records;
+    records[&FileMark::fixture_id(1)]
+        .file
+        .as_ref()
+        .unwrap()
+        .sources
+        .clone()
+}
+
+#[test]
+fn a_done_final_gives_its_outputs_the_origins_it_names_and_never_takes_one_away() {
+    let mut w = World::new();
+    done_reading(&mut w, "r1", &["a"]);
+    assert_eq!(origins_of_output(&w), ["a"]);
+    done_reading(&mut w, "r2", &["b", "a"]);
+    assert_eq!(origins_of_output(&w), ["a", "b"], "the same file adds");
+    done_reading(&mut w, "r3", &[]);
+    assert_eq!(origins_of_output(&w), ["a", "b"], "a run that read nothing");
+}
+
+#[test]
+fn the_result_method_sees_the_outputs_with_the_origins_of_what_the_run_read() {
+    let mut w = World::new();
+    w.start("r1");
+    let taint = vec!["a".to_owned()];
+    let view = w.r.machine.blob_view_with_outputs(&[out(1)], &taint, 10);
+    let sources = |v: &crate::component::blobs::Blobs| {
+        v[&FileMark::fixture_id(1)]
+            .file
+            .as_ref()
+            .unwrap()
+            .sources
+            .clone()
+    };
+    assert_eq!(sources(&view), taint);
+
+    done_reading(&mut w, "r2", &["b"]);
+    let view = w.r.machine.blob_view_with_outputs(&[out(1)], &taint, 10);
+    assert_eq!(
+        sources(&view),
+        ["a", "b"],
+        "the origins the record has stay"
+    );
+    let view = w.r.machine.blob_view_with_outputs(&[out(1)], &[], 10);
+    assert_eq!(sources(&view), ["b"], "a received file is no run's own");
+}
+
+#[test]
+fn an_output_with_origins_is_not_one_a_run_may_publish() {
+    let mut w = World::new();
+    done_reading(&mut w, "r1", &[]);
+    let (id, sha) = (FileMark::fixture_id(1), [2u8; 32]);
+    let blobs = &w.r.machine.state.component.blobs;
+    assert!(blobs.is_output_of(&id, &sha, out(1).size), "its own");
+    done_reading(&mut w, "r2", &["a"]);
+    let blobs = &w.r.machine.state.component.blobs;
+    assert!(!blobs.is_output_of(&id, &sha, out(1).size), "received");
+}
+
 #[test]
 fn a_signed_result_over_the_limit_is_refused() {
     let mut w = World::new();

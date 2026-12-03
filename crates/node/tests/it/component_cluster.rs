@@ -353,7 +353,7 @@ fn mpk_full(
         outbound,
         secrets,
         uses,
-        None,
+        (None, None),
     )
 }
 
@@ -368,7 +368,10 @@ pub(crate) fn mpk_bound(
     outbound: &[&str],
     secrets: Option<std::collections::BTreeMap<String, calimero_bundle::BundleSecret>>,
     uses: Value,
-    bytes: Option<calimero_bundle::BundleBytes>,
+    (bytes, files): (
+        Option<calimero_bundle::BundleBytes>,
+        Option<calimero_bundle::BundleFiles>,
+    ),
 ) -> Vec<u8> {
     use sha2::Digest;
     let manifest = calimero_bundle::BundleManifest {
@@ -406,7 +409,7 @@ pub(crate) fn mpk_bound(
         uses: serde_json::from_value(uses).unwrap(),
         services: None,
         pipelines: Vec::new(),
-        files: None,
+        files,
         bytes,
         recipes: Vec::new(),
         signature: None,

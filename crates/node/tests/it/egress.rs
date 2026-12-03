@@ -73,7 +73,7 @@ async fn outbound_cluster_binding(
                 &[PREFIX],
                 secrets,
                 Value::Null,
-                None,
+                (None, None),
             ),
             Some(&org),
         )

@@ -2,7 +2,9 @@
 //! for the bytes it received from other apps.
 
 use super::*;
-use crate::component::blobs::{sources_overflow, BlobTable, FileSeal, MAX_REF_SOURCES};
+use crate::component::blobs::{
+    sources_overflow, taint_of, BlobTable, FileSeal, BLOB_IDLE_MS, MAX_REF_SOURCES,
+};
 use crate::component::xcall::{OutRef, XcallHead, XcallOut};
 
 fn sends(refs: &[String]) -> Vec<XcallOut> {
@@ -26,7 +28,7 @@ fn names(apps: &[&str]) -> Vec<String> {
 }
 
 #[test]
-fn received_bytes_name_every_app_they_came_from_and_an_own_mark_clears_the_names() {
+fn received_bytes_name_every_app_they_came_from_and_only_a_client_s_bytes_clear_the_names() {
     let rig = Rig::new();
     let state = rig.engine.group_state(5);
     let mut tx = StateTx::new(&state);
@@ -39,15 +41,134 @@ fn received_bytes_name_every_app_they_came_from_and_an_own_mark_clears_the_names
     assert_eq!(sources(&table, 1), names(&["a", "b"]));
 
     table.add_file(&mut tx, &mark(1), 2, &[]);
-    assert_eq!(sources(&table, 1), Vec::<String>::new(), "made here too");
+    table.add_output(&mut tx, &mark(1), 3, &[]);
+    assert_eq!(sources(&table, 1), names(&["a", "b"]), "made here: kept");
+    table.add_output(&mut tx, &mark(1), 4, &names(&["c", "a"]));
+    assert_eq!(sources(&table, 1), names(&["a", "b", "c"]), "a run's");
+    table.add_uploaded(&mut tx, &mark(1), 5, Some("account:x".into()));
+    assert_eq!(sources(&table, 1), Vec::<String>::new(), "a client's");
     let (uploader, named) = from("c");
-    table.add_received(&mut tx, &mark(1), 3, uploader, &named);
+    table.add_received(&mut tx, &mark(1), 6, uploader, &named);
     assert_eq!(sources(&table, 1), Vec::<String>::new(), "still its own");
+    table.add_output(&mut tx, &mark(1), 7, &names(&["d"]));
+    assert_eq!(sources(&table, 1), Vec::<String>::new(), "its own too");
 
     table.add_uploaded(&mut tx, &mark(2), 1, Some("account:x".into()));
     let (uploader, named) = from("a");
     table.add_received(&mut tx, &mark(2), 2, uploader, &named);
     assert_eq!(sources(&table, 2), Vec::<String>::new(), "uploaded first");
+}
+
+#[test]
+fn a_new_file_a_run_makes_takes_the_origins_of_what_it_read_sorted_once() {
+    let rig = Rig::new();
+    let state = rig.engine.group_state(5);
+    let mut tx = StateTx::new(&state);
+    let mut table = BlobTable::default();
+    table.add_output(&mut tx, &mark(1), 1, &names(&["b", "a", "b"]));
+    table.add_file(&mut tx, &mark(2), 1, &names(&["c"]));
+    table.add_log(&mut tx, &mark(3), 1, &names(&["a"]));
+    table.add_output(&mut tx, &mark(4), 1, &[]);
+    assert_eq!(sources(&table, 1), names(&["a", "b"]));
+    assert_eq!(sources(&table, 2), names(&["c"]));
+    assert_eq!(sources(&table, 3), names(&["a"]));
+    assert!(sources(&table, 4).is_empty());
+}
+
+fn input(n: u8) -> crate::component::RunInputRef {
+    crate::component::RunInputRef {
+        id: fid(n),
+        size: 5,
+        sha256: String::new(),
+    }
+}
+
+#[test]
+fn a_run_inherits_the_origins_of_every_file_it_read_and_never_more_than_a_file_may_name() {
+    let rig = Rig::new();
+    let state = rig.engine.group_state(5);
+    let mut tx = StateTx::new(&state);
+    let mut table = BlobTable::default();
+    table.add_received(&mut tx, &mark(1), 1, "app:a".into(), &names(&["a", "b"]));
+    table.add_received(&mut tx, &mark(2), 1, "app:c".into(), &names(&["b", "c"]));
+    table.add_file(&mut tx, &mark(3), 1, &[]);
+    fn read(table: &BlobTable, ins: &[u8], outs: &[FileMark]) -> Option<Vec<String>> {
+        let inputs: Vec<_> = ins.iter().map(|n| input(*n)).collect();
+        taint_of(&table.records, &inputs, outs)
+    }
+    assert_eq!(read(&table, &[1, 2, 3], &[]), Some(names(&["a", "b", "c"])));
+    assert_eq!(read(&table, &[3], &[]), Some(Vec::new()), "own files only");
+    assert_eq!(read(&table, &[], &[]), Some(Vec::new()));
+
+    let many: Vec<String> = (0..MAX_REF_SOURCES).map(|n| format!("app{n:03}")).collect();
+    table.add_received(&mut tx, &mark(4), 1, "app:a".into(), &many);
+    assert_eq!(read(&table, &[4], &[]), Some(many), "exactly the most");
+    assert_eq!(read(&table, &[1, 4], &[]), None, "over the most");
+    let over = read(&table, &[1], &[mark(4)]);
+    assert_eq!(over, None, "an output's record would pass it");
+    assert_eq!(read(&table, &[1], &[mark(5)]), Some(names(&["a", "b"])));
+}
+
+fn scan(table: &BlobTable, uploader: &str) -> usize {
+    (table.records.values())
+        .filter(|r| {
+            r.refs == 0
+                && r.file
+                    .as_ref()
+                    .is_some_and(|f| f.uploader.as_deref() == Some(uploader))
+        })
+        .count()
+}
+
+#[test]
+fn the_unreferenced_refs_each_sender_left_are_counted_as_they_are_added_referenced_and_collected() {
+    let rig = Rig::new();
+    let state = rig.engine.group_state(5);
+    let mut tx = StateTx::new(&state);
+    let mut table = BlobTable::default();
+    let counts = |t: &BlobTable| {
+        let each = ["app:a", "app:b", "app:c"].map(|u| (t.unreferenced_from(u), scan(t, u)));
+        assert!(
+            each.iter().all(|(held, scanned)| held == scanned),
+            "{each:?}"
+        );
+        each.map(|(held, _)| held)
+    };
+    assert_eq!(counts(&table), [0, 0, 0]);
+    for (n, by) in [(1, "a"), (2, "a"), (3, "b")] {
+        table.add_received(&mut tx, &mark(n), 1, format!("app:{by}"), &names(&[by]));
+    }
+    assert_eq!(
+        counts(&table),
+        [2, 1, 0],
+        "one sender's refs are not another's"
+    );
+    table.add_received(&mut tx, &mark(1), 2, "app:b".into(), &names(&["b"]));
+    assert_eq!(
+        counts(&table),
+        [2, 1, 0],
+        "a file held already keeps its sender"
+    );
+
+    let deltas = |n: u8, d: i64| BTreeMap::from([(FileMark::fixture_id(n), d)]);
+    table.count(&mut tx, &deltas(1, 1), 3);
+    assert_eq!(counts(&table), [1, 1, 0], "referenced");
+    table.count(&mut tx, &deltas(1, -1), 4);
+    assert_eq!(counts(&table), [2, 1, 0], "unreferenced again");
+    table.add_received(&mut tx, &mark(6), 4, "app:c".into(), &names(&["c"]));
+    assert_eq!(counts(&table), [2, 1, 1]);
+
+    let _gone = table.expire(&mut tx, 1 + BLOB_IDLE_MS);
+    assert_eq!(counts(&table), [1, 0, 1], "the idle ones were collected");
+    table.forget(&mut tx, &FileMark::fixture_id(1));
+    table.forget(&mut tx, &FileMark::fixture_id(6));
+    assert_eq!(counts(&table), [0, 0, 0], "forgotten");
+
+    table.add_received(&mut tx, &mark(7), 5, "app:b".into(), &names(&["b"]));
+    tx.commit().unwrap();
+    let mut other = BlobTable::default();
+    other.load(&state).unwrap();
+    assert_eq!(counts(&other), [0, 1, 0], "rebuilt from the rows");
 }
 
 #[test]

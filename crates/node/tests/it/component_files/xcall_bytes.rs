@@ -22,6 +22,8 @@ struct World {
     alice: Client,
     alice_pk: tokio::sync::Mutex<SoftAuthenticator>,
     org: String,
+    /// Another organization of alice's.
+    other: String,
     /// A member of the organization, and an account outside it.
     bob: Client,
     carol: Client,
@@ -38,6 +40,12 @@ struct World {
     bytes: Vec<u8>,
     /// The job node that serves the peer's runs, in a compute world.
     job: Option<common::JobNode>,
+}
+
+fn exports() -> calimero_bundle::BundleFiles {
+    calimero_bundle::BundleFiles {
+        grants: vec![calimero_bundle::FileGrants::Export],
+    }
 }
 
 fn declares(egress: bool) -> Option<calimero_bundle::BundleBytes> {
@@ -72,7 +80,7 @@ fn release_of(
         &[],
         None,
         uses,
-        declares(egress),
+        (declares(egress), Some(exports())),
     )
 }
 
@@ -184,6 +192,7 @@ async fn build(
         alice,
         alice_pk: tokio::sync::Mutex::new(alice_pk),
         org,
+        other,
         bob,
         carol,
         peer,
@@ -1034,4 +1043,351 @@ async fn collecting_the_senders_file_keeps_the_segments_the_receiver_holds() {
         .unwrap()
         .is_some())));
     assert_eq!(w.stream_by(&w.alice, &peer, &id).await.unwrap(), w.bytes);
+}
+
+const RUN_WAIT: std::time::Duration = std::time::Duration::from_secs(60);
+
+/// What a compute world's peer does with files.
+impl World {
+    /// Runs the peer's `method` over `ids` and answers what its result method recorded.
+    async fn run(&self, method: &str, ids: &[String]) -> Value {
+        let args = json!({ "inputs": ids });
+        let run = (self.alice.apps())
+            .call(&self.peer, method, Some(args), None, None)
+            .await
+            .unwrap();
+        let run = run.result.as_str().expect("a run id").to_owned();
+        let text = crate::harness::poll::eventually(RUN_WAIT, "the run ends", || async {
+            let got = (self.alice.apps())
+                .view(
+                    &self.peer,
+                    "outcome",
+                    Some(json!({ "run": run })),
+                    Some(ViewsRequestConsistency::Strong),
+                    None,
+                )
+                .await
+                .unwrap();
+            got.result.as_str().map(str::to_owned).ok_or(got.result)
+        })
+        .await;
+        serde_json::from_str(&text).unwrap()
+    }
+
+    /// The apps the peer's file `id` was received from, on the app's leader.
+    fn origins(&self, app: &str, id: &str) -> Vec<String> {
+        let leader = self.c.app_leader(app).unwrap();
+        self.record(leader, app, id).unwrap().file.unwrap().sources
+    }
+
+    /// What `who` receives streaming the whole of `id` of `app` through `streamOne`.
+    #[allow(clippy::result_large_err, reason = "the client's own error type")]
+    async fn stream_one_by(
+        &self,
+        who: &Client,
+        app: &str,
+        id: &str,
+    ) -> Result<Vec<u8>, calimero_client::Error> {
+        let mut out = Vec::new();
+        let args = json!({ "id": id });
+        (who.view_stream_to(app, "streamOne", &args, None, &mut out))
+            .await
+            .map(|_done| out)
+    }
+
+    async fn assert_carol_refused_one(&self, app: &str, id: &str) {
+        let got = self.stream_one_by(&self.carol, app, id).await;
+        let e = got.expect_err("a non-member's stream of bytes whose origin is closed");
+        assert_eq!(e.code(), Some("NOT_FOUND"), "{e}");
+    }
+
+    /// A file the peer makes of `bytes` itself: a client's call body.
+    async fn own(&self, bytes: Vec<u8>) -> String {
+        let put = (self.alice)
+            .call_with_body(&self.peer, "putBody", &json!({}), None, bytes)
+            .await
+            .unwrap();
+        let id = id_of(&put.result);
+        self.until_held(&self.peer, &id).await;
+        id
+    }
+
+    /// Asserts `bytes.open` of `id` in the peer is closed, or serves its hash.
+    async fn assert_read(&self, id: &str, open: Option<&[u8]>) {
+        let got = self.read(&self.peer, id).await;
+        match open {
+            Some(bytes) => assert_eq!(got.unwrap(), json!(sha256_hex(bytes))),
+            None => {
+                let e = got.expect_err("the origin's egress is off");
+                let seen = format!("{:?}", e.details());
+                assert!(seen.contains(calimero_app_host::EGRESS_OFF), "{e}");
+            }
+        }
+    }
+}
+
+/// A compute run in the receiver that copies a received file to an identical output adds no
+/// file and clears no origin, and its result is withheld while the origin's egress is off.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_run_that_copies_a_received_file_keeps_its_origins_and_its_result_closed() {
+    let w = compute_world().await;
+    let (sender, peer, id) = (w.sender.clone(), w.peer.clone(), w.id.clone());
+    w.hand_over(&peer, &id).await;
+    w.egress(&peer, true).await;
+
+    let out = w.run("startCheck", std::slice::from_ref(&id)).await;
+    assert_eq!(out["status"], "done", "{out}");
+    assert_eq!(out["output"], json!(id), "identical bytes are one file");
+    assert_eq!(out["reason"], "origins-closed", "{out}");
+    assert!(out["result"].is_null(), "{out}");
+    assert_eq!(w.origins(&peer, &id), [sender.clone()]);
+    w.assert_carol_refused_one(&peer, &id).await;
+    w.assert_read(&id, None).await;
+
+    w.egress(&sender, true).await;
+    assert_eq!(
+        w.stream_one_by(&w.carol, &peer, &id).await.unwrap(),
+        w.bytes
+    );
+    let again = w.run("startCheck", std::slice::from_ref(&id)).await;
+    assert!(again["reason"].is_null(), "{again}");
+    assert!(again["result"].is_string(), "{again}");
+}
+
+/// A run that writes other bytes from a received file makes a file that carries the origins:
+/// no stream to a non-member and no `bytes.open` until the origin's egress is on.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_run_that_writes_other_bytes_from_a_received_file_makes_a_file_with_its_origins() {
+    let w = compute_world().await;
+    let (sender, peer, id) = (w.sender.clone(), w.peer.clone(), w.id.clone());
+    w.hand_over(&peer, &id).await;
+    w.egress(&peer, true).await;
+
+    let out = w.run("startAppend", std::slice::from_ref(&id)).await;
+    let made = id_of(&out["output"]);
+    let derived = [&w.bytes[..], b"!"].concat();
+    assert_eq!(out["sha256"], json!(sha256_hex(&derived)), "{out}");
+    assert_eq!(w.origins(&peer, &made), [sender.clone()]);
+    w.assert_carol_refused_one(&peer, &made).await;
+    w.assert_read(&made, None).await;
+
+    w.egress(&sender, true).await;
+    assert_eq!(
+        w.stream_one_by(&w.carol, &peer, &made).await.unwrap(),
+        derived
+    );
+    w.assert_read(&made, Some(&derived)).await;
+}
+
+/// A run that opens one own file and one received file makes a file with the received origins;
+/// a run that opens only own files makes one with none.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_run_over_an_own_file_and_a_received_one_inherits_only_the_received_origins() {
+    let w = compute_world().await;
+    let (sender, peer, id) = (w.sender.clone(), w.peer.clone(), w.id.clone());
+    w.hand_over(&peer, &id).await;
+    w.egress(&peer, true).await;
+    let mine = stream(LEN, 9);
+    let own = w.own(mine.clone()).await;
+
+    let both = w.run("startCheck", &[own.clone(), id.clone()]).await;
+    let joined = id_of(&both["output"]);
+    assert_eq!(w.origins(&peer, &joined), [sender.clone()]);
+    w.assert_carol_refused_one(&peer, &joined).await;
+
+    let alone = w.run("startAppend", std::slice::from_ref(&own)).await;
+    assert!(alone["reason"].is_null(), "{alone}");
+    let made = id_of(&alone["output"]);
+    assert!(w.origins(&peer, &made).is_empty());
+    let derived = [&mine[..], b"!"].concat();
+    assert_eq!(
+        w.stream_one_by(&w.carol, &peer, &made).await.unwrap(),
+        derived
+    );
+}
+
+/// A stream whose parts mix the receiver's own file and a received one is refused to a
+/// non-member while the origin is off, and a member gets it whole.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_stream_mixing_an_own_file_and_a_received_one_follows_the_received_origin() {
+    let w = world(true, true).await;
+    let (sender, peer, id) = (w.sender.clone(), w.peer.clone(), w.id.clone());
+    w.hand_over(&peer, &id).await;
+    w.egress(&peer, true).await;
+    let mine = stream(LEN, 5);
+    let put = (w.alice)
+        .call_with_body(&peer, "putBody", &json!({}), None, mine.clone())
+        .await
+        .unwrap();
+    let own = id_of(&put.result);
+    w.until_held(&peer, &own).await;
+    let parts = json!({ "parts": [{ "id": own }, { "id": id }] });
+    let e = w
+        .stream_parts_by(&w.carol, &peer, &parts)
+        .await
+        .expect_err("one part's origin is closed");
+    assert_eq!(e.code(), Some("NOT_FOUND"), "{e}");
+    let whole = [&mine[..], &w.bytes[..]].concat();
+    assert_eq!(
+        w.stream_parts_by(&w.bob, &peer, &parts).await.unwrap(),
+        whole,
+        "a member is not egress"
+    );
+
+    w.egress(&sender, true).await;
+    assert_eq!(
+        w.stream_parts_by(&w.carol, &peer, &parts).await.unwrap(),
+        whole
+    );
+}
+
+/// `HEAD` of a public view of a received file answers no size while the origin's egress is off.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_head_of_a_public_view_of_a_received_file_follows_its_origin_s_switch() {
+    let w = world(true, true).await;
+    let (sender, peer, id) = (w.sender.clone(), w.peer.clone(), w.id.clone());
+    w.hand_over(&peer, &id).await;
+    w.egress(&peer, true).await;
+    let head = |app: &str| {
+        let args = json!({ "parts": [{ "id": id }] }).to_string();
+        let base = format!("{}apps/{app}/public/publicParts", w.c.urls[2]);
+        let url = reqwest::Url::parse_with_params(&base, [("args", args)]).unwrap();
+        async move { reqwest::Client::new().head(url).send().await.unwrap() }
+    };
+    assert_eq!(head(&peer).await.status().as_u16(), 404);
+
+    w.egress(&sender, true).await;
+    let open = head(&peer).await;
+    assert_eq!(open.status().as_u16(), 200);
+    assert_eq!(
+        open.headers()["content-length"].to_str().unwrap(),
+        LEN.to_string()
+    );
+    w.egress(&sender, false).await;
+    assert_eq!(head(&peer).await.status().as_u16(), 404);
+}
+
+/// The receiver moving to another organization keeps the origins gating its received files.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_receiver_that_moves_organization_still_follows_the_origins_of_what_it_holds() {
+    let w = world(true, true).await;
+    let (sender, peer, id) = (w.sender.clone(), w.peer.clone(), w.id.clone());
+    w.hand_over(&peer, &id).await;
+    w.egress(&peer, true).await;
+    w.egress(&sender, true).await;
+    assert_eq!(w.stream_by(&w.carol, &peer, &id).await.unwrap(), w.bytes);
+
+    w.move_to_other_org(&peer).await;
+    w.egress(&peer, true).await;
+    assert_eq!(w.stream_by(&w.carol, &peer, &id).await.unwrap(), w.bytes);
+    w.egress(&sender, false).await;
+    w.assert_carol_refused(&peer, &id).await;
+    w.egress(&sender, true).await;
+    assert_eq!(w.stream_by(&w.carol, &peer, &id).await.unwrap(), w.bytes);
+}
+
+/// A source that moved to another organization is closed until its owner switches it on again:
+/// a switch set under the old organization no longer holds, whoever reads it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_source_that_moved_organization_is_closed_until_its_own_switch_is_set_again() {
+    let w = world(true, true).await;
+    let (sender, peer, id) = (w.sender.clone(), w.peer.clone(), w.id.clone());
+    w.hand_over(&peer, &id).await;
+    w.egress(&peer, true).await;
+    w.egress(&sender, true).await;
+    assert_eq!(w.stream_by(&w.carol, &peer, &id).await.unwrap(), w.bytes);
+
+    w.move_to_other_org(&sender).await;
+    w.assert_carol_refused(&peer, &id).await;
+    w.egress(&sender, true).await;
+    assert_eq!(w.stream_by(&w.carol, &peer, &id).await.unwrap(), w.bytes);
+}
+
+impl World {
+    /// What `who` receives streaming `args` of `app`'s `streamParts`.
+    #[allow(clippy::result_large_err, reason = "the client's own error type")]
+    async fn stream_parts_by(
+        &self,
+        who: &Client,
+        app: &str,
+        args: &Value,
+    ) -> Result<Vec<u8>, calimero_client::Error> {
+        let mut out = Vec::new();
+        (who.view_stream_to(app, "streamParts", args, None, &mut out))
+            .await
+            .map(|_done| out)
+    }
+
+    /// Moves `app` to the other organization, which alice owns as well.
+    async fn move_to_other_org(&self, app: &str) {
+        let mut pk = self.alice_pk.lock().await;
+        let moved = (self.alice.apps())
+            .app_move(app, &self.other, Some(false), Some(&mut *pk))
+            .await
+            .map(wire);
+        assert!(moved.is_ok(), "{moved:?}");
+    }
+}
+
+/// An export grant never hands a received file to a non-member: the app cannot mint one, and one
+/// minted anyway does not download. The receiver's own file is granted as before.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn an_export_grant_never_hands_a_received_file_to_a_non_member() {
+    let w = world(true, true).await;
+    let (peer, id) = (w.peer.clone(), w.id.clone());
+    w.hand_over(&peer, &id).await;
+    let put = (w.alice)
+        .call_with_body(&peer, "putBody", &json!({}), None, stream(LEN, 3))
+        .await
+        .unwrap();
+    let own = id_of(&put.result);
+    w.until_held(&peer, &own).await;
+    let mint = |file: &str| {
+        let args = json!({ "id": file, "ttl": 60 });
+        let strong = Some(ViewsRequestConsistency::Strong);
+        w.carol
+            .apps()
+            .view(&peer, "grantExport", Some(args), strong, None)
+    };
+
+    let token = id_of(&mint(&own).await.unwrap().result);
+    let got = w.carol.export_granted_file(&peer, &own, &token).await;
+    assert_eq!(got.unwrap(), stream(LEN, 3), "the receiver's own file");
+    let e = mint(&id).await.expect_err("a received file has no grant");
+    assert!(format!("{:?}", e.details()).contains("received"), "{e}");
+
+    let carol = w.carol.auth().me().await.map(wire).unwrap();
+    let holder = format!("account:{}", id_of(&carol["accountId"]));
+    let leader = w.node(w.c.app_leader(&peer).unwrap());
+    let raw = <[u8; 32]>::try_from(hex::decode(&id).unwrap()).unwrap();
+    let expires = leader.app_clock().now_ms() + 60_000;
+    let forged = calimero_node::files::export_grant(
+        &leader.export_grant_key(),
+        &peer,
+        &raw,
+        &holder,
+        expires,
+    );
+    let e = w.carol.export_granted_file(&peer, &id, &forged).await;
+    assert_eq!(e.unwrap_err().code(), Some("NOT_FOUND"));
+}
+
+/// A file a compute run made from received bytes is never published: the plain blob a publish
+/// makes has no origins to follow, whatever the origin's switch says.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn an_output_that_carries_origins_is_not_published() {
+    let w = compute_world().await;
+    let (sender, peer, id) = (w.sender.clone(), w.peer.clone(), w.id.clone());
+    w.hand_over(&peer, &id).await;
+    let out = w.run("startAppend", std::slice::from_ref(&id)).await;
+    let made = id_of(&out["output"]);
+    let publish = || {
+        let args = json!({ "output": made });
+        (w.alice.apps()).call(&peer, "publish", Some(args), None, None)
+    };
+    let e = publish().await.expect_err("the output carries origins");
+    let seen = format!("{:?}", e.details());
+    assert!(seen.contains(calimero_app_host::NOT_A_RUN_OUTPUT), "{e}");
+    w.egress(&sender, true).await;
+    assert!(publish().await.is_err());
 }
