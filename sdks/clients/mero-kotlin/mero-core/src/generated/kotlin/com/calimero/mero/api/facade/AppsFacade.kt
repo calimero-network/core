@@ -1390,76 +1390,6 @@ class AppsFacade internal constructor(
         api(null, null, emptySet()).apps.presenceStream(app = app)
 
     /**
-     * Approve a public file
-     *
-     * Makes the file readable by anyone at `GET .../public`: the app's owner or an admin of its organization approves a run's pending request (`runs.request-public`), with a passkey over `{ id, size, contentType }` (`412` first; the retry's JSON body is `{ confirm }`). No pending request is `404`; a release that does not declare `files.grants` `public` is `409 PUBLIC_NOT_DECLARED`; `409 FEATURE_NOT_ACTIVE` below cluster version 1.0.0-rc.41.
-     *
-     * **Who:** signed in (a session or an API key). **Step-up:** answers `412 CONFIRM_REQUIRED` first; send the same request again with `confirm`, a passkey assertion over `details.challenge`.
-     *
-     * `POST /apps/{app}/files/{id}/public` (`public_files_approve`).
-     *
-     * Answers `412 CONFIRM_REQUIRED` first: approved with [passkey], else the client's ([CalimeroClient.passkey]); with neither, [com.calimero.mero.ConfirmRequired] reaches the caller.
-     *
-     * @throws com.calimero.mero.CalimeroError the node's refusal, typed by [com.calimero.mero.errorFrom].
-     */
-    suspend fun publicFilesApprove(
-        app: kotlin.String,
-        id: kotlin.String,
-        passkey: PasskeyProvider? = null,
-    ): Logged =
-        api(passkey, null, emptySet()).apps.publicFilesApprove(app = app, id = id)
-
-    /**
-     * An app's public files
-     *
-     * Every file one of the app's runs asked to make public: pending (no `approvedBy`) or approved, with its size, content type and uploader; the app's owner or an admin of its organization.
-     *
-     * **Who:** signed in (a session or an API key).
-     *
-     * `GET /apps/{app}/files/public` (`public_files_list`).
-     *
-     * @throws com.calimero.mero.CalimeroError the node's refusal, typed by [com.calimero.mero.errorFrom].
-     */
-    suspend fun publicFilesList(
-        app: kotlin.String,
-    ): PublicFiles =
-        api(null, null, emptySet()).apps.publicFilesList(app = app)
-
-    /**
-     * Make a file private
-     *
-     * The file is private again, or its pending request dropped: the app's owner or an admin of its organization, no passkey. A file the app does not hold is `404`.
-     *
-     * **Who:** signed in (a session or an API key).
-     *
-     * `DELETE /apps/{app}/files/{id}/public` (`public_files_make_private`).
-     *
-     * @throws com.calimero.mero.CalimeroError the node's refusal, typed by [com.calimero.mero.errorFrom].
-     */
-    suspend fun publicFilesMakePrivate(
-        app: kotlin.String,
-        id: kotlin.String,
-    ): Logged =
-        api(null, null, emptySet()).apps.publicFilesMakePrivate(app = app, id = id)
-
-    /**
-     * Read a public file
-     *
-     * The file's bytes, with its content type (`application/octet-stream` for none), for anyone: a file one of the app's runs asked to make public (`runs.request-public`, a release declaring `files.grants` `public`) and the app's owner or an admin of its organization approved. Also served in the clear (a `GET` or `HEAD` outside the sealed channel, `Access-Control-Allow-Origin: *`), so a browser's `<img>` reads it; sandboxed by `Content-Security-Policy` and cached at most 60 s. Any other file, an app whose release no longer declares public files, or a file made private again is `404`. At most 600 reads a minute per app per node (`429 TOO_MANY_READS`); `409 FEATURE_NOT_ACTIVE` below cluster version 1.0.0-rc.41.
-     *
-     * **Who:** anyone.
-     *
-     * `GET /apps/{app}/files/{id}/public` (`public_files_read`).
-     *
-     * @throws com.calimero.mero.CalimeroError the node's refusal, typed by [com.calimero.mero.errorFrom].
-     */
-    suspend fun publicFilesRead(
-        app: kotlin.String,
-        id: kotlin.String,
-    ): kotlin.ByteArray =
-        api(null, null, emptySet()).apps.publicFilesRead(app = app, id = id)
-
-    /**
      * Make a public link of an instance
      *
      * A link whose token lets anyone call the instance's `#[app::public]` methods as an anonymous visitor (`Caller::Visitor { link, key }`), whatever its access: send `Authorization: Bearer vis1.<token>.<visitor key>.<at>.<signature>`, the visitor's own Ed25519 key (64 hex) signing `"calimero.visitor.v1\0" ‖ link ‖ 0 ‖ key ‖ 0 ‖ at` (hex) with `at` within 5 minutes of the node's clock. Whoever may change the instance's access, while its organization allows public links (`409 PUBLIC_LINKS_OFF`). `ratePerMinute` (1 to 600, default 60) bounds each visitor's calls on each node; `expiresAt` (Unix seconds) is optional. The token is answered once; the log keeps only its public key (`link`). At most 16 per instance. `412` first; `409 FEATURE_NOT_ACTIVE` below cluster version 1.0.0-rc.33.
@@ -1516,6 +1446,25 @@ class AppsFacade internal constructor(
         passkey: PasskeyProvider? = null,
     ): kotlinx.serialization.json.JsonObject =
         api(passkey, null, emptySet()).apps.publicLinkRevoke(app = app, link = link)
+
+    /**
+     * Read a public view
+     *
+     * A view the app's release marks `public_view`, run as an anonymous visitor with no credentials: a value answers as JSON (at most 64 KiB, `413 TOO_LARGE`), a stream as its bytes with the first file's content type (`application/octet-stream` for none). Egress: the release declares `bytes.egress` and the owner has it on, else `404` with no hint whether the method exists, as for a method not marked `public_view`. `args` is the view's arguments as URL-encoded JSON (at most 16 KiB of query; `400 BAD_QUERY`), `minIndex` an entry the view waits for (`503 NOT_CAUGHT_UP`). Also served in the clear (a `GET` or `HEAD` outside the sealed channel, `Access-Control-Allow-Origin: *`), so a browser's `<img>` reads it; every answer carries `Content-Security-Policy: sandbox; default-src 'none'` and `X-Content-Type-Options: nosniff`, and a success is cached at most 60 s. A stream is logged in the egress log as `public` and is cut when the owner turns egress off. A read that reaches a marked method takes from 600 a minute per app and 6,000 per node (`429 TOO_MANY_READS`); the operator rate-limits per client at the TLS front. A `HEAD` of a stream sends its headers only: no body, no stream slot, no log row. Anything short of a declaring app, a marked method and the switch on is the same `404`, before `args` is read. Any other method is `405`; `Range` is not supported.
+     *
+     * **Who:** anyone.
+     *
+     * `GET /apps/{app}/public/{method}` (`public_view_read`).
+     *
+     * @throws com.calimero.mero.CalimeroError the node's refusal, typed by [com.calimero.mero.errorFrom].
+     */
+    suspend fun publicViewRead(
+        app: kotlin.String,
+        method: kotlin.String,
+        args: kotlin.String? = null,
+        minIndex: kotlin.Long? = null,
+    ): kotlin.ByteArray =
+        api(null, null, emptySet()).apps.publicViewRead(app = app, method = method, args = args, minIndex = minIndex)
 
     /**
      * Abort an upload
