@@ -139,7 +139,7 @@ pub struct BundleManifest {
 
     /// The removed `files` declaration, kept only so a release that carries it is refused
     /// ([`Self::check_removed`]).
-    #[serde(default, skip_serializing)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub files: Option<serde_json::Value>,
 
     /// What it declares about the bytes its views stream ([`BundleBytes`]); absent: they reach

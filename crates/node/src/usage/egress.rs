@@ -14,9 +14,8 @@
 //!   that are not one of the others: calls, views, runs, settings.
 //! - `events`: the app's event streams (`/apps/{app}/events`, its presence stream,
 //!   a pipeline run's events), counted as each event goes out.
-//! - `blobs`: downloads of the app's blobs and sealed files (`GET` of
-//!   `/apps/{app}/blobs/{id}` and `/apps/{app}/files/{id}/segments/{k}`); a
-//!   file's metadata, an upload's or a deletion's answer is `api`.
+//! - `blobs`: the app's files taken out (`/apps/{app}/export` and
+//!   `/apps/{app}/export/{reference}`) and public reads (`GET /apps/{app}/public/{method}`).
 //! - `frontend`: the pages the node serves on an app host (`app_host`), under the
 //!   instance, deployment or package [`frontend_payer`] finds in the request. What
 //!   that amounts to, as browsers load the pages (`/d/{id}/` redirects to the
@@ -250,7 +249,8 @@ pub fn via_of(method: &Method, route: &str) -> Option<Via> {
     let download = method == Method::GET || method == Method::HEAD;
     Some(match tail {
         "/events" | "/presence/stream" | "/pipeline-runs/{run}/events" => Via::Events,
-        "/blobs/{id}" | "/files/{id}/segments/{k}" if download => Via::Blobs,
+        "/export" | "/export/{reference}" => Via::Blobs,
+        "/public/{method}" if download => Via::Blobs,
         _ => Via::Api,
     })
 }
@@ -450,18 +450,19 @@ mod tests {
             via_of(&get, "/apps/{app}/pipeline-runs/{run}/events"),
             Some(Via::Events)
         );
-        assert_eq!(via_of(&get, "/apps/{app}/blobs/{id}"), Some(Via::Blobs));
         assert_eq!(
-            via_of(&get, "/apps/{app}/files/{id}/segments/{k}"),
+            via_of(&Method::POST, "/apps/{app}/export/{reference}"),
             Some(Via::Blobs)
         );
-        assert_eq!(via_of(&get, "/apps/{app}/files/{id}"), Some(Via::Api));
-        // Forgetting a blob or uploading one sends a small answer, not the blob.
         assert_eq!(
-            via_of(&Method::DELETE, "/apps/{app}/blobs/{id}"),
-            Some(Via::Api)
+            via_of(&Method::POST, "/apps/{app}/export"),
+            Some(Via::Blobs)
         );
-        assert_eq!(via_of(&Method::POST, "/apps/{app}/blobs"), Some(Via::Api));
+        assert_eq!(
+            via_of(&get, "/apps/{app}/public/{method}"),
+            Some(Via::Blobs)
+        );
+        assert_eq!(via_of(&get, "/apps/{app}/export/log"), Some(Via::Api));
         for route in [
             "/apps",
             "/apps/{app}x",

@@ -471,7 +471,7 @@ pub fn group(route: &str) -> &'static str {
         }
         _ if route.starts_with("/auth") => "account",
         _ if in_app("/events") || in_app("/presence") => "streams",
-        _ if in_app("/blobs") => "blobs",
+        _ if in_app("/export") || in_app("/public") => "blobs",
         _ if route.starts_with("/apps") => "apps",
         _ if route.starts_with("/orgs") || route.starts_with("/invites") => "orgs",
         _ if route.starts_with("/bundles")
@@ -1225,7 +1225,7 @@ mod tests {
         assert_eq!(group("/apps/{app}/intents"), "calls");
         assert_eq!(group("/apps/{app}/views"), "views");
         assert_eq!(group("/apps/{app}/presence/stream"), "streams");
-        assert_eq!(group("/apps/{app}/blobs/{id}/info"), "blobs");
+        assert_eq!(group("/apps/{app}/export/{reference}"), "blobs");
         assert_eq!(group("/auth/passkey/login/finish"), "sign_in");
         assert_eq!(group("/auth/passkeys/add/begin"), "account");
         assert_eq!(group("/auth/passkeys/{cred}"), "account");
