@@ -4,6 +4,7 @@
 //! `system.rs` sends a command here by its [`super::Area`]. Each arm of either
 //! is one call to a function of its own, in the order of the arms, and each
 //! refusal of this area's own rules is a named [`Rejection`] below.
+//! The `SystemState` queries only this area calls are in its `impl SystemState` block.
 
 #[allow(
     clippy::wildcard_imports,
@@ -882,4 +883,93 @@ fn set_passkey_label(
         let _prev = record.passkey_labels.insert(credential, label);
     }
     Ok(Value::Null)
+}
+
+impl SystemState {
+    /// Whether the cluster's sign-up policy lets an account in with `invite`
+    /// (none, an organization invite or a cluster sign-up invite), and how.
+    /// `open` takes anyone, `invite` an invite of either kind, `closed` a
+    /// cluster sign-up invite only. An invite presented is checked whatever
+    /// the policy: unknown, expired or used up is a refusal, never an account
+    /// created without it.
+    ///
+    /// # Errors
+    /// The refusal ([`RejectionKind::SignUpRefused`]).
+    pub fn admits(&self, invite: Option<&SignUpRedemption>) -> Result<Admission, Rejection> {
+        self.admits_key(invite.map(|r| (r.invite_key.as_str(), r.now)))
+    }
+
+    /// Spend one use of a cluster sign-up invite; the last use removes it.
+    fn spend_sign_up_invite(&mut self, invite_key: &str) {
+        let Some(i) = self.sign_up_invites.get_mut(invite_key) else {
+            return;
+        };
+        i.uses_left = i.uses_left.saturating_sub(1);
+        if i.uses_left == 0 {
+            let _gone = self.sign_up_invites.remove(invite_key);
+        }
+    }
+
+    /// Revoke `session`: its refresh tokens go and its tokens stop verifying.
+    pub(super) fn revoke_session(&mut self, session: &str, now: u64) {
+        for (hash, _) in self
+            .refresh
+            .find("session", &[KeyPart::Str(session.into())], None, None)
+        {
+            let _gone = self.refresh.remove(&hash);
+        }
+        let _new = self.revoked_sessions.insert(session.to_owned());
+        let _prev = self.revoked_at.insert(session.to_owned(), now);
+    }
+
+    /// Put live refresh token `hash` (the table indexes it by account and session).
+    pub(crate) fn insert_refresh(&mut self, hash: String, record: RefreshRecord) {
+        let _new = self.refresh.insert(hash, record);
+    }
+
+    /// Take live refresh token `hash` out.
+    pub(crate) fn remove_refresh(&mut self, hash: &str) -> Option<RefreshRecord> {
+        self.refresh.remove(hash)
+    }
+
+    /// The live tokens of `session` (their records), by the session index.
+    pub(crate) fn session_tokens(&self, session: &str) -> Vec<RefreshRecord> {
+        self.refresh
+            .find("session", &[KeyPart::Str(session.into())], None, None)
+            .into_iter()
+            .map(|(_, r)| r)
+            .collect()
+    }
+
+    /// Note refresh token `hash` exchanged: before `IndexedSessions`, its whole record; from
+    /// it on, only what a second use is judged by (`accounts::authorize_reuse` reads the holder
+    /// key, `RefreshReused` the session), and the session's oldest exchanged tokens dropped past
+    /// [`MAX_ROTATED_PER_SESSION`], read through the session index.
+    pub(crate) fn note_rotated(&mut self, hash: String, record: RefreshRecord) {
+        let bounded = self.cluster_brings(cluster_version::Feature::IndexedSessions);
+        let record = if bounded {
+            rotated_only(record)
+        } else {
+            record
+        };
+        *self.rotated_seq += 1;
+        let session = record.session.clone();
+        let _new = self.rotated_refresh.insert(
+            hash,
+            Rotated {
+                seq: *self.rotated_seq,
+                record,
+            },
+        );
+        if !bounded {
+            return;
+        }
+        let held = self
+            .rotated_refresh
+            .find("session", &[KeyPart::Str(session)], None, None);
+        let over = held.len().saturating_sub(MAX_ROTATED_PER_SESSION);
+        for (old, _) in held.into_iter().take(over) {
+            let _gone = self.rotated_refresh.remove(&old);
+        }
+    }
 }

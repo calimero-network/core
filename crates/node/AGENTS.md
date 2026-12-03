@@ -63,7 +63,9 @@ that implements it. A module's own detail is in its `//!` doc. Read
   (`proof.rs`, `system::authorize`).
 - **`Area` dispatch.** Each `SystemCmd` belongs to one `system::Area` (`SystemCmd::area`,
   exhaustive). Its proof is judged in `system/<area>.rs`'s `authorize` and it applies in that
-  module's `apply`; `system.rs` keeps the state, the shared rules and the two dispatchers.
+  module's `apply`, and the `SystemState` queries only that area calls are in an
+  `impl SystemState` block of the same module; `system.rs` keeps the state, the rules and
+  queries shared by several areas or read from outside `system/`, and the two dispatchers.
 - **Refusals carry their kind** (`system/rejection.rs`). A refusal is a `Rejection`: a
   `RejectionKind` and a message. The status and code a client sees come from the kind, never from
   the wording.
@@ -142,11 +144,11 @@ All paths are under `src/`. Each file's `//!` says what it owns; this is the ind
 - **Process and wiring**: `lib.rs` (`run`, `Config`, background loops), `node.rs` (`Node`: groups,
   routing, peers, forwarding), `local.rs` (`merod local`), `inspect.rs` (`merod inspect`),
   `testing.rs` (test hooks, feature `testing`).
-- **System group**: `system.rs` (state, shared rules, dispatch), `system/<area>.rs` (one per
-  `Area`: `fleet`, `packages`, `apps`, `compute`, `accounts`, `recovery`, `approvals`,
-  `deployments`, `sign_up`, `orgs`, `updates`; each area's unit tests in
-  `system/tests/<area>.rs`, beside `refusals.rs` and `shared.rs`, their helpers in
-  `system/tests.rs`), `system/cluster_version.rs`,
+- **System group**: `system.rs` (state, shared rules and queries, dispatch), `system/<area>.rs`
+  (one per `Area`: `fleet`, `packages`, `apps`, `compute`, `accounts`, `recovery`,
+  `approvals`, `deployments`, `sign_up`, `orgs`, `updates`; each holds its commands and the
+  queries only it calls; each area's unit tests in `system/tests/<area>.rs`, beside
+  `refusals.rs` and `shared.rs`, their helpers in `system/tests.rs`), `system/cluster_version.rs`,
   `system/routing.rs` (derived indexes for Raft admission), `proof.rs`, `membership.rs`,
   `placement.rs`. `system/shard.rs` is the sharding routing layer — `ShardId`, `Scope`,
   `SystemCmd::scope()`, `shard_for`, `flipped` and the tenant and session group id ranges:

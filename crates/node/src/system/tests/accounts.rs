@@ -1614,7 +1614,7 @@ fn reuse_of_a_kept_token_revokes_and_an_older_one_is_unknown() {
     assert!(m.state.revoked_sessions.contains("s1"));
 }
 
-/// The session index (`refresh_by_session`) holds exactly the live tokens of each session, through
+/// The `refresh` table's session index holds exactly the live tokens of each session, through
 /// puts, removals and revocations, and revoking one session leaves every other session's tokens.
 #[test]
 fn the_session_index_follows_the_live_tokens_and_a_revocation_reads_only_its_own() {
