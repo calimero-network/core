@@ -34,6 +34,8 @@ pub const BLOB_EXPIRY_STEP: usize = 256;
 pub const MAX_COMPONENT_BLOBS: usize = 100_000;
 /// Refs one app may leave unreferenced in another before its next delivery is refused.
 pub const MAX_UNREFERENCED_PER_SOURCE: usize = 256;
+/// Apps one record may name as the origin of its bytes.
+pub const MAX_REF_SOURCES: usize = 64;
 /// Bytes of the plain blobs one component app holds at most; an upload past it is refused
 /// `429 QUOTA_EXCEEDED`. Uploads are also charged to the payer's file quota.
 pub const MAX_APP_BLOB_BYTES: u64 = 10 * 1024 * 1024 * 1024;
@@ -182,6 +184,17 @@ pub struct BlobRecord {
     /// size is charged to the file quota, which forgetting it releases.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub metered: bool,
+}
+
+/// Whether recording a ref that names `sources` would give the file in `records` more origins
+/// than [`MAX_REF_SOURCES`].
+#[must_use]
+pub fn sources_overflow(records: &Blobs, id: &[u8; 32], sources: &[String]) -> bool {
+    let held = records
+        .get(id)
+        .and_then(|r| r.file.as_ref())
+        .map_or(&[][..], |f| &f.sources[..]);
+    held.iter().chain(sources).collect::<BTreeSet<_>>().len() > MAX_REF_SOURCES
 }
 
 /// How many of `records` an app holds unreferenced whose uploader is `uploader`.

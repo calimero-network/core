@@ -2,7 +2,7 @@
 //! for the bytes it received from other apps.
 
 use super::*;
-use crate::component::blobs::{BlobTable, FileSeal};
+use crate::component::blobs::{sources_overflow, BlobTable, FileSeal, MAX_REF_SOURCES};
 use crate::component::xcall::{OutRef, XcallHead, XcallOut};
 
 fn sends(refs: &[String]) -> Vec<XcallOut> {
@@ -115,4 +115,45 @@ fn a_send_carries_the_sources_the_record_names_of_each_ref() {
         refs,
         [(one.as_str(), &[][..]), (two.as_str(), &names(&["a"])[..])]
     );
+}
+
+#[test]
+fn a_file_may_name_only_so_many_origins() {
+    let rig = Rig::new();
+    let state = rig.engine.group_state(5);
+    let mut tx = StateTx::new(&state);
+    let mut table = BlobTable::default();
+    let many: Vec<String> = (0..MAX_REF_SOURCES).map(|n| format!("app{n:03}")).collect();
+    table.add_received(&mut tx, &mark(1), 1, "app:a".into(), &many);
+    let id = FileMark::fixture_id(1);
+    assert!(
+        !sources_overflow(&table.records, &id, &many[..3]),
+        "already named"
+    );
+    assert!(sources_overflow(&table.records, &id, &names(&["new"])));
+    assert!(!sources_overflow(
+        &table.records,
+        &FileMark::fixture_id(2),
+        &names(&["new"])
+    ));
+}
+
+#[test]
+fn a_log_or_held_file_is_dead_lettered_not_queued() {
+    for (log, held) in [(true, false), (false, true)] {
+        let rig = Rig::new();
+        let state = rig.engine.group_state(5);
+        let mut tx = StateTx::new(&state);
+        let mut table = BlobTable::default();
+        if log {
+            table.add_log(&mut tx, &mark(1), 1);
+        } else {
+            table.add_file(&mut tx, &mark(1), 1);
+            table.hold(&mut tx, &FileMark::fixture_id(1));
+        }
+        let mut head = XcallHead::default();
+        let tables = &rig.machine.state.component.tables;
+        head.send(&mut tx, tables, &sends(&[fid(1)]), true, 5, &mut table);
+        assert_eq!((head.next, head.dead_next), (0, 1), "log {log} held {held}");
+    }
 }

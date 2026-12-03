@@ -290,6 +290,16 @@ Only `bytes.open`, egress streams and the export routes from the app's own page 
 `POST /apps/{app}/files/{id}/export` (also with an export grant), `GET /apps/{app}/files/{id}/segments/{k}` and `POST /apps/{app}/pipeline-runs/{run}/export` answer a session opened on the app's own page as an egress stream is answered: `404` unless the release declares egress and it is on, and each release is logged before it goes.
 Members and the owner outside the app's own page export as before, with no log.
 A compute run's `runs.publish` does not read it.
+
+Bytes an app received from another app with an xcall keep their origin ([Bytes in xcalls](/protocol/xcall/#where-received-bytes-may-go)).
+The record names every app the bytes came from, a forwarder included, and bytes the app made or uploaded itself name none.
+Such bytes go to a non-member, in a stream, a public view or an export from the app's own page, or are read with `bytes.open`, only while egress is open for each of those apps as well as for the holding app.
+Each is judged as above: declared, on, and under its current epoch, as its own leader holds it.
+A source whose switch is off, whose release no longer declares egress, that moved organization or that no longer exists keeps the bytes in.
+A source that cannot be read now is `503` on a stream and an unavailable `bytes.open` in a logged run, never open.
+A stream already running asks about each source with the holder, and ends when one is closed.
+Streams to the owner and to members, and exports by members outside the app's own page, do not look at origins.
+An export grant never covers received bytes: the file answers as missing.
 A compute result up to its size cap is returned to app code and can be stored in state, so the switch does not cover it.
 An upgrade between two releases that both declare egress keeps the switch as it is.
 
@@ -503,6 +513,8 @@ Each run gets its read permission from that and the switch as the run's state ho
 A view whose switch reads on confirms it with the leader on a caught-up system state first, and is `503` when it cannot.
 A logged run fences its system state before it runs: where that fails and the switch reads on, `bytes.open` ends the run unavailable instead of reading.
 A non-member's stream asks in a task apart from its send loop.
+The node gives each non-compute run `Files::bytes_readable(id)` from that and from `Node::sources_open` for the origins the record of `id` names (`FileSeal::sources`).
+`Node::egress_stream` asks `Node::sources_open` for the origins of every ref of the stream, `Node::egress_reads` for those of the files a run opened, and a running stream asks again with the holder.
 
 ### Blob routes and deletion
 

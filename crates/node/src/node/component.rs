@@ -59,8 +59,8 @@ use crate::api::pipelines::{self, AppMethod};
 use crate::app::{AppMachine, Status};
 use crate::component::action::Admit;
 use crate::component::blobs::{
-    grant_key, unreferenced_from, Blobs, RunBlobs, COLLECT_BATCH, MAX_COMPONENT_BLOBS,
-    MAX_UNREFERENCED_PER_SOURCE,
+    grant_key, sources_overflow, unreferenced_from, Blobs, RunBlobs, COLLECT_BATCH,
+    MAX_COMPONENT_BLOBS, MAX_REF_SOURCES, MAX_UNREFERENCED_PER_SOURCE,
 };
 use crate::component::xcall::{
     backoff_ms, share_budget, Outgoing, XcallFrom, DELIVER_BATCH, XCALL_WINDOW_MS,
@@ -2066,6 +2066,18 @@ impl Node {
                         ));
                         return Staged::Done(Proposal::Reply(Vec::new()));
                     }
+                    let overflows = received.iter().any(|b| {
+                        parse_hex32(&b.mark.id)
+                            .is_some_and(|id| sources_overflow(&state.1, &id, &b.sources))
+                    });
+                    if overflows {
+                        refused = Some(ApiError::new(
+                            429,
+                            "QUOTA_EXCEEDED",
+                            "a file may come from only so many apps",
+                        ));
+                        return Staged::Done(Proposal::Reply(Vec::new()));
+                    }
                     if new > 0
                         && sender.as_deref().is_some_and(|by| {
                             unreferenced_from(&state.1, by).saturating_add(new) > backlog
@@ -2797,6 +2809,7 @@ impl Node {
         let named = |b: &CallBody| {
             b.uploader == uploader
                 && !b.known
+                && b.sources.len() <= MAX_REF_SOURCES
                 && b.sources.contains(&from.source)
                 && b.sources.windows(2).all(|w| w[0] < w[1])
         };
