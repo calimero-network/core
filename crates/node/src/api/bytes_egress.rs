@@ -22,7 +22,9 @@ use super::files::Logged;
 use super::limits::EGRESS_STARTS_PER_MINUTE;
 use super::{consent, holder, manages_app, may_handle_files, ApiResult};
 use crate::app::Status;
-use crate::component::blobs::{EgressRow, EgressState, EgressSwitch, EgressTotals};
+use crate::component::blobs::{
+    EgressRow, EgressState, EgressSwitch, EgressTotals, MAX_EGRESS_ROW_REFS,
+};
 use crate::error::ApiError;
 use crate::node::{require_caught_up, CallRequest, Node};
 use crate::types::{AppRecord, Caller};
@@ -225,6 +227,15 @@ fn named(caller: &Caller) -> String {
     }
 }
 
+/// What the `__exported` entry carries: the refs its row keeps and how many there were, so an
+/// export of any number of files fits one entry.
+fn exported_args(mut refs: Vec<String>, account: &str, bytes: u64) -> serde_json::Value {
+    let ref_count = refs.len();
+    refs.truncate(MAX_EGRESS_ROW_REFS);
+    let by = format!("account:{account}");
+    json!({ "refs": refs, "refCount": ref_count, "by": by, "bytes": bytes })
+}
+
 impl Node {
     /// Whether the release `app_id` runs from `bundle` declares `bytes.egress`.
     pub(crate) fn declares_bytes_egress(&self, app_id: &str, bundle: &str) -> bool {
@@ -321,12 +332,11 @@ impl Node {
         refs: Vec<String>,
         bytes: u64,
     ) -> Result<(), ApiError> {
-        let by = format!("account:{account}");
         let a = self
             .call(&CallRequest::host(
                 app.app_id.clone(),
                 "__exported",
-                json!({ "refs": refs, "by": by, "bytes": bytes }),
+                exported_args(refs, account, bytes),
                 Caller::System,
             ))
             .await?;

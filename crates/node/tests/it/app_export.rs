@@ -950,3 +950,23 @@ async fn a_session_on_the_apps_own_page_exports_nothing() {
     assert_eq!(refusal(&e).0, 403, "the whole app: {e}");
     assert_eq!(export_rows(&w.alice, &w.app).await, 1, "the console's one");
 }
+
+/// A whole export of more files than a row names logs the first ones and counts them all.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_whole_export_of_many_files_names_the_first_and_counts_them_all() {
+    let mut w = open(false).await;
+    for seed in 0..20 {
+        put(&w.alice, &w.app, 100, seed).await;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    export_whole(&w.alice, &w.app, dir.path(), Some(&mut w.alice_pk))
+        .await
+        .unwrap();
+    let log = export_log(&w.alice, &w.app).await.unwrap();
+    let row = &log["rows"][0];
+    assert_eq!(row["refs"].as_array().unwrap().len(), 16, "{row}");
+    assert_eq!(
+        row["refCount"], 22,
+        "the state, the world's file and 20: {row}"
+    );
+}

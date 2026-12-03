@@ -2665,6 +2665,7 @@ fn exports_are_logged_apart_from_egress_and_each_log_stays_bounded() {
     for n in 0..streams {
         let exported = ComponentCmd::Exported {
             refs: vec![file.clone()],
+            ref_count: 0,
             by: "account:bob".to_owned(),
             bytes: n + 1,
             ts_ms: 60 + n,
@@ -2673,6 +2674,7 @@ fn exports_are_logged_apart_from_egress_and_each_log_stays_bounded() {
     }
     let bad = ComponentCmd::Exported {
         refs: vec![],
+        ref_count: 0,
         by: "account:bob".to_owned(),
         bytes: 1,
         ts_ms: 9_000,
@@ -2707,4 +2709,20 @@ fn an_egress_row_keeps_the_first_refs_and_counts_them_all() {
     let log = w.r.machine.bytes_egress(true).rows;
     assert_eq!(log[0].refs, refs[..blobs::MAX_EGRESS_ROW_REFS]);
     assert_eq!(log[0].ref_count, refs.len() as u64);
+}
+
+/// An export of more files than its entry names counts them all in its row.
+#[test]
+fn an_export_row_counts_the_files_its_entry_does_not_name() {
+    let mut w = World::new();
+    let exported = ComponentCmd::Exported {
+        refs: vec![hex::encode([1; 32])],
+        ref_count: 100_000,
+        by: "account:a".to_owned(),
+        bytes: 9,
+        ts_ms: 40,
+    };
+    assert_eq!(owner_cmd(&mut w, &exported).status, Status::Ok);
+    let log = w.r.machine.bytes_egress(true).export_rows;
+    assert_eq!((log[0].refs.len(), log[0].ref_count), (1, 100_000));
 }

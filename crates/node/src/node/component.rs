@@ -3030,6 +3030,7 @@ impl Node {
                     },
                     "__exported" => ComponentCmd::Exported {
                         refs: serde_json::from_value(req.args["refs"].clone()).unwrap_or_default(),
+                        ref_count: req.args["refCount"].as_u64().unwrap_or_default(),
                         by: req.args["by"].as_str().unwrap_or_default().to_owned(),
                         bytes: req.args["bytes"].as_u64().unwrap_or_default(),
                         ts_ms: self.stamp(m),
