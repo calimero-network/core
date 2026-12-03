@@ -11,7 +11,7 @@
 /// The `calimero:app` package version, as in `package calimero:app@…;` of the WIT.
 macro_rules! app_version {
     () => {
-        "0.5.12"
+        "0.5.13"
     };
 }
 
@@ -70,6 +70,10 @@ pub const COMPUTE_WORLD: &str = app!("compute");
 
 /// Most bytes one `wasi:random` call returns; the host refuses more and the SDK asks in pieces.
 pub const MAX_RANDOM_BYTES_PER_CALL: usize = 1024 * 1024;
+/// Most distinct units one app reports through `action.usage`; the host refuses another.
+pub const MAX_USAGE_UNITS: usize = 32;
+/// Longest unit name `action.usage` takes.
+pub const MAX_USAGE_UNIT_BYTES: usize = 128;
 
 const ALLOWED_IMPORTS: &[&str] = with_guest_wasi![
     app!("types"),

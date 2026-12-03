@@ -8,10 +8,11 @@ use std::time::Instant;
 
 use calimero_app_host::{
     subcall_key, ActionHost, HostDenied, HttpHost, HttpRequest, HttpResponse, InvocationKind,
-    Status, TrapKind, Usage, DEFAULT_ACTION_WALL_SECS, WALL_CLOCK_EXCEEDED,
+    Status, TrapKind, UnitMeter, Usage, DEFAULT_ACTION_WALL_SECS, USAGE_BAD_UNIT,
+    USAGE_NOT_METERED, WALL_CLOCK_EXCEEDED,
 };
 
-use crate::common::{base, core_for, inv};
+use crate::common::{base, compute_inv, compute_run, core_for, inv};
 
 /// A logged run starts actions: a call, a timer tick or a delivered xcall, each with its own
 /// unique ids. A view, an action, init or a migration does not.
@@ -42,6 +43,55 @@ fn logged_runs_start_actions_and_others_do_not() {
             "{kind:?}"
         );
     }
+}
+
+/// Only a plain action reports usage: every other kind of run, a compute run included, is
+/// refused, and an action on a node that keeps no counters gets the soft error.
+#[test]
+fn only_a_plain_action_reports_usage() {
+    let state = base(&[]);
+    let units = UnitMeter::default();
+    let runner = || Arc::new(Runner::default()) as Arc<dyn ActionHost>;
+    for kind in [
+        InvocationKind::Call,
+        InvocationKind::Timer,
+        InvocationKind::XcallDeliver,
+        InvocationKind::View,
+        InvocationKind::Init,
+        InvocationKind::Migrate,
+    ] {
+        let mut host = core_for(&state, &inv(kind))
+            .with_action(runner())
+            .with_units(units.clone());
+        assert!(
+            matches!(host.action_usage("tokens", 1), Err(HostDenied(_))),
+            "{kind:?}"
+        );
+    }
+    let mut compute = core_for(&state, &compute_inv(compute_run("r", &[])))
+        .with_action(runner())
+        .with_units(units.clone());
+    assert!(matches!(
+        compute.action_usage("tokens", 1),
+        Err(HostDenied(_))
+    ));
+    assert!(units.totals().is_empty(), "a refused report counts nothing");
+
+    let mut unmetered = core_for(&state, &inv(InvocationKind::Action)).with_action(runner());
+    assert_eq!(
+        unmetered.action_usage("tokens", 1),
+        Ok(Err(USAGE_NOT_METERED.to_owned()))
+    );
+    let mut action = core_for(&state, &inv(InvocationKind::Action))
+        .with_action(runner())
+        .with_units(units.clone());
+    assert_eq!(action.action_usage("tokens_in:m-1", 5), Ok(Ok(())));
+    assert_eq!(action.action_usage("tokens_in:m-1", 2), Ok(Ok(())));
+    assert_eq!(
+        action.action_usage("Tokens", 1),
+        Ok(Err(USAGE_BAD_UNIT.to_owned()))
+    );
+    assert_eq!(units.totals(), [("tokens_in:m-1".to_owned(), 7)].into());
 }
 
 #[test]

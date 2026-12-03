@@ -3264,6 +3264,9 @@ impl Node {
             ahead: None,
         });
         let meter = self.meter(app_id, &prepared.hash);
+        let units = self
+            .sys(|s| s.cluster_brings(crate::system::cluster_version::Feature::ReportedUsage))
+            .then(|| self.usage.units(&meter.app, &meter.billed));
         // An action runs outside the machine's lock: the instance's own secrets as applied here.
         let own_secrets = self
             .hosted(app_id)
@@ -3310,6 +3313,10 @@ impl Node {
                     directory,
                 ) {
                     Ok(host) => {
+                        let host = match units {
+                            Some(units) => host.with_units(units),
+                            None => host,
+                        };
                         let out = wasm.invoke(
                             &prepared,
                             host.with_deadline(deadline)
