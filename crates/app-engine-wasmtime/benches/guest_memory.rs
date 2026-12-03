@@ -19,62 +19,18 @@
     reason = "a bench's panic is its report, and it prints its measurements"
 )]
 
-use std::collections::BTreeMap;
+#[path = "../tests/common/mod.rs"]
+mod common;
+
 use std::hint::black_box;
-use std::path::Path;
-use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use calimero_app_build::build_in_repo_cache;
 use calimero_app_engine_wasmtime::WasmtimeEngine;
-use calimero_app_host::{
-    Budget, Caller, Directory, Engine, HostCore, Invocation, InvocationKind, OrgRole, Prepared,
-    Status,
-};
+use calimero_app_host::{Budget, Engine, InvocationKind, Prepared, Status};
+use common::{guest, host};
 use criterion::{criterion_group, Criterion};
 
-const CACHE_KEY: [u8; 32] = [5; 32];
 const METHODS: [&str; 4] = ["noop", "sort", "sieve", "matmul"];
-
-struct NoDirectory;
-
-impl Directory for NoDirectory {
-    fn org(&self) -> Option<String> {
-        None
-    }
-    fn app_owner(&self) -> String {
-        "owner".to_owned()
-    }
-    fn org_role(&self, _account: &str) -> Option<OrgRole> {
-        None
-    }
-    fn in_team(&self, _account: &str, _team: &str) -> bool {
-        false
-    }
-    fn team_exists(&self, _team: &str) -> bool {
-        false
-    }
-    fn orgs_of(&self, _account: &str) -> Vec<(String, OrgRole)> {
-        Vec::new()
-    }
-}
-
-fn host(method: &str) -> HostCore {
-    let inv = Invocation {
-        kind: InvocationKind::Call,
-        method: method.to_owned(),
-        args: Vec::new(),
-        caller: Caller::Account("alice".to_owned()),
-        entry_ts_ms: 1_700_000_000_123,
-        id_term: 1,
-        id_seq: 1,
-        seed: [7; 32],
-        timer: None,
-        compute: None,
-    };
-    let state: BTreeMap<Vec<u8>, Vec<u8>> = BTreeMap::new();
-    HostCore::new("app-1", Arc::new(state), 1, inv, Arc::new(NoDirectory)).unwrap()
-}
 
 /// Enough fuel and time for the heaviest method; memory is a call's default (64 MiB).
 fn budget() -> Budget {
@@ -86,7 +42,7 @@ fn budget() -> Budget {
 }
 
 fn call(engine: &WasmtimeEngine, app: &Prepared, method: &str) -> Vec<u8> {
-    let out = engine.invoke(app, host(method), budget());
+    let out = engine.invoke(app, host(InvocationKind::Call, method, b""), budget());
     assert!(
         matches!(out.status, Status::Ok),
         "{method}: {:?}",
@@ -118,10 +74,6 @@ fn show_vm(label: &str) {
     }
 }
 
-fn engine(cache: &Path) -> WasmtimeEngine {
-    WasmtimeEngine::new(cache.to_path_buf(), &CACHE_KEY).unwrap()
-}
-
 /// Start-up time and address space of the pool, printed once.
 fn report_pool(component: &[u8]) {
     show_vm("before the engine");
@@ -129,7 +81,7 @@ fn report_pool(component: &[u8]) {
     for _ in 0..5 {
         let cache = tempfile::tempdir().unwrap();
         let start = Instant::now();
-        let e = engine(cache.path());
+        let e = common::engine(cache.path());
         starts.push(start.elapsed());
         drop(e);
     }
@@ -139,7 +91,7 @@ fn report_pool(component: &[u8]) {
         starts[0], starts[2]
     );
     let cache = tempfile::tempdir().unwrap();
-    let e = engine(cache.path());
+    let e = common::engine(cache.path());
     show_vm("engine up, no call yet");
     let app = e.prepare("crunch", component).unwrap();
     for method in METHODS {
@@ -161,7 +113,7 @@ fn hex(bytes: &[u8]) -> String {
 fn guest_memory(c: &mut Criterion) {
     let component = component();
     let cache = tempfile::tempdir().unwrap();
-    let e = engine(cache.path());
+    let e = common::engine(cache.path());
     let app = e.prepare("crunch", &component).unwrap();
     let mut group = c.benchmark_group("guest_memory");
     let _ = group.sample_size(20);
@@ -174,8 +126,7 @@ fn guest_memory(c: &mut Criterion) {
 }
 
 fn component() -> Vec<u8> {
-    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/guests/crunch");
-    build_in_repo_cache(&dir).unwrap().app.component
+    guest("crunch")
 }
 
 criterion_group!(benches, guest_memory);
