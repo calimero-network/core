@@ -106,6 +106,15 @@ filter = """binary_id(calimero-node::it) & (
 slow-timeout = { period = "15s", terminate-after = 18 }
 
 [[profile.ci.overrides]]
+# slowest 17 s alone, past 30 s on a loaded runner: both wait out a timeout the test sets
+# (an 8-12 s election after a restart; a stalled call's wall clock)
+filter = """binary_id(calimero-node::it) & (
+    test(=component_files::the_info_and_the_list_of_an_upload_are_read_from_the_leader)
+    | test(=pipeline_runs::apps::a_rerun_of_the_calling_method_answers_the_run_it_started)
+)"""
+slow-timeout = { period = "15s", terminate-after = 4 }
+
+[[profile.ci.overrides]]
 # slowest 28 s
 filter = """binary_id(calimero-node::it) & (
     test(=pipeline_runs::fan_out::a_fan_out_over_many_items_with_a_few_failures_succeeds_with_failures)
