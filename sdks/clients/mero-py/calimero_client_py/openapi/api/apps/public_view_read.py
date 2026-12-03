@@ -113,10 +113,14 @@ def sync_detailed(
     `<img>` reads it; every answer carries `Content-Security-Policy: sandbox; default-src 'none'` and
     `X-Content-Type-Options: nosniff`, and a success is cached at most 60 s. A stream is logged in the
     egress log as `public` and is cut when the owner turns egress off. A read that reaches a marked
-    method takes from 600 a minute per app and 6,000 per node (`429 TOO_MANY_READS`); the operator rate-
-    limits per client at the TLS front. A `HEAD` of a stream sends its headers only: no body, no stream
-    slot, no log row. Anything short of a declaring app, a marked method and the switch on is the same
-    `404`, before `args` is read. Any other method is `405`; `Range` is not supported.
+    method of an app this node holds open takes from 600 a minute per app on each node and 6,000 per
+    node (`429 TOO_MANY_READS`); each default read is served through the app's leader, which carries the
+    sum over nodes. A value is not logged or counted, so with the switch on up to about 37.5 MiB a
+    minute per app per node (600 values of 64 KiB) leave unlogged; streams are logged. The operator
+    rate-limits per client at the TLS front. A `HEAD` of a stream sends its headers only: no body, no
+    stream slot, no log row. Anything short of a declaring app, a marked method and the switch on (as
+    this node holds it) is the same `404`, before `args` is read and before a read token is taken. Any
+    other method is `405`; `Range` is not supported.
 
     **Who:** anyone.
 
@@ -168,10 +172,14 @@ def sync(
     `<img>` reads it; every answer carries `Content-Security-Policy: sandbox; default-src 'none'` and
     `X-Content-Type-Options: nosniff`, and a success is cached at most 60 s. A stream is logged in the
     egress log as `public` and is cut when the owner turns egress off. A read that reaches a marked
-    method takes from 600 a minute per app and 6,000 per node (`429 TOO_MANY_READS`); the operator rate-
-    limits per client at the TLS front. A `HEAD` of a stream sends its headers only: no body, no stream
-    slot, no log row. Anything short of a declaring app, a marked method and the switch on is the same
-    `404`, before `args` is read. Any other method is `405`; `Range` is not supported.
+    method of an app this node holds open takes from 600 a minute per app on each node and 6,000 per
+    node (`429 TOO_MANY_READS`); each default read is served through the app's leader, which carries the
+    sum over nodes. A value is not logged or counted, so with the switch on up to about 37.5 MiB a
+    minute per app per node (600 values of 64 KiB) leave unlogged; streams are logged. The operator
+    rate-limits per client at the TLS front. A `HEAD` of a stream sends its headers only: no body, no
+    stream slot, no log row. Anything short of a declaring app, a marked method and the switch on (as
+    this node holds it) is the same `404`, before `args` is read and before a read token is taken. Any
+    other method is `405`; `Range` is not supported.
 
     **Who:** anyone.
 
@@ -218,10 +226,14 @@ async def asyncio_detailed(
     `<img>` reads it; every answer carries `Content-Security-Policy: sandbox; default-src 'none'` and
     `X-Content-Type-Options: nosniff`, and a success is cached at most 60 s. A stream is logged in the
     egress log as `public` and is cut when the owner turns egress off. A read that reaches a marked
-    method takes from 600 a minute per app and 6,000 per node (`429 TOO_MANY_READS`); the operator rate-
-    limits per client at the TLS front. A `HEAD` of a stream sends its headers only: no body, no stream
-    slot, no log row. Anything short of a declaring app, a marked method and the switch on is the same
-    `404`, before `args` is read. Any other method is `405`; `Range` is not supported.
+    method of an app this node holds open takes from 600 a minute per app on each node and 6,000 per
+    node (`429 TOO_MANY_READS`); each default read is served through the app's leader, which carries the
+    sum over nodes. A value is not logged or counted, so with the switch on up to about 37.5 MiB a
+    minute per app per node (600 values of 64 KiB) leave unlogged; streams are logged. The operator
+    rate-limits per client at the TLS front. A `HEAD` of a stream sends its headers only: no body, no
+    stream slot, no log row. Anything short of a declaring app, a marked method and the switch on (as
+    this node holds it) is the same `404`, before `args` is read and before a read token is taken. Any
+    other method is `405`; `Range` is not supported.
 
     **Who:** anyone.
 
@@ -271,10 +283,14 @@ async def asyncio(
     `<img>` reads it; every answer carries `Content-Security-Policy: sandbox; default-src 'none'` and
     `X-Content-Type-Options: nosniff`, and a success is cached at most 60 s. A stream is logged in the
     egress log as `public` and is cut when the owner turns egress off. A read that reaches a marked
-    method takes from 600 a minute per app and 6,000 per node (`429 TOO_MANY_READS`); the operator rate-
-    limits per client at the TLS front. A `HEAD` of a stream sends its headers only: no body, no stream
-    slot, no log row. Anything short of a declaring app, a marked method and the switch on is the same
-    `404`, before `args` is read. Any other method is `405`; `Range` is not supported.
+    method of an app this node holds open takes from 600 a minute per app on each node and 6,000 per
+    node (`429 TOO_MANY_READS`); each default read is served through the app's leader, which carries the
+    sum over nodes. A value is not logged or counted, so with the switch on up to about 37.5 MiB a
+    minute per app per node (600 values of 64 KiB) leave unlogged; streams are logged. The operator
+    rate-limits per client at the TLS front. A `HEAD` of a stream sends its headers only: no body, no
+    stream slot, no log row. Anything short of a declaring app, a marked method and the switch on (as
+    this node holds it) is the same `404`, before `args` is read and before a read token is taken. Any
+    other method is `405`; `Range` is not supported.
 
     **Who:** anyone.
 
