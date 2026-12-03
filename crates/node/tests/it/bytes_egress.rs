@@ -76,7 +76,12 @@ async fn join(alice: &Client, pk: &mut SoftAuthenticator, org: &str, role: &str,
 /// An app of alice's organization anyone signed in reaches, from a release that declares
 /// `bytes.egress` when `declared`, holding one file.
 async fn open(declared: bool) -> World {
-    let c = Cluster::start(3).await;
+    open_with(declared, |_| {}).await
+}
+
+/// [`open`] on nodes configured by `configure`.
+async fn open_with(declared: bool, configure: impl Fn(&mut calimero_node::Config)) -> World {
+    let c = Cluster::start_with(3, configure).await;
     let (alice, mut alice_pk) = signed_up(&c, 0, "alice").await;
     let (bob, mut bob_pk) = signed_up(&c, 1, "bob").await;
     let (carol0, mut carol_pk) = signed_up(&c, 2, "carol").await;
@@ -672,10 +677,12 @@ async fn a_view_that_cannot_confirm_egress_answers_503_not_the_off_branch() {
     let dir = w.c.configs[behind].data_dir.clone();
     calimero_log::testing::hold_apply(&dir, calimero_node::node::SYSTEM_GROUP);
     let _noise = w.alice.orgs().create("Noise", None, None).await.unwrap();
-    let got = stale_view(&w, &client).await;
+    let req = Request::new(Method::POST, format!("apps/{}/views", w.app)).json(json!({
+        "method": "readFile", "args": { "id": w.file }, "consistency": "stale"
+    }));
+    let got = client.transport().send(req).await.unwrap();
     calimero_log::testing::release_apply(&dir, calimero_node::node::SYSTEM_GROUP);
-    let e = got.expect_err("a view whose switch could not be confirmed");
-    assert_eq!(e.code(), Some("UNAVAILABLE"), "{e}");
+    assert_eq!(got.status().as_u16(), 503, "{:?}", got.text().await);
 }
 
 /// A node behind on system state does not read the move as not having happened: a stream
@@ -714,7 +721,7 @@ async fn a_node_behind_on_system_state_starts_no_stream_after_a_move() {
     let got = stream(&w, &w.carol[behind]).await;
     calimero_log::testing::release_apply(&dir, calimero_node::node::SYSTEM_GROUP);
     let e = got.expect_err("a stream on a node behind the move");
-    assert_eq!(e.code(), Some("UNAVAILABLE"), "{e}");
+    assert_eq!(e.code(), Some("EGRESS_UNCONFIRMED"), "{e}");
 }
 
 /// A leader whose system state lags a move still holds the old epoch, so its switch reads on:
@@ -764,18 +771,19 @@ async fn a_call_on_a_leader_behind_on_system_state_reads_no_bytes_after_a_move()
             }
             tokio::time::sleep(std::time::Duration::from_millis(50)).await;
         }
-        let got = client
+        // A client retries a call the node did not log, so a read that is refused never answers.
+        let call = client
             .apps()
-            .call(app, "touchFile", Some(json!({ "id": file })), None, None)
-            .await;
+            .call(app, "touchFile", Some(json!({ "id": file })), None, None);
+        let got = tokio::time::timeout(std::time::Duration::from_millis(2500), call).await;
+        let applied = c.applied_on(leader, app);
         calimero_log::testing::release_apply(&dir, calimero_node::node::SYSTEM_GROUP);
-        got
+        (got, applied)
     };
-    let (moved, got) = tokio::join!(moving, calling);
+    let (moved, (got, applied)) = tokio::join!(moving, calling);
     let _moved = moved.unwrap();
-    let e = got.expect_err("a call that read bytes on a lagging leader");
-    assert_eq!(e.code(), Some("UNAVAILABLE"), "{e}");
-    assert_eq!(c.applied_on(leader, app), before, "nothing was logged");
+    assert!(got.is_err(), "a call answered on a lagging leader: {got:?}");
+    assert_eq!(applied, before, "nothing was logged");
 }
 
 /// An admin removed through the leader does not read the switch on a node whose organization
@@ -1025,4 +1033,43 @@ async fn one_failed_re_check_does_not_cut_a_non_members_stream() {
         whole && received + rest >= BIG_PARTS * BIG_LEN,
         "{received} {rest}"
     );
+}
+
+/// A check that stays unanswered is not a turn-off either, but it does not keep a stream going
+/// for ever: past the grace the stream is cut.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_re_check_unanswered_past_the_grace_cuts_a_non_members_stream() {
+    let mut w = open_with(true, |cfg| {
+        calimero_node::testing::egress_grace(&cfg.data_dir, std::time::Duration::from_secs(1));
+    })
+    .await;
+    set(&mut w, true).await;
+    let file = big_file(&w).await;
+    let leader = w.c.app_leader(&w.app).unwrap();
+    let behind = (leader + 1) % 3;
+    let mut outsider = open_big(&w, &w.carol[behind], &file).await;
+    let _first = outsider.chunk().await.unwrap().unwrap();
+
+    let dir = w.c.configs[behind].data_dir.clone();
+    calimero_log::testing::hold_apply(&dir, calimero_node::node::SYSTEM_GROUP);
+    let _noise = w.alice.orgs().create("Noise", None, None).await.unwrap();
+    let began = std::time::Instant::now();
+    let mut cut = false;
+    while began.elapsed() < std::time::Duration::from_secs(3) {
+        match outsider.chunk().await {
+            Ok(Some(_)) => tokio::time::sleep(std::time::Duration::from_millis(10)).await,
+            Ok(None) => break,
+            Err(_) => {
+                cut = true;
+                break;
+            }
+        }
+    }
+    calimero_log::testing::release_apply(&dir, calimero_node::node::SYSTEM_GROUP);
+    assert!(
+        cut,
+        "not cut after {:?} without a confirmation",
+        began.elapsed()
+    );
+    assert!(began.elapsed() < std::time::Duration::from_millis(2500));
 }

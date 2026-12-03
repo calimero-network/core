@@ -207,6 +207,27 @@ pub(crate) fn view_stream_limits_override(
         .map(|(_, t)| *t)
 }
 
+static EGRESS_GRACE: Mutex<Vec<(std::path::PathBuf, Duration)>> = Mutex::new(Vec::new());
+
+/// Make the node whose data directory is `data_dir` cut a non-member's stream after `grace`
+/// without a confirmation that bytes egress is on. Set it in `Cluster::start_with`'s `configure`.
+pub fn egress_grace(data_dir: &std::path::Path, grace: Duration) {
+    if let Ok(mut t) = EGRESS_GRACE.lock() {
+        t.retain(|(d, _)| d != data_dir);
+        t.push((data_dir.to_owned(), grace));
+    }
+}
+
+/// The grace [`egress_grace`] set for the node whose data directory is `data_dir`.
+pub(crate) fn egress_grace_override(data_dir: &std::path::Path) -> Option<Duration> {
+    EGRESS_GRACE
+        .lock()
+        .ok()?
+        .iter()
+        .find(|(d, _)| d == data_dir)
+        .map(|(_, g)| *g)
+}
+
 /// Backup directories whose file writes take long, each with its delay, and
 /// how many writes wait there now.
 static SLOW_BACKUP_FILES: Mutex<Vec<(std::path::PathBuf, Duration, usize)>> =

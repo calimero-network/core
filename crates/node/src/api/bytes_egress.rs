@@ -8,6 +8,7 @@
 //!   the owner and the organization's members.
 
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 use axum::extract::{Path, State};
 use axum::http::HeaderMap;
@@ -15,6 +16,7 @@ use axum::routing::get;
 use axum::{Json, Router};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
+use tokio::task::JoinHandle;
 
 use super::files::Logged;
 use super::{consent, holder, manages_app, ApiResult};
@@ -25,6 +27,9 @@ use crate::node::{require_caught_up, CallRequest, Node};
 use crate::types::{AppRecord, Caller, Executor};
 
 const NOT_DECLARED: &str = "BYTES_EGRESS_NOT_DECLARED";
+pub(crate) const EGRESS_UNCONFIRMED: &str = "EGRESS_UNCONFIRMED"; // a view whose switch could not be confirmed
+const EGRESS_RECHECK: Duration = Duration::from_millis(250); // how often a non-member's stream asks if egress is still on
+const EGRESS_GRACE: Duration = Duration::from_secs(5); // how long a stream goes on without a confirmation
 
 pub(super) fn routes() -> Router<Arc<Node>> {
     Router::new()
@@ -168,6 +173,59 @@ pub(super) async fn bytes_egress_log(
     Ok(Json(BytesEgressLog { rows, totals }))
 }
 
+/// A non-member's stream asking, off its send loop, whether egress is still on: a definite off
+/// cuts it at once, a check that cannot be answered only once none was for [`EGRESS_GRACE`].
+pub(crate) struct EgressWatch {
+    app: AppRecord,
+    confirmed: Instant,
+    asked: Instant,
+    check: Option<JoinHandle<Result<bool, ApiError>>>,
+}
+
+impl EgressWatch {
+    pub(crate) fn new(app: AppRecord) -> Self {
+        Self {
+            app,
+            confirmed: Instant::now(),
+            asked: Instant::now(),
+            check: None,
+        }
+    }
+
+    /// Whether the stream may send on, else why it is cut.
+    pub(crate) async fn keep(&mut self, node: &Arc<Node>) -> Result<(), &'static str> {
+        if self.check.as_ref().is_some_and(JoinHandle::is_finished) {
+            if let Some(check) = self.check.take() {
+                match check.await {
+                    Ok(Ok(false)) => return Err("bytes egress was turned off"),
+                    Ok(Ok(true)) => self.confirmed = Instant::now(),
+                    Ok(Err(_)) | Err(_) => {}
+                }
+            }
+        }
+        if self.check.is_none() && self.asked.elapsed() >= EGRESS_RECHECK {
+            self.asked = Instant::now();
+            let (node, app) = (Arc::clone(node), self.app.clone());
+            self.check = Some(tokio::spawn(
+                async move { node.egress_open_now(&app).await },
+            ));
+        }
+        if self.confirmed.elapsed() >= grace(node) {
+            return Err("bytes egress could not be confirmed");
+        }
+        Ok(())
+    }
+}
+
+fn grace(node: &Node) -> Duration {
+    #[cfg(feature = "testing")]
+    if let Some(grace) = crate::testing::egress_grace_override(&node.config.data_dir) {
+        return grace;
+    }
+    let _ = node;
+    EGRESS_GRACE
+}
+
 /// How a row names `caller`.
 fn named(caller: &Caller) -> String {
     match caller {
@@ -222,18 +280,34 @@ impl Node {
         on_under.is_some() && on_under == current && self.declares_bytes_egress(app_id, bundle)
     }
 
-    /// [`Self::egress_open`] as the app's leader and a caught-up system state hold it; closed
-    /// when either cannot be read.
-    pub(crate) async fn egress_open_now(&self, app: &AppRecord) -> bool {
-        if !self.org_fresh_from(None, &app.org).await {
-            return false;
+    /// [`Self::egress_open`] as the app's leader and a caught-up system state hold it; `503`
+    /// when either cannot be read, which is not an answer of off.
+    pub(crate) async fn egress_open_now(&self, app: &AppRecord) -> Result<bool, ApiError> {
+        require_caught_up(self.caught_up_within_read_wait(&app.org).await)?;
+        let state = self.bytes_egress_strong(app, false).await?;
+        Ok(self.egress_open(&app.app_id, &app.bundle, state.on_under()))
+    }
+
+    /// Whether this node's system state may decide egress for a logged run of `app_id` on
+    /// `bundle`: a caught-up one, or any when the release declares none (closed whatever it says).
+    pub(crate) async fn egress_fenced(&self, app_id: &str, bundle: &str) -> bool {
+        if !self.declares_bytes_egress(app_id, bundle) {
+            return true;
         }
-        let state = self.bytes_egress_strong(app, false).await.ok();
-        self.egress_open(
-            &app.app_id,
-            &app.bundle,
-            state.as_ref().and_then(EgressState::on_under),
-        )
+        let org = self.sys(|s| s.apps.get(app_id).map(|a| a.org.clone()));
+        match org {
+            Some(org) => self.caught_up_within_read_wait(&org).await,
+            None => false,
+        }
+    }
+
+    /// [`Node::org_fresh_from`] for a read made now, given up on after `read_wait`: a leader
+    /// whose own log is stuck answers no round at all.
+    async fn caught_up_within_read_wait(&self, org: &str) -> bool {
+        let fresh = self.org_fresh_from(None, org);
+        tokio::time::timeout(self.config.read_wait, fresh)
+            .await
+            .unwrap_or(false)
     }
 
     /// Lets a stream of `refs` (hex) and `bytes` start to a non-member `caller` once the app's
@@ -245,9 +319,7 @@ impl Node {
         refs: Vec<String>,
         bytes: u64,
     ) -> Result<(), ApiError> {
-        require_caught_up(self.org_fresh_from(None, &app.org).await)?;
-        let state = self.bytes_egress_strong(app, false).await?;
-        if !self.egress_open(&app.app_id, &app.bundle, state.on_under()) {
+        if !self.egress_open_now(app).await? {
             return Err(ApiError::not_found("no such stream"));
         }
         let a = self

@@ -298,10 +298,12 @@ impl HostCore {
         ) {
             return Err(self.denied("bytes.open"));
         }
-        if !self.provider.bytes_readable() {
-            return Ok(Err(EGRESS_OFF.to_owned()));
+        match self.provider.bytes_readable() {
+            Ok(true) => self.open_reader(id),
+            Ok(false) => Ok(Err(EGRESS_OFF.to_owned())),
+            Err(_) if self.is_logged_write() => Err(self.unavailable()),
+            Err(_) => Ok(Err(FILE_UNAVAILABLE.to_owned())),
         }
-        self.open_reader(id)
     }
 
     /// Answers the view with the concatenation of `parts` instead of a value, for the node to
