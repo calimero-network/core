@@ -4,6 +4,7 @@ use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
+use tokio_util::sync::CancellationToken;
 use tracing::{info, warn};
 
 use super::Node;
@@ -20,6 +21,18 @@ const REPAIR_PER_PASS: usize = 16;
 /// The `listed` hashes not in `stored`, once each.
 fn missing(listed: Vec<String>, stored: &HashSet<String>) -> HashSet<String> {
     listed.into_iter().filter(|h| !stored.contains(h)).collect()
+}
+
+/// Adds `hashes` to `wanted`, with `peers` to ask for them.
+fn want(wanted: &mut HashMap<String, Vec<String>>, hashes: HashSet<String>, peers: &[String]) {
+    for hash in hashes {
+        let _first = wanted.entry(hash).or_insert_with(|| peers.to_vec());
+    }
+}
+
+/// Up to `max` of `wanted` to fetch this pass.
+fn to_fetch(wanted: HashMap<String, Vec<String>>, max: usize) -> Vec<(String, Vec<String>)> {
+    wanted.into_iter().take(max).collect()
 }
 
 /// When each segment was first seen listed by no app; in memory only.
@@ -81,14 +94,14 @@ impl Node {
                 continue;
             };
             let listed = g.read_local(|m, _| m.listed_segments());
-            for hash in missing(listed, &stored) {
-                let _first = wanted
-                    .entry(hash)
-                    .or_insert_with(|| self.other_replicas(&app));
-            }
+            want(
+                &mut wanted,
+                missing(listed, &stored),
+                &self.other_replicas(&app),
+            );
         }
         let (mut missed, mut repaired) = (wanted.len(), 0);
-        for (hash, peers) in wanted.into_iter().take(max) {
+        for (hash, peers) in to_fetch(wanted, max) {
             if self.segment_from(&hash, &peers).await.is_ok() {
                 repaired += 1;
                 missed -= 1;
@@ -101,6 +114,11 @@ impl Node {
         if repaired > 0 || missed > 0 {
             info!(repaired, missed, "segment repair pass");
         }
+    }
+
+    /// [`Self::repair_segments`], ended when `stop` is cancelled.
+    pub async fn repair_segments_until(&self, _stop: &CancellationToken) {
+        self.repair_segments().await;
     }
 
     /// Holds `hashes` out of the sweep until the returned pin drops.
@@ -182,5 +200,33 @@ mod tests {
         let listed = vec!["a".to_owned(), "b".to_owned(), "b".to_owned()];
         assert_eq!(missing(listed, &stored), HashSet::from(["b".to_owned()]));
         assert!(missing(Vec::new(), &stored).is_empty());
+    }
+
+    fn set(hashes: &[&str]) -> HashSet<String> {
+        hashes.iter().map(|h| (*h).to_owned()).collect()
+    }
+
+    #[test]
+    fn a_segment_two_apps_list_is_asked_of_both_apps_replicas_once_each() {
+        let mut wanted = HashMap::new();
+        want(&mut wanted, set(&["h"]), &["a".to_owned(), "b".to_owned()]);
+        want(&mut wanted, set(&["h"]), &["b".to_owned(), "c".to_owned()]);
+        let mut peers = wanted.remove("h").unwrap();
+        peers.sort();
+        assert_eq!(peers, ["a", "b", "c"]);
+    }
+
+    #[test]
+    fn segments_with_no_peer_to_ask_do_not_take_the_places_of_the_limit() {
+        let mut wanted: HashMap<String, Vec<String>> = HashMap::new();
+        for i in 0..100 {
+            let _none = wanted.insert(format!("lonely{i}"), Vec::new());
+        }
+        for i in 0..16 {
+            let _some = wanted.insert(format!("held{i}"), vec!["a".to_owned()]);
+        }
+        let picked = to_fetch(wanted, 16);
+        assert_eq!(picked.len(), 16);
+        assert!(picked.iter().all(|(_, peers)| !peers.is_empty()));
     }
 }

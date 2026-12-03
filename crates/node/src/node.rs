@@ -970,6 +970,8 @@ pub enum PeerBlobs {
     StoreThenFail,
     /// Waits this many milliseconds before it stores a segment: a slow replica.
     Delay(u64),
+    /// Waits this many milliseconds before it serves a segment to a peer: a slow source.
+    DelayServe(u64),
 }
 
 /// What a view forwarded to a peer answers when the peer did not serve it. A peer's refusal

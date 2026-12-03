@@ -3241,3 +3241,135 @@ async fn the_missing_count_is_on_ops_metrics_and_returns_to_zero_after_repair() 
     f.node(2).repair_segments().await;
     assert_eq!(segments_missing(&f, 2).await, 0);
 }
+
+const SLOW_SERVE_MS: u64 = 2_000;
+
+impl Fixture {
+    /// Runs node `r`'s repair pass while `during` runs, the other replicas slow to serve a segment.
+    async fn repair_while(&self, r: usize, during: impl std::future::Future<Output = ()>) {
+        let others = || (0..3).filter(|i| *i != r);
+        for i in others() {
+            self.node(i)
+                .set_peer_blobs(PeerBlobs::DelayServe(SLOW_SERVE_MS));
+        }
+        tokio::join!(self.node(r).repair_segments(), async {
+            tokio::time::sleep(Duration::from_millis(300)).await;
+            during.await;
+        });
+        for i in others() {
+            self.node(i).set_peer_blobs(PeerBlobs::Accept);
+        }
+    }
+
+    /// Forgets files `ids` and passes the idle time, until node `i` applied the collection.
+    async fn collect(&self, i: usize, ids: &[&str]) {
+        for id in ids {
+            let _forgot = self.clients[0]
+                .apps()
+                .call(
+                    &self.app,
+                    "forgetFile",
+                    Some(json!({ "id": id })),
+                    None,
+                    None,
+                )
+                .await
+                .unwrap();
+        }
+        let index = self.pass_the_idle_time().await;
+        applied_on(self, i, index).await;
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_pass_never_deletes_a_segment_that_was_on_disk_when_it_reached_it() {
+    let f = start().await;
+    let r = (f.leader() + 1) % 3;
+    let (a, _, ia) = f.put(200_000, 21).await;
+    let (b, _, ib) = f.put(200_000, 22).await;
+    f.read_on(r, &a, ia).await.unwrap();
+    f.read_on(r, &b, ib).await.unwrap();
+    let held: Vec<(String, Vec<u8>)> = [&a, &b]
+        .iter()
+        .flat_map(|id| f.segments_of(id))
+        .map(|h| {
+            let bytes = f.node(f.leader()).engine.get_segment(&h).unwrap().unwrap();
+            (h, bytes)
+        })
+        .collect();
+    forget_segments(&f, r, &a);
+    forget_segments(&f, r, &b);
+    f.repair_while(r, async {
+        f.collect(r, &[&a, &b]).await;
+        // What an upload of the same bytes stores meanwhile: no file lists it, nothing pins it.
+        for (h, bytes) in &held {
+            f.node(r).engine.put_segment(h, bytes).unwrap();
+        }
+    })
+    .await;
+    // The pass fetched the first and deleted it again; the second was already on disk.
+    let kept = (held.iter())
+        .filter(|(h, _)| f.node(r).engine.get_segment(h).unwrap().is_some())
+        .count();
+    assert_eq!(kept, 1, "the pass deleted a segment it did not fetch");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_file_collected_while_the_pass_fetches_leaves_no_segment_behind() {
+    let f = start().await;
+    let r = (f.leader() + 1) % 3;
+    let (id, _sha, index) = f.put(200_000, 23).await;
+    f.read_on(r, &id, index).await.unwrap();
+    forget_segments(&f, r, &id);
+    f.repair_while(r, f.collect(r, &[&id])).await;
+    assert!(
+        !f.holders_of_any(&id).contains(&r),
+        "the pass kept the segment of a file collected meanwhile"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_collected_file_a_lagging_peer_still_serves_is_not_fetched_back() {
+    let f = start().await;
+    let leader = f.leader();
+    let (r, lagging) = ((leader + 1) % 3, (leader + 2) % 3);
+    let (id, _sha, index) = f.put(200_000, 24).await;
+    f.read_on(r, &id, index).await.unwrap();
+    f.read_on(lagging, &id, index).await.unwrap();
+    let url = f.node(lagging).config.public_url.clone();
+    let group = f.node(leader).sys(|s| s.apps[&f.app].group);
+    calimero_node::testing::hold_raft(&url, group, true);
+    f.collect(r, &[&id]).await;
+    assert!(f.mark(lagging, &id).is_some(), "the peer already collected");
+    forget_segments(&f, r, &id);
+    f.node(r).repair_segments().await;
+    calimero_node::testing::hold_raft(&url, group, false);
+    assert!(
+        !f.holders_of_any(&id).contains(&r),
+        "a collected file came back"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_stop_ends_a_pass_that_waits_on_a_slow_replica() {
+    let f = start().await;
+    let r = (f.leader() + 1) % 3;
+    let (id, _sha, index) = f.put(200_000, 25).await;
+    f.read_on(r, &id, index).await.unwrap();
+    forget_segments(&f, r, &id);
+    for i in (0..3).filter(|i| *i != r) {
+        f.node(i).set_peer_blobs(PeerBlobs::DelayServe(8_000));
+    }
+    let stop = tokio_util::sync::CancellationToken::new();
+    let later = stop.clone();
+    drop(tokio::spawn(async move {
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        later.cancel();
+    }));
+    let began = std::time::Instant::now();
+    f.node(r).repair_segments_until(&stop).await;
+    assert!(
+        began.elapsed() < Duration::from_secs(3),
+        "the pass ignored the stop"
+    );
+}
