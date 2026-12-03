@@ -411,6 +411,26 @@ pub struct FinalEntry {
     pub ts_ms: u64,
     pub id_term: u64,
     pub id_seq: u64,
+    /// Where the files the run read came from; its outputs inherit them.
+    #[serde(default, skip_serializing_if = "RunOrigins::is_empty")]
+    pub origins: RunOrigins,
+}
+
+/// The apps the files a run opened were received from (sorted, once each), and whether egress
+/// was closed for any of them when the leader ended the run: its result is then withheld.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RunOrigins {
+    #[serde(default)]
+    pub sources: Vec<String>,
+    #[serde(default)]
+    pub closed: bool,
+}
+
+impl RunOrigins {
+    fn is_empty(&self) -> bool {
+        *self == Self::default()
+    }
 }
 
 /// Whether the job's `OutputRef` names exactly the file `mark` stores.
@@ -703,29 +723,37 @@ impl AppMachine {
             self.state
                 .component
                 .blobs
-                .add_output(tx, output, entry.ts_ms);
+                .add_output(tx, output, entry.ts_ms, &[]);
         }
         if let (Some(log), Some(held)) = (log, &record.log) {
-            self.state.component.blobs.add_log(tx, log, entry.ts_ms);
+            self.state
+                .component
+                .blobs
+                .add_log(tx, log, entry.ts_ms, &[]);
             self.pin_inputs(tx, std::slice::from_ref(held), 1, entry.ts_ms);
         }
         let result = entry.report.as_ref().map_or(&[][..], |r| &r.result[..]);
         Self::write_step_proof(&self.state.component.tables, &record, entry);
-        self.settle_step_run(tx, &record, &entry.outputs, result, entry.ts_ms);
+        self.settle_step_run(tx, &record, &entry.outputs, result, false, entry.ts_ms);
         self.apply_component_outcome(
             tx,
             index,
             entry.base_index,
             entry.ts_ms,
             &entry.result,
-            (&Caller::System, None, &[]),
+            (&Caller::System, None, &[], &[]),
         )
     }
 
     /// What a run's result method sees of the app's blobs: the current records plus the sealed
     /// files the run's final registers, so a `BlobRef` it stores to an output is accepted.
     #[must_use]
-    pub fn blob_view_with_outputs(&self, outputs: &[FileMark], ts_ms: u64) -> Blobs {
+    pub fn blob_view_with_outputs(
+        &self,
+        outputs: &[FileMark],
+        _taint: &[String],
+        ts_ms: u64,
+    ) -> Blobs {
         let mut records = (*self.blob_view()).clone();
         records.extend(outputs.iter().filter_map(|o| BlobRecord::sealed(o, ts_ms)));
         Arc::new(records)

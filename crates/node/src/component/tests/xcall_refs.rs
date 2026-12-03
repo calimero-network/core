@@ -38,7 +38,7 @@ fn received_bytes_name_every_app_they_came_from_and_an_own_mark_clears_the_names
     }
     assert_eq!(sources(&table, 1), names(&["a", "b"]));
 
-    table.add_file(&mut tx, &mark(1), 2);
+    table.add_file(&mut tx, &mark(1), 2, &[]);
     assert_eq!(sources(&table, 1), Vec::<String>::new(), "made here too");
     let (uploader, named) = from("c");
     table.add_received(&mut tx, &mark(1), 3, uploader, &named);
@@ -56,7 +56,7 @@ fn a_send_naming_a_ref_it_cannot_resolve_is_dead_lettered_whole_and_takes_no_num
     let state = rig.engine.group_state(5);
     let mut tx = StateTx::new(&state);
     let mut table = BlobTable::default();
-    table.add_file(&mut tx, &mark(1), 1);
+    table.add_file(&mut tx, &mark(1), 1, &[]);
     let tables = &rig.machine.state.component.tables;
     let mut head = XcallHead::default();
     for unresolved in [fid(9), "not hex".to_owned()] {
@@ -80,7 +80,7 @@ fn a_send_of_a_run_scoped_file_is_dead_lettered() {
         scope: Some("run-1".into()),
         ..mark(1)
     };
-    table.add_output(&mut tx, &scoped, 1);
+    table.add_output(&mut tx, &scoped, 1, &[]);
     assert!(table.is_scoped(&FileMark::fixture_id(1)));
     let tables = &rig.machine.state.component.tables;
     let mut head = XcallHead::default();
@@ -94,7 +94,7 @@ fn a_send_carries_the_sources_the_record_names_of_each_ref() {
     let state = rig.engine.group_state(5);
     let mut tx = StateTx::new(&state);
     let mut table = BlobTable::default();
-    table.add_file(&mut tx, &mark(1), 1);
+    table.add_file(&mut tx, &mark(1), 1, &[]);
     table.add_received(&mut tx, &mark(2), 1, "app:a".into(), &names(&["a"]));
     let tables = &rig.machine.state.component.tables;
     let mut head = XcallHead::default();
@@ -146,9 +146,9 @@ fn a_log_or_held_file_is_dead_lettered_not_queued() {
         let mut tx = StateTx::new(&state);
         let mut table = BlobTable::default();
         if log {
-            table.add_log(&mut tx, &mark(1), 1);
+            table.add_log(&mut tx, &mark(1), 1, &[]);
         } else {
-            table.add_file(&mut tx, &mark(1), 1);
+            table.add_file(&mut tx, &mark(1), 1, &[]);
             table.hold(&mut tx, &FileMark::fixture_id(1));
         }
         let mut head = XcallHead::default();

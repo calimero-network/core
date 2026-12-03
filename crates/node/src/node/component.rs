@@ -4838,6 +4838,7 @@ mod tests {
             ts_ms: 0,
             id_term: 0,
             id_seq: 0,
+            origins: Default::default(),
         };
         assert_eq!(
             new_file_bytes(&ComponentCmd::ComputeFinal(Box::new(entry)), &[]),
@@ -4880,6 +4881,7 @@ mod tests {
             ts_ms: 0,
             id_term: 0,
             id_seq: 0,
+            origins: Default::default(),
         }))
     }
 

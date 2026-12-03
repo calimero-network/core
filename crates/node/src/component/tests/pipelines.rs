@@ -2983,7 +2983,7 @@ fn re_applying_a_file_keeps_its_hold_and_its_final_count() {
         .state
         .component
         .blobs
-        .add_output(&mut tx, &out(1), 99);
+        .add_output(&mut tx, &out(1), 99, &[]);
     assert_eq!(w.r.machine.state.component.blobs.records[&id], before);
 }
 

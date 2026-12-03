@@ -92,6 +92,7 @@ impl World {
             ts_ms: 9,
             id_term: 1,
             id_seq: 7,
+            origins: Default::default(),
         }
     }
 
@@ -1878,7 +1879,7 @@ fn the_result_method_sees_the_outputs_as_sealed_files_of_the_app() {
         .blob_view()
         .get(&FileMark::fixture_id(1))
         .is_none());
-    let view = w.r.machine.blob_view_with_outputs(&[out(1)], 10);
+    let view = w.r.machine.blob_view_with_outputs(&[out(1)], &[], 10);
     let record = &view[&FileMark::fixture_id(1)];
     assert_eq!((record.size, record.file.is_some()), (out(1).size, true));
     assert!(

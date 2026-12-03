@@ -1602,6 +1602,7 @@ impl AppMachine {
         record: &RunRecord,
         outputs: &[FileMark],
         result: &[u8],
+        _tainted: bool,
         ts_ms: u64,
     ) {
         let Some(link) = &record.pipeline else {

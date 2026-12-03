@@ -15,6 +15,7 @@ const PEER_PACKAGE: &str = "com.test.xb-peer";
 const THIRD_PACKAGE: &str = "com.test.xb-third";
 const SENDER_PACKAGE: &str = "com.test.xb-sender";
 const LEN: usize = 100_000;
+const JOB_NODE: u64 = 4;
 
 struct World {
     c: Cluster,
@@ -35,6 +36,8 @@ struct World {
     /// A ref the sender holds.
     id: String,
     bytes: Vec<u8>,
+    /// The job node that serves the peer's runs, in a compute world.
+    job: Option<common::JobNode>,
 }
 
 fn declares(egress: bool) -> Option<calimero_bundle::BundleBytes> {
@@ -48,12 +51,23 @@ fn id_of(v: &Value) -> String {
 /// The package `package` at `version` with the `uses` the sender and the peer name, from a
 /// release that declares `bytes.egress` when asked.
 fn release(package: &str, version: &str, uses: Value, egress: bool) -> Vec<u8> {
-    let key = ed25519_dalek::SigningKey::from_bytes(&common::PUBLISHER);
     let wasm = common::component("fixture-files");
+    release_of(package, version, (&wasm, None), uses, egress)
+}
+
+/// [`release`] of the app `wasm`, with a compute component when it has one.
+fn release_of(
+    package: &str,
+    version: &str,
+    wasm: (&[u8], Option<&[u8]>),
+    uses: Value,
+    egress: bool,
+) -> Vec<u8> {
+    let key = ed25519_dalek::SigningKey::from_bytes(&common::PUBLISHER);
     mpk_bound(
         package,
         version,
-        &wasm,
+        wasm,
         &key,
         &[],
         None,
@@ -81,6 +95,35 @@ async fn world_with(
     peer_declares: bool,
     configure: impl Fn(&mut calimero_node::Config),
 ) -> World {
+    build(sender_declares, peer_declares, false, configure).await
+}
+
+/// [`world`] whose peer is the compute fixture, with a job node that serves its runs.
+async fn compute_world() -> World {
+    let configure = |cfg: &mut calimero_node::Config| {
+        more_fuel(cfg);
+        cfg.allow_unsigned_bundles = false;
+    };
+    let mut w = build(true, true, true, configure).await;
+    let limits = calimero_node::node::ComputeLimits {
+        poll: std::time::Duration::from_millis(200),
+        ..calimero_node::node::ComputeLimits::default()
+    };
+    for n in w.c.nodes.iter().flatten() {
+        n.node.set_compute_limits(limits);
+    }
+    let job = w.c.start_job_node(JOB_NODE, |_| {}).await;
+    w.c.register_job_node(JOB_NODE, &job.url).await;
+    w.job = Some(job);
+    w
+}
+
+async fn build(
+    sender_declares: bool,
+    peer_declares: bool,
+    compute_peer: bool,
+    configure: impl Fn(&mut calimero_node::Config),
+) -> World {
     let c = Cluster::start_with(3, configure).await;
     let (alice, mut alice_pk) = signed_up(&c, 0, "alice").await;
     let (bob, mut bob_pk) = signed_up(&c, 1, "bob").await;
@@ -97,7 +140,13 @@ async fn world_with(
         (PEER_PACKAGE, third_uses, peer_declares),
         (SENDER_PACKAGE, uses(PEER_PACKAGE), sender_declares),
     ] {
-        let mpk = release(package, "0.1.0", uses, egress);
+        let mpk = if compute_peer && package == PEER_PACKAGE {
+            let both = common::components("fixture-compute");
+            let wasm = (&both.app[..], both.compute.as_deref());
+            release_of(package, "0.1.0", wasm, uses, egress)
+        } else {
+            release(package, "0.1.0", uses, egress)
+        };
         let _ok = alice.packages().upload(mpk, Some(&org)).await.unwrap();
     }
     let made = alice
@@ -144,6 +193,7 @@ async fn world_with(
         outsider,
         id: id_of(&put.result),
         bytes,
+        job: None,
     };
     w.until_held(&w.sender, &w.id).await;
     w

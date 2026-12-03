@@ -1666,6 +1666,7 @@ impl Drive<'_> {
                             ts_ms,
                             id_term,
                             id_seq,
+                            origins: Default::default(),
                         };
                         let built = node.logged_entry(
                             app_id,
@@ -1721,7 +1722,10 @@ impl Drive<'_> {
                     .ledger(app_id, &rec.run, |l| l.final_built(id_term));
                 Staged::Run((
                     LoggedRun {
-                        state: (m.view(), m.blob_view_with_outputs(&plan.outputs, ts_ms)),
+                        state: (
+                            m.view(),
+                            m.blob_view_with_outputs(&plan.outputs, &[], ts_ms),
+                        ),
                         applied,
                         base_index: m.state.last_index,
                         ts_ms,

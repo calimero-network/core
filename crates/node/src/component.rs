@@ -66,8 +66,8 @@ pub use pipelines::{
 };
 pub use runs::{
     Attempt, AttemptEntry, ComputeStart, FailedReason, Final, FinalEntry, FinalOutcome,
-    PipelineLink, RunCaps, RunInputRef, RunRecord, RunState, DEADLINE_GRACE, FINISHED_RUNS_KEPT,
-    MAX_ATTEMPTS,
+    PipelineLink, RunCaps, RunInputRef, RunOrigins, RunRecord, RunState, DEADLINE_GRACE,
+    FINISHED_RUNS_KEPT, MAX_ATTEMPTS,
 };
 pub use step_cache::{
     cache_key, CacheEntry, CachedRun, CACHE_EXPIRY_STEP, CACHE_TTL_MS, MAX_CACHED_PER_DECISION,
@@ -1460,7 +1460,7 @@ impl AppMachine {
         base_index: u64,
         ts_ms: u64,
         outcome: &Outcome,
-        (starter, body, received): (&Caller, Option<&CallBody>, &[CallBody]),
+        (starter, body, received, taint): (&Caller, Option<&CallBody>, &[CallBody], &[String]),
     ) -> Applied {
         let caller = starter.account();
         if base_index != self.state.last_index {
@@ -1479,7 +1479,7 @@ impl AppMachine {
             // Files and published blobs first, so the references this entry's diff stores to
             // them are counted.
             for mark in &outcome.files {
-                c.blobs.add_file(tx, mark, ts_ms);
+                c.blobs.add_file(tx, mark, ts_ms, taint);
             }
             if let Some(held) = body {
                 let by = Some(held.uploader.clone());
@@ -1649,7 +1649,7 @@ impl AppMachine {
             tick.base_index,
             tick.ts_ms,
             &tick.outcome,
-            (&Caller::System, None, &[]),
+            (&Caller::System, None, &[], &[]),
         );
         if !a.conflict {
             self.state
@@ -1853,7 +1853,7 @@ impl AppMachine {
                         base_index,
                         ts_ms,
                         &outcome,
-                        (&Caller::System, None, &[]),
+                        (&Caller::System, None, &[], &[]),
                     );
                     if a.conflict {
                         self.state.bundle = before;
@@ -1885,7 +1885,7 @@ impl AppMachine {
                     base_index,
                     0,
                     &Outcome::default(),
-                    (&Caller::System, None, &[]),
+                    (&Caller::System, None, &[], &[]),
                 );
                 if !a.conflict {
                     // Taken before `init` applied: the entry names the executor.
@@ -1909,7 +1909,7 @@ impl AppMachine {
                         call.base_index,
                         call.ts_ms,
                         &call.outcome,
-                        (&call.caller, call.body.as_ref(), &call.received),
+                        (&call.caller, call.body.as_ref(), &call.received, &[]),
                     )
                 };
                 if !a.conflict {

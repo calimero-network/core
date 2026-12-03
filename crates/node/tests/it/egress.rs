@@ -68,7 +68,7 @@ async fn outbound_cluster_binding(
             mpk_bound(
                 PACKAGE,
                 "0.1.0",
-                &kv_wasm(),
+                (&kv_wasm(), None),
                 &publisher,
                 &[PREFIX],
                 secrets,

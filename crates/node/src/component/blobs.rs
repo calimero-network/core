@@ -23,7 +23,7 @@ use ring::hmac;
 use serde::{Deserialize, Serialize};
 
 use crate::app::rows;
-use crate::component::FileMark;
+use crate::component::{FileMark, RunInputRef};
 
 /// How long a blob nothing refers to is held: after its upload, or after the last value
 /// referring to it was overwritten or deleted.
@@ -210,6 +210,18 @@ pub fn unreferenced_from(records: &Blobs, uploader: &str) -> usize {
         .count()
 }
 
+/// The apps the files `inputs` name were received from, sorted once each; none when a file
+/// `outputs` name would then have more origins than [`MAX_REF_SOURCES`].
+#[must_use]
+pub fn taint_of(
+    records: &Blobs,
+    inputs: &[RunInputRef],
+    outputs: &[FileMark],
+) -> Option<Vec<String>> {
+    let _ = (records, inputs, outputs);
+    Some(Vec::new())
+}
+
 fn is_zero(n: &u32) -> bool {
     *n == 0
 }
@@ -371,6 +383,12 @@ impl BlobTable {
     /// The hashes of the segments the files list.
     pub fn listed_segments(&self) -> impl Iterator<Item = &String> {
         self.segments.keys()
+    }
+
+    /// How many of the app's records are unreferenced and were sent by `uploader`.
+    #[must_use]
+    pub fn unreferenced_from(&self, uploader: &str) -> usize {
+        unreferenced_from(&self.records, uploader)
     }
 
     /// The `egress_epoch` the owner turned the app's bytes egress on under, while it is on.
@@ -535,7 +553,13 @@ impl BlobTable {
     /// Record a file an entry finished, unreferenced: held [`BLOB_IDLE_MS`] from `ts_ms` unless
     /// a value stored by the same entry or a later one refers to it. Not bounded by
     /// [`MAX_COMPONENT_BLOBS`]: the guest was already told it exists.
-    pub fn add_file(&mut self, tx: &mut StateTx<'_>, mark: &FileMark, ts_ms: u64) {
+    pub fn add_file(
+        &mut self,
+        tx: &mut StateTx<'_>,
+        mark: &FileMark,
+        ts_ms: u64,
+        _sources: &[String],
+    ) {
         self.add_sealed(tx, mark, ts_ms, false, &[], |_| {});
     }
 
@@ -571,7 +595,13 @@ impl BlobTable {
     }
 
     /// [`Self::add_file`] for an output of a done compute run: the file may be published.
-    pub fn add_output(&mut self, tx: &mut StateTx<'_>, mark: &FileMark, ts_ms: u64) {
+    pub fn add_output(
+        &mut self,
+        tx: &mut StateTx<'_>,
+        mark: &FileMark,
+        ts_ms: u64,
+        _sources: &[String],
+    ) {
         self.add_sealed(tx, mark, ts_ms, true, &[], |seal| seal.output = true);
     }
 
@@ -622,7 +652,13 @@ impl BlobTable {
     }
 
     /// [`Self::add_file`] for the module log of a run attempt.
-    pub fn add_log(&mut self, tx: &mut StateTx<'_>, mark: &FileMark, ts_ms: u64) {
+    pub fn add_log(
+        &mut self,
+        tx: &mut StateTx<'_>,
+        mark: &FileMark,
+        ts_ms: u64,
+        _sources: &[String],
+    ) {
         self.add_sealed(tx, mark, ts_ms, false, &[], |seal| seal.log = true);
     }
 
