@@ -166,10 +166,12 @@ pub(super) fn job_doc(signer: &SigningKey, node: u64) -> crate::attest::Attestat
         node,
         mock: true,
         receipt_key: None,
+        receipt_key_hybrid: None,
         governance: None,
         kms: None,
         job_key: Some(hex::encode(signer.verifying_key().to_bytes())),
         cluster_identity: Some("cc".repeat(32)),
+        cluster_identity_hybrid: None,
         interval: None,
         scratch: None,
     }

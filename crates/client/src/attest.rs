@@ -21,6 +21,7 @@
 
 use base64::engine::general_purpose::STANDARD;
 use base64::Engine as _;
+use calimero_identity::hybrid::HybridPublicKey;
 use calimero_tee_attestation::attest_transport_binding;
 
 /// The mock quote format of `calimero-tee-attestation` (dev only).
@@ -58,6 +59,12 @@ pub struct AttestationDoc {
     /// the transport key.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub receipt_key: Option<String>,
+    /// The node's hybrid receipt key (Ed25519 + ML-DSA-65, 1984 bytes, hex),
+    /// when the attestation was asked for the receipt key with `hybrid=true` and
+    /// the node has one: then the quote binds it ([`hybrid_receipt_key_binding`])
+    /// instead of `receipt_key` alone, whose Ed25519 half it is.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub receipt_key_hybrid: Option<String>,
     /// The cluster's governance, fixed at genesis, when the attestation was
     /// asked for the receipt key: the quote binds it with the key.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -74,6 +81,12 @@ pub struct AttestationDoc {
     /// The cluster identity (Ed25519, hex) a job node takes work from; the jobs quote binds it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cluster_identity: Option<String>,
+    /// The cluster identity's hybrid key (Ed25519 + ML-DSA-65, 1984 bytes, hex), when an
+    /// orchestrator attestation was asked with `hybrid=true`: then the quote binds it
+    /// ([`hybrid_orchestrator_binding`]) instead of `cluster_identity` alone, whose Ed25519 half
+    /// it is.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cluster_identity_hybrid: Option<String>,
     /// With `form=interval`, from a node that has a current interval quote:
     /// `quote` is that quote, made over [`interval_report_data`], and this
     /// signs the request's nonce under the key it binds.
@@ -443,6 +456,44 @@ pub fn receipt_key_binding(
     h.finalize().into()
 }
 
+/// The query parameter (`hybrid=true`) that asks `GET /attestation` with
+/// `purpose=receipts` or `purpose=orchestrator` for the hybrid key as well. A
+/// node of a release before it ignores it and answers the Ed25519 form, which
+/// [`verify_receipt_keys`] and [`verify_orchestrator_keys`] take as before.
+pub const HYBRID_QUERY: &str = "hybrid";
+
+/// The request header that asks a node to sign with its hybrid receipt key as
+/// well, its value [`calimero_identity::hybrid::SCHEME`]: a call's [`Receipt`],
+/// a pipeline run's receipt and an [`AccountProof`] then carry
+/// `hybridSignature` beside the Ed25519 one. Only when asked, so a reader that
+/// refuses unknown fields keeps the answer it knows; a node of an earlier
+/// release ignores the header.
+pub const SIGNATURES_HEADER: &str = "x-calimero-signatures";
+
+/// What a hybrid receipt-key attestation's report data binds after the nonce:
+/// [`receipt_key_binding`]'s fields with the whole hybrid key
+/// (`ed25519 (32) || ml-dsa-65 (1952)`) in place of the Ed25519 key, under
+/// its own domain, so neither form's quote passes as the other.
+///
+/// Spec: [The attestation document](https://calimero-network.github.io/core/protocol/tee-attestation/#the-attestation-document)
+#[must_use]
+pub fn hybrid_receipt_key_binding(
+    hybrid_key: &HybridPublicKey,
+    governance: &Governance,
+    cluster: &str,
+    node: u64,
+) -> [u8; 32] {
+    use sha2::Digest;
+    let mut h = sha2::Sha256::new();
+    h.update(b"calimero.tee-attest.receipt-key.v4");
+    h.update(hybrid_key.as_bytes());
+    h.update(sha2::Sha256::digest(governance.canonical()));
+    h.update((cluster.len() as u32).to_be_bytes());
+    h.update(cluster.as_bytes());
+    h.update(node.to_be_bytes());
+    h.finalize().into()
+}
+
 /// The first core release whose nodes quote [`receipt_key_binding`]. Nodes of
 /// an earlier release quote the unbound `receipt-key.v2` binding instead
 /// ([`verify_unbound_receipt_key`]).
@@ -502,6 +553,24 @@ pub fn orchestrator_binding(transport_key: &[u8; 32], cluster_identity: &[u8; 32
     h.finalize().into()
 }
 
+/// Domain separator for [`hybrid_orchestrator_binding`].
+pub const ATTEST_ORCHESTRATOR_HYBRID_DOMAIN: &[u8] = b"calimero.tee-attest.orchestrator.v2";
+
+/// What a hybrid orchestrator attestation's report data binds after the nonce:
+/// the transport key and the cluster identity's whole hybrid key.
+#[must_use]
+pub fn hybrid_orchestrator_binding(
+    transport_key: &[u8; 32],
+    cluster_identity: &HybridPublicKey,
+) -> [u8; 32] {
+    use sha2::Digest;
+    let mut h = sha2::Sha256::new();
+    h.update(ATTEST_ORCHESTRATOR_HYBRID_DOMAIN);
+    h.update(transport_key);
+    h.update(cluster_identity.as_bytes());
+    h.finalize().into()
+}
+
 /// The report data of a `purpose=orchestrator` attestation.
 #[must_use]
 pub fn orchestrator_report_data(
@@ -531,6 +600,10 @@ pub struct Receipt {
     pub key: String,
     /// Ed25519 over [`Receipt::message`], hex.
     pub signature: String,
+    /// The receipt key's hybrid signature over [`Receipt::message`], hex, when
+    /// the request asked with [`SIGNATURES_HEADER`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hybrid_signature: Option<String>,
 }
 
 impl Receipt {
@@ -575,6 +648,27 @@ impl Receipt {
                 .verify(
                     &Self::message(&self.app, self.index, &self.result_hash, self.node),
                     &ed25519_dalek::Signature::from_bytes(&sig),
+                )
+                .is_ok()
+    }
+
+    /// Whether this receipt carries `key`'s hybrid signature (an attested
+    /// hybrid receipt key, both halves) and names `result`.
+    #[must_use]
+    pub fn verify_hybrid(&self, key: &HybridPublicKey, result: &serde_json::Value) -> bool {
+        let Some(sig) = self
+            .hybrid_signature
+            .as_deref()
+            .and_then(|h| hex::decode(h).ok())
+        else {
+            return false;
+        };
+        hex::encode(key.ed25519()) == self.key
+            && Self::hash_result(result) == self.result_hash
+            && key
+                .verify(
+                    &Self::message(&self.app, self.index, &self.result_hash, self.node),
+                    &sig,
                 )
                 .is_ok()
     }
@@ -626,6 +720,10 @@ pub struct AccountProof {
     pub key: String,
     /// Ed25519 over [`AccountStatement::message`], hex.
     pub signature: String,
+    /// The receipt key's hybrid signature over [`AccountStatement::message`],
+    /// hex, when the request asked with [`SIGNATURES_HEADER`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hybrid_signature: Option<String>,
 }
 
 impl AccountProof {
@@ -651,6 +749,19 @@ impl AccountProof {
                     &ed25519_dalek::Signature::from_bytes(&sig),
                 )
                 .is_ok()
+    }
+
+    /// Whether this proof carries `key`'s hybrid signature (the node's attested
+    /// hybrid receipt key, both halves). The caller still checks the statement.
+    #[must_use]
+    pub fn verify_hybrid(&self, key: &HybridPublicKey) -> bool {
+        self.hybrid_signature
+            .as_deref()
+            .and_then(|h| hex::decode(h).ok())
+            .is_some_and(|sig| {
+                hex::encode(key.ed25519()) == self.key
+                    && key.verify(&self.statement.message(), &sig).is_ok()
+            })
     }
 }
 
@@ -944,17 +1055,43 @@ async fn verify_interval(
     Ok(())
 }
 
+/// A node's receipt keys as its attestation binds them.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ReceiptKeys {
+    /// The Ed25519 receipt key.
+    pub ed25519: [u8; 32],
+    /// The hybrid key whose Ed25519 half that is, when the attestation names
+    /// one (asked with [`HYBRID_QUERY`], from a node of a release that has
+    /// one): then whatever the node signs carries a hybrid signature, and a
+    /// reader requires it.
+    pub hybrid: Option<HybridPublicKey>,
+    pub governance: Governance,
+}
+
+/// A hybrid key from its hex, required to have `ed25519` as its Ed25519 half.
+fn hybrid_hex(text: &str, ed25519: &[u8; 32], what: &str) -> eyre::Result<HybridPublicKey> {
+    let bytes = hex::decode(text).map_err(|_| eyre::eyre!("the {what}'s hybrid key is not hex"))?;
+    let key = HybridPublicKey::from_bytes(&bytes)
+        .map_err(|_| eyre::eyre!("the {what}'s hybrid key is not 1984 bytes"))?;
+    if key.ed25519() != *ed25519 {
+        eyre::bail!("the {what}'s hybrid key is not that of its Ed25519 key");
+    }
+    Ok(key)
+}
+
 /// Verify a receipt-key attestation (`purpose=receipts`): the same checks as
 /// [`verify`], over a quote that binds the node's receipt key, the cluster's
 /// governance, and the `cluster` and `node` the caller asked for (never the
-/// document's own fields, which nothing signs). Answers the key and governance.
-pub async fn verify_receipt_key(
+/// document's own fields, which nothing signs). A document that names a
+/// hybrid key is checked against [`hybrid_receipt_key_binding`], one without
+/// against [`receipt_key_binding`]. Answers the keys and governance.
+pub async fn verify_receipt_keys(
     doc: &AttestationDoc,
     nonce: &[u8; 32],
     cluster: &str,
     node: u64,
     policy: &Policy,
-) -> eyre::Result<([u8; 32], Governance)> {
+) -> eyre::Result<ReceiptKeys> {
     let key = hex32(
         doc.receipt_key
             .as_deref()
@@ -964,11 +1101,35 @@ pub async fn verify_receipt_key(
         .governance
         .clone()
         .ok_or_else(|| eyre::eyre!("the attestation names no governance"))?;
+    let hybrid = doc
+        .receipt_key_hybrid
+        .as_deref()
+        .map(|h| hybrid_hex(h, &key, "receipt key"))
+        .transpose()?;
     let mut expected = [0; 64];
     expected[..32].copy_from_slice(nonce);
-    expected[32..].copy_from_slice(&receipt_key_binding(&key, &governance, cluster, node));
+    expected[32..].copy_from_slice(&match &hybrid {
+        Some(h) => hybrid_receipt_key_binding(h, &governance, cluster, node),
+        None => receipt_key_binding(&key, &governance, cluster, node),
+    });
     verify_report(doc, nonce, policy, &expected).await?;
-    Ok((key, governance))
+    Ok(ReceiptKeys {
+        ed25519: key,
+        hybrid,
+        governance,
+    })
+}
+
+/// [`verify_receipt_keys`], answering the Ed25519 key and the governance.
+pub async fn verify_receipt_key(
+    doc: &AttestationDoc,
+    nonce: &[u8; 32],
+    cluster: &str,
+    node: u64,
+    policy: &Policy,
+) -> eyre::Result<([u8; 32], Governance)> {
+    let keys = verify_receipt_keys(doc, nonce, cluster, node, policy).await?;
+    Ok((keys.ed25519, keys.governance))
 }
 
 /// Verify a receipt-key attestation from a node of a release before
@@ -1042,13 +1203,41 @@ pub async fn verify_orchestrator(
     cluster_identity: &[u8; 32],
     policy: &Policy,
 ) -> eyre::Result<[u8; 32]> {
+    verify_orchestrator_keys(doc, nonce, cluster_identity, policy)
+        .await
+        .map(|(transport_key, _)| transport_key)
+}
+
+/// [`verify_orchestrator`], and the cluster identity's hybrid key when the
+/// document names one (asked with [`HYBRID_QUERY`]): then the quote must bind
+/// [`hybrid_orchestrator_binding`], and the hybrid key's Ed25519 half must be
+/// `cluster_identity`.
+pub async fn verify_orchestrator_keys(
+    doc: &AttestationDoc,
+    nonce: &[u8; 32],
+    cluster_identity: &[u8; 32],
+    policy: &Policy,
+) -> eyre::Result<([u8; 32], Option<HybridPublicKey>)> {
     if doc.cluster_identity.as_deref() != Some(hex::encode(cluster_identity).as_str()) {
         eyre::bail!("the attestation names another cluster identity than the expected one");
     }
     let transport_key = hex32(&doc.transport_key)?;
-    let expected = orchestrator_report_data(nonce, &transport_key, cluster_identity);
+    let hybrid = doc
+        .cluster_identity_hybrid
+        .as_deref()
+        .map(|h| hybrid_hex(h, cluster_identity, "cluster identity"))
+        .transpose()?;
+    let expected = match &hybrid {
+        Some(h) => {
+            let mut out = [0; 64];
+            out[..32].copy_from_slice(nonce);
+            out[32..].copy_from_slice(&hybrid_orchestrator_binding(&transport_key, h));
+            out
+        }
+        None => orchestrator_report_data(nonce, &transport_key, cluster_identity),
+    };
     verify_report(doc, nonce, policy, &expected).await?;
-    Ok(transport_key)
+    Ok((transport_key, hybrid))
 }
 
 /// The quote is genuine (or an allowed mock), from a trusted image, and its
@@ -1348,10 +1537,12 @@ mod tests {
             node: 1,
             mock: false,
             receipt_key: None,
+            receipt_key_hybrid: None,
             governance: None,
             kms: None,
             job_key: None,
             cluster_identity: None,
+            cluster_identity_hybrid: None,
             interval: None,
             scratch: None,
         }
@@ -1374,6 +1565,7 @@ mod tests {
             transport_key: hex::encode(transport),
             job_key: Some(hex::encode(job)),
             cluster_identity: Some(hex::encode([4; 32])),
+            cluster_identity_hybrid: None,
             mock: true,
             nonce: hex::encode(nonce),
             ..doc("2.4.0")
@@ -1394,6 +1586,7 @@ mod tests {
         AttestationDoc {
             quote: STANDARD.encode(quote),
             receipt_key: Some(hex::encode([5; 32])),
+            receipt_key_hybrid: None,
             governance: Some(Governance::default()),
             cluster: cluster.into(),
             node,
@@ -1505,6 +1698,7 @@ mod tests {
         for identity in [Some(hex::encode([5; 32])), None] {
             let swapped = AttestationDoc {
                 cluster_identity: identity,
+                cluster_identity_hybrid: None,
                 ..good.clone()
             };
             assert!(verify_job_key(&swapped, &nonce, &mock).await.is_err());
@@ -1542,6 +1736,7 @@ mod tests {
         let none = AttestationDoc {
             job_key: None,
             cluster_identity: None,
+            cluster_identity_hybrid: None,
             ..good.clone()
         };
         let err = verify_job_key(&none, &nonce, &mock).await.unwrap_err();
@@ -1562,6 +1757,7 @@ mod tests {
             quote: STANDARD.encode(quote),
             transport_key: hex::encode(transport),
             cluster_identity: Some(hex::encode(identity)),
+            cluster_identity_hybrid: None,
             mock: true,
             nonce: hex::encode(nonce),
             ..doc("2.4.0")
@@ -1652,6 +1848,7 @@ mod tests {
         // A document that names the expected identity over a quote binding another.
         let relabelled = AttestationDoc {
             cluster_identity: Some(hex::encode([4; 32])),
+            cluster_identity_hybrid: None,
             ..theirs
         };
         assert!(
@@ -1663,6 +1860,7 @@ mod tests {
         let good = mock_orchestrator_doc([1; 32], [4; 32], nonce);
         let named_other = AttestationDoc {
             cluster_identity: Some(hex::encode([5; 32])),
+            cluster_identity_hybrid: None,
             ..good.clone()
         };
         let err = verify_orchestrator(&named_other, &nonce, &[4; 32], &mock_allowed())
@@ -1671,6 +1869,7 @@ mod tests {
         assert!(err.to_string().contains("cluster identity"), "{err}");
         let unnamed = AttestationDoc {
             cluster_identity: None,
+            cluster_identity_hybrid: None,
             ..good
         };
         assert!(

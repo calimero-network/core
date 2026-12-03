@@ -17,7 +17,7 @@ use crate::files::{noise_seed, run_token, wrap_for_job_derived, JobWrap, WrapKin
 use crate::job_node::{NEED_BUNDLE, TOKEN_HEADER, UNKNOWN_RUN};
 use crate::job_wire::{
     assignment_digest, hash_bytes, verify_report, Assignment, Report, RunBudget, RunInput,
-    BUNDLE_SIGNATURE_HEADER,
+    BUNDLE_SIGNATURE_HEADER, HYBRID_SIGNATURE_HEADER,
 };
 use crate::node::job::{
     busy_here, timed_out, AnswerTooLarge, JobAnswer, JOB_DELETE_TIMEOUT, MAX_JOB_STATUS_BYTES,
@@ -270,10 +270,13 @@ impl Drive<'_> {
         assignment: &Assignment,
     ) -> eyre::Result<()> {
         let body = serde_json::to_vec(assignment)?;
-        let mut answer = self.assign_call(peer, &body).await?;
+        // Beside the Ed25519 signature in the body: a job node of an earlier release ignores it,
+        // one started with the cluster identity's hybrid key requires it.
+        let hybrid = self.node.sign_assignment_hybrid(assignment)?;
+        let mut answer = self.assign_call(peer, &body, &hybrid).await?;
         if answer.status == 409 && answer.code().as_deref() == Some(NEED_BUNDLE) {
             self.push_bundle(peer).await?;
-            answer = self.assign_call(peer, &body).await?;
+            answer = self.assign_call(peer, &body, &hybrid).await?;
         }
         if answer.status != 200 {
             eyre::bail!("the job node refused the assignment with {}", answer.status);
@@ -287,13 +290,18 @@ impl Drive<'_> {
     /// Sends the assignment. No request about a run carries `x-run-log`, the header a job node of
     /// 1.0.0-rc.35 or before answers with the run's log to: a leader asks for no log, as an
     /// app's log lines may hold user data, so every job node answers its report without one.
-    async fn assign_call(&self, peer: &JobPeer, body: &[u8]) -> eyre::Result<JobAnswer> {
+    async fn assign_call(
+        &self,
+        peer: &JobPeer,
+        body: &[u8],
+        hybrid: &str,
+    ) -> eyre::Result<JobAnswer> {
         self.node
             .job_transfer(
                 peer,
                 Method::POST,
                 "job/runs",
-                &[],
+                &[(HYBRID_SIGNATURE_HEADER, hybrid)],
                 body.to_vec(),
                 MAX_JOB_STATUS_BYTES,
             )
@@ -308,13 +316,17 @@ impl Drive<'_> {
             .ok_or_else(|| eyre::eyre!("the run has no compute component"))?;
         let bytes = self.node.bundle_wasm(hash).await?;
         let signature = self.node.sign_bundle(hash)?;
+        let hybrid = self.node.sign_bundle_hybrid(hash)?;
         let answer = self
             .node
             .job_transfer(
                 peer,
                 Method::PUT,
                 &format!("job/bundles/{hash}"),
-                &[(BUNDLE_SIGNATURE_HEADER, &signature)],
+                &[
+                    (BUNDLE_SIGNATURE_HEADER, &signature),
+                    (HYBRID_SIGNATURE_HEADER, &hybrid),
+                ],
                 bytes,
                 MAX_JOB_STATUS_BYTES,
             )
@@ -526,10 +538,12 @@ mod tests {
                 node: id,
                 mock: true,
                 receipt_key: None,
+                receipt_key_hybrid: None,
                 governance: None,
                 kms: None,
                 job_key: None,
                 cluster_identity: None,
+                cluster_identity_hybrid: None,
                 interval: None,
                 scratch: None,
             },

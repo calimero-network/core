@@ -69,7 +69,13 @@ pub(super) async fn prove(
             "audience must be 1 to 128 letters, digits or -_.:/",
         ));
     }
-    let proof = node.account_proof(&account, &body.nonce, &body.audience, ACCOUNT_PROOF_TTL);
+    let proof = node.account_proof(
+        &account,
+        &body.nonce,
+        &body.audience,
+        ACCOUNT_PROOF_TTL,
+        super::asks_hybrid(&headers),
+    );
     let out = serde_json::to_value(proof).map_err(|e| ApiError::internal(&e.to_string()))?;
     Ok(Json(out))
 }
@@ -92,18 +98,22 @@ pub(super) async fn ops_receipt_key(
     Ok(Json(ReceiptKey {
         node: id,
         key: hex::encode(issuer.key),
+        key_hybrid: issuer.hybrid.map(|h| hex::encode(h.as_bytes())),
         release: issuer.release,
         attested_at: issuer.at,
     }))
 }
 
-/// `GET /ops/nodes/{id}/receipt-key`: the receipt key this node holds for node `id`, the
-/// release it attested (`null`: unknown) and when.
+/// `GET /ops/nodes/{id}/receipt-key`: the receipt key this node holds for node `id`, its hybrid
+/// key when the node attested one (Ed25519 + ML-DSA-65, hex), the release it attested (`null`:
+/// unknown) and when.
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub(super) struct ReceiptKey {
     node: u64,
     key: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    key_hybrid: Option<String>,
     release: Option<String>,
     attested_at: u64,
 }

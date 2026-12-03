@@ -25,7 +25,9 @@ use super::admission::{admit_assignment, token_matches};
 use super::{exec, locked, JobNode};
 use crate::error::ApiError;
 use crate::files::{file_id, unwrap_for_job, JobWrap, WrapKind, SEGMENT_BYTES};
-use crate::job_wire::{assignment_message, is_hash, Assignment, Report, RunInput, SHA256_LEN};
+use crate::job_wire::{
+    assignment_message, is_hash, Assignment, Report, RunInput, HYBRID_SIGNATURE_HEADER, SHA256_LEN,
+};
 use crate::node::MAX_ARGS_BYTES;
 
 const JOB_RESULT_TTL: Duration = Duration::from_secs(60 * 60); // how long a finished or lost run is kept for its leader to collect
@@ -394,12 +396,16 @@ fn unwrap_seed(job: &JobNode, a: &Assignment) -> Result<Zeroizing<[u8; 32]>, Api
 /// `POST /job/runs`: take an assignment, or answer what became of it.
 pub(super) async fn assign(
     State(job): State<Arc<JobNode>>,
+    headers: HeaderMap,
     body: Bytes,
 ) -> Result<Json<Value>, ApiError> {
     let a: Assignment = serde_json::from_slice(&body)
         .map_err(|e| ApiError::bad_request("BAD_ASSIGNMENT", &format!("not an assignment: {e}")))?;
     check_shape(&a)?;
-    admit_assignment(&job.config, &a)?;
+    let hybrid = headers
+        .get(HYBRID_SIGNATURE_HEADER)
+        .and_then(|v| v.to_str().ok());
+    admit_assignment(&job.config, &a, hybrid)?;
     let message = assignment_message(&a).map_err(|e| ApiError::internal(&e.to_string()))?;
     let (run, is_new) = admit_run(&job, a, message)?;
     if is_new {

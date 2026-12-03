@@ -74,6 +74,7 @@ fn component_answer(
     app_id: &str,
     p: &Principal,
     a: crate::component::Applied,
+    hybrid: bool,
 ) -> Response {
     if let Some(e) = applied_refusal(&a) {
         return e.into_response();
@@ -99,7 +100,7 @@ fn component_answer(
             })
             .collect()
     });
-    let receipt = node.receipt(app_id, a.index, &a.result);
+    let receipt = node.receipt(app_id, a.index, &a.result, hybrid);
     Json(IntentResult {
         index: a.index,
         result: a.result,
@@ -116,6 +117,7 @@ async fn component_intents(
     app: &crate::types::AppRecord,
     p: Principal,
     body: IntentBody,
+    hybrid: bool,
 ) -> Result<Response, ApiError> {
     app.require_app_component()?;
     let app_id = app.app_id.clone();
@@ -157,6 +159,7 @@ async fn component_intents(
                 conflict: false,
                 timeout: a.timeout,
             },
+            hybrid,
         ));
     }
     // Confirm flags come from the running bundle's ABI, never from the app record.
@@ -192,7 +195,7 @@ async fn component_intents(
     Ok(with_leader_hint(
         node,
         app,
-        component_answer(node, &app_id, &p, applied),
+        component_answer(node, &app_id, &p, applied, hybrid),
     ))
 }
 
@@ -245,7 +248,7 @@ async fn intents(
     if app.executor != crate::types::Executor::Component {
         return Err(ApiError::unsupported_engine());
     }
-    component_intents(&node, &app, p, body).await
+    component_intents(&node, &app, p, body, asks_hybrid(&headers)).await
 }
 
 /// The node's commands and the runtime's exports are not an app's methods
@@ -299,7 +302,7 @@ async fn views(
         match component_failure(a.index, &a.status, &a.error, a.timeout) {
             Some(e) => e.into_response(),
             None => {
-                let receipt = node.receipt(&app_id, a.index, &a.result);
+                let receipt = node.receipt(&app_id, a.index, &a.result, asks_hybrid(&headers));
                 Json(ViewResult {
                     index: a.index,
                     result: a.result,

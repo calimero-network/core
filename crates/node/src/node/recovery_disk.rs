@@ -155,10 +155,12 @@ impl Node {
             node: self.config.node_id,
             mock: self.config.attestation == crate::attest::Mode::Mock,
             receipt_key: Some(hex::encode(self.receipt_public())),
+            receipt_key_hybrid: None,
             governance: Some(governance),
             kms: None,
             job_key: None,
             cluster_identity: None,
+            cluster_identity_hybrid: None,
             interval: None,
             scratch: None,
         };

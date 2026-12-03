@@ -24,6 +24,7 @@ async fn ops_metrics(
 }
 
 /// `GET /ops/cluster`: the cluster's name and identity key, which a job node is started with.
+/// Spec: [The job node](https://calimero-network.github.io/core/protocol/compute-actions/#the-job-node)
 async fn ops_cluster(
     State(node): State<Arc<Node>>,
     headers: HeaderMap,
@@ -32,6 +33,11 @@ async fn ops_cluster(
     Ok(Json(ClusterIdentity {
         cluster: node.config.cluster.clone(),
         identity: hex::encode(node.cluster_identity()),
+        // Only once every node signs a job node's work with it: a job node started with it
+        // refuses work signed with the Ed25519 half alone.
+        identity_hybrid: node
+            .signs_hybrid()
+            .then(|| hex::encode(node.cluster_identity_hybrid().as_bytes())),
     }))
 }
 
@@ -1017,11 +1023,16 @@ pub(super) fn routes() -> Router<Arc<Node>> {
         .route("/ops/prices", get(ops_prices_get).post(ops_prices_set))
 }
 
-/// `GET /ops/cluster`: the cluster's name and identity key, which a job node is started with.
+/// `GET /ops/cluster`: the cluster's name and identity key, which a job node is started with,
+/// and, once the cluster version brings `hybridSignatures`, its hybrid key (Ed25519 + ML-DSA-65,
+/// hex), with which a job node requires both halves' signature.
 #[derive(Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub(super) struct ClusterIdentity {
     cluster: String,
     identity: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    identity_hybrid: Option<String>,
 }
 
 /// `GET /ops/job-nodes/{id}/attestation`: the leader's check of a job node.

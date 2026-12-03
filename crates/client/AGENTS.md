@@ -59,6 +59,20 @@ form; `verify_unbound_receipt_key` checks it for `calimero-node` alone, while
 its cluster still runs such a node, and a client never takes it
 (`an_unbound_receipt_key_quote_is_not_a_bound_one`).
 
+Hybrid keys ([design](https://github.com/calimero-network/core/blob/master/docs/design/post-quantum.md#hybrid-signature-ed25519ml-dsa-65)):
+asked with `hybrid=true` (`HYBRID_QUERY`), a node names `receiptKeyHybrid` and
+its quote binds `receipt-key.v4` (`hybrid_receipt_key_binding`: the whole
+1984-byte hybrid key in place of the Ed25519 one); `verify_receipt_keys` takes
+either form and answers `ReceiptKeys { ed25519, hybrid, governance }`, the
+Ed25519 half of a hybrid key required to be the receipt key.
+`verify_app_cluster` asks every replica so and keeps `AttestedCluster::hybrid`;
+`pipeline_receipt` sends `x-calimero-signatures: ed25519+ml-dsa-65`
+(`SIGNATURES_HEADER`), and `verify_pipeline_receipt` requires the
+`hybridSignature` from a replica that named a hybrid key. `Receipt` and
+`AccountProof` carry an optional `hybrid_signature` (`verify_hybrid`).
+`verify_orchestrator_keys` does the same for `orchestrator.v2`
+(`hybrid_orchestrator_binding`, `clusterIdentityHybrid`).
+
 `verify_job_key` (`purpose=jobs`, a job node's attestation, `AttestationDoc::job_key`,
 absent from every other document) shares `verify_report`: report data =
 `nonce || SHA-256("calimero.tee-attest.job-key.v1" || x25519 transport key || ed25519 job key || release || cluster || node id)`

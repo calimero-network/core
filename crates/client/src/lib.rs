@@ -202,6 +202,9 @@ pub struct Session {
 #[derive(Clone, Debug)]
 pub struct AttestedCluster {
     pub keys: std::collections::BTreeMap<u64, [u8; 32]>,
+    /// The hybrid receipt key of each replica whose attestation named one: a
+    /// receipt from such a node must carry its hybrid signature.
+    pub hybrid: std::collections::BTreeMap<u64, calimero_identity::hybrid::HybridPublicKey>,
     pub governance: attest::Governance,
     /// The cluster name the entry node gave and every replica's quote bound.
     pub cluster: String,
@@ -243,10 +246,15 @@ impl Client {
     /// replica attests: who may move the app to new code.
     pub async fn verify_app_cluster(&self, app: &str) -> Result<AttestedCluster> {
         let nonce: [u8; 32] = calimero_identity::random::<32>();
-        let answer = self.apps().attestation(app, &hex::encode(nonce)).await?;
+        // Each replica's hybrid key too; one of a release before it answers without.
+        let answer = self
+            .apps()
+            .attestation(app, &hex::encode(nonce), Some(true))
+            .await?;
         // Named over the attested channel: what each replica's quote must bind.
         let cluster = answer.cluster.as_str();
         let mut keys = std::collections::BTreeMap::new();
+        let mut hybrid = std::collections::BTreeMap::new();
         let mut governance: Option<attest::Governance> = None;
         for r in answer.replicas {
             let (node, doc) = match r {
@@ -258,10 +266,13 @@ impl Client {
             if doc.node != node {
                 return Err(eyre::eyre!("replica {node} answered as node {}", doc.node).into());
             }
-            let (key, rules) =
-                attest::verify_receipt_key(&doc, &nonce, cluster, node, &self.policy)
-                    .await
-                    .map_err(|e| eyre::eyre!("replica {node}: {e:#}"))?;
+            let attested = attest::verify_receipt_keys(&doc, &nonce, cluster, node, &self.policy)
+                .await
+                .map_err(|e| eyre::eyre!("replica {node}: {e:#}"))?;
+            let (key, rules) = (attested.ed25519, attested.governance);
+            if let Some(h) = attested.hybrid {
+                let _prev = hybrid.insert(node, h);
+            }
             // One cluster, one set of rules: replicas that disagree are not it.
             if governance.as_ref().is_some_and(|g| *g != rules) {
                 return Err(eyre::eyre!("replica {node} attests other governance").into());
@@ -272,6 +283,7 @@ impl Client {
         let governance = governance.ok_or_else(|| eyre::eyre!("no replica of {app} attested"))?;
         Ok(AttestedCluster {
             keys,
+            hybrid,
             governance,
             cluster: cluster.to_owned(),
         })
@@ -632,7 +644,12 @@ impl Client {
                 route::segment(run)
             ),
         )
-        .query("version", receipt::RECEIPT_VERSION_JOBS.to_string());
+        .query("version", receipt::RECEIPT_VERSION_JOBS.to_string())
+        // The hybrid signature too, which a node with a hybrid receipt key then adds.
+        .header(
+            reqwest::header::HeaderName::from_static(attest::SIGNATURES_HEADER),
+            reqwest::header::HeaderValue::from_static(calimero_identity::hybrid::SCHEME),
+        );
         let v = self.transport.json(req).await?;
         serde_json::from_value(v)
             .map_err(|e| eyre::eyre!("the receipt is not well formed: {e}").into())
@@ -653,7 +670,8 @@ impl Client {
         let key = cluster.keys.get(&answer.node).ok_or_else(|| {
             eyre::eyre!("node {} is not an attested replica of {app}", answer.node)
         })?;
-        let verified = receipt::verify_pipeline_receipt(answer, key)?;
+        let verified =
+            receipt::verify_pipeline_receipt(answer, key, cluster.hybrid.get(&answer.node))?;
         if verified.app != app {
             return Err(eyre::eyre!("the receipt is for app {}, not {app}", verified.app).into());
         }
