@@ -4659,8 +4659,9 @@ impl SystemState {
     }
 
     /// The operator's secrets a run of `app_id` on a release of `package` signed by `signer`,
-    /// declaring `declared`, may attach: scoped to that package and signer, and granted to the
-    /// instance or to the organization it is in now, so a moved instance loses an org's grant.
+    /// declaring `declared`, may attach: scoped to that package, signer and the binding's host,
+    /// and granted to the instance or to the organization it is in now, so a moved instance
+    /// loses an org's grant.
     ///
     /// Spec: [The cluster operator's secrets](https://calimero-network.github.io/core/protocol/secrets/#the-cluster-operators-secrets)
     pub fn operator_secrets_for<'a>(
@@ -4672,7 +4673,9 @@ impl SystemState {
         let app = Grantee::App(app_id.to_owned());
         let org = self.apps.get(app_id).map(|a| Grantee::Org(a.org.clone()));
         self.operator_secrets.iter().filter(move |(name, s)| {
-            declared.contains_key(*name)
+            declared
+                .get(*name)
+                .is_some_and(|d| s.hosts.contains(&d.host))
                 && s.packages.contains(package)
                 && s.signers.contains(signer)
                 && (s.grants.contains(&app) || org.as_ref().is_some_and(|o| s.grants.contains(o)))
