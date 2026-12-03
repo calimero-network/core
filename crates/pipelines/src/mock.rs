@@ -25,6 +25,8 @@ pub(crate) struct MockGroup {
     pub policy: Policy,
     pub state: GroupState,
     pub runs: BTreeMap<(String, u32), MockRun>,
+    /// The runs still going, so counting them never walks every run.
+    pub live: BTreeSet<(String, u32)>,
     pub ended: Vec<Item>,
     pub used: Units,
     pub held: Units,
@@ -33,13 +35,15 @@ pub(crate) struct MockGroup {
 
 impl MockGroup {
     fn next_index(&self, label: &str) -> u32 {
-        let n = self.runs.keys().filter(|(l, _)| l == label).count();
-        u32::try_from(n).unwrap_or(u32::MAX)
+        let range = (label.to_owned(), 0)..=(label.to_owned(), u32::MAX);
+        self.runs
+            .range(range)
+            .next_back()
+            .map_or(0, |((_, i), _)| i + 1)
     }
 
     fn active(&self) -> u32 {
-        let n = self.runs.values().filter(|r| !r.ended).count();
-        u32::try_from(n).unwrap_or(u32::MAX)
+        u32::try_from(self.live.len()).unwrap_or(u32::MAX)
     }
 }
 
@@ -59,7 +63,7 @@ pub(crate) struct MockHost {
     pub methods: BTreeMap<Option<String>, BTreeMap<String, Caps>>,
     pub pools: BTreeMap<String, u32>,
     pub groups: BTreeMap<String, MockGroup>,
-    /// Lowers the room hint below the free slots, as a busy queue does.
+    /// The runs the queue holds at once, as a small pool does; the room hint is what it has left.
     pub room_cap: Option<u32>,
     /// The next starts are refused with these, in order.
     pub refuse: VecDeque<Refusal>,
@@ -83,13 +87,9 @@ impl MockHost {
     }
 
     pub fn active(&self, group: &str) -> Vec<(String, u32)> {
-        self.groups.get(group).map_or_else(Vec::new, |g| {
-            g.runs
-                .iter()
-                .filter(|(_, r)| !r.ended)
-                .map(|(k, _)| k.clone())
-                .collect()
-        })
+        self.groups
+            .get(group)
+            .map_or_else(Vec::new, |g| g.live.iter().cloned().collect())
     }
 
     /// Ends every run flagged cancelled, as their finals would.
@@ -98,10 +98,10 @@ impl MockHost {
             .groups
             .iter()
             .flat_map(|(id, g)| {
-                g.runs
+                g.live
                     .iter()
-                    .filter(|(_, r)| r.cancelled && !r.ended)
-                    .map(move |(k, _)| (id.clone(), k.clone()))
+                    .filter(|k| g.runs[*k].cancelled)
+                    .map(move |k| (id.clone(), k.clone()))
             })
             .collect();
         for (group, key) in flagged {
@@ -155,6 +155,7 @@ impl MockHost {
         let run = g.runs.get_mut(key).expect("a test ends a run it started");
         assert!(!run.ended, "a run ends once");
         run.ended = true;
+        let _was = g.live.remove(key);
         let charged = Units {
             fuel: usage.fuel.min(run.grant.fuel),
             wall_ms: usage.wall_ms.min(run.grant.wall_ms),
@@ -180,9 +181,9 @@ impl MockHost {
 
     fn cancel_where(&mut self, group: &str, label: Option<&str>) -> Result<(), Refusal> {
         let g = self.groups.get_mut(group).ok_or_else(no_group)?;
-        for (k, r) in &mut g.runs {
-            if !r.ended && label.is_none_or(|l| k.0 == l) {
-                r.cancelled = true;
+        for key in g.live.iter().filter(|k| label.is_none_or(|l| k.0 == l)) {
+            if let Some(run) = g.runs.get_mut(key) {
+                run.cancelled = true;
             }
         }
         Ok(())
@@ -253,6 +254,7 @@ impl Host for MockHost {
             policy: policy.clone(),
             state: GroupState::Open,
             runs: BTreeMap::new(),
+            live: BTreeSet::new(),
             ended: Vec::new(),
             used: Units::default(),
             held: Units::default(),
@@ -372,6 +374,7 @@ impl Host for MockHost {
             return Err(Refusal::NoRoom);
         }
         run.grant = grant;
+        let _new = g.live.insert(key.clone());
         g.held = plus(g.held, grant);
         let _prev = g.runs.insert(key, run);
         self.starts_this_call += 1;
@@ -407,8 +410,11 @@ impl Host for MockHost {
 
     fn room(&self, _pool: Option<&str>) -> Room {
         let free = MAX_ACTIVE_RUNS.saturating_sub(self.app_active());
+        let queue = self
+            .room_cap
+            .map(|cap| cap.saturating_sub(self.app_active()));
         Room {
-            runs: self.room_cap.map_or(free, |cap| cap.min(free)),
+            runs: queue.map_or(free, |q| q.min(free)),
         }
     }
 }
@@ -504,7 +510,7 @@ mod tests {
         let _s = h.start(&g, &spec("a", 0)).unwrap();
         assert_eq!(h.room(None).runs, MAX_ACTIVE_RUNS - 1);
         h.room_cap = Some(5);
-        assert_eq!(h.room(None).runs, 5);
+        assert_eq!(h.room(None).runs, 4);
     }
 
     #[test]
