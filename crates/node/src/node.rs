@@ -464,6 +464,16 @@ pub fn reserved_method(method: &str) -> bool {
     method.starts_with("__")
 }
 
+/// Whether `req` names a view the node answers from its own data, with no ABI gate; a public
+/// view never does, whatever its release declares.
+fn answered_by_node(req: &ViewRequest) -> bool {
+    !req.public_view
+        && matches!(
+            req.method.as_str(),
+            component::RUN_VIEW | component::PIPELINE_VIEW | SECRETS_VIEW | PIPELINE_SETTINGS_VIEW
+        )
+}
+
 impl CallRequest {
     /// A request a client made.
     #[must_use]
@@ -6092,11 +6102,7 @@ impl Node {
         ) {
             app.require_app_component()?;
         }
-        if req.method != component::RUN_VIEW
-            && req.method != component::PIPELINE_VIEW
-            && req.method != SECRETS_VIEW
-            && req.method != PIPELINE_SETTINGS_VIEW
-        {
+        if !answered_by_node(req) {
             self.abi_gate_view(&app, req).await?;
         }
         // Like calls, ride out an election (e.g. right after the leader moved off).
@@ -6572,6 +6578,39 @@ mod capability_refusal_tests {
         assert_eq!((e.status, e.code.as_str()), (403, "CANNOT_GRANT_UNHELD"));
         let e = rejected(crate::system::UNKNOWN_CAPABILITIES);
         assert_eq!((e.status, e.code.as_str()), (400, "UNKNOWN_CAPABILITIES"));
+    }
+}
+
+#[cfg(test)]
+mod reserved_view_tests {
+    use super::*;
+
+    fn view(method: &str, public_view: bool) -> ViewRequest {
+        ViewRequest {
+            app_id: "a".to_owned(),
+            method: method.to_owned(),
+            args: Value::Null,
+            caller: Caller::Public,
+            strong: false,
+            min_index: 0,
+            via: None,
+            action: None,
+            public_view,
+        }
+    }
+
+    #[test]
+    fn a_public_view_is_gated_by_the_abi_even_when_it_names_a_reserved_view() {
+        for name in [
+            RUN_VIEW,
+            PIPELINE_VIEW,
+            SECRETS_VIEW,
+            PIPELINE_SETTINGS_VIEW,
+        ] {
+            assert!(answered_by_node(&view(name, false)), "{name}");
+            assert!(!answered_by_node(&view(name, true)), "{name}");
+        }
+        assert!(!answered_by_node(&view("publicEcho", false)));
     }
 }
 
