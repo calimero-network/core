@@ -10,6 +10,10 @@
 //!   response  0x02 || Noise message 2 (payload = session_id(16) || lifetime secs, u32 BE)
 //! identified  0x03 instead of 0x02, Noise_IK_25519_AESGCM_SHA256: a node calling a
 //!             peer proves its own transport key (peers only; clients stay on NK)
+//! hybrid      0x04 (NK) and 0x05 (IK): the same patterns under prologue
+//!             "calimero/sealed-http/v2+mlkem1024", message 1 carrying an ML-KEM-1024
+//!             encapsulation key, message 2 the ciphertext after the lifetime; the
+//!             ML-KEM secret is mixed into the session keys (`hybrid`)
 //! exchange    POST /sealed
 //!   header    0x02 || session_id(16) || request_id (u64 BE; from 1, each used once)
 //!   request   header || AES-256-GCM(req key, nonce = request_id || 0u32, aad = header, inner)
@@ -27,11 +31,14 @@
 
 pub mod client;
 pub mod file;
+pub mod hybrid;
 pub mod identity;
 pub mod server;
 mod session;
 pub mod wrap;
 
+pub use client::PostQuantum;
+pub use hybrid::{HYBRID_IDENTIFIED_VERSION, HYBRID_VERSION};
 pub use identity::{PeerKey, StaticKey, IDENTIFIED_VERSION};
 pub use server::{
     derive_shared, expire_sessions, intercept, LowOrder, SealedOptions, SealedSession,

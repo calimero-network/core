@@ -51,6 +51,11 @@
 //!   request   0x03 || transport_pk || Noise message 1 (e, es, s, ss; empty payload)
 //!   response  0x03 || Noise message 2 (e, ee, se; payload as above)
 //!             every request of the session carries the caller's key (`PeerKey`)
+//! hybrid      version 0x04 (NK) / 0x05 (IK): the same patterns under prologue
+//!             "calimero/sealed-http/v2+mlkem1024" (`crate::hybrid`)
+//!   request   0x04 || transport_pk || Noise message 1 (payload = ML-KEM-1024 encapsulation key)
+//!   response  0x04 || Noise message 2 (payload = session_id(16) || lifetime || ML-KEM ciphertext)
+//!   keys      HKDF-SHA256(salt = handshake hash, Split() || ML-KEM secret)
 //!
 //! exchange    POST /sealed
 //!   header    0x02 || session_id(16) || request_id (u64 BE; from 1, each used once)
@@ -99,6 +104,7 @@ use tokio_util::sync::CancellationToken;
 use tracing::debug;
 use zeroize::{Zeroize, Zeroizing};
 
+use crate::hybrid::{ENCAPSULATION_KEY_LEN, HYBRID_IDENTIFIED_VERSION, HYBRID_VERSION};
 use crate::identity::{PeerKey, StaticKey, IDENTIFIED_VERSION};
 pub use crate::session::SESSION_LIFETIME;
 use crate::session::{
@@ -125,6 +131,11 @@ const VERSION: u8 = 2;
 const HANDSHAKE_LEN: usize = 1 + 32 + MESSAGE_1_LEN;
 /// The same for an identified session (Noise IK, version 3).
 const IDENTIFIED_HANDSHAKE_LEN: usize = 1 + 32 + IDENTIFIED_MESSAGE_1_LEN;
+/// A hybrid handshake (version 4): message 1 carries an ML-KEM-1024
+/// encapsulation key, sealed (its tag is the one an empty payload has).
+const HYBRID_HANDSHAKE_LEN: usize = HANDSHAKE_LEN + ENCAPSULATION_KEY_LEN;
+/// A hybrid identified handshake (version 5).
+const HYBRID_IDENTIFIED_HANDSHAKE_LEN: usize = IDENTIFIED_HANDSHAKE_LEN + ENCAPSULATION_KEY_LEN;
 /// `version || session_id || request_id`, a request's AAD and its frames'.
 const HEADER_LEN: usize = 1 + SESSION_ID_LEN + 8;
 const TAG_LEN: usize = 16;
@@ -319,6 +330,12 @@ impl SealedTransport {
         StaticKey::from_secret(&self.secret)
     }
 
+    /// This transport's counters.
+    #[must_use]
+    pub const fn metrics(&self) -> &SealedMetrics {
+        &self.metrics
+    }
+
     fn sessions(&self) -> std::sync::MutexGuard<'_, Sessions> {
         self.sessions.lock().unwrap_or_else(PoisonError::into_inner)
     }
@@ -425,6 +442,8 @@ impl HandshakeLimit {
 #[derive(Debug, Default)]
 pub struct SealedMetrics {
     pub handshakes: AtomicU64,
+    /// Of `handshakes`, those that also agreed an ML-KEM key (versions 4 and 5).
+    pub hybrid_handshakes: AtomicU64,
     pub requests: AtomicU64,
     pub refusals: AtomicU64,
     pub sessions: AtomicU64,
@@ -491,11 +510,12 @@ pub async fn intercept(
 async fn handshake(transport: &SealedTransport, request: Request) -> Result<Response, Refusal> {
     // At most a handshake's length is read before the limit: the version
     // byte names the bucket it draws on.
-    let body = to_bytes(request.into_body(), IDENTIFIED_HANDSHAKE_LEN)
+    let body = to_bytes(request.into_body(), HYBRID_IDENTIFIED_HANDSHAKE_LEN)
         .await
         .map_err(|_| malformed())?;
     let (&[version], rest) = body.split_first_chunk::<1>().ok_or_else(malformed)?;
-    let identified = version == IDENTIFIED_VERSION;
+    let identified = version == IDENTIFIED_VERSION || version == HYBRID_IDENTIFIED_VERSION;
+    let hybrid = version == HYBRID_VERSION || version == HYBRID_IDENTIFIED_VERSION;
     let limit = if identified {
         &transport.identified_handshakes
     } else {
@@ -512,13 +532,14 @@ async fn handshake(transport: &SealedTransport, request: Request) -> Result<Resp
             message: "too many sealed sessions are being opened; retry shortly",
         });
     }
-    if !identified {
+    if !identified && !hybrid {
         check_version(version)?;
     }
-    let expected = if identified {
-        IDENTIFIED_HANDSHAKE_LEN
-    } else {
-        HANDSHAKE_LEN
+    let expected = match (identified, hybrid) {
+        (false, false) => HANDSHAKE_LEN,
+        (true, false) => IDENTIFIED_HANDSHAKE_LEN,
+        (false, true) => HYBRID_HANDSHAKE_LEN,
+        (true, true) => HYBRID_IDENTIFIED_HANDSHAKE_LEN,
     };
     if body.len() != expected {
         return Err(malformed());
@@ -537,7 +558,9 @@ async fn handshake(transport: &SealedTransport, request: Request) -> Result<Resp
 
     let mut session_id: SessionId = [0; SESSION_ID_LEN];
     UnwrapErr(SysRng).fill_bytes(&mut session_id);
-    let (message_2, keys, peer) = if identified {
+    let (message_2, keys, peer) = if hybrid {
+        crate::session::respond_hybrid(&transport.secret, message_1, &session_id, identified)?
+    } else if identified {
         let (message_2, keys, peer) =
             crate::session::respond_identified(&transport.secret, message_1, &session_id)?;
         (message_2, keys, Some(peer))
@@ -551,6 +574,12 @@ async fn handshake(transport: &SealedTransport, request: Request) -> Result<Resp
         transport.record_session_count(&sessions);
     }
     let _previous = transport.metrics.handshakes.fetch_add(1, Ordering::Relaxed);
+    if hybrid {
+        let _previous = transport
+            .metrics
+            .hybrid_handshakes
+            .fetch_add(1, Ordering::Relaxed);
+    }
 
     let mut sealed = Vec::with_capacity(1 + message_2.len());
     sealed.push(version);

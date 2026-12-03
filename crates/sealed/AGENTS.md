@@ -26,6 +26,18 @@ The sealed transport (wire format v2) between clients and the node.
   to NK. Peers only: clients stay on NK, so mero-js is unaffected. Tests:
   `an_identified_session_names_its_caller`,
   `an_identified_handshake_with_another_nodes_key_is_refused`.
+- **Hybrid handshake** (versions 4 and 5, `hybrid.rs`, [The sealed channel](https://calimero-network.github.io/core/protocol/networking/#the-sealed-channel)):
+  NK or IK under prologue `calimero/sealed-http/v2+mlkem1024`, message 1 carrying an
+  ephemeral ML-KEM-1024 encapsulation key (aws-lc-rs), message 2 the ciphertext after
+  the lifetime; `hybrid::mix` derives the session keys from Noise's split, the ML-KEM
+  secret and the handshake hash. The server answers all four versions and counts
+  `SealedMetrics::hybrid_handshakes`. The client's `PostQuantum` (`.post_quantum(..)`)
+  is `Prefer` by default: hybrid, classic with a node that answers it `malformed` or
+  `unsupported_version` (a release before it), asked again when the transport key
+  changes; `Require` refuses that fallback, `Off` never asks. mero-js stays on
+  version 2. Tests: `sessions_are_hybrid_unless_turned_off`,
+  `a_node_without_the_hybrid_handshake_gets_classic_only_when_preferred`,
+  `a_hybrid_handshake_with_a_bad_kem_key_is_refused`.
 - **Session on the request**: `intercept` puts the session an opened request
   came in on it as a `SealedSession` extension, set last like `PeerKey`, and on
   no plain request; the node keys per-client limits on it (anonymous passkey
@@ -61,4 +73,5 @@ an oversized request answered `413`).
 Bench: `cargo bench -p calimero-sealed --bench sealed` (`benches/sealed.rs`): one
 request sealed and opened both ways over loopback, at 1 KiB, 64 KiB and 1 MiB,
 beside the same request sent plain to the same server (the envelope's cost, not
-HTTP's). The session is opened before timing, as one lasts.
+HTTP's). The session is opened before timing, as one lasts. `handshake` times
+opening a session, classic beside hybrid, each against a node of its own.

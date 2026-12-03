@@ -36,6 +36,21 @@ binds, and only the attested process can open it.
   knows the node's static key in advance (from the quote), and both sides'
   ephemeral keys make the session keys. The reply carries a session id and its
   lifetime.
+- **Hybrid handshake.** Version `0x04` (NK) and `0x05` (IK, peers) run the same
+  patterns under prologue `calimero/sealed-http/v2+mlkem1024` and add an
+  ML-KEM-1024 exchange (FIPS 203): message 1 carries the client's ephemeral
+  encapsulation key, message 2 the ciphertext to it after the lifetime, and the
+  session keys are HKDF-SHA256 over Noise's split keys and the ML-KEM secret,
+  salted with the handshake hash. A recorded handshake then stays closed to an
+  attacker who later breaks X25519 with a quantum computer, as long as ML-KEM
+  holds; authentication is still the attested X25519 transport key. The Rust
+  client (`meroctl`, peers, the cluster-key delivery) prefers it
+  (`PostQuantum::Prefer`) and opens a classic session with a node of an earlier
+  release, which answers the longer handshake `400 malformed`; it asks again
+  once the node's transport key changes. `PostQuantum::Require` opens none
+  instead, `PostQuantum::Off` never asks. A node answers both; mero-js stays on
+  `0x02`. It costs about 3 KiB more on the wire and some 50–200 µs once per
+  session.
 - **Exchange.** The client wraps a whole HTTP request — method, path, headers
   (the bearer token among them), body — seals it under the session's request
   key and posts it to `/sealed`. Each request carries an id its session

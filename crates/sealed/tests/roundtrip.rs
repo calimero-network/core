@@ -5,6 +5,7 @@
     reason = "a test's panic is its report; clippy.toml exempts #[test] fns, not their helpers"
 )]
 
+use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex};
 
 use axum::body::Bytes;
@@ -16,7 +17,7 @@ use axum::response::IntoResponse;
 use axum::routing::{any, get};
 use axum::Extension;
 use axum::Router;
-use calimero_sealed::client::{SealedTransport as Client, StaleTransportKey};
+use calimero_sealed::client::{PostQuantum, SealedTransport as Client, StaleTransportKey};
 use calimero_sealed::{
     intercept, LowOrder, PeerKey, SealedOptions, SealedSession, SealedTransport,
 };
@@ -685,4 +686,128 @@ async fn a_rush_of_clients_past_the_handshake_rate_all_open_their_sessions() {
             "client {i}: {o:?}"
         );
     }
+}
+
+/// Handshakes the node answered, and of them the hybrid ones.
+fn handshakes(transport: &SealedTransport) -> (u64, u64) {
+    let metrics = transport.metrics();
+    (
+        metrics.handshakes.load(Ordering::Relaxed),
+        metrics.hybrid_handshakes.load(Ordering::Relaxed),
+    )
+}
+
+/// A client opens hybrid sessions (ML-KEM-1024 mixed into the keys) unless
+/// told not to, anonymous and identified alike, and requests round trip in both.
+#[tokio::test]
+async fn sessions_are_hybrid_unless_turned_off() {
+    let (url, transport, _h) = serve(SealedOptions::default()).await;
+    let http = reqwest::Client::new();
+
+    let client = Client::with_key(url.clone(), http.clone(), transport.public_key());
+    two_requests(&client, &http, &url).await;
+    assert_eq!(handshakes(&transport), (1, 1));
+
+    let me = SealedTransport::generate(&SealedOptions::default());
+    let peer = Client::identified_as(
+        url.clone(),
+        http.clone(),
+        Arc::new(Known(transport.public_key())),
+        me.static_key(),
+    )
+    .post_quantum(PostQuantum::Require);
+    let req = http.get(url.join("caller").unwrap()).build().unwrap();
+    let v: serde_json::Value = peer.execute(req).await.unwrap().json().await.unwrap();
+    assert_eq!(v["peer"], hex::encode(me.public_key()));
+    assert_eq!(handshakes(&transport), (2, 2));
+
+    let classic = Client::with_key(url.clone(), http.clone(), transport.public_key())
+        .post_quantum(PostQuantum::Off);
+    two_requests(&classic, &http, &url).await;
+    assert_eq!(handshakes(&transport), (3, 2));
+}
+
+/// A node from before the hybrid handshake reads at most a classic handshake
+/// and answers `malformed`: a client that prefers hybrid opens a classic
+/// session instead, and one that requires it opens none.
+#[tokio::test]
+async fn a_node_without_the_hybrid_handshake_gets_classic_only_when_preferred() {
+    let transport = Arc::new(SealedTransport::generate(&SealedOptions::default()));
+    let app = Router::new().route("/{*rest}", any(echo));
+    let app = tower::Layer::layer(
+        &axum::middleware::from_fn_with_state(Arc::clone(&transport), intercept),
+        app,
+    );
+    // What the old node answered a handshake longer than an identified one.
+    let app = tower::Layer::layer(
+        &axum::middleware::from_fn(|request: Request, next: Next| async move {
+            if request.uri().path() != "/sealed/handshake" {
+                return next.run(request).await;
+            }
+            let (parts, body) = request.into_parts();
+            let body = axum::body::to_bytes(body, usize::MAX).await.unwrap();
+            if body.len() > 1 + 32 + 32 + 32 + 16 + 16 {
+                return (
+                    StatusCode::BAD_REQUEST,
+                    axum::Json(serde_json::json!({
+                        "error": { "code": "malformed", "message": "the sealed request is malformed" }
+                    })),
+                )
+                    .into_response();
+            }
+            next.run(Request::from_parts(parts, body.into())).await
+        }),
+        app,
+    );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let _h = tokio::spawn(async move {
+        axum::serve(
+            listener,
+            axum::ServiceExt::<axum::extract::Request>::into_make_service(app),
+        )
+        .await
+        .unwrap();
+    });
+    let url: Url = format!("http://{addr}/").parse().unwrap();
+    let http = reqwest::Client::new();
+
+    let preferring = Client::with_key(url.clone(), http.clone(), transport.public_key());
+    two_requests(&preferring, &http, &url).await;
+    assert_eq!(handshakes(&transport), (1, 0));
+
+    let requiring = Client::with_key(url.clone(), http.clone(), transport.public_key())
+        .post_quantum(PostQuantum::Require);
+    let req = http.get(url.join("x").unwrap()).build().unwrap();
+    let err = requiring.execute(req).await.unwrap_err();
+    assert!(format!("{err:#}").contains("malformed"), "{err:#}");
+    assert_eq!(handshakes(&transport), (1, 0));
+}
+
+/// A hybrid handshake whose ML-KEM key is not a valid encoding opens nothing.
+#[tokio::test]
+async fn a_hybrid_handshake_with_a_bad_kem_key_is_refused() {
+    let (url, transport, _h) = serve(SealedOptions::default()).await;
+    let params: snow::params::NoiseParams = "Noise_NK_25519_AESGCM_SHA256".parse().unwrap();
+    let mut noise = snow::Builder::new(params)
+        .prologue(b"calimero/sealed-http/v2+mlkem1024")
+        .remote_public_key(&transport.public_key())
+        .build_initiator()
+        .unwrap();
+    let mut message_1 = vec![0u8; 32 + 1568 + 16];
+    let len = noise.write_message(&[0xff; 1568], &mut message_1).unwrap();
+    let body = [
+        &[calimero_sealed::HYBRID_VERSION][..],
+        &transport.public_key(),
+        &message_1[..len],
+    ]
+    .concat();
+    let response = reqwest::Client::new()
+        .post(url.join("sealed/handshake").unwrap())
+        .body(body)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(response.status(), 400);
+    assert_eq!(handshakes(&transport), (0, 0));
 }

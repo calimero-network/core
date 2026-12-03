@@ -48,6 +48,9 @@ use tokio::sync::Mutex;
 use url::Url;
 use zeroize::Zeroizing;
 
+use crate::hybrid::{
+    Initiator, CIPHERTEXT_LEN, HYBRID_IDENTIFIED_VERSION, HYBRID_PROLOGUE, HYBRID_VERSION,
+};
 use crate::identity::{StaticKey, IDENTIFIED_VERSION};
 
 /// How many times a handshake refused `busy` is tried again before the
@@ -121,8 +124,8 @@ const FRAME_END: u8 = 2;
 /// tag. A larger one is refused before it is buffered, so a proxy cannot make
 /// the client hold an unbounded frame it has yet to authenticate.
 const MAX_FRAME_LEN: usize = 1 + 64 * 1024 + 16;
-/// Far more than a handshake reply (69 bytes) ever is.
-const MAX_HANDSHAKE_REPLY: usize = 1024;
+/// Far more than a handshake reply (69 bytes, 1637 with an ML-KEM ciphertext) ever is.
+const MAX_HANDSHAKE_REPLY: usize = 4096;
 /// A refusal is a small JSON error.
 const MAX_REFUSAL: usize = 64 * 1024;
 /// Open a new session this long before the node would drop the current one.
@@ -152,6 +155,24 @@ pub struct SealedRefusal {
 #[error("the node no longer holds the attested transport key; attest again for the current one")]
 pub struct StaleTransportKey;
 
+/// Whether a session's keys also come from an ML-KEM-1024 exchange
+/// ([`crate::hybrid`]), so a handshake recorded now stays closed to a quantum
+/// computer later.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum PostQuantum {
+    /// X25519 alone (handshake versions 2 and 3).
+    Off,
+    /// Hybrid, and classic with a node that refuses it (a release before the
+    /// hybrid handshake). An attacker on the path can force that fallback, so
+    /// it guards against recording, not against an active attacker who can
+    /// already break X25519; the node's own release is not attested here.
+    /// Asked again whenever the node's transport key changes (it restarted).
+    #[default]
+    Prefer,
+    /// Hybrid only: a node that refuses it is not talked to.
+    Require,
+}
+
 /// Seals every request to a node's attested transport key.
 #[derive(Debug)]
 pub struct SealedTransport {
@@ -161,6 +182,7 @@ pub struct SealedTransport {
     /// The static key a node identifies itself with to a peer, if this is a
     /// node's channel to a peer.
     identity: Option<StaticKey>,
+    post_quantum: PostQuantum,
     state: Mutex<State>,
 }
 
@@ -177,6 +199,8 @@ enum KeySource {
 struct State {
     transport_key: Option<[u8; 32]>,
     session: Option<Arc<Session>>,
+    /// The node holding `transport_key` refused the hybrid handshake.
+    classic_only: bool,
 }
 
 impl SealedTransport {
@@ -217,8 +241,17 @@ impl SealedTransport {
             http,
             key,
             identity: None,
+            post_quantum: PostQuantum::default(),
             state: Mutex::new(State::default()),
         }
+    }
+
+    /// Whether sessions also agree an ML-KEM key; [`PostQuantum::Prefer`]
+    /// unless set.
+    #[must_use]
+    pub const fn post_quantum(mut self, mode: PostQuantum) -> Self {
+        self.post_quantum = mode;
+        self
     }
 
     /// Send `request` sealed, and open its response.
@@ -348,17 +381,19 @@ impl SealedTransport {
             None => self.transport_key().await?,
         };
         state.transport_key = Some(key);
-        let session = match self.handshake(&key).await {
+        let session = match self.handshake(&key, &mut state.classic_only).await {
             Err(err) if err.downcast_ref::<StaleTransportKey>().is_some() => {
                 let KeySource::Attested(_) = &self.key else {
                     return Err(err);
                 };
                 // The node restarted: attest its new key, through the same
-                // verifier, and open the session to that.
+                // verifier, and open the session to that. A restart may have
+                // brought a release with the hybrid handshake: ask again.
                 state.transport_key = None;
+                state.classic_only = false;
                 let key = self.transport_key().await?;
                 state.transport_key = Some(key);
-                self.handshake(&key).await?
+                self.handshake(&key, &mut state.classic_only).await?
             }
             outcome => outcome?,
         };
@@ -378,7 +413,40 @@ impl SealedTransport {
         }
     }
 
-    async fn handshake(&self, transport_key: &[u8; 32]) -> Result<Session> {
+    /// [`Self::handshake_busy`] hybrid as [`PostQuantum`] asks, falling back
+    /// to classic with a node that refuses it under [`PostQuantum::Prefer`].
+    async fn handshake(
+        &self,
+        transport_key: &[u8; 32],
+        classic_only: &mut bool,
+    ) -> Result<Session> {
+        let hybrid = match self.post_quantum {
+            PostQuantum::Off => false,
+            PostQuantum::Require => true,
+            PostQuantum::Prefer => !*classic_only,
+        };
+        if !hybrid {
+            return self.handshake_busy(transport_key, false).await;
+        }
+        match self.handshake_busy(transport_key, true).await {
+            // A release before the hybrid handshake reads at most a classic
+            // handshake's length and answers `malformed`, or names the version
+            // it does not know.
+            Err(err)
+                if self.post_quantum == PostQuantum::Prefer
+                    && matches!(
+                        refusal_code(&err),
+                        Some("malformed" | "unsupported_version")
+                    ) =>
+            {
+                *classic_only = true;
+                self.handshake_busy(transport_key, false).await
+            }
+            outcome => outcome,
+        }
+    }
+
+    async fn handshake_busy(&self, transport_key: &[u8; 32], hybrid: bool) -> Result<Session> {
         // The node limits how fast sessions open. A refused handshake opened
         // nothing, so trying again is safe. The pause is the longer of the one the
         // node asks for (`Retry-After`, a second) and a backoff that doubles from a
@@ -386,7 +454,7 @@ impl SealedTransport {
         // of clients refused together spreads out instead of coming back in step.
         let mut backoff = Duration::from_secs(1);
         for _ in 0..HANDSHAKE_BUSY_RETRIES {
-            match self.handshake_once(transport_key).await {
+            match self.handshake_once(transport_key, hybrid).await {
                 Err(err) if refusal_code(&err) == Some("busy") => {
                     let asked = err
                         .downcast_ref::<SealedRefusal>()
@@ -398,34 +466,56 @@ impl SealedTransport {
                 outcome => return outcome,
             }
         }
-        self.handshake_once(transport_key).await
+        self.handshake_once(transport_key, hybrid).await
     }
 
     /// One handshake: identified with this node's key (Noise IK) on a
-    /// channel to a peer, else anonymous (NK).
-    async fn handshake_once(&self, transport_key: &[u8; 32]) -> Result<Session> {
+    /// channel to a peer, else anonymous (NK); `hybrid` adds the ML-KEM-1024
+    /// exchange ([`crate::hybrid`]).
+    async fn handshake_once(&self, transport_key: &[u8; 32], hybrid: bool) -> Result<Session> {
         let start = |err| eyre!("failed to start the handshake: {err}");
+        let prologue = if hybrid { HYBRID_PROLOGUE } else { PROLOGUE };
         let (mut noise, version, message_len) = match &self.identity {
             Some(key) => (
-                noise_builder(NOISE_PARAMS_IDENTIFIED)?
+                noise_builder(NOISE_PARAMS_IDENTIFIED, prologue)?
                     .local_private_key(key.secret())
                     .remote_public_key(transport_key)
                     .build_initiator()
                     .map_err(start)?,
-                IDENTIFIED_VERSION,
+                if hybrid {
+                    HYBRID_IDENTIFIED_VERSION
+                } else {
+                    IDENTIFIED_VERSION
+                },
                 IDENTIFIED_MESSAGE_1_LEN,
             ),
             None => (
-                noise_builder(NOISE_PARAMS)?
+                noise_builder(NOISE_PARAMS, prologue)?
                     .remote_public_key(transport_key)
                     .build_initiator()
                     .map_err(start)?,
-                VERSION,
+                if hybrid { HYBRID_VERSION } else { VERSION },
                 MESSAGE_1_LEN,
             ),
         };
-        let mut message_1 = vec![0u8; message_len];
-        let len = noise.write_message(&[], &mut message_1).map_err(start)?;
+        let kem = if hybrid {
+            Some(
+                Initiator::generate()
+                    .map_err(|err| eyre!("failed to start the handshake: {err}"))?,
+            )
+        } else {
+            None
+        };
+        let payload = match &kem {
+            Some(kem) => kem
+                .encapsulation_key()
+                .map_err(|err| eyre!("failed to start the handshake: {err}"))?,
+            None => Vec::new(),
+        };
+        let mut message_1 = vec![0u8; message_len + payload.len()];
+        let len = noise
+            .write_message(&payload, &mut message_1)
+            .map_err(start)?;
         let body = [&[version][..], transport_key, &message_1[..len]].concat();
 
         let response = self
@@ -442,7 +532,7 @@ impl SealedTransport {
         let reply = read_body_capped(response, MAX_HANDSHAKE_REPLY)
             .await
             .wrap_err("the handshake reply is malformed")?;
-        finish(&mut noise, version, &reply)
+        finish(&mut noise, version, &reply, kem.as_ref())
     }
 
     async fn send_in(
@@ -467,35 +557,52 @@ impl SealedTransport {
     }
 }
 
-fn noise_builder(pattern: &str) -> Result<snow::Builder<'static>> {
+fn noise_builder(pattern: &str, prologue: &'static [u8]) -> Result<snow::Builder<'static>> {
     let params = pattern
         .parse()
         .map_err(|err| eyre!("invalid Noise parameters: {err:?}"))?;
-    Ok(snow::Builder::new(params).prologue(PROLOGUE))
+    Ok(snow::Builder::new(params).prologue(prologue))
 }
 
-/// Finish the handshake with the node's reply.
-fn finish(noise: &mut snow::HandshakeState, version: u8, reply: &[u8]) -> Result<Session> {
+/// Finish the handshake with the node's reply; `kem` holds the ML-KEM key
+/// pair of a hybrid one, whose ciphertext follows the lifetime.
+fn finish(
+    noise: &mut snow::HandshakeState,
+    version: u8,
+    reply: &[u8],
+    kem: Option<&Initiator>,
+) -> Result<Session> {
     let Some((&replied, message_2)) = reply.split_first() else {
         bail!("the handshake reply is malformed");
     };
     if replied != version {
         bail!("the handshake reply is malformed");
     }
-    let mut payload = [0u8; 64];
+    let mut payload = vec![0u8; message_2.len()];
     let len = noise.read_message(message_2, &mut payload).map_err(|_| {
         eyre!("the handshake reply did not open: it did not come from the attested node")
     })?;
-    if len != SESSION_ID_LEN + 4 {
+    let expected = SESSION_ID_LEN + 4 + if kem.is_some() { CIPHERTEXT_LEN } else { 0 };
+    if len != expected {
         bail!("the handshake reply is malformed");
     }
     let mut id = [0u8; SESSION_ID_LEN];
     id.copy_from_slice(&payload[..SESSION_ID_LEN]);
     let mut lifetime = [0u8; 4];
-    lifetime.copy_from_slice(&payload[SESSION_ID_LEN..len]);
+    lifetime.copy_from_slice(&payload[SESSION_ID_LEN..SESSION_ID_LEN + 4]);
     let lifetime = Duration::from_secs(u32::from_be_bytes(lifetime).into());
+    let hash = noise.get_handshake_hash().to_vec();
     let (request, response) = noise.dangerously_get_raw_split();
     let (request, response) = (Zeroizing::new(request), Zeroizing::new(response));
+    let (request, response) = match kem {
+        None => (request, response),
+        Some(kem) => {
+            let secret = kem
+                .decapsulate(&payload[SESSION_ID_LEN + 4..len])
+                .map_err(|_| eyre!("the handshake reply is malformed"))?;
+            crate::hybrid::mix(&hash, &request, &response, &secret)
+        }
+    };
     Ok(Session {
         id,
         request_key: aead_key(&request)?,
