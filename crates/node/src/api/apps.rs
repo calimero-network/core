@@ -2101,8 +2101,9 @@ async fn secrets_gate(
 }
 
 /// The secrets the release an instance runs declares, and for each whether the instance
-/// has its own value (`source: app`, with its fingerprint, who set it and when) or uses the
-/// operator's (`source: cluster`). Never a value.
+/// has its own value (`source: app`, with its fingerprint, who set it and when), its
+/// deployment's (`deployment`), the cluster operator's granted one (`operator`) or a node's
+/// (`cluster`). Never a value.
 async fn app_secrets(
     State(node): State<Arc<Node>>,
     headers: HeaderMap,
@@ -2122,15 +2123,27 @@ async fn app_secrets(
         })
         .await?
         .result;
-    // The names its deployment holds a value of: the instance's owner learns only that
-    // one is set there, never its fingerprint nor who set it.
+    // The names its deployment, or the operator through a grant, holds a value of: the
+    // instance's owner learns only that one is set there, never its fingerprint nor who set it.
     let package = node.release_of_app(&app).map(|r| r.at.package);
-    let from_deployment: std::collections::BTreeSet<String> = node.sys(|s| {
-        package
-            .as_deref()
-            .and_then(|p| s.deployment_secrets_of(&app.app_id, p))
+    let (from_deployment, from_operator): (BTreeSet<String>, BTreeSet<String>) = node.sys(|s| {
+        let Some(p) = package.as_deref() else {
+            return Default::default();
+        };
+        let deployment = s
+            .deployment_secrets_of(&app.app_id, p)
             .map(|h| h.keys().cloned().collect())
-            .unwrap_or_default()
+            .unwrap_or_default();
+        let operator = s
+            .packages
+            .get(p)
+            .map(|pkg| {
+                s.operator_secrets_for(&app.app_id, (p, pkg.signer_id.as_str()), &declared)
+                    .map(|(name, _)| name.clone())
+                    .collect()
+            })
+            .unwrap_or_default();
+        (deployment, operator)
     });
     let secrets: BTreeMap<String, SecretView> = declared
         .into_iter()
@@ -2156,6 +2169,8 @@ async fn app_secrets(
                 row.set_at = o["setAt"].as_u64();
             } else if from_deployment.contains(&name) {
                 "deployment".clone_into(&mut row.source);
+            } else if from_operator.contains(&name) {
+                "operator".clone_into(&mut row.source);
             }
             (name, row)
         })
