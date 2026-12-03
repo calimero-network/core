@@ -15,6 +15,7 @@ pub const BAD_MAX_USAGE: &str = "BAD_MAX_USAGE";
 pub const TOO_MANY_GROUPS: &str = "TOO_MANY_GROUPS";
 pub const NOT_IN_RESULT_METHOD: &str = "NOT_IN_RESULT_METHOD";
 pub const ONE_GROUP_PER_CALL: &str = "ONE_GROUP_PER_CALL";
+pub const GROUP_CREATOR_UNKNOWN: &str = "GROUP_CREATOR_UNKNOWN";
 pub const GROUP_RECORDS_UNREADABLE: &str = "run group records are unreadable";
 
 /// Fuel and the jobs' own wall time.

@@ -89,4 +89,17 @@ async fn every_bad_budget_is_refused_at_the_route_before_anything_runs() {
         let e = open_group(&owner, &app, body).await.unwrap_err();
         assert_eq!(e.code(), Some("BAD_MAX_USAGE"), "{bad}: {e}");
     }
+    // A view reached through `/methods` judges the budget too, though it starts nothing.
+    let view = owner
+        .transport()
+        .json(
+            Request::new(
+                reqwest::Method::POST,
+                format!("apps/{app}/methods/outcome").as_str(),
+            )
+            .json(json!({ "args": { "run": "r" }, "maxUsage": { "fuel": "0", "wallMs": "1" } })),
+        )
+        .await
+        .unwrap_err();
+    assert_eq!(view.code(), Some("BAD_MAX_USAGE"), "{view}");
 }

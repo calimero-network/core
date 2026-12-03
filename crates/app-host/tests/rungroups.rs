@@ -10,9 +10,9 @@ use std::sync::Arc;
 
 use calimero_app_host::{
     ActiveRun, Caller, Directory, GroupChange, GroupPolicy, HostCore, Invocation, InvocationKind,
-    OpenGroups, OrgRole, Runs, Status, TimerCtx, Units, Usage, BAD_MAX_USAGE, MAX_GROUP_ID_BYTES,
-    MAX_OPEN_GROUPS, MAX_OPEN_GROUPS_PER_CREATOR, MAX_USAGE_REQUIRED, NOT_IN_RESULT_METHOD,
-    ONE_GROUP_PER_CALL, TOO_MANY_GROUPS,
+    OpenGroups, OrgRole, Runs, Status, TimerCtx, Units, Usage, BAD_MAX_USAGE,
+    GROUP_CREATOR_UNKNOWN, MAX_GROUP_ID_BYTES, MAX_OPEN_GROUPS, MAX_OPEN_GROUPS_PER_CREATOR,
+    MAX_USAGE_REQUIRED, NOT_IN_RESULT_METHOD, ONE_GROUP_PER_CALL, TOO_MANY_GROUPS,
 };
 
 struct NoDirectory;
@@ -132,12 +132,18 @@ fn callers() -> Vec<HostCore> {
             },
             Ok(0),
         ),
+        through_app,
+    ]
+}
+
+/// Callers with no account a group's open-group limit could count them under.
+fn callers_without_an_account() -> Vec<HostCore> {
+    vec![
         host(
             InvocationKind::XcallDeliver,
             Caller::App("a".to_owned()),
             Ok(0),
         ),
-        through_app,
         host(InvocationKind::Timer, Caller::System, Ok(0)),
         host(InvocationKind::Init, Caller::System, Ok(0)),
         host(InvocationKind::Call, Caller::Public, Ok(0)),
@@ -150,6 +156,21 @@ fn callers() -> Vec<HostCore> {
             Ok(0),
         ),
     ]
+}
+
+#[test]
+fn a_caller_with_no_account_creates_no_group() {
+    for budget in [Some(BUDGET), None] {
+        for h in callers_without_an_account() {
+            let mut h = h.with_max_usage(budget);
+            let who = h.caller().clone();
+            assert_eq!(
+                create(&mut h, None).unwrap_err(),
+                GROUP_CREATOR_UNKNOWN,
+                "{who:?}"
+            );
+        }
+    }
 }
 
 #[test]
@@ -173,24 +194,6 @@ fn every_group_needs_a_budget_its_caller_stated_a_person_included() {
             create(&mut h, asked).unwrap_or_else(|e| panic!("{who:?}: {e}"));
         }
     }
-}
-
-#[test]
-fn a_visitor_creates_a_group_only_under_the_budget_it_stated() {
-    let visitor = || {
-        host(
-            InvocationKind::Call,
-            Caller::Visitor {
-                link: "l".to_owned(),
-                key: "v".to_owned(),
-            },
-            Ok(0),
-        )
-    };
-    let mut none = visitor().with_max_usage(None);
-    assert_eq!(create(&mut none, None).unwrap_err(), MAX_USAGE_REQUIRED);
-    let mut stated = visitor();
-    create(&mut stated, None).unwrap();
 }
 
 #[test]
