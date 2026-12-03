@@ -105,7 +105,7 @@ async fn end_to_end() {
     ] {
         let e = alice
             .apps()
-            .call(&app, method, Some(args), Some("op-1"), None)
+            .call(&app, method, Some(args), Some("op-1"), None, None)
             .await
             .unwrap_err();
         assert_eq!(e.code(), Some("IDEMPOTENCY_KEY_REUSED"), "{method}: {e}");
