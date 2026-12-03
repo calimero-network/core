@@ -183,6 +183,40 @@ def _one_leader_each(w, org):
     return len(leaders) >= 6 and all(v == 1 for v in leaders.values())
 
 
+OPERATOR_SCOPE = {"packages": ["com.calimero.upgrade.kv-secret"], "signers": ["did:key:z6MkUpgradeOperator"],
+                  "hosts": ["api.example.com"]}
+
+
+@case
+class OperatorSecrets(DeepCase):
+    name = "ops-operator-secrets"
+    area = "Ops"
+    since = "1.0.0-rc.41"
+    seeds = ("the cluster operator's secret `API_KEY`, scoped to a package, a signer and a host and granted to "
+             "nobody; it waits for the cluster version that brings it, so it is made after the roll")
+    verifies = ("`GET /ops/secrets/API_KEY` and `GET /ops/secrets` answer its fingerprint, scope and no grants, "
+                "never the value; set again with a new value it has a new fingerprint")
+
+    def populate(self, w):
+        set_ = until("the cluster version takes an operator secret",
+                     lambda: signed_ops(w, "PUT", "ops/secrets/API_KEY", {"value": "operator-key-1", **OPERATOR_SCOPE}),
+                     timeout=120)
+        return {"fingerprint": set_["fingerprint"]}
+
+    def check(self, w, s):
+        one = ops(w, "GET", "ops/secrets/API_KEY")
+        subset(one, {"name": "API_KEY", "fingerprint": s["fingerprint"], "grants": [], **OPERATOR_SCOPE},
+               "the operator's secret")
+        eq(ops(w, "GET", "ops/secrets")["secrets"].get("API_KEY"), one, "the operator's secret, listed")
+        check("operator-key" not in json.dumps(one), f"an operator secret's value in its answer: {one}")
+
+    def exercise(self, w, s):
+        set_ = signed_ops(w, "PUT", "ops/secrets/API_KEY", {"value": "operator-key-2", **OPERATOR_SCOPE})
+        check(set_["fingerprint"] != s["fingerprint"], f"a new value has a new fingerprint: {set_}")
+        s["fingerprint"] = set_["fingerprint"]
+        self.check(w, s)
+
+
 @case
 class BackupKeys(DeepCase):
     name = "backup-keys"
