@@ -1,78 +1,40 @@
-//! Error types for TEE attestation operations.
+//! The one error type of this crate.
+//!
+//! Variants carry a `String` rather than the upstream error (`dcap_qvl`,
+//! `tdx_quote`, `configfs_tsm`): what a caller acts on is the variant, and
+//! `CollateralFetchFailed` in particular means "no verdict", never "refused".
 
-use std::fmt;
-
-/// Error type for TEE attestation operations.
-#[derive(Debug)]
+/// Why an attestation could not be generated or verified.
+#[derive(Debug, thiserror::Error)]
 pub enum AttestationError {
-    /// TEE attestation is not supported on this platform.
-    NotSupported,
-
-    /// Failed to generate TDX quote.
+    /// The TDX module did not produce a quote, or this build cannot (non-Linux
+    /// without `mock-attestation`).
+    #[error("Failed to generate TDX quote: {0}")]
     QuoteGenerationFailed(String),
 
-    /// Failed to parse TDX quote.
+    /// The bytes are not a quote, or its certification data does not parse.
+    #[error("Failed to parse TDX quote: {0}")]
     QuoteParsingFailed(String),
 
-    /// Failed to convert quote to serializable format.
+    /// The quote parsed but has a shape `Quote` cannot represent.
+    #[error("Failed to convert quote to serializable format: {0}")]
     QuoteConversionFailed(String),
 
-    /// Failed to verify quote signature.
+    /// A verdict: the quote's signature chain does not verify, the quote is
+    /// from a debug TD, or the collateral source refused the node's own values.
+    #[error("Failed to verify quote signature: {0}")]
     QuoteVerificationFailed(String),
 
-    /// Failed to fetch collateral from Intel PCS.
+    /// No verdict: the collateral source was unreachable, refused us, or served
+    /// expired collateral. Says nothing about the quote; fail closed.
+    #[error("Failed to fetch collateral from Intel PCS: {0}")]
     CollateralFetchFailed(String),
 
-    /// Invalid nonce format or length.
-    InvalidNonce(String),
-
-    /// Invalid application hash format or length.
-    InvalidApplicationHash(String),
-
-    /// Nonce verification failed.
-    NonceMismatch { expected: String, actual: String },
-
-    /// Application hash verification failed.
+    /// The quote binds another key or application (`verify_evidence`).
+    #[error("Application hash mismatch: expected {expected}, got {actual}")]
     ApplicationHashMismatch { expected: String, actual: String },
 
-    /// System time error.
+    /// The system clock is before the Unix epoch.
+    #[error("System time error: {0}")]
     SystemTimeError(String),
-}
-
-impl std::error::Error for AttestationError {}
-
-impl fmt::Display for AttestationError {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Self::NotSupported => {
-                write!(
-                    f,
-                    "TEE attestation is not supported on this platform (requires Linux with TDX)"
-                )
-            }
-            Self::QuoteGenerationFailed(msg) => write!(f, "Failed to generate TDX quote: {msg}"),
-            Self::QuoteParsingFailed(msg) => write!(f, "Failed to parse TDX quote: {msg}"),
-            Self::QuoteConversionFailed(msg) => {
-                write!(f, "Failed to convert quote to serializable format: {msg}")
-            }
-            Self::QuoteVerificationFailed(msg) => {
-                write!(f, "Failed to verify quote signature: {msg}")
-            }
-            Self::CollateralFetchFailed(msg) => {
-                write!(f, "Failed to fetch collateral from Intel PCS: {msg}")
-            }
-            Self::InvalidNonce(msg) => write!(f, "Invalid nonce: {msg}"),
-            Self::InvalidApplicationHash(msg) => write!(f, "Invalid application hash: {msg}"),
-            Self::NonceMismatch { expected, actual } => {
-                write!(f, "Nonce mismatch: expected {expected}, got {actual}")
-            }
-            Self::ApplicationHashMismatch { expected, actual } => {
-                write!(
-                    f,
-                    "Application hash mismatch: expected {expected}, got {actual}"
-                )
-            }
-            Self::SystemTimeError(msg) => write!(f, "System time error: {msg}"),
-        }
-    }
 }
