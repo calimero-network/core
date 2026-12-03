@@ -127,6 +127,7 @@ async fn nodes_on_the_next_release_keep_the_data_of_the_ones_before() {
             Some(json!({ "key": "a", "value": "1" })),
             None,
             None,
+            None,
         )
         .await
         .unwrap();

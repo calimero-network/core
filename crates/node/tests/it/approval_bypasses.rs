@@ -145,6 +145,7 @@ async fn alices_app(c: &Cluster) -> (Client, SoftAuthenticator, String, String, 
             Some(json!({ "key": "k", "value": "v1" })),
             None,
             None,
+            None,
         )
         .await
         .unwrap();
@@ -1092,6 +1093,7 @@ async fn sessions_signed_by_an_unapproved_node_reach_nothing() {
             &app,
             "set",
             Some(json!({ "key": "k", "value": "x" })),
+            None,
             None,
             None,
         )

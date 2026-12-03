@@ -443,6 +443,7 @@ async fn access_changed_through_one_node_holds_at_once_through_another() {
                 Some(json!({ "key": "k", "value": "no" })),
                 None,
                 None,
+                None,
             )
             .await
             .expect_err("a revoked account is refused at once");
@@ -465,6 +466,7 @@ async fn access_changed_through_one_node_holds_at_once_through_another() {
                 &app,
                 "set",
                 Some(json!({ "key": "k", "value": "yes" })),
+                None,
                 None,
                 None,
             )

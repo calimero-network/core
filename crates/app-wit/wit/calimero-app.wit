@@ -174,7 +174,7 @@ interface runs {
 interface rungroups {
   // Fuel and the jobs' own wall time, in milliseconds.
   record units { fuel: u64, wall-ms: u64 }
-  // `max-usage` is required unless the caller is a person calling directly.
+  // The group's budget is what the caller stated for this call; `max-usage` only lowers it.
   record policy { max-usage: option<units> }
   create: func(p: policy) -> result<string, string>;
 }

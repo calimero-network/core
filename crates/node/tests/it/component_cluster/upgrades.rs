@@ -31,6 +31,7 @@ async fn upgrades_switch_the_bundle_and_refuse_migrations() {
             Some(json!({ "key": "a", "value": "kept" })),
             None,
             None,
+            None,
         )
         .await
         .unwrap();
@@ -129,7 +130,7 @@ async fn upgrades_through_intents_are_refused_for_everyone() {
         ] {
             let e = cl
                 .apps()
-                .call(&public, method, Some(upgrade.clone()), None, None)
+                .call(&public, method, Some(upgrade.clone()), None, None, None)
                 .await
                 .unwrap_err();
             assert_eq!(e.code(), Some("RESERVED_METHOD"), "{who} {method}: {e}");
@@ -440,6 +441,7 @@ async fn an_app_whose_init_has_not_applied_is_upgraded_by_its_recorded_executor(
                 Some(json!({ "key": "a", "value": "1" })),
                 None,
                 None,
+                None,
             )
             .await
         {
@@ -506,6 +508,7 @@ async fn a_retry_replays_even_after_an_upgrade_removed_its_method() {
             Some(json!({ "key": "a", "value": "1" })),
             Some("retry-me"),
             None,
+            None,
         )
         .await
         .unwrap();
@@ -525,6 +528,7 @@ async fn a_retry_replays_even_after_an_upgrade_removed_its_method() {
             Some(json!({ "key": "a", "value": "2" })),
             Some("fresh"),
             None,
+            None,
         )
         .await
         .unwrap_err();
@@ -540,6 +544,7 @@ async fn a_retry_replays_even_after_an_upgrade_removed_its_method() {
                 "set",
                 Some(json!({ "key": "a", "value": "1" })),
                 Some("retry-me"),
+                None,
                 None,
             )
             .await

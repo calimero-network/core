@@ -264,6 +264,7 @@ async fn an_upgrade_key_upgrades_its_app_and_does_nothing_else() {
                 Some(json!({ "key": "k", "value": "v" })),
                 None,
                 None,
+                None,
             )
             .await
             .map(|_| Value::Null),

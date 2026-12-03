@@ -56,7 +56,14 @@ async fn a_tag_verifies_on_every_node_of_the_cluster_and_only_for_its_app_and_da
 
     let by_call = alice
         .apps()
-        .call(&a, "macSign", Some(json!({ "data": DATA })), None, None)
+        .call(
+            &a,
+            "macSign",
+            Some(json!({ "data": DATA })),
+            None,
+            None,
+            None,
+        )
         .await
         .unwrap()
         .result;
@@ -110,6 +117,7 @@ async fn an_action_signs_and_its_tag_verifies_in_a_view() {
             &app,
             "macSignAction",
             Some(json!({ "key": "t", "data": DATA })),
+            None,
             None,
             None,
         )

@@ -127,6 +127,7 @@ async fn g1_measurements() {
                 Some(json!({ "id": room, "name": room, "capacity": 8 })),
                 None,
                 None,
+                None,
             )
             .await
             .unwrap();
@@ -182,6 +183,7 @@ async fn g1_measurements() {
                     "book",
                     Some(args),
                     Some(&format!("lat-{label}-{k}")),
+                    None,
                     None,
                 )
                 .await
@@ -239,7 +241,7 @@ async fn g1_measurements() {
                         let k = next.fetch_add(1, Ordering::Relaxed);
                         let start = far + 10_000 * SLOT_MS + k * SLOT_MS;
                         let args = json!({ "roomId": "bulk", "start": start.to_string(), "slotCount": 1, "title": "t" });
-                        match cl.apps().call(&app, "book", Some(args), Some(&format!("w-{k}")), None).await {
+                        match cl.apps().call(&app, "book", Some(args), Some(&format!("w-{k}")), None, None).await {
                             Ok(_) => ok.fetch_add(1, Ordering::Relaxed),
                             Err(_) => failed.fetch_add(1, Ordering::Relaxed),
                         };
@@ -324,7 +326,14 @@ async fn g1_measurements() {
     }
     let r = owner
         .apps()
-        .call(&kv_app, "spin", Some(json!({})), Some("spin-api"), None)
+        .call(
+            &kv_app,
+            "spin",
+            Some(json!({})),
+            Some("spin-api"),
+            None,
+            None,
+        )
         .await;
     println!("MEASURE spin through the API: {r:?}");
 

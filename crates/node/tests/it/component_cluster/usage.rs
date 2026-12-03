@@ -76,6 +76,7 @@ async fn actions_and_timed_out_calls_are_metered() {
             Some(json!({ "key": "acme", "value": "acme.com" })),
             None,
             None,
+            None,
         )
         .await
         .unwrap();
@@ -106,7 +107,7 @@ async fn actions_and_timed_out_calls_are_metered() {
     // An action that fails with an app error: one attempt, then `onActionFailed` (a call).
     let _r = alice
         .apps()
-        .call(&app, "explode", Some(json!({})), None, None)
+        .call(&app, "explode", Some(json!({})), None, None, None)
         .await
         .unwrap();
     let f = eventually(&alice, &app, "actionFailures", json!({}), |f| {
@@ -140,6 +141,7 @@ async fn actions_and_timed_out_calls_are_metered() {
                 "method": "explode",
                 "reason": f["explode"].as_str().unwrap().split_once('|').unwrap().1,
             })),
+            None,
             None,
             None,
         )
@@ -212,6 +214,7 @@ async fn actions_and_timed_out_calls_are_metered() {
             Some(json!({ "key": "k", "value": "v" })),
             None,
             None,
+            None,
         )
         .await
         .unwrap_err();
@@ -250,6 +253,7 @@ async fn a_timed_out_call_built_again_is_metered_for_every_run() {
             &app,
             "set",
             Some(json!({ "key": "a", "value": "1" })),
+            None,
             None,
             None,
         )
@@ -508,6 +512,7 @@ async fn only_the_owner_and_org_admins_read_an_apps_usage() {
             Some(json!({ "key": "k", "value": "v" })),
             None,
             None,
+            None,
         )
         .await
         .unwrap();
@@ -742,6 +747,7 @@ async fn an_actions_reported_usage_is_counted_on_the_leader_that_ran_it() {
                 &app,
                 "reportUsage",
                 Some(json!({ "unit": unit, "amount": amount })),
+                None,
                 None,
                 None,
             )

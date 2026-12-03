@@ -10,8 +10,8 @@ use crate::types::{Caller, HostDenied, InvocationKind};
 
 impl HostCore {
     /// Creates a run group under `policy` and answers its id; the node records the caller as its
-    /// creator. A budget is required unless the caller is a person calling directly, since an API
-    /// key, another app or the app's own timer spends someone else's compute. Logged writes only.
+    /// creator. Every group needs the budget its caller stated, which the policy may only lower,
+    /// so app code never spends past what a caller allowed. Logged writes only.
     pub fn group_create(
         &mut self,
         policy: GroupPolicy,
@@ -22,12 +22,14 @@ impl HostCore {
         if self.inv.kind == InvocationKind::Call && self.inv.caller == Caller::System {
             return Ok(Err(NOT_IN_RESULT_METHOD.to_owned()));
         }
-        match policy.max_usage {
-            Some(u) if u.fuel == 0 || u.wall_ms == 0 => {
-                return Ok(Err(BAD_MAX_USAGE.to_owned()));
-            }
-            None if !self.is_direct_person() => return Ok(Err(MAX_USAGE_REQUIRED.to_owned())),
-            _ => {}
+        if self.max_usage.is_none() {
+            return Ok(Err(MAX_USAGE_REQUIRED.to_owned()));
+        }
+        if policy
+            .max_usage
+            .is_some_and(|u| u.fuel == 0 || u.wall_ms == 0)
+        {
+            return Ok(Err(BAD_MAX_USAGE.to_owned()));
         }
         let open = self
             .runs
@@ -42,10 +44,5 @@ impl HostCore {
             policy,
         });
         Ok(Ok(group))
-    }
-
-    /// Whether the run serves a person who called this app directly, not through another app.
-    fn is_direct_person(&self) -> bool {
-        matches!(self.inv.caller, Caller::Account(_)) && self.via.is_none()
     }
 }

@@ -395,6 +395,7 @@ async fn only_granted_accounts_install_on_a_granted_cluster() {
             Some(json!({ "key": "k", "value": "v1" })),
             None,
             None,
+            None,
         )
         .await
         .unwrap();
@@ -473,6 +474,7 @@ async fn only_granted_accounts_install_on_a_granted_cluster() {
             &app,
             "set",
             Some(json!({ "key": "k", "value": "v2" })),
+            None,
             None,
             None,
         )

@@ -671,7 +671,14 @@ async fn main() -> eyre::Result<()> {
                 let out = env
                     .client
                     .apps()
-                    .call(&app, &method, args, idempotency_key.as_deref(), pk.get())
+                    .call(
+                        &app,
+                        &method,
+                        args,
+                        idempotency_key.as_deref(),
+                        None,
+                        pk.get(),
+                    )
                     .await;
                 pk.save()?;
                 to_json(&out?)?

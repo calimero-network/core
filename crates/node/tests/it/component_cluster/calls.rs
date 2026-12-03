@@ -38,6 +38,7 @@ async fn end_to_end() {
             Some(json!({ "key": "a", "value": "1" })),
             None,
             None,
+            None,
         )
         .await
         .unwrap();
@@ -79,6 +80,7 @@ async fn end_to_end() {
             Some(json!({ "key": "b", "value": "x" })),
             Some("op-1"),
             None,
+            None,
         )
         .await
         .unwrap();
@@ -89,6 +91,7 @@ async fn end_to_end() {
             "set",
             Some(json!({ "key": "b", "value": "y" })),
             Some("op-1"),
+            None,
             None,
         )
         .await
@@ -116,6 +119,7 @@ async fn end_to_end() {
             Some(json!({ "key": "missing" })),
             None,
             None,
+            None,
         )
         .await
         .unwrap_err();
@@ -139,6 +143,7 @@ async fn end_to_end() {
             Some(json!({ "key": "z", "value": "1" })),
             None,
             None,
+            None,
         )
         .await
         .unwrap_err();
@@ -159,6 +164,7 @@ async fn end_to_end() {
                 "set",
                 Some(json!({ "key": "c", "value": "after" })),
                 Some("op-failover"),
+                None,
                 None,
             )
             .await
@@ -212,18 +218,19 @@ async fn confirm_methods_need_a_fresh_passkey() {
             Some(json!({ "key": "a", "value": "1" })),
             None,
             None,
+            None,
         )
         .await
         .unwrap();
     let e = alice
         .apps()
-        .call(&app, "clear", Some(json!({})), None, None)
+        .call(&app, "clear", Some(json!({})), None, None, None)
         .await
         .unwrap_err();
     assert_eq!(e.code(), Some("CONFIRM_REQUIRED"));
     let _r = alice
         .apps()
-        .call(&app, "clear", Some(json!({})), None, Some(&mut pk))
+        .call(&app, "clear", Some(json!({})), None, None, Some(&mut pk))
         .await
         .unwrap();
     let v = alice
@@ -243,7 +250,14 @@ async fn confirm_methods_need_a_fresh_passkey() {
     let (_bob, mut bob_pk) = signed_up(&c, 1, "bob").await;
     let e = alice
         .apps()
-        .call(&app, "clear", Some(json!({})), None, Some(&mut bob_pk))
+        .call(
+            &app,
+            "clear",
+            Some(json!({})),
+            None,
+            None,
+            Some(&mut bob_pk),
+        )
         .await
         .unwrap_err();
     assert!(
@@ -268,12 +282,13 @@ async fn confirm_methods_need_a_fresh_passkey() {
             Some(json!({ "key": "k", "value": "v" })),
             None,
             None,
+            None,
         )
         .await
         .unwrap();
     let e = agent
         .apps()
-        .call(&app, "clear", Some(json!({})), None, None)
+        .call(&app, "clear", Some(json!({})), None, None, None)
         .await
         .unwrap_err();
     assert_eq!(e.code(), Some("FORBIDDEN"));
@@ -349,6 +364,7 @@ async fn a_follower_answers_a_strong_view_after_a_read_index() {
                 Some(json!({ "key": "a", "value": v })),
                 None,
                 None,
+                None,
             )
             .await
             .unwrap();
@@ -389,6 +405,7 @@ async fn an_app_answers_to_its_context_id_too() {
             ctx,
             "set",
             Some(json!({ "key": "a", "value": "1" })),
+            None,
             None,
             None,
         )
@@ -516,6 +533,7 @@ async fn methods_run_as_intents_and_views_and_the_openapi_document_lists_them() 
             Some(json!({ "key": "a", "value": "2" })),
             Some("k-1"),
             None,
+            None,
         )
         .await
         .unwrap();
@@ -585,6 +603,7 @@ async fn methods_run_as_intents_and_views_and_the_openapi_document_lists_them() 
             &app,
             "set",
             Some(json!({ "key": "b", "value": "1" })),
+            None,
             None,
             None,
         )
@@ -677,6 +696,7 @@ async fn timeouts_are_not_logged() {
             Some(json!({ "key": "a", "value": "1" })),
             Some("k-1"),
             None,
+            None,
         )
         .await
         .unwrap();
@@ -713,7 +733,7 @@ async fn entry_timestamps_never_go_backwards() {
         .unwrap();
     let first = alice
         .apps()
-        .call(&app, "stamp", Some(json!({})), None, None)
+        .call(&app, "stamp", Some(json!({})), None, None, None)
         .await
         .unwrap();
     let t1 = as_u64(&first.result);
@@ -739,7 +759,7 @@ async fn entry_timestamps_never_go_backwards() {
     let _s = cl.sign_in(&mut pk).await.unwrap();
     let second = cl
         .apps()
-        .call(&app, "stamp", Some(json!({})), None, None)
+        .call(&app, "stamp", Some(json!({})), None, None, None)
         .await
         .unwrap();
     let t2 = as_u64(&second.result);
@@ -890,6 +910,7 @@ async fn a_logged_run_waiting_in_a_host_call_holds_up_no_apply_or_read_of_its_ap
                 Some(json!({ "key": "warm", "value": "1" })),
                 None,
                 None,
+                None,
             )
             .await
             .unwrap();
@@ -980,6 +1001,7 @@ async fn a_call_whose_app_moved_on_while_it_ran_runs_again_and_answers_once() {
                 Some(json!({ "key": "warm", "value": "1" })),
                 None,
                 None,
+                None,
             )
             .await
             .unwrap();
@@ -1006,6 +1028,7 @@ async fn a_call_whose_app_moved_on_while_it_ran_runs_again_and_answers_once() {
                 source,
                 "bumpBoth",
                 Some(json!({ "a": left, "b": right, "key": "k", "spins": 1 })),
+                None,
                 None,
                 None,
             )
@@ -1086,7 +1109,7 @@ async fn a_confirm_method_a_stale_front_missed_still_asks_for_a_passkey() {
     let _s = front.sign_in(&mut pk).await.unwrap();
     let e = front
         .apps()
-        .call(&app, "wipe", Some(json!({})), None, None)
+        .call(&app, "wipe", Some(json!({})), None, None, None)
         .await
         .unwrap_err();
     assert_eq!(e.code(), Some("CONFIRM_REQUIRED"), "{e}");

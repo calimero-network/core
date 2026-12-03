@@ -94,6 +94,7 @@ async fn run_rooms_from(c: &Cluster, owner: &Client, package: &str, version: &st
             Some(json!({ "id": "r1", "name": "Blue", "capacity": 4 })),
             None,
             None,
+            None,
         )
         .await
         .unwrap();
@@ -107,6 +108,7 @@ async fn run_rooms_from(c: &Cluster, owner: &Client, package: &str, version: &st
             &app,
             "addRoom",
             Some(json!({ "id": "r1", "name": "Blue", "capacity": 4 })),
+            None,
             None,
             None,
         )
@@ -792,7 +794,7 @@ async fn a_compute_only_app_answers_no_app_component_to_calls_and_views() {
 
     let e = owner
         .apps()
-        .call(&app, "digest", Some(json!({})), None, None)
+        .call(&app, "digest", Some(json!({})), None, None, None)
         .await
         .unwrap_err();
     assert_eq!(e.code(), Some("NO_APP_COMPONENT"), "{e}");

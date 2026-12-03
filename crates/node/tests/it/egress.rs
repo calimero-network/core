@@ -201,12 +201,20 @@ async fn enrich(cl: &Client, app: &str, key: &str) -> Result<String, String> {
             Some(json!({ "key": key, "value": format!("{key}.com") })),
             None,
             None,
+            None,
         )
         .await
         .unwrap();
     let id = cl
         .apps()
-        .call(app, "startEnrich", Some(json!({ "key": key })), None, None)
+        .call(
+            app,
+            "startEnrich",
+            Some(json!({ "key": key })),
+            None,
+            None,
+            None,
+        )
         .await
         .unwrap()
         .result

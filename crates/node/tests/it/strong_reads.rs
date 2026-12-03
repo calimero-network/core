@@ -40,6 +40,7 @@ async fn strong_views_sent_together_share_read_index_rounds() {
             Some(json!({ "key": "k", "value": "v" })),
             None,
             None,
+            None,
         )
         .await
         .unwrap();
@@ -103,6 +104,7 @@ async fn replicas_forwarding_rounds_to_each_other_answer_within_read_wait() {
             &app,
             "set",
             Some(json!({ "key": "k", "value": "v" })),
+            None,
             None,
             None,
         )

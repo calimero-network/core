@@ -363,6 +363,7 @@ impl Rig {
                 Some(json!({ "len": len.to_string(), "seed": seed.to_string() })),
                 None,
                 None,
+                None,
             )
             .await
             .unwrap();

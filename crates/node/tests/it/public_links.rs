@@ -41,6 +41,7 @@ async fn sign(c: &Client, app: &str, note: &str) -> Result<Value, Error> {
             Some(json!({ "note": note })),
             None,
             None,
+            None,
         )
         .await
         .map(|r| r.result)
@@ -155,6 +156,7 @@ async fn a_visitor_calls_only_the_public_methods_of_its_links_instance() {
             &app,
             "set",
             Some(json!({ "key": "k", "value": "v" })),
+            None,
             None,
             None,
         )
