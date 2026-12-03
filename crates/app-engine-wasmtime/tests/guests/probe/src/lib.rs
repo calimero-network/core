@@ -14,7 +14,7 @@ wit_bindgen::generate!({
     generate_all,
 });
 
-const ABI_JSON: &[u8] = br#"{"abiVersion":1,"world":"calimero:app@0.5.9","methods":{"hashmap":{"kind":"call"},"nan":{"kind":"call"},"grow":{"kind":"call"},"random":{"kind":"call"}}}"#;
+const ABI_JSON: &[u8] = br#"{"abiVersion":1,"world":"calimero:app@0.5.11","methods":{"hashmap":{"kind":"call"},"nan":{"kind":"call"},"grow":{"kind":"call"},"random":{"kind":"call"}}}"#;
 
 #[link_section = "calimero:abi"]
 #[used]

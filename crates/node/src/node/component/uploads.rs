@@ -17,7 +17,8 @@ use tokio::time::Instant;
 
 use super::compute::path_of;
 use super::files::{
-    files_unavailable, is_key_uploader, segment_blob, uploaded, Stored, Upload, Uploaded,
+    files_unavailable, is_key_uploader, owner_of, segment_blob, uploaded, Stored, Upload, Uploaded,
+    FILES_UNAVAILABLE,
 };
 use crate::app::AppMachine;
 use crate::component::{parse_hex32, FileMark};
@@ -32,6 +33,20 @@ const MAX_UPLOADS_PER_APP: usize = 4;
 const MAX_KEY_UPLOADS: usize = 1_000;
 /// Plaintext bytes one pipeline key may upload, held and in flight together.
 const MAX_KEY_UPLOAD_BYTES: u64 = 1 << 30;
+/// Request bodies one app may have in flight on its leader, apart from upload sessions.
+const MAX_BODIES_PER_APP: usize = 8;
+/// Request bodies one account may have in flight on an app's leader, its keys together.
+const MAX_CALLER_BODIES: usize = 2;
+/// Plaintext bytes of the bodies one account may have in flight on an app's leader.
+const MAX_CALLER_BODY_BYTES: u64 = 2 * PART_BYTES as u64;
+/// Bytes of one account's bodies, per app, that no file kept in the window: beyond it, no body begins.
+pub(super) const MAX_UNUSED_BODY_BYTES: u64 = 256 << 20;
+/// An app's ceiling over all accounts, in account caps: sign-ups do not multiply it past this.
+const APP_UNUSED_BODY_CAPS: u64 = 16;
+/// The least a body counts toward that cap: it holds a segment and an entry, however short.
+const MIN_UNUSED_BODY_BYTES: u64 = PART_BYTES as u64;
+/// How long an unused body counts: the sweep frees its disk after the same time.
+const UNUSED_BODY_WINDOW_MS: u64 = crate::node::segments::SEGMENT_GRACE.as_millis() as u64;
 /// Sessions one node holds at once.
 const MAX_UPLOADS_PER_NODE: usize = 32;
 /// Plaintext bytes the open sessions of one leader may declare together.
@@ -50,11 +65,13 @@ pub(super) const COMPLETE_WAIT: Duration = Duration::from_secs(20);
 const PUSH_RETRY_FIRST: Duration = Duration::from_millis(200);
 const PUSH_RETRY_MAX: Duration = Duration::from_secs(5);
 /// The longest a follower waits for the leader's answer to a forwarded upload request.
-const PART_FORWARD_TIMEOUT: Duration = Duration::from_secs(25);
+pub(super) const PART_FORWARD_TIMEOUT: Duration = Duration::from_secs(25);
 /// Characters of an upload id: 16 random bytes in unpadded base64url.
 const UPLOAD_ID_LEN: usize = 22;
 /// The code of an answer about a session that does not exist.
 const UNKNOWN_CODE: &str = "UPLOAD_UNKNOWN";
+/// The code of a call whose byte body did not reach a majority of the app's replicas.
+const BYTES_UNAVAILABLE: &str = "BYTES_UNAVAILABLE";
 /// The idempotency key `complete` commits its mark under; a retried `complete` replays it.
 const COMPLETE_KEY: &str = "upload-";
 
@@ -69,17 +86,65 @@ const _: () = assert!(PUSH_RETRY_MAX.as_millis() < COMPLETE_WAIT.as_millis());
 // Session segments are not pinned: the sweep's grace must outlive any session.
 const _: () = assert!(UPLOAD_TTL.as_secs() < crate::node::segments::SEGMENT_GRACE.as_secs());
 
-/// `429 KEY_UPLOAD_LIMIT` when a pipeline key that has `files` files and `bytes` bytes may not add
-/// one of `size` bytes.
+/// `429 code` when a caller that has `files` files and `bytes` bytes may not add one of `size`
+/// bytes under `(max_files, max_bytes)`.
+fn room(
+    (files, bytes, size): (usize, u64, u64),
+    (max_files, max_bytes): (usize, u64),
+    (code, why): (&str, &str),
+) -> Result<(), ApiError> {
+    if files >= max_files || bytes.saturating_add(size) > max_bytes {
+        return Err(ApiError::new(429, code, why));
+    }
+    Ok(())
+}
+
 fn key_room(files: usize, bytes: u64, size: u64) -> Result<(), ApiError> {
-    if files >= MAX_KEY_UPLOADS || bytes.saturating_add(size) > MAX_KEY_UPLOAD_BYTES {
-        return Err(ApiError::new(
-            429,
+    room(
+        (files, bytes, size),
+        (MAX_KEY_UPLOADS, MAX_KEY_UPLOAD_BYTES),
+        (
             "KEY_UPLOAD_LIMIT",
             "this pipeline key has uploaded as much as it may",
+        ),
+    )
+}
+
+/// What a body of `size` bytes counts as toward the unused-body caps.
+fn unused_cost(size: u64) -> u64 {
+    size.max(MIN_UNUSED_BODY_BYTES)
+}
+
+/// `429` when `unused` bytes no call kept, the `in_flight` bodies and this `size` pass `cap`.
+fn unused_room(cap: u64, unused: u64, in_flight: u64, size: u64) -> Result<(), ApiError> {
+    if unused.saturating_add(in_flight).saturating_add(size) > cap {
+        return Err(ApiError::new(
+            429,
+            "TOO_MANY_UNUSED_BODIES",
+            "this account or app has as many request bodies that no call kept as it may; wait or send fewer",
         ));
     }
     Ok(())
+}
+
+fn body_room(bodies: usize, bytes: u64, size: u64) -> Result<(), ApiError> {
+    room(
+        (bodies, bytes, size),
+        (MAX_CALLER_BODIES, MAX_CALLER_BODY_BYTES),
+        (
+            "TOO_MANY_BODIES",
+            "this caller has as many request bodies in flight as it may",
+        ),
+    )
+}
+
+/// `503 BYTES_UNAVAILABLE`: [`files_unavailable`] for a call's byte body, with `Retry-After`.
+pub(crate) fn bytes_unavailable() -> ApiError {
+    let mut e = files_unavailable();
+    e.code = BYTES_UNAVAILABLE.to_owned();
+    e.message = "the replicas could not take the body; retry with the same key".to_owned();
+    e.retry_after = Some(1);
+    e
 }
 
 /// What an upload request asks, as it travels from the node that got it to the leader.
@@ -101,9 +166,33 @@ pub(crate) enum UploadOp {
     Complete {
         upload: String,
     },
+    /// A call's body: a session of one part that `Complete` answers as the mark and keeps, and
+    /// `Abort` ends once the call is over.
+    BeginBody {
+        size: u64,
+        /// As on `Begin`: the type the request named, kept only when it is a valid one.
+        content_type: Option<String>,
+    },
     Abort {
         upload: String,
     },
+}
+
+/// The peer path that begins a session of `size` bytes, naming its content type if it has one.
+fn begin_path(
+    route: &str,
+    (app_id, account): (&str, &str),
+    size: u64,
+    content_type: &Option<String>,
+) -> String {
+    let at = path_of(&["internal", route, app_id, account, &size.to_string()]);
+    let Some(content_type) = content_type else {
+        return at;
+    };
+    let query: String = url::form_urlencoded::Serializer::new(String::new())
+        .append_pair("contentType", content_type)
+        .finish();
+    format!("{at}?{query}")
 }
 
 impl UploadOp {
@@ -112,22 +201,11 @@ impl UploadOp {
         let path =
             |tail: &[&str]| path_of(&[&["internal", "upload", app_id, account], tail].concat());
         match self {
-            Self::Begin { size, content_type } => {
-                let mut at = path_of(&[
-                    "internal",
-                    "upload-begin",
-                    app_id,
-                    account,
-                    &size.to_string(),
-                ]);
-                if let Some(content_type) = content_type {
-                    let query: String = url::form_urlencoded::Serializer::new(String::new())
-                        .append_pair("contentType", content_type)
-                        .finish();
-                    at = format!("{at}?{query}");
-                }
-                (Method::POST, at, None)
-            }
+            Self::Begin { size, content_type } => (
+                Method::POST,
+                begin_path("upload-begin", (app_id, account), *size, content_type),
+                None,
+            ),
             Self::Part { upload, k, bytes } => (
                 Method::PUT,
                 path(&[upload, &k.to_string()]),
@@ -135,6 +213,11 @@ impl UploadOp {
             ),
             Self::Status { upload } => (Method::GET, path(&[upload]), None),
             Self::Complete { upload } => (Method::POST, path(&[upload, "complete"]), None),
+            Self::BeginBody { size, content_type } => (
+                Method::POST,
+                begin_path("upload-begin-body", (app_id, account), *size, content_type),
+                None,
+            ),
             Self::Abort { upload } => (Method::DELETE, path(&[upload]), None),
         }
     }
@@ -155,9 +238,14 @@ impl UploadOp {
     }
 }
 
-/// The sessions this node holds as an app leader.
+/// What an account's bodies came to, as `(app, account)` to `(time ms, bytes, blob id)`: each
+/// counts until the app holds its file, however late the call that records it ends.
+type Unused = HashMap<(String, String), Vec<(u64, u64, [u8; 32])>>;
+
+/// The sessions this node holds as an app leader, and the bodies they carried that no file kept.
+// shortcut: in memory per leader, a leader change resets it; persist it if abuse across elections shows up
 #[derive(Default)]
-pub(crate) struct Uploads(Mutex<HashMap<String, Arc<Session>>>);
+pub(crate) struct Uploads(Mutex<HashMap<String, Arc<Session>>>, Mutex<Unused>);
 
 struct Session {
     id: String,
@@ -170,6 +258,8 @@ struct Session {
     last_ms: AtomicU64,
     /// Whether each sealed segment is on a majority; the background pushes set it.
     pushed: Mutex<Vec<bool>>,
+    /// A call's body: bounded per account and never committed by a `complete`.
+    body: bool,
     /// Woken when a push lands or the session ends.
     progress: tokio::sync::Notify,
     /// Ended: it answers as unknown and its pushes stop.
@@ -208,15 +298,26 @@ enum Refused {
     InFlight,
 }
 
-/// Whether a session of `size` bytes may begin on `app` beside the open ones `(app, size)`.
-fn admit(open: &[(&str, u64)], app: &str, size: u64) -> Result<(), Refused> {
-    if open.iter().filter(|(a, _)| *a == app).count() >= MAX_UPLOADS_PER_APP {
+/// Whether a session of `size` bytes, a body's or not, may begin on `app` beside the open ones
+/// `(app, size, body)`.
+fn admit(open: &[(&str, u64, bool)], app: &str, (size, body): (u64, bool)) -> Result<(), Refused> {
+    let cap = if body {
+        MAX_BODIES_PER_APP
+    } else {
+        MAX_UPLOADS_PER_APP
+    };
+    if open
+        .iter()
+        .filter(|(a, _, b)| *a == app && *b == body)
+        .count()
+        >= cap
+    {
         return Err(Refused::App);
     }
     if open.len() >= MAX_UPLOADS_PER_NODE {
         return Err(Refused::Node);
     }
-    let declared: u64 = open.iter().map(|(_, s)| s).sum();
+    let declared: u64 = open.iter().map(|(_, s, _)| s).sum();
     if declared.saturating_add(size) > MAX_UPLOAD_BYTES_IN_FLIGHT {
         return Err(Refused::InFlight);
     }
@@ -251,6 +352,33 @@ fn unknown() -> ApiError {
 /// A refusal that names the next part the session expects (`details.next`).
 pub(crate) fn refusal(status: u16, code: &str, message: &str, next: usize) -> ApiError {
     ApiError::new(status, code, message).with_details(json!({ "next": next }))
+}
+
+/// A call's body held on the app's leader; dropping it, on any exit, ends the session.
+pub struct BodyHold {
+    node: Arc<Node>,
+    app: AppRecord,
+    account: String,
+    upload: String,
+}
+
+impl Drop for BodyHold {
+    fn drop(&mut self) {
+        let (node, app, account) = (
+            Arc::clone(&self.node),
+            self.app.clone(),
+            self.account.clone(),
+        );
+        let upload = std::mem::take(&mut self.upload);
+        // Outside a runtime the session lapses on its own.
+        if let Ok(rt) = tokio::runtime::Handle::try_current() {
+            drop(rt.spawn(async move {
+                let _ended = node
+                    .upload_op(&app, &account, UploadOp::Abort { upload })
+                    .await;
+            }));
+        }
+    }
 }
 
 impl Session {
@@ -314,7 +442,7 @@ impl Node {
         op: UploadOp,
     ) -> Result<Value, ApiError> {
         op.checked()?;
-        let deadline = Instant::now() + PART_FORWARD_TIMEOUT;
+        let deadline = Instant::now() + self.upload_op_wait();
         let mut last = ApiError::unavailable("no replica of the app answered");
         let mut leader: Option<String> = None;
         while Instant::now() < deadline {
@@ -390,6 +518,54 @@ impl Node {
             }
         }
         Err(ApiError::unavailable("the app's leader kept changing"))
+    }
+
+    /// A call's byte body on a majority of the app's voters, unlogged and uncharged: its mark. It
+    /// stays counted and kept until the hold drops, then goes unless an entry records it.
+    pub async fn store_body(
+        &self,
+        app: &AppRecord,
+        bytes: Bytes,
+        account: &str,
+        content_type: Option<String>,
+    ) -> Result<(FileMark, BodyHold), ApiError> {
+        if bytes.len() > PART_BYTES {
+            return Err(crate::node::part_too_large());
+        }
+        let this = self.this.lock().ok().and_then(|w| w.upgrade());
+        let begin = UploadOp::BeginBody {
+            size: bytes.len() as u64,
+            content_type,
+        };
+        let begun = self.upload_op(app, account, begin).await?;
+        let upload = begun["uploadId"].as_str().unwrap_or_default().to_owned();
+        let hold = BodyHold {
+            node: this.ok_or_else(|| ApiError::unavailable("the node is stopping"))?,
+            app: app.clone(),
+            account: account.to_owned(),
+            upload: upload.clone(),
+        };
+        let part = UploadOp::Part {
+            upload: upload.clone(),
+            k: 0,
+            bytes,
+        };
+        let sealed = async {
+            let _next = self.upload_op(app, account, part).await?;
+            self.upload_op(app, account, UploadOp::Complete { upload })
+                .await
+        }
+        .await
+        .map_err(|e| {
+            if e.code == FILES_UNAVAILABLE {
+                bytes_unavailable()
+            } else {
+                e
+            }
+        })?;
+        let mark =
+            serde_json::from_value(sealed).map_err(|e| ApiError::internal(&e.to_string()))?;
+        Ok((mark, hold))
     }
 
     /// Sends the only part and completes, retrying a `complete` that answered `503` until `deadline`.
@@ -502,7 +678,18 @@ impl Node {
                     } else {
                         (0, 0)
                     };
-                    self.begin_upload(app, account, (*size, content_type.clone()), now, held)
+                    self.begin_upload(
+                        app,
+                        account,
+                        (*size, content_type.clone()),
+                        now,
+                        held,
+                        false,
+                    )
+                }
+                UploadOp::BeginBody { size, content_type } => {
+                    let sized = (*size, content_type.clone());
+                    self.begin_upload(app, account, sized, now, (0, 0), true)
                 }
                 UploadOp::Complete { upload } => {
                     self.complete_upload(g, app, account, upload, now).await
@@ -563,6 +750,7 @@ impl Node {
         (size, content_type): (u64, Option<String>),
         now: u64,
         held: (usize, u64),
+        body: bool,
     ) -> Result<Value, ApiError> {
         if size > MAX_FILE_BYTES {
             return Err(crate::node::file_too_large());
@@ -574,8 +762,10 @@ impl Node {
             .0
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let others: Vec<(&str, u64)> = open.values().map(|s| (s.app_id.as_str(), s.size)).collect();
-        admit(&others, &app.app_id, size).map_err(|why| {
+        let others: Vec<(&str, u64, bool)> = (open.values())
+            .map(|s| (s.app_id.as_str(), s.size, s.body))
+            .collect();
+        admit(&others, &app.app_id, (size, body)).map_err(|why| {
             let what = match why {
                 Refused::App => "this app holds as many uploads as it may",
                 Refused::Node => "this node holds as many uploads as it may",
@@ -589,6 +779,25 @@ impl Node {
                 .filter(|s| s.app_id == app.app_id && s.account == account);
             let (files, bytes) = mine.fold(held, |(n, b), s| (n + 1, b.saturating_add(s.size)));
             key_room(files, bytes, size)?;
+        }
+        if body {
+            let mine = || {
+                open.values().filter(|s| {
+                    s.body && s.app_id == app.app_id && owner_of(&s.account) == owner_of(account)
+                })
+            };
+            let (bodies, bytes) = mine().fold((0, 0), |(n, b), s| (n + 1, b + s.size));
+            body_room(bodies, bytes, size)?;
+            let key = (app.app_id.clone(), owner_of(account).to_owned());
+            let in_flight = mine().map(|s| unused_cost(s.size)).sum();
+            let (unused, app_unused) = self.unused_now(&key, now);
+            unused_room(self.unused_cap(), unused, in_flight, unused_cost(size))?;
+            let app_cap = self.unused_cap().saturating_mul(APP_UNUSED_BODY_CAPS);
+            let app_in_flight = (open.values())
+                .filter(|s| s.body && s.app_id == app.app_id)
+                .map(|s| unused_cost(s.size))
+                .sum();
+            unused_room(app_cap, app_unused, app_in_flight, unused_cost(size))?;
         }
         let declared: u64 = (open.values())
             .filter(|s| s.payer == payer)
@@ -611,6 +820,7 @@ impl Node {
             began_ms: now,
             last_ms: AtomicU64::new(now),
             pushed: Mutex::default(),
+            body,
             progress: tokio::sync::Notify::new(),
             ended: AtomicBool::new(false),
             state: tokio::sync::Mutex::new(State {
@@ -674,6 +884,17 @@ impl Node {
     }
 
     #[cfg(feature = "testing")]
+    fn unused_cap(&self) -> u64 {
+        self.probes.unused_body_cap.load(Ordering::Relaxed)
+    }
+
+    #[cfg(not(feature = "testing"))]
+    #[allow(clippy::unused_self)]
+    fn unused_cap(&self) -> u64 {
+        MAX_UNUSED_BODY_BYTES
+    }
+
+    #[cfg(feature = "testing")]
     fn upload_window(&self) -> usize {
         self.probes.upload_window.load(Ordering::Relaxed)
     }
@@ -682,6 +903,17 @@ impl Node {
     #[allow(clippy::unused_self)]
     fn upload_window(&self) -> usize {
         UPLOAD_WINDOW
+    }
+
+    #[cfg(feature = "testing")]
+    fn upload_op_wait(&self) -> Duration {
+        *(self.probes.upload_op_wait.lock()).unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    #[cfg(not(feature = "testing"))]
+    #[allow(clippy::unused_self)]
+    fn upload_op_wait(&self) -> Duration {
+        PART_FORWARD_TIMEOUT
     }
 
     #[cfg(feature = "testing")]
@@ -732,7 +964,8 @@ impl Node {
         bytes: &Bytes,
         hash: [u8; 32],
     ) -> Result<(), ApiError> {
-        let held = u32::try_from(PART_BYTES + SEGMENT_BYTES).map_err(|_| files_unavailable())?;
+        // Held only while the part is in memory: once stored it is on disk, however long the call.
+        let held = u32::try_from(bytes.len() + SEGMENT_BYTES).map_err(|_| files_unavailable())?;
         let _budget = Arc::clone(&self.pending_file_bytes)
             .try_acquire_many_owned(held)
             .map_err(|_| files_unavailable())?;
@@ -816,6 +1049,9 @@ impl Node {
         session
             .wait_until(self.complete_wait(), |pushed| pushed.iter().all(|p| *p))
             .await?;
+        if session.body {
+            return Ok(json!(mark_of(&st)?));
+        }
         self.finish_upload(g, &session, st, &key).await
     }
 
@@ -896,7 +1132,9 @@ impl Node {
             for task in std::mem::take(&mut st.tasks) {
                 let _stopped = task.await;
             }
-            if st.charged {
+            if session.body {
+                node.note_unused_body(&session, &st);
+            } else if st.charged {
                 node.undo_unmarked(&session, &st).await;
             } else {
                 let segments = st.segments.iter().map(hex::encode).collect();
@@ -909,6 +1147,41 @@ impl Node {
         }));
     }
 
+    /// Counts a body against its account's budget until the app holds its file, even one a call
+    /// still running records after the hold ended; the segments are left to the sweep.
+    fn note_unused_body(&self, session: &Session, st: &State) {
+        let Some(id) = mark_of(st).ok().and_then(|m| parse_hex32(&m.id)) else {
+            return;
+        };
+        if st.segments.is_empty() {
+            return;
+        }
+        let key = (
+            session.app_id.clone(),
+            owner_of(&session.account).to_owned(),
+        );
+        let now = self.app_clock().now_ms();
+        let mut unused = (self.uploads.1.lock()).unwrap_or_else(std::sync::PoisonError::into_inner);
+        let cost = unused_cost(session.size);
+        unused.entry(key).or_default().push((now, cost, id));
+    }
+
+    /// What the bodies no file kept add up to at `now`: `key`'s, and its whole app's.
+    fn unused_now(&self, key: &(String, String), now: u64) -> (u64, u64) {
+        let g = self.hosted(&key.0);
+        let held = |id: &[u8; 32]| {
+            g.as_ref()
+                .is_some_and(|g| g.read_local(|m, _| m.holds_blob(id)))
+        };
+        let mut unused = (self.uploads.1.lock()).unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mine = unused_bytes(&mut unused, key, now, held);
+        let keys: Vec<_> = (unused.keys().filter(|k| k.0 == key.0)).cloned().collect();
+        let app = (keys.iter())
+            .map(|k| unused_bytes(&mut unused, k, now, held))
+            .sum();
+        (mine, app)
+    }
+
     /// Undoes the charge and the segments of a charged session whose mark did not commit; when
     /// that cannot be told, both stay.
     async fn undo_unmarked(&self, session: &Session, st: &State) {
@@ -918,6 +1191,21 @@ impl Node {
         if let Some((false, _)) = self.marked_after_barrier(&g, &mark.id).await {
             self.undo_upload(&session.app_id, &mark).await;
         }
+    }
+
+    /// What `account`'s bodies no file kept add up to on `app_id` now (feature `testing`).
+    #[cfg(feature = "testing")]
+    pub fn unused_body_bytes(&self, app_id: &str, account: &str) -> u64 {
+        let key = (app_id.to_owned(), owner_of(account).to_owned());
+        self.unused_now(&key, self.app_clock().now_ms()).0
+    }
+
+    /// How many sessions this node holds (feature `testing`).
+    #[cfg(feature = "testing")]
+    pub fn open_uploads(&self) -> usize {
+        (self.uploads.0.lock())
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .len()
     }
 
     /// Ends the sessions of `app_id`: this node no longer leads it.
@@ -974,6 +1262,25 @@ fn mark_of(st: &State) -> Result<FileMark, ApiError> {
     })
 }
 
+/// The bytes `key` has in `unused` within the window ending `now` whose file no `held` app
+/// has; the others are dropped.
+fn unused_bytes(
+    unused: &mut Unused,
+    key: &(String, String),
+    now: u64,
+    held: impl Fn(&[u8; 32]) -> bool,
+) -> u64 {
+    let Some(spent) = unused.get_mut(key) else {
+        return 0;
+    };
+    spent.retain(|(at, _, id)| now.saturating_sub(*at) < UNUSED_BODY_WINDOW_MS && !held(id));
+    let total = spent.iter().map(|(_, bytes, _)| bytes).sum();
+    if spent.is_empty() {
+        let _gone = unused.remove(key);
+    }
+    total
+}
+
 /// The answer `key` committed, to the account that uploaded it; else the upload is unknown.
 async fn replayed(g: &Group<AppMachine>, key: &str, account: &str) -> Result<Value, ApiError> {
     let found = g
@@ -1018,24 +1325,40 @@ mod tests {
 
     #[test]
     fn an_app_holds_four_sessions_and_a_node_thirty_two() {
-        let four: Vec<(&str, u64)> = vec![("a", 1); 4];
-        assert_eq!(admit(&four[..3], "a", 1), Ok(()));
-        assert_eq!(admit(&four, "a", 1), Err(Refused::App));
-        assert_eq!(admit(&four, "b", 1), Ok(()));
-        let many: Vec<(&str, u64)> = (0..MAX_UPLOADS_PER_NODE)
-            .map(|i| (if i % 2 == 0 { "a" } else { "b" }, 1))
+        let four: Vec<(&str, u64, bool)> = vec![("a", 1, false); 4];
+        assert_eq!(admit(&four[..3], "a", (1, false)), Ok(()));
+        assert_eq!(admit(&four, "a", (1, false)), Err(Refused::App));
+        assert_eq!(admit(&four, "b", (1, false)), Ok(()));
+        let many: Vec<(&str, u64, bool)> = (0..MAX_UPLOADS_PER_NODE)
+            .map(|i| (if i % 2 == 0 { "a" } else { "b" }, 1, false))
             .collect();
-        let few: Vec<(&str, u64)> = vec![("c", 1); 3];
-        assert_eq!(admit(&few, "d", 1), Ok(()));
-        assert_eq!(admit(&many[..31], "e", 1), Ok(()));
-        assert_eq!(admit(&many, "e", 1), Err(Refused::Node));
+        let few: Vec<(&str, u64, bool)> = vec![("c", 1, false); 3];
+        assert_eq!(admit(&few, "d", (1, false)), Ok(()));
+        assert_eq!(admit(&many[..31], "e", (1, false)), Ok(()));
+        assert_eq!(admit(&many, "e", (1, false)), Err(Refused::Node));
+    }
+
+    #[test]
+    fn bodies_have_a_pool_of_their_own_beside_upload_sessions() {
+        let uploads: Vec<(&str, u64, bool)> = vec![("a", 1, false); MAX_UPLOADS_PER_APP];
+        assert_eq!(admit(&uploads, "a", (1, true)), Ok(()));
+        let bodies: Vec<(&str, u64, bool)> = vec![("a", 1, true); MAX_BODIES_PER_APP];
+        assert_eq!(admit(&bodies, "a", (1, false)), Ok(()));
+        assert_eq!(admit(&bodies, "a", (1, true)), Err(Refused::App));
+    }
+
+    #[test]
+    fn the_keys_of_one_account_have_one_owner() {
+        assert_eq!(owner_of("acct#k1"), owner_of("acct#k2"));
+        assert_eq!(owner_of("acct"), "acct");
+        assert_ne!(owner_of("acct#k1"), owner_of("other#k1"));
     }
 
     #[test]
     fn a_leader_declares_at_most_sixteen_gib_in_flight() {
-        let open = [("a", 8 << 30), ("b", 8 << 30)];
-        assert_eq!(admit(&open[..1], "c", 8 << 30), Ok(()));
-        assert_eq!(admit(&open, "c", 1), Err(Refused::InFlight));
+        let open = [("a", 8 << 30, false), ("b", 8 << 30, false)];
+        assert_eq!(admit(&open[..1], "c", (8 << 30, false)), Ok(()));
+        assert_eq!(admit(&open, "c", (1, false)), Err(Refused::InFlight));
     }
 
     #[test]

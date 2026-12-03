@@ -387,7 +387,7 @@ public protocol APIProtocol: Sendable {
     func appMetadata(_ input: Operations.AppMetadata.Input) async throws -> Operations.AppMetadata.Output
     /// Call a method by its path
     ///
-    /// The body of `/intents` or `/views` without `method`, which the path names, as the app's OpenAPI document lists it: a view the running bundle's ABI declares (without `confirm`) is answered as `/views`, anything else as `/intents`, with that route's gate, step-up and limits. Retry-safe as a view always, as a call with `idempotencyKey`. `args`, `result` and each event's `data` are the app's own JSON, free-form here: the app's ABI (`GET /apps/{app}/abi`, or its OpenAPI document) types them.
+    /// The body of `/intents` or `/views` without `method`, which the path names, as the app's OpenAPI document lists it: a view the running bundle's ABI declares (without `confirm`) is answered as `/views`, anything else as `/intents`, with that route's gate, step-up and limits. Retry-safe as a view always, as a call with `idempotencyKey`. `args`, `result` and each event's `data` are the app's own JSON, free-form here: the app's ABI (`GET /apps/{app}/abi`, or its OpenAPI document) types them. A body of any media type but JSON is the call's byte body, up to 16 MiB: a method marked `acceptsBody` in the ABI takes it (any other is `400 NO_BODY_EXPECTED`, a view included), the node stores it as a file of the app, charged to the app's payer, on a majority of its replicas before the method runs, and `bytes.body` answers the file's id in that run. The args go in the `X-Calimero-Args` header (base64url JSON, at most 8 KiB; `400 BAD_ARGS_HEADER`) and the idempotency key in `Idempotency-Key`. A body no majority took is `503 BYTES_UNAVAILABLE` with `Retry-After`: nothing is logged and the key is not spent. A key already spent answers only the body it was spent on: another body, or none, is `409 KEY_BODY_MISMATCH`. A body the method does not store is collected as an unreferenced file is, and each such body counts as at least 16 MiB: an account whose bodies no call kept came to 256 MiB in the last day, per app, is refused another, as is any account once the app's came to 4 GiB: `429 TOO_MANY_UNUSED_BODIES`.
     ///
     /// **Who:** whoever the app's grants admit (`anyone`: any signed-in account). **Step-up:** when the method is a `confirm` method of the app's ABI, answers `412 CONFIRM_REQUIRED` first; send the same request again with `confirm`, a passkey assertion over `details.challenge`.
     ///
@@ -459,7 +459,7 @@ public protocol APIProtocol: Sendable {
     func pipelinesList(_ input: Operations.PipelinesList.Input) async throws -> Operations.PipelinesList.Output
     /// One pipeline run
     ///
-    /// Its record: `state`, `version`, `hash`, `computeBundle`, `inputs`, `params`, per-step `status`, `runs`, `outputs`, `result`, `reason` and `cost` (`cost` and `costSoFar` for a run with a cap). Sizes, hashes and results only for callers who may list the app's files.
+    /// Its record: `state`, `version`, `hash`, `computeBundle`, `inputs`, `params`, per-step `status`, `runs`, `outputs`, `result`, `reason` and `cost` (`usage` and `usageSoFar` for a run with a budget; `cost` and `costSoFar` for a run with a cost cap that started before usage budgets). Sizes, hashes and results only for callers who may list the app's files.
     ///
     /// **Who:** whoever the app's grants admit (`anyone`: any signed-in account).
     ///
@@ -504,7 +504,7 @@ public protocol APIProtocol: Sendable {
     func pipelineReceiptReceipt(_ input: Operations.PipelineReceiptReceipt.Input) async throws -> Operations.PipelineReceiptReceipt.Output
     /// Retry a pipeline run
     ///
-    /// The owner and the organization's members. A new run of an ended run's pipeline at the same release, hash and compute component, with the same inputs and params, the `limits` applied and `retryOf` set. `maxCost` and `idempotencyKey` as on a start.
+    /// The owner and the organization's members. A new run of an ended run's pipeline at the same release, hash and compute component, with the same inputs and params, the `limits` applied and `retryOf` set. `maxUsage` and `idempotencyKey` as on a start.
     ///
     /// **Who:** signed in (a session or an API key).
     ///
@@ -540,7 +540,7 @@ public protocol APIProtocol: Sendable {
     func pipelinesEstimateRun(_ input: Operations.PipelinesEstimateRun.Input) async throws -> Operations.PipelinesEstimateRun.Output
     /// Start a pipeline run
     ///
-    /// The owner and the organization's members. Starts a run of a pipeline the app's release registers. `maxCost` (micro-units, a decimal string) caps the run, and `worstCase` answers it; an API key must give it (`400 MAX_COST_REQUIRED`). With an `idempotencyKey` a repeat by the same caller answers the run it started while the app keeps it, and the same key with another body is `409 IDEMPOTENCY_KEY_REUSED`; a key is 1 to 256 bytes (`400 BAD_IDEMPOTENCY_KEY`).
+    /// The owner and the organization's members. Starts a run of a pipeline the app's release registers. `maxUsage` (`{ fuel, wallMs }`, each a decimal string above zero) is a budget for all the run's jobs together: each job is granted what is left of it, and `worstCase` answers what the pipeline could use at its caps. An API key or an app must give it (`400 MAX_USAGE_REQUIRED`), and it waits for the cluster version that carries it (`409 FEATURE_NOT_ACTIVE`). With an `idempotencyKey` a repeat by the same caller answers the run it started while the app keeps it, and the same key with another body is `409 IDEMPOTENCY_KEY_REUSED`; a key is 1 to 256 bytes (`400 BAD_IDEMPOTENCY_KEY`).
     ///
     /// **Who:** signed in (a session or an API key).
     ///
@@ -2619,7 +2619,7 @@ extension APIProtocol {
     }
     /// Call a method by its path
     ///
-    /// The body of `/intents` or `/views` without `method`, which the path names, as the app's OpenAPI document lists it: a view the running bundle's ABI declares (without `confirm`) is answered as `/views`, anything else as `/intents`, with that route's gate, step-up and limits. Retry-safe as a view always, as a call with `idempotencyKey`. `args`, `result` and each event's `data` are the app's own JSON, free-form here: the app's ABI (`GET /apps/{app}/abi`, or its OpenAPI document) types them.
+    /// The body of `/intents` or `/views` without `method`, which the path names, as the app's OpenAPI document lists it: a view the running bundle's ABI declares (without `confirm`) is answered as `/views`, anything else as `/intents`, with that route's gate, step-up and limits. Retry-safe as a view always, as a call with `idempotencyKey`. `args`, `result` and each event's `data` are the app's own JSON, free-form here: the app's ABI (`GET /apps/{app}/abi`, or its OpenAPI document) types them. A body of any media type but JSON is the call's byte body, up to 16 MiB: a method marked `acceptsBody` in the ABI takes it (any other is `400 NO_BODY_EXPECTED`, a view included), the node stores it as a file of the app, charged to the app's payer, on a majority of its replicas before the method runs, and `bytes.body` answers the file's id in that run. The args go in the `X-Calimero-Args` header (base64url JSON, at most 8 KiB; `400 BAD_ARGS_HEADER`) and the idempotency key in `Idempotency-Key`. A body no majority took is `503 BYTES_UNAVAILABLE` with `Retry-After`: nothing is logged and the key is not spent. A key already spent answers only the body it was spent on: another body, or none, is `409 KEY_BODY_MISMATCH`. A body the method does not store is collected as an unreferenced file is, and each such body counts as at least 16 MiB: an account whose bodies no call kept came to 256 MiB in the last day, per app, is refused another, as is any account once the app's came to 4 GiB: `429 TOO_MANY_UNUSED_BODIES`.
     ///
     /// **Who:** whoever the app's grants admit (`anyone`: any signed-in account). **Step-up:** when the method is a `confirm` method of the app's ABI, answers `412 CONFIRM_REQUIRED` first; send the same request again with `confirm`, a passkey assertion over `details.challenge`.
     ///
@@ -2765,7 +2765,7 @@ extension APIProtocol {
     }
     /// One pipeline run
     ///
-    /// Its record: `state`, `version`, `hash`, `computeBundle`, `inputs`, `params`, per-step `status`, `runs`, `outputs`, `result`, `reason` and `cost` (`cost` and `costSoFar` for a run with a cap). Sizes, hashes and results only for callers who may list the app's files.
+    /// Its record: `state`, `version`, `hash`, `computeBundle`, `inputs`, `params`, per-step `status`, `runs`, `outputs`, `result`, `reason` and `cost` (`usage` and `usageSoFar` for a run with a budget; `cost` and `costSoFar` for a run with a cost cap that started before usage budgets). Sizes, hashes and results only for callers who may list the app's files.
     ///
     /// **Who:** whoever the app's grants admit (`anyone`: any signed-in account).
     ///
@@ -2852,7 +2852,7 @@ extension APIProtocol {
     }
     /// Retry a pipeline run
     ///
-    /// The owner and the organization's members. A new run of an ended run's pipeline at the same release, hash and compute component, with the same inputs and params, the `limits` applied and `retryOf` set. `maxCost` and `idempotencyKey` as on a start.
+    /// The owner and the organization's members. A new run of an ended run's pipeline at the same release, hash and compute component, with the same inputs and params, the `limits` applied and `retryOf` set. `maxUsage` and `idempotencyKey` as on a start.
     ///
     /// **Who:** signed in (a session or an API key).
     ///
@@ -2926,7 +2926,7 @@ extension APIProtocol {
     }
     /// Start a pipeline run
     ///
-    /// The owner and the organization's members. Starts a run of a pipeline the app's release registers. `maxCost` (micro-units, a decimal string) caps the run, and `worstCase` answers it; an API key must give it (`400 MAX_COST_REQUIRED`). With an `idempotencyKey` a repeat by the same caller answers the run it started while the app keeps it, and the same key with another body is `409 IDEMPOTENCY_KEY_REUSED`; a key is 1 to 256 bytes (`400 BAD_IDEMPOTENCY_KEY`).
+    /// The owner and the organization's members. Starts a run of a pipeline the app's release registers. `maxUsage` (`{ fuel, wallMs }`, each a decimal string above zero) is a budget for all the run's jobs together: each job is granted what is left of it, and `worstCase` answers what the pipeline could use at its caps. An API key or an app must give it (`400 MAX_USAGE_REQUIRED`), and it waits for the cluster version that carries it (`409 FEATURE_NOT_ACTIVE`). With an `idempotencyKey` a repeat by the same caller answers the run it started while the app keeps it, and the same key with another body is `409 IDEMPOTENCY_KEY_REUSED`; a key is 1 to 256 bytes (`400 BAD_IDEMPOTENCY_KEY`).
     ///
     /// **Who:** signed in (a session or an API key).
     ///
@@ -8418,7 +8418,57 @@ public enum Components {
                 }
             }
         }
-        /// The cost cap of a pipeline run and the price table it was admitted under; the figures that can pass 2^53 are decimal strings.
+        /// An amount of fuel and wall time, both decimal strings; `wallMs` is the total of the jobs' own wall time, not the clock's.
+        ///
+        /// - Remark: Generated from `#/components/schemas/PipelineUsage`.
+        public struct PipelineUsage: Codable, Hashable, Sendable {
+            /// - Remark: Generated from `#/components/schemas/PipelineUsage/fuel`.
+            public var fuel: Swift.String
+            /// - Remark: Generated from `#/components/schemas/PipelineUsage/wallMs`.
+            public var wallMs: Swift.String
+            /// Creates a new `PipelineUsage`.
+            ///
+            /// - Parameters:
+            ///   - fuel:
+            ///   - wallMs:
+            public init(
+                fuel: Swift.String,
+                wallMs: Swift.String
+            ) {
+                self.fuel = fuel
+                self.wallMs = wallMs
+            }
+            public enum CodingKeys: String, CodingKey {
+                case fuel
+                case wallMs
+            }
+        }
+        /// The usage budget of a pipeline run: the most all its jobs may use together, and what the pipeline could use at its caps.
+        ///
+        /// - Remark: Generated from `#/components/schemas/PipelineRunBudget`.
+        public struct PipelineRunBudget: Codable, Hashable, Sendable {
+            /// - Remark: Generated from `#/components/schemas/PipelineRunBudget/maxUsage`.
+            public var maxUsage: Components.Schemas.PipelineUsage
+            /// - Remark: Generated from `#/components/schemas/PipelineRunBudget/worstCase`.
+            public var worstCase: Components.Schemas.PipelineUsage
+            /// Creates a new `PipelineRunBudget`.
+            ///
+            /// - Parameters:
+            ///   - maxUsage:
+            ///   - worstCase:
+            public init(
+                maxUsage: Components.Schemas.PipelineUsage,
+                worstCase: Components.Schemas.PipelineUsage
+            ) {
+                self.maxUsage = maxUsage
+                self.worstCase = worstCase
+            }
+            public enum CodingKeys: String, CodingKey {
+                case maxUsage
+                case worstCase
+            }
+        }
+        /// The cost cap of a pipeline run that started before usage budgets, and the price table it was admitted under; the figures that can pass 2^53 are decimal strings.
         ///
         /// - Remark: Generated from `#/components/schemas/PipelineRunCost`.
         public struct PipelineRunCost: Codable, Hashable, Sendable {
@@ -8543,7 +8593,7 @@ public enum Components {
                 case sha256
             }
         }
-        /// One step of a pipeline run. `runs`, `outputs`, `result` and `results` come only with one run (`GET /apps/{app}/pipeline-runs/{run}`), not in the list; `result` and `results` are `null` to those who may not handle the app's files. `cost` is a decimal string, under a cost cap.
+        /// One step of a pipeline run. `runs`, `outputs`, `result` and `results` come only with one run (`GET /apps/{app}/pipeline-runs/{run}`), not in the list; `result` and `results` are `null` to those who may not handle the app's files. `cost` is a decimal string, under a cost cap of a run that started before usage budgets.
         ///
         /// - Remark: Generated from `#/components/schemas/PipelineRunStep`.
         public struct PipelineRunStep: Codable, Hashable, Sendable {
@@ -8725,7 +8775,7 @@ public enum Components {
                 case results
             }
         }
-        /// A pipeline run as the app's leader shows it: its stored record (`PipelineRun`), keyed by `id`, reshaped for the reader (results and file hashes only to those who handle the app's files). A param named in `secretParams` is declared `secret`: `params` shows it as `{ hmacSha256 }`, never its value. `costSoFar` is a decimal string, under a cost cap.
+        /// A pipeline run as the app's leader shows it: its stored record (`PipelineRun`), keyed by `id`, reshaped for the reader (results and file hashes only to those who handle the app's files). A param named in `secretParams` is declared `secret`: `params` shows it as `{ hmacSha256 }`, never its value. `costSoFar` is a decimal string, under a cost cap of a run that started before usage budgets. `usage` and `usageSoFar` are under a usage budget.
         ///
         /// - Remark: Generated from `#/components/schemas/PipelineRunView`.
         public struct PipelineRunView: Codable, Hashable, Sendable {
@@ -8871,6 +8921,10 @@ public enum Components {
             ///
             /// - Remark: Generated from `#/components/schemas/PipelineRunView/costSoFar`.
             public var costSoFar: Swift.String?
+            /// - Remark: Generated from `#/components/schemas/PipelineRunView/usage`.
+            public var usage: Components.Schemas.PipelineRunBudget?
+            /// - Remark: Generated from `#/components/schemas/PipelineRunView/usageSoFar`.
+            public var usageSoFar: Components.Schemas.PipelineUsage?
             /// - Remark: Generated from `#/components/schemas/PipelineRunView/retryOf`.
             public var retryOf: Swift.String?
             /// - Remark: Generated from `#/components/schemas/PipelineRunView/limits`.
@@ -8948,6 +9002,8 @@ public enum Components {
             ///   - endTsMs:
             ///   - cost:
             ///   - costSoFar: an unsigned 64-bit integer as a decimal string, exact past 2^53
+            ///   - usage:
+            ///   - usageSoFar:
             ///   - retryOf:
             ///   - limits:
             ///   - secretParams:
@@ -8973,6 +9029,8 @@ public enum Components {
                 endTsMs: Swift.Int64? = nil,
                 cost: Components.Schemas.PipelineRunCost? = nil,
                 costSoFar: Swift.String? = nil,
+                usage: Components.Schemas.PipelineRunBudget? = nil,
+                usageSoFar: Components.Schemas.PipelineUsage? = nil,
                 retryOf: Swift.String? = nil,
                 limits: Components.Schemas.PipelineRunView.LimitsPayload? = nil,
                 secretParams: [Swift.String]? = nil
@@ -8998,6 +9056,8 @@ public enum Components {
                 self.endTsMs = endTsMs
                 self.cost = cost
                 self.costSoFar = costSoFar
+                self.usage = usage
+                self.usageSoFar = usageSoFar
                 self.retryOf = retryOf
                 self.limits = limits
                 self.secretParams = secretParams
@@ -9024,19 +9084,21 @@ public enum Components {
                 case endTsMs
                 case cost
                 case costSoFar
+                case usage
+                case usageSoFar
                 case retryOf
                 case limits
                 case secretParams
             }
         }
-        /// What a pipeline run's start (and retry) answers: its id, its worst-case cost under a cap, and the run it retries.
+        /// What a pipeline run's start (and retry) answers: its id, its worst-case usage under a budget, and the run it retries.
         ///
         /// - Remark: Generated from `#/components/schemas/PipelineStarted`.
         public struct PipelineStarted: Codable, Hashable, Sendable {
             /// - Remark: Generated from `#/components/schemas/PipelineStarted/run`.
             public var run: Swift.String
             /// - Remark: Generated from `#/components/schemas/PipelineStarted/worstCase`.
-            public var worstCase: Swift.String?
+            public var worstCase: Components.Schemas.PipelineUsage?
             /// - Remark: Generated from `#/components/schemas/PipelineStarted/retryOf`.
             public var retryOf: Swift.String?
             /// Creates a new `PipelineStarted`.
@@ -9047,7 +9109,7 @@ public enum Components {
             ///   - retryOf:
             public init(
                 run: Swift.String,
-                worstCase: Swift.String? = nil,
+                worstCase: Components.Schemas.PipelineUsage? = nil,
                 retryOf: Swift.String? = nil
             ) {
                 self.run = run
@@ -28093,7 +28155,7 @@ public enum Operations {
     }
     /// Call a method by its path
     ///
-    /// The body of `/intents` or `/views` without `method`, which the path names, as the app's OpenAPI document lists it: a view the running bundle's ABI declares (without `confirm`) is answered as `/views`, anything else as `/intents`, with that route's gate, step-up and limits. Retry-safe as a view always, as a call with `idempotencyKey`. `args`, `result` and each event's `data` are the app's own JSON, free-form here: the app's ABI (`GET /apps/{app}/abi`, or its OpenAPI document) types them.
+    /// The body of `/intents` or `/views` without `method`, which the path names, as the app's OpenAPI document lists it: a view the running bundle's ABI declares (without `confirm`) is answered as `/views`, anything else as `/intents`, with that route's gate, step-up and limits. Retry-safe as a view always, as a call with `idempotencyKey`. `args`, `result` and each event's `data` are the app's own JSON, free-form here: the app's ABI (`GET /apps/{app}/abi`, or its OpenAPI document) types them. A body of any media type but JSON is the call's byte body, up to 16 MiB: a method marked `acceptsBody` in the ABI takes it (any other is `400 NO_BODY_EXPECTED`, a view included), the node stores it as a file of the app, charged to the app's payer, on a majority of its replicas before the method runs, and `bytes.body` answers the file's id in that run. The args go in the `X-Calimero-Args` header (base64url JSON, at most 8 KiB; `400 BAD_ARGS_HEADER`) and the idempotency key in `Idempotency-Key`. A body no majority took is `503 BYTES_UNAVAILABLE` with `Retry-After`: nothing is logged and the key is not spent. A key already spent answers only the body it was spent on: another body, or none, is `409 KEY_BODY_MISMATCH`. A body the method does not store is collected as an unreferenced file is, and each such body counts as at least 16 MiB: an account whose bodies no call kept came to 256 MiB in the last day, per app, is refused another, as is any account once the app's came to 4 GiB: `429 TOO_MANY_UNUSED_BODIES`.
     ///
     /// **Who:** whoever the app's grants admit (`anyone`: any signed-in account). **Step-up:** when the method is a `confirm` method of the app's ABI, answers `412 CONFIRM_REQUIRED` first; send the same request again with `confirm`, a passkey assertion over `details.challenge`.
     ///
@@ -29422,7 +29484,7 @@ public enum Operations {
     }
     /// One pipeline run
     ///
-    /// Its record: `state`, `version`, `hash`, `computeBundle`, `inputs`, `params`, per-step `status`, `runs`, `outputs`, `result`, `reason` and `cost` (`cost` and `costSoFar` for a run with a cap). Sizes, hashes and results only for callers who may list the app's files.
+    /// Its record: `state`, `version`, `hash`, `computeBundle`, `inputs`, `params`, per-step `status`, `runs`, `outputs`, `result`, `reason` and `cost` (`usage` and `usageSoFar` for a run with a budget; `cost` and `costSoFar` for a run with a cost cap that started before usage budgets). Sizes, hashes and results only for callers who may list the app's files.
     ///
     /// **Who:** whoever the app's grants admit (`anyone`: any signed-in account).
     ///
@@ -30133,7 +30195,7 @@ public enum Operations {
     }
     /// Retry a pipeline run
     ///
-    /// The owner and the organization's members. A new run of an ended run's pipeline at the same release, hash and compute component, with the same inputs and params, the `limits` applied and `retryOf` set. `maxCost` and `idempotencyKey` as on a start.
+    /// The owner and the organization's members. A new run of an ended run's pipeline at the same release, hash and compute component, with the same inputs and params, the `limits` applied and `retryOf` set. `maxUsage` and `idempotencyKey` as on a start.
     ///
     /// **Who:** signed in (a session or an API key).
     ///
@@ -30227,28 +30289,51 @@ public enum Operations {
                     }
                     /// - Remark: Generated from `#/paths/apps/{app}/pipeline-runs/{run}/retry/POST/requestBody/json/limits`.
                     public var limits: Operations.PipelinesRetry.Input.Body.JsonPayload.LimitsPayload?
-                    /// - Remark: Generated from `#/paths/apps/{app}/pipeline-runs/{run}/retry/POST/requestBody/json/maxCost`.
-                    public var maxCost: Swift.String?
+                    /// - Remark: Generated from `#/paths/apps/{app}/pipeline-runs/{run}/retry/POST/requestBody/json/maxUsage`.
+                    public struct MaxUsagePayload: Codable, Hashable, Sendable {
+                        /// - Remark: Generated from `#/paths/apps/{app}/pipeline-runs/{run}/retry/POST/requestBody/json/maxUsage/fuel`.
+                        public var fuel: Swift.String
+                        /// - Remark: Generated from `#/paths/apps/{app}/pipeline-runs/{run}/retry/POST/requestBody/json/maxUsage/wallMs`.
+                        public var wallMs: Swift.String
+                        /// Creates a new `MaxUsagePayload`.
+                        ///
+                        /// - Parameters:
+                        ///   - fuel:
+                        ///   - wallMs:
+                        public init(
+                            fuel: Swift.String,
+                            wallMs: Swift.String
+                        ) {
+                            self.fuel = fuel
+                            self.wallMs = wallMs
+                        }
+                        public enum CodingKeys: String, CodingKey {
+                            case fuel
+                            case wallMs
+                        }
+                    }
+                    /// - Remark: Generated from `#/paths/apps/{app}/pipeline-runs/{run}/retry/POST/requestBody/json/maxUsage`.
+                    public var maxUsage: Operations.PipelinesRetry.Input.Body.JsonPayload.MaxUsagePayload?
                     /// - Remark: Generated from `#/paths/apps/{app}/pipeline-runs/{run}/retry/POST/requestBody/json/idempotencyKey`.
                     public var idempotencyKey: Swift.String?
                     /// Creates a new `JsonPayload`.
                     ///
                     /// - Parameters:
                     ///   - limits:
-                    ///   - maxCost:
+                    ///   - maxUsage:
                     ///   - idempotencyKey:
                     public init(
                         limits: Operations.PipelinesRetry.Input.Body.JsonPayload.LimitsPayload? = nil,
-                        maxCost: Swift.String? = nil,
+                        maxUsage: Operations.PipelinesRetry.Input.Body.JsonPayload.MaxUsagePayload? = nil,
                         idempotencyKey: Swift.String? = nil
                     ) {
                         self.limits = limits
-                        self.maxCost = maxCost
+                        self.maxUsage = maxUsage
                         self.idempotencyKey = idempotencyKey
                     }
                     public enum CodingKeys: String, CodingKey {
                         case limits
-                        case maxCost
+                        case maxUsage
                         case idempotencyKey
                     }
                     public init(from decoder: any Decoder) throws {
@@ -30257,9 +30342,9 @@ public enum Operations {
                             Operations.PipelinesRetry.Input.Body.JsonPayload.LimitsPayload.self,
                             forKey: .limits
                         )
-                        self.maxCost = try container.decodeIfPresent(
-                            Swift.String.self,
-                            forKey: .maxCost
+                        self.maxUsage = try container.decodeIfPresent(
+                            Operations.PipelinesRetry.Input.Body.JsonPayload.MaxUsagePayload.self,
+                            forKey: .maxUsage
                         )
                         self.idempotencyKey = try container.decodeIfPresent(
                             Swift.String.self,
@@ -30267,7 +30352,7 @@ public enum Operations {
                         )
                         try decoder.ensureNoAdditionalProperties(knownKeys: [
                             "limits",
-                            "maxCost",
+                            "maxUsage",
                             "idempotencyKey"
                         ])
                     }
@@ -30924,7 +31009,7 @@ public enum Operations {
     }
     /// Start a pipeline run
     ///
-    /// The owner and the organization's members. Starts a run of a pipeline the app's release registers. `maxCost` (micro-units, a decimal string) caps the run, and `worstCase` answers it; an API key must give it (`400 MAX_COST_REQUIRED`). With an `idempotencyKey` a repeat by the same caller answers the run it started while the app keeps it, and the same key with another body is `409 IDEMPOTENCY_KEY_REUSED`; a key is 1 to 256 bytes (`400 BAD_IDEMPOTENCY_KEY`).
+    /// The owner and the organization's members. Starts a run of a pipeline the app's release registers. `maxUsage` (`{ fuel, wallMs }`, each a decimal string above zero) is a budget for all the run's jobs together: each job is granted what is left of it, and `worstCase` answers what the pipeline could use at its caps. An API key or an app must give it (`400 MAX_USAGE_REQUIRED`), and it waits for the cluster version that carries it (`409 FEATURE_NOT_ACTIVE`). With an `idempotencyKey` a repeat by the same caller answers the run it started while the app keeps it, and the same key with another body is `409 IDEMPOTENCY_KEY_REUSED`; a key is 1 to 256 bytes (`400 BAD_IDEMPOTENCY_KEY`).
     ///
     /// **Who:** signed in (a session or an API key).
     ///
@@ -31009,8 +31094,31 @@ public enum Operations {
                     }
                     /// - Remark: Generated from `#/paths/apps/{app}/pipelines/{name}/runs/POST/requestBody/json/params`.
                     public var params: Operations.PipelinesStart.Input.Body.JsonPayload.ParamsPayload?
-                    /// - Remark: Generated from `#/paths/apps/{app}/pipelines/{name}/runs/POST/requestBody/json/maxCost`.
-                    public var maxCost: Swift.String?
+                    /// - Remark: Generated from `#/paths/apps/{app}/pipelines/{name}/runs/POST/requestBody/json/maxUsage`.
+                    public struct MaxUsagePayload: Codable, Hashable, Sendable {
+                        /// - Remark: Generated from `#/paths/apps/{app}/pipelines/{name}/runs/POST/requestBody/json/maxUsage/fuel`.
+                        public var fuel: Swift.String
+                        /// - Remark: Generated from `#/paths/apps/{app}/pipelines/{name}/runs/POST/requestBody/json/maxUsage/wallMs`.
+                        public var wallMs: Swift.String
+                        /// Creates a new `MaxUsagePayload`.
+                        ///
+                        /// - Parameters:
+                        ///   - fuel:
+                        ///   - wallMs:
+                        public init(
+                            fuel: Swift.String,
+                            wallMs: Swift.String
+                        ) {
+                            self.fuel = fuel
+                            self.wallMs = wallMs
+                        }
+                        public enum CodingKeys: String, CodingKey {
+                            case fuel
+                            case wallMs
+                        }
+                    }
+                    /// - Remark: Generated from `#/paths/apps/{app}/pipelines/{name}/runs/POST/requestBody/json/maxUsage`.
+                    public var maxUsage: Operations.PipelinesStart.Input.Body.JsonPayload.MaxUsagePayload?
                     /// - Remark: Generated from `#/paths/apps/{app}/pipelines/{name}/runs/POST/requestBody/json/idempotencyKey`.
                     public var idempotencyKey: Swift.String?
                     /// Creates a new `JsonPayload`.
@@ -31018,23 +31126,23 @@ public enum Operations {
                     /// - Parameters:
                     ///   - inputs:
                     ///   - params:
-                    ///   - maxCost:
+                    ///   - maxUsage:
                     ///   - idempotencyKey:
                     public init(
                         inputs: Operations.PipelinesStart.Input.Body.JsonPayload.InputsPayload? = nil,
                         params: Operations.PipelinesStart.Input.Body.JsonPayload.ParamsPayload? = nil,
-                        maxCost: Swift.String? = nil,
+                        maxUsage: Operations.PipelinesStart.Input.Body.JsonPayload.MaxUsagePayload? = nil,
                         idempotencyKey: Swift.String? = nil
                     ) {
                         self.inputs = inputs
                         self.params = params
-                        self.maxCost = maxCost
+                        self.maxUsage = maxUsage
                         self.idempotencyKey = idempotencyKey
                     }
                     public enum CodingKeys: String, CodingKey {
                         case inputs
                         case params
-                        case maxCost
+                        case maxUsage
                         case idempotencyKey
                     }
                     public init(from decoder: any Decoder) throws {
@@ -31047,9 +31155,9 @@ public enum Operations {
                             Operations.PipelinesStart.Input.Body.JsonPayload.ParamsPayload.self,
                             forKey: .params
                         )
-                        self.maxCost = try container.decodeIfPresent(
-                            Swift.String.self,
-                            forKey: .maxCost
+                        self.maxUsage = try container.decodeIfPresent(
+                            Operations.PipelinesStart.Input.Body.JsonPayload.MaxUsagePayload.self,
+                            forKey: .maxUsage
                         )
                         self.idempotencyKey = try container.decodeIfPresent(
                             Swift.String.self,
@@ -31058,7 +31166,7 @@ public enum Operations {
                         try decoder.ensureNoAdditionalProperties(knownKeys: [
                             "inputs",
                             "params",
-                            "maxCost",
+                            "maxUsage",
                             "idempotencyKey"
                         ])
                     }

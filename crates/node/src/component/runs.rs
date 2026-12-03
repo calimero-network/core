@@ -609,6 +609,11 @@ impl AppMachine {
         if hash_bytes(&entry.job_key).is_err() || hash_bytes(&entry.assignment_digest).is_err() {
             return no_op(BAD_ATTEMPT_KEYS);
         }
+        if entry.attempt > 1 {
+            if let Err(why) = self.hold_retry(&record) {
+                return no_op(why);
+            }
+        }
         record.state = RunState::Running;
         record.attempts.push(Attempt {
             attempt: entry.attempt,
@@ -694,7 +699,7 @@ impl AppMachine {
             entry.base_index,
             entry.ts_ms,
             &entry.result,
-            &Caller::System,
+            (&Caller::System, None),
         )
     }
 

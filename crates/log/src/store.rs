@@ -45,8 +45,8 @@ use ring::aead::{Aad, LessSafeKey, Nonce, UnboundKey, AES_256_GCM, NONCE_LEN};
 use ring::hmac;
 use ring::rand::{SecureRandom, SystemRandom};
 use rocksdb::{
-    BoundColumnFamily, Cache, ColumnFamilyDescriptor, DBWithThreadMode, MultiThreaded, ReadOptions,
-    WriteBatch, WriteOptions,
+    BoundColumnFamily, Cache, ColumnFamilyDescriptor, DBCompressionType, DBWithThreadMode,
+    MultiThreaded, ReadOptions, WriteBatch, WriteOptions,
 };
 use serde::de::DeserializeOwned;
 use serde::Serialize;
@@ -172,6 +172,9 @@ impl Column {
 /// The block cache every column family shares: what state reads are served
 /// from before disk, bounded whatever the state's size.
 pub const BLOCK_CACHE_BYTES: usize = 128 * 1024 * 1024;
+
+/// Values of the `blobs` column from this size up go to blob files, out of the LSM tree.
+const MIN_BLOB_FILE_BYTES: u64 = 64 * 1024;
 
 type Rocks = DBWithThreadMode<MultiThreaded>;
 
@@ -441,10 +444,16 @@ impl Db {
         let descriptors = Column::ALL
             .iter()
             .map(|c| {
-                Ok(ColumnFamilyDescriptor::new(
-                    c.name(),
-                    crate::tuning::column_options(&table)?,
-                ))
+                let mut column = crate::tuning::column_options(&table)?;
+                if matches!(c, Column::Blobs) {
+                    // Compaction then moves pointers, not 16 MiB values, and sealed bytes
+                    // are not compressed again.
+                    column.set_enable_blob_files(true);
+                    column.set_min_blob_size(MIN_BLOB_FILE_BYTES);
+                    column.set_blob_compression_type(DBCompressionType::None);
+                    column.set_enable_blob_gc(true);
+                }
+                Ok(ColumnFamilyDescriptor::new(c.name(), column))
             })
             .collect::<eyre::Result<Vec<_>>>()?;
         let db = Rocks::open_cf_descriptors(&options, store_path(dir), descriptors)?;
@@ -781,6 +790,13 @@ impl Db {
         );
         tx.raw_put(Column::Meta, segment_index_key(hash), Vec::new());
         self.write(&tx, true)
+    }
+
+    /// Whether a segment is stored, from its index row alone.
+    pub fn has_segment(&self, hash: &str) -> eyre::Result<bool> {
+        Ok(self
+            .raw_get(Column::Meta, &segment_index_key(hash))?
+            .is_some())
     }
 
     /// Delete a segment and its index row; nothing if there is none.
@@ -1811,6 +1827,59 @@ mod segments {
         assert!(db.list_segments().unwrap().is_empty());
         db.put_segment(A, b"x").unwrap();
         assert_eq!(db.list_segments().unwrap(), vec![A]);
+    }
+}
+
+#[cfg(test)]
+mod blob_files {
+    use super::*;
+
+    const LARGE: usize = 128 * 1024;
+
+    fn blob_files(db: &Db, col: Column) -> u64 {
+        db.db.flush_cf(&db.cf(col).unwrap()).unwrap();
+        db.db
+            .property_int_value_cf(&db.cf(col).unwrap(), "rocksdb.num-blob-files")
+            .unwrap()
+            .unwrap()
+    }
+
+    #[test]
+    fn only_the_blobs_column_keeps_large_values_in_blob_files() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = Db::open(dir.path(), &[1; 32]).unwrap();
+        db.put_segment("aa", &vec![7; LARGE]).unwrap();
+        let mut tx = Transaction::default();
+        tx.raw_put(Column::State, b"k".to_vec(), vec![7; LARGE]);
+        db.write(&tx, true).unwrap();
+        assert!(blob_files(&db, Column::Blobs) > 0);
+        assert_eq!(blob_files(&db, Column::State), 0);
+        assert_eq!(db.get_segment("aa").unwrap().unwrap(), vec![7; LARGE]);
+    }
+
+    #[test]
+    fn a_store_written_without_blob_files_still_reads_its_blobs() {
+        let dir = tempfile::tempdir().unwrap();
+        {
+            let cache = Cache::new_lru_cache(BLOCK_CACHE_BYTES);
+            let table = crate::tuning::table_options(&cache);
+            let mut options = crate::tuning::column_options(&table).unwrap();
+            options.create_if_missing(true);
+            options.create_missing_column_families(true);
+            let descriptors = Column::ALL.iter().map(|c| {
+                ColumnFamilyDescriptor::new(
+                    c.name(),
+                    crate::tuning::column_options(&table).unwrap(),
+                )
+            });
+            let old =
+                Rocks::open_cf_descriptors(&options, store_path(dir.path()), descriptors).unwrap();
+            let cf = old.cf_handle(Column::Blobs.name()).unwrap();
+            old.put_cf(&cf, b"old", vec![9; LARGE]).unwrap();
+            old.flush_cf(&cf).unwrap();
+        }
+        let db = Db::open(dir.path(), &[1; 32]).unwrap();
+        assert_eq!(db.get_blob("old").unwrap().unwrap(), vec![9; LARGE]);
     }
 }
 

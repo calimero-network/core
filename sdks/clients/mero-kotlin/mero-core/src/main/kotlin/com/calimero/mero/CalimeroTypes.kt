@@ -326,7 +326,7 @@ data class ApiKeyOptions(
     val upgrades: UpgradeKeyScope? = null,
     /**
      * Makes a pipeline key (needs [apps]): it starts, reads and cancels runs of these pipelines,
-     * every start with a `maxCost`, and calls only the [methods] it names.
+     * every start with a `maxUsage`, and calls only the [methods] it names.
      */
     val pipelines: List<String>? = null,
 )

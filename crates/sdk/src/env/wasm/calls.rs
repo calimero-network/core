@@ -3,6 +3,7 @@
 use crate::bindings::calimero::app::action;
 use crate::bindings::calimero::app::blobs;
 use crate::bindings::calimero::app::context;
+use crate::bindings::calimero::app::crypto;
 use crate::bindings::calimero::app::events;
 use crate::bindings::calimero::app::search;
 use crate::bindings::calimero::app::types;
@@ -116,6 +117,14 @@ pub fn blob_info(id: &str) -> Option<crate::BlobInfo> {
 
 pub fn blob_grant(id: &str, ttl_seconds: u32) -> String {
     blobs::grant(id, ttl_seconds)
+}
+
+pub fn crypto_sign(data: &[u8]) -> std::result::Result<Vec<u8>, String> {
+    crypto::sign(data)
+}
+
+pub fn crypto_verify(data: &[u8], tag: &[u8]) -> std::result::Result<bool, String> {
+    crypto::verify(data, tag)
 }
 
 pub fn search_query(

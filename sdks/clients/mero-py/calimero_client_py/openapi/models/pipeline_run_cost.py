@@ -17,8 +17,8 @@ T = TypeVar("T", bound="PipelineRunCost")
 
 @_attrs_define
 class PipelineRunCost:
-    """The cost cap of a pipeline run and the price table it was admitted under; the figures that can pass 2^53 are decimal
-    strings.
+    """The cost cap of a pipeline run that started before usage budgets, and the price table it was admitted under; the
+    figures that can pass 2^53 are decimal strings.
 
         Attributes:
             max_cost (str): an unsigned 64-bit integer as a decimal string, exact past 2^53

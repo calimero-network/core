@@ -1,4 +1,4 @@
-package calimero:app@0.5.9;
+package calimero:app@0.5.11;
 
 interface types {
   type account-id = string;
@@ -111,6 +111,20 @@ interface blobs {
   grant: func(id: blob-id, ttl-seconds: u32) -> string;
 }
 
+// 0.5.10: HMAC-SHA256 under a key derived from the cluster key and the app's id, never shown to
+// the guest. `data` is at most 64 KiB; allowed in every run but a migration and a compute run.
+interface crypto {
+  sign: func(data: list<u8>) -> result<list<u8>, string>;
+  verify: func(data: list<u8>, tag: list<u8>) -> result<bool, string>;
+}
+
+// 0.5.11: the byte body of the call being run, as the ref of a file the app holds: `some` in a
+// call that carried a body, `none` in every other run. Never in the compute world.
+interface bytes {
+  use types.{blob-id};
+  body: func() -> option<blob-id>;
+}
+
 // Full-text search over a table's declared fields: the host keeps the index from the app's
 // state and answers views only.
 interface search {
@@ -200,6 +214,8 @@ world app {
   import events;
   import blobs;
   import search;
+  import crypto;
+  import bytes;
   import files;
   import xcall;
   import action;

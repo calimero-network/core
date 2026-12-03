@@ -18,6 +18,12 @@ pub struct PutOut {
 }
 
 #[derive(serde::Serialize, AbiType)]
+pub struct BodyOwner {
+    pub caller: String,
+    pub uploader: Option<String>,
+}
+
+#[derive(serde::Serialize, AbiType)]
 pub struct ReadOut {
     /// The size in bytes, as a decimal string.
     pub size: String,
@@ -124,6 +130,56 @@ impl Files {
         Ok(out)
     }
 
+    /// Keeps the byte body of the call and answers its id; none when the call carried no body.
+    #[app::accepts_body]
+    pub fn put_body(&mut self) -> app::Result<Option<String>> {
+        self.puts.add(1)?;
+        let Some(id) = calimero_sdk::files::body() else {
+            return Ok(None);
+        };
+        self.kept.insert(&id.to_string(), &id)?;
+        Ok(Some(id.to_string()))
+    }
+
+    /// Answers the id of the byte body and keeps nothing: nothing retains it.
+    #[app::accepts_body]
+    pub fn drop_body(&mut self) -> app::Result<Option<String>> {
+        self.puts.add(1)?;
+        Ok(calimero_sdk::files::body().map(|id| id.to_string()))
+    }
+
+    /// A body a public link's visitor may send: the node refuses it, as a visitor has no account.
+    #[app::public]
+    #[app::accepts_body]
+    pub fn public_body(&mut self) -> app::Result<Option<String>> {
+        self.puts.add(1)?;
+        Ok(calimero_sdk::files::body().map(|id| id.to_string()))
+    }
+
+    /// Reads the byte body, then fails: the body must not outlive the call.
+    #[app::accepts_body]
+    pub fn fail_body(&mut self) -> app::Result<()> {
+        self.puts.add(1)?;
+        let _body = calimero_sdk::files::body();
+        app::bail!(Error::Failed)
+    }
+
+    /// Keeps the body and answers the call's caller beside the body's recorded uploader.
+    #[app::accepts_body]
+    pub fn body_owner(&mut self) -> app::Result<BodyOwner> {
+        self.puts.add(1)?;
+        let id = calimero_sdk::files::body().ok_or(Error::Failed)?;
+        self.kept.insert(&id.to_string(), &id)?;
+        let caller = match calimero_sdk::env::caller() {
+            calimero_sdk::env::Caller::Account(account) => account,
+            _ => String::new(),
+        };
+        Ok(BodyOwner {
+            caller,
+            uploader: calimero_sdk::files::uploader(&id),
+        })
+    }
+
     /// Writes a file and keeps no reference to it: nothing retains it.
     pub fn put_unkept(&mut self, len: u64, seed: u64) -> app::Result<PutOut> {
         self.puts.add(1)?;
@@ -135,9 +191,10 @@ impl Files {
         Ok(self.kept.remove(&id)?.is_some())
     }
 
-    /// Writes a file, then fails: the file must not outlive the call.
+    /// Writes the same file twice, then fails: the file must not outlive the call.
     pub fn put_and_fail(&mut self, len: u64) -> app::Result<()> {
         let _put = write_file(len, 1)?;
+        let _again = write_file(len, 1)?;
         app::bail!(Error::Failed)
     }
 
@@ -161,6 +218,12 @@ impl Files {
             sha256: hex(&i.sha256),
             mime: i.mime,
         }))
+    }
+
+    /// The content type the file `id` was made or sent with; empty when it has none.
+    #[app::view]
+    pub fn type_of(&self, id: BlobRef) -> app::Result<Option<String>> {
+        Ok(calimero_sdk::files::info(&id).map(|i| i.content_type))
     }
 
     /// Who uploaded the file `id`.

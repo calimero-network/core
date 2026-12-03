@@ -6,7 +6,10 @@ use super::*;
 #[allow(clippy::result_large_err, reason = "the client's own error type")]
 impl Rig {
     /// A client holding a new API key of alice's, made as `body` asks, with her passkey.
-    async fn key_client(&mut self, body: Value) -> Result<Client, calimero_client::Error> {
+    pub(super) async fn key_client(
+        &mut self,
+        body: Value,
+    ) -> Result<Client, calimero_client::Error> {
         let req = Request::new(Method::POST, "auth/apikeys").json(body);
         let made = self.alice.transport().confirmed(req, &mut self.pk).await?;
         let client = self.c.client(1);
@@ -21,7 +24,7 @@ impl Rig {
         app: &str,
         pipeline: &str,
     ) -> Result<String, calimero_client::Error> {
-        let body = json!({ "maxCost": AMPLE_COST.to_string() });
+        let body = json!({ "maxUsage": ample_usage() });
         let started = client.start_pipeline_run_with(app, pipeline, body).await?;
         Ok(started["run"].as_str().unwrap().to_owned())
     }
@@ -38,7 +41,6 @@ fn no_such_run() -> (u16, String) {
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
 async fn a_pipeline_key_starts_reads_and_cancels_the_pipeline_it_names() {
     let mut rig = Rig::start(&[]).await;
-    set_prices(&rig).await;
     let body = json!({ "apps": [rig.app], "pipelines": ["slow"] });
     let key = rig.key_client(body).await.unwrap();
 
@@ -61,7 +63,7 @@ async fn a_pipeline_key_starts_reads_and_cancels_the_pipeline_it_names() {
     assert_eq!(refused(e).1, "RUN_NOT_ENDED");
     let _c = key.cancel_pipeline_run(&rig.app, &run).await.unwrap();
     rig.ended(&run).await;
-    let again = json!({ "maxCost": AMPLE_COST.to_string() });
+    let again = json!({ "maxUsage": ample_usage() });
     let _retried = key.retry_pipeline_run(&rig.app, &run, again).await.unwrap();
 }
 
@@ -69,7 +71,6 @@ async fn a_pipeline_key_starts_reads_and_cancels_the_pipeline_it_names() {
 async fn a_pipeline_key_reaches_no_other_pipeline() {
     // With no job node the run keeps going, so every route has a run it could act on.
     let mut rig = Rig::start(&[]).await;
-    set_prices(&rig).await;
     let going = rig.start_run("empty", json!({}), json!({})).await;
     let body = json!({ "apps": [rig.app], "pipelines": ["slow"] });
     let key = rig.key_client(body).await.unwrap();
@@ -85,7 +86,7 @@ async fn a_pipeline_key_reaches_no_other_pipeline() {
     assert_eq!(refused(e), no_such_run(), "receipt");
     let e = key.pipeline_run_events(app, &going).await.map(|_| ());
     assert_eq!(refused(e), no_such_run(), "events");
-    let again = json!({ "maxCost": AMPLE_COST.to_string() });
+    let again = json!({ "maxUsage": ample_usage() });
     let e = key.retry_pipeline_run(app, &going, again).await;
     assert_eq!(refused(e), no_such_run(), "retry");
     let e = key.cancel_pipeline_run(app, &going).await;
@@ -136,12 +137,11 @@ async fn a_pipeline_key_reaches_no_other_app_and_nothing_else() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
 async fn a_pipeline_key_calls_only_the_methods_it_also_names() {
     let mut rig = Rig::start(&[]).await;
-    set_prices(&rig).await;
     let body = json!({ "apps": [rig.app], "pipelines": ["chain"], "methods": ["__blob"] });
     let key = rig.key_client(body).await.unwrap();
     let up = key.upload_bytes(&rig.app, b"doc".to_vec()).await.unwrap();
     let body = json!({
-        "inputs": { "docs": [up["id"]] }, "maxCost": AMPLE_COST.to_string()
+        "inputs": { "docs": [up["id"]] }, "maxUsage": ample_usage()
     });
     let _run = key
         .start_pipeline_run_with(&rig.app, "chain", body)
@@ -156,7 +156,6 @@ async fn a_pipeline_key_calls_only_the_methods_it_also_names() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
 async fn a_pipeline_key_with_blob_reaches_only_its_pipelines_files() {
     let mut rig = Rig::start(&[JOB_A]).await;
-    set_prices(&rig).await;
     let body = json!({ "apps": [rig.app], "pipelines": ["chain"], "methods": ["__blob"] });
     let key = rig.key_client(body).await.unwrap();
     let id = |up: &Value| up["id"].as_str().unwrap().to_owned();
@@ -173,7 +172,7 @@ async fn a_pipeline_key_with_blob_reaches_only_its_pipelines_files() {
     assert!(!other.is_empty(), "the other pipeline made files");
 
     let mine = id(&key.upload_bytes(&rig.app, b"mine".to_vec()).await.unwrap());
-    let body = json!({ "inputs": { "docs": [mine] }, "maxCost": AMPLE_COST.to_string() });
+    let body = json!({ "inputs": { "docs": [mine] }, "maxUsage": ample_usage() });
     let run = key
         .start_pipeline_run_with(&rig.app, "chain", body)
         .await
@@ -238,13 +237,12 @@ async fn status_of(client: &Client, path: String) -> u16 {
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
 async fn a_pipeline_key_names_its_own_upload_again_and_not_the_persons() {
     let mut rig = Rig::start(&[JOB_A]).await;
-    set_prices(&rig).await;
     let body = json!({ "apps": [rig.app], "pipelines": ["chain"], "methods": ["__blob"] });
     let key = rig.key_client(body).await.unwrap();
     let mine = key.upload_bytes(&rig.app, b"mine".to_vec()).await.unwrap();
     let mine = mine["id"].as_str().unwrap().to_owned();
     let start = |docs: &str| {
-        let body = json!({ "inputs": { "docs": [docs] }, "maxCost": AMPLE_COST.to_string() });
+        let body = json!({ "inputs": { "docs": [docs] }, "maxUsage": ample_usage() });
         key.start_pipeline_run_with(&rig.app, "chain", body)
     };
     let first = start(&mine).await.unwrap();
@@ -255,7 +253,7 @@ async fn a_pipeline_key_names_its_own_upload_again_and_not_the_persons() {
         again.is_ok(),
         "a second start over its own upload: {again:?}"
     );
-    let cost = json!({ "maxCost": AMPLE_COST.to_string() });
+    let cost = json!({ "maxUsage": ample_usage() });
     let retry = key.retry_pipeline_run(&rig.app, &first, cost).await;
     assert!(retry.is_ok(), "a retry of the first run: {retry:?}");
 
@@ -276,7 +274,6 @@ async fn a_pipeline_key_names_its_own_upload_again_and_not_the_persons() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
 async fn a_pipeline_key_takes_in_only_files_it_may_reach() {
     let mut rig = Rig::start(&[JOB_A]).await;
-    set_prices(&rig).await;
     let body = json!({ "apps": [rig.app], "pipelines": ["chain"], "methods": ["__blob"] });
     let key = rig.key_client(body).await.unwrap();
     let theirs = rig
@@ -286,7 +283,7 @@ async fn a_pipeline_key_takes_in_only_files_it_may_reach() {
         .unwrap();
     let theirs = theirs["id"].as_str().unwrap().to_owned();
     let start = |docs: &str| {
-        let body = json!({ "inputs": { "docs": [docs] }, "maxCost": AMPLE_COST.to_string() });
+        let body = json!({ "inputs": { "docs": [docs] }, "maxUsage": ample_usage() });
         key.start_pipeline_run_with(&rig.app, "chain", body)
     };
     let e = start(&theirs).await;
@@ -343,7 +340,6 @@ async fn a_pipeline_keys_uploads_are_bounded() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
 async fn a_pipeline_key_reaches_no_segment_or_log_it_may_not() {
     let mut rig = Rig::start(&[JOB_A]).await;
-    set_prices(&rig).await;
     let body = json!({ "apps": [rig.app], "pipelines": ["chain"], "methods": ["__blob"] });
     let key = rig.key_client(body).await.unwrap();
     let theirs = rig
@@ -354,7 +350,7 @@ async fn a_pipeline_key_reaches_no_segment_or_log_it_may_not() {
     let theirs = theirs["id"].as_str().unwrap().to_owned();
     let mine = key.upload_bytes(&rig.app, b"mine".to_vec()).await.unwrap();
     let mine = mine["id"].as_str().unwrap().to_owned();
-    let body = json!({ "inputs": { "docs": [mine] }, "maxCost": AMPLE_COST.to_string() });
+    let body = json!({ "inputs": { "docs": [mine] }, "maxUsage": ample_usage() });
     let run = key
         .start_pipeline_run_with(&rig.app, "chain", body)
         .await
@@ -404,12 +400,11 @@ async fn concurrent_begins_of_one_key_stay_within_its_cap() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
 async fn a_segment_of_an_authorised_export_does_not_rescan() {
     let mut rig = Rig::start(&[JOB_A]).await;
-    set_prices(&rig).await;
     let body = json!({ "apps": [rig.app], "pipelines": ["chain"], "methods": ["__blob"] });
     let key = rig.key_client(body).await.unwrap();
     let mine = key.upload_bytes(&rig.app, b"mine".to_vec()).await.unwrap();
     let mine = mine["id"].as_str().unwrap().to_owned();
-    let body = json!({ "inputs": { "docs": [mine] }, "maxCost": AMPLE_COST.to_string() });
+    let body = json!({ "inputs": { "docs": [mine] }, "maxUsage": ample_usage() });
     let run = key
         .start_pipeline_run_with(&rig.app, "chain", body)
         .await
@@ -436,7 +431,6 @@ async fn a_segment_of_an_authorised_export_does_not_rescan() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
 async fn a_key_with_no_files_listed_reaches_none() {
     let mut rig = Rig::start(&[JOB_A]).await;
-    set_prices(&rig).await;
     let body = json!({ "apps": [rig.app], "pipelines": ["chain"], "methods": ["__blob"] });
     let key = rig.key_client(body).await.unwrap();
     let mine = key.upload_bytes(&rig.app, b"mine".to_vec()).await.unwrap();
@@ -475,7 +469,6 @@ async fn a_key_with_no_files_listed_reaches_none() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
 async fn the_run_list_is_filtered_again_by_the_api() {
     let mut rig = Rig::start(&[]).await;
-    set_prices(&rig).await;
     let body = json!({ "apps": [rig.app], "pipelines": ["slow"] });
     let key = rig.key_client(body).await.unwrap();
     let theirs = rig.start_run("empty", json!({}), json!({})).await;
@@ -496,59 +489,6 @@ async fn the_run_list_is_filtered_again_by_the_api() {
         .map(|r| r["id"].as_str().unwrap())
         .collect();
     assert_eq!(ids, [mine.as_str()], "not {theirs}: {listed}");
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
-async fn a_start_by_an_api_key_needs_a_max_cost() {
-    let mut rig = Rig::start(&[]).await;
-    set_prices(&rig).await;
-    let unscoped = rig.key_client(json!({})).await.unwrap();
-    let scoped = json!({ "apps": [rig.app], "pipelines": ["slow"] });
-    let scoped = rig.key_client(scoped).await.unwrap();
-    let required = (400, "MAX_COST_REQUIRED".to_owned());
-    for key in [&unscoped, &scoped] {
-        let e = key
-            .start_pipeline_run(&rig.app, "slow", json!({}), json!({}))
-            .await;
-        assert_eq!(refused(e), required);
-    }
-    assert!(rig.runs().await.is_empty(), "the refusals logged nothing");
-
-    // A person's start is not held to a cap, and an unscoped key still reaches every pipeline.
-    let person = rig.start_run("slow", json!({}), json!({})).await;
-    let capped = rig.capped_start(&unscoped, &rig.app, "empty").await;
-    let _run = capped.unwrap();
-    let _c = rig
-        .alice
-        .cancel_pipeline_run(&rig.app, &person)
-        .await
-        .unwrap();
-    rig.ended(&person).await;
-    let e = unscoped
-        .retry_pipeline_run(&rig.app, &person, json!({}))
-        .await;
-    assert_eq!(refused(e), required, "a retry is a start");
-    let _person = rig
-        .alice
-        .retry_pipeline_run(&rig.app, &person, json!({}))
-        .await
-        .unwrap();
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
-async fn a_start_by_an_app_needs_a_max_cost() {
-    let mut rig = Rig::start(&[]).await;
-    let site = rig.calling_app("site").await;
-    rig.link(&site).await;
-    let args = json!({ "app": rig.app, "pipeline": "slow", "inputs": {} });
-    let e = rig
-        .alice
-        .apps()
-        .call(&site, "pipelineStart", Some(args), None, None)
-        .await
-        .unwrap_err();
-    assert_eq!(refusal(e).0, "MAX_COST_REQUIRED");
-    assert!(rig.runs().await.is_empty(), "the refusal logged nothing");
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
@@ -616,7 +556,6 @@ async fn a_pipeline_key_waits_for_the_cluster_version() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
 async fn a_pipeline_key_ends_with_its_accounts_access_and_when_revoked() {
     let mut rig = Rig::start(&[]).await;
-    set_prices(&rig).await;
     let org: Value = wire(rig.alice.apps().get(&rig.app).await.unwrap());
     let org = org["org"].as_str().unwrap().to_owned();
     let (bob, mut bpk) = signed_up(&rig.c, 1, "bob").await;

@@ -739,7 +739,7 @@ export interface paths {
         put?: never;
         /**
          * Call a method by its path
-         * @description The body of `/intents` or `/views` without `method`, which the path names, as the app's OpenAPI document lists it: a view the running bundle's ABI declares (without `confirm`) is answered as `/views`, anything else as `/intents`, with that route's gate, step-up and limits. Retry-safe as a view always, as a call with `idempotencyKey`. `args`, `result` and each event's `data` are the app's own JSON, free-form here: the app's ABI (`GET /apps/{app}/abi`, or its OpenAPI document) types them.
+         * @description The body of `/intents` or `/views` without `method`, which the path names, as the app's OpenAPI document lists it: a view the running bundle's ABI declares (without `confirm`) is answered as `/views`, anything else as `/intents`, with that route's gate, step-up and limits. Retry-safe as a view always, as a call with `idempotencyKey`. `args`, `result` and each event's `data` are the app's own JSON, free-form here: the app's ABI (`GET /apps/{app}/abi`, or its OpenAPI document) types them. A body of any media type but JSON is the call's byte body, up to 16 MiB: a method marked `acceptsBody` in the ABI takes it (any other is `400 NO_BODY_EXPECTED`, a view included), the node stores it as a file of the app, charged to the app's payer, on a majority of its replicas before the method runs, and `bytes.body` answers the file's id in that run. The args go in the `X-Calimero-Args` header (base64url JSON, at most 8 KiB; `400 BAD_ARGS_HEADER`) and the idempotency key in `Idempotency-Key`. A body no majority took is `503 BYTES_UNAVAILABLE` with `Retry-After`: nothing is logged and the key is not spent. A key already spent answers only the body it was spent on: another body, or none, is `409 KEY_BODY_MISMATCH`. A body the method does not store is collected as an unreferenced file is, and each such body counts as at least 16 MiB: an account whose bodies no call kept came to 256 MiB in the last day, per app, is refused another, as is any account once the app's came to 4 GiB: `429 TOO_MANY_UNUSED_BODIES`.
          *
          *     **Who:** whoever the app's grants admit (`anyone`: any signed-in account). **Step-up:** when the method is a `confirm` method of the app's ABI, answers `412 CONFIRM_REQUIRED` first; send the same request again with `confirm`, a passkey assertion over `details.challenge`.
          */
@@ -881,7 +881,7 @@ export interface paths {
         };
         /**
          * One pipeline run
-         * @description Its record: `state`, `version`, `hash`, `computeBundle`, `inputs`, `params`, per-step `status`, `runs`, `outputs`, `result`, `reason` and `cost` (`cost` and `costSoFar` for a run with a cap). Sizes, hashes and results only for callers who may list the app's files.
+         * @description Its record: `state`, `version`, `hash`, `computeBundle`, `inputs`, `params`, per-step `status`, `runs`, `outputs`, `result`, `reason` and `cost` (`usage` and `usageSoFar` for a run with a budget; `cost` and `costSoFar` for a run with a cost cap that started before usage budgets). Sizes, hashes and results only for callers who may list the app's files.
          *
          *     **Who:** whoever the app's grants admit (`anyone`: any signed-in account).
          */
@@ -993,7 +993,7 @@ export interface paths {
         put?: never;
         /**
          * Retry a pipeline run
-         * @description The owner and the organization's members. A new run of an ended run's pipeline at the same release, hash and compute component, with the same inputs and params, the `limits` applied and `retryOf` set. `maxCost` and `idempotencyKey` as on a start.
+         * @description The owner and the organization's members. A new run of an ended run's pipeline at the same release, hash and compute component, with the same inputs and params, the `limits` applied and `retryOf` set. `maxUsage` and `idempotencyKey` as on a start.
          *
          *     **Who:** signed in (a session or an API key).
          */
@@ -1065,7 +1065,7 @@ export interface paths {
         put?: never;
         /**
          * Start a pipeline run
-         * @description The owner and the organization's members. Starts a run of a pipeline the app's release registers. `maxCost` (micro-units, a decimal string) caps the run, and `worstCase` answers it; an API key must give it (`400 MAX_COST_REQUIRED`). With an `idempotencyKey` a repeat by the same caller answers the run it started while the app keeps it, and the same key with another body is `409 IDEMPOTENCY_KEY_REUSED`; a key is 1 to 256 bytes (`400 BAD_IDEMPOTENCY_KEY`).
+         * @description The owner and the organization's members. Starts a run of a pipeline the app's release registers. `maxUsage` (`{ fuel, wallMs }`, each a decimal string above zero) is a budget for all the run's jobs together: each job is granted what is left of it, and `worstCase` answers what the pipeline could use at its caps. An API key or an app must give it (`400 MAX_USAGE_REQUIRED`), and it waits for the cluster version that carries it (`409 FEATURE_NOT_ACTIVE`). With an `idempotencyKey` a repeat by the same caller answers the run it started while the app keeps it, and the same key with another body is `409 IDEMPOTENCY_KEY_REUSED`; a key is 1 to 256 bytes (`400 BAD_IDEMPOTENCY_KEY`).
          *
          *     **Who:** signed in (a session or an API key).
          */
@@ -5284,7 +5284,17 @@ export interface components {
             link: string;
             key: string;
         };
-        /** @description The cost cap of a pipeline run and the price table it was admitted under; the figures that can pass 2^53 are decimal strings. */
+        /** @description An amount of fuel and wall time, both decimal strings; `wallMs` is the total of the jobs' own wall time, not the clock's. */
+        PipelineUsage: {
+            fuel: string;
+            wallMs: string;
+        };
+        /** @description The usage budget of a pipeline run: the most all its jobs may use together, and what the pipeline could use at its caps. */
+        PipelineRunBudget: {
+            maxUsage: components["schemas"]["PipelineUsage"];
+            worstCase: components["schemas"]["PipelineUsage"];
+        };
+        /** @description The cost cap of a pipeline run that started before usage budgets, and the price table it was admitted under; the figures that can pass 2^53 are decimal strings. */
         PipelineRunCost: {
             /** @description an unsigned 64-bit integer as a decimal string, exact past 2^53 */
             maxCost: string;
@@ -5316,7 +5326,7 @@ export interface components {
             size?: number;
             sha256?: string;
         };
-        /** @description One step of a pipeline run. `runs`, `outputs`, `result` and `results` come only with one run (`GET /apps/{app}/pipeline-runs/{run}`), not in the list; `result` and `results` are `null` to those who may not handle the app's files. `cost` is a decimal string, under a cost cap. */
+        /** @description One step of a pipeline run. `runs`, `outputs`, `result` and `results` come only with one run (`GET /apps/{app}/pipeline-runs/{run}`), not in the list; `result` and `results` are `null` to those who may not handle the app's files. `cost` is a decimal string, under a cost cap of a run that started before usage budgets. */
         PipelineRunStep: {
             /** @enum {string} */
             status: "pending" | "running" | "succeeded" | "failed" | "skipped" | "upstreamFailed" | "cancelled";
@@ -5355,7 +5365,7 @@ export interface components {
             result?: unknown;
             results?: unknown[] | null;
         };
-        /** @description A pipeline run as the app's leader shows it: its stored record (`PipelineRun`), keyed by `id`, reshaped for the reader (results and file hashes only to those who handle the app's files). A param named in `secretParams` is declared `secret`: `params` shows it as `{ hmacSha256 }`, never its value. `costSoFar` is a decimal string, under a cost cap. */
+        /** @description A pipeline run as the app's leader shows it: its stored record (`PipelineRun`), keyed by `id`, reshaped for the reader (results and file hashes only to those who handle the app's files). A param named in `secretParams` is declared `secret`: `params` shows it as `{ hmacSha256 }`, never its value. `costSoFar` is a decimal string, under a cost cap of a run that started before usage budgets. `usage` and `usageSoFar` are under a usage budget. */
         PipelineRunView: {
             id: string;
             pipeline: string;
@@ -5392,6 +5402,8 @@ export interface components {
             cost?: components["schemas"]["PipelineRunCost"];
             /** @description an unsigned 64-bit integer as a decimal string, exact past 2^53 */
             costSoFar?: string;
+            usage?: components["schemas"]["PipelineRunBudget"];
+            usageSoFar?: components["schemas"]["PipelineUsage"];
             retryOf?: string;
             limits?: {
                 [key: string]: {
@@ -5405,10 +5417,10 @@ export interface components {
             };
             secretParams?: string[];
         };
-        /** @description What a pipeline run's start (and retry) answers: its id, its worst-case cost under a cap, and the run it retries. */
+        /** @description What a pipeline run's start (and retry) answers: its id, its worst-case usage under a budget, and the run it retries. */
         PipelineStarted: {
             run: string;
-            worstCase?: string;
+            worstCase?: components["schemas"]["PipelineUsage"];
             retryOf?: string;
         };
         /** @description An app's group and replica nodes. */
@@ -6630,7 +6642,7 @@ export interface components {
             /** Format: int64 */
             next: number;
         };
-        /** @description `details` of a `503 TIMEOUT` or `503 FILES_UNAVAILABLE`: the seconds to wait before sending the same request (with the same idempotency key) again. */
+        /** @description `details` of a `503 TIMEOUT`, `503 FILES_UNAVAILABLE` or `503 BYTES_UNAVAILABLE`: the seconds to wait before sending the same request (with the same idempotency key) again. */
         RetryAfter: {
             /** Format: int64 */
             retryAfter: number;
@@ -10578,7 +10590,7 @@ export interface operations {
                     "application/json": components["schemas"]["MethodResult"];
                 };
             };
-            /** @description `EXPIRED_CHALLENGE`; `RESERVED_IDEMPOTENCY_KEY`; `RESERVED_METHOD`; `UNKNOWN_CHALLENGE` */
+            /** @description `BAD_ARGS_HEADER`; `BAD_BODY`; `EXPIRED_CHALLENGE`; `NO_BODY_EXPECTED`; `RESERVED_IDEMPOTENCY_KEY`; `RESERVED_METHOD`; `UNKNOWN_CHALLENGE` */
             400: {
                 headers: {
                     [name: string]: unknown;
@@ -10614,7 +10626,7 @@ export interface operations {
                     "application/json": components["schemas"]["Error"];
                 };
             };
-            /** @description `RELEASE_DEADLINE`. `details` of `RELEASE_DEADLINE`: a `ReleaseDeadline`. */
+            /** @description `KEY_BODY_MISMATCH`; `RELEASE_DEADLINE`. `details` of `RELEASE_DEADLINE`: a `ReleaseDeadline`. */
             409: {
                 headers: {
                     [name: string]: unknown;
@@ -10632,7 +10644,7 @@ export interface operations {
                     "application/json": components["schemas"]["Error"];
                 };
             };
-            /** @description `ARGS_TOO_LARGE` */
+            /** @description `ARGS_TOO_LARGE`; `TOO_LARGE` */
             413: {
                 headers: {
                     [name: string]: unknown;
@@ -10659,7 +10671,7 @@ export interface operations {
                     "application/json": components["schemas"]["Error"];
                 };
             };
-            /** @description `QUOTA_EXCEEDED` */
+            /** @description `QUOTA_EXCEEDED`; `TOO_MANY_BODIES`; `TOO_MANY_UNUSED_BODIES` */
             429: {
                 headers: {
                     [name: string]: unknown;
@@ -10668,7 +10680,7 @@ export interface operations {
                     "application/json": components["schemas"]["Error"];
                 };
             };
-            /** @description `NOT_CAUGHT_UP`; `TIMEOUT`; `UNAVAILABLE`: the cluster cannot answer now. `details` of `TIMEOUT`: a `RetryAfter`. */
+            /** @description `BYTES_UNAVAILABLE`; `NOT_CAUGHT_UP`; `TIMEOUT`; `UNAVAILABLE`: the cluster cannot answer now. `details` of `BYTES_UNAVAILABLE`: a `RetryAfter`, `TIMEOUT`: a `RetryAfter`. */
             503: {
                 headers: {
                     [name: string]: unknown;
@@ -11556,7 +11568,10 @@ export interface operations {
                             wallSecs?: number;
                         };
                     };
-                    maxCost?: string;
+                    maxUsage?: {
+                        fuel: string;
+                        wallMs: string;
+                    };
                     idempotencyKey?: string;
                 };
             };
@@ -11571,7 +11586,7 @@ export interface operations {
                     "application/json": components["schemas"]["PipelineStarted"];
                 };
             };
-            /** @description `BAD_IDEMPOTENCY_KEY`; `BAD_LIMITS`; `BAD_MAX_COST`; `LIMIT_EXCEEDS_CAP`; `MAX_COST_REQUIRED` */
+            /** @description `BAD_IDEMPOTENCY_KEY`; `BAD_LIMITS`; `BAD_MAX_USAGE`; `LIMIT_EXCEEDS_CAP`; `MAX_USAGE_REQUIRED` */
             400: {
                 headers: {
                     [name: string]: unknown;
@@ -11607,7 +11622,7 @@ export interface operations {
                     "application/json": components["schemas"]["Error"];
                 };
             };
-            /** @description `CLUSTER_NOT_UPGRADED`; `IDEMPOTENCY_KEY_REUSED`; `NO_PRICE_TABLE`; `STILL_RUNNING` */
+            /** @description `CLUSTER_NOT_UPGRADED`; `FEATURE_NOT_ACTIVE`; `IDEMPOTENCY_KEY_REUSED`; `STILL_RUNNING`. `details` of `FEATURE_NOT_ACTIVE`: a `FeatureNotActive`. */
             409: {
                 headers: {
                     [name: string]: unknown;
@@ -11906,7 +11921,10 @@ export interface operations {
                     params?: {
                         [key: string]: unknown;
                     };
-                    maxCost?: string;
+                    maxUsage?: {
+                        fuel: string;
+                        wallMs: string;
+                    };
                     idempotencyKey?: string;
                 };
             };
@@ -11921,7 +11939,7 @@ export interface operations {
                     "application/json": components["schemas"]["PipelineStarted"];
                 };
             };
-            /** @description `BAD_IDEMPOTENCY_KEY`; `BAD_INPUTS`; `BAD_MAX_COST`; `BAD_PARAMS`; `MAX_COST_REQUIRED` */
+            /** @description `BAD_IDEMPOTENCY_KEY`; `BAD_INPUTS`; `BAD_MAX_USAGE`; `BAD_PARAMS`; `MAX_USAGE_REQUIRED` */
             400: {
                 headers: {
                     [name: string]: unknown;
@@ -11957,7 +11975,7 @@ export interface operations {
                     "application/json": components["schemas"]["Error"];
                 };
             };
-            /** @description `CLUSTER_NOT_UPGRADED`; `IDEMPOTENCY_KEY_REUSED`; `NO_PRICE_TABLE` */
+            /** @description `CLUSTER_NOT_UPGRADED`; `FEATURE_NOT_ACTIVE`; `IDEMPOTENCY_KEY_REUSED`. `details` of `FEATURE_NOT_ACTIVE`: a `FeatureNotActive`. */
             409: {
                 headers: {
                     [name: string]: unknown;

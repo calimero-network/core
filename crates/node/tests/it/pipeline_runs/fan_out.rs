@@ -201,6 +201,7 @@ async fn a_pipeline_whose_definition_is_gone_fails() {
         payer: "account:alice".into(),
         fail_fast: false,
         cost: None,
+        usage: None,
         retry_of: None,
         limits: Default::default(),
         key: None,

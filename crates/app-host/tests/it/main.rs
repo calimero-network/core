@@ -14,6 +14,7 @@ mod actions;
 mod blobs;
 mod compute;
 mod context;
+mod crypto;
 mod events;
 mod files;
 mod fuel;

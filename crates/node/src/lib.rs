@@ -366,7 +366,7 @@ pub async fn run(config: Config) -> eyre::Result<Running> {
         }
     }));
 
-    // Every node deletes the segments no app lists.
+    // Every node deletes the segments no app lists, then fetches the ones its apps list and it misses.
     let (weak, stop) = (Arc::downgrade(&node), shutdown.clone());
     drop(tokio::spawn(async move {
         loop {
@@ -378,6 +378,8 @@ pub async fn run(config: Config) -> eyre::Result<Running> {
             if let Err(e) = tokio::task::spawn_blocking(move || node.sweep_segments()).await {
                 warn!(error = %e, "segment sweep failed");
             }
+            let Some(node) = weak.upgrade() else { return };
+            node.repair_segments_until(&stop).await;
         }
     }));
 

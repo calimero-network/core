@@ -1326,6 +1326,29 @@ pub enum PipelineCaller {
     Visitor { key: String, link: String },
 }
 
+/// An amount of fuel and wall time, both decimal strings; `wallMs` is the total of the jobs' own wall time, not the clock's.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct PipelineUsage {
+    pub fuel: String,
+    #[serde(rename = "wallMs")]
+    pub wall_ms: String,
+    /// The fields this client does not name, as the node sent them.
+    #[serde(flatten)]
+    pub extra: Map<String, Value>,
+}
+
+/// The usage budget of a pipeline run: the most all its jobs may use together, and what the pipeline could use at its caps.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct PipelineRunBudget {
+    #[serde(rename = "maxUsage")]
+    pub max_usage: PipelineUsage,
+    #[serde(rename = "worstCase")]
+    pub worst_case: PipelineUsage,
+    /// The fields this client does not name, as the node sent them.
+    #[serde(flatten)]
+    pub extra: Map<String, Value>,
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct PipelineRunCostTable {
     pub version: u64,
@@ -1346,7 +1369,7 @@ pub struct PipelineRunCostTable {
     pub extra: Map<String, Value>,
 }
 
-/// The cost cap of a pipeline run and the price table it was admitted under; the figures that can pass 2^53 are decimal strings.
+/// The cost cap of a pipeline run that started before usage budgets, and the price table it was admitted under; the figures that can pass 2^53 are decimal strings.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct PipelineRunCost {
     /// an unsigned 64-bit integer as a decimal string, exact past 2^53
@@ -1445,7 +1468,7 @@ pub struct PipelineRunStepFan {
     pub extra: Map<String, Value>,
 }
 
-/// One step of a pipeline run. `runs`, `outputs`, `result` and `results` come only with one run (`GET /apps/{app}/pipeline-runs/{run}`), not in the list; `result` and `results` are `null` to those who may not handle the app's files. `cost` is a decimal string, under a cost cap.
+/// One step of a pipeline run. `runs`, `outputs`, `result` and `results` come only with one run (`GET /apps/{app}/pipeline-runs/{run}`), not in the list; `result` and `results` are `null` to those who may not handle the app's files. `cost` is a decimal string, under a cost cap of a run that started before usage budgets.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct PipelineRunStep {
     pub status: PipelineRunStepStatus,
@@ -1557,7 +1580,7 @@ pub struct PipelineRunViewLimitsValue {
     pub extra: Map<String, Value>,
 }
 
-/// A pipeline run as the app's leader shows it: its stored record (`PipelineRun`), keyed by `id`, reshaped for the reader (results and file hashes only to those who handle the app's files). A param named in `secretParams` is declared `secret`: `params` shows it as `{ hmacSha256 }`, never its value. `costSoFar` is a decimal string, under a cost cap.
+/// A pipeline run as the app's leader shows it: its stored record (`PipelineRun`), keyed by `id`, reshaped for the reader (results and file hashes only to those who handle the app's files). A param named in `secretParams` is declared `secret`: `params` shows it as `{ hmacSha256 }`, never its value. `costSoFar` is a decimal string, under a cost cap of a run that started before usage budgets. `usage` and `usageSoFar` are under a usage budget.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct PipelineRunView {
     pub id: String,
@@ -1593,6 +1616,11 @@ pub struct PipelineRunView {
     #[serde(rename = "costSoFar")]
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cost_so_far: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub usage: Option<PipelineRunBudget>,
+    #[serde(rename = "usageSoFar")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub usage_so_far: Option<PipelineUsage>,
     #[serde(rename = "retryOf")]
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub retry_of: Option<String>,
@@ -1606,13 +1634,13 @@ pub struct PipelineRunView {
     pub extra: Map<String, Value>,
 }
 
-/// What a pipeline run's start (and retry) answers: its id, its worst-case cost under a cap, and the run it retries.
+/// What a pipeline run's start (and retry) answers: its id, its worst-case usage under a budget, and the run it retries.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct PipelineStarted {
     pub run: String,
     #[serde(rename = "worstCase")]
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub worst_case: Option<String>,
+    pub worst_case: Option<PipelineUsage>,
     #[serde(rename = "retryOf")]
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub retry_of: Option<String>,
@@ -4555,7 +4583,7 @@ pub struct UploadPosition {
     pub next: u64,
 }
 
-/// `details` of a `503 TIMEOUT` or `503 FILES_UNAVAILABLE`: the seconds to wait before sending the same request (with the same idempotency key) again.
+/// `details` of a `503 TIMEOUT`, `503 FILES_UNAVAILABLE` or `503 BYTES_UNAVAILABLE`: the seconds to wait before sending the same request (with the same idempotency key) again.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct RetryAfter {
     #[serde(rename = "retryAfter")]
@@ -7613,6 +7641,20 @@ pub struct PipelinesRetryRequestLimitsValue {
     #[serde(rename = "wallSecs")]
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub wall_secs: Option<u64>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct PipelinesRetryRequestMaxUsage {
+    pub fuel: String,
+    #[serde(rename = "wallMs")]
+    pub wall_ms: String,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct PipelinesStartRequestMaxUsage {
+    pub fuel: String,
+    #[serde(rename = "wallMs")]
+    pub wall_ms: String,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]

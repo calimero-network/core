@@ -220,7 +220,7 @@ async fn a_rerun_of_the_calling_method_answers_the_run_it_started() {
     let call = |stall: bool| {
         let args = json!({
             "app": rig.app, "pipeline": "slow", "inputs": {}, "stall": stall,
-            "maxCost": AMPLE_COST.to_string()
+            "maxUsage": ample_usage()
         });
         let (apps, site) = (rig.alice.apps(), &site);
         async move {

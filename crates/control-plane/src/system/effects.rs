@@ -162,6 +162,7 @@ pub fn effect_of(cmd: &SystemCmd) -> SysEffect {
         | C::BindInvite { .. }
         | C::UnbindInvite { .. }
         | C::FoundGroup { .. }
+        | C::NoteGroupVoters { .. }
         | C::MarkGroupsFormed { .. } => SysEffect::Quiet,
         C::RevokeSession { .. }
         | C::RevokeAllSessions { .. }

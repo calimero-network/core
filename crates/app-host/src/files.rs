@@ -168,6 +168,10 @@ pub trait Files: Send + Sync {
     fn uploader(&self, _id: &str) -> Option<String> {
         None
     }
+    /// The ref of the byte body the call being run carried; none for any other run.
+    fn body(&self) -> Option<String> {
+        None
+    }
     /// The plaintext of `id` if it is an output of one of this app's done compute runs,
     /// else `NOT_A_RUN_OUTPUT`.
     fn publish(&self, _id: &str) -> Result<PublishedFile, FileError> {

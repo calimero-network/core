@@ -398,6 +398,20 @@ impl AppMachine {
         self.is_component() && self.state.component.blobs.holds_segment(hash)
     }
 
+    /// The segments the sealed files of this app list.
+    #[must_use]
+    pub fn listed_segments(&self) -> Vec<String> {
+        if !self.is_component() {
+            return Vec::new();
+        }
+        self.state
+            .component
+            .blobs
+            .listed_segments()
+            .cloned()
+            .collect()
+    }
+
     /// How many sealed files `uploader` uploaded, and their plaintext bytes.
     #[must_use]
     pub fn uploaded_by(&self, uploader: &str) -> (usize, u64) {

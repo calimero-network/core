@@ -200,6 +200,7 @@ If no replica can serve it, a call, tick or `init` is aborted with a retryable `
 A run reads a file segment by segment, checking each against its hash, and the end of the stream checks the size and SHA-256 against the mark.
 A file that was altered or cut short fails the run with a trap, so no app can ignore it.
 Two apps that hold the same bytes on one node share its stored segments; a segment is deleted only once no app hosted there lists it.
+A node deletes a segment at once (a failed run's, an aborted upload's, a deleted app's) only if it was written there once; one written again may be another writer's, not yet listed, and waits for the sweep.
 
 The plaintext bytes of an organization's files count against `maxFileBytesPerOrg` (default 50 GB).
 A file counts from the moment it is charged until retention collects it.
@@ -212,6 +213,35 @@ When a record's commit fails, the leader checks whether it was logged and settle
 A crash between the two can still leave an over-count.
 Below cluster version 1.0.0-rc.32, transferring an app from a personal organization to someone outside it, which moved it to their personal organization, was refused if its files would pass that organization's quota; from that version an app is transferred only within its organization.
 `GET /auth/usage` shows an account's file bytes per payer.
+
+### Byte bodies of calls
+
+A call may carry up to 16 MiB of bytes: `POST /apps/{app}/methods/{method}` with a `Content-Type` other than JSON takes the request's bytes as the call's body.
+The args travel in the `X-Calimero-Args` header (base64url JSON, at most 8 KiB, else `400 BAD_ARGS_HEADER`) and the idempotency key in `Idempotency-Key`.
+The body's `Content-Type` is the file's content type, as an upload's is (printable ASCII, at most 127 bytes; none for `application/octet-stream` or a value that is not one), carried in the call's entry with the file's mark; a file the app already holds keeps its own.
+Only a method marked `#[app::accepts_body]` (`acceptsBody` in the ABI) takes a body; any other method, a view included, answers `400 NO_BODY_EXPECTED` before any byte is stored, and a method cannot be both `accepts_body` and `confirm`.
+The call's usual gate runs first, so a caller it refuses stores nothing, and only a person or an API key may send a body.
+A body over 16 MiB is `413 TOO_LARGE`, refused as the request is read, before the caller is judged.
+The idempotency key is looked up before the body is uploaded: a key already spent answers the first call's answer for the same body, and nothing is stored; another body, or none where the first had one (or the reverse), is `409 KEY_BODY_MISMATCH`.
+The node that got the request sends the body to the app's leader, which seals it as one segment and stores it on a majority of the app's voters.
+Nothing is logged or charged yet: an account (its pipeline keys together) may have two bodies in flight on a leader (`429 TOO_MANY_BODIES`), and an app eight, apart from its upload sessions.
+A body stays counted against those bounds until its call returns, and a node holds at most 32 bodies and upload sessions at once across the apps it leads.
+It counts against the node's pending bytes only while the leader seals and stores it.
+Its segments are collected like an unfinished upload's if no entry records them, and what unrecorded bodies add up to is bounded: each counts as at least one segment (16 MiB), however short or empty, and once an account's reach 256 MiB in the last day (`SEGMENT_GRACE`) for an app, or all accounts' reach 4 GiB for that app, the next body is `429 TOO_MANY_UNUSED_BODIES` before any byte is stored.
+A body a call recorded, or the app held already, does not count.
+Both caps count the bodies in flight.
+They are held on a majority of replicas for up to the sweep grace, and a segment written again restarts its grace.
+The count is in memory on the app's leader, so it restarts when the app's leader changes.
+The leader runs the method, then proposes one call entry that carries the body's mark and uploader.
+Counting the bytes against the organization's `maxFileBytesPerOrg` happens when that entry is proposed, and is undone with it as for any file a run made; applying the entry records the file.
+A call that is refused, whose method fails, that conflicts, or that carries a body the app holds already, charges nothing for the body and logs no file record.
+In the run `bytes.body` (`files::body` in the Rust SDK) answers the file's id, and none in every other run: a view, a timer, an action, an xcall delivery and a call that carried no body.
+The leader judges the body again: a method without `acceptsBody` in the release it runs answers `400 NO_BODY_EXPECTED`, a mark that is not a file's, or whose size, hash or uploader is not the held segment's and the caller's, `400 BAD_BODY`, and a mark whose segment no replica holds `503 BYTES_UNAVAILABLE`.
+A body no majority took, or that would pass the node's 256 MiB budget for bytes not yet logged, is `503 BYTES_UNAVAILABLE` with `Retry-After`: the call is not run, nothing is logged and its idempotency key is not spent.
+A body past the quota is `429 QUOTA_EXCEEDED`.
+A file is named by its bytes, so a body the app holds already is not stored or charged again, and the file keeps its first uploader.
+The call's caller is who sent the body, whatever `files::uploader` names for it.
+The body is held like an uploaded file: for an hour, and for good only if the method stores the id as a `BlobRef`.
 
 ## Publishing a compute output
 
@@ -299,6 +329,8 @@ The owner and the organization's members always export a file, public or not.
 | Plain blob bytes one app holds (`MAX_APP_BLOB_BYTES`) | 10 GiB (`429 QUOTA_EXCEEDED` past it) |
 | Plaintext bytes of an organization's files and uploaded blobs | `maxFileBytesPerOrg`, 50 GB (`429 QUOTA_EXCEEDED` past it) |
 | New-file bytes all runs of a node hold before their entries | 256 MiB |
+| A call's byte body | 16 MiB (`413 TOO_LARGE`) |
+| The `X-Calimero-Args` header of a call with a body | 8 KiB (`400 BAD_ARGS_HEADER`) |
 | A grant | 1 s to 24 h |
 | An export grant (`MAX_EXPORT_GRANT_SECS`) | 1 s to 10 min |
 | Exports with grants, per app per node (`MAX_GRANT_EXPORTS_PER_MINUTE`) | 300 a minute (`429 TOO_MANY_EXPORTS`) |
@@ -348,7 +380,7 @@ Code: `files.rs` (re-exporting `calimero_sealed::file`), `files/wrap.rs`.
 - `SegmentReader::push` checks each whole segment's length and hash; `finish_expecting` checks the size and SHA-256.
 - `FileMark` and `FileSeal` list the segments (`segments`, required, at least one); `FileMark::segment_hashes` is the one well-formedness check.
 - `NodeFiles::writer_finish` (in `calimero-app-host`) answers a file the run made or the app holds by its id and adds no new file; `BlobTable::add_sealed` keeps an existing record (its references, hold and first uploader).
-- The segment index counts how many records list each segment (`index_segments`, `unindex_segments`), and `NodeFiles::delete_unheld_segments` deletes only a segment no record lists and nothing pins.
+- The segment index counts how many records list each segment (`index_segments`, `unindex_segments`), and `Node::delete_unheld_segments` deletes only a segment no record lists, nothing pins and one write stored.
 - `wrap_for_job` wraps a run's noise seed to a job node: ephemeral X25519, then HKDF over both public keys, the kind, the length-prefixed app and run ids, attempt and index.
 - The job node opens it through `SealedTransport::derive`, which never returns the raw DH output (`calimero_sealed::derive_shared`).
 - `noise_seed` and `run_token` derive a run's seed and capability from `backup::file_key`.
@@ -417,8 +449,30 @@ Collecting a file's id releases its quota only.
 - it has been unlisted for `SEGMENT_GRACE` (24 h) since first seen.
 
 First-seen times are in memory, so a restart restarts the grace.
+`Disk::put_segment` marks a segment it finds stored already as shared, under the sweep's lock: `Node::delete_unheld_segments` skips it, and only the sweep deletes it.
 There is no caught-up check, so segments handed to a joining node before it applies survive the grace.
-A node that stops hosting an app deleted everywhere drops its segments at once (`Node::drop_deleted_files`); plain blobs stay.
+A node that stops hosting an app deleted everywhere drops its segments that are not shared at once (`Node::drop_deleted_files`); plain blobs stay.
+
+#### Who repairs segments
+
+A segment is copied to a majority of an app's replicas when it is written, and again only when a read misses it or the app's replicas move.
+`Node::repair_segments` (`node/segments.rs`) runs after each sweep, so every `SWEEP_EVERY` (10 min), and closes the rest of that gap.
+For each app this node hosts a replica of, it compares the segments the app's files list (`BlobTable::listed_segments`) with the segments stored here.
+It fetches up to `REPAIR_PER_PASS` (16) missing ones, one at a time, from the other replicas of that app through `segment_from`, which keeps a segment only if it is the hash asked for.
+A segment is fetched only while a file of a hosted app lists it.
+The pass deletes nothing: a segment fetched for a file collected meanwhile is removed by the sweep after `SEGMENT_GRACE`.
+One segment is tried for up to 30 s per replica, so a stalled replica delays the pass but does not stop it asking the next.
+A segment two apps list is asked of the other replicas of both.
+A segment with no replica to ask does not use up one of the pass's places.
+An app this node holds no replica of is skipped, so a node that only cached segments fetches nothing.
+A segment no replica supplies is tried once a pass and stays missing.
+A pass moves at most 16 segments of 16 MiB, so 256 MiB per node every 10 minutes, roughly 1.5 GiB an hour.
+The serving side has no per-peer throttle: a replica answers each request for a segment it lists, whoever asks.
+A node stopping ends the pass at once.
+`/ops/metrics` carries `calimero_segments_missing`: the segments hosted apps list that this node did not hold at the last completed pass (a pass that could not list its segments, or that a stop cut short, leaves it as it was), counted after that pass's fetches, whether or not a replica could supply them.
+A pass logs one line with the counts when it repaired or still misses a segment.
+Bundles and plain blobs are not part of the pass: `hand_over_bytes` gives a joining replica its bundle and blobs.
+A replica that lost a bundle fetches it from a peer, or from its release's source, the next time the app is prepared (`Node::bundle_wasm`), and one that lost a plain blob fetches it when it is read.
 
 #### Writing in a logged run
 
@@ -496,6 +550,7 @@ Code: `node/component/uploads.rs`.
 - Ending a session answers unknown at once, then stops its pushes and deletes its segments here (`Node::end`).
 - A follower forwards session requests one hop over `internal/upload*`, raw bodies, within `PART_FORWARD_TIMEOUT`.
 - The single request is a one-part session run through the same steps (`Node::upload_file`).
+- A call's byte body is one part stored without a commit (`Node::store_body`, `UploadOp::BeginBody`, which answers `BYTES_UNAVAILABLE` where the route answers `FILES_UNAVAILABLE`); its `BodyHold` ends the session when the call returns, and `Node::note_unused_body` then counts a body no file holds against its account; `CallRequest::body` carries its mark to the leader's run, `NodeFiles::body` answers `bytes.body` from it, and `CallEntry::body` records and charges it.
 - `StorageStats::files` carries each file's id, size and SHA-256, and `internal/storage` sends it to a peer.
 - The uploader comes from the API's `principal` (`Principal::uploader`: the account, or `account#keyId` for a pipeline key); `internal/upload*` refuse anything but printable ASCII of at most 128 bytes (`valid_uploader`).
 - `BlobTable::add_uploaded` stores it as `FileSeal::uploader`, and `NodeFiles::uploader` answers `runs.uploader`.

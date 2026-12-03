@@ -21,7 +21,7 @@ clients read it to learn the methods, arguments and results.
 ```json
 {
   "abiVersion": 1,
-  "world": "calimero:app@0.5.9",
+  "world": "calimero:app@0.5.11",
   "state": {
     "fields": { "bookings": "table", "titles": "unorderedMap", "nextId": "counter" },
     "search": { "bookings": [], "nextId": [], "titles": [] },
@@ -65,8 +65,10 @@ clients read it to learn the methods, arguments and results.
   `action` or `compute`. `params` are ordered `[name, type]` pairs. The flags come from the
   [method attributes](/build/sdk-macros/#method-attributes): `confirm`,
   `public` (and `rate`), `allowSystem`, `every` on timers, `allowApps`,
-  `allowAction`, `compute` (`fuel`, `memoryMib`, `wallSecs`, `result`) on compute
-  methods and `computeResult` on their result methods. `doc` is the method's `///`
+  `allowAction`, `acceptsBody` (calls only), `compute` (`fuel`, `memoryMib`, `wallSecs`, `result`) on compute
+  methods, `computeResult` on their result methods, and `subscribable` (and
+  `watchIntervalMs`, 250 to 10000) on views clients may
+  [watch](/build/guides/live-views/). `doc` is the method's `///`
   comment, when it has one; UIs show it as the publisher's description, and the
   node does not check it. A compute method's own
   kind makes a node that does not know compute refuse the bundle rather than
