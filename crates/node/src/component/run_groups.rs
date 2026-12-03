@@ -6,12 +6,11 @@
 //! of the change, so a leader cannot name another.
 
 use calimero_app_host as host;
-use calimero_log::StateTx;
 use serde::{Deserialize, Serialize};
 
 use super::budget::{Budget, Units};
-use super::{get_row, put_row};
-use crate::app::{rows, AppMachine};
+use super::tables::AppTables;
+use crate::app::AppMachine;
 use crate::types::Caller;
 
 /// Where a group is in its life.
@@ -102,27 +101,22 @@ impl AppMachine {
     /// The record of group `id`.
     #[must_use]
     pub fn run_group(&self, id: &str) -> Option<RunGroup> {
-        let raw = self
-            .state
-            .kv
-            .group()?
-            .get_hidden(rows::CGROUP, id.as_bytes())?;
-        crate::stored::read(&raw).ok()
+        self.state.component.tables.run_groups().get(id)
     }
 
     /// Applies the group changes of a run that ended `Ok`; a change that breaks a rule is dropped.
     pub(super) fn apply_group_changes(
         &mut self,
-        tx: &mut StateTx<'_>,
         ts_ms: u64,
         acting: Acting<'_>,
         changes: &[GroupChange],
     ) {
-        for change in changes {
+        // A call creates at most one group; any further create in the outcome is dropped.
+        for change in changes.iter().take(1) {
             match change {
                 GroupChange::Create { group, policy } => {
                     if let Some(max) = Self::create_budget(
-                        tx,
+                        &self.state.component.tables,
                         &self.state.component.head.open_groups,
                         acting,
                         group,
@@ -136,7 +130,8 @@ impl AppMachine {
                             state: GroupState::Open,
                             budget: Budget::new(max),
                         };
-                        put_row(tx, rows::CGROUP, group, &record);
+                        let _new = (self.state.component.tables.run_groups())
+                            .insert(group.clone(), record);
                         let _new = self.state.component.head.open_groups.insert(group.clone());
                     }
                 }
@@ -147,7 +142,7 @@ impl AppMachine {
     /// The budget a create gets: what its caller stated, lowered by the policy. None when it
     /// breaks a host core rule, judged again on the entry and the app's records.
     fn create_budget(
-        tx: &StateTx<'_>,
+        tables: &AppTables,
         open: &std::collections::BTreeSet<String>,
         acting: Acting<'_>,
         group: &str,
@@ -158,9 +153,29 @@ impl AppMachine {
         let fits = max.fuel > 0
             && max.wall_ms > 0
             && !acting.result_method
-            && group.starts_with('g')
+            && group_id_fits(group)
             && open.len() < host::MAX_OPEN_GROUPS
-            && get_row::<RunGroup>(tx, rows::CGROUP, group).is_none();
+            && opened_by(tables, open, acting.caller) < host::MAX_OPEN_GROUPS_PER_CREATOR
+            && !tables.run_groups().contains_key(group);
         fits.then_some(max)
     }
+}
+
+/// Whether `id` may name a group: `g`, then at most its byte limit with no `.` or `/`, which a
+/// group run's id and item key use.
+fn group_id_fits(id: &str) -> bool {
+    id.starts_with('g') && id.len() <= host::MAX_GROUP_ID_BYTES && !id.contains(['.', '/'])
+}
+
+/// How many of the `open` groups `creator` opened.
+fn opened_by(
+    tables: &AppTables,
+    open: &std::collections::BTreeSet<String>,
+    creator: &Caller,
+) -> usize {
+    let groups = tables.run_groups();
+    open.iter()
+        .filter_map(|id| groups.get(id))
+        .filter(|g| g.principal == *creator)
+        .count()
 }

@@ -98,10 +98,6 @@ pub struct Outgoing {
     /// [`XcallOut::budget`]: a row an earlier release wrote has none.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub budget: Option<u32>,
-    /// The compute budget the sending entry's caller stated (`CallEntry::max_usage`); the
-    /// delivery runs under it.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub max_usage: Option<super::budget::Units>,
     /// The ids of [`XcallOut::refs`]: the delivery reads each one's mark and origins from the
     /// source's record then, so a row stays small however large the files are.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -182,8 +178,7 @@ impl XcallHead {
     /// Append an `Ok` entry's xcalls sent by app `source` at `ts_ms`; one past [`MAX_OUTBOX`], or one with
     /// no budget left, is dead-lettered at once. With `keep_queue` (the entry's
     /// `Outcome::keep_queue`) one past a full outbox goes alone; without it, as an earlier
-    /// release applied it, the outbox also skips every message queued before it. Each row
-    /// carries `max_usage`, the budget the sending entry's caller stated.
+    /// release applied it, the outbox also skips every message queued before it.
     pub fn send(
         &mut self,
         tx: &mut StateTx<'_>,
@@ -192,7 +187,6 @@ impl XcallHead {
         keep_queue: bool,
         (ts_ms, source): (u64, &str),
         blobs: &mut BlobTable,
-        max_usage: Option<super::budget::Units>,
     ) {
         for x in xcalls {
             if x.budget == Some(0) {
@@ -246,7 +240,6 @@ impl XcallHead {
                 on_behalf_of: x.on_behalf_of.clone(),
                 budget: x.budget,
                 refs: x.refs.clone(),
-                max_usage,
             };
             let _new = tables.outbox().insert(seq, out);
         }
