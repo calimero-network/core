@@ -31,6 +31,7 @@ const SEND_IDLE: Duration = Duration::from_secs(30); // a reader that takes noth
 const SUB_CHUNK: usize = 256 << 10; // the most bytes one chunk of a stream carries
 const DEADLINE_FLOOR: Duration = Duration::from_secs(60); // a stream's time before its size counts
 const MIN_RATE: u64 = 64 << 10; // bytes a second a stream's deadline allows for
+const DEADLINE_CAP: Duration = Duration::from_secs(6 * 3600); // no stream holds its slot longer
 const LOAD_SLACK: u64 = 64 << 20; // what an answer may load beyond the bytes it sends
 const RECORD_READS: usize = 16; // file records asked of the leader at once
 const LOAD_BUDGET_MIB: u64 = 4096; // MiB an app's streams may load a minute beyond what they send
@@ -316,10 +317,12 @@ fn time_limits(node: &Node, size: u64) -> (Duration, Duration) {
         return limits;
     }
     let _ = node;
-    (
-        SEND_IDLE,
-        DEADLINE_FLOOR + Duration::from_secs(size / MIN_RATE),
-    )
+    (SEND_IDLE, deadline_for(size))
+}
+
+/// How long a stream of `size` bytes may hold its slot.
+fn deadline_for(size: u64) -> Duration {
+    (DEADLINE_FLOOR + Duration::from_secs(size / MIN_RATE)).min(DEADLINE_CAP)
 }
 
 /// A slot for one stream of `account` on `app`, or the share it would go past.
@@ -492,5 +495,16 @@ mod tests {
         assert!(scope_cut(&scoped, "aa", |_| true));
         assert!(!scope_cut(&scoped, "aa", |_| false));
         assert!(!scope_cut(&scoped, "bb", |_| true), "a file with no scope");
+    }
+
+    #[test]
+    fn no_stream_holds_its_slot_longer_than_the_cap_however_large_it_is() {
+        assert_eq!(deadline_for(0), DEADLINE_FLOOR);
+        assert_eq!(
+            deadline_for(MIN_RATE),
+            DEADLINE_FLOOR + Duration::from_secs(1)
+        );
+        assert_eq!(deadline_for(16 << 30), DEADLINE_CAP);
+        assert_eq!(deadline_for(u64::MAX), DEADLINE_CAP);
     }
 }

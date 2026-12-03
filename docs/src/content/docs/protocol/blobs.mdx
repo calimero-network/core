@@ -234,7 +234,8 @@ The record is not tied to a ref: the node's attested channel is what authenticat
 A node serves at most 16 streams at once, 4 to one account and 8 to one app, and answers `503 BUSY` with `Retry-After` past the first and `429 RATE_LIMITED` past either share.
 Callers without an account share 2 streams per app.
 The node sends at most 256 KiB at a time, so a slot is freed when the stream ends, the client leaves, or the client takes nothing for 30 seconds.
-A stream lasts at most 60 seconds plus its size at 64 KiB a second; one still open then is cut and its slot freed.
+A stream lasts at most 60 seconds plus its size at 64 KiB a second, and never more than 6 hours; one still open then is cut and its slot freed.
+The 16 slots are shared by every app and account of the node, so slow readers of one tenant's streams can keep others waiting, answered `503 BUSY`, for that long.
 A stream cut for any reason, by the deadline, a stalled reader, a lost scope or a segment that cannot be had, ends its body in a transport error, so a plain HTTP client sees an incomplete transfer and not a clean end.
 Before any byte, an answer whose segment loads are longer than the bytes it sends plus 64 MiB is `422 STREAM_TOO_SPARSE`.
 A segment counts each time a part names it after a part of another segment, because the node keeps only the last segment it read.
