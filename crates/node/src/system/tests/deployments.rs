@@ -2501,3 +2501,357 @@ fn an_org_deployment_serves_a_private_release_of_its_own_org_alone() {
         .state
         .offer_serves(&b, &release(json!({ "installedBy": "carol" }))));
 }
+
+fn names(items: &[&str]) -> BTreeSet<String> {
+    items.iter().map(|i| (*i).to_owned()).collect()
+}
+
+/// The operator's secret `name` of `value` for package `p`, signer `did:key:z`, host
+/// `api.example.com`.
+fn set_operator(name: &str, value: &str, proof: Value) -> SystemCmd {
+    SystemCmd::SetOperatorSecret {
+        name: name.into(),
+        value: crate::component::SecretValue(value.into()),
+        packages: names(&["p"]),
+        signers: names(&["did:key:z"]),
+        hosts: names(&["api.example.com"]),
+        at: 20,
+        proof,
+    }
+}
+
+/// What the operator signs for [`set_operator`].
+fn operator_args(name: &str, value: &str, packages: &[&str]) -> Value {
+    crate::system::operator_secret_args(
+        name,
+        &crate::component::SecretValue(value.into()).fingerprint(),
+        &names(packages),
+        &names(&["did:key:z"]),
+        &names(&["api.example.com"]),
+    )
+}
+
+fn clear_operator(name: &str, proof: Value) -> SystemCmd {
+    SystemCmd::ClearOperatorSecret {
+        name: name.into(),
+        proof,
+    }
+}
+
+/// `m`'s operator secret `API_KEY`, granted to `grants`, put straight into the state.
+fn grant_operator(m: &mut SystemMachine, grants: &[crate::system::Grantee]) {
+    let _ok = m
+        .run_unproven(set_operator("API_KEY", "op-key", Value::Null))
+        .unwrap();
+    let held = m.state.operator_secrets.get_mut("API_KEY").unwrap();
+    held.grants = grants.iter().cloned().collect();
+}
+
+/// Setting or clearing an operator secret carries the operator's signature over exactly
+/// that change, once: over the value's fingerprint and its scope, worked out where it
+/// applies. Nothing is stored without it.
+#[test]
+fn operator_secrets_carry_the_operators_signature() {
+    let (mut m, _alice, _bob, _carol) = proven_cluster();
+    let args = operator_args("API_KEY", "real", &["p"]);
+    let refused = [
+        signed(
+            "cluster",
+            "__set_operator_secret",
+            &operator_args("API_KEY", "real", &["q"]),
+        ),
+        signed(
+            "cluster",
+            "__set_operator_secret",
+            &operator_args("API_KEY", "other", &["p"]),
+        ),
+        operator_signed("cluster", "__set_operator_secret", &args),
+        signed("cluster", "__clear_operator_secret", &args),
+    ];
+    for proof in refused {
+        assert!(m.run(set_operator("API_KEY", "real", proof)).is_err());
+    }
+    assert!(m.state.operator_secrets.is_empty());
+    needs_signature(
+        &mut m,
+        ("cluster", "__set_operator_secret"),
+        &args,
+        &operator_args("API_KEY", "swapped", &["p"]),
+        |proof| set_operator("API_KEY", "real", proof),
+    );
+    assert_eq!(m.state.operator_secrets["API_KEY"].value.0, "real");
+
+    let none = json!({ "name": "NONE" });
+    assert_eq!(
+        m.run(clear_operator(
+            "NONE",
+            signed("cluster", "__clear_operator_secret", &none)
+        ))
+        .unwrap_err(),
+        crate::system::NO_OPERATOR_SECRET
+    );
+    needs_signature(
+        &mut m,
+        ("cluster", "__clear_operator_secret"),
+        &json!({ "name": "API_KEY" }),
+        &none,
+        |proof| clear_operator("API_KEY", proof),
+    );
+    assert!(m.state.operator_secrets.is_empty());
+}
+
+/// An operator secret is answered by its fingerprint and scope, never its value, which no
+/// `Debug` print shows; set again it takes the new value and scope and keeps its grants.
+/// Its name, value and scope are bounded, and so is how many the cluster keeps.
+#[test]
+fn operator_secrets_are_bounded_and_keep_their_grants() {
+    use crate::system::{Grantee, MAX_OPERATOR_SECRETS, MAX_OPERATOR_SECRET_SCOPE};
+    const VALUE: &str = "never-printed-value";
+    let mut m = deploying(super::Deployments::Open);
+    let cmd = set_operator("API_KEY", VALUE, Value::Null);
+    assert!(!format!("{cmd:?}").contains(VALUE));
+    let out = m.run_unproven(cmd).unwrap();
+    assert!(!out.to_string().contains(VALUE), "{out}");
+    assert_eq!(
+        out["fingerprint"],
+        json!(crate::component::SecretValue(VALUE.into()).fingerprint())
+    );
+    assert_eq!(out["hosts"], json!(["api.example.com"]));
+    assert!(!format!("{:?}", m.state).contains(VALUE));
+    assert!(!format!("{:?}", m.state.operator_secrets).contains(VALUE));
+
+    let granted = [Grantee::App("i1".into()), Grantee::Org("org".into())];
+    m.state.operator_secrets.get_mut("API_KEY").unwrap().grants = granted.iter().cloned().collect();
+    let mut again = set_operator("API_KEY", "new", Value::Null);
+    if let SystemCmd::SetOperatorSecret { packages, .. } = &mut again {
+        *packages = names(&["q"]);
+    }
+    let out = m.run_unproven(again).unwrap();
+    assert_eq!(out["grants"], json!(["app:i1", "org:org"]));
+    let held = &m.state.operator_secrets["API_KEY"];
+    assert_eq!(
+        (held.value.0.as_str(), &held.packages),
+        ("new", &names(&["q"]))
+    );
+    assert_eq!(
+        held.grants,
+        granted.iter().cloned().collect::<BTreeSet<_>>()
+    );
+
+    let too_many: Vec<String> = (0..=MAX_OPERATOR_SECRET_SCOPE)
+        .map(|i| format!("p{i}"))
+        .collect();
+    let too_many: Vec<&str> = too_many.iter().map(String::as_str).collect();
+    let scoped =
+        |packages: &[&str], signers: &[&str], hosts: &[&str]| SystemCmd::SetOperatorSecret {
+            name: "OTHER".into(),
+            value: crate::component::SecretValue("v".into()),
+            packages: names(packages),
+            signers: names(signers),
+            hosts: names(hosts),
+            at: 20,
+            proof: Value::Null,
+        };
+    let long = "x".repeat(crate::component::MAX_SECRET_VALUE_BYTES + 1);
+    for (why, cmd) in [
+        ("a bad name", set_operator("api_key", "v", Value::Null)),
+        ("an empty value", set_operator("OTHER", "", Value::Null)),
+        (
+            "an oversized value",
+            set_operator("OTHER", &long, Value::Null),
+        ),
+        (
+            "no package",
+            scoped(&[], &["did:key:z"], &["a.example.com"]),
+        ),
+        ("no signer", scoped(&["p"], &[], &["a.example.com"])),
+        ("no host", scoped(&["p"], &["did:key:z"], &[])),
+        (
+            "an empty package",
+            scoped(&[""], &["did:key:z"], &["a.example.com"]),
+        ),
+        (
+            "17 packages",
+            scoped(&too_many, &["did:key:z"], &["a.example.com"]),
+        ),
+        ("not a did:key", scoped(&["p"], &["z"], &["a.example.com"])),
+        (
+            "a host with a port",
+            scoped(&["p"], &["did:key:z"], &["a.example.com:8443"]),
+        ),
+        (
+            "an uppercase host",
+            scoped(&["p"], &["did:key:z"], &["A.example.com"]),
+        ),
+    ] {
+        assert!(m.run_unproven(cmd).is_err(), "{why}");
+    }
+    assert_eq!(m.state.operator_secrets.len(), 1);
+
+    for i in 1..MAX_OPERATOR_SECRETS {
+        let _ok = m
+            .run_unproven(set_operator(&format!("K{i}"), "v", Value::Null))
+            .unwrap();
+    }
+    let e = m
+        .run_unproven(set_operator("ONE_MORE", "v", Value::Null))
+        .unwrap_err();
+    assert!(e.is_quota(), "{e}");
+    let _ok = m
+        .run_unproven(set_operator("API_KEY", "replaced", Value::Null))
+        .unwrap();
+}
+
+/// A system state written before operator secrets reads with none, and writes back as it
+/// was.
+#[test]
+fn state_from_before_operator_secrets_reads_with_none_and_writes_as_before() {
+    let mut m = deploying(super::Deployments::Open);
+    let _ok = m.run_unproven(install_declaring("alice", "1.0.0")).unwrap();
+    let before = serde_json::to_value(&m.state).unwrap();
+    assert!(before.get("operatorSecrets").is_none(), "{before}");
+    let restored: SystemState = serde_json::from_value(before.clone()).unwrap();
+    assert!(restored.operator_secrets.is_empty());
+    assert_eq!(serde_json::to_value(&restored).unwrap(), before);
+}
+
+/// Deleting, handing on or moving an instance drops its own grant of an operator secret,
+/// so an instance that takes its id later inherits nothing; an organization's grant stays.
+#[test]
+fn an_instance_deleted_handed_on_or_moved_loses_its_operator_grant() {
+    use crate::system::Grantee;
+    let app = |id: &str| Grantee::App(id.into());
+    let mut m = machine_with_apps(1_000, &[("a", Some("org")), ("c", None)]);
+    let _ok = m.run_unproven(genesis(all(Authority::Owner))).unwrap();
+    let _ok = m.run_unproven(account("bob")).unwrap();
+    let org = Grantee::Org("org".into());
+    grant_operator(&mut m, &[app("a"), app("c"), org.clone()]);
+    let _ok = m
+        .run_unproven(SystemCmd::TransferApp {
+            app_id: "c".into(),
+            to: "bob".into(),
+            actor: "alice".into(),
+            consent: Value::Null,
+            owner_in_org: true,
+            owner_in_team: true,
+            org: None,
+        })
+        .unwrap();
+    assert_eq!(
+        m.state.operator_secrets["API_KEY"].grants,
+        [app("a"), org.clone()].into_iter().collect::<BTreeSet<_>>()
+    );
+    let _ok = m
+        .run_unproven(SystemCmd::DeleteApp {
+            app_id: "a".into(),
+            actor: "alice".into(),
+            owner_in_org: true,
+            owner_in_team: true,
+            members: None,
+        })
+        .unwrap();
+    assert_eq!(
+        m.state.operator_secrets["API_KEY"].grants,
+        [org].into_iter().collect::<BTreeSet<_>>()
+    );
+
+    let (mut m, _alice, _bob) = moving();
+    let _prev = m
+        .state
+        .orgs
+        .get_mut("new")
+        .unwrap()
+        .members
+        .insert("bob".into(), OrgRole::Member);
+    grant_operator(&mut m, &[app("oa")]);
+    let _ok = m
+        .run_unproven(move_app("oa", "new", "alice", false, Value::Null))
+        .unwrap();
+    assert!(m.state.operator_secrets["API_KEY"].grants.is_empty());
+}
+
+/// A run gets the operator's value of a name its release declares only for a release of a
+/// listed package and signer, and only while the instance, or the organization it is in
+/// now, is granted. A `managed` binding never takes the instance's own value, so the
+/// operator's is the one sent.
+#[test]
+fn an_operator_secret_reaches_only_the_instances_it_grants() {
+    use crate::system::Grantee;
+    let mut m = SystemMachine::default();
+    for (id, org) in [("i1", "org"), ("i2", "org"), ("i3", "other")] {
+        let _prev = m.state.apps.insert(
+            id.into(),
+            serde_json::from_value(json!({
+                "appId": id, "name": id, "group": 2, "bundle": "b", "owner": "alice",
+                "org": org, "replicas": [1], "createdAt": 0
+            }))
+            .unwrap(),
+        );
+    }
+    let mut declared: BTreeMap<String, calimero_bundle::BundleSecret> = BTreeMap::from([(
+        "API_KEY".to_owned(),
+        calimero_bundle::BundleSecret::header("api.example.com", &["/"], "x-api-key", None),
+    )]);
+    let reach = |m: &SystemMachine,
+                 app: &str,
+                 package: &str,
+                 signer: &str,
+                 declared: &BTreeMap<String, calimero_bundle::BundleSecret>| {
+        m.state
+            .operator_secrets_for(app, (package, signer), declared)
+            .map(|(name, s)| (name.clone(), s.value.0.clone()))
+            .collect::<Vec<_>>()
+    };
+    let got = [("API_KEY".to_owned(), "op-key".to_owned())];
+    grant_operator(&mut m, &[]);
+    assert!(
+        reach(&m, "i1", "p", "did:key:z", &declared).is_empty(),
+        "granted to nobody"
+    );
+
+    m.state.operator_secrets.get_mut("API_KEY").unwrap().grants =
+        [Grantee::App("i1".into()), Grantee::Org("other".into())]
+            .into_iter()
+            .collect();
+    assert_eq!(reach(&m, "i1", "p", "did:key:z", &declared), got);
+    assert!(
+        reach(&m, "i1", "q", "did:key:z", &declared).is_empty(),
+        "another package"
+    );
+    assert!(
+        reach(&m, "i1", "p", "did:key:x", &declared).is_empty(),
+        "another signer"
+    );
+    assert!(
+        reach(&m, "i2", "p", "did:key:z", &declared).is_empty(),
+        "not granted"
+    );
+    assert!(
+        reach(&m, "i1", "p", "did:key:z", &BTreeMap::new()).is_empty(),
+        "undeclared"
+    );
+    assert_eq!(
+        reach(&m, "i3", "p", "did:key:z", &declared),
+        got,
+        "its organization's"
+    );
+    // Moved out of the granted organization: the grant reaches it no more.
+    m.state.apps.get_mut("i3").unwrap().org = "org".into();
+    assert!(reach(&m, "i3", "p", "did:key:z", &declared).is_empty());
+
+    // A managed binding: the instance's own value is dropped, so the operator's goes.
+    declared.get_mut("API_KEY").unwrap().managed = true;
+    let own: crate::component::InstanceSecrets = BTreeMap::from([(
+        "API_KEY".to_owned(),
+        crate::component::InstanceSecret {
+            value: crate::component::SecretValue("own".into()),
+            fingerprint: String::new(),
+            set_by: "account:alice".into(),
+            set_at: 0,
+        },
+    )]);
+    assert!(crate::component::run_secrets(&own, None, &declared)
+        .0
+        .is_empty());
+    assert_eq!(reach(&m, "i1", "p", "did:key:z", &declared), got);
+}
