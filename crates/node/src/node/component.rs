@@ -1168,6 +1168,7 @@ impl Node {
         let forward = forwarded(&invocation.caller);
         let incoming_budget = extras.xcall_budget;
         let via = extras.via.clone();
+        let max_usage = extras.max_usage;
         let searches = extras.searches.clone().unwrap_or_default();
         let xcalls = extras.key.and_then(|key| {
             let node = self.this.lock().ok()?.upgrade()?;
@@ -1179,6 +1180,7 @@ impl Node {
                 handle,
                 read_only: extras.read_only,
                 person: forward.clone(),
+                max_usage,
                 searches: searches.clone(),
                 deadline,
                 ahead: extras.ahead.clone(),
@@ -1201,8 +1203,13 @@ impl Node {
         let (kind, method) = (invocation.kind, invocation.method.clone());
         match HostCore::new(app_id, state, applied, invocation, directory)
             .and_then(|host| host.with_via(via))
-            .map(|host| host.with_search_budget(searches))
-        {
+            .map(|host| {
+                host.with_search_budget(searches)
+                    .with_max_usage(max_usage.map(|u| calimero_app_host::Units {
+                        fuel: u.fuel,
+                        wall_ms: u.wall_ms,
+                    }))
+            }) {
             Ok(host) => {
                 let host = host
                     .with_deadline(deadline)
@@ -1816,6 +1823,7 @@ impl Node {
                                 compute_component,
                                 read_only: false,
                                 via: None,
+                                max_usage: None,
                                 secrets,
                                 egress_epoch,
                                 egress_fenced,
@@ -2153,6 +2161,7 @@ impl Node {
                                 runs: Some(runs),
                                 compute_component,
                                 via: req.via.clone(),
+                                max_usage: req.max_usage,
                                 secrets,
                                 egress_epoch,
                                 egress_fenced,
@@ -2229,7 +2238,7 @@ impl Node {
                         received,
                         body_hash: body_hash(req),
                         via: req.via.clone(),
-                        max_usage: None,
+                        max_usage: req.max_usage,
                     }));
                     // The files are on a majority of the replicas before the entry that marks
                     // them is proposed; if not, nothing is logged and the key is not spent.
@@ -3106,6 +3115,7 @@ impl Node {
                         compute_component: false,
                         read_only: false,
                         via,
+                        max_usage: None,
                         secrets: crate::component::InstanceSecrets::new(),
                         egress_epoch,
                         egress_fenced: true,
@@ -3409,6 +3419,7 @@ impl Node {
             searches: searches.clone(),
             deadline,
             ahead: None,
+            max_usage: None,
         });
         let meter = self.meter(app_id, &prepared.hash);
         // What the action reports counts toward the operator's limited secrets its requests
@@ -3648,6 +3659,7 @@ impl Node {
             }),
             via,
             refs,
+            max_usage: msg.max_usage,
             ..CallRequest::new(
                 target.app_id.clone(),
                 msg.method.clone(),
@@ -4130,6 +4142,9 @@ struct RunExtras {
     /// The app a person's call came through, for a call another app made as them
     /// (`CallRequest::via`): `env::via()` here.
     via: Option<String>,
+    /// The budget the caller stated (`CallRequest::max_usage`): the most a run group it
+    /// creates, and the calls it makes synchronously, may take.
+    max_usage: Option<crate::component::budget::Units>,
     /// The instance's own secret values (`AppMachine::instance_secrets`), read with the
     /// state the run sees, for the outbound gate.
     secrets: crate::component::InstanceSecrets,
@@ -4233,6 +4248,8 @@ struct NodeXcall {
     deadline: Instant,
     /// A run built ahead of the log ([`RunExtras::ahead`]): a call sets it and fails.
     ahead: Option<Arc<AtomicBool>>,
+    /// The budget the run's caller stated ([`RunExtras::max_usage`]), which its calls carry.
+    max_usage: Option<crate::component::budget::Units>,
 }
 
 /// The node's refusal of a synchronous xcall, for the guest: the target's ABI refusal as
@@ -4308,6 +4325,7 @@ impl NodeXcall {
             idempotency_key: Some(key.to_owned()),
             sync_from: Some(self.source.clone()),
             via,
+            max_usage: self.max_usage,
             ..CallRequest::new(target, method.to_owned(), args, caller)
         };
         let node = Arc::clone(&self.node);

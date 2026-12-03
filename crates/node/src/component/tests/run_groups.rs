@@ -65,10 +65,7 @@ fn tick_with(w: &mut World, changes: Vec<GroupChange>) -> Applied {
 
 /// The most group `g`'s runs may use, if it was created.
 fn max_of(w: &World, g: &str) -> Option<Units> {
-    w.r.machine
-        .run_group(g)
-        .and_then(|g| g.budget)
-        .map(|b| b.max)
+    w.r.machine.run_group(g).map(|g| g.budget.max)
 }
 
 #[test]

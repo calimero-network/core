@@ -7647,9 +7647,23 @@ pub struct AppCreateRequest {
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct IntentsRequestMaxUsage {
+    pub fuel: u64,
+    #[serde(rename = "wallMs")]
+    pub wall_ms: u64,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct AppLinkRequest {
     pub app: String,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct AppMethodRequestMaxUsage {
+    pub fuel: u64,
+    #[serde(rename = "wallMs")]
+    pub wall_ms: u64,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
@@ -7703,11 +7717,14 @@ pub struct AppMethodRequest {
     #[serde(rename = "idempotencyKey")]
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub idempotency_key: Option<String>,
+    #[serde(rename = "maxUsage")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_usage: Option<AppMethodRequestMaxUsage>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub consistency: Option<AppMethodRequestConsistency>,
     #[serde(rename = "minIndex")]
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub min_index: Option<u64>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub consistency: Option<AppMethodRequestConsistency>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
