@@ -1,0 +1,223 @@
+//! Who streams a file's bytes, and who is logged for it.
+
+use super::*;
+
+/// Members stream with no declaration; a non-member is refused when the release declares
+/// nothing, and the owner cannot switch on what is not declared.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn without_a_declaration_a_member_streams_and_a_non_member_does_not() {
+    let mut w = open(false).await;
+    assert_eq!(
+        stream(&w, &w.alice).await.unwrap(),
+        file_bytes(),
+        "the owner"
+    );
+    assert_eq!(stream(&w, &w.bob).await.unwrap(), file_bytes(), "a member");
+    for client in &w.carol {
+        not_found(stream(&w, client).await, "a non-member");
+    }
+    let e = w
+        .alice
+        .apps()
+        .bytes_egress_set(&w.app, true, Some(&mut w.alice_pk))
+        .await
+        .unwrap_err();
+    assert_eq!(code(&e), (409, "BYTES_EGRESS_NOT_DECLARED".to_owned()));
+    let state = w.alice.apps().bytes_egress_read(&w.app).await.unwrap();
+    assert!(!state.declared && state.switch.is_none(), "{state:?}");
+    assert!(log(&w).await.is_empty(), "nothing left the app");
+}
+
+/// Declared and off (the default after install) is `404`; on, a non-member streams from any
+/// node and each stream is logged with who, what and how many bytes; members are never logged;
+/// off again stops non-members at once on every node.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_declared_egress_streams_only_while_the_owner_has_it_on_and_is_logged() {
+    let mut w = open(true).await;
+    let state = w.alice.apps().bytes_egress_read(&w.app).await.unwrap();
+    assert!(
+        state.declared && state.switch.is_none(),
+        "off by default: {state:?}"
+    );
+    for client in &w.carol {
+        not_found(stream(&w, client).await, "declared but off");
+    }
+    assert_eq!(
+        stream(&w, &w.bob).await.unwrap(),
+        file_bytes(),
+        "a member, off"
+    );
+
+    set(&mut w, true).await;
+    for client in &w.carol {
+        assert_eq!(stream(&w, client).await.unwrap(), file_bytes(), "on");
+    }
+    assert_eq!(stream(&w, &w.bob).await.unwrap(), file_bytes());
+    assert_eq!(stream(&w, &w.alice).await.unwrap(), file_bytes());
+    let carol_id = s(&w.carol[0].auth().me().await.map(wire).unwrap()["accountId"]);
+    let rows = log(&w).await;
+    assert_eq!(rows.len(), 3, "one row per non-member stream: {rows:?}");
+    let totals = w
+        .alice
+        .apps()
+        .bytes_egress_log(&w.app)
+        .await
+        .unwrap()
+        .totals;
+    assert_eq!((totals.rows, totals.bytes), (3, 3 * FILE_LEN as u64));
+    for (n, row) in rows.iter().enumerate() {
+        assert_eq!(row.seq, n as u64 + 1);
+        assert_eq!(row.refs, [w.file.clone()]);
+        assert_eq!((row.ref_count, row.bytes), (1, FILE_LEN as u64));
+        assert_eq!(row.by, format!("account:{carol_id}"));
+    }
+
+    let (key_id, key) = w.carol[0]
+        .auth()
+        .apikey_create(typed(json!({ "apps": [w.app] })), Some(&mut w.carol_pk))
+        .await
+        .map(|k| (k.key_id, k.key))
+        .unwrap();
+    let agent = w.c.client(1);
+    agent.use_api_key(&key).await;
+    assert_eq!(
+        stream(&w, &agent).await.unwrap(),
+        file_bytes(),
+        "a key of a non-member"
+    );
+    assert_eq!(log(&w).await.last().unwrap().by, format!("key:{key_id}"));
+
+    set(&mut w, false).await;
+    for client in &w.carol {
+        not_found(stream(&w, client).await, "off again");
+    }
+    not_found(stream(&w, &agent).await, "off again, a key");
+    assert_eq!(
+        stream(&w, &w.bob).await.unwrap(),
+        file_bytes(),
+        "a member, off again"
+    );
+    assert_eq!(stream(&w, &w.alice).await.unwrap(), file_bytes());
+    assert_eq!(log(&w).await.len(), 4, "refused streams are not logged");
+    let state = w.alice.apps().bytes_egress_read(&w.app).await.unwrap();
+    assert!(state.switch.is_some_and(|sw| !sw.on));
+}
+
+/// An API key is judged by the account that owns it: the owner's key streams like the owner and
+/// is not logged.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_key_of_a_member_streams_as_a_member_with_no_declaration() {
+    let mut w = open(false).await;
+    let (_id, key) = w
+        .alice
+        .auth()
+        .apikey_create(typed(json!({ "apps": [w.app] })), Some(&mut w.alice_pk))
+        .await
+        .map(|k| (k.key_id, k.key))
+        .unwrap();
+    let agent = w.c.client(2);
+    agent.use_api_key(&key).await;
+    assert_eq!(stream(&w, &agent).await.unwrap(), file_bytes());
+    assert!(log(&w).await.is_empty());
+}
+
+/// A member removed from the organization is a non-member from then on.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_removed_member_streams_as_a_non_member() {
+    let mut w = open(false).await;
+    assert_eq!(stream(&w, &w.bob).await.unwrap(), file_bytes());
+    let _gone = w
+        .alice
+        .orgs()
+        .remove_member(&w.org, &w.bob_id, Some(&mut w.alice_pk))
+        .await
+        .unwrap();
+    not_found(stream(&w, &w.bob).await, "a removed member");
+}
+
+/// The app's own page runs the release's code under the member's session, so what it reads
+/// leaves the organization: egress must be declared and on, and each stream is logged.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_member_signed_in_on_the_apps_own_page_streams_as_a_non_member() {
+    let mut w = open_with(true, |cfg| cfg.apps_domain = Some("localhost".into())).await;
+    let (dave, mut dave_pk) = signed_up(&w.c, 0, "dave").await;
+    join(&w.alice, &mut w.alice_pk, &w.org, "member", &dave).await;
+    let _s = dave.sign_in(&mut dave_pk).await;
+    let dave_id = s(&dave.auth().me().await.map(wire).unwrap()["accountId"]);
+    let (erin, mut erin_pk) = signed_up(&w.c, 0, "erin").await;
+    join(&w.alice, &mut w.alice_pk, &w.org, "admin", &erin).await;
+    let _s = erin.sign_in(&mut erin_pk).await;
+    let page = on_own_page(&w.c, 0, &dave_pk).await;
+    let admins = on_own_page(&w.c, 0, &erin_pk).await;
+    not_found(stream(&w, &page).await, "a member on the app's page, off");
+    not_found(stream(&w, &admins).await, "an admin on the app's page, off");
+    assert_eq!(stream(&w, &dave).await.unwrap(), file_bytes(), "console");
+    assert!(log(&w).await.is_empty());
+
+    set(&mut w, true).await;
+    assert_eq!(stream(&w, &page).await.unwrap(), file_bytes(), "on");
+    assert_eq!(stream(&w, &dave).await.unwrap(), file_bytes(), "console");
+    let rows = log(&w).await;
+    assert_eq!(rows.len(), 1, "only the page's stream: {rows:?}");
+    assert_eq!(rows[0].by, format!("account:{dave_id}"));
+
+    set(&mut w, false).await;
+    not_found(stream(&w, &page).await, "off again");
+}
+
+/// Membership is the organization's own record: a demotion, a removal or a promotion counts
+/// before root's mirror has it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_membership_change_counts_for_streams_before_roots_mirror_has_it() {
+    let mut w = open(false).await;
+    let bob_id = w.bob_id.clone();
+    assert_eq!(stream(&w, &w.bob).await.unwrap(), file_bytes());
+
+    hold_mirrors(&w.c, true);
+    set_role(&w.alice, &mut w.alice_pk, &w.org, &bob_id, "guest").await;
+    not_found(stream(&w, &w.bob).await, "demoted, mirror behind");
+    hold_mirrors(&w.c, false);
+
+    set_role(&w.alice, &mut w.alice_pk, &w.org, &bob_id, "guest").await;
+    hold_mirrors(&w.c, true);
+    set_role(&w.alice, &mut w.alice_pk, &w.org, &bob_id, "member").await;
+    assert_eq!(
+        stream(&w, &w.bob).await.unwrap(),
+        file_bytes(),
+        "promoted, mirror behind"
+    );
+
+    let _gone = w
+        .alice
+        .orgs()
+        .remove_member(&w.org, &bob_id, Some(&mut w.alice_pk))
+        .await
+        .unwrap();
+    not_found(stream(&w, &w.bob).await, "removed, mirror behind");
+    hold_mirrors(&w.c, false);
+}
+
+/// A member of the organization an app left is no member of the app's, whatever root's mirror
+/// still names.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_member_of_the_old_organization_is_outside_a_moved_app_before_the_mirror_lands() {
+    let mut w = open(false).await;
+    let target = s(&w
+        .alice
+        .orgs()
+        .create("Target", None, None)
+        .await
+        .map(wire)
+        .unwrap()["orgId"]);
+    assert_eq!(stream(&w, &w.bob).await.unwrap(), file_bytes());
+    hold_mirrors(&w.c, true);
+    let _moved = w
+        .alice
+        .apps()
+        .app_move(&w.app, &target, Some(false), Some(&mut w.alice_pk))
+        .await
+        .unwrap();
+    not_found(stream(&w, &w.bob).await, "moved, mirror behind");
+    assert_eq!(stream(&w, &w.alice).await.unwrap(), file_bytes(), "owner");
+    hold_mirrors(&w.c, false);
+}

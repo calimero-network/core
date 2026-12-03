@@ -14,6 +14,8 @@ use calimero_identity::testing::SoftAuthenticator;
 use calimero_node::attest::Mode;
 use calimero_node::{run, run_job, Config, JobConfig, Running, RunningJob};
 
+pub mod egress;
+
 /// The app `apps/<name>` (e.g. "fixture-kv" or "team-space") as a component, built on first use and cached
 /// by source hash under `target/app-components` (the fixture, the SDK crates, the toolchain and
 /// app-build's post-processing are hashed; see `calimero_app_build::cache_key`).
@@ -679,5 +681,29 @@ fn a_free_port_is_below_the_range_the_os_gives_outgoing_connections() {
             "{port}"
         );
         assert!(std::net::TcpListener::bind(("127.0.0.1", port)).is_ok());
+    }
+}
+
+/// The node's refusal as `(status, code)`.
+pub fn code(e: &calimero_client::Error) -> (u16, String) {
+    match e {
+        calimero_client::Error::Api { status, code, .. } => (*status, code.clone()),
+        other => panic!("{other:?}"),
+    }
+}
+
+pub fn sha256_hex(bytes: &[u8]) -> String {
+    hex::encode(calimero_identity::sha256(bytes))
+}
+
+/// Reads the rest of `resp`: its bytes and whether the body ended without an error.
+pub async fn drain(mut resp: reqwest::Response) -> (usize, bool) {
+    let mut bytes = 0;
+    loop {
+        match resp.chunk().await {
+            Ok(Some(chunk)) => bytes += chunk.len(),
+            Ok(None) => return (bytes, true),
+            Err(_) => return (bytes, false),
+        }
     }
 }

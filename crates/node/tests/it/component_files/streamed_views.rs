@@ -7,7 +7,8 @@ use calimero_client::{Request, StreamedView};
 use calimero_node::node::ViewRequest;
 use reqwest::Method;
 
-use super::bytes_bodies::{code, shared_app, BODY_MAX};
+use super::bytes_bodies::{shared_app, BODY_MAX};
+use crate::common::code;
 
 const MAX_STREAMS_PER_ACCOUNT: usize = 4; // the node's share of streams for one account
 const TWO_SEGMENTS: usize = BODY_MAX + MIB; // a segment is 16 MiB: the second is a short one
