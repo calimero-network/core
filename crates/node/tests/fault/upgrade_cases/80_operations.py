@@ -9,8 +9,8 @@ import random
 import time
 from pathlib import Path
 
-from upgrade_deep import (DeepCase, anyone, check, decision, eq, kv_wasm, new_org, ops, ops_text,
-                          person, refused, same_decisions, same_read, scrub, signed_ops, snap, subset, until)
+from upgrade_deep import (DeepCase, anyone, check, decision, eq, kv_since, kv_wasm, new_org, ops, ops_text,
+                          person, scratch, refused, same_decisions, same_read, scrub, signed_ops, snap, subset, until)
 from upgrade_deep import not_covered
 from rv2 import HttpError
 from upgrade_path import case
@@ -207,6 +207,49 @@ class BackupKeys(DeepCase):
         rae = person(w, "rae")
         subset(scrub(rae.get(f"orgs/{s['org']}/backup-key")), s["org_key"], "the organization's backup key")
         subset(scrub(rae.get("auth/backup-key")), s["own_key"], "the account's backup key")
+
+
+UNITS = "calimero_app_units_total{"  # what apps' actions reported they used, per node
+
+
+def _units(w, app, unit):
+    """`app`'s reported total of `unit`, summed over the nodes."""
+    total = 0
+    for node in w.members():
+        for line in ops_text(w, "ops/metrics", node).splitlines():
+            if line.startswith(UNITS) and f'app="{app}"' in line and f'unit="{unit}"' in line:
+                total += int(line.split()[-1])
+    return total
+
+
+@case
+class ReportedUsage(DeepCase):
+    name = "reported-usage"
+    area = "Operations"
+    since = "1.0.0-rc.41"
+    seeds = "a kv instance whose action reported usage of a unit (`env::usage`)"
+    verifies = ("a report adds its amount to the app's `calimero_app_units_total` series of that unit, on the node "
+                "that ran the action, and a malformed unit adds nothing; the counters are each node's memory, so the "
+                "roll starts them over, and no report counts while the cluster is mixed")
+
+    def populate(self, w):
+        tova = person(w, "tova")
+        wasm = scratch(w, self.name) / "kv.wasm"
+        wasm.write_bytes(kv_since(w, self.since))
+        s = {"app": tova.deploy(wasm, "reported-usage"), "unit": "tokens_in:m-1"}
+        self._report(w, tova, s, 12)
+        return s
+
+    def _report(self, w, p, s, amount):
+        before = _units(w, s["app"], s["unit"])
+        p.call(s["app"], "reportUsage", {"unit": "Bad Unit", "amount": "5"})
+        p.call(s["app"], "reportUsage", {"unit": s["unit"], "amount": str(amount)})
+        until("the report counted", lambda: eq(_units(w, s["app"], s["unit"]), before + amount, "the reported total"))
+        eq(_units(w, s["app"], "Bad Unit"), 0, "a malformed unit's count")
+
+    def check(self, w, s):
+        if w.phase != "mixed":  # below the version that brings it, an action's report is refused
+            self._report(w, person(w, "tova"), s, 7)
 
 
 DIGEST_COMPARE_SECS = 60  # `DIGEST_COMPARE_EVERY`: how often an app's leader compares its replicas' digests

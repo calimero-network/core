@@ -399,6 +399,11 @@ pub enum Feature {
     /// An earlier release ignores the field and would run the jobs unbudgeted. An app's entry, not
     /// a system one: the leader writes it from the logged version.
     PipelineUsageBudget,
+    /// An action's `action.usage` counted in `calimero_app_units_total`
+    /// ([Usage an app reports](https://calimero-network.github.io/core/operate/observability/#usage-an-app-reports)):
+    /// below it an action's report is the soft error, so no leader on an earlier release drops one
+    /// another counts. No entry names it.
+    ReportedUsage,
 }
 
 /// Every feature, oldest first.
@@ -488,6 +493,7 @@ pub const FEATURES: &[Feature] = &[
     Feature::QuietGroups,
     Feature::TenantsOnReplicas,
     Feature::PipelineUsageBudget,
+    Feature::ReportedUsage,
 ];
 
 impl Feature {
@@ -580,6 +586,7 @@ impl Feature {
             Self::QuietGroups => "quietGroups",
             Self::TenantsOnReplicas => "tenantsOnReplicas",
             Self::PipelineUsageBudget => "pipelineUsageBudget",
+            Self::ReportedUsage => "reportedUsage",
         }
     }
 
@@ -588,7 +595,8 @@ impl Feature {
     /// the logged version, and `MeteredBlobs`, `XcallBudget`, `XcallKeepsQueue`,
     /// `PipelinedCalls`, `PipelineAppCaller`, `FinalOutputsOnly`, `FileRetention`, `RunScopedFiles` and
     /// `MeteredRuns` and `PipelineUsageBudget` shape an app's entry (and `IndexedSessions` is a rule apply reads, `QuietGroups` a
-    /// Raft message a node sends by the logged version), which the node writes by the logged version:
+    /// Raft message a node sends by the logged version, `ReportedUsage` a run's host the leader builds by it),
+    /// which the node writes by the logged version:
     /// no system entry names them.
     #[must_use]
     pub const fn names_an_entry(self) -> bool {
@@ -611,6 +619,7 @@ impl Feature {
                 | Self::IndexedSessions
                 | Self::QuietGroups
                 | Self::PipelineUsageBudget
+                | Self::ReportedUsage
         )
     }
 
@@ -702,7 +711,8 @@ impl Feature {
             | Self::FileGrants
             | Self::PublicFiles
             | Self::QuietGroups
-            | Self::TenantsOnReplicas => "1.0.0-rc.41",
+            | Self::TenantsOnReplicas
+            | Self::ReportedUsage => "1.0.0-rc.41",
         }
     }
 }
@@ -1946,7 +1956,8 @@ mod tests {
             | Feature::MeteredRuns
             | Feature::IndexedSessions
             | Feature::QuietGroups
-            | Feature::PipelineUsageBudget => unreachable!("no system entry names {feature:?}"),
+            | Feature::PipelineUsageBudget
+            | Feature::ReportedUsage => unreachable!("no system entry names {feature:?}"),
             Feature::NamedPool => entry(json!({
                 "op": "acquireRun", "args": { "app": "app", "run": "r", "payer": "p", "fuel": 1,
                 "memory_mib": 1, "pool": "big" }
