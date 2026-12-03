@@ -81,7 +81,11 @@ mero-kotlin, mero-swift) default to `Prefer`.
   shared secret (no DHKEM extract-and-expand). The `hpke` crate (0.13) has no
   X-Wing KEM, so core runs the RFC 9180 base-mode key schedule itself
   (`crates/client/src/recovery/hpke_base.rs`, tested on RFC 9180's DHKEM(X25519)
-  vectors). RustCrypto `x-wing` 0.1.1 implements draft 06 and
+  vectors). RustCrypto `hpke` 0.15.2, whose X-Wing KEM uses `kem_id` 0x647a
+  (citing draft-ietf-hpke-pq-03), opens `crates/client/tests/fixtures/recovery-v2.json`
+  to its data key, so the hand-written schedule is that crate's HPKE; moving
+  format 1 and 2 onto hpke 0.15 would drop both the hand-written schedule and
+  the `x25519-dalek@2` skip in `deny.toml`. RustCrypto `x-wing` 0.1.1 implements draft 06 and
   `@noble/post-quantum` 0.7.1 (`ml_kem768_x25519`) draft 10; both pass the
   draft-06 vectors (`crates/client/tests/fixtures/x-wing-draft-06.json`), and
   mero-py's decapsulation is written over `cryptography` (47+) ML-KEM-768.
