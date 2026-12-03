@@ -420,6 +420,19 @@ First-seen times are in memory, so a restart restarts the grace.
 There is no caught-up check, so segments handed to a joining node before it applies survive the grace.
 A node that stops hosting an app deleted everywhere drops its segments at once (`Node::drop_deleted_files`); plain blobs stay.
 
+#### Who repairs segments
+
+A segment is copied to a majority of an app's replicas when it is written, and again only when a read misses it or the app's replicas move.
+`Node::repair_segments` (`node/segments.rs`) runs after each sweep, so every `SWEEP_EVERY` (10 min), and closes the rest of that gap.
+For each app this node hosts a replica of, it compares the segments the app's files list (`BlobTable::listed_segments`) with the segments stored here.
+It fetches up to `REPAIR_PER_PASS` (16) missing ones, one at a time, from the other replicas of that app through `segment_from`, which keeps a segment only if it is the hash asked for.
+A segment is fetched only while a file of a hosted app lists it, and one whose file was collected during the fetch is deleted again.
+An app this node holds no replica of is skipped, so a node that only cached segments fetches nothing.
+A segment no replica supplies is tried once a pass and stays missing.
+`/ops/metrics` carries `calimero_segments_missing`, the segments hosted apps list that this node did not hold at the last pass, after that pass's fetches.
+A pass logs one line with the counts when it repaired or still misses a segment.
+Bundles and plain blobs are not part of the pass: `hand_over_bytes` gives a joining replica its bundle and blobs, and a replica fetches either on first use.
+
 #### Writing in a logged run
 
 1. A run's writers hold only their partial segment in memory, against `MAX_PENDING_FILE_BYTES` (`PendingBytes`).
