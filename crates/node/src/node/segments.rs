@@ -44,16 +44,28 @@ fn to_fetch(wanted: HashMap<String, Vec<String>>, max: usize) -> Vec<(String, Ve
         .collect()
 }
 
-/// When each segment was first seen listed by no app; in memory only.
+/// When each segment was first seen listed by no app, and which were written again while
+/// stored; in memory only.
 #[derive(Default)]
 pub(super) struct Sweep {
     unreferenced: HashMap<String, Instant>,
+    /// Segments with more than one writer: only the sweep may delete them.
+    shared: HashSet<String>,
 }
 
 impl Sweep {
     /// Forgets when `hash` was first seen unlisted: a write restarts its grace.
     pub(super) fn forget(&mut self, hash: &str) {
         let _gone = self.unreferenced.remove(hash);
+    }
+
+    /// Records that `hash` was written while stored already.
+    pub(super) fn share(&mut self, hash: &str) {
+        let _new = self.shared.insert(hash.to_owned());
+    }
+
+    pub(super) fn is_shared(&self, hash: &str) -> bool {
+        self.shared.contains(hash)
     }
 }
 
@@ -203,6 +215,7 @@ impl Node {
             match self.disk().delete_segment(hash) {
                 Ok(()) => {
                     let _gone = seen.unreferenced.remove(hash);
+                    let _gone = seen.shared.remove(hash);
                 }
                 Err(e) => warn!(segment = %hash, error = %e, "segment not deleted"),
             }

@@ -200,6 +200,7 @@ If no replica can serve it, a call, tick or `init` is aborted with a retryable `
 A run reads a file segment by segment, checking each against its hash, and the end of the stream checks the size and SHA-256 against the mark.
 A file that was altered or cut short fails the run with a trap, so no app can ignore it.
 Two apps that hold the same bytes on one node share its stored segments; a segment is deleted only once no app hosted there lists it.
+A node deletes a segment at once (a failed run's, an aborted upload's, a deleted app's) only if it was written there once; one written again may be another writer's, not yet listed, and waits for the sweep.
 
 The plaintext bytes of an organization's files count against `maxFileBytesPerOrg` (default 50 GB).
 A file counts from the moment it is charged until retention collects it.
@@ -378,7 +379,7 @@ Code: `files.rs` (re-exporting `calimero_sealed::file`), `files/wrap.rs`.
 - `SegmentReader::push` checks each whole segment's length and hash; `finish_expecting` checks the size and SHA-256.
 - `FileMark` and `FileSeal` list the segments (`segments`, required, at least one); `FileMark::segment_hashes` is the one well-formedness check.
 - `NodeFiles::writer_finish` (in `calimero-app-host`) answers a file the run made or the app holds by its id and adds no new file; `BlobTable::add_sealed` keeps an existing record (its references, hold and first uploader).
-- The segment index counts how many records list each segment (`index_segments`, `unindex_segments`), and `NodeFiles::delete_unheld_segments` deletes only a segment no record lists and nothing pins.
+- The segment index counts how many records list each segment (`index_segments`, `unindex_segments`), and `Node::delete_unheld_segments` deletes only a segment no record lists, nothing pins and one write stored.
 - `wrap_for_job` wraps a run's noise seed to a job node: ephemeral X25519, then HKDF over both public keys, the kind, the length-prefixed app and run ids, attempt and index.
 - The job node opens it through `SealedTransport::derive`, which never returns the raw DH output (`calimero_sealed::derive_shared`).
 - `noise_seed` and `run_token` derive a run's seed and capability from `backup::file_key`.
@@ -447,8 +448,9 @@ Collecting a file's id releases its quota only.
 - it has been unlisted for `SEGMENT_GRACE` (24 h) since first seen.
 
 First-seen times are in memory, so a restart restarts the grace.
+`Disk::put_segment` marks a segment it finds stored already as shared, under the sweep's lock: `Node::delete_unheld_segments` skips it, and only the sweep deletes it.
 There is no caught-up check, so segments handed to a joining node before it applies survive the grace.
-A node that stops hosting an app deleted everywhere drops its segments at once (`Node::drop_deleted_files`); plain blobs stay.
+A node that stops hosting an app deleted everywhere drops its segments that are not shared at once (`Node::drop_deleted_files`); plain blobs stay.
 
 #### Who repairs segments
 

@@ -857,9 +857,9 @@ impl Node {
         self.delete_unheld_segments(segments.map(|b| b.id.as_str()));
     }
 
-    /// Deletes this node's copy of each of `hashes` that no file of an app hosted here lists and
-    /// nothing pins. A file is named by its content, so the same segment may belong to another
-    /// file of this app or of another.
+    /// Deletes this node's copy of each of `hashes` that no file of an app hosted here lists,
+    /// nothing pins and only one write stored. A file is named by its content, so another
+    /// writer's segment may not be listed yet: that one is left to the sweep.
     pub(crate) fn delete_unheld_segments<'h>(&self, hashes: impl IntoIterator<Item = &'h str>) {
         let unheld: Vec<&str> = hashes
             .into_iter()

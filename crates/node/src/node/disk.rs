@@ -58,15 +58,19 @@ impl<'a> Disk<'a> {
     }
 
     /// Stores a segment and restarts its grace; the sweep's lock keeps a delete from landing
-    /// between the two.
+    /// between the two. One stored already has another writer, so it is marked shared.
     pub(crate) fn put_segment(self, hash: &str, bytes: &[u8]) -> eyre::Result<()> {
         off_workers(|| {
             let mut sweep = self
                 .1
                 .map(|s| s.lock().unwrap_or_else(PoisonError::into_inner));
+            let held = self.0.has_segment(hash)?;
             self.0.put_segment(hash, bytes)?;
             if let Some(sweep) = sweep.as_mut() {
                 sweep.forget(hash);
+                if held {
+                    sweep.share(hash);
+                }
             }
             Ok(())
         })
@@ -76,15 +80,21 @@ impl<'a> Disk<'a> {
         off_workers(|| self.0.delete_segment(hash))
     }
 
-    /// Delete each of `hashes`, calling `failed` for each that fails: one move off the
-    /// workers for them all.
+    /// Delete each of `hashes` that is not shared, calling `failed` for each that fails: one
+    /// move off the workers for them all.
     pub(crate) fn delete_segments<'h>(
         self,
         hashes: impl IntoIterator<Item = &'h str>,
         mut failed: impl FnMut(&str, eyre::Report),
     ) {
         off_workers(|| {
+            let sweep = self
+                .1
+                .map(|s| s.lock().unwrap_or_else(PoisonError::into_inner));
             for hash in hashes {
+                if sweep.as_ref().is_some_and(|s| s.is_shared(hash)) {
+                    continue;
+                }
                 if let Err(e) = self.0.delete_segment(hash) {
                     failed(hash, e);
                 }

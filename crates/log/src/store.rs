@@ -792,6 +792,13 @@ impl Db {
         self.write(&tx, true)
     }
 
+    /// Whether a segment is stored, from its index row alone.
+    pub fn has_segment(&self, hash: &str) -> eyre::Result<bool> {
+        Ok(self
+            .raw_get(Column::Meta, &segment_index_key(hash))?
+            .is_some())
+    }
+
     /// Delete a segment and its index row; nothing if there is none.
     pub fn delete_segment(&self, hash: &str) -> eyre::Result<()> {
         let mut tx = Transaction::default();

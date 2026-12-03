@@ -388,6 +388,53 @@ async fn a_failing_call_stores_no_bytes_and_no_mark() {
     }
 }
 
+/// A file is named by its content: a failed run that wrote bytes a body already stored, and no
+/// entry has recorded yet, leaves the body's segment for its own call.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_failing_call_keeps_a_segment_another_writer_stored_first() {
+    let f = start().await;
+    let node = f.node(f.leader());
+    let app = node.sys(|s| s.apps[&f.app].clone());
+    let before = f.blob_counts();
+    // Empty, small and exactly one segment.
+    for len in [0, 100_000, calimero_node::files::PART_BYTES] {
+        let body = axum::body::Bytes::from(stream(len, 1));
+        let (mark, _hold) = node.store_body(&app, body, "other", None).await.unwrap();
+        let _failed = f.clients[0]
+            .apps()
+            .call(
+                &f.app,
+                "putAndFail",
+                Some(json!({ "len": len.to_string() })),
+                None,
+                None,
+            )
+            .await
+            .unwrap_err();
+        for i in 0..3 {
+            let held = f.node(i).engine.get_segment(&mark.segments[0]).unwrap();
+            assert!(held.is_some(), "{len} bytes, node {i}");
+        }
+    }
+    // What the failed runs left goes with the sweep, and bytes stored anew are deleted at once.
+    f.until("the holds are over", || node.open_uploads() == 0)
+        .await;
+    f.sweep_past_grace();
+    assert_eq!(f.blob_counts(), before);
+    let _failed = f.clients[0]
+        .apps()
+        .call(
+            &f.app,
+            "putAndFail",
+            Some(json!({ "len": "100000" })),
+            None,
+            None,
+        )
+        .await
+        .unwrap_err();
+    assert_eq!(f.blob_counts(), before);
+}
+
 /// One hour and a little: past the idle time of a blob nothing refers to.
 const PAST_IDLE_MS: i64 = 3_700_000;
 
@@ -2903,6 +2950,26 @@ async fn with_the_window_full_the_next_parts_answer_waits_for_a_slot() {
         holding >= 2,
         "part 1 was answered once part 0 was on a majority, not on {holding} nodes"
     );
+}
+
+/// The other order: the segment was new when this session stored it, and someone else stored
+/// the same bytes before the session ended.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_aborted_upload_keeps_a_segment_another_writer_stored_after_it() {
+    let f = start().await;
+    let leader = f.leader();
+    let node = f.node(leader);
+    let app = node.sys(|s| s.apps[&f.app].clone());
+    let plain = stream(100_000, 77);
+    let upload = f.begun(leader, plain.len()).await;
+    f.put_all(leader, &upload, &plain).await;
+    let body = axum::body::Bytes::from(plain);
+    let (mark, _hold) = node.store_body(&app, body, "other", None).await.unwrap();
+    assert_eq!(f.abort(leader, &upload).await.unwrap(), json!({}));
+    // The session's removal of its segments runs in the background.
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    let held = node.engine.get_segment(&mark.segments[0]).unwrap();
+    assert!(held.is_some());
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]

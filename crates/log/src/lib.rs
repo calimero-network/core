@@ -1969,6 +1969,11 @@ impl Engine {
         self.db.put_segment(hash, bytes)
     }
 
+    /// Whether a segment is stored on this node.
+    pub fn has_segment(&self, hash: &str) -> eyre::Result<bool> {
+        self.db.has_segment(hash)
+    }
+
     /// Delete a segment stored on this node, with its index row.
     pub fn delete_segment(&self, hash: &str) -> eyre::Result<()> {
         self.db.delete_segment(hash)
