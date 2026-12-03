@@ -493,6 +493,15 @@ impl HostCore {
             .flatten()
     }
 
+    /// The refs an xcall delivered to the run, as the host reports them; none in any other kind.
+    pub fn bytes_received(&self) -> Vec<String> {
+        if self.inv.kind == InvocationKind::XcallDeliver {
+            self.provider.received()
+        } else {
+            Vec::new()
+        }
+    }
+
     /// A grant for the run's caller to export the sealed file `id` (one the app holds, not one
     /// this run made) for `ttl_secs`, bound to that caller: `account:<id>` for a person,
     /// `key:<id>` for an API key. Calls, views, timers, `init` and deliveries; a timer, `init` or

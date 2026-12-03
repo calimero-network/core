@@ -58,7 +58,7 @@ use super::{status_of, CallRequest, Node, ViewAnswer, ViewRequest};
 use crate::api::pipelines::{self, AppMethod};
 use crate::app::{AppMachine, Status};
 use crate::component::action::Admit;
-use crate::component::blobs::{grant_key, Blobs, RunBlobs, COLLECT_BATCH};
+use crate::component::blobs::{grant_key, Blobs, RunBlobs, COLLECT_BATCH, MAX_COMPONENT_BLOBS};
 use crate::component::xcall::{
     backoff_ms, share_budget, Outgoing, XcallFrom, DELIVER_BATCH, XCALL_WINDOW_MS,
 };
@@ -391,6 +391,7 @@ fn entry_bytes(cmd: &mut ComponentCmd) -> (Vec<u8>, bool) {
         ComponentCmd::Call(entry) => {
             entry.outcome = entry.outcome.denied(DENIED);
             entry.body = None;
+            entry.received.clear();
         }
         ComponentCmd::Tick(entry) => entry.outcome = entry.outcome.denied(DENIED),
         ComponentCmd::Init { outcome, .. } => **outcome = outcome.denied(DENIED),
@@ -439,11 +440,14 @@ fn stored_outcome(cmd: &ComponentCmd) -> Option<&Outcome> {
     }
 }
 
-/// The byte body `cmd` records: stored before the entry, so it is charged with it.
-fn entry_body(cmd: &ComponentCmd) -> Option<&FileMark> {
+/// The marks `cmd` records beyond its run's own files, the byte body and the refs a delivery
+/// received: stored before the entry, so they are charged with it.
+fn entry_held(cmd: &ComponentCmd) -> Vec<&FileMark> {
     match cmd {
-        ComponentCmd::Call(entry) => entry.body.as_ref().map(|b| &b.mark),
-        _ => None,
+        ComponentCmd::Call(entry) => (entry.body.iter().chain(&entry.received))
+            .map(|b| &b.mark)
+            .collect(),
+        _ => Vec::new(),
     }
 }
 
@@ -486,13 +490,13 @@ fn new_file_bytes(cmd: &ComponentCmd, blobs: &[Blob]) -> Option<u64> {
         .iter()
         .filter(|p| blobs.iter().any(|b| !b.segment && b.id == p.id) && charged.insert(&p.id))
         .map(|p| p.size);
-    let body = entry_body(cmd).map(|m| m.size);
+    let held = entry_held(cmd).into_iter().map(|m| m.size);
     (outcome
         .files
         .iter()
         .map(|f| f.size)
         .chain(published)
-        .chain(body))
+        .chain(held))
     .try_fold(0u64, u64::checked_add)
 }
 
@@ -1148,6 +1152,7 @@ impl Node {
         let files = NodeFiles::new(self, app_id, Arc::clone(&blobs), invocation.kind)
             .running(&prepared.hash)
             .with_body(extras.body.clone())
+            .with_received(&extras.received)
             .reading((!open || extras.egress_fenced).then_some(open));
         let pending = files.pending();
         let files = Arc::new(files);
@@ -1356,7 +1361,9 @@ impl Node {
             .collect();
         // A body's segments stay out of the sweep, but are not undone with the entry: a call
         // that conflicts runs again on them.
-        let body = entry_body(&cmd).map_or_else(Vec::new, |m| m.segments.clone());
+        let body: Vec<String> = (entry_held(&cmd).into_iter())
+            .flat_map(|m| m.segments.clone())
+            .collect();
         let stored = Stored {
             charged,
             pin: Some(pin),
@@ -1814,6 +1821,7 @@ impl Node {
                                 xcall_budget: None,
                                 read_set: false,
                                 body: None,
+                                received: Vec::new(),
                             },
                         );
                         let outcome = ran.outcome;
@@ -2038,6 +2046,23 @@ impl Node {
                         parse_hex32(&b.mark.id)
                             .is_some_and(|id| state.1.get(&id).is_some_and(|r| r.file.is_some()))
                     });
+                    // The refs the app holds already are charged already: its entry carries the rest.
+                    let received: Vec<crate::component::CallBody> = (req.refs.iter())
+                        .filter(|b| {
+                            !parse_hex32(&b.mark.id).is_some_and(|id| {
+                                state.1.get(&id).is_some_and(|r| r.file.is_some())
+                            })
+                        })
+                        .cloned()
+                        .collect();
+                    if over_blob_limit(state.1.len(), received.len()) {
+                        refused = Some(ApiError::new(
+                            429,
+                            "QUOTA_EXCEEDED",
+                            "the app holds as many blobs as it may",
+                        ));
+                        return Staged::Done(Proposal::Reply(Vec::new()));
+                    }
                     let ran = if starts_action {
                         // Started, not run here: logged as started, run by the action runner.
                         let id = format!("a.{id_term}.{id_seq}.0");
@@ -2110,6 +2135,7 @@ impl Node {
                                     .or(req.chain_budget),
                                 read_set: false,
                                 body: req.body.clone(),
+                                received: received.clone(),
                             },
                         );
                         ran_for = Some(started.elapsed());
@@ -2150,6 +2176,11 @@ impl Node {
                         .body
                         .clone()
                         .filter(|_| outcome.status == Status::Ok && !body_held && !starts_action);
+                    let received = if outcome.status == Status::Ok {
+                        received
+                    } else {
+                        Vec::new()
+                    };
                     let cmd = ComponentCmd::Call(Box::new(CallEntry {
                         method: req.method.clone(),
                         args: req.args.clone(),
@@ -2164,6 +2195,7 @@ impl Node {
                         xcall: req.xcall.clone(),
                         base_digest: pipelined.then(|| hex::encode(basis.digest)),
                         body,
+                        received,
                         body_hash: body_hash(req),
                     }));
                     // The files are on a majority of the replicas before the entry that marks
@@ -2250,6 +2282,10 @@ impl Node {
                 .as_ref()
                 .and_then(|b| body_refusal(&prepared, &req.method, b))
             {
+                refused = Some(e);
+                return Staged::Done(Proposal::Reply(Vec::new()));
+            }
+            if let Some(e) = self.refs_refusal(&prepared, req) {
                 refused = Some(e);
                 return Staged::Done(Proposal::Reply(Vec::new()));
             }
@@ -2716,6 +2752,33 @@ impl Node {
         Err(ApiError::unavailable("the app has no leader"))
     }
 
+    /// Why the leader refuses the refs a delivery carries: not an xcall delivery, a method that
+    /// takes none, a mark that is not a file's, or bytes the source may not send to this app now.
+    fn refs_refusal(&self, prepared: &Prepared, req: &CallRequest) -> Option<ApiError> {
+        if req.refs.is_empty() {
+            return None;
+        }
+        let Some(from) = &req.xcall else {
+            return Some(ApiError::bad_request(
+                "BAD_BODY",
+                "refs come only with a delivery",
+            ));
+        };
+        if let Some(why) = self.sys(|s| xcall_bytes_refusal(s, &from.source, &req.app_id)) {
+            return Some(ApiError::forbidden(why));
+        }
+        let uploader = format!("app:{}", from.source);
+        if req.refs.iter().any(|b| b.uploader != uploader) {
+            return Some(ApiError::bad_request(
+                "BAD_BODY",
+                "a ref names an uploader other than the sending app",
+            ));
+        }
+        req.refs
+            .iter()
+            .find_map(|b| body_refusal(prepared, &req.method, b))
+    }
+
     /// The body's segment on this node, fetched from a replica when missing, checked against the
     /// mark and the caller's uploader name: `400 BAD_BODY` on a mismatch, `503` if no replica has it.
     async fn hold_body(
@@ -2970,6 +3033,7 @@ impl Node {
                         xcall_budget: None,
                         read_set: record,
                         body: None,
+                        received: Vec::new(),
                     },
                     search,
                 )
@@ -3469,6 +3533,22 @@ impl Node {
         if target.executor != Executor::Component {
             return Ok(Some("the target app is not a component".into()));
         }
+        let refs: Vec<crate::component::CallBody> = (msg.refs.iter())
+            .map(|mark| crate::component::CallBody {
+                mark: mark.clone(),
+                uploader: format!("app:{source}"),
+            })
+            .collect();
+        if !refs.is_empty() {
+            // Judged again as the system stands now: a release or link changed since the send
+            // stops it. Then the bytes go to the target's replicas before it runs.
+            if let Some(why) = self.sys(|s| xcall_bytes_refusal(s, source, &target.app_id)) {
+                return Ok(Some(why.to_owned()));
+            }
+            if let Err(e) = self.push_marks_to(source, &target.app_id, &msg.refs).await {
+                return Err(e.message);
+            }
+        }
         // As the person the sending run served, where they granted the source this method
         // of the target, judged now (a grant taken back since stops it); else as the app.
         let (caller, via) = self.caller_for(
@@ -3489,6 +3569,7 @@ impl Node {
                 budget: msg.budget,
             }),
             via,
+            refs,
             ..CallRequest::new(
                 target.app_id.clone(),
                 msg.method.clone(),
@@ -3500,6 +3581,8 @@ impl Node {
             Ok(a) if a.timeout => Err("the target timed out".into()),
             Ok(_) => Ok(None),
             Err(e) if e.status >= 500 => Err(e.message),
+            // Bytes the target refused were never received: the sender is told.
+            Err(e) if !msg.refs.is_empty() => Ok(Some(format!("{}: {}", e.code, e.message))),
             // A refusal (an unknown method, a method that does not allow the source) is
             // the target's final answer, like an app error.
             Err(_) => Ok(None),
@@ -4117,6 +4200,8 @@ struct RunExtras {
     egress_fenced: bool,
     /// A call's byte body (`CallRequest::body`): `bytes.body` here.
     body: Option<crate::component::CallBody>,
+    /// The refs a delivered xcall carries (`CallRequest::refs`): `bytes.received` here.
+    received: Vec<crate::component::CallBody>,
 }
 
 /// How long a call, timer or delivery waits for one outbound response: within the
@@ -4452,6 +4537,43 @@ impl calimero_app_host::HttpHost for NodeHttp {
     }
 }
 
+/// Whether an app holding `held` blobs and files may not take `new` more.
+fn over_blob_limit(held: usize, new: usize) -> bool {
+    held.saturating_add(new) > MAX_COMPONENT_BLOBS
+}
+
+/// Why `source` may not send byte refs to `target` with an xcall, judged on the system state as
+/// it stands, at the send and again at each delivery; none when it may. The target is another
+/// component app of the source's organization, named by the source's release (`links`) or
+/// attached by its owner; and a target whose release declares `bytes.egress` takes bytes only
+/// from a source whose release declares it too.
+pub(crate) fn xcall_bytes_refusal(
+    s: &crate::system::SystemState,
+    source: &str,
+    target: &str,
+) -> Option<&'static str> {
+    let (Some(a), Some(b)) = (s.apps.get(source), s.apps.get(target)) else {
+        return Some("the target app does not exist");
+    };
+    if a.app_id == b.app_id {
+        return Some("an app cannot send bytes to itself");
+    }
+    if a.org != b.org {
+        return Some("the apps are not in the same organization");
+    }
+    if b.executor != Executor::Component {
+        return Some("the target app is not a component");
+    }
+    if !(a.links.values().chain(a.attached.values())).any(|t| *t == b.app_id) {
+        return Some("the sending release's uses does not name the target");
+    }
+    let declares = |app: &AppRecord| s.declares_bytes_egress(app.release.as_ref());
+    if declares(b) && !declares(a) {
+        return Some("the target declares bytes.egress and the sending release does not");
+    }
+    None
+}
+
 /// Whether an xcall from `source` may reach `target`: both in one organization.
 fn same_boundary(s: &crate::system::SystemState, source: &str, target: &str) -> bool {
     let (Some(a), Some(b)) = (s.apps.get(source), s.apps.get(target)) else {
@@ -4511,6 +4633,79 @@ mod judged_on_tests {
 mod tests {
     use super::*;
 
+    /// A system state with the apps `sender` (org `o1`), `peer` (`o1`, named by the sender's
+    /// release) and `far` (`o2`), each of the release `declares` of its name says declares
+    /// `bytes.egress`.
+    fn sending_state(declares: &[&str]) -> crate::system::SystemState {
+        let mut s = crate::system::SystemState::default();
+        for (id, org, links) in [
+            ("sender", "o1", json!({ "peer": "peer", "far": "far" })),
+            ("peer", "o1", json!({})),
+            ("far", "o2", json!({})),
+            ("loner", "o1", json!({})),
+        ] {
+            let app: AppRecord = serde_json::from_value(json!({
+                "appId": id, "name": id, "group": 1, "bundle": "b", "owner": "alice",
+                "org": org, "grants": [], "replicas": [1], "createdAt": 0,
+                "executor": "component", "links": links,
+                "release": { "package": id, "version": "1.0.0" },
+            }))
+            .unwrap();
+            let _prev = s.apps.insert(id.into(), app);
+            let version = serde_json::from_value(json!({
+                "version": "1.0.0", "mpk": "", "mpkSize": 0, "source": "upload",
+                "services": {}, "installedBy": "alice", "installedAt": 0,
+                "bytesEgress": declares.contains(&id),
+            }))
+            .unwrap();
+            let package = crate::system::PackageRecord {
+                name: id.into(),
+                signer_id: String::new(),
+                owner: "alice".into(),
+                versions: [("1.0.0".to_owned(), version)].into(),
+            };
+            let _prev = s.packages.insert(id.into(), package);
+        }
+        s
+    }
+
+    #[test]
+    fn an_app_takes_refs_only_up_to_its_blob_limit() {
+        assert!(!over_blob_limit(MAX_COMPONENT_BLOBS - 1, 1));
+        assert!(over_blob_limit(MAX_COMPONENT_BLOBS, 1));
+        assert!(!over_blob_limit(MAX_COMPONENT_BLOBS, 0));
+    }
+
+    #[test]
+    fn bytes_go_only_to_an_app_of_the_organization_the_release_names() {
+        let s = sending_state(&[]);
+        assert_eq!(xcall_bytes_refusal(&s, "sender", "peer"), None);
+        for (to, why) in [
+            ("far", "the apps are not in the same organization"),
+            (
+                "loner",
+                "the sending release's uses does not name the target",
+            ),
+            ("sender", "an app cannot send bytes to itself"),
+            ("nobody", "the target app does not exist"),
+        ] {
+            assert_eq!(xcall_bytes_refusal(&s, "sender", to), Some(why), "{to}");
+        }
+    }
+
+    #[test]
+    fn a_receiver_that_declares_egress_takes_bytes_only_from_a_sender_that_declares_it() {
+        let both = sending_state(&["sender", "peer"]);
+        let only_sender = sending_state(&["sender"]);
+        let only_receiver = sending_state(&["peer"]);
+        assert_eq!(xcall_bytes_refusal(&both, "sender", "peer"), None);
+        assert_eq!(xcall_bytes_refusal(&only_sender, "sender", "peer"), None);
+        assert_eq!(
+            xcall_bytes_refusal(&only_receiver, "sender", "peer"),
+            Some("the target declares bytes.egress and the sending release does not")
+        );
+    }
+
     #[test]
     fn a_call_that_starts_or_cancels_a_run_is_a_write() {
         assert!(!writes(&Outcome::default()));
@@ -4540,6 +4735,7 @@ mod tests {
     fn a_call_that_sends_an_xcall_or_starts_an_action_is_a_write() {
         let xcall = Outcome {
             xcalls: vec![crate::component::xcall::XcallOut {
+                refs: Vec::new(),
                 app: "other".into(),
                 method: "set".into(),
                 args: Value::Null,
@@ -4644,6 +4840,7 @@ mod tests {
         let cmd = ComponentCmd::Call(Box::new(crate::component::CallEntry {
             base_digest: None,
             body: None,
+            received: Vec::new(),
             body_hash: None,
             outcome: Outcome {
                 published: vec![

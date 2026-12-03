@@ -363,6 +363,10 @@ impl bytes::Host for StoreData {
         Ok(self.host.bytes_body())
     }
 
+    fn received(&mut self) -> Result<Vec<String>> {
+        Ok(self.host.bytes_received())
+    }
+
     fn open(&mut self, id: String) -> Result<std::result::Result<Resource<files::Reader>, String>> {
         let reader = self.host.bytes_open(&id).map_err(denied)?;
         Ok(reader.map(|id| Resource::new_own(id.0)))
@@ -551,6 +555,18 @@ impl xcall::Host for StoreData {
         self.host.xcall_send(&app, &method, &args).map_err(denied)
     }
 
+    fn send_with_bytes(
+        &mut self,
+        app: String,
+        method: String,
+        args: Vec<u8>,
+        refs: Vec<String>,
+    ) -> Result<std::result::Result<(), String>> {
+        self.host
+            .xcall_send_with_bytes(&app, &method, &args, &refs)
+            .map_err(denied)
+    }
+
     fn call(
         &mut self,
         app: String,
@@ -707,6 +723,7 @@ pub(crate) fn charge_calls(linker: &mut Linker<StoreData>) -> Result<()> {
     {
         let mut i = calimero(linker, "bytes")?;
         charged!(i, "body", |d| bytes::Host::body(d));
+        charged!(i, "received", |d| bytes::Host::received(d));
         charged!(i, "open", |d, id: String| bytes::Host::open(d, id));
         charged!(i, "answer-stream", |d, parts: Vec<bytes::StreamPart>| {
             bytes::Host::answer_stream(d, parts)
@@ -769,6 +786,13 @@ pub(crate) fn charge_calls(linker: &mut Linker<StoreData>) -> Result<()> {
         charged!(i, "batch", |d, requests: Vec<xcall::Request>| {
             xcall::Host::batch(d, requests)
         });
+        charged!(
+            i,
+            "send-with-bytes",
+            |d, app: String, method: String, args: Vec<u8>, refs: Vec<String>| {
+                xcall::Host::send_with_bytes(d, app, method, args, refs)
+            }
+        );
     }
     {
         let mut i = calimero(linker, "action")?;

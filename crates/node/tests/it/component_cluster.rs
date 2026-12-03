@@ -345,11 +345,12 @@ fn mpk_full(
             })
             .collect()
     });
-    mpk_bound(package, version, wasm, key, outbound, secrets, uses)
+    mpk_bound(package, version, wasm, key, outbound, secrets, uses, None)
 }
 
 /// [`mpk_declaring`], also binding `secrets` and declaring `uses` (the manifest's JSON for
 /// it) in the signed manifest.
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn mpk_bound(
     package: &str,
     version: &str,
@@ -358,6 +359,7 @@ pub(crate) fn mpk_bound(
     outbound: &[&str],
     secrets: Option<std::collections::BTreeMap<String, calimero_bundle::BundleSecret>>,
     uses: Value,
+    bytes: Option<calimero_bundle::BundleBytes>,
 ) -> Vec<u8> {
     use sha2::Digest;
     let manifest = calimero_bundle::BundleManifest {
@@ -392,7 +394,7 @@ pub(crate) fn mpk_bound(
         services: None,
         pipelines: Vec::new(),
         files: None,
-        bytes: None,
+        bytes,
         recipes: Vec::new(),
         signature: None,
     };

@@ -485,6 +485,7 @@ impl Outcome {
                 args
             };
             sent.push(XcallOut {
+                refs: x.refs,
                 app: x.app,
                 method: x.method,
                 args,
@@ -614,6 +615,10 @@ pub struct CallEntry {
     /// The call's byte body when the app did not hold it yet and the run ended `Ok`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub body: Option<CallBody>,
+    /// The refs an xcall delivered that the app did not hold yet, when the run ended `Ok`: each
+    /// is recorded as the app's own and charged, naming the sending app as its uploader.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub received: Vec<CallBody>,
     /// The SHA-256 of the byte body the call came with, hex, whatever came of it: its idempotency
     /// record keeps it, so a spent key answers only the body it was spent on.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1448,7 +1453,7 @@ impl AppMachine {
         base_index: u64,
         ts_ms: u64,
         outcome: &Outcome,
-        (starter, body): (&Caller, Option<&CallBody>),
+        (starter, body, received): (&Caller, Option<&CallBody>, &[CallBody]),
     ) -> Applied {
         let caller = starter.account();
         if base_index != self.state.last_index {
@@ -1469,9 +1474,9 @@ impl AppMachine {
             for mark in &outcome.files {
                 c.blobs.add_file(tx, mark, ts_ms);
             }
-            if let Some(body) = body {
-                let by = Some(body.uploader.clone());
-                c.blobs.add_uploaded(tx, &body.mark, ts_ms, by);
+            for held in body.into_iter().chain(received) {
+                let by = Some(held.uploader.clone());
+                c.blobs.add_uploaded(tx, &held.mark, ts_ms, by);
             }
             for mark in &outcome.published {
                 if let Some(id) = parse_hex32(&mark.id) {
@@ -1515,7 +1520,14 @@ impl AppMachine {
                 let c = &mut self.state.component;
                 c.head
                     .xcall
-                    .send(&c.tables, &outcome.xcalls, outcome.keep_queue, ts_ms);
+                    .send(
+                        tx,
+                        &c.tables,
+                        &outcome.xcalls,
+                        outcome.keep_queue,
+                        ts_ms,
+                        &mut c.blobs,
+                    );
             }
             if !outcome.actions.is_empty() {
                 let c = &mut self.state.component;
@@ -1627,7 +1639,7 @@ impl AppMachine {
             tick.base_index,
             tick.ts_ms,
             &tick.outcome,
-            (&Caller::System, None),
+            (&Caller::System, None, &[]),
         );
         if !a.conflict {
             self.state
@@ -1831,7 +1843,7 @@ impl AppMachine {
                         base_index,
                         ts_ms,
                         &outcome,
-                        (&Caller::System, None),
+                        (&Caller::System, None, &[]),
                     );
                     if a.conflict {
                         self.state.bundle = before;
@@ -1863,7 +1875,7 @@ impl AppMachine {
                     base_index,
                     0,
                     &Outcome::default(),
-                    (&Caller::System, None),
+                    (&Caller::System, None, &[]),
                 );
                 if !a.conflict {
                     // Taken before `init` applied: the entry names the executor.
@@ -1887,7 +1899,7 @@ impl AppMachine {
                         call.base_index,
                         call.ts_ms,
                         &call.outcome,
-                        (&call.caller, call.body.as_ref()),
+                        (&call.caller, call.body.as_ref(), &call.received),
                     )
                 };
                 if !a.conflict {
@@ -2569,11 +2581,13 @@ mod tests {
             .collect(),
             xcalls: vec![
                 host::Xcall {
+                    refs: Vec::new(),
                     app: "other".into(),
                     method: "take".into(),
                     args: br#"{"n":"1"}"#.to_vec(),
                 },
                 host::Xcall {
+                    refs: Vec::new(),
                     app: "other".into(),
                     method: "ping".into(),
                     args: Vec::new(),
@@ -2665,6 +2679,7 @@ mod tests {
                 let cmd = ComponentCmd::Call(Box::new(CallEntry {
                     base_digest: None,
                     body: None,
+                    received: Vec::new(),
                     body_hash: None,
                     method: "addNote".into(),
                     args: serde_json::from_slice(args).expect("json"),
@@ -2917,6 +2932,7 @@ mod tests {
             let call = enc(&ComponentCmd::Call(Box::new(CallEntry {
                 base_digest: None,
                 body: None,
+                received: Vec::new(),
                 body_hash: None,
                 method: "m".into(),
                 args: Value::Null,
@@ -3157,6 +3173,7 @@ mod tests {
         enc(&ComponentCmd::Call(Box::new(CallEntry {
             base_digest: None,
             body: None,
+            received: Vec::new(),
             body_hash: None,
             method: "m".into(),
             args: Value::Null,
@@ -4545,6 +4562,7 @@ mod tests {
     #[test]
     fn a_replica_catching_up_keeps_the_dead_letter_its_leader_wrote() {
         let x = XcallOut {
+            refs: Vec::new(),
             app: "no-such-app".into(),
             method: "setFromApp".into(),
             args: json!({}),
@@ -4570,6 +4588,7 @@ mod tests {
     /// delivered; the two sending entries carry `keep_queue`.
     fn past_a_full_outbox(keep_queue: bool) -> Value {
         let x = XcallOut {
+            refs: Vec::new(),
             app: "b".into(),
             method: "m".into(),
             args: json!({}),

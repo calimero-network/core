@@ -187,6 +187,20 @@ fn is_zero(n: &u32) -> bool {
 }
 
 impl BlobRecord {
+    /// The mark of the sealed file this record names as `id`, as an xcall carries it.
+    #[must_use]
+    pub fn mark(&self, id: &[u8; 32]) -> Option<FileMark> {
+        let seal = self.file.as_ref()?;
+        Some(FileMark {
+            id: hex::encode(id),
+            size: self.size,
+            sha256: seal.sha256.clone(),
+            segments: seal.segments.clone(),
+            scope: None,
+            content_type: seal.content_type.clone(),
+        })
+    }
+
     /// The record of the sealed file `mark` names, unreferenced and idle from `ts_ms`, and its
     /// id; none when the mark's id is not the hash of its segment list.
     #[must_use]
@@ -505,6 +519,20 @@ impl BlobTable {
     /// [`Self::add_file`] for an output of a done compute run: the file may be published.
     pub fn add_output(&mut self, tx: &mut StateTx<'_>, mark: &FileMark, ts_ms: u64) {
         self.add_sealed(tx, mark, ts_ms, true, |seal| seal.output = true);
+    }
+
+    /// Holds the unreferenced file `id` from `ts_ms` on, as a new mark of it would: an xcall
+    /// queued with it keeps it at least as long as the message may be delivered.
+    pub fn retain_idle(&mut self, tx: &mut StateTx<'_>, id: &[u8; 32], ts_ms: u64) {
+        let Some(mut r) = self.records.get(id).cloned() else {
+            return;
+        };
+        if r.refs == 0 && r.idle_since_ms < ts_ms {
+            let _was = self.idle.remove(&(r.idle_since_ms, *id));
+            r.idle_since_ms = ts_ms;
+            let _new = self.idle.insert((ts_ms, *id));
+            self.put(tx, *id, r);
+        }
     }
 
     /// Holds the sealed file `id` inside the pipeline run that reads or made it, for good.

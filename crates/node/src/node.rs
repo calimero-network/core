@@ -431,6 +431,12 @@ pub struct CallRequest {
     /// `bytes.body`. Set only by the API after it stored the body; replicas pass it along.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub body: Option<crate::component::CallBody>,
+    /// The byte refs a delivered xcall carries (`xcall.send-with-bytes`), each with the sending
+    /// app as its uploader: already on a majority of the target's voters, unlogged, and the run
+    /// reads them as `bytes.received`. Set only by the source's leader (`Node::deliver_one`);
+    /// peers pass it along on `internal/call`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub refs: Vec<crate::component::CallBody>,
 }
 
 /// The node's own commands, run by [`Node::call`] only for a [`CallRequest::host`]
@@ -497,6 +503,7 @@ impl CallRequest {
             chain_budget: None,
             site: None,
             body: None,
+            refs: Vec::new(),
         }
     }
 

@@ -23,6 +23,9 @@ pub const MAX_XCALL_NAME_BYTES: usize = 128;
 /// `xcall.send`'s soft errors (the WIT `result<_, string>`).
 pub const XCALL_TOO_MANY: &str = "too many xcalls";
 pub const XCALL_BAD_TARGET: &str = "malformed xcall target";
+pub const MAX_XCALL_REFS: usize = 16; // refs one `xcall.send-with-bytes` carries
+pub const XCALL_TOO_MANY_REFS: &str = "too many refs in an xcall";
+pub const XCALL_DUPLICATE_REF: &str = "a ref is named twice";
 
 /// A synchronous xcall's answer, or why there is none.
 type Answer = Result<Vec<u8>, String>;
@@ -57,7 +60,45 @@ impl HostCore {
             app: app.to_owned(),
             method: method.to_owned(),
             args: args.to_vec(),
+            refs: Vec::new(),
         });
+        Ok(Ok(()))
+    }
+
+    /// [`Self::xcall_send`] with byte refs the app holds, which the target receives as its own.
+    /// Beyond `send`'s checks, in order: at most [`MAX_XCALL_REFS`], none named twice, each one
+    /// the provider holds ([`NO_SUCH_FILE`](crate::files::NO_SUCH_FILE): a file this run made is
+    /// not held yet), then the provider's [`crate::Files::may_send_to`].
+    pub fn xcall_send_with_bytes(
+        &mut self,
+        app: &str,
+        method: &str,
+        args: &[u8],
+        refs: &[String],
+    ) -> Result<Result<(), String>, HostDenied> {
+        self.burn_bytes(refs.iter().map(String::len).sum());
+        if !self.is_logged_write() {
+            return Err(self.denied("xcall"));
+        }
+        if refs.len() > MAX_XCALL_REFS {
+            return Ok(Err(XCALL_TOO_MANY_REFS.to_owned()));
+        }
+        let mut seen = std::collections::BTreeSet::new();
+        if !refs.iter().all(|r| seen.insert(r.as_str())) {
+            return Ok(Err(XCALL_DUPLICATE_REF.to_owned()));
+        }
+        if refs.iter().any(|id| self.provider.info(id).is_none()) {
+            return Ok(Err(crate::files::NO_SUCH_FILE.to_owned()));
+        }
+        if let Err(why) = self.provider.may_send_to(app) {
+            return Ok(Err(why));
+        }
+        if let Err(why) = self.xcall_send(app, method, args)? {
+            return Ok(Err(why));
+        }
+        if let Some(last) = self.xcalls.last_mut() {
+            last.refs = refs.to_vec();
+        }
         Ok(Ok(()))
     }
 

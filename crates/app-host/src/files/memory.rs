@@ -8,7 +8,7 @@ use sha2::{Digest, Sha256};
 
 use super::{
     FileError, FileInfo, FileRead, FileWrite, Files, NewFile, NewSegment, PublishedFile, ReadError,
-    GRANTS_NOT_DECLARED, NOT_A_RUN_OUTPUT, NO_SUCH_FILE,
+    GRANTS_NOT_DECLARED, NOT_A_RUN_OUTPUT, NO_SUCH_FILE, XCALL_BYTES_REFUSED,
 };
 
 /// Shared by every clone, so a test keeps a handle while the host core holds another.
@@ -32,6 +32,10 @@ struct Store {
     body: Option<String>,
     /// The app's bytes egress is off.
     egress_off: bool,
+    /// The refs an xcall delivered to the run.
+    received: Vec<String>,
+    /// The targets the app may send byte refs to.
+    send_to: BTreeSet<String>,
 }
 
 impl MemoryFiles {
@@ -74,6 +78,18 @@ impl MemoryFiles {
     /// Plays an app whose bytes egress is off (`false`): `bytes_readable` answers no. On by default.
     pub fn set_egress(&self, on: bool) {
         self.store().egress_off = !on;
+    }
+
+    /// Stores `bytes` as a ref an xcall delivered to the run: `received` lists its id.
+    pub fn insert_received(&self, bytes: &[u8]) -> String {
+        let id = self.insert(bytes);
+        self.store().received.push(id.clone());
+        id
+    }
+
+    /// Lets the app send byte refs to `target` with `xcall.send-with-bytes`.
+    pub fn send_to(&self, target: &str) {
+        let _ = self.store().send_to.insert(target.to_owned());
     }
 
     /// Makes `id` an output of a done run: the only kind of file `publish` accepts.
@@ -159,6 +175,18 @@ impl Files for MemoryFiles {
 
     fn body(&self) -> Option<String> {
         self.store().body.clone()
+    }
+
+    fn received(&self) -> Vec<String> {
+        self.store().received.clone()
+    }
+
+    fn may_send_to(&self, target: &str) -> Result<(), String> {
+        if self.store().send_to.contains(target) {
+            Ok(())
+        } else {
+            Err(XCALL_BYTES_REFUSED.to_owned())
+        }
     }
 
     fn grant_export(&self, id: &str, holder: &str, ttl_secs: u32) -> Result<String, String> {

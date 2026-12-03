@@ -47,6 +47,8 @@ pub const FILE_FAILED: &str = "file write failed";
 pub const FILE_TOO_MANY_NEW: &str = "too many new files";
 /// `runs.publish` of an id that is no output of one of this app's done runs.
 pub const NOT_A_RUN_OUTPUT: &str = "NOT_A_RUN_OUTPUT";
+/// `xcall.send-with-bytes` to a target the provider does not let the app's bytes reach.
+pub const XCALL_BYTES_REFUSED: &str = "these bytes cannot be sent to that app";
 /// The bytes of a file cannot be had now (a view's soft error; a logged run is aborted).
 pub const FILE_UNAVAILABLE: &str = "file bytes are not available";
 /// The reason of the trap a corrupt or truncated file ends the run with; never a soft error.
@@ -189,6 +191,15 @@ pub trait Files: Send + Sync {
     /// The ref of the byte body the call being run carried; none for any other run.
     fn body(&self) -> Option<String> {
         None
+    }
+    /// The refs the xcall delivered to this run carried; none for any other run.
+    fn received(&self) -> Vec<String> {
+        Vec::new()
+    }
+    /// Whether the app may send byte refs to `target` with an xcall (`xcall.send-with-bytes`): a
+    /// soft error when it may not ([`XCALL_BYTES_REFUSED`] by default).
+    fn may_send_to(&self, _target: &str) -> Result<(), String> {
+        Err(XCALL_BYTES_REFUSED.to_owned())
     }
     /// The plaintext of `id` if it is an output of one of this app's done compute runs,
     /// else `NOT_A_RUN_OUTPUT`.

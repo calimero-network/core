@@ -718,7 +718,7 @@ impl AppMachine {
             entry.base_index,
             entry.ts_ms,
             &entry.result,
-            (&Caller::System, None),
+            (&Caller::System, None, &[]),
         )
     }
 

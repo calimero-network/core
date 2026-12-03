@@ -28,7 +28,10 @@ use std::collections::BTreeMap;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+use super::blobs::BlobTable;
 use super::tables::AppTables;
+use super::FileMark;
+use calimero_log::StateTx;
 
 /// Messages one app's outbox holds; an xcall past it goes to the dead letters at once.
 pub const MAX_OUTBOX: u64 = 10_000;
@@ -69,6 +72,10 @@ pub struct XcallOut {
     /// (an earlier release's entry), and its delivery starts a chain.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub budget: Option<u32>,
+    /// Byte refs of the source the target receives as its own (`xcall.send-with-bytes`), by id;
+    /// apply records their marks from the source's records on the queued message.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub refs: Vec<String>,
 }
 
 /// A message waiting in the outbox.
@@ -88,6 +95,9 @@ pub struct Outgoing {
     /// [`XcallOut::budget`]: a row an earlier release wrote has none.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub budget: Option<u32>,
+    /// The marks of [`XcallOut::refs`], as the source's records named them when it was sent.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub refs: Vec<FileMark>,
 }
 
 /// A message that was never delivered.
@@ -145,7 +155,15 @@ impl XcallHead {
     /// no budget left, is dead-lettered at once. With `keep_queue` (the entry's
     /// `Outcome::keep_queue`) one past a full outbox goes alone; without it, as an earlier
     /// release applied it, the outbox also skips every message queued before it.
-    pub fn send(&mut self, tables: &AppTables, xcalls: &[XcallOut], keep_queue: bool, ts_ms: u64) {
+    pub fn send(
+        &mut self,
+        tx: &mut StateTx<'_>,
+        tables: &AppTables,
+        xcalls: &[XcallOut],
+        keep_queue: bool,
+        ts_ms: u64,
+        blobs: &mut BlobTable,
+    ) {
         for x in xcalls {
             if x.budget == Some(0) {
                 // Never queued, so it takes no sequence number: the outbox keeps no gap.
@@ -179,6 +197,17 @@ impl XcallHead {
                 self.dead(tables, seq, &x.app, &x.method, "the outbox is full", ts_ms);
                 continue;
             }
+            let mut refs = Vec::with_capacity(x.refs.len());
+            for id in &x.refs {
+                let Some(raw) = crate::component::parse_hex32(id) else {
+                    continue;
+                };
+                let Some(mark) = blobs.records.get(&raw).and_then(|r| r.mark(&raw)) else {
+                    continue;
+                };
+                refs.push(mark);
+                blobs.retain_idle(tx, &raw, ts_ms);
+            }
             let out = Outgoing {
                 seq,
                 app: x.app.clone(),
@@ -187,6 +216,7 @@ impl XcallHead {
                 sent_ms: ts_ms,
                 on_behalf_of: x.on_behalf_of.clone(),
                 budget: x.budget,
+                refs,
             };
             let _new = tables.outbox().insert(seq, out);
         }
@@ -327,6 +357,7 @@ mod tests {
 
     fn sends(n: usize) -> Vec<XcallOut> {
         let x = XcallOut {
+            refs: Vec::new(),
             app: "a".into(),
             method: "m".into(),
             args: Value::Null,

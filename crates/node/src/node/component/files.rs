@@ -23,7 +23,7 @@ use tracing::warn;
 
 use crate::app::AppMachine;
 use crate::component::blobs::{BlobRecord, Blobs, FileSeal, LOST_IN_RESTORE};
-use crate::component::{parse_hex32, ComponentCmd, FileMark};
+use crate::component::{parse_hex32, CallBody, ComponentCmd, FileMark};
 use crate::error::ApiError;
 use crate::files::{Segment, SegmentReader, SegmentWriter, SEGMENT_BYTES};
 use crate::node::blob_guards::Pins;
@@ -396,6 +396,9 @@ pub(super) struct NodeFiles {
     bundle: Option<String>,
     /// The call's byte body as a record not yet in the app's state, which `bytes.body` answers.
     body: Option<([u8; 32], BlobRecord)>,
+    /// The refs a delivered xcall carries, as records not yet in the app's state, in the order
+    /// they were sent: `bytes.received` answers their ids.
+    received: Vec<([u8; 32], BlobRecord)>,
     /// Whether the app's release declares bytes egress and its owner has it on: only then does
     /// `bytes.open` hand content to a call, view or timer; none when that cannot be told.
     bytes_readable: Option<bool>,
@@ -430,6 +433,7 @@ impl NodeFiles {
             ),
             bundle: None,
             body: None,
+            received: Vec::new(),
             bytes_readable: Some(false),
             opened: Arc::default(),
         }
@@ -450,12 +454,24 @@ impl NodeFiles {
     }
 
     /// The call's byte body, readable by this run before its entry records it.
-    pub(super) fn with_body(mut self, body: Option<crate::component::CallBody>) -> Self {
+    pub(super) fn with_body(mut self, body: Option<CallBody>) -> Self {
         self.body = body.and_then(|b| {
             let (id, mut record) = BlobRecord::sealed(&b.mark, 0)?;
             record.file.as_mut()?.uploader = Some(b.uploader);
             Some((id, record))
         });
+        self
+    }
+
+    /// The refs a delivered xcall carries, readable by this run before its entry records them.
+    pub(super) fn with_received(mut self, refs: &[CallBody]) -> Self {
+        self.received = (refs.iter())
+            .filter_map(|b| {
+                let (id, mut record) = BlobRecord::sealed(&b.mark, 0)?;
+                record.file.as_mut()?.uploader = Some(b.uploader.clone());
+                Some((id, record))
+            })
+            .collect();
         self
     }
 
@@ -509,7 +525,7 @@ impl NodeFiles {
     /// files through the job node's provider, never this one.
     fn sealed(&self, id: &str) -> Option<(&BlobRecord, &FileSeal)> {
         let raw = parse_blob_id(id)?;
-        let pending = self.body.as_ref().filter(|(b, _)| *b == raw);
+        let pending = (self.body.iter().chain(&self.received)).find(|(b, _)| *b == raw);
         let record = self.blobs.get(&raw).or(pending.map(|(_, r)| r))?;
         Some((
             record,
@@ -606,6 +622,22 @@ impl Files for NodeFiles {
 
     fn body(&self) -> Option<String> {
         self.body.as_ref().map(|(id, _)| hex::encode(id))
+    }
+
+    fn received(&self) -> Vec<String> {
+        self.received
+            .iter()
+            .map(|(id, _)| hex::encode(id))
+            .collect()
+    }
+
+    fn may_send_to(&self, target: &str) -> Result<(), String> {
+        let refused = || calimero_app_host::XCALL_BYTES_REFUSED.to_owned();
+        let node = self.node.upgrade().ok_or_else(refused)?;
+        match node.sys(|s| super::xcall_bytes_refusal(s, &self.app_id, target)) {
+            None => Ok(()),
+            Some(why) => Err(format!("{}: {why}", refused())),
+        }
     }
 
     fn grant_export(&self, id: &str, holder: &str, ttl_secs: u32) -> Result<String, String> {
@@ -994,6 +1026,62 @@ impl Node {
                 Ok(())
             }
             Ok(Err(e)) => Err(e),
+            Err(_) => Err(files_unavailable()),
+        }
+    }
+
+    /// Puts the segments of `marks`, files of `source`, on a majority of `target`'s replicas, as
+    /// its system record names them (this node need not host it): from this node's store, else
+    /// from `source`'s replicas. Only to a replica whose release may hold the target's data
+    /// ([`Node::may_send`]). `503` within [`PUSH_WAIT`] otherwise; what was stored stays, and
+    /// the sweep takes it if no delivery records it.
+    pub(crate) async fn push_marks_to(
+        &self,
+        source: &str,
+        target: &str,
+        marks: &[FileMark],
+    ) -> Result<(), ApiError> {
+        let deadline = Instant::now() + PUSH_WAIT;
+        let me = self.config.node_id;
+        let (group, replicas, source_peers) = self
+            .sys(|s| {
+                let t = s.apps.get(target)?;
+                let peers: Vec<String> = (s.apps.get(source).map(|a| a.replicas.clone()))
+                    .unwrap_or_default()
+                    .iter()
+                    .filter(|id| **id != me)
+                    .filter_map(|id| s.nodes.get(id).map(|n| n.addr.clone()))
+                    .collect();
+                let replicas: Vec<(NodeId, String)> = (t.replicas.iter())
+                    .filter_map(|id| s.nodes.get(id).map(|n| (*id, n.addr.clone())))
+                    .collect();
+                Some((t.group, replicas, peers))
+            })
+            .ok_or_else(files_unavailable)?;
+        let voters: Vec<NodeId> = replicas.iter().map(|(id, _)| *id).collect();
+        let push = async {
+            let allowed = allowed_by(replicas, deadline, |addr| async move {
+                self.may_send(&addr, group).await
+            })
+            .await;
+            let targets = Targets::of(me, &voters, &[], |id| allowed.get(&id).cloned());
+            for mark in marks {
+                for hash in &mark.segments {
+                    let bytes = self.segment_from(hash, &source_peers).await?;
+                    let bytes = axum::body::Bytes::from(bytes);
+                    let put = futures_util::future::join_all(
+                        (targets.voters.iter()).map(|a| self.put_on(a, hash, bytes.clone(), true)),
+                    )
+                    .await;
+                    if !targets.is_majority(put.iter().filter(|r| r.is_ok()).count()) {
+                        return Err(files_unavailable());
+                    }
+                }
+            }
+            Ok::<(), ApiError>(())
+        };
+        match tokio::time::timeout_at(deadline, push).await {
+            Ok(r) => r,
             Err(_) => Err(files_unavailable()),
         }
     }
@@ -1805,6 +1893,7 @@ mod tests {
             waits: false,
             bundle: None,
             body: None,
+            received: Vec::new(),
             bytes_readable: Some(false),
             opened: Arc::default(),
         };

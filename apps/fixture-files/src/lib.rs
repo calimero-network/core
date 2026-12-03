@@ -217,6 +217,47 @@ impl Files {
         })
     }
 
+    /// Sends the kept refs `ids` to `method` of app `app` with an xcall.
+    pub fn send_bytes(
+        &mut self,
+        app: String,
+        method: String,
+        ids: Vec<BlobRef>,
+    ) -> app::Result<()> {
+        self.puts.add(1)?;
+        let none = std::collections::BTreeMap::<String, String>::new();
+        calimero_sdk::env::xcall_with_bytes(&app, &method, &none, &ids)?;
+        Ok(())
+    }
+
+    /// Keeps the refs another app sent and answers how many.
+    #[app::allow(app = "*")]
+    #[app::accepts_body]
+    pub fn take_bytes(&mut self) -> app::Result<u64> {
+        self.puts.add(1)?;
+        let refs = calimero_sdk::files::received();
+        for id in &refs {
+            self.kept.insert(&id.to_string(), id)?;
+        }
+        Ok(refs.len() as u64)
+    }
+
+    /// Reads the refs another app sent, then fails: the receiver must hold nothing.
+    #[app::allow(app = "*")]
+    #[app::accepts_body]
+    pub fn take_and_fail(&mut self) -> app::Result<()> {
+        self.puts.add(1)?;
+        let _refs = calimero_sdk::files::received();
+        app::bail!(Error::Failed)
+    }
+
+    /// A method that does not take refs: a send of bytes to it is refused.
+    #[app::allow(app = "*")]
+    pub fn take_plain(&mut self) -> app::Result<()> {
+        self.puts.add(1)?;
+        Ok(())
+    }
+
     /// Writes a file and keeps no reference to it: nothing retains it.
     pub fn put_unkept(&mut self, len: u64, seed: u64) -> app::Result<PutOut> {
         self.puts.add(1)?;
