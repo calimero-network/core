@@ -1,46 +1,19 @@
-//! The host core's policy for starting and cancelling compute runs.
+//! Starting and cancelling compute runs from a logged run.
 
-#![allow(
-    clippy::unwrap_used,
-    reason = "a test's panic is its report; clippy.toml exempts #[test] fns, not their helpers"
-)]
-
-use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use calimero_app_host::{
-    Abi, ActiveRun, BlobHost, BlobInfo, Caller, ComputeCtx, Directory, FileInfo, HostCore,
-    Invocation, InvocationKind, MemoryFiles, OrgRole, Runs, Status, TimerCtx, Usage,
-    MAX_ACTIVE_RUNS, MAX_COMPUTE_ARGS_BYTES, MAX_RUN_INPUTS, MAX_STARTS_PER_RUN,
+    Abi, ActiveRun, BlobHost, BlobInfo, FileInfo, HostCore, InvocationKind, MemoryFiles, Runs,
+    Status, Usage, MAX_ACTIVE_RUNS, MAX_COMPUTE_ARGS_BYTES, MAX_RUN_INPUTS, MAX_STARTS_PER_RUN,
     NOT_A_COMPUTE_METHOD, NO_ACTIVE_RUN, NO_COMPUTE_COMPONENT, RUN_ARGS_TOO_LARGE,
     RUN_DUPLICATE_INPUT, RUN_INPUT_MISSING, RUN_TOO_MANY_ACTIVE, RUN_TOO_MANY_INPUTS,
     RUN_TOO_MANY_STARTS,
 };
 use serde_json::json;
+
 use sha2::{Digest, Sha256};
 
-struct NoDirectory;
-
-impl Directory for NoDirectory {
-    fn org(&self) -> Option<String> {
-        None
-    }
-    fn app_owner(&self) -> String {
-        "owner".to_owned()
-    }
-    fn org_role(&self, _account: &str) -> Option<OrgRole> {
-        None
-    }
-    fn in_team(&self, _account: &str, _team: &str) -> bool {
-        false
-    }
-    fn team_exists(&self, _team: &str) -> bool {
-        false
-    }
-    fn orgs_of(&self, _account: &str) -> Vec<(String, OrgRole)> {
-        Vec::new()
-    }
-}
+use crate::common::{compute_inv, compute_run, empty_host, finish_ok, inv, owned};
 
 struct Active(Vec<ActiveRun>);
 
@@ -50,7 +23,7 @@ impl Runs for Active {
     }
 }
 
-fn abi() -> Abi {
+fn compute_abi() -> Abi {
     Abi::from_json(&json!({
         "abiVersion": 1,
         "methods": {
@@ -63,34 +36,15 @@ fn abi() -> Abi {
     .unwrap()
 }
 
-fn inv(kind: InvocationKind) -> Invocation {
-    Invocation {
-        kind,
-        method: "m".to_owned(),
-        args: Vec::new(),
-        caller: Caller::Account("ada".to_owned()),
-        entry_ts_ms: 1_000,
-        id_term: 3,
-        id_seq: 42,
-        seed: [7; 32],
-        timer: (kind == InvocationKind::Timer).then_some(TimerCtx {
-            scheduled_ms: 1,
-            previous_ms: None,
-        }),
-        compute: (kind == InvocationKind::Action).then(|| ComputeCtx {
-            run_id: "run".to_owned(),
-            owner: "owner".to_owned(),
-            inputs: Vec::new(),
-        }),
-    }
-}
-
+/// A run of `kind` (an action is a compute run) whose app has the `active` runs.
 fn host_of(kind: InvocationKind, files: &MemoryFiles, active: Vec<ActiveRun>) -> HostCore {
-    let state: BTreeMap<Vec<u8>, Vec<u8>> = BTreeMap::new();
-    HostCore::new("app", Arc::new(state), 0, inv(kind), Arc::new(NoDirectory))
-        .unwrap()
+    let inv = match kind {
+        InvocationKind::Action => compute_inv(compute_run("run", &[])),
+        kind => inv(kind),
+    };
+    empty_host(&inv)
         .with_files(Arc::new(files.clone()))
-        .with_compute(abi(), Arc::new(Active(active)))
+        .with_compute(compute_abi(), Arc::new(Active(active)))
 }
 
 fn call(files: &MemoryFiles, active: Vec<ActiveRun>) -> HostCore {
@@ -102,17 +56,9 @@ fn active(run: &str, method: &str, args: &[u8], inputs: &[&str]) -> ActiveRun {
         run: run.to_owned(),
         method: method.to_owned(),
         args_sha256: Sha256::digest(args).to_vec(),
-        inputs: inputs.iter().map(|i| (*i).to_owned()).collect(),
+        inputs: owned(inputs),
         cancel_requested: false,
     }
-}
-
-fn ids(inputs: &[&str]) -> Vec<String> {
-    inputs.iter().map(|i| (*i).to_owned()).collect()
-}
-
-fn finish(host: HostCore) -> calimero_app_host::Outcome {
-    host.finish(Status::Ok, Vec::new(), Usage::default())
 }
 
 #[test]
@@ -150,7 +96,7 @@ fn a_start_without_a_compute_component_is_refused_before_anything_else() {
             NO_COMPUTE_COMPONENT
         );
     }
-    assert!(finish(h).compute_starts.is_empty());
+    assert!(finish_ok(h).compute_starts.is_empty());
     let mut with = call(&files, Vec::new()).with_compute_component(true);
     with.compute_start("digest", b"", &[]).unwrap().unwrap();
 }
@@ -165,14 +111,7 @@ fn only_a_compute_method_of_the_abi_can_be_started() {
             NOT_A_COMPUTE_METHOD
         );
     }
-    let mut bare = HostCore::new(
-        "app",
-        Arc::new(BTreeMap::<Vec<u8>, Vec<u8>>::new()),
-        0,
-        inv(InvocationKind::Call),
-        Arc::new(NoDirectory),
-    )
-    .unwrap();
+    let mut bare = empty_host(&inv(InvocationKind::Call));
     assert_eq!(
         bare.compute_start("digest", b"", &[]).unwrap().unwrap_err(),
         NOT_A_COMPUTE_METHOD
@@ -186,13 +125,13 @@ fn a_start_is_recorded_with_its_caps_inputs_and_a_unique_id_and_kept_only_when_o
     let b = files.insert(b"second!");
     let mut h = call(&files, Vec::new());
     let run = h
-        .compute_start("digest", b"args", &ids(&[&a, &b]))
+        .compute_start("digest", b"args", &owned(&[&a, &b]))
         .unwrap()
         .unwrap();
     assert_eq!(run, "3.42.0");
     let other = h.compute_start("digest", b"other", &[]).unwrap().unwrap();
     assert_eq!(other, "3.42.1");
-    let out = finish(h);
+    let out = finish_ok(h);
     assert_eq!(out.compute_starts.len(), 2);
     let started = &out.compute_starts[0];
     assert_eq!(
@@ -256,7 +195,7 @@ fn an_input_must_be_one_of_the_apps_sealed_files() {
     let mut h = call(&files, Vec::new()).with_blobs(Arc::new(PlainBlob([7; 32])));
     for (args, id) in [(b"1", "nothing".to_owned()), (b"2", hex::encode([7; 32]))] {
         assert_eq!(
-            h.compute_start("digest", args, &ids(&[&id]))
+            h.compute_start("digest", args, &owned(&[&id]))
                 .unwrap()
                 .unwrap_err(),
             RUN_INPUT_MISSING,
@@ -268,14 +207,14 @@ fn an_input_must_be_one_of_the_apps_sealed_files() {
     h.writer_write(w, b"new").unwrap().unwrap();
     let made = h.writer_finish(w).unwrap().unwrap();
     assert_eq!(
-        h.compute_start("digest", b"3", &ids(&[&made]))
+        h.compute_start("digest", b"3", &owned(&[&made]))
             .unwrap()
             .unwrap_err(),
         RUN_INPUT_MISSING
     );
     let a = files.insert(b"first");
     assert!(h
-        .compute_start("digest", b"4", &ids(&[&a]))
+        .compute_start("digest", b"4", &owned(&[&a]))
         .unwrap()
         .is_ok());
 }
@@ -306,23 +245,15 @@ fn the_inputs_args_and_declared_bytes_are_bounded() {
 #[test]
 fn the_declared_input_bytes_are_capped() {
     let huge = Arc::new(HugeFiles);
-    let state: BTreeMap<Vec<u8>, Vec<u8>> = BTreeMap::new();
-    let mut h = HostCore::new(
-        "app",
-        Arc::new(state),
-        0,
-        inv(InvocationKind::Call),
-        Arc::new(NoDirectory),
-    )
-    .unwrap()
-    .with_files(huge)
-    .with_compute(abi(), Arc::new(Active(Vec::new())));
+    let mut h = empty_host(&inv(InvocationKind::Call))
+        .with_files(huge)
+        .with_compute(compute_abi(), Arc::new(Active(Vec::new())));
     // Two files of 1 GiB + 1 are over 2 GiB together; one alone is not.
-    h.compute_start("digest", b"", &ids(&["big"]))
+    h.compute_start("digest", b"", &owned(&["big"]))
         .unwrap()
         .unwrap();
     assert_eq!(
-        h.compute_start("digest", b"", &ids(&["big", "bigger"]))
+        h.compute_start("digest", b"", &owned(&["big", "bigger"]))
             .unwrap()
             .unwrap_err(),
         calimero_app_host::RUN_INPUTS_TOO_LARGE
@@ -360,31 +291,31 @@ fn the_same_method_args_and_inputs_is_the_same_run() {
     let mut h = call(&files, vec![active("old", "digest", b"args", &[&a, &b])]);
     // An active run with the same job answers its id and records nothing.
     assert_eq!(
-        h.compute_start("digest", b"args", &ids(&[&a, &b]))
+        h.compute_start("digest", b"args", &owned(&[&a, &b]))
             .unwrap()
             .unwrap(),
         "old"
     );
     // Another order, other args, other inputs or another method are other jobs.
     let order = h
-        .compute_start("digest", b"args", &ids(&[&b, &a]))
+        .compute_start("digest", b"args", &owned(&[&b, &a]))
         .unwrap()
         .unwrap();
     let args = h
-        .compute_start("digest", b"other", &ids(&[&a, &b]))
+        .compute_start("digest", b"other", &owned(&[&a, &b]))
         .unwrap()
         .unwrap();
     let inputs = h
-        .compute_start("digest", b"args", &ids(&[&a]))
+        .compute_start("digest", b"args", &owned(&[&a]))
         .unwrap()
         .unwrap();
     // Within one invocation too.
     let again = h
-        .compute_start("digest", b"args", &ids(&[&b, &a]))
+        .compute_start("digest", b"args", &owned(&[&b, &a]))
         .unwrap()
         .unwrap();
     assert_eq!(order, again);
-    assert_eq!(finish(h).compute_starts.len(), 3);
+    assert_eq!(finish_ok(h).compute_starts.len(), 3);
     assert!(order != args && args != inputs && order != "old");
 }
 
@@ -432,7 +363,7 @@ fn one_run_starts_at_most_sixteen() {
             .unwrap_err(),
         RUN_TOO_MANY_STARTS
     );
-    assert_eq!(finish(h).compute_starts.len(), MAX_STARTS_PER_RUN);
+    assert_eq!(finish_ok(h).compute_starts.len(), MAX_STARTS_PER_RUN);
 }
 
 #[test]
@@ -448,7 +379,7 @@ fn only_an_active_run_can_be_cancelled_and_once() {
         h.compute_cancel(&started).unwrap().unwrap_err(),
         NO_ACTIVE_RUN
     );
-    assert_eq!(finish(h).compute_cancels, ["r0"]);
+    assert_eq!(finish_ok(h).compute_cancels, ["r0"]);
 }
 
 #[test]
@@ -458,12 +389,12 @@ fn an_input_named_twice_is_refused() {
     let b = files.insert(b"second");
     let mut h = call(&files, Vec::new());
     assert_eq!(
-        h.compute_start("digest", b"", &ids(&[&a, &b, &a]))
+        h.compute_start("digest", b"", &owned(&[&a, &b, &a]))
             .unwrap()
             .unwrap_err(),
         RUN_DUPLICATE_INPUT
     );
-    h.compute_start("digest", b"", &ids(&[&a, &b]))
+    h.compute_start("digest", b"", &owned(&[&a, &b]))
         .unwrap()
         .unwrap();
 }
@@ -478,7 +409,7 @@ fn a_run_being_cancelled_is_not_the_answer_to_a_start_but_still_counts() {
     };
     let mut h = call(&files, vec![cancelling.clone()]);
     let fresh = h
-        .compute_start("digest", b"args", &ids(&[&a]))
+        .compute_start("digest", b"args", &owned(&[&a]))
         .unwrap()
         .unwrap();
     assert_ne!(fresh, "old");
@@ -514,18 +445,10 @@ impl Runs for Unreadable {
 #[test]
 fn unreadable_run_records_deny_the_calls_that_need_them() {
     let files = MemoryFiles::default();
-    let state: BTreeMap<Vec<u8>, Vec<u8>> = BTreeMap::new();
     let make = || {
-        HostCore::new(
-            "app",
-            Arc::new(state.clone()),
-            0,
-            inv(InvocationKind::Call),
-            Arc::new(NoDirectory),
-        )
-        .unwrap()
-        .with_files(Arc::new(files.clone()))
-        .with_compute(abi(), Arc::new(Unreadable))
+        empty_host(&inv(InvocationKind::Call))
+            .with_files(Arc::new(files.clone()))
+            .with_compute(compute_abi(), Arc::new(Unreadable))
     };
     let denied = calimero_app_host::RUN_RECORDS_UNREADABLE;
     assert!(make()
