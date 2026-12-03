@@ -23,7 +23,10 @@ use calimero_app_host::{
     MethodKind, OrgRole, Outcome, Prepared, SearchHit as HostHit, SearchHost, SearchPage,
     SearchQuery, Status, TimerCtx, UnitMeter, Usage,
 };
-use calimero_app_host::{entry_bytes, EntryIds, EntryOf, ENTRY_TOO_LARGE, MAX_ENTRY_BYTES};
+use calimero_app_host::{
+    entry_bytes, EntryIds, EntryOf, ENTRY_TOO_LARGE, MAX_ARGS_HEADER_BYTES, MAX_ENTRY_BYTES,
+    MAX_PUBLIC_VALUE_BYTES,
+};
 use calimero_app_host::{ActionHost, ActionStart, HttpHost, DEFAULT_ACTION_WALL_SECS};
 use calimero_primitives::search::{SearchMode as IndexMode, SearchOrder, SearchRequest};
 use calimero_search::records::{record_prefix, TableSearch, GENERATION_PREFIX};
@@ -341,6 +344,13 @@ impl HarnessApps {
     }
 }
 
+/// The app's files with bytes egress off, as a node's are until the owner turns it on.
+fn bytes_closed() -> MemoryFiles {
+    let files = MemoryFiles::default();
+    files.set_egress(false);
+    files
+}
+
 /// The person a run's calls to other apps may run as (with their grant): its own caller
 /// when that is an account or an API key, else none. A run another app called serves no one
 /// it can pass on: only the person's own grant to that app lets it act as them.
@@ -552,7 +562,7 @@ impl TestApp {
             http: BTreeMap::new(),
             apps: BTreeMap::new(),
             in_action: false,
-            files: MemoryFiles::default(),
+            files: bytes_closed(),
             stream: Vec::new(),
         };
         let owner = HostCaller::Account(OWNER.to_owned());
@@ -826,6 +836,7 @@ impl TestApp {
         let via = person.as_ref().map(|_| from.to_owned());
         let caller = person.unwrap_or_else(|| HostCaller::App(from.to_owned()));
         let args = args_bytes(&args);
+        self.stream.clear();
         if let Some(f) = self.gate(method, &caller, false, Some(&args)) {
             return Err(f);
         }
@@ -979,7 +990,7 @@ impl TestApp {
             http: BTreeMap::new(),
             apps: BTreeMap::new(),
             in_action: false,
-            files: MemoryFiles::default(),
+            files: bytes_closed(),
             stream: Vec::new(),
         }
     }
@@ -990,15 +1001,23 @@ impl TestApp {
         self.units.totals()
     }
 
-    /// Switches the app's bytes egress, which the node's release declares and its owner turns on.
-    /// Off, `files::open` answers `EGRESS_OFF` and a public view is `404 NOT_FOUND`; a member's
-    /// stream is unaffected. On by default. The owner's switch and the release's declaration are one flag here.
+    /// Bytes egress is OFF by default, as on a node: call `set_bytes_egress(true)` to read bytes as a non-member.
+    /// Off, `files::open` answers `EGRESS_OFF` and a non-member's stream and a public view are `404`.
     pub fn set_bytes_egress(&mut self, on: bool) {
         self.files.set_egress(on);
     }
 
-    /// The parts the last run answered as a stream (`app::stream`), as the app named them; empty
-    /// when it did not stream.
+    /// Whether the node serves `caller` a stream only with bytes egress open: it is no owner or
+    /// member of the org (a guest, a visitor, the public, an API key of a guest).
+    fn streams_need_egress(&self, caller: &HostCaller) -> bool {
+        let (HostCaller::Account(a) | HostCaller::ApiKey { account: a, .. }) = caller else {
+            return true;
+        };
+        !self.org.role(a).is_some_and(|r| r >= OrgRole::Member)
+    }
+
+    /// The parts the last call streamed (`app::stream`); empty otherwise. The node's sparse-stream
+    /// bound (`STREAM_TOO_SPARSE`) is not applied: the testing guide lists every limit not modelled.
     #[must_use]
     pub fn last_stream(&self) -> &[StreamPart] {
         &self.stream
@@ -1413,6 +1432,7 @@ impl As<'_> {
     /// The call's `Failure`.
     pub fn call(&mut self, method: &str, args: Value) -> Result<Value, Failure> {
         let args = args_bytes(&args);
+        self.app.stream.clear();
         if let Some(f) = self
             .app
             .gate(method, &self.caller, self.confirmed, Some(&args))
@@ -1432,10 +1452,8 @@ impl As<'_> {
         )
     }
 
-    /// [`As::call`] with a byte body, as a node takes one: a file of the app that `files::body()`
-    /// answers in this call only. Refused as a node refuses: over 16 MiB (`413 TOO_LARGE`),
-    /// a method without `#[app::accepts_body]` (`400 NO_BODY_EXPECTED`), a caller that is no
-    /// person or API key (`403`). The file stays only if the call applies and state refers to it.
+    /// [`As::call`] with a byte body that `files::body()` answers in this call only, refused as a node refuses.
+    /// The file stays only if the call applies and state refers to it.
     ///
     /// # Errors
     ///
@@ -1446,16 +1464,16 @@ impl As<'_> {
         args: Value,
         body: &[u8],
     ) -> Result<Value, Failure> {
-        let refuse = |status, code: &str| {
-            Err(Failure::Refused {
-                status,
-                code: code.to_owned(),
-            })
-        };
+        self.app.stream.clear();
+        let refuse = |status, code: &str| Err(refused(status, code));
         if body.len() > MAX_BODY_BYTES {
             return refuse(413, "TOO_LARGE");
         }
         let args = args_bytes(&args);
+        // The args ride in a base64url header on the node, which reads it before judging the caller.
+        if (args.len() * 4).div_ceil(3) > MAX_ARGS_HEADER_BYTES {
+            return refuse(400, "BAD_ARGS_HEADER");
+        }
         let gated = self
             .app
             .gate(method, &self.caller, self.confirmed, Some(&args));
@@ -1478,11 +1496,9 @@ impl As<'_> {
         };
         let id = hex32(&Sha256::digest(body).into());
         let held = self.app.files.get(&id).is_some();
-        let _id = if held {
-            self.app.files.insert(body)
-        } else {
-            self.app.files.insert_by(body, uploader)
-        };
+        if !held {
+            let _id = self.app.files.insert_by(body, uploader);
+        }
         self.app.files.set_body(Some(&id));
         let out = self.app.run(
             InvocationKind::Call,
@@ -1506,6 +1522,7 @@ impl As<'_> {
     /// The node's refusals before it starts, or the action's `Failure`.
     pub fn action(&mut self, method: &str, args: Value) -> Result<Value, Failure> {
         let args = args_bytes(&args);
+        self.app.stream.clear();
         if let Some(f) = self.app.gate(method, &self.caller, false, Some(&args)) {
             return Err(f);
         }
@@ -1526,16 +1543,45 @@ impl As<'_> {
     ///
     /// The view's `Failure`.
     pub fn view(&mut self, method: &str, args: Value) -> Result<Value, Failure> {
+        self.app.stream.clear();
         if let Some(f) = self.app.gate(method, &self.caller, self.confirmed, None) {
             return Err(f);
         }
-        self.app.run(
+        let out = self.app.run(
             InvocationKind::View,
             self.caller.clone(),
             method,
             args_bytes(&args),
             None,
-        )
+        );
+        self.served(out)
+    }
+
+    /// What the node's egress and public-route checks leave of a view's answer: a stream to a
+    /// non-member needs egress open (`404`), a public view's JSON value is capped (`413`).
+    fn served(&mut self, out: Result<Value, Failure>) -> Result<Value, Failure> {
+        let Ok(value) = &out else { return out };
+        if self.app.stream.is_empty() {
+            let public = matches!(self.caller, HostCaller::Public);
+            let over = serde_json::to_vec(value).map_or(0, |v| v.len()) > MAX_PUBLIC_VALUE_BYTES;
+            return if public && over {
+                Err(refused(413, "TOO_LARGE"))
+            } else {
+                out
+            };
+        }
+        if self.app.streams_need_egress(&self.caller) && !self.app.files.bytes_readable() {
+            self.app.stream.clear();
+            return Err(refused(404, "NOT_FOUND"));
+        }
+        out
+    }
+}
+
+fn refused(status: u16, code: &str) -> Failure {
+    Failure::Refused {
+        status,
+        code: code.to_owned(),
     }
 }
 

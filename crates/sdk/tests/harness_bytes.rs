@@ -78,6 +78,7 @@ fn two_files(t: &TestApp) -> (BlobRef, Vec<u8>, BlobRef, Vec<u8>) {
 #[test]
 fn a_call_body_reaches_the_method_and_is_held_when_kept() {
     let mut t = app();
+    t.set_bytes_egress(true);
     let body = b"the body of one call";
     let id = id_of(t.as_("ada").call_with_body("putBody", json!({}), body));
     assert_eq!(id.to_string(), sha_hex(body));
@@ -274,6 +275,7 @@ fn a_stream_the_node_would_refuse_is_refused_and_shows_nothing() {
 #[test]
 fn the_anonymous_caller_runs_a_public_view_and_nothing_else() {
     let mut t = app();
+    t.set_bytes_egress(true);
     let (a, a_bytes, ..) = two_files(&t);
     assert_eq!(
         t.anonymous().view("publicEcho", json!({ "text": "hi" })),
@@ -303,6 +305,7 @@ fn the_anonymous_caller_runs_a_public_view_and_nothing_else() {
 #[test]
 fn with_egress_off_reads_are_refused_and_public_views_are_not_served() {
     let mut t = app();
+    t.set_bytes_egress(true);
     let (a, ..) = two_files(&t);
     let read = |t: &mut TestApp| {
         t.as_("ada")
