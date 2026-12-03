@@ -576,6 +576,7 @@ pub fn apply_mirror(
                     s.grant_runs();
                 }
                 s.forget_app_origins(&id);
+                s.forget_operator_grants(&id);
             }
             TenantRecord::App {
                 id,
@@ -606,6 +607,7 @@ pub fn apply_mirror(
                 put(&mut s.apps, id.clone(), record.map(|a| *a));
                 if handed_on {
                     s.forget_app_origins(&id);
+                    s.forget_operator_grants(&id);
                 } else {
                     s.forget_moved_app_origins(&id);
                 }

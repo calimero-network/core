@@ -107,6 +107,87 @@ pub struct DeploymentSecretCleared {
     pub name: String,
 }
 
+/// An operator secret as `SetOperatorSecret` and `GET /ops/secrets` answer it: never the
+/// value, its fingerprint.
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct OperatorSecretView {
+    pub name: String,
+    pub fingerprint: String,
+    pub set_at: u64,
+    pub packages: BTreeSet<String>,
+    pub signers: BTreeSet<String>,
+    pub hosts: BTreeSet<String>,
+    pub grants: BTreeSet<Grantee>,
+}
+
+impl OperatorSecretView {
+    #[must_use]
+    pub fn of(name: &str, s: &OperatorSecret) -> Self {
+        Self {
+            name: name.to_owned(),
+            fingerprint: s.fingerprint.clone(),
+            set_at: s.set_at,
+            packages: s.packages.clone(),
+            signers: s.signers.clone(),
+            hosts: s.hosts.clone(),
+            grants: s.grants.clone(),
+        }
+    }
+}
+
+/// What `ClearOperatorSecret` answers.
+#[derive(Debug, Serialize, Deserialize)]
+pub struct OperatorSecretCleared {
+    pub name: String,
+}
+
+/// What the operator signs to set secret `name`: its value's fingerprint, never the value,
+/// and its scope.
+#[must_use]
+pub fn operator_secret_args(
+    name: &str,
+    fingerprint: &str,
+    packages: &BTreeSet<String>,
+    signers: &BTreeSet<String>,
+    hosts: &BTreeSet<String>,
+) -> Value {
+    json!({ "name": name, "fingerprint": fingerprint, "packages": packages,
+        "signers": signers, "hosts": hosts })
+}
+
+/// An operator secret's name, value and scope as apply takes them, judged by the API first
+/// too: a secret's name, a value that fits, and 1 to [`MAX_OPERATOR_SECRET_SCOPE`] packages,
+/// `did:key` signers and lowercase hosts without a port.
+///
+/// # Errors
+/// The refusal of the first that does not hold.
+pub fn check_operator_secret(
+    name: &str,
+    value: &crate::component::SecretValue,
+    packages: &BTreeSet<String>,
+    signers: &BTreeSet<String>,
+    hosts: &BTreeSet<String>,
+) -> Result<(), Rejection> {
+    if !calimero_bundle::is_secret_name(name) {
+        return Err(BAD_SECRET_NAME);
+    }
+    if !value.fits() {
+        return Err(crate::component::SECRET_VALUE_SIZE.into());
+    }
+    let sized = |list: &BTreeSet<String>, ok: &dyn Fn(&str) -> bool| {
+        (1..=MAX_OPERATOR_SECRET_SCOPE).contains(&list.len()) && list.iter().all(|i| ok(i))
+    };
+    let named = |i: &str| !i.is_empty() && i.len() <= calimero_bundle::MAX_USE_FIELD_BYTES;
+    let signer = |i: &str| named(i) && i.starts_with("did:key:z");
+    let host =
+        |i: &str| calimero_bundle::outbound_host(&format!("https://{i}/")).as_deref() == Some(i);
+    if !sized(packages, &named) || !sized(signers, &signer) || !sized(hosts, &host) {
+        return Err(BAD_OPERATOR_SCOPE);
+    }
+    Ok(())
+}
+
 // This area's refusals. Each is `400 REJECTED`, the kind the bare message it
 // names was answered with; the message is what a client reads.
 
@@ -196,6 +277,11 @@ const NOT_AN_END_OF_THE_OFFER: Rejection = Rejection::new(
 const BAD_SECRET_NAME: Rejection = Rejection::new(
     RejectionKind::Rejected,
     "a secret's name is A-Z, 0-9 and _, starting with a letter",
+);
+/// An operator secret whose packages, signers or hosts are none, too many or malformed.
+const BAD_OPERATOR_SCOPE: Rejection = Rejection::new(
+    RejectionKind::Rejected,
+    "an operator secret names 1 to 16 packages, did:key signers and lowercase hosts without a port",
 );
 
 /// Judge the proof a command of this area carries ([`super::authorize`]).
@@ -364,6 +450,24 @@ pub(super) fn authorize(proofs: &Proofs<'_>, cmd: &SystemCmd) -> Result<Option<S
             "__clear_secret",
             &|args| args["name"] == json!(name),
         ),
+        SystemCmd::SetOperatorSecret {
+            name,
+            value,
+            packages,
+            signers,
+            hosts,
+            proof,
+            ..
+        } => {
+            // Over the fingerprint of the value the entry carries: no node swaps in another.
+            let args = operator_secret_args(name, &value.fingerprint(), packages, signers, hosts);
+            operator_signed(proofs, proof, "__set_operator_secret", &|a| *a == args)
+        }
+        SystemCmd::ClearOperatorSecret { name, proof } => {
+            operator_signed(proofs, proof, "__clear_operator_secret", &|args| {
+                *args == json!({ "name": name })
+            })
+        }
         _ => Ok(None),
     }
 }
@@ -550,6 +654,22 @@ pub(super) fn apply(m: &mut SystemMachine, cmd: SystemCmd) -> Result<Value, Reje
             &actor,
             &SystemState::judged_orgs(standings),
         ),
+        SystemCmd::SetOperatorSecret {
+            name,
+            value,
+            packages,
+            signers,
+            hosts,
+            at,
+            ..
+        } => set_operator_secret(state, (name, value), (packages, signers, hosts), at),
+        SystemCmd::ClearOperatorSecret { name, .. } => {
+            let _gone = state
+                .operator_secrets
+                .remove(&name)
+                .ok_or(NO_OPERATOR_SECRET)?;
+            Ok(json!(OperatorSecretCleared { name }))
+        }
         // SAFETY: `SystemCmd::area` sends a command only to the module of
         // its area, and this match has an arm for each command of it.
         _ => unreachable!("a command of another area reached deployments::apply"),
@@ -1026,7 +1146,50 @@ fn clear_deployment_secret(
     Ok(json!(DeploymentSecretCleared { deployment, name }))
 }
 
+/// Set the operator's secret `name`, within [`MAX_OPERATOR_SECRETS`]: a name it holds takes
+/// the new value and scope and keeps its grants. The answer never holds the value.
+fn set_operator_secret(
+    state: &mut SystemState,
+    (name, value): (String, crate::component::SecretValue),
+    (packages, signers, hosts): (BTreeSet<String>, BTreeSet<String>, BTreeSet<String>),
+    at: u64,
+) -> Result<Value, Rejection> {
+    check_operator_secret(&name, &value, &packages, &signers, &hosts)?;
+    state.operator_secret_room(&name)?;
+    let grants = state
+        .operator_secrets
+        .get(&name)
+        .map(|s| s.grants.clone())
+        .unwrap_or_default();
+    let secret = OperatorSecret {
+        fingerprint: value.fingerprint(),
+        value,
+        set_at: at,
+        packages,
+        signers,
+        hosts,
+        grants,
+    };
+    let out = json!(OperatorSecretView::of(&name, &secret));
+    let _prev = state.operator_secrets.insert(name, secret);
+    Ok(out)
+}
+
 impl SystemState {
+    /// Whether the operator may set secret `name`: one it holds, or a new one within
+    /// [`MAX_OPERATOR_SECRETS`].
+    ///
+    /// # Errors
+    /// `429 QUOTA_EXCEEDED` for a new name past the bound.
+    pub fn operator_secret_room(&self, name: &str) -> Result<(), Rejection> {
+        if self.operator_secrets.contains_key(name)
+            || self.operator_secrets.len() < MAX_OPERATOR_SECRETS
+        {
+            return Ok(());
+        }
+        Err(Rejection::quota("operator secrets"))
+    }
+
     /// Whether `actor` may grant or revoke deployers now: the operator while
     /// it grants them, else whoever acts for the cluster's owner, that owner
     /// organization read from `extra` when it holds it (the cross-shard read
