@@ -22,6 +22,14 @@ machines, short session tokens any node verifies, and step-up consent challenges
   a session to a package's frontend; `origin` names the registered web origin
   that opened it (the node ends it when the origin is removed). Test:
   `node_signed_session_tokens`.
+- `hybrid.rs`: the hybrid signature `ed25519+ml-dsa-65`
+  ([design](https://github.com/calimero-network/core/blob/master/docs/design/post-quantum.md#hybrid-signature-ed25519ml-dsa-65)):
+  one 32-byte secret `S` is the Ed25519 seed and, through HKDF-SHA256, the
+  ML-DSA-65 seed (aws-lc-rs); public key 1984 bytes, signature 3373, and
+  `HybridPublicKey::verify` requires both halves. The cross-language vector is
+  `tests/fixtures/hybrid-signature-v1.json` (S = 0x07 × 32), checked by
+  `tests/hybrid_vector.rs` (`UPDATE_HYBRID_VECTOR=1` rewrites it); every SDK
+  that signs or verifies hybrid repeats it.
 - `verify_consent`: the part of a step-up assertion every replica can check
   from the system state alone (credential, challenge, UP and UV, signature),
   so the node checks a logged consent where the command applies; origin, RP id
