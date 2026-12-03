@@ -369,7 +369,8 @@ Neither runs app code, and neither depends on the egress declaration or the swit
   It streams: the state is cut into segments on disk under the node's data directory while it is read, and nothing is buffered whole.
   Those segments are raw, as the store's own rows are: the data directory is on the disk the TD encrypts, and a node removes whatever a crash left under `exports/` when it starts.
   The stream's deadline is a stream's: 60 seconds plus the size at 64 KiB a second.
-- **Logged.** Each export is a row of the app's export log before any byte leaves, apart from the egress log, so exports neither push non-members' rows out of the egress log nor count in its totals.
+- **Logged.** Each export made through `POST /apps/{app}/export` or `POST /apps/{app}/export/{ref}` is a row of the app's export log before any byte leaves, apart from the egress log.
+  So these exports neither push non-members' rows out of the egress log nor count in its totals.
   `GET /apps/{app}/export/log` answers the last 1,000 rows and the totals, to the owner and admins: `by` is `account:<id>`, `bytes` what the stream sends, and `refs` the file's id, or for a whole export the state's SHA-256 followed by the first files.
 
 ## Export grants
