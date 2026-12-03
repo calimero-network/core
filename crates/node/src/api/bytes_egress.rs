@@ -280,6 +280,11 @@ impl Node {
     /// when either cannot be read, which is not an answer of off.
     pub(crate) async fn egress_open_now(&self, app: &AppRecord) -> Result<bool, ApiError> {
         require_caught_up(self.caught_up_within_read_wait(&app.org).await)?;
+        self.egress_open_strong(app).await
+    }
+
+    /// [`Self::egress_open`] as the app's leader holds the switch; `503` when it cannot say.
+    pub(crate) async fn egress_open_strong(&self, app: &AppRecord) -> Result<bool, ApiError> {
         let state = self.bytes_egress_strong(app, false).await?;
         Ok(self.egress_open(&app.app_id, &app.bundle, state.on_under()))
     }

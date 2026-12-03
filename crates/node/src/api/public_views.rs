@@ -97,8 +97,7 @@ async fn require_egress(node: &Node, app: &AppRecord) -> Result<(), ApiError> {
     if !node.declares_bytes_egress(&app.app_id, &app.bundle) {
         return Err(not_found());
     }
-    let state = node.bytes_egress_strong(app, false).await?;
-    if !node.egress_open(&app.app_id, &app.bundle, state.on_under()) {
+    if !node.egress_open_strong(app).await? {
         return Err(not_found());
     }
     Ok(())
