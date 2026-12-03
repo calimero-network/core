@@ -11,7 +11,8 @@ use reqwest::Method;
 use serde_json::{json, Value};
 
 use crate::bytes_egress::{
-    big_file, file_bytes, log, open, s, set, World, BIG_LEN, BIG_PARTS, FILE_LEN, PACKAGE,
+    big_file, file_bytes, log, open, open_with, s, set, World, BIG_LEN, BIG_PARTS, FILE_LEN,
+    PACKAGE, SHORT_READ_WAIT,
 };
 use crate::common::{self, typed, wire};
 
@@ -326,7 +327,7 @@ async fn turning_egress_off_cuts_a_public_stream_in_progress() {
 /// The answer is never a guess: with no majority to say whether egress is on, `503`.
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
 async fn without_a_majority_to_read_the_switch_the_answer_is_unavailable() {
-    let mut w = open(true).await;
+    let mut w = open_with(true, |cfg| cfg.read_wait = SHORT_READ_WAIT).await;
     set(&mut w, true).await;
     let echo = args(&json!({ "text": "x" }));
     assert_eq!(get(&w, 0, "publicEcho", &echo).await.status, 200);

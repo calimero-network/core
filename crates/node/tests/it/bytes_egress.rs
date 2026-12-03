@@ -17,7 +17,7 @@ use common::{signed_up, typed, wire, Cluster};
 
 pub(crate) const PACKAGE: &str = "com.test.egress-files";
 pub(crate) const FILE_LEN: usize = 5000; // one small file, streamed whole
-const SHORT_READ_WAIT: Duration = Duration::from_millis(500); // a lagging node's answer, not the 2 s default
+pub(crate) const SHORT_READ_WAIT: Duration = Duration::from_millis(500); // a lagging node's answer, not the 2 s default
 
 pub(crate) fn s(v: &Value) -> String {
     v.as_str()
@@ -83,7 +83,10 @@ pub(crate) async fn open(declared: bool) -> World {
 }
 
 /// [`open`] on a cluster whose nodes `configure` changes.
-async fn open_with(declared: bool, configure: impl Fn(&mut calimero_node::Config)) -> World {
+pub(crate) async fn open_with(
+    declared: bool,
+    configure: impl Fn(&mut calimero_node::Config),
+) -> World {
     let c = Cluster::start_with(3, configure).await;
     let (alice, mut alice_pk) = signed_up(&c, 0, "alice").await;
     let (bob, mut bob_pk) = signed_up(&c, 1, "bob").await;
