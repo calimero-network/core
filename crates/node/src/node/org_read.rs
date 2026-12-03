@@ -30,6 +30,14 @@ use crate::types::Org;
 /// at most an offerer, so a few at a time.
 pub const MAX_ORG_READ_ACCOUNTS: usize = 16;
 
+/// Whether a node holds only the tenant groups it votes in or runs apps of, once the cluster
+/// version brings `TenantsOnReplicas` (design step 3: learners tended to those nodes). Until
+/// then every system member is a learner of every tenant group, so a node that holds no copy of
+/// one yet is about to (an organization made a moment ago) and waits for it
+/// (`Node::org_fresh`), and no node reads an organization remotely but in tests
+/// (`Node::read_org_remotely`).
+const TENANTS_HELD_WHERE_USED: bool = false;
+
 /// The most nodes one read asks before it gives up: the leader this node last heard from, the
 /// group's three voters and one leader a voter named.
 pub const MAX_ORG_READ_TRIES: usize = 5;
@@ -223,7 +231,8 @@ impl Node {
         if self.told_to_read_remotely(org) {
             return true;
         }
-        !self.tenant_holds(org)
+        TENANTS_HELD_WHERE_USED
+            && !self.tenant_holds(org)
             && self.sys(|s| {
                 s.cluster_brings(crate::system::cluster_version::Feature::TenantsOnReplicas)
                     && s.tenant_groups

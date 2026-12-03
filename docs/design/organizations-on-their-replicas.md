@@ -284,7 +284,10 @@ is the exception.
    a spent invite (`Node::unbind_if_spent`), ask the organization's leader (`internal/org-read`
    answers an invite and the member ids). `Node::org_fresh` on a node without a copy fails at
    once and is counted (`Node::fresh_without_copy`), never judged on root's mirror, so a route
-   that does not relay yet shows in tests. What still reads root's mirror on a node without a
+   that does not relay yet shows in tests. All of it is off until step 3
+   (`org_read::TENANTS_HELD_WHERE_USED`): while every node is a learner of every tenant, a node
+   without a copy yet is about to hold one and waits for it, so only the tests' probe
+   (`Node::read_org_remotely`) reads remotely. What still reads root's mirror on a node without a
    copy, as it does on every node today (a lag like a learner's, no worse): the listings across
    an account's organizations (`GET /apps`, `GET /auth/apps`, `GET /auth/me`, the updates page,
    private releases in `GET /packages`). What must not, and step 3 settles: an app replica reads
@@ -294,7 +297,8 @@ is the exception.
    the node that holds the request; through a node without a copy of the chosen organization it
    answers `503`.
 3. `tend_tenant_learners` (voters plus app replica nodes) behind the version; drop a tenant's data
-   when the node leaves it.
+   when the node leaves it; turn on `TENANTS_HELD_WHERE_USED`, with "holds no copy" read as
+   "is not one of the nodes meant to hold it", so a voter or replica not yet seeded waits.
 4. Tests above, docs ([replication](https://calimero-network.github.io/core/protocol/replication/),
    [reads](https://calimero-network.github.io/core/protocol/reads/)), mdma routing to a holder, and
    a count of the requests that reach a node without a copy (by path), which decides whether
