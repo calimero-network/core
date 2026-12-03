@@ -274,8 +274,6 @@ struct State {
     charged: bool,
     /// The content type the session began with, which the file's mark carries.
     content_type: Option<String>,
-    /// A body's share of the node's pending bytes, held until the call is over.
-    budget: Option<tokio::sync::OwnedSemaphorePermit>,
 }
 
 struct Finished {
@@ -947,8 +945,9 @@ impl Node {
         bytes: &Bytes,
         hash: [u8; 32],
     ) -> Result<(), ApiError> {
-        let held = u32::try_from(PART_BYTES + SEGMENT_BYTES).map_err(|_| files_unavailable())?;
-        let budget = Arc::clone(&self.pending_file_bytes)
+        // Held only while the part is in memory: once stored it is on disk, however long the call.
+        let held = u32::try_from(bytes.len() + SEGMENT_BYTES).map_err(|_| files_unavailable())?;
+        let _budget = Arc::clone(&self.pending_file_bytes)
             .try_acquire_many_owned(held)
             .map_err(|_| files_unavailable())?;
         let last = st.part_hashes.len() + 1 == session.parts;
@@ -957,7 +956,6 @@ impl Node {
             self.end(session);
             ApiError::internal(&e.to_string())
         })?;
-        st.budget = session.body.then_some(budget);
         st.segments.push(sealed);
         st.part_hashes.push(hash);
         (session.pushed.lock())
@@ -1115,7 +1113,6 @@ impl Node {
             for task in std::mem::take(&mut st.tasks) {
                 let _stopped = task.await;
             }
-            st.budget = None;
             if session.body {
                 node.note_unused_body(&session, &st);
             } else if st.charged {

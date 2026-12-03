@@ -852,14 +852,49 @@ async fn the_keys_of_one_account_share_one_body_budget() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn bodies_whose_calls_are_still_running_take_none_of_the_pending_budget() {
+    let f = start().await;
+    let leader = f.leader();
+    let node = f.node(leader);
+    let app = node.sys(|s| s.apps[&f.app].clone());
+    let before = node.pending_file_bytes_left();
+    // As many as the app may have in flight: seven empty and one of a whole segment.
+    let mut held = Vec::new();
+    for i in 0..8 {
+        let len = if i == 7 { BODY_MAX } else { 0 };
+        let body = axum::body::Bytes::from(stream(len, 400));
+        let account = format!("account-{}", i / 2);
+        held.push(node.store_body(&app, body, &account, None).await.unwrap());
+    }
+    assert_eq!(node.pending_file_bytes_left(), before);
+    let (_id, _sha, _index) = f.put(100_000, 401).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_failed_body_call_gives_the_pending_budget_back() {
+    let f = start().await;
+    let node = f.node(f.leader());
+    let before = node.pending_file_bytes_left();
+    for bytes in [Vec::new(), stream(BODY_MAX, 402)] {
+        let e = f.body_call(1, "failBody", None, bytes).await.unwrap_err();
+        assert_eq!(code(&e), (422, "APP_ERROR".to_owned()), "{e}");
+        assert_eq!(node.pending_file_bytes_left(), before);
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_body_stays_counted_until_its_call_is_over_and_a_dropped_request_gives_it_back() {
     let f = start().await;
     let leader = f.leader();
     let node = f.node(leader);
     let before = node.pending_file_bytes_left();
     let (_mark, hold, _) = stored(&f, leader, stream(10_000, 120)).await;
-    assert_eq!(node.open_uploads(), 1, "counted after the bytes are sealed");
-    assert!(node.pending_file_bytes_left() < before);
+    assert_eq!(node.open_uploads(), 1, "its slot is held");
+    assert_eq!(
+        node.pending_file_bytes_left(),
+        before,
+        "stored, not in memory"
+    );
     drop(hold);
     f.until("the slot and the budget come back", || {
         node.open_uploads() == 0 && node.pending_file_bytes_left() == before

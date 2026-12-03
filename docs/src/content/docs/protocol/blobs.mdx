@@ -224,7 +224,8 @@ A body over 16 MiB is `413 TOO_LARGE`, refused as the request is read, before th
 The idempotency key is looked up before the body is uploaded: a key already spent answers the first call's answer for the same body, and nothing is stored; another body, or none where the first had one (or the reverse), is `409 KEY_BODY_MISMATCH`.
 The node that got the request sends the body to the app's leader, which seals it as one segment and stores it on a majority of the app's voters.
 Nothing is logged or charged yet: an account (its pipeline keys together) may have two bodies in flight on a leader (`429 TOO_MANY_BODIES`), and an app eight, apart from its upload sessions.
-A body stays counted, against those bounds and the node's pending bytes, until its call returns.
+A body stays counted against those bounds until its call returns, and a node holds at most 32 bodies and upload sessions at once across the apps it leads.
+It counts against the node's pending bytes only while the leader seals and stores it.
 Its segments are collected like an unfinished upload's if no entry records them, and what an account's unrecorded bodies add up to is bounded: once they reach 256 MiB in the last day (`SEGMENT_GRACE`) for an app, its next body is `429 TOO_MANY_UNUSED_BODIES` before any byte is stored, and a body a call recorded, or the app held already, does not count.
 Unrecorded bytes are bounded per account per app by that cap, which the bodies in flight count toward.
 They are held on a majority of replicas for up to the sweep grace, and a segment written again restarts its grace.
