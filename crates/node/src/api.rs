@@ -1647,12 +1647,13 @@ async fn health(State(node): State<Arc<Node>>) -> Json<Health> {
             .as_ref()
             .and_then(|c| c.status())
             .map(|s| s.epoch),
+        post_quantum_only: node.config.post_quantum_only,
     })
 }
 
 /// `GET /health`, in the clear: the node, the system group's leader (`null`: none known), its
-/// release, the newest cluster version it supports and the cluster's rollback epoch (`null`: a
-/// node without a rollback counter).
+/// release, the newest cluster version it supports, the cluster's rollback epoch (`null`: a
+/// node without a rollback counter) and, only when on, that the node is post-quantum only.
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub(super) struct Health {
@@ -1662,6 +1663,10 @@ pub(super) struct Health {
     release: String,
     cluster_version: String,
     rollback_epoch: Option<u64>,
+    /// `--post-quantum-only`; absent when off, so the answer of a node without it is as before
+    /// ([Post-quantum only](https://calimero-network.github.io/core/operate/deployment/#post-quantum-only)).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    post_quantum_only: bool,
 }
 
 #[derive(Deserialize)]

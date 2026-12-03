@@ -256,6 +256,33 @@ keys, and recovery files of format 2 or 3. The operator procedure is
 Rotating K_c in place (re-sealing every row and snapshot under a new key on a
 live cluster) is not built yet; it would make that procedure a command.
 
+## 7. Post-quantum only
+
+A new cluster with no node, client or data from before 1.0.0-rc.41 starts every
+node with `merod --post-quantum-only` (`Config::post_quantum_only`). Each
+fallback above is then refused where the node first meets it, before anything
+is proposed to a log:
+
+| Fallback | On a post-quantum-only node |
+| --- | --- |
+| Sealed handshake `0x02`/`0x03` | `400 post_quantum_required` (`SealedOptions::post_quantum_only`); its own peer, job-node and key-delivery channels use `Require` |
+| X25519 backup key (`/ops`, `/orgs/{org}`, `/auth` `backup-key`), `/recover/holder` of a holder sealed to one | `400 POST_QUANTUM_REQUIRED` |
+| `.rbak` format 1 | never written (an X25519 key counts as none); format 3 from the start |
+| Release without a hybrid signature, any signer | `403 HYBRID_SIGNATURE_REQUIRED` |
+| Ed25519 recovery key, v1 recovery signature | `400 POST_QUANTUM_REQUIRED` |
+| `v2` session token | never issued (v3 below `hybridSignatures` too), never taken; a peer attested without a hybrid key is refused |
+
+It is a node setting, not a logged one: every refusal is judged by the node
+that received the request, never in `apply`, so nodes that disagree never
+diverge, and it reaches the sealed server and the key-delivery path, where no
+system state exists yet. `GET /health` answers `postQuantumOnly: true`.
+Unchanged: receipts stay hybrid on request (every current client asks, and a
+receipt's verifier, not its signer, decides what it requires); the KMS
+release is held to `pq/v1` by the signed release policy
+(`kms.required_capabilities`), which every key fetch, `merod kms disk-key`
+included, enforces; TLS. The operator's page is
+[Post-quantum only](https://calimero-network.github.io/core/operate/deployment/#post-quantum-only).
+
 ## Costs
 
 Measured in this repository (`cargo bench -p calimero-sealed`; primitives on

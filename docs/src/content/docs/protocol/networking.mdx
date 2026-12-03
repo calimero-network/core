@@ -124,6 +124,17 @@ The same holds for every client of the wire format: `calimero-sealed`
 (`meroctl`, peers, mero-py through `calimero-client`), mero-js, mero-kotlin and
 mero-swift.
 
+### Post-quantum only
+
+A node started with `--post-quantum-only`
+([Deployment](/operate/deployment/#post-quantum-only)) has no classic fallback to
+protect: it refuses the classic handshakes (versions `0x02` and `0x03`) `400
+post_quantum_required`, so only hybrid sessions (`0x04`, `0x05`) open, and every
+channel it opens to a peer, a job node or a node waiting for the cluster key
+uses `Require`. A client whose hybrid handshake someone on the path answered
+`malformed` falls back, is refused on the classic handshake, and sends nothing;
+it treats the unknown code as an error, never as a reason to try classic again.
+
 ### The handshake and one request
 
 <SeqDiagram

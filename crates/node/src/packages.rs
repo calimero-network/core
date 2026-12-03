@@ -481,6 +481,19 @@ impl Node {
                 )));
             }
         }
+        // A post-quantum-only node takes no release signed with Ed25519 alone.
+        if self.config.post_quantum_only && bundle.hybrid_key().is_none() {
+            return Err(ApiError::new(
+                403,
+                HYBRID_SIGNATURE_REQUIRED,
+                &format!(
+                    "this node is post-quantum only: {package}@{} carries no hybrid \
+                     (ed25519+ml-dsa-65) signature (sign it with `meroctl app sign` of \
+                     1.0.0-rc.41 or later)",
+                    manifest.app_version
+                ),
+            ));
+        }
         // The dev key's seed is public, so its hybrid key pins nothing.
         let hybrid_key = bundle
             .hybrid_key()

@@ -445,12 +445,15 @@ impl Node {
             job_key,
             release: doc.release.version.clone(),
             doc,
-            channel: Arc::new(SealedTransport::with_key(
-                url.parse()?,
-                // No total timeout: `within` bounds every job call.
-                crate::peer_tls::peer_client(&self.config.tls_extra_roots)?.build()?,
-                transport_key,
-            )),
+            channel: Arc::new(
+                SealedTransport::with_key(
+                    url.parse()?,
+                    // No total timeout: `within` bounds every job call.
+                    crate::peer_tls::peer_client(&self.config.tls_extra_roots)?.build()?,
+                    transport_key,
+                )
+                .post_quantum(self.config.post_quantum()),
+            ),
         })
     }
 

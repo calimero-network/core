@@ -100,6 +100,7 @@ fn config(dir: &Path, port: u16, release: &str) -> Config {
         allow_mock_peers: true,
         tls_extra_roots: Vec::new(),
         sealed_required: false,
+        post_quantum_only: false,
         rp_id: "localhost".into(),
         origins: vec!["http://localhost:3000".into()],
         release: release.into(),

@@ -168,6 +168,41 @@ trusting the cluster. Give the operator a decision only where users trust it
 with code, or destinations, that can read their data. See
 [Security](/operate/security/#governance).
 
+## Post-quantum only
+
+The post-quantum migration keeps a classic fallback wherever a node or client
+from before 1.0.0-rc.41 may still be talking: a cluster rolling onto that
+release takes both forms. A **new** cluster, with no node, client, data or
+backup from before it, has nobody to fall back for, and each fallback is only
+something an attacker who records traffic can force. Start every node of such a
+cluster with `--post-quantum-only` (`post-quantum-only = true`), and each refuses
+the classic forms before anything is proposed to a log:
+
+| What | Refused | Spec |
+| --- | --- | --- |
+| Sealed handshakes `0x02` (NK) and `0x03` (IK) | `400 post_quantum_required`; the node's own channels to peers and job nodes `Require` the hybrid handshake | [Post-quantum only](/protocol/networking/#post-quantum-only) |
+| X25519 backup keys (`/ops/backup-key`, `/orgs/{org}/backup-key`, `/auth/backup-key`), and `POST /recover/holder` of a holder sealed to one | `400 POST_QUANTUM_REQUIRED` | [Recovery files](/protocol/storage/#recovery-files) |
+| Recovery files of format 1 | never written; files are format 3 from the start | [Recovery files](/protocol/storage/#recovery-files) |
+| Releases without a verified hybrid signature, any signer | `403 HYBRID_SIGNATURE_REQUIRED` | [Hybrid publisher signatures](/protocol/applications/#hybrid-publisher-signatures) |
+| Ed25519 organization recovery keys (`recoveryKey`, `POST /orgs/{org}/recovery`) and v1 recovery signatures | `400 POST_QUANTUM_REQUIRED` | [Hybrid recovery keys](/protocol/organizations/#hybrid-recovery-keys) |
+| `v2` session tokens | never issued; refused `401`, with no window; a peer attested without a hybrid key vouches for nobody | [Hybrid session tokens](/protocol/identities/#hybrid-session-tokens) |
+
+`GET /health` answers `postQuantumOnly: true` on such a node (the field is
+absent otherwise). It is answered in the clear, so it tells an operator how a
+node was started, not a client what to trust.
+
+The setting is each node's own, not logged: every refusal happens at the API or
+the handshake of the node that received the request, never when a log entry
+applies, so a cluster whose nodes disagree never diverges; but a node without
+it still takes the classic forms, so set it on every node. It changes nothing
+else: receipts carry the hybrid signature when the request asks
+(`x-calimero-signatures`, which every current client sends); the KMS release is
+held to `pq/v1` by the mero-tee release policy (`kms.required_capabilities`),
+which `merod run` and `merod kms disk-key` both enforce; raw WASM uploads
+(`--allow-unsigned-bundles`, development only) carry no signature to judge. A job
+node started with it (`merod run --job-node --post-quantum-only`) needs the
+hybrid `--cluster-identity` and opens only hybrid sessions.
+
 ## Backups and the recovery disk
 
 A node can write two kinds of backup, and a production cluster wants both:
@@ -282,6 +317,8 @@ your own deployment of one ([merod](/operate/merod/#node-flags)).
 - [ ] Every node has the same `--cluster`, disk identity, `--rp-id`,
       `--origins` and governance flags.
 - [ ] Exactly one founding node had `--bootstrap` on its first start.
+- [ ] A new cluster, with no node, client or data from before 1.0.0-rc.41, runs
+      every node with `--post-quantum-only` ([Post-quantum only](#post-quantum-only)).
 - [ ] The ops token is configured as `--ops-token-sha256`, and the token
       itself is kept outside the machines.
 - [ ] `--backup-dir` is set and its contents leave the machine.

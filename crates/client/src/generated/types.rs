@@ -2821,7 +2821,7 @@ pub struct ConsentResult {
     pub extra: Map<String, Value>,
 }
 
-/// `GET /health`, in the clear: the node, the system group's leader (`null`: none known), its release, the newest cluster version it supports and the cluster's rollback epoch (`null`: a node without a rollback counter).
+/// `GET /health`, in the clear: the node, the system group's leader (`null`: none known), its release, the newest cluster version it supports, the cluster's rollback epoch (`null`: a node without a rollback counter) and `postQuantumOnly: true` on a node started with `--post-quantum-only` (absent otherwise).
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct Health {
     pub ok: bool,
@@ -2833,6 +2833,9 @@ pub struct Health {
     pub cluster_version: String,
     #[serde(rename = "rollbackEpoch")]
     pub rollback_epoch: Option<u64>,
+    #[serde(rename = "postQuantumOnly")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub post_quantum_only: Option<bool>,
     /// The fields this client does not name, as the node sent them.
     #[serde(flatten)]
     pub extra: Map<String, Value>,

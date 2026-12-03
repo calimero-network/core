@@ -121,8 +121,8 @@ pub(crate) struct RecoveryWriter {
 pub struct RecoveryPass {
     /// Files written.
     pub written: usize,
-    /// Apps held here whose holder has no backup key: not recoverable
-    /// without a mero-kms.
+    /// Apps held here whose holder has no backup key, or on a post-quantum-only
+    /// node an X25519 one (format 1): not recoverable without a mero-kms.
     pub without_key: usize,
 }
 
@@ -222,8 +222,9 @@ impl Node {
         let attestation = self.recovery_attestation(false).await?;
         // Once the cluster signs hybrid, files to an X-Wing key are format 3:
         // a node of an earlier release, which reads format 2 at most, no
-        // longer shares the cluster.
-        let attestation_hybrid = if self.signs_hybrid() {
+        // longer shares the cluster. A post-quantum-only node writes format 3
+        // from the start.
+        let attestation_hybrid = if self.hybrid_only() {
             Some(self.recovery_attestation(true).await?)
         } else {
             None
@@ -236,7 +237,8 @@ impl Node {
                 .map(|a| (&self.receipt_hybrid, a)),
         };
         // Each key parsed once: X25519 (format 1) or X-Wing (format 2, or 3
-        // signed hybrid).
+        // signed hybrid). A post-quantum-only node writes no format-1 file: an
+        // X25519 key counts as none.
         let recipients: HashMap<String, disk::Recipient> = keys
             .iter()
             .filter_map(|(name, key)| {
@@ -244,6 +246,9 @@ impl Node {
                     name.clone(),
                     disk::Recipient::from_hex(&key.public_key).ok()?,
                 ))
+            })
+            .filter(|(_, to)| {
+                !(self.config.post_quantum_only && matches!(to, disk::Recipient::X25519(_)))
             })
             .collect();
         let recipient = |holder: &BackupHolder| recipients.get(&holder.key());

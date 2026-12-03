@@ -32,6 +32,7 @@ fn config(dir: &Path, node_id: u64, counter: Option<Arc<MemoryCounter>>) -> Conf
         allow_mock_peers: true,
         tls_extra_roots: Vec::new(),
         sealed_required: true,
+        post_quantum_only: false,
         rp_id: "localhost".into(),
         origins: vec!["http://localhost:3000".into()],
         release: "test".into(),

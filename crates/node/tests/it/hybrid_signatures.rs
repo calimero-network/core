@@ -272,3 +272,43 @@ async fn a_replica_attestation_keeps_hybrid_true_against_the_path() {
         "every replica's hybrid key arrives, though hybrid=true is dropped in the clear"
     );
 }
+
+/// A post-quantum-only node mints `v3` tokens from its start, below the
+/// cluster version that brings `hybridSignatures`, which every node takes; it
+/// takes no `v2` token, with no window, while a node without the flag mints
+/// and takes `v2` there as before.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_post_quantum_only_node_mints_and_takes_v3_tokens_only() {
+    let c = Cluster::start_with(3, |cfg| {
+        if cfg.node_id == 3 {
+            advertise_cluster_version(&cfg.public_url, Some("1.0.0-rc.40"));
+        } else {
+            cfg.post_quantum_only = true;
+        }
+    })
+    .await;
+    let (alice, _apk) = signed_up(&c, 0, "alice").await;
+    let strict = alice.session().await.unwrap();
+    assert!(
+        strict.session_token.starts_with("v3."),
+        "{}",
+        strict.session_token
+    );
+    for i in 0..3 {
+        taken(&c, i, &strict).await.unwrap();
+    }
+
+    let (bob, _bpk) = signed_up(&c, 2, "bob").await;
+    let classic = bob.session().await.unwrap();
+    assert!(
+        classic.session_token.starts_with("v2."),
+        "{}",
+        classic.session_token
+    );
+    taken(&c, 2, &classic).await.unwrap();
+    for i in 0..2 {
+        let e = taken(&c, i, &classic).await.unwrap_err();
+        assert_eq!(status(&e), Some(401), "node {}: {e}", i + 1);
+    }
+    advertise_cluster_version(&c.urls[2], None);
+}

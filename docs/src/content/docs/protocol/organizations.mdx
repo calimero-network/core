@@ -764,7 +764,11 @@ hybrid signature, need the cluster version `Feature::HybridRecoveryKeys`
 brings (1.0.0-rc.41): below it they are `409 FEATURE_NOT_ACTIVE`, before any
 passkey, since an earlier release would refuse both as malformed. The clients
 (mero-js, mero-py, mero-kotlin, mero-swift and `calimero-client`) sign v2 and,
-answered `409 FEATURE_NOT_ACTIVE`, sign v1. Text bounds:
+answered `409 FEATURE_NOT_ACTIVE`, sign v1. A node started with
+`--post-quantum-only` ([Deployment](/operate/deployment/#post-quantum-only))
+refuses an Ed25519 key (`SetRecoveryKey`, `recoveryKey` at creation) and a v1
+signature `400 POST_QUANTUM_REQUIRED`, before any passkey and before anything is
+logged. Text bounds:
 `MAX_HYBRID_RECOVERY_KEY_CHARS` (2648) and `MAX_HYBRID_RECOVERY_SIGNATURE_CHARS`
 (4500). The vector every client repeats is
 `crates/identity/tests/fixtures/org-recovery-v2.json`.

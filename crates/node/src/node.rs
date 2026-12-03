@@ -173,6 +173,11 @@ pub struct Config {
     pub tls_extra_roots: Vec<calimero_utils_tls::CertificateDer<'static>>,
     /// Refuse requests that are not sealed (except attestation and health).
     pub sealed_required: bool,
+    /// Post-quantum only (`--post-quantum-only`): every shape the post-quantum
+    /// migration still takes from a release before it is refused here, before
+    /// anything is proposed, and peer channels require the hybrid handshake
+    /// ([Post-quantum only](https://calimero-network.github.io/core/operate/deployment/#post-quantum-only)).
+    pub post_quantum_only: bool,
     pub rp_id: String,
     pub origins: Vec<String>,
     pub release: String,
@@ -315,6 +320,17 @@ pub struct Config {
 }
 
 impl Config {
+    /// How this node's channels to peers and job nodes take the hybrid
+    /// handshake: required on a post-quantum-only node, else preferred.
+    #[must_use]
+    pub const fn post_quantum(&self) -> calimero_sealed::client::PostQuantum {
+        if self.post_quantum_only {
+            calimero_sealed::client::PostQuantum::Require
+        } else {
+            calimero_sealed::client::PostQuantum::Prefer
+        }
+    }
+
     /// How this node judges a peer's quote: its transport key on every peer
     /// channel, and a new node's request for the cluster key.
     #[must_use]
@@ -1089,6 +1105,20 @@ pub fn upgrade_pending(what: &str, release: &str, behind: &[(NodeId, Option<Stri
 /// installer holds no live deployer grant.
 pub const DEPLOY_NOT_GRANTED: &str = "DEPLOY_NOT_GRANTED";
 
+/// The refusal of a classic-only shape (an X25519 backup key, an Ed25519 recovery key or
+/// signature) on a post-quantum-only node
+/// ([Post-quantum only](https://calimero-network.github.io/core/operate/deployment/#post-quantum-only)).
+pub const POST_QUANTUM_REQUIRED: &str = "POST_QUANTUM_REQUIRED";
+
+/// `400 POST_QUANTUM_REQUIRED`: this node takes `what` in its hybrid form only.
+pub(crate) fn post_quantum_required(what: &str) -> ApiError {
+    ApiError::new(
+        400,
+        POST_QUANTUM_REQUIRED,
+        &format!("this node is post-quantum only: {what}"),
+    )
+}
+
 /// An install refused for want of a deployer grant: `403 DEPLOY_NOT_GRANTED`.
 pub fn not_a_deployer() -> ApiError {
     rejected(crate::system::NOT_A_DEPLOYER)
@@ -1239,6 +1269,7 @@ impl Node {
                 required: config.sealed_required,
                 unsealed_paths: vec!["/attestation".into(), "/health".into()],
                 handshakes_per_second: config.sealed_handshakes_per_second,
+                post_quantum_only: config.post_quantum_only,
             },
         ));
         // Compiled components live in the node's data directory, which the host can
@@ -3274,13 +3305,13 @@ impl Node {
     /// A session token for `claims`, signed with this node's receipt key
     /// (attested with `purpose=receipts`), naming this node as its issuer:
     /// `v3` (hybrid) once the logged cluster version brings
-    /// `Feature::HybridSignatures`, when every node verifies it; `v2`
-    /// (Ed25519) below it.
+    /// `Feature::HybridSignatures`, when every node verifies it, and always on a
+    /// post-quantum-only node; `v2` (Ed25519) below it.
     #[must_use]
     pub fn mint_session(&self, mut claims: calimero_identity::SessionClaims) -> String {
         claims.node = self.config.node_id;
         claims.key = calimero_identity::b64url(&self.receipt_public());
-        if self.signs_hybrid() {
+        if self.hybrid_only() {
             return calimero_identity::mint_session_v3(&self.receipt_hybrid, &claims);
         }
         calimero_identity::mint_session(&self.receipt_key.to_bytes(), &claims)
@@ -3300,7 +3331,16 @@ impl Node {
         brings
     }
 
-    /// Whether a `v2` session token is still taken at `now`: below
+    /// Whether this node holds its tokens, peers and recovery files to the hybrid
+    /// forms: the cluster brings `Feature::HybridSignatures` ([`Self::signs_hybrid`]),
+    /// or this node is post-quantum only from its start.
+    #[must_use]
+    pub fn hybrid_only(&self) -> bool {
+        self.config.post_quantum_only || self.signs_hybrid()
+    }
+
+    /// Whether a `v2` session token is still taken at `now`: never on a
+    /// post-quantum-only node; below
     /// `Feature::HybridSignatures`, and for one session lifetime (`window`)
     /// after this node first saw the cluster bring it, so the `v2` tokens
     /// issued before it expire rather than fail. After that a `v2` token is
@@ -3308,6 +3348,9 @@ impl Node {
     /// client refreshes it into a `v3` one.
     #[must_use]
     pub fn takes_v2_tokens(&self, now: u64, window: u64) -> bool {
+        if self.config.post_quantum_only {
+            return false;
+        }
         if !self.signs_hybrid() {
             return true;
         }

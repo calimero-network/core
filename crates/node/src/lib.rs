@@ -445,7 +445,7 @@ pub async fn run(config: Config) -> eyre::Result<Running> {
                 match node.write_recovery().await {
                     Ok(pass) if pass.without_key > 0 => warn!(
                         apps = pass.without_key,
-                        "apps whose holder set no backup key are not on the recovery disk"
+                        "apps whose holder set no backup key this node seals to are not on the recovery disk"
                     ),
                     Ok(_) => {}
                     Err(e) => warn!(error = %e, "recovery disk write failed"),

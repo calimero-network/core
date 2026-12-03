@@ -56,6 +56,10 @@ The sealed transport (wire format v2) between clients and the node.
   `a_forged_refusal_of_the_hybrid_handshake_is_detected` (a forging layer in front of a
   current node, anonymous and identified), `a_node_without_the_hybrid_handshake_gets_classic_only_when_preferred`
   (one probe, none with `Off`).
+- **Post-quantum only** (`SealedOptions::post_quantum_only`, merod's `--post-quantum-only`):
+  the server refuses handshake versions 2 and 3 `400 post_quantum_required` before the rate
+  limit, so only hybrid sessions open; a `Prefer` client forced into the fallback fails there
+  and sends nothing. Test: `a_post_quantum_only_node_opens_hybrid_sessions_only`.
 - **Session on the request**: `intercept` puts the session an opened request
   came in on it as a `SealedSession` extension, set last like `PeerKey`, and on
   no plain request; the node keys per-client limits on it (anonymous passkey

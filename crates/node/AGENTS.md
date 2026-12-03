@@ -191,6 +191,12 @@ All paths are under `src/`. Each file's `//!` says what it owns; this is the ind
   leader always sends `x-cluster-hybrid-signature` to job nodes, and a job node given the hybrid
   `--cluster-identity` requires it. Verified session tokens are held in `Node::verified_sessions`.
   Design: [Hybrid session tokens](https://calimero-network.github.io/core/protocol/identities/#hybrid-session-tokens).
+  `Config::post_quantum_only` (`--post-quantum-only`, `Node::hybrid_only`) holds a node to the
+  hybrid forms from its start, refusing each classic one at the API or the handshake, never in
+  `apply`: `POST_QUANTUM_REQUIRED` (`api/backup_keys.rs`'s `checked`, `api/recovery.rs`,
+  `api/orgs.rs`'s `create_org`, `api/restore.rs`'s `recover_holder`),
+  `HYBRID_SIGNATURE_REQUIRED` (`packages.rs`'s `verify_release`), no `v2` token
+  (`Node::takes_v2_tokens`), no format-1 recovery file. Tests: `tests/it/post_quantum_only.rs`.
 - **Storage, blobs and files**: `files.rs` and `files/wrap.rs`, `node/blob_guards.rs`,
   `node/segments.rs`, `node/disk.rs`, `backup.rs`, `node/restore.rs`, `recovery_disk.rs` and
   `node/recovery_disk.rs`, `node/digests.rs`.

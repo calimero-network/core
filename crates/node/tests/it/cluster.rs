@@ -1617,7 +1617,12 @@ async fn a_publisher_that_signed_hybrid_is_held_to_it() {
         .await
         .unwrap_err();
     assert_eq!(e.code(), Some("HYBRID_SIGNATURE_REQUIRED"), "{e}");
-    let other = strip_hybrid(&mpk("com.test.other", "1.0.0", &variant(&kv, "o"), &publisher));
+    let other = strip_hybrid(&mpk(
+        "com.test.other",
+        "1.0.0",
+        &variant(&kv, "o"),
+        &publisher,
+    ));
     registry.publish("com.test.other", "1.0.0", other);
     let e = alice
         .packages()
@@ -1649,6 +1654,45 @@ async fn a_publisher_that_signed_hybrid_is_held_to_it() {
             .await
             .unwrap();
     }
+}
+
+/// A post-quantum-only node installs no release signed with Ed25519 alone, by a
+/// publisher it never pinned (`403 HYBRID_SIGNATURE_REQUIRED` before anything is
+/// logged); the same release signed hybrid installs
+/// ([Post-quantum only](https://calimero-network.github.io/core/operate/deployment/#post-quantum-only)).
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_post_quantum_only_node_installs_only_hybrid_signed_releases() {
+    let registry = FakeRegistry::default();
+    let url = registry.serve().await;
+    let c = Cluster::start_with(3, |cfg| {
+        cfg.registry = Some(url.clone());
+        cfg.allow_unsigned_bundles = false;
+        cfg.allow_package_uploads = false;
+        cfg.post_quantum_only = true;
+    })
+    .await;
+    let (alice, _apk) = signed_up(&c, 0, "alice").await;
+    let publisher = ed25519_dalek::SigningKey::from_bytes(&[11; 32]);
+    let kv = kv_wasm();
+    let classic = strip_hybrid(&mpk("com.test.kv", "1.0.0", &kv, &publisher));
+    registry.publish("com.test.kv", "1.0.0", classic);
+    let e = alice
+        .packages()
+        .install("com.test.kv", "1.0.0", None)
+        .await
+        .unwrap_err();
+    assert_eq!(e.code(), Some("HYBRID_SIGNATURE_REQUIRED"), "{e}");
+
+    registry.publish(
+        "com.test.kv",
+        "1.1.0",
+        mpk("com.test.kv", "1.1.0", &kv, &publisher),
+    );
+    let _ = alice
+        .packages()
+        .install("com.test.kv", "1.1.0", None)
+        .await
+        .unwrap();
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
