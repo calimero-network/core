@@ -324,6 +324,29 @@ impl Apps<'_> {
         route::json(self.client.transport(), req, None, None, false).await
     }
 
+    /// Export the whole app.
+    ///
+    /// `POST /apps/{app}/export` (`export_app`). Who: signed in (a session or an API key).
+    pub async fn export_app(self, app: &str) -> Result<Vec<u8>> {
+        let req = Request::new(Method::POST, format!("apps/{}/export", route::segment(app)));
+        route::bytes(self.client.transport(), req).await
+    }
+
+    /// Export one file of the app.
+    ///
+    /// `POST /apps/{app}/export/{reference}` (`export_ref`). Who: signed in (a session or an API key).
+    pub async fn export_ref(self, app: &str, reference: &str) -> Result<Vec<u8>> {
+        let req = Request::new(
+            Method::POST,
+            format!(
+                "apps/{}/export/{}",
+                route::segment(app),
+                route::segment(reference)
+            ),
+        );
+        route::bytes(self.client.transport(), req).await
+    }
+
     /// A file's record, to export it.
     ///
     /// `POST /apps/{app}/files/{id}/export` (`exports_export`). Who: signed in (a session or an API key).

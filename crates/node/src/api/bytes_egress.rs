@@ -236,6 +236,30 @@ impl Node {
         )
     }
 
+    /// Records an export by `account` of `refs` (hex) and `bytes` in the app's log, as the app's
+    /// leader writes it, before any byte leaves: `503` when it was not logged.
+    pub(crate) async fn log_export(
+        &self,
+        app: &AppRecord,
+        account: &str,
+        refs: Vec<String>,
+        bytes: u64,
+    ) -> Result<(), ApiError> {
+        let by = format!("export:account:{account}");
+        let a = self
+            .call(&CallRequest::host(
+                app.app_id.clone(),
+                "__egressed",
+                json!({ "refs": refs, "by": by, "bytes": bytes }),
+                Caller::System,
+            ))
+            .await?;
+        if a.status != Status::Ok {
+            return Err(ApiError::unavailable("the export could not be logged"));
+        }
+        Ok(())
+    }
+
     /// Lets a stream of `refs` (hex) and `bytes` start to a non-member `caller` once the app's
     /// leader logged it, while egress is open; otherwise `404`, or `503` when it was not logged.
     pub(crate) async fn egress_stream(

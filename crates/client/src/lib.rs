@@ -14,6 +14,7 @@ use reqwest::Method;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
+mod app_export;
 pub mod attest;
 mod files;
 mod generated;
@@ -25,6 +26,7 @@ pub mod transport;
 pub mod visitor;
 mod watch;
 
+pub use app_export::{MANIFEST_FILE, REFS_DIR, STATE_FILE};
 pub use attest::{AttestationDoc, HttpAttestor, Measurements, Policy};
 pub use files::{ExportedFile, RunExport, StreamedView};
 pub use generated::{routes, types};

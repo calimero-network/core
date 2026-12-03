@@ -419,12 +419,39 @@ pub struct StreamPiece {
     pub len: u64,
 }
 
-/// What a streamed answer opens with: its total length and the pieces it sends, in order.
+/// A file of a whole-app export: its id, size, SHA-256 and segment hashes (hex).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ExportRef {
+    pub id: String,
+    pub size: u64,
+    pub sha256: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub content_type: Option<String>,
+    pub segments: Vec<String>,
+}
+
+/// What a whole-app export opens with: the app's state as a file of rows and every ref the app
+/// held at log index `index`; the stream's bytes are the state, then each ref, in this order.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ExportManifest {
+    pub app: String,
+    pub index: u64,
+    pub at_ms: u64,
+    pub state: ExportRef,
+    pub refs: Vec<ExportRef>,
+}
+
+/// What a streamed answer opens with: its total length and the pieces it sends, in order, and
+/// for a whole-app export its manifest.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct StreamRecord {
     pub size: u64,
     pub pieces: Vec<StreamPiece>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub manifest: Option<ExportManifest>,
 }
 
 impl StreamRecord {
@@ -551,6 +578,12 @@ impl StreamReader {
             }
             return Ok(());
         }
+    }
+
+    /// The stream's record, once its head has arrived.
+    #[must_use]
+    pub fn record(&self) -> Option<&StreamRecord> {
+        self.record.as_ref()
     }
 
     /// The stream's total length and SHA-256 once it ended whole; an error for one cut short.
@@ -972,6 +1005,7 @@ mod tests {
         let record = StreamRecord {
             size: body.len() as u64,
             pieces,
+            manifest: None,
         };
         let mut wire = record.head().unwrap();
         wire.extend_from_slice(&body);
@@ -1069,13 +1103,20 @@ mod tests {
             let head = StreamRecord {
                 size: piece.len,
                 pieces: vec![piece],
+                manifest: None,
             }
             .head()
             .unwrap();
             assert!(StreamReader::new().push(&head, &mut Vec::new()).is_err());
         }
         for (size, pieces) in [(99, vec![good.clone()]), (0, Vec::new())] {
-            let head = StreamRecord { size, pieces }.head().unwrap();
+            let head = StreamRecord {
+                size,
+                pieces,
+                manifest: None,
+            }
+            .head()
+            .unwrap();
             assert!(StreamReader::new().push(&head, &mut Vec::new()).is_err());
         }
         let over = (MAX_STREAM_RECORD_BYTES as u32 + 1).to_be_bytes();

@@ -146,7 +146,7 @@ impl RunExport<'_> {
 }
 
 /// A 32-byte value an export answer names in hex.
-fn hex32(text: &str, what: &str) -> eyre::Result<[u8; 32]> {
+pub(crate) fn hex32(text: &str, what: &str) -> eyre::Result<[u8; 32]> {
     hex::decode(text)
         .ok()
         .and_then(|b| <[u8; 32]>::try_from(b).ok())
@@ -155,11 +155,18 @@ fn hex32(text: &str, what: &str) -> eyre::Result<[u8; 32]> {
 
 /// Whether `segments` is the segment list of the file the caller asked for: it hashes to the id
 /// the node named, which must be the requested one, so a node cannot hand over another file.
-fn names_requested_file(requested: &str, named: &[u8; 32], segments: &[[u8; 32]]) -> bool {
+pub(crate) fn names_requested_file(
+    requested: &str,
+    named: &[u8; 32],
+    segments: &[[u8; 32]],
+) -> bool {
     !segments.is_empty() && file_id(segments) == *named && hex::encode(named) == requested
 }
 
-async fn write_plaintext<W: AsyncWrite + Unpin>(out: &mut W, bytes: &[u8]) -> Result<()> {
+pub(crate) async fn write_plaintext<W: AsyncWrite + Unpin>(
+    out: &mut W,
+    bytes: &[u8],
+) -> Result<()> {
     out.write_all(bytes)
         .await
         .map_err(|e| eyre::Report::new(e).wrap_err("writing the exported file"))?;
@@ -299,6 +306,24 @@ impl Client {
         })
     }
 
+    /// Sends `req` and answers its stream: a refusal as the node's error, a value as an error.
+    pub(crate) async fn stream_response(&self, req: Request) -> Result<reqwest::Response> {
+        let resp = self.transport().send(req).await?;
+        let status = resp.status().as_u16();
+        if status >= 400 {
+            let v: Value = resp.json().await.unwrap_or(Value::Null);
+            return Err(crate::transport::api_error(status, &v));
+        }
+        let streamed = resp
+            .headers()
+            .get(reqwest::header::CONTENT_TYPE)
+            .is_some_and(|t| t.as_bytes() == STREAM_CONTENT_TYPE.as_bytes());
+        if !streamed {
+            return Err(eyre::eyre!("the node answered a value, not a stream").into());
+        }
+        Ok(resp)
+    }
+
     /// Calls the view `method` of `app`, which answers byte parts (`app::stream`), and writes them to `out`: whole segments are checked against their stored hash, ranged bytes only by the closing hash.
     /// `out` may hold unconfirmed bytes until this returns `Ok`; the node's attested channel authenticates the record. `min_index` reads on a node that applied it, else `503 NOT_CAUGHT_UP`.
     ///
@@ -323,19 +348,7 @@ impl Client {
         }
         let req =
             Request::new(Method::POST, format!("apps/{}/views", route::segment(app))).json(body);
-        let resp = self.transport().send(req).await?;
-        let status = resp.status().as_u16();
-        if status >= 400 {
-            let v: Value = resp.json().await.unwrap_or(Value::Null);
-            return Err(crate::transport::api_error(status, &v));
-        }
-        let streamed = resp
-            .headers()
-            .get(reqwest::header::CONTENT_TYPE)
-            .is_some_and(|t| t.as_bytes() == STREAM_CONTENT_TYPE.as_bytes());
-        if !streamed {
-            return Err(eyre::eyre!("the view answered a value, not a stream").into());
-        }
+        let resp = self.stream_response(req).await?;
         let (mut reader, mut plaintext) = (StreamReader::new(), Vec::new());
         let mut chunks = resp.bytes_stream();
         while let Some(chunk) = chunks.next().await {
@@ -1434,6 +1447,7 @@ mod tests {
         let record = calimero_sealed::file::StreamRecord {
             size: piece.len,
             pieces: vec![piece],
+            manifest: None,
         };
         let mut wire = record.head().unwrap();
         wire.extend_from_slice(bytes);
@@ -1452,6 +1466,7 @@ mod tests {
         let record = calimero_sealed::file::StreamRecord {
             size: piece.len,
             pieces: vec![piece],
+            manifest: None,
         };
         let mut wire = record.head().unwrap();
         wire.extend_from_slice(&bytes[from..to]);

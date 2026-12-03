@@ -9,6 +9,7 @@
 //! ([`UnknownApiKeys`]). Each keeps its own private state and lock; nothing is
 //! logged or replicated, so a restart starts every one of them empty.
 
+use super::app_export::AppExports;
 use super::{ExportLimits, SignUpLimit, UnknownApiKeys, VisitorLimits};
 
 /// The API layer's limiters, one per kind of request they bound.
@@ -16,6 +17,8 @@ pub(crate) struct ApiLimits {
     /// How many exports each account (and each app with a grant, and public
     /// view reads) has asked of this node lately.
     exports: ExportLimits,
+    /// The apps with a whole-app export under way.
+    app_exports: AppExports,
     /// The accounts this node created lately.
     sign_ups: SignUpLimit,
     /// Visitors' calls through each public link, per visitor key.
@@ -31,6 +34,7 @@ impl ApiLimits {
     pub(crate) fn new(sign_ups: SignUpLimit) -> Self {
         Self {
             exports: ExportLimits::default(),
+            app_exports: AppExports::default(),
             sign_ups,
             visitors: VisitorLimits::default(),
             unknown_api_keys: UnknownApiKeys::default(),
@@ -40,6 +44,11 @@ impl ApiLimits {
     /// Exports and public view reads, per bucket key.
     pub(crate) fn exports(&self) -> &ExportLimits {
         &self.exports
+    }
+
+    /// Apps being exported whole.
+    pub(crate) fn app_exports(&self) -> &AppExports {
+        &self.app_exports
     }
 
     /// Accounts created on this node.
