@@ -21,12 +21,39 @@ pub struct StreamPiece {
     pub len: u64,
 }
 
-/// What a streamed answer opens with: its total length and the pieces it sends, in order.
+/// A file of a whole-app export: its id, size, SHA-256 and segment hashes (hex).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ExportRef {
+    pub id: String,
+    pub size: u64,
+    pub sha256: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub content_type: Option<String>,
+    pub segments: Vec<String>,
+}
+
+/// What a whole-app export opens with: the app's state as a file of rows and every ref the app
+/// held at log index `index`; the stream's bytes are the state, then each ref, in this order.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ExportManifest {
+    pub app: String,
+    pub index: u64,
+    pub at_ms: u64,
+    pub state: ExportRef,
+    pub refs: Vec<ExportRef>,
+}
+
+/// What a streamed answer opens with: its total length and the pieces it sends, in order, and
+/// for a whole-app export its manifest.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct StreamRecord {
     pub size: u64,
     pub pieces: Vec<StreamPiece>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub manifest: Option<ExportManifest>,
 }
 
 impl StreamRecord {
@@ -172,6 +199,12 @@ impl StreamReader {
         Ok(false)
     }
 
+    /// The stream's record, once its head has arrived.
+    #[must_use]
+    pub fn record(&self) -> Option<&StreamRecord> {
+        self.record.as_ref()
+    }
+
     /// The stream's total length and SHA-256 once it ended whole; an error for one cut short.
     pub fn finish(self) -> EyreResult<(u64, [u8; 32])> {
         match (self.done, self.record) {
@@ -201,6 +234,7 @@ pub fn stream_wire(pieces: &[(&[u8], u64, u64)]) -> Vec<u8> {
     let record = StreamRecord {
         size: body.len() as u64,
         pieces: record,
+        manifest: None,
     };
     let mut wire = record.head().unwrap_or_default();
     wire.extend_from_slice(&body);

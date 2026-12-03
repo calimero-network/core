@@ -160,7 +160,7 @@ async fn release(
 }
 
 /// Takes one export from `account`'s budget, else `429 TOO_MANY_EXPORTS`.
-fn spend_export(node: &Node, account: &str) -> Result<(), ApiError> {
+pub(super) fn spend_export(node: &Node, account: &str) -> Result<(), ApiError> {
     if node
         .api_limits
         .exports()

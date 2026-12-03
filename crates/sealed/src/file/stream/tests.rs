@@ -100,13 +100,20 @@ fn a_record_that_does_not_add_up_is_refused() {
         let head = StreamRecord {
             size: piece.len,
             pieces: vec![piece],
+            manifest: None,
         }
         .head()
         .unwrap();
         assert!(StreamReader::new().push(&head, &mut Vec::new()).is_err());
     }
     for (size, pieces) in [(99, vec![good.clone()]), (0, Vec::new())] {
-        let head = StreamRecord { size, pieces }.head().unwrap();
+        let head = StreamRecord {
+            size,
+            pieces,
+            manifest: None,
+        }
+        .head()
+        .unwrap();
         assert!(StreamReader::new().push(&head, &mut Vec::new()).is_err());
     }
     let over = (MAX_STREAM_RECORD_BYTES as u32 + 1).to_be_bytes();

@@ -3,6 +3,7 @@
 
 use std::collections::{HashMap, VecDeque};
 use std::io;
+use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -44,7 +45,7 @@ const MIB: u64 = 1 << 20; // the unit loads are charged in
 pub(crate) type Part = (String, Option<(u64, u64)>);
 
 /// The pieces of one part: the segments of a file of `size` bytes it covers, each cut to `range`.
-fn pieces_of(
+pub(crate) fn pieces_of(
     size: u64,
     segments: &[String],
     range: Option<(u64, u64)>,
@@ -77,7 +78,7 @@ fn pieces_of(
 type Record = (u64, FileSeal);
 
 /// The size and record of `app`'s file `id` as its leader holds it, else 404.
-async fn record_of(node: &Node, app: &AppRecord, id: &str) -> Result<Record, ApiError> {
+pub(crate) async fn record_of(node: &Node, app: &AppRecord, id: &str) -> Result<Record, ApiError> {
     let raw = parse_blob_id(id)?;
     sealed_file(node, app, &raw, |seal| {
         !seal.log && seal.leaves() && !(seal.scope.is_some() && node.scope_lost(&app.app_id, seal))
@@ -197,7 +198,15 @@ async fn plan(
     let content_type = parts
         .first()
         .and_then(|(id, _)| records[id].1.content_type.clone());
-    Ok((StreamRecord { size, pieces }, scoped, content_type))
+    Ok((
+        StreamRecord {
+            size,
+            pieces,
+            manifest: None,
+        },
+        scoped,
+        content_type,
+    ))
 }
 
 /// The streams a node serves, with its shares for one account and one app.
@@ -228,7 +237,38 @@ struct Sending {
     last: Option<(String, Bytes)>,
     /// A stream to a non-member: its check that egress is still on.
     egress: Option<EgressWatch>,
+    /// A directory holding segments the store lacks (a whole-app export's state).
+    local: Option<PathBuf>,
     _slot: StreamSlot,
+    _hold: Option<Box<dyn Send>>,
+}
+
+impl Sending {
+    fn new(
+        node: &Arc<Node>,
+        app: &AppRecord,
+        slot: StreamSlot,
+        head: Option<Vec<u8>>,
+        pieces: Vec<StreamPiece>,
+    ) -> Self {
+        Self {
+            node: Arc::clone(node),
+            app: app.app_id.clone(),
+            peers: node.other_replicas(app),
+            scoped: Scoped::new(),
+            head,
+            pieces: pieces.into(),
+            rest: Bytes::new(),
+            hasher: Context::new(&SHA256),
+            done: false,
+            raw: false,
+            last: None,
+            egress: None,
+            local: None,
+            _slot: slot,
+            _hold: None,
+        }
+    }
 }
 
 /// The next chunk: the record, each piece in sub-chunks, the trailer. A segment that cannot be
@@ -290,6 +330,16 @@ async fn segment(s: &mut Sending, piece: &StreamPiece) -> Result<Bytes, &'static
             return Ok(bytes.clone());
         }
     }
+    if let Some(dir) = &s.local {
+        if let Ok(bytes) = tokio::fs::read(dir.join(&piece.segment)).await {
+            if bytes.len() as u64 != piece.segment_len {
+                return Err("a segment is not the length its file lists");
+            }
+            let bytes = Bytes::from(bytes);
+            s.last = Some((piece.segment.clone(), bytes.clone()));
+            return Ok(bytes);
+        }
+    }
     let loading = s.node.segment_from(&piece.segment, &s.peers);
     let bytes = match tokio::time::timeout(FORWARD_TIMEOUT, loading).await {
         Ok(Ok(bytes)) if bytes.len() as u64 == piece.segment_len => Bytes::from(bytes),
@@ -334,7 +384,7 @@ fn deadline_for(size: u64) -> Duration {
 }
 
 /// A slot for one stream of `account` on `app`, or the share it would go past.
-fn slot(node: &Node, account: Option<&str>, app: &str) -> Result<StreamSlot, ApiError> {
+pub(crate) fn slot(node: &Node, account: Option<&str>, app: &str) -> Result<StreamSlot, ApiError> {
     node.view_streams
         .take(account, app)
         .map_err(|full| match full {
@@ -419,21 +469,18 @@ async fn answer(
         )
     };
     let size = record.size;
-    let sending = Sending {
-        node: Arc::clone(node),
-        app: app.app_id.clone(),
-        peers: node.other_replicas(app),
-        scoped,
-        head,
-        pieces: record.pieces.into(),
-        rest: Bytes::new(),
-        hasher: Context::new(&SHA256),
-        done: false,
-        raw,
-        last: None,
-        egress: egress.then(|| EgressWatch::new(app.clone())),
-        _slot: slot,
-    };
+    let mut sending = Sending::new(node, app, slot, head, record.pieces);
+    sending.scoped = scoped;
+    sending.raw = raw;
+    sending.egress = egress.then(|| EgressWatch::new(app.clone()));
+    let body = launch(sending, limits);
+    if !raw {
+        return Ok(([(header::CONTENT_TYPE, STREAM_CONTENT_TYPE)], body).into_response());
+    }
+    Ok(raw_response(content_type.as_deref(), size, body))
+}
+
+fn launch(sending: Sending, limits: (Duration, Duration)) -> Body {
     let (tx, rx) = mpsc::channel(1);
     let (whole, ended_whole) = oneshot::channel();
     let _feeder = tokio::spawn(feed(sending, tx, limits, whole));
@@ -444,11 +491,28 @@ async fn answer(
             .map(|_| Err(io::Error::other("the stream was cut")))
     })
     .filter_map(std::future::ready);
-    let body = Body::from_stream(ReceiverStream::new(rx).chain(cut));
-    if !raw {
-        return Ok(([(header::CONTENT_TYPE, STREAM_CONTENT_TYPE)], body).into_response());
-    }
-    Ok(raw_response(content_type.as_deref(), size, body))
+    Body::from_stream(ReceiverStream::new(rx).chain(cut))
+}
+
+/// A whole-app export's stream: `record` (its manifest first), the segments `local` holds for
+/// the state and the store's for the refs. `hold` is dropped when the stream ends.
+pub(crate) fn serve_export(
+    node: &Arc<Node>,
+    app: &AppRecord,
+    slot: StreamSlot,
+    record: StreamRecord,
+    local: PathBuf,
+    hold: Box<dyn Send>,
+) -> Result<Response, ApiError> {
+    let head = record
+        .head()
+        .map_err(|e| ApiError::internal(&e.to_string()))?;
+    let limits = time_limits(node, record.size);
+    let mut sending = Sending::new(node, app, slot, Some(head), record.pieces);
+    sending.local = Some(local);
+    sending._hold = Some(hold);
+    let body = launch(sending, limits);
+    Ok(([(header::CONTENT_TYPE, STREAM_CONTENT_TYPE)], body).into_response())
 }
 
 /// A public stream's answer: the first file's content type and the length of the bytes.
