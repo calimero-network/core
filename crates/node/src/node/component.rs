@@ -2149,6 +2149,7 @@ impl Node {
                         body,
                         received,
                         body_hash: body_hash(req),
+                        via: req.via.clone(),
                     }));
                     // The files are on a majority of the replicas before the entry that marks
                     // them is proposed; if not, nothing is logged and the key is not spent.
