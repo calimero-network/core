@@ -156,6 +156,10 @@ public struct AttestedCluster: Sendable, Equatable {
     public var keys: [UInt64: Data]
     public var governance: [String: String]
     public var cluster: String
+    /// Each replica's hybrid receipt key where its attestation named one (asked
+    /// only where ``HybridSignature/available``): its receipts must then carry
+    /// the hybrid signature.
+    public var hybrid: [UInt64: Data] = [:]
 }
 
 /// One job report's signed fields, in the order ``reportMessage(_:)`` writes
@@ -199,6 +203,7 @@ private let jobReportDomain = Data("calimero.compute.report.v1\0".utf8)
 private let jobReportLogDomain = Data("calimero.compute.report.log.v1\0".utf8)
 private let jobKeyDomain = Data("calimero.tee-attest.job-key.v1".utf8)
 private let receiptKeyDomain = Data("calimero.tee-attest.receipt-key.v3".utf8)
+private let hybridReceiptKeyDomain = Data("calimero.tee-attest.receipt-key.v4".utf8)
 private let receiptVersionJobs: UInt32 = 2
 private let jobFailReasons: Set<String> = ["fuel", "memory", "trap", "app-error", "integrity", "cancelled"]
 private let leaderFailReasons: Set<String> = ["lost", "refused", "timeout", "quota", "not-granted", "too-large"]
@@ -241,6 +246,15 @@ public func governanceCanonical(_ governance: JSONValue) throws -> Data {
 public func receiptKeyBinding(_ receiptKey: Data, governance: JSONValue, cluster: String, node: UInt64) throws -> Data {
     let g = sha256(try governanceCanonical(governance))
     return sha256(receiptKeyDomain + receiptKey + g + prefixed(cluster) + BigEndian.u64(node))
+}
+
+/// What a hybrid receipt-key quote binds after its nonce (core's
+/// `hybrid_receipt_key_binding`, `receipt-key.v4`): ``receiptKeyBinding(_:governance:cluster:node:)``'s
+/// fields with the whole hybrid key (1984 bytes) in place of the Ed25519 key.
+/// (== mero-js `hybridReceiptKeyBinding`, as bytes.)
+public func hybridReceiptKeyBinding(_ hybridKey: Data, governance: JSONValue, cluster: String, node: UInt64) throws -> Data {
+    let g = sha256(try governanceCanonical(governance))
+    return sha256(hybridReceiptKeyDomain + hybridKey + g + prefixed(cluster) + BigEndian.u64(node))
 }
 
 /// What a job-node attestation's quote binds after the nonce (core's
@@ -324,12 +338,15 @@ public func receiptMessage(_ receipt: JSONValue) -> Data {
 /// Checks a receipt-key attestation `doc` as core's `verify_receipt_key`
 /// does: its quote binds the key, the governance and the `cluster` and
 /// `node` the caller asked for (never the document's own fields, which
-/// nothing signs). Answers the key and the governance's canonical fields.
+/// nothing signs). Answers the key and the governance's canonical fields. A
+/// document that names a hybrid key (`receiptKeyHybrid`) is checked under
+/// `receipt-key.v4`, which binds the whole hybrid key; its Ed25519 half must
+/// be the receipt key, and it is answered as `hybrid`.
 /// (== mero-js `verifyReceiptKey`.)
 public func verifyReceiptKey(
     _ doc: JSONValue, nonce: Data, cluster: String, node: UInt64, policy: CloudPolicy,
     session: URLSession = .shared
-) async throws -> (key: Data, governance: [String: String]) {
+) async throws -> (key: Data, governance: [String: String], hybrid: Data?) {
     guard case .string(let quote)? = doc["quote"] else { throw ReceiptError("the attestation carries no quote") }
     guard case .string(let receiptKey)? = doc["receiptKey"], !receiptKey.isEmpty else {
         throw ReceiptError("the attestation names no receipt key")
@@ -338,11 +355,21 @@ public func verifyReceiptKey(
         throw ReceiptError("the attestation names no governance")
     }
     let key = try strictHex(.string(receiptKey), "the receipt key", 32)
-    let suffix = try receiptKeyBinding(key, governance: governance, cluster: cluster, node: node)
+    var hybrid: Data?
+    if let named = doc["receiptKeyHybrid"] {
+        let whole = try strictHex(named, "the hybrid receipt key", HybridSignature.publicKeyBytes)
+        guard Data(whole.prefix(32)) == key else {
+            throw ReceiptError("the hybrid receipt key is not that of the receipt key")
+        }
+        hybrid = whole
+    }
+    let suffix =
+        try hybrid.map { try hybridReceiptKeyBinding($0, governance: governance, cluster: cluster, node: node) }
+        ?? receiptKeyBinding(key, governance: governance, cluster: cluster, node: node)
     try await verifyQuoteBinding(
         quoteDoc(quote, doc), nonce: nonce, suffix: suffix, policy: policy, what: "receipt key", session: session)
     let canonical = try governanceCanonical(governance)
-    return (key, try MeroJSON.decode([String: String].self, from: canonical))
+    return (key, try MeroJSON.decode([String: String].self, from: canonical), hybrid)
 }
 
 /// The document `verifyQuoteBinding` judges: the quote and the release it names.
@@ -375,6 +402,7 @@ func attestAppCluster(
         throw ReceiptError("the node answered a malformed attestation")
     }
     var keys: [UInt64: Data] = [:]
+    var hybrid: [UInt64: Data] = [:]
     var governance: [String: String]?
     for replica in replicas {
         guard case .object(let entry) = replica else { throw ReceiptError("a replica entry is not an object") }
@@ -389,7 +417,7 @@ func attestAppCluster(
         }
         let docNode = try nodeId(doc["node"], "replica \(node)'s document")
         guard docNode == node else { throw ReceiptError("replica \(node) answered as node \(docNode)") }
-        let attested: (key: Data, governance: [String: String])
+        let attested: (key: Data, governance: [String: String], hybrid: Data?)
         do {
             attested = try await verifyReceiptKey(
                 doc, nonce: nonce, cluster: cluster, node: node, policy: policy, session: session)
@@ -401,19 +429,22 @@ func attestAppCluster(
         }
         governance = attested.governance
         keys[node] = attested.key
+        if let key = attested.hybrid { hybrid[node] = key }
     }
     guard let governance else { throw ReceiptError("no replica of \(app) attested") }
-    return AttestedCluster(keys: keys, governance: governance, cluster: cluster)
+    return AttestedCluster(keys: keys, governance: governance, cluster: cluster, hybrid: hybrid)
 }
 
 /// Whether `answer` (`GET /apps/{app}/pipeline-runs/{run}/receipt`'s
 /// `{ receipt, node, signature }`) is signed by `key` (core's
-/// `verify_pipeline_receipt`). Answers the receipt as parsed from the
-/// canonical bytes that were verified, checked against core's receipt
-/// schema. (== mero-js `verifyReceiptSignature`.)
-public func verifyReceiptSignature(_ answer: JSONValue, key: Data) throws -> PipelineReceipt {
+/// `verify_pipeline_receipt`), and, when the node's attestation named a
+/// `hybrid` key, by both halves of it too (`hybridSignature`). Answers the
+/// receipt as parsed from the canonical bytes that were verified, checked
+/// against core's receipt schema. (== mero-js `verifyReceiptSignature`.)
+public func verifyReceiptSignature(_ answer: JSONValue, key: Data, hybrid: Data? = nil) throws -> PipelineReceipt {
     guard case .object(let fields) = answer else { throw ReceiptError("the receipt answer is not an object") }
-    if let unknown = fields.keys.sorted().first(where: { !["receipt", "node", "signature"].contains($0) }) {
+    let known = ["receipt", "node", "signature", "hybridSignature"]
+    if let unknown = fields.keys.sorted().first(where: { !known.contains($0) }) {
         throw ReceiptError("the receipt answer's \(unknown) is not a known field")
     }
     let signature = try strictHex(fields["signature"], "the signature", 64)
@@ -421,6 +452,14 @@ public func verifyReceiptSignature(_ answer: JSONValue, key: Data) throws -> Pip
     let canonical = Data(ReceiptJCS.string(receipt).utf8)
     guard Ed25519.verify(publicKey: key, signature: signature, message: pipelineReceiptDomain + canonical) else {
         throw ReceiptError("the receipt is not signed by that key")
+    }
+    if let hybrid {
+        guard Data(hybrid.prefix(32)) == key else { throw ReceiptError("the hybrid key is not that of the receipt key") }
+        guard let named = fields["hybridSignature"] else { throw ReceiptError("the receipt carries no hybrid signature") }
+        let both = try strictHex(named, "the hybrid signature", HybridSignature.signatureBytes)
+        guard HybridSignature.verify(publicKey: hybrid, message: pipelineReceiptDomain + canonical, signature: both) else {
+            throw ReceiptError("the receipt is not signed by that hybrid key")
+        }
     }
     let parsed: JSONValue
     do {
@@ -591,7 +630,7 @@ func checkPipelineReceipt(
     guard case .object = answer else { throw ReceiptError("the receipt answer is not an object") }
     let node = try nodeId(answer["node"], "the receipt answer")
     guard let key = attested.keys[node] else { throw ReceiptError("node \(node) is not an attested replica of \(app)") }
-    let receipt = try verifyReceiptSignature(answer, key: key)
+    let receipt = try verifyReceiptSignature(answer, key: key, hybrid: attested.hybrid[node])
     guard receipt.app == app else { throw ReceiptError("the receipt is for app \(receipt.app), not \(app)") }
     guard receipt.run == run else { throw ReceiptError("the receipt is for run \(receipt.run), not \(run)") }
     for (jobKey, jobNode) in try verifyJobReports(receipt).sorted(by: { $0.key < $1.key }) {
@@ -811,7 +850,10 @@ enum ReceiptSchema {
             "release": structure(["version": str, "profile": str], open: true), "cluster": str, "node": u64,
             "mock": bool,
         ],
-        optional: ["receiptKey": str, "governance": obj, "kms": obj, "jobKey": str, "clusterIdentity": str],
+        optional: [
+            "receiptKey": str, "receiptKeyHybrid": str, "governance": obj, "kms": obj, "jobKey": str,
+            "clusterIdentity": str, "clusterIdentityHybrid": str,
+        ],
         open: true)
     static let stepRun = structure(
         [

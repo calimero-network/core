@@ -30,7 +30,8 @@ import { CalimeroError, FeatureNotActive, LoginRequired, NotFound, OriginNotRegi
 import type { SessionHolder } from '../runtime/holder.js';
 import type { PostQuantum } from '../sealed/hybrid.js';
 import { b64url, fromB64url, type PasskeyProvider } from '../runtime/passkey.js';
-import { createRouteClient, type RouteClientOptions } from '../routes/route-client.js';
+import { createRouteClient, SIGNATURES_HEADER, type RouteClientOptions } from '../routes/route-client.js';
+import { HYBRID_SCHEME } from '../crypto/hybrid-signature.js';
 import type { MethodOptions } from '../routes/method.js';
 import type { PackageCapabilities } from './package-capabilities.js';
 import { createRoutes, type Routes } from '../generated/methods.js';
@@ -943,7 +944,11 @@ export class CalimeroClient {
    * with each job's report evidence and job node attestation. A version 1 answer does not verify.
    */
   async pipelineReceipt(app: string, run: string): Promise<ReceiptAnswer> {
-    return (await this.apps.pipelineReceiptReceipt({ app, run, version: 2 })) as unknown as ReceiptAnswer;
+    // With the hybrid signature too, which a node with a hybrid receipt key then adds.
+    return (await this.apps.pipelineReceiptReceipt(
+      { app, run, version: 2 },
+      { headers: { [SIGNATURES_HEADER]: HYBRID_SCHEME } },
+    )) as unknown as ReceiptAnswer;
   }
 
   /**

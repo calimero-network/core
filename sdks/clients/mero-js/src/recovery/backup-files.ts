@@ -349,6 +349,26 @@ export async function receiptKeyBinding(
   return hex(await sha256(concat(utf8('calimero.tee-attest.receipt-key.v3'), receiptKey, g, len, name, id)));
 }
 
+/**
+ * What a hybrid receipt-key attestation's quote binds after the nonce (core's
+ * `hybrid_receipt_key_binding`): {@link receiptKeyBinding}'s fields with the whole hybrid key
+ * (Ed25519 32 bytes, then ML-DSA-65 1952) in place of the Ed25519 key, under `receipt-key.v4`.
+ */
+export async function hybridReceiptKeyBinding(
+  hybridKey: Uint8Array,
+  governance: Governance,
+  cluster: string,
+  node: number,
+): Promise<string> {
+  const g = await sha256(governanceCanonical(governance));
+  const name = utf8(cluster);
+  const len = new Uint8Array(4);
+  new DataView(len.buffer).setUint32(0, name.length, false);
+  const id = new Uint8Array(8);
+  new DataView(id.buffer).setBigUint64(0, BigInt(node), false);
+  return hex(await sha256(concat(utf8('calimero.tee-attest.receipt-key.v4'), hybridKey, g, len, name, id)));
+}
+
 interface ReceiptAttestation {
   quote: string;
   nonce: string;

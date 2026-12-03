@@ -81,7 +81,10 @@ checked in. They are `sdk.json`'s `generated`. Never hand-edit them.
 - `Tests/MeroKitTests/Fixtures/receipts/receipt-vectors.json` is generated
   too: `scripts/refresh-receipt-vectors.sh` (part of `generate`) copies core's
   `crates/client/tests/fixtures/receipt-vectors.json`, which `ReceiptTests`
-  checks receipt verification against; `refresh-receipt-vectors.sh check`
+  checks receipt verification against (`Crypto/HybridSignature.swift` checks
+  core's `ed25519+ml-dsa-65` with CryptoKit's `MLDSA65`, iOS 26 / macOS 26
+  only: elsewhere the client asks no replica for its hybrid key and checks
+  Ed25519 alone); `refresh-receipt-vectors.sh check`
   fails when the copy differs. Never edit the copy.
 - A wrong route or type is fixed in core's server (and so its document),
   `scripts/openapi-normalize.py`, `scripts/generate-facade.py` or

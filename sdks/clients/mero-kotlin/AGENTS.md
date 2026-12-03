@@ -85,6 +85,10 @@ and checked in so the Android build needs neither the generator nor the network.
   `mero-core/src/test/resources/fixtures/receipt-vectors.json`, `sdk.json` `generated`).
 - `fixtures/receipt-vectors.json` is a copy of core's `crates/client/tests/fixtures/receipt-vectors.json`
   (an `inputs` file), which `ReceiptsTest` checks receipt verification against: never edit it by hand.
+- `fixtures/hybrid-signature-v1.json` is a copy of core's `crates/identity/tests/fixtures/hybrid-signature-v1.json`
+  (core's `hybrid_vector` test holds it equal), checked by `HybridSignatureTest` against `crypto/HybridSignature.kt`
+  (Ed25519 and Bouncy Castle's ML-DSA-65). `verifyAppCluster` asks replicas with `hybrid=true` and `pipelineReceipt`
+  sends `x-calimero-signatures`, so a replica that attested a hybrid receipt key must sign with both halves.
 - A wrong route or type is fixed in core's document or in `codegen/`
   (`prepare-spec.py`, `facade.py`, `templates/`), never in the output.
 - Core's `SDK codegen drift` job reports a stale client; `sdk-regenerate.yml` opens the

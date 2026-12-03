@@ -372,8 +372,11 @@ class Client:
         """Verify every replica of `app`: each one's quote over a fresh nonce,
         held to this client's policy, binding its receipt key and the
         cluster's governance. Returns `{"keys": {node_id: receipt_key_hex},
-        "governance": {"releases", "appUpgrades", "outbound"}}`; a call's or
-        view's `receipt` is to be trusted only from one of those keys."""
+        "hybrid": {node_id: hybrid_receipt_key_hex}, "governance": {"releases",
+        "appUpgrades", "outbound"}}` (`hybrid` names each replica that attested
+        an Ed25519 + ML-DSA-65 key, whose receipts must carry its hybrid
+        signature too); a call's or view's `receipt` is to be trusted only from
+        one of those keys."""
         return self._native.verify_app_cluster(app)
 
     # ------------------------------------------------------------ credentials

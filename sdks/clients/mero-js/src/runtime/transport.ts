@@ -99,6 +99,11 @@ export interface RequestOptions {
   /** The raw body's content type. Default `application/wasm`. */
   contentType?: string;
   /**
+   * Request headers to send besides the ones the transport sets (the credential and the content
+   * type, which these never replace): `x-calimero-signatures`, which asks for hybrid signatures.
+   */
+  headers?: Record<string, string>;
+  /**
    * Answers a `412 CONFIRM_REQUIRED`: the passkey asserts over the node's
    * challenge and the same JSON body is sent again with `confirm`. Without
    * one the `412` reaches the caller as {@link ConfirmRequired}.
@@ -714,7 +719,7 @@ export class NodeTransport implements Transport {
    * answer the response, whatever its status. {@link send} judges it.
    */
   private async once(method: string, path: string, options: RequestOptions): Promise<Response> {
-    const headers: Record<string, string> = {};
+    const headers: Record<string, string> = { ...options.headers };
     const auth = this.visitor ? await this.visitor() : this.auth;
     if (auth) headers.authorization = `Bearer ${auth}`;
     let payload: BodyInit | undefined;

@@ -29,12 +29,13 @@ import kotlinx.serialization.SerialName
 import kotlinx.serialization.Contextual
 
 /**
- * `GET /ops/nodes/{id}/receipt-key`: the receipt key this node holds for node `id`, the release it attested (`null`: unknown) and when.
+ * `GET /ops/nodes/{id}/receipt-key`: the receipt key this node holds for node `id`, its hybrid key when the node attested one (`keyHybrid`, Ed25519 + ML-DSA-65, hex), the release it attested (`null`: unknown) and when.
  *
  * @param node 
  * @param key 
  * @param release 
  * @param attestedAt 
+ * @param keyHybrid 
  */
 @Serializable
 
@@ -50,7 +51,10 @@ data class ReceiptKey (
     val release: kotlin.String?,
 
     @SerialName(value = "attestedAt")
-    val attestedAt: kotlin.Long
+    val attestedAt: kotlin.Long,
+
+    @SerialName(value = "keyHybrid")
+    val keyHybrid: kotlin.String? = null
 
 ) {
 

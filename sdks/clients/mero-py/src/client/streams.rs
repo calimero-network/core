@@ -87,6 +87,12 @@ impl PyCloudClient {
         }
         let out = pyo3::types::PyDict::new(py);
         out.set_item("keys", keys)?;
+        // Each replica's hybrid receipt key (Ed25519 + ML-DSA-65), where it attested one.
+        let hybrid = pyo3::types::PyDict::new(py);
+        for (node, key) in &cluster.hybrid {
+            hybrid.set_item(node, hex::encode(key.as_bytes()))?;
+        }
+        out.set_item("hybrid", hybrid)?;
         out.set_item("governance", to_py(py, &cluster.governance)?)?;
         Ok(out.into_any().unbind())
     }

@@ -108,3 +108,11 @@ the JavaScript one:
 `receipt-vectors.json` is core's `crates/client/tests/fixtures/receipt-vectors.json`,
 copied by `scripts/refresh-receipt-vectors.sh` (sdk.json's `generate`). Never
 edit it here; `ReceiptTests` runs over it.
+
+## Hybrid signature vector (`hybrid/`)
+
+`hybrid/hybrid-signature-v1.json` is a copy of core's
+`crates/identity/tests/fixtures/hybrid-signature-v1.json`, the
+`ed25519+ml-dsa-65` vector; core's `hybrid_vector` test fails while this copy
+differs, and `UPDATE_HYBRID_VECTOR=1 cargo test -p calimero-identity --test
+hybrid_vector` rewrites it. `HybridSignatureTests` checks it.
