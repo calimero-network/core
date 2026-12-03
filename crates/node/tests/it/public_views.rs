@@ -440,14 +440,12 @@ async fn reads_past_the_per_app_and_per_node_caps_are_refused() {
     let mut w = open(true).await;
     set(&mut w, true).await;
     let second = another_app(&w).await;
-    let _ = w
+    let _logged = w
         .alice
-        .transport()
-        .json(
-            Request::new(Method::POST, format!("apps/{second}/egress/bytes"))
-                .json(json!({ "on": false })),
-        )
-        .await;
+        .apps()
+        .bytes_egress_set(&second, true, Some(&mut w.alice_pk))
+        .await
+        .unwrap();
     let client = reqwest::Client::new();
     let echo = args(&json!({ "text": "x" }));
     let started = std::time::Instant::now();
