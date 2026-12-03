@@ -691,6 +691,7 @@ fn finish_recovery(
     for (id, app) in state.apps.iter_mut() {
         if app.org == org && previous.contains(&app.owner) {
             app.owner.clone_from(&actor);
+            app.created_by = None;
             reassigned.push(id.clone());
         }
     }
@@ -777,6 +778,8 @@ fn import_holder(
     for app in apps {
         let mut record = slice.apps[&app.app_id].clone();
         record.lineage = pins.remove(&app.app_id).flatten();
+        // A slice proves no account made an app in it, so no account's grant reaches one.
+        record.created_by = None;
         let group = state.next_group.max(1) + 1;
         *state.next_group = group;
         record.group = group;

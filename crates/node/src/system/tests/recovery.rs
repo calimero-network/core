@@ -731,6 +731,7 @@ fn recovery_needs_the_owners_passkey_the_seed_and_the_delay() {
         },
     );
     grant_operator(&mut m, &[crate::system::Grantee::App("app".into())]);
+    m.state.apps.get_mut("app").unwrap().created_by = Some("alice".into());
     let done = m
         .run(finish(
             "carol",
@@ -752,6 +753,10 @@ fn recovery_needs_the_owners_passkey_the_seed_and_the_delay() {
     assert_eq!(
         m.state.apps["app"].owner, "carol",
         "the org's apps moved with it"
+    );
+    assert_eq!(
+        m.state.apps["app"].created_by, None,
+        "no account's operator grant reaches an app its recovery handed on"
     );
     assert_eq!(m.state.origins_of_app("app").count(), 0);
     assert!(
@@ -1012,6 +1017,7 @@ fn an_organizations_slice_is_imported_once_with_the_operators_signature() {
     let mut org_app = old.state.apps["app"].clone();
     org_app.app_id = "oa".into();
     org_app.org = "org".into();
+    org_app.created_by = Some(org_app.owner.clone());
     let _prev = old.state.apps.insert("oa".into(), org_app);
     let _prev = old.state.bundles.insert(
         "b1".into(),
@@ -1075,6 +1081,7 @@ fn an_organizations_slice_is_imported_once_with_the_operators_signature() {
     );
     let app = &m.state.apps["oa"];
     assert_eq!(app.replicas, [2, 1, 3]);
+    assert_eq!(app.created_by, None, "a slice proves no maker");
     let restore = app.restore.as_ref().unwrap();
     assert_eq!(restore.seed, Some(2));
     assert_eq!(restore.source.as_ref().unwrap().index, 9);

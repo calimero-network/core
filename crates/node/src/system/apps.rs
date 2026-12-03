@@ -1512,6 +1512,8 @@ fn transfer_app(
     state.set_app_file_bytes(&app_id, 0);
     if let Some(app) = state.apps.get_mut(&app_id) {
         app.owner = to;
+        // Handed on without its receiver's consent: no account's grant reaches it again.
+        app.created_by = None;
         if let Some(org) = to_org {
             app.org = org;
             // A team of the organization it left means nothing there.

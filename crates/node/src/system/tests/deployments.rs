@@ -3258,10 +3258,11 @@ fn a_grants_label_is_bounded_replaced_and_dropped_with_its_grant() {
     assert!(held.grants.is_empty() && held.labels.is_empty(), "{held:?}");
 }
 
-/// An account's grant reaches the instances that account made, while it owns them, never an
-/// instance another account made in the same organization, nor one handed to it: a hand-over
-/// takes only the giver's consent, so the giver could keep calling it on the account's bill.
-/// An instance made before the cluster version that records its maker is reached by none.
+/// An account's grant reaches the instances that account made, while it owns them and is a
+/// member of their organization, never an instance another account made in the same
+/// organization, nor one handed to it, even back: a hand-over takes only the giver's consent,
+/// so the giver could keep calling it on the account's bill. An instance made before the
+/// cluster version that records its maker is reached by none.
 #[test]
 fn an_account_grant_reaches_what_its_account_made_while_it_owns_it() {
     use super::cluster_version::Feature;
@@ -3287,6 +3288,7 @@ fn an_account_grant_reaches_what_its_account_made_while_it_owns_it() {
     create(&mut m, "before", "alice");
     *m.state.cluster_version = Some(Feature::OperatorSecrets.since().to_owned());
     create(&mut m, "mine", "alice");
+    create(&mut m, "kept", "alice");
     create(&mut m, "carols", "carol");
     assert_eq!(m.state.apps["mine"].created_by.as_deref(), Some("alice"));
     assert_eq!(m.state.apps["before"].created_by, None);
@@ -3326,6 +3328,11 @@ fn an_account_grant_reaches_what_its_account_made_while_it_owns_it() {
     assert!(!reaches(&m, "carols"), "handed to it without its consent");
     transfer(&mut m, "mine", "alice", "bob");
     assert!(!reaches(&m, "mine"), "handed on: at once");
+    transfer(&mut m, "mine", "bob", "alice");
+    assert!(!reaches(&m, "mine"), "handed back without its consent");
+    assert!(reaches(&m, "kept"));
+    let _was = m.state.orgs.get_mut("org").unwrap().members.remove("alice");
+    assert!(!reaches(&m, "kept"), "its maker left the organization");
     assert_eq!(
         m.state.operator_secrets["API_KEY"].grants,
         [Grantee::Account("alice".into())].into_iter().collect(),

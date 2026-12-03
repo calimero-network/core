@@ -4703,7 +4703,7 @@ impl SystemState {
     /// The operator's secrets a run of `app_id` on a release of `package` signed by `signer`,
     /// declaring `declared`, may attach: scoped to that package, signer and the binding's host,
     /// and granted to the instance, to the organization it is in now (a moved instance loses an
-    /// org's grant) or to its owner while that owner is the account that made it.
+    /// org's grant) or to its owner while that owner is the account that made it and a member.
     ///
     /// Spec: [The cluster operator's secrets](https://calimero-network.github.io/core/protocol/secrets/#the-cluster-operators-secrets)
     pub fn operator_secrets_for<'a>(
@@ -4714,9 +4714,15 @@ impl SystemState {
     ) -> impl Iterator<Item = (&'a String, &'a OperatorSecret)> + 'a {
         let record = self.apps.get(app_id);
         let org = record.map(|a| Grantee::Org(a.org.clone()));
-        // A hand-over needs only the giver's consent, so an account pays only for what it made.
+        // A hand-over needs only the giver's consent, so an account pays only for what it made
+        // and has owned since, while it is still a member of the instance's organization.
         let account = record
             .filter(|a| a.created_by.as_ref() == Some(&a.owner))
+            .filter(|a| {
+                (self.orgs.get(&a.org))
+                    .and_then(|o| o.role(&a.owner))
+                    .is_some_and(|r| r >= OrgRole::Member)
+            })
             .map(|a| Grantee::Account(a.owner.clone()));
         let grantees = [Some(Grantee::App(app_id.to_owned())), org, account];
         self.operator_secrets.iter().filter(move |(name, s)| {
