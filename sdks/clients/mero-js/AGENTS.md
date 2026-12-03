@@ -14,7 +14,7 @@ calls apps. See [README.md](README.md) and its guides on core's docs site (`docs
 ## Layout
 
 - `src/runtime/`: attestation, directory, passkey and transport.
-- `src/sealed/`: the sealed channel (Noise) and release checks.
+- `src/sealed/`: the sealed channel (Noise, and `hybrid.ts`: the ML-KEM-1024 half of the hybrid handshake, `postQuantum`) and release checks. `tests/support/sealed-handshake.ts` is the node's half of both handshakes for the stand-in nodes (`classicOnly` answers as a release before the hybrid one).
 - `src/package/`: building and signing a compute-only `.mpk` (golden vectors in `fixtures/` come from core's `calimero-bundle`).
 - `src/routes/`: the route client the generated methods call through.
 - `src/client/`: `CalimeroClient` and its helpers. `receipts.ts` mirrors core's `calimero-client` receipt checks; its vectors, `fixtures/receipt-vectors.json`, are a copy of core's `crates/client/tests/fixtures/receipt-vectors.json` made by `pnpm generate`, never hand-edited.

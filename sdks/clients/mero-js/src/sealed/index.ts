@@ -8,6 +8,7 @@ export {
   transportKeyBinding,
 } from './sealed.js';
 export type { SealedFetchOptions, VerifyTransportQuote } from './sealed.js';
+export type { PostQuantum } from './hybrid.js';
 export {
   DEFAULT_MIN_TCB_EVALUATION_DATA_NUMBER,
   PRODUCTION_PROFILE,

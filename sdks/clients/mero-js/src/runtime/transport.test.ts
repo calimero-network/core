@@ -188,6 +188,17 @@ describe('a route layer of its own shares the client', () => {
   });
 });
 
+describe('post-quantum sessions', () => {
+  it("open hybrid by default and classic when the client's postQuantum is 'off'", async () => {
+    const opened = () => [node.handshakes, node.hybridHandshakes];
+    const [before, beforeHybrid] = opened();
+    await new CalimeroClient({ baseUrl: node.url, policy: { allowMock: true } }).auth.me();
+    expect(opened()).toEqual([before + 1, beforeHybrid + 1]);
+    await new CalimeroClient({ baseUrl: node.url, policy: { allowMock: true }, postQuantum: 'off' }).auth.me();
+    expect(opened()).toEqual([before + 2, beforeHybrid + 1]);
+  });
+});
+
 describe('the verification state of a node', () => {
   it('is unknown until the node is first used', () => {
     expect(transport().verification()).toBeUndefined();

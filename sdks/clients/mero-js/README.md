@@ -11,7 +11,8 @@ Noise channel.
 
 This package is the JavaScript/TypeScript client, for the browser and Node 18+.
 `CalimeroClient` verifies the node's TDX attestation, seals every request to it end
-to end (Noise NK, `calimero/sealed-http/v2`), signs people in with WebAuthn passkeys
+to end (Noise NK with an ML-KEM-1024 exchange mixed in, `calimero/sealed-http/v2+mlkem1024`,
+classic with a node of an earlier release), signs people in with WebAuthn passkeys
 and machines with API keys, and calls your app. It is byte-compatible with core's
 `calimero-sealed` and `calimero-client`.
 
@@ -43,8 +44,9 @@ npm install @calimero-network/mero-js
 ```
 
 The package ships ESM, CommonJS and a minified browser build with its own
-TypeScript declarations. Its one dependency, `@phala/dcap-qvl`, verifies TDX
-quotes and is loaded on first use.
+TypeScript declarations. `@phala/dcap-qvl` verifies TDX quotes and is loaded on
+first use; `@noble/hashes` and `@noble/post-quantum` (ML-KEM-1024) are plain
+JavaScript.
 
 ## Quick start
 

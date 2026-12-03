@@ -81,6 +81,11 @@ export class SymmetricState {
     return plaintext;
   }
 
+  /** The handshake hash `h`, which binds everything mixed in so far. */
+  handshakeHash(): Uint8Array {
+    return this.h.slice();
+  }
+
   /** The initiator-to-responder key, then the responder-to-initiator key. */
   split(): Promise<[Uint8Array, Uint8Array]> {
     return hkdf2(this.ck, new Uint8Array());
@@ -93,16 +98,22 @@ export interface X25519KeyPair {
 }
 
 /**
- * Start an NK handshake to `remoteStatic`. `fixedEphemeral` pins the
- * ephemeral secret, for the published test vectors only; leave it out.
+ * Start an NK handshake to `remoteStatic`, carrying `payload` in message 1
+ * (a hybrid handshake's ML-KEM encapsulation key; empty for a classic one).
+ * `fixedEphemeral` pins the ephemeral secret, for the published test vectors
+ * only; leave it out. `finish` hands back the handshake hash after message 2
+ * beside the split, for a hybrid handshake's key mix.
  */
 export async function initiate(
   remoteStatic: Uint8Array,
   prologue: Uint8Array,
   fixedEphemeral?: Uint8Array,
+  payload: Uint8Array = new Uint8Array(),
 ): Promise<{
   message1: Uint8Array;
-  finish(message2: Uint8Array): Promise<{ payload: Uint8Array; split: [Uint8Array, Uint8Array] }>;
+  finish(
+    message2: Uint8Array,
+  ): Promise<{ payload: Uint8Array; handshakeHash: Uint8Array; split: [Uint8Array, Uint8Array] }>;
 }> {
   const state = await SymmetricState.initialize();
   await state.mixHash(prologue);
@@ -112,7 +123,7 @@ export async function initiate(
   const ephemeral = await x25519KeyPair(fixedEphemeral);
   await state.mixHash(ephemeral.publicKey);
   await state.mixKey(await dh(ephemeral.privateKey, remoteStatic));
-  const message1 = concat(ephemeral.publicKey, await state.encryptAndHash(new Uint8Array()));
+  const message1 = concat(ephemeral.publicKey, await state.encryptAndHash(payload));
 
   return {
     message1,
@@ -122,8 +133,8 @@ export async function initiate(
       const remoteEphemeral = message2.slice(0, DH_LEN);
       await state.mixHash(remoteEphemeral);
       await state.mixKey(await dh(ephemeral.privateKey, remoteEphemeral));
-      const payload = await state.decryptAndHash(message2.slice(DH_LEN));
-      return { payload, split: await state.split() };
+      const replied = await state.decryptAndHash(message2.slice(DH_LEN));
+      return { payload: replied, handshakeHash: state.handshakeHash(), split: await state.split() };
     },
   };
 }

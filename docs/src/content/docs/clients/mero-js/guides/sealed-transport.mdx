@@ -139,6 +139,19 @@ and once the node drops it what was sent cannot be opened, not even with the
 transport key. The client opens a new session, and attests a restarted node
 again, on its own.
 
+**Post-quantum.** Sessions are hybrid by default: the handshake (version `0x04`,
+prologue `calimero/sealed-http/v2+mlkem1024`) also carries an ML-KEM-1024
+exchange whose secret is mixed into the session keys, so a handshake recorded
+today stays closed to a quantum computer later
+([the hybrid handshake](/protocol/networking/#the-sealed-channel)). The
+`postQuantum` option of `CalimeroClient` (and `connect`, `connectHere`,
+`createSealedFetch`) chooses: `'prefer'` (the default) opens a classic session
+with a node of a release before it, which answers `400 malformed`, and asks
+again once that node's transport key changes; `'require'` refuses such a node;
+`'off'` stays classic. An attacker on the path can force the fallback, so
+`'prefer'` guards against recording, not against one who can already break
+X25519.
+
 **Limits.** 64 MiB per request; a larger body is refused in the clear with
 `413`, which the client reports as `TOO_LARGE`. No WebSockets.
 
@@ -164,8 +177,9 @@ surfaces as `StaleTransportKeyError`. A refusal of the envelope itself
 
 ## Runtimes
 
-Sealing uses WebCrypto (X25519, AES-GCM, HMAC, SHA-256), which current browsers
-and Node 18+ have. React Native has none of its own: install
+Sealing uses WebCrypto (X25519, AES-GCM, HMAC, HKDF, SHA-256), which current
+browsers and Node 18+ have, and ML-KEM-1024 from `@noble/post-quantum` (plain
+JavaScript). React Native has none of its own: install
 [`react-native-quick-crypto`](https://www.npmjs.com/package/react-native-quick-crypto)
 as the global `crypto`. A runtime without X25519 fails at the first handshake,
 never sending anything unsealed.

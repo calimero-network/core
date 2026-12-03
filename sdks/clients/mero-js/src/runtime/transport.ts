@@ -22,6 +22,7 @@
  * dropped); {@link routePath} fills a path template with encoded segments.
  */
 
+import type { PostQuantum } from '../sealed/hybrid.js';
 import { SealedTransportError, createSealedFetch } from '../sealed/sealed.js';
 import { hex } from '../crypto/internal.js';
 import { Unanswered, verifyNode, type NodePolicy, type NodeVerification } from './attestation.js';
@@ -160,6 +161,11 @@ export interface NodeTransportOptions {
    * answers `421` is forgotten. Views always go to the node in use. Default `false`.
    */
   followLeaders?: boolean;
+  /**
+   * Whether each node's sealed sessions also agree an ML-KEM-1024 key
+   * ({@link PostQuantum}). Default `'prefer'`.
+   */
+  postQuantum?: PostQuantum;
 }
 
 /**
@@ -412,6 +418,7 @@ export class NodeTransport implements Transport {
   private source: DirectorySource | undefined;
   /** Whether calls may go to the leader a node named ({@link NodeTransportOptions.followLeaders}). */
   private followLeaders: boolean;
+  private postQuantum: PostQuantum | undefined;
   /** Each app's leader and where its calls go ({@link LeaderRoute}). */
   private readonly leaders = new Map<string, LeaderRoute>();
 
@@ -422,6 +429,7 @@ export class NodeTransport implements Transport {
     this.retry = { ...DEFAULT_RETRY, ...options.retry };
     this.holderKey = options.holder;
     this.followLeaders = options.followLeaders ?? false;
+    this.postQuantum = options.postQuantum;
     const given = options.fetch ?? ((input, init) => fetch(input, init));
     // `fetch` rejects with a `TypeError` when it gets no answer: the connection
     // was refused, reset or dropped before the response. The sealed fetch passes
@@ -561,6 +569,7 @@ export class NodeTransport implements Transport {
           return key;
         },
         fetch: this.raw,
+        postQuantum: this.postQuantum,
       });
       this.channels.set(url, sealed);
       first = this.attest(url, live);
@@ -1025,6 +1034,7 @@ export async function directoryTransport(options: {
   retry?: RetryOptions;
   random?: () => number;
   followLeaders?: boolean;
+  postQuantum?: PostQuantum;
 }): Promise<NodeTransport> {
   const random = options.random ?? Math.random;
   const fetcher = options.fetch ?? ((input, init) => fetch(input, init));
@@ -1037,6 +1047,7 @@ export async function directoryTransport(options: {
     fetch: options.fetch,
     retry: options.retry,
     followLeaders: options.followLeaders,
+    postQuantum: options.postQuantum,
   });
   transport.useDirectory({
     directory: options.directory,
