@@ -650,6 +650,77 @@ async fn a_switched_off_app_never_answers_too_many_reads() {
     }
 }
 
+/// The node of `w`'s cluster that holds no replica of the world's app.
+fn without_replica(w: &World) -> usize {
+    (0..3)
+        .find(|i| {
+            w.c.nodes[*i]
+                .as_ref()
+                .unwrap()
+                .node
+                .hosted(&w.app)
+                .is_none()
+        })
+        .expect("a node without a replica")
+}
+
+/// `n` public reads of the world's app at `node`, in parallel.
+async fn burst(w: &World, node: usize, n: usize) -> Vec<Got> {
+    let client = reqwest::Client::new();
+    let echo = args(&json!({ "text": "x" }));
+    futures_util::stream::iter(0..n)
+        .map(|_| {
+            send(
+                &client,
+                Method::GET,
+                url(w, node, &w.app, "publicEcho", &echo),
+            )
+        })
+        .buffer_unordered(32)
+        .collect::<Vec<_>>()
+        .await
+}
+
+/// A node with no replica of the app cannot read the switch itself, yet with it off the answer
+/// is the `404` of a missing app past any number of reads and with every replica unreachable.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_node_without_a_replica_answers_a_switched_off_app_with_the_plain_404() {
+    let mut w = open_with(true, |cfg| {
+        cfg.replicas = 2;
+        cfg.read_wait = SHORT_READ_WAIT;
+    })
+    .await;
+    let gateway = without_replica(&w);
+    let missing = missing_app(&w).await;
+    for got in &burst(&w, gateway, APP_RATE + 50).await {
+        identical(got, &missing, "no replica here, switch off");
+    }
+    for i in (0..3).filter(|i| *i != gateway) {
+        w.c.stop(i).await;
+    }
+    let got = burst(&w, gateway, 1).await.remove(0);
+    identical(&got, &missing, "no replica here, switch off, replicas down");
+}
+
+/// With the switch on, a node with no replica serves the view and answers `429` past the app's
+/// reads a minute.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_node_without_a_replica_serves_an_open_app_and_caps_its_reads() {
+    let mut w = open_with(true, |cfg| cfg.replicas = 2).await;
+    set(&mut w, true).await;
+    let gateway = without_replica(&w);
+    let started = std::time::Instant::now();
+    let got = burst(&w, gateway, APP_RATE + 50).await;
+    let took = started.elapsed().as_secs_f64();
+    let ok = got.iter().filter(|g| g.status == 200).count();
+    let refused = got.iter().filter(|g| g.status == 429).count();
+    assert!(
+        ok > 0 && ok as f64 <= APP_RATE as f64 + 10.0 * took + 2.0,
+        "{ok} ok in {took}s"
+    );
+    assert_eq!(ok + refused, APP_RATE + 50);
+}
+
 /// Requests that fail the checks cost no read token, however many are sent.
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
 async fn refused_requests_cost_no_read_token() {
