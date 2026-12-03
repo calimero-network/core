@@ -390,6 +390,9 @@ pub(super) struct NodeFiles {
     bundle: Option<String>,
     /// The call's byte body as a record not yet in the app's state, which `bytes.body` answers.
     body: Option<([u8; 32], BlobRecord)>,
+    /// Whether the app's release declares bytes egress and its owner has it on: only then does
+    /// `bytes.open` hand content to a call, view or timer.
+    bytes_readable: bool,
 }
 
 fn pending_of(node: &Node) -> PendingBytes {
@@ -419,7 +422,13 @@ impl NodeFiles {
             ),
             bundle: None,
             body: None,
+            bytes_readable: false,
         }
+    }
+
+    pub(super) fn reading(mut self, readable: bool) -> Self {
+        self.bytes_readable = readable;
+        self
     }
 
     /// The call's byte body, readable by this run before its entry records it.
@@ -549,6 +558,10 @@ impl Files for NodeFiles {
             sha256: seal.sha256.0.clone(),
             content_type: record.mime.clone(),
         })
+    }
+
+    fn bytes_readable(&self) -> bool {
+        self.bytes_readable
     }
 
     fn declares_public(&self) -> bool {
@@ -1770,6 +1783,7 @@ mod tests {
             waits: false,
             bundle: None,
             body: None,
+            bytes_readable: false,
         };
         (files, mark.id)
     }

@@ -818,14 +818,16 @@ pub enum ComponentCmd {
         by: Option<String>,
         ts_ms: u64,
     },
-    /// A person (the instance's owner or an admin of its organization) turned the app's bytes
-    /// egress on or off, with a passkey: the node's own command, built by the API after judging
-    /// who may.
+    /// The owner or an admin turned the app's bytes egress on or off, with a passkey: the node's
+    /// own command, built by the API after judging who may.
     #[serde(rename = "componentBytesEgress")]
     BytesEgress {
         on: bool,
         /// `account:<id>` of the person.
         by: String,
+        /// The app's `egress_epoch` when the switch was set.
+        #[serde(default)]
+        epoch: u64,
         ts_ms: u64,
     },
     /// A stream started to a caller outside the owner and the organization's members: the
@@ -1961,7 +1963,12 @@ impl AppMachine {
                     (None, _) => host_answer(index, false, "no such file in this app"),
                 }
             }
-            Ok(ComponentCmd::BytesEgress { on, by, ts_ms }) => {
+            Ok(ComponentCmd::BytesEgress {
+                on,
+                by,
+                epoch,
+                ts_ms,
+            }) => {
                 let c = &mut self.state.component;
                 c.head.last_ts_ms = c.head.last_ts_ms.max(ts_ms);
                 c.blobs.set_egress(
@@ -1970,6 +1977,7 @@ impl AppMachine {
                         on,
                         by,
                         at_ms: ts_ms,
+                        epoch,
                     },
                 );
                 host_answer(index, true, "")
@@ -1982,7 +1990,7 @@ impl AppMachine {
             }) => {
                 let c = &mut self.state.component;
                 c.head.last_ts_ms = c.head.last_ts_ms.max(ts_ms);
-                let distinct: std::collections::BTreeSet<_> = refs.iter().collect();
+                let distinct: BTreeSet<_> = refs.iter().collect();
                 let fits = !refs.is_empty()
                     && distinct.len() == refs.len()
                     && refs.iter().all(|r| parse_hex32(r).is_some())

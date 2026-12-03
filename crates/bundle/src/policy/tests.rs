@@ -147,7 +147,13 @@ fn file_grants_are_export_and_public_only() {
 /// `bytes.egress` is a bool and the only thing under `bytes`; absent declares nothing.
 #[test]
 fn bytes_egress_is_a_declared_bool() {
-    let egress = |block: Value| parse(json!({ "bytes": block })).unwrap().bytes.unwrap().egress;
+    let egress = |block: Value| {
+        parse(json!({ "bytes": block }))
+            .unwrap()
+            .bytes
+            .unwrap()
+            .egress
+    };
     assert_eq!(parse(json!({})).unwrap().bytes, None);
     assert!(egress(json!({ "egress": true })));
     assert!(!egress(json!({ "egress": false })));

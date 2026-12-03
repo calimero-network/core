@@ -4,8 +4,10 @@
 //!
 //! Builds the files fixture `apps/fixture-files` from this checkout.
 
-use calimero_client::Client;
+use calimero_client::types::ViewsRequestConsistency;
+use calimero_client::{Client, Passkey, Request};
 use calimero_identity::testing::SoftAuthenticator;
+use reqwest::Method;
 use serde_json::{json, Value};
 
 use crate::common;
@@ -223,6 +225,14 @@ async fn a_declared_egress_streams_only_while_the_owner_has_it_on_and_is_logged(
     let carol_id = s(&w.carol[0].auth().me().await.map(wire).unwrap()["accountId"]);
     let rows = log(&w).await;
     assert_eq!(rows.len(), 3, "one row per non-member stream: {rows:?}");
+    let totals = w
+        .alice
+        .apps()
+        .bytes_egress_log(&w.app)
+        .await
+        .unwrap()
+        .totals;
+    assert_eq!((totals.rows, totals.bytes), (3, 3 * FILE_LEN as u64));
     for (n, row) in rows.iter().enumerate() {
         assert_eq!(row.seq, n as u64 + 1);
         assert_eq!(row.refs, [w.file.clone()]);
@@ -466,4 +476,295 @@ async fn an_upgrade_that_newly_declares_egress_is_red_and_leaves_the_switch_off(
     for client in &w.carol {
         not_found(stream(&w, client).await, "newly declared, off");
     }
+}
+
+const EGRESS_OFF: &str = "EGRESS_OFF";
+
+/// What `client`'s view `readFile` answers for the world's file, read on its own node.
+#[allow(clippy::result_large_err, reason = "the client's own error type")]
+async fn read_view(w: &World, client: &Client) -> Result<Value, calimero_client::Error> {
+    let got = client
+        .apps()
+        .view(
+            &w.app,
+            "readFile",
+            Some(json!({ "id": w.file })),
+            Some(ViewsRequestConsistency::Strong),
+            None,
+        )
+        .await;
+    got.map(|v| v.result)
+}
+
+#[allow(clippy::result_large_err, reason = "the client's own error type")]
+async fn read_call(w: &World, client: &Client) -> Result<Value, calimero_client::Error> {
+    let got = client
+        .apps()
+        .call(
+            &w.app,
+            "touchFile",
+            Some(json!({ "id": w.file })),
+            None,
+            None,
+        )
+        .await;
+    got.map(|v| v.result)
+}
+
+#[allow(clippy::result_large_err, reason = "the client's own error type")]
+fn egress_off(got: Result<Value, calimero_client::Error>, who: &str) {
+    let e = got.expect_err(who);
+    assert_eq!(e.code(), Some("APP_ERROR"), "{who}: {e}");
+    assert!(
+        format!("{:?}", e.details()).contains(EGRESS_OFF),
+        "{who}: {e}"
+    );
+}
+
+fn read_ok() -> Value {
+    json!({ "size": FILE_LEN.to_string(), "sha256": sha256_hex(&file_bytes()) })
+}
+
+fn sha256_hex(bytes: &[u8]) -> String {
+    use sha2::Digest;
+    hex::encode(sha2::Sha256::digest(bytes))
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_release_with_no_declaration_hands_no_file_bytes_to_a_view_or_a_call() {
+    let w = open(false).await;
+    egress_off(read_view(&w, &w.alice).await, "the owner's view");
+    egress_off(read_call(&w, &w.alice).await, "the owner's call");
+    assert_eq!(
+        stream(&w, &w.alice).await.unwrap(),
+        file_bytes(),
+        "a stream passes a ref, not content"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_member_reads_no_file_bytes_while_egress_is_off_because_a_call_could_copy_them_into_state(
+) {
+    let mut w = open(true).await;
+    egress_off(
+        read_view(&w, &w.bob).await,
+        "a member's view, declared and off",
+    );
+    egress_off(
+        read_call(&w, &w.bob).await,
+        "a member's call, declared and off",
+    );
+    set(&mut w, true).await;
+    assert_eq!(read_view(&w, &w.bob).await.unwrap(), read_ok());
+    assert_eq!(read_call(&w, &w.bob).await.unwrap(), read_ok());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn reads_work_within_the_bounds_while_on_and_fail_on_every_node_once_it_is_off() {
+    let mut w = open(true).await;
+    egress_off(read_view(&w, &w.alice).await, "declared, off");
+    set(&mut w, true).await;
+    assert_eq!(read_view(&w, &w.alice).await.unwrap(), read_ok());
+    assert_eq!(read_call(&w, &w.alice).await.unwrap(), read_ok());
+    let over = (1_048_576 + 1).to_string();
+    let e = w
+        .alice
+        .apps()
+        .view(
+            &w.app,
+            "readSum",
+            Some(json!({ "id": w.file, "max": over, "rounds": "1" })),
+            Some(ViewsRequestConsistency::Strong),
+            None,
+        )
+        .await
+        .unwrap_err();
+    assert!(
+        format!("{:?}", e.details()).contains("read too large"),
+        "{e}"
+    );
+
+    set(&mut w, false).await;
+    for i in 0..3 {
+        let client = w.c.client(i);
+        let _s = client.sign_in(&mut w.alice_pk).await;
+        egress_off(read_view(&w, &client).await, "off again, a view");
+    }
+    egress_off(read_call(&w, &w.alice).await, "off again, a call");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_moved_app_arrives_with_egress_off_until_an_admin_there_turns_it_on() {
+    let mut w = open(true).await;
+    set(&mut w, true).await;
+    assert_eq!(stream(&w, &w.carol[0]).await.unwrap(), file_bytes());
+    let target = s(&w
+        .alice
+        .orgs()
+        .create("Target", None, None)
+        .await
+        .map(wire)
+        .unwrap()["orgId"]);
+    let _moved = w
+        .alice
+        .apps()
+        .app_move(&w.app, &target, Some(false), Some(&mut w.alice_pk))
+        .await
+        .unwrap();
+    let state = w.alice.apps().bytes_egress_read(&w.app).await.unwrap();
+    assert!(state.switch.is_some_and(|sw| !sw.on), "off in the target");
+    for client in &w.carol {
+        not_found(stream(&w, client).await, "moved, off");
+    }
+    egress_off(
+        read_view(&w, &w.alice).await,
+        "the owner's view after the move",
+    );
+    set(&mut w, true).await;
+    assert_eq!(stream(&w, &w.carol[1]).await.unwrap(), file_bytes());
+    assert_eq!(read_view(&w, &w.alice).await.unwrap(), read_ok());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn declaring_again_after_a_release_that_does_not_needs_a_fresh_turn_on() {
+    let mut w = open(true).await;
+    let key = ed25519_dalek::SigningKey::from_bytes(&common::PUBLISHER);
+    let wasm = common::component("fixture-files");
+    let plain = common::mpk_parts(PACKAGE, "1.1.0", Some(&wasm), None, "0.1.0", &key);
+    let again = common::mpk_with_bytes_egress(PACKAGE, "1.2.0", &wasm, &key);
+    for mpk in [plain, again] {
+        let _ok = w.alice.packages().upload(mpk, Some(&w.org)).await.unwrap();
+    }
+    set(&mut w, true).await;
+    assert_eq!(stream(&w, &w.carol[0]).await.unwrap(), file_bytes());
+    for version in ["1.1.0", "1.2.0"] {
+        let up = w
+            .alice
+            .apps()
+            .upgrade(
+                &w.app,
+                typed(json!({ "version": version })),
+                Some(&mut w.alice_pk),
+            )
+            .await
+            .map(wire)
+            .unwrap();
+        assert_eq!(up["status"], "ok", "{version}: {up}");
+    }
+    let state = w.alice.apps().bytes_egress_read(&w.app).await.unwrap();
+    assert!(state.declared, "{state:?}");
+    assert!(state.switch.is_some_and(|sw| !sw.on), "off after the gap");
+    not_found(
+        stream(&w, &w.carol[0]).await,
+        "declared again, not turned on",
+    );
+    egress_off(read_view(&w, &w.alice).await, "declared again, a view");
+    set(&mut w, true).await;
+    assert_eq!(stream(&w, &w.carol[0]).await.unwrap(), file_bytes());
+}
+
+/// `POST /apps/{app}/egress/bytes` with `{ on }` and, if given, a step-up answer.
+#[allow(clippy::result_large_err, reason = "the client's own error type")]
+async fn ask(w: &World, on: bool, confirm: Option<Value>) -> Result<Value, calimero_client::Error> {
+    let mut body = json!({ "on": on });
+    if let Some(c) = confirm {
+        body["confirm"] = c;
+    }
+    let path = format!("apps/{}/egress/bytes", w.app);
+    w.alice
+        .transport()
+        .json(Request::new(Method::POST, path).json(body))
+        .await
+}
+
+/// The node's challenge for `{ on }`, answered with alice's passkey.
+async fn answer(w: &mut World, on: bool) -> Value {
+    let e = ask(w, on, None).await.unwrap_err();
+    let d = e.details().cloned().unwrap();
+    let raw = calimero_identity::from_b64url(d["challenge"].as_str().unwrap()).unwrap();
+    json!({ "challengeId": d["challengeId"], "assertion": w.alice_pk.get(&raw) })
+}
+
+/// A stale or replayed step-up answers nothing: a challenge is for one `{ on }` and one use.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_replayed_or_retargeted_passkey_step_up_does_not_flip_the_switch() {
+    let mut w = open(true).await;
+    let for_on = answer(&mut w, true).await;
+    let e = ask(&w, false, Some(for_on)).await.unwrap_err();
+    assert!(matches!(refusal(&e).0, 400 | 401 | 403 | 412), "{e}");
+    assert!(
+        log_switch_off(&w).await,
+        "an answer for on is no answer for off"
+    );
+    let once = answer(&mut w, true).await;
+    let _ok = ask(&w, true, Some(once.clone())).await.unwrap();
+    let e = ask(&w, true, Some(once)).await.unwrap_err();
+    assert!(
+        matches!(refusal(&e).0, 400 | 401 | 403 | 412),
+        "replayed: {e}"
+    );
+}
+
+async fn log_switch_off(w: &World) -> bool {
+    let state = w.alice.apps().bytes_egress_read(&w.app).await.unwrap();
+    state.switch.is_none_or(|sw| !sw.on)
+}
+
+const BIG_LEN: usize = 8 << 20; // a file that cannot sit in the socket buffers
+const BIG_PARTS: usize = 6; // times the stream names it
+
+/// Opens a stream of the big file `BIG_PARTS` times on `client` without reading its body.
+async fn open_big(w: &World, client: &Client, file: &str) -> reqwest::Response {
+    let parts = vec![json!({ "id": file }); BIG_PARTS];
+    let req = Request::new(Method::POST, format!("apps/{}/views", w.app))
+        .json(json!({ "method": "streamParts", "args": { "parts": parts } }));
+    client.transport().send(req).await.unwrap()
+}
+
+async fn big_file(w: &World) -> String {
+    let body: Vec<u8> = (0..BIG_LEN).map(|n| (n % 253) as u8).collect();
+    let put = w
+        .alice
+        .call_with_body(&w.app, "putBody", &json!({}), None, body)
+        .await
+        .unwrap();
+    applied_everywhere(&w.c, &w.app, put.index).await;
+    s(&put.result)
+}
+
+/// Reads the rest of `resp`: its bytes and whether the body ended without an error.
+async fn drain(mut resp: reqwest::Response) -> (usize, bool) {
+    let mut bytes = 0;
+    loop {
+        match resp.chunk().await {
+            Ok(Some(chunk)) => bytes += chunk.len(),
+            Ok(None) => return (bytes, true),
+            Err(_) => return (bytes, false),
+        }
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn turning_egress_off_cuts_a_non_members_stream_in_progress_and_not_a_members() {
+    let mut w = open(true).await;
+    set(&mut w, true).await;
+    let file = big_file(&w).await;
+    let mut outsider = open_big(&w, &w.carol[0], &file).await;
+    let mut member = open_big(&w, &w.bob, &file).await;
+    let first = outsider.chunk().await.unwrap().unwrap();
+    let _first_member = member.chunk().await.unwrap().unwrap();
+    set(&mut w, false).await;
+    tokio::time::sleep(std::time::Duration::from_millis(800)).await;
+    let (rest, whole) = drain(outsider).await;
+    assert!(!whole, "the non-member's stream ended whole");
+    assert!(
+        first.len() + rest < BIG_PARTS * BIG_LEN,
+        "the non-member received {} bytes",
+        first.len() + rest
+    );
+    let (rest, whole) = drain(member).await;
+    assert!(
+        whole && rest > BIG_PARTS * BIG_LEN - (1 << 20),
+        "{rest} {whole}"
+    );
 }

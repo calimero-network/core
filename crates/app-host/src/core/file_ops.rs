@@ -12,7 +12,7 @@ use std::collections::BTreeMap;
 use super::HostCore;
 use crate::files::{
     is_content_type, FileError, FileInfo, FileRead, FileWrite, NewFile, PublicChange,
-    PublishedFile, ReadError, StreamPart, BAD_CONTENT_TYPE, FILE_CORRUPT, FILE_FAILED,
+    PublishedFile, ReadError, StreamPart, BAD_CONTENT_TYPE, EGRESS_OFF, FILE_CORRUPT, FILE_FAILED,
     FILE_FINISHED, FILE_TOO_LARGE, FILE_TOO_MANY_NEW, FILE_TOO_MANY_OPEN, FILE_UNAVAILABLE,
     GRANT_NO_HOLDER, GRANT_TTL, MAX_COMPUTE_FILE_BYTES, MAX_EXPORT_GRANT_SECS, MAX_FILE_BYTES,
     MAX_NEW_FILES, MAX_OPEN_FILES, MAX_PUBLIC_CHANGES_PER_RUN, MAX_PUBLISHED_BYTES,
@@ -302,6 +302,9 @@ impl HostCore {
             InvocationKind::Call | InvocationKind::View | InvocationKind::Timer
         ) {
             return Err(self.denied("bytes.open"));
+        }
+        if !self.provider.bytes_readable() {
+            return Ok(Err(EGRESS_OFF.to_owned()));
         }
         self.open_reader(id)
     }

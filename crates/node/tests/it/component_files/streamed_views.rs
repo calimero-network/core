@@ -454,7 +454,7 @@ async fn a_stream_that_ends_frees_its_slot() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_call_and_a_view_read_a_file_within_the_bounds_and_are_refused_past_them() {
-    let f = start().await;
+    let f = start_reading().await;
     let (id, sha, index) = f.put(100_000, 5).await;
     f.node_applied(1, index).await;
     let read = f.clients[1]
@@ -519,7 +519,7 @@ async fn a_call_and_a_view_read_a_file_within_the_bounds_and_are_refused_past_th
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_sequential_read_is_charged_once_for_the_bytes_it_loads() {
-    let f = start_with(Cluster::start_with(3, more_fuel).await).await;
+    let f = start_reading().await;
     let sum = |id: &str, rounds: &str| {
         f.clients[1].apps().view(
             &f.app,
@@ -549,7 +549,7 @@ async fn a_sequential_read_is_charged_once_for_the_bytes_it_loads() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn opening_a_file_to_read_one_byte_again_and_again_is_charged_for_the_segments_it_loads() {
-    let f = start().await;
+    let f = start_reading().await;
     let (id, _sha, index) = f.put(4 * MIB, 9).await;
     f.node_applied(1, index).await;
     let reopen = |times: &str| {

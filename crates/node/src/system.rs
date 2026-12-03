@@ -3038,6 +3038,13 @@ impl SystemState {
             .map(|(id, _)| id)
     }
 
+    /// Whether `release` declares `bytes.egress`; a raw upload declares nothing.
+    #[must_use]
+    pub fn declares_bytes_egress(&self, release: Option<&PackageRef>) -> bool {
+        let version = release.and_then(|r| self.packages.get(&r.package)?.versions.get(&r.version));
+        version.is_some_and(|v| v.bytes_egress)
+    }
+
     /// The release whose rules govern an app running `app.bundle`: its
     /// upgrades, its publisher and so its release approvals
     /// ([`Self::governing`]).

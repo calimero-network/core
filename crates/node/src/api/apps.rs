@@ -789,6 +789,7 @@ async fn create_instance(
                 last_upgrade: None,
                 owner_seen_at: None,
                 deployment: body.deployment,
+                egress_epoch: 0,
                 compute_bundle,
                 components,
                 release,
