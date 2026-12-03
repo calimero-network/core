@@ -51,14 +51,16 @@ async fn voters_of(c: &Cluster, org: &str, count: usize) -> Vec<u64> {
     .await
 }
 
-/// Wait until every running node's root records `org`'s tenant group as voting on `voters`
-/// (`NoteGroupVoters`, written by the group's leader).
-async fn recorded_on_root(c: &Cluster, org: &str, voters: &[u64]) {
+/// Wait until every node's root records `org`'s tenant group as voting on `voters`
+/// (`NoteGroupVoters`, written by the group's leader), all but `removed`, which left the
+/// cluster and no longer applies root's log.
+async fn recorded_on_root(c: &Cluster, org: &str, voters: &[u64], removed: u64) {
     harness::poll::eventually(FOUNDED, "root records the group's voters", || {
         let seen: Vec<Option<Vec<u64>>> = c
             .nodes
             .iter()
             .flatten()
+            .filter(|r| r.node.config.node_id != removed)
             .map(|r| {
                 r.node.sys(|s| {
                     s.tenant_groups
@@ -270,7 +272,7 @@ async fn a_node_is_drained_of_its_votes_before_it_is_removed() {
         }
         // Root's record of where the group votes follows the move, so a node that holds no
         // copy asks a voter that still holds it.
-        recorded_on_root(&c, org, &voters).await;
+        recorded_on_root(&c, org, &voters, gone).await;
     }
 }
 
