@@ -409,7 +409,11 @@ export interface paths {
          * Export the whole app
          * @description The owner and the organization's members, 30 a minute per account, one at a time per app (`503 BUSY`). No app code runs, and the egress switch does not apply. Answers `Content-Type: application/vnd.calimero.stream` as a streamed view does (its record, the bytes, the SHA-256 trailer), and the record also carries `manifest`: `{ app, index, atMs, state, refs }`, the log index the export is taken at, the app's state as a file of rows (`state`: id, size, SHA-256, segments) and each file the app holds that may leave (`refs`: id, size, SHA-256, `contentType`, segments). The bytes are the state, then each ref in the manifest's order; a segment that cannot be had ends the body with an error, so a cut stream never looks whole. Never in the export: secrets, run scopes, run-scoped files, a run's logs and files a pipeline run holds. A node that does not host the app answers `503`; so does one that cannot show the member is still one.
          *
+<<<<<<< HEAD
          *     **Who:** signed in (a session or an API key).
+=======
+         *     **Who:** an account holder (a passkey session not bound to an app's frontend). **Step-up:** answers `412 CONFIRM_REQUIRED` first; send the same request again with `confirm`, a passkey assertion over `details.challenge`.
+>>>>>>> 7d041944 (chore: regenerate openapi and the clients)
          */
         post: operations["export_app"];
         delete?: never;
@@ -418,6 +422,31 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+<<<<<<< HEAD
+=======
+    "/apps/{app}/export/log": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * An app's export log
+         * @description Every export made through `POST /apps/{app}/export` and `POST /apps/{app}/export/{reference}` by the app's owner or an organization member, as core logged it before any byte left (the app cannot write or drop a row), the last 1,000, with `by` as `account:<id>`, `refs` the file's id or for a whole export the state's SHA-256 followed by the first files, and `bytes`; the egress log holds none of them. The app's owner or an admin of its organization.
+         *
+         *     **Who:** an account holder (a passkey session not bound to an app's frontend).
+         */
+        get: operations["export_log"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+>>>>>>> 7d041944 (chore: regenerate openapi and the clients)
     "/apps/{app}/export/{reference}": {
         parameters: {
             query?: never;
@@ -9469,6 +9498,15 @@ export interface operations {
                     "*/*": string;
                 };
             };
+            /** @description `EXPIRED_CHALLENGE`; `UNKNOWN_CHALLENGE` */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
             /** @description `UNAUTHENTICATED`: no, unknown, expired or revoked credential */
             401: {
                 headers: {
@@ -9478,6 +9516,18 @@ export interface operations {
                     "application/json": components["schemas"]["Error"];
                 };
             };
+<<<<<<< HEAD
+=======
+            /** @description `ASSERTION_REFUSED`; `FORBIDDEN`: the credential may not do this (scope, role, governance, read-only); `SIGN_COUNT_REPLAYED` */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+>>>>>>> 7d041944 (chore: regenerate openapi and the clients)
             /** @description `NOT_FOUND`: no such object, or one the caller may not see */
             404: {
                 headers: {

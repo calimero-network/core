@@ -78,11 +78,11 @@ def sync_detailed(
 ) -> Response[Union[BytesEgressLog, Error]]:
     """An app's export log
 
-     Every export of the app's state or files by its owner or an organization member, as core logged it
-    before any byte left (the app cannot write or drop a row), the last 1,000, with `by` as
-    `account:<id>`, `refs` the file's id or for a whole export the state's SHA-256 followed by the first
-    files, and `bytes`; the egress log holds none of them. The app's owner or an admin of its
-    organization.
+     Every export made through `POST /apps/{app}/export` and `POST /apps/{app}/export/{reference}` by the
+    app's owner or an organization member, as core logged it before any byte left (the app cannot write
+    or drop a row), the last 1,000, with `by` as `account:<id>`, `refs` the file's id or for a whole
+    export the state's SHA-256 followed by the first files, and `bytes`; the egress log holds none of
+    them. The app's owner or an admin of its organization.
 
     **Who:** an account holder (a passkey session not bound to an app's frontend).
 
@@ -115,11 +115,11 @@ def sync(
 ) -> Optional[Union[BytesEgressLog, Error]]:
     """An app's export log
 
-     Every export of the app's state or files by its owner or an organization member, as core logged it
-    before any byte left (the app cannot write or drop a row), the last 1,000, with `by` as
-    `account:<id>`, `refs` the file's id or for a whole export the state's SHA-256 followed by the first
-    files, and `bytes`; the egress log holds none of them. The app's owner or an admin of its
-    organization.
+     Every export made through `POST /apps/{app}/export` and `POST /apps/{app}/export/{reference}` by the
+    app's owner or an organization member, as core logged it before any byte left (the app cannot write
+    or drop a row), the last 1,000, with `by` as `account:<id>`, `refs` the file's id or for a whole
+    export the state's SHA-256 followed by the first files, and `bytes`; the egress log holds none of
+    them. The app's owner or an admin of its organization.
 
     **Who:** an account holder (a passkey session not bound to an app's frontend).
 
@@ -147,11 +147,11 @@ async def asyncio_detailed(
 ) -> Response[Union[BytesEgressLog, Error]]:
     """An app's export log
 
-     Every export of the app's state or files by its owner or an organization member, as core logged it
-    before any byte left (the app cannot write or drop a row), the last 1,000, with `by` as
-    `account:<id>`, `refs` the file's id or for a whole export the state's SHA-256 followed by the first
-    files, and `bytes`; the egress log holds none of them. The app's owner or an admin of its
-    organization.
+     Every export made through `POST /apps/{app}/export` and `POST /apps/{app}/export/{reference}` by the
+    app's owner or an organization member, as core logged it before any byte left (the app cannot write
+    or drop a row), the last 1,000, with `by` as `account:<id>`, `refs` the file's id or for a whole
+    export the state's SHA-256 followed by the first files, and `bytes`; the egress log holds none of
+    them. The app's owner or an admin of its organization.
 
     **Who:** an account holder (a passkey session not bound to an app's frontend).
 
@@ -182,11 +182,11 @@ async def asyncio(
 ) -> Optional[Union[BytesEgressLog, Error]]:
     """An app's export log
 
-     Every export of the app's state or files by its owner or an organization member, as core logged it
-    before any byte left (the app cannot write or drop a row), the last 1,000, with `by` as
-    `account:<id>`, `refs` the file's id or for a whole export the state's SHA-256 followed by the first
-    files, and `bytes`; the egress log holds none of them. The app's owner or an admin of its
-    organization.
+     Every export made through `POST /apps/{app}/export` and `POST /apps/{app}/export/{reference}` by the
+    app's owner or an organization member, as core logged it before any byte left (the app cannot write
+    or drop a row), the last 1,000, with `by` as `account:<id>`, `refs` the file's id or for a whole
+    export the state's SHA-256 followed by the first files, and `bytes`; the egress log holds none of
+    them. The app's owner or an admin of its organization.
 
     **Who:** an account holder (a passkey session not bound to an app's frontend).
 

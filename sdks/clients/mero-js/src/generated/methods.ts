@@ -177,10 +177,11 @@ export function createRoutes(api: RouteClient) {
        * Export the whole app.
        *
        * `POST /apps/{app}/export` (`export_app`). **Who:** an account holder (a passkey session not bound to an app's frontend).
+       * Answers `412 CONFIRM_REQUIRED` first: give `confirm` (here or on the client); the passkey must verify the user `required`.
        * A `421 WRONG_NODE` moves the client to the next node of the cluster.
        */
       exportApp: (args: operations['export_app']['parameters']['path'] & operations['export_app']['requestBody']['content']['application/json'], options?: MethodOptions): Promise<Blob> =>
-        route(api, {"method":"POST","path":"/apps/{app}/export","pathParams":["app"],"query":[],"body":"fields","optionalBody":false,"reply":"bytes"}, args as unknown as Record<string, unknown>, options) as Promise<Blob>,
+        route(api, {"method":"POST","path":"/apps/{app}/export","pathParams":["app"],"query":[],"body":"fields","optionalBody":false,"reply":"bytes","stepUp":true,"userVerification":"required"}, args as unknown as Record<string, unknown>, options) as Promise<Blob>,
       /**
        * An app's export log.
        *

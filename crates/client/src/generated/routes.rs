@@ -327,13 +327,13 @@ impl Apps<'_> {
     /// Export the whole app.
     ///
     /// `POST /apps/{app}/export` (`export_app`). Who: an account holder (a passkey session not bound to an app's frontend).
-    pub async fn export_app(self, app: &str, confirm: Option<Confirm>) -> Result<Vec<u8>> {
-        let mut fields = Map::new();
-        route::put_some(&mut fields, "confirm", confirm)?;
-        let body = Value::Object(fields);
+    ///
+    /// Step-up: answers `412 CONFIRM_REQUIRED` first; `passkey` answers it (user verification `required`), without one the refusal is returned.
+    pub async fn export_app(self, app: &str, passkey: Option<&mut dyn Passkey>) -> Result<Vec<u8>> {
+        let body = Value::Object(Map::new());
         let req =
             Request::new(Method::POST, format!("apps/{}/export", route::segment(app))).json(body);
-        route::bytes(self.client.transport(), req).await
+        route::bytes_confirmed(self.client.transport(), req, passkey).await
     }
 
     /// An app's export log.
