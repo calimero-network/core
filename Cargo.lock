@@ -717,7 +717,6 @@ dependencies = [
 name = "calimero-build-utils"
 version = "0.0.0"
 dependencies = [
- "rustc_version",
  "tempfile",
  "toml",
 ]
@@ -901,6 +900,7 @@ dependencies = [
  "calimero-app-downloader",
  "calimero-app-engine-wasmtime",
  "calimero-app-host",
+ "calimero-build-utils",
  "calimero-bundle",
  "calimero-cbor",
  "calimero-client",
