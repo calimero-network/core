@@ -1644,6 +1644,86 @@ mod tests {
         );
     }
 
+    /// A document that names a hybrid receipt key verifies only when the quote
+    /// binds that whole key (`receipt-key.v4`): the key named beside a quote of
+    /// the Ed25519 form, a quote of the hybrid form with the key left out, a
+    /// hybrid key whose Ed25519 half is another key, all are refused.
+    #[tokio::test]
+    async fn a_hybrid_receipt_key_quote_binds_the_whole_hybrid_key() {
+        let mock = mock_allowed();
+        let nonce = [7; 32];
+        let pair = calimero_identity::hybrid::HybridKeyPair::from_seed(&[5; 32]);
+        let hybrid = pair.public_key();
+        let ed = hybrid.ed25519();
+        let quote = |binding: [u8; 32]| {
+            let mut report = [0; 64];
+            report[..32].copy_from_slice(&nonce);
+            report[32..].copy_from_slice(&binding);
+            STANDARD.encode(calimero_tee_attestation::generate_mock_attestation(report).quote_bytes)
+        };
+        let v4 = quote(hybrid_receipt_key_binding(
+            hybrid,
+            &Governance::default(),
+            "c",
+            1,
+        ));
+        let good = AttestationDoc {
+            quote: v4.clone(),
+            receipt_key: Some(hex::encode(ed)),
+            receipt_key_hybrid: Some(hex::encode(hybrid.as_bytes())),
+            ..mock_receipt_doc("c", 1, nonce)
+        };
+        let keys = verify_receipt_keys(&good, &nonce, "c", 1, &mock)
+            .await
+            .unwrap();
+        assert_eq!(keys.ed25519, ed);
+        assert_eq!(keys.hybrid.as_ref(), Some(hybrid));
+        // Another node's or cluster's: refused as the Ed25519 form is.
+        assert!(verify_receipt_keys(&good, &nonce, "c", 2, &mock)
+            .await
+            .is_err());
+        // The hybrid key left out of a quote that binds it: not the Ed25519 form.
+        let stripped = AttestationDoc {
+            receipt_key_hybrid: None,
+            ..good.clone()
+        };
+        assert!(verify_receipt_keys(&stripped, &nonce, "c", 1, &mock)
+            .await
+            .is_err());
+        // Named beside a quote of the Ed25519 form: the quote does not bind it.
+        let v3 = AttestationDoc {
+            quote: quote(receipt_key_binding(&ed, &Governance::default(), "c", 1)),
+            ..good.clone()
+        };
+        assert!(verify_receipt_keys(&v3, &nonce, "c", 1, &mock)
+            .await
+            .is_err());
+        // Without the hybrid key, the Ed25519 form still verifies, as Ed25519 only.
+        let classic = AttestationDoc {
+            receipt_key_hybrid: None,
+            ..v3
+        };
+        let keys = verify_receipt_keys(&classic, &nonce, "c", 1, &mock)
+            .await
+            .unwrap();
+        assert!(keys.hybrid.is_none());
+        // A hybrid key whose Ed25519 half is not the receipt key.
+        let other = calimero_identity::hybrid::HybridKeyPair::from_seed(&[6; 32]);
+        let mixed = AttestationDoc {
+            quote: quote(hybrid_receipt_key_binding(
+                other.public_key(),
+                &Governance::default(),
+                "c",
+                1,
+            )),
+            receipt_key_hybrid: Some(hex::encode(other.public_key().as_bytes())),
+            ..good
+        };
+        assert!(verify_receipt_keys(&mixed, &nonce, "c", 1, &mock)
+            .await
+            .is_err());
+    }
+
     /// An earlier release's quote (`receipt-key.v2`) verifies only as unbound,
     /// and a bound quote never as unbound: the two forms do not stand for each
     /// other.
@@ -1779,6 +1859,61 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(key, [1; 32]);
+    }
+
+    /// Asked with `hybrid=true`, an orchestrator attestation binds the hybrid
+    /// cluster identity (`orchestrator.v2`): it verifies with the identity's
+    /// Ed25519 half and answers the hybrid key; the key left out, or named
+    /// beside a quote of the Ed25519 form, is refused.
+    #[tokio::test]
+    async fn a_hybrid_orchestrator_attestation_binds_the_hybrid_identity() {
+        let nonce = [7; 32];
+        let pair = calimero_identity::hybrid::HybridKeyPair::from_seed(&[4; 32]);
+        let hybrid = pair.public_key();
+        let identity = hybrid.ed25519();
+        let mut report = [0; 64];
+        report[..32].copy_from_slice(&nonce);
+        report[32..].copy_from_slice(&hybrid_orchestrator_binding(&[1; 32], hybrid));
+        let good = AttestationDoc {
+            quote: STANDARD
+                .encode(calimero_tee_attestation::generate_mock_attestation(report).quote_bytes),
+            cluster_identity_hybrid: Some(hex::encode(hybrid.as_bytes())),
+            ..mock_orchestrator_doc([1; 32], identity, nonce)
+        };
+        let (transport, answered) =
+            verify_orchestrator_keys(&good, &nonce, &identity, &mock_allowed())
+                .await
+                .unwrap();
+        assert_eq!(transport, [1; 32]);
+        assert_eq!(answered.as_ref(), Some(hybrid));
+        let stripped = AttestationDoc {
+            cluster_identity_hybrid: None,
+            ..good.clone()
+        };
+        assert!(
+            verify_orchestrator_keys(&stripped, &nonce, &identity, &mock_allowed())
+                .await
+                .is_err()
+        );
+        let v1 = AttestationDoc {
+            cluster_identity_hybrid: Some(hex::encode(hybrid.as_bytes())),
+            ..mock_orchestrator_doc([1; 32], identity, nonce)
+        };
+        assert!(
+            verify_orchestrator_keys(&v1, &nonce, &identity, &mock_allowed())
+                .await
+                .is_err()
+        );
+        // The Ed25519 form still answers no hybrid key.
+        let (_, none) = verify_orchestrator_keys(
+            &mock_orchestrator_doc([1; 32], identity, nonce),
+            &nonce,
+            &identity,
+            &mock_allowed(),
+        )
+        .await
+        .unwrap();
+        assert!(none.is_none());
     }
 
     #[tokio::test]
