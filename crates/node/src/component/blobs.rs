@@ -52,6 +52,8 @@ pub const LOST_IN_RESTORE: &str = "the file is lost: it went with its pipeline r
 pub(crate) const FLOOR_KEY: &[u8] = b"floor";
 /// Key of the owner's switch of the app's bytes egress in `rows::CBLOB` ([`EgressSwitch`]).
 pub(crate) const EGRESS_KEY: &[u8] = b"egress";
+/// Key of the egress log's running totals in `rows::CBLOB` ([`EgressTotals`]).
+pub(crate) const EGRESS_TOTALS_KEY: &[u8] = b"egrsum";
 /// Prefix of an egress log row's key in `rows::CBLOB`, before its sequence number (8 bytes,
 /// big-endian): 14 bytes, never a blob id.
 pub(crate) const EGRESS_LOG_KEY: &[u8] = b"egrlog";
@@ -72,6 +74,35 @@ pub struct EgressSwitch {
     pub by: String,
     /// When they set it (the entry's time).
     pub at_ms: u64,
+    /// The app's `egress_epoch` then: a switch set under another one is off.
+    #[serde(default)]
+    pub epoch: u64,
+}
+
+/// The app's bytes egress as its leader holds it: the switch, and the log when asked for.
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+pub struct EgressState {
+    pub switch: Option<EgressSwitch>,
+    pub rows: Vec<EgressRow>,
+    pub totals: EgressTotals,
+}
+
+impl EgressState {
+    /// The `egress_epoch` the switch is on under, while it is on.
+    #[must_use]
+    pub fn on_under(&self) -> Option<u64> {
+        self.switch.as_ref().filter(|s| s.on).map(|s| s.epoch)
+    }
+}
+
+/// What every stream of the app took out since its first, which the log's trimming keeps.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct EgressTotals {
+    /// Streams logged, ever.
+    pub rows: u64,
+    /// Bytes those streams send, ever.
+    pub bytes: u64,
 }
 
 /// One row of an app's egress log: a stream that started to a caller outside the owner and the
@@ -277,13 +308,14 @@ pub struct BlobTable {
     pub egress: Option<EgressSwitch>,
     /// The app's egress log, oldest first, at most [`MAX_EGRESS_LOG`] rows.
     pub egress_log: VecDeque<EgressRow>,
+    pub egress_totals: EgressTotals,
 }
 
 impl BlobTable {
-    /// Whether the owner turned the app's bytes egress on.
+    /// The `egress_epoch` the owner turned the app's bytes egress on under, while it is on.
     #[must_use]
-    pub fn egress_on(&self) -> bool {
-        self.egress.as_ref().is_some_and(|e| e.on)
+    pub fn egress_epoch(&self) -> Option<u64> {
+        self.egress.as_ref().filter(|e| e.on).map(|e| e.epoch)
     }
 
     /// A person set the app's bytes egress on or off.
@@ -301,6 +333,12 @@ impl BlobTable {
         row.seq = self.egress_log.back().map_or(1, |r| r.seq + 1);
         match crate::stored::row(&row) {
             Ok(v) => tx.put_hidden(rows::CBLOB, &egress_log_key(row.seq), &v),
+            Err(e) => tx.fail(e),
+        }
+        self.egress_totals.rows += 1;
+        self.egress_totals.bytes = self.egress_totals.bytes.saturating_add(row.bytes);
+        match crate::stored::row(&self.egress_totals) {
+            Ok(v) => tx.put_hidden(rows::CBLOB, EGRESS_TOTALS_KEY, &v),
             Err(e) => tx.fail(e),
         }
         self.egress_log.push_back(row);
@@ -360,6 +398,7 @@ impl BlobTable {
         let mut floor = 0;
         let mut egress = None;
         let mut log = BTreeMap::new();
+        let mut totals = EgressTotals::default();
         state.scan_hidden(rows::CBLOB, |k, v| {
             if k == FLOOR_KEY {
                 floor = crate::stored::read(v)
@@ -370,6 +409,10 @@ impl BlobTable {
                     crate::stored::read(v)
                         .map_err(|e| eyre::eyre!("the bytes egress switch is unreadable: {e}"))?,
                 );
+            }
+            if k == EGRESS_TOTALS_KEY {
+                totals = crate::stored::read(v)
+                    .map_err(|e| eyre::eyre!("the egress totals are unreadable: {e}"))?;
             }
             if k.len() == EGRESS_LOG_KEY.len() + 8 && k.starts_with(EGRESS_LOG_KEY) {
                 let row = crate::stored::read::<EgressRow>(v)
@@ -399,6 +442,7 @@ impl BlobTable {
         self.floor = floor;
         self.egress = egress;
         self.egress_log = log.into_values().collect();
+        self.egress_totals = totals;
         Ok(())
     }
 

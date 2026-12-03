@@ -19,6 +19,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use tokio::sync::broadcast;
 
+use crate::component::blobs::EgressState;
 use crate::types::{AppId, EventRecord};
 
 /// Idempotency retention's classes and floors (`crate::idempotency`).
@@ -467,20 +468,17 @@ impl AppMachine {
 
     /// The app's bytes egress switch and, with `log`, its egress log, oldest first.
     #[must_use]
-    pub fn bytes_egress(
-        &self,
-        log: bool,
-    ) -> (
-        Option<crate::component::blobs::EgressSwitch>,
-        Vec<crate::component::blobs::EgressRow>,
-    ) {
+    pub fn bytes_egress(&self, log: bool) -> EgressState {
         let blobs = &self.state.component.blobs;
-        let rows = if log {
-            blobs.egress_log.iter().cloned().collect()
-        } else {
-            Vec::new()
-        };
-        (blobs.egress.clone(), rows)
+        EgressState {
+            switch: blobs.egress.clone(),
+            rows: if log {
+                blobs.egress_log.iter().cloned().collect()
+            } else {
+                Vec::new()
+            },
+            totals: blobs.egress_totals,
+        }
     }
 
     /// A sealed file's plaintext size and seal; `None` for anything else.

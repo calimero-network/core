@@ -1541,6 +1541,7 @@ impl Drive<'_> {
                             id_seq,
                             runs,
                             compute_component,
+                            egress_epoch,
                             ..
                         } = run;
                         let result_prepared = prepared.as_ref().filter(|p| {
@@ -1572,6 +1573,7 @@ impl Drive<'_> {
                                     ahead: None,
                                     runs: Some(runs),
                                     compute_component,
+                                    egress_epoch,
                                     ..RunExtras::default()
                                 },
                             )
@@ -1672,6 +1674,7 @@ impl Drive<'_> {
                         runs: m.runs_provider(Some(&rec.run)),
                         compute_component: m.state.component.head.compute_bundle.is_some(),
                         secrets: m.instance_secrets(),
+                        egress_epoch: m.state.component.blobs.egress_epoch(),
                     },
                     current.result_method.clone(),
                 ))

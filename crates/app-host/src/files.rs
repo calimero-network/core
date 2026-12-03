@@ -69,6 +69,8 @@ pub const PUBLIC_TOO_MANY: &str = "too many public changes";
 pub const READ_TOO_LARGE: &str = "read too large";
 /// A read that would take a call, view or timer past [`MAX_RUN_READ_BYTES`].
 pub const RUN_READ_TOO_MUCH: &str = "run read too much";
+/// `bytes.open` where the app's bytes egress is not declared and switched on.
+pub const EGRESS_OFF: &str = "EGRESS_OFF";
 pub const STREAM_NO_PARTS: &str = "a stream needs at least one part";
 pub const STREAM_TOO_MANY_PARTS: &str = "too many stream parts";
 pub const STREAM_BAD_RANGE: &str = "a stream range is empty, inverted or past the file";
@@ -191,6 +193,10 @@ pub trait Files: Send + Sync {
     /// The account that uploaded the file `id`; none for a file a run made or an unknown id.
     fn uploader(&self, _id: &str) -> Option<String> {
         None
+    }
+    /// Whether a call, view or timer may read file content through `bytes.open`.
+    fn bytes_readable(&self) -> bool {
+        true
     }
     /// The ref of the byte body the call being run carried; none for any other run.
     fn body(&self) -> Option<String> {

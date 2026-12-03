@@ -13,12 +13,12 @@ use calimero_app_host::{
     parse_blob_id, BlobHost, BlobInfo, Caller, ComputeCtx, Directory, FileError, FileInfo,
     FileRead, FileWrite, Files, HostCore, HostDenied, Invocation, InvocationKind, MemoryFiles,
     NewFile, OrgRole, Outcome, ReadError, ReaderId, Status, StreamPart, TimerCtx, TrapKind, Usage,
-    WriterId, FILES_DISABLED, FILE_CORRUPT, FILE_FAILED, FILE_FINISHED, FILE_TOO_MANY_NEW,
-    FILE_TOO_MANY_OPEN, FILE_UNAVAILABLE, MAX_NEW_FILES, MAX_OPEN_FILES, MAX_PUBLISHED_BYTES,
-    MAX_PUBLISHED_PER_RUN, MAX_READ_CHUNK, MAX_RUN_FILE_BYTES, MAX_RUN_READ_BYTES,
-    MAX_STREAM_PARTS, NOT_A_RUN_OUTPUT, NO_SUCH_FILE, READ_TOO_LARGE, RUN_PUBLISHED_TOO_MUCH,
-    RUN_READ_TOO_MUCH, RUN_WROTE_TOO_MUCH, STREAM_BAD_RANGE, STREAM_NO_PARTS,
-    STREAM_TOO_MANY_PARTS, STREAM_TWICE,
+    WriterId, EGRESS_OFF, FILES_DISABLED, FILE_CORRUPT, FILE_FAILED, FILE_FINISHED,
+    FILE_TOO_MANY_NEW, FILE_TOO_MANY_OPEN, FILE_UNAVAILABLE, MAX_NEW_FILES, MAX_OPEN_FILES,
+    MAX_PUBLISHED_BYTES, MAX_PUBLISHED_PER_RUN, MAX_READ_CHUNK, MAX_RUN_FILE_BYTES,
+    MAX_RUN_READ_BYTES, MAX_STREAM_PARTS, NOT_A_RUN_OUTPUT, NO_SUCH_FILE, READ_TOO_LARGE,
+    RUN_PUBLISHED_TOO_MUCH, RUN_READ_TOO_MUCH, RUN_WROTE_TOO_MUCH, STREAM_BAD_RANGE,
+    STREAM_NO_PARTS, STREAM_TOO_MANY_PARTS, STREAM_TWICE,
 };
 
 struct NoDirectory;
@@ -1226,6 +1226,48 @@ fn bytes_open_reads_in_calls_views_and_timers_and_nowhere_else() {
     ] {
         denied(host(inv(kind), Arc::new(files.clone())).bytes_open(&a));
     }
+}
+
+/// A provider whose app may not read file bytes: every other answer is its inner provider's.
+struct Closed(MemoryFiles);
+
+impl Files for Closed {
+    fn open(&self, id: &str) -> Result<Box<dyn FileRead>, FileError> {
+        self.0.open(id)
+    }
+    fn info(&self, id: &str) -> Option<FileInfo> {
+        self.0.info(id)
+    }
+    fn create(&self) -> Result<Box<dyn FileWrite>, FileError> {
+        self.0.create()
+    }
+    fn bytes_readable(&self) -> bool {
+        false
+    }
+}
+
+#[test]
+fn bytes_open_of_a_provider_that_refuses_content_is_a_typed_error_and_files_info_still_answers() {
+    let files = MemoryFiles::default();
+    let a = files.insert(b"hello");
+    for run in [
+        inv(InvocationKind::Call),
+        inv(InvocationKind::View),
+        timer_inv(),
+    ] {
+        let mut h = host(run, Arc::new(Closed(files.clone())));
+        assert_eq!(h.bytes_open(&a).unwrap().unwrap_err(), EGRESS_OFF);
+        assert_eq!(h.files_info(&a).unwrap().unwrap().size, 5);
+    }
+}
+
+#[test]
+fn a_compute_run_reads_its_inputs_whatever_the_provider_says_of_app_code() {
+    let files = MemoryFiles::default();
+    let a = files.insert(b"hello");
+    let mut h = run_host(Arc::new(Closed(files)), &[&a]);
+    let r = h.files_open(&a).unwrap().unwrap();
+    assert_eq!(h.reader_read(r, 16).unwrap().unwrap(), b"hello");
 }
 
 #[test]

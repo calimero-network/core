@@ -1119,7 +1119,8 @@ impl Node {
         let held = Arc::clone(&blobs);
         let files = NodeFiles::new(self, app_id, Arc::clone(&blobs), invocation.kind)
             .running(&prepared.hash)
-            .with_body(extras.body.clone());
+            .with_body(extras.body.clone())
+            .reading(self.egress_open(app_id, &prepared.hash, extras.egress_epoch));
         let pending = files.pending();
         let files = Arc::new(files);
         let blobs = Arc::new(RunBlobs {
@@ -1520,6 +1521,7 @@ impl Node {
                     runs: m.runs_provider(None),
                     compute_component: m.state.component.head.compute_bundle.is_some(),
                     secrets: m.instance_secrets(),
+                    egress_epoch: m.state.component.blobs.egress_epoch(),
                 })
             })
             .await
@@ -1740,6 +1742,7 @@ impl Node {
                             runs,
                             compute_component,
                             secrets,
+                            egress_epoch,
                             ..
                         } = run;
                         let ran = self.run_logged(
@@ -1772,6 +1775,7 @@ impl Node {
                                 read_only: false,
                                 via: None,
                                 secrets,
+                                egress_epoch,
                                 searches: None,
                                 xcall_budget: None,
                                 read_set: false,
@@ -1829,6 +1833,7 @@ impl Node {
                     runs: m.runs_provider(None),
                     compute_component: m.state.component.head.compute_bundle.is_some(),
                     secrets: m.instance_secrets(),
+                    egress_epoch: m.state.component.blobs.egress_epoch(),
                 }, previous_ms))
             })
             .await;
@@ -1983,6 +1988,7 @@ impl Node {
                         runs,
                         compute_component,
                         secrets,
+                        egress_epoch,
                     } = run;
                     let starts_action = prepared
                         .abi
@@ -2055,6 +2061,7 @@ impl Node {
                                 compute_component,
                                 via: req.via.clone(),
                                 secrets,
+                                egress_epoch,
                                 searches: None,
                                 xcall_budget: req
                                     .xcall
@@ -2229,6 +2236,7 @@ impl Node {
                 runs: m.runs_provider(None),
                 compute_component: m.state.component.head.compute_bundle.is_some(),
                 secrets: m.instance_secrets(),
+                egress_epoch: m.state.component.blobs.egress_epoch(),
             })
         };
         let proposed = if pipelined {
@@ -2796,17 +2804,19 @@ impl Node {
         let setup = Instant::now();
         // The state, its blobs and the search index as of one applied index; an upgrade
         // applied since the bundle was read runs on its own bundle next time.
-        let (bundle_now, state, applied, ts_ms, search, last_entry) = g.read_local(|m, applied| {
-            (
-                m.component_bundle(),
-                (m.view(), m.blob_view()),
-                applied,
-                m.state.component.head.last_ts_ms,
-                self.component_search
-                    .for_view(&prepared.abi.search, m, applied),
-                m.state.last_index,
-            )
-        });
+        let (bundle_now, state, applied, ts_ms, search, last_entry, egress_epoch) =
+            g.read_local(|m, applied| {
+                (
+                    m.component_bundle(),
+                    (m.view(), m.blob_view()),
+                    applied,
+                    m.state.component.head.last_ts_ms,
+                    self.component_search
+                        .for_view(&prepared.abi.search, m, applied),
+                    m.state.last_index,
+                    m.state.component.blobs.egress_epoch(),
+                )
+            });
         if bundle_now.as_deref() != Some(bundle.as_str()) {
             return Err(ApiError::unavailable("the app was upgraded; retry"));
         }
@@ -2856,6 +2866,7 @@ impl Node {
                         read_only: false,
                         via,
                         secrets: crate::component::InstanceSecrets::new(),
+                        egress_epoch,
                         searches,
                         xcall_budget: None,
                         read_set: record,
@@ -2885,9 +2896,8 @@ impl Node {
         })
     }
 
-    /// A component's blob command on its leader: `__blob { id, size, mime, metered }` (an upload),
-    /// `__blob_forget` or `__blob_revoke` (`{ id }`, the owner's), `__file_public` (`{ id, by }`)
-    /// or `__file_private` (`{ id }`), `__bytes_egress` (`{ on, by }`) or `__egressed` (`{ refs, by, bytes }`), built by the API after judging who may.
+    /// A component's blob, file or bytes egress command on its leader (`__blob`, `__blob_forget`,
+    /// `__file_public`, `__bytes_egress`, `__egressed`, ...), built by the API after judging who may.
     pub(super) async fn component_blob_cmd(
         &self,
         g: &Group<AppMachine>,
@@ -2918,6 +2928,7 @@ impl Node {
                     "__bytes_egress" => ComponentCmd::BytesEgress {
                         on: req.args["on"].as_bool().unwrap_or(false),
                         by: req.args["by"].as_str().unwrap_or_default().to_owned(),
+                        epoch: req.args["epoch"].as_u64().unwrap_or_default(),
                         ts_ms: self.stamp(m),
                     },
                     "__egressed" => ComponentCmd::Egressed {
@@ -3924,6 +3935,7 @@ struct LoggedRun {
     runs: Arc<dyn Runs>,
     compute_component: bool,
     secrets: crate::component::InstanceSecrets,
+    egress_epoch: Option<u64>,
 }
 
 /// What a component run reaches besides its own state, by the kind of run.
@@ -3961,6 +3973,9 @@ struct RunExtras {
     ahead: Option<Arc<AtomicBool>>,
     /// Record what the run reads (a watched view's read set).
     read_set: bool,
+    /// The `egress_epoch` the owner's bytes egress switch is on under, as applied where the run
+    /// reads its state; none while it is off.
+    egress_epoch: Option<u64>,
     /// A call's byte body (`CallRequest::body`): `bytes.body` here.
     body: Option<crate::component::CallBody>,
 }

@@ -19,7 +19,7 @@ use serde_json::json;
 use super::files::Logged;
 use super::{consent, holder, manages_app, ApiResult};
 use crate::app::Status;
-use crate::component::blobs::{EgressRow, EgressSwitch};
+use crate::component::blobs::{EgressRow, EgressState, EgressSwitch, EgressTotals};
 use crate::error::ApiError;
 use crate::node::{CallRequest, Node};
 use crate::types::{AppRecord, Caller, Executor};
@@ -60,8 +60,10 @@ pub struct BytesEgress {
 /// What `GET /apps/{app}/egress/bytes/log` answers.
 #[derive(Debug, Serialize, Deserialize)]
 pub struct BytesEgressLog {
-    /// The log, oldest first.
+    /// The newest rows, oldest first.
     rows: Vec<EgressRow>,
+    /// Streams and bytes ever logged, which trimming the rows does not lower.
+    totals: EgressTotals,
 }
 
 /// The caller and the app, when the caller is the app's owner or manages its organization's
@@ -127,7 +129,7 @@ pub(super) async fn bytes_egress_set(
             ..CallRequest::host(
                 app.app_id.clone(),
                 "__bytes_egress",
-                json!({ "on": body.on, "by": format!("account:{account}") }),
+                json!({ "on": body.on, "by": format!("account:{account}"), "epoch": app.egress_epoch }),
                 p.caller,
             )
         })
@@ -145,10 +147,13 @@ pub(super) async fn bytes_egress_read(
     Path(app_id): Path<String>,
 ) -> ApiResult<Json<BytesEgress>> {
     let (_p, app) = manager(&node, &headers, &app_id).await?;
-    let (switch, _log) = node.bytes_egress_strong(&app, false).await?;
+    let state = node.bytes_egress_strong(&app, false).await?;
     Ok(Json(BytesEgress {
         declared: node.declares_bytes_egress(&app.app_id, &app.bundle),
-        switch,
+        switch: state.switch.map(|s| EgressSwitch {
+            on: s.on && s.epoch == app.egress_epoch,
+            ..s
+        }),
     }))
 }
 
@@ -159,8 +164,8 @@ pub(super) async fn bytes_egress_log(
     Path(app_id): Path<String>,
 ) -> ApiResult<Json<BytesEgressLog>> {
     let (_p, app) = manager(&node, &headers, &app_id).await?;
-    let (_switch, rows) = node.bytes_egress_strong(&app, true).await?;
-    Ok(Json(BytesEgressLog { rows }))
+    let EgressState { rows, totals, .. } = node.bytes_egress_strong(&app, true).await?;
+    Ok(Json(BytesEgressLog { rows, totals }))
 }
 
 /// How a row names `caller`.
@@ -179,28 +184,20 @@ impl Node {
     pub(crate) fn declares_bytes_egress(&self, app_id: &str, bundle: &str) -> bool {
         self.sys(|s| {
             let app = s.apps.get(app_id).filter(|a| a.bundle == bundle)?;
-            let at = app.release.as_ref()?;
-            Some(
-                s.packages
-                    .get(&at.package)?
-                    .versions
-                    .get(&at.version)?
-                    .bytes_egress,
-            )
+            Some(s.declares_bytes_egress(app.release.as_ref()))
         })
         .unwrap_or(false)
     }
 
-    /// The app's bytes egress switch and, with `log`, its egress log, as its leader holds them.
+    /// The app's bytes egress switch and, with `log`, its log, as its leader holds them.
     pub(crate) async fn bytes_egress_strong(
         &self,
         app: &AppRecord,
         log: bool,
-    ) -> Result<(Option<EgressSwitch>, Vec<EgressRow>), ApiError> {
-        type Answer = (Option<EgressSwitch>, Vec<EgressRow>);
+    ) -> Result<EgressState, ApiError> {
         if let Some(g) = self.hosted(&app.app_id) {
-            if let Ok(answer) = g.read_strong(|m, _| m.bytes_egress(log)).await {
-                return Ok(answer);
+            if let Ok(state) = g.read_strong(|m, _| m.bytes_egress(log)).await {
+                return Ok(state);
             }
         }
         let body = json!({ "app": app.app_id, "strong": true, "egress": true, "log": log });
@@ -211,18 +208,32 @@ impl Node {
             let Ok(v) = self.peer_forward(&addr, "internal/storage", &body).await else {
                 continue;
             };
-            let parsed = serde_json::from_value::<Option<EgressSwitch>>(v["switch"].clone())
-                .and_then(|g| Ok((g, serde_json::from_value(v["rows"].clone())?)));
-            if let Ok(answer) = parsed {
-                return Ok::<Answer, ApiError>(answer);
+            if let Ok(state) = serde_json::from_value(v) {
+                return Ok(state);
             }
         }
         Err(ApiError::unavailable("no replica answered"))
     }
 
-    /// Lets a stream of `refs` (hex) and `bytes` start to `caller`, who is outside the owner
-    /// and the organization's members: only while the owner has the switch on, and after the
-    /// app's leader logged it. Otherwise `404`, or `503` when it could not be logged.
+    /// Whether the release running `bundle` declares `bytes.egress` and the owner's switch is on
+    /// under the app's current `egress_epoch` (`on_under`: the one it is on under).
+    pub(crate) fn egress_open(&self, app_id: &str, bundle: &str, on_under: Option<u64>) -> bool {
+        let current = self.sys(|s| s.apps.get(app_id).map(|a| a.egress_epoch));
+        on_under.is_some() && on_under == current && self.declares_bytes_egress(app_id, bundle)
+    }
+
+    /// [`Self::egress_open`] as the app's replica applied it last.
+    pub(crate) async fn egress_open_now(&self, app: &AppRecord) -> bool {
+        let state = match self.hosted(&app.app_id) {
+            Some(g) => Some(g.read_local(|m, _| m.bytes_egress(false))),
+            None => self.bytes_egress_strong(app, false).await.ok(),
+        };
+        let on_under = state.as_ref().and_then(EgressState::on_under);
+        self.egress_open(&app.app_id, &app.bundle, on_under)
+    }
+
+    /// Lets a stream of `refs` (hex) and `bytes` start to a non-member `caller` once the app's
+    /// leader logged it, while egress is open; otherwise `404`, or `503` when it was not logged.
     pub(crate) async fn egress_stream(
         &self,
         app: &AppRecord,
@@ -230,8 +241,8 @@ impl Node {
         refs: Vec<String>,
         bytes: u64,
     ) -> Result<(), ApiError> {
-        let (switch, _log) = self.bytes_egress_strong(app, false).await?;
-        if !switch.is_some_and(|s| s.on) {
+        let state = self.bytes_egress_strong(app, false).await?;
+        if !self.egress_open(&app.app_id, &app.bundle, state.on_under()) {
             return Err(ApiError::not_found("no such stream"));
         }
         let a = self
@@ -246,5 +257,20 @@ impl Node {
             return Err(ApiError::unavailable("the stream could not be logged"));
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_row_names_anonymous_callers_as_a_visitor_key_or_public() {
+        let visitor = Caller::Visitor {
+            link: "l".to_owned(),
+            key: "ab".to_owned(),
+        };
+        assert_eq!(named(&visitor), "visitor:ab");
+        assert_eq!(named(&Caller::Public), "public");
     }
 }

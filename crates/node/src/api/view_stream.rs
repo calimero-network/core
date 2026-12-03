@@ -4,7 +4,7 @@
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::io;
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use axum::body::{Body, Bytes};
 use axum::http::header;
@@ -20,7 +20,7 @@ use super::{may_handle_files, parse_blob_id};
 use crate::component::blobs::FileSeal;
 use crate::error::ApiError;
 use crate::event_streams::{EventStreams, Full, StreamSlot};
-use crate::node::{Node, FORWARD_TIMEOUT};
+use crate::node::{require_caught_up, Node, FORWARD_TIMEOUT};
 use crate::types::{AppRecord, Caller};
 
 pub(crate) const MAX_CONCURRENT_STREAMS: usize = 16; // streams one node serves at once
@@ -33,6 +33,7 @@ const DEADLINE_FLOOR: Duration = Duration::from_secs(60); // a stream's time bef
 const MIN_RATE: u64 = 64 << 10; // bytes a second a stream's deadline allows for
 const LOAD_SLACK: u64 = 64 << 20; // what an answer may load beyond the bytes it sends
 const RECORD_READS: usize = 16; // file records asked of the leader at once
+const EGRESS_RECHECK: Duration = Duration::from_millis(250); // how often a non-member's stream asks if egress is still on
 
 /// A part of the answer as the view named it: a file's id and its byte range, if any.
 pub(crate) type Part = (String, Option<(u64, u64)>);
@@ -171,6 +172,8 @@ struct Sending {
     hasher: Context,
     done: bool,
     last: Option<(String, Bytes)>,
+    /// A stream to a non-member: the app, and when the owner's switch was last read.
+    egress: Option<(AppRecord, Instant)>,
     _slot: StreamSlot,
 }
 
@@ -199,6 +202,15 @@ async fn next(mut s: Sending) -> Option<(Result<Bytes, io::Error>, Sending)> {
                 debug!(segment = %piece.segment, "{why}");
                 s.done = true;
                 return Some((Err(io::Error::other(why)), s));
+            }
+        }
+    }
+    if let Some((app, checked)) = s.egress.as_mut() {
+        if checked.elapsed() >= EGRESS_RECHECK {
+            *checked = Instant::now();
+            if !s.node.egress_open_now(app).await {
+                s.done = true;
+                return Some((Err(io::Error::other("bytes egress was turned off")), s));
             }
         }
     }
@@ -297,11 +309,8 @@ fn refs_of(parts: &[Part]) -> Result<Vec<String>, ApiError> {
     Ok(refs)
 }
 
-/// The streamed answer for `parts` of `app` to `caller`: refused before any byte if a ref is
-/// not held, a share of the node's streams is taken (`429 RATE_LIMITED`, `503 BUSY`), or the
-/// caller is outside the owner and the organization's members and the app has no declared,
-/// switched-on egress (`404`), which also logs the stream
-/// ([Bytes egress](https://calimero-network.github.io/core/protocol/blobs/#bytes-egress)).
+/// The streamed answer for `parts` of `app` to `caller`: refused before any byte unless a non-member
+/// has open, logged egress ([Bytes egress](https://calimero-network.github.io/core/protocol/blobs/#bytes-egress)).
 pub(crate) async fn serve(
     node: &Arc<Node>,
     app: &AppRecord,
@@ -309,6 +318,7 @@ pub(crate) async fn serve(
     parts: &[Part],
 ) -> Result<Response, ApiError> {
     let slot = slot(node, caller.account(), &app.app_id)?;
+    require_caught_up(node.org_fresh(&app.org).await)?;
     let egress = !node.sys(|s| may_handle_files(s, app, caller.account()));
     if egress && !node.declares_bytes_egress(&app.app_id, &app.bundle) {
         return Err(ApiError::not_found("no such stream"));
@@ -333,6 +343,7 @@ pub(crate) async fn serve(
         hasher: Context::new(&SHA256),
         done: false,
         last: None,
+        egress: egress.then(|| (app.clone(), Instant::now())),
         _slot: slot,
     };
     let (tx, rx) = mpsc::channel(1);
