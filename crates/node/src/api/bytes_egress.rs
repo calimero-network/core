@@ -222,6 +222,16 @@ impl Node {
         on_under.is_some() && on_under == current && self.declares_bytes_egress(app_id, bundle)
     }
 
+    /// [`Self::egress_open`] as this node's own replica holds the switch, with no leader read;
+    /// open when this node holds none, which the leader's answer then decides.
+    pub(crate) fn egress_open_here(&self, app: &AppRecord) -> bool {
+        let Some(g) = self.hosted(&app.app_id) else {
+            return true;
+        };
+        let state = g.read_local(|m, _| m.bytes_egress(false));
+        self.egress_open(&app.app_id, &app.bundle, state.on_under())
+    }
+
     /// [`Self::egress_open`] as the app's leader and a caught-up system state hold it; closed
     /// when either cannot be read.
     pub(crate) async fn egress_open_now(&self, app: &AppRecord) -> bool {
