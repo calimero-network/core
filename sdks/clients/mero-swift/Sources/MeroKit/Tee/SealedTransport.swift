@@ -22,6 +22,13 @@ import FoundationNetworking
 //               kind 0 = head (JSON), 1 = body bytes, 2 = end; no end frame = cut short
 //     inner     u32 BE head length ‖ head (JSON) ‖ body
 //
+// By default the handshake is hybrid (`Hybrid.swift`, `PostQuantum`): version
+// 4, prologue "calimero/sealed-http/v2+mlkem1024", message 1 carrying an
+// ML-KEM-1024 encapsulation key and message 2 its ciphertext after the
+// lifetime, the session keys mixed from the split, the ML-KEM secret and the
+// handshake hash. Envelopes keep version 2. A node of a release before it
+// answers `400 malformed`, and is then spoken to classic.
+//
 // A node speaks plain HTTP, and any TLS in front of it ends outside the
 // enclave, at whatever proxy or relay the operator runs; so everything
 // crossing that hop (the bearer token, JSON-RPC arguments, results) is
@@ -102,6 +109,9 @@ public enum TransportKeySource: Sendable {
 /// renewed a minute before the node would drop it. A session the node has
 /// forgotten (`unknown_session`) is reopened and the request sent again — the
 /// node refused it before running anything, so that is safe.
+///
+/// ``postQuantum`` chooses whether sessions also agree an ML-KEM-1024 key
+/// (``PostQuantum/prefer`` unless set).
 public actor SealedTransport {
     /// Where a session is opened, relative to the node's base URL (nodes from 1.0.0-rc.25 on).
     /// (== mero-js `HANDSHAKE_PATH`.)
@@ -120,14 +130,16 @@ public actor SealedTransport {
     static let frameEnd: UInt8 = 2
     /// The largest frame the node sends: a kind byte, at most 64 KiB of data, a tag.
     static let maxFrameLength = 1 + 64 * 1024 + 16
-    /// Far more than a handshake reply (69 bytes) ever is.
-    static let maxHandshakeReply = 1024
+    /// Far more than a handshake reply (69 bytes, 1637 hybrid) ever is.
+    static let maxHandshakeReply = 4096
     /// Open a new session this long before the node would drop the current one.
     static let renewBefore: TimeInterval = 60
     static let nullBodyStatuses: Set<Int> = [101, 204, 205, 304]
 
     /// The node's base URL.
     public nonisolated let baseURL: URL
+    /// Whether sessions also agree an ML-KEM-1024 key.
+    public nonisolated let postQuantum: PostQuantum
     nonisolated let origin: String
     nonisolated let basePath: String
     nonisolated let nodeURL: String
@@ -135,6 +147,8 @@ public actor SealedTransport {
     private let attest: (@Sendable () async throws -> Data)?
     private var transportKey: Task<Data, Error>
     private var sessionTask: Task<SealedSession, Error>?
+    /// The node holding the current transport key refused the hybrid handshake.
+    private var classicOnly = false
     private var sessionGeneration: Int?
     private var generations = 0
     /// Go plain for a route the TD answers `403 sealed_route_unguarded`.
@@ -145,12 +159,16 @@ public actor SealedTransport {
     /// Seal to `baseURL` with a transport key from `key`; envelopes travel
     /// over `session`. Attesting (`.attest`) starts now; a failure surfaces
     /// on the request that needed the key.
-    public init(baseURL: URL, key: TransportKeySource, session: URLSession = .shared) throws {
-        try self.init(baseURL: baseURL, key: key, session: session, unguardedFallback: false)
+    public init(
+        baseURL: URL, key: TransportKeySource, session: URLSession = .shared, postQuantum: PostQuantum = .prefer
+    ) throws {
+        try self.init(
+            baseURL: baseURL, key: key, session: session, unguardedFallback: false, postQuantum: postQuantum)
     }
 
     init(
         baseURL: URL, key: TransportKeySource, session: URLSession, unguardedFallback: Bool,
+        postQuantum: PostQuantum = .prefer,
         sleep: @escaping @Sendable (TimeInterval) async -> Void = { seconds in
             try? await Task.sleep(nanoseconds: UInt64(max(0, seconds) * 1_000_000_000))
         }
@@ -161,6 +179,7 @@ public actor SealedTransport {
         var basePath = split.path
         while basePath.hasSuffix("/") { basePath.removeLast() }
         self.baseURL = baseURL
+        self.postQuantum = postQuantum
         self.origin = split.origin
         self.basePath = basePath
         self.nodeURL = split.origin + basePath
@@ -285,12 +304,47 @@ public actor SealedTransport {
 
     private func openSession() async throws -> SealedSession {
         do {
-            return try await Self.handshake(carrier, nodeURL: nodeURL, key: try await checkedKey(), sleep: sleep)
+            return try await handshakeAsked(try await checkedKey())
         } catch is StaleTransportKeyError {
             guard let attest else { throw StaleTransportKeyError() }
+            // The node restarted: attest its new key. The restart may have
+            // brought a release with the hybrid handshake: ask again.
             transportKey = Task { try await attest() }
-            return try await Self.handshake(carrier, nodeURL: nodeURL, key: try await checkedKey(), sleep: sleep)
+            classicOnly = false
+            return try await handshakeAsked(try await checkedKey())
         }
+    }
+
+    /// A handshake hybrid as ``postQuantum`` asks, classic with a node that
+    /// refuses it under ``PostQuantum/prefer``.
+    private func handshakeAsked(_ key: Data) async throws -> SealedSession {
+        let hybrid: Bool
+        switch postQuantum {
+        case .off: hybrid = false
+        case .require: hybrid = true
+        case .prefer: hybrid = !classicOnly
+        }
+        // A system without ML-KEM-1024 (before iOS 26 / macOS 26) has no hybrid handshake to offer.
+        let kem = try hybrid ? KemInitiator.generate() : nil
+        if hybrid, kem == nil, postQuantum == .require {
+            throw TeeTrustError("Post-quantum sessions need ML-KEM-1024 (iOS 26 / macOS 26)")
+        }
+        guard let kem else {
+            return try await Self.handshake(carrier, nodeURL: nodeURL, key: key, kem: nil, sleep: sleep)
+        }
+        do {
+            return try await Self.handshake(carrier, nodeURL: nodeURL, key: key, kem: kem, sleep: sleep)
+        } catch let error as SealedTransportError where postQuantum == .prefer && Self.predatesHybrid(error) {
+            classicOnly = true
+            return try await Self.handshake(carrier, nodeURL: nodeURL, key: key, kem: nil, sleep: sleep)
+        }
+    }
+
+    /// Whether `error` is how a release before the hybrid handshake refuses
+    /// it: it reads at most a classic one's length and answers `malformed`,
+    /// or names the version it does not know.
+    static func predatesHybrid(_ error: SealedTransportError) -> Bool {
+        error.code == "malformed" || error.code == "unsupported_version"
     }
 
     private func checkedKey() async throws -> Data {
@@ -304,19 +358,32 @@ public actor SealedTransport {
     /// The node limits how fast sessions open. A refused handshake opened
     /// nothing, so trying once more after the pause it asks for is safe.
     static func handshake(
-        _ carrier: URLSession, nodeURL: String, key: Data, sleep: @Sendable (TimeInterval) async -> Void
+        _ carrier: URLSession, nodeURL: String, key: Data, kem: KemInitiator?,
+        sleep: @Sendable (TimeInterval) async -> Void
     ) async throws -> SealedSession {
         do {
-            return try await handshakeOnce(carrier, nodeURL: nodeURL, key: key)
+            return try await handshakeOnce(carrier, nodeURL: nodeURL, key: key, kem: kem)
         } catch let error as SealedTransportError where error.code == "busy" {
             await sleep(error.retryAfter ?? 1)
-            return try await handshakeOnce(carrier, nodeURL: nodeURL, key: key)
+            return try await handshakeOnce(carrier, nodeURL: nodeURL, key: key, kem: kem)
         }
     }
 
-    static func handshakeOnce(_ carrier: URLSession, nodeURL: String, key: Data) async throws -> SealedSession {
-        let noise = try NoiseInitiator(remoteStatic: key, prologue: prologue)
-        let request = try envelopeRequest(nodeURL + handshakePath, body: Data([version]) + key + noise.message1)
+    /// One handshake; `kem` (a fresh key pair per handshake) makes it hybrid.
+    static func handshakeOnce(
+        _ carrier: URLSession, nodeURL: String, key: Data, kem: KemInitiator?
+    ) async throws -> SealedSession {
+        let noise: NoiseInitiator
+        let opening: UInt8
+        if let kem {
+            noise = try NoiseInitiator(
+                remoteStatic: key, prologue: HybridHandshake.prologue, payload: kem.encapsulationKey)
+            opening = HybridHandshake.version
+        } else {
+            noise = try NoiseInitiator(remoteStatic: key, prologue: prologue)
+            opening = version
+        }
+        let request = try envelopeRequest(nodeURL + handshakePath, body: Data([opening]) + key + noise.message1)
         let (data, response) = try await carrier.data(for: request)
         let http = response as? HTTPURLResponse
         guard http?.value(forHTTPHeaderField: "Content-Type") == contentType else {
@@ -326,24 +393,44 @@ public actor SealedTransport {
         guard data.count <= maxHandshakeReply else {
             throw TeeTrustError("The handshake reply is malformed: it is too long")
         }
-        return try sessionFrom(noise, reply: data)
+        return try sessionFrom(noise, reply: data, kem: kem)
     }
 
-    /// Finish the handshake with the node's reply. (== mero-js `sessionFrom`, for the published vectors.)
-    static func sessionFrom(_ noise: NoiseInitiator, reply: Data, now: Date = Date()) throws -> SealedSession {
+    /// Finish the handshake with the node's reply; `kem` holds the ML-KEM key
+    /// pair of a hybrid one, whose ciphertext follows the lifetime.
+    /// (== mero-js `sessionFrom`, for the published vectors.)
+    static func sessionFrom(
+        _ noise: NoiseInitiator, reply: Data, now: Date = Date(), kem: KemInitiator? = nil
+    ) throws -> SealedSession {
         let reply = Data(reply)
-        guard reply.first == version else { throw TeeTrustError("The handshake reply is malformed") }
-        let finished: (payload: Data, split: (Data, Data))
+        guard reply.first == (kem == nil ? version : HybridHandshake.version) else {
+            throw TeeTrustError("The handshake reply is malformed")
+        }
+        let finished: (payload: Data, handshakeHash: Data, split: (Data, Data))
         do {
             finished = try noise.finish(Data(reply.dropFirst()))
         } catch {
             throw TeeTrustError("The handshake reply did not open: it did not come from the attested node")
         }
         let payload = finished.payload
-        guard payload.count == sessionIdLength + 4 else { throw TeeTrustError("The handshake reply is malformed") }
+        let ciphertextLength = kem == nil ? 0 : HybridHandshake.ciphertextLength
+        guard payload.count == sessionIdLength + 4 + ciphertextLength else {
+            throw TeeTrustError("The handshake reply is malformed")
+        }
         let lifetime = BigEndian.readU32(payload, at: sessionIdLength)
+        var keys = finished.split
+        if let kem {
+            let secret: Data
+            do {
+                secret = try kem.decapsulate(Data(payload.dropFirst(sessionIdLength + 4)))
+            } catch {
+                throw TeeTrustError("The handshake reply is malformed")
+            }
+            keys = HybridHandshake.mix(
+                handshakeHash: finished.handshakeHash, request: keys.0, response: keys.1, kemSecret: secret)
+        }
         return SealedSession(
-            requestKey: SymmetricKey(data: finished.split.0), responseKey: SymmetricKey(data: finished.split.1),
+            requestKey: SymmetricKey(data: keys.0), responseKey: SymmetricKey(data: keys.1),
             sessionId: Data(payload.prefix(sessionIdLength)),
             renewAt: now.addingTimeInterval(TimeInterval(lifetime) - renewBefore))
     }

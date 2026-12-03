@@ -26,11 +26,18 @@ public struct CalimeroClientOptions: Sendable {
     /// ``CalimeroClient/resumeConsent(_:requestId:)``; the app's user
     /// defaults by default (mero-js keeps it in `sessionStorage`).
     public var consentStore: any ConsentRequestStore
+    /// Whether sealed sessions also agree an ML-KEM-1024 key, so one recorded
+    /// now stays closed to a quantum computer later (``PostQuantum``):
+    /// ``PostQuantum/prefer`` (the default) falls back to classic with a node
+    /// of a release before it or a system without ML-KEM,
+    /// ``PostQuantum/require`` refuses both, ``PostQuantum/off`` never asks.
+    public var postQuantum: PostQuantum
 
     public init(
         baseUrl: String, nodes: [String] = [], policy: CloudPolicy, session: URLSession = .shared,
         retry: CloudRetryOptions = CloudRetryOptions(),
-        consentStore: any ConsentRequestStore = UserDefaultsConsentRequestStore()
+        consentStore: any ConsentRequestStore = UserDefaultsConsentRequestStore(),
+        postQuantum: PostQuantum = .prefer
     ) {
         self.baseUrl = baseUrl
         self.nodes = nodes
@@ -38,6 +45,7 @@ public struct CalimeroClientOptions: Sendable {
         self.session = session
         self.retry = retry
         self.consentStore = consentStore
+        self.postQuantum = postQuantum
     }
 }
 
@@ -58,11 +66,14 @@ public struct CalimeroConnectOptions: Sendable {
     public var retry: CloudRetryOptions
     /// Randomness for the weighted node order, in [0, 1).
     public var random: @Sendable () -> Double
+    /// As ``CalimeroClientOptions/postQuantum``.
+    public var postQuantum: PostQuantum
 
     public init(
         cluster: String, policy: CloudPolicy, directory: String = defaultDirectory, zone: String? = nil,
         session: URLSession = .shared, retry: CloudRetryOptions = CloudRetryOptions(),
-        random: @escaping @Sendable () -> Double = { Double.random(in: 0..<1) }
+        random: @escaping @Sendable () -> Double = { Double.random(in: 0..<1) },
+        postQuantum: PostQuantum = .prefer
     ) {
         self.cluster = cluster
         self.policy = policy
@@ -71,6 +82,7 @@ public struct CalimeroConnectOptions: Sendable {
         self.session = session
         self.retry = retry
         self.random = random
+        self.postQuantum = postQuantum
     }
 }
 
@@ -122,6 +134,7 @@ public actor CalimeroClient {
     private let policy: CloudPolicy
     private let urlSession: URLSession
     private let retry: CloudRetryOptions
+    private let postQuantum: PostQuantum
     private var credential: String?
     /// A public link's visitor (``useVisitor(link:seed:)``): a credential
     /// signed fresh for each request, in place of `credential`.
@@ -146,6 +159,7 @@ public actor CalimeroClient {
         policy = options.policy
         urlSession = options.session
         retry = options.retry
+        postQuantum = options.postQuantum
         consentStore = options.consentStore
         self.sleep = sleep
     }
@@ -165,7 +179,7 @@ public actor CalimeroClient {
         let client = CalimeroClient(
             CalimeroClientOptions(
                 baseUrl: ordered[0], nodes: Array(ordered.dropFirst()), policy: options.policy,
-                session: options.session, retry: options.retry))
+                session: options.session, retry: options.retry, postQuantum: options.postQuantum))
         await client.setSource(
             DirectorySource(
                 directory: options.directory, cluster: options.cluster, zone: options.zone, random: options.random,
@@ -206,7 +220,7 @@ public actor CalimeroClient {
         let session = urlSession
         let sealed = try SealedTransport(
             baseURL: base, key: .attest { try await fetchAttestedKey(url, policy: policy, session: session) },
-            session: session)
+            session: session, postQuantum: postQuantum)
         channels[url] = sealed
         return sealed
     }

@@ -111,7 +111,8 @@ sign-in ceremonies, the event streams and the escape hatches (`post`,
 
 - **Transport.** Only `/health` and `/attestation` are plaintext. Everything
   else goes through `calimero/sealed-http/v2` (Noise NK to the attested
-  transport key), byte for byte with core's `calimero-sealed`.
+  transport key, with an ML-KEM-1024 exchange mixed in on iOS 26 / macOS 26),
+  byte for byte with core's `calimero-sealed`.
 - **Trust.** `CloudPolicy.production` checks the release floor, the release's
   Sigstore signature, the quote's DCAP chain against Intel's collateral
   (from the cloud's PCCS mirror, or Intel's PCS) and the image's measurements. Mock quotes pass

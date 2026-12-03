@@ -25,6 +25,22 @@ Both paths are served by nodes from core 1.0.0-rc.25 on. An older node
 answers the handshake with a refusal (`404`, say), which is reported as a
 `SealedTransportError`; no other path is tried.
 
+**Post-quantum.** On iOS 26 / macOS 26 and later, built with Xcode 26,
+sessions are hybrid by default: the handshake is version `0x04` under
+prologue `calimero/sealed-http/v2+mlkem1024`, message 1 carries a CryptoKit
+`MLKEM1024` encapsulation key, message 2 its ciphertext after the lifetime,
+and the session keys are mixed from Noise's split, the ML-KEM secret and the
+handshake hash, so a handshake recorded today stays closed to a quantum
+computer later ([the hybrid handshake](/protocol/networking/#the-sealed-channel)).
+`CalimeroClientOptions.postQuantum` (and `CalimeroConnectOptions`,
+`SealedTransport(baseURL:key:session:postQuantum:)`) chooses: `.prefer` (the
+default) opens a classic session with a node of a release before it, which
+answers `400 malformed`, and asks again once that node's transport key
+changes, and stays classic on an earlier system; `.require` refuses both;
+`.off` stays classic. An attacker on the path can force the fallback, so
+`.prefer` guards against recording, not against one who can already break
+X25519.
+
 A session is renewed a minute before it lapses, reopened when the node forgot
 it (`unknown_session`), and the node is attested again when it restarted
 (`stale_transport_key`). `SealedTransport.urlSession()` seals any

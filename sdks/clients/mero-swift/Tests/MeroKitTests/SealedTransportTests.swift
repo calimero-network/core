@@ -26,6 +26,12 @@ final class SealedTransportTests: XCTestCase {
         + "20a7633655179808da19e2fcbc81bc219262fc4f5406582834f549000000111426897864d7a92eec9261fe29"
         + "93415592"
     private static let transportBindingVector = "30274595433e8afc5d4035e30a2b599d93caf0d470867527f13dc6af92fa12a8"
+    // Core's vector for the hybrid key mix (`crates/sealed/src/hybrid.rs`,
+    // `the_mix_is_the_pinned_vector`), repeated verbatim.
+    private static let mixRequestVector = "7c14d29f9bf84a046547af8cc548ce8c4046d9a059aed765c83dd3e7c0540db7"
+    private static let mixResponseVector = "fb177fa278c970ae8acc06fad3322b5a5e5cdb0624d37e23863dcd264f326cc2"
+    /// Whether this system's CryptoKit has ML-KEM-1024 (iOS 26 / macOS 26), so sessions can be hybrid.
+    private static let kemAvailable = (try? KemInitiator.generate()) != nil
 
     private let base = URL(string: SealedStandInNode.baseURL)!
     private var transportKey: Data { try! Hex.decode(Self.transportVector, label: "t", bytes: 32) }
@@ -123,6 +129,14 @@ final class SealedTransportTests: XCTestCase {
         XCTAssertLessThanOrEqual(pulled.count, 4)
     }
 
+    func testMixesTheHybridSessionKeysExactlyAsTheNodeDoes() {
+        let (request, response) = HybridHandshake.mix(
+            handshakeHash: Data(0..<32), request: Data(repeating: 0x11, count: 32),
+            response: Data(repeating: 0x22, count: 32), kemSecret: Data(repeating: 0x33, count: 32))
+        XCTAssertEqual(Hex.encode(request), Self.mixRequestVector)
+        XCTAssertEqual(Hex.encode(response), Self.mixResponseVector)
+    }
+
     func testComputesTheTransportBindingTheNodePutsInItsQuote() {
         let binding = transportKeyBinding(Data(repeating: 0x11, count: 32), Data(repeating: 0x22, count: 32))
         XCTAssertEqual(Hex.encode(binding), Self.transportBindingVector)
@@ -131,10 +145,12 @@ final class SealedTransportTests: XCTestCase {
     // MARK: - A sealed transport to a stand-in node
 
     private func transport(
-        _ node: SealedStandInNode, attest: (@Sendable () async throws -> Data)? = nil
+        _ node: SealedStandInNode, attest: (@Sendable () async throws -> Data)? = nil,
+        postQuantum: PostQuantum = .prefer
     ) throws -> SealedTransport {
         let key: TransportKeySource = attest.map { .attest($0) } ?? .key(node.transportKey)
-        return try SealedTransport(baseURL: base, key: key, session: MockURLProtocol.makeSession())
+        return try SealedTransport(
+            baseURL: base, key: key, session: MockURLProtocol.makeSession(), postQuantum: postQuantum)
     }
 
     private func request(_ path: String, method: String = "GET", body: String? = nil) -> URLRequest {
@@ -293,7 +309,10 @@ final class SealedTransportTests: XCTestCase {
                 baseURL: base, key: .key(transportKey), session: MockURLProtocol.makeSession())
             let answered = try? await sealed.data(for: request("/admin-api/health"))
             XCTAssertNil(answered, "expected a refusal for \(status)")
-            XCTAssertEqual(paths.get, ["/node" + SealedTransport.handshakePath], "\(status)")
+            // `malformed` is what a node before the hybrid handshake answers it: classic is asked next.
+            let handshakes = code == "malformed" && Self.kemAvailable ? 2 : 1
+            XCTAssertEqual(
+                paths.get, Array(repeating: "/node" + SealedTransport.handshakePath, count: handshakes), "\(status)")
         }
     }
 
@@ -323,6 +342,85 @@ final class SealedTransportTests: XCTestCase {
         var iterator = response.body.makeAsyncIterator()
         let first = try await iterator.next()
         XCTAssertEqual(first.map { String(decoding: $0, as: UTF8.self) }, "data: one\n\n")
+    }
+
+    // MARK: - Post-quantum sessions
+
+    func testOpensAHybridSessionByDefaultAndRequestsRoundTripInIt() async throws {
+        try XCTSkipUnless(Self.kemAvailable, "CryptoKit has no ML-KEM-1024 here (iOS 26 / macOS 26)")
+        let node = SealedStandInNode { request in .ok("\"\(request.path) \(request.body)\"") }
+        node.install()
+        let sealed = try transport(node)
+        for n in 1...2 {
+            let (body, _) = try await sealed.data(for: request("/echo/\(n)", method: "POST", body: "call \(n)"))
+            XCTAssertEqual(String(decoding: body, as: UTF8.self), "\"/echo/\(n) call \(n)\"")
+        }
+        XCTAssertEqual([node.handshakes, node.hybridHandshakes], [1, 1])
+        // version 4 ‖ transport key ‖ ephemeral ‖ (ML-KEM-1024 key, tag)
+        XCTAssertEqual(node.handshakesSent.map(\.count), [1 + 32 + 32 + 1568 + 16])
+        XCTAssertEqual(node.handshakesSent.map(\.first), [4])
+    }
+
+    func testOpensAClassicSessionWithANodeThatAnswersTheHybridHandshakeMalformedAndKeepsToClassic() async throws {
+        try XCTSkipUnless(Self.kemAvailable, "CryptoKit has no ML-KEM-1024 here (iOS 26 / macOS 26)")
+        let node = SealedStandInNode { _ in .ok(#""classic""#) }
+        node.classicOnly = true
+        node.install()
+        let sealed = try transport(node)
+        _ = try await sealed.data(for: request("/admin-api/health"))
+        node.forgetSessions()
+        let (body, _) = try await sealed.data(for: request("/admin-api/health"))
+        XCTAssertEqual(String(decoding: body, as: UTF8.self), #""classic""#)
+        XCTAssertEqual([node.handshakes, node.hybridHandshakes], [2, 0])
+        XCTAssertEqual(node.handshakesSent.map(\.first), [4, 2, 2])
+    }
+
+    func testAsksForTheHybridHandshakeAgainOnceTheNodeRestartedWithAnotherKey() async throws {
+        try XCTSkipUnless(Self.kemAvailable, "CryptoKit has no ML-KEM-1024 here (iOS 26 / macOS 26)")
+        let node = SealedStandInNode { _ in .ok() }
+        node.classicOnly = true
+        node.install()
+        let sealed = try transport(node) { node.transportKey }
+        _ = try await sealed.data(for: request("/admin-api/health"))
+        node.restart()
+        node.classicOnly = false
+        _ = try await sealed.data(for: request("/admin-api/health"))
+        XCTAssertEqual([node.handshakes, node.hybridHandshakes], [2, 1])
+    }
+
+    func testOpensNoSessionWithANodeWithoutTheHybridHandshakeWhenItIsRequired() async throws {
+        let node = SealedStandInNode { _ in .ok() }
+        node.classicOnly = true
+        node.install()
+        let sealed = try transport(node, postQuantum: .require)
+        do {
+            _ = try await sealed.data(for: request("/admin-api/health"))
+            XCTFail("expected a refusal")
+        } catch let error as SealedTransportError {
+            XCTAssertTrue(Self.kemAvailable)
+            XCTAssertEqual(error.code, "malformed")
+        } catch {
+            // Without ML-KEM a required hybrid session cannot even be asked for.
+            XCTAssertFalse(Self.kemAvailable, "\(error)")
+        }
+        XCTAssertEqual(node.handshakesSent.map(\.first), Self.kemAvailable ? [4] : [])
+        XCTAssertEqual(node.handshakes, 0)
+    }
+
+    func testNeverAsksForTheHybridHandshakeWhenPostQuantumIsOff() async throws {
+        let node = SealedStandInNode { _ in .ok() }
+        node.install()
+        _ = try await transport(node, postQuantum: .off).data(for: request("/admin-api/health"))
+        XCTAssertEqual([node.handshakes, node.hybridHandshakes], [1, 0])
+        XCTAssertEqual(node.handshakesSent.map(\.count), [1 + 32 + 32 + 16])
+    }
+
+    func testPrefersAClassicSessionWhereThereIsNoMLKEM() async throws {
+        try XCTSkipIf(Self.kemAvailable, "CryptoKit has ML-KEM-1024 here")
+        let node = SealedStandInNode { _ in .ok() }
+        node.install()
+        _ = try await transport(node).data(for: request("/admin-api/health"))
+        XCTAssertEqual(node.handshakesSent.map(\.first), [2])
     }
 
     func testNeverSendsARequestOutsideTheNodeInTheClear() async throws {
@@ -471,6 +569,9 @@ final class SealedStandInNode: @unchecked Sendable {
     private var secret = Curve25519.KeyAgreement.PrivateKey()
     private var sessions: [Data: SealedStandInKeys] = [:]
     private var _handshakes = 0
+    private var _hybridHandshakes = 0
+    private var _handshakesSent: [Data] = []
+    private var _classicOnly = false
     private var _attests = 0
     private var _plain = 0
     private var _requests: [SealedStandInRequest] = []
@@ -482,6 +583,16 @@ final class SealedStandInNode: @unchecked Sendable {
 
     var transportKey: Data { locked { secret.publicKey.rawRepresentation } }
     var handshakes: Int { locked { _handshakes } }
+    /// How many of ``handshakes`` were hybrid (ML-KEM-1024 mixed in).
+    var hybridHandshakes: Int { locked { _hybridHandshakes } }
+    /// Every handshake body the client sent, answered or not.
+    var handshakesSent: [Data] { locked { _handshakesSent } }
+    /// Answer as a node of a release before the hybrid handshake: a handshake
+    /// longer than ``FakeCloudNode/oldNodeHandshakeRead`` is `400 malformed`.
+    var classicOnly: Bool {
+        get { locked { _classicOnly } }
+        set { locked { _classicOnly = newValue } }
+    }
     var attests: Int { locked { _attests } }
     /// Requests that reached the node outside the envelope.
     var plain: Int { locked { _plain } }
@@ -512,7 +623,10 @@ final class SealedStandInNode: @unchecked Sendable {
         locked { _wire.append(body) }
         let path = request.url?.path ?? ""
         do {
-            if path == "/node/sealed/handshake" { return try handshake(body) }
+            if path == "/node/sealed/handshake" {
+                locked { _handshakesSent.append(body) }
+                return try handshake(body)
+            }
             if path == "/node/sealed" { return try exchange(body) }
         } catch {
             return Self.refusal(400, "malformed")
@@ -545,30 +659,52 @@ final class SealedStandInNode: @unchecked Sendable {
 
     private func handshake(_ body: Data) throws -> MockURLProtocol.Stub {
         let bytes = [UInt8](body)
-        let secret = locked { self.secret }
-        guard bytes.count > 33, Data(bytes[1..<33]) == secret.publicKey.rawRepresentation else {
+        let (secret, classicOnly) = locked { (self.secret, _classicOnly) }
+        if classicOnly, bytes.count > FakeCloudNode.oldNodeHandshakeRead { return Self.refusal(400, "malformed") }
+        let hybrid = bytes.first == HybridHandshake.version && !classicOnly
+        guard bytes.first == SealedTransport.version || hybrid else {
+            return Self.refusal(400, "unsupported_version")
+        }
+        let length = 1 + 32 + 48 + (hybrid ? HybridHandshake.encapsulationKeyLength : 0)
+        guard bytes.count == length else { return Self.refusal(400, "malformed") }
+        guard Data(bytes[1..<33]) == secret.publicKey.rawRepresentation else {
             return Self.refusal(409, "stale_transport_key")
         }
         let message1 = Data(bytes[33...])
         var state = NoiseSymmetricState()
-        state.mixHash(SealedTransport.prologue)
+        state.mixHash(hybrid ? HybridHandshake.prologue : SealedTransport.prologue)
         state.mixHash(secret.publicKey.rawRepresentation)
         let remote = Data(message1.prefix(32))
         state.mixHash(remote)
         state.mixKey(try NoiseDH.dh(secret, remote))
-        _ = try state.decryptAndHash(Data(message1.dropFirst(32)))
+        let encapsulationKey = try state.decryptAndHash(Data(message1.dropFirst(32)))
         let ephemeral = Curve25519.KeyAgreement.PrivateKey()
         state.mixHash(ephemeral.publicKey.rawRepresentation)
         state.mixKey(try NoiseDH.dh(ephemeral, remote))
         let sessionId = randomBytes(16)
-        let sealed = try state.encryptAndHash(sessionId + Data([0, 0, 0x0e, 0x10]))
-        let (requestKey, responseKey) = state.split()
+        var payload = sessionId + Data([0, 0, 0x0e, 0x10])
+        var kemSecret: Data?
+        if hybrid {
+            guard let encapsulated = try FakeCloudNode.encapsulate(encapsulationKey) else {
+                return Self.refusal(400, "unsupported_version")
+            }
+            payload += encapsulated.ciphertext
+            kemSecret = encapsulated.secret
+        }
+        let sealed = try state.encryptAndHash(payload)
+        var (requestKey, responseKey) = state.split()
+        if let kemSecret {
+            (requestKey, responseKey) = HybridHandshake.mix(
+                handshakeHash: state.h, request: requestKey, response: responseKey, kemSecret: kemSecret)
+        }
         locked {
             _handshakes += 1
+            if hybrid { _hybridHandshakes += 1 }
             sessions[sessionId] = SealedStandInKeys(
                 request: SymmetricKey(data: requestKey), response: SymmetricKey(data: responseKey))
         }
-        let reply = Data([2]) + ephemeral.publicKey.rawRepresentation + sealed
+        let reply = Data([hybrid ? HybridHandshake.version : SealedTransport.version])
+            + ephemeral.publicKey.rawRepresentation + sealed
         return .init(status: 200, headers: ["Content-Type": SealedTransport.contentType], body: reply)
     }
 
