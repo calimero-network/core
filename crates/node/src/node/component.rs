@@ -58,7 +58,9 @@ use super::{status_of, CallRequest, Node, ViewAnswer, ViewRequest};
 use crate::api::pipelines::{self, AppMethod};
 use crate::app::{AppMachine, Status};
 use crate::component::action::Admit;
-use crate::component::blobs::{grant_key, Blobs, RunBlobs, COLLECT_BATCH, MAX_COMPONENT_BLOBS};
+use crate::component::blobs::{
+    grant_key, Blobs, RunBlobs, COLLECT_BATCH, MAX_COMPONENT_BLOBS, MAX_UNREFERENCED_PER_SOURCE,
+};
 use crate::component::xcall::{
     backoff_ms, share_budget, Outgoing, XcallFrom, DELIVER_BATCH, XCALL_WINDOW_MS,
 };
@@ -2055,7 +2057,8 @@ impl Node {
                         })
                         .cloned()
                         .collect();
-                    if over_blob_limit(state.1.len(), received.len()) {
+                    let (max_blobs, _backlog) = self.received_limits();
+                    if over_blob_limit(max_blobs, state.1.len(), received.len()) {
                         refused = Some(ApiError::new(
                             429,
                             "QUOTA_EXCEEDED",
@@ -2750,6 +2753,15 @@ impl Node {
             tokio::time::sleep(Duration::from_millis(150)).await;
         }
         Err(ApiError::unavailable("the app has no leader"))
+    }
+
+    /// The most blobs an app holds and the most refs one app may leave unreferenced in another.
+    fn received_limits(&self) -> (usize, usize) {
+        #[cfg(feature = "testing")]
+        if let Some(limits) = crate::testing::received_limits_override(&self.config.data_dir) {
+            return limits;
+        }
+        (MAX_COMPONENT_BLOBS, MAX_UNREFERENCED_PER_SOURCE)
     }
 
     /// Why the leader refuses the refs a delivery carries: not an xcall delivery, a method that
@@ -4537,9 +4549,9 @@ impl calimero_app_host::HttpHost for NodeHttp {
     }
 }
 
-/// Whether an app holding `held` blobs and files may not take `new` more.
-fn over_blob_limit(held: usize, new: usize) -> bool {
-    held.saturating_add(new) > MAX_COMPONENT_BLOBS
+/// Whether an app holding `held` blobs and files may not take `new` more past `max`.
+fn over_blob_limit(max: usize, held: usize, new: usize) -> bool {
+    held.saturating_add(new) > max
 }
 
 /// Why `source` may not send byte refs to `target` with an xcall, judged on the system state as
@@ -4671,9 +4683,17 @@ mod tests {
 
     #[test]
     fn an_app_takes_refs_only_up_to_its_blob_limit() {
-        assert!(!over_blob_limit(MAX_COMPONENT_BLOBS - 1, 1));
-        assert!(over_blob_limit(MAX_COMPONENT_BLOBS, 1));
-        assert!(!over_blob_limit(MAX_COMPONENT_BLOBS, 0));
+        assert!(!over_blob_limit(
+            MAX_COMPONENT_BLOBS,
+            MAX_COMPONENT_BLOBS - 1,
+            1
+        ));
+        assert!(over_blob_limit(MAX_COMPONENT_BLOBS, MAX_COMPONENT_BLOBS, 1));
+        assert!(!over_blob_limit(
+            MAX_COMPONENT_BLOBS,
+            MAX_COMPONENT_BLOBS,
+            0
+        ));
     }
 
     #[test]

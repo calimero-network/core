@@ -242,6 +242,21 @@ impl Files {
         Ok(refs.len() as u64)
     }
 
+    /// Reads the refs another app sent and keeps none: they stay unreferenced.
+    #[app::allow(app = "*")]
+    #[app::accepts_body]
+    pub fn drop_bytes(&mut self) -> app::Result<u64> {
+        self.puts.add(1)?;
+        Ok(calimero_sdk::files::received().len() as u64)
+    }
+
+    /// Keeps a file the app holds, so state refers to it.
+    pub fn keep_file(&mut self, id: BlobRef) -> app::Result<()> {
+        self.puts.add(1)?;
+        self.kept.insert(&id.to_string(), &id)?;
+        Ok(())
+    }
+
     /// Reads the refs another app sent, then fails: the receiver must hold nothing.
     #[app::allow(app = "*")]
     #[app::accepts_body]

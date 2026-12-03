@@ -32,6 +32,8 @@ pub const BLOB_IDLE_MS: u64 = 60 * 60 * 1_000;
 pub const BLOB_EXPIRY_STEP: usize = 256;
 /// Blobs one component app holds at most; an upload past it is refused.
 pub const MAX_COMPONENT_BLOBS: usize = 100_000;
+/// Refs one app may leave unreferenced in another before its next delivery is refused.
+pub const MAX_UNREFERENCED_PER_SOURCE: usize = 256;
 /// Bytes of the plain blobs one component app holds at most; an upload past it is refused
 /// `429 QUOTA_EXCEEDED`. Uploads are also charged to the payer's file quota.
 pub const MAX_APP_BLOB_BYTES: u64 = 10 * 1024 * 1024 * 1024;
