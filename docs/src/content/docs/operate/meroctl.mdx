@@ -329,7 +329,8 @@ An instance's files.
 | Command | Route | Meaning |
 | --- | --- | --- |
 | `file upload FILE -i INSTANCE` | `POST /apps/{app}/files`, or a session under `/apps/{app}/files/uploads` | Upload a file (its owner or an org member): one request up to 16 MiB, else parts that resume after a dropped connection; prints its `id`, `size`, `sha256` and `index`. |
-| `file download APP ID (-o\|--out) PATH` | `POST /apps/{app}/files/{id}/export`, `GET /apps/{app}/files/{id}/segments/{k}` | Download a file: the segments come over the attested sealed channel, and each is checked against its hash, the list against the id, and the size and SHA-256 at the end before anything is written. |
+| `app export APP (-o\|--out) DIR` | `POST /apps/{app}/export` | Take the app's state and every file it holds out as its owner or an organization member, whatever the app's code does and whether or not egress is on: `state.rows`, `refs/<id>` for each file, and `manifest.json` last, once every file matched its SHA-256 and segment hashes. |
+| `app export APP --ref ID (-o\|--out) FILE` | `POST /apps/{app}/export/{ref}` | Take one file the app holds out, checked against its segment hashes and the id before `FILE` appears. |
 
 ## org
 

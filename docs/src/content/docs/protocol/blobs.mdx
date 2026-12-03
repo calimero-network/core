@@ -359,6 +359,32 @@ Publishing an output the app already holds as a plain blob stores and charges no
 A run publishes at most 16 outputs, each at most 47 MiB (the plain blob it becomes; a larger output answers `file too large`) and 64 MiB together.
 Past that `publish` answers the soft error `run published too much` and records nothing.
 
+## Exports
+
+The organization's data can always leave with it, whatever the app's code does.
+The app's owner and its organization's members take the whole app out with `POST /apps/{app}/export`, or one file with `POST /apps/{app}/export/{ref}`.
+Neither runs app code, and neither depends on the egress declaration or the switch, because the exporter is a member.
+A non-member gets `404`, a caller with no account `401`, and an API key scoped to methods only `403`.
+A member removed on another node is refused too: a node that cannot show the organization is caught up answers `503`, as a stream does.
+
+- **One stream.** The answer is a view's stream: the record, the bytes, then the SHA-256 trailer ([Byte streams of views](#byte-streams-of-views)).
+  The record also carries `manifest`: `{ app, index, atMs, state, refs }`.
+  `state` is the app's state as a file of rows (id, size, SHA-256, segments), and each of `refs` a file the app holds (id, size, SHA-256, `contentType`, segments).
+  The bytes are the state, then each ref in the manifest's order, so a client writes them to files as they arrive and checks each against the manifest.
+- **One index.** The state and the list of refs come from one snapshot of the app's group, brought up to what the answering node applied, and the manifest names its log index.
+  A file collected after that index cannot be fetched from any replica, and the stream then ends with an error, so an export never silently omits what its manifest lists.
+  The answering node must host the app, else `503`.
+- **What is in it.** Every row of the app's state except its secrets and its run scopes, and every file the app's records list whose bytes may leave.
+  A run's log, a file a pipeline run holds and a run-scoped file are left out with their records, as a backup leaves the run-scoped ones out.
+  The egress log is a row of the state, so it is in the export, as in a backup.
+  Plain blobs are state rows only: their bytes are not exported.
+- **Limits.** An export takes one of the 30 a minute of the account, and a stream slot of the node and of the account like any stream.
+  One whole-app export of an app runs at a time on a node (`503 BUSY`).
+  It streams: the state is cut into segments on disk under the node's data directory while it is read, and nothing is buffered whole.
+  The stream's deadline is a stream's: 60 seconds plus the size at 64 KiB a second.
+- **Logged.** Each export is a row of the app's egress log before any byte leaves, read by the owner and admins: `by` is `export:account:<id>`, `bytes` what the stream sends, and `refs` the file's id, or for a whole export the state's SHA-256 followed by the first files.
+  The row counts in the log's totals.
+
 ## Export grants
 
 Only the app's owner and its organization's members export a file on their own (`POST /apps/{app}/files/{id}/export`), because the organization holds the data.
@@ -527,6 +553,17 @@ The final outputs are restored, and a final output the owner deleted stays on th
 
 An input uploaded before its run starts is the app's own until the run's start moves it, so a recovery pass in between copies its segments, and a restore from that pass brings it back.
 At the start the leader names each input nothing refers to yet, and apply moves it only if that still holds (`BlobTable::rescope`): a file the app also refers to, or a final output another run holds, stays the app's.
+
+#### Exporting the app
+
+Code: `api/app_export.rs`, with `api/view_stream.rs` sending.
+
+- `exporter` is `gate` for `__blob`, a caught-up organization read (`require_caught_up`), then `may_handle_files`; a non-member is `404`.
+- `export_app` takes a token (`spend_export`), the app's place among `AppExports` (dropped when the stream ends), a stream slot, then `Node::fresh_snapshot` of the hosted group and reads it once off the async workers (`collect`): each row goes through `recovery_disk::write_row` into a `SegmentWriter` whose segments are written to a temporary directory under `exports/`, and each `BlobRecord` that `classify` keeps as a file goes into the manifest.
+- `view_stream::serve_export` sends the record with the manifest, the state's pieces from the temporary directory, and the files' from the store or a replica (`segment_from`); the directory is removed when the stream ends.
+- `export_ref` reads the file's record on the leader (`record_of`) and streams it as `view_stream::serve` does for a member.
+- Both log through `Node::log_export`, which proposes `__egressed` with the caller named `export:account:<id>`.
+- `calimero_client::Client::export_app` and `export_ref` check the manifest against the pieces (each id is the hash of its segment list), each segment against its hash, each file against its SHA-256 and the stream against its trailer; `export_app` writes `manifest.json` last.
 
 #### Exporting a file
 
