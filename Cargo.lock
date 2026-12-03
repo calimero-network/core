@@ -999,6 +999,7 @@ dependencies = [
  "calimero-cbor",
  "calimero-pipeline",
  "serde",
+ "serde_json",
 ]
 
 [[package]]

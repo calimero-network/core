@@ -1,10 +1,14 @@
 //! Pipelines run inside an app: the step machine drives the node's run groups and reconciles
 //! with their ended runs. It never sees a run's files or results.
 
+// Opening a run has no caller outside tests until start lands.
+#![cfg_attr(not(test), allow(dead_code))]
+
 pub mod host;
 mod machine;
 mod reconcile;
 pub mod rows;
+mod wave;
 
 #[cfg(test)]
 mod mock;
@@ -13,23 +17,33 @@ mod testkit;
 
 pub use machine::FINISHED_PIPELINE_RUNS_KEPT;
 pub use reconcile::MAX_RECONCILE_PER_CALL;
+pub use wave::{CALLBACK_START_BYTES, DECISION_START_BYTES, MAX_ARGS_BYTES, MAX_RUN_INPUTS};
 
 /// A refusal or failure, with a stable code a client matches on.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct PipelineError {
-    pub code: &'static str,
+    pub code: String,
     pub message: String,
+}
+
+impl PipelineError {
+    pub(crate) fn new(code: &str, message: impl Into<String>) -> Self {
+        Self {
+            code: code.to_owned(),
+            message: message.into(),
+        }
+    }
 }
 
 impl From<rows::RowError> for PipelineError {
     fn from(e: rows::RowError) -> Self {
         match e {
             rows::RowError::Unsupported(v) => Self {
-                code: "UNSUPPORTED_FORMAT",
+                code: "UNSUPPORTED_FORMAT".into(),
                 message: format!("state written in format {v}, newer than this library reads"),
             },
             rows::RowError::Corrupt => Self {
-                code: "ROW_UNREADABLE",
+                code: "ROW_UNREADABLE".into(),
                 message: "a state row failed to decode".into(),
             },
         }

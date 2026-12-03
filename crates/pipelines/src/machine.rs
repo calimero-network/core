@@ -1,15 +1,39 @@
 //! The step machine: a run's steps settle, fail-fast stops the rest, and a run whose steps all
 //! settled ends its group. The rules are the node engine's, unchanged.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
-use crate::host::{Host, Units};
-use crate::rows::{Head, Meta, RowError, RunState, StepRow, StepStatus};
-use crate::Pipelines;
+use calimero_pipeline::{Limits, Pipeline};
+use serde_json::Value;
+
+use crate::host::{Host, Policy, Units};
+use crate::rows::{Def, Head, Meta, RowError, RunState, Span, StepRow, StepStatus};
+use crate::wave::{shape, Decision, Plan, SELF_MODULE};
+use crate::{PipelineError, Pipelines};
 
 pub const FINISHED_PIPELINE_RUNS_KEPT: usize = 64; // ended run records kept, oldest dropped
+pub const RESULT_METHOD: &str = "pipelinesOnResult"; // the app method every group's finals call
 pub(crate) const TOO_MANY_FAILURES: &str = "TOO_MANY_FAILURES";
+const PIPELINE_UNAVAILABLE: &str = "PIPELINE_UNAVAILABLE"; // a step whose run's definition is gone
 const CANCELLED: &str = "cancelled";
+
+/// A run as start and retry open it, its definition already checked and its inputs bound.
+#[derive(Clone, Debug)]
+pub(crate) struct NewRun {
+    pub pipeline: Pipeline,
+    pub hash: String,
+    /// The canonical JSON the hash is of.
+    pub json: String,
+    /// Each input's refs, declared to the group in name order.
+    pub inputs: BTreeMap<String, Vec<String>>,
+    pub params: BTreeMap<String, Value>,
+    pub caller: String,
+    pub max_usage: Option<Units>,
+    pub limits: BTreeMap<String, Limits>,
+    pub retry_of: Option<String>,
+    pub key: Option<String>,
+    pub secret_params: BTreeSet<String>,
+}
 
 /// A run as one decision holds it: its head and every step row, written back only if changed.
 #[derive(Clone, Debug)]
@@ -120,12 +144,22 @@ impl Pipelines {
         }
     }
 
-    /// Moves a run as far as its records allow: stops it when cancelled or failing fast, settles
-    /// running steps, and ends it once every step settled.
-    pub(crate) fn advance(&self, host: &mut impl Host, meta: &mut Meta, run: &mut Run) {
-        if run.head.state != RunState::Running {
-            return;
-        }
+    /// The definition and params a run's next decisions need; `None` when its definition is gone.
+    fn plan(&self, host: &impl Host, run: &Run) -> Result<Option<Plan>, RowError> {
+        let Some(def) = self.def(host, &run.head.hash)? else {
+            return Ok(None);
+        };
+        let pipeline = serde_json::from_str(&def.json).map_err(|_| RowError::Corrupt)?;
+        let params = self
+            .params(host, &run.head.id)?
+            .into_iter()
+            .map(|(k, v)| Ok((k, serde_json::from_str(&v).map_err(|_| RowError::Corrupt)?)))
+            .collect::<Result<_, RowError>>()?;
+        Ok(Some(Plan { pipeline, params }))
+    }
+
+    /// Fail-fast and cancel: once the run is stopping, pending steps end cancelled.
+    fn stop_if_failing(&self, host: &mut impl Host, run: &mut Run) {
         let failed = run.steps.values().any(|s| s.status == StepStatus::Failed);
         if run.head.fail_fast && failed && !run.head.stopping && !run.head.cancel_requested {
             run.head.stopping = true;
@@ -139,10 +173,181 @@ impl Pipelines {
                 }
             }
         }
-        self.settle_running_steps(host, run);
+    }
+
+    /// A pending step whose needs all settled: upstream failed, skipped, failed with a code, or
+    /// running with its fan-out.
+    fn start_step(&self, host: &mut impl Host, run: &mut Run, plan: &Plan, name: &str) {
+        let Some(step) = plan.pipeline.steps.get(name) else {
+            self.fail_running(host, run, name, "BAD_REF");
+            return;
+        };
+        let needs: Vec<StepStatus> = step
+            .needs
+            .iter()
+            .filter_map(|n| run.steps.get(n).map(|r| r.status))
+            .collect();
+        let broken = needs.iter().any(|s| {
+            matches!(
+                s,
+                StepStatus::Failed | StepStatus::UpstreamFailed | StepStatus::Cancelled
+            )
+        });
+        let ready = needs.len() == step.needs.len() && needs.iter().all(|s| s.is_ok());
+        let shaped = if broken {
+            Err(StepStatus::UpstreamFailed)
+        } else if !ready {
+            return;
+        } else {
+            match shape(host, plan, run, name) {
+                Err(code) => {
+                    self.fail_running(host, run, name, code);
+                    return;
+                }
+                Ok(None) => Err(StepStatus::Skipped),
+                Ok(Some(shape)) => Ok(shape),
+            }
+        };
+        let Some(row) = run.steps.get_mut(name) else {
+            return;
+        };
+        match shaped {
+            Err(status) => row.status = status,
+            Ok((fan, unit)) => {
+                row.status = StepStatus::Running;
+                row.fan = fan;
+                row.unit = unit;
+            }
+        }
+    }
+
+    /// Moves a run as far as its records allow, iterated until no step changes: stops it when
+    /// cancelled or failing fast, starts ready steps and next waves, settles running steps, and
+    /// ends it once every step settled.
+    pub(crate) fn advance(
+        &self,
+        host: &mut impl Host,
+        meta: &mut Meta,
+        run: &mut Run,
+        d: &mut Decision,
+    ) -> Result<(), RowError> {
+        if run.head.state != RunState::Running {
+            return Ok(());
+        }
+        let needs_plan = run.steps.values().any(|s| {
+            s.status == StepStatus::Pending
+                || (s.status == StepStatus::Running && s.started < s.fan.total)
+        });
+        let plan = if needs_plan {
+            self.plan(host, run)?
+        } else {
+            None
+        };
+        let mut waved = BTreeSet::new();
+        loop {
+            let before = statuses(run);
+            self.stop_if_failing(host, run);
+            for name in run.head.steps.clone() {
+                let row = run.steps.get(&name).cloned().unwrap_or_default();
+                let Some(plan) = &plan else {
+                    let left = row.status == StepStatus::Running && row.started < row.fan.total;
+                    if row.status == StepStatus::Pending || left {
+                        self.fail_running(host, run, &name, PIPELINE_UNAVAILABLE);
+                    }
+                    continue;
+                };
+                if row.status == StepStatus::Pending {
+                    self.start_step(host, run, plan, &name);
+                }
+                let running = run.steps.get(&name).map(|r| r.status) == Some(StepStatus::Running);
+                if running && waved.insert(name.clone()) {
+                    self.wave(host, meta, run, (plan, &name), d)?;
+                }
+            }
+            self.settle_running_steps(host, run);
+            if statuses(run) == before {
+                break;
+            }
+        }
         if run.steps.values().all(|s| s.status.is_settled()) {
             self.end_run(host, meta, run);
         }
+        Ok(())
+    }
+
+    /// Opens a run: its group, its rows and its first waves, in this one decision.
+    pub(crate) fn open(&self, host: &mut impl Host, new: NewRun) -> Result<String, PipelineError> {
+        let mut meta = self.meta(host)?;
+        self.writable(&meta)?;
+        let p = &new.pipeline;
+        let mut declared = Vec::new();
+        let mut inputs = BTreeMap::new();
+        for (name, refs) in &new.inputs {
+            let from = u32::try_from(declared.len()).unwrap_or(u32::MAX);
+            let count = u32::try_from(refs.len()).unwrap_or(u32::MAX);
+            let _prev = inputs.insert(name.clone(), Span { from, count });
+            declared.extend(refs.iter().cloned());
+        }
+        let modules: BTreeSet<String> = p
+            .steps
+            .values()
+            .filter_map(|s| s.module.clone().or_else(|| p.module.clone()))
+            .filter(|m| m != SELF_MODULE)
+            .collect();
+        let policy = Policy {
+            max_usage: new.max_usage,
+            final_labels: p.final_steps().into_iter().collect(),
+            modules: modules.into_iter().collect(),
+            definition: new.hash.clone(),
+            inputs: declared,
+            result_method: RESULT_METHOD.to_owned(),
+        };
+        let id = host
+            .create_group(&policy)
+            .map_err(|r| PipelineError::new(r.code(), "the node refused the run's group"))?;
+        let mut def = self.def(host, &new.hash)?.unwrap_or_else(|| Def {
+            json: new.json.clone(),
+            refs: 0,
+        });
+        def.refs += 1;
+        self.put_def(host, &new.hash, &def);
+        let params = new
+            .params
+            .iter()
+            .map(|(k, v)| (k.clone(), v.to_string()))
+            .collect();
+        self.put_params(host, &id, &params);
+        let head = Head {
+            id: id.clone(),
+            pipeline: p.name.clone(),
+            hash: new.hash,
+            caller: new.caller,
+            start_ts_ms: host.now_ms(),
+            fail_fast: p.fail_fast,
+            steps: p.steps.keys().cloned().collect(),
+            final_steps: p.final_steps(),
+            inputs,
+            limits: new.limits,
+            retry_of: new.retry_of,
+            key: new.key,
+            secret_params: new.secret_params,
+            max_usage: new.max_usage,
+            ..Head::default()
+        };
+        let steps = p
+            .steps
+            .keys()
+            .map(|n| (n.clone(), StepRow::default()))
+            .collect();
+        let mut run = Run {
+            loaded: (Head::default(), BTreeMap::new()),
+            head,
+            steps,
+        };
+        meta.active.push(id.clone());
+        self.progress(host, &mut meta, &mut run, &mut Decision::call())?;
+        self.put_meta(host, &mut meta);
+        Ok(id)
     }
 
     /// Ends a run whose steps all settled, ends its group, and keeps the record among the
@@ -162,11 +367,31 @@ impl Pipelines {
                 break;
             };
             if let Ok(Some(dropped)) = self.load(host, &old) {
+                self.release_def(host, &dropped.head.hash);
                 let steps: Vec<_> = dropped.steps.into_iter().collect();
                 self.drop_rows(host, &dropped.head, &steps);
             }
         }
     }
+}
+
+impl Pipelines {
+    /// One run fewer names the definition; the last one deletes it.
+    fn release_def(&self, host: &mut impl Host, hash: &str) {
+        let Ok(Some(mut def)) = self.def(host, hash) else {
+            return;
+        };
+        def.refs = def.refs.saturating_sub(1);
+        if def.refs == 0 {
+            self.remove_def(host, hash);
+        } else {
+            self.put_def(host, hash, &def);
+        }
+    }
+}
+
+fn statuses(run: &Run) -> Vec<StepStatus> {
+    run.steps.values().map(|s| s.status).collect()
 }
 
 impl RunState {

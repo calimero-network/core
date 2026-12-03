@@ -5,6 +5,7 @@
 use crate::host::{Host, Item, ItemState};
 use crate::machine::{plus, Run};
 use crate::rows::{Meta, RowError, RunState, StepStatus};
+use crate::wave::Decision;
 use crate::{PipelineError, Pipelines};
 
 pub const MAX_RECONCILE_PER_CALL: u32 = 256; // finals one decision records from the node's list
@@ -23,7 +24,14 @@ impl Pipelines {
             return Ok(());
         };
         self.record(host, &mut run, item)?;
-        self.progress(host, &mut meta, &mut run)
+        let mut d = Decision::callback();
+        self.progress(host, &mut meta, &mut run, &mut d)?;
+        // Room this final freed may be what a held wave of another run waits for.
+        let other = meta.waiting.iter().find(|id| **id != run.head.id).cloned();
+        if let Some(mut waiting) = other.map(|id| self.load(host, &id)).transpose()?.flatten() {
+            self.progress(host, &mut meta, &mut waiting, &mut d)?;
+        }
+        Ok(())
     }
 
     /// The quiet timer: reconciles and moves on every active run. A tick that finds nothing
@@ -31,9 +39,10 @@ impl Pipelines {
     pub fn drive(&self, host: &mut impl Host) -> Result<(), PipelineError> {
         let mut meta = self.meta(host)?;
         self.writable(&meta)?;
+        let mut d = Decision::call();
         for id in meta.active.clone() {
             if let Some(mut run) = self.load(host, &id)? {
-                self.progress(host, &mut meta, &mut run)?;
+                self.progress(host, &mut meta, &mut run, &mut d)?;
             }
         }
         Ok(())
@@ -45,11 +54,12 @@ impl Pipelines {
         host: &mut impl Host,
         meta: &mut Meta,
         run: &mut Run,
+        d: &mut Decision,
     ) -> Result<(), PipelineError> {
         let before = meta.clone();
         if run.head.state == RunState::Running {
             self.reconcile(host, run)?;
-            self.advance(host, meta, run);
+            self.advance(host, meta, run, d)?;
         }
         self.save(host, run);
         if *meta != before {

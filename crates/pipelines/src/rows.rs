@@ -157,6 +157,14 @@ pub struct StepRow {
     pub usage: Units,
 }
 
+/// A checked definition by its hash, kept while a run names it.
+#[derive(Clone, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
+pub struct Def {
+    /// The canonical JSON.
+    pub json: String,
+    pub refs: u32,
+}
+
 /// A versioned row: the version, big-endian, then the CBOR body.
 pub(crate) fn encode<T: Serialize>(version: u16, row: &T) -> Vec<u8> {
     let mut bytes = version.to_be_bytes().to_vec();
@@ -244,6 +252,38 @@ impl Pipelines {
         self.put(host, &self.key(&["step", run, step]), row);
     }
 
+    pub(crate) fn def(&self, host: &impl Host, hash: &str) -> Result<Option<Def>, RowError> {
+        self.get(host, &self.key(&["def", hash]))
+    }
+
+    pub(crate) fn put_def(&self, host: &mut impl Host, hash: &str, def: &Def) {
+        self.put(host, &self.key(&["def", hash]), def);
+    }
+
+    pub(crate) fn remove_def(&self, host: &mut impl Host, hash: &str) {
+        host.remove(&self.key(&["def", hash]));
+    }
+
+    /// A run's bound params, each as its JSON.
+    pub(crate) fn params(
+        &self,
+        host: &impl Host,
+        run: &str,
+    ) -> Result<BTreeMap<String, String>, RowError> {
+        Ok(self
+            .get(host, &self.key(&["params", run]))?
+            .unwrap_or_default())
+    }
+
+    pub(crate) fn put_params(
+        &self,
+        host: &mut impl Host,
+        run: &str,
+        params: &BTreeMap<String, String>,
+    ) {
+        self.put(host, &self.key(&["params", run]), params);
+    }
+
     fn chunk_key(&self, run: &str, step: &str, index: u32) -> Vec<u8> {
         let chunk = (index / BITMAP_CHUNK_ITEMS).to_string();
         self.key(&["bits", run, step, &chunk])
@@ -285,6 +325,7 @@ impl Pipelines {
             }
             host.remove(&self.key(&["step", &head.id, name]));
         }
+        host.remove(&self.key(&["params", &head.id]));
         host.remove(&self.key(&["head", &head.id]));
     }
 }
