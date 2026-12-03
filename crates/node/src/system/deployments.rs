@@ -360,10 +360,10 @@ pub(super) fn authorize(proofs: &Proofs<'_>, cmd: &SystemCmd) -> Result<Option<S
             Ok(Some(used))
         }
         SystemCmd::SetDeploymentsGranted { proof } => {
-            operator_signed(proofs, proof, "__deployments_granted", &|_| true)
+            proofs.operator_signed(proof, "__deployments_granted", &|_| true)
         }
         SystemCmd::SetClusterOwner { owner, proof } => {
-            operator_signed(proofs, proof, "__cluster_owner", &|args| {
+            proofs.operator_signed(proof, "__cluster_owner", &|args| {
                 args["owner"] == json!(owner)
             })
         }
@@ -499,7 +499,7 @@ pub(super) fn authorize(proofs: &Proofs<'_>, cmd: &SystemCmd) -> Result<Option<S
         | SystemCmd::RevokeOperatorSecret { version, proof, .. }) => {
             // SAFETY: the arm matched one of the commands the statement names.
             let (method, args) = operator_secret_statement(cmd).expect("an operator secret change");
-            let used = operator_signed(proofs, proof, method, &|a| *a == args)?;
+            let used = proofs.operator_signed(proof, method, &|a| *a == args)?;
             if *version != *proofs.s.operator_secrets_version + 1 {
                 return Err(OPERATOR_SECRET_VERSION);
             }
@@ -507,19 +507,6 @@ pub(super) fn authorize(proofs: &Proofs<'_>, cmd: &SystemCmd) -> Result<Option<S
         }
         _ => Ok(None),
     }
-}
-
-/// The operator's signature, not used before, stating `method` on the
-/// cluster with arguments `accepts` takes.
-fn operator_signed(
-    proofs: &Proofs<'_>,
-    proof: &Value,
-    method: &str,
-    accepts: &dyn Fn(&Value) -> bool,
-) -> Result<Option<String>, Rejection> {
-    let (statement, used) = proofs.fresh(proofs.operator(proof)?)?;
-    proofs.states(&statement, "cluster", method, accepts)?;
-    Ok(Some(used))
 }
 
 /// `actor`'s passkey consent, not used before, stating `method` on the
