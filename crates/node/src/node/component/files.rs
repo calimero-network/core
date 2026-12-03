@@ -218,6 +218,10 @@ pub(crate) struct Probes {
     pub upload_window: std::sync::atomic::AtomicUsize,
     /// How long an upload's `complete` waits for its segments to reach a majority.
     pub upload_complete_wait: std::sync::Mutex<Duration>,
+    /// How many bytes of bodies no call kept an account may have sent in a day.
+    pub unused_body_cap: std::sync::atomic::AtomicU64,
+    /// How long an upload request is retried on `503` before it gives up.
+    pub upload_op_wait: std::sync::Mutex<Duration>,
     /// How long creating an app waits for its `init` to commit.
     pub app_start_wait: std::sync::Mutex<Duration>,
     /// Fails the next segment an upload session stores.
@@ -282,6 +286,10 @@ impl Default for Probes {
             push_low: std::sync::atomic::AtomicUsize::new(MAX_PUSH_BYTES),
             upload_window: std::sync::atomic::AtomicUsize::new(super::uploads::UPLOAD_WINDOW),
             upload_complete_wait: std::sync::Mutex::new(super::uploads::COMPLETE_WAIT),
+            unused_body_cap: std::sync::atomic::AtomicU64::new(
+                super::uploads::MAX_UNUSED_BODY_BYTES,
+            ),
+            upload_op_wait: std::sync::Mutex::new(super::uploads::PART_FORWARD_TIMEOUT),
             app_start_wait: std::sync::Mutex::new(crate::api::apps::APP_START_WAIT),
             segment_store_fault: std::sync::atomic::AtomicBool::new(false),
             barrier_fault: std::sync::atomic::AtomicBool::new(false),

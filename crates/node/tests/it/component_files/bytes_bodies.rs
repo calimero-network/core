@@ -4,10 +4,18 @@
 
 use super::*;
 
+use calimero_client::Request;
 use calimero_node::component::{CallBody, FileMark};
+use reqwest::header::{HeaderName, HeaderValue};
+use reqwest::Method;
 
 /// The bytes the call route takes in one request.
 const BODY_MAX: usize = 16 * MIB;
+/// How long a leader that cannot reach a majority holds a body before it answers 503.
+const SHORT_WAIT: Duration = Duration::from_secs(2);
+/// A body that fails its call, and the unkept bytes a node lets an account send: sixteen bodies.
+const WASTED_BODY: usize = 256 << 10;
+const UNUSED_CAP: u64 = 16 * WASTED_BODY as u64;
 
 impl Fixture {
     async fn body_call(
@@ -20,6 +28,33 @@ impl Fixture {
         self.clients[via]
             .call_with_body(&self.app, method, &json!({}), key, bytes)
             .await
+            .map_err(Box::new)
+    }
+
+    /// [`Self::body_call`] sent once: a `503` is the answer, not a reason for the client to wait
+    /// and send it again.
+    async fn body_call_once(
+        &self,
+        via: usize,
+        method: &str,
+        key: Option<&str>,
+        bytes: Vec<u8>,
+    ) -> Result<calimero_client::types::MethodResult, Box<calimero_client::Error>> {
+        let args = calimero_identity::b64url(b"{}");
+        let mut req = Request::new(Method::POST, format!("apps/{}/methods/{method}", self.app))
+            .bytes("application/octet-stream", bytes)
+            .header(
+                HeaderName::from_static("x-calimero-args"),
+                HeaderValue::from_str(&args).unwrap(),
+            );
+        if let Some(key) = key {
+            req = req.header(
+                HeaderName::from_static("idempotency-key"),
+                HeaderValue::from_str(key).unwrap(),
+            );
+        }
+        let sent = self.clients[via].transport().json(req).await;
+        sent.map(|v| serde_json::from_value(v).unwrap())
             .map_err(Box::new)
     }
 }
@@ -118,12 +153,14 @@ async fn without_a_majority_the_call_is_unavailable_logs_nothing_and_keeps_its_k
     let f = start().await;
     let leader = f.leader();
     let (before, applied) = (f.blob_counts(), f.applied());
+    f.node(leader).set_upload_complete_wait(SHORT_WAIT);
+    f.node(leader).set_upload_op_wait(SHORT_WAIT);
     for i in (0..3).filter(|i| *i != leader) {
         f.node(i).set_peer_blobs(PeerBlobs::Refuse);
     }
     let bytes = stream(50_000, 6);
     let e = f
-        .body_call(leader, "putBody", Some("k1"), bytes.clone())
+        .body_call_once(leader, "putBody", Some("k1"), bytes.clone())
         .await
         .unwrap_err();
     assert_eq!(code(&e), (503, "BYTES_UNAVAILABLE".to_owned()));
@@ -332,14 +369,14 @@ async fn a_spent_key_answers_only_the_body_it_was_spent_on() {
 async fn one_caller_has_a_bounded_number_of_bodies_in_flight() {
     let f = start().await;
     let leader = f.leader();
-    f.node(leader)
-        .set_upload_complete_wait(Duration::from_secs(4));
+    f.node(leader).set_upload_complete_wait(SHORT_WAIT);
+    f.node(leader).set_upload_op_wait(SHORT_WAIT);
     for i in (0..3).filter(|i| *i != leader) {
         f.node(i).set_peer_blobs(PeerBlobs::Refuse);
     }
-    let held = |seed| f.body_call(leader, "putBody", None, stream(10_000, seed));
+    let held = |seed| f.body_call_once(leader, "putBody", None, stream(10_000, seed));
     let third = async {
-        tokio::time::sleep(Duration::from_millis(800)).await;
+        tokio::time::sleep(SHORT_WAIT / 2).await;
         f.body_call(leader, "putBody", None, stream(10_000, 30))
             .await
     };
@@ -362,7 +399,7 @@ async fn the_pending_bytes_budget_bounds_bodies_and_is_given_back() {
     node.limit_pending_file_bytes(1_000);
     let applied = f.applied();
     let e = f
-        .body_call(leader, "putBody", None, stream(10_000, 31))
+        .body_call_once(leader, "putBody", None, stream(10_000, 31))
         .await
         .unwrap_err();
     assert_eq!(code(&e), (503, "BYTES_UNAVAILABLE".to_owned()), "{e}");
@@ -555,13 +592,15 @@ async fn a_leader_change_between_storing_the_body_and_the_call_still_records_it_
     let (old, account) = (f.leader(), f.account().await);
     let app = f.node(old).sys(|s| s.apps[&f.app].clone());
     let bytes = stream(30_000, 60);
-    let (mark, _hold) = f
+    let (mark, hold) = f
         .node(old)
         .store_body(&app, axum::body::Bytes::from(bytes), &account)
         .await
         .unwrap();
     assert_eq!(f.charged().await, 0, "stored bodies are not charged");
 
+    // The hold keeps its node open: the request ends with its leader, as here.
+    drop(hold);
     f.c.stop(old).await;
     let new = f.until_leader_is_not(old).await;
     let req = CallRequest {
@@ -867,14 +906,13 @@ async fn the_leader_checks_a_forwarded_marks_size_hash_and_uploader_against_the_
     assert_eq!((f.charged().await, f.marks()), (0, 0));
 }
 
-const MAX_BODY: usize = 16 << 20;
-
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn an_account_whose_bodies_no_call_kept_reach_the_budget_is_refused_until_the_window_passes()
 {
     let f = start().await;
     let (leader, account) = (f.leader(), f.account().await);
     let node = f.node(leader);
+    node.set_unused_body_cap(UNUSED_CAP);
     let unused = || node.unused_body_bytes(&f.app, &account);
 
     let _kept = f
@@ -887,11 +925,11 @@ async fn an_account_whose_bodies_no_call_kept_reach_the_budget_is_refused_until_
 
     for round in 0..16u64 {
         let e = f
-            .body_call(1, "failBody", None, stream(MAX_BODY, 200 + round))
+            .body_call(1, "failBody", None, stream(WASTED_BODY, 200 + round))
             .await
             .unwrap_err();
         assert_eq!(code(&e), (422, "APP_ERROR".to_owned()), "{e}");
-        let counted = (round + 1) * MAX_BODY as u64;
+        let counted = (round + 1) * WASTED_BODY as u64;
         f.until("the failed body is counted", || unused() == counted)
             .await;
     }
@@ -987,21 +1025,22 @@ async fn bodies_in_flight_count_toward_the_unused_cap() {
     let f = start().await;
     let (leader, account) = (f.leader(), f.account().await);
     let node = f.node(leader);
+    node.set_unused_body_cap(UNUSED_CAP);
     for round in 0..15u64 {
         let e = f
-            .body_call(1, "failBody", None, stream(MAX_BODY, 300 + round))
+            .body_call(1, "failBody", None, stream(WASTED_BODY, 300 + round))
             .await
             .unwrap_err();
         assert_eq!(code(&e), (422, "APP_ERROR".to_owned()), "{e}");
-        let counted = (round + 1) * MAX_BODY as u64;
+        let counted = (round + 1) * WASTED_BODY as u64;
         f.until("the failed body is counted", || {
             node.unused_body_bytes(&f.app, &account) == counted
         })
         .await;
     }
-    // 240 MiB unused leaves room for one more body of 16 MiB, not for two at once.
+    // Fifteen unused bodies leave room for one more, not for two at once.
     let app = node.sys(|s| s.apps[&f.app].clone());
-    let body = || axum::body::Bytes::from(stream(MAX_BODY, 330));
+    let body = || axum::body::Bytes::from(stream(WASTED_BODY, 330));
     let _first = node.store_body(&app, body(), &account).await.unwrap();
     let e = node.store_body(&app, body(), &account).await.err().unwrap();
     assert_eq!(e.code, "TOO_MANY_UNUSED_BODIES", "{e}");
