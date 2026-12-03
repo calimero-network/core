@@ -20,7 +20,7 @@ use calimero_identity::testing::SoftAuthenticator;
 use calimero_node::component::blobs::BlobRecord;
 use calimero_node::node::{CallRequest, PeerBlobs, SEGMENT_GRACE};
 use calimero_node::types::Caller;
-use common::{signed_up, typed, wire, Cluster};
+use common::{signed_up, stream, typed, wire, Cluster};
 use serde_json::{json, Value};
 
 mod bytes_bodies;
@@ -31,21 +31,6 @@ const SLOW_SERVE_MS: u64 = 2_000; // a slow replica the pass waits on
 const STALLED_SERVE_MS: u64 = 5_000; // outlasts the test's 2 s peer timeout
 /// Not a multiple of the 64 KiB chunk, so the last chunk is a short one.
 const LEN: usize = 3 * MIB + MIB / 2 + 1000;
-
-/// The `len` bytes `putFile(len, seed)` writes: splitmix64 words, little endian.
-fn stream(len: usize, seed: u64) -> Vec<u8> {
-    let mut state = seed;
-    let mut out = Vec::with_capacity(len + 8);
-    while out.len() < len {
-        state = state.wrapping_add(0x9E37_79B9_7F4A_7C15);
-        let mut z = state;
-        z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
-        z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
-        out.extend_from_slice(&(z ^ (z >> 31)).to_le_bytes());
-    }
-    out.truncate(len);
-    out
-}
 
 fn sha256_hex(bytes: &[u8]) -> String {
     hex::encode(calimero_identity::sha256(bytes))

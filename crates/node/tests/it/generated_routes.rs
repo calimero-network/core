@@ -42,7 +42,7 @@ async fn a_step_up_route_is_answered_with_the_passkey_given() {
 /// the stream, whose record carries the manifest.
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
 async fn a_step_up_route_that_answers_a_stream_is_answered_with_the_passkey_given() {
-    let mut w = crate::bytes_egress::open(false).await;
+    let mut w = crate::common::egress::open(false).await;
 
     let refused = w.alice.apps().export_app(&w.app, None).await.unwrap_err();
     assert_eq!(refused.code(), Some("CONFIRM_REQUIRED"), "{refused:?}");
