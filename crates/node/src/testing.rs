@@ -230,6 +230,35 @@ pub(crate) fn view_stream_load_budget_override(data_dir: &std::path::Path) -> Op
         .map(|(_, mib)| *mib)
 }
 
+/// The scope checks a node lets pass before every file of a view stream reads as scope-lost.
+static VIEW_STREAM_SCOPE: Mutex<Vec<(std::path::PathBuf, usize)>> = Mutex::new(Vec::new());
+
+/// Make the files the view streams of the node whose data directory is `data_dir` read be
+/// run-scoped files whose scope is gone from the `checks`th check on. Set it in
+/// `Cluster::start_with`'s `configure`.
+pub fn view_stream_scope_lost_after(data_dir: &std::path::Path, checks: usize) {
+    if let Ok(mut t) = VIEW_STREAM_SCOPE.lock() {
+        t.retain(|(d, _)| d != data_dir);
+        t.push((data_dir.to_owned(), checks));
+    }
+}
+
+/// Whether [`view_stream_scope_lost_after`] is set for `data_dir`.
+pub(crate) fn view_stream_scope_forced(data_dir: &std::path::Path) -> bool {
+    VIEW_STREAM_SCOPE
+        .lock()
+        .is_ok_and(|t| t.iter().any(|(d, _)| d == data_dir))
+}
+
+/// One scope check of a stream on `data_dir`'s node: whether the scope is gone, if the hook is set.
+pub(crate) fn view_stream_scope_check(data_dir: &std::path::Path) -> Option<bool> {
+    let mut t = VIEW_STREAM_SCOPE.lock().ok()?;
+    let (_, left) = t.iter_mut().find(|(d, _)| d == data_dir)?;
+    let lost = *left == 0;
+    *left = left.saturating_sub(1);
+    Some(lost)
+}
+
 /// Backup directories whose file writes take long, each with its delay, and
 /// how many writes wait there now.
 static SLOW_BACKUP_FILES: Mutex<Vec<(std::path::PathBuf, Duration, usize)>> =
