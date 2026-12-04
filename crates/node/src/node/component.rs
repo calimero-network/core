@@ -4729,6 +4729,8 @@ mod tests {
             job_changes: vec![crate::component::jobs::JobChange::Submit {
                 job: "j1".into(),
                 submission: crate::component::jobs::Submission::default(),
+                methods: std::collections::BTreeMap::new(),
+                owner: String::new(),
             }],
             ..Outcome::default()
         };
