@@ -211,6 +211,7 @@ impl Node {
             .org_leaders
             .fresh_without_copy
             .fetch_add(1, Ordering::Relaxed);
+        crate::metrics::fresh_without_copy();
     }
 
     pub(crate) fn note_relayed(&self) {

@@ -409,6 +409,7 @@ async fn a_request_for_an_organization_a_node_holds_no_copy_of_is_relayed_to_one
         .unwrap();
 
     let before = node.relayed_requests();
+    let metered = calimero_node::metrics::relayed_of("/orgs/{org}/metadata");
     let _ = bob
         .orgs()
         .metadata(&org, json!({ "via": "relay" }))
@@ -426,6 +427,11 @@ async fn a_request_for_an_organization_a_node_holds_no_copy_of_is_relayed_to_one
     assert!(
         node.relayed_requests() > before,
         "the first request went to a holder through the relay"
+    );
+    // Counted by its route template (`calimero_relayed_requests_total`), never by the org's id.
+    assert!(
+        calimero_node::metrics::relayed_of("/orgs/{org}/metadata") > metered,
+        "the relay is counted by route"
     );
     let seen = harness::wire(alice.orgs().get(&org, None, None, None).await.unwrap());
     assert!(

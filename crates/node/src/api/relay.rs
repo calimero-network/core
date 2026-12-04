@@ -96,7 +96,11 @@ pub(super) async fn relay(
         return ApiError::unavailable("relayed to a node that holds no copy of the organization")
             .into_response();
     }
-    match pass_on(&node, &holders, req).await {
+    let route = req
+        .extensions()
+        .get::<axum::extract::MatchedPath>()
+        .map_or_else(|| "OTHER".to_owned(), |m| m.as_str().to_owned());
+    match pass_on(&node, &holders, &route, req).await {
         Ok(resp) => resp,
         Err(e) => e.into_response(),
     }
@@ -178,7 +182,9 @@ pub(crate) async fn for_subject(
         }
     }
     Some(
-        send(node, &holders, method, uri, out, body)
+        // Its callers' routes (`POST /apps`, a consent request) take no path parameter, so the
+        // path is the route template.
+        send(node, &holders, uri.path(), method, uri, out, body)
             .await
             .unwrap_or_else(IntoResponse::into_response),
     )
@@ -197,21 +203,41 @@ pub(crate) async fn chosen_org(
 }
 
 /// Send `req` to the first of `holders` that answers, and answer what it answered.
-async fn pass_on(node: &Node, holders: &[u64], req: Request) -> Result<Response, ApiError> {
+async fn pass_on(
+    node: &Node,
+    holders: &[u64],
+    route: &str,
+    req: Request,
+) -> Result<Response, ApiError> {
     let (parts, body) = req.into_parts();
     let body = axum::body::to_bytes(body, calimero_sealed::server::MAX_SEALED_BYTES)
         .await
         .map_err(|e| ApiError::bad_request("BAD_REQUEST", &e.to_string()))?;
     let headers = relayed_headers(&parts.headers);
-    send(node, holders, &parts.method, &parts.uri, headers, body).await
+    send(
+        node,
+        holders,
+        route,
+        &parts.method,
+        &parts.uri,
+        headers,
+        body,
+    )
+    .await
 }
 
 /// Send a request to the first of `holders` that answers, and answer what it answered: a read
 /// (`GET`, `HEAD`) tries the next holder, any other request only the first, so a write that
-/// may have applied is never sent twice.
+/// may have applied is never sent twice. Each relay is counted under `route`, the request's
+/// route template (`calimero_relayed_requests_total`).
+#[allow(
+    clippy::too_many_arguments,
+    reason = "a request's parts, where it goes and how it is counted"
+)]
 async fn send(
     node: &Node,
     holders: &[u64],
+    route: &str,
     method: &Method,
     uri: &axum::http::Uri,
     headers: reqwest::header::HeaderMap,
@@ -238,6 +264,7 @@ async fn send(
         match sent {
             Ok(Ok(resp)) => {
                 node.note_relayed();
+                crate::metrics::relayed(route);
                 // Read-your-writes through the relay: a write the holder made mirrored its change
                 // to root before answering, so this node's replica of root takes it before the
                 // caller reads here again
