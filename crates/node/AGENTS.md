@@ -174,9 +174,9 @@ All paths are under `src/`. Each file's `//!` says what it owns; this is the ind
   `system.rs` (state, shared rules and queries, dispatch), `system/<area>.rs` (one per `Area`:
   `fleet`, `packages`, `apps`, `compute`, `accounts`, `sessions`, `recovery`, `approvals`,
   `deployments`, `sign_up`, `orgs`, `updates`; each holds its commands and the queries only it
-  calls, and `accounts`, `sessions`, `recovery` and `sign_up` also own their tables
+  calls, and `accounts`, `sessions`, `recovery`, `sign_up` and `orgs` also own their tables
   (`SystemState::accounts`, `SystemState::sessions`, `SystemState::recovery`,
-  `SystemState::sign_up`); each
+  `SystemState::sign_up`, `SystemState::orgs`); each
   area's unit tests in `system/tests/<area>.rs`, beside `refusals.rs` and `shared.rs`, their
   helpers in `system/tests.rs`), `system/cluster_version.rs`, `system/routing.rs` (derived
   indexes for Raft admission), `system/effects.rs`, `proof.rs`, `types.rs`, `stored.rs`,

@@ -425,7 +425,7 @@ pub(crate) async fn delete_org(
 ) -> ApiResult {
     let actor = p.account()?;
     let is_owner = node.sys_org(&org, |s| {
-        s.orgs.get(&org).and_then(|o| o.role(&actor)) == Some(OrgRole::Owner)
+        s.orgs.records.get(&org).and_then(|o| o.role(&actor)) == Some(OrgRole::Owner)
     });
     if !is_owner {
         return Err(ApiError::forbidden(
@@ -492,7 +492,9 @@ pub(crate) async fn rename_org(
 ) -> ApiResult {
     let actor = p.account()?;
     crate::node::require_caught_up(node.org_fresh_from(p.sys_index, &org).await)?;
-    let role = node.sys_org(&org, |s| s.orgs.get(&org).and_then(|o| o.role(&actor)));
+    let role = node.sys_org(&org, |s| {
+        s.orgs.records.get(&org).and_then(|o| o.role(&actor))
+    });
     let Some(role) = role else {
         return Err(ApiError::not_found("no such organization"));
     };
@@ -557,7 +559,9 @@ pub(crate) async fn set_all_apps(
 ) -> ApiResult {
     let actor = p.account()?;
     crate::node::require_caught_up(node.org_fresh_from(p.sys_index, &org).await)?;
-    let role = node.sys_org(&org, |s| s.orgs.get(&org).and_then(|o| o.role(&actor)));
+    let role = node.sys_org(&org, |s| {
+        s.orgs.records.get(&org).and_then(|o| o.role(&actor))
+    });
     let Some(role) = role else {
         return Err(ApiError::not_found("no such organization"));
     };
@@ -1047,6 +1051,7 @@ async fn team_update(
         crate::node::require_caught_up(node.org_fresh_from(p.sys_index, &org).await)?;
         let sees = node.sys(|s| {
             s.orgs
+                .records
                 .get(&org)
                 .filter(|o| o.role(&actor).is_some() && o.teams.contains_key(&team))
                 .is_some_and(|o| o.sees_team(&actor, &team))
@@ -1311,7 +1316,10 @@ pub(crate) async fn create_invite(
             return Err(crate::node::unknown_capabilities());
         }
         let may = node.sys_org(&org, |s| {
-            s.orgs.get(&org).is_none_or(|o| o.may_grant(&actor, bits))
+            s.orgs
+                .records
+                .get(&org)
+                .is_none_or(|o| o.may_grant(&actor, bits))
         });
         if !may {
             return Err(crate::node::cannot_grant_unheld());
@@ -1514,7 +1522,7 @@ pub(crate) async fn redeem_invite(node: &Node, account: String, token: &str) -> 
     crate::node::require_caught_up(node.sys_fresh().await)?;
     let (org, redeemer) = node.sys(|s| {
         (
-            s.invite_org.get(&invite_key).cloned(),
+            s.orgs.invite_org.get(&invite_key).cloned(),
             s.accounts.records.get(&account).map(Box::new),
         )
     });
@@ -1576,6 +1584,7 @@ async fn invite_list(
         .sys_org(&org, |s| {
             org_rec.as_ref()?.role(&account)?;
             let invites = s
+                .orgs
                 .invites
                 .iter()
                 .filter(|(_, i)| i.org == org && s.sees_invite(i, &account, org_rec.as_ref()))
@@ -1612,7 +1621,8 @@ pub(crate) async fn revoke_invite(
     crate::node::require_caught_up(node.org_fresh_from(p.sys_index, &org).await)?;
     let org_rec = node.org_of(&org);
     let visible = node.sys_org(&org, |s| {
-        s.invites
+        s.orgs
+            .invites
             .get(&key)
             .is_some_and(|i| i.org == org && s.sees_invite(i, &actor, org_rec.as_ref()))
     });
@@ -1649,7 +1659,7 @@ async fn app_team_list(
     crate::node::require_caught_up(node.org_fresh_from(p.sys_index, &org).await)?;
     let v = node
         .sys(|s| {
-            let o = s.orgs.get(&org)?;
+            let o = s.orgs.records.get(&org)?;
             let role = o.role(&account)?;
             let app_teams = o
                 .teams
@@ -1809,7 +1819,10 @@ async fn org_apps(
     let account = p.account()?;
     let limit = q.limit()?;
     let member = node.sys_org(&org, |s| {
-        s.orgs.get(&org).is_some_and(|o| o.role(&account).is_some())
+        s.orgs
+            .records
+            .get(&org)
+            .is_some_and(|o| o.role(&account).is_some())
     });
     if !member {
         return Err(ApiError::not_found("no such organization"));

@@ -13,6 +13,7 @@ fn a_refusals_status_comes_from_its_kind_not_its_wording() {
     let owned = m
         .state
         .orgs
+        .records
         .values()
         .filter(|o| !o.personal && o.role("alice") == Some(OrgRole::Owner))
         .count();

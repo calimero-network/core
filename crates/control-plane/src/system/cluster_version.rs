@@ -348,7 +348,7 @@ pub enum Feature {
     PipelinesOnly,
     /// `at` on `DeleteOrg`: the deleted organization still counts against its owner's
     /// `maxOrgsPerAccount` while every node drops its tenant group
-    /// (`SystemState::held_deleted_orgs`). An earlier release drops the field and would
+    /// (`Orgs::held_deleted`). An earlier release drops the field and would
     /// let the owner create another at once.
     HeldDeletedOrgs,
     /// Tenant and session groups founded on voters placed across the fleet, kept there

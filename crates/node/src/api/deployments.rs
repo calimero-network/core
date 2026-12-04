@@ -1290,7 +1290,7 @@ async fn deployment_orgs(
             // ordinary its instances are only counted (`outsideOrgs`), never named.
             // After, it is an organization like any other.
             let org = a.org.as_str();
-            if s.orgs.get(org).is_some_and(|o| s.acts_personal(o)) {
+            if s.orgs.records.get(org).is_some_and(|o| s.acts_personal(o)) {
                 outside += 1;
                 continue;
             }
@@ -1314,7 +1314,7 @@ async fn deployment_orgs(
             .map(|(org, c)| {
                 // Counts only: how many people, and how many were active in
                 // the last 30 days; never who.
-                let members = s.orgs.get(org).map(|o| o.members.keys());
+                let members = s.orgs.records.get(org).map(|o| o.members.keys());
                 let (count, active) = members.into_iter().flatten().fold((0, 0), |(n, a), m| {
                     let recent =
                         last_active(s, m, &used).is_some_and(|t| t + ACTIVE_WINDOW_SECS > now);
@@ -1322,7 +1322,7 @@ async fn deployment_orgs(
                 });
                 DeploymentCustomer {
                     org_id: org.to_owned(),
-                    name: s.orgs.get(org).map(|o| o.name.clone()),
+                    name: s.orgs.records.get(org).map(|o| o.name.clone()),
                     member_count: count,
                     active_members_30d: active,
                     instances: c.instances,

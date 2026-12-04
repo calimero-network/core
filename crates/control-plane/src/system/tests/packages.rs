@@ -96,6 +96,7 @@ fn a_private_release_is_used_only_in_the_organizations_it_was_installed_for() {
         let _prev = m
             .state
             .orgs
+            .records
             .get_mut(&p(org))
             .unwrap()
             .members
@@ -152,6 +153,7 @@ fn a_private_release_is_used_only_in_the_organizations_it_was_installed_for() {
         let _gone = m
             .state
             .orgs
+            .records
             .get_mut(&p(org))
             .unwrap()
             .members
@@ -319,7 +321,7 @@ fn an_app_team_reads_only_the_releases_its_actor_may_use() {
     for id in ["org", "dst"] {
         let mut o = org(&[("alice", "owner")], &[], &["2.0.0"]);
         id.clone_into(&mut o.org_id);
-        let _prev = m.state.orgs.insert(id.into(), o);
+        let _prev = m.state.orgs.records.insert(id.into(), o);
     }
     let release = |version: &str, visibility: &str, name: &str| {
         json!({
@@ -388,7 +390,9 @@ fn an_app_team_reads_only_the_releases_its_actor_may_use() {
     // A target with an app team gives a moved app one of its own.
     let _ok = m.run_unproven(scope_in("dst", "r")).unwrap();
     let team_name = |m: &SystemMachine, org: &str, package: &str| {
-        m.state.orgs[org].app_team(package).map(|t| t.name.clone())
+        m.state.orgs.records[org]
+            .app_team(package)
+            .map(|t| t.name.clone())
     };
 
     let mut old = SystemMachine {
@@ -440,7 +444,7 @@ fn a_private_module_is_pinned_only_into_a_release_private_to_its_organizations()
     ] {
         let mut o = org(members, &[], &[]);
         id.clone_into(&mut o.org_id);
-        let _prev = m.state.orgs.insert(id.into(), o);
+        let _prev = m.state.orgs.records.insert(id.into(), o);
     }
     let install = |package: &str, signer: &str, by: &str, org: &str, extra: Value| {
         let mut release = json!({
@@ -533,6 +537,7 @@ fn a_release_recorded_before_visibility_keeps_the_rule_from_before() {
     let _prev = m
         .state
         .orgs
+        .records
         .get_mut(&p("alice"))
         .unwrap()
         .members
@@ -834,7 +839,7 @@ fn a_publisher_approves_the_releases_of_every_instance_of_its_packages() {
     let rawapp = |m: &SystemMachine| m.state.apps["rawapp"].clone();
     assert_eq!(
         m.state.approved_releases(&inst(&m)),
-        Some(&m.state.orgs["cust"].approved_releases),
+        Some(&m.state.orgs.records["cust"].approved_releases),
         "unbound: the owner's set"
     );
 
@@ -874,7 +879,7 @@ fn a_publisher_approves_the_releases_of_every_instance_of_its_packages() {
     assert!(m.state.publishers.is_empty());
 
     // A member granted APPROVE_RELEASES binds it.
-    if let Some(o) = m.state.orgs.get_mut("pub") {
+    if let Some(o) = m.state.orgs.records.get_mut("pub") {
         let _prev = o.capabilities.insert("bob".into(), APPROVE_RELEASES);
     }
     let _ok = m
@@ -887,11 +892,11 @@ fn a_publisher_approves_the_releases_of_every_instance_of_its_packages() {
     assert_eq!(m.state.binding_generation(&signer), 1);
     assert_eq!(
         m.state.approved_releases(&inst(&m)),
-        Some(&m.state.orgs["pub"].approved_releases)
+        Some(&m.state.orgs.records["pub"].approved_releases)
     );
     assert_eq!(
         m.state.approved_releases(&rawapp(&m)),
-        Some(&m.state.orgs["cust"].approved_releases),
+        Some(&m.state.orgs.records["cust"].approved_releases),
         "a raw bundle stays its owner's"
     );
 
@@ -979,10 +984,10 @@ fn a_package_says_whether_its_publisher_or_each_owner_upgrades_it() {
     use crate::types::caps::MANAGE_APPLICATION;
     let (key, signer) = publisher_key(9);
     let mut m = publishing(&signer, "publisher");
-    if let Some(o) = m.state.orgs.get_mut("pub") {
+    if let Some(o) = m.state.orgs.records.get_mut("pub") {
         let _prev = o.capabilities.insert("bob".into(), MANAGE_APPLICATION);
     }
-    if let Some(o) = m.state.orgs.get_mut("cust") {
+    if let Some(o) = m.state.orgs.records.get_mut("cust") {
         let _prev = o.capabilities.insert("dan".into(), MANAGE_APPLICATION);
     }
     let inst = |m: &SystemMachine| m.state.apps["inst"].clone();
@@ -1093,7 +1098,7 @@ fn a_wasm_of_one_package_gives_another_no_authority() {
         &["0.1.0"],
     );
     o.org_id = "evil".into();
-    let _prev = m.state.orgs.insert("evil".into(), o);
+    let _prev = m.state.orgs.records.insert("evil".into(), o);
     let _ok = m
         .run_unproven(bind(&key, &signer, ("pub", "pub"), 0, "pam"))
         .unwrap();
@@ -1147,7 +1152,11 @@ fn a_wasm_of_one_package_gives_another_no_authority() {
     assert!(legacy.state.may_upgrade(&victim(&legacy), "cora", false));
     assert_eq!(
         legacy.state.approved_releases(&victim(&legacy)),
-        m.state.orgs.get("pub").map(|o| &o.approved_releases),
+        m.state
+            .orgs
+            .records
+            .get("pub")
+            .map(|o| &o.approved_releases),
         "the victim's publisher approves its releases"
     );
 
@@ -1166,7 +1175,11 @@ fn a_wasm_of_one_package_gives_another_no_authority() {
     assert!(m.state.may_upgrade(&rawapp, "cora", false));
     assert_eq!(
         m.state.approved_releases(&rawapp),
-        m.state.orgs.get("cust").map(|o| &o.approved_releases)
+        m.state
+            .orgs
+            .records
+            .get("cust")
+            .map(|o| &o.approved_releases)
     );
 
     // The same signer may ship the WASM in another package of its own:

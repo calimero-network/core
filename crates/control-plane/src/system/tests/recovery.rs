@@ -651,7 +651,14 @@ fn recovery_needs_the_owners_passkey_the_seed_and_the_delay() {
         &json!({ "publicKey": public(&[1; 32]) }),
         |c| set_key(key.clone(), "alice", c),
     );
-    assert_eq!(m.state.orgs["org"].recovery.as_ref().unwrap().set_at, 10);
+    assert_eq!(
+        m.state.orgs.records["org"]
+            .recovery
+            .as_ref()
+            .unwrap()
+            .set_at,
+        10
+    );
 
     // A wrong seed, a signature for another account, and another org's
     // signature are refused where the command applies.
@@ -753,7 +760,7 @@ fn recovery_needs_the_owners_passkey_the_seed_and_the_delay() {
         "an operator secret granted to the previous owner's instance"
     );
     assert_eq!(*m.state.operator_secrets_version, 1, "the drop moved it");
-    let o = &m.state.orgs["org"];
+    let o = &m.state.orgs.records["org"];
     assert_eq!(o.role("carol"), Some(OrgRole::Owner));
     assert_eq!(o.role("alice"), None, "the previous owner left");
     assert_eq!(o.role("bob"), Some(OrgRole::Member));
@@ -788,7 +795,7 @@ fn rotating_the_recovery_key_retires_the_old_seed() {
     set(&mut m, &mut alice, Some(public(&SEED)));
     let _ok = m.run(start(&SEED, "carol", "n1", 100)).unwrap();
     set(&mut m, &mut alice, Some(public(&[2; 32])));
-    assert!(m.state.orgs["org"]
+    assert!(m.state.orgs.records["org"]
         .recovery
         .as_ref()
         .unwrap()
@@ -800,7 +807,7 @@ fn rotating_the_recovery_key_retires_the_old_seed() {
     );
     let _ok = m.run(start(&[2; 32], "carol", "n2", 100)).unwrap();
     set(&mut m, &mut alice, None);
-    assert!(m.state.orgs["org"].recovery.is_none());
+    assert!(m.state.orgs.records["org"].recovery.is_none());
     assert_eq!(
         m.run(start(&[2; 32], "carol", "n3", 100)).unwrap_err(),
         NO_RECOVERY_KEY
@@ -845,7 +852,7 @@ fn state_from_before_recovery_reads_with_none_and_writes_as_before() {
     ));
 
     let (mut m, mut alice, _bob, _carol) = proven_cluster();
-    let _prev = m.state.orgs.insert("org".into(), org);
+    let _prev = m.state.orgs.records.insert("org".into(), org);
     let before = serde_json::to_value(&m.state).unwrap();
     let restored: SystemState = serde_json::from_value(before.clone()).unwrap();
     assert_eq!(serde_json::to_value(&restored).unwrap(), before);
@@ -858,7 +865,10 @@ fn state_from_before_recovery_reads_with_none_and_writes_as_before() {
     );
     let _ok = m.run(set_key(key.clone(), "alice", c)).unwrap();
     assert_eq!(
-        m.state.orgs["org"].recovery.as_ref().map(|r| &r.public_key),
+        m.state.orgs.records["org"]
+            .recovery
+            .as_ref()
+            .map(|r| &r.public_key),
         key.as_ref()
     );
 }
@@ -1090,7 +1100,7 @@ fn an_organizations_slice_is_imported_once_with_the_operators_signature() {
     let restore = app.restore.as_ref().unwrap();
     assert_eq!(restore.seed, Some(2));
     assert_eq!(restore.source.as_ref().unwrap().index, 9);
-    assert!(m.state.orgs.contains_key("org"));
+    assert!(m.state.orgs.records.contains_key("org"));
     let alice_key = &old.state.accounts.records.get("alice").unwrap().passkeys[0].id;
     assert_eq!(
         m.state
@@ -1117,6 +1127,7 @@ fn a_removed_member_no_longer_sets_the_organizations_backup_key() {
     let _prev = m
         .state
         .orgs
+        .records
         .get_mut("org")
         .unwrap()
         .capabilities
@@ -1133,7 +1144,14 @@ fn a_removed_member_no_longer_sets_the_organizations_backup_key() {
         .run(set_backup_key(holder.clone(), &key, "bob", c))
         .unwrap();
     assert_eq!(m.state.recovery.backup_keys["org:org"].set_by, "bob");
-    let _gone = m.state.orgs.get_mut("org").unwrap().members.remove("bob");
+    let _gone = m
+        .state
+        .orgs
+        .records
+        .get_mut("org")
+        .unwrap()
+        .members
+        .remove("bob");
     let other = "cd".repeat(32);
     let c = consent(
         &mut bob,
@@ -1174,6 +1192,7 @@ fn an_organizations_backup_key_is_set_by_its_owner_and_admins() {
         let _prev = m
             .state
             .orgs
+            .records
             .get_mut("org")
             .unwrap()
             .capabilities
@@ -1198,6 +1217,7 @@ fn an_organizations_backup_key_is_set_by_its_owner_and_admins() {
     let _prev = m
         .state
         .orgs
+        .records
         .get_mut("org")
         .unwrap()
         .members

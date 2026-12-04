@@ -267,17 +267,21 @@ fn expired_proofs_are_a_range_of_their_index() {
 fn an_organization_and_its_members_read_back_in_it_and_after() {
     round_trip(
         |s| {
-            let _new = s.orgs.insert("o1".into(), org("o1", &["alice", "bob"]));
-            let o = s.orgs.get_mut("o1").unwrap();
+            let _new = s
+                .orgs
+                .records
+                .insert("o1".into(), org("o1", &["alice", "bob"]));
+            let o = s.orgs.records.get_mut("o1").unwrap();
             let _gone = o.members.remove("bob");
             let _new = o.capabilities.insert("alice".into(), 7);
-            let _new = s.orgs.insert("o2".into(), org("o2", &["carol"]));
-            let _gone = s.orgs.remove("o2");
+            let _new = s.orgs.records.insert("o2".into(), org("o2", &["carol"]));
+            let _gone = s.orgs.records.remove("o2");
         },
         |s| {
             (
-                s.orgs.keys().cloned().collect::<Vec<_>>(),
+                s.orgs.records.keys().cloned().collect::<Vec<_>>(),
                 s.orgs
+                    .records
                     .get("o1")
                     .map(|o| (o.members.clone(), o.capabilities.clone())),
             )
@@ -346,14 +350,15 @@ fn a_membership_change_writes_a_few_rows_however_large_the_organization() {
     let (group, mut state) = attached();
     let members: Vec<String> = (0..1000).map(|i| format!("m{i:04}")).collect();
     let names: Vec<&str> = members.iter().map(String::as_str).collect();
-    let _new = state.orgs.insert("o1".into(), org("o1", &names));
+    let _new = state.orgs.records.insert("o1".into(), org("o1", &names));
     commit(&group, &mut state);
-    assert_eq!(reopened(&group).orgs["o1"].members.len(), 1000);
+    assert_eq!(reopened(&group).orgs.records["o1"].members.len(), 1000);
 
     let store = state.store().unwrap().clone();
     let before = store.handed();
     let _new = state
         .orgs
+        .records
         .get_mut("o1")
         .unwrap()
         .members
@@ -363,13 +368,19 @@ fn a_membership_change_writes_a_few_rows_however_large_the_organization() {
     assert_eq!(store.handed() - before, 2);
 
     let before = store.handed();
-    let _gone = state.orgs.get_mut("o1").unwrap().members.remove("m0500");
+    let _gone = state
+        .orgs
+        .records
+        .get_mut("o1")
+        .unwrap()
+        .members
+        .remove("m0500");
     commit(&group, &mut state);
     assert_eq!(store.handed() - before, 2);
     let back = reopened(&group);
-    assert!(back.orgs["o1"].members.contains_key("newcomer"));
-    assert!(!back.orgs["o1"].members.contains_key("m0500"));
-    assert_eq!(back.orgs["o1"].members.len(), 1000);
+    assert!(back.orgs.records["o1"].members.contains_key("newcomer"));
+    assert!(!back.orgs.records["o1"].members.contains_key("m0500"));
+    assert_eq!(back.orgs.records["o1"].members.len(), 1000);
 }
 
 /// Revoking an account's sessions reads that account's sessions through the indexes, not
@@ -615,6 +626,49 @@ fn the_sign_up_rows_are_the_bytes_they_were_before_the_area_owned_them() {
         (
             2,
             "117d9d50dfa99468fa1ecea1d36faad572724863c58c53d2a05dc63624d932ef".to_owned()
+        )
+    );
+}
+
+/// The orgs area's maps are stored under the names they had as `SystemState`'s own fields: an
+/// organization with its members, an invite, the invite's directory entry and an organization
+/// deleted lately are the same bytes as before the area owned them, so a store or snapshot
+/// written before reads back as it was. The digest was taken on the release before the move.
+#[test]
+fn the_orgs_rows_are_the_bytes_they_were_before_the_area_owned_them() {
+    let rows = added_rows(|s| {
+        let _new = s
+            .orgs
+            .records
+            .insert("o1".into(), org("o1", &["alice", "bob"]));
+        let _new = s.orgs.invites.insert(
+            "1e".repeat(32),
+            serde_json::from_value(serde_json::json!({
+                "org": "o1", "role": OrgRole::Member, "expiresAt": 9, "usesLeft": 2,
+            }))
+            .unwrap(),
+        );
+        let _new = s.orgs.invite_org.insert("1e".repeat(32), "o1".into());
+        let _new = s.orgs.held_deleted.insert(
+            "o0".into(),
+            super::HeldDeletedOrg {
+                owner: "alice".into(),
+                at: 3,
+            },
+        );
+    });
+    let mut digest = ring::digest::Context::new(&ring::digest::SHA256);
+    for (k, v) in &rows {
+        digest.update(&(k.len() as u64).to_le_bytes());
+        digest.update(k);
+        digest.update(&(v.len() as u64).to_le_bytes());
+        digest.update(v);
+    }
+    assert_eq!(
+        (rows.len(), hex::encode(digest.finish())),
+        (
+            11,
+            "86422e0e5d6aaed20c1b7d368b8939be47ef07c80f9477a1e9758e6c50c424b1".to_owned()
         )
     );
 }

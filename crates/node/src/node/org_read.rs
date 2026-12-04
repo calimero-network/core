@@ -274,6 +274,7 @@ impl Node {
         let seen = g.read_local(|m, _| {
             m.state
                 .orgs
+                .records
                 .get(org)
                 .map(|o| o.as_seen_by(accounts.iter().map(String::as_str)))
         });

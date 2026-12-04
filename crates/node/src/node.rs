@@ -1431,7 +1431,7 @@ impl Node {
     #[must_use]
     pub(crate) fn tenant_holds(&self, org: &str) -> bool {
         self.hosted_tenant(org)
-            .is_some_and(|g| g.read_local(|m, _| m.state.orgs.contains_key(org)))
+            .is_some_and(|g| g.read_local(|m, _| m.state.orgs.records.contains_key(org)))
     }
 
     /// Read the system state that holds organization `org`'s own data: its
@@ -1450,7 +1450,7 @@ impl Node {
             // it: for a new organization, the record `CreateOrg` wrote.
             if let Some(g) = self
                 .hosted_tenant(org)
-                .filter(|g| g.read_local(|m, _| m.state.orgs.contains_key(org)))
+                .filter(|g| g.read_local(|m, _| m.state.orgs.records.contains_key(org)))
             {
                 return g.read_local(|m, _| f(&m.state));
             }
@@ -1466,9 +1466,9 @@ impl Node {
     async fn await_tenant_ready(&self, org: &crate::types::OrgId, deadline: tokio::time::Instant) {
         // An organization root's directory does not name, once caught up, has no tenant group to
         // wait for: the command is refused as it stands, at once rather than after the deadline.
-        if !self.sys(|s| s.orgs.contains_key(org)) {
+        if !self.sys(|s| s.orgs.records.contains_key(org)) {
             let _caught_up = self.sys_fresh().await;
-            if !self.sys(|s| s.orgs.contains_key(org)) {
+            if !self.sys(|s| s.orgs.records.contains_key(org)) {
                 return;
             }
         }
@@ -1478,7 +1478,7 @@ impl Node {
                 .read()
                 .unwrap_or_else(std::sync::PoisonError::into_inner)
                 .get(org)
-                .is_some_and(|g| g.read_local(|m, _| m.state.orgs.contains_key(org)));
+                .is_some_and(|g| g.read_local(|m, _| m.state.orgs.records.contains_key(org)));
             if ready || tokio::time::Instant::now() >= deadline {
                 return;
             }
@@ -1495,7 +1495,7 @@ impl Node {
     pub fn org_of(&self, org: &str) -> Option<crate::types::Org> {
         // The tenant group is authoritative for the whole record (root mirrors
         // it, `system::tenant_sync`).
-        self.sys_org(org, |s| s.orgs.get(org).cloned())
+        self.sys_org(org, |s| s.orgs.records.get(org).cloned())
     }
 
     /// The standing of `accounts` in organization `org`
@@ -1524,6 +1524,7 @@ impl Node {
         let _fresh = self.org_fresh(org).await;
         self.sys_org(org, |s| {
             s.orgs
+                .records
                 .get(org)
                 .map(|o| Box::new(o.standing_of(accounts.iter().copied())))
         })
@@ -2673,7 +2674,7 @@ impl Node {
             .map(|g| {
                 g.read_local(|m, _| {
                     (
-                        m.state.orgs.contains_key(org),
+                        m.state.orgs.records.contains_key(org),
                         m.state
                             .accounts
                             .records
@@ -2737,11 +2738,11 @@ impl Node {
             self.await_tenant_ready(org, deadline).await;
             let ready = self
                 .hosted_tenant(org)
-                .is_some_and(|g| g.read_local(|m, _| m.state.orgs.contains_key(org)));
+                .is_some_and(|g| g.read_local(|m, _| m.state.orgs.records.contains_key(org)));
             if !ready {
                 // An organization root's directory does not name (`await_tenant_ready` caught it
                 // up) has no group to apply the command: refused here, never logged.
-                if !self.sys(|s| s.orgs.contains_key(org)) {
+                if !self.sys(|s| s.orgs.records.contains_key(org)) {
                     return Err(ApiError::not_found("no such organization"));
                 }
                 return Ok(false);
@@ -4105,7 +4106,7 @@ impl Node {
             node.sys(|s| {
                 hosted
                     .into_iter()
-                    .filter(|o| !s.tenant_groups.contains_key(o) && !s.orgs.contains_key(o))
+                    .filter(|o| !s.tenant_groups.contains_key(o) && !s.orgs.records.contains_key(o))
                     .collect()
             })
         };
@@ -4205,7 +4206,7 @@ impl Node {
         // own commands from the log alone. The leader writes it (read
         // from the root directory); apply is idempotent, so a re-seed on
         // a later reconcile or another node changes nothing.
-        let seeded = g.read_local(|m, _| m.state.orgs.contains_key(&org));
+        let seeded = g.read_local(|m, _| m.state.orgs.records.contains_key(&org));
         // A cluster founded again from its backups puts back, once, what the
         // tenant's own backup held and root's mirror does not.
         if seeded {
@@ -4219,7 +4220,7 @@ impl Node {
         }
         if !seeded && g.status().is_leader && !write_in_flight(&g) {
             if let Some((record, members)) = self.sys(|s| {
-                s.orgs.get(&org).map(|o| {
+                s.orgs.records.get(&org).map(|o| {
                     let members: Vec<crate::types::Account> = o
                         .members
                         .keys()
@@ -4357,6 +4358,7 @@ impl Node {
             let _caught_up = self.sys_fresh().await;
             if self.sys(|s| {
                 s.orgs
+                    .records
                     .get(org)
                     .is_some_and(|o| o.members.contains_key(account))
             }) {
@@ -4388,9 +4390,10 @@ impl Node {
         let _fresh = self.org_fresh(org).await;
         let Some(admitted) = self.hosted_tenant(org).and_then(|g| {
             g.read_local(|m, _| {
-                (!m.state.invites.contains_key(invite_key)).then(|| {
+                (!m.state.orgs.invites.contains_key(invite_key)).then(|| {
                     m.state
                         .orgs
+                        .records
                         .get(org)
                         .map(|o| o.members.keys().cloned().collect::<Vec<_>>())
                         .unwrap_or_default()
@@ -4428,7 +4431,7 @@ impl Node {
         // seeded holds nothing to mirror (its empty state would read as the
         // organization gone).
         if !self.sys(|s| s.tenant_groups.contains_key(org))
-            || !g.read_local(|m, _| m.state.orgs.contains_key(org))
+            || !g.read_local(|m, _| m.state.orgs.records.contains_key(org))
         {
             return;
         }

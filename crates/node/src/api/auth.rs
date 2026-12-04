@@ -170,14 +170,17 @@ async fn refuse_sign_up(node: &Node, invite: Option<&str>) -> Result<(), ApiErro
     let on_tenant = |node: &Node| {
         let org = key
             .as_deref()
-            .and_then(|k| node.sys(|s| s.invite_org.get(k).cloned()))?;
+            .and_then(|k| node.sys(|s| s.orgs.invite_org.get(k).cloned()))?;
         Some(node.sys_org(&org, |s| {
-            s.invites.get(key.as_deref().unwrap_or_default()).map_or(
-                Err(crate::system::Rejection::sign_up(
-                    "this invite was used up, revoked or never existed",
-                )),
-                |_| judge(s),
-            )
+            s.orgs
+                .invites
+                .get(key.as_deref().unwrap_or_default())
+                .map_or(
+                    Err(crate::system::Rejection::sign_up(
+                        "this invite was used up, revoked or never existed",
+                    )),
+                    |_| judge(s),
+                )
         }))
     };
     let judged = |node: &Node| on_tenant(node).unwrap_or_else(|| node.sys(judge));
@@ -191,7 +194,7 @@ async fn refuse_sign_up(node: &Node, invite: Option<&str>) -> Result<(), ApiErro
     // that has not applied it yet.
     if let Some(org) = key
         .as_deref()
-        .and_then(|k| node.sys(|s| s.invite_org.get(k).cloned()))
+        .and_then(|k| node.sys(|s| s.orgs.invite_org.get(k).cloned()))
     {
         let _tenant_caught_up = node.org_fresh(&org).await;
     }
@@ -504,7 +507,7 @@ async fn sign_up_confirmed(
     // sign-ups present the token at once.
     let mut spent = None;
     if let Some(r) = &invite {
-        let org_of = || node.sys(|s| s.invite_org.get(&r.invite_key).cloned());
+        let org_of = || node.sys(|s| s.orgs.invite_org.get(&r.invite_key).cloned());
         let org = match org_of() {
             Some(org) => Some(org),
             None => {
@@ -512,7 +515,8 @@ async fn sign_up_confirmed(
                 org_of()
             }
         };
-        if let Some(org) = org.filter(|_| node.sys(|s| !s.invites.contains_key(&r.invite_key))) {
+        if let Some(org) = org.filter(|_| node.sys(|s| !s.orgs.invites.contains_key(&r.invite_key)))
+        {
             let _joined = node
                 .sys_write(&SystemCmd::RedeemInvite {
                     invite_key: r.invite_key.clone(),
@@ -1497,6 +1501,7 @@ async fn me(State(node): State<Arc<Node>>, headers: HeaderMap) -> ApiResult<Json
         );
         let orgs: Vec<AccountOrg> = s
             .orgs
+            .records
             .values()
             .filter(|o| {
                 site.as_ref()
@@ -2335,11 +2340,13 @@ async fn usage(State(node): State<Arc<Node>>, headers: HeaderMap) -> ApiResult<J
             .count(),
         orgs_owned: s
             .orgs
+            .records
             .values()
             .filter(|o| o.role(&account) == Some(OrgRole::Owner))
             .count(),
         file_bytes: s
             .orgs
+            .records
             .values()
             .filter(|o| o.role(&account).is_some())
             .map(|o| o.org_id.clone())
