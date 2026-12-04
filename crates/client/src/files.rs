@@ -85,10 +85,12 @@ impl Client {
 
 #[cfg(test)]
 mod tests {
+    use std::collections::VecDeque;
     use std::sync::{Arc, Mutex};
 
     use axum::body::Bytes;
     use axum::extract::State;
+    use axum::http::HeaderMap;
     use axum::response::{IntoResponse, Response};
     use axum::routing::any;
     use axum::Router;
@@ -101,15 +103,25 @@ mod tests {
     use super::names_requested_file;
     use crate::{Client, Policy};
 
-    /// The node's side: the bytes `views` answers as a stream, or a status and body said once.
+    /// The node's side: the bytes `views` answers as a stream, or a status and body said once
+    /// (`script`: one for each request, in order); `keys` are the idempotency keys it was sent.
     #[derive(Default)]
     struct Mock {
         stream: Mutex<Vec<u8>>,
         say: Mutex<Option<(u16, serde_json::Value)>>,
+        script: Mutex<VecDeque<(u16, serde_json::Value)>>,
+        keys: Mutex<Vec<String>>,
     }
 
-    async fn handle(State(mock): State<Arc<Mock>>, _body: Bytes) -> Response {
-        if let Some((status, v)) = mock.say.lock().unwrap().take() {
+    async fn handle(State(mock): State<Arc<Mock>>, headers: HeaderMap, _body: Bytes) -> Response {
+        if let Some(key) = headers.get(calimero_sealed::file::KEY_HEADER) {
+            mock.keys
+                .lock()
+                .unwrap()
+                .push(key.to_str().unwrap().to_owned());
+        }
+        let said = mock.script.lock().unwrap().pop_front();
+        if let Some((status, v)) = said.or_else(|| mock.say.lock().unwrap().take()) {
             return (
                 axum::http::StatusCode::from_u16(status).unwrap(),
                 axum::Json(v),
@@ -272,6 +284,99 @@ mod tests {
                 .unwrap_err();
             assert!(format!("{e:?}").contains(want), "{e:?}");
         }
+        assert!(out.is_empty());
+    }
+
+    /// A `429` the node answers with `Retry-After: secs`, as `details` says it too.
+    fn cap(secs: u64) -> (u16, serde_json::Value) {
+        let details = json!({ "retryAfter": secs });
+        (
+            429,
+            json!({ "error": "TOO_MANY_BODIES", "message": "full", "details": details }),
+        )
+    }
+
+    async fn call(client: &Client) -> crate::Result<crate::types::MethodResult> {
+        client
+            .call_with_body("app", "put", &json!({}), None, vec![1, 2, 3])
+            .await
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_body_refused_at_a_cap_is_sent_again_with_the_same_key_and_ends_with_the_nodes_answer(
+    ) {
+        let (client, mock) = rig().await;
+        let conflict = (409, json!({ "error": "KEY_BODY_MISMATCH", "message": "m" }));
+        mock.script
+            .lock()
+            .unwrap()
+            .extend([cap(1), cap(1), conflict]);
+        let e = call(&client).await.unwrap_err();
+        assert_eq!(e.code(), Some("KEY_BODY_MISMATCH"), "{e}");
+        let keys = mock.keys.lock().unwrap();
+        assert_eq!(keys.len(), 3);
+        assert!(keys.iter().all(|k| *k == keys[0]), "{keys:?}");
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_body_refused_at_a_cap_for_good_gives_up_with_the_nodes_error() {
+        let (client, mock) = rig().await;
+        mock.script.lock().unwrap().extend((0..9).map(|_| cap(1)));
+        let e = call(&client).await.unwrap_err();
+        assert_eq!(e.code(), Some("TOO_MANY_BODIES"), "{e}");
+        assert_eq!(mock.keys.lock().unwrap().len(), crate::CAP_TRIES as usize);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_quota_429_is_not_sent_again() {
+        let (client, mock) = rig().await;
+        let quota = (
+            429,
+            json!({ "error": "TOO_MANY_UNUSED_BODIES", "message": "m" }),
+        );
+        mock.script.lock().unwrap().extend([quota, cap(1)]);
+        let e = call(&client).await.unwrap_err();
+        assert_eq!(e.code(), Some("TOO_MANY_UNUSED_BODIES"), "{e}");
+        assert_eq!(mock.keys.lock().unwrap().len(), 1);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_stream_refused_at_a_share_is_opened_again_and_written_once() {
+        let (client, mock) = rig().await;
+        let bytes = data(5000);
+        *mock.stream.lock().unwrap() = stream_wire(&[(&bytes, 0, bytes.len() as u64)]);
+        mock.script.lock().unwrap().extend([cap(1), cap(1)]);
+        let mut out = Vec::new();
+        let done = client
+            .view_stream_to("app", "m", &json!({}), None, &mut out)
+            .await
+            .unwrap();
+        assert_eq!((out, done.size), (bytes, 5000));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_stream_refused_past_the_bound_or_by_a_quota_is_the_nodes_error() {
+        let (client, mock) = rig().await;
+        let mut out = Vec::new();
+        mock.script.lock().unwrap().extend((0..9).map(|_| cap(1)));
+        let e = client
+            .view_stream_to("app", "m", &json!({}), None, &mut out)
+            .await
+            .unwrap_err();
+        assert_eq!(e.code(), Some("TOO_MANY_BODIES"), "{e}");
+        assert_eq!(
+            mock.script.lock().unwrap().len(),
+            9 - crate::CAP_TRIES as usize
+        );
+        mock.script.lock().unwrap().clear();
+        let quota = (429, json!({ "error": "RATE_LIMITED", "message": "m" }));
+        mock.script.lock().unwrap().extend([quota, cap(1)]);
+        let e = client
+            .view_stream_to("app", "m", &json!({}), None, &mut out)
+            .await
+            .unwrap_err();
+        assert_eq!(e.code(), Some("RATE_LIMITED"), "{e}");
+        assert_eq!(mock.script.lock().unwrap().len(), 1);
         assert!(out.is_empty());
     }
 }

@@ -6,9 +6,9 @@ use reqwest::Method;
 use serde_json::Value;
 use tokio::io::AsyncWrite;
 
-use super::{route, Client, Result};
+use super::{retry_unavailable, route, Client, Result};
 use crate::files::write_plaintext;
-use crate::transport::Request;
+use crate::transport::{api_error, Request, Transport};
 
 /// What a streamed view delivered, as proven by its record and trailer.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -43,7 +43,7 @@ impl Client {
         }
         let req =
             Request::new(Method::POST, format!("apps/{}/views", route::segment(app))).json(body);
-        let resp = self.transport().send(req).await?;
+        let resp = open(self.transport(), req).await?;
         let (size, sha256) = pump(
             resp,
             async |_| Ok(()),
@@ -52,6 +52,21 @@ impl Client {
         .await?;
         Ok(StreamedView { size, sha256 })
     }
+}
+
+/// The answer to `req` once it is not a refusal, sent again as [`retry_unavailable`] does: a
+/// refusal comes before any byte of a stream, so nothing is written twice.
+pub(crate) async fn open(t: &Transport, req: Request) -> Result<reqwest::Response> {
+    retry_unavailable(|| async {
+        let resp = t.send(req.clone()).await?;
+        let status = resp.status().as_u16();
+        if status >= 400 {
+            let v: Value = resp.json().await.unwrap_or(Value::Null);
+            return Err(api_error(status, &v));
+        }
+        Ok(resp)
+    })
+    .await
 }
 
 /// Reads a streamed answer to its end: `on_record` sees the record before any byte, then each run
@@ -69,7 +84,7 @@ pub(crate) async fn pump(
     let status = resp.status().as_u16();
     if status >= 400 {
         let v: Value = resp.json().await.unwrap_or(Value::Null);
-        return Err(crate::transport::api_error(status, &v));
+        return Err(api_error(status, &v));
     }
     let streamed = resp
         .headers()
