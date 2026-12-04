@@ -239,8 +239,8 @@ fn a_ticks_outputs_are_the_jobs_own_files_and_never_the_apps() {
     end_tick(&mut w, T0, &list, vec![state.clone(), other.clone()]);
     let blobs = &w.r.machine.state.component.blobs.records;
     for mark in [&state, &other] {
-        let app_key = parse_hex32(&mark.id).unwrap();
-        assert!(!blobs.contains_key(&app_key), "no app file");
+        let app_file = parse_hex32(&mark.id).unwrap();
+        assert!(!blobs.contains_key(&app_file), "no app file");
     }
     assert_eq!(seal_of(&w, &job_file_id("j1", &other.id)), (true, 1));
     assert_eq!(
