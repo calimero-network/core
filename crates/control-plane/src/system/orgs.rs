@@ -724,7 +724,11 @@ pub(super) fn apply(m: &mut super::Apply<'_>, cmd: SystemCmd) -> Result<Value, R
             // itself is authorized by the actor's consent
             // (<https://github.com/calimero-network/core/blob/master/docs/design/system-group-sharding.md>).
             if let Some(member) = member.filter(|m| m.account_id == account) {
-                let _kept = state.accounts.entry(account.clone()).or_insert(*member);
+                let _kept = state
+                    .accounts
+                    .records
+                    .entry(account.clone())
+                    .or_insert(*member);
             }
             set_org_role(state, &org, account, role, &actor)
         }
@@ -818,7 +822,11 @@ pub(super) fn apply(m: &mut super::Apply<'_>, cmd: SystemCmd) -> Result<Value, R
             // (<https://github.com/calimero-network/core/blob/master/docs/design/system-group-sharding.md>).
             if let Some(redeemer) = redeemer {
                 if redeemer.account_id == account {
-                    let _kept = state.accounts.entry(account.clone()).or_insert(*redeemer);
+                    let _kept = state
+                        .accounts
+                        .records
+                        .entry(account.clone())
+                        .or_insert(*redeemer);
                 }
             }
             check_known_account(state, &account)?;
@@ -989,6 +997,7 @@ fn seed_tenant(
     for account in members {
         let _kept = state
             .accounts
+            .records
             .entry(account.account_id.clone())
             .or_insert(account);
     }
@@ -1069,7 +1078,7 @@ pub(super) fn bind_tenant_group(state: &mut SystemState, org_id: &str) {
 
 /// The account exists.
 fn check_known_account(state: &SystemState, account: &str) -> Result<(), Rejection> {
-    if !state.accounts.contains_key(account) {
+    if !state.accounts.records.contains_key(account) {
         return Err(UNKNOWN_ACCOUNT);
     }
     Ok(())
@@ -1352,7 +1361,7 @@ fn set_org_role(
     role: OrgRole,
     actor: &str,
 ) -> Result<Value, Rejection> {
-    let known = state.accounts.contains_key(&account);
+    let known = state.accounts.records.contains_key(&account);
     let organization = state.orgs.get_mut(org).ok_or(NO_SUCH_ORG)?;
     let actor_role = organization.role(actor).ok_or(NOT_A_MEMBER)?;
     let current = organization.role(&account);

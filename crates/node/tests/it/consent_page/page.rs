@@ -569,7 +569,7 @@ async fn a_sign_in_from_a_frontend_installed_a_moment_ago_reaches_a_node_behind(
     crate::harness::poll::until(
         crate::harness::poll::EVENTUALLY,
         "the node behind applied the sign-up",
-        || behind_node.sys(|s| !s.accounts.is_empty()),
+        || behind_node.sys(|s| !s.accounts.records.is_empty()),
     )
     .await;
 

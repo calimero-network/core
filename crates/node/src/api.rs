@@ -846,7 +846,7 @@ impl Principal {
                 !s.sessions.is_revoked(&c.session)
                     && c.passkey
                         .as_ref()
-                        .is_none_or(|k| s.credentials.get(k).as_ref() == Some(&c.account))
+                        .is_none_or(|k| s.accounts.credentials.get(k).as_ref() == Some(&c.account))
                     && self.origin_admits(s, Some(app_id))
                     && self
                         .issuer_release
@@ -855,7 +855,8 @@ impl Principal {
             }
             (None, Some(k)) => {
                 k.expires_at > now
-                    && s.api_keys
+                    && s.accounts
+                        .api_keys
                         .values()
                         .any(|r| r.key_id == k.key_id && r.account == k.account)
             }
@@ -1210,7 +1211,8 @@ async fn credential(node: &Node, headers: &HeaderMap) -> Result<Option<Principal
     }
     // A session opened with a passkey the account no longer has is over.
     if let Some(passkey) = &claims.passkey {
-        let still = node.sys(|s| s.credentials.get(passkey).as_ref() == Some(&claims.account));
+        let still =
+            node.sys(|s| s.accounts.credentials.get(passkey).as_ref() == Some(&claims.account));
         if !still {
             return Err(ApiError::unauthenticated(
                 "the passkey this session used was removed",
@@ -1305,7 +1307,7 @@ async fn api_key(node: &Node, token: &str) -> Result<Principal, ApiError> {
         return Err(unknown());
     }
     let (sys_index, caught_up) = node.sys_fresh_index().await;
-    let find = |s: &SystemState| s.api_keys.get(&hash).cloned();
+    let find = |s: &SystemState| s.accounts.api_keys.get(&hash).cloned();
     let found = if caught_up {
         node.sys(find)
     } else {
@@ -1921,7 +1923,7 @@ fn last_active(
     account: &str,
     used: &BTreeMap<String, (usize, u64)>,
 ) -> Option<u64> {
-    let signed_in = s.accounts.get(account).and_then(|a| {
+    let signed_in = s.accounts.records.get(account).and_then(|a| {
         a.passkey_times
             .values()
             .filter_map(|t| t.last_sign_in_at)
@@ -2263,6 +2265,7 @@ async fn step_up(
         )?;
         let creds: Vec<String> = node.sys(|s| {
             s.accounts
+                .records
                 .get(&account)
                 .map(|a| a.passkeys.iter().map(|c| c.id.clone()).collect())
                 .unwrap_or_default()
@@ -2650,7 +2653,7 @@ fn metrics_response(node: &Node, disk: (u64, u64)) -> Response {
             s.replica_nodes().count(),
             s.job_nodes().count(),
             s.apps.len(),
-            s.accounts.len(),
+            s.accounts.records.len(),
             s.orgs.len(),
             s.packages.len(),
             s.bundles.values().map(|b| b.size).sum::<u64>(),
@@ -2778,7 +2781,8 @@ fn metrics_response(node: &Node, disk: (u64, u64)) -> Response {
             c.applied
         );
     }
-    let (accounts, orgs, apps) = node.sys(|s| (s.accounts.len(), s.orgs.len(), s.apps.len()));
+    let (accounts, orgs, apps) =
+        node.sys(|s| (s.accounts.records.len(), s.orgs.len(), s.apps.len()));
     let _r = writeln!(
         out,
         "# HELP calimero_system_records Records the root system state holds here, by kind: what the control plane's size follows.\n# TYPE calimero_system_records gauge\ncalimero_system_records{{kind=\"accounts\"}} {accounts}\ncalimero_system_records{{kind=\"orgs\"}} {orgs}\ncalimero_system_records{{kind=\"apps\"}} {apps}"

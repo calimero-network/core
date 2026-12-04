@@ -5,12 +5,94 @@
 //! is one call to a function of its own, in the order of the arms, and each
 //! refusal of this area's own rules is a named [`Rejection`] below.
 //! The `SystemState` queries only this area calls are in its `impl SystemState` block.
+//!
+//! This area owns its tables ([`Accounts`]): the accounts, their activity, their passkeys'
+//! credentials and the API keys.
+//!
+//! Design: [Areas own their tables](https://github.com/calimero-network/core/blob/master/docs/design/control-plane-code.md#3-areas-own-their-tables)
 
 #[allow(
     clippy::wildcard_imports,
     reason = "the arms moved here from `system.rs` read its items"
 )]
 use super::*;
+
+/// The accounts area's tables. [`SystemState`] holds them flattened (`accounts`), so the
+/// state's rows and its JSON are what they were when these were its own fields: each keeps its
+/// row name (`accounts`, `activity`, `credentials`, `api_keys`).
+#[derive(Debug, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Accounts {
+    /// Account id -> account. Stored as the state's `accounts` field was.
+    #[serde(rename = "accounts")]
+    pub records: Rows<AccountRows>,
+    /// What each account's passkeys did, oldest first: each sign-in and each
+    /// change one approved, the last [`crate::types::ACTIVITY_KEPT`]. Shown
+    /// to the account holder alone (`GET /auth/activity`). Written at apply
+    /// from entries that carry their time; an earlier release's entries carry
+    /// none and add nothing. Kept beside the accounts, not in them, so the
+    /// account a sign-up's passkey signs (`account_args`) is unchanged; left
+    /// out when empty, so state from before reads and writes as it did.
+    #[serde(default, skip_serializing_if = "Rows::is_empty")]
+    pub activity: Rows<ActivityRows>,
+    /// credential id -> account
+    pub credentials: Rows<CredentialRows>,
+    /// API key hash -> record
+    pub api_keys: TrackedMap<String, ApiKeyRecord>,
+}
+
+/// [`Accounts::records`]'s table.
+pub struct AccountRows;
+impl rows::Collection for AccountRows {
+    const NAME: &'static str = "accounts";
+    type Key = AccountId;
+    type Value = Account;
+}
+
+/// [`Accounts::activity`]'s table.
+pub struct ActivityRows;
+impl rows::Collection for ActivityRows {
+    const NAME: &'static str = "activity";
+    type Key = AccountId;
+    type Value = VecDeque<crate::types::ActivityEntry>;
+}
+
+/// [`Accounts::credentials`]'s table: credential id -> account, indexed by account.
+pub struct CredentialRows;
+impl rows::Collection for CredentialRows {
+    const NAME: &'static str = "credentials";
+    type Key = String;
+    type Value = AccountId;
+    const INDEXES: &'static [calimero_collections::table::FieldSet] = &[("account", &["account"])];
+    fn field(value: &AccountId, _field: &str) -> KeyPart {
+        KeyPart::Str(value.clone())
+    }
+}
+
+impl Accounts {
+    /// Read `store`: the API keys as it holds them, the tables from it as they are asked for
+    /// ([`SystemState::attach`]).
+    pub(super) fn attach(&mut self, store: &rows::Store) {
+        self.api_keys = TrackedMap::load(store, "api_keys");
+        self.records.attach(store.clone());
+        self.activity.attach(store.clone());
+        self.credentials.attach(store.clone());
+    }
+
+    /// Hand the changed API keys to `store` ([`SystemState::flush`]); the tables wrote theirs
+    /// as they changed.
+    pub(super) fn flush(&mut self, store: &mut rows::Store) {
+        self.api_keys.flush("api_keys", store);
+    }
+
+    /// Every row of these tables, into `out` ([`SystemState::to_rows`]).
+    pub(super) fn write(&self, out: &mut rows::Store) {
+        self.api_keys.write_all("api_keys", out);
+        self.records.copy_rows(out);
+        self.activity.copy_rows(out);
+        self.credentials.copy_rows(out);
+    }
+}
 
 // This area's refusals. Each is `400 REJECTED`, the kind the bare message it
 // names was answered with; the message is what a client reads.
@@ -273,11 +355,12 @@ pub(super) fn apply(m: &mut super::Apply<'_>, cmd: SystemCmd) -> Result<Value, R
             owner_approves,
         ),
         SystemCmd::RevokeApiKey { key_id, actor, .. } => {
-            let before = state.api_keys.len();
+            let before = state.accounts.api_keys.len();
             state
+                .accounts
                 .api_keys
                 .retain(|_, key| !(key.key_id == key_id && key.account == actor));
-            if state.api_keys.len() == before {
+            if state.accounts.api_keys.len() == before {
                 return Err(NO_SUCH_KEY);
             }
             Ok(Value::Null)
@@ -306,10 +389,10 @@ fn create_account(
 ) -> Result<Value, Rejection> {
     // The first account waits for genesis: the rules it joins under are
     // fixed before anyone relies on them.
-    if state.governance.is_none() && state.accounts.is_empty() {
+    if state.governance.is_none() && state.accounts.records.is_empty() {
         return Err(CLUSTER_STARTING);
     }
-    if state.accounts.contains_key(&account.account_id) {
+    if state.accounts.records.contains_key(&account.account_id) {
         return Err(ACCOUNT_EXISTS);
     }
     // Judged before anything changes: a refusal leaves no trace.
@@ -317,12 +400,13 @@ fn create_account(
     // Once organizations are ordinary a sign-up makes none, whatever the entry
     // carries (one proposed below that version, applied after it).
     let personal_org = personal_org.filter(|_| !state.ordinary_orgs());
-    if state.accounts.len() >= state.quotas.max_accounts as usize {
+    if state.accounts.records.len() >= state.quotas.max_accounts as usize {
         return Err(Rejection::quota("accounts"));
     }
     check_new_sign_up(state, &account, refresh.as_ref(), personal_org.as_ref())?;
     for credential in &account.passkeys {
         let _prev = state
+            .accounts
             .credentials
             .insert(credential.id.clone(), account.account_id.clone());
     }
@@ -331,7 +415,7 @@ fn create_account(
     // (`PutSession`); root records only the sign-in it made.
     let signed_in = refresh.as_ref().and_then(|grant| sign_in_of(&grant.record));
     let id = account.account_id.clone();
-    let _prev = state.accounts.insert(id.clone(), account);
+    let _prev = state.accounts.records.insert(id.clone(), account);
     if let Some(seed) = personal_org {
         let org = super::orgs::new_org(
             seed.org_id.clone(),
@@ -363,7 +447,7 @@ fn check_new_sign_up(
     personal_org: Option<&PersonalOrgSeed>,
 ) -> Result<(), Rejection> {
     for credential in &account.passkeys {
-        if state.credentials.contains_key(&credential.id) {
+        if state.accounts.credentials.contains_key(&credential.id) {
             return Err(CREDENTIAL_REGISTERED);
         }
     }
@@ -478,10 +562,14 @@ fn add_passkey(
     credential: Credential,
     at: u64,
 ) -> Result<Value, Rejection> {
-    if state.credentials.contains_key(&credential.id) {
+    if state.accounts.credentials.contains_key(&credential.id) {
         return Err(CREDENTIAL_REGISTERED);
     }
-    let mut record = state.accounts.get_mut(&account).ok_or(UNKNOWN_ACCOUNT)?;
+    let mut record = state
+        .accounts
+        .records
+        .get_mut(&account)
+        .ok_or(UNKNOWN_ACCOUNT)?;
     if record.passkeys.len() >= MAX_PASSKEYS {
         return Err(TOO_MANY_PASSKEYS);
     }
@@ -494,7 +582,10 @@ fn add_passkey(
             },
         );
     }
-    let _prev = state.credentials.insert(credential.id.clone(), account);
+    let _prev = state
+        .accounts
+        .credentials
+        .insert(credential.id.clone(), account);
     record.passkeys.push(credential);
     Ok(Value::Null)
 }
@@ -507,7 +598,11 @@ fn remove_passkey(
     credential_id: &str,
     now: u64,
 ) -> Result<Value, Rejection> {
-    let mut record = state.accounts.get_mut(account).ok_or(UNKNOWN_ACCOUNT)?;
+    let mut record = state
+        .accounts
+        .records
+        .get_mut(account)
+        .ok_or(UNKNOWN_ACCOUNT)?;
     if record.passkeys.len() <= 1 {
         return Err(LAST_PASSKEY);
     }
@@ -524,7 +619,7 @@ fn remove_passkey(
     let _gone = record.passkey_times.remove(credential_id);
     let _gone = record.passkey_sites.remove(credential_id);
     drop(record);
-    let _prev = state.credentials.remove(credential_id);
+    let _prev = state.accounts.credentials.remove(credential_id);
     let sessions: BTreeSet<String> = state
         .sessions
         .refresh
@@ -547,10 +642,15 @@ fn set_sign_count(
     count: u32,
 ) -> Result<Value, Rejection> {
     let account = state
+        .accounts
         .credentials
         .get(credential_id)
         .ok_or(UNKNOWN_CREDENTIAL)?;
-    let mut record = state.accounts.get_mut(&account).ok_or(UNKNOWN_ACCOUNT)?;
+    let mut record = state
+        .accounts
+        .records
+        .get_mut(&account)
+        .ok_or(UNKNOWN_ACCOUNT)?;
     let credential = record
         .passkeys
         .iter_mut()
@@ -583,7 +683,7 @@ fn create_api_key(
         )?;
     }
     let id = record.key_id.clone();
-    let _prev = state.api_keys.insert(hash, record);
+    let _prev = state.accounts.api_keys.insert(hash, record);
     Ok(json!({ "keyId": id }))
 }
 
@@ -594,7 +694,7 @@ pub(super) fn note_sign_in(state: &mut SystemState, record: &RefreshRecord) {
     let mut signed_in = false;
     if let (Some(passkey), Some(mut account), true) = (
         &record.passkey,
-        state.accounts.get_mut(&record.account),
+        state.accounts.records.get_mut(&record.account),
         record.opened_at > 0,
     ) {
         if account
@@ -625,7 +725,11 @@ fn set_passkey_label(
     if label.chars().count() > MAX_LABEL_CHARS {
         return Err(LABEL_TOO_LONG);
     }
-    let mut record = state.accounts.get_mut(account).ok_or(UNKNOWN_ACCOUNT)?;
+    let mut record = state
+        .accounts
+        .records
+        .get_mut(account)
+        .ok_or(UNKNOWN_ACCOUNT)?;
     if !record.passkeys.iter().any(|known| known.id == credential) {
         return Err(NO_SUCH_PASSKEY);
     }

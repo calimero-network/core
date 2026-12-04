@@ -355,7 +355,7 @@ fn snapshot_cost(state: &SystemState) -> Value {
     let read_ms = t.elapsed().as_secs_f64() * 1e3;
     drop(back);
     json!({
-        "accounts": state.accounts.len(),
+        "accounts": state.accounts.records.len(),
         "sessions": state.sessions.refresh.len(),
         "mib": bytes.len() as f64 / (1024.0 * 1024.0),
         "writeMs": write_ms,
@@ -449,11 +449,11 @@ fn rows_cost(state: &SystemState) -> Value {
     m.attach(group.clone());
     let open_ms = t.elapsed().as_secs_f64() * 1e3;
     let open_rss = rss_mib() - rss_before;
-    let ids: Vec<String> = state.accounts.keys().step_by(97).collect();
+    let ids: Vec<String> = state.accounts.records.keys().step_by(97).collect();
     let t = Instant::now();
     let found = ids
         .iter()
-        .filter(|id| m.state.accounts.get(id.as_str()).is_some())
+        .filter(|id| m.state.accounts.records.get(id.as_str()).is_some())
         .count();
     let read_us = t.elapsed().as_secs_f64() * 1e6 / ids.len().max(1) as f64;
     assert_eq!(found, ids.len());
@@ -470,7 +470,7 @@ fn rows_cost(state: &SystemState) -> Value {
     let snapshot_ms = t.elapsed().as_secs_f64() * 1e3;
     let file = std::fs::metadata(&path).map_or(0, |m| m.len());
     json!({
-        "accounts": state.accounts.len(),
+        "accounts": state.accounts.records.len(),
         "rows": count,
         "mib": bytes as f64 / (1024.0 * 1024.0),
         "writeMs": write_ms,
@@ -489,7 +489,7 @@ fn projected(state: &SystemState, copies: usize) -> SystemState {
     let mut out = state.clone();
     let id = |a: &str, k: usize| format!("{a}~{k}");
     for k in 1..=copies {
-        for (a, account) in &state.accounts {
+        for (a, account) in &state.accounts.records {
             let mut copy = account.clone();
             copy.account_id = id(&a, k);
             for pk in &mut copy.passkeys {
@@ -500,13 +500,13 @@ fn projected(state: &SystemState, copies: usize) -> SystemState {
                 .iter()
                 .map(|(c, t)| (id(c, k), t.clone()))
                 .collect();
-            let _ = out.accounts.insert(id(&a, k), copy);
+            let _ = out.accounts.records.insert(id(&a, k), copy);
         }
-        for (a, log) in &state.activity {
-            let _ = out.activity.insert(id(&a, k), log.clone());
+        for (a, log) in &state.accounts.activity {
+            let _ = out.accounts.activity.insert(id(&a, k), log.clone());
         }
-        for (cred, a) in &state.credentials {
-            let _ = out.credentials.insert(id(&cred, k), id(&a, k));
+        for (cred, a) in &state.accounts.credentials {
+            let _ = out.accounts.credentials.insert(id(&cred, k), id(&a, k));
         }
         for (hash, rec) in &state.sessions.refresh {
             let mut copy = rec.clone();
@@ -877,7 +877,7 @@ async fn main() {
         Some(root) => {
             let measured = snapshot_cost(&root);
             let measured_rows = rows_cost(&root);
-            let copies = (o.project_users / root.accounts.len().max(1)).saturating_sub(1);
+            let copies = (o.project_users / root.accounts.records.len().max(1)).saturating_sub(1);
             let (projected, projected_rows) = if copies > 0 {
                 let rss_before = rss_mib();
                 let big = projected(&root, copies);

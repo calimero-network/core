@@ -448,7 +448,7 @@ fn set_account_recovery_key(
     account: AccountId,
     recovery_key: String,
 ) -> Result<Value, Rejection> {
-    if !state.accounts.contains_key(&account) {
+    if !state.accounts.records.contains_key(&account) {
         return Err(UNKNOWN_ACCOUNT);
     }
     if state.recovery_keys.contains_key(&recovery_key) {
@@ -471,7 +471,7 @@ fn start_account_recovery(
     if state.recovery_keys.get(recovery_key) != Some(&account) {
         return Err(UNKNOWN_RECOVERY_CODE.into());
     }
-    if !state.accounts.contains_key(&account) {
+    if !state.accounts.records.contains_key(&account) {
         return Err(UNKNOWN_ACCOUNT);
     }
     // One at a time: a code holder cannot replace a pending recovery with
@@ -479,7 +479,7 @@ fn start_account_recovery(
     if state.account_recoveries.contains_key(&account) {
         return Err(ACCOUNT_RECOVERY_PENDING);
     }
-    if state.credentials.contains_key(&credential.id)
+    if state.accounts.credentials.contains_key(&credential.id)
         || state
             .account_recoveries
             .values()
@@ -517,7 +517,11 @@ fn finish_account_recovery(
     if at < pending.ready_at {
         return Err(RECOVERY_NOT_READY);
     }
-    if state.credentials.contains_key(&pending.credential.id) {
+    if state
+        .accounts
+        .credentials
+        .contains_key(&pending.credential.id)
+    {
         return Err(CREDENTIAL_REGISTERED);
     }
     if state.sessions.known(&refresh.hash) {
@@ -532,7 +536,11 @@ fn finish_account_recovery(
     {
         credential.sign_count = credential.sign_count.max(count);
     }
-    let mut record = state.accounts.get_mut(&account).ok_or(UNKNOWN_ACCOUNT)?;
+    let mut record = state
+        .accounts
+        .records
+        .get_mut(&account)
+        .ok_or(UNKNOWN_ACCOUNT)?;
     // Not held to the 10-passkey cap: a person who lost every passkey of a
     // full account must still get back in. Each recovery spends a code a
     // passkey approved, so this grows by one per code at most.
@@ -549,14 +557,20 @@ fn finish_account_recovery(
         let _prev = record.passkey_times.insert(credential.id.clone(), times);
     }
     drop(record);
-    let _prev = state.credentials.insert(credential.id, account.clone());
+    let _prev = state
+        .accounts
+        .credentials
+        .insert(credential.id, account.clone());
     let _done = state.account_recoveries.remove(&account);
     let revoked = state.revoke_account_sessions(&account, at);
-    let keys_before = state.api_keys.len();
+    let keys_before = state.accounts.api_keys.len();
     if revoke_api_keys {
-        state.api_keys.retain(|_, key| key.account != account);
+        state
+            .accounts
+            .api_keys
+            .retain(|_, key| key.account != account);
     }
-    let revoked_keys = keys_before - state.api_keys.len();
+    let revoked_keys = keys_before - state.accounts.api_keys.len();
     if let Some(entry) = sign_in_of(&refresh.record) {
         state.record_activity(&account, entry);
     }
@@ -602,7 +616,7 @@ fn start_recovery(
     account: AccountId,
     at: u64,
 ) -> Result<Value, Rejection> {
-    if !state.accounts.contains_key(&account) {
+    if !state.accounts.records.contains_key(&account) {
         return Err(UNKNOWN_ACCOUNT);
     }
     let organization = state.orgs.get_mut(org).ok_or(NO_SUCH_ORG)?;
@@ -659,7 +673,7 @@ fn finish_recovery(
     at: u64,
     actor: AccountId,
 ) -> Result<Value, Rejection> {
-    if !state.accounts.contains_key(&actor) {
+    if !state.accounts.records.contains_key(&actor) {
         return Err(UNKNOWN_ACCOUNT);
     }
     let organization = state.orgs.get_mut(&org).ok_or(NO_SUCH_ORG)?;
@@ -733,12 +747,12 @@ fn import_holder(
     let incoming: Vec<&SliceAccount> = slice
         .accounts
         .iter()
-        .filter(|account| !state.accounts.contains_key(&account.account_id))
+        .filter(|account| !state.accounts.records.contains_key(&account.account_id))
         .collect();
     if incoming
         .iter()
         .flat_map(|account| account.passkeys.iter())
-        .any(|credential| state.credentials.contains_key(&credential.id))
+        .any(|credential| state.accounts.credentials.contains_key(&credential.id))
     {
         return Err(ALREADY_HERE.into());
     }
@@ -812,6 +826,7 @@ fn locked_passkeys(state: &SystemState, incoming: &[&SliceAccount]) -> Vec<Value
         .filter_map(|a| {
             let gone: Vec<String> = state
                 .accounts
+                .records
                 .get(&a.account_id)?
                 .passkey_sites
                 .into_values()
@@ -968,7 +983,7 @@ fn check_importable(
             }
         }
         BackupHolder::Account(account) => {
-            if state.accounts.contains_key(account) {
+            if state.accounts.records.contains_key(account) {
                 return Err(ALREADY_HERE.into());
             }
         }
@@ -1031,9 +1046,13 @@ fn add_imported_accounts(state: &mut SystemState, incoming: &[&SliceAccount]) {
         };
         for credential in &imported.passkeys {
             let _prev = state
+                .accounts
                 .credentials
                 .insert(credential.id.clone(), imported.account_id.clone());
         }
-        let _prev = state.accounts.insert(imported.account_id.clone(), account);
+        let _prev = state
+            .accounts
+            .records
+            .insert(imported.account_id.clone(), account);
     }
 }

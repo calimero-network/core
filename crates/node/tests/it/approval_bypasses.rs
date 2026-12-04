@@ -471,7 +471,7 @@ async fn credentials_and_members(c: &Cluster, account: &str, org: &str) -> Vec<(
         .map(|r| {
             r.node.sys(|s| {
                 (
-                    s.accounts.get(account).unwrap().passkeys.len(),
+                    s.accounts.records.get(account).unwrap().passkeys.len(),
                     json!(s.orgs[org].members),
                 )
             })
@@ -663,10 +663,10 @@ async fn sign_ins(
                 .collect();
             r.node.sys(|s| {
                 json!({
-                    "counter": s.accounts.get(alice).unwrap().passkeys[0].sign_count,
+                    "counter": s.accounts.records.get(alice).unwrap().passkeys[0].sign_count,
                     "refresh": refresh,
-                    "key": s.api_keys.values().any(|k| k.key_id == key_id),
-                    "account": s.accounts.contains_key(account),
+                    "key": s.accounts.api_keys.values().any(|k| k.key_id == key_id),
+                    "account": s.accounts.records.contains_key(account),
                 })
             })
         })

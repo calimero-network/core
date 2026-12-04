@@ -1523,7 +1523,9 @@ async fn app_transfer(
     let leaves_personal = !ordinary
         && node.sys_with_org(&app.org, |s, o| {
             o.is_some_and(|o| {
-                o.personal && o.role(&body.to).is_none() && s.accounts.contains_key(&body.to)
+                o.personal
+                    && o.role(&body.to).is_none()
+                    && s.accounts.records.contains_key(&body.to)
             })
         });
     if leaves_personal {
@@ -1600,7 +1602,14 @@ async fn app_move(
     let source = node.org_of(&app.org);
     let accounts = source
         .as_ref()
-        .map(|o| node.sys(|s| o.members.keys().filter_map(|a| s.accounts.get(a)).collect()))
+        .map(|o| {
+            node.sys(|s| {
+                o.members
+                    .keys()
+                    .filter_map(|a| s.accounts.records.get(a))
+                    .collect()
+            })
+        })
         .unwrap_or_default();
     let (baked_app, source) = (Some(Box::new(app.clone())), source.map(Box::new));
     // Root's accounting the target judges the move's quotas by.

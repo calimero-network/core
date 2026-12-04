@@ -257,7 +257,7 @@ fn put_bundle(
     actor: AccountId,
     at: u64,
 ) -> Result<Value, Rejection> {
-    if !state.accounts.contains_key(&actor) {
+    if !state.accounts.records.contains_key(&actor) {
         return Err(UNKNOWN_ACCOUNT);
     }
     if !state.may_deploy(&actor, at) {
@@ -298,7 +298,7 @@ fn install_package(
 ) -> Result<Value, Rejection> {
     let actor = release.installed_by.clone();
     let by_operator = actor == OPERATOR;
-    if !by_operator && !state.accounts.contains_key(&actor) {
+    if !by_operator && !state.accounts.records.contains_key(&actor) {
         return Err(UNKNOWN_ACCOUNT);
     }
     // Installing a release again is an install too: it makes the release the

@@ -651,7 +651,7 @@ Code: `api::auth::follow_ups`, `types::KeyFollowUp`.
 
 ### Activity
 
-- `SystemState::activity` keeps the last `types::ACTIVITY_KEPT` `ActivityEntry { at, passkey, kind }` per account, beside `accounts` so `account_args` is unchanged.
+- `Accounts::activity` (the accounts area's table, `SystemState::accounts`) keeps the last `types::ACTIVITY_KEPT` `ActivityEntry { at, passkey, kind }` per account, beside `accounts` so `account_args` is unchanged.
 - `signIn` entries come from a session's opening record through `system::sign_in_of`.
 - `approval` entries come from one hook in `SystemMachine::run`: `system::approval_of` finds the consent `authorize` verified before the command applies.
 - The time is `proof::Consent::at`; a time of 0 records nothing, so a replayed old log adds nothing.

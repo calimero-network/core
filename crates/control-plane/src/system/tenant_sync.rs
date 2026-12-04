@@ -191,11 +191,14 @@ pub fn root_diff(
         .chain(
             named_accounts
                 .iter()
-                .filter(|s| root.accounts.contains_key(*s)),
+                .filter(|s| root.accounts.records.contains_key(*s)),
         )
         .collect();
     for id in accounts {
-        let (held, source) = (tenant.accounts.get(id), root.accounts.get(id));
+        let (held, source) = (
+            tenant.accounts.records.get(id),
+            root.accounts.records.get(id),
+        );
         let differs = match (&held, &source) {
             (Some(h), Some(r)) => !same(h, r),
             (None, None) => false,
@@ -211,12 +214,13 @@ pub fn root_diff(
     // API keys a command names by their id, and those of the accounts it
     // names (an upgrade key's consent names its key inside the proof), as root
     // holds them (or gone).
-    for (hash, key) in root
-        .api_keys
-        .iter()
-        .filter(|(_, k)| named_accounts.contains(&k.key_id) || named_accounts.contains(&k.account))
+    for (hash, key) in
+        root.accounts.api_keys.iter().filter(|(_, k)| {
+            named_accounts.contains(&k.key_id) || named_accounts.contains(&k.account)
+        })
     {
         if tenant
+            .accounts
             .api_keys
             .get(hash)
             .is_none_or(|held| !same(held, key))
@@ -228,9 +232,10 @@ pub fn root_diff(
         }
     }
     for hash in tenant
+        .accounts
         .api_keys
         .keys()
-        .filter(|h| !root.api_keys.contains_key(*h))
+        .filter(|h| !root.accounts.api_keys.contains_key(*h))
     {
         out.push(RootRecord::ApiKey {
             hash: hash.clone(),
@@ -388,13 +393,15 @@ pub fn apply_sync(
             }
             RootRecord::Account { id, record } => match record {
                 Some(a) => {
-                    let _new = s.accounts.insert(id, *a);
+                    let _new = s.accounts.records.insert(id, *a);
                 }
                 None => {
-                    let _gone = s.accounts.remove(&id);
+                    let _gone = s.accounts.records.remove(&id);
                 }
             },
-            RootRecord::ApiKey { hash, record } => put(&mut s.api_keys, hash, record.map(|k| *k)),
+            RootRecord::ApiKey { hash, record } => {
+                put(&mut s.accounts.api_keys, hash, record.map(|k| *k))
+            }
             RootRecord::Cluster(c) => c.put(s),
         }
     }
@@ -630,15 +637,18 @@ pub fn account_diff(
 ) -> Vec<RootRecord> {
     named
         .iter()
-        .filter(|id| root.accounts.contains_key(*id))
+        .filter(|id| root.accounts.records.contains_key(*id))
         .filter(|id| {
-            held.accounts
-                .get(*id)
-                .is_none_or(|h| root.accounts.get(*id).is_some_and(|r| !same(&h, &r)))
+            held.accounts.records.get(*id).is_none_or(|h| {
+                root.accounts
+                    .records
+                    .get(*id)
+                    .is_some_and(|r| !same(&h, &r))
+            })
         })
         .map(|id| RootRecord::Account {
             id: id.clone(),
-            record: root.accounts.get(id).map(Box::new),
+            record: root.accounts.records.get(id).map(Box::new),
         })
         .collect()
 }
@@ -651,15 +661,15 @@ pub fn named_accounts(cmd: &super::SystemCmd, root: &SystemState) -> BTreeSet<St
     fn walk(v: &serde_json::Value, root: &SystemState, out: &mut BTreeSet<String>) {
         match v {
             serde_json::Value::String(s)
-                if root.accounts.contains_key(s)
-                    || root.api_keys.values().any(|k| k.key_id == *s) =>
+                if root.accounts.records.contains_key(s)
+                    || root.accounts.api_keys.values().any(|k| k.key_id == *s) =>
             {
                 let _new = out.insert(s.clone());
             }
             serde_json::Value::Array(items) => items.iter().for_each(|i| walk(i, root, out)),
             serde_json::Value::Object(map) => {
                 for (k, i) in map {
-                    if root.accounts.contains_key(k) {
+                    if root.accounts.records.contains_key(k) {
                         let _new = out.insert(k.clone());
                     }
                     walk(i, root, out);
@@ -731,7 +741,7 @@ mod tests {
     fn a_diff_without_the_registries_still_brings_the_named_accounts() {
         let mut root = SystemState::default();
         root.release_deadlines.insert("1.0.0".into(), 5);
-        root.accounts.insert(
+        root.accounts.records.insert(
             "bob".into(),
             serde_json::from_value(serde_json::json!({
                 "accountId": "bob", "name": "bob", "createdAt": 1, "passkeys": [],

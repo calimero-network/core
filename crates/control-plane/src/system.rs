@@ -45,6 +45,7 @@ mod state_caps;
 pub mod tenant_sync;
 mod updates;
 
+pub use accounts::{AccountRows, Accounts, ActivityRows, CredentialRows};
 pub use approvals::{
     egress_args, ApprovedReleases, Deadlines, EgressSet, OutboundApproved, VersionDeadline,
 };
@@ -955,20 +956,11 @@ pub struct SystemState {
     pub apps: TrackedMap<AppId, AppRecord>,
     pub next_group: Tracked<u64>,
     pub bundles: TrackedMap<String, BundleRecord>,
-    pub accounts: Rows<AccountRows>,
-    /// What each account's passkeys did, oldest first: each sign-in and each
-    /// change one approved, the last [`crate::types::ACTIVITY_KEPT`]. Shown
-    /// to the account holder alone (`GET /auth/activity`). Written at apply
-    /// from entries that carry their time; an earlier release's entries carry
-    /// none and add nothing. Kept beside the accounts, not in them, so the
-    /// account a sign-up's passkey signs (`account_args`) is unchanged; left
-    /// out when empty, so state from before reads and writes as it did.
-    #[serde(default, skip_serializing_if = "Rows::is_empty")]
-    pub activity: Rows<ActivityRows>,
-    /// credential id -> account
-    pub credentials: Rows<CredentialRows>,
-    /// API key hash -> record
-    pub api_keys: TrackedMap<String, ApiKeyRecord>,
+    /// The accounts area's tables ([`Accounts`]): accounts, their activity, their passkeys'
+    /// credentials and API keys. Flattened: the state reads and writes as it did when they
+    /// were its own.
+    #[serde(flatten)]
+    pub accounts: accounts::Accounts,
     /// Recovery codes: the code's public key ([`crate::proof::recovery_key`],
     /// hex) -> the account it recovers. At most one per account; the code
     /// itself is never logged. Left out when empty, so state from before
@@ -1259,34 +1251,6 @@ pub use rows::{Rows, Tracked, TrackedMap, TrackedSet};
 /// granted on each.
 pub type Delegations = BTreeMap<AccountId, BTreeMap<AppId, BTreeMap<AppId, Vec<String>>>>;
 
-/// [`SystemState::accounts`]'s table.
-pub struct AccountRows;
-impl rows::Collection for AccountRows {
-    const NAME: &'static str = "accounts";
-    type Key = AccountId;
-    type Value = Account;
-}
-
-/// [`SystemState::activity`]'s table.
-pub struct ActivityRows;
-impl rows::Collection for ActivityRows {
-    const NAME: &'static str = "activity";
-    type Key = AccountId;
-    type Value = VecDeque<crate::types::ActivityEntry>;
-}
-
-/// [`SystemState::credentials`]'s table: credential id -> account, indexed by account.
-pub struct CredentialRows;
-impl rows::Collection for CredentialRows {
-    const NAME: &'static str = "credentials";
-    type Key = String;
-    type Value = AccountId;
-    const INDEXES: &'static [calimero_collections::table::FieldSet] = &[("account", &["account"])];
-    fn field(value: &AccountId, _field: &str) -> KeyPart {
-        KeyPart::Str(value.clone())
-    }
-}
-
 /// [`SystemState::used_proofs`]'s table: a proof spent -> when it is forgotten (Unix seconds;
 /// `None`: kept for good), indexed by that time, so the expired ones are a range of the index.
 pub struct UsedProofRows;
@@ -1437,7 +1401,6 @@ macro_rules! map_fields {
             org_quotas,
             apps,
             bundles,
-            api_keys,
             recovery_keys,
             delegations,
             account_recoveries,
@@ -1482,7 +1445,7 @@ macro_rules! set_fields {
 /// Calls `$m!` with every table of [`SystemState`] ([`rows::Rows`]).
 macro_rules! table_fields {
     ($m:ident) => {
-        $m!(accounts, activity, credentials, used_proofs)
+        $m!(used_proofs)
     };
 }
 
@@ -1522,6 +1485,7 @@ impl SystemState {
             ($($f:ident),*) => { $( self.$f.attach(store.clone()); )* };
         }
         table_fields!(attach);
+        self.accounts.attach(&store);
         self.sessions.attach(&store);
         self.store = rows::StoreSlot(Some(store));
     }
@@ -1542,6 +1506,7 @@ impl SystemState {
         small_fields!(flush);
         map_fields!(flush);
         set_fields!(flush);
+        self.accounts.flush(&mut store);
         self.sessions.flush(&mut store);
         if self.store.0.is_none() {
             return;
@@ -1575,6 +1540,7 @@ impl SystemState {
             ($($f:ident),*) => { $( self.$f.copy_rows(&out); )* };
         }
         table_fields!(copy);
+        self.accounts.write(&mut out);
         self.sessions.write(&mut out);
         out
     }
@@ -3949,7 +3915,10 @@ impl SystemState {
     #[must_use]
     pub fn deployer_named(&self, owner: &Deployer) -> (&'static str, Option<String>) {
         match owner {
-            Deployer::Account(a) => ("account", self.accounts.get(a).map(|a| a.name.clone())),
+            Deployer::Account(a) => (
+                "account",
+                self.accounts.records.get(a).map(|a| a.name.clone()),
+            ),
             Deployer::Org(o) => ("org", self.orgs.get(o).map(|o| o.name.clone())),
         }
     }
@@ -4141,7 +4110,7 @@ impl SystemState {
     #[must_use]
     pub fn exists(&self, deployer: &Deployer) -> bool {
         match deployer {
-            Deployer::Account(a) => self.accounts.contains_key(a),
+            Deployer::Account(a) => self.accounts.records.contains_key(a),
             Deployer::Org(o) => self.orgs.contains_key(o),
         }
     }
@@ -4801,7 +4770,7 @@ impl SystemState {
         }
         let accounts = people
             .into_iter()
-            .filter_map(|id| self.accounts.get(id))
+            .filter_map(|id| self.accounts.records.get(id))
             .map(|a| SliceAccount {
                 account_id: a.account_id.clone(),
                 name: a.name.clone(),
@@ -4857,7 +4826,7 @@ impl SystemState {
             }
             BackupHolder::Org(org) => !by_operator && self.manages_apps_self(org, actor, None),
             BackupHolder::Account(account) => {
-                !by_operator && actor == account && self.accounts.contains_key(account)
+                !by_operator && actor == account && self.accounts.records.contains_key(account)
             }
         }
     }
@@ -5680,7 +5649,10 @@ impl SystemState {
 
 impl SystemState {
     pub fn account_of_credential(&self, cred_id: &str) -> Option<(Account, Credential)> {
-        let account = self.accounts.get(&self.credentials.get(cred_id)?)?;
+        let account = self
+            .accounts
+            .records
+            .get(&self.accounts.credentials.get(cred_id)?)?;
         let cred = account.passkeys.iter().find(|c| c.id == cred_id)?.clone();
         Some((account, cred))
     }
@@ -5855,10 +5827,11 @@ impl SystemState {
     /// # Errors
     /// Why not, as `CreateApiKey` refuses it.
     pub fn api_key_room(&self, account: &str) -> Result<(), Rejection> {
-        if !self.accounts.contains_key(account) {
+        if !self.accounts.records.contains_key(account) {
             return Err("unknown account".into());
         }
         let keys = self
+            .accounts
             .api_keys
             .values()
             .filter(|k| k.account == account)
@@ -5869,12 +5842,16 @@ impl SystemState {
         Ok(())
     }
 
-    /// Records `entry` in `account`'s activity ([`Self::activity`]); none
+    /// Records `entry` in `account`'s activity ([`Accounts::activity`]); none
     /// for an account the state does not hold.
     pub fn record_activity(&mut self, account: &str, entry: crate::types::ActivityEntry) {
-        if self.accounts.contains_key(account) {
+        if self.accounts.records.contains_key(account) {
             crate::types::record_activity(
-                &mut self.activity.entry(account.to_owned()).or_default(),
+                &mut self
+                    .accounts
+                    .activity
+                    .entry(account.to_owned())
+                    .or_default(),
                 entry,
             );
         }
@@ -5978,6 +5955,7 @@ impl Proofs<'_> {
         let credentials = self
             .s
             .accounts
+            .records
             .get(actor)
             .map(|a| a.passkeys)
             .ok_or("unknown account")?;
@@ -9012,7 +8990,7 @@ fn approval_of(
         (c.at > 0 && c.used().ok()? == used).then_some(c)
     })?;
     let passkey = consent.assertion.credential_id;
-    let account = s.credentials.get(&passkey)?.clone();
+    let account = s.accounts.credentials.get(&passkey)?.clone();
     let text = |t: &str| t.chars().take(crate::types::ACTIVITY_TEXT_CHARS).collect();
     let entry = |method: &str, subject: &str| crate::types::ActivityEntry {
         at: consent.at,

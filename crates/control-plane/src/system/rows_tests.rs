@@ -103,18 +103,18 @@ fn org(id: &str, members: &[&str]) -> Org {
 fn an_account_written_in_an_entry_reads_back_in_it_and_after() {
     round_trip(
         |s| {
-            let _new = s.accounts.insert("alice".into(), account("alice"));
-            let _new = s.accounts.insert("bob".into(), account("bob"));
+            let _new = s.accounts.records.insert("alice".into(), account("alice"));
+            let _new = s.accounts.records.insert("bob".into(), account("bob"));
             // Changed in place, then one removed: the guard writes back as it drops.
-            s.accounts.get_mut("alice").unwrap().name = "Alice".into();
-            let _gone = s.accounts.remove("bob");
+            s.accounts.records.get_mut("alice").unwrap().name = "Alice".into();
+            let _gone = s.accounts.records.remove("bob");
         },
         |s| {
             (
-                s.accounts.get("alice").map(|a| a.name),
-                s.accounts.contains_key("bob"),
-                s.accounts.len(),
-                s.accounts.keys().collect::<Vec<_>>(),
+                s.accounts.records.get("alice").map(|a| a.name),
+                s.accounts.records.contains_key("bob"),
+                s.accounts.records.len(),
+                s.accounts.records.keys().collect::<Vec<_>>(),
             )
         },
         &(Some("Alice".to_owned()), false, 1, vec!["alice".to_owned()]),
@@ -130,10 +130,10 @@ fn activity_written_in_an_entry_reads_back_in_it_and_after() {
     let want: VecDeque<ActivityEntry> = [entry.clone()].into();
     round_trip(
         |s| {
-            let _new = s.accounts.insert("alice".into(), account("alice"));
+            let _new = s.accounts.records.insert("alice".into(), account("alice"));
             s.record_activity("alice", entry.clone());
         },
-        |s| s.activity.get("alice").unwrap_or_default(),
+        |s| s.accounts.activity.get("alice").unwrap_or_default(),
         &want,
     );
 }
@@ -142,19 +142,27 @@ fn activity_written_in_an_entry_reads_back_in_it_and_after() {
 fn a_credential_written_in_an_entry_reads_back_in_it_and_after() {
     round_trip(
         |s| {
-            let _new = s.credentials.insert("cred-1".into(), "alice".into());
-            let _new = s.credentials.insert("cred-2".into(), "bob".into());
-            let _new = s.credentials.insert("cred-2".into(), "carol".into());
+            let _new = s
+                .accounts
+                .credentials
+                .insert("cred-1".into(), "alice".into());
+            let _new = s.accounts.credentials.insert("cred-2".into(), "bob".into());
+            let _new = s
+                .accounts
+                .credentials
+                .insert("cred-2".into(), "carol".into());
         },
         |s| {
             (
-                s.credentials.iter().collect::<Vec<_>>(),
-                s.credentials.len(),
+                s.accounts.credentials.iter().collect::<Vec<_>>(),
+                s.accounts.credentials.len(),
                 // The account index moved with the change: bob's entry went.
-                s.credentials
+                s.accounts
+                    .credentials
                     .find("account", &[KeyPart::Str("bob".into())], None, None)
                     .len(),
-                s.credentials
+                s.accounts
+                    .credentials
                     .find("account", &[KeyPart::Str("carol".into())], None, None),
             )
         },
@@ -439,13 +447,13 @@ fn a_row_that_does_not_decode_is_a_fault() {
     let mut tx = group.tx();
     tx.put(row, b"\xff not cbor".to_vec());
     tx.commit();
-    assert!(state.accounts.get("alice").is_none());
+    assert!(state.accounts.records.get("alice").is_none());
     assert!(state.store().unwrap().take_fault().is_some());
     assert!(state.store().unwrap().take_fault().is_none(), "taken once");
 }
 
-/// The rows the sessions' tables, set and counter add to a state, as `(key, value)`, sorted.
-fn session_rows(write: impl FnOnce(&mut SystemState)) -> Vec<(Vec<u8>, Vec<u8>)> {
+/// The rows `write` adds to an empty state, as `(key, value)`, sorted.
+fn added_rows(write: impl FnOnce(&mut SystemState)) -> Vec<(Vec<u8>, Vec<u8>)> {
     let before = SystemState::default().to_rows().unwrap();
     let mut s = SystemState::default();
     write(&mut s);
@@ -465,7 +473,7 @@ fn session_rows(write: impl FnOnce(&mut SystemState)) -> Vec<(Vec<u8>, Vec<u8>)>
 /// before reads back as it was. The digest was taken on the release before the move.
 #[test]
 fn the_sessions_rows_are_the_bytes_they_were_before_the_area_owned_them() {
-    let rows = session_rows(|s| {
+    let rows = added_rows(|s| {
         let _new = s
             .sessions
             .refresh
@@ -486,6 +494,50 @@ fn the_sessions_rows_are_the_bytes_they_were_before_the_area_owned_them() {
         (
             17,
             "42a672ce196951f8edd1d9481d26c07a922f40adaed4c3042cd4455dc9df5631".to_owned()
+        )
+    );
+}
+
+/// The accounts area's tables are stored under the names they had as `SystemState`'s own
+/// fields: an account, its activity, a credential and an API key are the same bytes as before
+/// the area owned them, so a store or snapshot written before reads back as it was. The digest
+/// was taken on the release before the move.
+#[test]
+fn the_accounts_rows_are_the_bytes_they_were_before_the_area_owned_them() {
+    let rows = added_rows(|s| {
+        let _new = s.accounts.records.insert("alice".into(), account("alice"));
+        let _new = s.accounts.activity.insert(
+            "alice".into(),
+            VecDeque::from([ActivityEntry {
+                at: 3,
+                passkey: "pk1".into(),
+                what: crate::types::Activity::SignIn {
+                    app: None,
+                    origin: None,
+                },
+            }]),
+        );
+        let _new = s.accounts.credentials.insert("pk1".into(), "alice".into());
+        let _new = s.accounts.api_keys.insert(
+            "kh1".into(),
+            serde_json::from_value(serde_json::json!({
+                "keyId": "k1", "account": "alice", "label": "ci", "expiresAt": 9,
+            }))
+            .unwrap(),
+        );
+    });
+    let mut digest = ring::digest::Context::new(&ring::digest::SHA256);
+    for (k, v) in &rows {
+        digest.update(&(k.len() as u64).to_le_bytes());
+        digest.update(k);
+        digest.update(&(v.len() as u64).to_le_bytes());
+        digest.update(v);
+    }
+    assert_eq!(
+        (rows.len(), hex::encode(digest.finish())),
+        (
+            12,
+            "5197a4c7f53b61ec7d0a41e0977de5bedb8982e4b68da4ad7796d6aa792838b5".to_owned()
         )
     );
 }

@@ -141,15 +141,18 @@ async fn account_recovery_begin(
         None,
     )?;
     let (name, exclude): (String, Vec<Value>) = node.sys(|s| {
-        s.accounts.get(&account).map_or_else(Default::default, |a| {
-            (
-                a.name.clone(),
-                a.passkeys
-                    .iter()
-                    .map(|c| json!({ "type": "public-key", "id": c.id }))
-                    .collect(),
-            )
-        })
+        s.accounts
+            .records
+            .get(&account)
+            .map_or_else(Default::default, |a| {
+                (
+                    a.name.clone(),
+                    a.passkeys
+                        .iter()
+                        .map(|c| json!({ "type": "public-key", "id": c.id }))
+                        .collect(),
+                )
+            })
     });
     let shown = passkeys::passkey_user_name(
         &name,

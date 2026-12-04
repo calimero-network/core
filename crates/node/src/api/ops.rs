@@ -100,7 +100,7 @@ async fn ops_status(
         (
             s.nodes.values().cloned().collect::<Vec<_>>(),
             s.apps.len(),
-            s.accounts.len(),
+            s.accounts.records.len(),
         )
     });
     // Counts and ids only: the Ops API never returns app state, names or
