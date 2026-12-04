@@ -119,8 +119,17 @@ async fn require_admin(
     org: &str,
     account: &str,
 ) -> Result<(), ApiError> {
-    require_caught_up(node.org_fresh_from(sys_index, org).await)?;
-    match node.sys_org(org, |s| s.orgs.get(org).and_then(|o| o.role(account))) {
+    // The org is in the body, so the relay never passes this route to a node holding a copy.
+    let role = if node.reads_org_remotely(org) {
+        node.org_from_leader(org, &[account])
+            .await
+            .ok_or_else(|| ApiError::unavailable("no holder of the organization answered"))?
+            .and_then(|o| o.role(account))
+    } else {
+        require_caught_up(node.org_fresh_from(sys_index, org).await)?;
+        node.sys_org(org, |s| s.orgs.get(org).and_then(|o| o.role(account)))
+    };
+    match role {
         None => Err(ApiError::not_found("no such organization")),
         Some(r) if r < OrgRole::Admin => Err(ApiError::forbidden(
             "only the organization's owner or an admin proves it",

@@ -318,6 +318,63 @@ async fn a_node_without_a_copy_reads_standing_from_the_organizations_leader() {
     }
 }
 
+/// An account proof names its organization in the body, so it is never relayed: a node without
+/// a copy judges the caller an admin from the tenant group's leader, at once after a demotion.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_node_without_a_copy_proves_an_org_admin_from_the_organizations_leader() {
+    use calimero_client::types::OrgRole;
+
+    let c = Cluster::start(5).await;
+    placement_on(&c).await;
+    let (alice, mut alice_pk) = signed_up(&c, 0, "alice").await;
+    let org = alice
+        .orgs()
+        .create("Acme", None, None)
+        .await
+        .unwrap()
+        .org_id;
+    let voters = voters_of(&c, &org, 3).await;
+    let outside = (0..5).find(|i| !voters.contains(&(*i as u64 + 1))).unwrap();
+    harness::poll::until(FOUNDED, "root records the group's voters", || {
+        c.nodes[outside].as_ref().unwrap().node.sys(|s| {
+            s.tenant_groups
+                .get(&org)
+                .is_some_and(|g| s.group_voters.contains_key(g))
+        })
+    })
+    .await;
+    let node = &c.nodes[outside].as_ref().unwrap().node;
+    node.read_org_remotely(&org, true);
+
+    let (bob, mut bob_pk) = signed_up(&c, outside, "bob").await;
+    let bob_id = harness::wire(bob.auth().me().await.unwrap())["accountId"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    for (role, signed) in [(OrgRole::Admin, true), (OrgRole::Member, false)] {
+        let _ = alice
+            .orgs()
+            .set_member(&org, &bob_id, role, Some(&mut alice_pk))
+            .await
+            .unwrap();
+        let asked = node.remote_org_reads();
+        let proof = bob
+            .auth()
+            .account_proof_prove(
+                "4f2b9c0d1e3a5b7c9d0e1f2a3b4c5d6e",
+                "mdma",
+                Some(&org),
+                Some(&mut bob_pk),
+            )
+            .await;
+        assert_eq!(proof.is_ok(), signed, "admin {signed}: {:?}", proof.err());
+        assert!(
+            node.remote_org_reads() > asked,
+            "judged by the organization's leader"
+        );
+    }
+}
+
 /// A request naming an organization reaches a node that holds no copy of it (here one told to
 /// read it as such a node does): the node passes it whole to one that holds it
 /// (`api/relay.rs`), which judges the caller and answers. An admin writes the organization's
