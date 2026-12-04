@@ -72,14 +72,12 @@ impl SignUpLimit {
             reason = "between 1 and 60, as `per_minute` is at least 1"
         )]
         let secs = secs as u32;
-        Err(ApiError {
-            retry_after: Some(secs),
-            ..ApiError::new(
-                429,
-                "RATE_LIMITED",
-                "this node has taken as many sign-ups as it takes for now; try again later or on another node",
-            )
-        })
+        Err(ApiError::new(
+            429,
+            "RATE_LIMITED",
+            "this node has taken as many sign-ups as it takes for now; try again later or on another node",
+        )
+        .with_retry_after(secs))
     }
 }
 

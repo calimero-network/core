@@ -50,12 +50,15 @@ async fn a_refused_stream_slot_spends_no_budget_and_writes_no_row() {
         held.push(resp);
     }
     for n in 0..40 {
-        let e = export_ref(&w.bob, &w.app, &big).await.unwrap_err();
-        assert_eq!(
-            code(&e),
-            (429, "RATE_LIMITED".to_owned()),
-            "attempt {n}: {e}"
-        );
+        let resp = w
+            .bob
+            .transport()
+            .send(Request::new(Method::POST, path.clone()))
+            .await
+            .unwrap();
+        assert_eq!(resp.status().as_u16(), 429, "attempt {n}");
+        let body: serde_json::Value = resp.json().await.unwrap();
+        assert_eq!(body["error"], "RATE_LIMITED", "attempt {n}");
     }
     let rows = |log: serde_json::Value| log["rows"].as_array().unwrap().len();
     assert_eq!(

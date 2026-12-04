@@ -106,11 +106,11 @@ def sync_detailed(
     client checks each whole segment against its stored hash as it arrives, and the trailer at the end,
     which alone confirms a ranged piece; a body that ends before the trailer is cut short. A node serves
     at most 16 streams at once, 4 to one account, 2 to the callers of one app that have no account and 8
-    to one app (`503 BUSY` past the first, `429 RATE_LIMITED` past a share), sends at most 256 KiB at a
-    time, drops a reader that takes nothing for 30 seconds and cuts a stream that lasts longer than 60
-    seconds plus its size at 64 KiB a second; an answer whose distinct segments are longer than the
-    bytes it sends plus 64 MiB is `422 STREAM_TOO_SPARSE`; the view's own value is dropped, and the
-    stream goes to whoever the view answered.
+    to one app (`503 BUSY` past the first, `429 RATE_LIMITED` past a share, with `Retry-After`), sends
+    at most 256 KiB at a time, drops a reader that takes nothing for 30 seconds and cuts a stream that
+    lasts longer than 60 seconds plus its size at 64 KiB a second; an answer whose distinct segments are
+    longer than the bytes it sends plus 64 MiB is `422 STREAM_TOO_SPARSE`; the view's own value is
+    dropped, and the stream goes to whoever the view answered.
 
     **Who:** whoever the app's grants admit (`anyone`: any signed-in account).
 
@@ -159,11 +159,11 @@ def sync(
     client checks each whole segment against its stored hash as it arrives, and the trailer at the end,
     which alone confirms a ranged piece; a body that ends before the trailer is cut short. A node serves
     at most 16 streams at once, 4 to one account, 2 to the callers of one app that have no account and 8
-    to one app (`503 BUSY` past the first, `429 RATE_LIMITED` past a share), sends at most 256 KiB at a
-    time, drops a reader that takes nothing for 30 seconds and cuts a stream that lasts longer than 60
-    seconds plus its size at 64 KiB a second; an answer whose distinct segments are longer than the
-    bytes it sends plus 64 MiB is `422 STREAM_TOO_SPARSE`; the view's own value is dropped, and the
-    stream goes to whoever the view answered.
+    to one app (`503 BUSY` past the first, `429 RATE_LIMITED` past a share, with `Retry-After`), sends
+    at most 256 KiB at a time, drops a reader that takes nothing for 30 seconds and cuts a stream that
+    lasts longer than 60 seconds plus its size at 64 KiB a second; an answer whose distinct segments are
+    longer than the bytes it sends plus 64 MiB is `422 STREAM_TOO_SPARSE`; the view's own value is
+    dropped, and the stream goes to whoever the view answered.
 
     **Who:** whoever the app's grants admit (`anyone`: any signed-in account).
 
@@ -207,11 +207,11 @@ async def asyncio_detailed(
     client checks each whole segment against its stored hash as it arrives, and the trailer at the end,
     which alone confirms a ranged piece; a body that ends before the trailer is cut short. A node serves
     at most 16 streams at once, 4 to one account, 2 to the callers of one app that have no account and 8
-    to one app (`503 BUSY` past the first, `429 RATE_LIMITED` past a share), sends at most 256 KiB at a
-    time, drops a reader that takes nothing for 30 seconds and cuts a stream that lasts longer than 60
-    seconds plus its size at 64 KiB a second; an answer whose distinct segments are longer than the
-    bytes it sends plus 64 MiB is `422 STREAM_TOO_SPARSE`; the view's own value is dropped, and the
-    stream goes to whoever the view answered.
+    to one app (`503 BUSY` past the first, `429 RATE_LIMITED` past a share, with `Retry-After`), sends
+    at most 256 KiB at a time, drops a reader that takes nothing for 30 seconds and cuts a stream that
+    lasts longer than 60 seconds plus its size at 64 KiB a second; an answer whose distinct segments are
+    longer than the bytes it sends plus 64 MiB is `422 STREAM_TOO_SPARSE`; the view's own value is
+    dropped, and the stream goes to whoever the view answered.
 
     **Who:** whoever the app's grants admit (`anyone`: any signed-in account).
 
@@ -258,11 +258,11 @@ async def asyncio(
     client checks each whole segment against its stored hash as it arrives, and the trailer at the end,
     which alone confirms a ranged piece; a body that ends before the trailer is cut short. A node serves
     at most 16 streams at once, 4 to one account, 2 to the callers of one app that have no account and 8
-    to one app (`503 BUSY` past the first, `429 RATE_LIMITED` past a share), sends at most 256 KiB at a
-    time, drops a reader that takes nothing for 30 seconds and cuts a stream that lasts longer than 60
-    seconds plus its size at 64 KiB a second; an answer whose distinct segments are longer than the
-    bytes it sends plus 64 MiB is `422 STREAM_TOO_SPARSE`; the view's own value is dropped, and the
-    stream goes to whoever the view answered.
+    to one app (`503 BUSY` past the first, `429 RATE_LIMITED` past a share, with `Retry-After`), sends
+    at most 256 KiB at a time, drops a reader that takes nothing for 30 seconds and cuts a stream that
+    lasts longer than 60 seconds plus its size at 64 KiB a second; an answer whose distinct segments are
+    longer than the bytes it sends plus 64 MiB is `422 STREAM_TOO_SPARSE`; the view's own value is
+    dropped, and the stream goes to whoever the view answered.
 
     **Who:** whoever the app's grants admit (`anyone`: any signed-in account).
 

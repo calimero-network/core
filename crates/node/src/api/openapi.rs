@@ -502,10 +502,12 @@ const ERROR_DETAILS: &[(&str, &str)] = &[
     ("OPERATOR_SIGNATURE_REQUIRED", "OperatorSignatureRequired"),
     ("PART_CONFLICT", "UploadPosition"),
     ("PART_OUT_OF_ORDER", "UploadPosition"),
+    ("RATE_LIMITED", "RetryAfter"),
     ("RECOVERY_NOT_READY", "RecoveryNotReady"),
     ("RELEASE_DEADLINE", "ReleaseDeadline"),
     ("RUNTIME_TOO_OLD", "RuntimeTooOld"),
     ("TIMEOUT", "RetryAfter"),
+    ("TOO_MANY_BODIES", "RetryAfter"),
     ("TRAP", "Trap"),
     ("UNSUPPORTED_BUNDLE", "ServiceRefused"),
     ("UPGRADE_FAILED", "Applied"),
@@ -574,7 +576,7 @@ const COMMON_CODES: &[(u16, &str, &str)] = &[
     (
         429,
         "RATE_LIMITED",
-        "a node's limit on open streams, ceremonies or sign-ups (that one with `Retry-After`)",
+        "a node's limit on open streams, ceremonies, sign-ups or stream starts (a stream share, a sign-up or a stream start with `Retry-After` and its `details`)",
     ),
     (503, "UNAVAILABLE", "the cluster cannot answer now"),
 ];
@@ -1914,7 +1916,7 @@ fn components() -> Vec<Component> {
         ),
         component(
             "RetryAfter",
-            "`details` of a `503 TIMEOUT`, `503 FILES_UNAVAILABLE` or `503 BYTES_UNAVAILABLE`: the seconds to wait before sending the same request (with the same idempotency key) again.",
+            "`details` of a `503 TIMEOUT`, `503 FILES_UNAVAILABLE`, `503 BYTES_UNAVAILABLE`, `429 TOO_MANY_BODIES` or a `429 RATE_LIMITED` that carries `Retry-After`: the seconds to wait before sending the same request (with the same idempotency key) again.",
             "{ retryAfter: uint }",
         ),
         component(
@@ -2684,7 +2686,7 @@ fn operations() -> Vec<Op> {
             .query::<super::AppAttestQuery>("{ nonce: string }")
             .ok("#AppAttestations"),
         post("/apps/{app}/views", "views", AppAccess, "Read with a view method")
-            .about("Read linearizably (`consistency: \"strong\"`, the default; any value but `\"stale\"` reads as it): the replica answering waits until it applied the index the app's leader names once it confirmed it leads, and sends the view to the leader if it cannot catch up; or (`\"stale\"`) on the replica answering, as it stands; `minIndex` waits until the replica applied it (`503 NOT_CAUGHT_UP`). `args`, `result` and each event's `data` are the app's own JSON, free-form here: the app's ABI (`GET /apps/{app}/abi`, or its OpenAPI document) types them. A view that answers a stream of byte parts (`bytes.answer-stream`) is answered not with a `ViewResult` but with `Content-Type: application/vnd.calimero.stream`: a 4-byte big-endian length and that many bytes of JSON record (`{ size, pieces: [{ segment, segmentLen, offset, len }] }`: the total length and each piece's segment hash as stored), then the bytes of the pieces in order, then the 32-byte SHA-256 of those bytes. A client checks each whole segment against its stored hash as it arrives, and the trailer at the end, which alone confirms a ranged piece; a body that ends before the trailer is cut short. A node serves at most 16 streams at once, 4 to one account, 2 to the callers of one app that have no account and 8 to one app (`503 BUSY` past the first, `429 RATE_LIMITED` past a share), sends at most 256 KiB at a time, drops a reader that takes nothing for 30 seconds and cuts a stream that lasts longer than 60 seconds plus its size at 64 KiB a second; an answer whose distinct segments are longer than the bytes it sends plus 64 MiB is `422 STREAM_TOO_SPARSE`; the view's own value is dropped, and the stream goes to whoever the view answered.")
+            .about("Read linearizably (`consistency: \"strong\"`, the default; any value but `\"stale\"` reads as it): the replica answering waits until it applied the index the app's leader names once it confirmed it leads, and sends the view to the leader if it cannot catch up; or (`\"stale\"`) on the replica answering, as it stands; `minIndex` waits until the replica applied it (`503 NOT_CAUGHT_UP`). `args`, `result` and each event's `data` are the app's own JSON, free-form here: the app's ABI (`GET /apps/{app}/abi`, or its OpenAPI document) types them. A view that answers a stream of byte parts (`bytes.answer-stream`) is answered not with a `ViewResult` but with `Content-Type: application/vnd.calimero.stream`: a 4-byte big-endian length and that many bytes of JSON record (`{ size, pieces: [{ segment, segmentLen, offset, len }] }`: the total length and each piece's segment hash as stored), then the bytes of the pieces in order, then the 32-byte SHA-256 of those bytes. A client checks each whole segment against its stored hash as it arrives, and the trailer at the end, which alone confirms a ranged piece; a body that ends before the trailer is cut short. A node serves at most 16 streams at once, 4 to one account, 2 to the callers of one app that have no account and 8 to one app (`503 BUSY` past the first, `429 RATE_LIMITED` past a share, with `Retry-After`), sends at most 256 KiB at a time, drops a reader that takes nothing for 30 seconds and cuts a stream that lasts longer than 60 seconds plus its size at 64 KiB a second; an answer whose distinct segments are longer than the bytes it sends plus 64 MiB is `422 STREAM_TOO_SPARSE`; the view's own value is dropped, and the stream goes to whoever the view answered.")
             .json::<super::ViewBody>(r#"{ method: string, args?: any, consistency?: "strong" | "stale", minIndex?: uint }"#)
             .ok("#ViewResult")
             .errors(&[(422, "APP_ERROR"), (422, "STREAM_TOO_SPARSE"), (422, "TRAP"), (429, "RATE_LIMITED"), (503, "BUSY"), (503, "NOT_CAUGHT_UP"), (503, "TIMEOUT")])
@@ -4819,6 +4821,8 @@ mod tests {
             crate::node::upload_refusal(409, "UPLOAD_INCOMPLETE", "m", 1),
             crate::node::files_unavailable(),
             crate::node::bytes_unavailable(),
+            ApiError::at_cap("TOO_MANY_BODIES", "m"),
+            ApiError::at_cap("RATE_LIMITED", "m"),
             crate::packages::of_service(ApiError::unsupported_bundle(), "svc", false),
             crate::packages::of_service(bundle(crate::node::BAD_BUNDLE), "svc", true),
             crate::packages::of_service(

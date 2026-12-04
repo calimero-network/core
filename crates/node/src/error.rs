@@ -5,6 +5,9 @@ use axum::response::{IntoResponse, Response};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+/// Seconds a refusal at a concurrency cap asks the caller to wait: a slot frees on its own soon.
+pub const CAP_RETRY_AFTER_SECS: u32 = 1;
+
 #[derive(Clone, Debug, Serialize, Deserialize, thiserror::Error)]
 #[error("{code}: {message}")]
 pub struct ApiError {
@@ -45,6 +48,20 @@ impl ApiError {
     pub fn with_details(mut self, details: Value) -> Self {
         self.details = Box::new(details);
         self
+    }
+
+    /// The `Retry-After` header and the `RetryAfter` details, both saying `secs`.
+    #[must_use]
+    pub fn with_retry_after(mut self, secs: u32) -> Self {
+        self.retry_after = Some(secs);
+        self.with_details(serde_json::json!({ "retryAfter": secs }))
+    }
+
+    /// `429 code` at a concurrency cap: a slot frees soon, so try again after
+    /// [`CAP_RETRY_AFTER_SECS`].
+    #[must_use]
+    pub fn at_cap(code: &str, message: &str) -> Self {
+        Self::new(429, code, message).with_retry_after(CAP_RETRY_AFTER_SECS)
     }
 
     #[must_use]

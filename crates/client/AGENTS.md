@@ -120,7 +120,9 @@ idempotencyKey`) always sends an idempotency key (the caller's, else a new
 `node:c-…` key, which the node keeps in its short-lived class, 10 minutes) and
 sends the call again with that key while the node answers `503` or cannot be
 reached (`Error::is_unavailable`; 200 ms doubling to 2 s, 6 retries); `apps().view`
-is retried too. A call that did commit is answered from its record. A call sent
+is retried too.
+A `429` that names a wait of at most 30 s (`details.retryAfter`: a concurrency cap; a quota names none, and one above 30 s is returned at once) is sent again after that long, 4 sends in all;
+`call_with_body` shares this loop, and `view_stream_to` and `export_ref` use it for the request alone, before any byte of the stream. A call that did commit is answered from its record. A call sent
 with a passkey (a `confirm` method) is not retried: its challenge is single-use. Tests: `retry_tests`, and `calls_without_a_key_each_run_once` in
 `crates/node/tests/it/cluster/calls.rs`.
 

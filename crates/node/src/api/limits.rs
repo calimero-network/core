@@ -48,10 +48,11 @@ impl ApiLimits {
         &self.exports
     }
 
-    /// Takes one start of bytes egress by `by` on `app` from its budget of `per_minute`.
-    pub(crate) fn egress_start(&self, app: &str, by: &str, per_minute: u32) -> bool {
+    /// Takes one start of bytes egress by `by` on `app` from its budget of `per_minute`;
+    /// refused, the seconds until the next start is free.
+    pub(crate) fn egress_start(&self, app: &str, by: &str, per_minute: u32) -> Result<(), u32> {
         self.exports
-            .take(&format!("egress:{app}:{by}"), f64::from(per_minute))
+            .take_or_wait(&format!("egress:{app}:{by}"), f64::from(per_minute), 1.0)
     }
 
     /// Apps being exported whole.

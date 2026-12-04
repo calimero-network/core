@@ -111,7 +111,7 @@ A segment that no replica can supply ends the body with an error, so a client se
 A client checks each segment the stream sends whole against its stored hash and, at the end, the trailer; the part of a segment a range cuts is confirmed by the trailer alone.
 `Client::view_stream_to` does so and writes each piece before it reads the next, so its output may hold unconfirmed ranged bytes until it returns `Ok`; it returns an error whenever the trailer does not match.
 The record is not tied to a ref: the node's attested channel is what authenticates it.
-A node serves at most 16 streams at once, 4 to one account and 8 to one app, and answers `503 BUSY` with `Retry-After` past the first and `429 RATE_LIMITED` past either share.
+A node serves at most 16 streams at once, 4 to one account and 8 to one app, and answers `503 BUSY` with `Retry-After` past the first and `429 RATE_LIMITED` with `Retry-After: 1` past either share.
 Callers without an account share 2 streams per app.
 The node sends at most 256 KiB at a time, so a slot is freed when the stream ends, the client leaves, or the client takes nothing for 30 seconds.
 A stream lasts at most 60 seconds plus its size at 64 KiB a second, and never more than 6 hours; one still open then is cut and its slot freed.
@@ -203,7 +203,7 @@ The call's usual gate runs first, so a caller it refuses stores nothing, and onl
 A body over 16 MiB is `413 TOO_LARGE`, refused as the request is read, before the caller is judged.
 The idempotency key is looked up before the body is uploaded: a key already spent answers the first call's answer for the same body, and nothing is stored; another body, or none where the first had one (or the reverse), is `409 KEY_BODY_MISMATCH`.
 The node that got the request sends the body to the app's leader, which seals it as one segment and stores it on a majority of the app's voters.
-Nothing is logged or charged yet: an account (its pipeline keys together) may have two bodies in flight on a leader (`429 TOO_MANY_BODIES`), and an app eight.
+Nothing is logged or charged yet: an account (its pipeline keys together) may have two bodies in flight on a leader (`429 TOO_MANY_BODIES` with `Retry-After: 1`), and an app eight.
 A body stays counted against those bounds until its call returns, and a node holds at most 32 bodies at once across the apps it leads.
 It counts against the node's pending bytes only while the leader seals and stores it.
 Its segments are collected like an unfinished body's if no entry records them, and what unrecorded bodies add up to is bounded: each counts as at least one segment (16 MiB), however short or empty, and once an account's reach 256 MiB in the last day (`SEGMENT_GRACE`) for an app, or all accounts' reach 4 GiB for that app, the next body is `429 TOO_MANY_UNUSED_BODIES` before any byte is stored.

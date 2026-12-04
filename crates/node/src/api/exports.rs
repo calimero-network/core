@@ -27,6 +27,11 @@ impl ExportLimits {
 
     /// Takes `cost` tokens, at most `per_minute`, from `key`'s bucket, or none.
     pub(super) fn take_many(&self, key: &str, per_minute: f64, cost: f64) -> bool {
+        self.take_or_wait(key, per_minute, cost).is_ok()
+    }
+
+    /// As [`Self::take_many`]; refused, the seconds until the bucket holds `cost` again.
+    pub(super) fn take_or_wait(&self, key: &str, per_minute: f64, cost: f64) -> Result<(), u32> {
         let now = Instant::now();
         let mut buckets = self
             .0
@@ -38,7 +43,7 @@ impl ExportLimits {
         if buckets.len() >= MAX_TRACKED_ACCOUNTS && !buckets.contains_key(key) {
             buckets.retain(|_, b| refill(b) < b.2);
             if buckets.len() >= MAX_TRACKED_ACCOUNTS {
-                return false;
+                return Err(1);
             }
         }
         let bucket = buckets
@@ -48,11 +53,17 @@ impl ExportLimits {
         if tokens < cost {
             bucket.0 = tokens;
             bucket.1 = now;
-            return false;
+            let wait = ((cost - tokens) * 60.0 / bucket.2).ceil().max(1.0);
+            #[allow(
+                clippy::cast_possible_truncation,
+                clippy::cast_sign_loss,
+                reason = "a whole number of seconds, at least 1 and at most a minute per token"
+            )]
+            return Err(wait as u32);
         }
         bucket.0 = tokens - cost;
         bucket.1 = now;
-        true
+        Ok(())
     }
 }
 
@@ -88,6 +99,16 @@ mod tests {
             .count();
         assert_eq!(allowed, MAX_EXPORTS_PER_MINUTE as usize);
         assert!(limits.take("b", MAX_EXPORTS_PER_MINUTE));
+    }
+
+    #[test]
+    fn a_refused_take_says_the_seconds_until_a_token_is_back() {
+        let limits = ExportLimits::default();
+        assert_eq!(limits.take_or_wait("a", 2.0, 1.0), Ok(()));
+        assert_eq!(limits.take_or_wait("a", 2.0, 1.0), Ok(()));
+        assert_eq!(limits.take_or_wait("a", 2.0, 1.0), Err(30));
+        assert_eq!(limits.take_or_wait("b", 120.0, 120.0), Ok(()));
+        assert_eq!(limits.take_or_wait("b", 120.0, 1.0), Err(1));
     }
 
     #[test]

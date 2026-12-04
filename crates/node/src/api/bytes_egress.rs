@@ -451,12 +451,17 @@ impl Node {
         }
         let by = named(caller);
         let per_minute = tuned!(self, EGRESS_STARTS, EGRESS_STARTS_PER_MINUTE);
-        if limited && !self.api_limits.egress_start(&app.app_id, &by, per_minute) {
-            return Err(ApiError::new(
-                429,
-                "RATE_LIMITED",
-                "this caller has started too many streams of this app's files; try again later",
-            ));
+        if limited {
+            self.api_limits
+                .egress_start(&app.app_id, &by, per_minute)
+                .map_err(|secs| {
+                    ApiError::new(
+                        429,
+                        "RATE_LIMITED",
+                        "this caller has started too many streams of this app's files; try again later",
+                    )
+                    .with_retry_after(secs)
+                })?;
         }
         let a = self
             .call(&CallRequest::host(
