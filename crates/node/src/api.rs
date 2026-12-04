@@ -85,7 +85,7 @@ mod approvals;
 pub(crate) mod apps;
 mod auth;
 pub use auth::{MAX_ACCOUNT_NAME_CHARS, MAX_PASSKEY_CEREMONY_BYTES};
-mod app_export;
+pub(crate) mod app_export;
 pub(crate) use app_export::clear_leftovers;
 mod backup_keys;
 mod bytes_egress;
