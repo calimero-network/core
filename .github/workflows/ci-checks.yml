@@ -578,7 +578,10 @@ jobs:
             target/tmp
             target/app-components
             target/tests/trybuild
-          key: test-apps-v4-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml', 'crates/sdk/**', 'crates/sdk-macros/**', 'crates/app-wit/**', 'crates/app-build/**', 'crates/*/tests/guests/**', 'sdks/plugins/**', 'apps/**') }}
+          # The key the restore looked up, not hashFiles again: a build can rewrite a file
+          # under the hashed paths (a guest's stale Cargo.lock), and an entry saved under the
+          # rewritten hash is one no run ever looks up exactly.
+          key: ${{ steps.test-apps.outputs.cache-primary-key }}
 
 
   # Apps on the component SDK are workspaces of their own, so the workspace tests

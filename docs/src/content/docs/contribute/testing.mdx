@@ -706,7 +706,10 @@ push may not run the compile-fail cases at all, and an entry saved then held
 another commit's workspace builds under a marker naming this one (every PR that
 reached `calimero-sdk` then failed `refused_declarations` until the key changed).
 So before it saves, master builds the compile-fail cases at its commit and only
-then writes the marker. A change to this rule raises the key's generation
+then writes the marker, and it saves under the key the restore looked up: a build
+can rewrite a file under the key's paths (the sample guest's `Cargo.lock`, when it
+fell behind the SDK's dependencies), and an entry saved under the rewritten hash
+was one no run ever restored exactly. A change to this rule raises the key's generation
 (`test-apps-v4-`), so no entry saved under the old rule is restored.
 
 A pull request and its merge-queue entry run only the tests the change can reach: `Scope`'s `test_filter`
