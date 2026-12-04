@@ -118,6 +118,16 @@ pub fn body() -> Option<BlobRef> {
     backend::body().and_then(|id| BlobRef::parse(&id))
 }
 
+/// The refs another app sent this delivery with `env::xcall_with_bytes`, in the order they were
+/// sent, in a `#[app::accepts_body]` method; empty in any other run. They are this app's own once
+/// the delivery commits: store a ref to keep its bytes, and `uploader` names the sending app.
+pub fn received() -> Vec<BlobRef> {
+    backend::received()
+        .iter()
+        .filter_map(|id| BlobRef::parse(id))
+        .collect()
+}
+
 /// The account that uploaded the file, fixed at its upload (`account#keyId` for a pipeline
 /// key's upload); none for a file a call or a run made, and for one the app does not hold. Not available in a compute run.
 pub fn uploader(id: &BlobRef) -> Option<String> {

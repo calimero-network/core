@@ -8,9 +8,10 @@ use calimero_app_host::{
     TrapKind, WriterId, EGRESS_OFF, FILES_DISABLED, FILE_CORRUPT, FILE_FAILED, FILE_FINISHED,
     FILE_TOO_MANY_NEW, FILE_TOO_MANY_OPEN, FILE_UNAVAILABLE, MAX_NEW_FILES, MAX_OPEN_FILES,
     MAX_PUBLISHED_BYTES, MAX_PUBLISHED_PER_RUN, MAX_READ_CHUNK, MAX_RUN_FILE_BYTES,
-    MAX_RUN_READ_BYTES, MAX_STREAM_PARTS, NOT_A_RUN_OUTPUT, NO_SUCH_FILE, READ_TOO_LARGE,
-    RUN_PUBLISHED_TOO_MUCH, RUN_READ_TOO_MUCH, RUN_WROTE_TOO_MUCH, STREAM_BAD_RANGE,
-    STREAM_NO_PARTS, STREAM_TOO_MANY_PARTS, STREAM_TWICE,
+    MAX_RUN_READ_BYTES, MAX_STREAM_PARTS, MAX_XCALL_REFS, NOT_A_RUN_OUTPUT, NO_SUCH_FILE,
+    READ_TOO_LARGE, RUN_PUBLISHED_TOO_MUCH, RUN_READ_TOO_MUCH, RUN_WROTE_TOO_MUCH,
+    STREAM_BAD_RANGE, STREAM_NO_PARTS, STREAM_TOO_MANY_PARTS, STREAM_TWICE, XCALL_BYTES_REFUSED,
+    XCALL_DUPLICATE_REF, XCALL_REF_SCOPED, XCALL_TOO_MANY_REFS,
 };
 
 use crate::common::{blob_ref_to, compute_inv, compute_run, denied, empty_host, finish, inv};
@@ -1141,7 +1142,7 @@ impl Files for Closed {
     fn create(&self) -> Result<Box<dyn FileWrite>, FileError> {
         self.0.create()
     }
-    fn bytes_readable(&self) -> Result<bool, FileError> {
+    fn bytes_readable(&self, _id: &str) -> Result<bool, FileError> {
         Ok(false)
     }
 }
@@ -1337,4 +1338,119 @@ fn removing_a_file_forgets_its_uploader() {
     files.remove(&id);
     assert_eq!(files.get(&id), None);
     assert_eq!(files.uploader(&id), None);
+}
+
+/// `xcall.send-with-bytes` from a logged run: refs the app holds, each once, at most
+/// `MAX_XCALL_REFS`, to a target the provider lets them reach; the xcall carries their ids.
+/// A view sends none.
+#[test]
+fn an_xcall_carries_refs_the_app_holds_to_a_target_the_provider_allows() {
+    let files = MemoryFiles::default();
+    let held = files.insert(b"report");
+    let other = files.insert(b"payroll");
+    let send =
+        |h: &mut HostCore, ids: &[String]| h.xcall_send_with_bytes("sql", "take", b"{}", ids);
+
+    let mut h = call_host(&files);
+    assert_eq!(
+        send(&mut h, std::slice::from_ref(&held)),
+        Ok(Err(XCALL_BYTES_REFUSED.to_owned())),
+        "a target the provider does not allow"
+    );
+    files.send_to("sql");
+    assert_eq!(
+        send(&mut h, &["0".repeat(64)]),
+        Ok(Err(NO_SUCH_FILE.to_owned()))
+    );
+    assert_eq!(
+        send(&mut h, &[held.clone(), held.clone()]),
+        Ok(Err(XCALL_DUPLICATE_REF.to_owned()))
+    );
+    let many: Vec<String> = (0..=MAX_XCALL_REFS).map(|n| format!("{n:064}")).collect();
+    assert_eq!(send(&mut h, &many), Ok(Err(XCALL_TOO_MANY_REFS.to_owned())));
+    // A file this run made is not held yet.
+    let w = h.files_create().unwrap().unwrap();
+    h.writer_write(w, b"draft").unwrap().unwrap();
+    let made = h.writer_finish(w).unwrap().unwrap();
+    assert_eq!(send(&mut h, &[made]), Ok(Err(NO_SUCH_FILE.to_owned())));
+    assert_eq!(send(&mut h, &[held.clone(), other.clone()]), Ok(Ok(())));
+    let out = finish(h, Status::Ok);
+    assert_eq!(out.xcalls.len(), 1, "only the send that passed is queued");
+    assert_eq!(out.xcalls[0].refs, vec![held.clone(), other]);
+
+    denied(send(
+        &mut host(inv(InvocationKind::View), Arc::new(files.clone())),
+        &[held],
+    ));
+}
+
+/// A provider that will not let the file `.1` go with an xcall.
+struct Unsendable(MemoryFiles, String);
+
+impl Files for Unsendable {
+    fn open(&self, id: &str) -> Result<Box<dyn FileRead>, FileError> {
+        self.0.open(id)
+    }
+    fn info(&self, id: &str) -> Option<FileInfo> {
+        self.0.info(id)
+    }
+    fn create(&self) -> Result<Box<dyn FileWrite>, FileError> {
+        self.0.create()
+    }
+    fn may_send_to(&self, target: &str) -> Result<(), String> {
+        self.0.may_send_to(target)
+    }
+    fn may_send_ref(&self, id: &str) -> Result<(), String> {
+        (id != self.1)
+            .then_some(())
+            .ok_or_else(|| XCALL_REF_SCOPED.to_owned())
+    }
+}
+
+#[test]
+fn a_ref_the_provider_will_not_send_refuses_the_whole_send() {
+    let files = MemoryFiles::default();
+    let (plain, scoped) = (files.insert(b"report"), files.insert(b"draft"));
+    files.send_to("sql");
+    let mut h = host(
+        inv(InvocationKind::Call),
+        Arc::new(Unsendable(files, scoped.clone())),
+    );
+    assert_eq!(
+        h.xcall_send_with_bytes("sql", "take", b"{}", &[plain.clone(), scoped]),
+        Ok(Err(XCALL_REF_SCOPED.to_owned()))
+    );
+    assert_eq!(
+        h.xcall_send_with_bytes("sql", "take", b"{}", &[plain]),
+        Ok(Ok(()))
+    );
+    assert_eq!(
+        finish(h, Status::Ok).xcalls.len(),
+        1,
+        "only the send that passed"
+    );
+}
+
+/// `bytes.received` lists the refs an xcall delivered to the run and nothing in any other kind.
+#[test]
+fn the_refs_an_xcall_delivered_are_known_to_its_delivery_and_to_no_other_run() {
+    let files = MemoryFiles::default();
+    let id = files.insert_received(b"sent along");
+    assert_eq!(
+        host(inv(InvocationKind::XcallDeliver), Arc::new(files.clone())).bytes_received(),
+        vec![id]
+    );
+    for kind in [
+        InvocationKind::Call,
+        InvocationKind::View,
+        InvocationKind::Action,
+        InvocationKind::Init,
+    ] {
+        assert!(
+            host(inv(kind), Arc::new(files.clone()))
+                .bytes_received()
+                .is_empty(),
+            "{kind:?}"
+        );
+    }
 }

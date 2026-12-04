@@ -25,6 +25,7 @@ use serde_json::{json, Value};
 
 mod bytes_bodies;
 mod streamed_views;
+mod xcall_bytes;
 
 const MIB: usize = 1024 * 1024;
 const SLOW_SERVE_MS: u64 = 2_000; // a slow replica the pass waits on

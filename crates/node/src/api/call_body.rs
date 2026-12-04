@@ -105,7 +105,15 @@ pub(super) async fn store_body(
         .ok_or_else(|| ApiError::forbidden("a request body is sent by a person or an API key"))?;
     refuse_full_app(node, app, 0).await?;
     let (mark, hold) = node.store_body(app, bytes, &uploader, content_type).await?;
-    Ok((crate::component::CallBody { mark, uploader }, hold))
+    Ok((
+        crate::component::CallBody {
+            mark,
+            uploader,
+            sources: Vec::new(),
+            known: false,
+        },
+        hold,
+    ))
 }
 
 #[cfg(test)]

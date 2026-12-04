@@ -301,7 +301,7 @@ impl HostCore {
         ) {
             return Err(self.denied("bytes.open"));
         }
-        match self.provider.bytes_readable() {
+        match self.provider.bytes_readable(id) {
             Ok(true) => self.open_reader(id),
             Ok(false) => Ok(Err(EGRESS_OFF.to_owned())),
             Err(_) if self.is_logged_write() => Err(self.unavailable()),
@@ -491,6 +491,15 @@ impl HostCore {
         (self.inv.kind == InvocationKind::Call)
             .then(|| self.provider.body())
             .flatten()
+    }
+
+    /// The refs an xcall delivered to the run, as the host reports them; none in any other kind.
+    pub fn bytes_received(&self) -> Vec<String> {
+        if self.inv.kind == InvocationKind::XcallDeliver {
+            self.provider.received()
+        } else {
+            Vec::new()
+        }
     }
 
     /// A grant for the run's caller to export the sealed file `id` (one the app holds, not one

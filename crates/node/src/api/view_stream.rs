@@ -1,7 +1,7 @@
 //! A view answered as a stream of byte parts (`bytes.answer-stream`), as the chunked body of
 //! the record, the bytes and their SHA-256 ([Byte streams of views](https://calimero-network.github.io/core/protocol/blobs/#byte-streams-of-views)).
 
-use std::collections::{HashMap, VecDeque};
+use std::collections::{BTreeSet, HashMap, VecDeque};
 use std::io;
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -143,11 +143,11 @@ async fn plan(
     node: &Node,
     app: &AppRecord,
     parts: &[Part],
-) -> Result<(StreamRecord, Scoped, Option<String>), ApiError> {
+) -> Result<(StreamRecord, Scoped, Option<String>, Vec<String>), ApiError> {
     let ids: Vec<String> = parts
         .iter()
         .map(|(id, _)| id.clone())
-        .collect::<std::collections::BTreeSet<_>>()
+        .collect::<BTreeSet<_>>()
         .into_iter()
         .collect();
     let results: Vec<_> = stream::iter(ids.clone())
@@ -180,6 +180,9 @@ async fn plan(
     let content_type = parts
         .first()
         .and_then(|(id, _)| records[id].1.content_type.clone());
+    let sources: BTreeSet<String> = (records.values())
+        .flat_map(|(_, seal)| seal.sources.iter().cloned())
+        .collect();
     Ok((
         StreamRecord {
             size,
@@ -188,6 +191,7 @@ async fn plan(
         },
         scoped,
         content_type,
+        sources.into_iter().collect(),
     ))
 }
 
@@ -464,10 +468,10 @@ async fn answer(
     if egress && !node.declares_bytes_egress(&app.app_id, &app.bundle) {
         return Err(ApiError::not_found("no such stream"));
     }
-    let (record, scoped, content_type) = plan(node, app, parts).await?;
+    let (record, scoped, content_type, sources) = plan(node, app, parts).await?;
     if egress {
-        node.egress_stream(app, caller, refs_of(parts)?, record.size)
-            .await?;
+        let refs = (refs_of(parts)?, sources.as_slice());
+        node.egress_stream(app, caller, refs, record.size).await?;
     }
     let limits = time_limits(node, record.size);
     let head = if raw {
@@ -483,7 +487,7 @@ async fn answer(
     let mut sending = Sending::new(node, app, slot, head, record.pieces);
     sending.scoped = scoped;
     sending.raw = raw;
-    sending.egress = egress.then(|| EgressWatch::new(app.clone()));
+    sending.egress = egress.then(|| EgressWatch::new(app.clone(), sources));
     let body = launch(sending, limits);
     if !raw {
         return Ok(([(header::CONTENT_TYPE, STREAM_CONTENT_TYPE)], body).into_response());
@@ -552,7 +556,10 @@ pub(crate) async fn head(
     parts: &[Part],
 ) -> Result<Response, ApiError> {
     require_caught_up(node.org_fresh(&app.org).await)?;
-    let (record, _, content_type) = plan(node, app, parts).await?;
+    let (record, _, content_type, sources) = plan(node, app, parts).await?;
+    if !node.sources_open(&sources).await? {
+        return Err(ApiError::not_found("no such stream"));
+    }
     Ok(raw_response(
         content_type.as_deref(),
         record.size,

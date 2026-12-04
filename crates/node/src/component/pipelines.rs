@@ -1601,7 +1601,7 @@ impl AppMachine {
         tx: &mut StateTx<'_>,
         record: &RunRecord,
         outputs: &[FileMark],
-        result: &[u8],
+        (result, tainted): (&[u8], bool),
         ts_ms: u64,
     ) {
         let Some(link) = &record.pipeline else {
@@ -1615,7 +1615,7 @@ impl AppMachine {
                 sha256: hex::encode(&o.sha256.0),
             })
             .collect();
-        if let (Some(key), None) = (&record.cache_key, failure_of(record)) {
+        if let (Some(key), None, false) = (&record.cache_key, failure_of(record), tainted) {
             if result.len() <= MAX_STEP_RESULT_BYTES && outputs.iter().all(|o| o.scope.is_none()) {
                 let entry = CacheEntry {
                     outputs: made.clone(),

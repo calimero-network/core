@@ -217,8 +217,9 @@ The result method takes the whole outcome as its one parameter, whatever the par
   A wall clock that ran out ends the run with reason `timeout`, never retried: its job node signs a report (status `failed`, job reason `timeout`) with what the attempt used up to the cap, which is charged once.
   `timeout` thus covers both the leader's deadline (no report in time) and attempts that ran until their wall cap.
   `not-granted` means the queue gave the run no place within `QUEUED_RUN_TIMEOUT` of healthy time, and `too-large` that the final did not fit the log even without its result method.
-  `quota` means the outputs would have passed the payer's file quota: the run ends failed with no outputs.
+  `quota` means the outputs would have passed the payer's file quota, or would name more than 64 origins: the run ends failed with no outputs.
 - `result` is the compute method's return bytes as standard base64, present only for done.
+  A done run that read files received from an app whose bytes egress is closed has `reason: "origins-closed"` and no `result` ([Bytes in xcalls](/protocol/xcall/#where-received-bytes-may-go)).
 - `outputs[].id` is the output's blob id, a `BlobRef`.
   `size` and `fuel` are decimal strings (64-bit integers), and `sha256` is the plaintext's hex digest.
   Only a done run, or a cancel that carries the job node's signed report of a finished run, has outputs.

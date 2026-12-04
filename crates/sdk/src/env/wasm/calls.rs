@@ -160,6 +160,15 @@ pub fn xcall(app: &str, method: &str, args: &[u8]) -> std::result::Result<(), St
     xcall::send(app, method, args)
 }
 
+pub fn xcall_with_bytes(
+    app: &str,
+    method: &str,
+    args: &[u8],
+    refs: &[String],
+) -> std::result::Result<(), String> {
+    xcall::send_with_bytes(app, method, args, refs)
+}
+
 pub fn xcall_batch(
     requests: &[crate::xcall::Request],
 ) -> Vec<std::result::Result<Vec<u8>, String>> {

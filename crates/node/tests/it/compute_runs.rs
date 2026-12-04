@@ -355,6 +355,7 @@ impl Rig {
             ts_ms: 1,
             id_term: 0,
             id_seq: 0,
+            origins: Default::default(),
         }))
     }
 
@@ -574,6 +575,7 @@ async fn a_final_not_signed_by_the_assigned_job_node_changes_nothing() {
         ts_ms: 1,
         id_term: 0,
         id_seq: 0,
+        origins: Default::default(),
     }));
     let (_index, answer) = g
         .write(calimero_node::component::encode_entry(&forged))
@@ -1661,6 +1663,7 @@ async fn a_run_whose_compute_component_is_missing_is_refused_promptly_without_a_
         let entry = ComponentCmd::Call(Box::new(CallEntry {
             base_digest: None,
             body: None,
+            received: Vec::new(),
             body_hash: None,
             method: "ping".into(),
             args: json!({}),

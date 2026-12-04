@@ -11,7 +11,7 @@ use base64::Engine as _;
 use calimero_app_host::{
     parse_blob_id, FileError, FileInfo, FileRead, FileWrite, Files, InvocationKind, NewFile,
     NewSegment, PublishedFile, ReadError, FILE_CORRUPT, FILE_FAILED, FILE_UNAVAILABLE,
-    GRANTS_NOT_DECLARED, MAX_READ_CHUNK, NOT_A_RUN_OUTPUT, NO_SUCH_FILE,
+    GRANTS_NOT_DECLARED, MAX_READ_CHUNK, NOT_A_RUN_OUTPUT, NO_SUCH_FILE, XCALL_REF_SCOPED,
 };
 use calimero_log::{Group, NodeId, Proposal, WriteError};
 use serde::{Deserialize, Serialize};
@@ -23,7 +23,7 @@ use tracing::warn;
 
 use crate::app::AppMachine;
 use crate::component::blobs::{BlobRecord, Blobs, FileSeal, LOST_IN_RESTORE};
-use crate::component::{parse_hex32, ComponentCmd, FileMark};
+use crate::component::{parse_hex32, CallBody, ComponentCmd, FileMark};
 use crate::error::ApiError;
 use crate::files::{Segment, SegmentReader, SegmentWriter, SEGMENT_BYTES};
 use crate::node::blob_guards::Pins;
@@ -40,6 +40,8 @@ const PUSH_WAIT: Duration = Duration::from_secs(4);
 /// The longest a logged entry waits for its new files to be charged to the quota: charge and
 /// push together stay inside one forward.
 const CHARGE_WAIT: Duration = Duration::from_millis(800);
+/// What a grant of a file received from another app answers.
+const GRANT_OF_RECEIVED: &str = "a file received from another app cannot be granted";
 /// The longest the removal of files' bytes runs in the background.
 const DELETE_WAIT: Duration = Duration::from_secs(30);
 /// How long a logged run waits for the node-wide open-bytes budget before it is aborted.
@@ -396,6 +398,9 @@ pub(super) struct NodeFiles {
     bundle: Option<String>,
     /// The call's byte body as a record not yet in the app's state, which `bytes.body` answers.
     body: Option<([u8; 32], BlobRecord)>,
+    /// The refs a delivered xcall carries, as records not yet in the app's state, in the order
+    /// they were sent: `bytes.received` answers their ids.
+    received: Vec<([u8; 32], BlobRecord)>,
     /// Whether the app's release declares bytes egress and its owner has it on: only then does
     /// `bytes.open` hand content to a call, view or timer; none when that cannot be told.
     bytes_readable: Option<bool>,
@@ -430,6 +435,7 @@ impl NodeFiles {
             ),
             bundle: None,
             body: None,
+            received: Vec::new(),
             bytes_readable: Some(false),
             opened: Arc::default(),
         }
@@ -450,12 +456,26 @@ impl NodeFiles {
     }
 
     /// The call's byte body, readable by this run before its entry records it.
-    pub(super) fn with_body(mut self, body: Option<crate::component::CallBody>) -> Self {
+    pub(super) fn with_body(mut self, body: Option<CallBody>) -> Self {
         self.body = body.and_then(|b| {
             let (id, mut record) = BlobRecord::sealed(&b.mark, 0)?;
             record.file.as_mut()?.uploader = Some(b.uploader);
             Some((id, record))
         });
+        self
+    }
+
+    /// The refs a delivered xcall carries, readable by this run before its entry records them.
+    pub(super) fn with_received(mut self, refs: &[CallBody]) -> Self {
+        self.received = (refs.iter())
+            .filter_map(|b| {
+                let (id, mut record) = BlobRecord::sealed(&b.mark, 0)?;
+                let seal = record.file.as_mut()?;
+                seal.uploader = Some(b.uploader.clone());
+                seal.sources.clone_from(&b.sources);
+                Some((id, record))
+            })
+            .collect();
         self
     }
 
@@ -509,7 +529,7 @@ impl NodeFiles {
     /// files through the job node's provider, never this one.
     fn sealed(&self, id: &str) -> Option<(&BlobRecord, &FileSeal)> {
         let raw = parse_blob_id(id)?;
-        let pending = self.body.as_ref().filter(|(b, _)| *b == raw);
+        let pending = (self.body.iter().chain(&self.received)).find(|(b, _)| *b == raw);
         let record = self.blobs.get(&raw).or(pending.map(|(_, r)| r))?;
         Some((
             record,
@@ -532,6 +552,21 @@ impl NodeFiles {
         }
         opened.push((id, size));
         Ok(())
+    }
+
+    /// Whether egress is open for every app the bytes of `id` were received from; `Unavailable`
+    /// when that cannot be read here or now, which is not an answer of off.
+    fn sources_open(&self, id: &str) -> Result<bool, FileError> {
+        let Some((_, seal)) = self.sealed(id).filter(|(_, s)| !s.sources.is_empty()) else {
+            return Ok(true);
+        };
+        let (Some(node), Some(runtime)) = (self.node.upgrade(), self.runtime.as_ref()) else {
+            return Err(FileError::Unavailable);
+        };
+        match block_on(runtime, node.sources_open(&seal.sources)) {
+            Some(Ok(open)) => Ok(open),
+            _ => Err(FileError::Unavailable),
+        }
     }
 
     fn source(&self) -> SegmentSource {
@@ -596,8 +631,16 @@ impl Files for NodeFiles {
         })
     }
 
-    fn bytes_readable(&self) -> Result<bool, FileError> {
-        self.bytes_readable.ok_or(FileError::Unavailable)
+    fn bytes_readable(&self, id: &str) -> Result<bool, FileError> {
+        let open = self.bytes_readable.ok_or(FileError::Unavailable)?;
+        Ok(open && self.sources_open(id)?)
+    }
+
+    fn may_send_ref(&self, id: &str) -> Result<(), String> {
+        match self.sealed(id) {
+            Some((_, seal)) if seal.scope.is_some() => Err(XCALL_REF_SCOPED.to_owned()),
+            _ => Ok(()),
+        }
     }
 
     fn uploader(&self, id: &str) -> Option<String> {
@@ -608,7 +651,29 @@ impl Files for NodeFiles {
         self.body.as_ref().map(|(id, _)| hex::encode(id))
     }
 
+    fn received(&self) -> Vec<String> {
+        self.received
+            .iter()
+            .map(|(id, _)| hex::encode(id))
+            .collect()
+    }
+
+    fn may_send_to(&self, target: &str) -> Result<(), String> {
+        let refused = || calimero_app_host::XCALL_BYTES_REFUSED.to_owned();
+        let node = self.node.upgrade().ok_or_else(refused)?;
+        match node.sys(|s| super::xcall_bytes_refusal(s, &self.app_id, target)) {
+            None => Ok(()),
+            Some(why) => Err(format!("{}: {why}", refused())),
+        }
+    }
+
     fn grant_export(&self, id: &str, holder: &str, ttl_secs: u32) -> Result<String, String> {
+        if self
+            .sealed(id)
+            .is_some_and(|(_, seal)| !seal.sources.is_empty())
+        {
+            return Err(GRANT_OF_RECEIVED.to_owned());
+        }
         let node = self
             .node
             .upgrade()
@@ -635,7 +700,7 @@ impl Files for NodeFiles {
         let not_an_output = || FileError::Failed(NOT_A_RUN_OUTPUT.to_owned());
         let (record, seal) = self
             .sealed(id)
-            .filter(|(_, s)| s.output && s.leaves())
+            .filter(|(_, s)| s.output && s.leaves() && s.sources.is_empty())
             .ok_or_else(not_an_output)?;
         publishable(record.size)?;
         Ok(PublishedFile {
@@ -994,6 +1059,60 @@ impl Node {
                 Ok(())
             }
             Ok(Err(e)) => Err(e),
+            Err(_) => Err(files_unavailable()),
+        }
+    }
+
+    /// Puts the segments of `marks`, files of `source`, on a majority of `target`'s replicas, from
+    /// this node's store or `source`'s replicas: `503` within [`PUSH_WAIT`], else the sweep
+    /// takes them.
+    pub(crate) async fn push_marks_to(
+        &self,
+        source: &str,
+        target: &str,
+        marks: &[FileMark],
+    ) -> Result<(), ApiError> {
+        let deadline = Instant::now() + PUSH_WAIT;
+        let me = self.config.node_id;
+        let (group, replicas, source_peers) = self
+            .sys(|s| {
+                let t = s.apps.get(target)?;
+                let peers: Vec<String> = (s.apps.get(source).map(|a| a.replicas.clone()))
+                    .unwrap_or_default()
+                    .iter()
+                    .filter(|id| **id != me)
+                    .filter_map(|id| s.nodes.get(id).map(|n| n.addr.clone()))
+                    .collect();
+                let replicas: Vec<(NodeId, String)> = (t.replicas.iter())
+                    .filter_map(|id| s.nodes.get(id).map(|n| (*id, n.addr.clone())))
+                    .collect();
+                Some((t.group, replicas, peers))
+            })
+            .ok_or_else(files_unavailable)?;
+        let voters: Vec<NodeId> = replicas.iter().map(|(id, _)| *id).collect();
+        let push = async {
+            let allowed = allowed_by(replicas, deadline, |addr| async move {
+                self.may_send(&addr, group).await
+            })
+            .await;
+            let targets = Targets::of(me, &voters, &[], |id| allowed.get(&id).cloned());
+            for mark in marks {
+                for hash in &mark.segments {
+                    let bytes = self.segment_from(hash, &source_peers).await?;
+                    let bytes = axum::body::Bytes::from(bytes);
+                    let put = futures_util::future::join_all(
+                        (targets.voters.iter()).map(|a| self.put_on(a, hash, bytes.clone(), true)),
+                    )
+                    .await;
+                    if !targets.is_majority(put.iter().filter(|r| r.is_ok()).count()) {
+                        return Err(files_unavailable());
+                    }
+                }
+            }
+            Ok::<(), ApiError>(())
+        };
+        match tokio::time::timeout_at(deadline, push).await {
+            Ok(r) => r,
             Err(_) => Err(files_unavailable()),
         }
     }
@@ -1739,6 +1858,7 @@ mod tests {
             final_refs: 0,
             uploader: None,
             scope: None,
+            sources: Vec::new(),
         };
         let held: HashMap<String, Vec<u8>> = mark.segments.iter().cloned().zip(segments).collect();
         let mut reader = SealedReader::new(
@@ -1805,6 +1925,7 @@ mod tests {
             waits: false,
             bundle: None,
             body: None,
+            received: Vec::new(),
             bytes_readable: Some(false),
             opened: Arc::default(),
         };
@@ -1836,6 +1957,8 @@ mod tests {
         let carried = files.with_body(Some(CallBody {
             mark,
             uploader: uploader.clone(),
+            sources: Vec::new(),
+            known: false,
         }));
         assert_eq!(carried.body(), Some(id.clone()));
         assert_eq!(carried.uploader(&id), Some(uploader));
@@ -1864,5 +1987,45 @@ mod tests {
             let got = files.publish(&id).err();
             assert_ne!(got, Some(FileError::Failed(NOT_A_RUN_OUTPUT.to_owned())));
         }
+    }
+
+    #[test]
+    fn a_log_file_and_a_run_scoped_file_are_not_sent_and_a_plain_one_is() {
+        let (mut files, id) = files_with(false, 0);
+        assert_eq!(files.may_send_ref(&id), Ok(()));
+        let raw = parse_blob_id(&id).unwrap();
+        fn seal<'a>(files: &'a mut NodeFiles, raw: &[u8; 32]) -> &'a mut FileSeal {
+            let records = Arc::make_mut(&mut files.blobs);
+            records.get_mut(raw).and_then(|r| r.file.as_mut()).unwrap()
+        }
+        seal(&mut files, &raw).scope = Some("run-1".to_owned());
+        assert_eq!(
+            files.may_send_ref(&id),
+            Err(calimero_app_host::XCALL_REF_SCOPED.to_owned())
+        );
+        seal(&mut files, &raw).scope = None;
+        seal(&mut files, &raw).log = true;
+        assert!(files.info(&id).is_none(), "a log is no file of the app's");
+        let (held, id) = files_with(true, 0);
+        assert!(held.info(&id).is_none(), "a held file is not either");
+    }
+
+    #[test]
+    fn a_file_received_from_another_app_is_neither_published_nor_granted() {
+        let (mut files, id) = files_with(false, 0);
+        let raw = parse_blob_id(&id).unwrap();
+        let records = Arc::make_mut(&mut files.blobs);
+        records
+            .get_mut(&raw)
+            .and_then(|r| r.file.as_mut())
+            .unwrap()
+            .sources = vec!["a".into()];
+        let published = files.publish(&id).err();
+        assert_eq!(
+            published,
+            Some(FileError::Failed(NOT_A_RUN_OUTPUT.to_owned()))
+        );
+        let granted = files.grant_export(&id, "account:x", 60).unwrap_err();
+        assert!(granted.contains("received"), "{granted}");
     }
 }

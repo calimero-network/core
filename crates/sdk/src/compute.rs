@@ -229,7 +229,8 @@ pub struct ComputeUsage {
 }
 
 /// The outcome a `#[app::compute_result]` method takes as its one parameter. `reason` names the
-/// failure as the run's record does; `result` is the method's return as base64, set only when done.
+/// failure as the run's record does, or `origins-closed` for a done run whose result was withheld;
+/// `result` is the method's return as base64, set only when done and not withheld.
 #[derive(Clone, Debug, PartialEq, Deserialize, AbiType)]
 #[serde(rename_all = "camelCase")]
 pub struct ComputeOutcome {

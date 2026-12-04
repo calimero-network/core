@@ -290,7 +290,22 @@ Only `bytes.open`, egress streams and the export routes from the app's own page 
 `POST /apps/{app}/files/{id}/export` (also with an export grant), `GET /apps/{app}/files/{id}/segments/{k}` and `POST /apps/{app}/pipeline-runs/{run}/export` answer a session opened on the app's own page as an egress stream is answered: `404` unless the release declares egress and it is on, and each release is logged before it goes.
 Members and the owner outside the app's own page export as before, with no log.
 A compute run's `runs.publish` does not read it.
-A compute result up to its size cap is returned to app code and can be stored in state, so the switch does not cover it.
+
+Bytes an app received from another app with an xcall keep their origin ([Bytes in xcalls](/protocol/xcall/#where-received-bytes-may-go)).
+The record names every app the bytes came from, a forwarder included, and bytes the app made or uploaded itself name none.
+Such bytes go to a non-member, in a stream, a public view or an export from the app's own page, or are read with `bytes.open`, only while egress is open for each of those apps as well as for the holding app.
+Each is judged as above: declared, on, and under its current epoch, as its own leader holds it.
+A source whose switch is off, whose release no longer declares egress, that moved organization or that no longer exists keeps the bytes in.
+A source that cannot be read now is `503` on a stream and an unavailable `bytes.open` in a logged run, never open.
+A stream already running asks about each source with the holder, and ends when one is closed.
+Streams to the owner and to members, and exports by members outside the app's own page, do not look at origins.
+A `HEAD` of a public view answers as the `GET` does: `404` while an origin is closed.
+A compute run gives the origins of the files it opens to its outputs ([Bytes in xcalls](/protocol/xcall/#where-received-bytes-may-go)), so a copy or a derivation of received bytes is gated the same.
+
+The switch governs the reads and streams above and nothing else.
+Compute `runs.publish` with a blob grant does not read it and is governed by its own manifest declaration, as an export grant is by `files.grants`.
+Both refuse a file that names an origin: an export grant of received bytes is refused when the app mints it and when it is presented, and `runs.publish` refuses an output that carries origins.
+A compute result up to its size cap is returned to app code and can be stored in state, so the switch does not cover it, unless the run read received files whose origin is closed: the result is then withheld.
 An upgrade between two releases that both declare egress keeps the switch as it is.
 
 Core logs every egress stream, and every run of a view or call that opened a file with `bytes.open` for a caller outside the owner and organization (or on the app's own page), as a row of the app's own state that the app cannot write or drop: `seq`, `refs` (the first 16 distinct files, hex), `refCount`, `by` (`account:<id>`, `key:<id>`, `visitor:<key>` or `public`, as core authenticated the caller), `bytes` (what the stream sends, or the sizes of the files the run opened), `atMs` and `count`.
@@ -323,6 +338,7 @@ The count is in memory on the app's leader, so it restarts when the app's leader
 The leader runs the method, then proposes one call entry that carries the body's mark and uploader.
 Counting the bytes against the organization's `maxFileBytesPerOrg` happens when that entry is proposed, and is undone with it as for any file a run made; applying the entry records the file.
 A call that is refused, whose method fails, that conflicts, or that carries a body the app holds already, charges nothing for the body and logs no file record.
+A file an app sends another app with an xcall reaches the target the same way, as `bytes.received` ([Bytes in xcalls](/protocol/xcall/#bytes-in-xcalls)).
 In the run `bytes.body` (`files::body` in the Rust SDK) answers the file's id, and none in every other run: a view, a timer, an action, an xcall delivery and a call that carried no body.
 The leader judges the body again: a method without `acceptsBody` in the release it runs answers `400 NO_BODY_EXPECTED`, a mark that is not a file's, or whose size, hash or uploader is not the held segment's and the caller's, `400 BAD_BODY`, and a mark whose segment no replica holds `503 BYTES_UNAVAILABLE`.
 A body no majority took, or that would pass the node's 256 MiB budget for bytes not yet logged, is `503 BYTES_UNAVAILABLE` with `Retry-After`: the call is not run, nothing is logged and its idempotency key is not spent.
@@ -502,6 +518,10 @@ Each run gets its read permission from that and the switch as the run's state ho
 A view whose switch reads on confirms it with the leader on a caught-up system state first, and is `503` when it cannot.
 A logged run fences its system state before it runs: where that fails and the switch reads on, `bytes.open` ends the run unavailable instead of reading.
 A non-member's stream asks in a task apart from its send loop.
+The node gives each non-compute run `Files::bytes_readable(id)` from that and from `Node::sources_open` for the origins the record of `id` names (`FileSeal::sources`).
+`Node::egress_stream` asks `Node::sources_open` for the origins of every ref of the stream, `Node::egress_reads` for those of the files a run opened, and a running stream asks again with the holder.
+A compute final carries `origins` (`RunOrigins`): the union of the origins of the run's inputs, which `add_output`, `add_log` and `add_file` add to the records, and whether they were closed when the leader ended the run.
+Only `add_uploaded`, for a client's body or upload, clears the origins of a record.
 
 ### Blob routes and deletion
 

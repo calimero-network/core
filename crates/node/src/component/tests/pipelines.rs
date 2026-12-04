@@ -953,6 +953,44 @@ fn a_done_run_with_a_key_writes_an_entry_and_pins_its_outputs() {
     assert_eq!(refs(&w, 1), 2, "the pipeline run and the entry");
 }
 
+/// [`make_entry`] whose run read files that came from app `a`, and whose egress was `closed`.
+fn make_tainted_entry(w: &mut World, key: &str, closed: bool) {
+    let _b = begin(w, PIPE, &["a"]);
+    let runs = vec![keyed(PIPE, "a", 0, key)];
+    let fan = FanOut::SINGLE;
+    let start = StepVerdict::Start {
+        runs,
+        fan,
+        cached: Vec::new(),
+    };
+    let _s = decide(w, PIPE, "a", start);
+    let k = job_key(1);
+    let _a = w.assign("p1.a.0", &k);
+    let mut done = done_with(w, "p1.a.0", &k, 1);
+    done.origins = RunOrigins {
+        sources: vec!["a".to_owned()],
+        closed,
+    };
+    let a = w.finish(done);
+    assert!(a.status == Status::Ok && !a.conflict, "{a:?}");
+}
+
+#[test]
+fn a_step_run_that_read_received_files_is_not_cached_and_a_closed_one_delivers_no_result() {
+    for (closed, delivered) in [(false, 1), (true, 0)] {
+        let mut w = World::new();
+        make_tainted_entry(&mut w, "k1", closed);
+        assert!(
+            entry(&w, "k1").is_none(),
+            "closed {closed}: a cached result outlives the switch"
+        );
+        let step = &pipeline(&w, PIPE).steps["a"];
+        assert_eq!(step.status, StepStatus::Succeeded, "closed {closed}");
+        assert_eq!(step.outputs().count(), 1, "the output is still the step's");
+        assert_eq!(step.run_results.len(), delivered, "closed {closed}");
+    }
+}
+
 #[test]
 fn a_failed_run_or_a_run_without_a_key_writes_no_entry() {
     let mut w = World::new();
@@ -2983,7 +3021,7 @@ fn re_applying_a_file_keeps_its_hold_and_its_final_count() {
         .state
         .component
         .blobs
-        .add_output(&mut tx, &out(1), 99);
+        .add_output(&mut tx, &out(1), 99, &[]);
     assert_eq!(w.r.machine.state.component.blobs.records[&id], before);
 }
 

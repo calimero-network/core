@@ -26,9 +26,10 @@ use tracing::{debug, warn};
 use super::files::{holds_file, Blob, Stored};
 use super::{entry_bytes, LoggedRun, Node, Ran, RunExtras};
 use crate::app::{AppMachine, Status};
+use crate::component::blobs::{taint_of, Blobs};
 use crate::component::{
     Applied, Attempt, AttemptEntry, ComponentCmd, FailedReason, FileMark, FinalEntry, FinalOutcome,
-    Outcome, RunCaps, RunRecord, RunState, Units, DEADLINE_GRACE, MAX_ATTEMPTS,
+    Outcome, RunCaps, RunOrigins, RunRecord, RunState, Units, DEADLINE_GRACE, MAX_ATTEMPTS,
 };
 use crate::error::ApiError;
 use crate::job_wire::{assignment_digest, FailReason, Report, ReportStatus, ReportUsage};
@@ -462,6 +463,8 @@ enum Landed {
     Refused,
     /// The final does not fit the log even without its result method.
     TooLarge,
+    /// The outputs would name more origins than a file may.
+    Origins,
 }
 
 /// What ends a run: how, and what the job node reported.
@@ -1498,11 +1501,15 @@ impl Drive<'_> {
                 self.discard_staged(watch);
                 return plan.report.is_some();
             }
-            Landed::TooLarge => {
+            Landed::TooLarge | Landed::Origins => {
                 self.discard_staged(watch);
-                let too_large = FinalPlan::failed(self.rec, FailedReason::TooLarge);
-                if matches!(self.commit_final(&too_large).await, Landed::Committed) {
-                    self.after_final(&too_large, watch).await;
+                let reason = match landed {
+                    Landed::Origins => FailedReason::Quota,
+                    _ => FailedReason::TooLarge,
+                };
+                let failed = FinalPlan::failed(self.rec, reason);
+                if matches!(self.commit_final(&failed).await, Landed::Committed) {
+                    self.after_final(&failed, watch).await;
                 }
             }
         }
@@ -1559,6 +1566,34 @@ impl Drive<'_> {
         Landed::Retry
     }
 
+    /// The origins of what a reported run read, from the app's blobs: none when its outputs
+    /// would name more than a file may.
+    fn taint(&self, blobs: &Blobs, plan: &FinalPlan) -> Option<Vec<String>> {
+        match plan.report {
+            Some(_) => taint_of(blobs, &self.rec.inputs, &plan.outputs),
+            None => Some(Vec::new()),
+        }
+    }
+
+    /// What the run's outputs inherit, and whether egress is closed for any origin now. An origin
+    /// whose switch cannot be read holds the final back; it never counts as open.
+    async fn run_origins(&self, plan: &FinalPlan) -> Result<RunOrigins, Landed> {
+        let taint = self.g.read_local(|m, _| self.taint(&m.blob_view(), plan));
+        let Some(sources) = taint else {
+            return Err(Landed::Origins);
+        };
+        if sources.is_empty() {
+            return Ok(RunOrigins::default());
+        }
+        match self.node.sources_open(&sources).await {
+            Ok(open) => Ok(RunOrigins {
+                sources,
+                closed: !open,
+            }),
+            Err(_) => Err(Landed::Retry),
+        }
+    }
+
     async fn propose_final(&self, plan: &FinalPlan) -> Landed {
         let (node, rec) = (self.node, self.rec);
         let app_id = &self.app.app_id;
@@ -1574,8 +1609,12 @@ impl Drive<'_> {
             return Landed::Retry;
         };
         let meter = node.meter(app_id, &bundle);
-        let args = finish::result_args(rec, plan);
-        let (mut superseded, mut unfit) = (false, false);
+        let origins = match self.run_origins(plan).await {
+            Ok(origins) => origins,
+            Err(landed) => return landed,
+        };
+        let args = finish::result_args(rec, plan, origins.closed);
+        let (mut superseded, mut unfit, mut moved) = (false, false, false);
         let mut persisted = Stored::default();
         let egress_fenced = node.egress_fenced(app_id, &bundle).await;
         let proposed = self
@@ -1597,6 +1636,10 @@ impl Drive<'_> {
                             egress_epoch,
                             ..
                         } = run;
+                        if self.taint(&state.1, plan).as_ref() != Some(&origins.sources) {
+                            moved = true;
+                            return Staged::Done(Proposal::Reply(Vec::new()));
+                        }
                         let result_prepared = prepared.as_ref().filter(|p| {
                             p.abi
                                 .methods
@@ -1666,6 +1709,7 @@ impl Drive<'_> {
                             ts_ms,
                             id_term,
                             id_seq,
+                            origins: origins.clone(),
                         };
                         let built = node.logged_entry(
                             app_id,
@@ -1701,7 +1745,7 @@ impl Drive<'_> {
                         });
                     }
                 };
-                (superseded, unfit) = (false, false);
+                (superseded, unfit, moved) = (false, false, false);
                 persisted = Stored::default();
                 if m.state.bundle.as_deref() != Some(bundle.as_str()) {
                     return Staged::Done(Proposal::Reply(Vec::new()));
@@ -1721,7 +1765,10 @@ impl Drive<'_> {
                     .ledger(app_id, &rec.run, |l| l.final_built(id_term));
                 Staged::Run((
                     LoggedRun {
-                        state: (m.view(), m.blob_view_with_outputs(&plan.outputs, ts_ms)),
+                        state: (
+                            m.view(),
+                            m.blob_view_with_outputs(&plan.outputs, &origins.sources, ts_ms),
+                        ),
                         applied,
                         base_index: m.state.last_index,
                         ts_ms,
@@ -1731,6 +1778,7 @@ impl Drive<'_> {
                         compute_component: m.state.component.head.compute_bundle.is_some(),
                         secrets: m.instance_secrets(),
                         egress_epoch: m.state.component.blobs.egress_epoch(),
+                        unreferenced: 0,
                     },
                     current.result_method.clone(),
                 ))
@@ -1748,6 +1796,9 @@ impl Drive<'_> {
         }
         if unfit {
             return Landed::TooLarge;
+        }
+        if moved {
+            return Landed::Conflict;
         }
         let Ok(answer) = serde_json::from_slice::<Applied>(&p.output) else {
             return Landed::Retry;

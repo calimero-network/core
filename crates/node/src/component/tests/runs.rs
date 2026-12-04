@@ -92,6 +92,7 @@ impl World {
             ts_ms: 9,
             id_term: 1,
             id_seq: 7,
+            origins: Default::default(),
         }
     }
 
@@ -1878,7 +1879,7 @@ fn the_result_method_sees_the_outputs_as_sealed_files_of_the_app() {
         .blob_view()
         .get(&FileMark::fixture_id(1))
         .is_none());
-    let view = w.r.machine.blob_view_with_outputs(&[out(1)], 10);
+    let view = w.r.machine.blob_view_with_outputs(&[out(1)], &[], 10);
     let record = &view[&FileMark::fixture_id(1)];
     assert_eq!((record.size, record.file.is_some()), (out(1).size, true));
     assert!(
@@ -1888,6 +1889,93 @@ fn the_result_method_sees_the_outputs_as_sealed_files_of_the_app() {
             .is_none(),
         "the view is a copy"
     );
+}
+
+/// Ends run `run` done with output 1, as a run that read files from `sources`.
+fn done_reading(w: &mut World, run: &str, sources: &[&str]) {
+    w.start(run);
+    let k = job_key(1);
+    let _a = w.assign(run, &k);
+    let mut entry = w.done(run, &k);
+    entry.origins.sources = sources.iter().map(|s| (*s).to_owned()).collect();
+    let a = w.finish(entry);
+    assert!(!a.conflict && a.status == Status::Ok, "{a:?}");
+}
+
+fn origins_of_output(w: &World) -> Vec<String> {
+    let records = &w.r.machine.state.component.blobs.records;
+    records[&FileMark::fixture_id(1)]
+        .file
+        .as_ref()
+        .unwrap()
+        .sources
+        .clone()
+}
+
+#[test]
+fn a_done_final_gives_its_outputs_the_origins_it_names_and_never_takes_one_away() {
+    let mut w = World::new();
+    done_reading(&mut w, "r1", &["a"]);
+    assert_eq!(origins_of_output(&w), ["a"]);
+    done_reading(&mut w, "r2", &["b", "a"]);
+    assert_eq!(origins_of_output(&w), ["a", "b"], "the same file adds");
+    done_reading(&mut w, "r3", &[]);
+    assert_eq!(origins_of_output(&w), ["a", "b"], "a run that read nothing");
+}
+
+#[test]
+fn a_file_the_result_method_makes_takes_the_origins_of_the_run() {
+    let mut w = World::new();
+    w.start("r1");
+    let k = job_key(1);
+    let _a = w.assign("r1", &k);
+    let mut entry = w.done("r1", &k);
+    entry.origins.sources = vec!["a".to_owned()];
+    entry.result.files = vec![FileMark::fixture(7, 3)];
+    let a = w.finish(entry);
+    assert!(!a.conflict && a.status == Status::Ok, "{a:?}");
+    let records = &w.r.machine.state.component.blobs.records;
+    let made = records[&FileMark::fixture_id(7)].file.as_ref().unwrap();
+    assert_eq!(made.sources, ["a"]);
+}
+
+#[test]
+fn the_result_method_sees_the_outputs_with_the_origins_of_what_the_run_read() {
+    let mut w = World::new();
+    w.start("r1");
+    let taint = vec!["a".to_owned()];
+    let view = w.r.machine.blob_view_with_outputs(&[out(1)], &taint, 10);
+    let sources = |v: &crate::component::blobs::Blobs| {
+        v[&FileMark::fixture_id(1)]
+            .file
+            .as_ref()
+            .unwrap()
+            .sources
+            .clone()
+    };
+    assert_eq!(sources(&view), taint);
+
+    done_reading(&mut w, "r2", &["b"]);
+    let view = w.r.machine.blob_view_with_outputs(&[out(1)], &taint, 10);
+    assert_eq!(
+        sources(&view),
+        ["a", "b"],
+        "the origins the record has stay"
+    );
+    let view = w.r.machine.blob_view_with_outputs(&[out(1)], &[], 10);
+    assert_eq!(sources(&view), ["b"], "a received file is no run's own");
+}
+
+#[test]
+fn an_output_with_origins_is_not_one_a_run_may_publish() {
+    for (sources, publishable) in [(&[][..], true), (&["a"][..], false)] {
+        let mut w = World::new();
+        done_reading(&mut w, "r1", sources);
+        let (id, sha) = (FileMark::fixture_id(1), [2u8; 32]);
+        let blobs = &w.r.machine.state.component.blobs;
+        let got = blobs.is_output_of(&id, &sha, out(1).size);
+        assert_eq!(got, publishable, "origins {sources:?}");
+    }
 }
 
 #[test]
@@ -2361,6 +2449,19 @@ fn logged_final(w: &World, run: &str, k: &SigningKey, log: &FileMark) -> FinalEn
 fn log_blob(w: &World) -> Option<crate::component::blobs::BlobRecord> {
     let blobs = &w.r.machine.state.component.blobs.records;
     blobs.get(&FileMark::fixture_id(LOG)).cloned()
+}
+
+#[test]
+fn a_log_a_final_stores_takes_the_origins_of_the_run() {
+    let k = job_key(1);
+    let mut w = World::new();
+    w.start("r1");
+    let _a = w.assign("r1", &k);
+    let log = FileMark::fixture(LOG, 20);
+    let mut entry = logged_final(&w, "r1", &k, &log);
+    entry.origins.sources = vec!["a".to_owned()];
+    assert!(!w.finish(entry).conflict);
+    assert_eq!(log_blob(&w).unwrap().file.unwrap().sources, ["a"]);
 }
 
 /// A final an earlier leader logged with a run log still replays: the log is kept as a sealed file

@@ -19,9 +19,9 @@ use calimero_app_engine_wasmtime::WasmtimeEngine;
 use calimero_app_host::SearchMode as HostSearchMode;
 use calimero_app_host::{
     blob_refs, stored_key as host_key, Audience as HostAudience, BlobHost, BlobInfo, Budget,
-    Caller as HostCaller, Engine, Files, HostCore, Invocation, InvocationKind, MemoryFiles,
-    MethodKind, OrgRole, Outcome, Prepared, SearchHit as HostHit, SearchHost, SearchPage,
-    SearchQuery, Status, TimerCtx, UnitMeter, Usage,
+    Caller as HostCaller, Engine, HostCore, Invocation, InvocationKind, MemoryFiles, MethodKind,
+    OrgRole, Outcome, Prepared, SearchHit as HostHit, SearchHost, SearchPage, SearchQuery, Status,
+    TimerCtx, UnitMeter, Usage,
 };
 use calimero_app_host::{
     entry_bytes, EntryIds, EntryOf, ENTRY_TOO_LARGE, MAX_ARGS_HEADER_BYTES, MAX_ENTRY_BYTES,
@@ -503,6 +503,8 @@ pub struct SentXcall {
     pub method: String,
     /// The JSON arguments.
     pub args: Value,
+    /// The refs it carried (`env::xcall_with_bytes`), by id; empty for `env::xcall`.
+    pub refs: Vec<String>,
     /// The person the sending run served: a node delivers the message as them when they
     /// granted the sending app the method (`t.deliver_for`).
     pub on_behalf_of: Option<crate::env::Caller>,
@@ -1074,6 +1076,12 @@ impl TestApp {
         self.files.grant_exports();
     }
 
+    /// `env::xcall_with_bytes` to app `target` passes the node's checks (same organization, named
+    /// by the release's `uses`, egress rule); without it every target is refused.
+    pub fn send_bytes_to(&self, target: &str) {
+        self.files.send_to(target);
+    }
+
     /// The content of a file the app holds.
     #[must_use]
     pub fn file(&self, id: &BlobRef) -> Option<Vec<u8>> {
@@ -1263,6 +1271,7 @@ impl TestApp {
                         app: x.app,
                         method: x.method,
                         args,
+                        refs: x.refs,
                         on_behalf_of: self.forwarding.as_ref().map(sdk_caller),
                     });
                 }
@@ -1328,7 +1337,7 @@ impl TestApp {
         if matches!(caller, HostCaller::Public) {
             let public_view =
                 view && (self.prepared.abi.methods.get(method)).is_some_and(|m| m.public_view);
-            let (status, code) = match (public_view, self.files.bytes_readable().unwrap_or(false)) {
+            let (status, code) = match (public_view, self.files.egress_on()) {
                 (true, true) => (0, ""),
                 (true, false) => (404, "NOT_FOUND"),
                 (false, _) => (401, "UNAUTHENTICATED"),
@@ -1569,9 +1578,7 @@ impl As<'_> {
                 out
             };
         }
-        if self.app.streams_need_egress(&self.caller)
-            && !self.app.files.bytes_readable().unwrap_or(false)
-        {
+        if self.app.streams_need_egress(&self.caller) && !self.app.files.egress_on() {
             self.app.stream.clear();
             return Err(refused(404, "NOT_FOUND"));
         }
