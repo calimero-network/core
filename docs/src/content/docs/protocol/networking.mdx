@@ -55,7 +55,7 @@ binds, and only the attested process can open it.
 | --- | --- |
 | Session lifetime | 1 hour, however busy (the forward-secrecy window); a client renews a minute before |
 | Idle session kept | 10 minutes |
-| Sessions held | 16 384 anonymous and 4096 identified (proven peers), apart; past that, the least useful session is dropped and its client opens another |
+| Sessions held | 16 384 anonymous and 4096 identified (proven peers), apart; past that, one session is dropped and its client opens another: one never used, else a young one (under 5 minutes old) while young ones fill a quarter of the table, else the least recently used, so a flood of handshakes displaces its own sessions before established ones |
 | Handshakes | 100 a second (burst 200) anonymous, 50 (burst 100) identified with a peer proof |
 | Replay window | 4096 request ids per session; ids below the window are refused too |
 | Largest sealed request | 64 MiB; 256 MiB of sealed bodies in flight per node |

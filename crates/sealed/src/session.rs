@@ -37,10 +37,22 @@ pub const SESSION_LIFETIME: Duration = Duration::from_secs(60 * 60);
 const SESSION_IDLE: Duration = Duration::from_secs(10 * 60);
 /// Anonymous (NK) sessions held at once. Opening one needs no credential, so
 /// beyond this a session is dropped rather than a new one refused, and its
-/// client simply opens another: first one that never carried a request, then
-/// the least recently used. A flood of handshakes therefore displaces its own
-/// sessions before any client's.
+/// client simply opens another ([`displaced`] says which).
 pub(crate) const MAX_SESSIONS: usize = 1 << 14;
+/// How long after its handshake a session counts as established rather than
+/// young. A flood can only make young sessions, so while young ones fill
+/// [`YOUNG_SHARE`] of a table, a full table drops a young one, never an
+/// established one: a flood displaces its own sessions, and an honest client
+/// idle for minutes keeps its session. To have its sessions count as
+/// established, a flooder must keep each in use this long, which bounds how
+/// fast it can displace established ones to about a share of the table per
+/// this period.
+const ESTABLISHED_AFTER: Duration = Duration::from_secs(5 * 60);
+/// The share of a table (one part in this many) that young sessions may fill
+/// before a full table drops only young ones. Below it, the least recently
+/// used session goes, young or not, so a new client is not the one the next
+/// handshake displaces.
+const YOUNG_SHARE: usize = 4;
 /// Identified (IK) sessions whose handshake proved its caller a peer, held at
 /// once apart from the rest: an anonymous session never displaces a peer's,
 /// nor a peer's an anonymous one. An identified session without that proof is
@@ -199,6 +211,7 @@ fn write_message_2(
 
 struct Session {
     keys: SessionKeys,
+    created: Instant,
     /// The static key an identified session's caller proved it holds.
     peer: Option<[u8; 32]>,
     expires: Instant,
@@ -215,13 +228,32 @@ impl Session {
 }
 
 /// Every open session, anonymous and proven peers' apart, each under its own cap.
-#[derive(Default)]
 pub(crate) struct Sessions {
     anonymous: HashMap<SessionId, Session>,
     identified: HashMap<SessionId, Session>,
+    /// [`MAX_SESSIONS`], smaller in a test.
+    anonymous_cap: usize,
+}
+
+impl Default for Sessions {
+    fn default() -> Self {
+        Self {
+            anonymous: HashMap::new(),
+            identified: HashMap::new(),
+            anonymous_cap: MAX_SESSIONS,
+        }
+    }
 }
 
 impl Sessions {
+    #[cfg(test)]
+    fn with_anonymous_cap(anonymous_cap: usize) -> Self {
+        Self {
+            anonymous_cap,
+            ..Self::default()
+        }
+    }
+
     pub fn insert(
         &mut self,
         id: SessionId,
@@ -233,17 +265,13 @@ impl Sessions {
         let (map, cap) = if proven {
             (&mut self.identified, MAX_IDENTIFIED_SESSIONS)
         } else {
-            (&mut self.anonymous, MAX_SESSIONS)
+            (&mut self.anonymous, self.anonymous_cap)
         };
         if map.len() >= cap {
             map.retain(|_, session| session.is_live(now));
         }
         if map.len() >= cap {
-            let least_recent = map
-                .iter()
-                .min_by_key(|(_, session)| (session.used, session.idle_until))
-                .map(|(id, _)| *id);
-            if let Some(id) = least_recent {
+            if let Some(id) = displaced(map, cap, now) {
                 let _dropped = map.remove(&id);
             }
         }
@@ -251,6 +279,7 @@ impl Sessions {
             id,
             Session {
                 keys,
+                created: now,
                 peer,
                 expires: now + SESSION_LIFETIME,
                 idle_until: now + SESSION_IDLE,
@@ -315,6 +344,27 @@ impl Sessions {
     }
 }
 
+/// The session a full table drops for a new one: one that never carried a
+/// request, the least recently used first; else, while young sessions fill
+/// [`YOUNG_SHARE`] of the table, the least recently used young one; else the
+/// least recently used of all.
+fn displaced(map: &HashMap<SessionId, Session>, cap: usize, now: Instant) -> Option<SessionId> {
+    let least_recent = |sessions: &mut dyn Iterator<Item = (&SessionId, &Session)>| {
+        sessions
+            .min_by_key(|(_, session)| session.idle_until)
+            .map(|(id, _)| *id)
+    };
+    if let Some(id) = least_recent(&mut map.iter().filter(|(_, session)| !session.used)) {
+        return Some(id);
+    }
+    let young =
+        |session: &Session| now.saturating_duration_since(session.created) < ESTABLISHED_AFTER;
+    if map.values().filter(|session| young(session)).count() >= cap / YOUNG_SHARE {
+        return least_recent(&mut map.iter().filter(|(_, session)| young(session)));
+    }
+    least_recent(&mut map.iter())
+}
+
 /// The request ids one session has used.
 #[derive(Default)]
 struct ReplayWindow {
@@ -377,5 +427,55 @@ mod tests {
         }
         assert!(sessions.keys(&peer, later).is_ok());
         assert_eq!(sessions.len(), MAX_SESSIONS + 1);
+    }
+
+    /// A flood of handshakes, each session used once, does not displace
+    /// established sessions idle for a few minutes: the flood's own young
+    /// sessions go first. Regression for a flood at the handshake rate
+    /// evicting every honest session idle longer than about 164 s.
+    #[test]
+    fn a_flood_of_used_sessions_leaves_established_ones() {
+        const CAP: usize = 1024;
+        let start = Instant::now();
+        let mut sessions = Sessions::with_anonymous_cap(CAP);
+        let honest = CAP / 2;
+        for n in 0..honest {
+            sessions.insert(id(n), keys(), None, false, start);
+            sessions.admit(&id(n), 1, start).unwrap();
+        }
+        // From 400 s on, 100 handshakes a second for two tables' worth, each
+        // used once at once.
+        for k in 0..2 * CAP {
+            let at = start + Duration::from_secs(400) + Duration::from_millis(10 * k as u64);
+            let n = honest + k;
+            sessions.insert(id(n), keys(), None, false, at);
+            sessions.admit(&id(n), 1, at).unwrap();
+        }
+        let end = start + Duration::from_secs(400) + Duration::from_millis(10 * 2 * CAP as u64);
+        let kept = (0..honest)
+            .filter(|n| sessions.keys(&id(*n), end).is_ok())
+            .count();
+        assert_eq!(kept, honest);
+    }
+
+    /// With few young sessions, a full table still makes room by dropping the
+    /// least recently used one, so a new client's session is not the one the
+    /// next handshake displaces.
+    #[test]
+    fn a_new_session_in_a_full_table_of_established_ones_stays() {
+        const CAP: usize = 1024;
+        let start = Instant::now();
+        let mut sessions = Sessions::with_anonymous_cap(CAP);
+        for n in 0..CAP {
+            sessions.insert(id(n), keys(), None, false, start);
+            sessions.admit(&id(n), 1, start).unwrap();
+        }
+        let later = start + Duration::from_secs(400);
+        let newcomer = id(CAP);
+        sessions.insert(newcomer, keys(), None, false, later);
+        sessions.admit(&newcomer, 1, later).unwrap();
+        sessions.insert(id(CAP + 1), keys(), None, false, later);
+        assert!(sessions.keys(&newcomer, later).is_ok());
+        assert_eq!(sessions.len(), CAP);
     }
 }

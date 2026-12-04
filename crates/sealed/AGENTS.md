@@ -53,6 +53,23 @@ The sealed transport (wire format v2) between clients and the node.
   `HANDSHAKES_PER_SECOND`, burst twice it), merod's
   `--sealed-handshakes-per-second`; the client tries a `busy` handshake again
   up to five times. Test: `a_rush_of_clients_past_the_handshake_rate_all_open_their_sessions`.
+- **Which session a full table drops** (`session::displaced`): one that never
+  carried a request first; then, while sessions younger than
+  `ESTABLISHED_AFTER` (5 minutes) fill a quarter of the table (`YOUNG_SHARE`),
+  the least recently used young one; else the least recently used of all. A
+  flood can only make young sessions, so it displaces its own, and an honest
+  session idle for minutes survives it (before, a flood at the handshake rate,
+  each session used once, evicted every session idle longer than about
+  164 s). Below the young share a new client is not the one the next
+  handshake displaces. Residual risk, decided: the node sees no client address
+  (behind the operator's TLS front every connection is the front's, and no
+  route reads `ConnectInfo`), so it cannot bound handshakes per source, and a
+  sustained anonymous flood still spends the anonymous bucket and refuses
+  other clients' new sessions `busy`; a flooder that keeps each of its sessions
+  in use for five minutes displaces established sessions at most about a
+  quarter of the table per five minutes. Per-source limits belong at the
+  operator's front. Tests: `session::tests::a_flood_of_used_sessions_leaves_established_ones`,
+  `session::tests::a_new_session_in_a_full_table_of_established_ones_stays`.
 - A refused envelope (`Refusal`: too large, unknown session, busy) is answered in
   the clear, after the rest of its body is read and dropped (`discard`, up to
   `MAX_DISCARDED_BYTES`): a server that answers and closes with the body unread
