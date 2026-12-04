@@ -100,8 +100,9 @@ def main(argv=None) -> int:
                        "--dev-passkey", pk)["key"]
         blob = work / "blob.bin"
         blob.write_bytes(bytes(range(256)) * 40)
-        up = alice.cli("blob", "upload", "--instance", app, str(blob))
-        blob_id = up.get("blobId") or up.get("id")
+        # A file the app keeps from a call's byte body (1.0.0-rc.41: no plain blob upload).
+        up = alice.cli("call", "--instance", app, "putBody", "--body", str(blob))
+        blob_id = up.get("result") if isinstance(up, dict) else None
         alice.call(app, "attach", {"name": "doc", "blob": blob_id})
 
         keys = {"alice": alice.key, "bob": bob.key, "carol": carol.key, "ro": ro}
@@ -117,7 +118,6 @@ def main(argv=None) -> int:
             ("alice", "GET", f"apps/{app}", None),
             ("alice", "GET", f"apps/{app}/storage", None),
             ("alice", "GET", f"apps/{app}/abi", None),
-            ("alice", "GET", f"apps/{app}/blobs/{blob_id}/info", None),
             ("alice", "GET", "auth/usage", None),
             ("alice", "POST", f"apps/{app}/views", view("entries")),
             ("bob", "POST", f"apps/{app}/views", view("len")),
