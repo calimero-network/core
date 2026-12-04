@@ -134,6 +134,9 @@ call with that key, the stored answer is replayed and nothing is appended.
 - A call whose run opened files keeps their ids in its record, with whether its entry carried an
   egress row, and a replay is judged on them as a first answer is
   ([Bytes egress](/protocol/blobs/#bytes-egress)).
+- A key starting `node:apikey:` (an API key's follow-ups) or `page:` (a page session's keys, which
+  the node prefixes to its client's) is the node's own: a client's is `400 RESERVED_IDEMPOTENCY_KEY`.
+  The prefix does not change a key's retention class.
 - A call that hit a [conflict](/protocol/replication/#proposing-the-leader-runs-everyone-applies)
   records no key, so its rerun is a real run.
 

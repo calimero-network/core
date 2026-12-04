@@ -11,9 +11,8 @@ use super::files::{files_gate_p, refuse_pipeline_key};
 use super::*;
 use crate::event_streams::Full;
 use crate::event_streams::StreamSlot;
+use crate::idempotency::{FOLLOW_UP_KEY_PREFIX, PAGE_KEY_PREFIX};
 use axum::extract::FromRequest;
-
-const PAGE_KEY_PREFIX: &str = "page:"; // keeps a page session's saved answers apart from the console's
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -275,10 +274,8 @@ async fn intents(
     Json(body): Json<IntentBody>,
 ) -> Result<Response, ApiError> {
     not_reserved(&body.method)?;
-    if body
-        .idempotency_key
-        .as_deref()
-        .is_some_and(|k| k.starts_with(crate::idempotency::FOLLOW_UP_KEY_PREFIX))
+    if (body.idempotency_key.as_deref())
+        .is_some_and(|k| k.starts_with(FOLLOW_UP_KEY_PREFIX) || k.starts_with(PAGE_KEY_PREFIX))
     {
         return Err(ApiError::bad_request(
             "RESERVED_IDEMPOTENCY_KEY",
