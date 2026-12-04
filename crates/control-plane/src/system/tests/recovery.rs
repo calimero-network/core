@@ -331,12 +331,15 @@ fn an_account_recovery_finishes_after_the_delay_with_the_new_passkey() {
     assert_eq!(m.state.credentials.get(&cred.id).unwrap(), "alice");
     assert!(m.state.account_recoveries.is_empty());
     assert!(
-        !m.state.refresh.contains_key(&old_hash),
+        !m.state.sessions.refresh.contains_key(&old_hash),
         "the old session ended"
     );
-    assert!(m.state.revoked_sessions.contains("s1"));
+    assert!(m.state.sessions.revoked_sessions.contains("s1"));
     // The new session lives in its session group, where the node puts it.
-    assert!(!m.state.refresh.contains_key(&hash), "root keeps no copy");
+    assert!(
+        !m.state.sessions.refresh.contains_key(&hash),
+        "root keeps no copy"
+    );
     // Replay: nothing is pending any more.
     assert_eq!(m.run(finish).unwrap_err(), NO_ACCOUNT_RECOVERY_PENDING);
     // The new passkey signs in as any of the account's.

@@ -172,8 +172,9 @@ All paths are under `src/`. Each file's `//!` says what it owns; this is the ind
 - **System group**: its state and rules are the
   [`calimero-control-plane`](../control-plane/AGENTS.md) crate (`crates/control-plane/src/`:
   `system.rs` (state, shared rules and queries, dispatch), `system/<area>.rs` (one per `Area`:
-  `fleet`, `packages`, `apps`, `compute`, `accounts`, `recovery`, `approvals`, `deployments`,
-  `sign_up`, `orgs`, `updates`; each holds its commands and the queries only it calls; each
+  `fleet`, `packages`, `apps`, `compute`, `accounts`, `sessions`, `recovery`, `approvals`,
+  `deployments`, `sign_up`, `orgs`, `updates`; each holds its commands and the queries only it
+  calls, and `sessions` also owns its tables (`SystemState::sessions`); each
   area's unit tests in `system/tests/<area>.rs`, beside `refusals.rs` and `shared.rs`, their
   helpers in `system/tests.rs`), `system/cluster_version.rs`, `system/routing.rs` (derived
   indexes for Raft admission), `system/effects.rs`, `proof.rs`, `types.rs`, `stored.rs`,

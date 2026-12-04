@@ -955,7 +955,7 @@ async fn refresh(
     if let Some(k) = crate::system::shard::refresh_shard(token) {
         node.host_session_now(k).await;
     }
-    let mut found = node.refresh_sys(token, |s| s.refresh.get(&old_hash));
+    let mut found = node.refresh_sys(token, |s| s.sessions.refresh.get(&old_hash));
     let mut caught_up = true;
     if found.is_none() {
         // Not here yet, or exchanged or revoked already: this replica may be
@@ -965,7 +965,7 @@ async fn refresh(
         // this replica has caught up, so a revoked token is refused at once
         // rather than after waiting `read_wait` for a record that will not come.
         caught_up = node.refresh_fresh(token).await;
-        found = node.refresh_sys(token, |s| s.refresh.get(&old_hash));
+        found = node.refresh_sys(token, |s| s.sessions.refresh.get(&old_hash));
     }
     if found.is_none() && crate::system::shard::refresh_shard(token).is_some() {
         found = rehome_root_session(&node, &old_hash, body.holder_proof.as_ref()).await?;
@@ -976,11 +976,11 @@ async fn refresh(
         // refused at apply for a token never exchanged, so a replica that
         // could not catch up lets the system log decide rather than answer
         // "unknown" to a thief from a stale view.
-        let rotated = node.refresh_sys(token, |s| s.rotated(&old_hash));
+        let rotated = node.refresh_sys(token, |s| s.sessions.rotated(&old_hash));
         let known_here = rotated.is_some();
         // A token bound to a holder key ends its session only with that key's proof: a copy
         // of an old token taken off the device cannot sign its owner out. Judged here before
-        // anything is written, and again at apply (`accounts::authorize_reuse`), which also
+        // anything is written, and again at apply (`sessions::authorize_reuse`), which also
         // decides for a replica that could not catch up.
         if let Some(rotated) = &rotated {
             check_holder(rotated, &old_hash, body.holder_proof.as_ref())?;
@@ -1142,7 +1142,7 @@ async fn rehome_root_session(
     holder_proof: Option<&crate::types::HolderProof>,
 ) -> Result<Option<crate::types::RefreshRecord>, ApiError> {
     let _caught_up = node.sys_fresh_with(std::time::Duration::ZERO).await;
-    let (live, rotated) = node.sys(|s| (s.refresh.get(hash), s.rotated(hash)));
+    let (live, rotated) = node.sys(|s| (s.sessions.refresh.get(hash), s.sessions.rotated(hash)));
     if let Some(old) = rotated {
         check_holder(&old, hash, holder_proof)?;
         let session = old.session.clone();
@@ -1168,7 +1168,7 @@ async fn rehome_root_session(
     let Some(rec) = live else {
         return Ok(None);
     };
-    if node.sys(|s| s.revoked_sessions.contains(&rec.session)) {
+    if node.sys(|s| s.sessions.is_revoked(&rec.session)) {
         return Err(ApiError::unauthenticated("session revoked"));
     }
     let _put = node
@@ -1181,7 +1181,7 @@ async fn rehome_root_session(
     let token_shard = crate::system::shard::session_shard(&rec.session);
     let found = node
         .hosted_session(token_shard)
-        .and_then(|g| g.read_local(|m, _| m.state.refresh.get(hash)));
+        .and_then(|g| g.read_local(|m, _| m.state.sessions.refresh.get(hash)));
     Ok(found.or(Some(rec)))
 }
 
@@ -1224,9 +1224,9 @@ fn kept_refresh(
     });
     let live = passkey_held
         && node.session_sys(&rec.session, |s| {
-            s.refresh.get(hash).as_ref() == Some(rec)
+            s.sessions.refresh.get(hash).as_ref() == Some(rec)
                 && rec.expires_at > now
-                && !s.revoked_sessions.contains(&rec.session)
+                && !s.sessions.is_revoked(&rec.session)
         });
     if !live {
         return Ok(None);
@@ -1307,13 +1307,13 @@ fn account_sessions(
     now: u64,
 ) -> Vec<SessionView> {
     let mut latest: BTreeMap<String, RefreshRecord> = BTreeMap::new();
-    for (_, r) in s.refresh.find(
+    for (_, r) in s.sessions.refresh.find(
         "account",
         &[calimero_collections::KeyPart::Str(account.into())],
         None,
         None,
     ) {
-        if r.expires_at <= now || s.revoked_sessions.contains(&r.session) {
+        if r.expires_at <= now || s.sessions.is_revoked(&r.session) {
             continue;
         }
         match latest.get_mut(&r.session) {
@@ -1392,8 +1392,9 @@ async fn session_revoke(
     let _caught_up = node.session_fresh(&session).await;
     let now = now_secs();
     let theirs = node.session_sys(&session, |s| {
-        !s.revoked_sessions.contains(&session)
-            && s.refresh
+        !s.sessions.is_revoked(&session)
+            && s.sessions
+                .refresh
                 .values()
                 .any(|r| r.session == session && r.account == account && r.expires_at > now)
     });

@@ -174,18 +174,28 @@ fn a_credential_written_in_an_entry_reads_back_in_it_and_after() {
 fn a_session_written_in_an_entry_reads_back_in_it_and_after() {
     round_trip(
         |s| {
-            let _new = s.refresh.insert("h1".into(), session("alice", "s1"));
-            let _new = s.refresh.insert("h2".into(), session("alice", "s1"));
-            let _new = s.refresh.insert("h4".into(), session("bob", "s2"));
+            let _new = s
+                .sessions
+                .refresh
+                .insert("h1".into(), session("alice", "s1"));
+            let _new = s
+                .sessions
+                .refresh
+                .insert("h2".into(), session("alice", "s1"));
+            let _new = s.sessions.refresh.insert("h4".into(), session("bob", "s2"));
             // Revoking the session takes both of its tokens.
-            s.revoke_session("s1", 5);
-            let _new = s.refresh.insert("h3".into(), session("alice", "s3"));
+            s.sessions.revoke("s1", 5);
+            let _new = s
+                .sessions
+                .refresh
+                .insert("h3".into(), session("alice", "s3"));
         },
         |s| {
             (
-                s.refresh.keys().collect::<Vec<_>>(),
-                s.refresh.len(),
-                s.refresh
+                s.sessions.refresh.keys().collect::<Vec<_>>(),
+                s.sessions.refresh.len(),
+                s.sessions
+                    .refresh
                     .find("account", &[KeyPart::Str("alice".into())], None, None)
                     .into_iter()
                     .map(|(h, _)| h)
@@ -360,7 +370,7 @@ fn a_membership_change_writes_a_few_rows_however_large_the_organization() {
 fn revoking_an_accounts_sessions_reads_only_its_sessions() {
     let (group, mut state) = attached();
     for i in 0..2000 {
-        let _new = state.refresh.insert(
+        let _new = state.sessions.refresh.insert(
             format!("h{i:05}"),
             session(&format!("a{}", i % 500), &format!("s{i}")),
         );
@@ -374,8 +384,9 @@ fn revoking_an_accounts_sessions_reads_only_its_sessions() {
     assert!(read < 100, "{read} rows read to revoke 4 sessions of 2000");
     commit(&group, &mut state);
     let back = reopened(&group);
-    assert_eq!(back.refresh.len(), 1996);
+    assert_eq!(back.sessions.refresh.len(), 1996);
     assert!(back
+        .sessions
         .refresh
         .find("account", &[KeyPart::Str("a7".into())], None, None)
         .is_empty());
@@ -388,8 +399,8 @@ fn a_prune_reads_only_the_revocations_it_forgets() {
     let (group, mut state) = attached();
     for i in 0..2000u64 {
         let session = format!("s{i:05}");
-        let _new = state.revoked_sessions.insert(session.clone());
-        let _new = state.revoked_at.insert(session, 10_000 + i);
+        let _new = state.sessions.revoked_sessions.insert(session.clone());
+        let _new = state.sessions.revoked_at.insert(session, 10_000 + i);
     }
     commit(&group, &mut state);
     let store = state.store().unwrap().clone();
@@ -403,9 +414,15 @@ fn a_prune_reads_only_the_revocations_it_forgets() {
     );
     commit(&group, &mut state);
     let back = reopened(&group);
-    assert_eq!(back.revoked_at.len(), 1995);
-    assert!(back.revoked_at.get("s00004").is_none() && back.revoked_at.get("s00005").is_some());
-    assert!(!back.revoked_sessions.contains("s00000") && back.revoked_sessions.contains("s00005"));
+    assert_eq!(back.sessions.revoked_at.len(), 1995);
+    assert!(
+        back.sessions.revoked_at.get("s00004").is_none()
+            && back.sessions.revoked_at.get("s00005").is_some()
+    );
+    assert!(
+        !back.sessions.revoked_sessions.contains("s00000")
+            && back.sessions.revoked_sessions.contains("s00005")
+    );
 }
 
 /// A row the machine cannot decode reads as absent and is kept as a fault, which fails the
@@ -425,4 +442,50 @@ fn a_row_that_does_not_decode_is_a_fault() {
     assert!(state.accounts.get("alice").is_none());
     assert!(state.store().unwrap().take_fault().is_some());
     assert!(state.store().unwrap().take_fault().is_none(), "taken once");
+}
+
+/// The rows the sessions' tables, set and counter add to a state, as `(key, value)`, sorted.
+fn session_rows(write: impl FnOnce(&mut SystemState)) -> Vec<(Vec<u8>, Vec<u8>)> {
+    let before = SystemState::default().to_rows().unwrap();
+    let mut s = SystemState::default();
+    write(&mut s);
+    let mut added: Vec<_> = s
+        .to_rows()
+        .unwrap()
+        .into_iter()
+        .filter(|row| !before.contains(row))
+        .collect();
+    added.sort();
+    added
+}
+
+/// The sessions area's tables are stored under the names they had as `SystemState`'s own
+/// fields: a live token, an exchanged one, the exchange counter, a revoked session and when it
+/// was revoked are the same bytes as before the area owned them, so a store or snapshot written
+/// before reads back as it was. The digest was taken on the release before the move.
+#[test]
+fn the_sessions_rows_are_the_bytes_they_were_before_the_area_owned_them() {
+    let rows = session_rows(|s| {
+        let _new = s
+            .sessions
+            .refresh
+            .insert("h1".into(), session("alice", "s1"));
+        let _new = s.sessions.refresh.insert("h2".into(), session("bob", "s2"));
+        s.note_rotated("h0".into(), session("alice", "s1"));
+        s.sessions.revoke("s2", 7);
+    });
+    let mut digest = ring::digest::Context::new(&ring::digest::SHA256);
+    for (k, v) in &rows {
+        digest.update(&(k.len() as u64).to_le_bytes());
+        digest.update(k);
+        digest.update(&(v.len() as u64).to_le_bytes());
+        digest.update(v);
+    }
+    assert_eq!(
+        (rows.len(), hex::encode(digest.finish())),
+        (
+            17,
+            "42a672ce196951f8edd1d9481d26c07a922f40adaed4c3042cd4455dc9df5631".to_owned()
+        )
+    );
 }

@@ -843,7 +843,7 @@ impl Principal {
         };
         let credential = match (&self.session, &self.api_key) {
             (Some(c), _) => {
-                !s.revoked_sessions.contains(&c.session)
+                !s.sessions.is_revoked(&c.session)
                     && c.passkey
                         .as_ref()
                         .is_none_or(|k| s.credentials.get(k).as_ref() == Some(&c.account))
@@ -1204,7 +1204,7 @@ async fn credential(node: &Node, headers: &HeaderMap) -> Result<Option<Principal
     let issuer_release = session_issuer_serves(node, &claims, issuer)?;
     // Root's too: a cluster founded again from its backups holds the sessions
     // revoked before it on root (`system::fold_sessions`).
-    let revoked = |s: &SystemState| s.revoked_sessions.contains(&claims.session);
+    let revoked = |s: &SystemState| s.sessions.is_revoked(&claims.session);
     if node.session_sys(&claims.session, revoked) || node.sys(revoked) {
         return Err(ApiError::unauthenticated("session revoked"));
     }
@@ -1888,8 +1888,8 @@ fn session_use(node: &Node, now: u64) -> BTreeMap<String, (usize, u64)> {
     let mut seen: BTreeMap<String, (String, u64)> = BTreeMap::new();
     let mut revoked: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
     let mut take = |s: &SystemState| {
-        revoked.extend(s.revoked_sessions.iter().cloned());
-        for r in s.refresh.values().filter(|r| r.expires_at > now) {
+        revoked.extend(s.sessions.revoked_sessions.iter().cloned());
+        for r in s.sessions.refresh.values().filter(|r| r.expires_at > now) {
             let at = r.issued_at();
             let _prev = seen
                 .entry(r.session.clone())
@@ -2380,7 +2380,7 @@ pub(crate) async fn session_live(node: &Node, p: &Principal) -> bool {
     let Some(c) = p.session.as_ref() else {
         return true;
     };
-    let revoked = |s: &SystemState| s.revoked_sessions.contains(&c.session);
+    let revoked = |s: &SystemState| s.sessions.is_revoked(&c.session);
     node.session_fresh(&c.session).await
         && !node.session_sys(&c.session, revoked)
         && !node.sys(revoked)
