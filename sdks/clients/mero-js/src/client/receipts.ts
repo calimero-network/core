@@ -340,6 +340,8 @@ const JOB_SCRATCH_DOMAIN = 'calimero.tee-attest.job-scratch.v1';
 const RECEIPT_VERSION_JOBS = 2;
 const JOB_FAIL_REASONS = ['fuel', 'memory', 'trap', 'app-error', 'integrity', 'cancelled'];
 const LEADER_FAIL_REASONS = ['lost', 'refused', 'timeout', 'quota', 'not-granted', 'too-large'];
+/** Leader reasons whose proof may carry the job's signed report of the same reason (a wall-capped attempt). */
+const SIGNED_LEADER_REASONS = ['timeout'];
 const U64_MAX = 2n ** 64n - 1n;
 
 /** One job report's signed fields, in the order {@link reportMessage} writes them (core's `ReportFields`). */
@@ -459,13 +461,14 @@ function signedReason(outcome: string, reported: boolean): { reason: string | nu
   const reason = outcome.slice('failed:'.length);
   if (JOB_FAIL_REASONS.includes(reason)) return { reason };
   if (!LEADER_FAIL_REASONS.includes(reason)) throw bad();
-  return null;
+  return reported && SIGNED_LEADER_REASONS.includes(reason) ? { reason } : null;
 }
 
 /**
  * Checks one step run's proof (core's `check_proof`): it is the run the receipt's run, step and index
  * name, and either the leader ended it (no report, outputs or usage) or its job node signed a report that
- * says exactly what the proof says. Answers the job key and node of a signed one.
+ * says exactly what the proof says (a wall-capped `failed:timeout` may carry its job's signed `timeout`
+ * report). Answers the job key and node of a signed one.
  */
 async function checkProof(receipt: PipelineReceipt, step: string, p: StepRunProof): Promise<{ key: string; node: number } | null> {
   const expected = `${receipt.run}.${step}.${p.index}`;

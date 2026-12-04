@@ -106,11 +106,13 @@ impl Drive<'_> {
         }
         // The attempt ran until its wall cap: the run ends `timeout`, never retried (another
         // attempt with the same caps would most likely hit them again), also when this final's
-        // answer is lost and the job node goes quiet after ([`Watch::wall_capped`]). Its signed
-        // usage is charged once the final this node builds leaves the attempt behind.
+        // answer is lost and the job node goes quiet after ([`Watch::wall_capped`]). Held, so the
+        // final carries the report and its usage (`FinalPlan::timeout`); its signed usage is
+        // charged once the final this node builds leaves the attempt behind.
         if report.status == ReportStatus::Failed && report.reason == Some(FailReason::Timeout) {
             watch.wall_capped = Some(attempt.attempt);
             self.note_signed(attempt.attempt, &report);
+            watch.held = Some((attempt.attempt, report, signature));
             self.end_timeout(watch).await;
             return false;
         }

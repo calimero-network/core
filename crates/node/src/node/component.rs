@@ -3874,6 +3874,12 @@ impl Node {
         })
     }
 
+    /// Whether a leader's `timeout` final carries the wall-capped attempt's signed report: from
+    /// the logged cluster version that brings `Feature::SignedTimeouts` on.
+    pub(crate) fn signs_timeouts(&self) -> bool {
+        self.sys(|s| s.cluster_brings(crate::system::cluster_version::Feature::SignedTimeouts))
+    }
+
     /// Whether a pipeline run's caller may name its own upload a run also made as an output
     /// (`PipelineStartEntry::own_uploads`): from the logged cluster version that brings
     /// `Feature::OwnUploadsAsInputs` on.
