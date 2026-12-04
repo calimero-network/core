@@ -178,16 +178,21 @@ pub fn hold_mirrors(c: &Cluster, hold: bool) {
 /// A client of node `i` signed in with `pk` on the package's own page, the frontend the
 /// cluster serves (nodes started with `apps_domain` `localhost`).
 pub async fn on_own_page(c: &Cluster, i: usize, pk: &SoftAuthenticator) -> Client {
+    on_page_of(c, i, pk, PACKAGE).await
+}
+
+/// [`on_own_page`] of `package`'s page.
+pub async fn on_page_of(c: &Cluster, i: usize, pk: &SoftAuthenticator, package: &str) -> Client {
     let port = url::Url::parse(&c.urls[i]).unwrap().port().unwrap();
     let page = format!(
         "http://{}.localhost:{port}",
-        calimero_node::app_host::label(PACKAGE)
+        calimero_node::app_host::label(package)
     );
     let client = c.client(i);
     let mut there = SoftAuthenticator::with_key(pk, "localhost", &page);
     let _s = client.sign_in_at(&mut there, Some(&page)).await.unwrap();
     let me = client.auth().me().await.map(wire).unwrap();
-    assert_eq!(me["app"], PACKAGE, "bound to the app's page: {me}");
+    assert_eq!(me["app"], package, "bound to the app's page: {me}");
     client
 }
 

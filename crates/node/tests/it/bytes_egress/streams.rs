@@ -379,3 +379,100 @@ async fn a_loop_of_identical_streams_keeps_an_earlier_row_in_the_log() {
         .totals;
     assert_eq!(totals.rows, LOOP + 1, "totals still count every stream");
 }
+
+/// A member's starts on the app's own page count toward the caller's starts of the minute like
+/// anyone's logged stream: past the limit `429`, not logged; the same member off the page is not
+/// counted, limited or logged.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_member_on_the_apps_own_page_past_the_start_limit_is_refused_and_off_it_is_not() {
+    let mut w = open_with(true, |cfg| {
+        calimero_node::testing::egress_starts_per_minute(&cfg.data_dir, START_LIMIT);
+        cfg.apps_domain = Some("localhost".into());
+    })
+    .await;
+    let (page, console) = member_on_page(&mut w).await;
+    for _ in 0..START_LIMIT {
+        assert_eq!(stream(&w, &page).await.unwrap(), file_bytes(), "page");
+    }
+    let e = stream(&w, &page).await.unwrap_err();
+    assert_eq!(code(&e), (429, "RATE_LIMITED".to_owned()), "{e}");
+    for _ in 0..=START_LIMIT {
+        assert_eq!(
+            stream(&w, &console).await.unwrap(),
+            file_bytes(),
+            "the same member on the console"
+        );
+    }
+    let streams: u64 = log(&w).await.iter().map(|r| r.count).sum();
+    assert_eq!(
+        streams,
+        u64::from(START_LIMIT),
+        "only the page's served starts are logged"
+    );
+}
+
+/// An upgrade from a release that declares nothing to one that declares `bytes.egress` lets a
+/// member's page play the files at once, the switch untouched (still never set); everyone else
+/// still waits for the switch.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn an_upgrade_that_declares_egress_lets_a_member_on_the_apps_own_page_stream_without_the_switch(
+) {
+    let mut w = open_with(false, |cfg| cfg.apps_domain = Some("localhost".into())).await;
+    let (page, _console) = member_on_page(&mut w).await;
+    not_found(stream(&w, &page).await, "undeclared");
+    let key = ed25519_dalek::SigningKey::from_bytes(&common::PUBLISHER);
+    let wasm = common::component("fixture-files");
+    let declares = common::mpk_with_bytes_egress(PACKAGE, "1.1.0", &wasm, &key);
+    let _ok = w
+        .alice
+        .packages()
+        .upload(declares, Some(&w.org))
+        .await
+        .unwrap();
+    let up = w
+        .alice
+        .apps()
+        .upgrade(
+            &w.app,
+            typed(json!({ "version": "1.1.0" })),
+            Some(&mut w.alice_pk),
+        )
+        .await
+        .map(wire)
+        .unwrap();
+    assert_eq!(up["status"], "ok", "{up}");
+    let state = w.alice.apps().bytes_egress_read(&w.app).await.unwrap();
+    assert!(
+        state.declared && state.switch.is_none(),
+        "declared, switch never set: {state:?}"
+    );
+    assert_eq!(
+        stream(&w, &page).await.unwrap(),
+        file_bytes(),
+        "a member on the page, after the upgrade"
+    );
+    assert_eq!(log(&w).await.len(), 1, "the page's stream is logged");
+    for client in &w.carol {
+        not_found(stream(&w, client).await, "a non-member, switch off");
+    }
+}
+
+/// A guest of the organization may not handle its files: on the app's own page it is outside
+/// the organization, `404` while the switch is off, served and logged once it is on.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_guest_on_the_apps_own_page_needs_the_switch() {
+    let mut w = open_with(true, |cfg| cfg.apps_domain = Some("localhost".into())).await;
+    let (gus, mut gus_pk) = signed_up(&w.c, 0, "gus").await;
+    join(&w.alice, &mut w.alice_pk, &w.org, "guest", &gus).await;
+    let _s = gus.sign_in(&mut gus_pk).await;
+    let gus_id = s(&gus.auth().me().await.map(wire).unwrap()["accountId"]);
+    let page = on_own_page(&w.c, 0, &gus_pk).await;
+    not_found(stream(&w, &page).await, "a guest on the page, off");
+    not_found(stream(&w, &gus).await, "a guest on the console, off");
+    assert!(log(&w).await.is_empty());
+    set(&mut w, true).await;
+    assert_eq!(stream(&w, &page).await.unwrap(), file_bytes(), "on");
+    let rows = log(&w).await;
+    assert_eq!(rows.len(), 1, "{rows:?}");
+    assert_eq!(rows[0].by, format!("account:{gus_id}"));
+}

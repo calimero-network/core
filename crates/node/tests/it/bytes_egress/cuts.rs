@@ -183,3 +183,57 @@ async fn a_release_that_declares_no_egress_cuts_a_non_members_stream_in_progress
     assert_eq!(up["status"], "ok", "{up}");
     assert_cut(outsider, first).await;
 }
+
+/// A member's stream on the app's own page rests on the release's declaration: an upgrade to a
+/// release that declares no egress cuts it in progress, the switch never having been on.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_release_that_declares_no_egress_cuts_a_members_stream_on_the_apps_own_page() {
+    let mut w = open_with(true, |cfg| cfg.apps_domain = Some("localhost".into())).await;
+    let (page, _console) = member_on_page(&mut w).await;
+    let file = big_file(&w).await;
+    let mut open = open_big(&w, &page, &file).await;
+    assert_eq!(open.status().as_u16(), 200, "served under the declaration");
+    let first = open.chunk().await.unwrap().unwrap().len();
+    let key = ed25519_dalek::SigningKey::from_bytes(&common::PUBLISHER);
+    let wasm = common::component("fixture-files");
+    let plain = common::mpk_parts(PACKAGE, "1.1.0", Some(&wasm), None, "0.1.0", &key);
+    let _ok = w
+        .alice
+        .packages()
+        .upload(plain, Some(&w.org))
+        .await
+        .unwrap();
+    let up = w
+        .alice
+        .apps()
+        .upgrade(
+            &w.app,
+            typed(json!({ "version": "1.1.0" })),
+            Some(&mut w.alice_pk),
+        )
+        .await
+        .map(wire)
+        .unwrap();
+    assert_eq!(up["status"], "ok", "{up}");
+    assert_cut(open, first).await;
+}
+
+/// The owner's switch does not govern a member's stream on the app's own page: turning it off
+/// does not cut one in progress, which ends whole.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn turning_egress_off_does_not_cut_a_members_stream_on_the_apps_own_page() {
+    let mut w = open_with(true, |cfg| cfg.apps_domain = Some("localhost".into())).await;
+    set(&mut w, true).await;
+    let (page, _console) = member_on_page(&mut w).await;
+    let file = big_file(&w).await;
+    let mut open = open_big(&w, &page, &file).await;
+    assert_eq!(open.status().as_u16(), 200);
+    let first = open.chunk().await.unwrap().unwrap().len();
+    set(&mut w, false).await;
+    tokio::time::sleep(std::time::Duration::from_millis(800)).await;
+    let (rest, whole) = drain(open).await;
+    assert!(
+        whole && first + rest >= BIG_PARTS * BIG_LEN,
+        "{first} {rest} {whole}"
+    );
+}
