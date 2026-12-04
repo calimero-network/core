@@ -238,6 +238,13 @@ async fn send(
         match sent {
             Ok(Ok(resp)) => {
                 node.note_relayed();
+                // Read-your-writes through the relay: a write the holder made mirrored its change
+                // to root before answering, so this node's replica of root takes it before the
+                // caller reads here again
+                // ([Forwarded system writes are read where they were asked](https://calimero-network.github.io/core/protocol/write-path/#forwarded-system-writes-are-read-where-they-were-asked)).
+                if !retries && resp.status().is_success() {
+                    let _caught_up = node.sys_fresh().await;
+                }
                 let mut out = answer(resp);
                 if let Some(v) = holders_hint(node, *id, holders) {
                     let _prev = out.headers_mut().insert(HOLDERS_HEADER, v);
