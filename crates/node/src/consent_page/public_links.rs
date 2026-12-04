@@ -15,8 +15,8 @@ use serde_json::{json, Value};
 
 use super::{plain_date, Acted};
 use crate::api::{
-    create_public_link, may_create_public_link, may_revoke_public_link, revoke_public_link,
-    ConfirmBody, Principal, PublicLinkBody,
+    create_public_link, may_create_public_link, may_revoke_public_link, public_link_terms,
+    revoke_public_link, ConfirmBody, Principal, PublicLinkBody,
 };
 use crate::error::ApiError;
 use crate::node::Node;
@@ -24,8 +24,6 @@ use crate::types::now_secs;
 
 /// The longest app id or link key a public link request may name.
 pub const MAX_LINK_SUBJECT_BYTES: usize = 128;
-/// The longest label a public link request may carry, in bytes (the route counts characters).
-const MAX_LINK_LABEL_BYTES: usize = 256;
 
 /// `createPublicLink`: a public link of one instance, as `POST /apps/{app}/public-links`
 /// takes it.
@@ -83,6 +81,19 @@ fn app_name(app: &crate::types::AppRecord) -> String {
     }
 }
 
+/// The instance `app_id`, if the asking session may name it at all ([`Principal::within`]):
+/// judged before the route's own checks, so a frontend learns nothing past `404` of another
+/// package's instance, as an upgrade request.
+async fn own_instance(
+    node: &Node,
+    p: &Principal,
+    app_id: &str,
+) -> Result<crate::types::AppRecord, ApiError> {
+    let app = node.app(app_id).await?;
+    p.within(node, &app)?;
+    Ok(app)
+}
+
 /// A `createPublicLink` request: the route's checks, then the sheet.
 pub(super) async fn create_request(
     node: &Node,
@@ -91,39 +102,32 @@ pub(super) async fn create_request(
     subject: CreatePublicLinkSubject,
 ) -> Result<(LinkAction, Value), ApiError> {
     bounded("app", &subject.app)?;
-    if subject
-        .label
-        .as_ref()
-        .is_some_and(|l| l.len() > MAX_LINK_LABEL_BYTES)
-    {
-        return Err(ApiError::bad_request(
-            "BAD_REQUEST",
-            "a label is one line of at most 64 characters",
-        ));
-    }
     let app_id = node.canonical_app_id(&subject.app);
-    let app = may_create_public_link(node, account, &app_id).await?;
-    p.within(node, &app)?;
+    let app = own_instance(node, p, &app_id).await?;
+    let app = may_create_public_link(node, account, &app.app_id).await?;
     let name = app_name(&app);
-    let rate = subject
-        .rate_per_minute
-        .unwrap_or(crate::system::DEFAULT_PUBLIC_LINK_RATE);
-    let until = match subject.expires_at {
-        Some(at) if at <= now_secs() => {
-            return Err(ApiError::bad_request(
-                "BAD_REQUEST",
-                "expiresAt is in the past",
-            ))
-        }
-        Some(at) => format!("until {}", plain_date(at)),
-        None => "until it is revoked".to_owned(),
-    };
-    let points = vec![
+    let rate = public_link_terms(
+        subject.label.as_deref(),
+        subject.expires_at,
+        subject.rate_per_minute,
+        now_secs(),
+    )?;
+    let until = subject.expires_at.map_or_else(
+        || "until it is revoked".to_owned(),
+        |at| format!("until {}", plain_date(at)),
+    );
+    let mut points = vec![
         format!("Anyone who has the link can open what {name} makes public, without an account, {until}."),
         format!("Each visitor can make up to {rate} requests a minute through it."),
-        "The app that sent you here receives the link, to share it.".to_owned(),
-        "You, or whoever manages the app's access, can revoke it.".to_owned(),
     ];
+    // The passkey signs the label: the person sees it.
+    if let Some(label) = &subject.label {
+        points.push(format!(
+            "It is listed as \u{201c}{label}\u{201d} to whoever manages the app's access."
+        ));
+    }
+    points.push("The app that sent you here receives the link, to share it.".to_owned());
+    points.push("You, or whoever manages the app's access, can revoke it.".to_owned());
     let model = json!({
         "kind": "createPublicLink",
         "scope": { "kind": "app", "app": app.app_id, "name": name, "org": app.org },
@@ -162,15 +166,22 @@ pub(super) async fn revoke_request(
     bounded("app", &subject.app)?;
     bounded("link", &subject.link)?;
     let app_id = node.canonical_app_id(&subject.app);
-    let app = may_revoke_public_link(node, account, &app_id, &subject.link).await?;
-    p.within(node, &app)?;
+    let app = own_instance(node, p, &app_id).await?;
+    let app = may_revoke_public_link(node, account, &app.app_id, &subject.link).await?;
     let name = app_name(&app);
+    // Which link it is, as its managers' list names it: the passkey signs only its key.
+    let label = app.access.link(&subject.link).and_then(|l| l.label.clone());
+    let which = label.as_ref().map_or_else(
+        || "This link has no label; its key is under the details.".to_owned(),
+        |l| format!("The link listed as \u{201c}{l}\u{201d}."),
+    );
     let model = json!({
         "kind": "revokePublicLink",
         "scope": { "kind": "app", "app": app.app_id, "name": name, "org": app.org },
         "headline": format!("Revoke a public link of {name}"),
         "title": format!("Revoke a public link of {name}"),
         "points": [
+            which,
             "Nobody can open anything through this link any more, from the next request.",
             "Whatever was shared with it stops opening.",
         ],
@@ -178,7 +189,7 @@ pub(super) async fn revoke_request(
         "before": "Until you approve, the link keeps working.",
         "after": "Once you approve, the link stops working for good.",
         "notes": [],
-        "publicLink": { "app": app.app_id, "link": subject.link },
+        "publicLink": { "app": app.app_id, "link": subject.link, "label": label },
     });
     Ok((
         LinkAction::Revoke {

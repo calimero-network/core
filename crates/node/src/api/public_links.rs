@@ -275,6 +275,42 @@ pub(crate) async fn may_create_public_link(
     Ok(app)
 }
 
+/// The terms of a new link as [`public_link_create`] takes them, judged at `now`: its rate a
+/// minute (the default when none is asked), or why they are refused. The consent page asks it
+/// before the sheet, so nobody approves terms the route would refuse.
+pub(crate) fn public_link_terms(
+    label: Option<&str>,
+    expires_at: Option<u64>,
+    rate_per_minute: Option<u32>,
+    now: u64,
+) -> ApiResult<u32> {
+    use crate::system::{
+        DEFAULT_PUBLIC_LINK_RATE, MAX_PUBLIC_LINK_LABEL_CHARS, MAX_PUBLIC_LINK_RATE,
+    };
+    let rate = rate_per_minute.unwrap_or(DEFAULT_PUBLIC_LINK_RATE);
+    if rate == 0 || rate > MAX_PUBLIC_LINK_RATE {
+        return Err(ApiError::bad_request(
+            "BAD_REQUEST",
+            &format!("ratePerMinute is 1 to {MAX_PUBLIC_LINK_RATE}"),
+        ));
+    }
+    if label.is_some_and(|l| {
+        l.chars().count() > MAX_PUBLIC_LINK_LABEL_CHARS || l.chars().any(char::is_control)
+    }) {
+        return Err(ApiError::bad_request(
+            "BAD_REQUEST",
+            &format!("a label is one line of at most {MAX_PUBLIC_LINK_LABEL_CHARS} characters"),
+        ));
+    }
+    if expires_at.is_some_and(|at| at <= now) {
+        return Err(ApiError::bad_request(
+            "BAD_REQUEST",
+            "expiresAt is in the past",
+        ));
+    }
+    Ok(rate)
+}
+
 /// [`public_link_create`] for principal `p`, the API's and the consent page's.
 pub(crate) async fn create_public_link(
     node: &Node,
@@ -285,31 +321,13 @@ pub(crate) async fn create_public_link(
     let actor = p.account()?;
     crate::node::require_caught_up(node.sys_fresh_from(p.sys_index).await)?;
     let _app = may_create_public_link(node, &actor, &app_id).await?;
-    let rate = body
-        .rate_per_minute
-        .unwrap_or(crate::system::DEFAULT_PUBLIC_LINK_RATE);
-    if rate == 0 || rate > crate::system::MAX_PUBLIC_LINK_RATE {
-        return Err(ApiError::bad_request(
-            "BAD_REQUEST",
-            "ratePerMinute is 1 to 600",
-        ));
-    }
-    if body.label.as_ref().is_some_and(|l| {
-        l.chars().count() > crate::system::MAX_PUBLIC_LINK_LABEL_CHARS
-            || l.chars().any(char::is_control)
-    }) {
-        return Err(ApiError::bad_request(
-            "BAD_REQUEST",
-            "a label is one line of at most 64 characters",
-        ));
-    }
     let now = now_secs();
-    if body.expires_at.is_some_and(|at| at <= now) {
-        return Err(ApiError::bad_request(
-            "BAD_REQUEST",
-            "expiresAt is in the past",
-        ));
-    }
+    let rate = public_link_terms(
+        body.label.as_deref(),
+        body.expires_at,
+        body.rate_per_minute,
+        now,
+    )?;
     let token = format!("pl_{}", b64url(&random::<32>()));
     let link = PublicLink {
         app: app_id.clone(),
@@ -322,7 +340,7 @@ pub(crate) async fn create_public_link(
     let args = crate::system::public_link_args(&crate::proof::public_link_key(&token), &link);
     let c = consent_minted(
         node,
-        &p,
+        p,
         &app_id,
         "__create_public_link",
         &args,
@@ -448,7 +466,7 @@ pub(crate) async fn revoke_public_link(
     crate::node::require_caught_up(node.sys_fresh_from(p.sys_index).await)?;
     let _app = may_revoke_public_link(node, &actor, &app_id, &link).await?;
     let args = json!({ "linkKey": link });
-    let consent = consent(node, &p, &app_id, "__revoke_public_link", &args, confirm).await?;
+    let consent = consent(node, p, &app_id, "__revoke_public_link", &args, confirm).await?;
     let _ok = node
         .sys_write(&SystemCmd::RevokePublicLink {
             app_id,

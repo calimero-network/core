@@ -116,8 +116,8 @@ pub(crate) mod pipelines;
 mod public_links;
 pub(crate) mod public_views;
 pub(crate) use public_links::{
-    create_public_link, may_create_public_link, may_revoke_public_link, revoke_public_link,
-    PublicLinkBody,
+    create_public_link, may_create_public_link, may_revoke_public_link, public_link_terms,
+    revoke_public_link, PublicLinkBody,
 };
 mod recovery;
 mod relay;

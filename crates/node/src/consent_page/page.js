@@ -550,6 +550,14 @@
       });
     }
     if (m.kind === "outbound") techOutbound(t, m.outbound);
+    if ((m.kind === "createPublicLink" || m.kind === "revokePublicLink") && m.publicLink) techPublicLink(t, m.kind, m.publicLink);
+  }
+  // The terms the passkey signs, the label included.
+  function techPublicLink(t, kind, l) {
+    t.appendChild(el("h3", "The link"));
+    var rows = [["Instance", l.app], ["Label", l.label], ["Key", l.link], ["Requests a minute, per visitor", l.ratePerMinute]];
+    if (kind === "createPublicLink") rows.push(["Expires", l.expiresAt ? new Date(l.expiresAt * 1000).toLocaleString() : "when revoked"]);
+    t.appendChild(facts(rows));
   }
   function techDelegate(t, d) {
     t.appendChild(facts([
