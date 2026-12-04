@@ -261,7 +261,11 @@ is the exception.
   replica; and with no holder left a relayed request answers `503`, never relayed on.
 - **Body-named organizations:** `POST /apps` through a node without a copy, with the
   organization named and chosen; a consent request made and approved on a holder; a sign-up
-  with that invite through the node without a copy. None reads the organization fresh there.
+  with that invite through the node without a copy; an existing account accepting an invite
+  there, and the spent invite leaving root's directory. None reads the organization fresh there.
+- **Relay edges:** a client's own `x-calimero-relay-org` is ignored, sent to a holder or through
+  a relay; a read goes on to the next holder when the first is down; a fresh read without a copy
+  fails at once and is counted, so the counter the other tests check can move.
 - **Rollout:** a cluster below the version keeps every learner; raising it removes them, and
   every org route still answers on every node.
 - **Upgrade case:** `group_voters` is a new kind of stored data: a case in

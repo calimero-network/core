@@ -146,6 +146,13 @@ impl Node {
         }
     }
 
+    /// [`Node::org_fresh`] for organization `org`, as a route that judges access calls it.
+    /// Tests only.
+    #[cfg(feature = "testing")]
+    pub async fn judges_org_fresh(&self, org: &str) -> bool {
+        self.org_fresh(org).await
+    }
+
     /// Whether a test told this node to read organization `org` as a node without a copy does
     /// ([`Node::read_org_remotely`]): its own copy is then never read (`Node::sys_org` reads
     /// root's mirror, as on such a node). Always false outside tests.
