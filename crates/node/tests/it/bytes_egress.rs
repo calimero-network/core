@@ -19,6 +19,7 @@ use crate::common::{self, code, drain, signed_up, typed, wire};
 
 mod cuts;
 mod errors;
+mod keys;
 mod lag;
 mod moves;
 mod page;

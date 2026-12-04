@@ -36,6 +36,10 @@ pub const NODE_KEY_PREFIX: &str = "node:";
 /// a client's own key never starts with it.
 pub const FOLLOW_UP_KEY_PREFIX: &str = "node:apikey:";
 
+/// The prefix the API gives a page session's keys, so its saved answers stay apart from the
+/// console's; a client's own key never starts with it.
+pub const PAGE_KEY_PREFIX: &str = "page:";
+
 /// How long a `node:` key is remembered.
 pub const NODE_KEY_TTL_MS: u64 = 10 * 60 * 1000;
 
@@ -77,10 +81,11 @@ impl Ring {
 
 /// The class of an idempotency key as the call carried it (not the stored
 /// `caller|key`): `1` for a key starting `node:`, `0` for a caller's own key: a
-/// key's class is decided by its prefix. A caller's key that
-/// merely contains `node:` (`sync-node:42`) is a caller's key.
+/// key's class is decided by its prefix, read past a page session's [`PAGE_KEY_PREFIX`]. A
+/// caller's key that merely contains `node:` (`sync-node:42`) is a caller's key.
 #[must_use]
 pub fn class_of(key: &str) -> usize {
+    let key = key.strip_prefix(PAGE_KEY_PREFIX).unwrap_or(key);
     usize::from(key.starts_with(NODE_KEY_PREFIX))
 }
 
@@ -242,3 +247,6 @@ pub fn expire(
         budget -= 1;
     }
 }
+
+#[cfg(test)]
+mod tests;
