@@ -29,7 +29,7 @@ import kotlinx.serialization.SerialName
 import kotlinx.serialization.Contextual
 
 /**
- * The per-account limits, and the compute and file limits of each organization (or personal account) that has no override. `maxFuelPerDeveloperPerDay` (0: no limit) is a decimal string; the others are JSON numbers. `maxTeamsPerOrg`, `maxMetadataBytesPerOrg` and `maxMetadataBytesPerAccount` bound what an organization, and the organizations an account owns, keep in the system state (absent from a node before 1.0.0-rc.39; a change from their defaults needs that cluster version, `409 FEATURE_NOT_ACTIVE`). `maxBodiesPerAccount`, the `maxViewStreams*` and `maxAnonymousViewStreams*` shares and `maxEgressStartsPerMinute` cap the byte bodies, view streams and starts of bytes egress a node admits; each is at least 1, a share is at most the node's, and a change applies to the next body or stream (`409 UPGRADE_PENDING` while a node runs an earlier release and a cap is not its default).
+ * The per-account limits, and the compute and file limits of each organization (or personal account) that has no override. `maxFuelPerDeveloperPerDay` (0: no limit) is a decimal string; the others are JSON numbers. `maxTeamsPerOrg`, `maxMetadataBytesPerOrg` and `maxMetadataBytesPerAccount` bound what an organization, and the organizations an account owns, keep in the system state (absent from a node before 1.0.0-rc.39; a change from their defaults needs that cluster version, `409 FEATURE_NOT_ACTIVE`). `maxBodiesPerAccount`, the `maxViewStreams*` and `maxAnonymousViewStreams*` shares, `maxExportStreamsPerNode`, `maxRefExportStreamsPerNode` (the single-file exports, at most `maxExportStreamsPerNode`) and `maxEgressStartsPerMinute` cap the byte bodies, view streams, export streams and starts of bytes egress a node admits; each is at least 1, a share is at most the node's, and a change applies to the next body or stream (`409 UPGRADE_PENDING` while a node runs an earlier release and a cap is not its default).
  *
  * @param maxAppsPerAccount 
  * @param maxBundleBytesPerAccount 
@@ -50,6 +50,8 @@ import kotlinx.serialization.Contextual
  * @param maxAnonymousViewStreamsPerApp 
  * @param maxAnonymousViewStreamsPerNode 
  * @param maxEgressStartsPerMinute 
+ * @param maxExportStreamsPerNode 
+ * @param maxRefExportStreamsPerNode 
  */
 @Serializable
 
@@ -111,7 +113,13 @@ data class Quotas (
     val maxAnonymousViewStreamsPerNode: kotlin.Long,
 
     @SerialName(value = "maxEgressStartsPerMinute")
-    val maxEgressStartsPerMinute: kotlin.Long
+    val maxEgressStartsPerMinute: kotlin.Long,
+
+    @SerialName(value = "maxExportStreamsPerNode")
+    val maxExportStreamsPerNode: kotlin.Long,
+
+    @SerialName(value = "maxRefExportStreamsPerNode")
+    val maxRefExportStreamsPerNode: kotlin.Long
 
 ) {
 

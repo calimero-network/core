@@ -424,9 +424,7 @@ fn slot_of(
     account: Option<&str>,
     app: &str,
 ) -> Result<StreamSlot, ApiError> {
-    streams
-        .take_within(shares, account, app)
-        .map_err(refusal)
+    streams.take_within(shares, account, app).map_err(refusal)
 }
 
 /// The refusal of a stream that would go past `full`'s share.
