@@ -178,7 +178,24 @@ const all = await client.apps.exportApp({ app });            // the whole app (o
 ```
 
 A file reaches an app as the byte body of a call, and leaves it only through an export or a streamed or public view under bytes egress.
-The client has no upload or download helper of its own.
+
+```ts
+await client.callWithBody(app, 'put', { name: 'notes.txt' }, bytes); // a Blob, Uint8Array or ArrayBuffer, up to 16 MiB
+```
+
+The args travel in the `X-Calimero-Args` header.
+A `503` is sent again with the same idempotency key, which you may pass as `{ idempotencyKey }`.
+So is a `429` that carries a `Retry-After` of at most 30 seconds (the node's cap on open bodies or streams), after that wait and up to 4 sends in all; a `429` without one (a quota such as `TOO_MANY_UNUSED_BODIES`) throws at once.
+`viewStream` does the same before its first byte.
+
+A view that answers byte parts is read with `viewStream`:
+
+```ts
+for await (const chunk of client.viewStream(app, 'read', { name: 'notes.txt' })) sink.write(chunk);
+```
+
+Each chunk is yielded once its segment hash checks out; the closing SHA-256 is checked last.
+A bad hash, a bad or missing trailer or a cut-off stream rejects with `StreamError`, and what was yielded before may be a prefix to discard.
 
 ## Presence
 

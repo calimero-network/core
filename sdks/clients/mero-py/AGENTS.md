@@ -24,9 +24,10 @@ names, `[lib] name` or `module-name`: every user's `import` would break.
 ## Layout
 
 ```
-src/                         # the Rust extension (PyO3): calimero_client_py._native
+src/                         # the Rust extension (PyO3): calimero_client_py._native (client/view_stream.rs: open_stream, VerifiedStream over core's StreamReader)
 calimero_client_py/          # the Python package
   client.py, sealed.py, _facade.py, recovery.py   # hand-written
+  byte_calls.py, stream.py   # hand-written: call_with_body and view_stream (StreamError); the stream is verified by the native VerifiedStream
   products/calimero.py       # hand-written: Calimero.from_env() and its kv()
   openapi/                   # GENERATED: openapi-python-client's client of the node API
   facade.py                  # GENERATED: one Client method per operation
@@ -35,6 +36,7 @@ calimero/                    # the `calimero` package: re-exports calimero_clien
 openapi/generator.yaml       # openapi-python-client's settings
 scripts/                     # generate.sh (sdk.json `generate`), the generators, build.sh
 tests/                       # pytest: unit tests, plus cluster tests against a merod
+  fixtures/stream-vectors.json   # a copy of crates/client's, made by `generate`; never hand-edit
 examples/                    # example_usage.py (compiled by CI)
 abi-codegen/                 # calimero-abi-codegen: DEPRECATED, use `meroctl app codegen --lang python`
 ```

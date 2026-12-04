@@ -106,5 +106,5 @@ the JavaScript one:
 ## Receipt vectors (`receipts/`)
 
 `receipt-vectors.json` is core's `crates/client/tests/fixtures/receipt-vectors.json`,
-copied by `scripts/refresh-receipt-vectors.sh` (sdk.json's `generate`). Never
+copied by `scripts/refresh-vectors.sh` (sdk.json's `generate`). Never
 edit it here; `ReceiptTests` runs over it.

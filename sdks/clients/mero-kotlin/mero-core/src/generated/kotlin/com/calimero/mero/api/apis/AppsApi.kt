@@ -1521,6 +1521,8 @@ open class AppsApi(basePath: kotlin.String = defaultBasePath, client: Call.Facto
      * @param app 
      * @param method 
      * @param appMethodRequest 
+     * @param xCalimeroArgs The call&#39;s args: base64url of their JSON, at most 8 KiB (&#x60;400 BAD_ARGS_HEADER&#x60;). Only with a byte body. (optional)
+     * @param idempotencyKey The call&#39;s idempotency key, as &#x60;idempotencyKey&#x60; is in the JSON body. Only with a byte body. (optional)
      * @return MethodResult
      * @throws IllegalStateException If the request is not correctly configured
      * @throws IOException Rethrows the OkHttp execute method exception
@@ -1530,8 +1532,8 @@ open class AppsApi(basePath: kotlin.String = defaultBasePath, client: Call.Facto
      */
     @Suppress("UNCHECKED_CAST")
     @Throws(IllegalStateException::class, IOException::class, UnsupportedOperationException::class, ClientException::class, ServerException::class)
-    suspend fun appMethod(app: kotlin.String, method: kotlin.String, appMethodRequest: AppMethodRequest) : MethodResult = withContext(Dispatchers.IO) {
-        val localVarResponse = appMethodWithHttpInfo(app = app, method = method, appMethodRequest = appMethodRequest)
+    suspend fun appMethod(app: kotlin.String, method: kotlin.String, appMethodRequest: AppMethodRequest, xCalimeroArgs: kotlin.String? = null, idempotencyKey: kotlin.String? = null) : MethodResult = withContext(Dispatchers.IO) {
+        val localVarResponse = appMethodWithHttpInfo(app = app, method = method, appMethodRequest = appMethodRequest, xCalimeroArgs = xCalimeroArgs, idempotencyKey = idempotencyKey)
 
         return@withContext when (localVarResponse.responseType) {
             ResponseType.Success -> (localVarResponse as Success<*>).data as MethodResult
@@ -1555,14 +1557,16 @@ open class AppsApi(basePath: kotlin.String = defaultBasePath, client: Call.Facto
      * @param app 
      * @param method 
      * @param appMethodRequest 
+     * @param xCalimeroArgs The call&#39;s args: base64url of their JSON, at most 8 KiB (&#x60;400 BAD_ARGS_HEADER&#x60;). Only with a byte body. (optional)
+     * @param idempotencyKey The call&#39;s idempotency key, as &#x60;idempotencyKey&#x60; is in the JSON body. Only with a byte body. (optional)
      * @return ApiResponse<MethodResult?>
      * @throws IllegalStateException If the request is not correctly configured
      * @throws IOException Rethrows the OkHttp execute method exception
      */
     @Suppress("UNCHECKED_CAST")
     @Throws(IllegalStateException::class, IOException::class)
-    suspend fun appMethodWithHttpInfo(app: kotlin.String, method: kotlin.String, appMethodRequest: AppMethodRequest) : ApiResponse<MethodResult?> = withContext(Dispatchers.IO) {
-        val localVariableConfig = appMethodRequestConfig(app = app, method = method, appMethodRequest = appMethodRequest)
+    suspend fun appMethodWithHttpInfo(app: kotlin.String, method: kotlin.String, appMethodRequest: AppMethodRequest, xCalimeroArgs: kotlin.String?, idempotencyKey: kotlin.String?) : ApiResponse<MethodResult?> = withContext(Dispatchers.IO) {
+        val localVariableConfig = appMethodRequestConfig(app = app, method = method, appMethodRequest = appMethodRequest, xCalimeroArgs = xCalimeroArgs, idempotencyKey = idempotencyKey)
 
         return@withContext request<AppMethodRequest, MethodResult>(
             localVariableConfig
@@ -1575,14 +1579,18 @@ open class AppsApi(basePath: kotlin.String = defaultBasePath, client: Call.Facto
      * @param app 
      * @param method 
      * @param appMethodRequest 
+     * @param xCalimeroArgs The call&#39;s args: base64url of their JSON, at most 8 KiB (&#x60;400 BAD_ARGS_HEADER&#x60;). Only with a byte body. (optional)
+     * @param idempotencyKey The call&#39;s idempotency key, as &#x60;idempotencyKey&#x60; is in the JSON body. Only with a byte body. (optional)
      * @return RequestConfig
      */
-    fun appMethodRequestConfig(app: kotlin.String, method: kotlin.String, appMethodRequest: AppMethodRequest) : RequestConfig<AppMethodRequest> {
+    fun appMethodRequestConfig(app: kotlin.String, method: kotlin.String, appMethodRequest: AppMethodRequest, xCalimeroArgs: kotlin.String?, idempotencyKey: kotlin.String?) : RequestConfig<AppMethodRequest> {
         val localVariableBody = appMethodRequest
         val localVariableQuery: MultiValueMap = mutableMapOf()
         val localVariableHeaders: MutableMap<String, String> = mutableMapOf()
         localVariableHeaders["Content-Type"] = "application/json"
         localVariableHeaders["Accept"] = "application/json"
+        xCalimeroArgs?.apply { localVariableHeaders["x-calimero-args"] = this.toString() }
+        idempotencyKey?.apply { localVariableHeaders["idempotency-key"] = this.toString() }
 
         return RequestConfig(
             method = RequestMethod.POST,

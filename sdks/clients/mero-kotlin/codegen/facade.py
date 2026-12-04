@@ -17,6 +17,8 @@ It reads the generator's own output for the names it chose (methods, parameters,
 so the facade cannot drift from the client it calls; the spec gives the groups, the routes, the
 summaries and which step-ups an operation answers. It also writes `Routes.kt`: which routes the
 transport retries, which need an idempotency key, which travel in the clear.
+A header parameter is never a facade parameter, and a route whose body also has a JSON form is not
+in `binaryBody`.
 """
 
 import json
@@ -156,7 +158,10 @@ def write_routes(out_dir, routes):
     def binary_entries():
         rows = set()
         for p, m, op in routes:
-            for media, body in op.get("requestBody", {}).get("content", {}).items():
+            content = op.get("requestBody", {}).get("content", {})
+            if any(media.startswith("application/json") for media in content):
+                continue  # a JSON form too: the generated JSON request stays, bytes go by hand
+            for media, body in content.items():
                 if body.get("schema", {}).get("format") == "binary":
                     rows.add((m.upper(), route_regex(p), "application/octet-stream" if media == "*/*" else media))
         return "\n".join(f'            Route("{m}", Regex("{r}")) to "{t}",' for m, r, t in sorted(rows))
@@ -274,7 +279,10 @@ def main():
             explicit = meaningful_nulls(spec, op)
             null_checks = []
             body_expr = None
+            headers = {camel(h["name"].replace("-", "_")) for h in op.get("parameters", []) if h.get("in") == "header"}
             for p in sig["params"]:
+                if p["name"].strip("`") in headers:
+                    continue  # set by hand-written code; the generated api defaults it to null
                 fields = read_model(models, p["type"].rstrip("?").strip())
                 if fields is None:
                     # A body the spec maps to a hand-written type is named after it, not its package

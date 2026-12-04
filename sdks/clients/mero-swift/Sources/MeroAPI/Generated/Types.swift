@@ -24142,16 +24142,16 @@ public enum Operations {
             public struct Ok: Sendable, Hashable {
                 /// - Remark: Generated from `#/paths/apps/{app}/export/POST/responses/200/content`.
                 @frozen public enum Body: Sendable, Hashable {
-                    /// - Remark: Generated from `#/paths/apps/{app}/export/POST/responses/200/content/*\/*`.
-                    case any(OpenAPIRuntime.HTTPBody)
-                    /// The associated value of the enum case if `self` is `.any`.
+                    /// - Remark: Generated from `#/paths/apps/{app}/export/POST/responses/200/content/application\/vnd.calimero.stream`.
+                    case applicationVnd_calimero_stream(OpenAPIRuntime.HTTPBody)
+                    /// The associated value of the enum case if `self` is `.applicationVnd_calimero_stream`.
                     ///
-                    /// - Throws: An error if `self` is not `.any`.
-                    /// - SeeAlso: `.any`.
-                    public var any: OpenAPIRuntime.HTTPBody {
+                    /// - Throws: An error if `self` is not `.applicationVnd_calimero_stream`.
+                    /// - SeeAlso: `.applicationVnd_calimero_stream`.
+                    public var applicationVnd_calimero_stream: OpenAPIRuntime.HTTPBody {
                         get throws {
                             switch self {
-                            case let .any(body):
+                            case let .applicationVnd_calimero_stream(body):
                                 return body
                             }
                         }
@@ -24196,12 +24196,12 @@ public enum Operations {
             case undocumented(statusCode: Swift.Int, OpenAPIRuntime.UndocumentedPayload)
         }
         @frozen public enum AcceptableContentType: AcceptableProtocol {
-            case any
+            case applicationVnd_calimero_stream
             case other(Swift.String)
             public init?(rawValue: Swift.String) {
                 switch rawValue.lowercased() {
-                case "*/*":
-                    self = .any
+                case "application/vnd.calimero.stream":
+                    self = .applicationVnd_calimero_stream
                 default:
                     self = .other(rawValue)
                 }
@@ -24210,13 +24210,13 @@ public enum Operations {
                 switch self {
                 case let .other(string):
                     return string
-                case .any:
-                    return "*/*"
+                case .applicationVnd_calimero_stream:
+                    return "application/vnd.calimero.stream"
                 }
             }
             public static var allCases: [Self] {
                 [
-                    .any
+                    .applicationVnd_calimero_stream
                 ]
             }
         }
@@ -24413,16 +24413,16 @@ public enum Operations {
             public struct Ok: Sendable, Hashable {
                 /// - Remark: Generated from `#/paths/apps/{app}/export/{reference}/POST/responses/200/content`.
                 @frozen public enum Body: Sendable, Hashable {
-                    /// - Remark: Generated from `#/paths/apps/{app}/export/{reference}/POST/responses/200/content/*\/*`.
-                    case any(OpenAPIRuntime.HTTPBody)
-                    /// The associated value of the enum case if `self` is `.any`.
+                    /// - Remark: Generated from `#/paths/apps/{app}/export/{reference}/POST/responses/200/content/application\/vnd.calimero.stream`.
+                    case applicationVnd_calimero_stream(OpenAPIRuntime.HTTPBody)
+                    /// The associated value of the enum case if `self` is `.applicationVnd_calimero_stream`.
                     ///
-                    /// - Throws: An error if `self` is not `.any`.
-                    /// - SeeAlso: `.any`.
-                    public var any: OpenAPIRuntime.HTTPBody {
+                    /// - Throws: An error if `self` is not `.applicationVnd_calimero_stream`.
+                    /// - SeeAlso: `.applicationVnd_calimero_stream`.
+                    public var applicationVnd_calimero_stream: OpenAPIRuntime.HTTPBody {
                         get throws {
                             switch self {
-                            case let .any(body):
+                            case let .applicationVnd_calimero_stream(body):
                                 return body
                             }
                         }
@@ -24467,12 +24467,12 @@ public enum Operations {
             case undocumented(statusCode: Swift.Int, OpenAPIRuntime.UndocumentedPayload)
         }
         @frozen public enum AcceptableContentType: AcceptableProtocol {
-            case any
+            case applicationVnd_calimero_stream
             case other(Swift.String)
             public init?(rawValue: Swift.String) {
                 switch rawValue.lowercased() {
-                case "*/*":
-                    self = .any
+                case "application/vnd.calimero.stream":
+                    self = .applicationVnd_calimero_stream
                 default:
                     self = .other(rawValue)
                 }
@@ -24481,13 +24481,13 @@ public enum Operations {
                 switch self {
                 case let .other(string):
                     return string
-                case .any:
-                    return "*/*"
+                case .applicationVnd_calimero_stream:
+                    return "application/vnd.calimero.stream"
                 }
             }
             public static var allCases: [Self] {
                 [
-                    .any
+                    .applicationVnd_calimero_stream
                 ]
             }
         }
@@ -25818,12 +25818,28 @@ public enum Operations {
             public var path: Operations.AppMethod.Input.Path
             /// - Remark: Generated from `#/paths/apps/{app}/methods/{method}/POST/header`.
             public struct Headers: Sendable, Hashable {
+                /// The call's args: base64url of their JSON, at most 8 KiB (`400 BAD_ARGS_HEADER`). Only with a byte body.
+                ///
+                /// - Remark: Generated from `#/paths/apps/{app}/methods/{method}/POST/header/x-calimero-args`.
+                public var xCalimeroArgs: Swift.String?
+                /// The call's idempotency key, as `idempotencyKey` is in the JSON body. Only with a byte body.
+                ///
+                /// - Remark: Generated from `#/paths/apps/{app}/methods/{method}/POST/header/idempotency-key`.
+                public var idempotencyKey: Swift.String?
                 public var accept: [OpenAPIRuntime.AcceptHeaderContentType<Operations.AppMethod.AcceptableContentType>]
                 /// Creates a new `Headers`.
                 ///
                 /// - Parameters:
+                ///   - xCalimeroArgs: The call's args: base64url of their JSON, at most 8 KiB (`400 BAD_ARGS_HEADER`). Only with a byte body.
+                ///   - idempotencyKey: The call's idempotency key, as `idempotencyKey` is in the JSON body. Only with a byte body.
                 ///   - accept:
-                public init(accept: [OpenAPIRuntime.AcceptHeaderContentType<Operations.AppMethod.AcceptableContentType>] = .defaultValues()) {
+                public init(
+                    xCalimeroArgs: Swift.String? = nil,
+                    idempotencyKey: Swift.String? = nil,
+                    accept: [OpenAPIRuntime.AcceptHeaderContentType<Operations.AppMethod.AcceptableContentType>] = .defaultValues()
+                ) {
+                    self.xCalimeroArgs = xCalimeroArgs
+                    self.idempotencyKey = idempotencyKey
                     self.accept = accept
                 }
             }
@@ -25910,6 +25926,8 @@ public enum Operations {
                 }
                 /// - Remark: Generated from `#/paths/apps/{app}/methods/{method}/POST/requestBody/content/application\/json`.
                 case json(Operations.AppMethod.Input.Body.JsonPayload)
+                /// - Remark: Generated from `#/paths/apps/{app}/methods/{method}/POST/requestBody/content/application\/octet-stream`.
+                case binary(OpenAPIRuntime.HTTPBody)
             }
             public var body: Operations.AppMethod.Input.Body
             /// Creates a new `Input`.
@@ -25943,6 +25961,30 @@ public enum Operations {
                             switch self {
                             case let .json(body):
                                 return body
+                            default:
+                                try throwUnexpectedResponseBody(
+                                    expectedContent: "application/json",
+                                    body: self
+                                )
+                            }
+                        }
+                    }
+                    /// - Remark: Generated from `#/paths/apps/{app}/methods/{method}/POST/responses/200/content/application\/vnd.calimero.stream`.
+                    case applicationVnd_calimero_stream(OpenAPIRuntime.HTTPBody)
+                    /// The associated value of the enum case if `self` is `.applicationVnd_calimero_stream`.
+                    ///
+                    /// - Throws: An error if `self` is not `.applicationVnd_calimero_stream`.
+                    /// - SeeAlso: `.applicationVnd_calimero_stream`.
+                    public var applicationVnd_calimero_stream: OpenAPIRuntime.HTTPBody {
+                        get throws {
+                            switch self {
+                            case let .applicationVnd_calimero_stream(body):
+                                return body
+                            default:
+                                try throwUnexpectedResponseBody(
+                                    expectedContent: "application/vnd.calimero.stream",
+                                    body: self
+                                )
                             }
                         }
                     }
@@ -25987,11 +26029,14 @@ public enum Operations {
         }
         @frozen public enum AcceptableContentType: AcceptableProtocol {
             case json
+            case applicationVnd_calimero_stream
             case other(Swift.String)
             public init?(rawValue: Swift.String) {
                 switch rawValue.lowercased() {
                 case "application/json":
                     self = .json
+                case "application/vnd.calimero.stream":
+                    self = .applicationVnd_calimero_stream
                 default:
                     self = .other(rawValue)
                 }
@@ -26002,11 +26047,14 @@ public enum Operations {
                     return string
                 case .json:
                     return "application/json"
+                case .applicationVnd_calimero_stream:
+                    return "application/vnd.calimero.stream"
                 }
             }
             public static var allCases: [Self] {
                 [
-                    .json
+                    .json,
+                    .applicationVnd_calimero_stream
                 ]
             }
         }
@@ -32452,6 +32500,30 @@ public enum Operations {
                             switch self {
                             case let .json(body):
                                 return body
+                            default:
+                                try throwUnexpectedResponseBody(
+                                    expectedContent: "application/json",
+                                    body: self
+                                )
+                            }
+                        }
+                    }
+                    /// - Remark: Generated from `#/paths/apps/{app}/views/POST/responses/200/content/application\/vnd.calimero.stream`.
+                    case applicationVnd_calimero_stream(OpenAPIRuntime.HTTPBody)
+                    /// The associated value of the enum case if `self` is `.applicationVnd_calimero_stream`.
+                    ///
+                    /// - Throws: An error if `self` is not `.applicationVnd_calimero_stream`.
+                    /// - SeeAlso: `.applicationVnd_calimero_stream`.
+                    public var applicationVnd_calimero_stream: OpenAPIRuntime.HTTPBody {
+                        get throws {
+                            switch self {
+                            case let .applicationVnd_calimero_stream(body):
+                                return body
+                            default:
+                                try throwUnexpectedResponseBody(
+                                    expectedContent: "application/vnd.calimero.stream",
+                                    body: self
+                                )
                             }
                         }
                     }
@@ -32496,11 +32568,14 @@ public enum Operations {
         }
         @frozen public enum AcceptableContentType: AcceptableProtocol {
             case json
+            case applicationVnd_calimero_stream
             case other(Swift.String)
             public init?(rawValue: Swift.String) {
                 switch rawValue.lowercased() {
                 case "application/json":
                     self = .json
+                case "application/vnd.calimero.stream":
+                    self = .applicationVnd_calimero_stream
                 default:
                     self = .other(rawValue)
                 }
@@ -32511,11 +32586,14 @@ public enum Operations {
                     return string
                 case .json:
                     return "application/json"
+                case .applicationVnd_calimero_stream:
+                    return "application/vnd.calimero.stream"
                 }
             }
             public static var allCases: [Self] {
                 [
-                    .json
+                    .json,
+                    .applicationVnd_calimero_stream
                 ]
             }
         }

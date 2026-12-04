@@ -74,11 +74,21 @@ export interface RetryOptions {
   maxDelayMs?: number;
 }
 
+export const THROTTLE_TRIES = 4; // sends of a request a node's concurrency cap (`429` with `Retry-After`) may take
+export const THROTTLE_MAX_WAIT_SECONDS = 30; // the longest `Retry-After` waited out; a longer one is thrown at once
+
 export const DEFAULT_RETRY = { retries: 6, baseDelayMs: 200, maxDelayMs: 2000 } as const;
 
 /** The backoff before retry `retry` (0 for the first): `baseDelayMs` doubling, at most `maxDelayMs`. */
 export function retryDelayMs(retry: number, options: { baseDelayMs: number; maxDelayMs: number }): number {
   return Math.min(options.baseDelayMs * 2 ** retry, options.maxDelayMs);
+}
+
+/** The wait a `Retry-After` header states, in ms, or `undefined` when it is missing, not whole seconds or too long. */
+function throttleWaitMs(header: string | null): number | undefined {
+  if (header === null || !/^\d+$/.test(header)) return undefined;
+  const seconds = Number(header);
+  return seconds <= THROTTLE_MAX_WAIT_SECONDS ? seconds * 1000 : undefined;
 }
 
 /** The HTTP methods the node's routes use. */
@@ -97,6 +107,8 @@ export interface RequestOptions {
   bytes?: Uint8Array;
   /** The raw body's content type. Default `application/wasm`. */
   contentType?: string;
+  /** Headers sent beside the credential and content type. */
+  headers?: Record<string, string>;
   /**
    * Answers a `412 CONFIRM_REQUIRED`: the passkey asserts over the node's
    * challenge and the same JSON body is sent again with `confirm`. Without
@@ -113,6 +125,12 @@ export interface RequestOptions {
    * or a read.
    */
   retry?: boolean | 'once';
+  /**
+   * With `retry`, a `429` that carries a whole-second `Retry-After` of at most
+   * {@link THROTTLE_MAX_WAIT_SECONDS} is sent again after it, up to {@link THROTTLE_TRIES}
+   * sends; any other `429` is the answer.
+   */
+  throttle?: boolean;
   /** Aborts the request (and a stream), and the step-up's passkey prompt. */
   signal?: AbortSignal;
   /** Aborts only the step-up's passkey prompt, not the requests around it. Default `signal`. */
@@ -705,7 +723,7 @@ export class NodeTransport implements Transport {
    * answer the response, whatever its status. {@link send} judges it.
    */
   private async once(method: string, path: string, options: RequestOptions): Promise<Response> {
-    const headers: Record<string, string> = {};
+    const headers: Record<string, string> = { ...options.headers };
     const auth = this.visitor ? await this.visitor() : this.auth;
     if (auth) headers.authorization = `Bearer ${auth}`;
     let payload: BodyInit | undefined;
@@ -859,6 +877,7 @@ export class NodeTransport implements Transport {
   private async answerRetried(method: string, path: string, options: RequestOptions, once: boolean): Promise<Response> {
     const retries = once ? 0 : this.retry.retries;
     const tried = new Set<string>();
+    let throttled = 0;
     for (;;) {
       let unavailable: UnavailableError | undefined;
       let last: Response | undefined;
@@ -868,6 +887,13 @@ export class NodeTransport implements Transport {
         tried.add(node);
         try {
           const response = await this.answer(method, path, options);
+          if (response.status === 429 && options.throttle) {
+            const wait = throttleWaitMs(response.headers.get('retry-after'));
+            if (wait === undefined || ++throttled >= THROTTLE_TRIES) return response;
+            await new Promise((resolve) => setTimeout(resolve, wait));
+            attempt--; // a throttle wait does not spend a 503 retry
+            continue;
+          }
           if (response.status !== 503) return response;
           last = response;
           unavailable = (await refusal(response.clone())) as UnavailableError;

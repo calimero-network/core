@@ -208,6 +208,29 @@ The event streams are long requests, so they are not generated:
 `client.apps.presence_get` reads the presence snapshot once, and
 `client.apps.presence_publish` publishes the caller's.
 
+## Byte bodies and streamed views
+
+A file reaches an app as the byte body of a call, and a view that answers byte parts is read as each part verifies:
+
+| Method | Returns |
+| --- | --- |
+| `call_with_body(app, method, args, data, idempotency_key=None)` | The method's result. `data` (`bytes`, up to 16 MiB) is the body; `args` travel in the `X-Calimero-Args` header as base64url JSON. A `503` and a `429` that carries `Retry-After` (at most 30 seconds, four sends in all) are sent again under one `Idempotency-Key`, yours or one made on the first send; a `429` without `Retry-After` is raised at once. |
+| `view_stream(app, method, args, min_index=None)` | An iterator of `bytes`, each part yielded once it verifies; `size` and `sha256` (hex) are set when the iteration ends. `min_index` reads on a node that applied it, else `503 NOT_CAUGHT_UP`. |
+
+```python
+client.call_with_body(app, "put", {"name": "notes.txt"}, data)
+
+view = client.view_stream(app, "read", {"name": "notes.txt"})
+for part in view:
+    sink.write(part)
+print(view.size, view.sha256)
+```
+
+The answer is read as it arrives and verified in the native extension, so memory stays at one segment (at most 16 MiB) however long the stream.
+A whole segment is checked against its stored hash and ranged bytes only by the closing hash, so the parts yielded are a prefix until the iteration ends: discard them if it raises.
+`StreamError` (`code` `BAD_ANSWER` or `TAMPERED`) is raised for a bad segment hash, a bad or missing trailer, a stream cut short or continued past its trailer, a bad record and an answer that is not a stream.
+The node's own refusal (`400 NO_BODY_EXPECTED`, `413`, `503 BUSY`, ...) is a `CloudError`.
+
 ## Sign-in and sessions
 
 The passkey ceremonies are two routes each, with the passkey in between:

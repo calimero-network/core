@@ -22,6 +22,29 @@ let read = try await client.view(app, "get_messages", [:])                   // 
 - `callJSON` / `viewJSON` take and return JSON bytes, every number as written
   (a `u64` beyond 2^53); `CloudContextContract` uses them.
 
+### A byte body
+
+```swift
+let stored = try await client.callWithBody(
+    app: app, method: "put", args: ["name": "notes.txt"], data: bytes)   // POST /apps/{app}/methods/{method}
+```
+
+The bytes (up to 16 MiB) are the request body; the args travel in the `X-Calimero-Args` header.
+A `503` (`BYTES_UNAVAILABLE` included) is sent again with the same idempotency key, which you may pass as `idempotencyKey:`.
+A `429` that carries `Retry-After` is waited out and sent again, at most 4 attempts and never a wait over 30 seconds (then `RateLimited`); a `429` without it is thrown at once.
+
+### A streamed view
+
+```swift
+let view = try await client.viewStream(app: app, method: "read", args: ["name": "notes.txt"])
+for try await chunk in view.bytes { sink.write(chunk) }
+view.summary   // size and SHA-256, once the stream ended whole
+```
+
+Each chunk is yielded once its segment hash checks out; the closing SHA-256 is checked last.
+A bad hash, a bad or missing trailer, a cut-off stream, bytes after the trailer or an answer that is not a stream throws `StreamError`, and what was yielded before may be a prefix to discard.
+A `429` with `Retry-After` is retried only before the first byte arrived.
+
 ## Events
 
 ```swift
