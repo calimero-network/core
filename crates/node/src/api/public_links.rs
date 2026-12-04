@@ -155,22 +155,22 @@ pub(super) async fn visitor_gate(
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 #[cfg_attr(test, derive(utoipa::ToSchema))]
-pub(super) struct PublicLinkBody {
+pub(crate) struct PublicLinkBody {
     /// A name its managers know it by.
     #[serde(default)]
     #[cfg_attr(test, schema(nullable = false))]
-    label: Option<String>,
+    pub(crate) label: Option<String>,
     /// When it stops admitting visitors (Unix seconds); none: until revoked.
     #[serde(default)]
     #[cfg_attr(test, schema(nullable = false))]
-    expires_at: Option<u64>,
+    pub(crate) expires_at: Option<u64>,
     /// Calls one visitor may make through it a minute (default 60, at most 600).
     #[serde(default)]
     #[cfg_attr(test, schema(nullable = false))]
-    rate_per_minute: Option<u32>,
+    pub(crate) rate_per_minute: Option<u32>,
     #[serde(default)]
     #[cfg_attr(test, schema(nullable = false))]
-    confirm: Option<ConfirmBody>,
+    pub(crate) confirm: Option<ConfirmBody>,
 }
 
 /// A link as its list shows it: its key and terms, never a token.
@@ -213,14 +213,14 @@ pub(super) struct PublicLinks {
 /// `DELETE /apps/{app}/public-links/{link}`: `{}`.
 #[derive(Serialize)]
 #[cfg_attr(test, derive(utoipa::ToSchema))]
-pub(super) struct Done {}
+pub(crate) struct Done {}
 
 /// `POST /apps/{app}/public-links`: the link's key and, this once, its token.
 #[derive(Serialize, Deserialize)]
 #[cfg_attr(test, derive(utoipa::ToSchema))]
-pub(super) struct PublicLinkMade {
-    link: String,
-    token: String,
+pub(crate) struct PublicLinkMade {
+    pub(crate) link: String,
+    pub(crate) token: String,
 }
 
 /// Make a public link of an instance: whoever may change its access, with their passkey over
@@ -241,15 +241,23 @@ pub(super) async fn public_link_create(
 ) -> ApiResult<Json<PublicLinkMade>> {
     let app_id = node.canonical_app_id(&app_id);
     let p = holder(&node, &headers).await?;
-    let actor = p.account()?;
-    crate::node::require_caught_up(node.sys_fresh_from(p.sys_index).await)?;
-    let app = node.app(&app_id).await?;
+    create_public_link(&node, &p, app_id, body).await
+}
+
+/// Who may make a public link of `app_id`, judged as [`public_link_create`] judges it, before
+/// anything is asked of the person.
+pub(crate) async fn may_create_public_link(
+    node: &Node,
+    actor: &str,
+    app_id: &str,
+) -> ApiResult<crate::types::AppRecord> {
+    let app = node.app(app_id).await?;
     let org = node.org_of(&app.org);
     node.sys(|s| {
-        if !s.may_reach(&app, Some(&actor), org.as_ref()) {
+        if !s.may_reach(&app, Some(actor), org.as_ref()) {
             return Err(ApiError::not_found("no such app"));
         }
-        if !s.manages_grants(&app, &actor, org.as_ref()) {
+        if !s.manages_grants(&app, actor, org.as_ref()) {
             return Err(ApiError::forbidden(
                 "only whoever may change the instance's access makes its public links",
             ));
@@ -263,6 +271,20 @@ pub(super) async fn public_link_create(
         }
         Ok(())
     })?;
+    node.require_features(&[Feature::PublicLinks]).await?;
+    Ok(app)
+}
+
+/// [`public_link_create`] for principal `p`, the API's and the consent page's.
+pub(crate) async fn create_public_link(
+    node: &Node,
+    p: &Principal,
+    app_id: String,
+    body: PublicLinkBody,
+) -> ApiResult<Json<PublicLinkMade>> {
+    let actor = p.account()?;
+    crate::node::require_caught_up(node.sys_fresh_from(p.sys_index).await)?;
+    let _app = may_create_public_link(node, &actor, &app_id).await?;
     let rate = body
         .rate_per_minute
         .unwrap_or(crate::system::DEFAULT_PUBLIC_LINK_RATE);
@@ -288,7 +310,6 @@ pub(super) async fn public_link_create(
             "expiresAt is in the past",
         ));
     }
-    node.require_features(&[Feature::PublicLinks]).await?;
     let token = format!("pl_{}", b64url(&random::<32>()));
     let link = PublicLink {
         app: app_id.clone(),
@@ -300,7 +321,7 @@ pub(super) async fn public_link_create(
     };
     let args = crate::system::public_link_args(&crate::proof::public_link_key(&token), &link);
     let c = consent_minted(
-        &node,
+        node,
         &p,
         &app_id,
         "__create_public_link",
@@ -391,28 +412,43 @@ pub(super) async fn public_link_revoke(
 ) -> ApiResult<Json<Done>> {
     let app_id = node.canonical_app_id(&app_id);
     let p = holder(&node, &headers).await?;
-    let actor = p.account()?;
-    crate::node::require_caught_up(node.sys_fresh_from(p.sys_index).await)?;
-    let app = node.app(&app_id).await?;
+    revoke_public_link(&node, &p, app_id, link, body.and_then(|Json(b)| b.confirm)).await
+}
+
+/// Whether `actor` may revoke `link` of `app_id`: its creator, or whoever may change the
+/// instance's access.
+pub(crate) async fn may_revoke_public_link(
+    node: &Node,
+    actor: &str,
+    app_id: &str,
+    link: &str,
+) -> ApiResult<crate::types::AppRecord> {
+    let app = node.app(app_id).await?;
     let org = node.org_of(&app.org);
     let visible = node.sys(|s| {
         app.access
-            .link(&link)
-            .is_some_and(|l| l.created_by == actor || s.manages_grants(&app, &actor, org.as_ref()))
+            .link(link)
+            .is_some_and(|l| l.created_by == actor || s.manages_grants(&app, actor, org.as_ref()))
     });
     if !visible {
         return Err(ApiError::not_found(crate::system::PUBLIC_LINK_GONE));
     }
+    Ok(app)
+}
+
+/// [`public_link_revoke`] for principal `p`, the API's and the consent page's.
+pub(crate) async fn revoke_public_link(
+    node: &Node,
+    p: &Principal,
+    app_id: String,
+    link: String,
+    confirm: Option<ConfirmBody>,
+) -> ApiResult<Json<Done>> {
+    let actor = p.account()?;
+    crate::node::require_caught_up(node.sys_fresh_from(p.sys_index).await)?;
+    let _app = may_revoke_public_link(node, &actor, &app_id, &link).await?;
     let args = json!({ "linkKey": link });
-    let consent = consent(
-        &node,
-        &p,
-        &app_id,
-        "__revoke_public_link",
-        &args,
-        body.and_then(|Json(b)| b.confirm),
-    )
-    .await?;
+    let consent = consent(node, &p, &app_id, "__revoke_public_link", &args, confirm).await?;
     let _ok = node
         .sys_write(&SystemCmd::RevokePublicLink {
             app_id,

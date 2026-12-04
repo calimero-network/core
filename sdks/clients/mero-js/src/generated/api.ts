@@ -5708,6 +5708,8 @@ export interface components {
                 links?: {
                     [key: string]: string;
                 };
+                app?: string;
+                link?: string;
             };
         };
         /** @description `GET /health`, in the clear: the node, the system group's leader (`null`: none known), its release, the newest cluster version it supports and the cluster's rollback epoch (`null`: a node without a rollback counter). */
@@ -15274,6 +15276,26 @@ export interface operations {
                         org: string;
                         app?: string;
                         egress: boolean;
+                    };
+                    returnTo: string;
+                } | {
+                    /** @enum {string} */
+                    kind: "createPublicLink";
+                    subject: {
+                        app: string;
+                        label?: string;
+                        /** Format: int64 */
+                        expiresAt?: number;
+                        /** Format: int64 */
+                        ratePerMinute?: number;
+                    };
+                    returnTo: string;
+                } | {
+                    /** @enum {string} */
+                    kind: "revokePublicLink";
+                    subject: {
+                        app: string;
+                        link: string;
                     };
                     returnTo: string;
                 } | {
