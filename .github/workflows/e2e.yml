@@ -883,12 +883,14 @@ jobs:
           # restored here could be poisoned by another branch (zizmor cache-poisoning).
           package-manager-cache: false
 
-      # mero-js keeps a copy of core's receipt vectors (its `generate` refreshes it).
-      - name: mero-js receipt vectors are the ones core produces
+      # mero-js keeps a copy of core's receipt and stream vectors (its `generate` refreshes them).
+      - name: mero-js vectors are the ones core produces
         if: matrix.client == 'mero-js'
         run: |
-          cmp crates/client/tests/fixtures/receipt-vectors.json sdks/clients/mero-js/src/client/fixtures/receipt-vectors.json \
-            || { echo "::error::run python3 scripts/sdks.py generate mero-js: mero-js's receipt vectors differ from crates/client's"; exit 1; }
+          for name in receipt-vectors stream-vectors; do
+            cmp crates/client/tests/fixtures/$name.json sdks/clients/mero-js/src/client/fixtures/$name.json \
+              || { echo "::error::run python3 scripts/sdks.py generate mero-js: mero-js's $name differ from crates/client's"; exit 1; }
+          done
 
       # MERO_JS_REQUIRE_COMPUTE makes the pipeline test fail, not skip, so this job cannot pass vacuously.
       - name: mero-js cluster tests
