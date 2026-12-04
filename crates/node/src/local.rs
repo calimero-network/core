@@ -57,94 +57,55 @@ pub async fn start(
     registry: Option<String>,
 ) -> eyre::Result<LocalCluster> {
     start_on(
-        [127, 0, 0, 1].into(),
-        n,
-        base_port,
         dir,
         ops_token,
-        origins,
-        registry,
+        Options::new(n, base_port, origins, registry),
     )
     .await
 }
 
-/// [`start`], listening on `bind` instead of `127.0.0.1`: `0.0.0.0` inside a container, so
-/// the host reaches the nodes through published ports. Each node still calls itself and its
-/// peers `http://127.0.0.1:<port>/`, which works inside the container and, with each port
-/// published as itself, from the host.
-pub async fn start_on(
-    bind: std::net::IpAddr,
-    n: u64,
-    base_port: u16,
-    dir: &Path,
-    ops_token: &str,
-    origins: Vec<String>,
-    registry: Option<String>,
-) -> eyre::Result<LocalCluster> {
-    let ports: Vec<u16> = (1..=n)
-        .map(|i| base_port + u16::try_from(i).unwrap_or(u16::MAX))
-        .collect();
-    let urls: Vec<String> = ports
-        .iter()
-        .map(|p| format!("http://127.0.0.1:{p}/"))
-        .collect();
-    let peers: BTreeMap<u64, String> = (1..=n).zip(urls.iter().cloned()).collect();
-    let mut nodes = Vec::new();
-    for (i, port) in (1..=n).zip(&ports) {
-        let data_dir = dir.join(format!("node{i}"));
-        std::fs::create_dir_all(&data_dir)?;
-        let config = Config {
-            node_id: i,
-            public_url: urls[usize::try_from(i - 1)?].clone(),
-            listen: std::net::SocketAddr::new(bind, *port),
-            data_dir,
-            peers: peers.clone(),
-            bootstrap: i == 1,
-            cluster: CLUSTER.into(),
-            storage_key: calimero_identity::sha256(
-                format!("calimero-dev-storage-key|{CLUSTER}").as_bytes(),
-            ),
-            attestation: Mode::Mock,
-            allow_mock_peers: true,
-            tls_extra_roots: Vec::new(),
-            sealed_required: false,
-            rp_id: "localhost".into(),
-            origins: origins.clone(),
-            release: crate::RELEASE_VERSION.into(),
-            ops_token: Some(ops_token.to_owned()),
-            ops_token_sha256: None,
-            metrics_listen: None,
-            replicas: usize::try_from(n.min(3))?,
-            backup_dir: Some(dir.join("backups")),
-            recovery_dir: Some(dir.join("recovery")),
-            restore_from: None,
-            recover_from: None,
+/// How `merod local` shapes its cluster ([`start_on`]).
+#[derive(Clone, Debug)]
+pub struct Options {
+    /// The address the nodes listen on: `0.0.0.0` inside a container, so the host reaches
+    /// them through published ports. Each node still calls itself and its peers
+    /// `http://127.0.0.1:<port>/`, which works inside the container and, with each port
+    /// published as itself, from the host.
+    pub bind: std::net::IpAddr,
+    /// How many nodes.
+    pub nodes: u64,
+    /// Node `i` listens on `base_port + i`.
+    pub base_port: u16,
+    /// Origins allowed to run passkey ceremonies.
+    pub origins: Vec<String>,
+    /// The package registry the cluster installs from.
+    pub registry: Option<String>,
+    /// Every node's Raft timing and snapshot schedule.
+    pub raft: calimero_log::Config,
+}
+
+impl Options {
+    /// `nodes` nodes on `127.0.0.1:base_port+1..`, with the log's default Raft config.
+    #[must_use]
+    pub fn new(nodes: u64, base_port: u16, origins: Vec<String>, registry: Option<String>) -> Self {
+        Self {
+            bind: [127, 0, 0, 1].into(),
+            nodes,
+            base_port,
+            origins,
+            registry,
             raft: calimero_log::Config::default(),
-            read_wait: std::time::Duration::from_secs(2),
-            sys_read_lease: std::time::Duration::ZERO,
-            app_read_lease: None,
-            refresh_rotate_after: crate::api::REFRESH_ROTATE_AFTER,
-            sign_ups_per_minute: crate::api::SIGN_UPS_PER_MINUTE,
-            sealed_handshakes_per_second: None,
-            max_inflight_requests: crate::api::MAX_INFLIGHT_REQUESTS,
-            tee_release: None,
-            tee_profile: None,
-            peer_measurements: calimero_client::Measurements::None,
-            clock_offset_ms: 0,
-            kms_keys: Default::default(),
-            rollback: None,
-            accept_rollback: false,
-            budget: None,
-            registry: registry.clone(),
-            allow_unsigned_bundles: true,
-            allow_package_uploads: true,
-            app_logs: true,
-            outbound: None,
-            governance: Default::default(),
-            apps_domain: Some("localhost".into()),
-            attestation_verifier_url: None,
-            operator_key: None,
-        };
+        }
+    }
+}
+
+/// Start the cluster `options` describe, keeping state under `dir`.
+pub async fn start_on(dir: &Path, ops_token: &str, options: Options) -> eyre::Result<LocalCluster> {
+    let configs = node_configs(dir, ops_token, &options)?;
+    let urls: Vec<String> = configs.iter().map(|c| c.public_url.clone()).collect();
+    let mut nodes = Vec::new();
+    for config in configs {
+        std::fs::create_dir_all(&config.data_dir)?;
         nodes.push(run(config).await?);
     }
     // Ready once the system group has every replica node.
@@ -162,4 +123,100 @@ pub async fn start_on(
         tokio::time::sleep(Duration::from_millis(100)).await;
     }
     eyre::bail!("the local cluster did not form within 20 s")
+}
+
+/// Each node's configuration: node `i` on `base_port + i`, its data under `dir/node{i}`.
+fn node_configs(dir: &Path, ops_token: &str, options: &Options) -> eyre::Result<Vec<Config>> {
+    let ports: Vec<u16> = (1..=options.nodes)
+        .map(|i| options.base_port + u16::try_from(i).unwrap_or(u16::MAX))
+        .collect();
+    let urls: Vec<String> = ports
+        .iter()
+        .map(|p| format!("http://127.0.0.1:{p}/"))
+        .collect();
+    let peers: BTreeMap<u64, String> = (1..=options.nodes).zip(urls.iter().cloned()).collect();
+    let mut configs = Vec::new();
+    for (i, port) in (1..=options.nodes).zip(&ports) {
+        let data_dir = dir.join(format!("node{i}"));
+        let config = Config {
+            node_id: i,
+            public_url: urls[usize::try_from(i - 1)?].clone(),
+            listen: std::net::SocketAddr::new(options.bind, *port),
+            data_dir,
+            peers: peers.clone(),
+            bootstrap: i == 1,
+            cluster: CLUSTER.into(),
+            storage_key: calimero_identity::sha256(
+                format!("calimero-dev-storage-key|{CLUSTER}").as_bytes(),
+            ),
+            attestation: Mode::Mock,
+            allow_mock_peers: true,
+            tls_extra_roots: Vec::new(),
+            sealed_required: false,
+            rp_id: "localhost".into(),
+            origins: options.origins.clone(),
+            release: crate::RELEASE_VERSION.into(),
+            ops_token: Some(ops_token.to_owned()),
+            ops_token_sha256: None,
+            metrics_listen: None,
+            replicas: usize::try_from(options.nodes.min(3))?,
+            backup_dir: Some(dir.join("backups")),
+            recovery_dir: Some(dir.join("recovery")),
+            restore_from: None,
+            recover_from: None,
+            raft: options.raft.clone(),
+            read_wait: std::time::Duration::from_secs(2),
+            sys_read_lease: std::time::Duration::ZERO,
+            app_read_lease: None,
+            refresh_rotate_after: crate::api::REFRESH_ROTATE_AFTER,
+            sign_ups_per_minute: crate::api::SIGN_UPS_PER_MINUTE,
+            sealed_handshakes_per_second: None,
+            max_inflight_requests: crate::api::MAX_INFLIGHT_REQUESTS,
+            tee_release: None,
+            tee_profile: None,
+            peer_measurements: calimero_client::Measurements::None,
+            clock_offset_ms: 0,
+            kms_keys: Default::default(),
+            rollback: None,
+            accept_rollback: false,
+            budget: None,
+            registry: options.registry.clone(),
+            allow_unsigned_bundles: true,
+            allow_package_uploads: true,
+            app_logs: true,
+            outbound: None,
+            governance: Default::default(),
+            apps_domain: Some("localhost".into()),
+            attestation_verifier_url: None,
+            operator_key: None,
+        };
+        configs.push(config);
+    }
+    Ok(configs)
+}
+
+#[cfg(test)]
+mod tests {
+    use std::path::Path;
+
+    use super::{node_configs, Options};
+
+    /// `merod local`'s snapshot schedule reaches every node it starts.
+    #[test]
+    fn every_node_takes_the_clusters_raft_config() {
+        let options = Options {
+            raft: calimero_log::Config {
+                snapshot_every: 50,
+                snapshot_scale_bytes: None,
+                ..calimero_log::Config::default()
+            },
+            ..Options::new(3, 2500, vec!["http://localhost:3000".into()], None)
+        };
+        let configs = node_configs(Path::new(".merod-local"), "token", &options).unwrap();
+        assert_eq!(configs.len(), 3);
+        for c in &configs {
+            assert_eq!(c.raft.snapshot_every, 50, "node {}", c.node_id);
+            assert_eq!(c.raft.snapshot_scale_bytes, None, "node {}", c.node_id);
+        }
+    }
 }

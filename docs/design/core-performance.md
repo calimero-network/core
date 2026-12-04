@@ -39,7 +39,7 @@ node.
 | 11 | Admission control: refuse early (`503`) rather than collapse past saturation | scale test | **Built**: `--max-inflight-requests` (512), jittered client retries |
 | 12 | The sealed handshake cap (100/s per node) and the client's retry of `busy` | scale test | **Built**: `--sealed-handshakes-per-second`, five retries |
 | 13 | The sign-up rate default (30 per node per minute) | scale test | Decision |
-| 14 | Size-aware snapshots (`snapshot_scale_bytes`) are off by default | this note | Measure, then decide |
+| 14 | Size-aware snapshots (`snapshot_scale_bytes`) are off by default | this note | **Decided and built** (below): on by default at 16 MiB; `--snapshot-scale-bytes 0` turns it off |
 | 15 | The system state is one JSON document (~100 MB per 100,000 people) | scale test | Not started |
 
 Decisions rather than tasks (Docs): a JSON type in the app interface; parallel logs within one
@@ -190,3 +190,42 @@ hashed reads are bound by the documents they read (item 3, above), not the hashi
 function is not built (calimero-network/core#5634, closed): it does not make the read it was for
 faster, and per call it is slower. It would be reconsidered for a hash whose guest cost is far above a host call's
 (a large message, a password hash) or after host calls themselves get cheaper.
+
+## 14. Size-aware snapshots: on by default
+
+A group built a full snapshot every 1,000 applied entries whatever its state's size, and a full
+snapshot re-seals the whole state. Measured on master (December 2026) with Confidential SQL's bench, 16
+clients, on a 3-node `merod local` on the 4-core machine: after bulk inserts grew the state to ~1 GB
+across the 3 nodes, each node rebuilt a ~2.7 s full snapshot every few seconds, about 1-1.3 of the 4
+cores spent on it without pause. With the cadence effectively off on the same grown data:
+
+| Statement | Fixed 1,000-entry cadence | Cadence off |
+|---|---|---|
+| INSERT | 246/s, p99 200 ms | 402/s, p99 68 ms |
+| UPDATE | 267/s, p99 268 ms | 386/s, p99 80 ms |
+
+Decided: `Config::snapshot_scale_bytes` defaults to 16 MiB (`DEFAULT_SNAPSHOT_SCALE_BYTES`, merod's
+`--snapshot-scale-bytes`; `0` restores the fixed cadence), and `merod local` takes
+`--snapshot-every` and `--snapshot-scale-bytes` as `merod run` does. A group then snapshots every
+`1000 * clamp(state_bytes / 16 MiB, 1, 64)` applied entries. Why 16 MiB:
+
+- A state under 16 MiB keeps the 1,000-entry cadence, as before: at the rate measured above (a
+  third of ~1 GB re-sealed in ~2.7 s, ~120 MB/s) such a build takes a tenth of a second or so,
+  so small apps, and every test that sets no scale, behave as they did.
+- Above it, the whole-state re-seal is bounded to about 16 KiB per applied entry (the scale over
+  the 1,000-entry base) whatever the state's size, up to 1 GiB, where the cap of 64 intervals
+  holds: the log between two snapshots never exceeds 64,000 entries, so a catch-up's replay and
+  the log on disk stay bounded.
+- At the measured state (~330 MB a node, ~20 units) a node builds once every ~20,000 entries
+  instead of every 1,000: at ~400 writes a second, one ~2.7 s build every ~50 s rather than every
+  ~2.5 s, about 5% of a core instead of the whole one measured, which is near the "cadence off"
+  numbers above.
+- `calimero-log`'s `snapshot_amplification` test shows the mechanism at test scale (20 re-seals
+  of a ~1 MiB state over 400 entries at the fixed cadence, 1 with a 128 KiB scale).
+
+Building it found that the engine-driven cadence triggered builds on the leader only, so under a
+size-aware cadence a follower never snapshotted and never purged its log. Every replica now
+triggers its own (`every_replica_snapshots_when_the_cadence_is_size_aware`), as openraft's
+`LogsSinceLast` does. Snapshots are each replica's own and their format does not change, so nodes
+on different settings (a rolling upgrade from the fixed cadence) share a log safely: no Feature
+gate, no format raise.

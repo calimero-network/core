@@ -68,7 +68,8 @@ pub struct Config {
     /// a state small enough to fit one scale unit, and the engine widens it in
     /// proportion to a larger state.
     pub snapshot_every: u64,
-    /// Make the snapshot cadence size-aware (off by default, `None`). A full
+    /// Make the snapshot cadence size-aware (on by default, at
+    /// [`DEFAULT_SNAPSHOT_SCALE_BYTES`]; `None` keeps the fixed cadence). A full
     /// snapshot re-seals the whole state, so building one every
     /// [`Config::snapshot_every`] entries whatever the state's size makes a
     /// large app re-seal hundreds of MB for a few MB of new log — write
@@ -79,9 +80,9 @@ pub struct Config {
     /// cadence, a `k`-unit state snapshots every `k` intervals (capped at
     /// [`MAX_SNAPSHOT_SCALE`]), so the re-seal stays a bounded fraction of the
     /// bytes written. The engine drives these builds itself, since openraft's
-    /// policies are only `LogsSinceLast(n)` and `Never`. The trade is a longer log
-    /// between snapshots (more to replay for a catch-up, more log on disk);
-    /// leave it `None` to keep the fixed cadence unchanged.
+    /// policies are only `LogsSinceLast(n)` and `Never`; each replica builds
+    /// its own, as under `LogsSinceLast`. The trade is a longer log between
+    /// snapshots (more to replay for a catch-up, more log on disk).
     pub snapshot_scale_bytes: Option<u64>,
 }
 
@@ -92,10 +93,18 @@ impl Default for Config {
             election_min_ms: 1200,
             election_max_ms: 2400,
             snapshot_every: 1000,
-            snapshot_scale_bytes: None,
+            snapshot_scale_bytes: Some(DEFAULT_SNAPSHOT_SCALE_BYTES),
         }
     }
 }
+
+/// The default [`Config::snapshot_scale_bytes`]: 16 MiB. A state under it keeps
+/// the base cadence (a build of it is short); above it the whole-state re-seal
+/// is bounded to about this over [`Config::snapshot_every`] bytes per applied
+/// entry (16 KiB at the default 1,000), up to the [`MAX_SNAPSHOT_SCALE`] cap at
+/// 1 GiB. Chosen from a measurement in `docs/design/core-performance.md`
+/// (item 14).
+pub const DEFAULT_SNAPSHOT_SCALE_BYTES: u64 = 16 * 1024 * 1024;
 
 /// The most [`Config::snapshot_every`] is multiplied by for a large state: a
 /// state this many `snapshot_scale_bytes` units or larger snapshots at this
@@ -393,10 +402,11 @@ trait RpcTarget: Send + Sync {
     /// (`enable_heartbeat: false`), so every group's go out together and
     /// those to one peer join one batch.
     fn tick(&self) -> BoxFuture<()>;
-    /// The size-aware snapshot check ([`snapshot_supervisor`]): if this node
-    /// leads the group and it has applied enough entries past its last snapshot
+    /// The size-aware snapshot check ([`snapshot_supervisor`]): if this node's
+    /// replica of the group has applied enough entries past its last snapshot
     /// for the state's size (`snapshot_every * clamp(state_bytes / scale, 1,
-    /// MAX_SNAPSHOT_SCALE)`), trigger a build. A follower, a stopped core or a
+    /// MAX_SNAPSHOT_SCALE)`), trigger a build. Every replica builds its own,
+    /// leader or follower, so each purges its own log. A stopped core or a
     /// group without the entries does nothing.
     fn snapshot_if_due(&self, every: u64, scale: u64) -> BoxFuture<()>;
     /// What quieting reads of the group on a tick ([`quiet::View`]); its members and their
@@ -1633,8 +1643,9 @@ impl<M: Machine> RpcTarget for Group<M> {
 
     fn snapshot_if_due(&self, every: u64, scale: u64) -> BoxFuture<()> {
         let status = self.status();
-        // Only the leader builds; a stopped core would answer an error.
-        if !status.is_leader || status.stopped.is_some() {
+        // Every replica builds its own snapshot, as under openraft's
+        // `LogsSinceLast`; a stopped core would answer an error.
+        if status.stopped.is_some() {
             return Box::pin(std::future::ready(()));
         }
         // The last snapshot's covered index and the size of its file stand in
@@ -2430,10 +2441,10 @@ const SNAPSHOT_CHECK_EVERY: Duration = Duration::from_secs(1);
 
 /// Drive size-aware snapshots from the engine ([`Config::snapshot_scale_bytes`]):
 /// every [`SNAPSHOT_CHECK_EVERY`], ask each group to build a snapshot if it
-/// leads here and has applied enough entries past its last one for the state's
-/// size ([`RpcTarget::snapshot_if_due`]). Spawned once, only when the cadence
-/// is size-aware (openraft's own policy is then `Never`); ends when the engine
-/// drops. A non-leader or a group short of the threshold is a no-op.
+/// has applied enough entries here past its last one for the state's size
+/// ([`RpcTarget::snapshot_if_due`]). Spawned once, only when the cadence is
+/// size-aware (openraft's own policy is then `Never`); ends when the engine
+/// drops. A group short of the threshold is a no-op.
 async fn snapshot_supervisor(
     groups: Weak<RwLock<HashMap<GroupId, Arc<dyn RpcTarget>>>>,
     every: u64,
@@ -2461,7 +2472,21 @@ async fn snapshot_supervisor(
 
 #[cfg(test)]
 mod snapshot_cadence {
-    use super::{snapshot_due, MAX_SNAPSHOT_SCALE};
+    use super::{snapshot_due, Config, DEFAULT_SNAPSHOT_SCALE_BYTES, MAX_SNAPSHOT_SCALE};
+
+    // A node that sets nothing snapshots in proportion to its state's size.
+    #[test]
+    fn the_default_cadence_is_size_aware() {
+        assert_eq!(
+            Config::default().snapshot_scale_bytes,
+            Some(16 * 1024 * 1024)
+        );
+        // A 16 MiB state keeps the base cadence; 1 GiB reaches the cap.
+        let (every, scale) = (1000, DEFAULT_SNAPSHOT_SCALE_BYTES);
+        assert!(snapshot_due(1000, 0, scale, every, scale));
+        assert!(!snapshot_due(63_999, 0, 1 << 30, every, scale));
+        assert!(snapshot_due(64_000, 0, 1 << 30, every, scale));
+    }
 
     // Before the first snapshot (bytes and snapshot_at both 0) the cadence is
     // exactly the base one, where `LogsSinceLast(every)` would put it.

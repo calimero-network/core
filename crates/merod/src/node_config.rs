@@ -136,12 +136,19 @@ pub struct NodeArgs {
     #[arg(long, env = "MEROD_APP_READ_LEASE", value_parser = ["auto", "on", "off"])]
     #[serde(skip_serializing_if = "Option::is_none")]
     pub app_read_lease: Option<String>,
-    /// Make each app's snapshot cadence size-aware: the reference state size in
-    /// bytes a snapshot interval covers [default: off]. Off (unset), a group
-    /// snapshots every 1000 applied entries whatever its size; set, it snapshots
-    /// every `1000 * clamp(state_bytes / this, 1, 64)` entries, so a large app
-    /// re-seals its whole state less often (less write amplification) at the
-    /// cost of a longer log between snapshots.
+    /// How many applied entries a group's log grows between snapshots
+    /// [default: 1000]: the fixed cadence, or with a size-aware one
+    /// (`--snapshot-scale-bytes`) the cadence of a state within one scale unit.
+    #[arg(long, env = "MEROD_SNAPSHOT_EVERY", value_parser = clap::value_parser!(u64).range(1..))]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub snapshot_every: Option<u64>,
+    /// Make each group's snapshot cadence size-aware: the state size in bytes
+    /// one snapshot interval covers [default: 16777216, 16 MiB]. A group
+    /// snapshots every `snapshot_every * clamp(state_bytes / this, 1, 64)`
+    /// applied entries, so a large app re-seals its whole state less often
+    /// (less write amplification) at the cost of a longer log between
+    /// snapshots. 0: off, every group snapshots every `snapshot_every` entries
+    /// whatever its size.
     #[arg(long, env = "MEROD_SNAPSHOT_SCALE_BYTES")]
     #[serde(skip_serializing_if = "Option::is_none")]
     pub snapshot_scale_bytes: Option<u64>,
@@ -446,6 +453,7 @@ impl NodeArgs {
             job_slots: self.job_slots.or(base.job_slots),
             sys_read_lease_ms: self.sys_read_lease_ms.or(base.sys_read_lease_ms),
             app_read_lease: self.app_read_lease.or(base.app_read_lease),
+            snapshot_every: self.snapshot_every.or(base.snapshot_every),
             snapshot_scale_bytes: self.snapshot_scale_bytes.or(base.snapshot_scale_bytes),
             sign_ups_per_minute: self.sign_ups_per_minute.or(base.sign_ups_per_minute),
             sealed_handshakes_per_second: self
@@ -488,6 +496,26 @@ impl NodeArgs {
             settings: self.settings.or(base.settings),
             outbound: self.outbound.or(base.outbound),
         }
+    }
+}
+
+/// The Raft settings `--snapshot-every` and `--snapshot-scale-bytes` give
+/// (`merod run` and `merod local` alike): each left out keeps
+/// [`calimero_log::Config::default`]'s, and a scale of 0 turns the size-aware
+/// cadence off.
+pub fn raft_config(
+    snapshot_every: Option<u64>,
+    snapshot_scale_bytes: Option<u64>,
+) -> calimero_log::Config {
+    let base = calimero_log::Config::default();
+    calimero_log::Config {
+        snapshot_every: snapshot_every.unwrap_or(base.snapshot_every),
+        snapshot_scale_bytes: match snapshot_scale_bytes {
+            Some(0) => None,
+            Some(scale) => Some(scale),
+            None => base.snapshot_scale_bytes,
+        },
+        ..base
     }
 }
 
@@ -569,6 +597,25 @@ fn is_ip(host: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Left out, the snapshot schedule is the log's default (size-aware); a
+    /// scale of 0 is the fixed cadence, and each flag sets its own half.
+    #[test]
+    fn the_snapshot_flags_shape_the_raft_config() {
+        let default = raft_config(None, None);
+        assert_eq!(default.snapshot_every, 1000);
+        assert_eq!(
+            default.snapshot_scale_bytes,
+            Some(calimero_log::DEFAULT_SNAPSHOT_SCALE_BYTES)
+        );
+        let off = raft_config(Some(5000), Some(0));
+        assert_eq!(off.snapshot_every, 5000);
+        assert_eq!(off.snapshot_scale_bytes, None);
+        assert_eq!(
+            raft_config(None, Some(4096)).snapshot_scale_bytes,
+            Some(4096)
+        );
+    }
 
     fn strings(v: &[&str]) -> Vec<String> {
         v.iter().map(|s| (*s).to_owned()).collect()

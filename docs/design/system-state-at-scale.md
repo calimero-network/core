@@ -41,9 +41,9 @@ that is cheap at 3 to 10 nodes; at 100 it is every node applying every organizat
 
 ### 1. Size-aware snapshots for system groups (configuration)
 
-`--snapshot-scale-bytes` exists and is off: with it, a group snapshots every
-`1000 * clamp(state_bytes / scale, 1, 64)` entries instead of every 1,000, so a large root
-streams its rows less often. Set it in Cloud clusters' node config (mdma). No code.
+Done: `--snapshot-scale-bytes` is on by default (16 MiB), so a group snapshots every
+`1000 * clamp(state_bytes / scale, 1, 64)` entries instead of every 1,000 and a large root
+streams its rows less often. No Cloud configuration is needed; `0` turns it off.
 
 ### 2. An index of sessions by account
 

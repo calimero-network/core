@@ -1134,7 +1134,7 @@ All three nodes share the machine's cores, so separate machines still need `scal
 building one every `snapshot_every` (1000) applied entries whatever the size is
 write amplification for a large app — it competes with the write path and is a
 root cause of the single-app throughput drop and p99 spikes as state grows.
-`Config::snapshot_scale_bytes` (`--snapshot-scale-bytes`, off by default) widens
+`Config::snapshot_scale_bytes` (`--snapshot-scale-bytes`, 16 MiB by default, `0` for off) widens
 the interval in proportion to the state's size, so the whole-state re-seal stays
 a bounded fraction of the bytes written (`calimero-log`, [AGENTS.md](https://github.com/calimero-network/core/blob/master/crates/log/AGENTS.md)).
 `snapshot_amplification` measures it directly — every build calls
@@ -1151,7 +1151,9 @@ The fixed cadence re-sealed the ~1 MiB state 20 times for 400 small entries
 the log (its single snapshot covers every entry). The precise interval math is
 unit-tested in `snapshot_cadence`; the engine-driven path (openraft's policy is
 `Never` when the cadence is size-aware) in
-`the_engine_drives_snapshots_when_the_cadence_is_size_aware`. End-to-end
+`the_engine_drives_snapshots_when_the_cadence_is_size_aware`, and that every
+replica, not only the leader, builds its own in
+`every_replica_snapshots_when_the_cadence_is_size_aware`. End-to-end
 large-state throughput and leader RSS as a single app grows into the hundreds of
 MB are validated separately with the store-growth harness, not here.
 
