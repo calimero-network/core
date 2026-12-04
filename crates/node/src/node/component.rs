@@ -776,6 +776,13 @@ impl Node {
         self.probes.sweep_scans.load(Ordering::Relaxed)
     }
 
+    /// How many runs this node made for entries it was to log. Tests only.
+    #[cfg(feature = "testing")]
+    #[must_use]
+    pub fn logged_runs(&self) -> u64 {
+        self.probes.logged_runs.load(Ordering::Relaxed)
+    }
+
     /// Makes the next call or run final this node logs conflict with the state it was built on. Tests only.
     #[cfg(feature = "testing")]
     pub fn conflict_next_call(&self) {
@@ -1308,6 +1315,8 @@ impl Node {
         invocation: Invocation,
         extras: RunExtras,
     ) -> Ran {
+        #[cfg(feature = "testing")]
+        let _runs = self.probes.logged_runs.fetch_add(1, Ordering::Relaxed);
         self.metered(
             meter,
             invocation.kind,
@@ -1928,11 +1937,14 @@ impl Node {
     }
 
     /// Run a component's call on this node, which must be the app group's leader; with the files
-    /// its run opened, which a call that did not run (a replay, a refusal) has none of.
+    /// its run opened, which a call that did not run (a replay, a refusal) has none of. `charged`
+    /// is set once the call has been counted among its caller's egress starts, whatever number
+    /// of runs it takes.
     async fn call_local_component(
         &self,
         g: &Group<AppMachine>,
         req: &CallRequest,
+        charged: &AtomicBool,
     ) -> Result<(Applied, Opened), LocalError> {
         let bundle = g
             .read_local(|m, _| m.component_bundle())
@@ -2140,6 +2152,16 @@ impl Node {
                             from: Vec::new(),
                         }
                     } else {
+                        // A caller with no start left is refused before its code runs.
+                        let spent = app.as_ref().filter(|app| {
+                            !charged.load(Ordering::Acquire) && self.call_is_logged(app, req)
+                        });
+                        if let Some(Err(e)) =
+                            spent.map(|_| self.check_egress_start(&req.app_id, &req.caller))
+                        {
+                            refused = Some(e);
+                            return Staged::Done(Proposal::Reply(Vec::new()));
+                        }
                         let started = Instant::now();
                         // Built ahead of the log, the run reaches no other app and sends no
                         // request: it rests on calls not yet committed.
@@ -2217,12 +2239,13 @@ impl Node {
                         refused = Some(e);
                         return Staged::Done(Proposal::Reply(Vec::new()));
                     }
-                    if egressed.is_some() {
+                    if egressed.is_some() && !charged.load(Ordering::Acquire) {
                         // Counted before the entry exists, so a flood of calls writes no rows.
                         if let Err(e) = self.charge_egress_start(&req.app_id, &req.caller) {
                             refused = Some(e);
                             return Staged::Done(Proposal::Reply(Vec::new()));
                         }
+                        charged.store(true, Ordering::Release);
                     }
                     opened = Opened {
                         from: (sent && !ran.opened.is_empty()).then(|| ran.from.clone()),
@@ -2833,11 +2856,12 @@ impl Node {
             .await?;
         }
         let body = serde_json::to_value(req).map_err(|e| ApiError::internal(&e.to_string()))?;
+        let charged = AtomicBool::new(false);
         for _attempt in 0..30 {
             // A conflict (the diff was built on state a leader change replaced)
             // applied nothing and recorded no idempotency key: run it again.
             let target = if let Some(g) = self.replica_group(&app) {
-                match self.call_local_component(&g, req).await {
+                match self.call_local_component(&g, req, &charged).await {
                     Ok((a, _)) if a.conflict => None,
                     Ok(ran) => return Ok(ran),
                     Err(LocalError::Refused(e)) => return Err(e),
@@ -2971,7 +2995,10 @@ impl Node {
         let g = self
             .app_group(app.group)
             .ok_or_else(|| ApiError::unavailable("app not hosted here"))?;
-        match self.call_local_component(&g, req).await {
+        match self
+            .call_local_component(&g, req, &AtomicBool::new(false))
+            .await
+        {
             Ok(ran) => Ok(ran),
             Err(LocalError::Refused(e)) => Err(e),
             Err(LocalError::Write(WriteError::NotLeader {
