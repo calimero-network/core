@@ -3,7 +3,8 @@
 
 use super::runs::{job_key, World};
 use super::*;
-use crate::component::budget::Units;
+use crate::component::budget::{Budget, Units};
+use crate::component::run_groups;
 use crate::component::run_groups::{GroupChange, GroupPolicy, GroupState};
 
 const BUDGET: Units = Units {
@@ -401,4 +402,407 @@ fn an_open_group_whose_record_is_missing_refuses_a_create_at_apply() {
             .insert("gghost".into());
     call_with(&mut w, person(), None, vec![create("g1", None)]);
     assert!(w.r.machine.run_group("g1").is_none());
+}
+
+const CAPS: RunCaps = RunCaps {
+    fuel: 5,
+    memory_mib: 64,
+    wall_secs: 7,
+};
+
+fn link(group: &str, label: &str, index: u32) -> run_groups::GroupLink {
+    run_groups::GroupLink {
+        group: group.into(),
+        label: label.into(),
+        index,
+    }
+}
+
+/// A start of `label`'s `index`-th run in `group`, under its fixed id.
+fn start_in(group: &str, label: &str, index: u32) -> ComputeStart {
+    let link = link(group, label, index);
+    ComputeStart {
+        run: run_groups::run_id(&link),
+        group: Some(link),
+        ..super::runs::started("ignored")
+    }
+}
+
+/// A call by `caller` whose outcome starts `starts`.
+fn starts_by(w: &mut World, caller: Caller, starts: Vec<ComputeStart>) {
+    let ComponentCmd::Call(mut c) =
+        crate::component::decode_entry(&super::call(w.last, None, Vec::new())).unwrap()
+    else {
+        unreachable!()
+    };
+    c.caller = caller;
+    c.outcome.compute_starts = starts;
+    let a = w.push(&ComponentCmd::Call(c));
+    assert!(!a.conflict, "{a:?}");
+}
+
+fn budget_of(w: &World, group: &str) -> Budget {
+    w.r.machine.run_group(group).unwrap().budget
+}
+
+fn item(w: &World, run: &str) -> Option<run_groups::GroupItem> {
+    w.r.machine.state.component.tables.group_items().get(run)
+}
+
+/// A world with group `g` created by `person()` under `fuel` and a minute of wall time.
+fn world_with_group(fuel: u64) -> World {
+    let mut w = World::new();
+    let max = Units {
+        fuel,
+        wall_ms: 60_000,
+    };
+    call_with(&mut w, person(), None, vec![create("g", Some(max))]);
+    w
+}
+
+#[test]
+fn each_group_run_is_granted_what_its_budget_has_left_and_holds_it() {
+    let mut w = world_with_group(8);
+    let starts = vec![
+        start_in("g", "a", 0),
+        start_in("g", "a", 1),
+        start_in("g", "a", 2),
+    ];
+    starts_by(&mut w, person(), starts);
+    assert_eq!(w.record("g.a.0").caps, CAPS);
+    assert_eq!(w.record("g.a.1").caps.fuel, 3, "what was left");
+    assert!(w.r.machine.run_record("g.a.2").is_none());
+    assert_eq!(
+        item(&w, "g.a.2").unwrap().dropped.as_deref(),
+        Some(host::BUDGET_EXHAUSTED)
+    );
+    assert_eq!(item(&w, "g.a.0").unwrap().dropped, None);
+    assert_eq!(budget_of(&w, "g").held.fuel, 8);
+    assert_eq!(w.record("g.a.0").group, Some(link("g", "a", 0)));
+}
+
+#[test]
+fn a_group_start_repeated_changes_nothing() {
+    let mut w = world_with_group(100);
+    starts_by(&mut w, person(), vec![start_in("g", "a", 0)]);
+    let before = (w.record("g.a.0"), budget_of(&w, "g"));
+    starts_by(&mut w, person(), vec![start_in("g", "a", 0)]);
+    assert_eq!((w.record("g.a.0"), budget_of(&w, "g")), before);
+}
+
+#[test]
+fn only_the_creator_and_the_groups_result_methods_start_its_runs_at_apply() {
+    let mut w = world_with_group(100);
+    let bob = Caller::Account {
+        account: "bob".into(),
+    };
+    starts_by(&mut w, bob, vec![start_in("g", "a", 0)]);
+    let mut wrong_id = start_in("g", "a", 1);
+    wrong_id.run = "g.a.9".into();
+    let mut bad_label = start_in("g", "a.b", 2);
+    bad_label.run = "g.a.b.2".into();
+    starts_by(
+        &mut w,
+        person(),
+        vec![wrong_id, bad_label, start_in("nog", "a", 0)],
+    );
+    for run in ["g.a.0", "g.a.9", "g.a.b.2", "nog.a.0"] {
+        assert!(w.r.machine.run_record(run).is_none(), "{run}");
+        assert!(item(&w, run).is_none(), "{run}");
+    }
+
+    // A result method of the group's own run starts more; one of a run outside it does not.
+    starts_by(&mut w, person(), vec![start_in("g", "a", 0)]);
+    w.start("plain");
+    for (run, next) in [
+        ("g.a.0", start_in("g", "b", 0)),
+        ("plain", start_in("g", "c", 0)),
+    ] {
+        let k = job_key(1);
+        let _a = w.assign(run, &k);
+        let mut done = w.done(run, &k);
+        done.result.compute_starts = vec![next];
+        let a = w.finish(done);
+        assert!(!a.conflict, "{a:?}");
+    }
+    assert!(w.r.machine.run_record("g.b.0").is_some());
+    assert!(w.r.machine.run_record("g.c.0").is_none());
+}
+
+#[test]
+fn a_group_run_ending_gives_back_its_grant_and_is_charged_what_it_used() {
+    let mut w = world_with_group(100);
+    starts_by(&mut w, person(), vec![start_in("g", "a", 0)]);
+    assert_eq!(budget_of(&w, "g").held.fuel, 5);
+    let k = job_key(1);
+    let _a = w.assign("g.a.0", &k);
+    let done = w.done("g.a.0", &k);
+    let a = w.finish(done);
+    assert!(!a.conflict, "{a:?}");
+    let b = budget_of(&w, "g");
+    assert!(b.held.is_zero(), "{b:?}");
+    assert_eq!(
+        b.used,
+        crate::component::budget::charged_usage(&w.record("g.a.0"))
+    );
+    assert!(!b.used.is_zero());
+}
+
+#[test]
+fn a_retry_the_group_budget_cannot_hold_is_refused() {
+    let mut w = world_with_group(5);
+    starts_by(&mut w, person(), vec![start_in("g", "a", 0)]);
+    let k = job_key(1);
+    let _a = w.assign("g.a.0", &k);
+    let refused = w.assign("g.a.0", &k);
+    assert_eq!(super::runs::why(&refused), host::BUDGET_EXHAUSTED);
+    assert_eq!(w.record("g.a.0").attempts.len(), 1);
+    assert_eq!(budget_of(&w, "g").held.fuel, 5);
+}
+
+#[test]
+fn a_group_run_executes_the_compute_component_its_group_pinned() {
+    let mut w = world_with_group(100);
+    let pinned = w.r.machine.run_group("g").unwrap().compute_bundle;
+    w.r.machine.state.component.head.compute_bundle = Some("later".into());
+    starts_by(&mut w, person(), vec![start_in("g", "a", 0)]);
+    assert_eq!(w.record("g.a.0").compute_bundle, pinned);
+    assert_ne!(pinned.as_deref(), Some("later"));
+}
+
+#[test]
+fn only_a_labels_next_index_starts_and_a_dropped_start_still_takes_its_index() {
+    let mut w = world_with_group(5);
+    starts_by(
+        &mut w,
+        person(),
+        vec![start_in("g", "a", 0), start_in("g", "a", 1)],
+    );
+    assert!(w.r.machine.run_record("g.a.0").is_some());
+    assert_eq!(
+        item(&w, "g.a.1").unwrap().dropped.as_deref(),
+        Some(host::BUDGET_EXHAUSTED)
+    );
+    // A gap, and the taken index 1 again, change nothing.
+    starts_by(
+        &mut w,
+        person(),
+        vec![start_in("g", "a", 3), start_in("g", "a", 1)],
+    );
+    assert!(item(&w, "g.a.3").is_none());
+    assert_eq!(
+        item(&w, "g.a.1").unwrap().dropped.as_deref(),
+        Some(host::BUDGET_EXHAUSTED)
+    );
+    let next = w.r.machine.run_group("g").unwrap().next;
+    assert_eq!(next.get("a"), Some(&2));
+}
+
+#[test]
+fn a_new_label_past_the_groups_label_limit_starts_nothing_at_apply() {
+    let mut w = world_with_group(1_000_000);
+    let starts: Vec<ComputeStart> = (0..=host::MAX_GROUP_LABELS)
+        .map(|i| start_in("g", &format!("l{i}"), 0))
+        .collect();
+    // Past the app's active runs a start is dropped, which still takes its label.
+    for chunk in starts.chunks(host::MAX_STARTS_PER_RUN) {
+        starts_by(&mut w, person(), chunk.to_vec());
+    }
+    let next = w.r.machine.run_group("g").unwrap().next;
+    assert_eq!(next.len(), host::MAX_GROUP_LABELS);
+    let last = format!("l{}", host::MAX_GROUP_LABELS);
+    assert!(!next.contains_key(&last));
+    assert_eq!(
+        item(&w, &format!("g.{last}.0")).unwrap().dropped.as_deref(),
+        Some(host::TOO_MANY_LABELS)
+    );
+}
+
+/// A start of `group`'s `label` at `index` from a call by `person()` through `via`.
+fn start_through(w: &mut World, via: Option<&str>, start: ComputeStart) {
+    let ComponentCmd::Call(mut c) =
+        crate::component::decode_entry(&super::call(w.last, None, Vec::new())).unwrap()
+    else {
+        unreachable!()
+    };
+    c.caller = person();
+    c.via = via.map(str::to_owned);
+    c.outcome.compute_starts = vec![start];
+    let a = w.push(&ComponentCmd::Call(c));
+    assert!(!a.conflict, "{a:?}");
+}
+
+#[test]
+fn a_timer_starts_runs_in_a_group_and_a_call_must_come_the_way_its_creator_came() {
+    let mut w = world_with_group(100);
+    let slot = 1_000 * (w.last + 1);
+    let ComponentCmd::Tick(mut t) =
+        crate::component::decode_entry(&super::tick(w.last, slot, Status::Ok, Vec::new())).unwrap()
+    else {
+        unreachable!()
+    };
+    t.outcome.compute_starts = vec![start_in("g", "t", 0)];
+    let a = w.push(&ComponentCmd::Tick(t));
+    assert!(!a.conflict, "{a:?}");
+    assert!(w.r.machine.run_record("g.t.0").is_some(), "a timer's start");
+
+    start_through(&mut w, Some("other"), start_in("g", "v", 0));
+    assert!(
+        item(&w, "g.v.0").is_none(),
+        "through another app than its creator's"
+    );
+    start_through(&mut w, None, start_in("g", "v", 0));
+    assert!(
+        w.r.machine.run_record("g.v.0").is_some(),
+        "its creator's own"
+    );
+}
+
+#[test]
+fn init_and_an_upgrade_act_on_no_group() {
+    let w = world_with_group(100);
+    let g = w.r.machine.run_group("g").unwrap();
+    assert!(!run_groups::Acting::INSTALL.may_act_on(&g));
+    assert!(run_groups::Acting::TIMER.may_act_on(&g));
+}
+
+#[test]
+fn two_new_labels_at_the_label_limit_drop_the_second_without_reusing_its_id() {
+    let mut w = world_with_group(5);
+    let fill: Vec<ComputeStart> = (1..host::MAX_GROUP_LABELS)
+        .map(|i| start_in("g", &format!("l{i}"), 0))
+        .collect();
+    starts_by(&mut w, person(), fill);
+    assert_eq!(
+        w.r.machine.run_group("g").unwrap().next.len(),
+        host::MAX_GROUP_LABELS - 1
+    );
+    starts_by(
+        &mut w,
+        person(),
+        vec![start_in("g", "x", 0), start_in("g", "y", 0)],
+    );
+    let g = w.r.machine.run_group("g").unwrap();
+    assert_eq!(g.next.len(), host::MAX_GROUP_LABELS);
+    assert!(g.next.contains_key("x") && !g.next.contains_key("y"));
+    assert_eq!(
+        item(&w, "g.y.0").unwrap().dropped.as_deref(),
+        Some(host::TOO_MANY_LABELS)
+    );
+}
+
+#[test]
+fn a_start_past_the_group_run_limit_is_dropped_and_takes_no_index() {
+    let mut w = world_with_group(5);
+    let limit = u32::try_from(host::MAX_GROUP_RUNS).unwrap();
+    let all: Vec<ComputeStart> = (0..limit).map(|i| start_in("g", "a", i)).collect();
+    starts_by(&mut w, person(), all);
+    starts_by(&mut w, person(), vec![start_in("g", "a", limit)]);
+    let g = w.r.machine.run_group("g").unwrap();
+    assert_eq!(g.next["a"], limit);
+    let over = format!("g.a.{limit}");
+    assert_eq!(
+        item(&w, &over).unwrap().dropped.as_deref(),
+        Some(host::TOO_MANY_GROUP_RUNS)
+    );
+    assert!(w.r.machine.run_record(&over).is_none());
+}
+
+/// A final the leader logs for `run`: no report, outputs or usage.
+fn leader_final(w: &World, run: &str, outcome: FinalOutcome) -> FinalEntry {
+    FinalEntry {
+        outcome,
+        report: None,
+        signature: None,
+        outputs: Vec::new(),
+        usage: crate::job_wire::ReportUsage::default(),
+        ..w.done(run, &job_key(1))
+    }
+}
+
+#[test]
+fn a_group_run_that_ends_cancelled_timed_out_or_lost_gives_back_its_grants() {
+    let lost = FinalOutcome::Failed {
+        reason: FailedReason::Lost,
+    };
+    let timeout = FinalOutcome::Failed {
+        reason: FailedReason::Timeout,
+    };
+    for outcome in [FinalOutcome::Cancelled, timeout, lost] {
+        let mut w = world_with_group(100);
+        starts_by(&mut w, person(), vec![start_in("g", "a", 0)]);
+        let k = job_key(1);
+        let attempts = if outcome == lost { MAX_ATTEMPTS } else { 1 };
+        for _ in 0..attempts {
+            let a = w.assign("g.a.0", &k);
+            assert!(!a.conflict, "{a:?}");
+        }
+        if outcome == FinalOutcome::Cancelled {
+            let a = w.call(Vec::new(), &["g.a.0"]);
+            assert!(!a.conflict, "{a:?}");
+        }
+        let a = w.finish(leader_final(&w, "g.a.0", outcome));
+        assert!(!a.conflict, "{outcome:?}: {a:?}");
+        assert!(!w.record("g.a.0").state.is_active(), "{outcome:?}");
+        let b = budget_of(&w, "g");
+        assert!(b.held.is_zero(), "{outcome:?}: {b:?}");
+        assert_eq!(
+            b.used,
+            crate::component::budget::charged_usage(&w.record("g.a.0")),
+            "{outcome:?}"
+        );
+    }
+}
+
+#[test]
+fn a_result_method_sees_its_own_run_settled_in_the_group_budget() {
+    let mut w = world_with_group(5);
+    starts_by(&mut w, person(), vec![start_in("g", "a", 0)]);
+    let k = job_key(1);
+    let _a = w.assign("g.a.0", &k);
+    let mut done = w.done("g.a.0", &k);
+    done.usage.fuel = 1;
+    let mut ended = w.record("g.a.0");
+    ended.final_ = Some(crate::component::Final {
+        attempt: done.attempt,
+        outcome: done.outcome,
+        outputs: Vec::new(),
+        usage: done.usage,
+        ts_ms: done.ts_ms,
+        id_term: done.id_term,
+        id_seq: done.id_seq,
+        message: String::new(),
+        reported: done.report.is_some(),
+    });
+    let mut settled = budget_of(&w, "g");
+    assert!(settled.left().fuel == 0, "the run holds all of it");
+    settled.settle(&ended);
+    let seen =
+        w.r.machine
+            .runs_provider(Some(&ended))
+            .group("g")
+            .unwrap()
+            .unwrap();
+    let left = settled.left();
+    assert!(left.fuel > 0, "{left:?}");
+    assert_eq!(
+        seen.left,
+        host::Units {
+            fuel: left.fuel,
+            wall_ms: left.wall_ms
+        }
+    );
+}
+
+#[test]
+fn another_attempt_is_affordable_only_while_the_group_budget_holds_its_grant() {
+    for (fuel, affords) in [(5, false), (10, true)] {
+        let mut w = world_with_group(fuel);
+        starts_by(&mut w, person(), vec![start_in("g", "a", 0)]);
+        let rec = w.record("g.a.0");
+        assert_eq!(w.r.machine.affords_attempt(&rec), affords, "{fuel}");
+    }
+    let mut w = World::new();
+    w.start("plain");
+    assert!(w.r.machine.affords_attempt(&w.record("plain")));
 }

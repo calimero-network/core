@@ -1633,6 +1633,18 @@ fn a_retry_the_budget_cannot_hold_is_refused_and_the_attempt_is_not_recorded() {
 }
 
 #[test]
+fn another_attempt_of_a_job_is_affordable_only_while_its_runs_budget_holds_its_grant() {
+    for (fuel, affords) in [(9, false), (10, true)] {
+        let mut w = World::new();
+        let _b = begin_budgeted(&mut w, PIPE, fuel, 100_000);
+        let _s = fan_start(&mut w, "a", 1, 0, 1);
+        assert!(w.assign("p1.a.0", &job_key(1)).status == Status::Ok);
+        let rec = w.record("p1.a.0");
+        assert_eq!(w.r.machine.affords_attempt(&rec), affords, "{fuel}");
+    }
+}
+
+#[test]
 fn a_run_that_fails_while_jobs_run_frees_what_they_hold_and_their_late_ends_still_count() {
     let mut w = World::new();
     let _b = begin_budgeted(&mut w, PIPE, 100, 100_000);

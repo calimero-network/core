@@ -25,6 +25,14 @@ impl Runs for Active {
     fn open_groups(&self, _creator: &Caller) -> Result<OpenGroups, String> {
         Ok(OpenGroups::default())
     }
+
+    fn group(&self, _id: &str) -> Result<Option<calimero_app_host::GroupInfo>, String> {
+        Ok(None)
+    }
+
+    fn ending_group(&self) -> Option<String> {
+        None
+    }
 }
 
 fn compute_abi() -> Abi {
@@ -431,6 +439,14 @@ impl Runs for Unreadable {
 
     fn open_groups(&self, _creator: &Caller) -> Result<OpenGroups, String> {
         Err("bad row".to_owned())
+    }
+
+    fn group(&self, _id: &str) -> Result<Option<calimero_app_host::GroupInfo>, String> {
+        Err("bad row".to_owned())
+    }
+
+    fn ending_group(&self) -> Option<String> {
+        None
     }
 }
 

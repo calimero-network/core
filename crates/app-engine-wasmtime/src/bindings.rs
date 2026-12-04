@@ -510,6 +510,31 @@ impl runs::Host for StoreData {
     fn cancel(&mut self, run: String) -> Result<std::result::Result<(), String>> {
         self.host.compute_cancel(&run).map_err(denied)
     }
+
+    fn start_in(
+        &mut self,
+        group: String,
+        spec: runs::GroupStart,
+    ) -> Result<std::result::Result<String, String>> {
+        let link = host::GroupLink {
+            group,
+            label: spec.label,
+            index: spec.index,
+        };
+        self.host
+            .compute_start_in(
+                link,
+                &spec.method,
+                &spec.args,
+                &spec.inputs,
+                spec.limits.map(|l| host::Limits {
+                    fuel: l.fuel,
+                    memory_mib: l.memory_mib,
+                    wall_secs: l.wall_secs,
+                }),
+            )
+            .map_err(denied)
+    }
 }
 
 impl rungroups::Host for StoreData {
@@ -729,6 +754,9 @@ pub(crate) fn charge_calls(linker: &mut Linker<StoreData>) -> Result<()> {
             }
         );
         charged!(i, "cancel", |d, run: String| runs::Host::cancel(d, run));
+        charged!(i, "start-in", |d, group: String, spec: runs::GroupStart| {
+            runs::Host::start_in(d, group, spec)
+        });
     }
     {
         let mut i = calimero(linker, "rungroups")?;

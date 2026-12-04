@@ -137,6 +137,7 @@ pub(super) fn started(run: &str) -> ComputeStart {
         },
         result_method: "onDone".into(),
         owner: "alice".into(),
+        group: None,
     }
 }
 
@@ -1322,6 +1323,7 @@ fn a_started_run_of_the_host_becomes_the_nodes_start() {
             wall_secs: 7,
             result: "onDone".into(),
         },
+        group: None,
     };
     let start = ComputeStart::from(run);
     assert_eq!(start.inputs[0].sha256, "cd".repeat(32));
@@ -1420,7 +1422,11 @@ fn host_on(w: &World, ending: Option<&str>) -> host::HostCore {
     };
     host::HostCore::new("app", w.r.machine.view(), w.last, inv, Arc::new(NoDir))
         .unwrap()
-        .with_compute(abi, w.r.machine.runs_provider(ending))
+        .with_compute(
+            abi,
+            w.r.machine
+                .runs_provider(ending.map(|r| w.record(r)).as_ref()),
+        )
 }
 
 #[test]

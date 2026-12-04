@@ -4,7 +4,7 @@
 use sha2::{Digest, Sha256};
 
 use crate::abi::ComputeCaps;
-use crate::groups::OpenGroups;
+use crate::groups::{GroupInfo, GroupLink, OpenGroups};
 use crate::types::Caller;
 
 /// Input files one run may name.
@@ -74,6 +74,8 @@ pub struct StartedRun {
     pub inputs: Vec<RunInput>,
     /// The method's caps, as the running bundle's ABI declares them.
     pub caps: ComputeCaps,
+    /// The group it was started in; the node grants its caps from the group's budget.
+    pub group: Option<GroupLink>,
 }
 
 impl StartedRun {
@@ -98,6 +100,12 @@ pub trait Runs: Send + Sync {
 
     /// How many run groups are open: all, and those opened for `creator`'s account.
     fn open_groups(&self, creator: &Caller) -> Result<OpenGroups, String>;
+
+    /// Group `id`, if the app has it.
+    fn group(&self, id: &str) -> Result<Option<GroupInfo>, String>;
+
+    /// The group of the run whose result method this invocation is.
+    fn ending_group(&self) -> Option<String>;
 }
 
 /// The provider of an app with no run records.
@@ -110,5 +118,13 @@ impl Runs for NoRuns {
 
     fn open_groups(&self, _creator: &Caller) -> Result<OpenGroups, String> {
         Ok(OpenGroups::default())
+    }
+
+    fn group(&self, _id: &str) -> Result<Option<GroupInfo>, String> {
+        Ok(None)
+    }
+
+    fn ending_group(&self) -> Option<String> {
+        None
     }
 }

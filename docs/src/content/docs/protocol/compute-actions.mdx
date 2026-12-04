@@ -294,6 +294,21 @@ A call creates at most one group (`ONE_GROUP_PER_CALL`), so one stated budget fu
 An account, with all its API keys, has at most `MAX_OPEN_GROUPS_PER_CREATOR` (4) groups open in an app, and an app at most `MAX_OPEN_GROUPS` (256) (`TOO_MANY_GROUPS`); no group closes yet, so the limits hold for the app's life.
 A group's id is `g` and the call's unique id with `-` for `.`: at most 64 bytes, with no `.` or `/`, which apply checks too.
 Apply judges a create again from the entry and drops one that breaks a rule, so a create exists on every replica or on none.
+A group pins the app's compute component at creation, so an upgrade moves none of its runs.
+
+`runs.start-in(group, { label, index, method, args, inputs })` starts a compute run in a group.
+Its id is `<group>.<label>.<index>`, and `index` must be the label's next: the number of runs started under that label, dropped ones included (`INDEX_TAKEN` otherwise), so an item never starts twice.
+A group has at most `MAX_GROUP_LABELS` (256) labels (`TOO_MANY_LABELS`) and starts at most `MAX_GROUP_RUNS` (20,000) runs (`TOO_MANY_GROUP_RUNS`), counting the starts the same run made before, and the node keeps a row per started run with its group.
+`limits { fuel, memoryMib, wallSecs }` lower the method's caps for that run, never raise them.
+A label is 1 to `MAX_LABEL_BYTES` (128) bytes with no `.` or `/` (`BAD_LABEL`).
+Only the group's creator's own calls and xcall deliveries (the same caller and `via`), the result method of one of the group's runs and the app's timers may start one; `init`, anything else, an unknown group and a group that is not open answer `NO_SUCH_GROUP` alike.
+The method, arguments and inputs follow `runs.start`'s rules and limits, and a group start counts toward `MAX_STARTS_PER_RUN` and `MAX_ACTIVE_RUNS` like any other, answered with the codes `RUN_TOO_MANY_STARTS` and `RUN_TOO_MANY_ACTIVE`.
+The node grants each run the method's caps cut to what the group's budget has left (`max - used - held`), wall time in whole seconds, and holds the grant while the run is active.
+A budget with nothing left answers `BUDGET_EXHAUSTED`; a start that apply finds cannot be granted or queued is kept as dropped, with that reason, and makes no run.
+One that apply finds past the label or run limit is kept as dropped too and takes no index: neither limit loosens, so its id never runs.
+A result method sees its own run as already settled, so the budget it reads is what is left once that run gave back its grant.
+Every further attempt of a run holds one more grant; the leader proposes one only on a state whose budget holds it, else the run ends `timeout`.
+When the run ends, however it ends, it gives back its grants and the group is charged what it used: the fuel its job reported, or the whole grant for an attempt that was retried, lost, timed out or cancelled, and the wall time the logged entries put between the run's start or the attempt and its end.
 
 ## Pipeline runs
 

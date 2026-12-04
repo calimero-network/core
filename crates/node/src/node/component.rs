@@ -4658,6 +4658,7 @@ mod tests {
             },
             result_method: "onDone".into(),
             owner: String::new(),
+            group: None,
         });
         assert!(writes(&start));
         let cancel = Outcome {
