@@ -168,6 +168,14 @@ pub fn sources_overflow(records: &Blobs, id: &[u8; 32], sources: &[String]) -> b
     held.iter().chain(sources).collect::<BTreeSet<_>>().len() > MAX_REF_SOURCES
 }
 
+/// Whether recording `files` with `sources` would give one of them more origins than
+/// [`MAX_REF_SOURCES`].
+#[must_use]
+pub fn files_overflow(records: &Blobs, files: &[FileMark], sources: &[String]) -> bool {
+    (files.iter().filter_map(|f| parse_hex32(&f.id)))
+        .any(|id| sources_overflow(records, &id, sources))
+}
+
 /// The apps the files `inputs` name were received from, sorted once each; none when one is no
 /// file the app holds, or a file `outputs` name would then have more origins than
 /// [`MAX_REF_SOURCES`].
@@ -185,9 +193,7 @@ pub fn taint_of(
         taint.extend(seal.sources.iter().cloned());
     }
     let taint: Vec<String> = taint.into_iter().collect();
-    let over = taint.len() > MAX_REF_SOURCES
-        || (outputs.iter().filter_map(|o| parse_hex32(&o.id)))
-            .any(|id| sources_overflow(records, &id, &taint));
+    let over = taint.len() > MAX_REF_SOURCES || files_overflow(records, outputs, &taint);
     (!over).then_some(taint)
 }
 
