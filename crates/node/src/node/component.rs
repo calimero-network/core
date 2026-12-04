@@ -2200,8 +2200,8 @@ impl Node {
                         }
                         ran
                     };
-                    // An answer that is not `Ok` carries no file's bytes.
-                    let sent = ran.outcome.status == Status::Ok;
+                    // A trap carries no app data, so no file's bytes.
+                    let sent = ran.outcome.status.carries_app_data();
                     let egressed = app
                         .as_ref()
                         .filter(|_| sent)

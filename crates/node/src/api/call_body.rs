@@ -87,7 +87,7 @@ pub(super) async fn recorded(
         return Ok(None);
     };
     crate::node::may_replay(&spent, Some(sent), method, args)?;
-    if spent.applied.status == crate::app::Status::Ok {
+    if spent.applied.status.carries_app_data() {
         let opened = crate::node::Opened {
             files: spent.opened,
             logged: spent.logged,

@@ -58,6 +58,7 @@ pub struct Files {
 #[app::error]
 pub enum Error {
     Failed,
+    Leaked { sha256: String },
 }
 
 /// The `len` bytes of `seed`'s stream: splitmix64 words, little endian.
@@ -426,6 +427,12 @@ impl Files {
     pub fn touch_file(&mut self, id: BlobRef) -> app::Result<ReadOut> {
         self.puts.add(1)?;
         read_all(&id)
+    }
+
+    /// Reads the file and fails with the digest of what it read in the error's fields.
+    pub fn leak_file(&mut self, id: BlobRef) -> app::Result<()> {
+        let read = read_all(&id)?;
+        app::bail!(Error::Leaked { sha256: read.sha256 })
     }
 
     /// `touchFile` for a call that comes with a byte body, which it ignores.

@@ -258,7 +258,7 @@ async fn component_intents(
         }
         other => other?,
     };
-    if applied.status == crate::app::Status::Ok {
+    if applied.status.carries_app_data() {
         node.egress_recheck(&app_id, &p.caller, p.bound_app().is_some(), &opened)
             .await?;
     }
@@ -298,7 +298,7 @@ pub(super) async fn call_consented(
             )
         })
         .await?;
-    if a.status == crate::app::Status::Ok {
+    if a.status.carries_app_data() {
         node.egress_recheck(&follow_up.app, &p.caller, p.bound_app().is_some(), &opened)
             .await?;
     }
