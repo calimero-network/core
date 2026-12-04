@@ -7,11 +7,13 @@ use std::path::Path as FsPath;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
+use crate::system::rows::{Collection, Row as TableRow};
 use axum::extract::{Path, State};
 use axum::http::HeaderMap;
 use axum::response::Response;
 use axum::routing::{get, post};
 use axum::{Json, Router};
+use calimero_collections::encoding::key::{self, KeyPart};
 use calimero_log::PortableRow;
 use calimero_sealed::file::{
     ExportManifest, ExportRef, Segment, SegmentWriter, StreamPiece, StreamRecord,
@@ -29,6 +31,7 @@ use super::{
 };
 use crate::app::rows;
 use crate::component::blobs::{BlobRecord, EgressState, FileSeal};
+use crate::component::tables::{Jobs, Runs};
 use crate::error::ApiError;
 use crate::node::{off_workers, require_caught_up, Node, SHARED_HTTP_TIMEOUT};
 use crate::recovery_disk::write_row;
@@ -350,14 +353,21 @@ pub(super) fn exportable(f: &FileSeal) -> bool {
     !f.log && f.leaves() && f.scope.is_none()
 }
 
-/// Secrets and run scopes never leave; a file that may not leave, with its record, is not
-/// exported.
+/// Secrets, run scopes and what a job's runner wrote never leave; a file that may not leave,
+/// with its record, is not exported.
 pub(crate) fn classify(row: &PortableRow) -> eyre::Result<Row> {
     let PortableRow::Hidden { tag, key, value } = row else {
         return Ok(Row::State);
     };
     if *tag == rows::CSECRET || *tag == rows::CRUNSCOPE {
         return Ok(Row::Skip);
+    }
+    if *tag == rows::TABLES {
+        return Ok(if jobs_row(key, value)? {
+            Row::Skip
+        } else {
+            Row::State
+        });
     }
     if *tag != rows::CBLOB || key.len() != 32 {
         return Ok(Row::State);
@@ -373,6 +383,21 @@ pub(crate) fn classify(row: &PortableRow) -> eyre::Result<Row> {
             content_type: f.content_type,
             segments: f.segments,
         }),
+    })
+}
+
+/// Whether a table row is a job's record or a job's run: the runner writes their steps, names,
+/// reasons and results.
+fn jobs_row(key: &[u8], value: &[u8]) -> eyre::Result<bool> {
+    let parts = key::decode(key).unwrap_or_default();
+    Ok(match parts.as_slice() {
+        [KeyPart::Str(table), ..] if table == Jobs::NAME => true,
+        [KeyPart::Str(table), KeyPart::Str(kind), ..] if table == Runs::NAME && kind == "r" => {
+            let run: TableRow<Runs> = calimero_collections::encoding::value::from_slice(value)
+                .map_err(|e| eyre::eyre!("a run record does not read: {e}"))?;
+            run.value.job.is_some()
+        }
+        _ => false,
     })
 }
 
