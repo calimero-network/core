@@ -27,13 +27,13 @@ flowchart LR
     end
     SDK["calimero-sdk<br/>HostStore: calimero:app/storage"] -->|"re-exports every item,<br/>names it on HostStore"| col
     SDKC["calimero-sdk's List · PerUser · RichText"] -->|"commons, slots,<br/>__collection_value!"| col
-    NODE["calimero-node<br/>system/rows.rs: Store over the group's rows"] -->|"system state:<br/>Table, UnorderedMap, Set, Cell"| col
+    NODE["calimero-control-plane<br/>system/rows.rs: Store over the group's rows"] -->|"system state:<br/>Table, UnorderedMap, Set, Cell"| col
     TEST["tests"] -->|MemStore| col
 ```
 
 - **`calimero-sdk`** re-exports every item under its own paths (`calimero_sdk::table`, `calimero_sdk::encoding`, `calimero_sdk::collections`, ..) and names each collection on the host's store (`calimero_sdk::Table<T>` is `Table<T, HostStore>` in an app).
   The collections that read the run's environment or describe themselves in the ABI (`List`, `PerUser`, `RichText`) stay in the SDK, built on this crate's `commons` and `slots` helpers, and take their slot in maps and vectors through `__collection_value!`.
-- **`calimero-node`** keeps the system state in them over its own store, the system group's rows ([`crates/node/src/system/rows.rs`](../node/src/system/rows.rs)); the layout is the same as an app's.
+- **`calimero-control-plane`** keeps the system state in them over its own store, the system group's rows ([`crates/control-plane/src/system/rows.rs`](../control-plane/src/system/rows.rs)); the layout is the same as an app's.
 
 The SDK's [`AGENTS.md`](../sdk/AGENTS.md) holds the collections' operations and the encoding contract a TypeScript SDK must match; it applies here unchanged.
 

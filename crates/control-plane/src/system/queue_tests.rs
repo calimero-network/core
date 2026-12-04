@@ -175,10 +175,7 @@ fn pairs(list: &[(&str, &str)]) -> Vec<(String, String)> {
 fn defaults_are_four_runs_and_ten_times_the_fuel_ceiling_and_read_from_old_state() {
     let q = Quotas::default();
     assert_eq!(q.max_concurrent_runs_per_org, 4);
-    assert_eq!(
-        q.compute_fuel_per_org,
-        10 * calimero_app_host::MAX_COMPUTE_FUEL
-    );
+    assert_eq!(q.compute_fuel_per_org, 10 * crate::limits::MAX_COMPUTE_FUEL);
     let old: Quotas = serde_json::from_value(json!({ "maxAccounts": 7 })).unwrap();
     assert_eq!(old.max_concurrent_runs_per_org, 4);
     let shown = serde_json::to_value(&old).unwrap();
@@ -305,7 +302,7 @@ fn a_run_is_refused_with_a_code_for_an_unknown_app_a_foreign_payer_or_too_much_f
         pool: None,
     });
     assert_eq!(refusal(foreign), ("NOT_PAYER".into(), true));
-    let heavy = m.run(acquire("a1", "r", calimero_app_host::MAX_COMPUTE_FUEL + 1));
+    let heavy = m.run(acquire("a1", "r", crate::limits::MAX_COMPUTE_FUEL + 1));
     assert_eq!(refusal(heavy), ("FUEL_OVER_RUN_MAX".into(), false));
     assert!(m.state.compute.is_empty() && *m.state.next_run_seq == 0);
 }
@@ -443,7 +440,7 @@ fn a_transferred_personal_apps_runs_are_billed_to_the_new_owner() {
         .unwrap(),
     );
     m.run(SystemCmd::Genesis {
-        governance: calimero_client::attest::Governance::default(),
+        governance: calimero_primitives::governance::Governance::default(),
         release: Some("2.0.0".into()),
         operator_key: None,
         nodes: Vec::new(),
@@ -547,7 +544,7 @@ fn deleting_an_app_forgets_its_released_ids() {
 #[test]
 fn an_app_queues_at_most_the_active_run_cap() {
     let mut m = machine();
-    for i in 0..calimero_app_host::MAX_ACTIVE_RUNS {
+    for i in 0..crate::limits::MAX_ACTIVE_RUNS {
         m.run(acquire("a1", &format!("r{i}"), 1)).unwrap();
     }
     assert_eq!(

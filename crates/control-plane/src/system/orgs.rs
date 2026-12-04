@@ -1038,11 +1038,7 @@ fn sync_tenant_marks(m: &mut SystemMachine, cmd: SystemCmd) -> Result<Value, Rej
 
 /// Whether a tenant state lags `root`'s cluster-wide marks
 /// ([`SystemCmd::SyncTenantMarks`]), and the command that brings it level.
-pub(crate) fn tenant_marks_lag(
-    org: &str,
-    tenant: &SystemState,
-    root: &SystemState,
-) -> Option<SystemCmd> {
+pub fn tenant_marks_lag(org: &str, tenant: &SystemState, root: &SystemState) -> Option<SystemCmd> {
     let version_behind = match (&*tenant.cluster_version, &*root.cluster_version) {
         (_, None) => false,
         (None, Some(_)) => true,

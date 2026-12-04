@@ -31,7 +31,7 @@ async fn bundle_put(
     // Refuse what no app could run before replicating it: a core module (an SDK
     // 0.12 app) is `400 UNSUPPORTED_BUNDLE`; a component must pass the engine's
     // prepare, else `400 BAD_BUNDLE`.
-    if crate::types::Executor::of(&body) != crate::types::Executor::Component {
+    if crate::types::executor_of(&body) != crate::types::Executor::Component {
         return Err(ApiError::unsupported_bundle());
     }
     let _prepared = node

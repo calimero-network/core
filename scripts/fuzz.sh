@@ -19,10 +19,9 @@ seeds=()
 [ -d "fuzz/seeds/$target" ] && seeds=("fuzz/seeds/$target")
 # Each target is its own feature (fuzz/Cargo.toml), so it compiles only its own dependencies.
 # cargo-fuzz's own default is one codegen unit per crate (better inlining, a faster
-# fuzzer), which compiles calimero-node on one core for most of an hour and needs more
-# memory than a 16 GB machine has. 16 builds system_apply in about 27 minutes on four
-# cores at ~10.5 GB; FUZZ_CODEGEN_UNITS=1 restores cargo-fuzz's default. Build and run
-# must agree, or the run rebuilds everything.
+# fuzzer), which compiles a large crate (system_apply's calimero-control-plane) on one
+# core; 16 spreads it over the cores. FUZZ_CODEGEN_UNITS=1 restores cargo-fuzz's default.
+# Build and run must agree, or the run rebuilds everything.
 build=("$target" --features "$target" --codegen-units "${FUZZ_CODEGEN_UNITS:-16}")
 SECONDS=0
 cargo +nightly fuzz build "${build[@]}"

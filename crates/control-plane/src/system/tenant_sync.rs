@@ -31,7 +31,7 @@ use crate::types::{AppId, AppInvite, AppRecord, NodeRecord, Org, OrgId};
 
 /// The size past which a sync or mirror is split over several entries, well
 /// under `calimero_log::MAX_ENTRY_BYTES`.
-pub(crate) const SYNC_ENTRY_BYTES: usize = 512 * 1024;
+pub const SYNC_ENTRY_BYTES: usize = 512 * 1024;
 
 /// One of root's records a tenant replicates: its value at root, or `None` once
 /// root dropped it.
@@ -404,7 +404,7 @@ pub fn apply_sync(
 
 /// Why root refuses a `MirrorTenant` for an organization it no longer binds:
 /// `Node::mirror_tenant` stops on it rather than retrying.
-pub(crate) const MIRROR_OF_DELETED_ORG: &str =
+pub const MIRROR_OF_DELETED_ORG: &str =
     "a tenant mirror of an organization no longer bound: it was deleted";
 
 /// One of a tenant's records root mirrors: its value at the tenant, or `None`

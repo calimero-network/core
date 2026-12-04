@@ -89,8 +89,11 @@ pub struct SignedPipelineReceipt {
 #[cfg(test)]
 pub(crate) use component::{bytes_unavailable, files_unavailable, upload_refusal};
 
-/// The system group's id.
-pub const SYSTEM_GROUP: GroupId = 1;
+pub use crate::system::codes::{
+    CANNOT_GRANT_UNHELD, DEPLOY_NOT_GRANTED, PERSONAL_ORG_EXISTS, QUOTA_EXCEEDED, REJECTED,
+    RELEASE_DEADLINE, UNKNOWN_CAPABILITIES,
+};
+pub use crate::system::shard::SYSTEM_GROUP;
 
 /// [`crate::app::StorageStats`] as a peer sends it.
 #[derive(Deserialize)]
@@ -1075,9 +1078,6 @@ pub const REVOKE_RETRY_FOR: Duration = Duration::from_secs(300);
 /// (`calimero_sealed::server::MAX_SEALED_BYTES`), with 1 MiB left for the rest.
 pub const MAX_BLOB_BYTES: usize = (calimero_sealed::server::MAX_SEALED_BYTES - (1 << 20)) / 4 * 3;
 
-/// The code of a refusal of new work past a release deadline.
-pub const RELEASE_DEADLINE: &str = "RELEASE_DEADLINE";
-
 /// New work refused past a release deadline: `409 RELEASE_DEADLINE`, naming
 /// the release to approve and its deadline in `details`.
 pub fn stalled(stall: &crate::system::Stall) -> ApiError {
@@ -1103,10 +1103,6 @@ pub fn upgrade_pending(what: &str, release: &str, behind: &[(NodeId, Option<Stri
     )
     .with_details(json!({ "release": release, "nodes": nodes }))
 }
-
-/// The code of an install refused where deployments are granted and the
-/// installer holds no live deployer grant.
-pub const DEPLOY_NOT_GRANTED: &str = "DEPLOY_NOT_GRANTED";
 
 /// An install refused for want of a deployer grant: `403 DEPLOY_NOT_GRANTED`.
 pub fn not_a_deployer() -> ApiError {
@@ -1145,19 +1141,6 @@ pub(crate) fn blob_too_large() -> ApiError {
         ),
     )
 }
-
-/// The code of a command the system log refused for a quota.
-pub const QUOTA_EXCEEDED: &str = "QUOTA_EXCEEDED";
-
-/// The code of a system command that `apply` refused: it changed nothing.
-pub const REJECTED: &str = "REJECTED";
-
-/// The code of [`crate::system::PERSONAL_ORG_EXISTS`].
-pub const PERSONAL_ORG_EXISTS: &str = "PERSONAL_ORG_EXISTS";
-/// `403`: an invite grants no capability its creator does not hold.
-pub const CANNOT_GRANT_UNHELD: &str = "CANNOT_GRANT_UNHELD";
-/// `400`: capability bits that no capability has.
-pub const UNKNOWN_CAPABILITIES: &str = "UNKNOWN_CAPABILITIES";
 
 /// The refusal of an invite granting capabilities its creator lacks.
 #[must_use]
@@ -5971,7 +5954,7 @@ impl Node {
             return Err(ApiError::unsupported_engine());
         }
         if !req.host {
-            app.require_app_component()?;
+            crate::types::require_app_component(&app)?;
             let (a, opened) = self.call_here_component(&app, req).await?;
             return component::applied_json(&a, &opened);
         }
@@ -6173,7 +6156,7 @@ impl Node {
             req.method.as_str(),
             component::RUN_VIEW | component::PIPELINE_VIEW | PIPELINE_SETTINGS_VIEW
         ) {
-            app.require_app_component()?;
+            crate::types::require_app_component(&app)?;
         }
         if !answered_by_node(req) {
             self.abi_gate_view(&app, req).await?;

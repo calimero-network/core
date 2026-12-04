@@ -9,61 +9,30 @@ use std::collections::{BTreeMap, VecDeque};
 
 use calimero_collections::encoding::key;
 use calimero_collections::KeyPart;
-use calimero_log::{Engine, GroupState, StateTx};
 
-use super::rows::{Store, Tracked};
+use super::rows::{MemGroup, RowWrites, Store, Tracked};
 use super::SystemState;
 use crate::types::{Account, ActivityEntry, Org, OrgRole, RefreshRecord};
 
-/// A log transport for a store no group runs on: nothing is sent.
-struct Nowhere;
-
-impl calimero_log::Transport for Nowhere {
-    fn send(
-        &self,
-        _t: calimero_log::NodeId,
-        _a: String,
-        _g: calimero_log::GroupId,
-        _r: calimero_log::RpcRequest,
-    ) -> calimero_log::BoxFuture<Result<calimero_log::RpcResponse, String>> {
-        Box::pin(async { Err("no peers".into()) })
-    }
-}
-
-/// A store, and a state reading group 1 of it.
-fn attached() -> (
-    tempfile::TempDir,
-    std::sync::Arc<Engine>,
-    GroupState,
-    SystemState,
-) {
-    let dir = tempfile::tempdir().unwrap();
-    let engine = Engine::open(
-        1,
-        dir.path(),
-        &[5; 32],
-        std::sync::Arc::new(Nowhere),
-        calimero_log::Config::default(),
-    )
-    .unwrap();
-    let group = engine.group_state(1);
-    let mut state = SystemState::default();
-    state.attach(Store::new(group.clone()));
-    (dir, engine, group, state)
+/// A group, and a state reading it.
+fn attached() -> (MemGroup, SystemState) {
+    let group = MemGroup::new(1);
+    let state = reopened(&group);
+    (group, state)
 }
 
 /// A state opened again on `group`'s rows: what a restart reads.
-fn reopened(group: &GroupState) -> SystemState {
+fn reopened(group: &MemGroup) -> SystemState {
     let mut state = SystemState::default();
-    state.attach(Store::new(group.clone()));
+    state.attach(Store::new(std::sync::Arc::new(group.clone())));
     state
 }
 
 /// Commit what `state`'s entry wrote, as a batch of one entry.
-fn commit(group: &GroupState, state: &mut SystemState) {
-    let mut tx = StateTx::new(group);
+fn commit(group: &MemGroup, state: &mut SystemState) {
+    let mut tx = group.tx();
     state.flush(&mut tx);
-    tx.commit().unwrap();
+    tx.commit();
     state.committed();
 }
 
@@ -76,8 +45,8 @@ fn round_trip<T: PartialEq + std::fmt::Debug>(
     read: impl Fn(&SystemState) -> T,
     want: &T,
 ) {
-    let (_dir, _engine, group, mut state) = attached();
-    let mut tx = StateTx::new(&group);
+    let (group, mut state) = attached();
+    let mut tx = group.tx();
     write(&mut state);
     assert_eq!(&read(&state), want, "within the entry that wrote it");
     state.flush(&mut tx);
@@ -87,7 +56,7 @@ fn round_trip<T: PartialEq + std::fmt::Debug>(
         &read(&SystemState::default()),
         "nothing reaches the store before the batch commits"
     );
-    tx.commit().unwrap();
+    tx.commit();
     state.committed();
     assert_eq!(&read(&state), want, "from the store, once committed");
     assert_eq!(&read(&reopened(&group)), want, "opened again on the rows");
@@ -334,7 +303,7 @@ fn a_map_and_a_set_field_read_back_in_it_and_after() {
 /// changed.
 #[test]
 fn a_small_field_is_rewritten_only_when_it_changes() {
-    let (_dir, _engine, group, mut state) = attached();
+    let (group, mut state) = attached();
     *state.next_group = 5;
     commit(&group, &mut state);
     let key = Tracked::<u64>::key("next_group");
@@ -345,22 +314,18 @@ fn a_small_field_is_rewritten_only_when_it_changes() {
     assert_eq!(*reopened(&group).next_group, 5);
 
     // Read only: no write. Taken mutably with the same value: no write either.
-    let mut tx = StateTx::new(&group);
+    let mut tx = group.tx();
     let _read = *state.next_group;
     *state.next_group = 5;
     state.flush(&mut tx);
-    assert_eq!(
-        tx.digest(),
-        StateTx::new(&group).digest(),
-        "nothing written"
-    );
+    assert_eq!(tx.written(), 0, "nothing written");
 }
 
 /// A membership change writes the member's row, not the organization's or its other
 /// members': the rows it hands its batch do not grow with the organization.
 #[test]
 fn a_membership_change_writes_a_few_rows_however_large_the_organization() {
-    let (_dir, _engine, group, mut state) = attached();
+    let (group, mut state) = attached();
     let members: Vec<String> = (0..1000).map(|i| format!("m{i:04}")).collect();
     let names: Vec<&str> = members.iter().map(String::as_str).collect();
     let _new = state.orgs.insert("o1".into(), org("o1", &names));
@@ -393,7 +358,7 @@ fn a_membership_change_writes_a_few_rows_however_large_the_organization() {
 /// every session the group holds.
 #[test]
 fn revoking_an_accounts_sessions_reads_only_its_sessions() {
-    let (_dir, _engine, group, mut state) = attached();
+    let (group, mut state) = attached();
     for i in 0..2000 {
         let _new = state.refresh.insert(
             format!("h{i:05}"),
@@ -420,7 +385,7 @@ fn revoking_an_accounts_sessions_reads_only_its_sessions() {
 /// them, not every revocation the group holds.
 #[test]
 fn a_prune_reads_only_the_revocations_it_forgets() {
-    let (_dir, _engine, group, mut state) = attached();
+    let (group, mut state) = attached();
     for i in 0..2000u64 {
         let session = format!("s{i:05}");
         let _new = state.revoked_sessions.insert(session.clone());
@@ -444,19 +409,19 @@ fn a_prune_reads_only_the_revocations_it_forgets() {
 }
 
 /// A row the machine cannot decode reads as absent and is kept as a fault, which fails the
-/// entry applying ([`calimero_log::StateTx::fail`]) rather than letting it apply
+/// entry applying ([`RowWrites::fail`]) rather than letting it apply
 /// differently from the other replicas.
 #[test]
 fn a_row_that_does_not_decode_is_a_fault() {
-    let (_dir, _engine, group, state) = attached();
+    let (group, state) = attached();
     let row = key::encode(&[
         KeyPart::Str("accounts".into()),
         KeyPart::Str("r".into()),
         KeyPart::Str("alice".into()),
     ]);
-    let mut tx = StateTx::new(&group);
+    let mut tx = group.tx();
     tx.put(row, b"\xff not cbor".to_vec());
-    tx.commit().unwrap();
+    tx.commit();
     assert!(state.accounts.get("alice").is_none());
     assert!(state.store().unwrap().take_fault().is_some());
     assert!(state.store().unwrap().take_fault().is_none(), "taken once");

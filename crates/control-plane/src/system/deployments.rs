@@ -195,7 +195,7 @@ pub fn operator_secret_statement(cmd: &SystemCmd) -> Option<(&'static str, Value
 /// The refusal of the first that does not hold.
 pub fn check_operator_secret(
     name: &str,
-    value: &crate::component::SecretValue,
+    value: &crate::secrets::SecretValue,
     packages: &BTreeSet<String>,
     signers: &BTreeSet<String>,
     hosts: &BTreeSet<String>,
@@ -204,7 +204,7 @@ pub fn check_operator_secret(
         return Err(BAD_SECRET_NAME);
     }
     if !value.fits() {
-        return Err(crate::component::SECRET_VALUE_SIZE.into());
+        return Err(crate::secrets::SECRET_VALUE_SIZE.into());
     }
     let sized = |list: &BTreeSet<String>, ok: &dyn Fn(&str) -> bool| {
         (1..=MAX_OPERATOR_SECRET_SCOPE).contains(&list.len()) && list.iter().all(|i| ok(i))
@@ -1095,7 +1095,7 @@ fn delete_deployment(
 /// within the bounds per deployment and in all. The answer never holds the value.
 fn set_deployment_secret(
     state: &mut SystemState,
-    (deployment, name, value): (String, String, crate::component::SecretValue),
+    (deployment, name, value): (String, String, crate::secrets::SecretValue),
     actor: &str,
     at: u64,
     used: bool,
@@ -1106,7 +1106,7 @@ fn set_deployment_secret(
         return Err(BAD_SECRET_NAME);
     }
     if !value.fits() {
-        return Err(crate::component::SECRET_VALUE_SIZE.into());
+        return Err(crate::secrets::SECRET_VALUE_SIZE.into());
     }
     // An entry from before `used` is judged by the offered releases alone, as it was.
     let declared = state.deployment_declares(record, &name)
@@ -1115,7 +1115,7 @@ fn set_deployment_secret(
         return Err(UNDECLARED_SECRET);
     }
     check_secret_room(state, &deployment, &name)?;
-    let secret = crate::component::InstanceSecret {
+    let secret = crate::secrets::InstanceSecret {
         fingerprint: value.fingerprint(),
         value,
         set_by: format!("account:{actor}"),
@@ -1181,7 +1181,7 @@ fn clear_deployment_secret(
 /// the new value and scope and keeps its grants. The answer never holds the value.
 fn set_operator_secret(
     state: &mut SystemState,
-    (name, value): (String, crate::component::SecretValue),
+    (name, value): (String, crate::secrets::SecretValue),
     (packages, signers, hosts): (BTreeSet<String>, BTreeSet<String>, BTreeSet<String>),
     at: u64,
 ) -> Result<Value, Rejection> {

@@ -10,6 +10,14 @@ use std::fmt;
 
 use serde_json::{json, Value};
 
+/// A refusal as the API answers it ([`Rejection::answered`]).
+#[cfg(test)]
+pub struct Answered {
+    pub status: u16,
+    pub code: String,
+    pub message: String,
+}
+
 /// What a system command was refused for: each kind has its own status and
 /// code ([`Self::status`], [`Self::code`]). A refusal of no kind of its own
 /// is [`Self::Rejected`], `400 REJECTED`.
@@ -158,16 +166,16 @@ impl RejectionKind {
     #[must_use]
     pub const fn code(self) -> &'static str {
         match self {
-            Self::Rejected => crate::node::REJECTED,
-            Self::QuotaExceeded => crate::node::QUOTA_EXCEEDED,
-            Self::ReleaseDeadline => crate::node::RELEASE_DEADLINE,
+            Self::Rejected => super::codes::REJECTED,
+            Self::QuotaExceeded => super::codes::QUOTA_EXCEEDED,
+            Self::ReleaseDeadline => super::codes::RELEASE_DEADLINE,
             Self::SignUpRefused => "SIGN_UP_REFUSED",
-            Self::DeployNotGranted => crate::node::DEPLOY_NOT_GRANTED,
-            Self::PersonalOrgExists => crate::node::PERSONAL_ORG_EXISTS,
+            Self::DeployNotGranted => super::codes::DEPLOY_NOT_GRANTED,
+            Self::PersonalOrgExists => super::codes::PERSONAL_ORG_EXISTS,
             Self::GuestsNotAllowed => "GUESTS_NOT_ALLOWED",
             Self::PersonalOrgsEnded => "PERSONAL_ORGS_ENDED",
-            Self::CannotGrantUnheld => crate::node::CANNOT_GRANT_UNHELD,
-            Self::UnknownCapabilities => crate::node::UNKNOWN_CAPABILITIES,
+            Self::CannotGrantUnheld => super::codes::CANNOT_GRANT_UNHELD,
+            Self::UnknownCapabilities => super::codes::UNKNOWN_CAPABILITIES,
             Self::TeamNotSeen => "TEAM_NOT_SEEN",
             Self::InviteCreatorLacks => "INVITE_CREATOR_LACKS",
             Self::UndeclaredSecret => "UNDECLARED_SECRET",
@@ -324,6 +332,17 @@ impl Rejection {
     #[must_use]
     pub const fn status(&self) -> u16 {
         self.kind.status()
+    }
+
+    /// What the API answers it with (`calimero_node::node::rejected`): the status and code of
+    /// its kind, and its message.
+    #[cfg(test)]
+    pub fn answered(&self) -> Answered {
+        Answered {
+            status: self.status(),
+            code: self.code().to_owned(),
+            message: self.message().to_owned(),
+        }
     }
 
     /// A quota refusal, worded as one ([`Self::quota`]).
@@ -491,7 +510,7 @@ mod tests {
             (&system::LINEAGE_OLDER_RELEASE, 409, "LINEAGE_OLDER_RELEASE"),
         ];
         for (refused, status, code) in named {
-            let api = crate::node::rejected(refused);
+            let api = refused.answered();
             assert_eq!((api.status, api.code.as_str()), (status, code), "{refused}");
             assert_eq!(api.message, refused.message());
         }
@@ -501,14 +520,14 @@ mod tests {
             (Rejection::from("no such organization"), 400, "REJECTED"),
         ];
         for (refused, status, code) in cases {
-            let api = crate::node::rejected(&refused);
+            let api = refused.answered();
             assert_eq!((api.status, api.code.as_str()), (status, code), "{refused}");
         }
         let stall = system::Stall {
             release: "2.1.0".into(),
             after: 0,
         };
-        let api = crate::node::rejected(stall.rejection());
+        let api = stall.rejection().answered();
         assert_eq!((api.status, api.code.as_str()), (409, "RELEASE_DEADLINE"));
     }
 

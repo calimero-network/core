@@ -429,7 +429,7 @@ fn grant_operator(m: &mut SystemMachine, grants: &[super::Grantee]) {
     let _prev = m.state.operator_secrets.insert(
         "API_KEY".into(),
         super::OperatorSecret {
-            value: crate::component::SecretValue("op-key".into()),
+            value: crate::secrets::SecretValue("op-key".into()),
             fingerprint: String::new(),
             set_at: 0,
             packages: ["p".to_owned()].into(),

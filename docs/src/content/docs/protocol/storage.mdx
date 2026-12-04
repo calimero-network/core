@@ -137,7 +137,7 @@ Every system group (root, a tenant group, a session group) keeps its state
 (`SystemState`) as the tables, maps, sets and cells of `calimero-collections`, the
 crate apps' tables and collections come from, over the group's rows: written through
 the batch of the entry that changes them, in the same write as the applied index, as an
-app group's are (`crates/node/src/system/rows.rs`). Every key is the collections' tuple
+app group's are (`crates/control-plane/src/system/rows.rs`). Every key is the collections' tuple
 encoding ([the SDK's encoding contract](https://github.com/calimero-network/core/blob/master/crates/sdk/AGENTS.md#encoding-contract-the-typescript-sdk-must-match)),
 led by the field's name. None is hidden:
 

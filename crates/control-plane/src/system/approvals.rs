@@ -480,13 +480,12 @@ fn set_outbound_approval(
     let approvals = outbound_approvals_of(state, scope, (actor, judged))?;
     let existing = approvals
         .get(&signer)
-        .map(|approval| calimero_outbound::Approval {
+        .map(|approval| calimero_bundle::Approval {
             prefixes: approval.prefixes.clone(),
             reviewed: approval.reviewed.clone(),
         });
-    let merged =
-        calimero_outbound::merge_approval(existing.as_ref(), &declared, selection, replace)
-            .map_err(|_| BAD_PREFIXES)?;
+    let merged = calimero_bundle::merge_approval(existing.as_ref(), &declared, selection, replace)
+        .map_err(|_| BAD_PREFIXES)?;
     let approval = crate::types::OutboundApproval {
         prefixes: merged.prefixes,
         reviewed: merged.reviewed,

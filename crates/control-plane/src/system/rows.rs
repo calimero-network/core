@@ -1,16 +1,20 @@
 //! The system state's tables: what a system group (root, a tenant, a session group) keeps in
 //! its group's store, as `calimero-collections`' tables, maps, sets and cells, written
 //! through the batch of the entry that changes it. An app group's own records sit on the
-//! same [`Store`] over its hidden rows ([`Store::hidden`], `crate::component::tables`).
+//! same [`Store`] over its hidden rows ([`Store::hidden`], `calimero-node`'s `component::tables`).
 //!
 //! Spec: [The system group's tables](https://calimero-network.github.io/core/protocol/storage/#the-system-groups-tables),
 //! [An app group's tables](https://calimero-network.github.io/core/protocol/storage/#an-app-groups-tables)
 //!
 //! [`Store`] is the collections' store over the group's rows: an entry's writes stay in its
-//! `pending` rows until the batch they are in commits ([`calimero_log::Machine::committed`]),
+//! `pending` rows until the batch they are in commits (`calimero_log::Machine::committed`),
 //! so a later read in the same entry or batch sees them; each entry hands its writes to the
 //! batch (`Store::flush`) as it ends. A store with no group (`Store::default()`: tests, a
 //! backup read whole, a copy) keeps every row in `pending`: the same code, over no rows.
+//!
+//! The store reaches its group only through [`GroupRows`] (the committed rows it reads) and
+//! [`RowWrites`] (the batch it hands an entry's writes to): `calimero-log`'s `GroupState` and
+//! `StateTx` on a node, [`MemGroup`] and [`MemTx`] in tests and fuzzing.
 //!
 //! Three shapes sit on it:
 //!
@@ -37,13 +41,59 @@ use calimero_collections::encoding::value;
 use calimero_collections::store::RangeCursor;
 use calimero_collections::table::FieldSet;
 use calimero_collections::{FindOpts, Record, StorageError, Table};
-use calimero_log::{GroupState, StateTx};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use tracing::{debug, error};
 
+mod mem;
+
+pub use mem::{MemGroup, MemTx};
+
 /// The rows a store holds, `(key, value)`.
 pub type RowPairs = Vec<(Vec<u8>, Vec<u8>)>;
+
+/// What a scan hands each row to, `(key, value)`; `Ok(false)` ends the scan.
+pub type RowVisitor<'f> = dyn FnMut(&[u8], &[u8]) -> eyre::Result<bool> + 'f;
+
+/// What a [`Store`] reads of its group's committed rows.
+pub trait GroupRows: Send + Sync {
+    /// The group's id, for the log lines of a fault.
+    fn group(&self) -> u64;
+
+    /// Plain row `key`.
+    ///
+    /// # Errors
+    /// A read the storage failed.
+    fn try_get(&self, key: &[u8]) -> eyre::Result<Option<Vec<u8>>>;
+
+    /// Hidden row `key` under `tag`.
+    ///
+    /// # Errors
+    /// A read the storage failed.
+    fn try_get_hidden(&self, tag: u8, key: &[u8]) -> eyre::Result<Option<Vec<u8>>>;
+
+    /// The plain rows from `from` on, in key order, to `f` until it answers `false`.
+    ///
+    /// # Errors
+    /// A read the storage failed, or what `f` answered.
+    fn scan(&self, from: &[u8], f: &mut RowVisitor<'_>) -> eyre::Result<()>;
+
+    /// Every hidden row under `tag`, in no order, to `f` until it answers `false`.
+    ///
+    /// # Errors
+    /// A read the storage failed, or what `f` answered.
+    fn scan_hidden(&self, tag: u8, f: &mut RowVisitor<'_>) -> eyre::Result<()>;
+}
+
+/// The batch a [`Store`] hands an entry's writes to.
+pub trait RowWrites {
+    fn put(&mut self, key: Vec<u8>, value: Vec<u8>);
+    fn delete(&mut self, key: Vec<u8>);
+    fn put_hidden(&mut self, tag: u8, key: &[u8], value: &[u8]);
+    fn delete_hidden(&mut self, tag: u8, key: &[u8]);
+    /// Stop the group on this entry: it cannot apply alike on every replica.
+    fn fail(&mut self, why: &dyn std::fmt::Display);
+}
 
 /// A store over an app group's hidden rows ([`Store::hidden`]): the disk keeps no key in order,
 /// so the keys are held here, and a range reads them in order and each row by its key.
@@ -62,7 +112,7 @@ struct Hidden {
 #[derive(Clone, Default)]
 struct Inner {
     /// The group's rows; `None`: every row is in `pending`.
-    state: Option<GroupState>,
+    state: Option<Arc<dyn GroupRows>>,
     /// Written since the batch began (`None`: deleted). Without a group, every row.
     pending: BTreeMap<Vec<u8>, Option<Vec<u8>>>,
     /// The keys of `pending` the batch has not been handed yet.
@@ -98,7 +148,7 @@ impl Inner {
             .peekable();
         let mut failed = None;
         if let Some(state) = &self.state {
-            let r = state.scan(from, |k, v| {
+            let r = state.scan(from, &mut |k, v| {
                 if k >= end {
                     return Ok(false);
                 }
@@ -187,7 +237,7 @@ impl Inner {
     }
 
     fn fault(&mut self, why: impl std::fmt::Display) {
-        let group = self.state.as_ref().map_or(0, GroupState::group);
+        let group = self.state.as_ref().map_or(0, |s| s.group());
         error!(group, "a stored row could not be read");
         debug!(group, error = %why, "stored row fault");
         if self.fault.is_none() {
@@ -283,7 +333,7 @@ impl std::fmt::Debug for Store {
 impl Store {
     /// A store over `state`'s rows.
     #[must_use]
-    pub fn new(state: GroupState) -> Self {
+    pub fn new(state: Arc<dyn GroupRows>) -> Self {
         Self(Arc::new(Mutex::new(Inner {
             state: Some(state),
             ..Inner::default()
@@ -297,12 +347,12 @@ impl Store {
     /// # Errors
     /// A row that does not read, or a table at another version.
     pub fn hidden(
-        state: GroupState,
+        state: Arc<dyn GroupRows>,
         tag: u8,
         versions: &'static [(&'static str, u32)],
     ) -> eyre::Result<Self> {
         let mut keys = imbl::OrdSet::new();
-        state.scan_hidden(tag, |k, _| {
+        state.scan_hidden(tag, &mut |k, _| {
             let _new = keys.insert(k.to_vec());
             Ok(true)
         })?;
@@ -349,7 +399,7 @@ impl Store {
     /// A copy that reads `state`, which holds every row this store handed to batches so far
     /// (the group's rows with those of the entries in flight over them).
     #[must_use]
-    pub fn rebase(&self, state: GroupState) -> Self {
+    pub fn rebase(&self, state: Arc<dyn GroupRows>) -> Self {
         let inner = self.lock();
         debug_assert!(inner.dirty.is_empty(), "rows not handed over");
         Self(Arc::new(Mutex::new(Inner {
@@ -374,18 +424,18 @@ impl Store {
     }
 
     /// A row that could not be read or decoded: absent, logged (its words at debug; an
-    /// apply's `StateTx::fail` logs them as the stop reason) and kept.
-    pub(crate) fn fault(&self, why: impl std::fmt::Display) {
+    /// apply's [`RowWrites::fail`] logs them as the stop reason) and kept.
+    pub fn fault(&self, why: impl std::fmt::Display) {
         self.lock().fault(why);
     }
 
     /// The fault a read met since the last call, if any.
-    pub(crate) fn take_fault(&self) -> Option<String> {
+    pub fn take_fault(&self) -> Option<String> {
         self.lock().fault.take()
     }
 
     /// Hand the rows written since the last call to `tx`.
-    pub(crate) fn flush(&self, tx: &mut StateTx<'_>) {
+    pub fn flush(&self, tx: &mut dyn RowWrites) {
         let mut inner = self.lock();
         inner.record_versions();
         let dirty = std::mem::take(&mut inner.dirty);
@@ -402,7 +452,7 @@ impl Store {
     }
 
     /// The batch committed: what it wrote is the group's now.
-    pub(crate) fn committed(&self) {
+    pub fn committed(&self) {
         let mut inner = self.lock();
         if inner.state.is_some() {
             debug_assert!(inner.dirty.is_empty(), "system rows not handed over");
@@ -411,7 +461,7 @@ impl Store {
     }
 
     /// Drop what was written and not committed: the group's rows are what it holds.
-    pub(crate) fn reset(&self) {
+    pub fn reset(&self) {
         let mut inner = self.lock();
         if inner.state.is_some() {
             inner.pending.clear();
@@ -446,7 +496,7 @@ impl Store {
     }
 
     /// Put a row as it is (a snapshot's or a backup's).
-    pub(crate) fn put_raw(&self, key: &[u8], value: &[u8]) {
+    pub fn put_raw(&self, key: &[u8], value: &[u8]) {
         self.lock().set(key, Some(value.to_vec()));
     }
 }
@@ -570,7 +620,7 @@ impl<T> Tracked<T> {
     }
 
     /// Write the field's row when it may have changed and its bytes did.
-    pub(crate) fn flush(&mut self, name: &str, store: &mut Store)
+    pub fn flush(&mut self, name: &str, store: &mut Store)
     where
         T: Serialize,
     {
@@ -581,7 +631,7 @@ impl<T> Tracked<T> {
     }
 
     /// Write the field's row if its bytes differ from the store's.
-    pub(crate) fn write(&self, name: &str, store: &mut Store)
+    pub fn write(&self, name: &str, store: &mut Store)
     where
         T: Serialize,
     {
@@ -600,7 +650,7 @@ impl<T> Tracked<T> {
     }
 
     /// The field as `store` holds it, unchanged since.
-    pub(crate) fn load(store: &Store, name: &str) -> Self
+    pub fn load(store: &Store, name: &str) -> Self
     where
         T: DeserializeOwned + Default,
     {
@@ -689,7 +739,7 @@ impl<K: ToKey + FromKey + Ord, V: Serialize + DeserializeOwned> Layout<K, V> for
 }
 
 /// Every entry of the map at `path` (`(path.., "m", key..)`).
-pub(crate) fn load_map<K: FromKey + Ord, V: DeserializeOwned>(
+pub fn load_map<K: FromKey + Ord, V: DeserializeOwned>(
     store: &Store,
     path: &[KeyPart],
     what: &str,
@@ -716,7 +766,7 @@ pub(crate) fn load_map<K: FromKey + Ord, V: DeserializeOwned>(
 
 /// Change the entry `k` of the map at `path` from `old` to `new`: its row when the bytes
 /// differ, its count when it comes or goes.
-pub(crate) fn write_entry<V: Serialize>(
+pub fn write_entry<V: Serialize>(
     store: &mut Store,
     path: &[KeyPart],
     what: &str,
@@ -955,7 +1005,7 @@ impl<K: Ord + Clone, V: Clone, L> TrackedMap<K, V, L> {
     }
 
     /// Write the rows of the keys changed since the last flush.
-    pub(crate) fn flush(&mut self, name: &str, store: &mut Store)
+    pub fn flush(&mut self, name: &str, store: &mut Store)
     where
         L: Layout<K, V>,
     {
@@ -965,7 +1015,7 @@ impl<K: Ord + Clone, V: Clone, L> TrackedMap<K, V, L> {
     }
 
     /// Write every entry's rows, as into an empty store.
-    pub(crate) fn write_all(&self, name: &str, store: &mut Store)
+    pub fn write_all(&self, name: &str, store: &mut Store)
     where
         L: Layout<K, V>,
     {
@@ -975,7 +1025,7 @@ impl<K: Ord + Clone, V: Clone, L> TrackedMap<K, V, L> {
     }
 
     /// The map as `store` holds it, unchanged since.
-    pub(crate) fn load(store: &Store, name: &str) -> Self
+    pub fn load(store: &Store, name: &str) -> Self
     where
         L: Layout<K, V>,
     {
@@ -1147,7 +1197,7 @@ impl<K: Ord + Clone> TrackedSet<K> {
         let _ = store.add(&count, if is { 1 } else { -1 });
     }
 
-    pub(crate) fn flush(&mut self, name: &str, store: &mut Store)
+    pub fn flush(&mut self, name: &str, store: &mut Store)
     where
         K: ToKey,
     {
@@ -1157,7 +1207,7 @@ impl<K: Ord + Clone> TrackedSet<K> {
         }
     }
 
-    pub(crate) fn write_all(&self, name: &str, store: &mut Store)
+    pub fn write_all(&self, name: &str, store: &mut Store)
     where
         K: ToKey,
     {
@@ -1166,7 +1216,7 @@ impl<K: Ord + Clone> TrackedSet<K> {
         }
     }
 
-    pub(crate) fn load(store: &Store, name: &str) -> Self
+    pub fn load(store: &Store, name: &str) -> Self
     where
         K: ToKey + FromKey,
     {
@@ -1307,7 +1357,7 @@ impl<C: Collection> std::fmt::Debug for Rows<C> {
 
 impl<C: Collection> Rows<C> {
     /// The collection over `store`'s rows.
-    pub(crate) fn over(store: Store) -> Self {
+    pub fn over(store: Store) -> Self {
         Self::on(store)
     }
 
@@ -1319,7 +1369,7 @@ impl<C: Collection> Rows<C> {
     }
 
     /// Read `store` from now on.
-    pub(crate) fn attach(&mut self, store: Store) {
+    pub fn attach(&mut self, store: Store) {
         *self = Self::on(store);
     }
 
@@ -1329,7 +1379,7 @@ impl<C: Collection> Rows<C> {
     }
 
     /// Put every row of the collection into `out`, as they are.
-    pub(crate) fn copy_rows(&self, out: &Store) {
+    pub fn copy_rows(&self, out: &Store) {
         for (k, v) in self.store.rows_under(&Self::prefix()) {
             out.put_raw(&k, &v);
         }
@@ -1606,7 +1656,7 @@ impl<'de, C: Collection> Deserialize<'de> for Rows<C> {
 /// The store a state reads, as the state holds it: never copied (a copy of the state holds
 /// what it read, and reads no group).
 #[derive(Default)]
-pub struct StoreSlot(pub(crate) Option<Store>);
+pub struct StoreSlot(pub Option<Store>);
 
 impl Clone for StoreSlot {
     fn clone(&self) -> Self {

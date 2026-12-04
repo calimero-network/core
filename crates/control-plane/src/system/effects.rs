@@ -1,14 +1,11 @@
 //! What an applied system entry may change for live views: the facts a watched view can read
-//! through the host (`calimero_app_host::SystemRead`) and who may still hold a watch stream.
+//! through the host (`calimero-app-host`'s `SystemRead`) and who may still hold a watch stream.
 //!
 //! Every replica applies the same entries, so each node classifies them alike. An entry this
 //! module does not name is [`SysEffect::All`]: a new command re-runs every view that read the
 //! system until it is classified here, never silently none.
 
 use std::collections::BTreeSet;
-use std::sync::Arc;
-
-use tokio::sync::broadcast;
 
 use super::tenant_sync::TenantRecord;
 use super::{SystemCmd, SystemState};
@@ -93,10 +90,6 @@ pub fn mirror_effect(root: &SystemState, org: &OrgId, records: &[TenantRecord]) 
 fn json<T: serde::Serialize>(v: &T) -> serde_json::Value {
     serde_json::to_value(v).unwrap_or_default()
 }
-
-/// Effects one node's system machine buffers for slow watch streams; one that falls behind
-/// treats what it missed as [`SysEffect::All`].
-pub const SYS_EFFECTS_BUFFER: usize = 1_024;
 
 /// What an applied system entry may change.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -281,30 +274,6 @@ pub fn effect_of(cmd: &SystemCmd) -> SysEffect {
     }
 }
 
-/// Where a system machine sends the effect of each entry it applied, while anyone listens.
-#[derive(Clone)]
-pub struct EffectsTx(broadcast::Sender<Arc<(u64, SysEffect)>>);
-
-impl Default for EffectsTx {
-    fn default() -> Self {
-        Self(broadcast::channel(SYS_EFFECTS_BUFFER).0)
-    }
-}
-
-impl EffectsTx {
-    /// Sends `effect` of entry `index` (nothing when nobody listens).
-    pub fn send(&self, index: u64, effect: SysEffect) {
-        if self.0.receiver_count() > 0 {
-            let _receivers = self.0.send(Arc::new((index, effect)));
-        }
-    }
-
-    #[must_use]
-    pub fn subscribe(&self) -> broadcast::Receiver<Arc<(u64, SysEffect)>> {
-        self.0.subscribe()
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use serde_json::json;
@@ -390,7 +359,7 @@ mod tests {
         let changes = [
             SystemCmd::SetOperatorSecret {
                 name: name.clone(),
-                value: crate::component::SecretValue("v".into()),
+                value: crate::secrets::SecretValue("v".into()),
                 packages: ["p".to_owned()].into(),
                 signers: ["s".to_owned()].into(),
                 hosts: ["h".to_owned()].into(),
