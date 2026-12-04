@@ -24,6 +24,12 @@ fn kv_wasm() -> Vec<u8> {
         .app
 }
 
+fn files_wasm() -> Vec<u8> {
+    calimero_app_build::build_bytes_in_repo_cache(Path::new("apps/fixture-files"))
+        .unwrap_or_else(|e| panic!("build apps/fixture-files: {e}"))
+        .app
+}
+
 /// How many nodes the test cluster runs, on `base + 1 ..= base + NODES`.
 const NODES: u16 = 3;
 
@@ -572,6 +578,8 @@ fn scenario(root: &Path, url: &str) {
     let off = alice.run(&["app", "egress", "notes", "off", "--dev-passkey", pk]);
     assert!(off["index"].as_u64().unwrap() > 0, "{off}");
 
+    byte_calls(root, &alice, &publisher);
+
     // pipeline: a release without pipelines has none to run; its list is empty.
     let none = alice
         .try_run(&[
@@ -1053,6 +1061,127 @@ fn scenario(root: &Path, url: &str) {
 
 /// `meroctl cloud compute pipeline apply`: a pipeline file that does not compile is refused before anything
 /// is packed; a good one ships as a release and comes back registered, with its hash and the modules it pins.
+/// `call --body` sends a file as the byte body and `call --view -o` writes a streamed answer
+/// to a file or stdout; their refusals leave nothing behind.
+fn byte_calls(root: &Path, alice: &Meroctl, publisher: &ed25519_dalek::SigningKey) {
+    let mpk_path = root.join("files-1.0.0.mpk");
+    std::fs::write(
+        &mpk_path,
+        mpk("com.test.files", "1.0.0", &files_wasm(), publisher),
+    )
+    .unwrap();
+    let _ = alice.run(&["package", "install", "--path", path(&mpk_path)]);
+    let _ = alice.run(&[
+        "instance",
+        "create",
+        "--package",
+        "com.test.files",
+        "--version",
+        "1.0.0",
+        "--name",
+        "blobs",
+        "--alias",
+        "blobs",
+    ]);
+    let photo: Vec<u8> = (0..200_000u32).map(|i| (i * 31 % 251) as u8).collect();
+    let photo_path = root.join("photo.bin");
+    std::fs::write(&photo_path, &photo).unwrap();
+
+    let missing = root.join("no-such-body.bin");
+    let refused = alice
+        .try_run(&["call", "-i", "blobs", "putBody", "--body", path(&missing)])
+        .unwrap_err();
+    assert!(refused.contains("no-such-body.bin"), "{refused}");
+
+    let put = alice.run(&[
+        "call",
+        "-i",
+        "blobs",
+        "putBody",
+        "--body",
+        path(&photo_path),
+    ]);
+    let id = s(&put["result"]);
+    let parts = json!({ "parts": [{ "id": id }] }).to_string();
+    let stream = |extra: &[&str]| {
+        let mut args = vec![
+            "call",
+            "-i",
+            "blobs",
+            "streamParts",
+            "--args",
+            &parts,
+            "--view",
+        ];
+        args.extend_from_slice(extra);
+        alice.try_run(&args)
+    };
+
+    let back = root.join("photo-back.bin");
+    let done = stream(&["-o", path(&back)]).unwrap();
+    assert_eq!(std::fs::read(&back).unwrap(), photo, "{done}");
+    assert_eq!(done["size"], json!(photo.len()), "{done}");
+
+    let out = alice
+        .cmd()
+        .args([
+            "call",
+            "-i",
+            "blobs",
+            "streamParts",
+            "--args",
+            &parts,
+            "--view",
+            "-o",
+            "-",
+        ])
+        .output()
+        .unwrap();
+    assert!(out.status.success());
+    assert_eq!(out.stdout, photo);
+
+    // A view that answers a value is not a stream: nothing is written.
+    let value = root.join("value.out");
+    let refused = alice
+        .try_run(&[
+            "call",
+            "-i",
+            "notes",
+            "get",
+            "--args",
+            r#"{"key":"a"}"#,
+            "--view",
+            "-o",
+            path(&value),
+        ])
+        .unwrap_err();
+    assert!(refused.contains("not a stream"), "{refused}");
+    assert!(!value.exists() && !root.join("value.out.part").exists());
+
+    // A stream that cannot be checked leaves the file that was there as it was.
+    std::fs::write(&value, b"old").unwrap();
+    let bad = json!({ "parts": [{ "id": "11".repeat(32) }] }).to_string();
+    let failed = alice
+        .try_run(&[
+            "call",
+            "-i",
+            "blobs",
+            "streamParts",
+            "--args",
+            &bad,
+            "--view",
+            "-o",
+            path(&value),
+        ])
+        .unwrap_err();
+    assert!(!failed.is_empty());
+    assert_eq!(std::fs::read(&value).unwrap(), b"old");
+    assert!(!root.join("value.out.part").exists());
+
+    let _ = alice.run(&["instance", "delete", "blobs"]);
+    let _ = alice.run(&["package", "uninstall", "com.test.files"]);
+}
+
 fn pipeline_apply(root: &Path, alice: &Meroctl, org: &str) {
     let fixture = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../apps/fixture-compute");
     let built = calimero_app_build::build_in_repo_cache(&fixture).unwrap();

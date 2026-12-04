@@ -288,7 +288,7 @@ App instances (v1's contexts).
 
 ```bash
 meroctl call -i INSTANCE METHOD [--args JSON] [--view [--min-index N | --watch [--limit N]]]
-             [--idempotency-key KEY] [--dev-passkey FILE]
+             [--idempotency-key KEY] [--dev-passkey FILE] [--body FILE] [-o FILE]
 ```
 
 | Flag | Default | Meaning |
@@ -302,9 +302,18 @@ meroctl call -i INSTANCE METHOD [--args JSON] [--view [--min-index N | --watch [
 | `--limit N` | none | With `--watch`: stop after `N` updates. |
 | `--idempotency-key KEY` | none | Retries with the same key are answered once. |
 | `--dev-passkey FILE` | none | For a method that needs a passkey confirmation per call (development clusters). |
+| `--body FILE` | none | Send the file (`-`: stdin) as the call's byte body, up to 16 MiB (`POST /apps/{app}/methods/{method}`, `--args` in the `X-Calimero-Args` header); the method reads it as a file. A write only: not with `--view` or `--dev-passkey`. A file that cannot be read is refused before anything is sent. |
+| `-o, --output FILE` | none | With `--view`, for a view that answers a stream (`app::stream`): write its bytes to `FILE` (`-`: stdout) as they arrive, without holding them in memory, and print `{"size","sha256","path"}` (on stderr for stdout). `FILE` appears only once every check passed, so a failed check leaves no partial file and an existing `FILE` as it was; stdout may already hold bytes when a check fails, which the exit status reports. A view that answers a value is refused. Not with `--watch` or `--min-index`. |
 
 A call without `--view` is `POST /apps/{app}/intents`. Both answers carry a
 receipt signed by the answering node.
+
+Any app takes and serves bytes this way, a blob store for one:
+
+```bash
+meroctl call -i blobs put --args '{"bucket":"b","name":"photo.png"}' --body photo.png
+meroctl call -i blobs get --args '{"bucket":"b","id":"obj_1"}' --view -o photo.png
+```
 
 ## app export
 

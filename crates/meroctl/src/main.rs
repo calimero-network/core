@@ -14,7 +14,6 @@
 
 use std::path::PathBuf;
 
-use calimero_client::types::ViewsRequestConsistency;
 use calimero_identity::testing::SoftAuthenticator;
 use clap::{Parser, Subcommand};
 use eyre::{bail, eyre};
@@ -23,6 +22,7 @@ use serde_json::{json, Value};
 
 mod account;
 mod app;
+mod call;
 mod cloud;
 mod context;
 mod deployment;
@@ -37,14 +37,13 @@ mod make;
 mod namespace;
 mod node;
 mod ops;
+mod part;
 mod pipeline;
 mod proxy;
 mod registry;
 mod run;
 
-use env::{
-    json_arg, load_dev_passkey, save_passkey, to_json, write_private, DevPasskey, Env, Home, Trust,
-};
+use env::{json_arg, load_dev_passkey, save_passkey, to_json, write_private, Env, Home, Trust};
 
 #[derive(Debug, Parser)]
 #[command(
@@ -173,36 +172,9 @@ enum Cmd {
     /// App instances (v1's contexts): create, list, get, update, delete, aliases, access.
     #[command(subcommand, name = "instance")]
     Context(context::ContextCmd),
-    /// Call a method on an instance (a write), or `--view` to read.
-    Call {
-        /// The app instance (an id or an alias).
-        #[arg(long = "instance", short = 'i', value_name = "INSTANCE")]
-        #[arg(value_name = "INSTANCE")]
-        context: String,
-        method: String,
-        /// JSON arguments.
-        #[arg(long, default_value = "{}")]
-        args: String,
-        /// Read only (a view): no write, answered from `--min-index` or the leader.
-        #[arg(long)]
-        view: bool,
-        /// A view from any replica at least this fresh, instead of the leader.
-        #[arg(long, requires = "view")]
-        min_index: Option<u64>,
-        /// Watch a subscribable view: print it now, then its new answer each time it
-        /// changes, one JSON line each.
-        #[arg(long, requires = "view", conflicts_with = "min_index")]
-        watch: bool,
-        /// With `--watch`: stop after this many updates.
-        #[arg(long, requires = "watch")]
-        limit: Option<usize>,
-        /// Retries with the same key are answered once.
-        #[arg(long)]
-        idempotency_key: Option<String>,
-        /// For a method that needs a passkey confirmation per call (development clusters).
-        #[arg(long)]
-        dev_passkey: Option<PathBuf>,
-    },
+    /// Call a method on an instance (a write, optionally with a byte body), or `--view` to read
+    /// (optionally a streamed answer written to a file).
+    Call(call::CallArgs),
     /// Deployments: offer your app's releases to other organizations, set
     /// the secret values their instances use, see the customer organizations.
     #[command(subcommand)]
@@ -283,60 +255,6 @@ enum AttestCmd {
 enum NetworkCmd {
     /// This node, its release, and who leads the system group.
     Status,
-}
-
-/// `call --view --watch`: the view now (`{ index, result }`), then its new answer each
-/// time it changes (`{ index, result }`, `{ index, error }` for an app error, or `{ notice,
-/// index, result }` read again when the answer was too large to push), one JSON line each;
-/// `{ "ended": true, "reason" }` when the node drops the watch.
-async fn watch_view(
-    client: &calimero_client::Client,
-    app: &str,
-    method: &str,
-    args: Value,
-    limit: Option<usize>,
-) -> eyre::Result<()> {
-    use calimero_client::WatchNotice;
-    use futures_util::StreamExt;
-
-    let mut watch = client.watch(app, method, args.clone()).await?;
-    println!(
-        "{}",
-        json!({ "index": watch.index, "result": watch.answer })
-    );
-    let mut reads = 0;
-    while limit.is_none_or(|l| reads < l) {
-        let line = match watch.notices.next().await {
-            Some(WatchNotice::Answer { index, answer }) => {
-                json!({ "index": index, "result": answer })
-            }
-            Some(WatchNotice::Failed { index, error }) => json!({ "index": index, "error": error }),
-            Some(WatchNotice::Changed { index }) => {
-                let v = client
-                    .apps()
-                    .view(
-                        app,
-                        method,
-                        Some(args.clone()),
-                        Some(ViewsRequestConsistency::Stale),
-                        Some(index),
-                    )
-                    .await?;
-                json!({ "notice": index, "index": v.index, "result": v.result })
-            }
-            Some(WatchNotice::Ended { reason }) => {
-                println!("{}", json!({ "ended": true, "reason": reason }));
-                break;
-            }
-            None => {
-                println!("{}", json!({ "ended": true }));
-                break;
-            }
-        };
-        println!("{line}");
-        reads += 1;
-    }
-    Ok(())
 }
 
 /// Print a command's answer as JSON. `null` is what commands that wrote
@@ -638,45 +556,7 @@ async fn main() -> eyre::Result<()> {
         Cmd::App(cmd) => app::run(cmd, &env).await?,
         Cmd::Package(cmd) => app::run_package(cmd, &env).await?,
         Cmd::Context(cmd) => context::run(cmd, &env).await?,
-        Cmd::Call {
-            context,
-            method,
-            args,
-            view,
-            min_index,
-            watch,
-            limit,
-            idempotency_key,
-            dev_passkey,
-        } => {
-            let app = env.app(&context).await?;
-            let args = json_arg(&args)?;
-            if watch {
-                return watch_view(&env.client, &app, &method, args, limit).await;
-            }
-            let args = Some(args);
-            if view {
-                let (consistency, min_index) = match min_index {
-                    Some(i) => (ViewsRequestConsistency::Stale, Some(i)),
-                    None => (ViewsRequestConsistency::Strong, None),
-                };
-                to_json(
-                    &env.client
-                        .apps()
-                        .view(&app, &method, args, Some(consistency), min_index)
-                        .await?,
-                )?
-            } else {
-                let mut pk = DevPasskey::load(dev_passkey.as_deref())?;
-                let out = env
-                    .client
-                    .apps()
-                    .call(&app, &method, args, idempotency_key.as_deref(), pk.get())
-                    .await;
-                pk.save()?;
-                to_json(&out?)?
-            }
-        }
+        Cmd::Call(args) => call::run(args, &env).await?,
         Cmd::Deployment(cmd) => deployment::run(cmd, &env).await?,
         Cmd::Cloud(cloud::CloudCmd::Compute(cmd)) => match cmd {
             cloud::ComputeCmd::Pipeline(cmd) => pipeline::run(cmd, &env).await?,
@@ -795,6 +675,30 @@ mod tests {
 
     /// The current spellings parse.
     #[test]
+    fn a_body_is_for_a_write_and_an_output_for_a_view() {
+        for args in [
+            &["call", "-i", "i", "m", "--view", "--body", "f"][..],
+            &["call", "-i", "i", "m", "--body", "f", "--dev-passkey", "k"],
+            &["call", "-i", "i", "m", "-o", "f"],
+            &["call", "-i", "i", "m", "--view", "--watch", "-o", "f"],
+            &[
+                "call",
+                "-i",
+                "i",
+                "m",
+                "--view",
+                "--min-index",
+                "1",
+                "-o",
+                "f",
+            ],
+        ] {
+            let argv = [&["meroctl"][..], args].concat();
+            assert!(Cli::try_parse_from(&argv).is_err(), "{args:?}");
+        }
+    }
+
+    #[test]
     fn the_current_spellings_parse() {
         for args in [
             &["meroctl", "attest"][..],
@@ -806,6 +710,21 @@ mod tests {
             &["meroctl", "attest", "app", "c"],
             &["meroctl", "app", "new", "x"],
             &["meroctl", "app", "egress", "notes"],
+            &["meroctl", "call", "-i", "i", "put", "--body", "photo.png"],
+            &["meroctl", "call", "-i", "i", "put", "--body", "-"],
+            &[
+                "meroctl",
+                "call",
+                "-i",
+                "i",
+                "get",
+                "--view",
+                "-o",
+                "photo.png",
+            ],
+            &[
+                "meroctl", "call", "-i", "i", "get", "--view", "--output", "-",
+            ],
             &["meroctl", "app", "egress", "notes", "on"],
             &[
                 "meroctl",
