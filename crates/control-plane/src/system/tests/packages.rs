@@ -1609,7 +1609,7 @@ fn state_from_before_package_origins_reads_with_none_and_writes_as_before() {
     }))
     .unwrap();
     assert_eq!(refresh.origin, None);
-    let _prev = m.state.refresh.insert("h".into(), refresh);
+    let _prev = m.state.sessions.refresh.insert("h".into(), refresh);
     let before = serde_json::to_value(&m.state).unwrap();
     assert!(before.get("packageOrigins").is_none(), "{before}");
     assert!(before["refresh"]["h"].get("origin").is_none(), "{before}");

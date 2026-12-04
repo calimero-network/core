@@ -520,7 +520,7 @@ fn finish_account_recovery(
     if state.credentials.contains_key(&pending.credential.id) {
         return Err(CREDENTIAL_REGISTERED);
     }
-    if state.refresh_known(&refresh.hash) {
+    if state.sessions.known(&refresh.hash) {
         return Err(REFRESH_ISSUED);
     }
     let mut credential = pending.credential.clone();

@@ -313,7 +313,10 @@ fn a_sign_ins_refresh_token_needs_its_passkeys_assertion() {
         &json!({ "refresh": hash, "key": "00", "session": "s1", "expiresAt": 99 }),
         create,
     );
-    assert_eq!(m.state.refresh.get(&hash).unwrap().account, "alice");
+    assert_eq!(
+        m.state.sessions.refresh.get(&hash).unwrap().account,
+        "alice"
+    );
 }
 
 const SIGN_IN_PREFIX: &str = "https://api.example.com/v1/"; // what package `p` declares
@@ -631,10 +634,13 @@ fn a_reused_holder_bound_token_revokes_only_with_its_holders_proof() {
         ("stale", Some(prove(&key, &hash, now - 600))),
     ] {
         assert!(m.run(reuse(proof)).is_err(), "{why}");
-        assert!(!m.state.revoked_sessions.contains("s-held"), "{why}");
+        assert!(
+            !m.state.sessions.revoked_sessions.contains("s-held"),
+            "{why}"
+        );
     }
     let _ok = m.run(reuse(Some(prove(&key, &hash, now - 30)))).unwrap();
-    assert!(m.state.revoked_sessions.contains("s-held"));
+    assert!(m.state.sessions.revoked_sessions.contains("s-held"));
 
     // An unbound token's reuse needs no proof, as before.
     let (_t, plain_hash, plain) = refresh_token("alice", &alice.credential_id(), "s-plain");
@@ -647,7 +653,7 @@ fn a_reused_holder_bound_token_revokes_only_with_its_holders_proof() {
             session: None,
         })
         .unwrap();
-    assert!(m.state.revoked_sessions.contains("s-plain"));
+    assert!(m.state.sessions.revoked_sessions.contains("s-plain"));
 }
 
 /// A refresh token is exchanged only with its own key's signature, for
@@ -746,19 +752,23 @@ fn a_refresh_token_is_exchanged_with_its_own_key() {
     ] {
         assert!(m.run(cmd).is_err(), "{why}");
     }
-    assert!(m.state.refresh.contains_key(&hash));
+    assert!(m.state.sessions.refresh.contains_key(&hash));
     let signed = crate::proof::sign_refresh_use(&token, &message(&next_record));
     let _ok = m
         .run(exchange(next_record.clone(), signed.clone()))
         .unwrap();
-    assert!(m.state.refresh.contains_key(&next_hash));
+    assert!(m.state.sessions.refresh.contains_key(&next_hash));
     assert!(m.run(exchange(next_record, signed)).is_err(), "replayed");
 
     // A holder-bound session stays bound: an exchange that drops the key, or names
     // another, is refused, so no node can turn the token into one usable off the device.
     let (held_token, held_hash, mut held) = refresh_token("alice", &alice.credential_id(), "s4");
     held.holder = Some("BDevice".into());
-    let _prev = m.state.refresh.insert(held_hash.clone(), held.clone());
+    let _prev = m
+        .state
+        .sessions
+        .refresh
+        .insert(held_hash.clone(), held.clone());
     let (_n, then_hash, then_record) = refresh_token("alice", &alice.credential_id(), "s4");
     for (why, holder) in [("dropped", None), ("swapped", Some("BOther".to_owned()))] {
         let record = crate::types::RefreshRecord {
@@ -809,14 +819,24 @@ fn a_refresh_token_is_exchanged_with_its_own_key() {
         })
         .unwrap();
     assert_eq!(
-        m.state.refresh.get(&then_hash).unwrap().holder.as_deref(),
+        m.state
+            .sessions
+            .refresh
+            .get(&then_hash)
+            .unwrap()
+            .holder
+            .as_deref(),
         Some("BDevice")
     );
 
     // A token from before keys is not exchanged at all.
     let (old, old_hash, mut keyless) = refresh_token("alice", &alice.credential_id(), "s3");
     keyless.key = String::new();
-    let _prev = m.state.refresh.insert(old_hash.clone(), keyless.clone());
+    let _prev = m
+        .state
+        .sessions
+        .refresh
+        .insert(old_hash.clone(), keyless.clone());
     let (_n, new_hash, new_record) = refresh_token("alice", &alice.credential_id(), "s3");
     let message = crate::proof::refresh_use_message(
         &old_hash,
@@ -899,7 +919,7 @@ fn passkey_and_session_times_come_from_their_entries() {
         },
         "added before it was kept; the latest sign-in wins"
     );
-    assert_eq!(m.state.refresh.get(&hash).unwrap().opened_at, 40);
+    assert_eq!(m.state.sessions.refresh.get(&hash).unwrap().opened_at, 40);
 
     // An exchange that states no opening (an earlier release's) keeps
     // the session's.
@@ -924,7 +944,10 @@ fn passkey_and_session_times_come_from_their_entries() {
             signature: signed,
         })
         .unwrap();
-    assert_eq!(m.state.refresh.get(&next_hash).unwrap().opened_at, 40);
+    assert_eq!(
+        m.state.sessions.refresh.get(&next_hash).unwrap().opened_at,
+        40
+    );
     assert_eq!(
         m.state.accounts.get("alice").unwrap().passkey_times[&cred].last_sign_in_at,
         Some(50),
@@ -962,7 +985,7 @@ fn passkey_and_session_times_come_from_their_entries() {
     );
     // The session lives in its session group, where the node puts it, opened
     // at the entry's time (`api::auth`).
-    assert!(!m.state.refresh.contains_key(&dave_hash));
+    assert!(!m.state.sessions.refresh.contains_key(&dave_hash));
 }
 
 /// An account and a refresh record as an earlier release wrote them read
@@ -1194,7 +1217,7 @@ fn an_account_is_created_by_its_own_passkey() {
     assert!(m.state.accounts.contains_key("dave"));
     // The session lives in its session group, where the node puts it.
     assert!(
-        !m.state.refresh.contains_key(&grant.hash),
+        !m.state.sessions.refresh.contains_key(&grant.hash),
         "root keeps no copy"
     );
 }
@@ -1483,6 +1506,7 @@ fn a_session_keeps_its_latest_exchanged_tokens_and_only_what_reuse_reads() {
     }
     s.note_rotated("other".into(), full_record("s2", 2_000));
     let kept: Vec<String> = s
+        .sessions
         .rotated_refresh
         .iter()
         .filter(|(_, r)| r.record.session == "s1")
@@ -1495,10 +1519,10 @@ fn a_session_keeps_its_latest_exchanged_tokens_and_only_what_reuse_reads() {
         "the latest ones: {kept:?}"
     );
     assert!(
-        s.rotated_refresh.contains_key("other"),
+        s.sessions.rotated_refresh.contains_key("other"),
         "another session keeps its own"
     );
-    let held = &s.rotated("h29").unwrap();
+    let held = &s.sessions.rotated("h29").unwrap();
     assert_eq!(
         (
             held.account.as_str(),
@@ -1519,12 +1543,18 @@ fn a_session_keeps_its_latest_exchanged_tokens_and_only_what_reuse_reads() {
     // The indexes hold exactly what `rotated_refresh` holds.
     let s1 = KeyPart::Str("s1".into());
     assert_eq!(
-        s.rotated_refresh.find("session", &[s1], None, None).len(),
+        s.sessions
+            .rotated_refresh
+            .find("session", &[s1], None, None)
+            .len(),
         MAX_ROTATED_PER_SESSION
     );
     assert_eq!(
-        s.rotated_refresh.find("expiry", &[], None, None).len(),
-        s.rotated_refresh.len()
+        s.sessions
+            .rotated_refresh
+            .find("expiry", &[], None, None)
+            .len(),
+        s.sessions.rotated_refresh.len()
     );
 }
 
@@ -1537,10 +1567,11 @@ fn a_prune_forgets_the_expired_exchanged_tokens_by_their_expiry() {
     s.note_rotated("b".into(), full_record("s1", 200));
     s.note_rotated("c".into(), full_record("s2", 150));
     s.prune_sessions(150);
-    let left: Vec<String> = s.rotated_refresh.keys().collect();
+    let left: Vec<String> = s.sessions.rotated_refresh.keys().collect();
     assert_eq!(left, ["b"]);
     let by_session = |session: &str| -> Vec<String> {
-        s.rotated_refresh
+        s.sessions
+            .rotated_refresh
             .find("session", &[KeyPart::Str(session.into())], None, None)
             .into_iter()
             .map(|(h, _)| h)
@@ -1549,6 +1580,7 @@ fn a_prune_forgets_the_expired_exchanged_tokens_by_their_expiry() {
     assert_eq!(by_session("s1"), ["b"]);
     assert!(by_session("s2").is_empty());
     let expiries: Vec<u64> = s
+        .sessions
         .rotated_refresh
         .find("expiry", &[], None, None)
         .into_iter()
@@ -1567,8 +1599,15 @@ fn tokens_exchanged_before_the_mark_are_trimmed_by_the_next_exchange_past_it() {
     for i in 0..12_u64 {
         s.note_rotated(format!("h{i:02}"), full_record("s1", 1_000 + i));
     }
-    assert_eq!(s.rotated_refresh.len(), 12, "unbounded below the mark");
-    assert_eq!(s.rotated("h00").unwrap().passkey.as_deref(), Some("pk"));
+    assert_eq!(
+        s.sessions.rotated_refresh.len(),
+        12,
+        "unbounded below the mark"
+    );
+    assert_eq!(
+        s.sessions.rotated("h00").unwrap().passkey.as_deref(),
+        Some("pk")
+    );
 
     *s.cluster_version = Some(
         super::cluster_version::Feature::IndexedSessions
@@ -1578,9 +1617,12 @@ fn tokens_exchanged_before_the_mark_are_trimmed_by_the_next_exchange_past_it() {
     let mut other = s.clone();
     s.note_rotated("h12".into(), full_record("s1", 1_012));
     other.note_rotated("h12".into(), full_record("s1", 1_012));
-    assert_eq!(s.rotated_refresh.len(), MAX_ROTATED_PER_SESSION);
-    assert!(s.rotated_refresh.contains_key("h12") && !s.rotated_refresh.contains_key("h04"));
-    assert_eq!(s.rotated("h12").unwrap().passkey, None);
+    assert_eq!(s.sessions.rotated_refresh.len(), MAX_ROTATED_PER_SESSION);
+    assert!(
+        s.sessions.rotated_refresh.contains_key("h12")
+            && !s.sessions.rotated_refresh.contains_key("h04")
+    );
+    assert_eq!(s.sessions.rotated("h12").unwrap().passkey, None);
     assert_eq!(
         s.to_rows().unwrap(),
         other.to_rows().unwrap(),
@@ -1613,9 +1655,9 @@ fn reuse_of_a_kept_token_revokes_and_an_older_one_is_unknown() {
         m.run_authorized(reuse("h00")).is_err(),
         "the oldest, dropped: unknown"
     );
-    assert!(!m.state.revoked_sessions.contains("s1"));
+    assert!(!m.state.sessions.revoked_sessions.contains("s1"));
     m.run_authorized(reuse("h05")).unwrap();
-    assert!(m.state.revoked_sessions.contains("s1"));
+    assert!(m.state.sessions.revoked_sessions.contains("s1"));
 }
 
 /// The `refresh` table's session index holds exactly the live tokens of each session, through
@@ -1624,14 +1666,15 @@ fn reuse_of_a_kept_token_revokes_and_an_older_one_is_unknown() {
 fn the_session_index_follows_the_live_tokens_and_a_revocation_reads_only_its_own() {
     let mut s = bounded();
     for (hash, session) in [("a", "s1"), ("b", "s1"), ("c", "s2"), ("d", "s3")] {
-        s.insert_refresh(hash.into(), full_record(session, 9_999));
+        s.sessions.insert(hash.into(), full_record(session, 9_999));
     }
-    let gone = s.remove_refresh("b").unwrap();
+    let gone = s.sessions.remove("b").unwrap();
     assert_eq!(gone.session, "s1");
-    s.revoke_session("s2", 10);
-    let live: Vec<String> = s.refresh.keys().collect();
+    s.sessions.revoke("s2", 10);
+    let live: Vec<String> = s.sessions.refresh.keys().collect();
     assert_eq!(live, ["a", "d"]);
     let index: Vec<(String, String)> = s
+        .sessions
         .refresh
         .find("session", &[], None, None)
         .into_iter()
@@ -1644,6 +1687,6 @@ fn the_session_index_follows_the_live_tokens_and_a_revocation_reads_only_its_own
             ("s3".to_owned(), "d".to_owned())
         ]
     );
-    assert!(s.revoked_sessions.contains("s2"));
-    assert_eq!(s.session_tokens("s1").len(), 1);
+    assert!(s.sessions.revoked_sessions.contains("s2"));
+    assert_eq!(s.sessions.tokens_of("s1").len(), 1);
 }

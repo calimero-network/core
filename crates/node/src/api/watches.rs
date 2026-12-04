@@ -286,7 +286,7 @@ fn admitted_here(node: &Node, stream: &WatchStream, principal: &Principal) -> bo
         .sys(|s| s.apps.get(&stream.app).map(|a| a.org.clone()))
         .and_then(|o| node.org_of(&o));
     let revoked = principal.session.as_ref().is_some_and(|c| {
-        let revoked = |s: &SystemState| s.revoked_sessions.contains(&c.session);
+        let revoked = |s: &SystemState| s.sessions.is_revoked(&c.session);
         node.session_sys(&c.session, revoked)
     });
     !revoked && node.sys(|s| principal.admitted_on(s, &stream.app, now_secs(), org.as_ref()))

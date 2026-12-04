@@ -1,4 +1,4 @@
-//! System commands for accounts, passkeys, sessions and API keys.
+//! System commands for accounts, passkeys and API keys; sessions are `sessions.rs`'s.
 //!
 //! [`authorize`] judges the proof each carries and [`apply`] applies it;
 //! `system.rs` sends a command here by its [`super::Area`]. Each arm of either
@@ -12,34 +12,9 @@
 )]
 use super::*;
 
-/// What `RevokeAllSessions` answers: how many sessions ended.
-#[derive(Debug, Serialize, Deserialize)]
-pub struct SessionsRevoked {
-    pub revoked: usize,
-}
-
 // This area's refusals. Each is `400 REJECTED`, the kind the bare message it
 // names was answered with; the message is what a client reads.
 
-/// An exchange of a refresh token the cluster does not hold.
-const UNKNOWN_REFRESH_TOKEN: Rejection =
-    Rejection::new(RejectionKind::Rejected, "unknown refresh token");
-/// A reused token bound to a holder key, without a proof by that key, or with one that does not
-/// verify at the entry's time.
-const NO_HOLDER_PROOF: Rejection = Rejection::new(
-    RejectionKind::Rejected,
-    "this refresh token is bound to a device key: a reuse ends its session only with that key's proof",
-);
-/// An exchange of a refresh token recorded without a key.
-const REFRESH_WITHOUT_KEY: Rejection = Rejection::new(
-    RejectionKind::Rejected,
-    "this refresh token has no key; sign in again",
-);
-/// An exchange whose new token continues another session than the old one's.
-const OTHER_SESSION: Rejection = Rejection::new(
-    RejectionKind::Rejected,
-    "the exchange is for another session",
-);
 /// A counter for a passkey the cluster does not hold.
 const UNKNOWN_CREDENTIAL: Rejection = Rejection::new(RejectionKind::Rejected, "unknown credential");
 /// A counter that carries no assertion.
@@ -72,10 +47,6 @@ const NO_SUCH_PASSKEY: Rejection = Rejection::new(RejectionKind::Rejected, "no s
 const STALE_COUNTER: Rejection = Rejection::new(RejectionKind::Rejected, "stale signature counter");
 /// A revocation of an API key the account does not hold.
 const NO_SUCH_KEY: Rejection = Rejection::new(RejectionKind::Rejected, "no such key");
-/// An exchange of a token past its expiry, or of another account's.
-const REFRESH_EXPIRED: Rejection = Rejection::new(RejectionKind::Rejected, "refresh token expired");
-/// An exchange in a revoked session.
-const SESSION_REVOKED: Rejection = Rejection::new(RejectionKind::Rejected, "session revoked");
 /// A passkey label past [`MAX_LABEL_CHARS`].
 const LABEL_TOO_LONG: Rejection = Rejection::new(
     RejectionKind::Rejected,
@@ -150,30 +121,11 @@ pub(super) fn authorize(proofs: &Proofs<'_>, cmd: &SystemCmd) -> Result<Option<S
             consent,
             ..
         } => authorize_sign_up(proofs, account, invite.as_ref(), refresh.as_ref(), consent),
-        SystemCmd::CreateRefresh {
-            hash,
-            record,
-            consent,
-            then,
-        } => authorize_sign_in(proofs, hash, record, consent, then),
-        SystemCmd::UseRefresh {
-            old_hash,
-            new_hash,
-            record,
-            now,
-            signature,
-        } => authorize_exchange(proofs, old_hash, new_hash, record, *now, signature),
         SystemCmd::SetSignCount {
             credential_id,
             count,
             assertion,
         } => authorize_counter(proofs, credential_id, *count, assertion),
-        SystemCmd::RefreshReused {
-            hash,
-            now,
-            holder_proof,
-            ..
-        } => authorize_reuse(proofs, hash, *now, holder_proof.as_ref()),
         _ => Ok(None),
     }
 }
@@ -249,90 +201,6 @@ fn check_sign_up_invite(
     Ok(())
 }
 
-/// A sign-in: the assertion it took, by the passkey the session names, over
-/// a challenge that states this refresh token.
-fn authorize_sign_in(
-    proofs: &Proofs<'_>,
-    hash: &str,
-    record: &RefreshRecord,
-    consent: &Value,
-    then: &[crate::types::SignInFollowUp],
-) -> Result<Option<String>, Rejection> {
-    let passkey: Vec<Credential> = proofs
-        .s
-        .accounts
-        .get(&record.account)
-        .ok_or(UNKNOWN_ACCOUNT)?
-        .passkeys
-        .iter()
-        .filter(|credential| record.passkey.as_deref() == Some(credential.id.as_str()))
-        .cloned()
-        .collect();
-    let (statement, used) = proofs.fresh(crate::proof::verify_sign_in(consent, &passkey)?)?;
-    let stated = sign_in_args(hash, record, then);
-    proofs.states(&statement, "session", "__sign_in", &|args| *args == stated)?;
-    Ok(Some(used))
-}
-
-/// An exchange: the old token's key, over the new token and the session it
-/// continues, which stays the old one's.
-fn authorize_exchange(
-    proofs: &Proofs<'_>,
-    old_hash: &str,
-    new_hash: &str,
-    record: &RefreshRecord,
-    now: u64,
-    signature: &str,
-) -> Result<Option<String>, Rejection> {
-    let old = proofs
-        .s
-        .refresh
-        .get(old_hash)
-        .ok_or(UNKNOWN_REFRESH_TOKEN)?;
-    if old.key.is_empty() {
-        return Err(REFRESH_WITHOUT_KEY);
-    }
-    if old.account != record.account
-        || old.session != record.session
-        || old.passkey != record.passkey
-        || old.app != record.app
-        || old.origin != record.origin
-        // A session bound to a holder key stays bound to it: no node drops the binding
-        // (or binds an unbound one) in an exchange.
-        || old.holder != record.holder
-        || old.registration != record.registration
-    {
-        return Err(OTHER_SESSION);
-    }
-    let message = crate::proof::refresh_use_message(
-        old_hash,
-        new_hash,
-        &record.key,
-        &record.session,
-        record.expires_at,
-        now,
-    );
-    crate::proof::verify_refresh_use(&old.key, &message, signature)?;
-    Ok(None)
-}
-
-/// A reuse of a token bound to a holder key: that key's proof for the token, at the entry's
-/// time. Unbound tokens, and tokens the state does not hold (refused at apply), need none.
-fn authorize_reuse(
-    proofs: &Proofs<'_>,
-    hash: &str,
-    now: u64,
-    holder_proof: Option<&crate::types::HolderProof>,
-) -> Result<Option<String>, Rejection> {
-    let Some(holder) = proofs.s.rotated(hash).and_then(|r| r.holder) else {
-        return Ok(None);
-    };
-    let proof = holder_proof.ok_or(NO_HOLDER_PROOF)?;
-    crate::proof::verify_refresh_holder(&holder, hash, proof.at, &proof.signature, now)
-        .map_err(|_| NO_HOLDER_PROOF)?;
-    Ok(None)
-}
-
 /// A counter: an assertion of that passkey carrying it. Only the
 /// authenticator signs a counter, so none is set past what it reached.
 fn authorize_counter(
@@ -380,57 +248,9 @@ pub(super) fn apply(m: &mut super::Apply<'_>, cmd: SystemCmd) -> Result<Value, R
             now,
             ..
         } => remove_passkey(state, &account, &credential_id, now),
-        SystemCmd::RevokeAllSessions { actor, now } => {
-            let revoked = state.revoke_account_sessions(&actor, now);
-            Ok(json!(SessionsRevoked { revoked }))
-        }
         SystemCmd::NoteSignIn { record } => {
             note_sign_in(state, &record);
             Ok(Value::Null)
-        }
-        SystemCmd::PutSession {
-            hash,
-            record,
-            exchanged,
-        } => {
-            // A session this group revoked stays out.
-            if !state.refresh_known(&hash) && !state.revoked_sessions.contains(&record.session) {
-                if exchanged {
-                    state.note_rotated(hash, record);
-                } else {
-                    state.insert_refresh(hash, record);
-                }
-            }
-            Ok(Value::Null)
-        }
-        SystemCmd::RevokeShardSessions {
-            actor,
-            now,
-            passkey: Some(passkey),
-            ..
-        } => {
-            // Only the sessions the removed passkey opened, as `RemovePasskey`
-            // revokes those root holds.
-            let sessions: BTreeSet<String> = state
-                .refresh
-                .values()
-                .filter(|t| t.account == actor && t.passkey.as_deref() == Some(passkey.as_str()))
-                .map(|t| t.session.clone())
-                .collect();
-            let revoked = sessions.len();
-            for session in sessions {
-                state.revoke_session(&session, now);
-            }
-            Ok(json!(SessionsRevoked { revoked }))
-        }
-        SystemCmd::RevokeShardSessions { actor, now, .. } => {
-            let revoked = state.revoke_account_sessions(&actor, now);
-            Ok(json!(SessionsRevoked { revoked }))
-        }
-        SystemCmd::RefreshReused { hash, now, .. } => {
-            let reused = state.rotated(&hash).ok_or(UNKNOWN_REFRESH_TOKEN)?;
-            state.revoke_session(&reused.session, now);
-            Ok(json!({ "revoked": reused.session }))
         }
         SystemCmd::SetSignCount {
             credential_id,
@@ -460,30 +280,6 @@ pub(super) fn apply(m: &mut super::Apply<'_>, cmd: SystemCmd) -> Result<Value, R
             if state.api_keys.len() == before {
                 return Err(NO_SUCH_KEY);
             }
-            Ok(Value::Null)
-        }
-        SystemCmd::CreateRefresh { hash, record, .. } => create_refresh(state, hash, record),
-        SystemCmd::UseRefresh {
-            old_hash,
-            new_hash,
-            record,
-            now,
-            ..
-        } => use_refresh(state, old_hash, new_hash, record, now),
-        SystemCmd::RevokeSession {
-            session,
-            actor,
-            now,
-        } => {
-            // Only the session's own account revokes it.
-            let theirs = !state
-                .session_tokens(&session)
-                .iter()
-                .any(|token| token.account != actor);
-            if theirs {
-                state.revoke_session(&session, now);
-            }
-            state.prune_sessions(now);
             Ok(Value::Null)
         }
         SystemCmd::SetPasskeyLabel {
@@ -571,7 +367,7 @@ fn check_new_sign_up(
             return Err(CREDENTIAL_REGISTERED);
         }
     }
-    if refresh.is_some_and(|grant| state.refresh_known(&grant.hash)) {
+    if refresh.is_some_and(|grant| state.sessions.known(&grant.hash)) {
         return Err(REFRESH_ISSUED);
     }
     if personal_org.is_some_and(|seed| state.orgs.contains_key(&seed.org_id)) {
@@ -730,13 +526,14 @@ fn remove_passkey(
     drop(record);
     let _prev = state.credentials.remove(credential_id);
     let sessions: BTreeSet<String> = state
+        .sessions
         .refresh
         .values()
         .filter(|token| token.account == account && token.passkey.as_deref() == Some(credential_id))
         .map(|token| token.session)
         .collect();
     for session in sessions {
-        state.revoke_session(&session, now);
+        state.sessions.revoke(&session, now);
     }
     Ok(Value::Null)
 }
@@ -790,21 +587,6 @@ fn create_api_key(
     Ok(json!({ "keyId": id }))
 }
 
-/// Record a sign-in's refresh token. Its passkey's last sign-in is when the
-/// session opened (unknown in an earlier release's entry).
-fn create_refresh(
-    state: &mut SystemState,
-    hash: String,
-    record: RefreshRecord,
-) -> Result<Value, Rejection> {
-    if state.refresh_known(&hash) {
-        return Err(REFRESH_ISSUED);
-    }
-    note_sign_in(state, &record);
-    state.insert_refresh(hash, record);
-    Ok(Value::Null)
-}
-
 /// A sign-in's mark on its account: the passkey's last sign-in and the
 /// activity entry. Where sessions shard, `CreateRefresh` applies on the
 /// session's group and root takes this half from a node-written `NoteSignIn`.
@@ -831,36 +613,6 @@ pub(super) fn note_sign_in(state: &mut SystemState, record: &RefreshRecord) {
     if let Some(entry) = sign_in_of(record).filter(|_| signed_in) {
         state.record_activity(&record.account, entry);
     }
-}
-
-/// Exchange a refresh token for a new one in the same session: an unexpired
-/// token of the same account, in a session not revoked.
-fn use_refresh(
-    state: &mut SystemState,
-    old_hash: String,
-    new_hash: String,
-    mut record: RefreshRecord,
-    now: u64,
-) -> Result<Value, Rejection> {
-    if state.refresh_known(&new_hash) {
-        return Err(REFRESH_ISSUED);
-    }
-    let old = state
-        .remove_refresh(&old_hash)
-        .ok_or(UNKNOWN_REFRESH_TOKEN)?;
-    if old.expires_at <= now || old.account != record.account {
-        return Err(REFRESH_EXPIRED);
-    }
-    if state.revoked_sessions.contains(&old.session) {
-        return Err(SESSION_REVOKED);
-    }
-    // The session opened when its first token did, whatever the exchange
-    // states (an earlier release's states none).
-    record.opened_at = old.opened_at;
-    state.note_rotated(old_hash, old);
-    state.insert_refresh(new_hash, record);
-    state.prune_sessions(now);
-    Ok(Value::Null)
 }
 
 /// Set (or, empty, clear) a passkey's label, within [`MAX_LABEL_CHARS`].
@@ -907,69 +659,6 @@ impl SystemState {
         i.uses_left = i.uses_left.saturating_sub(1);
         if i.uses_left == 0 {
             let _gone = self.sign_up_invites.remove(invite_key);
-        }
-    }
-
-    /// Revoke `session`: its refresh tokens go and its tokens stop verifying.
-    pub(super) fn revoke_session(&mut self, session: &str, now: u64) {
-        for (hash, _) in self
-            .refresh
-            .find("session", &[KeyPart::Str(session.into())], None, None)
-        {
-            let _gone = self.refresh.remove(&hash);
-        }
-        let _new = self.revoked_sessions.insert(session.to_owned());
-        let _prev = self.revoked_at.insert(session.to_owned(), now);
-    }
-
-    /// Put live refresh token `hash` (the table indexes it by account and session).
-    pub fn insert_refresh(&mut self, hash: String, record: RefreshRecord) {
-        let _new = self.refresh.insert(hash, record);
-    }
-
-    /// Take live refresh token `hash` out.
-    pub fn remove_refresh(&mut self, hash: &str) -> Option<RefreshRecord> {
-        self.refresh.remove(hash)
-    }
-
-    /// The live tokens of `session` (their records), by the session index.
-    pub fn session_tokens(&self, session: &str) -> Vec<RefreshRecord> {
-        self.refresh
-            .find("session", &[KeyPart::Str(session.into())], None, None)
-            .into_iter()
-            .map(|(_, r)| r)
-            .collect()
-    }
-
-    /// Note refresh token `hash` exchanged: before `IndexedSessions`, its whole record; from
-    /// it on, only what a second use is judged by (`accounts::authorize_reuse` reads the holder
-    /// key, `RefreshReused` the session), and the session's oldest exchanged tokens dropped past
-    /// [`MAX_ROTATED_PER_SESSION`], read through the session index.
-    pub fn note_rotated(&mut self, hash: String, record: RefreshRecord) {
-        let bounded = self.cluster_brings(cluster_version::Feature::IndexedSessions);
-        let record = if bounded {
-            rotated_only(record)
-        } else {
-            record
-        };
-        *self.rotated_seq += 1;
-        let session = record.session.clone();
-        let _new = self.rotated_refresh.insert(
-            hash,
-            Rotated {
-                seq: *self.rotated_seq,
-                record,
-            },
-        );
-        if !bounded {
-            return;
-        }
-        let held = self
-            .rotated_refresh
-            .find("session", &[KeyPart::Str(session)], None, None);
-        let over = held.len().saturating_sub(MAX_ROTATED_PER_SESSION);
-        for (old, _) in held.into_iter().take(over) {
-            let _gone = self.rotated_refresh.remove(&old);
         }
     }
 }

@@ -654,7 +654,10 @@ async fn sign_ins(
                 .iter()
                 .map(|t| {
                     r.node.refresh_sys(t, |s| {
-                        s.refresh.get(&refresh_hash(t)).map(|r| r.account.clone())
+                        s.sessions
+                            .refresh
+                            .get(&refresh_hash(t))
+                            .map(|r| r.account.clone())
                     })
                 })
                 .collect();
@@ -702,7 +705,8 @@ async fn forged_sessions_counters_key_revocations_and_accounts_are_refused() {
         .unwrap();
     let alices_refresh = alice_client.session().await.unwrap().refresh_token;
     let session = running(&c, 0).node.refresh_sys(&alices_refresh, |s| {
-        s.refresh
+        s.sessions
+            .refresh
             .get(&refresh_hash(&alices_refresh))
             .unwrap()
             .session
