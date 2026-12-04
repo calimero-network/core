@@ -793,8 +793,8 @@ The jobs:
   through a job node's loss, a cancel, the caps and the collection of files no
   state references; it also checks that the job nodes were given only the compute
   component, and runs compute-redact end to end: an admin's policy, a member's
-  38 MB CSV of invented people, a job node killed mid-run, then the shared parts
-  downloaded through a grant and compared with `meroctl local compute run`'s output (logs are
+  15 MB CSV of invented people sent as one call body, a job node killed mid-run, then the
+  parts exported with `meroctl app export --ref` and compared with `meroctl local compute run`'s output (logs are
   the artifact `compute-e2e-logs` on failure);
 - jobs `clients against merod (mero-js)` and `(calimero-client-py)`
   (`clients`): mero-js's `test:cluster` and calimero-client-py's cluster tests
