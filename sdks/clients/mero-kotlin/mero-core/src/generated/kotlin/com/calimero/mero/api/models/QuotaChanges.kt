@@ -54,6 +54,8 @@ import kotlinx.serialization.Contextual
  * @param maxAnonymousViewStreamsPerApp 
  * @param maxAnonymousViewStreamsPerNode 
  * @param maxEgressStartsPerMinute 
+ * @param maxExportStreamsPerNode 
+ * @param maxRefExportStreamsPerNode 
  * @param maxConcurrentRuns 
  * @param computeFuel an unsigned 64-bit integer as a decimal string, exact past 2^53
  * @param maxFileBytes 
@@ -129,6 +131,12 @@ data class QuotaChanges (
 
     @SerialName(value = "maxEgressStartsPerMinute")
     val maxEgressStartsPerMinute: kotlin.Long? = null,
+
+    @SerialName(value = "maxExportStreamsPerNode")
+    val maxExportStreamsPerNode: kotlin.Long? = null,
+
+    @SerialName(value = "maxRefExportStreamsPerNode")
+    val maxRefExportStreamsPerNode: kotlin.Long? = null,
 
     @SerialName(value = "maxConcurrentRuns")
     val maxConcurrentRuns: kotlin.Long? = null,

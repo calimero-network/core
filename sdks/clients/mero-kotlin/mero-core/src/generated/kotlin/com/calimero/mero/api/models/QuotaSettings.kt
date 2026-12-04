@@ -51,6 +51,8 @@ import kotlinx.serialization.Contextual
  * @param maxAnonymousViewStreamsPerApp 
  * @param maxAnonymousViewStreamsPerNode 
  * @param maxEgressStartsPerMinute 
+ * @param maxExportStreamsPerNode 
+ * @param maxRefExportStreamsPerNode 
  * @param orgs 
  */
 @Serializable
@@ -114,6 +116,12 @@ data class QuotaSettings (
 
     @SerialName(value = "maxEgressStartsPerMinute")
     val maxEgressStartsPerMinute: kotlin.Long,
+
+    @SerialName(value = "maxExportStreamsPerNode")
+    val maxExportStreamsPerNode: kotlin.Long,
+
+    @SerialName(value = "maxRefExportStreamsPerNode")
+    val maxRefExportStreamsPerNode: kotlin.Long,
 
     @Contextual @SerialName(value = "orgs")
     val orgs: kotlin.collections.Map<kotlin.String, OrgQuotas>

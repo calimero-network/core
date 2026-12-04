@@ -208,6 +208,7 @@ refusal is `429 QUOTA_EXCEEDED`.
 | Request bodies one account has in flight on an app's leader (`maxBodiesPerAccount`; 1 to 64) | 2 |
 | View streams a node serves at once (`maxViewStreamsPerNode`; 1 to 4096) | 16 |
 | One account's, one app's, and callers without an account's per app and on the whole node, of them (`maxViewStreamsPerAccount`, `maxViewStreamsPerApp`, `maxAnonymousViewStreamsPerApp`, `maxAnonymousViewStreamsPerNode`; each at least 1) | 4, 8, 2 and 8 |
+| Exports a node streams at once, whole-app ones included (`maxExportStreamsPerNode`; 1 to 1024), and of them the single-file ones (`maxRefExportStreamsPerNode`; 1 to the first) | 32 and 24 |
 | Starts of bytes egress one caller makes on one app per minute (`maxEgressStartsPerMinute`; 1 to 6000) | 120 |
 | Fuel per developer per UTC day (`maxFuelPerDeveloperPerDay`; the developer usage is billed to: a deployment's owner for its instances, else the app's org or owner) | 0 (no limit); checked before a client's call or an xcall to any of its apps runs, not at apply: `init`, timer ticks and event handlers still run and count |
 
@@ -221,11 +222,11 @@ can still shrink. Apply enforces these from cluster version 1.0.0-rc.39, and a c
 their defaults is written only from that version (`409 FEATURE_NOT_ACTIVE`); a node refuses
 a write past them before it is logged on any version.
 
-The byte caps (bodies, view streams and starts of bytes egress) are read from the system state when a
+The byte caps (bodies, view and export streams and starts of bytes egress) are read from the system state when a
 node admits the next body, stream or start, so a change applies on every node without a restart
 once it has applied there.
 A lowered cap never cuts a body or stream already admitted.
-A share of streams is at most the node's, and the shares of callers without an account are at
+A share of streams is at most the node's, the single-file export cap is at most the whole-export one, and the shares of callers without an account are at
 most the whole node's of them; a change that breaks that, or a cap outside its range, is refused
 `400 BAD_REQUEST` naming the field.
 A change from the defaults is written only once every node runs a release that knows it

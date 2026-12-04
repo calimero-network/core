@@ -292,6 +292,50 @@ pub fn export_probe_deadline(data_dir: &std::path::Path, deadline: Duration) {
     EXPORT_PROBE.set(data_dir, deadline);
 }
 
+/// The leader lookups an export lets pass before it answers a file with a run scope.
+pub(crate) static EXPORT_SCOPE: PerNode<usize> = PerNode::new();
+
+/// Make the node whose data directory is `data_dir` answer the files an export looks up as
+/// run-scoped from the `lookups`th lookup on. Set it in `Cluster::start_with`'s `configure`.
+pub fn export_scope_after(data_dir: &std::path::Path, lookups: usize) {
+    EXPORT_SCOPE.set(data_dir, lookups);
+}
+
+/// The leader's `record` of a file an export asks about, with a run scope set from the lookup
+/// [`export_scope_after`] names on.
+pub(crate) fn scope_export_record(
+    data_dir: &std::path::Path,
+    record: Option<Option<(u64, crate::component::blobs::FileSeal)>>,
+) -> Option<Option<(u64, crate::component::blobs::FileSeal)>> {
+    let scoped = EXPORT_SCOPE.update(data_dir, |left| {
+        let scoped = *left == 0;
+        *left = left.saturating_sub(1);
+        scoped
+    });
+    match record {
+        Some(Some((size, mut seal))) if scoped == Some(true) => {
+            seal.scope = Some("run".to_owned());
+            Some(Some((size, seal)))
+        }
+        other => other,
+    }
+}
+
+/// The `(files, state bytes, time)` a whole-app export of nodes that allow less is built within.
+pub(crate) static EXPORT_BUILD: PerNode<(usize, u64, Duration)> = PerNode::new();
+
+/// Make the node whose data directory is `data_dir` refuse a whole-app export of more than
+/// `files` files or `state_bytes` bytes of state, or that takes `time` to build. Set it in
+/// `Cluster::start_with`'s `configure`.
+pub fn export_build_limits(
+    data_dir: &std::path::Path,
+    files: usize,
+    state_bytes: u64,
+    time: Duration,
+) {
+    EXPORT_BUILD.set(data_dir, (files, state_bytes, time));
+}
+
 /// The `(blobs, backlog)` limits of nodes that take refs from an xcall sooner, by data directory.
 static RECEIVED_LIMITS: Mutex<Vec<(std::path::PathBuf, (usize, usize))>> = Mutex::new(Vec::new());
 

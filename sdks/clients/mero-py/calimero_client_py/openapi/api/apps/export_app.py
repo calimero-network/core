@@ -74,6 +74,11 @@ def _parse_response(
 
         return response_412
 
+    if response.status_code == 413:
+        response_413 = Error.from_dict(response.json())
+
+        return response_413
+
     if response.status_code == 421:
         response_421 = Error.from_dict(response.json())
 
@@ -117,7 +122,11 @@ def sync_detailed(
      The app's owner or an admin of its organization, with a passkey over this export (`412` first; the
     retry's body adds `confirm`), and never an API key (`403`, whatever its scope). Anyone else is
     refused as `GET /apps/{app}/egress/bytes/log` refuses them. 30 a minute per account, one at a time
-    per app (`503 BUSY`). No app code runs, and the egress switch does not apply. Answers `Content-Type:
+    per app (`503 BUSY`), and at most `maxExportStreamsPerNode` exports at once on a node, 32 unless an
+    operator sets it (`429 RATE_LIMITED`, with `Retry-After`). An app of more than 200,000 files, 8 GiB
+    of state or whose state takes over ten minutes to read is `413 TOO_LARGE`. The step-up is checked
+    last, so a refusal above (`429`, or `503` from a node that does not host the app) leaves the passkey
+    approval unused. No app code runs, and the egress switch does not apply. Answers `Content-Type:
     application/vnd.calimero.stream` as a streamed view does (its record, the bytes, the SHA-256
     trailer), and the record also carries `manifest`: `{ app, index, atMs, state, refs, missing,
     complete }`, the log index the export is taken at, the app's state as a file of rows (`state`: id,
@@ -128,7 +137,7 @@ def sync_detailed(
     error, so a cut stream never looks whole. Never in the export: secrets, run scopes, run-scoped
     files, a run's logs and files a pipeline run holds. A node that does not host the app answers `503`;
     so does one that cannot show the caller still manages the app, and a stream already going stops when
-    they no longer do.
+    they no longer do, or when the file it is sending becomes run-scoped.
 
     **Who:** an account holder (a passkey session not bound to an app's frontend). **Step-up:** answers
     `412 CONFIRM_REQUIRED` first; send the same request again with `confirm`, a passkey assertion over
@@ -169,7 +178,11 @@ def sync(
      The app's owner or an admin of its organization, with a passkey over this export (`412` first; the
     retry's body adds `confirm`), and never an API key (`403`, whatever its scope). Anyone else is
     refused as `GET /apps/{app}/egress/bytes/log` refuses them. 30 a minute per account, one at a time
-    per app (`503 BUSY`). No app code runs, and the egress switch does not apply. Answers `Content-Type:
+    per app (`503 BUSY`), and at most `maxExportStreamsPerNode` exports at once on a node, 32 unless an
+    operator sets it (`429 RATE_LIMITED`, with `Retry-After`). An app of more than 200,000 files, 8 GiB
+    of state or whose state takes over ten minutes to read is `413 TOO_LARGE`. The step-up is checked
+    last, so a refusal above (`429`, or `503` from a node that does not host the app) leaves the passkey
+    approval unused. No app code runs, and the egress switch does not apply. Answers `Content-Type:
     application/vnd.calimero.stream` as a streamed view does (its record, the bytes, the SHA-256
     trailer), and the record also carries `manifest`: `{ app, index, atMs, state, refs, missing,
     complete }`, the log index the export is taken at, the app's state as a file of rows (`state`: id,
@@ -180,7 +193,7 @@ def sync(
     error, so a cut stream never looks whole. Never in the export: secrets, run scopes, run-scoped
     files, a run's logs and files a pipeline run holds. A node that does not host the app answers `503`;
     so does one that cannot show the caller still manages the app, and a stream already going stops when
-    they no longer do.
+    they no longer do, or when the file it is sending becomes run-scoped.
 
     **Who:** an account holder (a passkey session not bound to an app's frontend). **Step-up:** answers
     `412 CONFIRM_REQUIRED` first; send the same request again with `confirm`, a passkey assertion over
@@ -216,7 +229,11 @@ async def asyncio_detailed(
      The app's owner or an admin of its organization, with a passkey over this export (`412` first; the
     retry's body adds `confirm`), and never an API key (`403`, whatever its scope). Anyone else is
     refused as `GET /apps/{app}/egress/bytes/log` refuses them. 30 a minute per account, one at a time
-    per app (`503 BUSY`). No app code runs, and the egress switch does not apply. Answers `Content-Type:
+    per app (`503 BUSY`), and at most `maxExportStreamsPerNode` exports at once on a node, 32 unless an
+    operator sets it (`429 RATE_LIMITED`, with `Retry-After`). An app of more than 200,000 files, 8 GiB
+    of state or whose state takes over ten minutes to read is `413 TOO_LARGE`. The step-up is checked
+    last, so a refusal above (`429`, or `503` from a node that does not host the app) leaves the passkey
+    approval unused. No app code runs, and the egress switch does not apply. Answers `Content-Type:
     application/vnd.calimero.stream` as a streamed view does (its record, the bytes, the SHA-256
     trailer), and the record also carries `manifest`: `{ app, index, atMs, state, refs, missing,
     complete }`, the log index the export is taken at, the app's state as a file of rows (`state`: id,
@@ -227,7 +244,7 @@ async def asyncio_detailed(
     error, so a cut stream never looks whole. Never in the export: secrets, run scopes, run-scoped
     files, a run's logs and files a pipeline run holds. A node that does not host the app answers `503`;
     so does one that cannot show the caller still manages the app, and a stream already going stops when
-    they no longer do.
+    they no longer do, or when the file it is sending becomes run-scoped.
 
     **Who:** an account holder (a passkey session not bound to an app's frontend). **Step-up:** answers
     `412 CONFIRM_REQUIRED` first; send the same request again with `confirm`, a passkey assertion over
@@ -266,7 +283,11 @@ async def asyncio(
      The app's owner or an admin of its organization, with a passkey over this export (`412` first; the
     retry's body adds `confirm`), and never an API key (`403`, whatever its scope). Anyone else is
     refused as `GET /apps/{app}/egress/bytes/log` refuses them. 30 a minute per account, one at a time
-    per app (`503 BUSY`). No app code runs, and the egress switch does not apply. Answers `Content-Type:
+    per app (`503 BUSY`), and at most `maxExportStreamsPerNode` exports at once on a node, 32 unless an
+    operator sets it (`429 RATE_LIMITED`, with `Retry-After`). An app of more than 200,000 files, 8 GiB
+    of state or whose state takes over ten minutes to read is `413 TOO_LARGE`. The step-up is checked
+    last, so a refusal above (`429`, or `503` from a node that does not host the app) leaves the passkey
+    approval unused. No app code runs, and the egress switch does not apply. Answers `Content-Type:
     application/vnd.calimero.stream` as a streamed view does (its record, the bytes, the SHA-256
     trailer), and the record also carries `manifest`: `{ app, index, atMs, state, refs, missing,
     complete }`, the log index the export is taken at, the app's state as a file of rows (`state`: id,
@@ -277,7 +298,7 @@ async def asyncio(
     error, so a cut stream never looks whole. Never in the export: secrets, run scopes, run-scoped
     files, a run's logs and files a pipeline run holds. A node that does not host the app answers `503`;
     so does one that cannot show the caller still manages the app, and a stream already going stops when
-    they no longer do.
+    they no longer do, or when the file it is sending becomes run-scoped.
 
     **Who:** an account holder (a passkey session not bound to an app's frontend). **Step-up:** answers
     `412 CONFIRM_REQUIRED` first; send the same request again with `confirm`, a passkey assertion over

@@ -39,6 +39,8 @@ class QuotaSettings:
         max_anonymous_view_streams_per_app (int):
         max_anonymous_view_streams_per_node (int):
         max_egress_starts_per_minute (int):
+        max_export_streams_per_node (int):
+        max_ref_export_streams_per_node (int):
         orgs (QuotaSettingsOrgs):
     """
 
@@ -61,6 +63,8 @@ class QuotaSettings:
     max_anonymous_view_streams_per_app: int
     max_anonymous_view_streams_per_node: int
     max_egress_starts_per_minute: int
+    max_export_streams_per_node: int
+    max_ref_export_streams_per_node: int
     orgs: "QuotaSettingsOrgs"
     additional_properties: dict[str, Any] = _attrs_field(init=False, factory=dict)
 
@@ -105,6 +109,10 @@ class QuotaSettings:
 
         max_egress_starts_per_minute = self.max_egress_starts_per_minute
 
+        max_export_streams_per_node = self.max_export_streams_per_node
+
+        max_ref_export_streams_per_node = self.max_ref_export_streams_per_node
+
         orgs = self.orgs.to_dict()
 
         field_dict: dict[str, Any] = {}
@@ -130,6 +138,8 @@ class QuotaSettings:
                 "maxAnonymousViewStreamsPerApp": max_anonymous_view_streams_per_app,
                 "maxAnonymousViewStreamsPerNode": max_anonymous_view_streams_per_node,
                 "maxEgressStartsPerMinute": max_egress_starts_per_minute,
+                "maxExportStreamsPerNode": max_export_streams_per_node,
+                "maxRefExportStreamsPerNode": max_ref_export_streams_per_node,
                 "orgs": orgs,
             }
         )
@@ -179,6 +189,10 @@ class QuotaSettings:
 
         max_egress_starts_per_minute = d.pop("maxEgressStartsPerMinute")
 
+        max_export_streams_per_node = d.pop("maxExportStreamsPerNode")
+
+        max_ref_export_streams_per_node = d.pop("maxRefExportStreamsPerNode")
+
         orgs = QuotaSettingsOrgs.from_dict(d.pop("orgs"))
 
         quota_settings = cls(
@@ -201,6 +215,8 @@ class QuotaSettings:
             max_anonymous_view_streams_per_app=max_anonymous_view_streams_per_app,
             max_anonymous_view_streams_per_node=max_anonymous_view_streams_per_node,
             max_egress_starts_per_minute=max_egress_starts_per_minute,
+            max_export_streams_per_node=max_export_streams_per_node,
+            max_ref_export_streams_per_node=max_ref_export_streams_per_node,
             orgs=orgs,
         )
 

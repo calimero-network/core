@@ -16,9 +16,10 @@ class Quotas:
     `maxTeamsPerOrg`, `maxMetadataBytesPerOrg` and `maxMetadataBytesPerAccount` bound what an organization, and the
     organizations an account owns, keep in the system state (absent from a node before 1.0.0-rc.39; a change from their
     defaults needs that cluster version, `409 FEATURE_NOT_ACTIVE`). `maxBodiesPerAccount`, the `maxViewStreams*` and
-    `maxAnonymousViewStreams*` shares and `maxEgressStartsPerMinute` cap the byte bodies, view streams and starts of
-    bytes egress a node admits; each is at least 1, a share is at most the node's, and a change applies to the next body
-    or stream (`409 UPGRADE_PENDING` while a node runs an earlier release and a cap is not its default).
+    `maxAnonymousViewStreams*` shares, `maxExportStreamsPerNode`, `maxRefExportStreamsPerNode` (the single-file exports,
+    at most `maxExportStreamsPerNode`) and `maxEgressStartsPerMinute` cap the byte bodies, view streams, export streams
+    and starts of bytes egress a node admits; each is at least 1, a share is at most the node's, and a change applies to
+    the next body or stream (`409 UPGRADE_PENDING` while a node runs an earlier release and a cap is not its default).
 
         Attributes:
             max_apps_per_account (int):
@@ -40,6 +41,8 @@ class Quotas:
             max_anonymous_view_streams_per_app (int):
             max_anonymous_view_streams_per_node (int):
             max_egress_starts_per_minute (int):
+            max_export_streams_per_node (int):
+            max_ref_export_streams_per_node (int):
     """
 
     max_apps_per_account: int
@@ -61,6 +64,8 @@ class Quotas:
     max_anonymous_view_streams_per_app: int
     max_anonymous_view_streams_per_node: int
     max_egress_starts_per_minute: int
+    max_export_streams_per_node: int
+    max_ref_export_streams_per_node: int
     additional_properties: dict[str, Any] = _attrs_field(init=False, factory=dict)
 
     def to_dict(self) -> dict[str, Any]:
@@ -102,6 +107,10 @@ class Quotas:
 
         max_egress_starts_per_minute = self.max_egress_starts_per_minute
 
+        max_export_streams_per_node = self.max_export_streams_per_node
+
+        max_ref_export_streams_per_node = self.max_ref_export_streams_per_node
+
         field_dict: dict[str, Any] = {}
         field_dict.update(self.additional_properties)
         field_dict.update(
@@ -125,6 +134,8 @@ class Quotas:
                 "maxAnonymousViewStreamsPerApp": max_anonymous_view_streams_per_app,
                 "maxAnonymousViewStreamsPerNode": max_anonymous_view_streams_per_node,
                 "maxEgressStartsPerMinute": max_egress_starts_per_minute,
+                "maxExportStreamsPerNode": max_export_streams_per_node,
+                "maxRefExportStreamsPerNode": max_ref_export_streams_per_node,
             }
         )
 
@@ -171,6 +182,10 @@ class Quotas:
 
         max_egress_starts_per_minute = d.pop("maxEgressStartsPerMinute")
 
+        max_export_streams_per_node = d.pop("maxExportStreamsPerNode")
+
+        max_ref_export_streams_per_node = d.pop("maxRefExportStreamsPerNode")
+
         quotas = cls(
             max_apps_per_account=max_apps_per_account,
             max_bundle_bytes_per_account=max_bundle_bytes_per_account,
@@ -191,6 +206,8 @@ class Quotas:
             max_anonymous_view_streams_per_app=max_anonymous_view_streams_per_app,
             max_anonymous_view_streams_per_node=max_anonymous_view_streams_per_node,
             max_egress_starts_per_minute=max_egress_starts_per_minute,
+            max_export_streams_per_node=max_export_streams_per_node,
+            max_ref_export_streams_per_node=max_ref_export_streams_per_node,
         )
 
         quotas.additional_properties = d

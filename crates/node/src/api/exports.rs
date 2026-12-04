@@ -25,6 +25,19 @@ impl ExportLimits {
         self.take_many(key, per_minute, 1.0)
     }
 
+    /// Whether `key`'s bucket of `per_minute` holds a token now, which it does not take.
+    pub(super) fn has(&self, key: &str, per_minute: f64) -> bool {
+        let buckets = self
+            .0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        buckets
+            .get(key)
+            .map_or(per_minute >= 1.0, |(tokens, at, rate)| {
+                (tokens + at.elapsed().as_secs_f64() * rate / 60.0).min(*rate) >= 1.0
+            })
+    }
+
     /// Takes `cost` tokens, at most `per_minute`, from `key`'s bucket, or none.
     pub(super) fn take_many(&self, key: &str, per_minute: f64, cost: f64) -> bool {
         self.take_or_wait(key, per_minute, cost).is_ok()
@@ -73,6 +86,18 @@ fn too_many_exports() -> ApiError {
         TOO_MANY_EXPORTS,
         "too many exports; try again in a minute",
     )
+}
+
+/// `429 TOO_MANY_EXPORTS` unless `account`'s budget holds an export, which it does not spend.
+pub(super) fn require_export_budget(node: &Node, account: &str) -> Result<(), ApiError> {
+    if node
+        .api_limits
+        .exports()
+        .has(account, MAX_EXPORTS_PER_MINUTE)
+    {
+        return Ok(());
+    }
+    Err(too_many_exports())
 }
 
 /// Takes one export from `account`'s budget, else `429 TOO_MANY_EXPORTS`.

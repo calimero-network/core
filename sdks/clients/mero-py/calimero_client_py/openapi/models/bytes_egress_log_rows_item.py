@@ -6,7 +6,9 @@ from attrs import field as _attrs_field
 
 from ..types import UNSET, Unset
 
+from ..types import UNSET, Unset
 from typing import cast
+from typing import Union
 
 T = TypeVar("T", bound="BytesEgressLogRowsItem")
 
@@ -22,6 +24,7 @@ class BytesEgressLogRowsItem:
         bytes_ (int):
         at_ms (int):
         count (int):
+        whole (Union[Unset, bool]):
     """
 
     seq: int
@@ -31,6 +34,7 @@ class BytesEgressLogRowsItem:
     bytes_: int
     at_ms: int
     count: int
+    whole: Union[Unset, bool] = UNSET
     additional_properties: dict[str, Any] = _attrs_field(init=False, factory=dict)
 
     def to_dict(self) -> dict[str, Any]:
@@ -48,6 +52,8 @@ class BytesEgressLogRowsItem:
 
         count = self.count
 
+        whole = self.whole
+
         field_dict: dict[str, Any] = {}
         field_dict.update(self.additional_properties)
         field_dict.update(
@@ -61,6 +67,8 @@ class BytesEgressLogRowsItem:
                 "count": count,
             }
         )
+        if whole is not UNSET:
+            field_dict["whole"] = whole
 
         return field_dict
 
@@ -81,6 +89,8 @@ class BytesEgressLogRowsItem:
 
         count = d.pop("count")
 
+        whole = d.pop("whole", UNSET)
+
         bytes_egress_log_rows_item = cls(
             seq=seq,
             refs=refs,
@@ -89,6 +99,7 @@ class BytesEgressLogRowsItem:
             bytes_=bytes_,
             at_ms=at_ms,
             count=count,
+            whole=whole,
         )
 
         bytes_egress_log_rows_item.additional_properties = d

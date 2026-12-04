@@ -38,6 +38,7 @@ import kotlinx.serialization.Contextual
  * @param bytes 
  * @param atMs 
  * @param count 
+ * @param whole 
  */
 @Serializable
 
@@ -62,7 +63,10 @@ data class BytesEgressLogRowsInner (
     val atMs: kotlin.Long,
 
     @SerialName(value = "count")
-    val count: kotlin.Long
+    val count: kotlin.Long,
+
+    @SerialName(value = "whole")
+    val whole: kotlin.Boolean? = null
 
 ) {
 
