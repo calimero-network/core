@@ -182,3 +182,139 @@ async fn an_apps_frontend_makes_and_revokes_a_public_link_on_the_page() {
     })
     .await;
 }
+
+/// Who may not make or revoke the instance's links gets no page for them on its frontend:
+/// a plain member (the instance reaches it, its grants are not theirs) and a member removed
+/// or gone answer as the route would. A page made for an admin lowered to member before the
+/// approval makes no link: approving judges again on fresh state.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn members_who_may_not_make_links_get_no_page_and_no_link() {
+    let c = Cluster::start_with(3, |cfg| cfg.apps_domain = Some("localhost".into())).await;
+    let (alice, mut alice_key) = signed_up(&c, 0, "alice").await;
+    let _org = alice.orgs().create("alice org", None, None).await.unwrap();
+    let publisher = ed25519_dalek::SigningKey::from_bytes(&[11; 32]);
+    let (v1, _) = release("1.0.0", &kv_wasm(), &publisher, &Declares::default());
+    let _ = alice.packages().upload(v1, None).await.unwrap();
+    let app = alice
+        .apps()
+        .create(typed(
+            json!({ "name": "forms", "package": PACKAGE, "version": "1.0.0" }),
+        ))
+        .await
+        .map(wire)
+        .unwrap()["appId"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let org = alice.apps().get(&app).await.map(wire).unwrap()["org"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let _on = alice
+        .orgs()
+        .settings(&org, None, Some(true), Some(&mut alice_key))
+        .await
+        .unwrap();
+    let link = alice
+        .apps()
+        .public_link_create(&app, Some("Survey"), None, None, Some(&mut alice_key))
+        .await
+        .unwrap()
+        .link;
+
+    let port = url::Url::parse(&c.urls[1]).unwrap().port().unwrap();
+    let app_origin = format!(
+        "http://{}.localhost:{port}",
+        calimero_node::app_host::label(PACKAGE)
+    );
+    let back = format!("{app_origin}/1.0.0/");
+    // Each joins as `role` and signs in on the app's frontend.
+    let mut joined = Vec::new();
+    for (i, (name, role)) in [
+        ("bob", "member"),
+        ("carol", "member"),
+        ("dave", "member"),
+        ("erin", "admin"),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let (who, key) = signed_up(&c, i % 3, name).await;
+        let token = alice
+            .orgs()
+            .invite_create(&org, typed(json!({ "role": role })), Some(&mut alice_key))
+            .await
+            .map(wire)
+            .unwrap()["token"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        let _r = who.orgs().invite_redeem(&token).await.unwrap();
+        let id = account_of(&who).await;
+        let in_app = c.client(1);
+        let mut on_app = SoftAuthenticator::with_key(&key, "localhost", &app_origin);
+        let _s = in_app.sign_in(&mut on_app).await.unwrap();
+        joined.push((who, key, id, in_app, on_app));
+    }
+    let [bob, carol, dave, erin]: [_; 4] = joined.try_into().ok().unwrap();
+    let create = json!({ "app": app, "label": "Mine" });
+    let revoke = json!({ "app": app, "link": link });
+
+    // A plain member reaches the instance but does not manage its grants: refused, and a
+    // link someone else made is not theirs to revoke.
+    let _ = get_until(&bob.3, &format!("apps/{app}"), |a| a["appId"] == json!(app)).await;
+    assert_eq!(
+        refused(&bob.3, &back, "createPublicLink", create.clone()).await,
+        403
+    );
+    assert_eq!(
+        refused(&bob.3, &back, "revokePublicLink", revoke.clone()).await,
+        404
+    );
+
+    // Removed, or gone of their own accord: the instance is not there for them.
+    let _ = alice
+        .orgs()
+        .remove_member(&org, &carol.2, Some(&mut alice_key))
+        .await
+        .unwrap();
+    // The passkey signed last on the frontend: its counter goes on from there.
+    let mut dave_key = SoftAuthenticator::with_key(&dave.4, "localhost", ORIGIN);
+    let _ = dave
+        .0
+        .orgs()
+        .remove_member(&org, &dave.2, Some(&mut dave_key))
+        .await
+        .unwrap();
+    for gone in [&carol.3, &dave.3] {
+        assert_eq!(
+            refused(gone, &back, "createPublicLink", create.clone()).await,
+            404
+        );
+        assert_eq!(
+            refused(gone, &back, "revokePublicLink", revoke.clone()).await,
+            404
+        );
+    }
+
+    // An admin's page, then the admin is lowered to member before approving.
+    let (_, _, erin_id, erin_in_app, _) = erin;
+    let made = ask(&erin_in_app, &back, "createPublicLink", create.clone())
+        .await
+        .unwrap();
+    let page = Page::new(made["url"].as_str().unwrap());
+    let _ = alice
+        .orgs()
+        .set_member(&org, &erin_id, typed(json!("member")), Some(&mut alice_key))
+        .await
+        .unwrap();
+    // Refused before any passkey is asked for.
+    let (code, done) = page.post("approve", json!({})).await;
+    assert_eq!(code, 403, "{done}");
+    let listed = alice.apps().public_link_list(&app).await.map(wire).unwrap();
+    assert_eq!(
+        listed["links"].as_array().map(Vec::len),
+        Some(1),
+        "only alice's link: {listed}"
+    );
+}
