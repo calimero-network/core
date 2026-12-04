@@ -526,6 +526,25 @@ impl BlobTable {
         self.add_sealed(tx, mark, ts_ms, true, sources, |seal| seal.output = true);
     }
 
+    /// Records `record`'s bytes as the group file `gid`, a record only its group uses and never an
+    /// app file's, held from the start; one the group has already is kept as it is.
+    pub fn add_group_file(
+        &mut self,
+        tx: &mut StateTx<'_>,
+        gid: [u8; 32],
+        mut record: BlobRecord,
+        ts_ms: u64,
+    ) {
+        if self.records.contains_key(&gid) {
+            return;
+        }
+        (record.refs, record.idle_since_ms) = (0, ts_ms);
+        let seal = &mut record.file;
+        (seal.held, seal.final_refs, seal.uploader, seal.scope) = (true, 0, None, None);
+        let _new = self.idle.insert((ts_ms, gid));
+        self.put(tx, gid, record);
+    }
+
     /// Holds the unreferenced file `id` from `ts_ms` on, as a new mark of it would: an xcall
     /// queued with it keeps it at least as long as the message may be delivered.
     pub fn retain_idle(&mut self, tx: &mut StateTx<'_>, id: &[u8; 32], ts_ms: u64) {

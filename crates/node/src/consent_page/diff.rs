@@ -620,7 +620,7 @@ mod tests {
                 "sweep": { "kind": "timer", "every": "1h", "allowSystem": true },
             },
             "events": { "Changed": { "id": "string" }, "Wiped": null },
-            "world": "calimero:app@0.9.0",
+            "world": "calimero:app@0.10.0",
         });
         let sheet = capability_sheet(
             &side("1.0.0", &from, Some(&a)),

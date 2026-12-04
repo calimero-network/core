@@ -736,7 +736,7 @@ async fn a_cards_service_is_the_sole_one_or_the_one_named() {
 async fn a_compute_only_package_waits_until_every_node_runs_this_release() {
     let c = Cluster::start_with(3, |cfg| {
         cfg.allow_unsigned_bundles = false;
-        cfg.release = if cfg.node_id == 3 { "0.9.0" } else { "1.0.0" }.into();
+        cfg.release = if cfg.node_id == 3 { "0.10.0" } else { "1.0.0" }.into();
     })
     .await;
     let (owner, _pk) = signed_up(&c, 0, "owner").await;
@@ -1089,7 +1089,7 @@ async fn a_release_importing_a_removed_function_is_refused_at_upload_naming_it()
         .await
         .unwrap_err();
     assert_eq!(code(&e), (400, "BAD_BUNDLE".to_owned()), "{e}");
-    assert!(e.to_string().contains("calimero:app/runs@0.9.0"), "{e}");
+    assert!(e.to_string().contains("calimero:app/runs@0.10.0"), "{e}");
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
@@ -1189,7 +1189,7 @@ async fn pipelines_are_refused_when_malformed_duplicated_or_without_one_compute_
 async fn a_package_with_pipelines_waits_until_every_node_runs_this_release() {
     let c = Cluster::start_with(3, |cfg| {
         cfg.allow_unsigned_bundles = false;
-        cfg.release = if cfg.node_id == 3 { "0.9.0" } else { "1.0.0" }.into();
+        cfg.release = if cfg.node_id == 3 { "0.10.0" } else { "1.0.0" }.into();
     })
     .await;
     let (owner, _pk) = signed_up(&c, 0, "owner").await;
@@ -1969,7 +1969,7 @@ async fn a_newer_module_release_does_not_move_an_installed_pipeline() {
 /// The runtime (`Config::release`) of every node but node 4.
 const NEW_RUNTIME: &str = "1.0.0";
 /// Node 4's runtime: older than [`NEEDS_RUNTIME`].
-const OLD_RUNTIME: &str = "0.9.0";
+const OLD_RUNTIME: &str = "0.10.0";
 /// What release 1.1.0 of `com.test.runtime` declares as its `minRuntimeVersion`.
 const NEEDS_RUNTIME: &str = "0.10.0";
 

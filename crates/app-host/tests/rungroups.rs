@@ -14,12 +14,13 @@ use calimero_app_host::{
     InvocationKind, Limits, OpenGroups, OrgRole, Runs, SpliceSource, Status, TimerCtx, Units,
     Usage, BAD_FILE_BYTES, BAD_LABEL, BAD_MAX_USAGE, BAD_SPLICE, BUDGET_EXHAUSTED,
     FUEL_STATE_ACCESS, GROUP_CREATOR_UNKNOWN, INDEX_TAKEN, INPUT_NOT_IN_GROUP, INPUT_NOT_NAMEABLE,
-    INPUT_TOO_LARGE, MAX_GROUP_ID_BYTES, MAX_GROUP_INPUTS, MAX_GROUP_LABELS, MAX_GROUP_RUNS,
-    MAX_GROUP_RUN_INPUTS, MAX_LABEL_BYTES, MAX_OPEN_GROUPS, MAX_OPEN_GROUPS_PER_CREATOR,
-    MAX_RUN_INPUTS, MAX_RUN_INPUT_BYTES, MAX_SPLICES, MAX_STARTS_PER_RUN, MAX_USAGE_REQUIRED,
-    NOT_A_COMPUTE_METHOD, NOT_IN_RESULT_METHOD, NO_ACTIVE_RUN, NO_SUCH_GROUP, ONE_GROUP_PER_CALL,
-    RUN_DUPLICATE_INPUT, RUN_INPUTS_TOO_LARGE, RUN_TOO_MANY_INPUTS, SELECTOR_NOT_READY,
-    TOO_MANY_GROUPS, TOO_MANY_GROUP_INPUTS, TOO_MANY_GROUP_RUNS, TOO_MANY_LABELS,
+    INPUT_TOO_LARGE, MAX_FINAL_LABELS, MAX_GROUP_ID_BYTES, MAX_GROUP_INPUTS, MAX_GROUP_LABELS,
+    MAX_GROUP_RUNS, MAX_GROUP_RUN_INPUTS, MAX_LABEL_BYTES, MAX_OPEN_GROUPS,
+    MAX_OPEN_GROUPS_PER_CREATOR, MAX_RUN_INPUTS, MAX_RUN_INPUT_BYTES, MAX_SPLICES,
+    MAX_STARTS_PER_RUN, MAX_USAGE_REQUIRED, NOT_A_COMPUTE_METHOD, NOT_IN_RESULT_METHOD,
+    NO_ACTIVE_RUN, NO_SUCH_GROUP, ONE_GROUP_PER_CALL, RUN_DUPLICATE_INPUT, RUN_INPUTS_TOO_LARGE,
+    RUN_TOO_MANY_INPUTS, SELECTOR_NOT_READY, TOO_MANY_FINAL_LABELS, TOO_MANY_GROUPS,
+    TOO_MANY_GROUP_INPUTS, TOO_MANY_GROUP_RUNS, TOO_MANY_LABELS,
 };
 use serde_json::json;
 use sha2::{Digest, Sha256};
@@ -199,6 +200,7 @@ fn policy(max_usage: Option<Units>) -> GroupPolicy {
         max_usage,
         inputs: Vec::new(),
         max_file_bytes: FILE_BYTES,
+        final_labels: Vec::new(),
     }
 }
 
@@ -750,6 +752,7 @@ fn a_group_declares_at_most_its_input_limit_each_one_its_caller_may_name() {
             max_usage: None,
             inputs,
             max_file_bytes: FILE_BYTES,
+            final_labels: Vec::new(),
         })
         .unwrap()
     };
@@ -887,6 +890,7 @@ fn a_group_bounds_each_of_its_files_by_its_policy_and_refuses_one_past_it() {
             max_usage: None,
             inputs: vec![file(1)],
             max_file_bytes,
+            final_labels: Vec::new(),
         })
         .unwrap()
     };
@@ -993,5 +997,77 @@ fn a_group_starts_inputs_and_splices_share_one_charged_row_count() {
         refused - none,
         500 * FUEL_STATE_ACCESS,
         "a refusal is charged too"
+    );
+}
+
+#[test]
+fn a_group_names_at_most_its_final_label_limit_each_a_valid_label() {
+    let creating = |final_labels: Vec<String>| {
+        let mut h = host(InvocationKind::Call, person(), Ok(0));
+        let r = h
+            .group_create(GroupPolicy {
+                max_usage: None,
+                inputs: Vec::new(),
+                max_file_bytes: FILE_BYTES,
+                final_labels,
+            })
+            .unwrap();
+        (h, r)
+    };
+    let many: Vec<String> = (0..=MAX_FINAL_LABELS).map(|i| format!("l{i}")).collect();
+    assert_eq!(creating(many).1.unwrap_err(), TOO_MANY_FINAL_LABELS);
+    assert_eq!(creating(vec!["a.b".to_owned()]).1.unwrap_err(), BAD_LABEL);
+    let (h, ok) = creating(vec!["out".to_owned()]);
+    ok.unwrap();
+    let out = h.finish(Status::Ok, Vec::new(), Usage::default());
+    assert!(matches!(
+        &out.group_changes[..],
+        [GroupChange::Create { policy, .. }] if policy.final_labels == ["out"]
+    ));
+}
+
+#[test]
+fn only_who_may_start_runs_in_a_group_closes_one_of_its_labels() {
+    let bob = Caller::Account("bob".to_owned());
+    let mut other = host_with(InvocationKind::Call, bob, group_of(person(), None, BUDGET));
+    assert_eq!(
+        other.group_close_label("g", "out").unwrap().unwrap_err(),
+        NO_SUCH_GROUP
+    );
+    let mut unknown = host_with(
+        InvocationKind::Call,
+        person(),
+        group_of(person(), None, BUDGET),
+    );
+    assert_eq!(
+        unknown
+            .group_close_label("nope", "out")
+            .unwrap()
+            .unwrap_err(),
+        NO_SUCH_GROUP
+    );
+    assert_eq!(
+        unknown.group_close_label("g", "a.b").unwrap().unwrap_err(),
+        BAD_LABEL
+    );
+    let mut view = host_with(
+        InvocationKind::View,
+        person(),
+        group_of(person(), None, BUDGET),
+    );
+    view.group_close_label("g", "out").unwrap_err();
+    let mut creator = host_with(
+        InvocationKind::Call,
+        person(),
+        group_of(person(), None, BUDGET),
+    );
+    creator.group_close_label("g", "out").unwrap().unwrap();
+    let out = creator.finish(Status::Ok, Vec::new(), Usage::default());
+    assert_eq!(
+        out.group_changes,
+        [GroupChange::CloseLabel {
+            group: "g".to_owned(),
+            label: "out".to_owned()
+        }]
     );
 }

@@ -9,10 +9,11 @@ use crate::groups::{
     label_fits, GroupChange, GroupInfo, GroupInput, GroupLink, GroupPolicy, GroupSplice, Limits,
     BAD_FILE_BYTES, BAD_LABEL, BAD_MAX_USAGE, BAD_SPLICE, BUDGET_EXHAUSTED, GROUP_CREATOR_UNKNOWN,
     GROUP_RECORDS_UNREADABLE, GROUP_RUN_NO_ROOM, GROUP_RUN_TOO_MANY_STARTS, INDEX_TAKEN,
-    INPUT_NOT_NAMEABLE, INPUT_TOO_LARGE, MAX_GROUP_INPUTS, MAX_GROUP_LABELS, MAX_GROUP_RUNS,
-    MAX_GROUP_RUN_INPUTS, MAX_OPEN_GROUPS, MAX_OPEN_GROUPS_PER_CREATOR, MAX_SPLICES,
-    MAX_USAGE_REQUIRED, NOT_IN_RESULT_METHOD, NO_SUCH_GROUP, ONE_GROUP_PER_CALL, TOO_MANY_GROUPS,
-    TOO_MANY_GROUP_INPUTS, TOO_MANY_GROUP_RUNS, TOO_MANY_LABELS,
+    INPUT_NOT_NAMEABLE, INPUT_TOO_LARGE, MAX_FINAL_LABELS, MAX_GROUP_INPUTS, MAX_GROUP_LABELS,
+    MAX_GROUP_RUNS, MAX_GROUP_RUN_INPUTS, MAX_OPEN_GROUPS, MAX_OPEN_GROUPS_PER_CREATOR,
+    MAX_SPLICES, MAX_USAGE_REQUIRED, NOT_IN_RESULT_METHOD, NO_SUCH_GROUP, ONE_GROUP_PER_CALL,
+    TOO_MANY_FINAL_LABELS, TOO_MANY_GROUPS, TOO_MANY_GROUP_INPUTS, TOO_MANY_GROUP_RUNS,
+    TOO_MANY_LABELS,
 };
 use crate::runs::{
     StartedRun, MAX_RUN_INPUTS, MAX_RUN_INPUT_BYTES, RUN_DUPLICATE_INPUT, RUN_INPUTS_TOO_LARGE,
@@ -64,6 +65,12 @@ impl HostCore {
         if !policy.inputs.iter().all(fits) {
             return Ok(Err(INPUT_TOO_LARGE.to_owned()));
         }
+        if policy.final_labels.len() > MAX_FINAL_LABELS {
+            return Ok(Err(TOO_MANY_FINAL_LABELS.to_owned()));
+        }
+        if !policy.final_labels.iter().all(|l| label_fits(l)) {
+            return Ok(Err(BAD_LABEL.to_owned()));
+        }
         let open = self
             .runs
             .open_groups(&self.inv.caller)
@@ -78,6 +85,33 @@ impl HostCore {
             policy,
         });
         Ok(Ok(group))
+    }
+
+    /// Holds the later outputs of `label` in group `group`, though it is a final label.
+    /// Logged writes only, by whoever may start runs in the group.
+    pub fn group_close_label(
+        &mut self,
+        group: &str,
+        label: &str,
+    ) -> Result<Result<(), String>, HostDenied> {
+        self.burn_bytes(group.len().saturating_add(label.len()));
+        if !self.is_logged_write() {
+            return Err(self.denied("rungroups.close-label"));
+        }
+        if !label_fits(label) {
+            return Ok(Err(BAD_LABEL.to_owned()));
+        }
+        let acts = (self.runs.group(group))
+            .map_err(|_| HostDenied::new(GROUP_RECORDS_UNREADABLE))?
+            .is_some_and(|g| g.open && self.may_act_on(group, &g));
+        if !acts {
+            return Ok(Err(NO_SUCH_GROUP.to_owned()));
+        }
+        self.group_changes.push(GroupChange::CloseLabel {
+            group: group.to_owned(),
+            label: label.to_owned(),
+        });
+        Ok(Ok(()))
     }
 
     /// Starts a compute run in group `link.group` under the id `link` fixes; `link.index` must be

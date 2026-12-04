@@ -44,6 +44,12 @@ pub struct RunGroup {
     /// The files its runs may name by position, held and pinned while it keeps them.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub inputs: Vec<RunInputRef>,
+    /// Labels whose outputs leave the app; every other output is held.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub final_labels: Vec<String>,
+    /// Final labels whose later outputs are held.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub closed_labels: Vec<String>,
     /// Each label's next index: how many runs were started under it, dropped ones included.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub next: BTreeMap<String, u32>,
@@ -403,6 +409,8 @@ pub struct GroupPolicy {
     /// The most bytes one file of the group holds (`host::GroupPolicy::max_file_bytes`).
     #[serde(default)]
     pub max_file_bytes: u64,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub final_labels: Vec<String>,
 }
 
 /// A change a logged run made to the app's groups.
@@ -410,6 +418,7 @@ pub struct GroupPolicy {
 #[serde(tag = "kind", rename_all = "camelCase")]
 pub enum GroupChange {
     Create { group: String, policy: GroupPolicy },
+    CloseLabel { group: String, label: String },
 }
 
 impl From<host::GroupChange> for GroupChange {
@@ -424,8 +433,10 @@ impl From<host::GroupChange> for GroupChange {
                     }),
                     inputs: policy.inputs,
                     max_file_bytes: policy.max_file_bytes,
+                    final_labels: policy.final_labels,
                 },
             },
+            host::GroupChange::CloseLabel { group, label } => Self::CloseLabel { group, label },
         }
     }
 }
@@ -511,6 +522,9 @@ impl AppMachine {
         for change in changes {
             match change {
                 GroupChange::Create { .. } if created => {}
+                GroupChange::CloseLabel { group, label } => {
+                    self.close_label(acting, group, label);
+                }
                 GroupChange::Create { group, policy } => {
                     created = true;
                     let max = Self::create_budget(
@@ -521,6 +535,8 @@ impl AppMachine {
                         policy,
                     );
                     if let (Some(max), Some(inputs)) = (max, self.declared_inputs(acting, policy)) {
+                        let inputs = self.group_copies(tx, group, inputs, ts_ms);
+                        let keyed: Vec<String> = inputs.iter().map(|i| i.id.clone()).collect();
                         let record = RunGroup {
                             id: group.clone(),
                             principal: acting.caller.clone(),
@@ -530,13 +546,14 @@ impl AppMachine {
                             budget: Budget::new(max),
                             compute_bundle: self.state.component.head.compute_bundle.clone(),
                             inputs,
+                            final_labels: policy.final_labels.clone(),
+                            closed_labels: Vec::new(),
                             next: BTreeMap::new(),
                             file_bytes: policy.max_file_bytes,
                         };
                         let _new = (self.state.component.tables.run_groups())
                             .insert(group.clone(), record);
-                        self.pin_files(tx, &policy.inputs, 1, ts_ms);
-                        self.hold_files(tx, policy.inputs.iter());
+                        self.pin_files(tx, &keyed, 1, ts_ms);
                         let _new = self.state.component.head.open_groups.insert(group.clone());
                     }
                 }
@@ -559,6 +576,8 @@ impl AppMachine {
         let fits = max.fuel > 0
             && max.wall_ms > 0
             && (1..=host::MAX_RUN_INPUT_BYTES).contains(&policy.max_file_bytes)
+            && policy.final_labels.len() <= host::MAX_FINAL_LABELS
+            && policy.final_labels.iter().all(|l| host::label_fits(l))
             && !matches!(acting.origin, Origin::ResultOf(_))
             && group_id_fits(group)
             && open.len() < host::MAX_OPEN_GROUPS
@@ -638,6 +657,31 @@ impl AppMachine {
         let _new = tables.run_groups().insert(group.id.clone(), group);
     }
 
+    /// The group's own copies of the files it declares, under its keys: the creator's files stay
+    /// the app's, never held or marked for the group.
+    fn group_copies(
+        &mut self,
+        tx: &mut StateTx<'_>,
+        group: &str,
+        inputs: Vec<RunInputRef>,
+        ts_ms: u64,
+    ) -> Vec<RunInputRef> {
+        let mut copies = Vec::with_capacity(inputs.len());
+        for input in inputs {
+            let gid = group_file_id(group, &input.id);
+            let file = (super::parse_hex32(&input.id))
+                .and_then(|raw| self.state.component.blobs.records.get(&raw).cloned());
+            if let (Some(file), Some(key)) = (file, super::parse_hex32(&gid)) {
+                self.state
+                    .component
+                    .blobs
+                    .add_group_file(tx, key, file, ts_ms);
+            }
+            copies.push(RunInputRef { id: gid, ..input });
+        }
+        copies
+    }
+
     /// The refs of the files a create declares, each one its creator may name; none when one is
     /// not, so the create is dropped.
     fn declared_inputs(
@@ -651,6 +695,46 @@ impl AppMachine {
         refs.iter()
             .all(|r| r.size <= policy.max_file_bytes)
             .then_some(refs)
+    }
+
+    /// Places a group run's outputs: a final, open label's leave the app; every other is held.
+    pub(super) fn place_group_outputs(
+        &mut self,
+        tx: &mut StateTx<'_>,
+        record: &RunRecord,
+        outputs: &[crate::component::FileMark],
+    ) {
+        let Some(link) = &record.group else {
+            return;
+        };
+        // No group record holds every output: a missing record never lets one leave.
+        let leaves = (self.state.component.tables.run_groups().get(&link.group)).is_some_and(|g| {
+            g.final_labels.contains(&link.label) && !g.closed_labels.contains(&link.label)
+        });
+        let ids: Vec<String> = outputs.iter().map(|o| o.id.clone()).collect();
+        self.hold_files(tx, ids.iter());
+        if leaves {
+            for id in &ids {
+                let _held = self.count_final(tx, id, 1);
+            }
+        }
+    }
+
+    /// Closes a final label of `group` to its later outputs, for whoever may start runs in it; any
+    /// other label, or any other caller, changes nothing.
+    fn close_label(&self, acting: Acting<'_>, group: &str, label: &str) {
+        let mut groups = self.state.component.tables.run_groups();
+        let Some(mut record) = groups.get(group) else {
+            return;
+        };
+        let closes = record.state == GroupState::Open
+            && acting.may_act_on(&record)
+            && record.final_labels.iter().any(|l| l == label)
+            && !record.closed_labels.iter().any(|l| l == label);
+        if closes {
+            record.closed_labels.push(label.to_owned());
+            let _new = groups.insert(group.to_owned(), record);
+        }
     }
 
     /// A group run's item ended with its final: it keeps the run's outputs and a done run's
@@ -721,6 +805,15 @@ impl AppMachine {
         let link = record.group.as_ref()?;
         tables.run_groups().get(&link.group)
     }
+}
+
+/// The key of group `group`'s own record of the file `id`: a hash no app file's key can be, so
+/// a group's files never share a record with the app's, whatever bytes they hold.
+#[must_use]
+pub fn group_file_id(group: &str, id: &str) -> String {
+    hex::encode(calimero_identity::sha256(
+        format!("calimero.group-file\0{group}\0{id}").as_bytes(),
+    ))
 }
 
 /// The id a group run gets: fixed by its group, label and index.

@@ -131,7 +131,8 @@ impl Node {
                 .map(|record| &record.file)
                 .ok_or_else(|| eyre::eyre!("input {} is no longer a file", input.id))?;
             inputs.push(RunInput {
-                id: input.id.clone(),
+                id: content_id(seal)
+                    .ok_or_else(|| eyre::eyre!("input {} is no sealed file", input.id))?,
                 size: input.size,
                 sha256: input.sha256.clone(),
                 segments: seal.segments.clone(),
@@ -555,5 +556,27 @@ mod tests {
             pick_job(surveyed(), &[], &none, &|_| true).map(|p| p.id),
             Some(1)
         );
+    }
+}
+
+/// The id a job node checks an input against: the hash of its segment list. A group's own record
+/// of a file is keyed apart from it, so the id is always read off the segments.
+fn content_id(seal: &crate::component::blobs::FileSeal) -> Option<String> {
+    let segments: Vec<[u8; 32]> = (seal.segments.iter())
+        .map(|s| crate::component::parse_hex32(s))
+        .collect::<Option<_>>()?;
+    Some(hex::encode(calimero_sealed::file::file_id(&segments)))
+}
+
+#[cfg(test)]
+mod content_id_tests {
+    use super::*;
+    use crate::component::FileMark;
+
+    #[test]
+    fn an_inputs_id_is_read_off_its_segments_whatever_key_its_record_has() {
+        let mark = FileMark::fixture(3, 10);
+        let (_, record) = crate::component::blobs::BlobRecord::sealed(&mark, 0).unwrap();
+        assert_eq!(content_id(&record.file).as_deref(), Some(mark.id.as_str()));
     }
 }

@@ -574,8 +574,17 @@ impl rungroups::Host for StoreData {
             }),
             inputs: p.inputs,
             max_file_bytes: p.max_file_bytes,
+            final_labels: p.final_labels,
         };
         self.host.group_create(policy).map_err(denied)
+    }
+
+    fn close_label(
+        &mut self,
+        group: String,
+        label: String,
+    ) -> Result<std::result::Result<(), String>> {
+        self.host.group_close_label(&group, &label).map_err(denied)
     }
 }
 
@@ -792,6 +801,9 @@ pub(crate) fn charge_calls(linker: &mut Linker<StoreData>) -> Result<()> {
         let mut i = calimero(linker, "rungroups")?;
         charged!(i, "create", |d, p: rungroups::Policy| {
             rungroups::Host::create(d, p)
+        });
+        charged!(i, "close-label", |d, group: String, label: String| {
+            rungroups::Host::close_label(d, group, label)
         });
     }
     {

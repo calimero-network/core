@@ -846,10 +846,20 @@ impl AppMachine {
             size: log.size,
             sha256: hex::encode(&log.sha256.0),
         });
+        // A group's outputs are records of its own, never an app file with the same bytes.
+        let outputs: Vec<FileMark> = match &record.group {
+            Some(link) => (entry.outputs.iter())
+                .map(|o| FileMark {
+                    id: super::run_groups::group_file_id(&link.group, &o.id),
+                    ..o.clone()
+                })
+                .collect(),
+            None => entry.outputs.clone(),
+        };
         record.final_ = Some(Final {
             attempt: entry.attempt,
             outcome: entry.outcome,
-            outputs: entry.outputs.clone(),
+            outputs: outputs.clone(),
             usage: entry.usage,
             ts_ms: entry.ts_ms,
             id_term: entry.id_term,
@@ -871,16 +881,26 @@ impl AppMachine {
         // A result withheld from the result method (closed origins) is withheld from splices too.
         let done = (entry.report.as_ref())
             .filter(|_| entry.outcome == FinalOutcome::Done && !entry.origins.closed);
-        self.end_group_item(&record, &entry.outputs, done.map(|r| &r.result[..]));
+        self.end_group_item(&record, &outputs, done.map(|r| &r.result[..]));
         self.finish_run(tx, &entry.run, entry.ts_ms);
         self.pin_inputs(tx, &record.inputs, -1, entry.ts_ms);
         // Registered before the result method's diff, so a `BlobRef` it stores is counted.
         // Only a signed done report carries outputs (`check_final`), so these are a done run's.
         let taint = &entry.origins.sources;
-        for output in &entry.outputs {
+        for (output, keyed) in entry.outputs.iter().zip(&outputs) {
             let blobs = &mut self.state.component.blobs;
-            blobs.add_output(tx, output, entry.ts_ms, taint);
+            if record.group.is_none() {
+                blobs.add_output(tx, output, entry.ts_ms, taint);
+            } else if let (Some((_, mut file)), Some(gid)) = (
+                BlobRecord::sealed(output, entry.ts_ms),
+                parse_hex32(&keyed.id),
+            ) {
+                file.file.output = true;
+                add_sources(&mut file.file, taint);
+                blobs.add_group_file(tx, gid, file, entry.ts_ms);
+            }
         }
+        self.place_group_outputs(tx, &record, &outputs);
         if let (Some(log), Some(held)) = (log, &record.log) {
             let blobs = &mut self.state.component.blobs;
             blobs.add_log(tx, log, entry.ts_ms, taint);
