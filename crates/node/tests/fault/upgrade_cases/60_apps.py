@@ -144,8 +144,7 @@ class AccessGrants(DeepCase):
     area = "Apps"
     since = "1.0.0"
     seeds = ("an organization's instance whose access is a list of grants: a team, a member outside it named with "
-             "an app-defined scope, and an outsider named (a guest, whom the release does not allow); grants "
-             "wait for the cluster version that brings them, so they are set after the roll")
+             "an app-defined scope, and an outsider named (a guest, whom the release does not allow)")
     verifies = ("who reads and writes it (the owner, the team's member, the named member, the guest, a member "
                 "neither in the team nor named, no credential) and the grants with their scope as the owner reads "
                 "them; a guest sees nothing of it; on the new release the team's grant goes and the organization's "
@@ -162,8 +161,7 @@ class AccessGrants(DeepCase):
         grants = [{"kind": "team", "team": team},
                   {"kind": "account", "account": gia.id, "scope": {"channel": "partners"}},
                   {"kind": "account", "account": gow.id}]
-        until("the cluster version takes grants", lambda: gib.raw(
-            "post", f"apps/{app}/access", {"grants": grants}), timeout=120)
+        gib.raw("post", f"apps/{app}/access", {"grants": grants})
         s = {"org": org, "team": team, "app": app, "grants": grants}
         s["decisions"] = self._decide(w, s)
         for want in ("gaz reads", "gia reads"):
@@ -202,8 +200,7 @@ class TeamDeletedKeepingApps(DeepCase):
     area = "Teams"
     since = "1.0.0"
     seeds = ("an organization's two instances only a team admits, one also naming a member outside the team; the "
-             "team deleted with `keepApps`, which waits for the cluster version that brings it, so it is done "
-             "after the roll")
+             "team deleted with `keepApps`")
     verifies = ("both instances kept with their data: the one naming a member keeps that grant alone, the other an "
                 "empty grant list; who reads each (the owner, the named member, the team's former member, no "
                 "credential); on the new release another team deleted without the flag takes its instance")
@@ -218,8 +215,8 @@ class TeamDeletedKeepingApps(DeepCase):
         alone = kora.deploy(kv_wasm(w), "kept-alone", org=org)
         for app in (named, alone):
             kora.call(app, "set", {"key": "k", "value": "kept"})
-        until("the cluster version takes grants", lambda: kora.raw("post", f"apps/{named}/access", {
-            "grants": [{"kind": "team", "team": team}, {"kind": "account", "account": kobi.id}]}), timeout=120)
+        kora.raw("post", f"apps/{named}/access", {
+            "grants": [{"kind": "team", "team": team}, {"kind": "account", "account": kobi.id}]})
         kora.raw("post", f"apps/{alone}/access", {"grants": [{"kind": "team", "team": team}]})
         out = kora.raw("delete", f"orgs/{org}/teams/{team}", {"keepApps": True})
         eq(sorted(out.get("keptApps") or []), sorted([named, alone]), "the instances kept")
@@ -520,8 +517,7 @@ class TransferMove(DeepCase):
     def populate(self, w):
         tess, ted, mae = people(w, "tess", "ted", "mae")
         home = new_org(tess, "Home Org")
-        # Organizations are ordinary (1.0.0-rc.32): an app goes only to a member of its
-        # organization, so ted joins tess's first.
+        # An app goes only to a member of its organization, so ted joins tess's first.
         join(tess, home, ted)
         given = tess.deploy(kv_wasm(w), "given", org=home)
         tess.call(given, "set", {"key": "k", "value": "given"})
@@ -684,10 +680,8 @@ not_covered("Apps", "Watching an action's live answer (`GET /apps/{app}/actions/
 
 not_covered("Apps", "Only an owner or admin of an app's organization approves its upgrades, runs and upgrade keys "
             "(`SystemState::approves_upgrades`, `owner_approves` on `UpgradeApp`, `StartUpgradeRun` and `CreateApiKey`)",
-            "it changes who may, not a stored shape: an entry without `owner_approves` reads and replays as it applied "
-            "below cluster version 1.0.0-rc.33 (`Feature::OwnerApprovedUpgrades`), and the owner's upgrade after the "
-            "roll is already the `kv-package` case's (`extend`: the organization's owner upgrades on the new release). "
-            "`system::tests::apps::only_an_organizations_owner_and_admins_approve_its_upgrades` covers the replay, and "
+            "it changes who may, not a stored shape, and the owner's upgrade after the roll is already the `kv-package` case's (`extend`: the organization's owner upgrades on the new release). "
+            "`system::tests::apps::only_an_organizations_owner_and_admins_approve_its_upgrades` covers the rule at apply, and "
             "`a_member_needs_the_capability_to_create_apps_or_invite`, `the_leader_checks_upgrade_authority_again` and "
             "`an_upgrade_key_is_an_owners_or_admins_of_the_apps_organization` the refusals on one build")
 
@@ -701,8 +695,7 @@ not_covered("Apps", "A green update applying on its own after its hold (`Upgrade
             "`a_deployment_instances_hold_runs_from_its_offer`) and `tests/auto_updates.rs` cover it on one build")
 
 not_covered("Apps", "An undo refused to a release no longer installed (`UndoUpgrade::release_installed`, `UNDO_RELEASE_GONE`)",
-            "it adds a refusal, not a stored shape: an entry without the flag replays as it applied below cluster "
-            "version 1.0.0-rc.36 (`Feature::UndoToInstalledRelease`), and the undo itself is `restore-points-undo`'s. "
+            "it adds a refusal, not a stored shape, and the undo itself is `restore-points-undo`'s. "
             "The refusal needs a release uninstalled while another release's WASM keeps the bundle, which the case's "
             "single-WASM releases do not make. `system::tests::updates::an_undo_never_returns_to_a_release_that_is_no_longer_installed` "
             "and `tests/auto_updates.rs::an_undo_is_refused_to_a_release_that_was_uninstalled` cover it on one build")
@@ -745,14 +738,13 @@ not_covered("Apps", "A view's arguments held to `MAX_ARGS_BYTES` (`413 ARGS_TOO_
             "node runs it, so there is no data to carry across releases. "
             "`oversized_view_args_are_refused_before_running` (`component_cluster/limits.rs`) covers it on one build")
 
-not_covered("Apps", "An xcall chain ending at its budget (`MAX_XCALL_CHAIN`, `Feature::XcallBudget`): a message sent "
+not_covered("Apps", "An xcall chain ending at its budget (`MAX_XCALL_CHAIN`): a message sent "
             "with none left is dead-lettered",
-            "the chain needs `hop` or `bounce`, which the published kv fixture the old release seeds with does not have; what a "
-            "chain stores is an outbox row and a dead letter, whose old shapes (no budget) the `xcall` case reads "
-            "back. `an_app_that_xcalls_itself_stops_at_the_chain_budget` and "
+            "no case drives a chain to its budget yet (the kv fixture's `hop` and `bounce` make one); what a "
+            "chain stores is an outbox row and a dead letter, whose shapes the `xcall` case reads back. `an_app_that_xcalls_itself_stops_at_the_chain_budget` and "
             "`xcalls_sent_from_on_xcall_failed_share_the_chain_budget` (`component_cluster/xcalls.rs`) cover it on one "
             "build")
-not_covered("Apps", "A full outbox keeping its queue (`MAX_OUTBOX`, `Feature::XcallKeepsQueue`): an xcall past it is "
+not_covered("Apps", "A full outbox keeping its queue (`MAX_OUTBOX`): an xcall past it is "
             "dead-lettered alone",
             "filling an outbox takes 10,000 undelivered messages, which the published kv fixture the old release seeds "
             "with cannot hold back from delivery; what it stores is an outbox row and a dead letter, whose shapes the "
@@ -760,20 +752,19 @@ not_covered("Apps", "A full outbox keeping its queue (`MAX_OUTBOX`, `Feature::Xc
             "`a_full_outbox_entry_logged_before_replays_as_it_applied` (`component.rs`) cover it on one build")
 not_covered("Apps", "A pinned instance (`lineage: pinned`, `AppRecord::lineage`) held to its package, publisher and "
             "forward order",
-            "no release before 1.0.0-rc.39 installs a pinning release (`Feature::PinnedLineage`), so the old build "
-            "seeds none; `tests/it/lineage.rs` covers the refusals end to end and `system/tests/apps.rs` the rule at apply")
+            "no case seeds a pinned instance yet; `tests/it/lineage.rs` covers the refusals end to end and `system/tests/apps.rs` the rule at apply")
 
 not_covered("Apps", "An action's declared wall clock (`#[app::action(wall_secs = N)]`, the ABI's `action.wallSecs`), "
             "its outbound requests' timeout and the runner's caps on running actions (`MAX_RUNNING_PER_OWNER`, `MAX_RUNNING_LONG`, `MAX_ACTION_SECS_PER_OWNER_HOUR`)",
             "the budget is read from the signed ABI at each run, the caps are the leader's in-memory counts, and a "
-            "pending action's row keeps its shape, so nothing new is stored. The published kv fixture the old release "
-            "seeds with has no such action, and a release `merod` has no echo host to run one against. "
+            "pending action's row keeps its shape, so nothing new is stored. The kv fixture's action with a declared wall clock reaches the echo host, "
+            "which a release `merod` does not have, so a deep run cannot run it. "
             "`actions_run_on_the_leader_and_reach_only_declared_approved_hosts` (`component_cluster/outbound.rs`) covers it on "
             "one build")
 
 not_covered("Apps", "An action started by a delivered xcall (`env::start_action` in `XcallDeliver`), run as the "
             "sending app",
             "the delivery's entry and the pending action's row are the shapes a call writes, so nothing new is "
-            "stored; the published kv fixture the old release seeds with has no method that starts an action from a "
-            "delivery. `a_delivered_xcall_starts_an_action_whose_failure_its_target_hears` (`component_cluster/xcalls.rs`) "
+            "stored, and no case seeds one yet (the kv fixture's `relayStart` asks another app to start one). "
+            "`a_delivered_xcall_starts_an_action_whose_failure_its_target_hears` (`component_cluster/xcalls.rs`) "
             "covers it on one build")

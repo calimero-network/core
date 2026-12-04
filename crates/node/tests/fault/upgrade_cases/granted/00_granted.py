@@ -127,12 +127,11 @@ class GrantedInstalls(DeepCase):
     governance = ("granted",)
     area = "Deployments"
     seeds = ("a granted account's install (`POST /packages/install`) and app of it; an ungranted admin of its "
-             "organization makes an instance of that release, which it sees: refused `403 DEPLOY_NOT_GRANTED` "
-             "(a customer instantiates only a deployment's offer)")
-    verifies = ("the apps read back; an ungranted account's install, bundle upload and `POST /apps` of a registry "
-                "release (and the admin's instance) refused "
-                "`403 DEPLOY_NOT_GRANTED` as on the old release; on the new release the granted account installs "
-                "another package")
+             "organization making an instance of that release, which it sees, refused `403 DEPLOY_NOT_GRANTED` "
+             "(only a deployment's offer)")
+    verifies = ("the app reads back; an ungranted account's install, bundle upload and `POST /apps` of a registry "
+                "release, and the admin's instance, refused `403 DEPLOY_NOT_GRANTED` as on the old release; on the "
+                "new release the granted account installs another package")
 
     def populate(self, w):
         dev = person(w, "gus-dev")
@@ -141,12 +140,8 @@ class GrantedInstalls(DeepCase):
         join(dev, org, mate, role="admin")
         package, version = install(dev, w, "kv-b-1.0.0.mpk")
         seen = {"org": org, "package": package, "version": version}
-        makers = (dev,)
-        apps = {}
-        for p in makers:
-            apps[p.name] = p.raw("post", "apps", {"name": p.name, "package": package, "version": version,
-                                                  "org": org})["appId"]
-            p.call(apps[p.name], "set", {"key": "k", "value": p.name})
+        apps = {dev.name: dev.raw("post", "apps", {"name": dev.name, **seen})["appId"]}
+        dev.call(apps[dev.name], "set", {"key": "k", "value": dev.name})
         s = {"apps": apps, "seen": seen, "decisions": self._decide(w, seen), "installed": [package]}
         eq(set(s["decisions"].values()), {"DEPLOY_NOT_GRANTED"}, f"the ungranted accounts: {s['decisions']}")
         return s
@@ -159,10 +154,9 @@ class GrantedInstalls(DeepCase):
             "bundle": lambda: nils.deploy(kv_wasm(w), "nils-raw"),
             "create from the registry": lambda: nils.raw("post", "apps", {"name": "n", "package": package,
                                                                           "version": version}),
+            "admin instantiates a seen release": lambda: person(w, "mia-mate").raw(
+                "post", "apps", {"name": "mia-mate", **seen}),
         }
-        if seen:
-            table["admin instantiates a seen release"] = lambda: person(w, "mia-mate").raw(
-                "post", "apps", {"name": "mia-mate", **seen})
         return decisions(table)
 
     def check(self, w, s):

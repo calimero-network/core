@@ -592,17 +592,6 @@ def kv_wasm(w) -> Path:
     return fixture(w, "kv-dev.wasm")
 
 
-def kv_since(w, since) -> bytes:
-    """The kv component with what came in `since`: the old release's own once it has it, else
-    this tree's (the case is then seeded on the rolled cluster)."""
-    if release_key(w.fixtures["from_version"]) >= release_key(since):
-        return kv_wasm(w).read_bytes()
-    w.this_tree()
-    with tarfile.open(w.fixtures["kv_next"]) as tar:
-        member = next(m for m in tar.getmembers() if m.name.lstrip("./") == "app.wasm")
-        return tar.extractfile(member).read()
-
-
 def install(p: Person, w, name):
     """Publish the signed package `name` (a deep fixture) and install it: `(package, version)`."""
     package, version = w.registry.publish(fixture(w, name))

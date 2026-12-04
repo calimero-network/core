@@ -9,8 +9,8 @@ import random
 import time
 from pathlib import Path
 
-from upgrade_deep import (DeepCase, anyone, check, decision, eq, kv_since, kv_wasm, new_org, ops, ops_text,
-                          person, scratch, refused, same_decisions, same_read, scrub, signed_ops, snap, subset, until)
+from upgrade_deep import (DeepCase, anyone, check, decision, eq, kv_wasm, new_org, ops, ops_text,
+                          person, refused, same_read, scrub, signed_ops, snap, subset, until)
 from upgrade_deep import not_covered
 from rv2 import HttpError
 from upgrade_path import case
@@ -195,15 +195,13 @@ class OperatorSecrets(DeepCase):
     area = "Ops"
     since = "1.0.0"
     seeds = ("the cluster operator's secret `API_KEY`, scoped to a package, a signer and a host and granted to "
-             "an organization; it waits for the cluster version that brings it, so it is made after the roll")
+             "an organization")
     verifies = ("`GET /ops/secrets/API_KEY`, `GET /ops/secrets` and `GET /ops/secrets/API_KEY/grants` answer its "
                 "fingerprint, scope and grant, never the value; set again with a new value it has a new "
                 "fingerprint and keeps its grant")
 
     def populate(self, w):
-        set_ = until("the cluster version takes an operator secret",
-                     lambda: signed_ops(w, "PUT", "ops/secrets/API_KEY", {"value": "operator-key-1", **OPERATOR_SCOPE}),
-                     timeout=120)
+        set_ = signed_ops(w, "PUT", "ops/secrets/API_KEY", {"value": "operator-key-1", **OPERATOR_SCOPE})
         signed_ops(w, "PUT", f"ops/secrets/API_KEY/grants/{OPERATOR_GRANTEE}")
         return {"fingerprint": set_["fingerprint"]}
 
@@ -270,9 +268,7 @@ class ReportedUsage(DeepCase):
 
     def populate(self, w):
         tova = person(w, "tova")
-        wasm = scratch(w, self.name) / "kv.wasm"
-        wasm.write_bytes(kv_since(w, self.since))
-        s = {"app": tova.deploy(wasm, "reported-usage"), "unit": "tokens_in:m-1"}
+        s = {"app": tova.deploy(kv_wasm(w), "reported-usage"), "unit": "tokens_in:m-1"}
         self._report(w, tova, s, 12)
         return s
 
@@ -588,8 +584,7 @@ class JobNodeAttestation(DeepCase):
 
 not_covered("Governance", "The egress switch (`POST /orgs/{org}/egress`, `POST /apps/{app}/egress`; `Org::egress_off`, "
             "`AppRecord::egress_off`, `SetEgress`)",
-            "it ships as a hard cutover: `SetEgress` is ungated and a node of an earlier release cannot decode it, so a "
-            "cluster is recreated rather than rolled, and no release before it has the switch to seed. "
+            "no case seeds it yet. "
             "`tests/it/egress.rs` covers the switch, its refusals and the consent page on one build")
 
 not_covered("Governance", "A release deadline that passes while a cluster rolls (`SystemState::retired`: the old nodes are "
@@ -601,8 +596,7 @@ not_covered("Governance", "A release deadline that passes while a cluster rolls 
 
 not_covered("Operations", "Peers' quotes queued apart from anonymous `/attestation` requests (`attest::Lane::Peer`, "
             "`x-calimero-peer-attest`)",
-            "it stores nothing and changes no answer: a node of an earlier release sends no header and is queued with "
-            "anyone, as before, so a roll has no data to carry. `a_flood_of_attestations_does_not_keep_peers_from_attesting` "
+            "it stores nothing and changes no answer, so a roll has no data to carry. `a_flood_of_attestations_does_not_keep_peers_from_attesting` "
             "(`cluster/attestation.rs`) and `a_peer_passes_a_full_anonymous_queue` (`attest.rs`) cover it on one build")
 
 not_covered("Operations", "Interval quotes (`GET /attestation?form=interval`, `attest::IntervalQuotes`, `IntervalProof`)",

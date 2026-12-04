@@ -265,67 +265,13 @@ class RecoveryKey(DeepCase):
         self.check(w, s)
 
 
-def personal_org(p):
-    """`p`'s personal organization, as `/auth/me` marks it, or None."""
-    mine = [o["orgId"] for o in p.get("auth/me").get("orgs", []) if o.get("personal")]
-    check(len(mine) <= 1, f"more than one personal organization: {mine}")
-    return mine[0] if mine else None
-
-
-@case
-class PersonalOrg(DeepCase):
-    name = "personal-org"
-    area = "Organizations"
-    since = "1.0.0"
-    # From 1.0.0-rc.32 a cluster's organizations are ordinary: no sign-up makes a personal one,
-    # so a roll from rc.32 or later carries none (`ordinary-orgs` covers what replaced them).
-    until = "1.0.0-rc.32"
-    seeds = ("instances created without naming an organization, which go to the personal organization made at "
-             "sign-up; one of them shared with a named account outside it (an `account` grant)")
-    verifies = ("both instances in the one personal organization, marked personal, with their data; the named "
-                "account still reaches the shared one without being a member (organizations made ordinary in "
-                "1.0.0-rc.32 keep that); another instance made without one joins the same organization, now its "
-                "owner's only one")
-
-    def populate(self, w):
-        yan, zed, xia = people(w, "yan", "zed", "xia")
-        del zed  # an outsider
-        first = yan.deploy(kv_wasm(w), "yan-1")
-        second = yan.deploy(kv_wasm(w), "yan-2")
-        org = personal_org(yan)
-        check(org, f"no personal organization after an instance named none: {yan.get('auth/me')}")
-        for app in (first, second):
-            yan.call(app, "set", {"key": "k", "value": app})
-        yan.raw("post", f"apps/{second}/access", {"grants": [{"kind": "account", "account": xia.id}]})
-        return {"org": org, "apps": [first, second]}
-
-    def check(self, w, s):
-        yan, zed, xia = people(w, "yan", "zed", "xia")
-        eq(personal_org(yan), s["org"], "the personal organization")
-        eq(yan.get(f"orgs/{s['org']}").get("personal"), True, "the organization is personal")
-        for app in s["apps"]:
-            eq(yan.get(f"apps/{app}").get("org"), s["org"], "the instance's organization")
-            eq(yan.result(app, "get", {"key": "k"}), app, "the instance's data")
-        refused(("FORBIDDEN", "NOT_FOUND"), lambda: zed.view(s["apps"][0], "get", {"key": "k"}),
-                "an outsider reads the instance")
-        eq(xia.result(s["apps"][1], "get", {"key": "k"}), s["apps"][1],
-           "a named account reaches the shared instance without being a member")
-
-    def exercise(self, w, s):
-        yan = person(w, "yan")
-        app = yan.deploy(kv_wasm(w), f"yan-{len(s['apps']) + 1}")
-        yan.call(app, "set", {"key": "k", "value": app})
-        s["apps"].append(app)
-        self.check(w, s)
-
-
 @case
 class OrdinaryOrgs(DeepCase):
     name = "ordinary-orgs"
     area = "Organizations"
     since = "1.0.0"
-    seeds = ("an account signed up once organizations are ordinary (no organization from sign-up), an instance it "
-             "made naming none (in a new organization of its own), and its data")
+    seeds = ("an account signed up (a sign-up makes no organization), an instance it made naming none (in a new "
+             "organization of its own), and its data")
     verifies = ("the account is in that one organization, its owner, not personal; the instance there with its "
                 "data; another instance naming none joins it; a transfer to someone outside it is refused")
 
@@ -363,16 +309,14 @@ class OrgCapabilities(DeepCase):
     area = "Organizations"
     since = "1.0.0"
     seeds = ("an organization created with member default capabilities (`POST /orgs { capabilities }`) and an "
-             "invite carrying capabilities, redeemed by a new member; both fields wait for the cluster "
-             "version that brings them, so they are made after the roll")
+             "invite carrying capabilities, redeemed by a new member")
     verifies = ("the organization's default capabilities and the member's own setting as the owner reads "
                 "them; a member holding two capabilities may not mint an invite granting a third (`403`), "
                 "and may mint one granting what they hold")
 
     def populate(self, w):
         owner, member = people(w, "cora", "cabe")
-        org = until("the cluster version takes capabilities on a new organization", lambda: owner.raw(
-            "post", "orgs", {"name": "Cora Co", "capabilities": 7})["orgId"], timeout=120)
+        org = owner.raw("post", "orgs", {"name": "Cora Co", "capabilities": 7})["orgId"]
         token = invite(owner, org, capabilities=3)
         member.raw("post", f"invites/{token}/redeem", {})
         return {"org": org}
@@ -500,9 +444,7 @@ class StateCaps(DeepCase):
         pola = person(w, "pola")
         org = new_org(pola, "Bounded Org")
         teams = [team_id(pola.raw("post", f"orgs/{org}/teams", {"name": n, "join": "invite"})) for n in ("a", "b")]
-        # The quotas are written once the cluster version brings them (`409 FEATURE_NOT_ACTIVE` before).
-        until("the cluster version takes the state bounds", lambda: signed_ops(w, "POST", "ops/quotas", self.BOUNDS),
-              timeout=120)
+        signed_ops(w, "POST", "ops/quotas", self.BOUNDS)
         try:
             refused("QUOTA_EXCEEDED", lambda: pola.raw("post", f"orgs/{org}/teams", {"name": "c", "join": "invite"}),
                     "a third team past maxTeamsPerOrg")
@@ -544,9 +486,8 @@ class PlacedGroups(DeepCase):
     name = "placed-org-groups"
     area = "Organizations"
     since = "1.0.0"
-    seeds = ("an organization with a member and metadata, made once the cluster version brings "
-             "`placedSystemGroups`, so its tenant group is founded on voters placed across the fleet "
-             "(on a three-node cluster, all three)")
+    seeds = ("an organization with a member and metadata, whose tenant group is founded on voters placed across "
+             "the fleet (on a three-node cluster, all three)")
     verifies = ("the organization's metadata as the owner and the member read it; a second organization made then, "
                 "its metadata written and read; the first organization's metadata written again")
 
