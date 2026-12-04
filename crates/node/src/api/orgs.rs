@@ -83,7 +83,7 @@ async fn org_members(
                     } else {
                         PasskeyCount::Exactly(passkeys)
                     },
-                    recovery_code: s.recovery_keys.values().any(|a| a == m),
+                    recovery_code: s.recovery.codes.values().any(|a| a == m),
                     last_active_day: last_active(s, m, &used).and_then(utc_day),
                     sessions: used.get(m.as_str()).map_or(0, |u| u.0),
                 }

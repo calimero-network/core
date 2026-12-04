@@ -1488,8 +1488,9 @@ async fn me(State(node): State<Arc<Node>>, headers: HeaderMap) -> ApiResult<Json
             .site_instance(s)
             .map(|app| s.apps.get(&app).map(|a| a.org.clone()));
         let recovery = (
-            site.is_none() && s.recovery_keys.values().any(|a| *a == account),
-            s.account_recoveries
+            site.is_none() && s.recovery.codes.values().any(|a| *a == account),
+            s.recovery
+                .pending
                 .get(&account)
                 .filter(|_| site.is_none())
                 .map(|p| p.view(&account)),

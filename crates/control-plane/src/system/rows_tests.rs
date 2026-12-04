@@ -541,3 +541,50 @@ fn the_accounts_rows_are_the_bytes_they_were_before_the_area_owned_them() {
         )
     );
 }
+
+/// The recovery area's maps are stored under the names they had as `SystemState`'s own fields:
+/// a recovery code, an account recovery under way and a backup key are the same bytes as before
+/// the area owned them, so a store or snapshot written before reads back as it was. The digest
+/// was taken on the release before the move.
+#[test]
+fn the_recovery_rows_are_the_bytes_they_were_before_the_area_owned_them() {
+    let rows = added_rows(|s| {
+        let _new = s.recovery.codes.insert("c0de".into(), "alice".into());
+        let _new = s.recovery.pending.insert(
+            "alice".into(),
+            crate::types::PendingAccountRecovery {
+                credential: calimero_identity::Credential {
+                    id: "pk2".into(),
+                    public_key: calimero_identity::PublicKey::EdDsa("AAAA".into()),
+                    sign_count: 0,
+                },
+                started_at: 5,
+                ready_at: 9,
+            },
+        );
+        let holder = super::BackupHolder::Org("o1".into());
+        let _new = s.recovery.backup_keys.insert(
+            holder.key(),
+            super::BackupKey {
+                holder,
+                public_key: "x25519".into(),
+                set_at: 4,
+                set_by: "alice".into(),
+            },
+        );
+    });
+    let mut digest = ring::digest::Context::new(&ring::digest::SHA256);
+    for (k, v) in &rows {
+        digest.update(&(k.len() as u64).to_le_bytes());
+        digest.update(k);
+        digest.update(&(v.len() as u64).to_le_bytes());
+        digest.update(v);
+    }
+    assert_eq!(
+        (rows.len(), hex::encode(digest.finish())),
+        (
+            6,
+            "d3db0c15b3c239b9f567877561bbdf70d5a2fa50d33630994d66e13e2fe7e312".to_owned()
+        )
+    );
+}

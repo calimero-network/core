@@ -117,14 +117,14 @@ fn a_recovery_code_is_set_and_removed_with_the_accounts_passkey() {
         },
     );
     assert_eq!(
-        m.state.recovery_keys.get(&key).map(String::as_str),
+        m.state.recovery.codes.get(&key).map(String::as_str),
         Some("alice")
     );
     // A new code replaces the old: one per account.
     let (_code, second) = recovery_code();
     set_code(&mut m, &mut alice, "alice", &second);
-    assert_eq!(m.state.recovery_keys.len(), 1);
-    assert!(m.state.recovery_keys.contains_key(&second));
+    assert_eq!(m.state.recovery.codes.len(), 1);
+    assert!(m.state.recovery.codes.contains_key(&second));
     needs_consent(
         &mut m,
         &mut alice,
@@ -136,7 +136,7 @@ fn a_recovery_code_is_set_and_removed_with_the_accounts_passkey() {
             consent,
         },
     );
-    assert!(m.state.recovery_keys.is_empty());
+    assert!(m.state.recovery.codes.is_empty());
 }
 
 /// The start carries the code key's signature over the account and the
@@ -179,7 +179,7 @@ fn an_account_recovery_starts_only_with_the_codes_signature_and_the_account_canc
         out["readyAt"],
         json!(100 + crate::types::RECOVERY_DELAY_SECS)
     );
-    assert!(m.state.recovery_keys.is_empty(), "the code is spent");
+    assert!(m.state.recovery.codes.is_empty(), "the code is spent");
     assert_eq!(
         m.state
             .accounts
@@ -237,7 +237,7 @@ fn an_account_recovery_starts_only_with_the_codes_signature_and_the_account_canc
         &json!({ "credentialId": "another" }),
         cancel,
     );
-    assert!(m.state.account_recoveries.is_empty());
+    assert!(m.state.recovery.pending.is_empty());
     // Cancelled, so nothing to finish.
     let (_t, hash, record) = refresh_token("alice", &cred.id, "s2");
     assert_eq!(
@@ -335,7 +335,7 @@ fn an_account_recovery_finishes_after_the_delay_with_the_new_passkey() {
         "the finish's counter is kept"
     );
     assert_eq!(m.state.accounts.credentials.get(&cred.id).unwrap(), "alice");
-    assert!(m.state.account_recoveries.is_empty());
+    assert!(m.state.recovery.pending.is_empty());
     assert!(
         !m.state.sessions.refresh.contains_key(&old_hash),
         "the old session ended"
@@ -429,7 +429,7 @@ fn a_finish_logged_before_key_revocation_replays_as_it_did() {
     let out = m.run(old).unwrap();
     assert_eq!(out["revokedApiKeys"], json!(0), "{out}");
     assert!(m.state.accounts.api_keys.contains_key("a1"));
-    assert!(m.state.account_recoveries.is_empty(), "it still finished");
+    assert!(m.state.recovery.pending.is_empty(), "it still finished");
 }
 
 /// State written before account recovery reads with no codes and no
@@ -442,8 +442,8 @@ fn state_from_before_account_recovery_reads_and_writes_as_before() {
     assert!(before.get("recoveryKeys").is_none());
     assert!(before.get("accountRecoveries").is_none());
     let restored: SystemState = serde_json::from_value(before.clone()).unwrap();
-    assert!(restored.recovery_keys.is_empty());
-    assert!(restored.account_recoveries.is_empty());
+    assert!(restored.recovery.codes.is_empty());
+    assert!(restored.recovery.pending.is_empty());
     assert_eq!(serde_json::to_value(&restored).unwrap(), before);
     assert_eq!(
         serde_json::to_vec(&restored).unwrap(),
@@ -903,8 +903,11 @@ fn backup_keys_are_set_by_whoever_upgrades_the_apps() {
         &json!({ "publicKey": "cd".repeat(32) }),
         |c| set_backup_key(BackupHolder::Account("alice".into()), &key, "alice", c),
     );
-    assert_eq!(m.state.backup_keys["account:alice"].public_key, key);
-    assert_eq!(m.state.backup_keys["account:alice"].set_at, 5);
+    assert_eq!(
+        m.state.recovery.backup_keys["account:alice"].public_key,
+        key
+    );
+    assert_eq!(m.state.recovery.backup_keys["account:alice"].set_at, 5);
     // Bob's passkey sets neither alice's key nor the organization's, where
     // he is a member without MANAGE_APPLICATION.
     let c = consent(&mut bob, "account:alice", "__set_backup_key", &args);
@@ -933,7 +936,7 @@ fn backup_keys_are_set_by_whoever_upgrades_the_apps() {
             c,
         ))
         .unwrap();
-    assert_eq!(m.state.backup_keys["org:org"].set_by, "alice");
+    assert_eq!(m.state.recovery.backup_keys["org:org"].set_by, "alice");
     // A key that is not 32 bytes of lowercase hex, or all zeros, is refused.
     for bad in ["ab".repeat(31), "AB".repeat(32), "0".repeat(64)] {
         let c = consent(
@@ -992,7 +995,7 @@ fn where_the_operator_upgrades_apps_it_holds_the_backup_key() {
         &json!({ "publicKey": "cd".repeat(32) }),
         |p| set_backup_key(BackupHolder::Operator, &key, OPERATOR, p),
     );
-    assert_eq!(m.state.backup_keys["operator"].public_key, key);
+    assert_eq!(m.state.recovery.backup_keys["operator"].public_key, key);
     let c = consent(
         &mut alice,
         "account:alice",
@@ -1096,7 +1099,10 @@ fn an_organizations_slice_is_imported_once_with_the_operators_signature() {
         Some("alice".to_owned()),
         "she signs in with the passkey she had"
     );
-    assert_eq!(m.state.backup_keys["org:org"].public_key, "ef".repeat(32));
+    assert_eq!(
+        m.state.recovery.backup_keys["org:org"].public_key,
+        "ef".repeat(32)
+    );
     // Once: the organization is here now.
     let proof = signed("cluster", "__recover_holder", &args);
     assert_eq!(refused(&mut m, import(proof)), ALREADY_HERE);
@@ -1126,7 +1132,7 @@ fn a_removed_member_no_longer_sets_the_organizations_backup_key() {
     let _ok = m
         .run(set_backup_key(holder.clone(), &key, "bob", c))
         .unwrap();
-    assert_eq!(m.state.backup_keys["org:org"].set_by, "bob");
+    assert_eq!(m.state.recovery.backup_keys["org:org"].set_by, "bob");
     let _gone = m.state.orgs.get_mut("org").unwrap().members.remove("bob");
     let other = "cd".repeat(32);
     let c = consent(
@@ -1139,7 +1145,7 @@ fn a_removed_member_no_longer_sets_the_organizations_backup_key() {
         refused(&mut m, set_backup_key(holder, &other, "bob", c)),
         NOT_BACKUP_HOLDER
     );
-    assert_eq!(m.state.backup_keys["org:org"].public_key, key);
+    assert_eq!(m.state.recovery.backup_keys["org:org"].public_key, key);
 }
 
 /// Regression: an organization's backup key, which every app of it is
@@ -1180,15 +1186,15 @@ fn an_organizations_backup_key_is_set_by_its_owner_and_admins() {
     let (mut m, _alice, mut bob, _carol) = cluster_at(None);
     manages_apps(&mut m);
     let _ok = set(&mut m, &mut bob, "bob").unwrap();
-    assert_eq!(m.state.backup_keys["org:org"].set_by, "bob");
+    assert_eq!(m.state.recovery.backup_keys["org:org"].set_by, "bob");
 
     // From it, refused for him; the owner, and an admin, set it.
     let (mut m, mut alice, mut bob, _carol) = cluster_at(Some(Feature::BackupKeyApprovers.since()));
     manages_apps(&mut m);
     assert_eq!(set(&mut m, &mut bob, "bob").unwrap_err(), NOT_BACKUP_HOLDER);
-    assert!(!m.state.backup_keys.contains_key("org:org"));
+    assert!(!m.state.recovery.backup_keys.contains_key("org:org"));
     let _ok = set(&mut m, &mut alice, "alice").unwrap();
-    assert_eq!(m.state.backup_keys["org:org"].set_by, "alice");
+    assert_eq!(m.state.recovery.backup_keys["org:org"].set_by, "alice");
     let _prev = m
         .state
         .orgs
@@ -1197,7 +1203,7 @@ fn an_organizations_backup_key_is_set_by_its_owner_and_admins() {
         .members
         .insert("bob".into(), OrgRole::Admin);
     let _ok = set(&mut m, &mut bob, "bob").unwrap();
-    assert_eq!(m.state.backup_keys["org:org"].set_by, "bob");
+    assert_eq!(m.state.recovery.backup_keys["org:org"].set_by, "bob");
 }
 
 /// An import keeps each passkey's site as its slice carries it, and names the accounts whose

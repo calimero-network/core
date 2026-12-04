@@ -42,7 +42,7 @@ metrics, and sends each applied entry's effect to the watching views. The node r
 ## Areas own their tables
 
 An area that owns its tables holds them in a struct of its own, a field of `SystemState`
-(`accounts: accounts::Accounts` and `sessions: sessions::Sessions` so far), and other areas reach them through its methods
+(`accounts: accounts::Accounts`, `sessions: sessions::Sessions` and `recovery: recovery::Recovery` so far), and other areas reach them through its methods
 ([design, section 3](https://github.com/calimero-network/core/blob/master/docs/design/control-plane-code.md#3-areas-own-their-tables)).
 The struct is `#[serde(flatten)]` and loads, flushes and writes each field under the name it had
 as `SystemState`'s own (`attach`, `flush`, `write`), so a move changes no row or JSON key.

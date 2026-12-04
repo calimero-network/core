@@ -55,7 +55,7 @@ fn state() -> SystemState {
     .expect("an app");
     let _prev = s.apps.insert("a1".to_owned(), app);
     let _prev = s.packages.insert("p1".to_owned(), package());
-    let _prev = s.backup_keys.insert(
+    let _prev = s.recovery.backup_keys.insert(
         BackupHolder::Org("o1".to_owned()).key(),
         serde_json::from_value(json!({
             "holder": { "kind": "org", "id": "o1" },
