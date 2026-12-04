@@ -768,9 +768,9 @@ impl AppMachine {
             ts_ms: entry.ts_ms,
             id_term: entry.id_term,
             id_seq: entry.id_seq,
-            message: entry
-                .report
-                .as_ref()
+            // A job run's message is the runner's or a step's writing, which no one reads.
+            message: (entry.report.as_ref())
+                .filter(|_| record.job.is_none())
                 .map(|r| r.message.clone())
                 .unwrap_or_default(),
             reported: entry.report.is_some(),
