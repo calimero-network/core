@@ -410,7 +410,7 @@ pub enum Feature {
     SignedTimeouts,
     /// A leader voted out of a group hands leadership to the most caught-up voter, which is
     /// elected at once instead of after an election timeout
-    /// ([Placement](https://calimero-network.github.io/core/protocol/placement/)). The transfer is a
+    /// ([Removing nodes](https://calimero-network.github.io/core/protocol/replication/#removing-nodes)). The transfer is a
     /// Raft message an earlier release cannot decode, so a node sends it only from this version
     /// (`Node::reconcile`). No entry names it.
     LeaderTransfer,
