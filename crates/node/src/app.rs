@@ -832,4 +832,12 @@ mod tests {
         };
         assert_eq!(applied_bytes(3, &fine), serde_json::to_vec(&fine).unwrap());
     }
+
+    /// Only a trap carries nothing the app returned, so only its answer needs no egress row.
+    #[test]
+    fn only_a_trap_carries_no_app_data() {
+        assert!(Status::Ok.carries_app_data());
+        assert!(Status::AppError.carries_app_data());
+        assert!(!Status::Trap.carries_app_data());
+    }
 }

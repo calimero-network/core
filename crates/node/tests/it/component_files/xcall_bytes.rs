@@ -625,6 +625,37 @@ async fn a_received_ref_leaves_to_a_non_member_only_while_its_origin_has_egress_
     assert_eq!(w.public_parts(&peer, &id).await.0, 404);
 }
 
+/// A non-member's call that read a received ref is not answered when the app it came from
+/// closes after the run, though the holder stays open.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_non_members_call_of_a_received_ref_is_withheld_when_its_origin_closes_after_its_run() {
+    let w = world(true, true).await;
+    let (sender, peer, id) = (w.sender.clone(), w.peer.clone(), w.id.clone());
+    w.hand_over(&peer, &id).await;
+    w.egress(&peer, true).await;
+    w.egress(&sender, true).await;
+    let hold = |on| {
+        for cfg in &w.c.configs {
+            calimero_node::testing::hold_call_answers(&cfg.data_dir, on);
+        }
+    };
+    hold(true);
+    let args = Some(json!({ "id": id }));
+    let call = w.carol.apps().call(&peer, "touchFile", args, None, None);
+    let close_after_the_run = async {
+        let parked = || {
+            (w.c.configs.iter())
+                .any(|c| calimero_node::testing::parked_call_answers(&c.data_dir) > 0)
+        };
+        until(EVENTUALLY, "the call's answer is parked", parked).await;
+        w.egress(&sender, false).await;
+        hold(false);
+    };
+    let (got, ()) = tokio::join!(call, close_after_the_run);
+    let e = got.expect_err("the origin closed after the run");
+    assert_eq!(e.code(), Some("NOT_FOUND"), "{e}");
+}
+
 /// Turning the origin's switch off cuts a non-member's running stream of a received ref.
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
 async fn turning_the_origin_off_cuts_a_running_non_member_stream_of_a_received_ref() {
