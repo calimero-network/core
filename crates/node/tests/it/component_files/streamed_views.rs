@@ -472,7 +472,14 @@ async fn a_call_and_a_view_read_a_file_within_the_bounds_and_are_refused_past_th
     assert_eq!(read.result, json!({ "size": "100000", "sha256": sha }));
     let touched = f.clients[0]
         .apps()
-        .call(&f.app, "touchFile", Some(json!({ "id": id })), None, None)
+        .call(
+            &f.app,
+            "touchFile",
+            Some(json!({ "id": id })),
+            None,
+            None,
+            None,
+        )
         .await
         .unwrap();
     assert_eq!(touched.result, json!({ "size": "100000", "sha256": sha }));
@@ -509,7 +516,7 @@ async fn a_call_and_a_view_read_a_file_within_the_bounds_and_are_refused_past_th
     );
     let e = f.clients[0]
         .apps()
-        .call(&f.app, "touchSum", Some(args(&over, "1")), None, None)
+        .call(&f.app, "touchSum", Some(args(&over, "1")), None, None, None)
         .await
         .unwrap_err();
     assert!(

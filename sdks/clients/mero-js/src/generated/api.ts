@@ -375,7 +375,7 @@ export interface paths {
         put?: never;
         /**
          * Call a method
-         * @description A logged call: the result, the events of the call the caller receives, and the answering node's receipt. A `confirm` method answers `412` first. An app error is `422 APP_ERROR` with `details { index, code, fields }`; a trap `422 TRAP`. `args`, `result` and each event's `data` are the app's own JSON, free-form here: the app's ABI (`GET /apps/{app}/abi`, or its OpenAPI document) types them. An `idempotencyKey` starting `node:apikey:` is the node's own (an API key's follow-ups): `400 RESERVED_IDEMPOTENCY_KEY`.
+         * @description A logged call: the result, the events of the call the caller receives, and the answering node's receipt. A `confirm` method answers `412` first. An app error is `422 APP_ERROR` with `details { index, code, fields }`; a trap `422 TRAP`. `args`, `result` and each event's `data` are the app's own JSON, free-form here: the app's ABI (`GET /apps/{app}/abi`, or its OpenAPI document) types them. An `idempotencyKey` starting `node:apikey:` is the node's own (an API key's follow-ups): `400 RESERVED_IDEMPOTENCY_KEY`. `maxUsage` (two decimal strings) is the compute the call allows what it starts: the one run group the call may create gets at most this budget, and no xcall carries it on; a figure that is zero, not a decimal string, past its bound (10^18 fuel, 10^11 ms) or missing is `400 BAD_MAX_USAGE`.
          *
          *     **Who:** whoever the app's grants admit (`anyone`: any signed-in account). **Step-up:** when the method is a `confirm` method of the app's ABI, answers `412 CONFIRM_REQUIRED` first; send the same request again with `confirm`, a passkey assertion over `details.challenge`.
          */
@@ -8997,6 +8997,12 @@ export interface operations {
                     args?: unknown;
                     idempotencyKey?: string;
                     confirm?: components["schemas"]["Confirm"];
+                    maxUsage?: {
+                        /** @description an unsigned 64-bit integer as a decimal string, exact past 2^53 */
+                        fuel: string;
+                        /** @description an unsigned 64-bit integer as a decimal string, exact past 2^53 */
+                        wallMs: string;
+                    };
                 };
             };
         };
@@ -9665,6 +9671,12 @@ export interface operations {
                     consistency?: "strong" | "stale";
                     /** Format: int64 */
                     minIndex?: number;
+                    maxUsage?: {
+                        /** @description an unsigned 64-bit integer as a decimal string, exact past 2^53 */
+                        fuel: string;
+                        /** @description an unsigned 64-bit integer as a decimal string, exact past 2^53 */
+                        wallMs: string;
+                    };
                 };
             };
         };

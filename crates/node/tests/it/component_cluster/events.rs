@@ -52,7 +52,14 @@ async fn removed_member_stops_receiving_org_events() {
     let mut carol_events = carol.events(&app, 0).await.unwrap();
     let _r = alice
         .apps()
-        .call(&app, "announce", Some(json!({ "text": "one" })), None, None)
+        .call(
+            &app,
+            "announce",
+            Some(json!({ "text": "one" })),
+            None,
+            None,
+            None,
+        )
         .await
         .unwrap();
     for stream in [&mut bob_events, &mut carol_events] {
@@ -82,7 +89,14 @@ async fn removed_member_stops_receiving_org_events() {
     }
     let _r = alice
         .apps()
-        .call(&app, "announce", Some(json!({ "text": "two" })), None, None)
+        .call(
+            &app,
+            "announce",
+            Some(json!({ "text": "two" })),
+            None,
+            None,
+            None,
+        )
         .await
         .unwrap();
     let (_id, _kind, data) = tokio::time::timeout(Duration::from_secs(5), carol_events.next())
@@ -163,7 +177,14 @@ async fn an_event_after_a_removal_never_reaches_the_removed_member_on_a_lagging_
     let mut carol_events = carol.events(&app, 0).await.unwrap();
     let _r = alice
         .apps()
-        .call(&app, "announce", Some(json!({ "text": "one" })), None, None)
+        .call(
+            &app,
+            "announce",
+            Some(json!({ "text": "one" })),
+            None,
+            None,
+            None,
+        )
         .await
         .unwrap();
     for stream in [&mut bob_events, &mut carol_events] {
@@ -193,7 +214,14 @@ async fn an_event_after_a_removal_never_reaches_the_removed_member_on_a_lagging_
     );
     let _r = alice
         .apps()
-        .call(&app, "announce", Some(json!({ "text": "two" })), None, None)
+        .call(
+            &app,
+            "announce",
+            Some(json!({ "text": "two" })),
+            None,
+            None,
+            None,
+        )
         .await
         .unwrap();
     let (_id, _kind, data) = tokio::time::timeout(Duration::from_secs(5), carol_events.next())
@@ -350,7 +378,14 @@ async fn a_revoked_key_or_session_stops_its_event_and_presence_streams() {
     assert_eq!(kind, "snapshot");
     let _r = alice
         .apps()
-        .call(&app, "announce", Some(json!({ "text": "one" })), None, None)
+        .call(
+            &app,
+            "announce",
+            Some(json!({ "text": "one" })),
+            None,
+            None,
+            None,
+        )
         .await
         .unwrap();
     for stream in [&mut machine_events, &mut laptop_events, &mut carol_events] {
@@ -369,7 +404,14 @@ async fn a_revoked_key_or_session_stops_its_event_and_presence_streams() {
     let _r = laptop.auth().logout().await.unwrap();
     let _r = alice
         .apps()
-        .call(&app, "announce", Some(json!({ "text": "two" })), None, None)
+        .call(
+            &app,
+            "announce",
+            Some(json!({ "text": "two" })),
+            None,
+            None,
+            None,
+        )
         .await
         .unwrap();
     let _r = alice
@@ -473,6 +515,7 @@ async fn event_stream_delivers_each_audience_only_to_its_members() {
                 &app,
                 "tell",
                 Some(json!({ "to": to, "text": text })),
+                None,
                 None,
                 None,
             )

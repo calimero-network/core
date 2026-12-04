@@ -84,3 +84,9 @@ fn the_harnesss_args_header_cap_is_this_routes() {
         MAX_ARGS_HEADER_BYTES
     );
 }
+
+#[test]
+fn a_byte_body_call_states_no_budget() {
+    let h = headers(&[(KEY_HEADER, "k")]);
+    assert!(body_call(&h).unwrap().max_usage.is_none());
+}

@@ -243,7 +243,7 @@ impl World {
         let args = json!({ "app": to, "method": method, "ids": ids });
         self.alice
             .apps()
-            .call(from, "sendBytes", Some(args), None, None)
+            .call(from, "sendBytes", Some(args), None, None, None)
             .await
     }
 
@@ -391,7 +391,7 @@ async fn an_app_sends_a_ref_to_an_app_it_uses_and_the_receiver_holds_it_as_its_o
     let _ok = w
         .alice
         .apps()
-        .call(&w.sender, "forgetFile", Some(forgot), None, None)
+        .call(&w.sender, "forgetFile", Some(forgot), None, None, None)
         .await
         .unwrap();
     assert_eq!(w.streamed(&w.peer, &w.id).await, w.bytes);
@@ -881,7 +881,7 @@ async fn a_sender_that_drops_its_file_before_the_delivery_does_not_stop_it() {
         .unwrap();
     let forgot = json!({ "id": id });
     let _ok = (w.alice.apps())
-        .call(&w.sender, "forgetFile", Some(forgot), None, None)
+        .call(&w.sender, "forgetFile", Some(forgot), None, None, None)
         .await
         .unwrap();
     for dir in &dirs {
@@ -965,7 +965,7 @@ async fn a_sender_cannot_fill_the_receiver_with_refs_it_never_references() {
     assert!(own.is_ok());
     let kept = json!({ "id": id });
     let _ok = (w.alice.apps())
-        .call(&peer, "keepFile", Some(kept), None, None)
+        .call(&peer, "keepFile", Some(kept), None, None, None)
         .await
         .unwrap();
     let _sent = w.send(&peer, "dropBytes", ids).await.unwrap();
@@ -994,14 +994,14 @@ async fn collecting_the_senders_file_keeps_the_segments_the_receiver_holds() {
     for file in [&id, &alone] {
         let forgot = json!({ "id": file });
         let _ok = (w.alice.apps())
-            .call(&sender, "forgetFile", Some(forgot), None, None)
+            .call(&sender, "forgetFile", Some(forgot), None, None, None)
             .await
             .unwrap();
     }
     w.c.advance_all(PAST_HOUR_MS);
     let unkept = json!({ "len": "8", "seed": "123" });
     let _ok = (w.alice.apps())
-        .call(&sender, "putUnkept", Some(unkept), None, None)
+        .call(&sender, "putUnkept", Some(unkept), None, None, None)
         .await
         .unwrap();
     let held = |hashes: &[String]| {
@@ -1040,7 +1040,7 @@ impl World {
     async fn run(&self, method: &str, ids: &[String]) -> Value {
         let args = json!({ "inputs": ids });
         let run = (self.alice.apps())
-            .call(&self.peer, method, Some(args), None, None)
+            .call(&self.peer, method, Some(args), None, None, None)
             .await
             .unwrap();
         let run = run.result.as_str().expect("a run id").to_owned();

@@ -30,13 +30,13 @@ async fn unique_ids_differ_within_a_term_and_across_leaders() {
     };
     let a = id(&alice
         .apps()
-        .call(&app, "newId", Some(json!({})), None, None)
+        .call(&app, "newId", Some(json!({})), None, None, None)
         .await
         .unwrap()
         .result);
     let b = id(&alice
         .apps()
-        .call(&app, "newId", Some(json!({})), None, None)
+        .call(&app, "newId", Some(json!({})), None, None, None)
         .await
         .unwrap()
         .result);
@@ -52,7 +52,7 @@ async fn unique_ids_differ_within_a_term_and_across_leaders() {
     for _ in 0..40 {
         if let Ok(r) = cl
             .apps()
-            .call(&app, "newId", Some(json!({})), None, None)
+            .call(&app, "newId", Some(json!({})), None, None, None)
             .await
         {
             after = Some(id(&r.result));
@@ -90,7 +90,7 @@ async fn unique_ids_survive_a_leader_restart() {
     for _ in 0..3 {
         let r = alice
             .apps()
-            .call(&app, "newId", Some(json!({})), None, None)
+            .call(&app, "newId", Some(json!({})), None, None, None)
             .await
             .unwrap();
         before.push(id_parts(&r.result));
@@ -114,7 +114,7 @@ async fn unique_ids_survive_a_leader_restart() {
         for _ in 0..40 {
             if let Ok(r) = cl
                 .apps()
-                .call(&app, "newId", Some(json!({})), None, None)
+                .call(&app, "newId", Some(json!({})), None, None, None)
                 .await
             {
                 got = Some(id_parts(&r.result));
@@ -166,7 +166,7 @@ async fn unique_ids_continue_when_a_leader_restarts_in_a_three_replica_group() {
     for _ in 0..3 {
         let r = alice
             .apps()
-            .call(&app, "newId", Some(json!({})), None, None)
+            .call(&app, "newId", Some(json!({})), None, None, None)
             .await
             .unwrap();
         before.push(id_parts(&r.result));
@@ -249,7 +249,7 @@ async fn unique_ids_continue_when_a_leader_restarts_in_a_three_replica_group() {
     for _ in 0..3 {
         let r = cl
             .apps()
-            .call(&app, "newId", Some(json!({})), None, None)
+            .call(&app, "newId", Some(json!({})), None, None, None)
             .await
             .unwrap();
         after.push(id_parts(&r.result));

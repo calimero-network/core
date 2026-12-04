@@ -141,7 +141,7 @@ fn each_engine_refuses_an_abi_of_the_other_world() {
     });
     let compute_abi = json!({
         "abiVersion": 1,
-        "world": "calimero:app/compute@0.7.0",
+        "world": "calimero:app/compute@0.7.1",
         "methods": {},
     });
     let job = calimero_app_build::with_abi(&guest("compute_probe"), &plain).expect("patch");

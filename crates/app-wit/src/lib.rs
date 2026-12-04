@@ -11,7 +11,7 @@
 /// The `calimero:app` package version, as in `package calimero:app@…;` of the WIT.
 macro_rules! app_version {
     () => {
-        "0.7.0"
+        "0.7.1"
     };
 }
 
@@ -87,6 +87,7 @@ const ALLOWED_IMPORTS: &[&str] = with_guest_wasi![
     app!("xcall"),
     app!("action"),
     app!("runs"),
+    app!("rungroups"),
     app!("rebuild"),
     wasi!("http/types"),
     wasi!("http/outgoing-handler"),

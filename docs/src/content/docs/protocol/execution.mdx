@@ -140,7 +140,7 @@ A package may also ship a **compute component** (world `compute`: `files`,
 nodes run outside the log ([Compute actions](/protocol/compute-actions/)).
 
 A component imports this world and nothing else. Its WASI interfaces are
-pinned to 0.2.12 and `calimero:app` is 0.7.0; an import at an older patch of
+pinned to 0.2.12 and `calimero:app` is 0.7.1; an import at an older patch of
 the same minor (`wasi:*@0.2.z`, `calimero:app/*@0.7.z`) links as well, so an
 app built before a patch keeps installing and running. Nine WASI interfaces
 that Rust's standard library on `wasm32-wasip2` imports whatever the app does

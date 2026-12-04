@@ -446,6 +446,7 @@ struct NodeRuns {
     /// A copy of the app's tables: a fault met here is not an entry's.
     tables: AppTables,
     ids: Vec<String>,
+    open_groups: Vec<String>,
 }
 
 impl host::Runs for NodeRuns {
@@ -467,6 +468,21 @@ impl host::Runs for NodeRuns {
                 })
             })
             .collect()
+    }
+
+    fn open_groups(&self, creator: &host::Caller) -> Result<host::OpenGroups, String> {
+        let mut by_creator = 0;
+        for id in &self.open_groups {
+            let group = (self.tables.run_groups().get(id))
+                .ok_or_else(|| format!("no record of group {id}"))?;
+            by_creator += usize::from(
+                creator.account().is_some() && group.principal.account() == creator.account(),
+            );
+        }
+        Ok(host::OpenGroups {
+            all: self.open_groups.len(),
+            by_creator,
+        })
     }
 }
 
@@ -546,6 +562,14 @@ impl AppMachine {
                     .active_runs()
                     .into_iter()
                     .filter(|id| Some(id.as_str()) != ending)
+                    .collect(),
+                open_groups: self
+                    .state
+                    .component
+                    .head
+                    .open_groups
+                    .iter()
+                    .cloned()
                     .collect(),
             }),
             None => Arc::new(host::NoRuns),
@@ -740,7 +764,7 @@ impl AppMachine {
             entry.base_index,
             entry.ts_ms,
             &entry.result,
-            (&Caller::System, None, &[], taint),
+            (super::run_groups::Acting::RESULT_METHOD, None, &[], taint),
         )
     }
 

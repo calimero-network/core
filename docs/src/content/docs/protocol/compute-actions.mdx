@@ -279,6 +279,22 @@ To read a compute method's log lines, run it on your own machine with `meroctl l
   Hitting the fuel or memory cap ends the run failed with `fuel` or `memory`; nothing is recorded as done and no output is registered.
   Hitting the wall cap ends the run failed with `timeout`, charged what its job node signed; it is not retried (see CA25).
 
+## Run groups
+
+A run group is a node record holding a policy that its creator fixes once and the node enforces on every run started inside it.
+App code creates one with `rungroups.create(policy)` in a logged write (a call, a timer, `init` or an xcall delivery), never in a result method (`NOT_IN_RESULT_METHOD`), and gets its id back.
+The node records who created it from the entry: the caller the call ran as, and the app a person's call came through (`via`); the policy cannot name a creator.
+Every group has a usage budget, and it comes from the caller, never from app code.
+A call states `maxUsage { fuel, wallMs }` in its JSON body (`POST /apps/{app}/intents` or `/apps/{app}/methods/{method}`), each figure a decimal string above zero and at most 10^18 fuel and 10^11 ms, else `400 BAD_MAX_USAGE`; the call's entry records it.
+No xcall carries it, delivered or synchronous, so another app never creates a group from it, and a byte-body call states none.
+A create in a run whose caller stated none is refused (`MAX_USAGE_REQUIRED`), a person's included, so a timer, `init`, an action or an xcall creates no group; apply ignores a budget an xcall's entry records.
+A group belongs to an account: a caller without one (an app, the system, the public, a visitor) creates none (`GROUP_CREATOR_UNKNOWN`).
+A call creates at most one group (`ONE_GROUP_PER_CALL`), so one stated budget funds one group.
+`policy.maxUsage` may only lower it: the group's budget is the lower of each figure (`BAD_MAX_USAGE` for a zero one).
+An account, with all its API keys, has at most `MAX_OPEN_GROUPS_PER_CREATOR` (4) groups open in an app, and an app at most `MAX_OPEN_GROUPS` (256) (`TOO_MANY_GROUPS`); no group closes yet, so the limits hold for the app's life.
+A group's id is `g` and the call's unique id with `-` for `.`: at most 64 bytes, with no `.` or `/`, which apply checks too.
+Apply judges a create again from the entry and drops one that breaks a rule, so a create exists on every replica or on none.
+
 ## Pipeline runs
 
 A release that registers pipelines (`pipelines` in its manifest, checked at install) can run them in the group of any app made from it, compute-only apps included.

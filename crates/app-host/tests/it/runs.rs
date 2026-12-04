@@ -3,8 +3,8 @@
 use std::sync::Arc;
 
 use calimero_app_host::{
-    Abi, ActiveRun, FileInfo, HostCore, InvocationKind, MemoryFiles, Runs, Status, Usage,
-    MAX_ACTIVE_RUNS, MAX_COMPUTE_ARGS_BYTES, MAX_RUN_INPUTS, MAX_STARTS_PER_RUN,
+    Abi, ActiveRun, Caller, FileInfo, HostCore, InvocationKind, MemoryFiles, OpenGroups, Runs,
+    Status, Usage, MAX_ACTIVE_RUNS, MAX_COMPUTE_ARGS_BYTES, MAX_RUN_INPUTS, MAX_STARTS_PER_RUN,
     NOT_A_COMPUTE_METHOD, NO_ACTIVE_RUN, NO_COMPUTE_COMPONENT, RUN_ARGS_TOO_LARGE,
     RUN_DUPLICATE_INPUT, RUN_INPUT_MISSING, RUN_TOO_MANY_ACTIVE, RUN_TOO_MANY_INPUTS,
     RUN_TOO_MANY_STARTS,
@@ -20,6 +20,10 @@ struct Active(Vec<ActiveRun>);
 impl Runs for Active {
     fn active(&self) -> Result<Vec<ActiveRun>, String> {
         Ok(self.0.clone())
+    }
+
+    fn open_groups(&self, _creator: &Caller) -> Result<OpenGroups, String> {
+        Ok(OpenGroups::default())
     }
 }
 
@@ -422,6 +426,10 @@ struct Unreadable;
 
 impl Runs for Unreadable {
     fn active(&self) -> Result<Vec<ActiveRun>, String> {
+        Err("bad row".to_owned())
+    }
+
+    fn open_groups(&self, _creator: &Caller) -> Result<OpenGroups, String> {
         Err("bad row".to_owned())
     }
 }

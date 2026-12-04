@@ -54,6 +54,17 @@ pub enum Caller {
     },
 }
 
+impl Caller {
+    /// The account a person's or an API key's call acts for; none for any other caller.
+    #[must_use]
+    pub fn account(&self) -> Option<&str> {
+        match self {
+            Self::Account(account) | Self::ApiKey { account, .. } => Some(account),
+            Self::Public | Self::System | Self::App(_) | Self::Visitor { .. } => None,
+        }
+    }
+}
+
 /// A timer tick's slot.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct TimerCtx {
@@ -240,6 +251,8 @@ pub struct Outcome {
     /// is `Ok`.
     pub compute_starts: Vec<StartedRun>,
     pub compute_cancels: Vec<String>,
+    /// The run groups the run created; empty unless the status is `Ok`.
+    pub group_changes: Vec<crate::groups::GroupChange>,
     pub usage: Usage,
     /// What the run read, when it was asked to record it (`HostCore::with_read_set`).
     pub read_set: Option<crate::read_set::ReadSet>,
@@ -260,6 +273,7 @@ impl fmt::Debug for Outcome {
             .field("stream", &self.stream)
             .field("compute_starts", &self.compute_starts)
             .field("compute_cancels", &self.compute_cancels)
+            .field("group_changes", &self.group_changes)
             .field("usage", &self.usage)
             .finish()
     }

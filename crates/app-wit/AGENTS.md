@@ -5,7 +5,7 @@ is declared in one WIT file, and this crate tells the engine which of those inte
 component may import.
 
 - **Crate**: `calimero-app-wit` (`publish = false`)
-- **WIT**: `wit/calimero-app.wit` (package `calimero:app@0.7.0`); vendored WASI 0.2.12 in `wit/deps/`
+- **WIT**: `wit/calimero-app.wit` (package `calimero:app@0.7.1`); vendored WASI 0.2.12 in `wit/deps/`
 - **Rust**: `src/lib.rs`, the version constants and the import allow-lists
 - **Spec**: [What the host offers a cloud run](https://calimero-network.github.io/core/protocol/execution/#what-the-host-offers-a-cloud-run), [Kinds of run](https://calimero-network.github.io/core/protocol/execution/#kinds-of-run); the WIT is the authority, the docs explain it
 
@@ -80,7 +80,7 @@ A run cannot start runs: `start` and `cancel` are in `runs`.
 ## How the allow-lists are enforced
 
 `src/lib.rs` exports three lists, spelled the way a component names its imports
-(`calimero:app/storage@0.7.0`, `wasi:io/poll@0.2.12`):
+(`calimero:app/storage@0.7.1`, `wasi:io/poll@0.2.12`):
 
 | Function | Holds |
 | --- | --- |
@@ -112,7 +112,7 @@ is built from them, so a version bump touches one line:
 ```rust
 const COMPUTE_ALLOWED_IMPORTS: &[&str] =
     with_guest_wasi![app!("types"), app!("files"), app!("job")];
-// = ["calimero:app/types@0.7.0", …, "wasi:io/error@0.2.12", …]
+// = ["calimero:app/types@0.7.1", …, "wasi:io/error@0.2.12", …]
 ```
 
 `with_guest_wasi!` appends the WASI set both worlds share, so the two lists cannot drift
@@ -142,6 +142,7 @@ Each patch only adds; nothing existing changes.
 | 0.6.0 | A minor bump: `runs.request-public` and `runs.make-private` removed, as public views replaced public files ([Public views](https://calimero-network.github.io/core/protocol/blobs/#public-views)); the `0.5.z` worlds are refused at install and a component must be rebuilt with this release's SDK |
 | 0.6.1 | `xcall.send-with-bytes` and `bytes.received`: an app sends byte refs it holds with an xcall, which the target receives as its own ([Bytes in xcalls](https://calimero-network.github.io/core/protocol/xcall/#bytes-in-xcalls)) |
 | 0.7.0 | A minor bump: the `blobs` interface (`info`, `grant`) and `runs.uploader`, `runs.publish`, `runs.grant-export` removed, with plain blobs, blob and export grants and published compute outputs; the `0.6.z` worlds are refused at install and a component must be rebuilt with this release's SDK |
+| 0.7.1 | `rungroups.create`: a logged run opens a run group under the budget its caller stated ([Run groups](https://calimero-network.github.io/core/protocol/compute-actions/#run-groups)) |
 
 `context.linked`, `unit-of` and `grant-scope` are answered by the host's `Directory`
 (`crates/app-host/src/types.rs`), which answers none by default.

@@ -311,7 +311,7 @@ impl<'a> Runner<'a> {
                 let cl = &self.org.anonymous[node];
                 if op == "call" {
                     cl.apps()
-                        .call(&app, method, Some(args), None, None)
+                        .call(&app, method, Some(args), None, None, None)
                         .await
                         .map(|r| r.result)
                 } else {
@@ -337,12 +337,12 @@ impl<'a> Runner<'a> {
                 match (op, confirmed) {
                     ("call", true) => cl
                         .apps()
-                        .call(&app, method, Some(args), None, Some(&mut p.pk))
+                        .call(&app, method, Some(args), None, None, Some(&mut p.pk))
                         .await
                         .map(|r| r.result),
                     ("call", false) => cl
                         .apps()
-                        .call(&app, method, Some(args), None, None)
+                        .call(&app, method, Some(args), None, None, None)
                         .await
                         .map(|r| r.result),
                     _ => cl
@@ -704,6 +704,7 @@ async fn no_double_booking_under_contention() {
             Some(json!({ "id": "r1", "name": "Atlas", "capacity": 8 })),
             None,
             None,
+            None,
         )
         .await
         .unwrap();
@@ -750,7 +751,7 @@ async fn no_double_booking_under_contention() {
             for _ in 0..20 {
                 match cl
                     .apps()
-                    .call(app, "book", Some(args.clone()), Some(&key), None)
+                    .call(app, "book", Some(args.clone()), Some(&key), None, None)
                     .await
                 {
                     Err(e) if e.code() == Some("TIMEOUT") || e.code() == Some("UNAVAILABLE") => {
@@ -819,6 +820,7 @@ async fn followers_honour_min_index_and_hide_titles() {
             Some(json!({ "id": "r1", "name": "Atlas", "capacity": 8 })),
             None,
             None,
+            None,
         )
         .await
         .unwrap();
@@ -837,6 +839,7 @@ async fn followers_honour_min_index_and_hide_titles() {
             app,
             "book",
             Some(json!({ "roomId": "r1", "start": start, "slotCount": 1, "title": "secret plan" })),
+            None,
             None,
             None,
         )

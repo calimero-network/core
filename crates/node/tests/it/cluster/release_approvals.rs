@@ -25,6 +25,7 @@ async fn set(cl: &Client, app: &str, v: &str) -> Result<(), Box<calimero_client:
             Some(json!({ "key": "k", "value": v })),
             None,
             None,
+            None,
         )
         .await
         .map(drop)
@@ -80,6 +81,7 @@ async fn only_releases_the_owner_approved_hold_an_apps_data() {
             &app,
             "set",
             Some(json!({ "key": "k", "value": "v1" })),
+            None,
             None,
             None,
         )
@@ -174,6 +176,7 @@ async fn only_releases_the_owner_approved_hold_an_apps_data() {
             &app,
             "set",
             Some(json!({ "key": "k", "value": "v2" })),
+            None,
             None,
             None,
         )

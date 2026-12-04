@@ -93,6 +93,7 @@ async fn the_client_creates_from_a_package_deletes_confirmed_and_signs_out_every
             Some(json!({ "key": "a", "value": "1" })),
             None,
             None,
+            None,
         )
         .await
         .unwrap();

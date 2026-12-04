@@ -13,6 +13,11 @@ use crate::event_streams::Full;
 use crate::event_streams::StreamSlot;
 use axum::extract::FromRequest;
 
+use crate::component::budget::Units;
+
+const MAX_STATED_FUEL: u64 = 1_000_000_000_000_000_000; // a call's maxUsage fuel, 20,000 runs at 10^12 and more
+const MAX_STATED_WALL_MS: u64 = 100_000_000_000; // a call's maxUsage wall time, about three years
+
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub(super) struct IntentBody {
@@ -23,6 +28,8 @@ pub(super) struct IntentBody {
     idempotency_key: Option<String>,
     #[serde(default)]
     confirm: Option<ConfirmBody>,
+    #[serde(default)]
+    max_usage: Option<Value>,
     #[serde(skip)]
     body: Option<Body>,
     /// The body's `Content-Type`, when it is one a file may carry.
@@ -179,6 +186,7 @@ async fn component_intents(
         None
     };
     let unconfirmed = consent_value.is_none();
+    let max_usage = stated_budget(body.max_usage.as_ref())?;
     let (method_name, args) = (body.method.clone(), body.args.clone());
     let (call_body, _hold) = match body.body.take() {
         Some(bytes) => {
@@ -199,6 +207,7 @@ async fn component_intents(
             sys_index: p.sys_index,
             site: p.site(),
             body: call_body,
+            max_usage,
             ..CallRequest::new(app_id.clone(), body.method, body.args, p.caller.clone())
         })
         .await
@@ -571,6 +580,8 @@ pub(super) struct MethodBody {
     #[serde(default)]
     pub(super) args: Value,
     #[serde(default)]
+    pub(super) max_usage: Option<Value>,
+    #[serde(default)]
     pub(super) idempotency_key: Option<String>,
     #[serde(default)]
     pub(super) confirm: Option<ConfirmBody>,
@@ -602,6 +613,7 @@ async fn app_method(
         }
     };
     not_reserved(&method)?;
+    let _judged = stated_budget(body.max_usage.as_ref())?;
     let app = node.app(&node.canonical_app_id(&app_id)).await?;
     let view = bytes.is_none()
         && app.executor == crate::types::Executor::Component
@@ -628,6 +640,7 @@ async fn app_method(
         args: body.args,
         idempotency_key: body.idempotency_key,
         confirm: body.confirm,
+        max_usage: body.max_usage,
         body: bytes,
         body_type,
     };
@@ -825,4 +838,81 @@ pub(super) struct PresenceList {
 #[derive(Debug, Serialize, Deserialize)]
 pub(super) struct RunLogs {
     logs: Vec<Value>,
+}
+
+/// The compute budget a call states, `{ fuel, wallMs }` as decimal strings: each above zero and
+/// within its bound, nothing else in the object.
+fn stated_budget(max_usage: Option<&Value>) -> Result<Option<Units>, ApiError> {
+    let Some(value) = max_usage else {
+        return Ok(None);
+    };
+    let bad = || {
+        ApiError::bad_request(
+            "BAD_MAX_USAGE",
+            "maxUsage is { fuel, wallMs }, each a decimal string above zero and within its bound",
+        )
+    };
+    let fields = value.as_object().filter(|o| o.len() == 2).ok_or_else(bad)?;
+    let figure = |name: &str, max: u64| {
+        let text = fields
+            .get(name)
+            .and_then(Value::as_str)
+            .filter(|t| !t.is_empty() && t.bytes().all(|b| b.is_ascii_digit()));
+        text.and_then(|t| t.parse::<u64>().ok())
+            .filter(|n| (1..=max).contains(n))
+            .ok_or_else(bad)
+    };
+    Ok(Some(Units {
+        fuel: figure("fuel", MAX_STATED_FUEL)?,
+        wall_ms: figure("wallMs", MAX_STATED_WALL_MS)?,
+    }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_call_states_its_compute_budget_in_decimal_strings_and_any_bad_figure_is_refused() {
+        let body: MethodBody =
+            serde_json::from_value(json!({ "maxUsage": { "fuel": "5", "wallMs": "2000" } }))
+                .unwrap();
+        let stated = Units {
+            fuel: 5,
+            wall_ms: 2000,
+        };
+        assert_eq!(
+            stated_budget(body.max_usage.as_ref()).unwrap(),
+            Some(stated)
+        );
+        let body: IntentBody = serde_json::from_value(
+            json!({ "method": "m", "maxUsage": { "fuel": "5", "wallMs": "2000" } }),
+        )
+        .unwrap();
+        assert_eq!(
+            stated_budget(body.max_usage.as_ref()).unwrap(),
+            Some(stated)
+        );
+        assert_eq!(stated_budget(None).unwrap(), None);
+        let over = (MAX_STATED_FUEL + 1).to_string();
+        for bad in [
+            json!({ "fuel": "0", "wallMs": "1" }),
+            json!({ "fuel": "1", "wallMs": "0" }),
+            json!({ "fuel": "-1", "wallMs": "1" }),
+            json!({ "fuel": "1.5", "wallMs": "1" }),
+            json!({ "fuel": "+1", "wallMs": "1" }),
+            json!({ "fuel": " 1", "wallMs": "1" }),
+            json!({ "fuel": 5, "wallMs": "1" }),
+            json!({ "fuel": over, "wallMs": "1" }),
+            json!({ "fuel": "1", "wallMs": (MAX_STATED_WALL_MS + 1).to_string() }),
+            json!({ "fuel": "99999999999999999999999", "wallMs": "1" }),
+            json!({ "fuel": "1" }),
+            json!({ "fuel": "1", "wallMs": "1", "cpu": "1" }),
+            json!("1,1"),
+            json!(null),
+        ] {
+            let e = stated_budget(Some(&bad)).unwrap_err();
+            assert_eq!((e.status, e.code.as_str()), (400, "BAD_MAX_USAGE"), "{bad}");
+        }
+    }
 }
