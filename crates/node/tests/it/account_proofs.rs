@@ -236,8 +236,31 @@ async fn only_an_orgs_owner_or_admin_gets_it_signed_with_a_fresh_passkey() {
         moved.statement.org = Some("another-org".into());
         assert!(!moved.verify(&key), "another org's name breaks it");
     }
-    let e = prove_for(&carol, Some(&mut cp), &org).await.unwrap_err();
-    assert_eq!(status(&e), 403, "a member is not an admin: {e}");
+    // A passkey answers the challenge for these exact values, never another nonce or audience.
+    for (key, other) in [
+        ("nonce", "5f2b9c0d1e3a5b7c9d0e1f2a3b4c5d6e"),
+        ("audience", "x"),
+    ] {
+        let body = json!({ "nonce": NONCE, "audience": "mdma", "org": org });
+        let post = |b: &Value| Request::new(Method::POST, "auth/account-proof").json(b.clone());
+        let asked = alice.transport().json(post(&body)).await.unwrap_err();
+        assert_eq!(asked.code(), Some("CONFIRM_REQUIRED"), "{asked}");
+        let d = asked.details().unwrap();
+        let challenge = calimero_identity::from_b64url(d["challenge"].as_str().unwrap()).unwrap();
+        let mut moved = body.clone();
+        moved[key] = json!(other);
+        moved["confirm"] =
+            json!({ "challengeId": d["challengeId"], "assertion": a.assert(&challenge) });
+        let e = alice.transport().json(post(&moved)).await.unwrap_err();
+        assert_eq!(e.code(), Some("WRONG_CHALLENGE"), "{key}: {e}");
+    }
+    // Refused before any passkey is asked for.
+    for (who, pk, want) in [(&carol, &mut cp, 403), (&dave, &mut d, 404)] {
+        let e = prove_for(who, None, &org).await.unwrap_err();
+        assert_eq!(status(&e), want, "{e}");
+        let e = prove_for(who, Some(pk), &org).await.unwrap_err();
+        assert_eq!(status(&e), want, "{e}");
+    }
     // Demoted on node 1, then removed: bob's node judges each on fresh state.
     let bob_id = account_of(&bob).await;
     let _ok = alice
@@ -254,8 +277,6 @@ async fn only_an_orgs_owner_or_admin_gets_it_signed_with_a_fresh_passkey() {
         .unwrap();
     let e = prove_for(&bob, Some(&mut b), &org).await.unwrap_err();
     assert_eq!(status(&e), 404, "a removed member: {e}");
-    let e = prove_for(&dave, Some(&mut d), &org).await.unwrap_err();
-    assert_eq!(status(&e), 404, "an outsider learns nothing of it: {e}");
     let e = prove_for(&dave, Some(&mut d), "no-such-org")
         .await
         .unwrap_err();
