@@ -4264,6 +4264,13 @@ class Ops(Group):
         max_teams_per_org=UNSET,
         max_metadata_bytes_per_org=UNSET,
         max_metadata_bytes_per_account=UNSET,
+        max_bodies_per_account=UNSET,
+        max_view_streams_per_node=UNSET,
+        max_view_streams_per_account=UNSET,
+        max_view_streams_per_app=UNSET,
+        max_anonymous_view_streams_per_app=UNSET,
+        max_anonymous_view_streams_per_node=UNSET,
+        max_egress_starts_per_minute=UNSET,
         max_concurrent_runs=UNSET,
         compute_fuel=UNSET,
         max_file_bytes=UNSET,
@@ -4290,6 +4297,13 @@ class Ops(Group):
             max_teams_per_org: body `maxTeamsPerOrg`
             max_metadata_bytes_per_org: body `maxMetadataBytesPerOrg`
             max_metadata_bytes_per_account: body `maxMetadataBytesPerAccount`
+            max_bodies_per_account: body `maxBodiesPerAccount`
+            max_view_streams_per_node: body `maxViewStreamsPerNode`
+            max_view_streams_per_account: body `maxViewStreamsPerAccount`
+            max_view_streams_per_app: body `maxViewStreamsPerApp`
+            max_anonymous_view_streams_per_app: body `maxAnonymousViewStreamsPerApp`
+            max_anonymous_view_streams_per_node: body `maxAnonymousViewStreamsPerNode`
+            max_egress_starts_per_minute: body `maxEgressStartsPerMinute`
             max_concurrent_runs: body `maxConcurrentRuns`
             compute_fuel: body `computeFuel`
             max_file_bytes: body `maxFileBytes`
@@ -4316,6 +4330,13 @@ class Ops(Group):
                 "maxTeamsPerOrg": max_teams_per_org,
                 "maxMetadataBytesPerOrg": max_metadata_bytes_per_org,
                 "maxMetadataBytesPerAccount": max_metadata_bytes_per_account,
+                "maxBodiesPerAccount": max_bodies_per_account,
+                "maxViewStreamsPerNode": max_view_streams_per_node,
+                "maxViewStreamsPerAccount": max_view_streams_per_account,
+                "maxViewStreamsPerApp": max_view_streams_per_app,
+                "maxAnonymousViewStreamsPerApp": max_anonymous_view_streams_per_app,
+                "maxAnonymousViewStreamsPerNode": max_anonymous_view_streams_per_node,
+                "maxEgressStartsPerMinute": max_egress_starts_per_minute,
                 "maxConcurrentRuns": max_concurrent_runs,
                 "computeFuel": compute_fuel,
                 "maxFileBytes": max_file_bytes,
