@@ -195,6 +195,9 @@ pub struct Config {
     /// How long a lookup of a system object (`Node::sys_until`) waits for a
     /// write committed elsewhere to reach this replica before answering.
     pub read_wait: Duration,
+    /// How long a node keeps a tenant group it is no longer meant to hold before dropping it
+    /// (`Node::drop_unmeant_tenants`); [`TENANT_DROP_GRACE`] in production, shorter in tests.
+    pub tenant_drop_grace: Duration,
     /// How long an access check may reuse a recent system read-index round
     /// instead of running its own (`Node::sys_round`). Zero (the default)
     /// keeps a round per newly-arrived request, so a removal, revocation or
@@ -4273,7 +4276,7 @@ impl Node {
                 .filter(|org| hosted.contains_key(org))
                 .filter(|org| {
                     now.duration_since(*since.entry(org.clone()).or_insert(now))
-                        >= TENANT_DROP_GRACE
+                        >= self.config.tenant_drop_grace
                 })
                 .collect()
         };

@@ -742,6 +742,7 @@ async fn main() {
                 cfg.raft = calimero_log::Config::default();
                 cfg.refresh_rotate_after = calimero_node::api::REFRESH_ROTATE_AFTER;
                 cfg.sys_read_lease = sys_lease;
+                cfg.tenant_drop_grace = calimero_node::node::TENANT_DROP_GRACE;
                 if cfg.node_id == 1 {
                     if let Some(v) = held_at.as_deref() {
                         calimero_node::testing::advertise_cluster_version(&cfg.public_url, Some(v));
