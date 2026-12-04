@@ -57,9 +57,9 @@ async fn one_caller_has_a_bounded_number_of_bodies_in_flight() {
 
 type Sent = Result<calimero_client::types::MethodResult, Box<calimero_client::Error>>;
 
-/// Three bodies sent at once to the leader, the third after the first two are held: how each
-/// fares. A body the leader admits ends as 503, as no replica takes it.
-async fn three_bodies(f: &Fixture, seed: u64) -> [u16; 3] {
+/// Three bodies sent to the leader, the last two together once the first is held: how many it
+/// admits. An admitted body ends as 503 (no replica takes it), a refused one as 429.
+async fn three_bodies(f: &Fixture, seed: u64) -> usize {
     let leader = f.leader();
     f.node(leader).set_upload_complete_wait(SHORT_WAIT);
     f.node(leader).set_upload_op_wait(SHORT_WAIT);
@@ -73,19 +73,23 @@ async fn three_bodies(f: &Fixture, seed: u64) -> [u16; 3] {
             .await
     };
     let (one, two, three) = tokio::join!(held(seed), later(seed + 1), later(seed + 2));
-    let status = |r: Sent| code(&r.unwrap_err()).0;
-    [status(one), status(two), status(three)]
+    let statuses = [one, two, three].map(|r: Sent| code(&r.unwrap_err()).0);
+    assert!(
+        statuses.iter().all(|s| [429, 503].contains(s)),
+        "{statuses:?}"
+    );
+    statuses.iter().filter(|s| **s == 503).count()
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn the_bodies_in_flight_cap_follows_the_cluster_s_quota_without_a_restart() {
     let f = start().await;
     f.set_byte_caps(json!({ "maxBodiesPerAccount": 1 })).await;
-    assert_eq!(three_bodies(&f, 40).await, [503, 429, 429], "a cap of 1");
+    assert_eq!(three_bodies(&f, 40).await, 1, "a cap of 1");
     f.set_byte_caps(json!({ "maxBodiesPerAccount": 3 })).await;
-    assert_eq!(three_bodies(&f, 50).await, [503, 503, 503], "a cap of 3");
+    assert_eq!(three_bodies(&f, 50).await, 3, "a cap of 3");
     f.set_byte_caps(json!({ "maxBodiesPerAccount": 2 })).await;
-    assert_eq!(three_bodies(&f, 60).await, [503, 503, 429], "back at 2");
+    assert_eq!(three_bodies(&f, 60).await, 2, "back at 2");
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
