@@ -37,7 +37,7 @@ mod recovery;
 mod rejection;
 mod routing;
 pub mod rows;
-pub mod sessions;
+mod sessions;
 /// The tenant-shard placement seam: see the module's own documentation.
 pub mod shard;
 mod sign_up;
@@ -985,7 +985,7 @@ pub struct SystemState {
     /// most one per account. Left out when empty, as `recovery_keys`.
     #[serde(default, skip_serializing_if = "rows::skip::empty_map")]
     pub account_recoveries: TrackedMap<AccountId, crate::types::PendingAccountRecovery>,
-    /// The sessions area's tables ([`sessions::Sessions`]): refresh tokens, exchanged ones,
+    /// The sessions area's tables ([`Sessions`]): refresh tokens, exchanged ones,
     /// revoked sessions. Flattened: the state reads and writes as it did when they were its own.
     #[serde(flatten)]
     pub sessions: sessions::Sessions,
@@ -5649,7 +5649,7 @@ impl SystemState {
     }
 
     /// Forget revocations no token can outlive, exchanged refresh tokens past their expiry
-    /// ([`sessions::Sessions::prune`]) and, once proofs expire, the expired proofs.
+    /// ([`Sessions::prune`]) and, once proofs expire, the expired proofs.
     pub(super) fn prune_sessions(&mut self, now: u64) {
         self.sessions.prune(now);
         if *self.expires_proofs {
