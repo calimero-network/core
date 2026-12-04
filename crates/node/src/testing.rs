@@ -261,6 +261,15 @@ pub fn egress_starts_per_minute(data_dir: &std::path::Path, per_minute: u32) {
     EGRESS_STARTS.set(data_dir, per_minute);
 }
 
+/// The egress log writes that fail next on a node, so a row that cannot be written is testable.
+pub(crate) static EGRESS_LOG_FAILS: PerNode<u32> = PerNode::new();
+
+/// Make the next `writes` egress log writes of the node whose data directory is `data_dir` fail,
+/// as a log that cannot be reached does. Settable at any time.
+pub fn fail_egress_log(data_dir: &std::path::Path, writes: u32) {
+    EGRESS_LOG_FAILS.set(data_dir, writes);
+}
+
 /// Nodes whose `GET /internal/segment/{hash}` answers late, by public URL.
 static SLOW_SEGMENT_READS: Mutex<Vec<(String, Duration)>> = Mutex::new(Vec::new());
 

@@ -2062,6 +2062,9 @@ impl Node {
                         ran
                     };
                     opened.clone_from(&ran.opened);
+                    let egressed = app
+                        .as_ref()
+                        .and_then(|app| self.egressed_by_call(app, req, &ran.opened));
                     let outcome = ran.outcome;
                     // A retryable run (wall clock or node unavailable) is not logged and does not spend the
                     // key.
@@ -2113,6 +2116,7 @@ impl Node {
                         body,
                         received,
                         body_hash: body_hash(req),
+                        egressed,
                     }));
                     // The files are on a majority of the replicas before the entry that marks
                     // them is proposed; if not, nothing is logged and the key is not spent.
@@ -2589,7 +2593,7 @@ impl Node {
     }
 
     /// [`Self::call_component`], and the files the call's run opened with `bytes.open`.
-    pub async fn call_component_reading(
+    async fn call_component_reading(
         &self,
         req: &CallRequest,
     ) -> Result<(Applied, Opened), ApiError> {

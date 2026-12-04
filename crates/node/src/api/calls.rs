@@ -192,13 +192,14 @@ async fn component_intents(
         }
         None => (None, None),
     };
-    let (applied, opened) = match node
-        .call_component_reading(&CallRequest {
+    let applied = match node
+        .call_component(&CallRequest {
             idempotency_key: body.idempotency_key,
             consent: consent_value,
             sys_index: p.sys_index,
             site: p.site(),
             body: call_body,
+            own_page: p.bound_app().is_some(),
             ..CallRequest::new(app_id.clone(), body.method, body.args, p.caller.clone())
         })
         .await
@@ -214,8 +215,6 @@ async fn component_intents(
         }
         other => other?,
     };
-    node.egress_reads(&app_id, &p.caller, p.bound_app().is_some(), &opened, false)
-        .await?;
     // A call (never a view, which a replica answers itself) names the app's leader.
     Ok(with_leader_hint(
         node,
@@ -233,12 +232,13 @@ pub(super) async fn call_consented(
     idempotency_key: String,
     consent: Value,
 ) -> Result<(u64, Value), ApiError> {
-    let (a, opened) = node
-        .call_component_reading(&CallRequest {
+    let a = node
+        .call_component(&CallRequest {
             idempotency_key: Some(idempotency_key),
             consent: Some(consent),
             sys_index: p.sys_index,
             site: p.site(),
+            own_page: p.bound_app().is_some(),
             ..CallRequest::new(
                 follow_up.app.clone(),
                 follow_up.method.clone(),
@@ -247,14 +247,6 @@ pub(super) async fn call_consented(
             )
         })
         .await?;
-    node.egress_reads(
-        &follow_up.app,
-        &p.caller,
-        p.bound_app().is_some(),
-        &opened,
-        false,
-    )
-    .await?;
     applied_refusal(&a).map_or(Ok((a.index, a.result)), Err)
 }
 
