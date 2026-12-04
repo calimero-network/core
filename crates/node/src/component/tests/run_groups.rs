@@ -1599,12 +1599,6 @@ fn group_seal(w: &World, n: u8) -> crate::component::blobs::FileSeal {
     group_record(w, n).file
 }
 
-/// The seal of the file `n` this app holds.
-fn seal(w: &World, n: u8) -> crate::component::blobs::FileSeal {
-    let record = &w.r.machine.state.component.blobs.records[&FileMark::fixture_id(n)];
-    record.file.clone()
-}
-
 /// Runs `label`'s next run in `g` to a done final whose one output is file 1, or `n`.
 fn finish_one(w: &mut World, label: &str, index: u32) {
     starts_by(w, person(), vec![start_in("g", label, index)]);

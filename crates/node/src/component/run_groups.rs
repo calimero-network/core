@@ -811,8 +811,9 @@ impl AppMachine {
 /// a group's files never share a record with the app's, whatever bytes they hold.
 #[must_use]
 pub fn group_file_id(group: &str, id: &str) -> String {
-    let _ = group;
-    id.to_owned()
+    hex::encode(calimero_identity::sha256(
+        format!("calimero.group-file\0{group}\0{id}").as_bytes(),
+    ))
 }
 
 /// The id a group run gets: fixed by its group, label and index.
