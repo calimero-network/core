@@ -69,7 +69,7 @@ impl Sweep {
     }
 }
 
-/// Segments an upload session or a pending entry holds, by the number of holders.
+/// Segments a body session or a pending entry holds, by the number of holders.
 pub(super) type Pinned = Arc<Mutex<HashMap<String, usize>>>;
 
 /// Keeps segments out of the sweep until it drops.

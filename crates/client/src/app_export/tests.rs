@@ -21,7 +21,6 @@ fn manifest(missing: &[&str], complete: bool) -> (StreamRecord, ExportManifest) 
         state: empty_part(),
         refs: Vec::new(),
         missing: missing.iter().map(|m| (*m).to_owned()).collect(),
-        plain_blobs: Vec::new(),
         complete,
     };
     let part = empty_part();

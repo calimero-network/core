@@ -3,8 +3,8 @@
 use std::sync::Arc;
 
 use calimero_app_host::{
-    Abi, ActiveRun, BlobHost, BlobInfo, FileInfo, HostCore, InvocationKind, MemoryFiles, Runs,
-    Status, Usage, MAX_ACTIVE_RUNS, MAX_COMPUTE_ARGS_BYTES, MAX_RUN_INPUTS, MAX_STARTS_PER_RUN,
+    Abi, ActiveRun, FileInfo, HostCore, InvocationKind, MemoryFiles, Runs, Status, Usage,
+    MAX_ACTIVE_RUNS, MAX_COMPUTE_ARGS_BYTES, MAX_RUN_INPUTS, MAX_STARTS_PER_RUN,
     NOT_A_COMPUTE_METHOD, NO_ACTIVE_RUN, NO_COMPUTE_COMPONENT, RUN_ARGS_TOO_LARGE,
     RUN_DUPLICATE_INPUT, RUN_INPUT_MISSING, RUN_TOO_MANY_ACTIVE, RUN_TOO_MANY_INPUTS,
     RUN_TOO_MANY_STARTS,
@@ -173,26 +173,10 @@ fn a_start_is_recorded_with_its_caps_inputs_and_a_unique_id_and_kept_only_when_o
     assert!(out.compute_starts.is_empty() && out.compute_cancels.is_empty());
 }
 
-struct PlainBlob([u8; 32]);
-
-impl BlobHost for PlainBlob {
-    fn info(&self, id: &[u8; 32]) -> Option<BlobInfo> {
-        (id == &self.0).then(|| BlobInfo {
-            size: 5,
-            sha256: id.to_vec(),
-            mime: "text/plain".to_owned(),
-        })
-    }
-
-    fn grant(&self, _id: &[u8; 32], _expires_ms: u64) -> String {
-        String::new()
-    }
-}
-
 #[test]
 fn an_input_must_be_one_of_the_apps_sealed_files() {
     let files = MemoryFiles::default();
-    let mut h = call(&files, Vec::new()).with_blobs(Arc::new(PlainBlob([7; 32])));
+    let mut h = call(&files, Vec::new());
     for (args, id) in [(b"1", "nothing".to_owned()), (b"2", hex::encode([7; 32]))] {
         assert_eq!(
             h.compute_start("digest", args, &owned(&[&id]))

@@ -33,7 +33,6 @@ context → **app** (instance), application → signed **package**.
 | `sdk.admin`: contexts, identities, join | `client.apps.create`, `.list`, `.get`, `.delete`, `.access` |
 | `sdk.admin`: namespaces, groups, members, invitations | `client.orgs.create`, `.teamCreate`, `.setMember`, `.teamSetMember`, `.inviteCreate`, `.inviteRedeem` |
 | `sdk.admin`: group upgrades and their status | `client.orgs.upgrade`, `.upgradeStatus`, `.upgradeRetry` |
-| `sdk.admin`: blobs | `client.apps.blobUpload`, `downloadBlob`, `client.apps.blobList`, `.blobInfo`, `.blobDelete` |
 | `sdk.admin`: TEE admission policy, release admission | `client.orgs.releaseApproval` (the owner's passkey) |
 | `sdk.rpc` (`RpcClient`, `RpcError`, `execute`) | `client.apps.call`, `client.apps.view`; `AppError`, `TrapError` |
 | `sdk.events` / `sdk.ws` (`SseClient`, `WsClient`) and their event types | `events(app)` (sealed SSE) |

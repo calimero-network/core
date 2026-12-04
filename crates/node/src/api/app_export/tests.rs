@@ -11,10 +11,7 @@ fn blob_row(seal: serde_json::Value) -> PortableRow {
         mime: String::new(),
         refs: 1,
         idle_since_ms: 0,
-        file: Some(file),
-        charged: false,
-        epoch: 0,
-        metered: false,
+        file,
     };
     PortableRow::Hidden {
         tag: rows::CBLOB,
@@ -27,7 +24,6 @@ fn kind(row: &PortableRow) -> &'static str {
     match classify(row).unwrap() {
         Row::Skip => "skip",
         Row::State => "state",
-        Row::PlainBlob(_) => "plain",
         Row::File(_) => "file",
     }
 }
@@ -66,23 +62,14 @@ fn a_file_that_may_leave_is_exported_and_a_log_a_held_or_a_scoped_one_is_not() {
 }
 
 #[test]
-fn a_plain_blob_is_listed_with_its_record_kept_in_the_state() {
-    let record = BlobRecord {
-        size: 5,
-        mime: String::new(),
-        refs: 1,
-        idle_since_ms: 0,
-        file: None,
-        charged: false,
-        epoch: 0,
-        metered: false,
-    };
+fn a_blob_record_without_a_file_does_not_read() {
+    let record = json!({ "size": 5, "mime": "", "refs": 1, "idleSinceMs": 0 });
     let row = PortableRow::Hidden {
         tag: rows::CBLOB,
         key: vec![7; 32],
         value: stored::row(&record).unwrap(),
     };
-    assert_eq!(kind(&row), "plain");
+    assert!(classify(&row).is_err());
 }
 
 #[test]

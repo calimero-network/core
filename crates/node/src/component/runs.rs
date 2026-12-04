@@ -755,13 +755,10 @@ impl AppMachine {
     ) -> Blobs {
         let mut records = (*self.blob_view()).clone();
         for (id, mut record) in outputs.iter().filter_map(|o| BlobRecord::sealed(o, ts_ms)) {
-            match records.get_mut(&id).and_then(|r| r.file.as_mut()) {
-                Some(seal) => add_sources(seal, taint),
+            match records.get_mut(&id) {
+                Some(held) => add_sources(&mut held.file, taint),
                 None => {
-                    record
-                        .file
-                        .iter_mut()
-                        .for_each(|f| f.sources = taint.to_vec());
+                    record.file.sources = taint.to_vec();
                     let _new = records.insert(id, record);
                 }
             }
@@ -776,7 +773,7 @@ impl AppMachine {
         inputs.iter().all(|i| {
             parse_hex32(&i.id)
                 .and_then(|id| blobs.get(&id))
-                .is_some_and(|r| r.file.as_ref().is_some_and(|f| !f.log && f.leaves()))
+                .is_some_and(|r| !r.file.log && r.file.leaves())
         })
     }
 
@@ -823,16 +820,15 @@ impl AppMachine {
             return Err(STALE_ATTEMPT);
         }
         Self::check_outputs(&entry.outputs)?;
-        let blobs = &self.state.component.blobs.records;
         let mut seen = BTreeSet::new();
         for output in &entry.outputs {
             let Some(id) = parse_hex32(&output.id).filter(|_| output.segment_hashes().is_some())
             else {
                 return Err(BAD_OUTPUT_ID);
             };
-            // A file the app holds is this output (a file is named by its bytes); any other
-            // record of the id, or an output named twice, refuses the final.
-            if blobs.get(&id).is_some_and(|r| r.file.is_none()) || !seen.insert(id) {
+            // A file the app holds is this output (a file is named by its bytes); an output
+            // named twice refuses the final.
+            if !seen.insert(id) {
                 return Err(OUTPUT_TAKEN);
             }
             if output.scope != self.output_scope(record) {

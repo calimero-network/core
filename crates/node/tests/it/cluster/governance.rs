@@ -7,9 +7,8 @@ use super::*;
 /// deployment, each one either the operator's or the owner's, and a user
 /// proves which: every replica binds the governance into its receipt-key
 /// quote, and a replica claiming other rules is refused.
-/// The node's own commands (`__upgrade`, `__blob`, `__blob_forget`, `__blob_revoke`) are not
-/// methods anyone can call: through `/intents` they would switch an app's
-/// bundle with no owner approval, or mark another app's blob as one's own.
+/// The node's own command `__upgrade` is not a method anyone can call: through `/intents` it
+/// would switch an app's bundle with no owner approval.
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
 async fn the_nodes_own_commands_cannot_be_called_as_methods() {
     let c = Cluster::start(3).await;
@@ -50,33 +49,6 @@ async fn the_nodes_own_commands_cannot_be_called_as_methods() {
         "the bundle is unchanged"
     );
 
-    // Alice's private blob, and bob's own app.
-    let (private, _) = deploy(&alice, "private", kv.clone(), json!({})).await;
-    let up = alice
-        .apps()
-        .blob_upload(&private, b"alice's".to_vec(), None)
-        .await
-        .map(wire)
-        .unwrap();
-    let id = up["id"].as_str().unwrap().to_owned();
-    let (mine, _) = deploy(&bob, "mine", kv.clone(), json!({})).await;
-    for method in ["__blob", "__blob_forget", "__blob_revoke"] {
-        let r = bob
-            .apps()
-            .call(
-                &mine,
-                method,
-                Some(json!({ "id": id, "size": 7 })),
-                None,
-                None,
-            )
-            .await;
-        assert!(r.is_err(), "{method} through /intents: {r:?}");
-    }
-    assert!(
-        bob.apps().blob_download(&mine, &id, None).await.is_err(),
-        "bob cannot read alice's blob through his app"
-    );
     assert!(
         bob.apps()
             .view(

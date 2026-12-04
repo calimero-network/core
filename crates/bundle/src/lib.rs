@@ -43,14 +43,11 @@ pub use frontend::{
 pub use html::check_frontend_html;
 pub use manifest::{
     BundleArtifact, BundleBuildInfo, BundleHandlers, BundleInterfaces, BundleLinks, BundleManifest,
-    BundleMetadata, BundleService, BundleSignature, WasmArtifact, MAX_MANIFEST_BYTES,
+    BundleMetadata, BundleService, BundleSignature, RemovedError, WasmArtifact, MAX_MANIFEST_BYTES,
     MAX_PIPELINES_PER_PACKAGE, MAX_PIPELINE_BYTES, MAX_RECIPES_PER_PACKAGE, MAX_RECIPE_BYTES,
     RECIPES_DIR, RECIPE_EXTENSION,
 };
-pub use policy::{
-    file_grants, BundleBytes, BundleFiles, FileGrants, GuestPolicy, InstanceOrg, Lineage,
-    UpgradeAuthority,
-};
+pub use policy::{BundleBytes, GuestPolicy, InstanceOrg, Lineage, UpgradeAuthority};
 pub use secrets::{
     is_forbidden_header, is_secret_body_field, is_secret_format, is_secret_header, is_secret_name,
     is_secret_path, is_stream_text, path_covers, BundleSecret, BundleStream, SecretPlacement,

@@ -235,10 +235,8 @@ struct StepUpMiddleware: ClientMiddleware {
     }
 }
 
-/// Holds the bytes of the answer to the request a deprecated method makes,
-/// for its own decoding: `uploadFile`, `listBlobs`, `blobInfo` (a sealed
-/// file's `sha256` and `sealed`, which the document's blob shapes leave out)
-/// and `blobContent` (the type a blob is served as).
+/// Holds the bytes of the answer to one request, for a caller that decodes
+/// them itself (``CalimeroClient/answerBytes(_:)``).
 final class AnswerTap: @unchecked Sendable {
     @TaskLocal static var current: AnswerTap?
 

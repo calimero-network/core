@@ -84,7 +84,6 @@ import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.put
 import okhttp3.Request
 import okhttp3.Response
-import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -1292,26 +1291,13 @@ class CalimeroClientTest {
         }
 
     @Test
-    fun `sends a blob's content type and reads it back, with a grant when given`() =
+    fun `downloads one exported file's bytes`() =
         runBlocking {
-            val cluster =
-                Cluster({ head, _ ->
-                    if (head["method"]!!.jsonPrimitive.content == "POST") {
-                        json(200, """{"blobId":"B58","id":"ab","size":3}""")
-                    } else {
-                        Answer(200, listOf("content-type" to "image/png"), listOf("png"))
-                    }
-                })
-            val client = cluster.client()
-            client.uploadBlob("app-1", byteArrayOf(1, 2, 3), "image/png")
-            client.uploadBlob("app-1", byteArrayOf(1))
-            assertEquals("image/png", header(cluster.nodes[0].requests[0].first, "content-type"))
-            assertEquals("application/octet-stream", header(cluster.nodes[0].requests[1].first, "content-type"))
-            val content = client.blobContent("app-1", "B58", grant = "g+1/2")
-            assertEquals("image/png", content.contentType)
-            assertEquals("png", content.data.decodeToString())
-            assertEquals("/apps/app-1/blobs/B58?grant=g%2B1%2F2", path(cluster.nodes[0].requests[2].first))
-            assertEquals("png", client.apps.blobDownload(app = "app-1", id = "B58", grant = "g").decodeToString())
+            val cluster = Cluster({ _, _ -> Answer(200, listOf("content-type" to "image/png"), listOf("png")) })
+            val bytes = cluster.client().apps.exportRef(app = "app-1", reference = "r-1")
+            assertEquals("png", bytes.decodeToString())
+            val head = cluster.nodes[0].requests[0].first
+            assertEquals("POST /apps/app-1/export/r-1", "${head["method"]!!.jsonPrimitive.content} ${path(head)}")
         }
 
     @Test
@@ -1560,105 +1546,6 @@ class CalimeroClientTest {
         }
 
     @Test
-    fun `exports a file through the sealed channel, segment bytes streamed`() =
-        runBlocking {
-            val f = SealedFileTest.file(70_000)
-            val answer =
-                buildJsonObject {
-                    put("app", f.app)
-                    put("id", f.id)
-                    put("size", f.size)
-                    put("sha256", f.sha256)
-                    put("segments", JsonArray(f.hashes.map(::JsonPrimitive)))
-                }.toString()
-            val pieces = (f.content.indices step 60_000).map { f.content.copyOfRange(it, minOf(f.content.size, it + 60_000)) }
-            val cluster =
-                Cluster({ head, _ ->
-                    if (path(head).endsWith("/export")) {
-                        json(200, answer)
-                    } else {
-                        Answer(200, listOf("content-type" to "application/octet-stream"), emptyList(), bytes = pieces)
-                    }
-                })
-            val out = java.io.ByteArrayOutputStream()
-            val done = cluster.client().exportFileTo(f.app, f.id, { out.write(it) })
-            assertEquals(com.calimero.mero.ExportedFile(f.size, f.sha256), done)
-            assertArrayEquals(f.content, out.toByteArray())
-            val requests = cluster.nodes[0].requests
-            assertEquals(listOf("/apps/${f.app}/files/${f.id}/export", "/apps/${f.app}/files/${f.id}/segments/0"), requests.map { path(it.first) })
-            assertTrue("the export sends no recipient: ${requests[0].second}", "recipient" !in requests[0].second)
-        }
-
-    @Test
-    fun `uploads a small sealed file in one request`() =
-        runBlocking {
-            val cluster = Cluster({ _, _ -> json(200, """{"id":"${"ab".repeat(32)}","blobId":"B58","size":3,"sha256":"${"cd".repeat(32)}","index":4}""") })
-            val info = cluster.client().uploadFile("app-1", byteArrayOf(1, 2, 3))
-            assertEquals(com.calimero.mero.FileInfo("ab".repeat(32), "B58", 3, "cd".repeat(32), 4), info)
-            assertEquals(
-                "/apps/app-1/files",
-                path(
-                    cluster.nodes[0]
-                        .requests
-                        .single()
-                        .first,
-                ),
-            )
-            assertEquals("application/octet-stream", header(cluster.nodes[0].requests[0].first, "content-type"))
-        }
-
-    @Test
-    fun `uploads a large sealed file as a session of parts, resending after a 503 and following the node`() =
-        runBlocking {
-            val part = 8L * 1024 * 1024
-            val size = com.calimero.mero.FILE_PART_BYTES + 1L
-            val failedOnce = AtomicInteger()
-            val cluster =
-                Cluster({ head, text ->
-                    val p = path(head)
-                    when {
-                        p == "/apps/app-1/files/uploads" -> json(200, """{"uploadId":"u1","partBytes":$part,"parts":3,"expiresAt":0}""")
-                        p == "/apps/app-1/files/uploads/u1/parts/0" -> {
-                            assertEquals(part.toInt(), text.length)
-                            json(200, """{"next":1}""")
-                        }
-                        // The first send of part 1 is lost to a 503; the second says part 2 is next already.
-                        p == "/apps/app-1/files/uploads/u1/parts/1" && failedOnce.getAndIncrement() == 0 -> refused(503, "UNAVAILABLE")
-                        p == "/apps/app-1/files/uploads/u1/parts/1" -> refused(409, "PART_OUT_OF_ORDER", """{"next":2}""")
-                        p == "/apps/app-1/files/uploads/u1/parts/2" -> {
-                            assertEquals(1, text.length)
-                            json(200, """{"next":3}""")
-                        }
-                        p == "/apps/app-1/files/uploads/u1/complete" ->
-                            json(200, """{"id":"${"ab".repeat(32)}","blobId":"B58","size":$size,"sha256":"${"cd".repeat(32)}","index":9}""")
-                        else -> refused(404, "NOT_FOUND")
-                    }
-                })
-            val info = cluster.client().uploadFile("app-1", ByteArray(size.toInt()))
-            assertEquals(size, info.size)
-            assertEquals(
-                listOf("uploads", "uploads/u1/parts/0", "uploads/u1/parts/1", "uploads/u1/parts/1", "uploads/u1/parts/2", "uploads/u1/complete"),
-                cluster.nodes[0].requests.map { path(it.first).removePrefix("/apps/app-1/files/") },
-            )
-        }
-
-    @Test
-    fun `aborts an upload session that fails for good`() =
-        runBlocking {
-            val cluster =
-                Cluster({ head, _ ->
-                    when (path(head)) {
-                        "/apps/app-1/files/uploads" -> json(200, """{"uploadId":"u1","partBytes":${16 * 1024 * 1024},"parts":2,"expiresAt":0}""")
-                        "/apps/app-1/files/uploads/u1" -> json(200, "{}")
-                        else -> refused(429, "QUOTA_EXCEEDED")
-                    }
-                })
-            val e = runCatching { cluster.client().uploadFile("app-1", ByteArray(com.calimero.mero.FILE_PART_BYTES + 5)) }.exceptionOrNull()
-            assertTrue("$e", e is QuotaExceeded)
-            assertEquals(listOf("POST /apps/app-1/files/uploads", "PUT /apps/app-1/files/uploads/u1/parts/0", "DELETE /apps/app-1/files/uploads/u1"), cluster.nodes[0].requests.map { "${it.first["method"]!!.jsonPrimitive.content} ${path(it.first)}" })
-        }
-
-    @Test
     fun `verifies an app's replicas and a pipeline receipt under the client's own policy`() =
         runBlocking {
             val key = ByteArray(32) { 3 }
@@ -1706,17 +1593,6 @@ class CalimeroClientTest {
                 )
             val e = runCatching { cluster.client().verifyPipelineReceipt("app-1", "run-1", answer) }.exceptionOrNull()
             assertTrue("$e", e is com.calimero.mero.ReceiptVerificationException && "the receipt is version 1" in e.message.orEmpty())
-        }
-
-    @Test
-    fun `uploads a blob's bytes as they are`() =
-        runBlocking {
-            val cluster = Cluster({ _, _ -> json(200, """{"blobId":"B58","id":"ab","size":3,"index":4}""") })
-            val blob = cluster.client().apps.blobUpload(app = "app-1", body = byteArrayOf(1, 2, 3))
-            assertEquals("B58", blob.blobId)
-            assertEquals(3L, blob.propertySize)
-            assertEquals("/apps/app-1/blobs", path(cluster.nodes[0].requests[0].first))
-            assertEquals("application/octet-stream", header(cluster.nodes[0].requests[0].first, "content-type"))
         }
 
     @Test
@@ -1904,11 +1780,9 @@ class CalimeroClientTest {
     @Test
     fun `the facade sends a binary body with the spec's media type`() =
         runBlocking {
-            val cluster = Cluster({ _, _ -> json(200, """{"blobId":"B58","id":"ab","size":3,"index":4,"hash":"h"}""") })
+            val cluster = Cluster({ _, _ -> json(200, """{"hash":"h"}""") })
             val client = cluster.client()
-            assertEquals("B58", client.apps.blobUpload(app = "app-1", body = byteArrayOf(1, 2, 3)).blobId)
-            assertEquals("application/octet-stream", header(cluster.nodes[0].requests[0].first, "content-type"))
             assertEquals("h", client.packages.bundlePut(body = byteArrayOf(0, 0x61, 0x73, 0x6d)).hash)
-            assertEquals("application/wasm", header(cluster.nodes[0].requests[1].first, "content-type"))
+            assertEquals("application/wasm", header(cluster.nodes[0].requests[0].first, "content-type"))
         }
 }

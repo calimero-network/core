@@ -250,18 +250,6 @@ class CalimeroAppBackend(
         client.apps.metadata(app = contextId, metadata = withName(client.getApp(contextId)["metadata"] ?: JsonNull, name))
     }
 
-    // ---- blobs ---------------------------------------------------------------------------
-
-    override suspend fun uploadBlob(
-        contextId: String,
-        data: ByteArray,
-    ): AppBlob = client.uploadBlob(contextId, data).let { AppBlob(it.blobId, it.size) }
-
-    override suspend fun getBlob(
-        blobId: String,
-        contextId: String,
-    ): ByteArray = client.apps.blobDownload(app = contextId, id = blobId)
-
     // ---- leaving and deleting ------------------------------------------------------------
 
     override suspend fun leaveNamespace(namespaceId: String) {

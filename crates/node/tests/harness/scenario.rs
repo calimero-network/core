@@ -1002,11 +1002,6 @@ const STEP_TYPES: &[(&str, &[&str])] = &[
     ("add_device", &["account", "device"]),
     ("set_role", &["org", "member", "role"]),
     ("http", &["method", "path"]),
-    ("upload_blob", &["app", "file_path"]),
-    ("download_blob", &["app", "blob_id"]),
-    ("list_blobs", &["app"]),
-    ("blob_info", &["app", "blob_id"]),
-    ("delete_blob", &["app", "blob_id"]),
     ("publish_presence", &["app", "seq"]),
     ("presence", &["app"]),
     ("transfer_app", &["app", "to"]),
@@ -2090,69 +2085,6 @@ impl<'a> Runner<'a> {
                 // v1 workflows read a call's JSON-RPC envelope: {"output": value}.
                 let _p = o.insert("rpc".into(), json!({ "output": result }));
                 Ok(Value::Object(o))
-            }
-            "upload_blob" => {
-                let data = self.file(&s(step, "file_path"))?;
-                let cl = self.client(step).await?;
-                let up = cl
-                    .apps()
-                    .blob_upload(&s(step, "app"), data, None)
-                    .await
-                    .map(wire)?;
-                let mut o = up.as_object().cloned().unwrap_or_default();
-                let id = o.get("blobId").cloned().unwrap_or(Value::Null);
-                let _p = o.insert("blob_id".into(), id);
-                Ok(Value::Object(o))
-            }
-            "download_blob" => {
-                let cl = self.client(step).await?;
-                let data = cl
-                    .apps()
-                    .blob_download(&s(step, "app"), &s(step, "blob_id"), None)
-                    .await?;
-                let label = opt_s(step, "name").unwrap_or_else(|| "download_blob".into());
-                if let Some(want) = step.get("expected_size").filter(|v| !v.is_null()) {
-                    let want = as_int(want)?;
-                    if data.len() as i64 != want {
-                        return Err(Fail::Workflow(format!(
-                            "{label}: expected {want} bytes, got {}",
-                            data.len()
-                        )));
-                    }
-                }
-                let digest = hex::encode(sha2::Sha256::digest(&data));
-                if let Some(want) = opt_s(step, "expected_sha256") {
-                    if want.to_lowercase() != digest {
-                        return Err(Fail::Workflow(format!(
-                            "{label}: expected sha256 {want}, got {digest}"
-                        )));
-                    }
-                }
-                Ok(json!({
-                    "size": data.len(),
-                    "sha256": digest,
-                    "data": String::from_utf8_lossy(&data),
-                }))
-            }
-            "list_blobs" => {
-                let cl = self.client(step).await?;
-                Ok(cl.apps().blob_list(&s(step, "app")).await.map(wire)?)
-            }
-            "blob_info" => {
-                let cl = self.client(step).await?;
-                Ok(cl
-                    .apps()
-                    .blob_info(&s(step, "app"), &s(step, "blob_id"))
-                    .await
-                    .map(wire)?)
-            }
-            "delete_blob" => {
-                let cl = self.client(step).await?;
-                Ok(cl
-                    .apps()
-                    .blob_delete(&s(step, "app"), &s(step, "blob_id"))
-                    .await
-                    .map(wire)?)
             }
             "publish_presence" => {
                 let cl = self.client(step).await?;

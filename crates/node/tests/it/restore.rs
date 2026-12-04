@@ -258,6 +258,71 @@ async fn an_app_is_restored_from_its_backup_on_every_replica_and_takes_writes() 
     assert_eq!(v, json!("1"));
 }
 
+/// A restore brings a file's bytes back, not only its record: the restored app streams the body
+/// that was sent before the backup, on every node.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_restored_app_streams_the_bytes_of_its_files() {
+    use crate::common::egress::{file_bytes, open, stream};
+    let w = open(false).await;
+    let at = crate::harness::poll::found(
+        crate::harness::poll::EVENTUALLY,
+        "the app has a leader",
+        || w.c.app_leader(&w.app),
+    )
+    .await;
+    let node = &w.c.nodes[at].as_ref().unwrap().node;
+    let _written = node.backup().await.unwrap();
+    let dir = node.config.backup_dir.clone().unwrap().join(&w.app);
+    let mut names: Vec<String> = std::fs::read_dir(dir)
+        .unwrap()
+        .filter_map(Result::ok)
+        .map(|e| e.file_name().into_string().unwrap())
+        .filter(|n| n.ends_with(".snap"))
+        .collect();
+    names.sort();
+    let name = names.pop().expect("a backup of the app");
+    let ops = w.c.client(at);
+    ops.use_api_key("ops-secret").await;
+    let out = ops
+        .transport()
+        .approved(
+            Request::new(Method::POST, format!("ops/apps/{}/restore", w.app))
+                .json(json!({ "backup": name })),
+            None,
+            Some(&crate::common::operator_sign),
+        )
+        .await
+        .unwrap();
+    let group = out["group"].as_u64().unwrap();
+    for r in w.c.nodes.iter().flatten() {
+        crate::harness::poll::until(
+            crate::harness::poll::EVENTUALLY,
+            "a node applied the end of the restore",
+            || {
+                r.node
+                    .sys(|s| s.apps[&w.app].restore.is_none() && s.apps[&w.app].group == group)
+            },
+        )
+        .await;
+    }
+    // The segment sweep keeps what the restored group lists.
+    let now = std::time::Instant::now();
+    for r in w.c.nodes.iter().flatten() {
+        r.node.sweep_segments_at(now);
+        r.node
+            .sweep_segments_at(now + calimero_node::node::SEGMENT_GRACE + Duration::from_secs(1));
+    }
+    for i in 0..3 {
+        let on_node = w.c.client(i);
+        on_node.use_session(w.alice.session().await.unwrap()).await;
+        assert_eq!(
+            stream(&w, &on_node).await.unwrap(),
+            file_bytes(),
+            "node {i}"
+        );
+    }
+}
+
 /// What is refused before anything changes: a backup sealed for another
 /// app, one a newer release wrote, one in an unknown format, one the node
 /// does not hold. A backup from before manifests (format 0) is still read,

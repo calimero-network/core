@@ -84,11 +84,11 @@ pub fn segments_of_row(row: &calimero_log::PortableRow) -> EyreResult<Vec<String
         {
             let record = crate::stored::read::<BlobRecord>(value)
                 .map_err(|e| eyre::eyre!("blob record {} does not read: {e}", hex::encode(key)))?;
-            Ok(record
-                .file
-                .filter(|f| f.scope.is_none())
-                .map(|f| f.segments)
-                .unwrap_or_default())
+            Ok(if record.file.scope.is_none() {
+                record.file.segments
+            } else {
+                Vec::new()
+            })
         }
         _ => Ok(Vec::new()),
     }
@@ -285,7 +285,7 @@ impl Node {
                     .blobs
                     .records
                     .values()
-                    .filter_map(|r| r.file.as_ref())
+                    .map(|r| &r.file)
                     .filter(|f| f.scope.is_none())
                     .flat_map(|f| f.segments.clone())
                     .collect()
@@ -447,13 +447,14 @@ mod segment_tests {
         let e = segments_of_row(&row).unwrap_err().to_string();
         assert!(e.contains("does not read"), "{e}");
 
-        let plain = serde_json::json!({ "size": 1, "mime": "", "refs": 0, "idleSinceMs": 0 });
+        let no_file = serde_json::json!({ "size": 1, "mime": "", "refs": 0, "idleSinceMs": 0 });
         let row = calimero_log::PortableRow::Hidden {
             tag: rows::CBLOB,
             key: vec![1; 32],
-            value: crate::stored::row(&plain).unwrap(),
+            value: crate::stored::row(&no_file).unwrap(),
         };
-        assert_eq!(segments_of_row(&row).unwrap(), Vec::<String>::new());
+        let e = segments_of_row(&row).unwrap_err().to_string();
+        assert!(e.contains("does not read"), "a record with no file: {e}");
     }
 
     /// A segment sealed for the recovery disk opens only as that segment of that app: another
@@ -492,7 +493,7 @@ mod segment_tests {
             mime: String::new(),
             refs: 0,
             idle_since_ms: 0,
-            file: Some(crate::component::blobs::FileSeal {
+            file: crate::component::blobs::FileSeal {
                 sha256: calimero_log::Bytes(vec![9; 32]),
                 segments: vec![hex::encode([7; 32])],
                 output: false,
@@ -503,10 +504,7 @@ mod segment_tests {
                 scope: scope.map(str::to_owned),
                 content_type: None,
                 sources: Vec::new(),
-            }),
-            charged: false,
-            epoch: 0,
-            metered: false,
+            },
         };
         calimero_log::PortableRow::Hidden {
             tag: rows::CBLOB,

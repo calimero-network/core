@@ -53,7 +53,7 @@ flowchart TD
     lib --> archive[archive.rs<br/>.mpk reading, VerifiedBundle]
     lib --> signature[signature.rs<br/>JCS, hashes, Ed25519, did:key]
     lib --> manifest[manifest.rs<br/>BundleManifest + nested shapes]
-    lib --> policy[policy.rs<br/>upgrades, instanceOrg, guests,<br/>lineage, files.grants]
+    lib --> policy[policy.rs<br/>upgrades, instanceOrg, guests,<br/>lineage]
     lib --> url[url.rs<br/>web links, outbound prefixes]
     lib --> uses[uses.rs<br/>references to other apps]
     lib --> secrets[secrets.rs<br/>credential bindings]
@@ -74,7 +74,7 @@ flowchart TD
 | `src/archive.rs` | `extract_bundle_manifest`, `is_bundle_blob`, path validators, `VerifiedBundle` (`open`, `wasm`, `contents`), `fuzz_api` |
 | `src/signature.rs` | `canonicalize_manifest`, `compute_bundle_hash`, `compute_signing_payload`, `sign_manifest_json`, `verify_manifest_signature`, `derive_signer_id_did_key`, `DEV_SIGNER_ID` |
 | `src/manifest.rs` | `BundleManifest`, `BundleArtifact`, `BundleService`, the other nested shapes, `artifacts()`, `wasm_artifacts()`, the package limits |
-| `src/policy.rs` | `UpgradeAuthority`, `InstanceOrg`, `GuestPolicy`, `Lineage`, `FileGrants`/`BundleFiles`, `BundleBytes` and `file_grants` |
+| `src/policy.rs` | `UpgradeAuthority`, `InstanceOrg`, `GuestPolicy`, `Lineage` and `BundleBytes` |
 | `src/url.rs` | `is_web_url`, `is_outbound_url`, `outbound_host`, `MAX_OUTBOUND_URL_BYTES` |
 | `src/uses.rs` | `BundleUse`, `UseMode`, `BundleManifest::check_uses`, `UsesError` and the name rules |
 | `src/secrets.rs` | `BundleSecret`, `SecretPlacement`, `BundleManifest::check_secrets`, `path_covers`, `describe`/`narrows`, the limits |
@@ -124,7 +124,7 @@ canonical bytes  (RFC 8785: sorted keys, canonical numbers)
 | `secrets` | `BTreeMap<String, BundleSecret>` | Credentials: one host, path prefixes, one header or body field | `check_secrets` |
 | `uses` | `BTreeMap<String, BundleUse>` | Other apps it calls, their range, lock and delegated methods | `check_uses` |
 | `upgrades`, `instanceOrg`, `guests`, `lineage` | `policy.rs` enums | Who upgrades, where instances go, guests, pinning | The node, from `PackageVersion` |
-| `files` | `BundleFiles` | `grants`: `export` and/or `public` | The node, gated by `Feature::FileGrants` |
+| `files` | the removed declaration, kept as raw JSON | Nothing: a manifest with a `files` block is refused | `BundleManifest::check_removed` (`RemovedError`, `REMOVED_DECLARATION`) |
 | `bytes` | `BundleBytes` | `egress`: the release's views may stream bytes to callers outside the owner and the organization once the owner turns it on (`deny_unknown_fields`); the node keeps it on `PackageVersion::bytes_egress`, and `update::Release::bytes_egress` and the red reason `bytesEgress` carry it into the classifier | The node |
 | `metadata`, `links`, `frontendAliases`, `handlers`, `buildInfo`, `interfaces` | display shapes | What a person sees; none of them moves an app's id | `is_web_url` where a URL |
 
@@ -146,7 +146,7 @@ flowchart TD
 
 ### The update classifier
 
-`update::classify(before, after)` judges an instance's move from one unit of releases (the app and every app it created through `uses` mode `create`) to another: **green** when nothing new can leave, **red** with `reasons` otherwise (`egressAdded`, `signerChanged`, `stateVersionChanged`, `memberAdded`/`memberRemoved` with egress, `delegatedMethodsAdded`, `secretBindingChanged`, `pinsLineage`, `grantsFileExports`, `grantsPublicFiles`; `unclassified` is the node's to say).
+`update::classify(before, after)` judges an instance's move from one unit of releases (the app and every app it created through `uses` mode `create`) to another: **green** when nothing new can leave, **red** with `reasons` otherwise (`egressAdded`, `signerChanged`, `stateVersionChanged`, `memberAdded`/`memberRemoved` with egress, `delegatedMethodsAdded`, `secretBindingChanged`, `pinsLineage`, `bytesEgress`; `unclassified` is the node's to say).
 A release's egress is its `outbound` prefixes, `<origin>/` for each `frontend.connect` origin, and `https://<host>/` for a secret's host no prefix names; `covers` (same authority, a `*.` origin covering the hosts below it, then `path_covers`) decides what a destination already allowed.
 The full rules are the module docs in `src/update.rs`.
 

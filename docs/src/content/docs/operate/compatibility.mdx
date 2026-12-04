@@ -27,7 +27,7 @@ which version it is, and how a change that cannot keep it is declared.
 | Surface | Version now | Where it is declared | Who reads it |
 | --- | --- | --- | --- |
 | Node release (`merod`, `meroctl`, the SDK) | `1.0.0-rc.40` | `[workspace.metadata.workspaces] version` in `Cargo.toml` | mdma (`release_compat`), the attestation (`--min-release`), a bundle's `minRuntimeVersion` |
-| App world (WIT) | `calimero:app@0.6.1` | `crates/app-wit/wit/calimero-app.wit` | The engine: a component importing `calimero:app/*@0.6.z` with `z` up to the world's links; anything else is refused at install |
+| App world (WIT) | `calimero:app@0.7.0` | `crates/app-wit/wit/calimero-app.wit` | The engine: a component importing `calimero:app/*@0.7.z` with `z` up to the world's links; anything else is refused at install |
 | App ABI | `abiVersion` 1 | the SDK's `ABI_VERSION` (`crates/sdk-macros`), the host's `SUPPORTED_ABI_VERSIONS` (`crates/app-host`) | The host, when it loads a component's ABI |
 | App package (`.mpk`) | manifest `version` `1.0`, `minRuntimeVersion` | the bundle's `manifest.json` (`crates/bundle`) | The node at install: it refuses a package whose `minRuntimeVersion` is above its release |
 | Node API | none in the path | the routes of `crates/node/src/api.rs` and `api/`; deprecations in `crates/node/api-deprecations.toml` | mero-js, calimero-client-py, `meroctl`, app frontends |
@@ -40,7 +40,7 @@ which version it is, and how a change that cannot keep it is declared.
 ## Guarantees
 
 **Apps.** A component built with release `x`'s SDK (its WIT and ABI) installs
-and runs on every later node release with the same WIT minor (`0.6.*` today)
+and runs on every later node release with the same WIT minor (`0.7.*` today)
 and an ABI version the host still supports. A WIT minor bump or a dropped ABI
 version is a hard cutover, deprecated at least **3 releases** before it ships
 (proposal). CI runs the previous release's own app bundle on every PR.
@@ -96,9 +96,7 @@ and adds no epoch of its own:
   migrate.
 - **Apps.** Nothing changes: a file id stays opaque, and `calimero:app/files`
   is as it was.
-- **Clients.** `POST /apps/{app}/files/{id}/export` takes no `recipient` and
-  answers no wrapped data key (`[[cutover]]` entries for `recipient`,
-  `ephemeral` and `wrapped`). A client before rc.41 checks an export against the
+- **Clients.** A client before rc.41 checks an export against the
   hashes of sealed segments, which no rc.41 node can answer, so it cannot
   export from one: clients move to their rc.41 release (calimero-client and
   meroctl, mero-js, mero-py, mero-kotlin, mero-swift) with the cluster.
@@ -107,6 +105,21 @@ and adds no epoch of its own:
   ([The job node](/protocol/compute-actions/#the-job-node)). The peer route
   `GET /job/runs/{app}/{run}/{attempt}/outputs/{i}/key` is gone, which no
   rc.41 leader asks.
+
+**1.0.0-rc.41: bytes enter and leave an app only through byte bodies, streamed and public views, and exports.**
+Uploads, plain blobs and export grants are gone ([Blobs](/protocol/blobs/)).
+It rides the cutover above, so a cluster on rc.40 is recreated:
+
+- **Data.** rc.41 reads no rc.40 data, so no plain blob, upload session or export grant exists to read or migrate.
+- **Apps.** The WIT world moves to `calimero:app@0.7.0` (`[[cutover]] wit`): `blobs`, `runs.uploader`, `runs.publish` and `runs.grant-export` are gone, and an app built on an earlier minor of the world is refused at install.
+  A release whose manifest declares `files.grants` is refused with `REMOVED_DECLARATION`.
+  Apps rebuild against the SDK: `BlobRef::info`, `BlobRef::grant`, `files::uploader`, `files::grant_export` and `compute::publish` are gone, and `files::info` answers a file's size, hash and content type.
+- **Clients.** The routes under `/apps/{app}/blobs` and `/apps/{app}/files`, the pipeline-run export route and the `storage` answer's `blobs` field are gone (`[[cutover]]` entries); clients send a file as a call's byte body and take it out with an export.
+  `meroctl blob ...` and `meroctl file ...` are gone.
+- **Pipelines.** Pipelines read their inputs through the removed routes, so these do not work:
+  - starting a run over files;
+  - a package that is only pipelines;
+  - downloading or verifying a run's outputs (`meroctl cloud compute pipeline download`, `receipt --verify` checks the signature only).
 
 **1.0.0-rc.40: the system group is sharded.** The control plane is a root group
 (the fleet, packages, accounts and their passkeys, the organization directory),

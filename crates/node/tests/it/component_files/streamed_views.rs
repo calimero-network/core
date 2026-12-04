@@ -519,36 +519,6 @@ async fn a_call_and_a_view_read_a_file_within_the_bounds_and_are_refused_past_th
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn a_sequential_read_is_charged_once_for_the_bytes_it_loads() {
-    let f = start_reading().await;
-    let sum = |id: &str, rounds: &str| {
-        f.clients[1].apps().view(
-            &f.app,
-            "readSum",
-            Some(json!({ "id": id, "max": MIB.to_string(), "rounds": rounds })),
-            Some(ViewsRequestConsistency::Strong),
-            None,
-        )
-    };
-    let up = f.upload(0, 63 * MIB, 11).await.unwrap();
-    let under = up["id"].as_str().unwrap().to_owned();
-    f.node_applied(1, up["index"].as_u64().unwrap()).await;
-    assert_eq!(
-        sum(&under, "64").await.unwrap().result,
-        json!((63 * MIB).to_string()),
-        "a read of just under the budget"
-    );
-    let up = f.upload(0, 65 * MIB, 12).await.unwrap();
-    let over = up["id"].as_str().unwrap().to_owned();
-    f.node_applied(1, up["index"].as_u64().unwrap()).await;
-    let e = sum(&over, "65").await.unwrap_err();
-    assert!(
-        format!("{:?}", e.details()).contains("run read too much"),
-        "{e}"
-    );
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn opening_a_file_to_read_one_byte_again_and_again_is_charged_for_the_segments_it_loads() {
     let f = start_reading().await;
     let (id, _sha, index) = f.put(4 * MIB, 9).await;

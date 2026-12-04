@@ -7,8 +7,8 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use sha2::{Digest, Sha256};
 
 use super::{
-    FileError, FileInfo, FileRead, FileWrite, Files, NewFile, NewSegment, PublishedFile, ReadError,
-    GRANTS_NOT_DECLARED, NOT_A_RUN_OUTPUT, NO_SUCH_FILE, XCALL_BYTES_REFUSED,
+    FileError, FileInfo, FileRead, FileWrite, Files, NewFile, NewSegment, ReadError, NO_SUCH_FILE,
+    XCALL_BYTES_REFUSED,
 };
 
 /// Shared by every clone, so a test keeps a handle while the host core holds another.
@@ -20,14 +20,8 @@ pub struct MemoryFiles(Arc<Mutex<Store>>);
 struct Store {
     /// Plaintext by id.
     files: BTreeMap<String, Vec<u8>>,
-    /// Ids that are outputs of a done compute run: what `publish` accepts.
-    outputs: BTreeSet<String>,
-    /// The account that uploaded each uploaded file.
-    uploaders: BTreeMap<String, String>,
     /// The content type of each file a run made with one.
     content_types: BTreeMap<String, String>,
-    /// The release declares `files.grants = export`.
-    grants_exports: bool,
     /// The file the call's request body made.
     body: Option<String>,
     /// The app's bytes egress is off.
@@ -43,16 +37,6 @@ impl MemoryFiles {
     pub fn insert(&self, bytes: &[u8]) -> String {
         let id = hex::encode(Sha256::digest(bytes));
         let _ = self.store().files.insert(id.clone(), bytes.to_vec());
-        id
-    }
-
-    /// [`Self::insert`] as a file `uploader` uploaded.
-    pub fn insert_by(&self, bytes: &[u8], uploader: &str) -> String {
-        let id = self.insert(bytes);
-        let _ = self
-            .store()
-            .uploaders
-            .insert(id.clone(), uploader.to_owned());
         id
     }
 
@@ -72,7 +56,6 @@ impl MemoryFiles {
     pub fn remove(&self, id: &str) {
         let mut store = self.store();
         let _ = store.files.remove(id);
-        let _ = store.uploaders.remove(id);
     }
 
     /// Plays an app whose bytes egress is off (`false`): `bytes_readable` answers no. On by default.
@@ -96,17 +79,6 @@ impl MemoryFiles {
     /// Lets the app send byte refs to `target` with `xcall.send-with-bytes`.
     pub fn send_to(&self, target: &str) {
         let _ = self.store().send_to.insert(target.to_owned());
-    }
-
-    /// Makes `id` an output of a done run: the only kind of file `publish` accepts.
-    pub fn mark_output(&self, id: &str) {
-        let _ = self.store().outputs.insert(id.to_owned());
-    }
-
-    /// Plays a release that declares `files.grants = export`: `grant_export` then answers
-    /// `grant.<holder>.<id>.<ttl>` instead of refusing.
-    pub fn grant_exports(&self) {
-        self.store().grants_exports = true;
     }
 
     #[must_use]
@@ -156,25 +128,6 @@ impl Files for MemoryFiles {
         Ok(Box::new(Writer(Vec::new())))
     }
 
-    fn uploader(&self, id: &str) -> Option<String> {
-        self.store().uploaders.get(id).cloned()
-    }
-
-    fn publish(&self, id: &str) -> Result<PublishedFile, FileError> {
-        let store = self.store();
-        let bytes = store
-            .files
-            .get(id)
-            .filter(|_| store.outputs.contains(id))
-            .ok_or_else(|| FileError::Failed(NOT_A_RUN_OUTPUT.to_owned()))?;
-        Ok(PublishedFile {
-            source: id.to_owned(),
-            id: hex::encode(Sha256::digest(bytes)),
-            size: bytes.len() as u64,
-            bytes: bytes.clone(),
-        })
-    }
-
     fn bytes_readable(&self, _id: &str) -> Result<bool, FileError> {
         Ok(self.egress_on())
     }
@@ -193,13 +146,6 @@ impl Files for MemoryFiles {
         } else {
             Err(XCALL_BYTES_REFUSED.to_owned())
         }
-    }
-
-    fn grant_export(&self, id: &str, holder: &str, ttl_secs: u32) -> Result<String, String> {
-        if !self.store().grants_exports {
-            return Err(GRANTS_NOT_DECLARED.to_owned());
-        }
-        Ok(format!("grant.{holder}.{id}.{ttl_secs}"))
     }
 }
 

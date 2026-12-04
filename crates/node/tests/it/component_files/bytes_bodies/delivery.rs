@@ -28,13 +28,7 @@ async fn a_body_sent_to_a_follower_reaches_the_method_and_reads_back_on_another_
     let account = f.account().await;
     let g = f.node(f.leader()).hosted(&f.app).unwrap();
     let raw = <[u8; 32]>::try_from(hex::decode(&id).unwrap()).unwrap();
-    let by = g.read_local(|m, _| {
-        m.state.component.blobs.records[&raw]
-            .file
-            .clone()
-            .unwrap()
-            .uploader
-    });
+    let by = g.read_local(|m, _| m.state.component.blobs.records[&raw].file.uploader.clone());
     assert_eq!(by, Some(account), "the record names who uploaded the body");
 }
 

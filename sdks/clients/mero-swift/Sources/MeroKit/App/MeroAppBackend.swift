@@ -90,13 +90,6 @@ public protocol MeroAppBackend: Sendable {
     /// Rename an app instance (its metadata's `name`), keeping its metadata's other fields.
     func setContextName(groupId: String, contextId: String, name: String) async throws
 
-    // MARK: Blobs
-
-    /// Store `data` as a blob of app instance `contextId` (`POST /apps/{app}/blobs`).
-    func uploadBlob(contextId: String, data: Data) async throws -> AppBlob
-    /// A blob's bytes, read through the app instance it belongs to.
-    func getBlob(blobId: String, contextId: String) async throws -> Data
-
     // MARK: Leaving and deleting
 
     /// Leave an organization (`DELETE /orgs/{org}/members/{me}`), and with it its teams and apps.
@@ -161,14 +154,6 @@ extension MeroAppBackend {
 
     public func setContextName(groupId: String, contextId: String, name: String) async throws {
         throw MeroAppBackendUnsupported(method: "setContextName")
-    }
-
-    public func uploadBlob(contextId: String, data: Data) async throws -> AppBlob {
-        throw MeroAppBackendUnsupported(method: "uploadBlob")
-    }
-
-    public func getBlob(blobId: String, contextId: String) async throws -> Data {
-        throw MeroAppBackendUnsupported(method: "getBlob")
     }
 
     public func leaveNamespace(namespaceId: String) async throws {
@@ -245,17 +230,6 @@ public struct AppMember: Identifiable, Hashable, Sendable {
         self.identity = identity
         self.role = role
         self.name = name
-    }
-}
-
-/// A blob of an app instance. (== Kotlin `AppBlob`.)
-public struct AppBlob: Hashable, Sendable {
-    public let blobId: String
-    public let size: Int
-
-    public init(blobId: String, size: Int) {
-        self.blobId = blobId
-        self.size = size
     }
 }
 

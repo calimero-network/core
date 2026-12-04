@@ -55,6 +55,20 @@ fn a_component_built_against_0_5_0_is_refused_at_prepare() {
 }
 
 #[test]
+fn a_component_that_imports_a_removed_runs_function_is_refused_at_prepare() {
+    let err = Fixture::new()
+        .engine
+        .prepare("publisher-hash", &guest("removed_publish"))
+        .err()
+        .expect("a component importing runs.publish");
+    assert!(
+        matches!(&err, PrepareError::Compile(m)
+            if m.contains("calimero:app/runs@0.7.0") && m.contains("not found in the linker")),
+        "the refusal names the instance the host no longer matches: {err:?}"
+    );
+}
+
+#[test]
 fn a_component_without_an_abi_is_refused() {
     let fx = Fixture::new();
     let stripped = strip_custom_section(&guest("spin"), ABI_SECTION);

@@ -201,7 +201,7 @@ the release fetches and verifies it again.
 | `POST /apps/{app}/move` | account holder | `{ toOrg, bringMembers?, confirm? }`: move the app to another organization, its data where it is (whoever manages it now, as an admin or the owner of `toOrg`, with a passkey step-up). Its files, runs and quotas go to the target; its `org` or app-team grant becomes the target's app team of its package (made when missing, closed when every app team of the target is; an `org` grant in a legacy target). `bringMembers` adds the source's members who reach it, capped at `member`. Answers `{ appId, from, org, grants, created, added, revokedInvites }`; a node without the route answers `404` | `instance move` |
 | `POST /apps/{app}/access` | account holder | `{ grants: [{ kind: org \| team \| account \| anyone, … }] }`, the instance's grant list ([App access](/protocol/organizations/#app-access)); empty: only the owner | `instance access` |
 | `POST /apps/{app}/metadata` | signed in | `{ metadata }` (owner or org admin; 16 KiB) | `instance metadata` |
-| `GET /apps/{app}/storage` | app access | Keys, bytes and blobs held, and `lastWriteAt` (Unix seconds of its last committed write, `null` before one) | `instance storage` |
+| `GET /apps/{app}/storage` | app access | Keys, bytes and the bytes of files held, and `lastWriteAt` (Unix seconds of its last committed write, `null` before one) | `instance storage` |
 | `GET /apps/{app}/usage` | owner or org admin | A component's runs per UTC day: `today` and the 30 `days` before it, each `{ date, runs, fuel, wallMs, writes, bytesWritten, events }`, figures as decimal strings; `wallMs` is information only | |
 | `GET /apps/{app}/outbound-log` | owner or org admin | `{ entries, partial }`: the instance's outbound HTTPS requests, sent or refused, newest first (at most 100, none older than 7 days, kept in memory by the replica whose run made each): `{ atMs, method, host, path, pathTruncated, status?, failure?, secrets, requestBytes, responseBytes }` (`status` when the host answered, else `failure`); never a secret value, a body, a query string or a header ([What the owner sees](/build/guides/outbound/#what-the-owner-sees)) | `instance outbound-log` |
 | `GET /apps/{app}/abi` | app access | The bundle's embedded ABI | `instance abi` |
@@ -220,24 +220,9 @@ the release fetches and verifies it again.
 | `GET /apps/{app}/attestation` | app access | `{ appId, cluster, replicas }`: every replica's receipt-key attestation, each bound to the cluster and its node id | `attest app` |
 | `GET/POST /apps/{app}/presence` | app access | Who is present; publish `{ seq, state }` | `instance presence list/publish` |
 | `GET /apps/{app}/presence/stream` | app access | Server-sent events: `snapshot`, then `presence` diffs | `instance presence stream` |
-| `POST /apps/{app}/blobs` | app access | Upload a blob | `blob upload` |
-| `GET /apps/{app}/blobs` | app access | List blobs (plain blobs only) | `blob list` |
-| `POST /apps/{app}/files` | owner, org member | Upload a file of up to 16 MiB: `{ id, blobId, size, sha256, index }`; bytes the app already holds answer that file | `file upload` |
-| `GET /apps/{app}/files`, `GET /apps/{app}/files/{id}` | owner, org member | List a component's files; one file's size and plaintext SHA-256 | - |
-| `POST /apps/{app}/files/{id}/export` | owner, org member; with `?grant=`, the caller an [export grant](/protocol/blobs/#export-grants) names (300 a minute per app) | No body: the file's `{ app, id, size, sha256, segments }`, the hashes the client checks the segments against; `404` for a file the app does not hold, `429 TOO_MANY_EXPORTS` past 30 a minute per account | `Client::export_file` |
-| `POST /apps/{app}/export` | owner, org admin, with a passkey step-up; never an API key | Body `{ confirm? }` (`412` first). The app's state and files as a stream whose record carries a manifest (`missing`, `plainBlobs`, `complete`); runs no app code and ignores the egress switch; one at a time per app; `403` or `404` for anyone else as the egress log answers, `503` when the node cannot show membership current or does not host the app. See [Exports](/protocol/blobs/#exports) | `app export APP --out DIR` |
+| `POST /apps/{app}/export` | owner, org admin, with a passkey step-up; never an API key | Body `{ confirm? }` (`412` first). The app's state and files as a stream whose record carries a manifest (`missing`, `complete`); runs no app code and ignores the egress switch; one at a time per app; `403` or `404` for anyone else as the egress log answers, `503` when the node cannot show membership current or does not host the app. See [Exports](/protocol/blobs/#exports) | `app export APP --out DIR` |
 | `POST /apps/{app}/export/{ref}` | owner, org member; a pipeline key only its pipelines' files | One file the app holds as a stream, with no app code and no switch; `404` for a file the app does not hold, a non-member or a file a pipeline key does not reach | `app export APP --ref ID --out FILE` |
 | `GET /apps/{app}/export/log` | owner, org admin | The last 1,000 exports made through the two export routes, who, the whole app or which files, and bytes, with totals; the egress log holds none of them | `Client::apps().export_log` |
-| `POST /apps/{app}/pipeline-runs/{run}/export` | owner, org member | No body: `{ files, missing? }`, the record of every file the ended run's steps made, each as a file export answers it, and the ids of those the app no longer holds; `409 RUN_NOT_ENDED`; one export of the 30 a minute | `cloud compute pipeline download`, `receipt --verify` |
-| `GET /apps/{app}/files/{id}/segments/{k}` | owner, org member | Segment `k` of the file, its bytes as they are (the sealed channel protects them); `404 NO_SUCH_SEGMENT` past the last | `Client::export_file` |
-| `POST /apps/{app}/files/uploads` | owner, org member | Begin an upload session for `{ size }`: `{ uploadId, partBytes, parts, expiresAt }` | `file upload` |
-| `PUT /apps/{app}/files/uploads/{upload}/parts/{k}` | session's account | One part, raw bytes: `{ next }` | `file upload` |
-| `GET /apps/{app}/files/uploads/{upload}`, `DELETE ...` | session's account | Where the session is (`next`); abort it | `file upload` |
-| `POST /apps/{app}/files/uploads/{upload}/complete` | session's account | Charge and commit the file; a retry answers the same file | `file upload` |
-| `GET /apps/{app}/blobs/{id}` | app access | Download (id base58 or hex) | `blob download` |
-| `GET /apps/{app}/blobs/{id}/info` | app access | A blob's size | `blob info` |
-| `DELETE /apps/{app}/blobs/{id}` | app access | Forget (owner or org admin) | `blob delete` |
-| `POST /apps/{app}/blobs/{id}/revoke` | app access | Invalidate the grants made so far for a published blob (owner or org admin) | `blob revoke` |
 
 Every `/intents` and `/views` answer carries a receipt signed by the answering
 node's receipt key over `(app, index, SHA-256(JCS(result)), node)`.
@@ -398,10 +383,10 @@ its value):
 `/internal/raft`, `/internal/system`, `/internal/system/index`,
 `/internal/call`, `/internal/view`, `/internal/challenge/take`,
 `/internal/consent/result`, `/internal/runtime`, `/internal/digests`, `/internal/blob`,
-`/internal/blob/get`, `/internal/blob/held`, `/internal/blob/pin`,
+`/internal/blob/get`, `/internal/blob/held`,
 `/internal/blob/delete`, `/internal/segment/{hash}` (`GET`, `PUT`),
-`/internal/upload-begin/...` and `/internal/upload/...` (a resumable file
-upload forwarded to the app's leader), `/internal/storage`,
+`/internal/upload-begin-body/...` and `/internal/upload/...` (a call's byte
+body forwarded to the app's leader), `/internal/storage`,
 `/internal/last-write`, `/internal/xcalls`, `/internal/usage`,
 `/internal/usage/today`, `/internal/presence`, `/internal/app-ready` and
 `/internal/events` are for the cluster's own nodes: they need the cluster secret (an HMAC of the cluster key

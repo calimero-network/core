@@ -30,8 +30,6 @@ pub struct Compute {
     /// What `onThen` got from starting the next run, by the finished run's id: the new run's
     /// id or the error text.
     chained: UnorderedMap<String, String>,
-    /// The plain blobs `publish` made, by id: a reference in state retains one.
-    published: UnorderedMap<String, BlobRef>,
 }
 
 #[app::logic]
@@ -297,22 +295,10 @@ impl Compute {
         Ok(())
     }
 
-    /// Publishes the compute output `output` as a plain blob and keeps its reference.
-    pub fn publish(&mut self, output: BlobRef) -> app::Result<BlobRef> {
-        let blob = compute::publish(&output)?;
-        self.published.insert(&blob.id(), &blob)?;
-        Ok(blob)
-    }
-
-    /// A download grant for the blob `id`, valid for `ttl` seconds.
-    pub fn share(&mut self, id: BlobRef, ttl: u32) -> app::Result<String> {
-        Ok(id.grant(ttl))
-    }
-
-    /// [`Self::share`] in a view, which the host refuses for a published blob.
-    #[app::view]
-    pub fn share_view(&self, id: BlobRef, ttl: u32) -> app::Result<String> {
-        Ok(id.grant(ttl))
+    /// Answers the id of the call's byte body and keeps nothing: the file goes after its hold.
+    #[app::accepts_body]
+    pub fn drop_body(&mut self) -> app::Result<Option<String>> {
+        Ok(calimero_sdk::files::body().map(|blob| blob.id()))
     }
 
     /// Logs an entry that changes nothing else.

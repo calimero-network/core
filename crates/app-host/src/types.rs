@@ -6,7 +6,7 @@ use std::time::Duration;
 use thiserror::Error;
 
 use crate::abi::ComputeCaps;
-use crate::files::{NewFile, PublishedFile};
+use crate::files::NewFile;
 use crate::runs::StartedRun;
 
 /// Fuel per call or view, meant to run out well before [`CALL_WALL_CLOCK`] on a normally
@@ -234,8 +234,6 @@ pub struct Outcome {
     pub http: Vec<crate::action::HttpExchange>,
     /// Files the run finished; empty unless the status is `Ok`.
     pub new_files: Vec<NewFile>,
-    /// Compute outputs the run published as plain blobs; empty unless the status is `Ok`.
-    pub published: Vec<PublishedFile>,
     /// The parts a view answered as a stream; empty unless the status is `Ok`.
     pub stream: Vec<crate::files::StreamPart>,
     /// The runs the run started and the active ones it asked to cancel; empty unless the status
@@ -259,7 +257,6 @@ impl fmt::Debug for Outcome {
             .field("logs", &self.logs.len())
             .field("http", &self.http)
             .field("new_files", &self.new_files)
-            .field("published", &self.published)
             .field("stream", &self.stream)
             .field("compute_starts", &self.compute_starts)
             .field("compute_cancels", &self.compute_cancels)
@@ -318,14 +315,6 @@ impl HostDenied {
     pub(crate) fn new(reason: impl Into<String>) -> Self {
         Self(reason.into())
     }
-}
-
-/// A blob's metadata. Mirrors the WIT `blob-info`.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct BlobInfo {
-    pub size: u64,
-    pub sha256: Vec<u8>,
-    pub mime: String,
 }
 
 /// An invocation `HostCore::new` refuses.

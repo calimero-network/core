@@ -139,3 +139,176 @@ why = "the storage answer of an app no longer lists public files, as there are n
 wit = "0.6.0"
 pr = 5783
 why = "public views replace public files: runs.request-public and runs.make-private are gone, and the engine links calimero:app at 0.6.z only, so an app built on 0.5.z must be rebuilt with this release's SDK"
+
+# Bytes enter and leave an app only through byte bodies, streamed and public views and exports:
+# uploads, plain blobs and export grants are gone (clusters hold test data and are recreated).
+
+[[cutover]]
+route = "POST /apps/{app}/blobs"
+pr = 5807
+why = "plain blobs are gone: a file reaches an app as a call's byte body (`POST /apps/{app}/methods/{method}`)"
+
+[[cutover]]
+route = "GET /apps/{app}/blobs"
+pr = 5807
+why = "plain blobs are gone, so there is no list of them"
+
+[[cutover]]
+route = "GET /apps/{app}/blobs/{id}"
+pr = 5807
+why = "plain blobs and their download grants are gone: bytes leave through a streamed or public view under bytes egress, or an export"
+
+[[cutover]]
+route = "DELETE /apps/{app}/blobs/{id}"
+pr = 5807
+why = "plain blobs are gone, so there is none to forget"
+
+[[cutover]]
+route = "GET /apps/{app}/blobs/{id}/info"
+pr = 5807
+why = "plain blobs are gone"
+
+[[cutover]]
+route = "POST /apps/{app}/blobs/{id}/revoke"
+pr = 5807
+why = "download grants are gone"
+
+[[cutover]]
+route = "POST /apps/{app}/files"
+pr = 5807
+why = "a file reaches an app as a call's byte body (`POST /apps/{app}/methods/{method}`)"
+
+[[cutover]]
+route = "GET /apps/{app}/files"
+pr = 5807
+why = "the app's files are named by the app's own state, and the owner exports the whole app"
+
+[[cutover]]
+route = "POST /apps/{app}/files/uploads"
+pr = 5807
+why = "upload sessions are gone: a body is at most 16 MiB"
+
+[[cutover]]
+route = "GET /apps/{app}/files/uploads/{upload}"
+pr = 5807
+why = "upload sessions are gone"
+
+[[cutover]]
+route = "DELETE /apps/{app}/files/uploads/{upload}"
+pr = 5807
+why = "upload sessions are gone"
+
+[[cutover]]
+route = "PUT /apps/{app}/files/uploads/{upload}/parts/{k}"
+pr = 5807
+why = "upload sessions are gone"
+
+[[cutover]]
+route = "POST /apps/{app}/files/uploads/{upload}/complete"
+pr = 5807
+why = "upload sessions are gone"
+
+[[cutover]]
+route = "GET /apps/{app}/files/{id}"
+pr = 5807
+why = "a file's size and hash are read by the app's own code"
+
+[[cutover]]
+route = "POST /apps/{app}/files/{id}/export"
+pr = 5807
+why = "`POST /apps/{app}/export/{ref}` takes one file out, and export grants are gone"
+
+[[cutover]]
+route = "GET /apps/{app}/files/{id}/segments/{k}"
+pr = 5807
+why = "`POST /apps/{app}/export/{ref}` streams the file, segments included"
+
+[[cutover]]
+route = "POST /apps/{app}/pipeline-runs/{run}/export"
+pr = 5807
+why = "pipelines read and write their files through the removed routes; the pipelines work moves into an app"
+
+[[cutover]]
+field = "blobs"
+pr = 5807
+why = "GET /apps/{app}/storage no longer counts plain blobs, as there are none; blobBytes counts the app's files"
+
+[[cutover]]
+wit = "0.7.0"
+pr = 5807
+why = "calimero:app drops the blobs interface and runs.uploader, runs.publish and runs.grant-export, and the engine links 0.7.z only: an app built on 0.6 is refused at install and rebuilds against the new SDK"
+
+[[cutover]]
+route = "GET /internal/upload/{app}/{account}/{upload}"
+pr = 5807
+why = "node-to-node: upload sessions are gone; a call's body session is begun, filled and completed by its own routes"
+
+[[cutover]]
+route = "POST /internal/blob/pin"
+pr = 5807
+why = "node-to-node: plain blobs are gone, so no node pins their ids for a peer"
+
+[[cutover]]
+route = "POST /internal/upload-begin/{app}/{account}/{size}"
+pr = 5807
+why = "node-to-node: upload sessions are gone; a call's body begins at `/internal/upload-begin-body`"
+
+[[cutover]]
+field = "blobId"
+pr = 5807
+why = "the removed file and blob routes answered it"
+
+[[cutover]]
+field = "contentType"
+pr = 5807
+why = "the removed upload-session and file routes took and answered it"
+
+[[cutover]]
+field = "fileGrants"
+pr = 5807
+why = "a release no longer declares files.grants, so a capability card carries none"
+
+[[cutover]]
+field = "grant"
+pr = 5807
+why = "the removed download and export routes took a ?grant="
+
+[[cutover]]
+field = "ids"
+pr = 5807
+why = "node-to-node: the removed blob pin took them"
+
+[[cutover]]
+field = "metered"
+pr = 5807
+why = "node-to-node: plain blobs are gone, so no upload is charged beforehand"
+
+[[cutover]]
+field = "mime"
+pr = 5807
+why = "the removed blob routes took and answered it"
+
+[[cutover]]
+field = "missing"
+pr = 5807
+why = "the removed pipeline-run export answered the ids the app no longer held"
+
+[[cutover]]
+field = "pinned"
+pr = 5807
+why = "node-to-node: a held-blob question no longer counts pinned plain blobs"
+
+[[cutover]]
+field = "published"
+pr = 5807
+why = "the removed blob routes answered whether a blob was a published output"
+
+[[cutover]]
+field = "sealed"
+pr = 5807
+why = "the removed blob upload took `?sealed=`"
+
+[[cutover]]
+field = "segments"
+pr = 5807
+why = "the removed file export answered a file's segment list"

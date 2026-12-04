@@ -931,7 +931,7 @@ impl AppMachine {
         ids.into_iter()
             .map(|id| {
                 let record = blobs.get(&parse_hex32(id)?)?;
-                let seal = record.file.as_ref().filter(|f| !f.log)?;
+                let seal = Some(&record.file).filter(|f| !f.log)?;
                 Some(RunInputRef {
                     id: id.clone(),
                     size: record.size,
@@ -1532,8 +1532,7 @@ impl AppMachine {
         let blobs = &self.state.component.blobs.records;
         parse_hex32(id)
             .and_then(|id| blobs.get(&id))
-            .and_then(|r| r.file.as_ref())
-            .is_some_and(|f| f.named_by(&names, own_outputs))
+            .is_some_and(|r| r.file.named_by(&names, own_outputs))
     }
 
     /// Settles the visibility of the files `step` of `pipeline` made: a final step's are counted

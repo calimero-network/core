@@ -18,11 +18,6 @@ async fn a_body_is_attributed_to_its_caller_and_a_removed_member_cannot_send_one
         .await
         .unwrap();
     assert_eq!(by_bob.result["caller"], json!(bob_id), "the call's caller");
-    assert_eq!(
-        by_bob.result["uploader"],
-        json!(alice_id),
-        "the first upload"
-    );
 
     let _ok = f.clients[0]
         .orgs()

@@ -29,11 +29,10 @@ import kotlinx.serialization.SerialName
 import kotlinx.serialization.Contextual
 
 /**
- * `GET /apps/{app}/storage`: keys, bytes, blobs, and when it last committed a write (Unix seconds; `null` before its first).
+ * `GET /apps/{app}/storage`: keys, bytes, the bytes of its files (`blobBytes`), and when it last committed a write (Unix seconds; `null` before its first).
  *
  * @param propertyKeys 
  * @param bytes 
- * @param blobs 
  * @param blobBytes 
  * @param lastWriteAt 
  */
@@ -46,9 +45,6 @@ data class AppStorage (
 
     @SerialName(value = "bytes")
     val bytes: kotlin.Long,
-
-    @SerialName(value = "blobs")
-    val blobs: kotlin.Long,
 
     @SerialName(value = "blobBytes")
     val blobBytes: kotlin.Long,

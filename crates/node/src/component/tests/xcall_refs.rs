@@ -19,8 +19,8 @@ fn sends(refs: &[String]) -> Vec<XcallOut> {
 }
 
 fn sources(table: &BlobTable, n: u8) -> Vec<String> {
-    let seal = table.records[&FileMark::fixture_id(n)].file.as_ref();
-    seal.map(|s: &FileSeal| s.sources.clone()).unwrap()
+    let seal: &FileSeal = &table.records[&FileMark::fixture_id(n)].file;
+    seal.sources.clone()
 }
 
 fn names(apps: &[&str]) -> Vec<String> {
@@ -112,12 +112,7 @@ fn a_run_inherits_the_origins_of_every_file_it_read_and_never_more_than_a_file_m
 
 fn scan(table: &BlobTable, uploader: &str) -> usize {
     (table.records.values())
-        .filter(|r| {
-            r.refs == 0
-                && r.file
-                    .as_ref()
-                    .is_some_and(|f| f.uploader.as_deref() == Some(uploader))
-        })
+        .filter(|r| r.refs == 0 && r.file.uploader.as_deref() == Some(uploader))
         .count()
 }
 
