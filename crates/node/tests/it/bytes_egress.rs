@@ -28,6 +28,7 @@ mod reads;
 mod rechecks;
 mod replays;
 mod retries;
+mod row_fits;
 mod shared_runs;
 mod streams;
 mod switch;
