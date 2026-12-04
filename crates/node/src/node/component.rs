@@ -2098,6 +2098,13 @@ impl Node {
                         refused = Some(e);
                         return Staged::Done(Proposal::Reply(Vec::new()));
                     }
+                    if egressed.is_some() {
+                        // Counted before the entry exists, so a flood of calls writes no rows.
+                        if let Err(e) = self.charge_egress_start(&req.app_id, &req.caller) {
+                            refused = Some(e);
+                            return Staged::Done(Proposal::Reply(Vec::new()));
+                        }
+                    }
                     opened = Opened {
                         files: if sent { ran.opened.clone() } else { Vec::new() },
                         logged: egressed.is_some(),
