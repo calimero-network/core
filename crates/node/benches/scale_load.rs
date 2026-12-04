@@ -24,11 +24,15 @@
 //!   memory that takes, to read an account, and to write a snapshot file of them);
 //!   and on node 1, root's rows and what its own snapshot build of them takes;
 //! - every system group's state, collection by collection (encoded whole, CBOR).
+//! - each node's share of the system family (here only): the tenant and session groups it
+//!   holds once placement settles, and the entries it applies per second across them, so a
+//!   run at `--cluster-version 1.0.0-rc.40` (every node holds every organization) and one at
+//!   the newest (each organization on its voters and its apps' replicas) can be compared.
 //!
 //! ```text
 //! cargo bench -p calimero-node --bench scale_load -- [--orgs 100] [--users 1000] [--nodes 3] \
 //!     [--secs 30] [--think-ms 2000] [--refresh-every 20] [--sign-up-concurrency 32] [--sign-up-retries 0] \
-//!     [--sys-read-lease-ms 0] [--project-users 100000] [--out FILE.json]
+//!     [--sys-read-lease-ms 0] [--project-users 100000] [--out FILE.json] [--cluster-version 1.0.0-rc.40]
 //! ```
 //!
 //! Every node shares this machine's cores and disk, so the figures are a floor
@@ -104,6 +108,9 @@ struct Opts {
     origin: String,
     sign_up_invite: Option<String>,
     prefix: String,
+    /// Hold the cluster at this cluster version (node 1 advertises it as its newest), e.g.
+    /// `1.0.0-rc.40` to measure below `TenantsOnReplicas`; none: the newest.
+    cluster_version: Option<String>,
 }
 
 impl Opts {
@@ -151,6 +158,7 @@ impl Opts {
                     .map_or(0, |d| d.as_secs());
                 format!("scale{now}")
             }),
+            cluster_version: arg("--cluster-version"),
         }
     }
 }
@@ -188,6 +196,18 @@ impl Target {
         })
     }
 
+    /// What each node here holds of the system family: tenant groups, session groups and
+    /// the entries applied across root and those groups (`Node::family_held`).
+    fn family(&self) -> Vec<(usize, usize, u64)> {
+        self.local.as_ref().map_or_else(Vec::new, |c| {
+            c.nodes
+                .iter()
+                .flatten()
+                .map(|r| r.node.family_held())
+                .collect()
+        })
+    }
+
     /// Root's system state (here only).
     fn root(&self) -> Option<SystemState> {
         let c = self.local.as_ref()?;
@@ -197,6 +217,66 @@ impl Target {
             .next()
             .map(|r| r.node.sys(Clone::clone))
     }
+}
+
+/// Each node's share of the system family: the tenant and session groups it holds at the end,
+/// and the entries it applied per second across root and those groups, during the load phase
+/// and during the organization writes. Empty against a real cluster.
+fn per_node(
+    load_first: &[(usize, usize, u64)],
+    load_end: &[(usize, usize, u64)],
+    load_secs: f64,
+    writes_first: &[(usize, usize, u64)],
+    writes_end: &[(usize, usize, u64)],
+    writes_secs: f64,
+) -> Value {
+    let per_sec = |a: u64, b: u64, secs: f64| {
+        if secs > 0.0 {
+            b.saturating_sub(a) as f64 / secs
+        } else {
+            0.0
+        }
+    };
+    let nodes: Vec<Value> = writes_end
+        .iter()
+        .enumerate()
+        .map(|(i, &(tenants, sessions, _))| {
+            json!({
+                "node": i + 1,
+                "tenantGroups": tenants,
+                "sessionGroups": sessions,
+                "appliedPerSecondLoad": per_sec(load_first[i].2, load_end[i].2, load_secs),
+                "appliedPerSecondOrgWrites": per_sec(writes_first[i].2, writes_end[i].2, writes_secs),
+            })
+        })
+        .collect();
+    let mean = |key: &str| {
+        nodes.iter().filter_map(|n| n[key].as_f64()).sum::<f64>() / nodes.len().max(1) as f64
+    };
+    json!({
+        "nodes": nodes,
+        "meanTenantGroups": mean("tenantGroups"),
+        "meanAppliedPerSecondLoad": mean("appliedPerSecondLoad"),
+        "meanAppliedPerSecondOrgWrites": mean("appliedPerSecondOrgWrites"),
+    })
+}
+
+/// This process's relay counters (every node here together): requests relayed to a holder,
+/// and fresh reads of an organization a node held no copy of (should stay 0).
+fn relay_counts() -> Value {
+    let mut text = String::new();
+    calimero_node::metrics::render(&mut text);
+    let mut relayed = 0_u64;
+    let mut fresh_without_copy = 0_u64;
+    for line in text.lines() {
+        let n = line.rsplit(' ').next().and_then(|v| v.parse::<u64>().ok());
+        if line.starts_with("calimero_relayed_requests_total{") {
+            relayed += n.unwrap_or(0);
+        } else if line.starts_with("calimero_org_fresh_reads_without_copy_total ") {
+            fresh_without_copy = n.unwrap_or(0);
+        }
+    }
+    json!({ "relayed": relayed, "freshReadsWithoutCopy": fresh_without_copy })
 }
 
 /// Entries per second between two readings, when both were taken.
@@ -654,6 +734,7 @@ async fn main() {
         );
     }
     let sys_lease = o.sys_lease;
+    let held_at = o.cluster_version.clone();
     let local = if o.urls.is_empty() {
         Some(
             Cluster::start_with(o.nodes, |cfg| {
@@ -661,6 +742,11 @@ async fn main() {
                 cfg.raft = calimero_log::Config::default();
                 cfg.refresh_rotate_after = calimero_node::api::REFRESH_ROTATE_AFTER;
                 cfg.sys_read_lease = sys_lease;
+                if cfg.node_id == 1 {
+                    if let Some(v) = held_at.as_deref() {
+                        calimero_node::testing::advertise_cluster_version(&cfg.public_url, Some(v));
+                    }
+                }
             })
             .await,
         )
@@ -806,8 +892,13 @@ async fn main() {
             (writes, reads, refreshes)
         }));
     }
-    // One think time to ramp up, then measure.
+    // One think time to ramp up, then measure. Here, first let placement settle: a node not
+    // meant to hold an organization drops its copy after `TENANT_DROP_GRACE`.
+    if c.local.is_some() {
+        tokio::time::sleep(calimero_node::node::TENANT_DROP_GRACE * 3).await;
+    }
     tokio::time::sleep(o.think).await;
+    let family_first = c.family();
     let sys_first = c.system_log();
     measuring.store(true, Ordering::Relaxed);
     let started = Instant::now();
@@ -815,6 +906,7 @@ async fn main() {
     stop.store(true, Ordering::Relaxed);
     let secs = started.elapsed().as_secs_f64();
     let sys_rate = rate(sys_first, c.system_log(), secs);
+    let family_load = c.family();
     let (mut writes, mut reads, mut refreshes) =
         (Kind::default(), Kind::default(), Kind::default());
     for w in workers {
@@ -826,6 +918,7 @@ async fn main() {
     // Organization writes: every owner sets its organization's metadata back
     // to back, all organizations at once. Each lands on its organization's
     // tenant group, so they spread over many logs rather than queue on one.
+    let family_before_org_writes = c.family();
     let org_writes = if o.org_write_secs.is_zero() {
         Value::Null
     } else {
@@ -869,6 +962,16 @@ async fn main() {
         println!("organization writes: {summary}");
         summary
     };
+    let family_end = c.family();
+    let per_node = per_node(
+        &family_first,
+        &family_load,
+        secs,
+        &family_before_org_writes,
+        &family_end,
+        o.org_write_secs.as_secs_f64(),
+    );
+    println!("per node: {per_node}");
     let rss_end = rss_mib();
     // The root state's snapshot, as measured and projected: as one JSON document (what
     // the in-memory machine once wrote at every checkpoint, kept for comparison) and as
@@ -942,6 +1045,9 @@ async fn main() {
         "rootRows": { "measured": measured_rows, "projected": projected_rows, "live": live_rows },
         "systemFamily": family,
         "orgWrites": org_writes,
+        "clusterVersion": o.cluster_version,
+        "perNode": per_node,
+        "relay": relay_counts(),
     });
     println!("{}", serde_json::to_string_pretty(&report).unwrap());
     if let Some(out) = o.out {

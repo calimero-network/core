@@ -2336,6 +2336,32 @@ impl Node {
         self.hosted_tenant_copy(org).is_some()
     }
 
+    /// Test hook: what this node holds of the system family, for `scale_load`'s per-node
+    /// report: the tenant groups and session groups it hosts, and the entries it has applied
+    /// across root and those groups.
+    #[cfg(feature = "testing")]
+    #[must_use]
+    pub fn family_held(&self) -> (usize, usize, u64) {
+        let tenants: Vec<Arc<Group<SystemMachine>>> = self
+            .tenants
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .values()
+            .cloned()
+            .collect();
+        let sessions: Vec<Arc<Group<SystemMachine>>> = self
+            .sessions
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .values()
+            .cloned()
+            .collect();
+        let applied = self.system.applied()
+            + tenants.iter().map(|g| g.applied()).sum::<u64>()
+            + sessions.iter().map(|g| g.applied()).sum::<u64>();
+        (tenants.len(), sessions.len(), applied)
+    }
+
     /// Test hook: the group ids of the session groups (`shard::SESSION_SHARDS` of them).
     #[cfg(feature = "testing")]
     #[must_use]
