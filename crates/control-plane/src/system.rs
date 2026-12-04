@@ -63,6 +63,7 @@ pub use orgs::{
 };
 pub use packages::{PublisherBound, Uninstalled};
 pub use prejudge::{prejudge, refused_without_role};
+pub use recovery::Recovery;
 pub use recovery::{RecoveryFinished, RecoveryStarted};
 pub use sessions::{
     RefreshRows, RevokedAtRows, Rotated, RotatedRows, Sessions, SessionsRevoked,
@@ -985,22 +986,16 @@ pub struct SystemState {
     /// were its own.
     #[serde(flatten)]
     pub accounts: accounts::Accounts,
-    /// Recovery codes: the code's public key ([`crate::proof::recovery_key`],
-    /// hex) -> the account it recovers. At most one per account; the code
-    /// itself is never logged. Left out when empty, so state from before
-    /// reads and writes as it did.
-    #[serde(default, skip_serializing_if = "rows::skip::empty_map")]
-    pub recovery_keys: TrackedMap<String, AccountId>,
+    /// The recovery area's tables ([`Recovery`]): recovery codes, account recoveries under
+    /// way and the recovery disk's backup keys. Flattened: the state reads and writes as it did
+    /// when they were its own.
+    #[serde(flatten)]
+    pub recovery: recovery::Recovery,
     /// What each person lets an app do as them (`SetDelegation`): account -> source app ->
     /// target app -> the target's methods the source's runs for that person call as them.
     /// Left out when empty, so state from before reads and writes as it did.
     #[serde(default, skip_serializing_if = "rows::skip::empty_map")]
     pub delegations: TrackedMap<AccountId, BTreeMap<AppId, BTreeMap<AppId, Vec<String>>>>,
-    /// Account recoveries under way, by account: the passkey the start
-    /// logged and when it may finish ([Account recovery](https://calimero-network.github.io/core/protocol/identities/#account-recovery)). At
-    /// most one per account. Left out when empty, as `recovery_keys`.
-    #[serde(default, skip_serializing_if = "rows::skip::empty_map")]
-    pub account_recoveries: TrackedMap<AccountId, crate::types::PendingAccountRecovery>,
     /// The sessions area's tables ([`Sessions`]): refresh tokens, exchanged ones,
     /// revoked sessions. Flattened: the state reads and writes as it did when they were its own.
     #[serde(flatten)]
@@ -1258,12 +1253,6 @@ pub struct SystemState {
     /// The last run ids released per app, oldest first.
     #[serde(default, skip_serializing_if = "rows::skip::empty_map")]
     pub released_runs: TrackedMap<AppId, VecDeque<String>>,
-    /// The public keys the recovery disk encrypts backups to, by
-    /// [`BackupHolder::key`] (`SetBackupKey`): whoever upgrades an app holds
-    /// the key that opens its backups ([`SystemState::backup_holder`]). Left
-    /// out when empty, so state from before reads and writes as it did.
-    #[serde(default, skip_serializing_if = "rows::skip::empty_map")]
-    pub backup_keys: TrackedMap<String, BackupKey>,
 }
 
 /// Who holds the key that opens an app's recovery-disk backups: the party
@@ -1425,9 +1414,7 @@ macro_rules! map_fields {
             org_quotas,
             apps,
             bundles,
-            recovery_keys,
             delegations,
-            account_recoveries,
             orgs,
             tenant_groups,
             mirrored,
@@ -1453,8 +1440,7 @@ macro_rules! map_fields {
             sign_up_invites,
             compute,
             run_served,
-            released_runs,
-            backup_keys
+            released_runs
         )
     };
 }
@@ -1510,6 +1496,7 @@ impl SystemState {
         }
         table_fields!(attach);
         self.accounts.attach(&store);
+        self.recovery.attach(&store);
         self.sessions.attach(&store);
         self.store = rows::StoreSlot(Some(store));
     }
@@ -1531,6 +1518,7 @@ impl SystemState {
         map_fields!(flush);
         set_fields!(flush);
         self.accounts.flush(&mut store);
+        self.recovery.flush(&mut store);
         self.sessions.flush(&mut store);
         if self.store.0.is_none() {
             return;
@@ -1565,6 +1553,7 @@ impl SystemState {
         }
         table_fields!(copy);
         self.accounts.write(&mut out);
+        self.recovery.write(&mut out);
         self.sessions.write(&mut out);
         out
     }
@@ -7589,7 +7578,7 @@ pub enum SystemCmd {
         proof: Value,
     },
     /// Set (or replace) the public key the recovery disk encrypts `holder`'s
-    /// backups to ([`SystemState::backup_keys`]). `proof` is the operator's
+    /// backups to ([`Recovery::backup_keys`]). `proof` is the operator's
     /// signature for [`BackupHolder::Operator`], else `actor`'s passkey
     /// consent; either over `<holder key> / __set_backup_key / { publicKey }`.
     /// Judged at apply by [`SystemState::may_set_backup_key`].
