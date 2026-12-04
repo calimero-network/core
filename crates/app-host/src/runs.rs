@@ -118,16 +118,18 @@ pub trait Runs: Send + Sync {
     /// The group of the run whose result method this invocation is.
     fn ending_group(&self) -> Option<String>;
 
-    /// `args` with `splices` applied for a run of group `id` reading `inputs`, or the code that
-    /// refuses them.
-    fn splice(
+    /// Whether `splices` of a run in group `id` with `input_count` inputs can be applied, judged
+    /// on shapes and counts alone: the start's item rows read so far, `rows` on, and the code that
+    /// refuses them, if any. No result is read: what one holds never refuses a start.
+    fn splices_ready(
         &self,
         _id: &str,
-        args: &[u8],
+        _args: &[u8],
         _splices: &[GroupSplice],
-        _inputs: &[RunInput],
-    ) -> Result<Result<Vec<u8>, &'static str>, String> {
-        Ok(Ok(args.to_vec()))
+        _input_count: usize,
+        rows: u32,
+    ) -> Result<(u32, Option<&'static str>), String> {
+        Ok((rows, None))
     }
 
     /// Whether `inputs` of a run in group `id` expand now, by counts alone: the item rows read,

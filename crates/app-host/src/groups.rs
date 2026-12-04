@@ -26,6 +26,9 @@ pub const MAX_GROUP_RUN_INPUTS: usize = 10_000;
 pub const MAX_EXPANDED_ITEMS: usize = 10_000;
 /// Splices in one group start.
 pub const MAX_SPLICES: usize = 16;
+/// Bytes of one group run's result as kept to splice (normalized JSON): what bounds a start's
+/// spliced arguments by its counts alone.
+pub const MAX_GROUP_RESULT_BYTES: usize = 4096;
 
 /// The soft errors of `rungroups.create`, fixed so every engine and SDK matches the same strings.
 pub const MAX_USAGE_REQUIRED: &str = "MAX_USAGE_REQUIRED";

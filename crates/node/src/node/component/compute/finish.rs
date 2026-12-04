@@ -41,7 +41,7 @@ fn charge_may_have_landed(error: &crate::error::ApiError) -> bool {
 }
 
 /// The arguments of the result method: the run's outcome as JSON, 64-bit integers as decimal
-/// strings.
+/// strings; a group run's carries status and counts only.
 pub(super) fn result_args(rec: &RunRecord, plan: &FinalPlan, origins_closed: bool) -> Vec<u8> {
     let status = plan.outcome.state();
     let reason = match plan.outcome {
@@ -51,6 +51,21 @@ pub(super) fn result_args(rec: &RunRecord, plan: &FinalPlan, origins_closed: boo
         FinalOutcome::Done if origins_closed => json!(ORIGINS_CLOSED),
         _ => Value::Null,
     };
+    if let Some(link) = &rec.group {
+        // Group code never reads a result or file id: they stay in the node, behind splices.
+        return json!({
+            "group": link.group,
+            "run": rec.run,
+            "label": link.label,
+            "index": link.index,
+            "attempt": plan.attempt,
+            "status": status,
+            "reason": reason,
+            "outputs": plan.outputs.len(),
+        })
+        .to_string()
+        .into_bytes();
+    }
     let result = match (&plan.report, status) {
         (Some(report), RunState::Done) if !origins_closed => Some(STANDARD.encode(&report.result)),
         _ => None,
@@ -126,9 +141,9 @@ impl Drive<'_> {
         let over_cap = report.status == ReportStatus::Done
             && !self
                 .g
-                .read_local(|m, _| m.group_outputs_fit(self.rec, &sizes));
+                .read_local(|m, _| m.group_final_fits(self.rec, &sizes, &report.result));
         let plan = if over_cap {
-            // A group's file past its bytes per file ends the run failed, as its own status.
+            // A group's file or result past its cap ends the run failed, as its own status.
             self.note_signed(attempt.attempt, &report);
             FinalPlan::failed(self.rec, FailedReason::TooLarge)
         } else if report.status == ReportStatus::Done {

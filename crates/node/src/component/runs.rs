@@ -557,6 +557,27 @@ impl host::Runs for NodeRuns {
         Ok((rows, refused))
     }
 
+    fn splices_ready(
+        &self,
+        id: &str,
+        args: &[u8],
+        splices: &[host::GroupSplice],
+        input_count: usize,
+        rows: u32,
+    ) -> Result<(u32, Option<&'static str>), String> {
+        let group =
+            (self.tables.run_groups().get(id)).ok_or_else(|| format!("no record of group {id}"))?;
+        let splices: Vec<super::run_groups::GroupSplice> =
+            splices.iter().cloned().map(Into::into).collect();
+        let items = self.tables.group_items();
+        let item = |run: &str| items.get(run);
+        let mut rows = rows;
+        let refused =
+            super::run_groups::splices_ready(&group, args, &splices, input_count, item, &mut rows)
+                .err();
+        Ok((rows, refused))
+    }
+
     fn ending_group(&self) -> Option<String> {
         self.ending
             .as_ref()?
@@ -847,7 +868,10 @@ impl AppMachine {
             .runs()
             .insert(record.run.clone(), record.clone());
         self.settle_group_run(&record);
-        self.end_group_item(&record, &entry.outputs);
+        // A result withheld from the result method (closed origins) is withheld from splices too.
+        let done = (entry.report.as_ref())
+            .filter(|_| entry.outcome == FinalOutcome::Done && !entry.origins.closed);
+        self.end_group_item(&record, &entry.outputs, done.map(|r| &r.result[..]));
         self.finish_run(tx, &entry.run, entry.ts_ms);
         self.pin_inputs(tx, &record.inputs, -1, entry.ts_ms);
         // Registered before the result method's diff, so a `BlobRef` it stores is counted.
@@ -962,7 +986,8 @@ impl AppMachine {
         }
         Self::check_outputs(&entry.outputs)?;
         let sizes: Vec<u64> = entry.outputs.iter().map(|o| o.size).collect();
-        if entry.outcome == FinalOutcome::Done && !self.group_outputs_fit(record, &sizes) {
+        let result = entry.report.as_ref().map_or(&[][..], |r| &r.result[..]);
+        if entry.outcome == FinalOutcome::Done && !self.group_final_fits(record, &sizes, result) {
             return Err(OUTPUT_OVER_CAP);
         }
         let mut seen = BTreeSet::new();
@@ -1010,16 +1035,17 @@ impl AppMachine {
         }
     }
 
-    /// Whether a group run's outputs of these `sizes` each fit its group's bytes per file; a
-    /// plain run's always do.
+    /// Whether a group run's done final fits its group: each output within its bytes per file
+    /// and its result, as kept to splice, within `MAX_GROUP_RESULT_BYTES`. A plain run's always do.
     #[must_use]
-    pub fn group_outputs_fit(&self, record: &RunRecord, sizes: &[u64]) -> bool {
+    pub fn group_final_fits(&self, record: &RunRecord, sizes: &[u64], result: &[u8]) -> bool {
         let Some(link) = &record.group else {
             return true;
         };
         // A group record that is gone allows no output: the run ends failed, never unbounded.
         let cap = self.run_group(&link.group).map_or(0, |g| g.file_bytes);
         sizes.iter().all(|s| *s <= cap)
+            && super::run_groups::kept_result(result).len() <= host::MAX_GROUP_RESULT_BYTES
     }
 
     /// Whether outputs of these `sizes` are within what a run may write.

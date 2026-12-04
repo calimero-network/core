@@ -150,17 +150,154 @@ impl From<host::GroupSplice> for GroupSplice {
     }
 }
 
+/// The JSON length a byte ref's id takes in spliced args: 64 hex digits and two quotes.
+const SPLICED_ID_BYTES: usize = 66;
+
+/// `args` as JSON with every splice's pointer checked against what the group's code knows: each
+/// earlier splice's value stands in as null (one value) or `count` nulls (a list), and an `inputs`
+/// source must fit the run's `input_count` files. The spliced args are bounded by the stand-ins'
+/// length plus each value's most bytes, so no result's content ever decides a refusal.
+fn splice_shape(
+    args: &[u8],
+    splices: &[GroupSplice],
+    input_count: usize,
+) -> Result<serde_json::Value, &'static str> {
+    let mut doc: serde_json::Value = serde_json::from_slice(args).map_err(|_| host::BAD_SPLICE)?;
+    let mut most = 0usize;
+    for splice in splices {
+        let count = match &splice.source {
+            SpliceSource::Results { count, .. } => {
+                most = most
+                    .saturating_add((*count as usize).saturating_mul(host::MAX_GROUP_RESULT_BYTES));
+                *count
+            }
+            SpliceSource::Inputs { from, count } => {
+                if (*from as usize).saturating_add(*count as usize) > input_count {
+                    return Err(host::BAD_SPLICE);
+                }
+                most = most.saturating_add((*count as usize).saturating_mul(SPLICED_ID_BYTES));
+                *count
+            }
+        };
+        if !splice.list && count != 1 {
+            return Err(host::BAD_SPLICE);
+        }
+        let stand_in = if splice.list {
+            serde_json::Value::Array(vec![serde_json::Value::Null; count as usize])
+        } else {
+            serde_json::Value::Null
+        };
+        *doc.pointer_mut(&splice.pointer).ok_or(host::BAD_SPLICE)? = stand_in;
+    }
+    let shape = serde_json::to_vec(&doc)
+        .map_err(|_| host::BAD_SPLICE)?
+        .len();
+    if shape.saturating_add(most) > host::MAX_COMPUTE_ARGS_BYTES {
+        return Err(host::RESULTS_TOO_LARGE);
+    }
+    Ok(doc)
+}
+
+/// Whether `splices` can be applied for a run of `group` with `input_count` inputs, judged on
+/// shapes and counts alone (the host's check); `rows` counts the start's item rows read.
+pub fn splices_ready(
+    group: &RunGroup,
+    args: &[u8],
+    splices: &[GroupSplice],
+    input_count: usize,
+    item: impl Fn(&str) -> Option<GroupItem>,
+    rows: &mut u32,
+) -> Result<(), &'static str> {
+    if splices.is_empty() {
+        return Ok(());
+    }
+    splice_shape(args, splices, input_count)?;
+    for splice in splices {
+        if let SpliceSource::Results { label, from, count } = &splice.source {
+            let _results = done_results(group, label, *from, *count, &item, rows)?;
+        }
+    }
+    Ok(())
+}
+
 /// `args` with `splices` applied, for a run of `group` reading `inputs`; `item` reads an item row
-/// by run id.
+/// by run id and `rows` counts them. A result that is empty or not JSON splices as null, so what
+/// a result holds never refuses a start; only the shape [`splice_shape`] judges does.
 pub fn splice_args(
     group: &RunGroup,
     args: &[u8],
     splices: &[GroupSplice],
     inputs: &[RunInputRef],
     item: impl Fn(&str) -> Option<GroupItem>,
+    rows: &mut u32,
 ) -> Result<Vec<u8>, &'static str> {
-    let _ = (group, splices, inputs, item);
-    Ok(args.to_vec())
+    if splices.is_empty() {
+        return Ok(args.to_vec());
+    }
+    splice_shape(args, splices, inputs.len())?;
+    let mut doc: serde_json::Value = serde_json::from_slice(args).map_err(|_| host::BAD_SPLICE)?;
+    for splice in splices {
+        let mut values: Vec<serde_json::Value> = match &splice.source {
+            SpliceSource::Results { label, from, count } => {
+                (done_results(group, label, *from, *count, &item, rows)?.into_iter())
+                    .map(|r| serde_json::from_slice(&r.0).unwrap_or(serde_json::Value::Null))
+                    .collect()
+            }
+            SpliceSource::Inputs { from, count } => (inputs.iter())
+                .skip(*from as usize)
+                .take(*count as usize)
+                .map(|i| serde_json::Value::String(i.id.clone()))
+                .collect(),
+        };
+        let value = if splice.list {
+            serde_json::Value::Array(values)
+        } else {
+            values.remove(0)
+        };
+        *doc.pointer_mut(&splice.pointer).ok_or(host::BAD_SPLICE)? = value;
+    }
+    serde_json::to_vec(&doc).map_err(|_| host::BAD_SPLICE)
+}
+
+/// A group run's result as it is kept to splice: its JSON written again, or null when it is
+/// empty or not JSON, so its length is the one bounded and spliced.
+#[must_use]
+pub fn kept_result(result: &[u8]) -> Vec<u8> {
+    serde_json::from_slice::<serde_json::Value>(result)
+        .ok()
+        .and_then(|v| serde_json::to_vec(&v).ok())
+        .unwrap_or_else(|| b"null".to_vec())
+}
+
+/// The results of `label`'s done runs, `count` from position `from`, over its ended prefix in
+/// index order; `rows` counts each item row read against [`host::MAX_EXPANDED_ITEMS`].
+fn done_results(
+    group: &RunGroup,
+    label: &str,
+    from: u32,
+    count: u32,
+    item: &impl Fn(&str) -> Option<GroupItem>,
+    rows: &mut u32,
+) -> Result<Vec<Bytes>, &'static str> {
+    let (from, count) = (from as usize, count as usize);
+    let mut done: Vec<Bytes> = Vec::new();
+    for index in 0..u32::MAX {
+        if done.len() >= from.saturating_add(count) {
+            break;
+        }
+        *rows = rows.saturating_add(1);
+        if *rows as usize > host::MAX_EXPANDED_ITEMS {
+            return Err(host::EXPANSION_TOO_LARGE);
+        }
+        match item(&host::group_run_id(&group.id, label, index)) {
+            Some(ended) if ended.ended => done.extend(ended.result),
+            _ => break,
+        }
+    }
+    if done.len() < from.saturating_add(count) {
+        return Err(host::SELECTOR_NOT_READY);
+    }
+    Ok(done.into_iter().skip(from).take(count).collect())
 }
 
 /// A file a group run reads, named by position, as the start's entry carries it.
@@ -461,16 +598,22 @@ impl AppMachine {
             let _prev = group.next.insert(link.label.clone(), link.index + 1);
             let items = self.state.component.tables.group_items();
             let mut rows = 0;
-            let inputs =
-                expand_inputs(&group, &start.group_inputs, |run| items.get(run), &mut rows)
-                    .and_then(|files| fit_inputs(files, group.file_bytes));
-            match (inputs, group.budget.grant(start.caps)) {
+            let read = |run: &str| items.get(run);
+            let spec = expand_inputs(&group, &start.group_inputs, read, &mut rows)
+                .and_then(|files| fit_inputs(files, group.file_bytes))
+                .and_then(|inputs| {
+                    let args = &start.args.0;
+                    let args = splice_args(&group, args, &start.splices, &inputs, read, &mut rows)?;
+                    Ok((inputs, args))
+                });
+            match (spec, group.budget.grant(start.caps)) {
                 (Err(code), _) => Some(code),
                 (Ok(_), None) => Some(host::BUDGET_EXHAUSTED),
-                (Ok(inputs), Some(caps)) => {
+                (Ok((inputs, args)), Some(caps)) => {
                     let pin = (caps, group.compute_bundle.clone());
                     let start = ComputeStart {
                         inputs,
+                        args: Bytes(args),
                         ..start.clone()
                     };
                     if self.start_run(tx, ts_ms, acting.caller, &start, pin) {
@@ -510,12 +653,13 @@ impl AppMachine {
             .then_some(refs)
     }
 
-    /// A group run's item ended with its final: it keeps the run's outputs, which later runs of
-    /// the group name by position.
+    /// A group run's item ended with its final: it keeps the run's outputs and a done run's
+    /// result, which later runs of the group name by position and splice.
     pub(super) fn end_group_item(
         &mut self,
         record: &RunRecord,
         outputs: &[crate::component::FileMark],
+        result: Option<&[u8]>,
     ) {
         if record.group.is_none() {
             return;
@@ -532,6 +676,7 @@ impl AppMachine {
                 sha256: hex::encode(&o.sha256.0),
             })
             .collect();
+        item.result = result.map(|r| Bytes(kept_result(r)));
         let _new = (self.state.component.tables.group_items()).insert(record.run.clone(), item);
     }
 

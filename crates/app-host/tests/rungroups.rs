@@ -11,16 +11,16 @@ use std::sync::Arc;
 use calimero_app_host::{
     Abi, ActiveRun, Caller, Directory, FileError, FileInfo, FileRead, FileWrite, Files,
     GroupChange, GroupInfo, GroupInput, GroupLink, GroupPolicy, GroupSplice, HostCore, Invocation,
-    InvocationKind, Limits, OpenGroups, OrgRole, RunInput, Runs, SpliceSource, Status, TimerCtx,
-    Units, Usage, BAD_FILE_BYTES, BAD_LABEL, BAD_MAX_USAGE, BAD_SPLICE, BUDGET_EXHAUSTED,
+    InvocationKind, Limits, OpenGroups, OrgRole, Runs, SpliceSource, Status, TimerCtx, Units,
+    Usage, BAD_FILE_BYTES, BAD_LABEL, BAD_MAX_USAGE, BAD_SPLICE, BUDGET_EXHAUSTED,
     FUEL_STATE_ACCESS, GROUP_CREATOR_UNKNOWN, INDEX_TAKEN, INPUT_NOT_IN_GROUP, INPUT_NOT_NAMEABLE,
     INPUT_TOO_LARGE, MAX_GROUP_ID_BYTES, MAX_GROUP_INPUTS, MAX_GROUP_LABELS, MAX_GROUP_RUNS,
     MAX_GROUP_RUN_INPUTS, MAX_LABEL_BYTES, MAX_OPEN_GROUPS, MAX_OPEN_GROUPS_PER_CREATOR,
     MAX_RUN_INPUTS, MAX_RUN_INPUT_BYTES, MAX_SPLICES, MAX_STARTS_PER_RUN, MAX_USAGE_REQUIRED,
-    NOT_A_COMPUTE_METHOD, NOT_IN_RESULT_METHOD, NO_ACTIVE_RUN, NO_RESULT, NO_SUCH_GROUP,
-    ONE_GROUP_PER_CALL, RESULTS_TOO_LARGE, RUN_DUPLICATE_INPUT, RUN_INPUTS_TOO_LARGE,
-    RUN_TOO_MANY_INPUTS, SELECTOR_NOT_READY, TOO_MANY_GROUPS, TOO_MANY_GROUP_INPUTS,
-    TOO_MANY_GROUP_RUNS, TOO_MANY_LABELS,
+    NOT_A_COMPUTE_METHOD, NOT_IN_RESULT_METHOD, NO_ACTIVE_RUN, NO_SUCH_GROUP, ONE_GROUP_PER_CALL,
+    RESULTS_TOO_LARGE, RUN_DUPLICATE_INPUT, RUN_INPUTS_TOO_LARGE, RUN_TOO_MANY_INPUTS,
+    SELECTOR_NOT_READY, TOO_MANY_GROUPS, TOO_MANY_GROUP_INPUTS, TOO_MANY_GROUP_RUNS,
+    TOO_MANY_LABELS,
 };
 use serde_json::json;
 use sha2::{Digest, Sha256};
@@ -62,8 +62,8 @@ struct Records {
     expansion: Option<(u32, Option<&'static str>)>,
     /// The app's active runs.
     active: Vec<ActiveRun>,
-    /// What a run's splices make of its args; none leaves them as they are.
-    spliced: Option<Result<Vec<u8>, &'static str>>,
+    /// How many more item rows a run's splices read, and why they cannot apply, if they cannot.
+    splice_ready: Option<(u32, Option<&'static str>)>,
 }
 
 impl Runs for Records {
@@ -94,14 +94,16 @@ impl Runs for Records {
         Ok(self.expansion.unwrap_or((0, None)))
     }
 
-    fn splice(
+    fn splices_ready(
         &self,
         _id: &str,
-        args: &[u8],
+        _args: &[u8],
         _splices: &[GroupSplice],
-        _inputs: &[RunInput],
-    ) -> Result<Result<Vec<u8>, &'static str>, String> {
-        Ok(self.spliced.clone().unwrap_or_else(|| Ok(args.to_vec())))
+        _input_count: usize,
+        rows: u32,
+    ) -> Result<(u32, Option<&'static str>), String> {
+        let (more, refused) = self.splice_ready.unwrap_or((0, None));
+        Ok((rows + more, refused))
     }
 }
 
@@ -933,8 +935,8 @@ fn splice(n: u32) -> GroupSplice {
 
 #[test]
 fn a_group_start_takes_at_most_its_splice_limit_and_the_node_judges_each_splice() {
-    let with = |spliced| Records {
-        spliced: Some(spliced),
+    let with = |ready| Records {
+        splice_ready: Some(ready),
         ..group_of(person(), None, BUDGET)
     };
     let starting = |records: Records, splices: &[GroupSplice]| {
@@ -947,14 +949,14 @@ fn a_group_start_takes_at_most_its_splice_limit_and_the_node_judges_each_splice(
     let many: Vec<GroupSplice> = (0..=u32::try_from(MAX_SPLICES).unwrap())
         .map(splice)
         .collect();
-    assert_eq!(
-        starting(with(Ok(b"{}".to_vec())), &many).1.unwrap_err(),
-        BAD_SPLICE
-    );
-    for code in [NO_RESULT, RESULTS_TOO_LARGE, BAD_SPLICE] {
-        assert_eq!(starting(with(Err(code)), &[splice(0)]).1.unwrap_err(), code);
+    assert_eq!(starting(with((0, None)), &many).1.unwrap_err(), BAD_SPLICE);
+    for code in [BAD_SPLICE, SELECTOR_NOT_READY] {
+        assert_eq!(
+            starting(with((0, Some(code))), &[splice(0)]).1.unwrap_err(),
+            code
+        );
     }
-    let (h, ok) = starting(with(Ok(br#"{"s0":1}"#.to_vec())), &[splice(0)]);
+    let (h, ok) = starting(with((0, None)), &[splice(0)]);
     ok.unwrap();
     let out = h.finish(Status::Ok, Vec::new(), Usage::default());
     assert_eq!(out.compute_starts[0].splices, [splice(0)]);

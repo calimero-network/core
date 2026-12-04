@@ -1327,10 +1327,13 @@ fn a_splice_puts_results_or_the_runs_own_input_ids_at_a_pointer_of_its_args() {
                 ..ended("a", 3, Vec::new())
             },
         ),
+        ("g.a.4".to_owned(), with_result("a", 4, b"4")),
     ]);
     let inputs = vec![input_ref(7), input_ref(8)];
     let splice = |args: &[u8], splices: &[run_groups::GroupSplice]| {
-        run_groups::splice_args(&group, args, splices, &inputs, |id| items.get(id).cloned())
+        let mut rows = 0;
+        let read = |id: &str| items.get(id).cloned();
+        run_groups::splice_args(&group, args, splices, &inputs, read, &mut rows)
             .map(|a| serde_json::from_slice::<Value>(&a).unwrap())
     };
     let args = br#"{"prior":null,"one":null,"ids":null}"#;
@@ -1381,24 +1384,35 @@ fn a_splice_puts_results_or_the_runs_own_input_ids_at_a_pointer_of_its_args() {
 }
 
 #[test]
-fn a_result_that_is_empty_not_json_or_too_large_to_splice_is_refused() {
+fn a_result_that_is_empty_or_not_json_splices_as_null_and_size_is_judged_by_shape_alone() {
     let w = world_with_group(100);
     let group = w.r.machine.run_group("g").unwrap();
-    let huge = format!("\"{}\"", "x".repeat(host::MAX_COMPUTE_ARGS_BYTES));
-    for (result, code) in [
-        (b"".to_vec(), host::NO_RESULT),
-        (b"{not json".to_vec(), host::BAD_RESULT),
-        (huge.into_bytes(), host::RESULTS_TOO_LARGE),
-    ] {
-        let items = BTreeMap::from([("g.a.0".to_owned(), with_result("a", 0, &result))]);
-        let got = run_groups::splice_args(
-            &group,
-            b"{\"x\":0}",
-            &[results(0, 1, false, "/x")],
-            &[],
-            |id| items.get(id).cloned(),
-        );
-        assert_eq!(got.unwrap_err(), code);
+    let spliced = |result: &[u8]| {
+        let items = BTreeMap::from([("g.a.0".to_owned(), with_result("a", 0, result))]);
+        let mut rows = 0;
+        let read = |id: &str| items.get(id).cloned();
+        let splice = [results(0, 1, false, "/x")];
+        run_groups::splice_args(&group, b"{\"x\":0}", &splice, &[], read, &mut rows)
+    };
+    assert_eq!(spliced(b"").unwrap(), br#"{"x":null}"#);
+    assert_eq!(spliced(b"{not json").unwrap(), br#"{"x":null}"#);
+    assert_eq!(spliced(b"[1, 2]").unwrap(), br#"{"x":[1,2]}"#);
+    // 16 results of the cap pass the args limit whatever they hold: refused by shape, alike.
+    let many: Vec<_> = (0..16)
+        .map(|n| results(n, 1, false, &format!("/r{n}")))
+        .collect();
+    let args = serde_json::to_vec(&serde_json::json!((0..16)
+        .map(|n| (format!("r{n}"), 0))
+        .collect::<BTreeMap<_, _>>()))
+    .unwrap();
+    for result in [b"1".as_slice(), b"\"big\"".as_slice()] {
+        let items: BTreeMap<String, run_groups::GroupItem> = (0..16)
+            .map(|n| (format!("g.a.{n}"), with_result("a", n, result)))
+            .collect();
+        let mut rows = 0;
+        let read = |id: &str| items.get(id).cloned();
+        let got = run_groups::splice_args(&group, &args, &many, &[], read, &mut rows);
+        assert_eq!(got.unwrap_err(), host::RESULTS_TOO_LARGE);
     }
 }
 
