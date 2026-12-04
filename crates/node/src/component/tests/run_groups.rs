@@ -1417,6 +1417,21 @@ fn a_result_that_is_empty_or_not_json_splices_as_null_and_size_is_judged_by_shap
 }
 
 #[test]
+fn a_result_withheld_for_closed_origins_is_not_kept_for_splices() {
+    let mut w = world_with_group(100);
+    starts_by(&mut w, person(), vec![start_in("g", "a", 0)]);
+    let k = job_key(1);
+    let _a = w.assign("g.a.0", &k);
+    let mut done = w.done("g.a.0", &k);
+    done.origins.closed = true;
+    let a = w.finish(done);
+    assert!(!a.conflict, "{a:?}");
+    let kept = item(&w, "g.a.0").unwrap();
+    assert!(kept.ended);
+    assert_eq!(kept.result, None);
+}
+
+#[test]
 fn a_group_runs_final_keeps_its_result_and_a_later_start_reads_it_spliced() {
     let mut w = world_with_group(100);
     starts_by(&mut w, person(), vec![start_in("g", "a", 0)]);
