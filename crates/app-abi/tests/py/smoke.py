@@ -3,6 +3,7 @@
 Each module is imported with the real `calimero` package, then every method of its client
 class runs against a stand-in whose `json.apps.call` / `json.apps.view` / `events` take
 exactly the arguments the real `Client`'s do (`inspect.Signature.bind` against the facade),
+byte bodies, streams and public reads included,
 so a generated call that names a method or keyword the client does not have fails here.
 
     pip install -r requirements.txt
@@ -11,8 +12,10 @@ so a generated call that names a method or keyword the client does not have fail
 
 import importlib.util
 import inspect
+import json
 import sys
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any, Dict, List
 
 import calimero
@@ -37,6 +40,11 @@ class Apps:
         self._sent.append({"kind": "view", **kwargs})
         return {"index": 1, "result": None, "receipt": {}}
 
+    def public_view_read(self, **kwargs: Any) -> bytes:
+        inspect.signature(facade.Apps.public_view_read).bind(None, **kwargs)
+        self._sent.append({"kind": "public", **kwargs, "args": json.loads(kwargs["args"])})
+        return b""
+
 
 class Json:
     def __init__(self, sent: List[Dict[str, Any]]):
@@ -54,6 +62,16 @@ class Client:
         inspect.signature(calimero.Client.events).bind(None, *args)
         self.sent.append({"kind": "events"})
         return []
+
+    def call_with_body(self, *args: Any) -> Any:
+        bound = inspect.signature(calimero.Client.call_with_body).bind(None, *args).arguments
+        self.sent.append({"kind": "body", **bound})
+        return SimpleNamespace(result=None)
+
+    def view_stream(self, *args: Any) -> Any:
+        bound = inspect.signature(calimero.Client.view_stream).bind(None, *args).arguments
+        self.sent.append({"kind": "stream", **bound})
+        return iter(())
 
 
 def load(path: Path) -> Any:
