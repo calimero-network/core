@@ -2152,16 +2152,6 @@ impl Node {
                             from: Vec::new(),
                         }
                     } else {
-                        // A caller with no start left is refused before its code runs.
-                        let spent = app.as_ref().filter(|app| {
-                            !charged.load(Ordering::Acquire) && self.call_is_logged(app, req)
-                        });
-                        if let Some(Err(e)) =
-                            spent.map(|_| self.check_egress_start(&req.app_id, &req.caller))
-                        {
-                            refused = Some(e);
-                            return Staged::Done(Proposal::Reply(Vec::new()));
-                        }
                         let started = Instant::now();
                         // Built ahead of the log, the run reaches no other app and sends no
                         // request: it rests on calls not yet committed.

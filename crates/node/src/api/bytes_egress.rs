@@ -602,13 +602,6 @@ impl Node {
         Ok(Some(app))
     }
 
-    /// `429` when `caller` has no start of the minute left on `app_id`, taking none.
-    pub(crate) fn check_egress_start(&self, app_id: &str, caller: &Caller) -> Result<(), ApiError> {
-        self.api_limits
-            .egress_start_left(app_id, &named(caller))
-            .map_err(too_many_starts)
-    }
-
     /// Counts a start by `caller` among its starts of the minute on `app_id`; `429` past them.
     pub(crate) fn charge_egress_start(
         &self,
