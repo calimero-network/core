@@ -2768,7 +2768,7 @@ impl Node {
         let holders = self.org_holders(org);
         let body = serde_json::to_value(cmd).map_err(|e| ApiError::internal(&e.to_string()))?;
         for id in holders {
-            let Some(addr) = self.sys(|s| s.nodes.get(&id).map(|n| n.addr.clone())) else {
+            let Some(addr) = self.sys(|s| s.fleet.nodes.get(&id).map(|n| n.addr.clone())) else {
                 continue;
             };
             match self.peer_post(&addr, "internal/system/write", &body).await {
@@ -4898,7 +4898,7 @@ impl Node {
                 r.iter().any(|v| {
                     st.learners.contains(v)
                         && s.replica_node(v).is_some()
-                        && !s.draining_nodes.contains(v)
+                        && !s.fleet.draining_nodes.contains(v)
                 })
             })
         });
@@ -5041,7 +5041,7 @@ impl Node {
         let joining: Vec<(NodeId, String)> = want
             .iter()
             .filter(|id| !st.voters.contains(id) && !st.learners.contains(id))
-            .filter_map(|id| self.sys(|s| s.nodes.get(id).map(|n| (*id, n.addr.clone()))))
+            .filter_map(|id| self.sys(|s| s.fleet.nodes.get(id).map(|n| (*id, n.addr.clone()))))
             .collect();
         for (id, addr) in joining {
             if let Err(e) = g.add_learner(id, addr).await {
