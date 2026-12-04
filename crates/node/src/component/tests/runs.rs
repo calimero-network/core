@@ -2295,6 +2295,35 @@ fn the_egress_switch_and_log_survive_a_restart_and_the_log_stays_bounded() {
     );
 }
 
+/// Many single-file exports push out the oldest single-file rows, never a whole-app export's.
+#[test]
+fn single_file_exports_do_not_evict_a_whole_app_export_row() {
+    let mut w = World::new();
+    let exported =
+        |refs: Vec<String>, ref_count: u64, by: &str, ts_ms: u64| ComponentCmd::Exported {
+            refs,
+            ref_count,
+            by: by.to_owned(),
+            bytes: 1,
+            ts_ms,
+        };
+    let hex_of = |n: u8| hex::encode([n; 32]);
+    let whole = exported(vec![hex_of(1), hex_of(2)], 2, "account:admin", 10);
+    assert_eq!(owner_cmd(&mut w, &whole).status, Status::Ok);
+    for n in 0..blobs::MAX_EGRESS_LOG as u64 + 5 {
+        let one = exported(vec![hex_of(3)], 1, "account:bob", 20 + n);
+        assert_eq!(owner_cmd(&mut w, &one).status, Status::Ok);
+    }
+    let log = w.r.machine.bytes_egress(true).export_rows;
+    assert_eq!(log.len(), blobs::MAX_EGRESS_LOG);
+    assert_eq!(log[0].by, "account:admin", "the whole-app row stays");
+    assert_eq!(log[1].seq, 8, "the oldest single-file rows went first");
+    assert_eq!(
+        log.last().map(|r| r.seq),
+        Some(blobs::MAX_EGRESS_LOG as u64 + 6)
+    );
+}
+
 /// Streams of one caller and files within a minute of the row's first fold into it; another
 /// caller, other files or a later minute start a row.
 #[test]

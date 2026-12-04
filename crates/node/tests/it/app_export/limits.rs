@@ -200,3 +200,95 @@ async fn full_stream_slots_do_not_keep_an_export_waiting() {
         .await
         .expect("the whole app");
 }
+
+/// Past the files, state bytes or build time a node allows, a whole export is refused `413
+/// TOO_LARGE` before any byte or row, and leaves nothing under the data directory.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_whole_export_past_the_build_limits_is_refused_and_leaves_nothing() {
+    let mut w = open(false).await;
+    put(&w.alice, &w.app, 100, 31).await;
+    let data_dir = w.c.nodes[0].as_ref().unwrap().node.config.data_dir.clone();
+    let day = std::time::Duration::from_secs(86_400);
+    let cases = [
+        ("files", (1, u64::MAX, day)),
+        ("state bytes", (usize::MAX, 1, day)),
+        ("time", (usize::MAX, u64::MAX, std::time::Duration::ZERO)),
+    ];
+    for (name, (files, bytes, time)) in cases {
+        calimero_node::testing::export_build_limits(&data_dir, files, bytes, time);
+        let dir = tempfile::tempdir().unwrap();
+        let e = export_whole(&w.alice, &w.app, dir.path(), Some(&mut w.alice_pk))
+            .await
+            .unwrap_err();
+        assert_eq!(code(&e), (413, "TOO_LARGE".to_owned()), "{name}: {e}");
+        assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 0, "{name}");
+        assert_eq!(export_rows(&w.alice, &w.app).await, 0, "{name}: no row");
+        let left = std::fs::read_dir(data_dir.join("exports")).map_or(0, Iterator::count);
+        assert_eq!(left, 0, "{name}: no segments left behind");
+    }
+    calimero_node::testing::export_build_limits(&data_dir, 100, u64::MAX, day);
+    let dir = tempfile::tempdir().unwrap();
+    export_whole(&w.alice, &w.app, dir.path(), Some(&mut w.alice_pk))
+        .await
+        .expect("within the limits");
+}
+
+/// A node streams at most its cap of exports at once; the refusal is the egress limiter's `429
+/// RATE_LIMITED` and spends no budget, and a slot freed is taken again.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_node_at_its_cap_of_export_streams_refuses_another() {
+    let w = open_with(false, |config| {
+        calimero_node::testing::export_stream_cap(&config.data_dir, 2);
+    })
+    .await;
+    let big = put(&w.alice, &w.app, BIG_LEN, 37).await;
+    let path = format!("apps/{}/export/{big}", w.app);
+    let mut held = Vec::new();
+    for _ in 0..2 {
+        let resp = (w.bob.transport())
+            .send(Request::new(Method::POST, path.clone()))
+            .await
+            .unwrap();
+        assert_eq!(resp.status().as_u16(), 200);
+        held.push(resp);
+    }
+    let e = export_ref(&w.bob, &w.app, &w.file).await.unwrap_err();
+    assert_eq!(code(&e), (429, "RATE_LIMITED".to_owned()), "{e}");
+    drop(held);
+    let mut ok = false;
+    for _ in 0..100 {
+        if export_ref(&w.bob, &w.app, &w.file).await.is_ok() {
+            ok = true;
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    }
+    assert!(ok, "a freed slot is taken again");
+}
+
+/// A whole export the account's budget refuses leaves its passkey approval unused: the same
+/// `confirm` opens the export once a token is back.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_rate_limited_whole_export_keeps_its_approval() {
+    let mut w = open(false).await;
+    let path = format!("apps/{}/export", w.app);
+    let confirm = step_up(&w.alice, &mut w.alice_pk, &path).await;
+    loop {
+        match export_ref(&w.alice, &w.app, &w.file).await {
+            Ok(_) => {}
+            Err(e) => {
+                assert_eq!(code(&e), (429, "TOO_MANY_EXPORTS".to_owned()), "{e}");
+                break;
+            }
+        }
+    }
+    let send = || {
+        let req = Request::new(Method::POST, path.clone()).json(json!({ "confirm": confirm }));
+        w.alice.transport().send(req)
+    };
+    let refused = send().await.unwrap();
+    assert_eq!(refused.status().as_u16(), 429);
+    tokio::time::sleep(std::time::Duration::from_secs(3)).await;
+    let opened = send().await.unwrap();
+    assert_eq!(opened.status().as_u16(), 200, "the approval was not spent");
+}

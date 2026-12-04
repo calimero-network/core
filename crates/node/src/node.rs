@@ -1350,6 +1350,7 @@ impl Node {
         let compiler = compiler.for_node(&config.public_url);
         let sign_up_limit = crate::api::SignUpLimit::new(config.sign_ups_per_minute);
         let app_read_lease = config.app_read_lease;
+        let export_streams = crate::api::view_stream::export_streams(&config.data_dir);
         info!(lease = ?app_read_lease, own_clock_tsc = trusted_clock(&config.public_url), "app groups' read lease (None: auto)");
         let secret_ceilings = Arc::new(crate::secret_use::Ceilings::new(Arc::new(
             crate::secret_use::SystemLedger(Arc::clone(&system)),
@@ -1413,7 +1414,7 @@ impl Node {
             challenges: Mutex::new(crate::api::Ceremonies::default()),
             event_streams: std::sync::Arc::default(),
             view_streams: Arc::new(crate::api::view_stream::streams()),
-            export_streams: Arc::new(crate::api::view_stream::export_streams()),
+            export_streams: Arc::new(export_streams),
             watches: crate::watch::Watches::default(),
             action_streams: Arc::default(),
             pipeline_subscribers: Mutex::new(HashMap::new()),

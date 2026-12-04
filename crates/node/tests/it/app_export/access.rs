@@ -326,3 +326,40 @@ async fn a_session_on_the_apps_own_page_exports_nothing() {
     assert_eq!(code(&e).0, 403, "the whole app: {e}");
     assert_eq!(export_rows(&w.alice, &w.app).await, 1, "the console's one");
 }
+
+/// A file that becomes run-scoped while its export streams is not sent to the end: the member's
+/// stream is cut at the next recheck.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn an_export_is_cut_when_its_file_becomes_run_scoped() {
+    let w = open_with(false, |config| {
+        calimero_node::testing::export_scope_after(&config.data_dir, 0);
+    })
+    .await;
+    let big = put(&w.alice, &w.app, BIG_LEN, 13).await;
+    let path = format!("apps/{}/export/{big}", w.app);
+    let resp = w
+        .bob
+        .transport()
+        .send(Request::new(Method::POST, path))
+        .await
+        .unwrap();
+    assert_eq!(resp.status().as_u16(), 200);
+    let mut chunks = futures_util::StreamExt::boxed(resp.bytes_stream());
+    let first = futures_util::StreamExt::next(&mut chunks)
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(!first.is_empty());
+    tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+    let mut cut = false;
+    while let Some(chunk) = futures_util::StreamExt::next(&mut chunks).await {
+        if chunk.is_err() {
+            cut = true;
+            break;
+        }
+    }
+    assert!(
+        cut,
+        "the stream ended with an error once its file was scoped"
+    );
+}

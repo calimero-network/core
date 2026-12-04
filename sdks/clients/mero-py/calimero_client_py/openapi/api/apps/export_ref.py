@@ -102,7 +102,8 @@ def sync_detailed(
     of its pipelines (`404` for another), and a key scoped to methods without `__blob` is `403`. One
     file the app holds, as a streamed view sends it: no app code, no egress switch. A file the app does
     not hold, one held by another app, a run-scoped one and one that may not leave are `404`. The stream
-    stops when the caller stops being a member.
+    stops when the caller stops being a member, or when the file becomes run-scoped. A node streams at
+    most 32 exports at once (`429 RATE_LIMITED`).
 
     **Who:** signed in (a session or an API key).
 
@@ -143,7 +144,8 @@ def sync(
     of its pipelines (`404` for another), and a key scoped to methods without `__blob` is `403`. One
     file the app holds, as a streamed view sends it: no app code, no egress switch. A file the app does
     not hold, one held by another app, a run-scoped one and one that may not leave are `404`. The stream
-    stops when the caller stops being a member.
+    stops when the caller stops being a member, or when the file becomes run-scoped. A node streams at
+    most 32 exports at once (`429 RATE_LIMITED`).
 
     **Who:** signed in (a session or an API key).
 
@@ -179,7 +181,8 @@ async def asyncio_detailed(
     of its pipelines (`404` for another), and a key scoped to methods without `__blob` is `403`. One
     file the app holds, as a streamed view sends it: no app code, no egress switch. A file the app does
     not hold, one held by another app, a run-scoped one and one that may not leave are `404`. The stream
-    stops when the caller stops being a member.
+    stops when the caller stops being a member, or when the file becomes run-scoped. A node streams at
+    most 32 exports at once (`429 RATE_LIMITED`).
 
     **Who:** signed in (a session or an API key).
 
@@ -218,7 +221,8 @@ async def asyncio(
     of its pipelines (`404` for another), and a key scoped to methods without `__blob` is `403`. One
     file the app holds, as a streamed view sends it: no app code, no egress switch. A file the app does
     not hold, one held by another app, a run-scoped one and one that may not leave are `404`. The stream
-    stops when the caller stops being a member.
+    stops when the caller stops being a member, or when the file becomes run-scoped. A node streams at
+    most 32 exports at once (`429 RATE_LIMITED`).
 
     **Who:** signed in (a session or an API key).
 
