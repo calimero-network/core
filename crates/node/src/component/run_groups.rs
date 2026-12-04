@@ -554,6 +554,9 @@ impl AppMachine {
                         let _new = (self.state.component.tables.run_groups())
                             .insert(group.clone(), record);
                         self.pin_files(tx, &keyed, 1, ts_ms);
+                        for id in keyed.iter().filter_map(|i| super::parse_hex32(i)) {
+                            self.state.component.blobs.hold_for_group(tx, &id);
+                        }
                         let _new = self.state.component.head.open_groups.insert(group.clone());
                     }
                 }
