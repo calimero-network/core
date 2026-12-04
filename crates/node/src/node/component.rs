@@ -2959,8 +2959,8 @@ impl Node {
         let setup = Instant::now();
         // The state, its blobs and the search index as of one applied index; an upgrade
         // applied since the bundle was read runs on its own bundle next time.
-        let (bundle_now, state, applied, ts_ms, search, last_entry, egress_epoch) =
-            g.read_local(|m, applied| {
+        let (bundle_now, state, applied, ts_ms, search, last_entry, egress_epoch, runs) = g
+            .read_local(|m, applied| {
                 (
                     m.component_bundle(),
                     (m.view(), m.blob_view()),
@@ -2970,6 +2970,8 @@ impl Node {
                         .for_view(&prepared.abi.search, m, applied),
                     m.state.last_index,
                     m.state.component.blobs.egress_epoch(),
+                    // A view starts nothing, but reads a job's status from the records.
+                    m.runs_provider(None),
                 )
             });
         if bundle_now.as_deref() != Some(bundle.as_str()) {
@@ -3030,7 +3032,7 @@ impl Node {
                         ahead: None,
                         key: Some("view".to_owned()),
                         outbound: false,
-                        runs: None,
+                        runs: Some(runs),
                         compute_component: false,
                         read_only: false,
                         via,
