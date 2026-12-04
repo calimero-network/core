@@ -3,7 +3,7 @@
 use std::sync::Arc;
 
 use calimero_app_host::{
-    Abi, ActiveRun, Caller, FileInfo, HostCore, InvocationKind, MemoryFiles, OpenGroups, Runs,
+    Abi, ActiveRun, Caller, FileInfo, HostCore, InvocationKind, MemoryFiles, OpenJobs, Runs,
     Status, Usage, MAX_ACTIVE_RUNS, MAX_COMPUTE_ARGS_BYTES, MAX_RUN_INPUTS, MAX_STARTS_PER_RUN,
     NOT_A_COMPUTE_METHOD, NO_ACTIVE_RUN, NO_COMPUTE_COMPONENT, RUN_ARGS_TOO_LARGE,
     RUN_DUPLICATE_INPUT, RUN_INPUT_MISSING, RUN_TOO_MANY_ACTIVE, RUN_TOO_MANY_INPUTS,
@@ -22,8 +22,12 @@ impl Runs for Active {
         Ok(self.0.clone())
     }
 
-    fn open_groups(&self, _creator: &Caller) -> Result<OpenGroups, String> {
-        Ok(OpenGroups::default())
+    fn open_jobs(&self, _caller: &Caller) -> Result<OpenJobs, String> {
+        Ok(OpenJobs::default())
+    }
+
+    fn job(&self, _id: &str) -> Result<Option<calimero_app_host::JobStatus>, String> {
+        Ok(None)
     }
 }
 
@@ -429,7 +433,11 @@ impl Runs for Unreadable {
         Err("bad row".to_owned())
     }
 
-    fn open_groups(&self, _creator: &Caller) -> Result<OpenGroups, String> {
+    fn open_jobs(&self, _caller: &Caller) -> Result<OpenJobs, String> {
+        Err("bad row".to_owned())
+    }
+
+    fn job(&self, _id: &str) -> Result<Option<calimero_app_host::JobStatus>, String> {
         Err("bad row".to_owned())
     }
 }

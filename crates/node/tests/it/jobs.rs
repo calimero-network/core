@@ -1,16 +1,19 @@
-//! Run groups through a cluster: the budget a call states over HTTP reaches the call's entry and
-//! the group app code creates, and every bad budget is refused before anything runs.
+//! Jobs through a cluster: the budget a call states over HTTP reaches the call's entry and the job
+//! app code submits, and every bad budget is refused before anything runs.
 
 #![allow(
     clippy::result_large_err,
     reason = "the helper passes on calimero_client::Error as the client returns it"
 )]
 
+use calimero_client::types::ViewsRequestConsistency;
 use calimero_client::{Client, Request};
+use calimero_node::component::jobs::job_file_id;
 use calimero_node::Node;
 use serde_json::{json, Value};
 
 use crate::common;
+use common::UploadBytes as _;
 use common::{home_org, mpk_with, signed_up, typed, wire, Cluster, PUBLISHER};
 
 async fn cluster_with_app() -> (Cluster, Client, String) {
@@ -39,7 +42,7 @@ async fn cluster_with_app() -> (Cluster, Client, String) {
     (c, owner, app)
 }
 
-async fn open_group(owner: &Client, app: &str, body: Value) -> calimero_client::Result<Value> {
+async fn intent(owner: &Client, app: &str, body: Value) -> calimero_client::Result<Value> {
     owner
         .transport()
         .json(
@@ -53,24 +56,48 @@ async fn open_group(owner: &Client, app: &str, body: Value) -> calimero_client::
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn the_budget_a_call_states_over_http_is_the_budget_of_the_group_it_creates() {
+async fn the_budget_a_call_states_over_http_is_the_budget_of_the_job_it_submits() {
     let (c, owner, app) = cluster_with_app().await;
+    let mut ids = Vec::new();
+    for plain in [&b"steps: []"[..], b"input"] {
+        let up = owner.upload_bytes(&app, plain.to_vec()).await.unwrap();
+        ids.push(up["id"].as_str().unwrap().to_owned());
+    }
+    let (yaml, input) = (&ids[0], &ids[1]);
     let stated = json!({ "fuel": "1000", "wallMs": "60000" });
-    let body = json!({ "method": "openGroup", "args": { "fuel": "10" }, "maxUsage": stated });
-    let answer = open_group(&owner, &app, body).await.unwrap();
-    let group = answer["result"].as_str().unwrap().to_owned();
-    assert!(group.starts_with('g'), "{answer}");
+    let args = json!({ "runner": "digest", "yaml": yaml, "inputs": [input], "fuel": "10" });
+    let body = json!({ "method": "submitJob", "args": args, "maxUsage": stated });
+    let answer = intent(&owner, &app, body).await.unwrap();
+    let job = answer["result"].as_str().unwrap().to_owned();
+    assert!(job.starts_with('j'), "{answer}");
 
     let leader = c.app_leader(&app).unwrap();
     let node: &Node = &c.nodes[leader].as_ref().unwrap().node;
-    let max = node
+    let record = node
         .hosted(&app)
         .unwrap()
-        .read_local(|m, _| m.run_group(&group).unwrap().budget.max);
-    assert_eq!((max.fuel, max.wall_ms), (10, 60_000));
+        .read_local(|m, _| m.job(&job).unwrap());
+    assert_eq!(
+        (record.budget.max.fuel, record.budget.max.wall_ms),
+        (10, 60_000)
+    );
+    assert_eq!(record.yaml.id, job_file_id(&job, yaml));
+    assert_eq!(record.inputs[0].id, job_file_id(&job, input));
+    let state = owner
+        .apps()
+        .view(
+            &app,
+            "jobState",
+            Some(json!({ "job": job })),
+            Some(ViewsRequestConsistency::Strong),
+            None,
+        )
+        .await
+        .unwrap();
+    assert_eq!(state.result, "running");
 
-    let unstated = json!({ "method": "openGroup", "args": {} });
-    let answer = open_group(&owner, &app, unstated).await.unwrap();
+    let unstated = json!({ "method": "submitJob", "args": args });
+    let answer = intent(&owner, &app, unstated).await.unwrap();
     assert_eq!(answer["result"], "refused:MAX_USAGE_REQUIRED", "{answer}");
 }
 
@@ -85,8 +112,8 @@ async fn every_bad_budget_is_refused_at_the_route_before_anything_runs() {
         json!({ "fuel": "99999999999999999999999", "wallMs": "1" }),
         json!({ "fuel": "1" }),
     ] {
-        let body = json!({ "method": "openGroup", "args": {}, "maxUsage": bad });
-        let e = open_group(&owner, &app, body).await.unwrap_err();
+        let body = json!({ "method": "submitJob", "args": {}, "maxUsage": bad });
+        let e = intent(&owner, &app, body).await.unwrap_err();
         assert_eq!(e.code(), Some("BAD_MAX_USAGE"), "{bad}: {e}");
     }
     // A view reached through `/methods` judges the budget too, though it starts nothing.
