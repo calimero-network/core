@@ -4633,7 +4633,26 @@ impl Node {
     fn family_load(&self) -> BTreeMap<NodeId, usize> {
         let mut load = BTreeMap::new();
         let mut counted = std::collections::BTreeSet::new();
-        for g in self.family_groups() {
+        // From `TenantsOnReplicas` on this node holds only some tenant groups: each counts by the
+        // voters root records for it (`group_voters`), and only session groups by its copies.
+        let mut groups = self.family_groups();
+        if self.tenants_held_where_used() {
+            groups.retain(|g| !crate::system::shard::is_tenant_group(g.id()));
+            let recorded: Vec<(GroupId, Vec<NodeId>)> = self.sys(|s| {
+                s.group_voters
+                    .iter()
+                    .filter(|(g, _)| crate::system::shard::is_tenant_group(**g))
+                    .map(|(g, v)| (*g, v.clone()))
+                    .collect()
+            });
+            for (group, voters) in recorded {
+                let _new = counted.insert(group);
+                for v in voters {
+                    *load.entry(v).or_default() += 1;
+                }
+            }
+        }
+        for g in groups {
             let voters = g.status().voters;
             if !voters.is_empty() {
                 let _new = counted.insert(g.id());
@@ -4684,7 +4703,30 @@ impl Node {
     /// formed, until this node learns its membership. Read as "no voters", it would let a node
     /// go while a group just placed on it still votes on it.
     pub(crate) fn family_groups_voting_on(&self, id: NodeId) -> Vec<GroupId> {
-        let groups = self.family_groups();
+        // From `TenantsOnReplicas` on, this node may hold no copy of a tenant group, or a
+        // copy it was removed from (frozen at the voters it last saw): root's record of each
+        // tenant group's voters answers for them, and only the session groups, which every
+        // system member holds, are read from this node's copies.
+        let mut voting: Vec<GroupId> = Vec::new();
+        let where_used = self.tenants_held_where_used();
+        if where_used {
+            voting = self.sys(|s| {
+                s.tenant_groups
+                    .values()
+                    .filter(|g| {
+                        s.group_voters
+                            .get(*g)
+                            .or_else(|| s.founding.get(*g))
+                            .is_none_or(|v| v.contains(&id))
+                    })
+                    .copied()
+                    .collect()
+            });
+        }
+        let mut groups = self.family_groups();
+        if where_used {
+            groups.retain(|g| !crate::system::shard::is_tenant_group(g.id()));
+        }
         let founding = self.sys(|s| {
             groups
                 .iter()
@@ -4701,6 +4743,7 @@ impl Node {
                 st.voters.contains(&id) || st.leader == Some(id)
             })
             .map(|g| g.id())
+            .chain(voting)
             .collect()
     }
 
@@ -4756,8 +4799,11 @@ impl Node {
         // one is still a learner catching up.
         let moving = recorded.as_ref().is_some_and(|r| {
             self.sys(|s| {
-                r.iter()
-                    .any(|v| st.learners.contains(v) && s.replica_node(v).is_some())
+                r.iter().any(|v| {
+                    st.learners.contains(v)
+                        && s.replica_node(v).is_some()
+                        && !s.draining_nodes.contains(v)
+                })
             })
         });
         if moving {

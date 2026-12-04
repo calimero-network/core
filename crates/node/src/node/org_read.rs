@@ -323,8 +323,9 @@ impl Node {
 
     /// The nodes that should hold tenant group `group` of organization `org` besides its
     /// voters, as its leader adds them as learners: the replicas of the organization's apps,
-    /// and the voters root names that are still registered (a group whose voters move names
-    /// the new ones before they join: `Node::tend_placed_voters`).
+    /// and the voters root names that are still registered and not draining (a group whose
+    /// voters move names the new ones before they join: `Node::tend_placed_voters`; a draining
+    /// one is leaving).
     pub(crate) fn tenant_learners_wanted(
         &self,
         org: &str,
@@ -341,7 +342,7 @@ impl Node {
                 voters_of(s, group)
                     .unwrap_or_default()
                     .into_iter()
-                    .filter(|v| s.replica_node(v).is_some()),
+                    .filter(|v| s.replica_node(v).is_some() && !s.draining_nodes.contains(v)),
             );
             want
         })
