@@ -720,12 +720,16 @@ matched its key exactly: master's push need not run the tests that build
 `target/tmp` and trybuild, so a run that fell back to an older entry would save
 builds older than the commit it records (a guest of `crates/app-build/tests/build.rs`
 once kept importing an older WIT). A save never replaces an entry under the same
-key, so only a run that missed the exact key saves, and such a run starts without
-any workspace build: on any restore but an exact one, trybuild drops the workspace
-crates' builds but keeps their dependencies' (a cold build of those runs past
-`refused_declarations`' time limit), and `target/tmp` starts fresh. A change to
-this rule raises the key's generation (`test-apps-v3-`), so no entry saved under
-the old rule is restored.
+key, so only a run that missed the exact key saves. On any restore but an exact
+one, trybuild forgets the workspace crates' builds but keeps their dependencies'
+(a cold build of those runs past `refused_declarations`' time limit), the marker is
+deleted, and `target/tmp` starts fresh. Forgetting them is not enough: master's
+push may not run the compile-fail cases at all, and an entry saved then held
+another commit's workspace builds under a marker naming this one (every PR that
+reached `calimero-sdk` then failed `refused_declarations` until the key changed).
+So before it saves, master builds the compile-fail cases at its commit and only
+then writes the marker. A change to this rule raises the key's generation
+(`test-apps-v4-`), so no entry saved under the old rule is restored.
 
 A pull request and its merge-queue entry run only the tests the change can reach: `Scope`'s `test_filter`
 (`scripts/ci-scope.py`) is a nextest `rdeps(...)` filterset over the workspace
