@@ -606,6 +606,10 @@ pub struct CallEntry {
     /// as one egress row with the entry.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub egressed: Option<Egressed>,
+    /// Every file the call's run opened (hex id and size) when its answer carries app data:
+    /// its idempotency record keeps them, so a replay is judged on the same files.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub opened: Vec<(String, u64)>,
 }
 
 /// The files a call opened, as its egress row keeps them.
@@ -979,15 +983,22 @@ struct IdemRecord {
     /// for the same method and arguments. Absent on a node command's record.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     call_hash: Option<String>,
+    /// The files the call's run opened, and whether its entry carried their egress row.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    opened: Vec<(String, u64)>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    logged: bool,
 }
 
-/// What an idempotency key was spent on: the answer, the byte body's hash and the call's
-/// ([`call_hash`]).
+/// What an idempotency key was spent on: the answer, the byte body's hash, the call's
+/// ([`call_hash`]) and the files its run opened.
 #[derive(Clone, Debug)]
 pub struct Spent {
     pub applied: Applied,
     pub body_hash: Option<String>,
     pub call_hash: Option<String>,
+    pub opened: Vec<(String, u64)>,
+    pub logged: bool,
 }
 
 /// The hash a call's idempotency record keeps of its method and arguments (as the guest takes
@@ -1327,6 +1338,8 @@ impl AppMachine {
             applied: r.applied,
             body_hash: r.body_hash,
             call_hash: r.call_hash,
+            opened: r.opened,
+            logged: r.logged,
         })
     }
 
@@ -1571,6 +1584,7 @@ impl AppMachine {
         caller: &Caller,
         key: &str,
         (applied, body_hash, call_hash): (&Applied, Option<String>, Option<String>),
+        (opened, logged): (&[(String, u64)], bool),
     ) {
         let id = idem_key(caller, key);
         // The class (and so the TTL) is the call's key's prefix.
@@ -1580,6 +1594,8 @@ impl AppMachine {
             expires_ms: ts_ms.saturating_add(idempotency::ttl_ms(class)),
             body_hash,
             call_hash,
+            opened: opened.to_vec(),
+            logged,
         };
         match crate::stored::row(&record) {
             Ok(v) => idempotency::record(
@@ -1666,7 +1682,14 @@ impl AppMachine {
     ) {
         let known = key.is_some_and(|k| replay_in(tx, &Caller::System, k).is_some());
         if let (Some(key), false) = (key, known) {
-            self.remember_component(tx, ts_ms, &Caller::System, key, (applied, None, None));
+            self.remember_component(
+                tx,
+                ts_ms,
+                &Caller::System,
+                key,
+                (applied, None, None),
+                (&[], false),
+            );
         }
     }
 
@@ -1900,7 +1923,8 @@ impl AppMachine {
                         call.body_hash.clone(),
                         Some(call_hash(&call.method, &call.args)),
                     );
-                    self.remember_component(tx, call.ts_ms, &call.caller, key, spent);
+                    let opened = (&call.opened[..], call.egressed.is_some());
+                    self.remember_component(tx, call.ts_ms, &call.caller, key, spent, opened);
                 }
                 if let (Some(e), false) = (&call.egressed, a.conflict) {
                     let by = crate::api::named(&call.caller);
@@ -2643,6 +2667,7 @@ mod tests {
                     received: Vec::new(),
                     body_hash: None,
                     egressed: None,
+                    opened: Vec::new(),
                     method: "addNote".into(),
                     args: serde_json::from_slice(args).expect("json"),
                     caller: caller.clone(),
@@ -2894,6 +2919,7 @@ mod tests {
                 received: Vec::new(),
                 body_hash: None,
                 egressed: None,
+                opened: Vec::new(),
                 method: "m".into(),
                 args: Value::Null,
                 caller: Caller::Account {
@@ -3136,6 +3162,7 @@ mod tests {
             received: Vec::new(),
             body_hash: None,
             egressed: None,
+            opened: Vec::new(),
             method: "m".into(),
             args: Value::Null,
             caller: Caller::Account {

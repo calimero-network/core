@@ -428,6 +428,13 @@ impl Files {
         read_all(&id)
     }
 
+    /// `touchFile` for a call that comes with a byte body, which it ignores.
+    #[app::accepts_body]
+    pub fn touch_file_with_body(&mut self, id: BlobRef) -> app::Result<ReadOut> {
+        self.puts.add(1)?;
+        read_all(&id)
+    }
+
     /// What `files.info` answers for the id.
     #[app::view]
     pub fn file_info(&self, id: BlobRef) -> app::Result<Option<InfoOut>> {

@@ -4,6 +4,8 @@
 //!
 //! Builds the files fixture `apps/fixture-files` from this checkout.
 
+use std::sync::Arc;
+
 use calimero_client::types::{TeamJoin, ViewsRequestConsistency};
 use calimero_client::{Client, Passkey, Request};
 use calimero_node::node::CallRequest;
@@ -22,6 +24,7 @@ mod page;
 mod reads;
 mod rechecks;
 mod replays;
+mod retries;
 mod streams;
 mod switch;
 mod watches;

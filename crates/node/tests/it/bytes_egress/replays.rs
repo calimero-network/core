@@ -9,39 +9,6 @@ fn fail_next_log_write(w: &World) {
     }
 }
 
-/// The row rides in the call's entry, so a replay of the saved answer adds none.
-#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
-async fn a_retried_call_of_a_non_member_is_logged_once() {
-    let mut w = open(true).await;
-    set(&mut w, true).await;
-    let got = w.carol[0]
-        .apps()
-        .call(
-            &w.app,
-            "touchFile",
-            Some(json!({ "id": w.file })),
-            Some("retried"),
-            None,
-        )
-        .await;
-    assert_eq!(got.unwrap().result, read_ok(), "the first call answers");
-    let again = w.carol[0]
-        .apps()
-        .call(
-            &w.app,
-            "touchFile",
-            Some(json!({ "id": w.file })),
-            Some("retried"),
-            None,
-        )
-        .await;
-    assert_eq!(again.unwrap().result, read_ok(), "a replay answers");
-    let rows = log(&w).await;
-    assert_eq!(rows.len(), 1, "{rows:?}");
-    assert_eq!(rows[0].count, 1, "{rows:?}");
-    assert_eq!(rows[0].bytes, FILE_LEN as u64, "{rows:?}");
-}
-
 /// The view route does not retry for the client: a refused write is a `503` with no answer.
 async fn view_status(w: &World, client: &Client) -> u16 {
     let req = calimero_client::Request::new(Method::POST, format!("apps/{}/views", w.app))
