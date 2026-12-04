@@ -30,6 +30,8 @@ struct Store {
     received: Vec<String>,
     /// The targets the app may send byte refs to.
     send_to: BTreeSet<String>,
+    /// The files that go with a pipeline run's scope.
+    scoped: BTreeSet<String>,
 }
 
 impl MemoryFiles {
@@ -79,6 +81,11 @@ impl MemoryFiles {
     /// Lets the app send byte refs to `target` with `xcall.send-with-bytes`.
     pub fn send_to(&self, target: &str) {
         let _ = self.store().send_to.insert(target.to_owned());
+    }
+
+    /// Plays file `id` as one that goes with a pipeline run's scope.
+    pub fn set_scoped(&self, id: &str) {
+        let _ = self.store().scoped.insert(id.to_owned());
     }
 
     #[must_use]
@@ -138,6 +145,10 @@ impl Files for MemoryFiles {
 
     fn received(&self) -> Vec<String> {
         self.store().received.clone()
+    }
+
+    fn scoped(&self, id: &str) -> bool {
+        self.store().scoped.contains(id)
     }
 
     fn may_send_to(&self, target: &str) -> Result<(), String> {
