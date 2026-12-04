@@ -302,7 +302,7 @@ Apply judges a submit again from the entry and drops one that breaks a rule, so 
 A tick is granted the runner's caps cut to what the job's budget has left, held while it runs and settled when it ends; a retry holds one more grant only while the budget has it, else the tick ends `timeout`.
 A job starts at most `MAX_JOB_RUNS` (20,000) runs, ticks and steps together, so a runner that never ends stops there even with budget left (`TOO_MANY_RUNS`); one the budget cannot grant ends the job `BUDGET_EXHAUSTED`.
 A tick reads the job's yaml and, after the first, the state file the last tick kept; its arguments are `{ "tick": n, "state": bool, "steps": [] }`.
-No result method runs for a job's run, its outputs are the job's own files (keyed like its copies), never the app's, and its log is not kept.
+No result method runs for a job's run, its outputs are the job's own files (keyed like its copies), never the app's, and neither its log nor its failure message is kept; an export leaves out the job's records and runs.
 The run view names no input, output, message or progress of a job's run to anyone, and app code neither lists nor cancels one; nor does a job's run count toward the app's active runs.
 
 A tick's result is its command list, which apply judges from the result, the job's record and its files alone:
