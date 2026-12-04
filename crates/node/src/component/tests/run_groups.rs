@@ -1635,6 +1635,25 @@ fn a_final_labels_outputs_leave_and_every_other_labels_are_held() {
 }
 
 #[test]
+fn a_group_runs_outputs_are_held_even_when_its_group_record_is_gone() {
+    let mut w = World::new();
+    call_with(
+        &mut w,
+        person(),
+        None,
+        vec![create_with_finals("g", vec!["out".into()])],
+    );
+    starts_by(&mut w, person(), vec![start_in("g", "out", 0)]);
+    let _gone = (w.r.machine.state.component.tables.run_groups()).remove("g");
+    let k = job_key(1);
+    let _a = w.assign("g.out.0", &k);
+    let a = w.finish(w.done("g.out.0", &k));
+    assert!(!a.conflict, "{a:?}");
+    let out = seal(&w, 1);
+    assert!(out.held && !out.leaves(), "fails closed: {out:?}");
+}
+
+#[test]
 fn a_closed_final_labels_later_outputs_are_held_and_only_its_actors_close_it() {
     let mut w = World::new();
     call_with(
