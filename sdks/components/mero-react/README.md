@@ -1,6 +1,6 @@
 # @calimero-network/mero-react
 
-**Your app's whole backend, like Firebase. Except nobody can read your data, not even us.** [Calimero](https://calimero-network.github.io/core/) gives an app auth (passkeys, sessions, scoped API keys), a database (replicated app state), functions (Rust app methods), realtime events and presence, sealed blob storage, hosting for its frontend and typed clients, all running inside attested Intel TDX hardware. Clients verify a node's attestation against Sigstore-signed releases before they send it anything, then talk to it over a sealed Noise channel.
+**Your app's whole backend, like Firebase. Except nobody can read your data, not even us.** [Calimero](https://calimero-network.github.io/core/) gives an app auth (passkeys, sessions, scoped API keys), a database (replicated app state), functions (Rust app methods), realtime events and presence, hosting for its frontend and typed clients, all running inside attested Intel TDX hardware. Clients verify a node's attestation against Sigstore-signed releases before they send it anything, then talk to it over a sealed Noise channel.
 
 **mero-react** is the React layer over [mero-js](https://github.com/calimero-network/mero-js): a `<MeroProvider>` that holds one mero-js `CalimeroClient` (and its generated method groups `client.apps`, `client.orgs`, `client.auth`, ...), plus hooks and components on top of it:
 
@@ -9,7 +9,7 @@
 - calls, views and live events on an app instance;
 - organizations, teams and invites;
 - the node's consent page for approvals;
-- blobs and presence;
+- presence;
 - passkeys and API keys for the signed-in account;
 - typed errors your UI can switch on.
 
@@ -231,14 +231,10 @@ await consent.wait(started.requestId);
 
 `<UpdateBanner app? labels? className? onReviewed? />` renders nothing without an update; with one it shows the class and the node's line, and "Review" for an owner or admin of the instance's organization, or "An owner or admin approves updates" for anyone else. The app never approves: the node's page does, with the person's passkey. Guide: core's [Show updates in your app](https://calimero-network.github.io/core/build/guides/updates/).
 
-### Blobs, presence, account
+### Presence, account
 
 | Hook | Notes |
 | --- | --- |
-| `useUploadBlob({ appId? }).upload(bytes \| Blob \| File)` | Resolves `{ blobId, id, size }`. Blobs now belong to an app instance. |
-| `useBlobInfo(blobId, { appId? })`, `useBlobs(appId?)` | |
-| `useBlobUrl(blobId, { appId?, mimeType? })` | `{ url }` is an object URL. The bytes come over the sealed channel, and the URL is revoked on unmount. |
-| `useDeleteBlob({ appId? }).deleteBlob(blobId)` | |
 | `useEphemeral<T>(appId, { codec?, initial?, throttleMs?, includeSelf? })` | Presence. Returns `{ peers: Map<account, T>, entries, setPresence, leave, error }`. It sends a heartbeat every 5 s and retracts on unmount. |
 | `useAccount()` | `GET /auth/me`. Was `useNodeIdentity`. |
 | `usePasskeys()` | `{ add, remove, label }` for the account's passkeys. Adding and removing are approved with a passkey the account already has; `add({ passkey?, approver? })` takes other providers for the new passkey and the approving one. |
@@ -425,7 +421,6 @@ core 1.0 is a different node, and mero-js 28 is a different client, so 11.0 is a
 | `useInviteRedemption`, `useJoinInvitation` | `useInviteRedemption` (no relay or sync step) |
 | `useUpgradeGroup`, `useInstallFromRegistry` | `useUpgradeApp`, or `useConsent` + `upgradeConsent` from an app frontend |
 | `useGroupUpgradeStatus`, `useRetryGroupUpgrade` | mero-js `client.orgs.upgradeStatus({ org, run })` / `client.orgs.upgradeRetry({ org, run }, { confirm })` (org upgrade runs) |
-| `useUploadBlob`, `useBlobInfo`, `useBlobUrl` | Same names, now per app (`{ appId }`) |
 | `useEphemeral(contextId, opts)` | `useEphemeral(appId, opts)`: peers keyed by account |
 | `useNodeIdentity` | `useAccount` |
 | `classifyError(err)` / `ClassifiedError` | `describeError(err)` / `Failure` |

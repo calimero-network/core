@@ -953,6 +953,44 @@ fn a_done_run_with_a_key_writes_an_entry_and_pins_its_outputs() {
     assert_eq!(refs(&w, 1), 2, "the pipeline run and the entry");
 }
 
+/// [`make_entry`] whose run read files that came from app `a`, and whose egress was `closed`.
+fn make_tainted_entry(w: &mut World, key: &str, closed: bool) {
+    let _b = begin(w, PIPE, &["a"]);
+    let runs = vec![keyed(PIPE, "a", 0, key)];
+    let fan = FanOut::SINGLE;
+    let start = StepVerdict::Start {
+        runs,
+        fan,
+        cached: Vec::new(),
+    };
+    let _s = decide(w, PIPE, "a", start);
+    let k = job_key(1);
+    let _a = w.assign("p1.a.0", &k);
+    let mut done = done_with(w, "p1.a.0", &k, 1);
+    done.origins = RunOrigins {
+        sources: vec!["a".to_owned()],
+        closed,
+    };
+    let a = w.finish(done);
+    assert!(a.status == Status::Ok && !a.conflict, "{a:?}");
+}
+
+#[test]
+fn a_step_run_that_read_received_files_is_not_cached_and_a_closed_one_delivers_no_result() {
+    for (closed, delivered) in [(false, 1), (true, 0)] {
+        let mut w = World::new();
+        make_tainted_entry(&mut w, "k1", closed);
+        assert!(
+            entry(&w, "k1").is_none(),
+            "closed {closed}: a cached result outlives the switch"
+        );
+        let step = &pipeline(&w, PIPE).steps["a"];
+        assert_eq!(step.status, StepStatus::Succeeded, "closed {closed}");
+        assert_eq!(step.outputs().count(), 1, "the output is still the step's");
+        assert_eq!(step.run_results.len(), delivered, "closed {closed}");
+    }
+}
+
 #[test]
 fn a_failed_run_or_a_run_without_a_key_writes_no_entry() {
     let mut w = World::new();
@@ -2355,7 +2393,7 @@ fn a_fan_out_failed_between_waves_for_unreadable_items_ends_the_run() {
 
 fn held(w: &World, n: u8) -> bool {
     let record = &w.r.machine.state.component.blobs.records[&FileMark::fixture_id(n)];
-    record.file.as_ref().expect("a sealed file").held
+    record.file.held
 }
 
 fn begin_final(w: &mut World, id: &str, steps: &[&str], names: &[&str]) -> Applied {
@@ -2379,13 +2417,12 @@ fn a_run_with_final_steps_holds_its_inputs_and_the_outputs_of_every_other_step()
     assert!(held(&w, 1), "an intermediate output is held");
     assert!(!held(&w, 2), "a final step's output is not");
     let blobs = &w.r.machine.state.component.blobs;
-    let can_publish = |n: u8| {
+    let can_leave = |n: u8| {
         let record = &blobs.records[&FileMark::fixture_id(n)];
-        let sha = <[u8; 32]>::try_from(record.file.as_ref().unwrap().sha256.0.as_slice()).unwrap();
-        blobs.is_output_of(&FileMark::fixture_id(n), &sha, record.size)
+        record.file.leaves()
     };
-    assert!(!can_publish(1), "a held output is not publishable");
-    assert!(can_publish(2));
+    assert!(!can_leave(1), "a held output does not leave");
+    assert!(can_leave(2));
 }
 
 #[test]
@@ -2437,7 +2474,7 @@ fn a_cache_hit_of_a_final_step_is_not_held() {
 
 fn leaves(w: &World, n: u8) -> bool {
     let record = &w.r.machine.state.component.blobs.records[&FileMark::fixture_id(n)];
-    record.file.as_ref().expect("a sealed file").leaves()
+    record.file.leaves()
 }
 
 /// Pipeline `id` runs the keyed step `a` to done, with output `n`, under final steps `names`.
@@ -2549,7 +2586,7 @@ const DAY: u64 = 24 * HOUR;
 
 fn final_refs(w: &World, n: u8) -> u32 {
     let record = &w.r.machine.state.component.blobs.records[&FileMark::fixture_id(n)];
-    record.file.as_ref().expect("a sealed file").final_refs
+    record.file.final_refs
 }
 
 fn has_file(w: &World, n: u8) -> bool {
@@ -2873,7 +2910,6 @@ fn an_upload_a_run_also_made_stays_its_uploaders_to_name_with_own_uploads() {
         w.r.machine.state.component.blobs.records[&FileMark::fixture_id(7)]
             .file
             .clone()
-            .unwrap()
     };
     assert!(seal(&w).output, "the upload is also the step's output");
     assert_eq!(seal(&w).uploader.as_deref(), Some("alice"));
@@ -2973,17 +3009,14 @@ fn re_applying_a_file_keeps_its_hold_and_its_final_count() {
     hit_under(&mut w, "p1", &["other"]);
     let id = FileMark::fixture_id(1);
     let before = w.r.machine.state.component.blobs.records[&id].clone();
-    assert!(before
-        .file
-        .as_ref()
-        .is_some_and(|f| f.held && f.final_refs == 1));
+    assert!(before.file.held && before.file.final_refs == 1);
     let state = w.r.engine.group_state(5);
     let mut tx = calimero_log::StateTx::new(&state);
     w.r.machine
         .state
         .component
         .blobs
-        .add_output(&mut tx, &out(1), 99);
+        .add_output(&mut tx, &out(1), 99, &[]);
     assert_eq!(w.r.machine.state.component.blobs.records[&id], before);
 }
 
@@ -3168,10 +3201,7 @@ fn granted_start(
 
 fn scope_of(w: &World, n: u8) -> Option<String> {
     let blobs = &w.r.machine.state.component.blobs.records;
-    blobs[&FileMark::fixture_id(n)]
-        .file
-        .as_ref()
-        .and_then(|f| f.scope.clone())
+    blobs[&FileMark::fixture_id(n)].file.scope.clone()
 }
 
 #[test]

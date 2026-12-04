@@ -280,21 +280,6 @@ def test_organizations_gate_apps(cluster, wasm):
     assert code(e.value) == "NOT_FOUND"
 
 
-def test_blobs_belong_to_their_app(cluster, wasm):
-    alice, _pk = person(cluster, 0, "alice-blobs")
-    bundle = alice.json.packages.bundle_put(body=wasm)["hash"]
-    app = alice.json.apps.create(name="files", bundle=bundle)["appId"]
-    other = alice.json.apps.create(name="other", bundle=bundle)["appId"]
-    data = b"%PDF-1.7 " * 500
-    up = alice.json.apps.blob_upload(app=app, body=data)
-    assert up["size"] == len(data)
-    assert alice.json.apps.blob_download(app=app, id=up["blobId"]) == data
-    assert alice.json.apps.blob_download(app=app, id=up["id"]) == data
-    with pytest.raises(CloudError) as e:
-        alice.json.apps.blob_download(app=other, id=up["blobId"])
-    assert code(e.value) == "NOT_FOUND"
-
-
 def test_a_second_passkey_is_another_device(cluster):
     laptop, laptop_key = person(cluster, 0, "alice-devices")
     phone_key = SoftPasskey()

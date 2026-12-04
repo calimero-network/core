@@ -141,25 +141,12 @@ same. Tests: `transport::tests` (`a_route_*`, `only_calls_follow_the_leader`),
 `a_client_following_leaders_sends_calls_to_the_leader_and_keeps_views`
 (`crates/node/tests/it/leader_hints.rs`).
 
-Files are uploaded by `Client::upload_file(app, reader, size)` (`files.rs`, `meroctl file upload`):
-a file of at most one part (`FILE_PART_BYTES`, 16 MiB) is one `POST /apps/{app}/files`; a larger one
-begins a session (`POST .../files/uploads`) and sends each part with `PUT .../parts/{k}`, reading one
-part at a time from a seekable reader. A part that gets a `503` or a dropped connection is sent
-again, then the node's `next` (`GET .../uploads/{u}`) is asked for; `409 PART_OUT_OF_ORDER` moves to
-the `next` in its `details`; `404 UPLOAD_UNKNOWN` begins the session again once; `complete` is
-retried on `503` with backoff; any other refusal (`413`, `429`) aborts the session and is returned.
-Tests: `files::tests`, against a mock node over the real sealed channel, with a proxy that cuts
-the connection.
-
-`Client::export_file_to(app, id, out)` (`files.rs`, used by `meroctl file download`; `export_run` serves `meroctl cloud compute pipeline download`) streams a file's bytes to an `AsyncWrite` and returns `ExportedFile { size, sha256 }`.
-It asks `POST .../files/{id}/export` (no body) for the file's record, `{ app, id, size, sha256, segments }`, and fetches each segment, the file's bytes, from `GET .../segments/{k}` one at a time over the sealed channel, so memory stays bounded by one segment.
-It checks the segment list against the file id, each segment against its hash before writing any of it, and the size and SHA-256 at the end.
-Until it returns `Ok`, `out` holds authentic bytes that may be a prefix of the file, so a caller writing to disk writes a temporary file and moves it into place after success (as `meroctl` does with `<target>.part`).
-`Client::export_file(app, id)` is the same call into a `Vec<u8>`.
-`Client::export_run(app, run)` takes every output of an ended pipeline run under one export (`POST .../pipeline-runs/{run}/export`) and answers a `RunExport`, whose `file_to(id, out)` writes one of them with the same checks; `meroctl cloud compute pipeline download` and `receipt --verify` use it.
+`Client::export_app(app, dir, passkey)` (an empty `dir`, else `DirNotEmpty`; the passkey answers the node's step-up) and `Client::export_ref(app, ref, out)` (`app_export.rs`, `meroctl app export`) take the app's data out through `POST /apps/{app}/export` and `/export/{ref}`, which stream as a view does.
+`export_ref` checks the pieces' segment list against the ref and returns `ExportedFile`.
+`export_app` checks the stream's manifest against its pieces (each id is the hash of its segment list), cuts the bytes into `state.rows` and `refs/<id>` checking each file's SHA-256, and writes `manifest.json` last, so a directory with one has every file its manifest lists; its `complete` says whether the manifest also lists nothing left out (`missing`).
 It refuses an id the answer does not name, and against a node of a release without the route (a `404` that is not the node's `NOT_FOUND`) it exports each file on its own.
 
-`client.apps().run_logs(app, run)` lists the module log of each attempt of a compute run that kept one (`{ logs: [{ attempt, id, size, sha256 }] }`, the app's file handlers only); `export_file` reads one, and `meroctl cloud compute logs` and `meroctl cloud compute pipeline logs` print it.
+`client.apps().run_logs(app, run)` lists the module log of each attempt of a compute run that kept one (`{ logs: [{ attempt, id, size, sha256 }] }`, the app's file handlers only); a log is no file that leaves the node, so the commands only explain that a cluster keeps none: `meroctl cloud compute logs` and `meroctl cloud compute pipeline logs` print it.
 
 `receipt.rs` holds the signed pipeline run receipt (`PipelineReceipt`, `StepRunProof`) and the one message the node signs and `verify_pipeline_receipt` rebuilds: `"calimero.pipeline.receipt.v1\0" || JCS(receipt)`, checked over the JSON as sent. `Client::pipeline_receipt` fetches it with `?version=2` and `Client::verify_receipt(app, run, answer)` checks it under the answering node's key from `verify_app_cluster` and that it names that app and run (a replica may sign any run's receipt); `meroctl cloud compute pipeline receipt --verify` also compares each downloaded output with the receipt.
 `verify_pipeline_receipt` answers the receipt parsed from the canonical bytes it verified: JCS writes every number as an f64, so a number past 2^53 has two spellings that verify, and only the canonical one was signed.
@@ -208,7 +195,7 @@ generate theirs, and checked in under `src/generated/` (never edited by hand):
   `String`. The answer is the route's type; a refusal is `Error`.
 - From the extensions: `x-calimero-step-up` adds `passkey: Option<&mut dyn
   Passkey>` (`None` sends as is and returns the `412`; `confirm` is never an
-  argument), `x-calimero-operator` adds `operator: Option<&OperatorSigner>`
+  argument; a route that answers bytes sends it through `route::bytes_confirmed`), `x-calimero-operator` adds `operator: Option<&OperatorSigner>`
   (`operatorProof` likewise), `x-calimero-retry-safe` resends while
   `Error::is_unavailable` (`retry_unavailable`) unless approving, with the
   `x-calimero-retry-requires` key made when none is given (`new_call_key`), and
@@ -235,7 +222,7 @@ generate theirs, and checked in under `src/generated/` (never edited by hand):
 
 The hand-written flows are built on the generated methods: `sign_up*`,
 `sign_in*`, `add_passkey`, `start_recovery` (passkey and recovery ceremonies),
-`verify_app_cluster` (attestation), `upload_file` (`files.rs`), and the event
+`verify_app_cluster` (attestation), `call_with_body` and `view_stream_to` (`files.rs`), and the event
 streams. Every other route is a generated method; a route no method fits (an
 `internal/*` route, or a request a test makes malformed on purpose) is a raw
 `Request` through `client.transport()` (`json`, `confirmed`, `approved`). The

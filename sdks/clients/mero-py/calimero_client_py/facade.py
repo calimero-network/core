@@ -93,21 +93,12 @@ from .openapi.api.apps import app_upgrade as _app_upgrade
 from .openapi.api.apps import app_upgrade_unit as _app_upgrade_unit
 from .openapi.api.apps import app_usage as _app_usage
 from .openapi.api.apps import app_xcalls as _app_xcalls
-from .openapi.api.apps import blob_delete as _blob_delete
-from .openapi.api.apps import blob_download as _blob_download
-from .openapi.api.apps import blob_info as _blob_info
-from .openapi.api.apps import blob_list as _blob_list
-from .openapi.api.apps import blob_revoke as _blob_revoke
-from .openapi.api.apps import blob_upload as _blob_upload
 from .openapi.api.apps import bytes_egress_log as _bytes_egress_log
 from .openapi.api.apps import bytes_egress_read as _bytes_egress_read
 from .openapi.api.apps import bytes_egress_set as _bytes_egress_set
-from .openapi.api.apps import exports_export as _exports_export
-from .openapi.api.apps import exports_export_run as _exports_export_run
-from .openapi.api.apps import exports_segment as _exports_segment
-from .openapi.api.apps import file_info as _file_info
-from .openapi.api.apps import files_list as _files_list
-from .openapi.api.apps import files_upload as _files_upload
+from .openapi.api.apps import export_app as _export_app
+from .openapi.api.apps import export_log as _export_log
+from .openapi.api.apps import export_ref as _export_ref
 from .openapi.api.apps import intents as _intents
 from .openapi.api.apps import pipeline_receipt_receipt as _pipeline_receipt_receipt
 from .openapi.api.apps import pipelines_cancel as _pipelines_cancel
@@ -123,11 +114,6 @@ from .openapi.api.apps import public_link_create as _public_link_create
 from .openapi.api.apps import public_link_list as _public_link_list
 from .openapi.api.apps import public_link_revoke as _public_link_revoke
 from .openapi.api.apps import public_view_read as _public_view_read
-from .openapi.api.apps import upload_abort as _upload_abort
-from .openapi.api.apps import upload_begin as _upload_begin
-from .openapi.api.apps import upload_complete as _upload_complete
-from .openapi.api.apps import upload_part as _upload_part
-from .openapi.api.apps import upload_status as _upload_status
 from .openapi.api.apps import views as _views
 from .openapi.api.apps import watch_add as _watch_add
 from .openapi.api.apps import watch_remove as _watch_remove
@@ -357,6 +343,7 @@ from .openapi.models import DeploymentBody
 from .openapi.models import DeploymentSecretBody
 from .openapi.models import DeploymentTransferAcceptBody
 from .openapi.models import DeploymentTransferOfferBody
+from .openapi.models import ExportAppBody
 from .openapi.models import IntentsBody
 from .openapi.models import InviteBody
 from .openapi.models import LoginBeginBody
@@ -421,7 +408,6 @@ from .openapi.models import TeamMemberBody
 from .openapi.models import TeamRowsBody
 from .openapi.models import TeamUpdateBody
 from .openapi.models import UpgradePolicyBody
-from .openapi.models import UploadBeginBody
 from .openapi.models import ViewsBody
 from .openapi.models import WatchAddBody
 from ._facade import UNSET, Group, Operation
@@ -449,42 +435,6 @@ _APP_ATTESTATION = Operation(
     _app_attestation,
     "app_attestation",
     body="none",
-    answer="json",
-)
-_BLOB_DELETE = Operation(
-    _blob_delete,
-    "blob_delete",
-    body="none",
-    answer="json",
-)
-_BLOB_DOWNLOAD = Operation(
-    _blob_download,
-    "blob_download",
-    body="none",
-    answer="bytes",
-)
-_BLOB_INFO = Operation(
-    _blob_info,
-    "blob_info",
-    body="none",
-    answer="json",
-)
-_BLOB_LIST = Operation(
-    _blob_list,
-    "blob_list",
-    body="none",
-    answer="json",
-)
-_BLOB_REVOKE = Operation(
-    _blob_revoke,
-    "blob_revoke",
-    body="none",
-    answer="json",
-)
-_BLOB_UPLOAD = Operation(
-    _blob_upload,
-    "blob_upload",
-    body="bytes",
     answer="json",
 )
 _BYTES_EGRESS_LOG = Operation(
@@ -541,41 +491,20 @@ _APP_EGRESS = Operation(
     body="none",
     answer="json",
 )
-_EXPORTS_EXPORT = Operation(
-    _exports_export,
-    "exports_export",
+_EXPORT_APP = Operation(
+    _export_app, "export_app", body=ExportAppBody, answer="bytes", confirm=True
+)
+_EXPORT_LOG = Operation(
+    _export_log,
+    "export_log",
     body="none",
     answer="json",
 )
-_EXPORTS_EXPORT_RUN = Operation(
-    _exports_export_run,
-    "exports_export_run",
-    body="none",
-    answer="json",
-)
-_EXPORTS_SEGMENT = Operation(
-    _exports_segment,
-    "exports_segment",
+_EXPORT_REF = Operation(
+    _export_ref,
+    "export_ref",
     body="none",
     answer="bytes",
-)
-_FILE_INFO = Operation(
-    _file_info,
-    "file_info",
-    body="none",
-    answer="json",
-)
-_FILES_LIST = Operation(
-    _files_list,
-    "files_list",
-    body="none",
-    answer="json",
-)
-_FILES_UPLOAD = Operation(
-    _files_upload,
-    "files_upload",
-    body="bytes",
-    answer="json",
 )
 _APP_GET = Operation(
     _app_get,
@@ -865,36 +794,6 @@ _APP_UPGRADE_UNIT = Operation(
     answer="json",
     confirm=True,
 )
-_UPLOAD_ABORT = Operation(
-    _upload_abort,
-    "upload_abort",
-    body="none",
-    answer="json",
-)
-_UPLOAD_BEGIN = Operation(
-    _upload_begin,
-    "upload_begin",
-    body=UploadBeginBody,
-    answer="json",
-)
-_UPLOAD_COMPLETE = Operation(
-    _upload_complete,
-    "upload_complete",
-    body="none",
-    answer="json",
-)
-_UPLOAD_PART = Operation(
-    _upload_part,
-    "upload_part",
-    body="bytes",
-    answer="json",
-)
-_UPLOAD_STATUS = Operation(
-    _upload_status,
-    "upload_status",
-    body="none",
-    answer="json",
-)
 _APP_USAGE = Operation(
     _app_usage,
     "app_usage",
@@ -991,132 +890,6 @@ class Apps(Group):
         Returns: AppAttestations
         """
         return self._run(_APP_ATTESTATION, (app,), {"nonce": nonce}, None)
-
-    def blob_delete(self, *, app, id):
-        """Forget a blob (`DELETE /apps/{app}/blobs/{id}`, `blob_delete`).
-
-        The owner or an organization admin.
-
-        **Who:** whoever the app's grants admit (`anyone`: any signed-in account).
-
-        Args:
-            app: path
-            id: path
-
-        Returns: Logged
-        """
-        return self._run(
-            _BLOB_DELETE,
-            (
-                app,
-                id,
-            ),
-            {},
-            None,
-        )
-
-    def blob_download(self, *, app, id, grant=UNSET):
-        """Download a blob (`GET /apps/{app}/blobs/{id}`, `blob_download`).
-
-        `{id}` is base58 or hex; `grant` is a link the app made (`BlobRef::grant`).
-
-        **Who:** whoever the app's grants admit (`anyone`: any signed-in account).
-
-        Args:
-            app: path
-            id: path
-            grant: query
-
-        Returns: File
-        """
-        return self._run(
-            _BLOB_DOWNLOAD,
-            (
-                app,
-                id,
-            ),
-            {"grant": grant},
-            None,
-        )
-
-    def blob_info(self, *, app, id):
-        """A blob's size (`GET /apps/{app}/blobs/{id}/info`, `blob_info`).
-
-        **Who:** whoever the app's grants admit (`anyone`: any signed-in account).
-
-        Args:
-            app: path
-            id: path
-
-        Returns: BlobView
-        """
-        return self._run(
-            _BLOB_INFO,
-            (
-                app,
-                id,
-            ),
-            {},
-            None,
-        )
-
-    def blob_list(self, *, app):
-        """List an app's blobs (`GET /apps/{app}/blobs`, `blob_list`).
-
-        Plain blobs only.
-
-        **Who:** whoever the app's grants admit (`anyone`: any signed-in account).
-
-        Args:
-            app: path
-
-        Returns: BlobList
-        """
-        return self._run(_BLOB_LIST, (app,), {}, None)
-
-    def blob_revoke(self, *, app, id):
-        """Invalidate a blob's grants (`POST /apps/{app}/blobs/{id}/revoke`, `blob_revoke`).
-
-        The grants made so far for a published blob; the owner or an organization admin.
-
-        **Who:** whoever the app's grants admit (`anyone`: any signed-in account).
-
-        Args:
-            app: path
-            id: path
-
-        Returns: Logged
-        """
-        return self._run(
-            _BLOB_REVOKE,
-            (
-                app,
-                id,
-            ),
-            {},
-            None,
-        )
-
-    def blob_upload(
-        self, *, app, sealed=UNSET, body, content_type="application/octet-stream"
-    ):
-        """Upload a blob (`POST /apps/{app}/blobs`, `blob_upload`).
-
-        A plain blob, stored with the request's `Content-Type`, which a component app's download answers with: any media type (printable ASCII, 127 bytes at most; another is `400 BAD_REQUEST`), `application/octet-stream` when the request names none. Send the blob's own type, not `*/*`, which would be stored as its type. Any `sealed` parameter, `true` or `false`, is refused `400 USE_FILES_API`: files go through `/files`.
-
-        **Who:** whoever the app's grants admit (`anyone`: any signed-in account).
-
-        Args:
-            app: path
-            sealed: query
-            body: the raw bytes
-            content_type: the body's media type
-
-        Returns: BlobStored
-        """
-        return self._run(
-            _BLOB_UPLOAD, (app,), {"sealed": sealed}, body, content_type=content_type
-        )
 
     def bytes_egress_log(self, *, app):
         """An app's bytes egress log (`GET /apps/{app}/egress/bytes/log`, `bytes_egress_log`).
@@ -1308,128 +1081,57 @@ class Apps(Group):
         """
         return self._run(_APP_EGRESS, (app,), {}, None)
 
-    def exports_export(self, *, app, id, grant=UNSET):
-        """A file's record, to export it (`POST /apps/{app}/files/{id}/export`, `exports_export`).
+    def export_app(self, *, app, confirm=None):
+        """Export the whole app (`POST /apps/{app}/export`, `export_app`).
 
-        The owner and the organization's members, 30 a minute per account; or, with `grant`, an export grant one of the app's runs made (`runs.grant-export`, a release declaring `files.grants = export`) for the caller, a person or API key who reaches the app, until it expires (at most 10 minutes), 300 a minute per app; a grant that does not hold is `404`, and below cluster version 1.0.0-rc.41 `409 FEATURE_NOT_ACTIVE`. Answers the file's size, SHA-256 and `segments` (each one's hash, hex); the client then fetches each segment from `segments/{k}` and checks it against its hash, and the whole against the size and SHA-256. A file is not encrypted on its own: it moves only over the sealed channel.
+        The app's owner or an admin of its organization, with a passkey over this export (`412` first; the retry's body adds `confirm`), and never an API key (`403`, whatever its scope). Anyone else is refused as `GET /apps/{app}/egress/bytes/log` refuses them. 30 a minute per account, one at a time per app (`503 BUSY`). No app code runs, and the egress switch does not apply. Answers `Content-Type: application/vnd.calimero.stream` as a streamed view does (its record, the bytes, the SHA-256 trailer), and the record also carries `manifest`: `{ app, index, atMs, state, refs, missing, complete }`, the log index the export is taken at, the app's state as a file of rows (`state`: id, size, SHA-256, segments), each file the app holds that may leave and whose segments could be had (`refs`: id, size, SHA-256, `contentType`, segments), the files whose segments could not be had (`missing`), and `complete`: `missing` is empty. The bytes are the state, then each ref in the manifest's order; a segment that cannot be had after the manifest was sent ends the body with an error, so a cut stream never looks whole. Never in the export: secrets, run scopes, run-scoped files, a run's logs and files a pipeline run holds. A node that does not host the app answers `503`; so does one that cannot show the caller still manages the app, and a stream already going stops when they no longer do.
 
-        **Who:** signed in (a session or an API key).
+        **Who:** an account holder (a passkey session not bound to an app's frontend). **Step-up:** answers `412 CONFIRM_REQUIRED` first; send the same request again with `confirm`, a passkey assertion over `details.challenge`.
 
         Args:
             app: path
-            id: path
-            grant: query
+            confirm: a passkey for the step-up, a ready `confirm`, or False
 
-        Returns: FileExport
+        Returns: File
         """
-        return self._run(
-            _EXPORTS_EXPORT,
-            (
-                app,
-                id,
-            ),
-            {"grant": grant},
-            None,
-        )
+        return self._run(_EXPORT_APP, (app,), {}, {}, confirm=confirm)
 
-    def exports_export_run(self, *, app, run):
-        """Export a pipeline run's outputs (`POST /apps/{app}/pipeline-runs/{run}/export`, `exports_export_run`).
+    def export_log(self, *, app):
+        """An app's export log (`GET /apps/{app}/export/log`, `export_log`).
 
-        The owner and the organization's members. For an ended run: the record of every file its steps made, cached ones included, as a file export answers it; the client fetches and checks each file's segments as for a file export. However many files, one export of the account's 30 a minute.
+        Every export made through `POST /apps/{app}/export` and `POST /apps/{app}/export/{reference}` by the app's owner or an organization member, as core logged it before any byte left (the app cannot write or drop a row), the last 1,000, with `by` as `account:<id>`, `refs` the file's id or for a whole export the state's SHA-256 followed by the first files, and `bytes`; the egress log holds none of them. The app's owner or an admin of its organization.
 
-        **Who:** signed in (a session or an API key).
+        **Who:** an account holder (a passkey session not bound to an app's frontend).
 
         Args:
             app: path
-            run: path
 
-        Returns: PipelineRunExport
+        Returns: BytesEgressLog
         """
-        return self._run(
-            _EXPORTS_EXPORT_RUN,
-            (
-                app,
-                run,
-            ),
-            {},
-            None,
-        )
+        return self._run(_EXPORT_LOG, (app,), {}, None)
 
-    def exports_segment(self, *, app, id, k, grant=UNSET):
-        """One segment of a file (`GET /apps/{app}/files/{id}/segments/{k}`, `exports_segment`).
+    def export_ref(self, *, app, reference):
+        """Export one file of the app (`POST /apps/{app}/export/{reference}`, `export_ref`).
 
-        Segment `k` (from 0) of the file, raw; the owner and the organization's members, or the holder of an export `grant` for the file (as `export`).
+        The owner and the organization's members, 30 a minute per account (shared with the whole-app export), held to the files routes' reach rules: an API key made for pipelines reaches only the files of its pipelines (`404` for another), and a key scoped to methods without `__blob` is `403`. One file the app holds, as a streamed view sends it: no app code, no egress switch. A file the app does not hold, one held by another app, a run-scoped one and one that may not leave are `404`. The stream stops when the caller stops being a member.
 
         **Who:** signed in (a session or an API key).
 
         Args:
             app: path
-            id: path
-            k: path
-            grant: query
+            reference: path
 
         Returns: File
         """
         return self._run(
-            _EXPORTS_SEGMENT,
+            _EXPORT_REF,
             (
                 app,
-                id,
-                k,
-            ),
-            {"grant": grant},
-            None,
-        )
-
-    def file_info(self, *, app, id):
-        """One file (`GET /apps/{app}/files/{id}`, `file_info`).
-
-        Its plaintext size and SHA-256, never its key.
-
-        **Who:** signed in (a session or an API key).
-
-        Args:
-            app: path
-            id: path
-
-        Returns: FileView
-        """
-        return self._run(
-            _FILE_INFO,
-            (
-                app,
-                id,
+                reference,
             ),
             {},
             None,
         )
-
-    def files_list(self, *, app):
-        """List an app's files (`GET /apps/{app}/files`, `files_list`).
-
-        **Who:** signed in (a session or an API key).
-
-        Args:
-            app: path
-
-        Returns: FileList
-        """
-        return self._run(_FILES_LIST, (app,), {}, None)
-
-    def files_upload(self, *, app, body):
-        """Upload a file (`POST /apps/{app}/files`, `files_upload`).
-
-        Up to 16 MiB in one request; the owner and the organization's members. A `Content-Type` other than `application/octet-stream` (printable ASCII, at most 127 bytes, else `400 BAD_CONTENT_TYPE`) is the file's; bytes the app holds already keep theirs. A client names a file's type when it begins an upload session (`contentType`).
-
-        **Who:** signed in (a session or an API key).
-
-        Args:
-            app: path
-            body: the raw bytes
-
-        Returns: FileStored
-        """
-        return self._run(_FILES_UPLOAD, (app,), {}, body)
 
     def get(self, *, app):
         """One app (`GET /apps/{app}`, `app_get`).
@@ -2273,7 +1975,7 @@ class Apps(Group):
     def storage(self, *, app):
         """What an app stores (`GET /apps/{app}/storage`, `app_storage`).
 
-        Keys, bytes and blobs held, and `lastWriteAt` (Unix seconds of its last committed write, `null` before one).
+        Keys, bytes and the bytes of files held, and `lastWriteAt` (Unix seconds of its last committed write, `null` before one).
 
         **Who:** whoever the app's grants admit (`anyone`: any signed-in account).
 
@@ -2449,115 +2151,6 @@ class Apps(Group):
         """
         return self._run(
             _APP_UPGRADE_UNIT, (app,), {}, {"version": version}, confirm=confirm
-        )
-
-    def upload_abort(self, *, app, upload):
-        """Abort an upload (`DELETE /apps/{app}/files/uploads/{upload}`, `upload_abort`).
-
-        **Who:** signed in (a session or an API key).
-
-        Args:
-            app: path
-            upload: path
-
-        Returns: UploadAbortResponse200
-        """
-        return self._run(
-            _UPLOAD_ABORT,
-            (
-                app,
-                upload,
-            ),
-            {},
-            None,
-        )
-
-    def upload_begin(self, *, app, size, content_type=UNSET):
-        """Begin a file upload (`POST /apps/{app}/files/uploads`, `upload_begin`).
-
-        A session for a file of `size` bytes, sent in parts of `partBytes`; `contentType` (printable ASCII, at most 127 bytes) is the file's.
-
-        **Who:** signed in (a session or an API key).
-
-        Args:
-            app: path
-            size: body `size`
-            content_type: body `contentType`
-
-        Returns: UploadView
-        """
-        return self._run(
-            _UPLOAD_BEGIN, (app,), {}, {"size": size, "contentType": content_type}
-        )
-
-    def upload_complete(self, *, app, upload):
-        """Commit an upload (`POST /apps/{app}/files/uploads/{upload}/complete`, `upload_complete`).
-
-        Charges and commits the file; a retry answers the same file. `409 UPLOAD_INCOMPLETE` names the part still missing.
-
-        **Who:** signed in (a session or an API key).
-
-        Args:
-            app: path
-            upload: path
-
-        Returns: FileStored
-        """
-        return self._run(
-            _UPLOAD_COMPLETE,
-            (
-                app,
-                upload,
-            ),
-            {},
-            None,
-        )
-
-    def upload_part(self, *, app, upload, k, body):
-        """Send one part (`PUT /apps/{app}/files/uploads/{upload}/parts/{k}`, `upload_part`).
-
-        Part `k` (from 0), raw bytes; a part out of order (`409 PART_OUT_OF_ORDER`), or one that differs from the part sent before as `k` (`409 PART_CONFLICT`), answers the next one expected in `details.next`.
-
-        **Who:** signed in (a session or an API key).
-
-        Args:
-            app: path
-            upload: path
-            k: path
-            body: the raw bytes
-
-        Returns: PartTaken
-        """
-        return self._run(
-            _UPLOAD_PART,
-            (
-                app,
-                upload,
-                k,
-            ),
-            {},
-            body,
-        )
-
-    def upload_status(self, *, app, upload):
-        """Where an upload is (`GET /apps/{app}/files/uploads/{upload}`, `upload_status`).
-
-        **Who:** signed in (a session or an API key).
-
-        Args:
-            app: path
-            upload: path
-
-        Returns: UploadStatus
-        """
-        return self._run(
-            _UPLOAD_STATUS,
-            (
-                app,
-                upload,
-            ),
-            {},
-            None,
         )
 
     def usage(self, *, app):

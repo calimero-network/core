@@ -6,7 +6,6 @@ from attrs import field as _attrs_field
 
 from ..types import UNSET, Unset
 
-from ..models.capability_card_file_grants_item import CapabilityCardFileGrantsItem
 from ..types import UNSET, Unset
 from typing import cast
 from typing import cast, Union
@@ -22,10 +21,9 @@ T = TypeVar("T", bound="CapabilityCard")
 @_attrs_define
 class CapabilityCard:
     """`GET /packages/{package}/{version}/capabilities`: a release's capability card (the release, its signer, outbound
-    prefixes, the origins its page may connect to (`connect`), secrets, `uses`, `fileGrants` (`export` when its runs may
-    grant a caller the export of a file), `publicViews` (the views it serves to anyone) and ABI, as the consent page
-    shows each side of an upgrade), and where an instance of it could send data (`null`: a member release is not
-    installed here).
+    prefixes, the origins its page may connect to (`connect`), secrets, `uses`, `publicViews` (the views it serves to
+    anyone) and ABI, as the consent page shows each side of an upgrade), and where an instance of it could send data
+    (`null`: a member release is not installed here).
 
         Attributes:
             package (str):
@@ -45,7 +43,6 @@ class CapabilityCard:
             destinations (Union[None, list[str]]):
             members (Union['CapabilityCardMembersType0', None]):
             connect (Union[Unset, list[str]]):
-            file_grants (Union[Unset, list[CapabilityCardFileGrantsItem]]):
             bytes_egress (Union[Unset, bool]):
             public_views (Union[Unset, list[str]]):
     """
@@ -67,7 +64,6 @@ class CapabilityCard:
     destinations: Union[None, list[str]]
     members: Union["CapabilityCardMembersType0", None]
     connect: Union[Unset, list[str]] = UNSET
-    file_grants: Union[Unset, list[CapabilityCardFileGrantsItem]] = UNSET
     bytes_egress: Union[Unset, bool] = UNSET
     public_views: Union[Unset, list[str]] = UNSET
     additional_properties: dict[str, Any] = _attrs_field(init=False, factory=dict)
@@ -123,13 +119,6 @@ class CapabilityCard:
         if not isinstance(self.connect, Unset):
             connect = self.connect
 
-        file_grants: Union[Unset, list[str]] = UNSET
-        if not isinstance(self.file_grants, Unset):
-            file_grants = []
-            for file_grants_item_data in self.file_grants:
-                file_grants_item = file_grants_item_data.value
-                file_grants.append(file_grants_item)
-
         bytes_egress = self.bytes_egress
 
         public_views: Union[Unset, list[str]] = UNSET
@@ -160,8 +149,6 @@ class CapabilityCard:
         )
         if connect is not UNSET:
             field_dict["connect"] = connect
-        if file_grants is not UNSET:
-            field_dict["fileGrants"] = file_grants
         if bytes_egress is not UNSET:
             field_dict["bytesEgress"] = bytes_egress
         if public_views is not UNSET:
@@ -249,13 +236,6 @@ class CapabilityCard:
 
         connect = cast(list[str], d.pop("connect", UNSET))
 
-        file_grants = []
-        _file_grants = d.pop("fileGrants", UNSET)
-        for file_grants_item_data in _file_grants or []:
-            file_grants_item = CapabilityCardFileGrantsItem(file_grants_item_data)
-
-            file_grants.append(file_grants_item)
-
         bytes_egress = d.pop("bytesEgress", UNSET)
 
         public_views = cast(list[str], d.pop("publicViews", UNSET))
@@ -278,7 +258,6 @@ class CapabilityCard:
             destinations=destinations,
             members=members,
             connect=connect,
-            file_grants=file_grants,
             bytes_egress=bytes_egress,
             public_views=public_views,
         )

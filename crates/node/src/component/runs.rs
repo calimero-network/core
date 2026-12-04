@@ -16,7 +16,7 @@ use calimero_app_host as host;
 use calimero_log::{Bytes, StateTx};
 use serde::{Deserialize, Serialize};
 
-use super::blobs::{BlobRecord, Blobs};
+use super::blobs::{add_sources, BlobRecord, Blobs};
 use super::tables::AppTables;
 use super::{host_answer, parse_hex32, Applied, FileMark, Outcome};
 use crate::app::AppMachine;
@@ -411,6 +411,26 @@ pub struct FinalEntry {
     pub ts_ms: u64,
     pub id_term: u64,
     pub id_seq: u64,
+    /// Where the files the run read came from; its outputs inherit them.
+    #[serde(default, skip_serializing_if = "RunOrigins::is_empty")]
+    pub origins: RunOrigins,
+}
+
+/// The apps the files a run opened were received from (sorted, once each), and whether egress
+/// was closed for any of them when the leader ended the run: its result is then withheld.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RunOrigins {
+    #[serde(default)]
+    pub sources: Vec<String>,
+    #[serde(default)]
+    pub closed: bool,
+}
+
+impl RunOrigins {
+    fn is_empty(&self) -> bool {
+        *self == Self::default()
+    }
 }
 
 /// Whether the job's `OutputRef` names exactly the file `mark` stores.
@@ -699,35 +719,50 @@ impl AppMachine {
         self.pin_inputs(tx, &record.inputs, -1, entry.ts_ms);
         // Registered before the result method's diff, so a `BlobRef` it stores is counted.
         // Only a signed done report carries outputs (`check_final`), so these are a done run's.
+        let taint = &entry.origins.sources;
         for output in &entry.outputs {
-            self.state
-                .component
-                .blobs
-                .add_output(tx, output, entry.ts_ms);
+            let blobs = &mut self.state.component.blobs;
+            blobs.add_output(tx, output, entry.ts_ms, taint);
         }
         if let (Some(log), Some(held)) = (log, &record.log) {
-            self.state.component.blobs.add_log(tx, log, entry.ts_ms);
+            let blobs = &mut self.state.component.blobs;
+            blobs.add_log(tx, log, entry.ts_ms, taint);
             self.pin_inputs(tx, std::slice::from_ref(held), 1, entry.ts_ms);
         }
         let result = entry.report.as_ref().map_or(&[][..], |r| &r.result[..]);
+        let result = if entry.origins.closed { &[] } else { result };
         Self::write_step_proof(&self.state.component.tables, &record, entry);
-        self.settle_step_run(tx, &record, &entry.outputs, result, entry.ts_ms);
+        let tainted = !taint.is_empty();
+        self.settle_step_run(tx, &record, &entry.outputs, (result, tainted), entry.ts_ms);
         self.apply_component_outcome(
             tx,
             index,
             entry.base_index,
             entry.ts_ms,
             &entry.result,
-            (&Caller::System, None),
+            (&Caller::System, None, &[], taint),
         )
     }
 
     /// What a run's result method sees of the app's blobs: the current records plus the sealed
     /// files the run's final registers, so a `BlobRef` it stores to an output is accepted.
     #[must_use]
-    pub fn blob_view_with_outputs(&self, outputs: &[FileMark], ts_ms: u64) -> Blobs {
+    pub fn blob_view_with_outputs(
+        &self,
+        outputs: &[FileMark],
+        taint: &[String],
+        ts_ms: u64,
+    ) -> Blobs {
         let mut records = (*self.blob_view()).clone();
-        records.extend(outputs.iter().filter_map(|o| BlobRecord::sealed(o, ts_ms)));
+        for (id, mut record) in outputs.iter().filter_map(|o| BlobRecord::sealed(o, ts_ms)) {
+            match records.get_mut(&id) {
+                Some(held) => add_sources(&mut held.file, taint),
+                None => {
+                    record.file.sources = taint.to_vec();
+                    let _new = records.insert(id, record);
+                }
+            }
+        }
         Arc::new(records)
     }
 
@@ -738,7 +773,7 @@ impl AppMachine {
         inputs.iter().all(|i| {
             parse_hex32(&i.id)
                 .and_then(|id| blobs.get(&id))
-                .is_some_and(|r| r.file.as_ref().is_some_and(|f| !f.log && f.leaves()))
+                .is_some_and(|r| !r.file.log && r.file.leaves())
         })
     }
 
@@ -785,16 +820,15 @@ impl AppMachine {
             return Err(STALE_ATTEMPT);
         }
         Self::check_outputs(&entry.outputs)?;
-        let blobs = &self.state.component.blobs.records;
         let mut seen = BTreeSet::new();
         for output in &entry.outputs {
             let Some(id) = parse_hex32(&output.id).filter(|_| output.segment_hashes().is_some())
             else {
                 return Err(BAD_OUTPUT_ID);
             };
-            // A file the app holds is this output (a file is named by its bytes); any other
-            // record of the id, or an output named twice, refuses the final.
-            if blobs.get(&id).is_some_and(|r| r.file.is_none()) || !seen.insert(id) {
+            // A file the app holds is this output (a file is named by its bytes); an output
+            // named twice refuses the final.
+            if !seen.insert(id) {
                 return Err(OUTPUT_TAKEN);
             }
             if output.scope != self.output_scope(record) {

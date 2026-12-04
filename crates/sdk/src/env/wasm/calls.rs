@@ -1,7 +1,6 @@
 //! The calls of `env` that need the app world.
 
 use crate::bindings::calimero::app::action;
-use crate::bindings::calimero::app::blobs;
 use crate::bindings::calimero::app::context;
 use crate::bindings::calimero::app::crypto;
 use crate::bindings::calimero::app::events;
@@ -107,18 +106,6 @@ fn no_org() -> Result<String> {
         .ok_or_else(|| AppError::with_fields("Emit", json!({ "message": "the app has no org" })))
 }
 
-pub fn blob_info(id: &str) -> Option<crate::BlobInfo> {
-    blobs::info(id).map(|i| crate::BlobInfo {
-        size: i.size,
-        sha256: i.sha256,
-        mime: i.mime,
-    })
-}
-
-pub fn blob_grant(id: &str, ttl_seconds: u32) -> String {
-    blobs::grant(id, ttl_seconds)
-}
-
 pub fn crypto_sign(data: &[u8]) -> std::result::Result<Vec<u8>, String> {
     crypto::sign(data)
 }
@@ -158,6 +145,15 @@ pub fn search_query(
 
 pub fn xcall(app: &str, method: &str, args: &[u8]) -> std::result::Result<(), String> {
     xcall::send(app, method, args)
+}
+
+pub fn xcall_with_bytes(
+    app: &str,
+    method: &str,
+    args: &[u8],
+    refs: &[String],
+) -> std::result::Result<(), String> {
+    xcall::send_with_bytes(app, method, args, refs)
 }
 
 pub fn xcall_batch(

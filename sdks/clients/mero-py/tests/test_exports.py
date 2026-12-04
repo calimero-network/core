@@ -130,11 +130,6 @@ METHODS = {
 FACADE = {
     "apps.abi",
     "apps.access",
-    "apps.blob_delete",
-    "apps.blob_download",
-    "apps.blob_info",
-    "apps.blob_list",
-    "apps.blob_upload",
     "apps.call",
     "apps.create",
     "apps.delete",

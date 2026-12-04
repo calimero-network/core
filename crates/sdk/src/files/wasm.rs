@@ -59,7 +59,17 @@ pub fn body() -> Option<String> {
     None
 }
 
+#[cfg(calimero_compute)]
+pub fn received() -> Vec<String> {
+    Vec::new()
+}
+
 #[cfg(not(calimero_compute))]
 pub fn body() -> Option<String> {
     crate::bindings::calimero::app::bytes::body()
+}
+
+#[cfg(not(calimero_compute))]
+pub fn received() -> Vec<String> {
+    crate::bindings::calimero::app::bytes::received()
 }

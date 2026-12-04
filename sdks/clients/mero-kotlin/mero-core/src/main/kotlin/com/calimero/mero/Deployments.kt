@@ -15,19 +15,8 @@ import kotlinx.serialization.json.put
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.OkHttpClient
 
-// Blobs with content types, a component app's xcalls, deployments and deployers (core rc.7+;
+// A component app's xcalls, deployments and deployers (core rc.7+;
 // mero-js `cloud-v2/client.ts`, #323).
-
-/** A blob's bytes with the content type the node serves them as. */
-data class BlobContent(
-    val data: ByteArray,
-    /** What the uploader gave (component apps); `application/octet-stream` otherwise. */
-    val contentType: String,
-) {
-    override fun equals(other: Any?): Boolean = other is BlobContent && data.contentEquals(other.data) && contentType == other.contentType
-
-    override fun hashCode(): Int = 31 * data.contentHashCode() + contentType.hashCode()
-}
 
 /** One xcall that was never delivered (core's `DeadLetter`). */
 @Serializable

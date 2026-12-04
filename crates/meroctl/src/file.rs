@@ -1,36 +1,15 @@
-//! `meroctl file`: an instance's sealed files.
+//! Taking one file of an instance out to disk (`meroctl app export <ref>`).
 
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 
-use calimero_client::{ExportedFile, RunExport};
-use clap::Subcommand;
+use calimero_client::ExportedFile;
 use eyre::WrapErr;
 use serde_json::{json, Value};
 use tokio::fs::File;
 use tokio::io::AsyncWriteExt;
 
 use crate::env::Env;
-
-#[derive(Debug, Subcommand)]
-pub enum FileCmd {
-    /// Upload a sealed file (one request up to 16 MiB, else resumable parts); prints its id, size and SHA-256.
-    Upload {
-        file: PathBuf,
-        #[arg(long = "instance", short = 'i', value_name = "INSTANCE")]
-        #[arg(value_name = "INSTANCE")]
-        context: String,
-    },
-    /// Download a sealed file's plaintext to `--out`: the node sends ciphertext and the file's key
-    /// wrapped to a key made here, and `--out` appears only after every byte is checked.
-    Download {
-        /// The app instance (alias or id).
-        app: String,
-        id: String,
-        #[arg(long, short)]
-        out: PathBuf,
-    },
-}
 
 /// A download in progress: written to `<target>.part`, moved onto the target by [`Part::commit`],
 /// and removed when dropped first, so a failed download leaves the target as it was.
@@ -78,14 +57,7 @@ impl Drop for Part {
 /// `out` appears only once every check passed.
 pub async fn download(env: &Env, app: &str, id: &str, out: &Path) -> eyre::Result<Value> {
     let mut part = Part::create(out).await?;
-    let done = env.client.export_file_to(app, id, &mut part.file).await?;
-    keep(part, id, done, out).await
-}
-
-/// [`download`] for one output of a run taken out under one export.
-pub async fn download_output(run: &RunExport<'_>, id: &str, out: &Path) -> eyre::Result<Value> {
-    let mut part = Part::create(out).await?;
-    let done = run.file_to(id, &mut part.file).await?;
+    let done = env.client.export_ref(app, id, &mut part.file).await?;
     keep(part, id, done, out).await
 }
 
@@ -93,22 +65,6 @@ pub async fn download_output(run: &RunExport<'_>, id: &str, out: &Path) -> eyre:
 async fn keep(part: Part, id: &str, done: ExportedFile, out: &Path) -> eyre::Result<Value> {
     part.commit(out).await?;
     Ok(json!({ "id": id, "size": done.size, "path": out.display().to_string() }))
-}
-
-pub async fn run(cmd: FileCmd, env: &Env) -> eyre::Result<Value> {
-    Ok(match cmd {
-        FileCmd::Upload { file, context } => {
-            let at = || file.display().to_string();
-            let reader = tokio::fs::File::open(&file).await.wrap_err_with(at)?;
-            let size = reader.metadata().await.wrap_err_with(at)?.len();
-            env.client
-                .upload_file(&env.app(&context).await?, reader, size)
-                .await?
-        }
-        FileCmd::Download { app, id, out } => {
-            download(env, &env.app(&app).await?, &id, &out).await?
-        }
-    })
 }
 
 #[cfg(test)]

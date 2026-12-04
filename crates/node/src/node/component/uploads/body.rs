@@ -233,7 +233,7 @@ impl Node {
         (size, now): (u64, u64),
     ) -> Result<(), ApiError> {
         let owner = owner_of(account);
-        let bodies = || open.values().filter(|s| s.body && s.app_id == app.app_id);
+        let bodies = || open.values().filter(|s| s.app_id == app.app_id);
         let mine = || bodies().filter(|s| owner_of(&s.account) == owner);
         let (count, bytes) = mine().fold((0, 0), |(n, b), s| (n + 1, b + s.size));
         body_room(count, bytes, size)?;

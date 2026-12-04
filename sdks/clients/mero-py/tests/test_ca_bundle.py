@@ -158,7 +158,7 @@ def node(pki):
 def _reaches_the_node(client):
     """The stand-in's sealed refusal: TLS, attestation and the POST went through."""
     with pytest.raises(CloudError) as e:
-        client.json.apps.blob_upload(app="app", body=b"x" * 16)
+        client.json.packages.bundle_put(body=b"x" * 16)
     _message, status, code, _details = e.value.args
     assert (status, code) == (413, "TOO_LARGE")
 
@@ -166,7 +166,7 @@ def _reaches_the_node(client):
 def test_without_ca_bundle_a_node_under_a_private_root_is_refused(node):
     client = CloudClient(node, allow_mock=True)
     with pytest.raises(CloudError) as e:
-        client.json.apps.blob_upload(app="app", body=b"x" * 16)
+        client.json.packages.bundle_put(body=b"x" * 16)
     message, status, code, _details = e.value.args
     assert (status, code) == (0, "TRANSPORT")
     assert "UnknownIssuer" in message
@@ -247,7 +247,7 @@ def test_ca_bundle_adds_to_the_public_roots(pki):
             "https://example.com", allow_mock=True, ca_bundle=ca_bundle
         )
         with pytest.raises(CloudError) as e:
-            client.json.apps.blob_upload(app="app", body=b"x")
+            client.json.packages.bundle_put(body=b"x")
         message = e.value.args[0]
         assert "certificate" not in message.lower(), message
         assert "UnknownIssuer" not in message, message

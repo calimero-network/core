@@ -111,86 +111,6 @@ impl Apps<'_> {
         route::json(self.client.transport(), req, None, None, false).await
     }
 
-    /// Forget a blob.
-    ///
-    /// `DELETE /apps/{app}/blobs/{id}` (`blob_delete`). Who: whoever the app's grants admit (`anyone`: any signed-in account).
-    pub async fn blob_delete(self, app: &str, id: &str) -> Result<Logged> {
-        let req = Request::new(
-            Method::DELETE,
-            format!("apps/{}/blobs/{}", route::segment(app), route::segment(id)),
-        );
-        route::json(self.client.transport(), req, None, None, false).await
-    }
-
-    /// Download a blob.
-    ///
-    /// `GET /apps/{app}/blobs/{id}` (`blob_download`). Who: whoever the app's grants admit (`anyone`: any signed-in account).
-    pub async fn blob_download(self, app: &str, id: &str, grant: Option<&str>) -> Result<Vec<u8>> {
-        let mut req = Request::new(
-            Method::GET,
-            format!("apps/{}/blobs/{}", route::segment(app), route::segment(id)),
-        );
-        if let Some(v) = grant {
-            req = req.query("grant", v);
-        }
-        route::bytes(self.client.transport(), req).await
-    }
-
-    /// A blob's size.
-    ///
-    /// `GET /apps/{app}/blobs/{id}/info` (`blob_info`). Who: whoever the app's grants admit (`anyone`: any signed-in account).
-    pub async fn blob_info(self, app: &str, id: &str) -> Result<BlobView> {
-        let req = Request::new(
-            Method::GET,
-            format!(
-                "apps/{}/blobs/{}/info",
-                route::segment(app),
-                route::segment(id)
-            ),
-        );
-        route::json(self.client.transport(), req, None, None, false).await
-    }
-
-    /// List an app's blobs.
-    ///
-    /// `GET /apps/{app}/blobs` (`blob_list`). Who: whoever the app's grants admit (`anyone`: any signed-in account).
-    pub async fn blob_list(self, app: &str) -> Result<BlobList> {
-        let req = Request::new(Method::GET, format!("apps/{}/blobs", route::segment(app)));
-        route::json(self.client.transport(), req, None, None, false).await
-    }
-
-    /// Invalidate a blob's grants.
-    ///
-    /// `POST /apps/{app}/blobs/{id}/revoke` (`blob_revoke`). Who: whoever the app's grants admit (`anyone`: any signed-in account).
-    pub async fn blob_revoke(self, app: &str, id: &str) -> Result<Logged> {
-        let req = Request::new(
-            Method::POST,
-            format!(
-                "apps/{}/blobs/{}/revoke",
-                route::segment(app),
-                route::segment(id)
-            ),
-        );
-        route::json(self.client.transport(), req, None, None, false).await
-    }
-
-    /// Upload a blob.
-    ///
-    /// `POST /apps/{app}/blobs` (`blob_upload`). Who: whoever the app's grants admit (`anyone`: any signed-in account).
-    pub async fn blob_upload(
-        self,
-        app: &str,
-        bytes: Vec<u8>,
-        sealed: Option<bool>,
-    ) -> Result<BlobStored> {
-        let mut req = Request::new(Method::POST, format!("apps/{}/blobs", route::segment(app)))
-            .bytes("application/octet-stream", bytes);
-        if let Some(v) = sealed {
-            req = req.query("sealed", v.to_string());
-        }
-        route::json(self.client.transport(), req, None, None, false).await
-    }
-
     /// An app's bytes egress log.
     ///
     /// `GET /apps/{app}/egress/bytes/log` (`bytes_egress_log`). Who: an account holder (a passkey session not bound to an app's frontend).
@@ -324,95 +244,42 @@ impl Apps<'_> {
         route::json(self.client.transport(), req, None, None, false).await
     }
 
-    /// A file's record, to export it.
+    /// Export the whole app.
     ///
-    /// `POST /apps/{app}/files/{id}/export` (`exports_export`). Who: signed in (a session or an API key).
-    pub async fn exports_export(
-        self,
-        app: &str,
-        id: &str,
-        grant: Option<&str>,
-    ) -> Result<FileExport> {
-        let mut req = Request::new(
-            Method::POST,
-            format!(
-                "apps/{}/files/{}/export",
-                route::segment(app),
-                route::segment(id)
-            ),
+    /// `POST /apps/{app}/export` (`export_app`). Who: an account holder (a passkey session not bound to an app's frontend).
+    ///
+    /// Step-up: answers `412 CONFIRM_REQUIRED` first; `passkey` answers it (user verification `required`), without one the refusal is returned.
+    pub async fn export_app(self, app: &str, passkey: Option<&mut dyn Passkey>) -> Result<Vec<u8>> {
+        let body = Value::Object(Map::new());
+        let req =
+            Request::new(Method::POST, format!("apps/{}/export", route::segment(app))).json(body);
+        route::bytes_confirmed(self.client.transport(), req, passkey).await
+    }
+
+    /// An app's export log.
+    ///
+    /// `GET /apps/{app}/export/log` (`export_log`). Who: an account holder (a passkey session not bound to an app's frontend).
+    pub async fn export_log(self, app: &str) -> Result<BytesEgressLog> {
+        let req = Request::new(
+            Method::GET,
+            format!("apps/{}/export/log", route::segment(app)),
         );
-        if let Some(v) = grant {
-            req = req.query("grant", v);
-        }
         route::json(self.client.transport(), req, None, None, false).await
     }
 
-    /// Export a pipeline run's outputs.
+    /// Export one file of the app.
     ///
-    /// `POST /apps/{app}/pipeline-runs/{run}/export` (`exports_export_run`). Who: signed in (a session or an API key).
-    pub async fn exports_export_run(self, app: &str, run: &str) -> Result<PipelineRunExport> {
+    /// `POST /apps/{app}/export/{reference}` (`export_ref`). Who: signed in (a session or an API key).
+    pub async fn export_ref(self, app: &str, reference: &str) -> Result<Vec<u8>> {
         let req = Request::new(
             Method::POST,
             format!(
-                "apps/{}/pipeline-runs/{}/export",
+                "apps/{}/export/{}",
                 route::segment(app),
-                route::segment(run)
+                route::segment(reference)
             ),
         );
-        route::json(self.client.transport(), req, None, None, false).await
-    }
-
-    /// One segment of a file.
-    ///
-    /// `GET /apps/{app}/files/{id}/segments/{k}` (`exports_segment`). Who: signed in (a session or an API key).
-    pub async fn exports_segment(
-        self,
-        app: &str,
-        id: &str,
-        k: &str,
-        grant: Option<&str>,
-    ) -> Result<Vec<u8>> {
-        let mut req = Request::new(
-            Method::GET,
-            format!(
-                "apps/{}/files/{}/segments/{}",
-                route::segment(app),
-                route::segment(id),
-                route::segment(k)
-            ),
-        );
-        if let Some(v) = grant {
-            req = req.query("grant", v);
-        }
         route::bytes(self.client.transport(), req).await
-    }
-
-    /// One file.
-    ///
-    /// `GET /apps/{app}/files/{id}` (`file_info`). Who: signed in (a session or an API key).
-    pub async fn file_info(self, app: &str, id: &str) -> Result<FileView> {
-        let req = Request::new(
-            Method::GET,
-            format!("apps/{}/files/{}", route::segment(app), route::segment(id)),
-        );
-        route::json(self.client.transport(), req, None, None, false).await
-    }
-
-    /// List an app's files.
-    ///
-    /// `GET /apps/{app}/files` (`files_list`). Who: signed in (a session or an API key).
-    pub async fn files_list(self, app: &str) -> Result<FileList> {
-        let req = Request::new(Method::GET, format!("apps/{}/files", route::segment(app)));
-        route::json(self.client.transport(), req, None, None, false).await
-    }
-
-    /// Upload a file.
-    ///
-    /// `POST /apps/{app}/files` (`files_upload`). Who: signed in (a session or an API key).
-    pub async fn files_upload(self, app: &str, bytes: Vec<u8>) -> Result<FileStored> {
-        let req = Request::new(Method::POST, format!("apps/{}/files", route::segment(app)))
-            .bytes("application/octet-stream", bytes);
-        route::json(self.client.transport(), req, None, None, false).await
     }
 
     /// One app.
@@ -1273,95 +1140,6 @@ impl Apps<'_> {
         )
         .json(body);
         route::json(self.client.transport(), req, passkey, None, false).await
-    }
-
-    /// Abort an upload.
-    ///
-    /// `DELETE /apps/{app}/files/uploads/{upload}` (`upload_abort`). Who: signed in (a session or an API key).
-    pub async fn upload_abort(self, app: &str, upload: &str) -> Result<Map<String, Value>> {
-        let req = Request::new(
-            Method::DELETE,
-            format!(
-                "apps/{}/files/uploads/{}",
-                route::segment(app),
-                route::segment(upload)
-            ),
-        );
-        route::json(self.client.transport(), req, None, None, false).await
-    }
-
-    /// Begin a file upload.
-    ///
-    /// `POST /apps/{app}/files/uploads` (`upload_begin`). Who: signed in (a session or an API key).
-    pub async fn upload_begin(
-        self,
-        app: &str,
-        size: u64,
-        content_type: Option<&str>,
-    ) -> Result<UploadView> {
-        let mut fields = Map::new();
-        route::put(&mut fields, "size", &size)?;
-        route::put_some(&mut fields, "contentType", content_type)?;
-        let body = Value::Object(fields);
-        let req = Request::new(
-            Method::POST,
-            format!("apps/{}/files/uploads", route::segment(app)),
-        )
-        .json(body);
-        route::json(self.client.transport(), req, None, None, false).await
-    }
-
-    /// Commit an upload.
-    ///
-    /// `POST /apps/{app}/files/uploads/{upload}/complete` (`upload_complete`). Who: signed in (a session or an API key).
-    pub async fn upload_complete(self, app: &str, upload: &str) -> Result<FileStored> {
-        let req = Request::new(
-            Method::POST,
-            format!(
-                "apps/{}/files/uploads/{}/complete",
-                route::segment(app),
-                route::segment(upload)
-            ),
-        );
-        route::json(self.client.transport(), req, None, None, false).await
-    }
-
-    /// Send one part.
-    ///
-    /// `PUT /apps/{app}/files/uploads/{upload}/parts/{k}` (`upload_part`). Who: signed in (a session or an API key).
-    pub async fn upload_part(
-        self,
-        app: &str,
-        upload: &str,
-        k: &str,
-        bytes: Vec<u8>,
-    ) -> Result<PartTaken> {
-        let req = Request::new(
-            Method::PUT,
-            format!(
-                "apps/{}/files/uploads/{}/parts/{}",
-                route::segment(app),
-                route::segment(upload),
-                route::segment(k)
-            ),
-        )
-        .bytes("application/octet-stream", bytes);
-        route::json(self.client.transport(), req, None, None, false).await
-    }
-
-    /// Where an upload is.
-    ///
-    /// `GET /apps/{app}/files/uploads/{upload}` (`upload_status`). Who: signed in (a session or an API key).
-    pub async fn upload_status(self, app: &str, upload: &str) -> Result<UploadStatus> {
-        let req = Request::new(
-            Method::GET,
-            format!(
-                "apps/{}/files/uploads/{}",
-                route::segment(app),
-                route::segment(upload)
-            ),
-        );
-        route::json(self.client.transport(), req, None, None, false).await
     }
 
     /// An app's runs per day.

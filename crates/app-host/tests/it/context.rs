@@ -75,12 +75,6 @@ fn disabled_interfaces_refuse() {
         host.start_action("enrich", b"{}"),
         Ok(Ok("a.3.42.0".to_owned()))
     );
-    // Without the node's blob store an app has no blobs.
-    assert_eq!(host.blobs_info(&"ab".repeat(32)), Ok(None));
-    assert!(matches!(
-        host.blobs_grant(&"ab".repeat(32), 60),
-        Err(HostDenied(_))
-    ));
     assert!(matches!(host.action_key(), Err(HostDenied(_))));
     assert!(matches!(host.action_view("m", b""), Err(HostDenied(_))));
     assert!(matches!(host.action_call("m", b""), Err(HostDenied(_))));

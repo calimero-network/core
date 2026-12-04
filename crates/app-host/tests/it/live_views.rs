@@ -85,15 +85,10 @@ fn a_view_records_which_system_facts_it_read() {
         vec![SystemRead::Grant("ada".into())]
     );
 
-    // A sealed file's metadata and uploader are the app's blobs, as `blobs_info` is.
-    for read in [
-        (|h: &HostCore| drop(h.files_info("f"))) as fn(&HostCore),
-        |h: &HostCore| drop(h.files_uploader("f")),
-    ] {
-        let host = core_for(&state, &inv(InvocationKind::View)).with_read_set();
-        read(&host);
-        assert!(finish(host).reads_blobs());
-    }
+    // A sealed file's metadata is read from the app's files.
+    let host = core_for(&state, &inv(InvocationKind::View)).with_read_set();
+    drop(host.files_info("f"));
+    assert!(finish(host).reads_blobs());
 
     // Past the cap the set reads "anything in the system", not a cut-down list.
     let host = core_for(&state, &inv(InvocationKind::View)).with_read_set();

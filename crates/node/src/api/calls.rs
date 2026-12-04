@@ -286,7 +286,7 @@ async fn intents(
 
 /// The node's commands and the runtime's exports are not an app's methods
 /// (`node::reserved_method`): a client naming one would otherwise reach
-/// `__upgrade` or `__blob` past the API's authority checks.
+/// `__upgrade` past the API's authority checks.
 pub(super) fn not_reserved(method: &str) -> Result<(), ApiError> {
     if crate::node::reserved_method(method) {
         return Err(ApiError::bad_request(

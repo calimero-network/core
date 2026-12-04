@@ -87,58 +87,6 @@ public protocol APIProtocol: Sendable {
     /// - Remark: HTTP `GET /apps/{app}/attestation`.
     /// - Remark: Generated from `#/paths//apps/{app}/attestation/get(app_attestation)`.
     func appAttestation(_ input: Operations.AppAttestation.Input) async throws -> Operations.AppAttestation.Output
-    /// List an app's blobs
-    ///
-    /// Plain blobs only.
-    ///
-    /// **Who:** whoever the app's grants admit (`anyone`: any signed-in account).
-    ///
-    /// - Remark: HTTP `GET /apps/{app}/blobs`.
-    /// - Remark: Generated from `#/paths//apps/{app}/blobs/get(blob_list)`.
-    func blobList(_ input: Operations.BlobList.Input) async throws -> Operations.BlobList.Output
-    /// Upload a blob
-    ///
-    /// A plain blob, stored with the request's `Content-Type`, which a component app's download answers with: any media type (printable ASCII, 127 bytes at most; another is `400 BAD_REQUEST`), `application/octet-stream` when the request names none. Send the blob's own type, not `*/*`, which would be stored as its type. Any `sealed` parameter, `true` or `false`, is refused `400 USE_FILES_API`: files go through `/files`.
-    ///
-    /// **Who:** whoever the app's grants admit (`anyone`: any signed-in account).
-    ///
-    /// - Remark: HTTP `POST /apps/{app}/blobs`.
-    /// - Remark: Generated from `#/paths//apps/{app}/blobs/post(blob_upload)`.
-    func blobUpload(_ input: Operations.BlobUpload.Input) async throws -> Operations.BlobUpload.Output
-    /// Download a blob
-    ///
-    /// `{id}` is base58 or hex; `grant` is a link the app made (`BlobRef::grant`).
-    ///
-    /// **Who:** whoever the app's grants admit (`anyone`: any signed-in account).
-    ///
-    /// - Remark: HTTP `GET /apps/{app}/blobs/{id}`.
-    /// - Remark: Generated from `#/paths//apps/{app}/blobs/{id}/get(blob_download)`.
-    func blobDownload(_ input: Operations.BlobDownload.Input) async throws -> Operations.BlobDownload.Output
-    /// Forget a blob
-    ///
-    /// The owner or an organization admin.
-    ///
-    /// **Who:** whoever the app's grants admit (`anyone`: any signed-in account).
-    ///
-    /// - Remark: HTTP `DELETE /apps/{app}/blobs/{id}`.
-    /// - Remark: Generated from `#/paths//apps/{app}/blobs/{id}/delete(blob_delete)`.
-    func blobDelete(_ input: Operations.BlobDelete.Input) async throws -> Operations.BlobDelete.Output
-    /// A blob's size
-    ///
-    /// **Who:** whoever the app's grants admit (`anyone`: any signed-in account).
-    ///
-    /// - Remark: HTTP `GET /apps/{app}/blobs/{id}/info`.
-    /// - Remark: Generated from `#/paths//apps/{app}/blobs/{id}/info/get(blob_info)`.
-    func blobInfo(_ input: Operations.BlobInfo.Input) async throws -> Operations.BlobInfo.Output
-    /// Invalidate a blob's grants
-    ///
-    /// The grants made so far for a published blob; the owner or an organization admin.
-    ///
-    /// **Who:** whoever the app's grants admit (`anyone`: any signed-in account).
-    ///
-    /// - Remark: HTTP `POST /apps/{app}/blobs/{id}/revoke`.
-    /// - Remark: Generated from `#/paths//apps/{app}/blobs/{id}/revoke/post(blob_revoke)`.
-    func blobRevoke(_ input: Operations.BlobRevoke.Input) async throws -> Operations.BlobRevoke.Output
     /// What you let an app do as you
     ///
     /// The apps you let this app call as you, each with the methods (`SetDelegation`). A session bound to an app's frontend reads its own app's only.
@@ -220,90 +168,33 @@ public protocol APIProtocol: Sendable {
     /// - Remark: HTTP `GET /apps/{app}/events`.
     /// - Remark: Generated from `#/paths//apps/{app}/events/get(events)`.
     func events(_ input: Operations.Events.Input) async throws -> Operations.Events.Output
-    /// List an app's files
+    /// Export the whole app
+    ///
+    /// The app's owner or an admin of its organization, with a passkey over this export (`412` first; the retry's body adds `confirm`), and never an API key (`403`, whatever its scope). Anyone else is refused as `GET /apps/{app}/egress/bytes/log` refuses them. 30 a minute per account, one at a time per app (`503 BUSY`). No app code runs, and the egress switch does not apply. Answers `Content-Type: application/vnd.calimero.stream` as a streamed view does (its record, the bytes, the SHA-256 trailer), and the record also carries `manifest`: `{ app, index, atMs, state, refs, missing, complete }`, the log index the export is taken at, the app's state as a file of rows (`state`: id, size, SHA-256, segments), each file the app holds that may leave and whose segments could be had (`refs`: id, size, SHA-256, `contentType`, segments), the files whose segments could not be had (`missing`), and `complete`: `missing` is empty. The bytes are the state, then each ref in the manifest's order; a segment that cannot be had after the manifest was sent ends the body with an error, so a cut stream never looks whole. Never in the export: secrets, run scopes, run-scoped files, a run's logs and files a pipeline run holds. A node that does not host the app answers `503`; so does one that cannot show the caller still manages the app, and a stream already going stops when they no longer do.
+    ///
+    /// **Who:** an account holder (a passkey session not bound to an app's frontend). **Step-up:** answers `412 CONFIRM_REQUIRED` first; send the same request again with `confirm`, a passkey assertion over `details.challenge`.
+    ///
+    /// - Remark: HTTP `POST /apps/{app}/export`.
+    /// - Remark: Generated from `#/paths//apps/{app}/export/post(export_app)`.
+    func exportApp(_ input: Operations.ExportApp.Input) async throws -> Operations.ExportApp.Output
+    /// An app's export log
+    ///
+    /// Every export made through `POST /apps/{app}/export` and `POST /apps/{app}/export/{reference}` by the app's owner or an organization member, as core logged it before any byte left (the app cannot write or drop a row), the last 1,000, with `by` as `account:<id>`, `refs` the file's id or for a whole export the state's SHA-256 followed by the first files, and `bytes`; the egress log holds none of them. The app's owner or an admin of its organization.
+    ///
+    /// **Who:** an account holder (a passkey session not bound to an app's frontend).
+    ///
+    /// - Remark: HTTP `GET /apps/{app}/export/log`.
+    /// - Remark: Generated from `#/paths//apps/{app}/export/log/get(export_log)`.
+    func exportLog(_ input: Operations.ExportLog.Input) async throws -> Operations.ExportLog.Output
+    /// Export one file of the app
+    ///
+    /// The owner and the organization's members, 30 a minute per account (shared with the whole-app export), held to the files routes' reach rules: an API key made for pipelines reaches only the files of its pipelines (`404` for another), and a key scoped to methods without `__blob` is `403`. One file the app holds, as a streamed view sends it: no app code, no egress switch. A file the app does not hold, one held by another app, a run-scoped one and one that may not leave are `404`. The stream stops when the caller stops being a member.
     ///
     /// **Who:** signed in (a session or an API key).
     ///
-    /// - Remark: HTTP `GET /apps/{app}/files`.
-    /// - Remark: Generated from `#/paths//apps/{app}/files/get(files_list)`.
-    func filesList(_ input: Operations.FilesList.Input) async throws -> Operations.FilesList.Output
-    /// Upload a file
-    ///
-    /// Up to 16 MiB in one request; the owner and the organization's members. A `Content-Type` other than `application/octet-stream` (printable ASCII, at most 127 bytes, else `400 BAD_CONTENT_TYPE`) is the file's; bytes the app holds already keep theirs. A client names a file's type when it begins an upload session (`contentType`).
-    ///
-    /// **Who:** signed in (a session or an API key).
-    ///
-    /// - Remark: HTTP `POST /apps/{app}/files`.
-    /// - Remark: Generated from `#/paths//apps/{app}/files/post(files_upload)`.
-    func filesUpload(_ input: Operations.FilesUpload.Input) async throws -> Operations.FilesUpload.Output
-    /// Begin a file upload
-    ///
-    /// A session for a file of `size` bytes, sent in parts of `partBytes`; `contentType` (printable ASCII, at most 127 bytes) is the file's.
-    ///
-    /// **Who:** signed in (a session or an API key).
-    ///
-    /// - Remark: HTTP `POST /apps/{app}/files/uploads`.
-    /// - Remark: Generated from `#/paths//apps/{app}/files/uploads/post(upload_begin)`.
-    func uploadBegin(_ input: Operations.UploadBegin.Input) async throws -> Operations.UploadBegin.Output
-    /// Where an upload is
-    ///
-    /// **Who:** signed in (a session or an API key).
-    ///
-    /// - Remark: HTTP `GET /apps/{app}/files/uploads/{upload}`.
-    /// - Remark: Generated from `#/paths//apps/{app}/files/uploads/{upload}/get(upload_status)`.
-    func uploadStatus(_ input: Operations.UploadStatus.Input) async throws -> Operations.UploadStatus.Output
-    /// Abort an upload
-    ///
-    /// **Who:** signed in (a session or an API key).
-    ///
-    /// - Remark: HTTP `DELETE /apps/{app}/files/uploads/{upload}`.
-    /// - Remark: Generated from `#/paths//apps/{app}/files/uploads/{upload}/delete(upload_abort)`.
-    func uploadAbort(_ input: Operations.UploadAbort.Input) async throws -> Operations.UploadAbort.Output
-    /// Commit an upload
-    ///
-    /// Charges and commits the file; a retry answers the same file. `409 UPLOAD_INCOMPLETE` names the part still missing.
-    ///
-    /// **Who:** signed in (a session or an API key).
-    ///
-    /// - Remark: HTTP `POST /apps/{app}/files/uploads/{upload}/complete`.
-    /// - Remark: Generated from `#/paths//apps/{app}/files/uploads/{upload}/complete/post(upload_complete)`.
-    func uploadComplete(_ input: Operations.UploadComplete.Input) async throws -> Operations.UploadComplete.Output
-    /// Send one part
-    ///
-    /// Part `k` (from 0), raw bytes; a part out of order (`409 PART_OUT_OF_ORDER`), or one that differs from the part sent before as `k` (`409 PART_CONFLICT`), answers the next one expected in `details.next`.
-    ///
-    /// **Who:** signed in (a session or an API key).
-    ///
-    /// - Remark: HTTP `PUT /apps/{app}/files/uploads/{upload}/parts/{k}`.
-    /// - Remark: Generated from `#/paths//apps/{app}/files/uploads/{upload}/parts/{k}/put(upload_part)`.
-    func uploadPart(_ input: Operations.UploadPart.Input) async throws -> Operations.UploadPart.Output
-    /// One file
-    ///
-    /// Its plaintext size and SHA-256, never its key.
-    ///
-    /// **Who:** signed in (a session or an API key).
-    ///
-    /// - Remark: HTTP `GET /apps/{app}/files/{id}`.
-    /// - Remark: Generated from `#/paths//apps/{app}/files/{id}/get(file_info)`.
-    func fileInfo(_ input: Operations.FileInfo.Input) async throws -> Operations.FileInfo.Output
-    /// A file's record, to export it
-    ///
-    /// The owner and the organization's members, 30 a minute per account; or, with `grant`, an export grant one of the app's runs made (`runs.grant-export`, a release declaring `files.grants = export`) for the caller, a person or API key who reaches the app, until it expires (at most 10 minutes), 300 a minute per app; a grant that does not hold is `404`, and below cluster version 1.0.0-rc.41 `409 FEATURE_NOT_ACTIVE`. Answers the file's size, SHA-256 and `segments` (each one's hash, hex); the client then fetches each segment from `segments/{k}` and checks it against its hash, and the whole against the size and SHA-256. A file is not encrypted on its own: it moves only over the sealed channel.
-    ///
-    /// **Who:** signed in (a session or an API key).
-    ///
-    /// - Remark: HTTP `POST /apps/{app}/files/{id}/export`.
-    /// - Remark: Generated from `#/paths//apps/{app}/files/{id}/export/post(exports_export)`.
-    func exportsExport(_ input: Operations.ExportsExport.Input) async throws -> Operations.ExportsExport.Output
-    /// One segment of a file
-    ///
-    /// Segment `k` (from 0) of the file, raw; the owner and the organization's members, or the holder of an export `grant` for the file (as `export`).
-    ///
-    /// **Who:** signed in (a session or an API key).
-    ///
-    /// - Remark: HTTP `GET /apps/{app}/files/{id}/segments/{k}`.
-    /// - Remark: Generated from `#/paths//apps/{app}/files/{id}/segments/{k}/get(exports_segment)`.
-    func exportsSegment(_ input: Operations.ExportsSegment.Input) async throws -> Operations.ExportsSegment.Output
+    /// - Remark: HTTP `POST /apps/{app}/export/{reference}`.
+    /// - Remark: Generated from `#/paths//apps/{app}/export/{reference}/post(export_ref)`.
+    func exportRef(_ input: Operations.ExportRef.Input) async throws -> Operations.ExportRef.Output
     /// Call a method
     ///
     /// A logged call: the result, the events of the call the caller receives, and the answering node's receipt. A `confirm` method answers `412` first. An app error is `422 APP_ERROR` with `details { index, code, fields }`; a trap `422 TRAP`. `args`, `result` and each event's `data` are the app's own JSON, free-form here: the app's ABI (`GET /apps/{app}/abi`, or its OpenAPI document) types them. An `idempotencyKey` starting `node:apikey:` is the node's own (an API key's follow-ups): `400 RESERVED_IDEMPOTENCY_KEY`.
@@ -475,15 +366,6 @@ public protocol APIProtocol: Sendable {
     /// - Remark: HTTP `GET /apps/{app}/pipeline-runs/{run}/events`.
     /// - Remark: Generated from `#/paths//apps/{app}/pipeline-runs/{run}/events/get(pipeline_events_events)`.
     func pipelineEventsEvents(_ input: Operations.PipelineEventsEvents.Input) async throws -> Operations.PipelineEventsEvents.Output
-    /// Export a pipeline run's outputs
-    ///
-    /// The owner and the organization's members. For an ended run: the record of every file its steps made, cached ones included, as a file export answers it; the client fetches and checks each file's segments as for a file export. However many files, one export of the account's 30 a minute.
-    ///
-    /// **Who:** signed in (a session or an API key).
-    ///
-    /// - Remark: HTTP `POST /apps/{app}/pipeline-runs/{run}/export`.
-    /// - Remark: Generated from `#/paths//apps/{app}/pipeline-runs/{run}/export/post(exports_export_run)`.
-    func exportsExportRun(_ input: Operations.ExportsExportRun.Input) async throws -> Operations.ExportsExportRun.Output
     /// A pipeline run's receipt
     ///
     /// The owner and the organization's members. For an ended run: the receipt, the answering node and its signature over it, by the node's receipt key. `version=2` adds what each job's report signs to its proof (`job`) and each job node's attestation (`jobAttestations`); the default, `1`, leaves them out.
@@ -655,7 +537,7 @@ public protocol APIProtocol: Sendable {
     func appSecretClear(_ input: Operations.AppSecretClear.Input) async throws -> Operations.AppSecretClear.Output
     /// What an app stores
     ///
-    /// Keys, bytes and blobs held, and `lastWriteAt` (Unix seconds of its last committed write, `null` before one).
+    /// Keys, bytes and the bytes of files held, and `lastWriteAt` (Unix seconds of its last committed write, `null` before one).
     ///
     /// **Who:** whoever the app's grants admit (`anyone`: any signed-in account).
     ///
@@ -2011,112 +1893,6 @@ extension APIProtocol {
             headers: headers
         ))
     }
-    /// List an app's blobs
-    ///
-    /// Plain blobs only.
-    ///
-    /// **Who:** whoever the app's grants admit (`anyone`: any signed-in account).
-    ///
-    /// - Remark: HTTP `GET /apps/{app}/blobs`.
-    /// - Remark: Generated from `#/paths//apps/{app}/blobs/get(blob_list)`.
-    public func blobList(
-        path: Operations.BlobList.Input.Path,
-        headers: Operations.BlobList.Input.Headers = .init()
-    ) async throws -> Operations.BlobList.Output {
-        try await blobList(Operations.BlobList.Input(
-            path: path,
-            headers: headers
-        ))
-    }
-    /// Upload a blob
-    ///
-    /// A plain blob, stored with the request's `Content-Type`, which a component app's download answers with: any media type (printable ASCII, 127 bytes at most; another is `400 BAD_REQUEST`), `application/octet-stream` when the request names none. Send the blob's own type, not `*/*`, which would be stored as its type. Any `sealed` parameter, `true` or `false`, is refused `400 USE_FILES_API`: files go through `/files`.
-    ///
-    /// **Who:** whoever the app's grants admit (`anyone`: any signed-in account).
-    ///
-    /// - Remark: HTTP `POST /apps/{app}/blobs`.
-    /// - Remark: Generated from `#/paths//apps/{app}/blobs/post(blob_upload)`.
-    public func blobUpload(
-        path: Operations.BlobUpload.Input.Path,
-        query: Operations.BlobUpload.Input.Query = .init(),
-        headers: Operations.BlobUpload.Input.Headers = .init(),
-        body: Operations.BlobUpload.Input.Body
-    ) async throws -> Operations.BlobUpload.Output {
-        try await blobUpload(Operations.BlobUpload.Input(
-            path: path,
-            query: query,
-            headers: headers,
-            body: body
-        ))
-    }
-    /// Download a blob
-    ///
-    /// `{id}` is base58 or hex; `grant` is a link the app made (`BlobRef::grant`).
-    ///
-    /// **Who:** whoever the app's grants admit (`anyone`: any signed-in account).
-    ///
-    /// - Remark: HTTP `GET /apps/{app}/blobs/{id}`.
-    /// - Remark: Generated from `#/paths//apps/{app}/blobs/{id}/get(blob_download)`.
-    public func blobDownload(
-        path: Operations.BlobDownload.Input.Path,
-        query: Operations.BlobDownload.Input.Query = .init(),
-        headers: Operations.BlobDownload.Input.Headers = .init()
-    ) async throws -> Operations.BlobDownload.Output {
-        try await blobDownload(Operations.BlobDownload.Input(
-            path: path,
-            query: query,
-            headers: headers
-        ))
-    }
-    /// Forget a blob
-    ///
-    /// The owner or an organization admin.
-    ///
-    /// **Who:** whoever the app's grants admit (`anyone`: any signed-in account).
-    ///
-    /// - Remark: HTTP `DELETE /apps/{app}/blobs/{id}`.
-    /// - Remark: Generated from `#/paths//apps/{app}/blobs/{id}/delete(blob_delete)`.
-    public func blobDelete(
-        path: Operations.BlobDelete.Input.Path,
-        headers: Operations.BlobDelete.Input.Headers = .init()
-    ) async throws -> Operations.BlobDelete.Output {
-        try await blobDelete(Operations.BlobDelete.Input(
-            path: path,
-            headers: headers
-        ))
-    }
-    /// A blob's size
-    ///
-    /// **Who:** whoever the app's grants admit (`anyone`: any signed-in account).
-    ///
-    /// - Remark: HTTP `GET /apps/{app}/blobs/{id}/info`.
-    /// - Remark: Generated from `#/paths//apps/{app}/blobs/{id}/info/get(blob_info)`.
-    public func blobInfo(
-        path: Operations.BlobInfo.Input.Path,
-        headers: Operations.BlobInfo.Input.Headers = .init()
-    ) async throws -> Operations.BlobInfo.Output {
-        try await blobInfo(Operations.BlobInfo.Input(
-            path: path,
-            headers: headers
-        ))
-    }
-    /// Invalidate a blob's grants
-    ///
-    /// The grants made so far for a published blob; the owner or an organization admin.
-    ///
-    /// **Who:** whoever the app's grants admit (`anyone`: any signed-in account).
-    ///
-    /// - Remark: HTTP `POST /apps/{app}/blobs/{id}/revoke`.
-    /// - Remark: Generated from `#/paths//apps/{app}/blobs/{id}/revoke/post(blob_revoke)`.
-    public func blobRevoke(
-        path: Operations.BlobRevoke.Input.Path,
-        headers: Operations.BlobRevoke.Input.Headers = .init()
-    ) async throws -> Operations.BlobRevoke.Output {
-        try await blobRevoke(Operations.BlobRevoke.Input(
-            path: path,
-            headers: headers
-        ))
-    }
     /// What you let an app do as you
     ///
     /// The apps you let this app call as you, each with the methods (`SetDelegation`). A session bound to an app's frontend reads its own app's only.
@@ -2278,177 +2054,56 @@ extension APIProtocol {
             headers: headers
         ))
     }
-    /// List an app's files
+    /// Export the whole app
     ///
-    /// **Who:** signed in (a session or an API key).
+    /// The app's owner or an admin of its organization, with a passkey over this export (`412` first; the retry's body adds `confirm`), and never an API key (`403`, whatever its scope). Anyone else is refused as `GET /apps/{app}/egress/bytes/log` refuses them. 30 a minute per account, one at a time per app (`503 BUSY`). No app code runs, and the egress switch does not apply. Answers `Content-Type: application/vnd.calimero.stream` as a streamed view does (its record, the bytes, the SHA-256 trailer), and the record also carries `manifest`: `{ app, index, atMs, state, refs, missing, complete }`, the log index the export is taken at, the app's state as a file of rows (`state`: id, size, SHA-256, segments), each file the app holds that may leave and whose segments could be had (`refs`: id, size, SHA-256, `contentType`, segments), the files whose segments could not be had (`missing`), and `complete`: `missing` is empty. The bytes are the state, then each ref in the manifest's order; a segment that cannot be had after the manifest was sent ends the body with an error, so a cut stream never looks whole. Never in the export: secrets, run scopes, run-scoped files, a run's logs and files a pipeline run holds. A node that does not host the app answers `503`; so does one that cannot show the caller still manages the app, and a stream already going stops when they no longer do.
     ///
-    /// - Remark: HTTP `GET /apps/{app}/files`.
-    /// - Remark: Generated from `#/paths//apps/{app}/files/get(files_list)`.
-    public func filesList(
-        path: Operations.FilesList.Input.Path,
-        headers: Operations.FilesList.Input.Headers = .init()
-    ) async throws -> Operations.FilesList.Output {
-        try await filesList(Operations.FilesList.Input(
-            path: path,
-            headers: headers
-        ))
-    }
-    /// Upload a file
+    /// **Who:** an account holder (a passkey session not bound to an app's frontend). **Step-up:** answers `412 CONFIRM_REQUIRED` first; send the same request again with `confirm`, a passkey assertion over `details.challenge`.
     ///
-    /// Up to 16 MiB in one request; the owner and the organization's members. A `Content-Type` other than `application/octet-stream` (printable ASCII, at most 127 bytes, else `400 BAD_CONTENT_TYPE`) is the file's; bytes the app holds already keep theirs. A client names a file's type when it begins an upload session (`contentType`).
-    ///
-    /// **Who:** signed in (a session or an API key).
-    ///
-    /// - Remark: HTTP `POST /apps/{app}/files`.
-    /// - Remark: Generated from `#/paths//apps/{app}/files/post(files_upload)`.
-    public func filesUpload(
-        path: Operations.FilesUpload.Input.Path,
-        headers: Operations.FilesUpload.Input.Headers = .init(),
-        body: Operations.FilesUpload.Input.Body
-    ) async throws -> Operations.FilesUpload.Output {
-        try await filesUpload(Operations.FilesUpload.Input(
+    /// - Remark: HTTP `POST /apps/{app}/export`.
+    /// - Remark: Generated from `#/paths//apps/{app}/export/post(export_app)`.
+    public func exportApp(
+        path: Operations.ExportApp.Input.Path,
+        headers: Operations.ExportApp.Input.Headers = .init(),
+        body: Operations.ExportApp.Input.Body
+    ) async throws -> Operations.ExportApp.Output {
+        try await exportApp(Operations.ExportApp.Input(
             path: path,
             headers: headers,
             body: body
         ))
     }
-    /// Begin a file upload
+    /// An app's export log
     ///
-    /// A session for a file of `size` bytes, sent in parts of `partBytes`; `contentType` (printable ASCII, at most 127 bytes) is the file's.
+    /// Every export made through `POST /apps/{app}/export` and `POST /apps/{app}/export/{reference}` by the app's owner or an organization member, as core logged it before any byte left (the app cannot write or drop a row), the last 1,000, with `by` as `account:<id>`, `refs` the file's id or for a whole export the state's SHA-256 followed by the first files, and `bytes`; the egress log holds none of them. The app's owner or an admin of its organization.
     ///
-    /// **Who:** signed in (a session or an API key).
+    /// **Who:** an account holder (a passkey session not bound to an app's frontend).
     ///
-    /// - Remark: HTTP `POST /apps/{app}/files/uploads`.
-    /// - Remark: Generated from `#/paths//apps/{app}/files/uploads/post(upload_begin)`.
-    public func uploadBegin(
-        path: Operations.UploadBegin.Input.Path,
-        headers: Operations.UploadBegin.Input.Headers = .init(),
-        body: Operations.UploadBegin.Input.Body
-    ) async throws -> Operations.UploadBegin.Output {
-        try await uploadBegin(Operations.UploadBegin.Input(
-            path: path,
-            headers: headers,
-            body: body
-        ))
-    }
-    /// Where an upload is
-    ///
-    /// **Who:** signed in (a session or an API key).
-    ///
-    /// - Remark: HTTP `GET /apps/{app}/files/uploads/{upload}`.
-    /// - Remark: Generated from `#/paths//apps/{app}/files/uploads/{upload}/get(upload_status)`.
-    public func uploadStatus(
-        path: Operations.UploadStatus.Input.Path,
-        headers: Operations.UploadStatus.Input.Headers = .init()
-    ) async throws -> Operations.UploadStatus.Output {
-        try await uploadStatus(Operations.UploadStatus.Input(
+    /// - Remark: HTTP `GET /apps/{app}/export/log`.
+    /// - Remark: Generated from `#/paths//apps/{app}/export/log/get(export_log)`.
+    public func exportLog(
+        path: Operations.ExportLog.Input.Path,
+        headers: Operations.ExportLog.Input.Headers = .init()
+    ) async throws -> Operations.ExportLog.Output {
+        try await exportLog(Operations.ExportLog.Input(
             path: path,
             headers: headers
         ))
     }
-    /// Abort an upload
+    /// Export one file of the app
+    ///
+    /// The owner and the organization's members, 30 a minute per account (shared with the whole-app export), held to the files routes' reach rules: an API key made for pipelines reaches only the files of its pipelines (`404` for another), and a key scoped to methods without `__blob` is `403`. One file the app holds, as a streamed view sends it: no app code, no egress switch. A file the app does not hold, one held by another app, a run-scoped one and one that may not leave are `404`. The stream stops when the caller stops being a member.
     ///
     /// **Who:** signed in (a session or an API key).
     ///
-    /// - Remark: HTTP `DELETE /apps/{app}/files/uploads/{upload}`.
-    /// - Remark: Generated from `#/paths//apps/{app}/files/uploads/{upload}/delete(upload_abort)`.
-    public func uploadAbort(
-        path: Operations.UploadAbort.Input.Path,
-        headers: Operations.UploadAbort.Input.Headers = .init()
-    ) async throws -> Operations.UploadAbort.Output {
-        try await uploadAbort(Operations.UploadAbort.Input(
+    /// - Remark: HTTP `POST /apps/{app}/export/{reference}`.
+    /// - Remark: Generated from `#/paths//apps/{app}/export/{reference}/post(export_ref)`.
+    public func exportRef(
+        path: Operations.ExportRef.Input.Path,
+        headers: Operations.ExportRef.Input.Headers = .init()
+    ) async throws -> Operations.ExportRef.Output {
+        try await exportRef(Operations.ExportRef.Input(
             path: path,
-            headers: headers
-        ))
-    }
-    /// Commit an upload
-    ///
-    /// Charges and commits the file; a retry answers the same file. `409 UPLOAD_INCOMPLETE` names the part still missing.
-    ///
-    /// **Who:** signed in (a session or an API key).
-    ///
-    /// - Remark: HTTP `POST /apps/{app}/files/uploads/{upload}/complete`.
-    /// - Remark: Generated from `#/paths//apps/{app}/files/uploads/{upload}/complete/post(upload_complete)`.
-    public func uploadComplete(
-        path: Operations.UploadComplete.Input.Path,
-        headers: Operations.UploadComplete.Input.Headers = .init()
-    ) async throws -> Operations.UploadComplete.Output {
-        try await uploadComplete(Operations.UploadComplete.Input(
-            path: path,
-            headers: headers
-        ))
-    }
-    /// Send one part
-    ///
-    /// Part `k` (from 0), raw bytes; a part out of order (`409 PART_OUT_OF_ORDER`), or one that differs from the part sent before as `k` (`409 PART_CONFLICT`), answers the next one expected in `details.next`.
-    ///
-    /// **Who:** signed in (a session or an API key).
-    ///
-    /// - Remark: HTTP `PUT /apps/{app}/files/uploads/{upload}/parts/{k}`.
-    /// - Remark: Generated from `#/paths//apps/{app}/files/uploads/{upload}/parts/{k}/put(upload_part)`.
-    public func uploadPart(
-        path: Operations.UploadPart.Input.Path,
-        headers: Operations.UploadPart.Input.Headers = .init(),
-        body: Operations.UploadPart.Input.Body
-    ) async throws -> Operations.UploadPart.Output {
-        try await uploadPart(Operations.UploadPart.Input(
-            path: path,
-            headers: headers,
-            body: body
-        ))
-    }
-    /// One file
-    ///
-    /// Its plaintext size and SHA-256, never its key.
-    ///
-    /// **Who:** signed in (a session or an API key).
-    ///
-    /// - Remark: HTTP `GET /apps/{app}/files/{id}`.
-    /// - Remark: Generated from `#/paths//apps/{app}/files/{id}/get(file_info)`.
-    public func fileInfo(
-        path: Operations.FileInfo.Input.Path,
-        headers: Operations.FileInfo.Input.Headers = .init()
-    ) async throws -> Operations.FileInfo.Output {
-        try await fileInfo(Operations.FileInfo.Input(
-            path: path,
-            headers: headers
-        ))
-    }
-    /// A file's record, to export it
-    ///
-    /// The owner and the organization's members, 30 a minute per account; or, with `grant`, an export grant one of the app's runs made (`runs.grant-export`, a release declaring `files.grants = export`) for the caller, a person or API key who reaches the app, until it expires (at most 10 minutes), 300 a minute per app; a grant that does not hold is `404`, and below cluster version 1.0.0-rc.41 `409 FEATURE_NOT_ACTIVE`. Answers the file's size, SHA-256 and `segments` (each one's hash, hex); the client then fetches each segment from `segments/{k}` and checks it against its hash, and the whole against the size and SHA-256. A file is not encrypted on its own: it moves only over the sealed channel.
-    ///
-    /// **Who:** signed in (a session or an API key).
-    ///
-    /// - Remark: HTTP `POST /apps/{app}/files/{id}/export`.
-    /// - Remark: Generated from `#/paths//apps/{app}/files/{id}/export/post(exports_export)`.
-    public func exportsExport(
-        path: Operations.ExportsExport.Input.Path,
-        query: Operations.ExportsExport.Input.Query = .init(),
-        headers: Operations.ExportsExport.Input.Headers = .init()
-    ) async throws -> Operations.ExportsExport.Output {
-        try await exportsExport(Operations.ExportsExport.Input(
-            path: path,
-            query: query,
-            headers: headers
-        ))
-    }
-    /// One segment of a file
-    ///
-    /// Segment `k` (from 0) of the file, raw; the owner and the organization's members, or the holder of an export `grant` for the file (as `export`).
-    ///
-    /// **Who:** signed in (a session or an API key).
-    ///
-    /// - Remark: HTTP `GET /apps/{app}/files/{id}/segments/{k}`.
-    /// - Remark: Generated from `#/paths//apps/{app}/files/{id}/segments/{k}/get(exports_segment)`.
-    public func exportsSegment(
-        path: Operations.ExportsSegment.Input.Path,
-        query: Operations.ExportsSegment.Input.Query = .init(),
-        headers: Operations.ExportsSegment.Input.Headers = .init()
-    ) async throws -> Operations.ExportsSegment.Output {
-        try await exportsSegment(Operations.ExportsSegment.Input(
-            path: path,
-            query: query,
             headers: headers
         ))
     }
@@ -2793,23 +2448,6 @@ extension APIProtocol {
         headers: Operations.PipelineEventsEvents.Input.Headers = .init()
     ) async throws -> Operations.PipelineEventsEvents.Output {
         try await pipelineEventsEvents(Operations.PipelineEventsEvents.Input(
-            path: path,
-            headers: headers
-        ))
-    }
-    /// Export a pipeline run's outputs
-    ///
-    /// The owner and the organization's members. For an ended run: the record of every file its steps made, cached ones included, as a file export answers it; the client fetches and checks each file's segments as for a file export. However many files, one export of the account's 30 a minute.
-    ///
-    /// **Who:** signed in (a session or an API key).
-    ///
-    /// - Remark: HTTP `POST /apps/{app}/pipeline-runs/{run}/export`.
-    /// - Remark: Generated from `#/paths//apps/{app}/pipeline-runs/{run}/export/post(exports_export_run)`.
-    public func exportsExportRun(
-        path: Operations.ExportsExportRun.Input.Path,
-        headers: Operations.ExportsExportRun.Input.Headers = .init()
-    ) async throws -> Operations.ExportsExportRun.Output {
-        try await exportsExportRun(Operations.ExportsExportRun.Input(
             path: path,
             headers: headers
         ))
@@ -3161,7 +2799,7 @@ extension APIProtocol {
     }
     /// What an app stores
     ///
-    /// Keys, bytes and blobs held, and `lastWriteAt` (Unix seconds of its last committed write, `null` before one).
+    /// Keys, bytes and the bytes of files held, and `lastWriteAt` (Unix seconds of its last committed write, `null` before one).
     ///
     /// **Who:** whoever the app's grants admit (`anyone`: any signed-in account).
     ///
@@ -7513,7 +7151,7 @@ public enum Components {
                 case secrets
             }
         }
-        /// `GET /apps/{app}/storage`: keys, bytes, blobs, and when it last committed a write (Unix seconds; `null` before its first).
+        /// `GET /apps/{app}/storage`: keys, bytes, the bytes of its files (`blobBytes`), and when it last committed a write (Unix seconds; `null` before its first).
         ///
         /// - Remark: Generated from `#/components/schemas/AppStorage`.
         public struct AppStorage: Codable, Hashable, Sendable {
@@ -7521,8 +7159,6 @@ public enum Components {
             public var keys: Swift.Int64
             /// - Remark: Generated from `#/components/schemas/AppStorage/bytes`.
             public var bytes: Swift.Int64
-            /// - Remark: Generated from `#/components/schemas/AppStorage/blobs`.
-            public var blobs: Swift.Int64
             /// - Remark: Generated from `#/components/schemas/AppStorage/blobBytes`.
             public var blobBytes: Swift.Int64
             /// - Remark: Generated from `#/components/schemas/AppStorage/lastWriteAt`.
@@ -7532,26 +7168,22 @@ public enum Components {
             /// - Parameters:
             ///   - keys:
             ///   - bytes:
-            ///   - blobs:
             ///   - blobBytes:
             ///   - lastWriteAt:
             public init(
                 keys: Swift.Int64,
                 bytes: Swift.Int64,
-                blobs: Swift.Int64,
                 blobBytes: Swift.Int64,
                 lastWriteAt: Swift.Int64? = nil
             ) {
                 self.keys = keys
                 self.bytes = bytes
-                self.blobs = blobs
                 self.blobBytes = blobBytes
                 self.lastWriteAt = lastWriteAt
             }
             public enum CodingKeys: String, CodingKey {
                 case keys
                 case bytes
-                case blobs
                 case blobBytes
                 case lastWriteAt
             }
@@ -7655,7 +7287,7 @@ public enum Components {
                 case next
             }
         }
-        /// `GET /packages/{package}/{version}/capabilities`: a release's capability card (the release, its signer, outbound prefixes, the origins its page may connect to (`connect`), secrets, `uses`, `fileGrants` (`export` when its runs may grant a caller the export of a file), `publicViews` (the views it serves to anyone) and ABI, as the consent page shows each side of an upgrade), and where an instance of it could send data (`null`: a member release is not installed here).
+        /// `GET /packages/{package}/{version}/capabilities`: a release's capability card (the release, its signer, outbound prefixes, the origins its page may connect to (`connect`), secrets, `uses`, `publicViews` (the views it serves to anyone) and ABI, as the consent page shows each side of an upgrade), and where an instance of it could send data (`null`: a member release is not installed here).
         ///
         /// - Remark: Generated from `#/components/schemas/CapabilityCard`.
         public struct CapabilityCard: Codable, Hashable, Sendable {
@@ -7695,14 +7327,6 @@ public enum Components {
             ///
             /// - Remark: Generated from `#/components/schemas/CapabilityCard/abi`.
             public var abi: OpenAPIRuntime.OpenAPIValueContainer
-            /// - Remark: Generated from `#/components/schemas/CapabilityCard/FileGrantsPayload`.
-            @frozen public enum FileGrantsPayloadPayload: String, Codable, Hashable, Sendable, CaseIterable {
-                case export = "export"
-            }
-            /// - Remark: Generated from `#/components/schemas/CapabilityCard/fileGrants`.
-            public typealias FileGrantsPayload = [Components.Schemas.CapabilityCard.FileGrantsPayloadPayload]
-            /// - Remark: Generated from `#/components/schemas/CapabilityCard/fileGrants`.
-            public var fileGrants: Components.Schemas.CapabilityCard.FileGrantsPayload?
             /// - Remark: Generated from `#/components/schemas/CapabilityCard/bytesEgress`.
             public var bytesEgress: Swift.Bool?
             /// - Remark: Generated from `#/components/schemas/CapabilityCard/publicViews`.
@@ -7747,7 +7371,6 @@ public enum Components {
             ///   - secretBindings:
             ///   - uses: Free-form JSON: its shape is not this API's (see the description around it for whose it is).
             ///   - abi: Free-form JSON: its shape is not this API's (see the description around it for whose it is).
-            ///   - fileGrants:
             ///   - bytesEgress:
             ///   - publicViews:
             ///   - destinations:
@@ -7768,7 +7391,6 @@ public enum Components {
                 secretBindings: [Swift.String],
                 uses: OpenAPIRuntime.OpenAPIValueContainer,
                 abi: OpenAPIRuntime.OpenAPIValueContainer,
-                fileGrants: Components.Schemas.CapabilityCard.FileGrantsPayload? = nil,
                 bytesEgress: Swift.Bool? = nil,
                 publicViews: [Swift.String]? = nil,
                 destinations: [Swift.String]? = nil,
@@ -7789,7 +7411,6 @@ public enum Components {
                 self.secretBindings = secretBindings
                 self.uses = uses
                 self.abi = abi
-                self.fileGrants = fileGrants
                 self.bytesEgress = bytesEgress
                 self.publicViews = publicViews
                 self.destinations = destinations
@@ -7811,7 +7432,6 @@ public enum Components {
                 case secretBindings
                 case uses
                 case abi
-                case fileGrants
                 case bytesEgress
                 case publicViews
                 case destinations
@@ -7967,49 +7587,6 @@ public enum Components {
                 case egress
                 case offBy
                 case summary
-            }
-        }
-        /// What `POST /apps/{app}/files/{id}/export` answers: the file's size, SHA-256 and the hash of each of its segments (hex), in order, which the client checks each segment against.
-        ///
-        /// - Remark: Generated from `#/components/schemas/FileExport`.
-        public struct FileExport: Codable, Hashable, Sendable {
-            /// - Remark: Generated from `#/components/schemas/FileExport/app`.
-            public var app: Swift.String
-            /// - Remark: Generated from `#/components/schemas/FileExport/id`.
-            public var id: Swift.String
-            /// - Remark: Generated from `#/components/schemas/FileExport/size`.
-            public var size: Swift.Int64
-            /// - Remark: Generated from `#/components/schemas/FileExport/sha256`.
-            public var sha256: Swift.String
-            /// - Remark: Generated from `#/components/schemas/FileExport/segments`.
-            public var segments: [Swift.String]
-            /// Creates a new `FileExport`.
-            ///
-            /// - Parameters:
-            ///   - app:
-            ///   - id:
-            ///   - size:
-            ///   - sha256:
-            ///   - segments:
-            public init(
-                app: Swift.String,
-                id: Swift.String,
-                size: Swift.Int64,
-                sha256: Swift.String,
-                segments: [Swift.String]
-            ) {
-                self.app = app
-                self.id = id
-                self.size = size
-                self.sha256 = sha256
-                self.segments = segments
-            }
-            public enum CodingKeys: String, CodingKey {
-                case app
-                case id
-                case size
-                case sha256
-                case segments
             }
         }
         /// What `POST /recover/holder` answers: each app restored from the holder's files.
@@ -8331,31 +7908,6 @@ public enum Components {
             }
             public enum CodingKeys: String, CodingKey {
                 case run
-            }
-        }
-        /// What `POST /apps/{app}/pipeline-runs/{run}/export` answers: the files of the run's final steps, each as a file export answers it, and the ids of those the app no longer holds (`missing`).
-        ///
-        /// - Remark: Generated from `#/components/schemas/PipelineRunExport`.
-        public struct PipelineRunExport: Codable, Hashable, Sendable {
-            /// - Remark: Generated from `#/components/schemas/PipelineRunExport/files`.
-            public var files: [Components.Schemas.FileExport]
-            /// - Remark: Generated from `#/components/schemas/PipelineRunExport/missing`.
-            public var missing: [Swift.String]?
-            /// Creates a new `PipelineRunExport`.
-            ///
-            /// - Parameters:
-            ///   - files:
-            ///   - missing:
-            public init(
-                files: [Components.Schemas.FileExport],
-                missing: [Swift.String]? = nil
-            ) {
-                self.files = files
-                self.missing = missing
-            }
-            public enum CodingKeys: String, CodingKey {
-                case files
-                case missing
             }
         }
         /// `GET /apps/{app}/pipeline-runs`: the app's recent pipeline runs, newest first.
@@ -10212,194 +9764,6 @@ public enum Components {
                 case deadLetters
             }
         }
-        /// `GET /apps/{app}/blobs`.
-        ///
-        /// - Remark: Generated from `#/components/schemas/BlobList`.
-        public struct BlobList: Codable, Hashable, Sendable {
-            /// - Remark: Generated from `#/components/schemas/BlobList/blobs`.
-            public var blobs: [Components.Schemas.BlobView]
-            /// Creates a new `BlobList`.
-            ///
-            /// - Parameters:
-            ///   - blobs:
-            public init(blobs: [Components.Schemas.BlobView]) {
-                self.blobs = blobs
-            }
-            public enum CodingKeys: String, CodingKey {
-                case blobs
-            }
-        }
-        /// A blob stored, and the index of the app's log entry that holds it.
-        ///
-        /// - Remark: Generated from `#/components/schemas/BlobStored`.
-        public struct BlobStored: Codable, Hashable, Sendable {
-            /// - Remark: Generated from `#/components/schemas/BlobStored/blobId`.
-            public var blobId: Swift.String
-            /// - Remark: Generated from `#/components/schemas/BlobStored/id`.
-            public var id: Swift.String
-            /// - Remark: Generated from `#/components/schemas/BlobStored/size`.
-            public var size: Swift.Int64
-            /// - Remark: Generated from `#/components/schemas/BlobStored/index`.
-            public var index: Swift.Int64
-            /// Creates a new `BlobStored`.
-            ///
-            /// - Parameters:
-            ///   - blobId:
-            ///   - id:
-            ///   - size:
-            ///   - index:
-            public init(
-                blobId: Swift.String,
-                id: Swift.String,
-                size: Swift.Int64,
-                index: Swift.Int64
-            ) {
-                self.blobId = blobId
-                self.id = id
-                self.size = size
-                self.index = index
-            }
-            public enum CodingKeys: String, CodingKey {
-                case blobId
-                case id
-                case size
-                case index
-            }
-        }
-        /// A blob of an app: its id (base58 `blobId` and hex `id`) and size.
-        ///
-        /// - Remark: Generated from `#/components/schemas/BlobView`.
-        public struct BlobView: Codable, Hashable, Sendable {
-            /// - Remark: Generated from `#/components/schemas/BlobView/blobId`.
-            public var blobId: Swift.String
-            /// - Remark: Generated from `#/components/schemas/BlobView/id`.
-            public var id: Swift.String
-            /// - Remark: Generated from `#/components/schemas/BlobView/size`.
-            public var size: Swift.Int64
-            /// Creates a new `BlobView`.
-            ///
-            /// - Parameters:
-            ///   - blobId:
-            ///   - id:
-            ///   - size:
-            public init(
-                blobId: Swift.String,
-                id: Swift.String,
-                size: Swift.Int64
-            ) {
-                self.blobId = blobId
-                self.id = id
-                self.size = size
-            }
-            public enum CodingKeys: String, CodingKey {
-                case blobId
-                case id
-                case size
-            }
-        }
-        /// `GET /apps/{app}/files`.
-        ///
-        /// - Remark: Generated from `#/components/schemas/FileList`.
-        public struct FileList: Codable, Hashable, Sendable {
-            /// - Remark: Generated from `#/components/schemas/FileList/files`.
-            public var files: [Components.Schemas.FileView]
-            /// Creates a new `FileList`.
-            ///
-            /// - Parameters:
-            ///   - files:
-            public init(files: [Components.Schemas.FileView]) {
-                self.files = files
-            }
-            public enum CodingKeys: String, CodingKey {
-                case files
-            }
-        }
-        /// A file stored, and the index of the app's log entry that holds it.
-        ///
-        /// - Remark: Generated from `#/components/schemas/FileStored`.
-        public struct FileStored: Codable, Hashable, Sendable {
-            /// - Remark: Generated from `#/components/schemas/FileStored/blobId`.
-            public var blobId: Swift.String
-            /// - Remark: Generated from `#/components/schemas/FileStored/id`.
-            public var id: Swift.String
-            /// - Remark: Generated from `#/components/schemas/FileStored/size`.
-            public var size: Swift.Int64
-            /// - Remark: Generated from `#/components/schemas/FileStored/sha256`.
-            public var sha256: Swift.String
-            /// - Remark: Generated from `#/components/schemas/FileStored/index`.
-            public var index: Swift.Int64
-            /// Creates a new `FileStored`.
-            ///
-            /// - Parameters:
-            ///   - blobId:
-            ///   - id:
-            ///   - size:
-            ///   - sha256:
-            ///   - index:
-            public init(
-                blobId: Swift.String,
-                id: Swift.String,
-                size: Swift.Int64,
-                sha256: Swift.String,
-                index: Swift.Int64
-            ) {
-                self.blobId = blobId
-                self.id = id
-                self.size = size
-                self.sha256 = sha256
-                self.index = index
-            }
-            public enum CodingKeys: String, CodingKey {
-                case blobId
-                case id
-                case size
-                case sha256
-                case index
-            }
-        }
-        /// A file of an app: its ids, size, SHA-256 (hex) and content type (absent for none).
-        ///
-        /// - Remark: Generated from `#/components/schemas/FileView`.
-        public struct FileView: Codable, Hashable, Sendable {
-            /// - Remark: Generated from `#/components/schemas/FileView/blobId`.
-            public var blobId: Swift.String
-            /// - Remark: Generated from `#/components/schemas/FileView/id`.
-            public var id: Swift.String
-            /// - Remark: Generated from `#/components/schemas/FileView/size`.
-            public var size: Swift.Int64
-            /// - Remark: Generated from `#/components/schemas/FileView/sha256`.
-            public var sha256: Swift.String
-            /// - Remark: Generated from `#/components/schemas/FileView/contentType`.
-            public var contentType: Swift.String?
-            /// Creates a new `FileView`.
-            ///
-            /// - Parameters:
-            ///   - blobId:
-            ///   - id:
-            ///   - size:
-            ///   - sha256:
-            ///   - contentType:
-            public init(
-                blobId: Swift.String,
-                id: Swift.String,
-                size: Swift.Int64,
-                sha256: Swift.String,
-                contentType: Swift.String? = nil
-            ) {
-                self.blobId = blobId
-                self.id = id
-                self.size = size
-                self.sha256 = sha256
-                self.contentType = contentType
-            }
-            public enum CodingKeys: String, CodingKey {
-                case blobId
-                case id
-                case size
-                case sha256
-                case contentType
-            }
-        }
         /// `GET /apps/{app}/egress/bytes`: whether the app's release declares `bytes.egress`, and the owner's switch as last set (absent while it never was: off).
         ///
         /// - Remark: Generated from `#/components/schemas/BytesEgress`.
@@ -10460,7 +9824,7 @@ public enum Components {
                 case _switch = "switch"
             }
         }
-        /// `GET /apps/{app}/egress/bytes/log`: the last 1,000 rows of streams to callers outside the owner and the organization's members, oldest first: `refs` (the first 16 distinct files, hex), `refCount`, `by` (`account:<id>`, `key:<id>`, `visitor:<key>` or `public`), `bytes`, `atMs` and `count` (the identical streams of that caller within a minute of the first that the row folds, `bytes` their sum); `totals` count every stream ever logged, which the trimming of `rows` does not lower.
+        /// `GET /apps/{app}/egress/bytes/log`: the last 1,000 rows of streams to callers outside the owner and the organization's members, oldest first (`GET /apps/{app}/export/log` answers the same shape for the exports of the owner and members, each row one export): `refs` (the first 16 distinct files, hex), `refCount`, `by` (`account:<id>`, `key:<id>`, `visitor:<key>` or `public`), `bytes`, `atMs` and `count` (the identical streams of that caller within a minute of the first that the row folds, `bytes` their sum); `totals` count every stream ever logged, which the trimming of `rows` does not lower.
         ///
         /// - Remark: Generated from `#/components/schemas/BytesEgressLog`.
         public struct BytesEgressLog: Codable, Hashable, Sendable {
@@ -10578,109 +9942,6 @@ public enum Components {
             }
             public enum CodingKeys: String, CodingKey {
                 case index
-            }
-        }
-        /// A part taken: the part the session expects next.
-        ///
-        /// - Remark: Generated from `#/components/schemas/PartTaken`.
-        public struct PartTaken: Codable, Hashable, Sendable {
-            /// - Remark: Generated from `#/components/schemas/PartTaken/next`.
-            public var next: Swift.Int64
-            /// Creates a new `PartTaken`.
-            ///
-            /// - Parameters:
-            ///   - next:
-            public init(next: Swift.Int64) {
-                self.next = next
-            }
-            public enum CodingKeys: String, CodingKey {
-                case next
-            }
-        }
-        /// An upload session's status: the file's size and the part it expects next.
-        ///
-        /// - Remark: Generated from `#/components/schemas/UploadStatus`.
-        public struct UploadStatus: Codable, Hashable, Sendable {
-            /// - Remark: Generated from `#/components/schemas/UploadStatus/uploadId`.
-            public var uploadId: Swift.String
-            /// - Remark: Generated from `#/components/schemas/UploadStatus/partBytes`.
-            public var partBytes: Swift.Int64
-            /// - Remark: Generated from `#/components/schemas/UploadStatus/parts`.
-            public var parts: Swift.Int64
-            /// - Remark: Generated from `#/components/schemas/UploadStatus/expiresAt`.
-            public var expiresAt: Swift.Int64
-            /// - Remark: Generated from `#/components/schemas/UploadStatus/size`.
-            public var size: Swift.Int64
-            /// - Remark: Generated from `#/components/schemas/UploadStatus/next`.
-            public var next: Swift.Int64
-            /// Creates a new `UploadStatus`.
-            ///
-            /// - Parameters:
-            ///   - uploadId:
-            ///   - partBytes:
-            ///   - parts:
-            ///   - expiresAt:
-            ///   - size:
-            ///   - next:
-            public init(
-                uploadId: Swift.String,
-                partBytes: Swift.Int64,
-                parts: Swift.Int64,
-                expiresAt: Swift.Int64,
-                size: Swift.Int64,
-                next: Swift.Int64
-            ) {
-                self.uploadId = uploadId
-                self.partBytes = partBytes
-                self.parts = parts
-                self.expiresAt = expiresAt
-                self.size = size
-                self.next = next
-            }
-            public enum CodingKeys: String, CodingKey {
-                case uploadId
-                case partBytes
-                case parts
-                case expiresAt
-                case size
-                case next
-            }
-        }
-        /// An upload session: its id, the size of each part (the last may be shorter), how many parts and when it lapses unless a part arrives (Unix seconds).
-        ///
-        /// - Remark: Generated from `#/components/schemas/UploadView`.
-        public struct UploadView: Codable, Hashable, Sendable {
-            /// - Remark: Generated from `#/components/schemas/UploadView/uploadId`.
-            public var uploadId: Swift.String
-            /// - Remark: Generated from `#/components/schemas/UploadView/partBytes`.
-            public var partBytes: Swift.Int64
-            /// - Remark: Generated from `#/components/schemas/UploadView/parts`.
-            public var parts: Swift.Int64
-            /// - Remark: Generated from `#/components/schemas/UploadView/expiresAt`.
-            public var expiresAt: Swift.Int64
-            /// Creates a new `UploadView`.
-            ///
-            /// - Parameters:
-            ///   - uploadId:
-            ///   - partBytes:
-            ///   - parts:
-            ///   - expiresAt:
-            public init(
-                uploadId: Swift.String,
-                partBytes: Swift.Int64,
-                parts: Swift.Int64,
-                expiresAt: Swift.Int64
-            ) {
-                self.uploadId = uploadId
-                self.partBytes = partBytes
-                self.parts = parts
-                self.expiresAt = expiresAt
-            }
-            public enum CodingKeys: String, CodingKey {
-                case uploadId
-                case partBytes
-                case parts
-                case expiresAt
             }
         }
         /// A mero-tee release's end-of-new-work deadline: `after` RFC 3339, `afterSecs` Unix seconds.
@@ -15057,7 +14318,7 @@ public enum Components {
                 case destinations
             }
         }
-        /// Why an update is red (`calimero_bundle::update::Reason`): `member` names a member by its path, `null` for the instance itself. `secretBindingChanged`: the release declares secret `name` it did not (`before` null) or binds it elsewhere (another host or place, or a path its earlier binding did not cover; fewer paths is not a change), each binding in one line. `unclassified`: the release a part runs or moves to (`package`, `version`) is no longer installed, so the update could not be classified and is taken as red. `pinsLineage`: the part, not pinned yet, moves into a release of `package` declaring `lineage: pinned`, so from then on it moves only to that package's newer releases by the same publisher. `grantsFileExports`: the part moves into a release of `package` declaring `files.grants = export` from one that does not, so its runs may let someone other than the owner and the organization's members export one of its files. `bytesEgress`: the part moves into a release of `package` declaring `bytes.egress` from one that does not, so its views may stream bytes to callers outside the organization once the owner turns that on.
+        /// Why an update is red (`calimero_bundle::update::Reason`): `member` names a member by its path, `null` for the instance itself. `secretBindingChanged`: the release declares secret `name` it did not (`before` null) or binds it elsewhere (another host or place, or a path its earlier binding did not cover; fewer paths is not a change), each binding in one line. `unclassified`: the release a part runs or moves to (`package`, `version`) is no longer installed, so the update could not be classified and is taken as red. `pinsLineage`: the part, not pinned yet, moves into a release of `package` declaring `lineage: pinned`, so from then on it moves only to that package's newer releases by the same publisher. `bytesEgress`: the part moves into a release of `package` declaring `bytes.egress` from one that does not, so its views may stream bytes to callers outside the organization once the owner turns that on.
         ///
         /// - Remark: Generated from `#/components/schemas/UpdateReason`.
         @frozen public enum UpdateReason: Codable, Hashable, Sendable {
@@ -23211,867 +22472,6 @@ public enum Operations {
             }
         }
     }
-    /// List an app's blobs
-    ///
-    /// Plain blobs only.
-    ///
-    /// **Who:** whoever the app's grants admit (`anyone`: any signed-in account).
-    ///
-    /// - Remark: HTTP `GET /apps/{app}/blobs`.
-    /// - Remark: Generated from `#/paths//apps/{app}/blobs/get(blob_list)`.
-    public enum BlobList {
-        public static let id: Swift.String = "blob_list"
-        public struct Input: Sendable, Hashable {
-            /// - Remark: Generated from `#/paths/apps/{app}/blobs/GET/path`.
-            public struct Path: Sendable, Hashable {
-                /// - Remark: Generated from `#/paths/apps/{app}/blobs/GET/path/app`.
-                public var app: Swift.String
-                /// Creates a new `Path`.
-                ///
-                /// - Parameters:
-                ///   - app:
-                public init(app: Swift.String) {
-                    self.app = app
-                }
-            }
-            public var path: Operations.BlobList.Input.Path
-            /// - Remark: Generated from `#/paths/apps/{app}/blobs/GET/header`.
-            public struct Headers: Sendable, Hashable {
-                public var accept: [OpenAPIRuntime.AcceptHeaderContentType<Operations.BlobList.AcceptableContentType>]
-                /// Creates a new `Headers`.
-                ///
-                /// - Parameters:
-                ///   - accept:
-                public init(accept: [OpenAPIRuntime.AcceptHeaderContentType<Operations.BlobList.AcceptableContentType>] = .defaultValues()) {
-                    self.accept = accept
-                }
-            }
-            public var headers: Operations.BlobList.Input.Headers
-            /// Creates a new `Input`.
-            ///
-            /// - Parameters:
-            ///   - path:
-            ///   - headers:
-            public init(
-                path: Operations.BlobList.Input.Path,
-                headers: Operations.BlobList.Input.Headers = .init()
-            ) {
-                self.path = path
-                self.headers = headers
-            }
-        }
-        @frozen public enum Output: Sendable, Hashable {
-            public struct Ok: Sendable, Hashable {
-                /// - Remark: Generated from `#/paths/apps/{app}/blobs/GET/responses/200/content`.
-                @frozen public enum Body: Sendable, Hashable {
-                    /// - Remark: Generated from `#/paths/apps/{app}/blobs/GET/responses/200/content/application\/json`.
-                    case json(Components.Schemas.BlobList)
-                    /// The associated value of the enum case if `self` is `.json`.
-                    ///
-                    /// - Throws: An error if `self` is not `.json`.
-                    /// - SeeAlso: `.json`.
-                    public var json: Components.Schemas.BlobList {
-                        get throws {
-                            switch self {
-                            case let .json(body):
-                                return body
-                            }
-                        }
-                    }
-                }
-                /// Received HTTP response body
-                public var body: Operations.BlobList.Output.Ok.Body
-                /// Creates a new `Ok`.
-                ///
-                /// - Parameters:
-                ///   - body: Received HTTP response body
-                public init(body: Operations.BlobList.Output.Ok.Body) {
-                    self.body = body
-                }
-            }
-            /// OK
-            ///
-            /// - Remark: Generated from `#/paths//apps/{app}/blobs/get(blob_list)/responses/200`.
-            ///
-            /// HTTP response code: `200 ok`.
-            case ok(Operations.BlobList.Output.Ok)
-            /// The associated value of the enum case if `self` is `.ok`.
-            ///
-            /// - Throws: An error if `self` is not `.ok`.
-            /// - SeeAlso: `.ok`.
-            public var ok: Operations.BlobList.Output.Ok {
-                get throws {
-                    switch self {
-                    case let .ok(response):
-                        return response
-                    default:
-                        try throwUnexpectedResponseStatus(
-                            expectedStatus: "ok",
-                            response: self
-                        )
-                    }
-                }
-            }
-            /// Undocumented response.
-            ///
-            /// A response with a code that is not documented in the OpenAPI document.
-            case undocumented(statusCode: Swift.Int, OpenAPIRuntime.UndocumentedPayload)
-        }
-        @frozen public enum AcceptableContentType: AcceptableProtocol {
-            case json
-            case other(Swift.String)
-            public init?(rawValue: Swift.String) {
-                switch rawValue.lowercased() {
-                case "application/json":
-                    self = .json
-                default:
-                    self = .other(rawValue)
-                }
-            }
-            public var rawValue: Swift.String {
-                switch self {
-                case let .other(string):
-                    return string
-                case .json:
-                    return "application/json"
-                }
-            }
-            public static var allCases: [Self] {
-                [
-                    .json
-                ]
-            }
-        }
-    }
-    /// Upload a blob
-    ///
-    /// A plain blob, stored with the request's `Content-Type`, which a component app's download answers with: any media type (printable ASCII, 127 bytes at most; another is `400 BAD_REQUEST`), `application/octet-stream` when the request names none. Send the blob's own type, not `*/*`, which would be stored as its type. Any `sealed` parameter, `true` or `false`, is refused `400 USE_FILES_API`: files go through `/files`.
-    ///
-    /// **Who:** whoever the app's grants admit (`anyone`: any signed-in account).
-    ///
-    /// - Remark: HTTP `POST /apps/{app}/blobs`.
-    /// - Remark: Generated from `#/paths//apps/{app}/blobs/post(blob_upload)`.
-    public enum BlobUpload {
-        public static let id: Swift.String = "blob_upload"
-        public struct Input: Sendable, Hashable {
-            /// - Remark: Generated from `#/paths/apps/{app}/blobs/POST/path`.
-            public struct Path: Sendable, Hashable {
-                /// - Remark: Generated from `#/paths/apps/{app}/blobs/POST/path/app`.
-                public var app: Swift.String
-                /// Creates a new `Path`.
-                ///
-                /// - Parameters:
-                ///   - app:
-                public init(app: Swift.String) {
-                    self.app = app
-                }
-            }
-            public var path: Operations.BlobUpload.Input.Path
-            /// - Remark: Generated from `#/paths/apps/{app}/blobs/POST/query`.
-            public struct Query: Sendable, Hashable {
-                /// - Remark: Generated from `#/paths/apps/{app}/blobs/POST/query/sealed`.
-                public var sealed: Swift.Bool?
-                /// Creates a new `Query`.
-                ///
-                /// - Parameters:
-                ///   - sealed:
-                public init(sealed: Swift.Bool? = nil) {
-                    self.sealed = sealed
-                }
-            }
-            public var query: Operations.BlobUpload.Input.Query
-            /// - Remark: Generated from `#/paths/apps/{app}/blobs/POST/header`.
-            public struct Headers: Sendable, Hashable {
-                public var accept: [OpenAPIRuntime.AcceptHeaderContentType<Operations.BlobUpload.AcceptableContentType>]
-                /// Creates a new `Headers`.
-                ///
-                /// - Parameters:
-                ///   - accept:
-                public init(accept: [OpenAPIRuntime.AcceptHeaderContentType<Operations.BlobUpload.AcceptableContentType>] = .defaultValues()) {
-                    self.accept = accept
-                }
-            }
-            public var headers: Operations.BlobUpload.Input.Headers
-            /// - Remark: Generated from `#/paths/apps/{app}/blobs/POST/requestBody`.
-            @frozen public enum Body: Sendable, Hashable {
-                /// - Remark: Generated from `#/paths/apps/{app}/blobs/POST/requestBody/content/application\/octet-stream`.
-                case binary(OpenAPIRuntime.HTTPBody)
-                /// - Remark: Generated from `#/paths/apps/{app}/blobs/POST/requestBody/content/*\/*`.
-                case any(OpenAPIRuntime.HTTPBody)
-            }
-            public var body: Operations.BlobUpload.Input.Body
-            /// Creates a new `Input`.
-            ///
-            /// - Parameters:
-            ///   - path:
-            ///   - query:
-            ///   - headers:
-            ///   - body:
-            public init(
-                path: Operations.BlobUpload.Input.Path,
-                query: Operations.BlobUpload.Input.Query = .init(),
-                headers: Operations.BlobUpload.Input.Headers = .init(),
-                body: Operations.BlobUpload.Input.Body
-            ) {
-                self.path = path
-                self.query = query
-                self.headers = headers
-                self.body = body
-            }
-        }
-        @frozen public enum Output: Sendable, Hashable {
-            public struct Ok: Sendable, Hashable {
-                /// - Remark: Generated from `#/paths/apps/{app}/blobs/POST/responses/200/content`.
-                @frozen public enum Body: Sendable, Hashable {
-                    /// - Remark: Generated from `#/paths/apps/{app}/blobs/POST/responses/200/content/application\/json`.
-                    case json(Components.Schemas.BlobStored)
-                    /// The associated value of the enum case if `self` is `.json`.
-                    ///
-                    /// - Throws: An error if `self` is not `.json`.
-                    /// - SeeAlso: `.json`.
-                    public var json: Components.Schemas.BlobStored {
-                        get throws {
-                            switch self {
-                            case let .json(body):
-                                return body
-                            }
-                        }
-                    }
-                }
-                /// Received HTTP response body
-                public var body: Operations.BlobUpload.Output.Ok.Body
-                /// Creates a new `Ok`.
-                ///
-                /// - Parameters:
-                ///   - body: Received HTTP response body
-                public init(body: Operations.BlobUpload.Output.Ok.Body) {
-                    self.body = body
-                }
-            }
-            /// OK
-            ///
-            /// - Remark: Generated from `#/paths//apps/{app}/blobs/post(blob_upload)/responses/200`.
-            ///
-            /// HTTP response code: `200 ok`.
-            case ok(Operations.BlobUpload.Output.Ok)
-            /// The associated value of the enum case if `self` is `.ok`.
-            ///
-            /// - Throws: An error if `self` is not `.ok`.
-            /// - SeeAlso: `.ok`.
-            public var ok: Operations.BlobUpload.Output.Ok {
-                get throws {
-                    switch self {
-                    case let .ok(response):
-                        return response
-                    default:
-                        try throwUnexpectedResponseStatus(
-                            expectedStatus: "ok",
-                            response: self
-                        )
-                    }
-                }
-            }
-            /// Undocumented response.
-            ///
-            /// A response with a code that is not documented in the OpenAPI document.
-            case undocumented(statusCode: Swift.Int, OpenAPIRuntime.UndocumentedPayload)
-        }
-        @frozen public enum AcceptableContentType: AcceptableProtocol {
-            case json
-            case other(Swift.String)
-            public init?(rawValue: Swift.String) {
-                switch rawValue.lowercased() {
-                case "application/json":
-                    self = .json
-                default:
-                    self = .other(rawValue)
-                }
-            }
-            public var rawValue: Swift.String {
-                switch self {
-                case let .other(string):
-                    return string
-                case .json:
-                    return "application/json"
-                }
-            }
-            public static var allCases: [Self] {
-                [
-                    .json
-                ]
-            }
-        }
-    }
-    /// Download a blob
-    ///
-    /// `{id}` is base58 or hex; `grant` is a link the app made (`BlobRef::grant`).
-    ///
-    /// **Who:** whoever the app's grants admit (`anyone`: any signed-in account).
-    ///
-    /// - Remark: HTTP `GET /apps/{app}/blobs/{id}`.
-    /// - Remark: Generated from `#/paths//apps/{app}/blobs/{id}/get(blob_download)`.
-    public enum BlobDownload {
-        public static let id: Swift.String = "blob_download"
-        public struct Input: Sendable, Hashable {
-            /// - Remark: Generated from `#/paths/apps/{app}/blobs/{id}/GET/path`.
-            public struct Path: Sendable, Hashable {
-                /// - Remark: Generated from `#/paths/apps/{app}/blobs/{id}/GET/path/app`.
-                public var app: Swift.String
-                /// - Remark: Generated from `#/paths/apps/{app}/blobs/{id}/GET/path/id`.
-                public var id: Swift.String
-                /// Creates a new `Path`.
-                ///
-                /// - Parameters:
-                ///   - app:
-                ///   - id:
-                public init(
-                    app: Swift.String,
-                    id: Swift.String
-                ) {
-                    self.app = app
-                    self.id = id
-                }
-            }
-            public var path: Operations.BlobDownload.Input.Path
-            /// - Remark: Generated from `#/paths/apps/{app}/blobs/{id}/GET/query`.
-            public struct Query: Sendable, Hashable {
-                /// - Remark: Generated from `#/paths/apps/{app}/blobs/{id}/GET/query/grant`.
-                public var grant: Swift.String?
-                /// Creates a new `Query`.
-                ///
-                /// - Parameters:
-                ///   - grant:
-                public init(grant: Swift.String? = nil) {
-                    self.grant = grant
-                }
-            }
-            public var query: Operations.BlobDownload.Input.Query
-            /// - Remark: Generated from `#/paths/apps/{app}/blobs/{id}/GET/header`.
-            public struct Headers: Sendable, Hashable {
-                public var accept: [OpenAPIRuntime.AcceptHeaderContentType<Operations.BlobDownload.AcceptableContentType>]
-                /// Creates a new `Headers`.
-                ///
-                /// - Parameters:
-                ///   - accept:
-                public init(accept: [OpenAPIRuntime.AcceptHeaderContentType<Operations.BlobDownload.AcceptableContentType>] = .defaultValues()) {
-                    self.accept = accept
-                }
-            }
-            public var headers: Operations.BlobDownload.Input.Headers
-            /// Creates a new `Input`.
-            ///
-            /// - Parameters:
-            ///   - path:
-            ///   - query:
-            ///   - headers:
-            public init(
-                path: Operations.BlobDownload.Input.Path,
-                query: Operations.BlobDownload.Input.Query = .init(),
-                headers: Operations.BlobDownload.Input.Headers = .init()
-            ) {
-                self.path = path
-                self.query = query
-                self.headers = headers
-            }
-        }
-        @frozen public enum Output: Sendable, Hashable {
-            public struct Ok: Sendable, Hashable {
-                /// - Remark: Generated from `#/paths/apps/{app}/blobs/{id}/GET/responses/200/content`.
-                @frozen public enum Body: Sendable, Hashable {
-                    /// - Remark: Generated from `#/paths/apps/{app}/blobs/{id}/GET/responses/200/content/*\/*`.
-                    case any(OpenAPIRuntime.HTTPBody)
-                    /// The associated value of the enum case if `self` is `.any`.
-                    ///
-                    /// - Throws: An error if `self` is not `.any`.
-                    /// - SeeAlso: `.any`.
-                    public var any: OpenAPIRuntime.HTTPBody {
-                        get throws {
-                            switch self {
-                            case let .any(body):
-                                return body
-                            }
-                        }
-                    }
-                }
-                /// Received HTTP response body
-                public var body: Operations.BlobDownload.Output.Ok.Body
-                /// Creates a new `Ok`.
-                ///
-                /// - Parameters:
-                ///   - body: Received HTTP response body
-                public init(body: Operations.BlobDownload.Output.Ok.Body) {
-                    self.body = body
-                }
-            }
-            /// OK: the blob: a component app's under the MIME type it was stored with, otherwise `application/octet-stream`.
-            ///
-            /// - Remark: Generated from `#/paths//apps/{app}/blobs/{id}/get(blob_download)/responses/200`.
-            ///
-            /// HTTP response code: `200 ok`.
-            case ok(Operations.BlobDownload.Output.Ok)
-            /// The associated value of the enum case if `self` is `.ok`.
-            ///
-            /// - Throws: An error if `self` is not `.ok`.
-            /// - SeeAlso: `.ok`.
-            public var ok: Operations.BlobDownload.Output.Ok {
-                get throws {
-                    switch self {
-                    case let .ok(response):
-                        return response
-                    default:
-                        try throwUnexpectedResponseStatus(
-                            expectedStatus: "ok",
-                            response: self
-                        )
-                    }
-                }
-            }
-            /// Undocumented response.
-            ///
-            /// A response with a code that is not documented in the OpenAPI document.
-            case undocumented(statusCode: Swift.Int, OpenAPIRuntime.UndocumentedPayload)
-        }
-        @frozen public enum AcceptableContentType: AcceptableProtocol {
-            case any
-            case other(Swift.String)
-            public init?(rawValue: Swift.String) {
-                switch rawValue.lowercased() {
-                case "*/*":
-                    self = .any
-                default:
-                    self = .other(rawValue)
-                }
-            }
-            public var rawValue: Swift.String {
-                switch self {
-                case let .other(string):
-                    return string
-                case .any:
-                    return "*/*"
-                }
-            }
-            public static var allCases: [Self] {
-                [
-                    .any
-                ]
-            }
-        }
-    }
-    /// Forget a blob
-    ///
-    /// The owner or an organization admin.
-    ///
-    /// **Who:** whoever the app's grants admit (`anyone`: any signed-in account).
-    ///
-    /// - Remark: HTTP `DELETE /apps/{app}/blobs/{id}`.
-    /// - Remark: Generated from `#/paths//apps/{app}/blobs/{id}/delete(blob_delete)`.
-    public enum BlobDelete {
-        public static let id: Swift.String = "blob_delete"
-        public struct Input: Sendable, Hashable {
-            /// - Remark: Generated from `#/paths/apps/{app}/blobs/{id}/DELETE/path`.
-            public struct Path: Sendable, Hashable {
-                /// - Remark: Generated from `#/paths/apps/{app}/blobs/{id}/DELETE/path/app`.
-                public var app: Swift.String
-                /// - Remark: Generated from `#/paths/apps/{app}/blobs/{id}/DELETE/path/id`.
-                public var id: Swift.String
-                /// Creates a new `Path`.
-                ///
-                /// - Parameters:
-                ///   - app:
-                ///   - id:
-                public init(
-                    app: Swift.String,
-                    id: Swift.String
-                ) {
-                    self.app = app
-                    self.id = id
-                }
-            }
-            public var path: Operations.BlobDelete.Input.Path
-            /// - Remark: Generated from `#/paths/apps/{app}/blobs/{id}/DELETE/header`.
-            public struct Headers: Sendable, Hashable {
-                public var accept: [OpenAPIRuntime.AcceptHeaderContentType<Operations.BlobDelete.AcceptableContentType>]
-                /// Creates a new `Headers`.
-                ///
-                /// - Parameters:
-                ///   - accept:
-                public init(accept: [OpenAPIRuntime.AcceptHeaderContentType<Operations.BlobDelete.AcceptableContentType>] = .defaultValues()) {
-                    self.accept = accept
-                }
-            }
-            public var headers: Operations.BlobDelete.Input.Headers
-            /// Creates a new `Input`.
-            ///
-            /// - Parameters:
-            ///   - path:
-            ///   - headers:
-            public init(
-                path: Operations.BlobDelete.Input.Path,
-                headers: Operations.BlobDelete.Input.Headers = .init()
-            ) {
-                self.path = path
-                self.headers = headers
-            }
-        }
-        @frozen public enum Output: Sendable, Hashable {
-            public struct Ok: Sendable, Hashable {
-                /// - Remark: Generated from `#/paths/apps/{app}/blobs/{id}/DELETE/responses/200/content`.
-                @frozen public enum Body: Sendable, Hashable {
-                    /// - Remark: Generated from `#/paths/apps/{app}/blobs/{id}/DELETE/responses/200/content/application\/json`.
-                    case json(Components.Schemas.Logged)
-                    /// The associated value of the enum case if `self` is `.json`.
-                    ///
-                    /// - Throws: An error if `self` is not `.json`.
-                    /// - SeeAlso: `.json`.
-                    public var json: Components.Schemas.Logged {
-                        get throws {
-                            switch self {
-                            case let .json(body):
-                                return body
-                            }
-                        }
-                    }
-                }
-                /// Received HTTP response body
-                public var body: Operations.BlobDelete.Output.Ok.Body
-                /// Creates a new `Ok`.
-                ///
-                /// - Parameters:
-                ///   - body: Received HTTP response body
-                public init(body: Operations.BlobDelete.Output.Ok.Body) {
-                    self.body = body
-                }
-            }
-            /// OK
-            ///
-            /// - Remark: Generated from `#/paths//apps/{app}/blobs/{id}/delete(blob_delete)/responses/200`.
-            ///
-            /// HTTP response code: `200 ok`.
-            case ok(Operations.BlobDelete.Output.Ok)
-            /// The associated value of the enum case if `self` is `.ok`.
-            ///
-            /// - Throws: An error if `self` is not `.ok`.
-            /// - SeeAlso: `.ok`.
-            public var ok: Operations.BlobDelete.Output.Ok {
-                get throws {
-                    switch self {
-                    case let .ok(response):
-                        return response
-                    default:
-                        try throwUnexpectedResponseStatus(
-                            expectedStatus: "ok",
-                            response: self
-                        )
-                    }
-                }
-            }
-            /// Undocumented response.
-            ///
-            /// A response with a code that is not documented in the OpenAPI document.
-            case undocumented(statusCode: Swift.Int, OpenAPIRuntime.UndocumentedPayload)
-        }
-        @frozen public enum AcceptableContentType: AcceptableProtocol {
-            case json
-            case other(Swift.String)
-            public init?(rawValue: Swift.String) {
-                switch rawValue.lowercased() {
-                case "application/json":
-                    self = .json
-                default:
-                    self = .other(rawValue)
-                }
-            }
-            public var rawValue: Swift.String {
-                switch self {
-                case let .other(string):
-                    return string
-                case .json:
-                    return "application/json"
-                }
-            }
-            public static var allCases: [Self] {
-                [
-                    .json
-                ]
-            }
-        }
-    }
-    /// A blob's size
-    ///
-    /// **Who:** whoever the app's grants admit (`anyone`: any signed-in account).
-    ///
-    /// - Remark: HTTP `GET /apps/{app}/blobs/{id}/info`.
-    /// - Remark: Generated from `#/paths//apps/{app}/blobs/{id}/info/get(blob_info)`.
-    public enum BlobInfo {
-        public static let id: Swift.String = "blob_info"
-        public struct Input: Sendable, Hashable {
-            /// - Remark: Generated from `#/paths/apps/{app}/blobs/{id}/info/GET/path`.
-            public struct Path: Sendable, Hashable {
-                /// - Remark: Generated from `#/paths/apps/{app}/blobs/{id}/info/GET/path/app`.
-                public var app: Swift.String
-                /// - Remark: Generated from `#/paths/apps/{app}/blobs/{id}/info/GET/path/id`.
-                public var id: Swift.String
-                /// Creates a new `Path`.
-                ///
-                /// - Parameters:
-                ///   - app:
-                ///   - id:
-                public init(
-                    app: Swift.String,
-                    id: Swift.String
-                ) {
-                    self.app = app
-                    self.id = id
-                }
-            }
-            public var path: Operations.BlobInfo.Input.Path
-            /// - Remark: Generated from `#/paths/apps/{app}/blobs/{id}/info/GET/header`.
-            public struct Headers: Sendable, Hashable {
-                public var accept: [OpenAPIRuntime.AcceptHeaderContentType<Operations.BlobInfo.AcceptableContentType>]
-                /// Creates a new `Headers`.
-                ///
-                /// - Parameters:
-                ///   - accept:
-                public init(accept: [OpenAPIRuntime.AcceptHeaderContentType<Operations.BlobInfo.AcceptableContentType>] = .defaultValues()) {
-                    self.accept = accept
-                }
-            }
-            public var headers: Operations.BlobInfo.Input.Headers
-            /// Creates a new `Input`.
-            ///
-            /// - Parameters:
-            ///   - path:
-            ///   - headers:
-            public init(
-                path: Operations.BlobInfo.Input.Path,
-                headers: Operations.BlobInfo.Input.Headers = .init()
-            ) {
-                self.path = path
-                self.headers = headers
-            }
-        }
-        @frozen public enum Output: Sendable, Hashable {
-            public struct Ok: Sendable, Hashable {
-                /// - Remark: Generated from `#/paths/apps/{app}/blobs/{id}/info/GET/responses/200/content`.
-                @frozen public enum Body: Sendable, Hashable {
-                    /// - Remark: Generated from `#/paths/apps/{app}/blobs/{id}/info/GET/responses/200/content/application\/json`.
-                    case json(Components.Schemas.BlobView)
-                    /// The associated value of the enum case if `self` is `.json`.
-                    ///
-                    /// - Throws: An error if `self` is not `.json`.
-                    /// - SeeAlso: `.json`.
-                    public var json: Components.Schemas.BlobView {
-                        get throws {
-                            switch self {
-                            case let .json(body):
-                                return body
-                            }
-                        }
-                    }
-                }
-                /// Received HTTP response body
-                public var body: Operations.BlobInfo.Output.Ok.Body
-                /// Creates a new `Ok`.
-                ///
-                /// - Parameters:
-                ///   - body: Received HTTP response body
-                public init(body: Operations.BlobInfo.Output.Ok.Body) {
-                    self.body = body
-                }
-            }
-            /// OK
-            ///
-            /// - Remark: Generated from `#/paths//apps/{app}/blobs/{id}/info/get(blob_info)/responses/200`.
-            ///
-            /// HTTP response code: `200 ok`.
-            case ok(Operations.BlobInfo.Output.Ok)
-            /// The associated value of the enum case if `self` is `.ok`.
-            ///
-            /// - Throws: An error if `self` is not `.ok`.
-            /// - SeeAlso: `.ok`.
-            public var ok: Operations.BlobInfo.Output.Ok {
-                get throws {
-                    switch self {
-                    case let .ok(response):
-                        return response
-                    default:
-                        try throwUnexpectedResponseStatus(
-                            expectedStatus: "ok",
-                            response: self
-                        )
-                    }
-                }
-            }
-            /// Undocumented response.
-            ///
-            /// A response with a code that is not documented in the OpenAPI document.
-            case undocumented(statusCode: Swift.Int, OpenAPIRuntime.UndocumentedPayload)
-        }
-        @frozen public enum AcceptableContentType: AcceptableProtocol {
-            case json
-            case other(Swift.String)
-            public init?(rawValue: Swift.String) {
-                switch rawValue.lowercased() {
-                case "application/json":
-                    self = .json
-                default:
-                    self = .other(rawValue)
-                }
-            }
-            public var rawValue: Swift.String {
-                switch self {
-                case let .other(string):
-                    return string
-                case .json:
-                    return "application/json"
-                }
-            }
-            public static var allCases: [Self] {
-                [
-                    .json
-                ]
-            }
-        }
-    }
-    /// Invalidate a blob's grants
-    ///
-    /// The grants made so far for a published blob; the owner or an organization admin.
-    ///
-    /// **Who:** whoever the app's grants admit (`anyone`: any signed-in account).
-    ///
-    /// - Remark: HTTP `POST /apps/{app}/blobs/{id}/revoke`.
-    /// - Remark: Generated from `#/paths//apps/{app}/blobs/{id}/revoke/post(blob_revoke)`.
-    public enum BlobRevoke {
-        public static let id: Swift.String = "blob_revoke"
-        public struct Input: Sendable, Hashable {
-            /// - Remark: Generated from `#/paths/apps/{app}/blobs/{id}/revoke/POST/path`.
-            public struct Path: Sendable, Hashable {
-                /// - Remark: Generated from `#/paths/apps/{app}/blobs/{id}/revoke/POST/path/app`.
-                public var app: Swift.String
-                /// - Remark: Generated from `#/paths/apps/{app}/blobs/{id}/revoke/POST/path/id`.
-                public var id: Swift.String
-                /// Creates a new `Path`.
-                ///
-                /// - Parameters:
-                ///   - app:
-                ///   - id:
-                public init(
-                    app: Swift.String,
-                    id: Swift.String
-                ) {
-                    self.app = app
-                    self.id = id
-                }
-            }
-            public var path: Operations.BlobRevoke.Input.Path
-            /// - Remark: Generated from `#/paths/apps/{app}/blobs/{id}/revoke/POST/header`.
-            public struct Headers: Sendable, Hashable {
-                public var accept: [OpenAPIRuntime.AcceptHeaderContentType<Operations.BlobRevoke.AcceptableContentType>]
-                /// Creates a new `Headers`.
-                ///
-                /// - Parameters:
-                ///   - accept:
-                public init(accept: [OpenAPIRuntime.AcceptHeaderContentType<Operations.BlobRevoke.AcceptableContentType>] = .defaultValues()) {
-                    self.accept = accept
-                }
-            }
-            public var headers: Operations.BlobRevoke.Input.Headers
-            /// Creates a new `Input`.
-            ///
-            /// - Parameters:
-            ///   - path:
-            ///   - headers:
-            public init(
-                path: Operations.BlobRevoke.Input.Path,
-                headers: Operations.BlobRevoke.Input.Headers = .init()
-            ) {
-                self.path = path
-                self.headers = headers
-            }
-        }
-        @frozen public enum Output: Sendable, Hashable {
-            public struct Ok: Sendable, Hashable {
-                /// - Remark: Generated from `#/paths/apps/{app}/blobs/{id}/revoke/POST/responses/200/content`.
-                @frozen public enum Body: Sendable, Hashable {
-                    /// - Remark: Generated from `#/paths/apps/{app}/blobs/{id}/revoke/POST/responses/200/content/application\/json`.
-                    case json(Components.Schemas.Logged)
-                    /// The associated value of the enum case if `self` is `.json`.
-                    ///
-                    /// - Throws: An error if `self` is not `.json`.
-                    /// - SeeAlso: `.json`.
-                    public var json: Components.Schemas.Logged {
-                        get throws {
-                            switch self {
-                            case let .json(body):
-                                return body
-                            }
-                        }
-                    }
-                }
-                /// Received HTTP response body
-                public var body: Operations.BlobRevoke.Output.Ok.Body
-                /// Creates a new `Ok`.
-                ///
-                /// - Parameters:
-                ///   - body: Received HTTP response body
-                public init(body: Operations.BlobRevoke.Output.Ok.Body) {
-                    self.body = body
-                }
-            }
-            /// OK
-            ///
-            /// - Remark: Generated from `#/paths//apps/{app}/blobs/{id}/revoke/post(blob_revoke)/responses/200`.
-            ///
-            /// HTTP response code: `200 ok`.
-            case ok(Operations.BlobRevoke.Output.Ok)
-            /// The associated value of the enum case if `self` is `.ok`.
-            ///
-            /// - Throws: An error if `self` is not `.ok`.
-            /// - SeeAlso: `.ok`.
-            public var ok: Operations.BlobRevoke.Output.Ok {
-                get throws {
-                    switch self {
-                    case let .ok(response):
-                        return response
-                    default:
-                        try throwUnexpectedResponseStatus(
-                            expectedStatus: "ok",
-                            response: self
-                        )
-                    }
-                }
-            }
-            /// Undocumented response.
-            ///
-            /// A response with a code that is not documented in the OpenAPI document.
-            case undocumented(statusCode: Swift.Int, OpenAPIRuntime.UndocumentedPayload)
-        }
-        @frozen public enum AcceptableContentType: AcceptableProtocol {
-            case json
-            case other(Swift.String)
-            public init?(rawValue: Swift.String) {
-                switch rawValue.lowercased() {
-                case "application/json":
-                    self = .json
-                default:
-                    self = .other(rawValue)
-                }
-            }
-            public var rawValue: Swift.String {
-                switch self {
-                case let .other(string):
-                    return string
-                case .json:
-                    return "application/json"
-                }
-            }
-            public static var allCases: [Self] {
-                [
-                    .json
-                ]
-            }
-        }
-    }
     /// What you let an app do as you
     ///
     /// The apps you let this app call as you, each with the methods (`SetDelegation`). A session bound to an app's frontend reads its own app's only.
@@ -25435,18 +23835,20 @@ public enum Operations {
             }
         }
     }
-    /// List an app's files
+    /// Export the whole app
     ///
-    /// **Who:** signed in (a session or an API key).
+    /// The app's owner or an admin of its organization, with a passkey over this export (`412` first; the retry's body adds `confirm`), and never an API key (`403`, whatever its scope). Anyone else is refused as `GET /apps/{app}/egress/bytes/log` refuses them. 30 a minute per account, one at a time per app (`503 BUSY`). No app code runs, and the egress switch does not apply. Answers `Content-Type: application/vnd.calimero.stream` as a streamed view does (its record, the bytes, the SHA-256 trailer), and the record also carries `manifest`: `{ app, index, atMs, state, refs, missing, complete }`, the log index the export is taken at, the app's state as a file of rows (`state`: id, size, SHA-256, segments), each file the app holds that may leave and whose segments could be had (`refs`: id, size, SHA-256, `contentType`, segments), the files whose segments could not be had (`missing`), and `complete`: `missing` is empty. The bytes are the state, then each ref in the manifest's order; a segment that cannot be had after the manifest was sent ends the body with an error, so a cut stream never looks whole. Never in the export: secrets, run scopes, run-scoped files, a run's logs and files a pipeline run holds. A node that does not host the app answers `503`; so does one that cannot show the caller still manages the app, and a stream already going stops when they no longer do.
     ///
-    /// - Remark: HTTP `GET /apps/{app}/files`.
-    /// - Remark: Generated from `#/paths//apps/{app}/files/get(files_list)`.
-    public enum FilesList {
-        public static let id: Swift.String = "files_list"
+    /// **Who:** an account holder (a passkey session not bound to an app's frontend). **Step-up:** answers `412 CONFIRM_REQUIRED` first; send the same request again with `confirm`, a passkey assertion over `details.challenge`.
+    ///
+    /// - Remark: HTTP `POST /apps/{app}/export`.
+    /// - Remark: Generated from `#/paths//apps/{app}/export/post(export_app)`.
+    public enum ExportApp {
+        public static let id: Swift.String = "export_app"
         public struct Input: Sendable, Hashable {
-            /// - Remark: Generated from `#/paths/apps/{app}/files/GET/path`.
+            /// - Remark: Generated from `#/paths/apps/{app}/export/POST/path`.
             public struct Path: Sendable, Hashable {
-                /// - Remark: Generated from `#/paths/apps/{app}/files/GET/path/app`.
+                /// - Remark: Generated from `#/paths/apps/{app}/export/POST/path/app`.
                 public var app: Swift.String
                 /// Creates a new `Path`.
                 ///
@@ -25456,336 +23858,50 @@ public enum Operations {
                     self.app = app
                 }
             }
-            public var path: Operations.FilesList.Input.Path
-            /// - Remark: Generated from `#/paths/apps/{app}/files/GET/header`.
+            public var path: Operations.ExportApp.Input.Path
+            /// - Remark: Generated from `#/paths/apps/{app}/export/POST/header`.
             public struct Headers: Sendable, Hashable {
-                public var accept: [OpenAPIRuntime.AcceptHeaderContentType<Operations.FilesList.AcceptableContentType>]
+                public var accept: [OpenAPIRuntime.AcceptHeaderContentType<Operations.ExportApp.AcceptableContentType>]
                 /// Creates a new `Headers`.
                 ///
                 /// - Parameters:
                 ///   - accept:
-                public init(accept: [OpenAPIRuntime.AcceptHeaderContentType<Operations.FilesList.AcceptableContentType>] = .defaultValues()) {
+                public init(accept: [OpenAPIRuntime.AcceptHeaderContentType<Operations.ExportApp.AcceptableContentType>] = .defaultValues()) {
                     self.accept = accept
                 }
             }
-            public var headers: Operations.FilesList.Input.Headers
-            /// Creates a new `Input`.
-            ///
-            /// - Parameters:
-            ///   - path:
-            ///   - headers:
-            public init(
-                path: Operations.FilesList.Input.Path,
-                headers: Operations.FilesList.Input.Headers = .init()
-            ) {
-                self.path = path
-                self.headers = headers
-            }
-        }
-        @frozen public enum Output: Sendable, Hashable {
-            public struct Ok: Sendable, Hashable {
-                /// - Remark: Generated from `#/paths/apps/{app}/files/GET/responses/200/content`.
-                @frozen public enum Body: Sendable, Hashable {
-                    /// - Remark: Generated from `#/paths/apps/{app}/files/GET/responses/200/content/application\/json`.
-                    case json(Components.Schemas.FileList)
-                    /// The associated value of the enum case if `self` is `.json`.
-                    ///
-                    /// - Throws: An error if `self` is not `.json`.
-                    /// - SeeAlso: `.json`.
-                    public var json: Components.Schemas.FileList {
-                        get throws {
-                            switch self {
-                            case let .json(body):
-                                return body
-                            }
-                        }
-                    }
-                }
-                /// Received HTTP response body
-                public var body: Operations.FilesList.Output.Ok.Body
-                /// Creates a new `Ok`.
-                ///
-                /// - Parameters:
-                ///   - body: Received HTTP response body
-                public init(body: Operations.FilesList.Output.Ok.Body) {
-                    self.body = body
-                }
-            }
-            /// OK
-            ///
-            /// - Remark: Generated from `#/paths//apps/{app}/files/get(files_list)/responses/200`.
-            ///
-            /// HTTP response code: `200 ok`.
-            case ok(Operations.FilesList.Output.Ok)
-            /// The associated value of the enum case if `self` is `.ok`.
-            ///
-            /// - Throws: An error if `self` is not `.ok`.
-            /// - SeeAlso: `.ok`.
-            public var ok: Operations.FilesList.Output.Ok {
-                get throws {
-                    switch self {
-                    case let .ok(response):
-                        return response
-                    default:
-                        try throwUnexpectedResponseStatus(
-                            expectedStatus: "ok",
-                            response: self
-                        )
-                    }
-                }
-            }
-            /// Undocumented response.
-            ///
-            /// A response with a code that is not documented in the OpenAPI document.
-            case undocumented(statusCode: Swift.Int, OpenAPIRuntime.UndocumentedPayload)
-        }
-        @frozen public enum AcceptableContentType: AcceptableProtocol {
-            case json
-            case other(Swift.String)
-            public init?(rawValue: Swift.String) {
-                switch rawValue.lowercased() {
-                case "application/json":
-                    self = .json
-                default:
-                    self = .other(rawValue)
-                }
-            }
-            public var rawValue: Swift.String {
-                switch self {
-                case let .other(string):
-                    return string
-                case .json:
-                    return "application/json"
-                }
-            }
-            public static var allCases: [Self] {
-                [
-                    .json
-                ]
-            }
-        }
-    }
-    /// Upload a file
-    ///
-    /// Up to 16 MiB in one request; the owner and the organization's members. A `Content-Type` other than `application/octet-stream` (printable ASCII, at most 127 bytes, else `400 BAD_CONTENT_TYPE`) is the file's; bytes the app holds already keep theirs. A client names a file's type when it begins an upload session (`contentType`).
-    ///
-    /// **Who:** signed in (a session or an API key).
-    ///
-    /// - Remark: HTTP `POST /apps/{app}/files`.
-    /// - Remark: Generated from `#/paths//apps/{app}/files/post(files_upload)`.
-    public enum FilesUpload {
-        public static let id: Swift.String = "files_upload"
-        public struct Input: Sendable, Hashable {
-            /// - Remark: Generated from `#/paths/apps/{app}/files/POST/path`.
-            public struct Path: Sendable, Hashable {
-                /// - Remark: Generated from `#/paths/apps/{app}/files/POST/path/app`.
-                public var app: Swift.String
-                /// Creates a new `Path`.
-                ///
-                /// - Parameters:
-                ///   - app:
-                public init(app: Swift.String) {
-                    self.app = app
-                }
-            }
-            public var path: Operations.FilesUpload.Input.Path
-            /// - Remark: Generated from `#/paths/apps/{app}/files/POST/header`.
-            public struct Headers: Sendable, Hashable {
-                public var accept: [OpenAPIRuntime.AcceptHeaderContentType<Operations.FilesUpload.AcceptableContentType>]
-                /// Creates a new `Headers`.
-                ///
-                /// - Parameters:
-                ///   - accept:
-                public init(accept: [OpenAPIRuntime.AcceptHeaderContentType<Operations.FilesUpload.AcceptableContentType>] = .defaultValues()) {
-                    self.accept = accept
-                }
-            }
-            public var headers: Operations.FilesUpload.Input.Headers
-            /// - Remark: Generated from `#/paths/apps/{app}/files/POST/requestBody`.
+            public var headers: Operations.ExportApp.Input.Headers
+            /// - Remark: Generated from `#/paths/apps/{app}/export/POST/requestBody`.
             @frozen public enum Body: Sendable, Hashable {
-                /// - Remark: Generated from `#/paths/apps/{app}/files/POST/requestBody/content/application\/octet-stream`.
-                case binary(OpenAPIRuntime.HTTPBody)
-            }
-            public var body: Operations.FilesUpload.Input.Body
-            /// Creates a new `Input`.
-            ///
-            /// - Parameters:
-            ///   - path:
-            ///   - headers:
-            ///   - body:
-            public init(
-                path: Operations.FilesUpload.Input.Path,
-                headers: Operations.FilesUpload.Input.Headers = .init(),
-                body: Operations.FilesUpload.Input.Body
-            ) {
-                self.path = path
-                self.headers = headers
-                self.body = body
-            }
-        }
-        @frozen public enum Output: Sendable, Hashable {
-            public struct Ok: Sendable, Hashable {
-                /// - Remark: Generated from `#/paths/apps/{app}/files/POST/responses/200/content`.
-                @frozen public enum Body: Sendable, Hashable {
-                    /// - Remark: Generated from `#/paths/apps/{app}/files/POST/responses/200/content/application\/json`.
-                    case json(Components.Schemas.FileStored)
-                    /// The associated value of the enum case if `self` is `.json`.
-                    ///
-                    /// - Throws: An error if `self` is not `.json`.
-                    /// - SeeAlso: `.json`.
-                    public var json: Components.Schemas.FileStored {
-                        get throws {
-                            switch self {
-                            case let .json(body):
-                                return body
-                            }
-                        }
-                    }
-                }
-                /// Received HTTP response body
-                public var body: Operations.FilesUpload.Output.Ok.Body
-                /// Creates a new `Ok`.
-                ///
-                /// - Parameters:
-                ///   - body: Received HTTP response body
-                public init(body: Operations.FilesUpload.Output.Ok.Body) {
-                    self.body = body
-                }
-            }
-            /// OK
-            ///
-            /// - Remark: Generated from `#/paths//apps/{app}/files/post(files_upload)/responses/200`.
-            ///
-            /// HTTP response code: `200 ok`.
-            case ok(Operations.FilesUpload.Output.Ok)
-            /// The associated value of the enum case if `self` is `.ok`.
-            ///
-            /// - Throws: An error if `self` is not `.ok`.
-            /// - SeeAlso: `.ok`.
-            public var ok: Operations.FilesUpload.Output.Ok {
-                get throws {
-                    switch self {
-                    case let .ok(response):
-                        return response
-                    default:
-                        try throwUnexpectedResponseStatus(
-                            expectedStatus: "ok",
-                            response: self
-                        )
-                    }
-                }
-            }
-            /// Undocumented response.
-            ///
-            /// A response with a code that is not documented in the OpenAPI document.
-            case undocumented(statusCode: Swift.Int, OpenAPIRuntime.UndocumentedPayload)
-        }
-        @frozen public enum AcceptableContentType: AcceptableProtocol {
-            case json
-            case other(Swift.String)
-            public init?(rawValue: Swift.String) {
-                switch rawValue.lowercased() {
-                case "application/json":
-                    self = .json
-                default:
-                    self = .other(rawValue)
-                }
-            }
-            public var rawValue: Swift.String {
-                switch self {
-                case let .other(string):
-                    return string
-                case .json:
-                    return "application/json"
-                }
-            }
-            public static var allCases: [Self] {
-                [
-                    .json
-                ]
-            }
-        }
-    }
-    /// Begin a file upload
-    ///
-    /// A session for a file of `size` bytes, sent in parts of `partBytes`; `contentType` (printable ASCII, at most 127 bytes) is the file's.
-    ///
-    /// **Who:** signed in (a session or an API key).
-    ///
-    /// - Remark: HTTP `POST /apps/{app}/files/uploads`.
-    /// - Remark: Generated from `#/paths//apps/{app}/files/uploads/post(upload_begin)`.
-    public enum UploadBegin {
-        public static let id: Swift.String = "upload_begin"
-        public struct Input: Sendable, Hashable {
-            /// - Remark: Generated from `#/paths/apps/{app}/files/uploads/POST/path`.
-            public struct Path: Sendable, Hashable {
-                /// - Remark: Generated from `#/paths/apps/{app}/files/uploads/POST/path/app`.
-                public var app: Swift.String
-                /// Creates a new `Path`.
-                ///
-                /// - Parameters:
-                ///   - app:
-                public init(app: Swift.String) {
-                    self.app = app
-                }
-            }
-            public var path: Operations.UploadBegin.Input.Path
-            /// - Remark: Generated from `#/paths/apps/{app}/files/uploads/POST/header`.
-            public struct Headers: Sendable, Hashable {
-                public var accept: [OpenAPIRuntime.AcceptHeaderContentType<Operations.UploadBegin.AcceptableContentType>]
-                /// Creates a new `Headers`.
-                ///
-                /// - Parameters:
-                ///   - accept:
-                public init(accept: [OpenAPIRuntime.AcceptHeaderContentType<Operations.UploadBegin.AcceptableContentType>] = .defaultValues()) {
-                    self.accept = accept
-                }
-            }
-            public var headers: Operations.UploadBegin.Input.Headers
-            /// - Remark: Generated from `#/paths/apps/{app}/files/uploads/POST/requestBody`.
-            @frozen public enum Body: Sendable, Hashable {
-                /// - Remark: Generated from `#/paths/apps/{app}/files/uploads/POST/requestBody/json`.
+                /// - Remark: Generated from `#/paths/apps/{app}/export/POST/requestBody/json`.
                 public struct JsonPayload: Codable, Hashable, Sendable {
-                    /// - Remark: Generated from `#/paths/apps/{app}/files/uploads/POST/requestBody/json/size`.
-                    public var size: Swift.Int64
-                    /// - Remark: Generated from `#/paths/apps/{app}/files/uploads/POST/requestBody/json/contentType`.
-                    public var contentType: Swift.String?
+                    /// - Remark: Generated from `#/paths/apps/{app}/export/POST/requestBody/json/confirm`.
+                    public var confirm: Components.Schemas.Confirm?
                     /// Creates a new `JsonPayload`.
                     ///
                     /// - Parameters:
-                    ///   - size:
-                    ///   - contentType:
-                    public init(
-                        size: Swift.Int64,
-                        contentType: Swift.String? = nil
-                    ) {
-                        self.size = size
-                        self.contentType = contentType
+                    ///   - confirm:
+                    public init(confirm: Components.Schemas.Confirm? = nil) {
+                        self.confirm = confirm
                     }
                     public enum CodingKeys: String, CodingKey {
-                        case size
-                        case contentType
+                        case confirm
                     }
                     public init(from decoder: any Decoder) throws {
                         let container = try decoder.container(keyedBy: CodingKeys.self)
-                        self.size = try container.decode(
-                            Swift.Int64.self,
-                            forKey: .size
-                        )
-                        self.contentType = try container.decodeIfPresent(
-                            Swift.String.self,
-                            forKey: .contentType
+                        self.confirm = try container.decodeIfPresent(
+                            Components.Schemas.Confirm.self,
+                            forKey: .confirm
                         )
                         try decoder.ensureNoAdditionalProperties(knownKeys: [
-                            "size",
-                            "contentType"
+                            "confirm"
                         ])
                     }
                 }
-                /// - Remark: Generated from `#/paths/apps/{app}/files/uploads/POST/requestBody/content/application\/json`.
-                case json(Operations.UploadBegin.Input.Body.JsonPayload)
+                /// - Remark: Generated from `#/paths/apps/{app}/export/POST/requestBody/content/application\/json`.
+                case json(Operations.ExportApp.Input.Body.JsonPayload)
             }
-            public var body: Operations.UploadBegin.Input.Body
+            public var body: Operations.ExportApp.Input.Body
             /// Creates a new `Input`.
             ///
             /// - Parameters:
@@ -25793,9 +23909,9 @@ public enum Operations {
             ///   - headers:
             ///   - body:
             public init(
-                path: Operations.UploadBegin.Input.Path,
-                headers: Operations.UploadBegin.Input.Headers = .init(),
-                body: Operations.UploadBegin.Input.Body
+                path: Operations.ExportApp.Input.Path,
+                headers: Operations.ExportApp.Input.Headers = .init(),
+                body: Operations.ExportApp.Input.Body
             ) {
                 self.path = path
                 self.headers = headers
@@ -25804,1029 +23920,9 @@ public enum Operations {
         }
         @frozen public enum Output: Sendable, Hashable {
             public struct Ok: Sendable, Hashable {
-                /// - Remark: Generated from `#/paths/apps/{app}/files/uploads/POST/responses/200/content`.
+                /// - Remark: Generated from `#/paths/apps/{app}/export/POST/responses/200/content`.
                 @frozen public enum Body: Sendable, Hashable {
-                    /// - Remark: Generated from `#/paths/apps/{app}/files/uploads/POST/responses/200/content/application\/json`.
-                    case json(Components.Schemas.UploadView)
-                    /// The associated value of the enum case if `self` is `.json`.
-                    ///
-                    /// - Throws: An error if `self` is not `.json`.
-                    /// - SeeAlso: `.json`.
-                    public var json: Components.Schemas.UploadView {
-                        get throws {
-                            switch self {
-                            case let .json(body):
-                                return body
-                            }
-                        }
-                    }
-                }
-                /// Received HTTP response body
-                public var body: Operations.UploadBegin.Output.Ok.Body
-                /// Creates a new `Ok`.
-                ///
-                /// - Parameters:
-                ///   - body: Received HTTP response body
-                public init(body: Operations.UploadBegin.Output.Ok.Body) {
-                    self.body = body
-                }
-            }
-            /// OK
-            ///
-            /// - Remark: Generated from `#/paths//apps/{app}/files/uploads/post(upload_begin)/responses/200`.
-            ///
-            /// HTTP response code: `200 ok`.
-            case ok(Operations.UploadBegin.Output.Ok)
-            /// The associated value of the enum case if `self` is `.ok`.
-            ///
-            /// - Throws: An error if `self` is not `.ok`.
-            /// - SeeAlso: `.ok`.
-            public var ok: Operations.UploadBegin.Output.Ok {
-                get throws {
-                    switch self {
-                    case let .ok(response):
-                        return response
-                    default:
-                        try throwUnexpectedResponseStatus(
-                            expectedStatus: "ok",
-                            response: self
-                        )
-                    }
-                }
-            }
-            /// Undocumented response.
-            ///
-            /// A response with a code that is not documented in the OpenAPI document.
-            case undocumented(statusCode: Swift.Int, OpenAPIRuntime.UndocumentedPayload)
-        }
-        @frozen public enum AcceptableContentType: AcceptableProtocol {
-            case json
-            case other(Swift.String)
-            public init?(rawValue: Swift.String) {
-                switch rawValue.lowercased() {
-                case "application/json":
-                    self = .json
-                default:
-                    self = .other(rawValue)
-                }
-            }
-            public var rawValue: Swift.String {
-                switch self {
-                case let .other(string):
-                    return string
-                case .json:
-                    return "application/json"
-                }
-            }
-            public static var allCases: [Self] {
-                [
-                    .json
-                ]
-            }
-        }
-    }
-    /// Where an upload is
-    ///
-    /// **Who:** signed in (a session or an API key).
-    ///
-    /// - Remark: HTTP `GET /apps/{app}/files/uploads/{upload}`.
-    /// - Remark: Generated from `#/paths//apps/{app}/files/uploads/{upload}/get(upload_status)`.
-    public enum UploadStatus {
-        public static let id: Swift.String = "upload_status"
-        public struct Input: Sendable, Hashable {
-            /// - Remark: Generated from `#/paths/apps/{app}/files/uploads/{upload}/GET/path`.
-            public struct Path: Sendable, Hashable {
-                /// - Remark: Generated from `#/paths/apps/{app}/files/uploads/{upload}/GET/path/app`.
-                public var app: Swift.String
-                /// - Remark: Generated from `#/paths/apps/{app}/files/uploads/{upload}/GET/path/upload`.
-                public var upload: Swift.String
-                /// Creates a new `Path`.
-                ///
-                /// - Parameters:
-                ///   - app:
-                ///   - upload:
-                public init(
-                    app: Swift.String,
-                    upload: Swift.String
-                ) {
-                    self.app = app
-                    self.upload = upload
-                }
-            }
-            public var path: Operations.UploadStatus.Input.Path
-            /// - Remark: Generated from `#/paths/apps/{app}/files/uploads/{upload}/GET/header`.
-            public struct Headers: Sendable, Hashable {
-                public var accept: [OpenAPIRuntime.AcceptHeaderContentType<Operations.UploadStatus.AcceptableContentType>]
-                /// Creates a new `Headers`.
-                ///
-                /// - Parameters:
-                ///   - accept:
-                public init(accept: [OpenAPIRuntime.AcceptHeaderContentType<Operations.UploadStatus.AcceptableContentType>] = .defaultValues()) {
-                    self.accept = accept
-                }
-            }
-            public var headers: Operations.UploadStatus.Input.Headers
-            /// Creates a new `Input`.
-            ///
-            /// - Parameters:
-            ///   - path:
-            ///   - headers:
-            public init(
-                path: Operations.UploadStatus.Input.Path,
-                headers: Operations.UploadStatus.Input.Headers = .init()
-            ) {
-                self.path = path
-                self.headers = headers
-            }
-        }
-        @frozen public enum Output: Sendable, Hashable {
-            public struct Ok: Sendable, Hashable {
-                /// - Remark: Generated from `#/paths/apps/{app}/files/uploads/{upload}/GET/responses/200/content`.
-                @frozen public enum Body: Sendable, Hashable {
-                    /// - Remark: Generated from `#/paths/apps/{app}/files/uploads/{upload}/GET/responses/200/content/application\/json`.
-                    case json(Components.Schemas.UploadStatus)
-                    /// The associated value of the enum case if `self` is `.json`.
-                    ///
-                    /// - Throws: An error if `self` is not `.json`.
-                    /// - SeeAlso: `.json`.
-                    public var json: Components.Schemas.UploadStatus {
-                        get throws {
-                            switch self {
-                            case let .json(body):
-                                return body
-                            }
-                        }
-                    }
-                }
-                /// Received HTTP response body
-                public var body: Operations.UploadStatus.Output.Ok.Body
-                /// Creates a new `Ok`.
-                ///
-                /// - Parameters:
-                ///   - body: Received HTTP response body
-                public init(body: Operations.UploadStatus.Output.Ok.Body) {
-                    self.body = body
-                }
-            }
-            /// OK
-            ///
-            /// - Remark: Generated from `#/paths//apps/{app}/files/uploads/{upload}/get(upload_status)/responses/200`.
-            ///
-            /// HTTP response code: `200 ok`.
-            case ok(Operations.UploadStatus.Output.Ok)
-            /// The associated value of the enum case if `self` is `.ok`.
-            ///
-            /// - Throws: An error if `self` is not `.ok`.
-            /// - SeeAlso: `.ok`.
-            public var ok: Operations.UploadStatus.Output.Ok {
-                get throws {
-                    switch self {
-                    case let .ok(response):
-                        return response
-                    default:
-                        try throwUnexpectedResponseStatus(
-                            expectedStatus: "ok",
-                            response: self
-                        )
-                    }
-                }
-            }
-            /// Undocumented response.
-            ///
-            /// A response with a code that is not documented in the OpenAPI document.
-            case undocumented(statusCode: Swift.Int, OpenAPIRuntime.UndocumentedPayload)
-        }
-        @frozen public enum AcceptableContentType: AcceptableProtocol {
-            case json
-            case other(Swift.String)
-            public init?(rawValue: Swift.String) {
-                switch rawValue.lowercased() {
-                case "application/json":
-                    self = .json
-                default:
-                    self = .other(rawValue)
-                }
-            }
-            public var rawValue: Swift.String {
-                switch self {
-                case let .other(string):
-                    return string
-                case .json:
-                    return "application/json"
-                }
-            }
-            public static var allCases: [Self] {
-                [
-                    .json
-                ]
-            }
-        }
-    }
-    /// Abort an upload
-    ///
-    /// **Who:** signed in (a session or an API key).
-    ///
-    /// - Remark: HTTP `DELETE /apps/{app}/files/uploads/{upload}`.
-    /// - Remark: Generated from `#/paths//apps/{app}/files/uploads/{upload}/delete(upload_abort)`.
-    public enum UploadAbort {
-        public static let id: Swift.String = "upload_abort"
-        public struct Input: Sendable, Hashable {
-            /// - Remark: Generated from `#/paths/apps/{app}/files/uploads/{upload}/DELETE/path`.
-            public struct Path: Sendable, Hashable {
-                /// - Remark: Generated from `#/paths/apps/{app}/files/uploads/{upload}/DELETE/path/app`.
-                public var app: Swift.String
-                /// - Remark: Generated from `#/paths/apps/{app}/files/uploads/{upload}/DELETE/path/upload`.
-                public var upload: Swift.String
-                /// Creates a new `Path`.
-                ///
-                /// - Parameters:
-                ///   - app:
-                ///   - upload:
-                public init(
-                    app: Swift.String,
-                    upload: Swift.String
-                ) {
-                    self.app = app
-                    self.upload = upload
-                }
-            }
-            public var path: Operations.UploadAbort.Input.Path
-            /// - Remark: Generated from `#/paths/apps/{app}/files/uploads/{upload}/DELETE/header`.
-            public struct Headers: Sendable, Hashable {
-                public var accept: [OpenAPIRuntime.AcceptHeaderContentType<Operations.UploadAbort.AcceptableContentType>]
-                /// Creates a new `Headers`.
-                ///
-                /// - Parameters:
-                ///   - accept:
-                public init(accept: [OpenAPIRuntime.AcceptHeaderContentType<Operations.UploadAbort.AcceptableContentType>] = .defaultValues()) {
-                    self.accept = accept
-                }
-            }
-            public var headers: Operations.UploadAbort.Input.Headers
-            /// Creates a new `Input`.
-            ///
-            /// - Parameters:
-            ///   - path:
-            ///   - headers:
-            public init(
-                path: Operations.UploadAbort.Input.Path,
-                headers: Operations.UploadAbort.Input.Headers = .init()
-            ) {
-                self.path = path
-                self.headers = headers
-            }
-        }
-        @frozen public enum Output: Sendable, Hashable {
-            public struct Ok: Sendable, Hashable {
-                /// - Remark: Generated from `#/paths/apps/{app}/files/uploads/{upload}/DELETE/responses/200/content`.
-                @frozen public enum Body: Sendable, Hashable {
-                    /// - Remark: Generated from `#/paths/apps/{app}/files/uploads/{upload}/DELETE/responses/200/content/application\/json`.
-                    case json(OpenAPIRuntime.OpenAPIObjectContainer)
-                    /// The associated value of the enum case if `self` is `.json`.
-                    ///
-                    /// - Throws: An error if `self` is not `.json`.
-                    /// - SeeAlso: `.json`.
-                    public var json: OpenAPIRuntime.OpenAPIObjectContainer {
-                        get throws {
-                            switch self {
-                            case let .json(body):
-                                return body
-                            }
-                        }
-                    }
-                }
-                /// Received HTTP response body
-                public var body: Operations.UploadAbort.Output.Ok.Body
-                /// Creates a new `Ok`.
-                ///
-                /// - Parameters:
-                ///   - body: Received HTTP response body
-                public init(body: Operations.UploadAbort.Output.Ok.Body) {
-                    self.body = body
-                }
-            }
-            /// OK
-            ///
-            /// - Remark: Generated from `#/paths//apps/{app}/files/uploads/{upload}/delete(upload_abort)/responses/200`.
-            ///
-            /// HTTP response code: `200 ok`.
-            case ok(Operations.UploadAbort.Output.Ok)
-            /// The associated value of the enum case if `self` is `.ok`.
-            ///
-            /// - Throws: An error if `self` is not `.ok`.
-            /// - SeeAlso: `.ok`.
-            public var ok: Operations.UploadAbort.Output.Ok {
-                get throws {
-                    switch self {
-                    case let .ok(response):
-                        return response
-                    default:
-                        try throwUnexpectedResponseStatus(
-                            expectedStatus: "ok",
-                            response: self
-                        )
-                    }
-                }
-            }
-            /// Undocumented response.
-            ///
-            /// A response with a code that is not documented in the OpenAPI document.
-            case undocumented(statusCode: Swift.Int, OpenAPIRuntime.UndocumentedPayload)
-        }
-        @frozen public enum AcceptableContentType: AcceptableProtocol {
-            case json
-            case other(Swift.String)
-            public init?(rawValue: Swift.String) {
-                switch rawValue.lowercased() {
-                case "application/json":
-                    self = .json
-                default:
-                    self = .other(rawValue)
-                }
-            }
-            public var rawValue: Swift.String {
-                switch self {
-                case let .other(string):
-                    return string
-                case .json:
-                    return "application/json"
-                }
-            }
-            public static var allCases: [Self] {
-                [
-                    .json
-                ]
-            }
-        }
-    }
-    /// Commit an upload
-    ///
-    /// Charges and commits the file; a retry answers the same file. `409 UPLOAD_INCOMPLETE` names the part still missing.
-    ///
-    /// **Who:** signed in (a session or an API key).
-    ///
-    /// - Remark: HTTP `POST /apps/{app}/files/uploads/{upload}/complete`.
-    /// - Remark: Generated from `#/paths//apps/{app}/files/uploads/{upload}/complete/post(upload_complete)`.
-    public enum UploadComplete {
-        public static let id: Swift.String = "upload_complete"
-        public struct Input: Sendable, Hashable {
-            /// - Remark: Generated from `#/paths/apps/{app}/files/uploads/{upload}/complete/POST/path`.
-            public struct Path: Sendable, Hashable {
-                /// - Remark: Generated from `#/paths/apps/{app}/files/uploads/{upload}/complete/POST/path/app`.
-                public var app: Swift.String
-                /// - Remark: Generated from `#/paths/apps/{app}/files/uploads/{upload}/complete/POST/path/upload`.
-                public var upload: Swift.String
-                /// Creates a new `Path`.
-                ///
-                /// - Parameters:
-                ///   - app:
-                ///   - upload:
-                public init(
-                    app: Swift.String,
-                    upload: Swift.String
-                ) {
-                    self.app = app
-                    self.upload = upload
-                }
-            }
-            public var path: Operations.UploadComplete.Input.Path
-            /// - Remark: Generated from `#/paths/apps/{app}/files/uploads/{upload}/complete/POST/header`.
-            public struct Headers: Sendable, Hashable {
-                public var accept: [OpenAPIRuntime.AcceptHeaderContentType<Operations.UploadComplete.AcceptableContentType>]
-                /// Creates a new `Headers`.
-                ///
-                /// - Parameters:
-                ///   - accept:
-                public init(accept: [OpenAPIRuntime.AcceptHeaderContentType<Operations.UploadComplete.AcceptableContentType>] = .defaultValues()) {
-                    self.accept = accept
-                }
-            }
-            public var headers: Operations.UploadComplete.Input.Headers
-            /// Creates a new `Input`.
-            ///
-            /// - Parameters:
-            ///   - path:
-            ///   - headers:
-            public init(
-                path: Operations.UploadComplete.Input.Path,
-                headers: Operations.UploadComplete.Input.Headers = .init()
-            ) {
-                self.path = path
-                self.headers = headers
-            }
-        }
-        @frozen public enum Output: Sendable, Hashable {
-            public struct Ok: Sendable, Hashable {
-                /// - Remark: Generated from `#/paths/apps/{app}/files/uploads/{upload}/complete/POST/responses/200/content`.
-                @frozen public enum Body: Sendable, Hashable {
-                    /// - Remark: Generated from `#/paths/apps/{app}/files/uploads/{upload}/complete/POST/responses/200/content/application\/json`.
-                    case json(Components.Schemas.FileStored)
-                    /// The associated value of the enum case if `self` is `.json`.
-                    ///
-                    /// - Throws: An error if `self` is not `.json`.
-                    /// - SeeAlso: `.json`.
-                    public var json: Components.Schemas.FileStored {
-                        get throws {
-                            switch self {
-                            case let .json(body):
-                                return body
-                            }
-                        }
-                    }
-                }
-                /// Received HTTP response body
-                public var body: Operations.UploadComplete.Output.Ok.Body
-                /// Creates a new `Ok`.
-                ///
-                /// - Parameters:
-                ///   - body: Received HTTP response body
-                public init(body: Operations.UploadComplete.Output.Ok.Body) {
-                    self.body = body
-                }
-            }
-            /// OK
-            ///
-            /// - Remark: Generated from `#/paths//apps/{app}/files/uploads/{upload}/complete/post(upload_complete)/responses/200`.
-            ///
-            /// HTTP response code: `200 ok`.
-            case ok(Operations.UploadComplete.Output.Ok)
-            /// The associated value of the enum case if `self` is `.ok`.
-            ///
-            /// - Throws: An error if `self` is not `.ok`.
-            /// - SeeAlso: `.ok`.
-            public var ok: Operations.UploadComplete.Output.Ok {
-                get throws {
-                    switch self {
-                    case let .ok(response):
-                        return response
-                    default:
-                        try throwUnexpectedResponseStatus(
-                            expectedStatus: "ok",
-                            response: self
-                        )
-                    }
-                }
-            }
-            /// Undocumented response.
-            ///
-            /// A response with a code that is not documented in the OpenAPI document.
-            case undocumented(statusCode: Swift.Int, OpenAPIRuntime.UndocumentedPayload)
-        }
-        @frozen public enum AcceptableContentType: AcceptableProtocol {
-            case json
-            case other(Swift.String)
-            public init?(rawValue: Swift.String) {
-                switch rawValue.lowercased() {
-                case "application/json":
-                    self = .json
-                default:
-                    self = .other(rawValue)
-                }
-            }
-            public var rawValue: Swift.String {
-                switch self {
-                case let .other(string):
-                    return string
-                case .json:
-                    return "application/json"
-                }
-            }
-            public static var allCases: [Self] {
-                [
-                    .json
-                ]
-            }
-        }
-    }
-    /// Send one part
-    ///
-    /// Part `k` (from 0), raw bytes; a part out of order (`409 PART_OUT_OF_ORDER`), or one that differs from the part sent before as `k` (`409 PART_CONFLICT`), answers the next one expected in `details.next`.
-    ///
-    /// **Who:** signed in (a session or an API key).
-    ///
-    /// - Remark: HTTP `PUT /apps/{app}/files/uploads/{upload}/parts/{k}`.
-    /// - Remark: Generated from `#/paths//apps/{app}/files/uploads/{upload}/parts/{k}/put(upload_part)`.
-    public enum UploadPart {
-        public static let id: Swift.String = "upload_part"
-        public struct Input: Sendable, Hashable {
-            /// - Remark: Generated from `#/paths/apps/{app}/files/uploads/{upload}/parts/{k}/PUT/path`.
-            public struct Path: Sendable, Hashable {
-                /// - Remark: Generated from `#/paths/apps/{app}/files/uploads/{upload}/parts/{k}/PUT/path/app`.
-                public var app: Swift.String
-                /// - Remark: Generated from `#/paths/apps/{app}/files/uploads/{upload}/parts/{k}/PUT/path/upload`.
-                public var upload: Swift.String
-                /// - Remark: Generated from `#/paths/apps/{app}/files/uploads/{upload}/parts/{k}/PUT/path/k`.
-                public var k: Swift.String
-                /// Creates a new `Path`.
-                ///
-                /// - Parameters:
-                ///   - app:
-                ///   - upload:
-                ///   - k:
-                public init(
-                    app: Swift.String,
-                    upload: Swift.String,
-                    k: Swift.String
-                ) {
-                    self.app = app
-                    self.upload = upload
-                    self.k = k
-                }
-            }
-            public var path: Operations.UploadPart.Input.Path
-            /// - Remark: Generated from `#/paths/apps/{app}/files/uploads/{upload}/parts/{k}/PUT/header`.
-            public struct Headers: Sendable, Hashable {
-                public var accept: [OpenAPIRuntime.AcceptHeaderContentType<Operations.UploadPart.AcceptableContentType>]
-                /// Creates a new `Headers`.
-                ///
-                /// - Parameters:
-                ///   - accept:
-                public init(accept: [OpenAPIRuntime.AcceptHeaderContentType<Operations.UploadPart.AcceptableContentType>] = .defaultValues()) {
-                    self.accept = accept
-                }
-            }
-            public var headers: Operations.UploadPart.Input.Headers
-            /// - Remark: Generated from `#/paths/apps/{app}/files/uploads/{upload}/parts/{k}/PUT/requestBody`.
-            @frozen public enum Body: Sendable, Hashable {
-                /// - Remark: Generated from `#/paths/apps/{app}/files/uploads/{upload}/parts/{k}/PUT/requestBody/content/application\/octet-stream`.
-                case binary(OpenAPIRuntime.HTTPBody)
-            }
-            public var body: Operations.UploadPart.Input.Body
-            /// Creates a new `Input`.
-            ///
-            /// - Parameters:
-            ///   - path:
-            ///   - headers:
-            ///   - body:
-            public init(
-                path: Operations.UploadPart.Input.Path,
-                headers: Operations.UploadPart.Input.Headers = .init(),
-                body: Operations.UploadPart.Input.Body
-            ) {
-                self.path = path
-                self.headers = headers
-                self.body = body
-            }
-        }
-        @frozen public enum Output: Sendable, Hashable {
-            public struct Ok: Sendable, Hashable {
-                /// - Remark: Generated from `#/paths/apps/{app}/files/uploads/{upload}/parts/{k}/PUT/responses/200/content`.
-                @frozen public enum Body: Sendable, Hashable {
-                    /// - Remark: Generated from `#/paths/apps/{app}/files/uploads/{upload}/parts/{k}/PUT/responses/200/content/application\/json`.
-                    case json(Components.Schemas.PartTaken)
-                    /// The associated value of the enum case if `self` is `.json`.
-                    ///
-                    /// - Throws: An error if `self` is not `.json`.
-                    /// - SeeAlso: `.json`.
-                    public var json: Components.Schemas.PartTaken {
-                        get throws {
-                            switch self {
-                            case let .json(body):
-                                return body
-                            }
-                        }
-                    }
-                }
-                /// Received HTTP response body
-                public var body: Operations.UploadPart.Output.Ok.Body
-                /// Creates a new `Ok`.
-                ///
-                /// - Parameters:
-                ///   - body: Received HTTP response body
-                public init(body: Operations.UploadPart.Output.Ok.Body) {
-                    self.body = body
-                }
-            }
-            /// OK
-            ///
-            /// - Remark: Generated from `#/paths//apps/{app}/files/uploads/{upload}/parts/{k}/put(upload_part)/responses/200`.
-            ///
-            /// HTTP response code: `200 ok`.
-            case ok(Operations.UploadPart.Output.Ok)
-            /// The associated value of the enum case if `self` is `.ok`.
-            ///
-            /// - Throws: An error if `self` is not `.ok`.
-            /// - SeeAlso: `.ok`.
-            public var ok: Operations.UploadPart.Output.Ok {
-                get throws {
-                    switch self {
-                    case let .ok(response):
-                        return response
-                    default:
-                        try throwUnexpectedResponseStatus(
-                            expectedStatus: "ok",
-                            response: self
-                        )
-                    }
-                }
-            }
-            /// Undocumented response.
-            ///
-            /// A response with a code that is not documented in the OpenAPI document.
-            case undocumented(statusCode: Swift.Int, OpenAPIRuntime.UndocumentedPayload)
-        }
-        @frozen public enum AcceptableContentType: AcceptableProtocol {
-            case json
-            case other(Swift.String)
-            public init?(rawValue: Swift.String) {
-                switch rawValue.lowercased() {
-                case "application/json":
-                    self = .json
-                default:
-                    self = .other(rawValue)
-                }
-            }
-            public var rawValue: Swift.String {
-                switch self {
-                case let .other(string):
-                    return string
-                case .json:
-                    return "application/json"
-                }
-            }
-            public static var allCases: [Self] {
-                [
-                    .json
-                ]
-            }
-        }
-    }
-    /// One file
-    ///
-    /// Its plaintext size and SHA-256, never its key.
-    ///
-    /// **Who:** signed in (a session or an API key).
-    ///
-    /// - Remark: HTTP `GET /apps/{app}/files/{id}`.
-    /// - Remark: Generated from `#/paths//apps/{app}/files/{id}/get(file_info)`.
-    public enum FileInfo {
-        public static let id: Swift.String = "file_info"
-        public struct Input: Sendable, Hashable {
-            /// - Remark: Generated from `#/paths/apps/{app}/files/{id}/GET/path`.
-            public struct Path: Sendable, Hashable {
-                /// - Remark: Generated from `#/paths/apps/{app}/files/{id}/GET/path/app`.
-                public var app: Swift.String
-                /// - Remark: Generated from `#/paths/apps/{app}/files/{id}/GET/path/id`.
-                public var id: Swift.String
-                /// Creates a new `Path`.
-                ///
-                /// - Parameters:
-                ///   - app:
-                ///   - id:
-                public init(
-                    app: Swift.String,
-                    id: Swift.String
-                ) {
-                    self.app = app
-                    self.id = id
-                }
-            }
-            public var path: Operations.FileInfo.Input.Path
-            /// - Remark: Generated from `#/paths/apps/{app}/files/{id}/GET/header`.
-            public struct Headers: Sendable, Hashable {
-                public var accept: [OpenAPIRuntime.AcceptHeaderContentType<Operations.FileInfo.AcceptableContentType>]
-                /// Creates a new `Headers`.
-                ///
-                /// - Parameters:
-                ///   - accept:
-                public init(accept: [OpenAPIRuntime.AcceptHeaderContentType<Operations.FileInfo.AcceptableContentType>] = .defaultValues()) {
-                    self.accept = accept
-                }
-            }
-            public var headers: Operations.FileInfo.Input.Headers
-            /// Creates a new `Input`.
-            ///
-            /// - Parameters:
-            ///   - path:
-            ///   - headers:
-            public init(
-                path: Operations.FileInfo.Input.Path,
-                headers: Operations.FileInfo.Input.Headers = .init()
-            ) {
-                self.path = path
-                self.headers = headers
-            }
-        }
-        @frozen public enum Output: Sendable, Hashable {
-            public struct Ok: Sendable, Hashable {
-                /// - Remark: Generated from `#/paths/apps/{app}/files/{id}/GET/responses/200/content`.
-                @frozen public enum Body: Sendable, Hashable {
-                    /// - Remark: Generated from `#/paths/apps/{app}/files/{id}/GET/responses/200/content/application\/json`.
-                    case json(Components.Schemas.FileView)
-                    /// The associated value of the enum case if `self` is `.json`.
-                    ///
-                    /// - Throws: An error if `self` is not `.json`.
-                    /// - SeeAlso: `.json`.
-                    public var json: Components.Schemas.FileView {
-                        get throws {
-                            switch self {
-                            case let .json(body):
-                                return body
-                            }
-                        }
-                    }
-                }
-                /// Received HTTP response body
-                public var body: Operations.FileInfo.Output.Ok.Body
-                /// Creates a new `Ok`.
-                ///
-                /// - Parameters:
-                ///   - body: Received HTTP response body
-                public init(body: Operations.FileInfo.Output.Ok.Body) {
-                    self.body = body
-                }
-            }
-            /// OK
-            ///
-            /// - Remark: Generated from `#/paths//apps/{app}/files/{id}/get(file_info)/responses/200`.
-            ///
-            /// HTTP response code: `200 ok`.
-            case ok(Operations.FileInfo.Output.Ok)
-            /// The associated value of the enum case if `self` is `.ok`.
-            ///
-            /// - Throws: An error if `self` is not `.ok`.
-            /// - SeeAlso: `.ok`.
-            public var ok: Operations.FileInfo.Output.Ok {
-                get throws {
-                    switch self {
-                    case let .ok(response):
-                        return response
-                    default:
-                        try throwUnexpectedResponseStatus(
-                            expectedStatus: "ok",
-                            response: self
-                        )
-                    }
-                }
-            }
-            /// Undocumented response.
-            ///
-            /// A response with a code that is not documented in the OpenAPI document.
-            case undocumented(statusCode: Swift.Int, OpenAPIRuntime.UndocumentedPayload)
-        }
-        @frozen public enum AcceptableContentType: AcceptableProtocol {
-            case json
-            case other(Swift.String)
-            public init?(rawValue: Swift.String) {
-                switch rawValue.lowercased() {
-                case "application/json":
-                    self = .json
-                default:
-                    self = .other(rawValue)
-                }
-            }
-            public var rawValue: Swift.String {
-                switch self {
-                case let .other(string):
-                    return string
-                case .json:
-                    return "application/json"
-                }
-            }
-            public static var allCases: [Self] {
-                [
-                    .json
-                ]
-            }
-        }
-    }
-    /// A file's record, to export it
-    ///
-    /// The owner and the organization's members, 30 a minute per account; or, with `grant`, an export grant one of the app's runs made (`runs.grant-export`, a release declaring `files.grants = export`) for the caller, a person or API key who reaches the app, until it expires (at most 10 minutes), 300 a minute per app; a grant that does not hold is `404`, and below cluster version 1.0.0-rc.41 `409 FEATURE_NOT_ACTIVE`. Answers the file's size, SHA-256 and `segments` (each one's hash, hex); the client then fetches each segment from `segments/{k}` and checks it against its hash, and the whole against the size and SHA-256. A file is not encrypted on its own: it moves only over the sealed channel.
-    ///
-    /// **Who:** signed in (a session or an API key).
-    ///
-    /// - Remark: HTTP `POST /apps/{app}/files/{id}/export`.
-    /// - Remark: Generated from `#/paths//apps/{app}/files/{id}/export/post(exports_export)`.
-    public enum ExportsExport {
-        public static let id: Swift.String = "exports_export"
-        public struct Input: Sendable, Hashable {
-            /// - Remark: Generated from `#/paths/apps/{app}/files/{id}/export/POST/path`.
-            public struct Path: Sendable, Hashable {
-                /// - Remark: Generated from `#/paths/apps/{app}/files/{id}/export/POST/path/app`.
-                public var app: Swift.String
-                /// - Remark: Generated from `#/paths/apps/{app}/files/{id}/export/POST/path/id`.
-                public var id: Swift.String
-                /// Creates a new `Path`.
-                ///
-                /// - Parameters:
-                ///   - app:
-                ///   - id:
-                public init(
-                    app: Swift.String,
-                    id: Swift.String
-                ) {
-                    self.app = app
-                    self.id = id
-                }
-            }
-            public var path: Operations.ExportsExport.Input.Path
-            /// - Remark: Generated from `#/paths/apps/{app}/files/{id}/export/POST/query`.
-            public struct Query: Sendable, Hashable {
-                /// - Remark: Generated from `#/paths/apps/{app}/files/{id}/export/POST/query/grant`.
-                public var grant: Swift.String?
-                /// Creates a new `Query`.
-                ///
-                /// - Parameters:
-                ///   - grant:
-                public init(grant: Swift.String? = nil) {
-                    self.grant = grant
-                }
-            }
-            public var query: Operations.ExportsExport.Input.Query
-            /// - Remark: Generated from `#/paths/apps/{app}/files/{id}/export/POST/header`.
-            public struct Headers: Sendable, Hashable {
-                public var accept: [OpenAPIRuntime.AcceptHeaderContentType<Operations.ExportsExport.AcceptableContentType>]
-                /// Creates a new `Headers`.
-                ///
-                /// - Parameters:
-                ///   - accept:
-                public init(accept: [OpenAPIRuntime.AcceptHeaderContentType<Operations.ExportsExport.AcceptableContentType>] = .defaultValues()) {
-                    self.accept = accept
-                }
-            }
-            public var headers: Operations.ExportsExport.Input.Headers
-            /// Creates a new `Input`.
-            ///
-            /// - Parameters:
-            ///   - path:
-            ///   - query:
-            ///   - headers:
-            public init(
-                path: Operations.ExportsExport.Input.Path,
-                query: Operations.ExportsExport.Input.Query = .init(),
-                headers: Operations.ExportsExport.Input.Headers = .init()
-            ) {
-                self.path = path
-                self.query = query
-                self.headers = headers
-            }
-        }
-        @frozen public enum Output: Sendable, Hashable {
-            public struct Ok: Sendable, Hashable {
-                /// - Remark: Generated from `#/paths/apps/{app}/files/{id}/export/POST/responses/200/content`.
-                @frozen public enum Body: Sendable, Hashable {
-                    /// - Remark: Generated from `#/paths/apps/{app}/files/{id}/export/POST/responses/200/content/application\/json`.
-                    case json(Components.Schemas.FileExport)
-                    /// The associated value of the enum case if `self` is `.json`.
-                    ///
-                    /// - Throws: An error if `self` is not `.json`.
-                    /// - SeeAlso: `.json`.
-                    public var json: Components.Schemas.FileExport {
-                        get throws {
-                            switch self {
-                            case let .json(body):
-                                return body
-                            }
-                        }
-                    }
-                }
-                /// Received HTTP response body
-                public var body: Operations.ExportsExport.Output.Ok.Body
-                /// Creates a new `Ok`.
-                ///
-                /// - Parameters:
-                ///   - body: Received HTTP response body
-                public init(body: Operations.ExportsExport.Output.Ok.Body) {
-                    self.body = body
-                }
-            }
-            /// OK
-            ///
-            /// - Remark: Generated from `#/paths//apps/{app}/files/{id}/export/post(exports_export)/responses/200`.
-            ///
-            /// HTTP response code: `200 ok`.
-            case ok(Operations.ExportsExport.Output.Ok)
-            /// The associated value of the enum case if `self` is `.ok`.
-            ///
-            /// - Throws: An error if `self` is not `.ok`.
-            /// - SeeAlso: `.ok`.
-            public var ok: Operations.ExportsExport.Output.Ok {
-                get throws {
-                    switch self {
-                    case let .ok(response):
-                        return response
-                    default:
-                        try throwUnexpectedResponseStatus(
-                            expectedStatus: "ok",
-                            response: self
-                        )
-                    }
-                }
-            }
-            /// Undocumented response.
-            ///
-            /// A response with a code that is not documented in the OpenAPI document.
-            case undocumented(statusCode: Swift.Int, OpenAPIRuntime.UndocumentedPayload)
-        }
-        @frozen public enum AcceptableContentType: AcceptableProtocol {
-            case json
-            case other(Swift.String)
-            public init?(rawValue: Swift.String) {
-                switch rawValue.lowercased() {
-                case "application/json":
-                    self = .json
-                default:
-                    self = .other(rawValue)
-                }
-            }
-            public var rawValue: Swift.String {
-                switch self {
-                case let .other(string):
-                    return string
-                case .json:
-                    return "application/json"
-                }
-            }
-            public static var allCases: [Self] {
-                [
-                    .json
-                ]
-            }
-        }
-    }
-    /// One segment of a file
-    ///
-    /// Segment `k` (from 0) of the file, raw; the owner and the organization's members, or the holder of an export `grant` for the file (as `export`).
-    ///
-    /// **Who:** signed in (a session or an API key).
-    ///
-    /// - Remark: HTTP `GET /apps/{app}/files/{id}/segments/{k}`.
-    /// - Remark: Generated from `#/paths//apps/{app}/files/{id}/segments/{k}/get(exports_segment)`.
-    public enum ExportsSegment {
-        public static let id: Swift.String = "exports_segment"
-        public struct Input: Sendable, Hashable {
-            /// - Remark: Generated from `#/paths/apps/{app}/files/{id}/segments/{k}/GET/path`.
-            public struct Path: Sendable, Hashable {
-                /// - Remark: Generated from `#/paths/apps/{app}/files/{id}/segments/{k}/GET/path/app`.
-                public var app: Swift.String
-                /// - Remark: Generated from `#/paths/apps/{app}/files/{id}/segments/{k}/GET/path/id`.
-                public var id: Swift.String
-                /// - Remark: Generated from `#/paths/apps/{app}/files/{id}/segments/{k}/GET/path/k`.
-                public var k: Swift.String
-                /// Creates a new `Path`.
-                ///
-                /// - Parameters:
-                ///   - app:
-                ///   - id:
-                ///   - k:
-                public init(
-                    app: Swift.String,
-                    id: Swift.String,
-                    k: Swift.String
-                ) {
-                    self.app = app
-                    self.id = id
-                    self.k = k
-                }
-            }
-            public var path: Operations.ExportsSegment.Input.Path
-            /// - Remark: Generated from `#/paths/apps/{app}/files/{id}/segments/{k}/GET/query`.
-            public struct Query: Sendable, Hashable {
-                /// - Remark: Generated from `#/paths/apps/{app}/files/{id}/segments/{k}/GET/query/grant`.
-                public var grant: Swift.String?
-                /// Creates a new `Query`.
-                ///
-                /// - Parameters:
-                ///   - grant:
-                public init(grant: Swift.String? = nil) {
-                    self.grant = grant
-                }
-            }
-            public var query: Operations.ExportsSegment.Input.Query
-            /// - Remark: Generated from `#/paths/apps/{app}/files/{id}/segments/{k}/GET/header`.
-            public struct Headers: Sendable, Hashable {
-                public var accept: [OpenAPIRuntime.AcceptHeaderContentType<Operations.ExportsSegment.AcceptableContentType>]
-                /// Creates a new `Headers`.
-                ///
-                /// - Parameters:
-                ///   - accept:
-                public init(accept: [OpenAPIRuntime.AcceptHeaderContentType<Operations.ExportsSegment.AcceptableContentType>] = .defaultValues()) {
-                    self.accept = accept
-                }
-            }
-            public var headers: Operations.ExportsSegment.Input.Headers
-            /// Creates a new `Input`.
-            ///
-            /// - Parameters:
-            ///   - path:
-            ///   - query:
-            ///   - headers:
-            public init(
-                path: Operations.ExportsSegment.Input.Path,
-                query: Operations.ExportsSegment.Input.Query = .init(),
-                headers: Operations.ExportsSegment.Input.Headers = .init()
-            ) {
-                self.path = path
-                self.query = query
-                self.headers = headers
-            }
-        }
-        @frozen public enum Output: Sendable, Hashable {
-            public struct Ok: Sendable, Hashable {
-                /// - Remark: Generated from `#/paths/apps/{app}/files/{id}/segments/{k}/GET/responses/200/content`.
-                @frozen public enum Body: Sendable, Hashable {
-                    /// - Remark: Generated from `#/paths/apps/{app}/files/{id}/segments/{k}/GET/responses/200/content/*\/*`.
+                    /// - Remark: Generated from `#/paths/apps/{app}/export/POST/responses/200/content/*\/*`.
                     case any(OpenAPIRuntime.HTTPBody)
                     /// The associated value of the enum case if `self` is `.any`.
                     ///
@@ -26842,26 +23938,297 @@ public enum Operations {
                     }
                 }
                 /// Received HTTP response body
-                public var body: Operations.ExportsSegment.Output.Ok.Body
+                public var body: Operations.ExportApp.Output.Ok.Body
                 /// Creates a new `Ok`.
                 ///
                 /// - Parameters:
                 ///   - body: Received HTTP response body
-                public init(body: Operations.ExportsSegment.Output.Ok.Body) {
+                public init(body: Operations.ExportApp.Output.Ok.Body) {
                     self.body = body
                 }
             }
-            /// OK: the segment's bytes, `application/octet-stream`.
+            /// OK: the stream, `application/vnd.calimero.stream`.
             ///
-            /// - Remark: Generated from `#/paths//apps/{app}/files/{id}/segments/{k}/get(exports_segment)/responses/200`.
+            /// - Remark: Generated from `#/paths//apps/{app}/export/post(export_app)/responses/200`.
             ///
             /// HTTP response code: `200 ok`.
-            case ok(Operations.ExportsSegment.Output.Ok)
+            case ok(Operations.ExportApp.Output.Ok)
             /// The associated value of the enum case if `self` is `.ok`.
             ///
             /// - Throws: An error if `self` is not `.ok`.
             /// - SeeAlso: `.ok`.
-            public var ok: Operations.ExportsSegment.Output.Ok {
+            public var ok: Operations.ExportApp.Output.Ok {
+                get throws {
+                    switch self {
+                    case let .ok(response):
+                        return response
+                    default:
+                        try throwUnexpectedResponseStatus(
+                            expectedStatus: "ok",
+                            response: self
+                        )
+                    }
+                }
+            }
+            /// Undocumented response.
+            ///
+            /// A response with a code that is not documented in the OpenAPI document.
+            case undocumented(statusCode: Swift.Int, OpenAPIRuntime.UndocumentedPayload)
+        }
+        @frozen public enum AcceptableContentType: AcceptableProtocol {
+            case any
+            case other(Swift.String)
+            public init?(rawValue: Swift.String) {
+                switch rawValue.lowercased() {
+                case "*/*":
+                    self = .any
+                default:
+                    self = .other(rawValue)
+                }
+            }
+            public var rawValue: Swift.String {
+                switch self {
+                case let .other(string):
+                    return string
+                case .any:
+                    return "*/*"
+                }
+            }
+            public static var allCases: [Self] {
+                [
+                    .any
+                ]
+            }
+        }
+    }
+    /// An app's export log
+    ///
+    /// Every export made through `POST /apps/{app}/export` and `POST /apps/{app}/export/{reference}` by the app's owner or an organization member, as core logged it before any byte left (the app cannot write or drop a row), the last 1,000, with `by` as `account:<id>`, `refs` the file's id or for a whole export the state's SHA-256 followed by the first files, and `bytes`; the egress log holds none of them. The app's owner or an admin of its organization.
+    ///
+    /// **Who:** an account holder (a passkey session not bound to an app's frontend).
+    ///
+    /// - Remark: HTTP `GET /apps/{app}/export/log`.
+    /// - Remark: Generated from `#/paths//apps/{app}/export/log/get(export_log)`.
+    public enum ExportLog {
+        public static let id: Swift.String = "export_log"
+        public struct Input: Sendable, Hashable {
+            /// - Remark: Generated from `#/paths/apps/{app}/export/log/GET/path`.
+            public struct Path: Sendable, Hashable {
+                /// - Remark: Generated from `#/paths/apps/{app}/export/log/GET/path/app`.
+                public var app: Swift.String
+                /// Creates a new `Path`.
+                ///
+                /// - Parameters:
+                ///   - app:
+                public init(app: Swift.String) {
+                    self.app = app
+                }
+            }
+            public var path: Operations.ExportLog.Input.Path
+            /// - Remark: Generated from `#/paths/apps/{app}/export/log/GET/header`.
+            public struct Headers: Sendable, Hashable {
+                public var accept: [OpenAPIRuntime.AcceptHeaderContentType<Operations.ExportLog.AcceptableContentType>]
+                /// Creates a new `Headers`.
+                ///
+                /// - Parameters:
+                ///   - accept:
+                public init(accept: [OpenAPIRuntime.AcceptHeaderContentType<Operations.ExportLog.AcceptableContentType>] = .defaultValues()) {
+                    self.accept = accept
+                }
+            }
+            public var headers: Operations.ExportLog.Input.Headers
+            /// Creates a new `Input`.
+            ///
+            /// - Parameters:
+            ///   - path:
+            ///   - headers:
+            public init(
+                path: Operations.ExportLog.Input.Path,
+                headers: Operations.ExportLog.Input.Headers = .init()
+            ) {
+                self.path = path
+                self.headers = headers
+            }
+        }
+        @frozen public enum Output: Sendable, Hashable {
+            public struct Ok: Sendable, Hashable {
+                /// - Remark: Generated from `#/paths/apps/{app}/export/log/GET/responses/200/content`.
+                @frozen public enum Body: Sendable, Hashable {
+                    /// - Remark: Generated from `#/paths/apps/{app}/export/log/GET/responses/200/content/application\/json`.
+                    case json(Components.Schemas.BytesEgressLog)
+                    /// The associated value of the enum case if `self` is `.json`.
+                    ///
+                    /// - Throws: An error if `self` is not `.json`.
+                    /// - SeeAlso: `.json`.
+                    public var json: Components.Schemas.BytesEgressLog {
+                        get throws {
+                            switch self {
+                            case let .json(body):
+                                return body
+                            }
+                        }
+                    }
+                }
+                /// Received HTTP response body
+                public var body: Operations.ExportLog.Output.Ok.Body
+                /// Creates a new `Ok`.
+                ///
+                /// - Parameters:
+                ///   - body: Received HTTP response body
+                public init(body: Operations.ExportLog.Output.Ok.Body) {
+                    self.body = body
+                }
+            }
+            /// OK
+            ///
+            /// - Remark: Generated from `#/paths//apps/{app}/export/log/get(export_log)/responses/200`.
+            ///
+            /// HTTP response code: `200 ok`.
+            case ok(Operations.ExportLog.Output.Ok)
+            /// The associated value of the enum case if `self` is `.ok`.
+            ///
+            /// - Throws: An error if `self` is not `.ok`.
+            /// - SeeAlso: `.ok`.
+            public var ok: Operations.ExportLog.Output.Ok {
+                get throws {
+                    switch self {
+                    case let .ok(response):
+                        return response
+                    default:
+                        try throwUnexpectedResponseStatus(
+                            expectedStatus: "ok",
+                            response: self
+                        )
+                    }
+                }
+            }
+            /// Undocumented response.
+            ///
+            /// A response with a code that is not documented in the OpenAPI document.
+            case undocumented(statusCode: Swift.Int, OpenAPIRuntime.UndocumentedPayload)
+        }
+        @frozen public enum AcceptableContentType: AcceptableProtocol {
+            case json
+            case other(Swift.String)
+            public init?(rawValue: Swift.String) {
+                switch rawValue.lowercased() {
+                case "application/json":
+                    self = .json
+                default:
+                    self = .other(rawValue)
+                }
+            }
+            public var rawValue: Swift.String {
+                switch self {
+                case let .other(string):
+                    return string
+                case .json:
+                    return "application/json"
+                }
+            }
+            public static var allCases: [Self] {
+                [
+                    .json
+                ]
+            }
+        }
+    }
+    /// Export one file of the app
+    ///
+    /// The owner and the organization's members, 30 a minute per account (shared with the whole-app export), held to the files routes' reach rules: an API key made for pipelines reaches only the files of its pipelines (`404` for another), and a key scoped to methods without `__blob` is `403`. One file the app holds, as a streamed view sends it: no app code, no egress switch. A file the app does not hold, one held by another app, a run-scoped one and one that may not leave are `404`. The stream stops when the caller stops being a member.
+    ///
+    /// **Who:** signed in (a session or an API key).
+    ///
+    /// - Remark: HTTP `POST /apps/{app}/export/{reference}`.
+    /// - Remark: Generated from `#/paths//apps/{app}/export/{reference}/post(export_ref)`.
+    public enum ExportRef {
+        public static let id: Swift.String = "export_ref"
+        public struct Input: Sendable, Hashable {
+            /// - Remark: Generated from `#/paths/apps/{app}/export/{reference}/POST/path`.
+            public struct Path: Sendable, Hashable {
+                /// - Remark: Generated from `#/paths/apps/{app}/export/{reference}/POST/path/app`.
+                public var app: Swift.String
+                /// - Remark: Generated from `#/paths/apps/{app}/export/{reference}/POST/path/reference`.
+                public var reference: Swift.String
+                /// Creates a new `Path`.
+                ///
+                /// - Parameters:
+                ///   - app:
+                ///   - reference:
+                public init(
+                    app: Swift.String,
+                    reference: Swift.String
+                ) {
+                    self.app = app
+                    self.reference = reference
+                }
+            }
+            public var path: Operations.ExportRef.Input.Path
+            /// - Remark: Generated from `#/paths/apps/{app}/export/{reference}/POST/header`.
+            public struct Headers: Sendable, Hashable {
+                public var accept: [OpenAPIRuntime.AcceptHeaderContentType<Operations.ExportRef.AcceptableContentType>]
+                /// Creates a new `Headers`.
+                ///
+                /// - Parameters:
+                ///   - accept:
+                public init(accept: [OpenAPIRuntime.AcceptHeaderContentType<Operations.ExportRef.AcceptableContentType>] = .defaultValues()) {
+                    self.accept = accept
+                }
+            }
+            public var headers: Operations.ExportRef.Input.Headers
+            /// Creates a new `Input`.
+            ///
+            /// - Parameters:
+            ///   - path:
+            ///   - headers:
+            public init(
+                path: Operations.ExportRef.Input.Path,
+                headers: Operations.ExportRef.Input.Headers = .init()
+            ) {
+                self.path = path
+                self.headers = headers
+            }
+        }
+        @frozen public enum Output: Sendable, Hashable {
+            public struct Ok: Sendable, Hashable {
+                /// - Remark: Generated from `#/paths/apps/{app}/export/{reference}/POST/responses/200/content`.
+                @frozen public enum Body: Sendable, Hashable {
+                    /// - Remark: Generated from `#/paths/apps/{app}/export/{reference}/POST/responses/200/content/*\/*`.
+                    case any(OpenAPIRuntime.HTTPBody)
+                    /// The associated value of the enum case if `self` is `.any`.
+                    ///
+                    /// - Throws: An error if `self` is not `.any`.
+                    /// - SeeAlso: `.any`.
+                    public var any: OpenAPIRuntime.HTTPBody {
+                        get throws {
+                            switch self {
+                            case let .any(body):
+                                return body
+                            }
+                        }
+                    }
+                }
+                /// Received HTTP response body
+                public var body: Operations.ExportRef.Output.Ok.Body
+                /// Creates a new `Ok`.
+                ///
+                /// - Parameters:
+                ///   - body: Received HTTP response body
+                public init(body: Operations.ExportRef.Output.Ok.Body) {
+                    self.body = body
+                }
+            }
+            /// OK: the stream, `application/vnd.calimero.stream`.
+            ///
+            /// - Remark: Generated from `#/paths//apps/{app}/export/{reference}/post(export_ref)/responses/200`.
+            ///
+            /// HTTP response code: `200 ok`.
+            case ok(Operations.ExportRef.Output.Ok)
+            /// The associated value of the enum case if `self` is `.ok`.
+            ///
+            /// - Throws: An error if `self` is not `.ok`.
+            /// - SeeAlso: `.ok`.
+            public var ok: Operations.ExportRef.Output.Ok {
                 get throws {
                     switch self {
                     case let .ok(response):
@@ -29940,145 +27307,6 @@ public enum Operations {
             public static var allCases: [Self] {
                 [
                     .textEventStream
-                ]
-            }
-        }
-    }
-    /// Export a pipeline run's outputs
-    ///
-    /// The owner and the organization's members. For an ended run: the record of every file its steps made, cached ones included, as a file export answers it; the client fetches and checks each file's segments as for a file export. However many files, one export of the account's 30 a minute.
-    ///
-    /// **Who:** signed in (a session or an API key).
-    ///
-    /// - Remark: HTTP `POST /apps/{app}/pipeline-runs/{run}/export`.
-    /// - Remark: Generated from `#/paths//apps/{app}/pipeline-runs/{run}/export/post(exports_export_run)`.
-    public enum ExportsExportRun {
-        public static let id: Swift.String = "exports_export_run"
-        public struct Input: Sendable, Hashable {
-            /// - Remark: Generated from `#/paths/apps/{app}/pipeline-runs/{run}/export/POST/path`.
-            public struct Path: Sendable, Hashable {
-                /// - Remark: Generated from `#/paths/apps/{app}/pipeline-runs/{run}/export/POST/path/app`.
-                public var app: Swift.String
-                /// - Remark: Generated from `#/paths/apps/{app}/pipeline-runs/{run}/export/POST/path/run`.
-                public var run: Swift.String
-                /// Creates a new `Path`.
-                ///
-                /// - Parameters:
-                ///   - app:
-                ///   - run:
-                public init(
-                    app: Swift.String,
-                    run: Swift.String
-                ) {
-                    self.app = app
-                    self.run = run
-                }
-            }
-            public var path: Operations.ExportsExportRun.Input.Path
-            /// - Remark: Generated from `#/paths/apps/{app}/pipeline-runs/{run}/export/POST/header`.
-            public struct Headers: Sendable, Hashable {
-                public var accept: [OpenAPIRuntime.AcceptHeaderContentType<Operations.ExportsExportRun.AcceptableContentType>]
-                /// Creates a new `Headers`.
-                ///
-                /// - Parameters:
-                ///   - accept:
-                public init(accept: [OpenAPIRuntime.AcceptHeaderContentType<Operations.ExportsExportRun.AcceptableContentType>] = .defaultValues()) {
-                    self.accept = accept
-                }
-            }
-            public var headers: Operations.ExportsExportRun.Input.Headers
-            /// Creates a new `Input`.
-            ///
-            /// - Parameters:
-            ///   - path:
-            ///   - headers:
-            public init(
-                path: Operations.ExportsExportRun.Input.Path,
-                headers: Operations.ExportsExportRun.Input.Headers = .init()
-            ) {
-                self.path = path
-                self.headers = headers
-            }
-        }
-        @frozen public enum Output: Sendable, Hashable {
-            public struct Ok: Sendable, Hashable {
-                /// - Remark: Generated from `#/paths/apps/{app}/pipeline-runs/{run}/export/POST/responses/200/content`.
-                @frozen public enum Body: Sendable, Hashable {
-                    /// - Remark: Generated from `#/paths/apps/{app}/pipeline-runs/{run}/export/POST/responses/200/content/application\/json`.
-                    case json(Components.Schemas.PipelineRunExport)
-                    /// The associated value of the enum case if `self` is `.json`.
-                    ///
-                    /// - Throws: An error if `self` is not `.json`.
-                    /// - SeeAlso: `.json`.
-                    public var json: Components.Schemas.PipelineRunExport {
-                        get throws {
-                            switch self {
-                            case let .json(body):
-                                return body
-                            }
-                        }
-                    }
-                }
-                /// Received HTTP response body
-                public var body: Operations.ExportsExportRun.Output.Ok.Body
-                /// Creates a new `Ok`.
-                ///
-                /// - Parameters:
-                ///   - body: Received HTTP response body
-                public init(body: Operations.ExportsExportRun.Output.Ok.Body) {
-                    self.body = body
-                }
-            }
-            /// OK
-            ///
-            /// - Remark: Generated from `#/paths//apps/{app}/pipeline-runs/{run}/export/post(exports_export_run)/responses/200`.
-            ///
-            /// HTTP response code: `200 ok`.
-            case ok(Operations.ExportsExportRun.Output.Ok)
-            /// The associated value of the enum case if `self` is `.ok`.
-            ///
-            /// - Throws: An error if `self` is not `.ok`.
-            /// - SeeAlso: `.ok`.
-            public var ok: Operations.ExportsExportRun.Output.Ok {
-                get throws {
-                    switch self {
-                    case let .ok(response):
-                        return response
-                    default:
-                        try throwUnexpectedResponseStatus(
-                            expectedStatus: "ok",
-                            response: self
-                        )
-                    }
-                }
-            }
-            /// Undocumented response.
-            ///
-            /// A response with a code that is not documented in the OpenAPI document.
-            case undocumented(statusCode: Swift.Int, OpenAPIRuntime.UndocumentedPayload)
-        }
-        @frozen public enum AcceptableContentType: AcceptableProtocol {
-            case json
-            case other(Swift.String)
-            public init?(rawValue: Swift.String) {
-                switch rawValue.lowercased() {
-                case "application/json":
-                    self = .json
-                default:
-                    self = .other(rawValue)
-                }
-            }
-            public var rawValue: Swift.String {
-                switch self {
-                case let .other(string):
-                    return string
-                case .json:
-                    return "application/json"
-                }
-            }
-            public static var allCases: [Self] {
-                [
-                    .json
                 ]
             }
         }
@@ -33274,7 +30502,7 @@ public enum Operations {
     }
     /// What an app stores
     ///
-    /// Keys, bytes and blobs held, and `lastWriteAt` (Unix seconds of its last committed write, `null` before one).
+    /// Keys, bytes and the bytes of files held, and `lastWriteAt` (Unix seconds of its last committed write, `null` before one).
     ///
     /// **Who:** whoever the app's grants admit (`anyone`: any signed-in account).
     ///

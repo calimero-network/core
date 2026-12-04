@@ -1,0 +1,87 @@
+//! The whole export answers a passkey step-up bound to it.
+
+use super::*;
+
+/// The whole app leaves only with its owner or an organization admin who answers a passkey
+/// step-up bound to this export: without it, or with one already spent, nothing is sent.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn the_owner_and_an_admin_export_the_whole_app_with_a_fresh_passkey_step_up() {
+    let mut w = open(false).await;
+    let (dave, mut dave_pk) = signed_up(&w.c, 0, "dave").await;
+    join(&w.alice, &mut w.alice_pk, &w.org, "admin", &dave).await;
+    let _s = dave.sign_in(&mut dave_pk).await;
+
+    let dir = tempfile::tempdir().unwrap();
+    export_whole(&w.alice, &w.app, dir.path(), Some(&mut w.alice_pk))
+        .await
+        .expect("the owner with a step-up");
+    let dir = tempfile::tempdir().unwrap();
+    export_whole(&dave, &w.app, dir.path(), Some(&mut dave_pk))
+        .await
+        .expect("an admin with a step-up");
+
+    let none = tempfile::tempdir().unwrap();
+    let e = export_whole(&w.alice, &w.app, none.path(), None)
+        .await
+        .unwrap_err();
+    assert_eq!(
+        code(&e),
+        (412, "CONFIRM_REQUIRED".to_owned()),
+        "the owner without a step-up"
+    );
+
+    let path = format!("apps/{}/export", w.app);
+    let confirm = step_up(&w.alice, &mut w.alice_pk, &path).await;
+    let send = |confirm: serde_json::Value| {
+        let req = Request::new(Method::POST, path.clone()).json(json!({ "confirm": confirm }));
+        w.alice.transport().send(req)
+    };
+    let first = send(confirm.clone()).await.unwrap();
+    assert_eq!(first.status().as_u16(), 200, "the signed challenge, once");
+    drop(first);
+    let replay = send(confirm).await.unwrap();
+    assert!(
+        replay.status().is_client_error(),
+        "a spent step-up is refused: {}",
+        replay.status()
+    );
+}
+
+/// A passkey signature is bound to its action: one made for another app's whole export, or for
+/// the same app's egress switch, opens nothing here; no row is written.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_step_up_signed_for_another_app_or_the_egress_switch_opens_no_whole_export() {
+    let mut w = open(true).await;
+    let other = s(&w
+        .alice
+        .apps()
+        .create(typed(json!({
+            "name": "files-too", "org": w.org, "package": PACKAGE, "version": "1.0.0",
+            "grants": [{ "kind": "anyone" }]
+        })))
+        .await
+        .map(wire)
+        .unwrap()["appId"]);
+    let theirs = step_up(&w.alice, &mut w.alice_pk, &format!("apps/{other}/export")).await;
+    let switch = step_up_for(
+        &w.alice,
+        &mut w.alice_pk,
+        &format!("apps/{}/egress/bytes", w.app),
+        json!({ "on": true }),
+    )
+    .await;
+    let path = format!("apps/{}/export", w.app);
+    for (what, confirm) in [
+        ("another app's export", theirs),
+        ("the egress switch", switch),
+    ] {
+        let req = Request::new(Method::POST, path.clone()).json(json!({ "confirm": confirm }));
+        let resp = w.alice.transport().send(req).await.unwrap();
+        assert!(resp.status().is_client_error(), "{what}: {}", resp.status());
+    }
+    assert_eq!(export_rows(&w.alice, &w.app).await, 0, "no row written");
+    let dir = tempfile::tempdir().unwrap();
+    export_whole(&w.alice, &w.app, dir.path(), Some(&mut w.alice_pk))
+        .await
+        .expect("its own step-up still opens it");
+}

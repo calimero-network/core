@@ -28,11 +28,11 @@ function client() {
 }
 
 describe('CalimeroClient refusals', () => {
-  it('answers an upload past the sealed cap with CalimeroError 413 TOO_LARGE', async () => {
+  it('answers a request past the sealed cap with CalimeroError 413 TOO_LARGE', async () => {
     refusal.status = 413;
     refusal.code = 'too_large';
     const error = await client()
-      .apps.blobUpload({ app: 'app', body: new Uint8Array(8) })
+      .packages.bundlePut({ body: new Uint8Array(8) })
       .catch((e: unknown) => e);
     expect(error).toBeInstanceOf(CalimeroError);
     expect((error as InstanceType<typeof CalimeroError>).status).toBe(413);
@@ -44,7 +44,7 @@ describe('CalimeroClient refusals', () => {
     refusal.status = 400;
     refusal.code = 'malformed';
     const error = await client()
-      .apps.blobUpload({ app: 'app', body: new Uint8Array(8) })
+      .packages.bundlePut({ body: new Uint8Array(8) })
       .catch((e: unknown) => e);
     expect(error).toBeInstanceOf(SealedTransportError);
   });

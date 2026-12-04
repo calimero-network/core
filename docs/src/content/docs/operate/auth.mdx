@@ -260,7 +260,7 @@ key never creates another.
 | `label` | A name for it. |
 | `apps` | Only these apps. Absent: every app the account reaches. |
 | `methods` | Only these methods (`*` for any). |
-| `pipelines` | Only these pipelines of `apps` (required with it): a [pipeline key](/protocol/identities/#pipeline-keys). It starts, reads and cancels their runs, always with a `maxUsage` it chooses, and calls no app method; `methods` may name only `__blob`, to upload the files a run takes in. |
+| `pipelines` | Only these pipelines of `apps` (required with it): a [pipeline key](/protocol/identities/#pipeline-keys). It starts, reads and cancels their runs, always with a `maxUsage` it chooses, and calls no app method; `methods` may name only `__blob`, to export the files a run takes in or makes. |
 | `readOnly` | Refuse writes. |
 | `allowConfirm` | May call confirm methods; each call still needs the account holder's passkey assertion. Without it such calls answer `403`. |
 | `ttlSecs` | Lifetime; at most and by default 365 days. |

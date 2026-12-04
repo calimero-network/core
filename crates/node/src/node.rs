@@ -70,11 +70,11 @@ pub use component::{
     app_refusal, args_bytes, args_too_large, due_slot, timeout_error, Clock, BAD_BUNDLE, JOB_POLL,
     MAX_ARGS_BYTES, NOT_REACHED, TIMER_POLL, USAGE_REFRESH,
 };
-pub(crate) use component::{key_body_mismatch, key_uploader, valid_uploader, UploadOp, Uploaded};
+pub(crate) use component::{key_body_mismatch, key_uploader, valid_uploader, UploadOp};
 pub(crate) use component::{secret_params_key, shown_params, PIPELINE_VIEW, RUN_VIEW};
 /// The run view's types, which the API's OpenAPI registry names (`api::openapi`).
 #[cfg(test)]
-pub(crate) use component::{PartTaken, RunFileView, RunList, RunView, UploadStatus, UploadView};
+pub(crate) use component::{RunFileView, RunList, RunView};
 
 /// `GET /apps/{app}/pipeline-runs/{run}/receipt`: a pipeline run's receipt
 /// (`calimero_client::receipt::PipelineReceipt`) with the signature of the answering node's
@@ -102,7 +102,6 @@ struct StatsWire {
     keys: u64,
     bytes: u64,
     blob_bytes: u64,
-    blobs: Vec<(String, u64)>,
     #[serde(default)]
     files: Vec<(String, u64, String)>,
     #[serde(default)]
@@ -118,14 +117,6 @@ impl From<StatsWire> for crate::app::StorageStats {
             bytes: w.bytes,
             blob_bytes: w.blob_bytes,
             hidden_files: w.hidden_files,
-            blobs: w
-                .blobs
-                .into_iter()
-                .filter_map(|(id, size)| {
-                    let raw: [u8; 32] = hex::decode(id).ok()?.try_into().ok()?;
-                    Some((raw, size))
-                })
-                .collect(),
             files: w
                 .files
                 .into_iter()
@@ -434,19 +425,21 @@ pub struct CallRequest {
     /// `bytes.body`. Set only by the API after it stored the body; replicas pass it along.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub body: Option<crate::component::CallBody>,
+    /// The byte refs a delivered xcall carries, already on a majority of the target's voters.
+    /// Set only by the source's leader; peers pass it along on `internal/call`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub refs: Vec<crate::component::CallBody>,
 }
 
 /// The node's own commands, run by [`Node::call`] only for a [`CallRequest::host`]
-/// request: they change what the app is (its bundle, its blob marks), so
-/// authority over them is the API's (`run_upgrade`, the blob routes), never
+/// request: they change what the app is (its bundle, its egress switch), so
+/// authority over them is the API's (`run_upgrade`, the egress routes), never
 /// the app's or a caller's.
 pub const HOST_METHODS: &[&str] = &[
     "__upgrade",
-    "__blob",
-    "__blob_forget",
-    "__blob_revoke",
     "__bytes_egress",
     "__egressed",
+    "__exported",
     "__pipeline_start",
     "__pipeline_cancel",
     "__secret_set",
@@ -499,6 +492,7 @@ impl CallRequest {
             chain_budget: None,
             site: None,
             body: None,
+            refs: Vec::new(),
         }
     }
 
@@ -681,11 +675,11 @@ pub struct Node {
     push_bytes: Arc<tokio::sync::Semaphore>,
     /// The ciphertext of new files that runs hold until their entries are proposed.
     pending_file_bytes: Arc<tokio::sync::Semaphore>,
-    /// Segments upload sessions and pending entries hold, which no sweep or delete may take.
+    /// Segments body sessions and pending entries hold, which no sweep or delete may take.
     pinned_segments: segments::Pinned,
     /// What the segment sweep saw at its earlier runs.
     segment_sweep: Mutex<segments::Sweep>,
-    /// The upload sessions this node holds as an app leader.
+    /// The body sessions this node holds as an app leader.
     uploads: component::Uploads,
     /// Pins on blobs an entry stored but did not commit, and deletions in flight.
     pub(crate) blob_guards: Arc<blob_guards::BlobGuards>,
@@ -758,6 +752,7 @@ pub struct Node {
     pub event_streams: std::sync::Arc<crate::event_streams::EventStreams>,
     /// Views answered as byte streams this node serves, in total, by account and by app (`api::view_stream`).
     pub(crate) view_streams: Arc<crate::event_streams::EventStreams>,
+    pub(crate) export_streams: Arc<crate::event_streams::EventStreams>,
     /// The view watches of the streams this node serves.
     pub watches: crate::watch::Watches,
     /// The live text of the actions this node runs, for their starters to watch.
@@ -1077,17 +1072,6 @@ pub(crate) fn require_caught_up(fresh: bool) -> Result<(), ApiError> {
 /// background (`Node::revoke_sessions_everywhere`).
 pub const REVOKE_RETRY_FOR: Duration = Duration::from_secs(300);
 
-/// Ids pinned on an app's leader: held by this node, or leased from the leader by a peer.
-#[must_use]
-pub(crate) enum LeaderPin {
-    Here(blob_guards::Pins),
-    There {
-        addr: String,
-        app: String,
-        token: u64,
-    },
-}
-
 /// A command the system log refused at apply.
 /// The largest blob (an app's file, a package's `.mpk`) a node keeps: it
 /// reaches the other nodes base64-encoded inside one sealed request
@@ -1216,6 +1200,7 @@ impl Node {
             .is_some()
             .then(|| config.data_dir.join("search"));
         std::fs::create_dir_all(&config.data_dir)?;
+        crate::api::clear_leftovers(&config.data_dir);
         let receipt_key =
             crate::signing_key::load_or_create(&config.data_dir, &config.storage_key)?;
         let peer_transport = Arc::new(PeerTransport {
@@ -1346,6 +1331,7 @@ impl Node {
             challenges: Mutex::new(crate::api::Ceremonies::default()),
             event_streams: std::sync::Arc::default(),
             view_streams: Arc::new(crate::api::view_stream::streams()),
+            export_streams: Arc::new(crate::api::view_stream::export_streams()),
             watches: crate::watch::Watches::default(),
             action_streams: Arc::default(),
             pipeline_subscribers: Mutex::new(HashMap::new()),
@@ -5158,8 +5144,7 @@ impl Node {
     fn drop_deleted_files(&self, g: &Group<AppMachine>) {
         let segments: Vec<String> = g.read_local(|m, _| {
             (m.state.component.blobs.records.values())
-                .filter_map(|r| r.file.as_ref())
-                .flat_map(|f| f.segments.clone())
+                .flat_map(|r| r.file.segments.clone())
                 .collect()
         });
         self.delete_unheld_segments(segments.iter().map(String::as_str));
@@ -5201,31 +5186,12 @@ impl Node {
             let wasm = self.bundle_wasm(&bundle).await?;
             self.hand_to(&bundle, wasm, to).await?;
         }
-        // One blob or segment in memory at a time: an app may hold many large ones.
-        let (ids, segments): (Vec<String>, Vec<String>) = g.read_local(|m, _| {
-            let ids = (m.storage_stats().blobs.iter())
-                .map(|(id, _)| hex::encode(id))
-                .collect();
-            let segments = (m.state.component.blobs.records.values())
-                .filter_map(|r| r.file.as_ref())
-                .flat_map(|f| f.segments.clone())
-                .collect();
-            (ids, segments)
+        // One segment in memory at a time: an app may hold many large ones.
+        let segments: Vec<String> = g.read_local(|m, _| {
+            (m.state.component.blobs.records.values())
+                .flat_map(|r| r.file.segments.clone())
+                .collect()
         });
-        for id in ids {
-            if !now.insert(id.clone()) {
-                continue;
-            }
-            let bytes = match self
-                .engine
-                .get_blob(&id)
-                .map_err(|e| ApiError::internal(&e.to_string()))?
-            {
-                Some(b) => b,
-                None => self.fetch_blob(&id).await?,
-            };
-            self.hand_to(&id, bytes, to).await?;
-        }
         for hash in segments {
             if !now.insert(hash.clone()) {
                 continue;
@@ -5528,8 +5494,8 @@ impl Node {
         .await;
     }
 
-    /// Whether any app holds `id`, or has stored it and not committed yet, as each app's leader
-    /// answers it (a lagging replica could miss a mark committed a moment ago). Unknown counts as
+    /// Whether any app holds `id`, as each app's leader answers it (a lagging replica could miss
+    /// a mark committed a moment ago). Unknown counts as
     /// in use: never delete what an app may need. Every deletion of bytes asks this.
     pub(crate) async fn blob_in_use(&self, id: &[u8; 32]) -> bool {
         let apps: Vec<AppRecord> = self.sys(|s| s.apps.values().cloned().collect());
@@ -5541,56 +5507,15 @@ impl Node {
         false
     }
 
-    /// Pins `ids` on `app`'s leader, so that no deletion of them takes the bytes about to be
-    /// stored, until [`Self::unpin_on_leader`] or the pin's expiry. Every path that stores bytes
-    /// before their record commits takes this first.
-    pub(crate) async fn pin_on_leader(
-        &self,
-        app: &AppRecord,
-        ids: Vec<String>,
-    ) -> Result<LeaderPin, ApiError> {
-        if let Some(g) = self.replica_group(app) {
-            if g.read_strong(|_, _| ()).await.is_ok() {
-                return Ok(LeaderPin::Here(self.blob_guards.pin(ids)));
-            }
-        }
-        let body = json!({ "app": app.app_id, "ids": ids });
-        for addr in self.other_replicas(app) {
-            if let Ok(v) = self.peer_forward(&addr, "internal/blob/pin", &body).await {
-                if let Some(token) = v["token"].as_u64() {
-                    return Ok(LeaderPin::There {
-                        addr,
-                        app: app.app_id.clone(),
-                        token,
-                    });
-                }
-            }
-        }
-        Err(ApiError::unavailable("no leader of the app answered"))
-    }
-
-    pub(crate) async fn unpin_on_leader(&self, pin: LeaderPin) {
-        match pin {
-            LeaderPin::Here(pins) => drop(pins),
-            LeaderPin::There { addr, app, token } => {
-                let body = json!({ "app": app, "release": token });
-                let _sent = self.peer_forward(&addr, "internal/blob/pin", &body).await;
-            }
-        }
-    }
-
-    /// Whether `id` is one of `app`'s blobs. A replica that has not applied
-    /// the upload yet says no, so the others are asked too.
-    /// [`Self::blob_held`] as `app`'s leader answers it (a linearizable
-    /// read), also true while an entry it is committing has stored the bytes; `None` when no
+    /// Whether `app` holds `id`, as its leader answers it (a linearizable read); `None` when no
     /// replica could answer as leader.
     pub async fn blob_held_strong(&self, app: &AppRecord, id: &[u8; 32]) -> Option<bool> {
-        self.blob_asked_strong(app, id, false, true).await
+        self.blob_asked_strong(app, id, false).await
     }
 
     /// Whether `id` is one of `app`'s sealed files, as its leader answers it.
     pub async fn file_held_strong(&self, app: &AppRecord, id: &[u8; 32]) -> Option<bool> {
-        self.blob_asked_strong(app, id, true, false).await
+        self.blob_asked_strong(app, id, true).await
     }
 
     /// `id`'s size and seal if it is one of `app`'s sealed files, as its leader answers it;
@@ -5619,38 +5544,10 @@ impl Node {
         .await
     }
 
-    /// `id` as `app`'s leader holds it: `None` if no replica answered as leader, `Some(None)` if
-    /// not held, else whether it is published and its revocation count.
-    pub async fn blob_standing_strong(
-        &self,
-        app: &AppRecord,
-        id: &[u8; 32],
-    ) -> Option<Option<(bool, u32)>> {
-        let body = json!({ "app": app.app_id, "id": hex::encode(id), "strong": true });
-        self.ask_leader(
-            app,
-            body,
-            |m| m.blob_standing(id),
-            |v| {
-                let held = v["held"].as_bool()?;
-                let epoch = u32::try_from(v["epoch"].as_u64()?).ok()?;
-                Some(held.then_some((v["published"].as_bool()?, epoch)))
-            },
-        )
-        .await
-    }
-
     /// The leader's answer to whether `id` is held (`file`: held as a sealed file).
-    async fn blob_asked_strong(
-        &self,
-        app: &AppRecord,
-        id: &[u8; 32],
-        file: bool,
-        pinned: bool,
-    ) -> Option<bool> {
-        let hex_id = hex::encode(id);
+    async fn blob_asked_strong(&self, app: &AppRecord, id: &[u8; 32], file: bool) -> Option<bool> {
         let body = json!({
-            "app": app.app_id, "id": hex_id, "strong": true, "file": file, "pinned": pinned
+            "app": app.app_id, "id": hex::encode(id), "strong": true, "file": file
         });
         self.ask_leader(
             app,
@@ -5659,7 +5556,7 @@ impl Node {
                 if file {
                     m.is_sealed_file(id)
                 } else {
-                    m.holds_blob(id) || (pinned && self.blob_guards.is_pinned(&hex_id))
+                    m.holds_blob(id)
                 }
             },
             |v| v["held"].as_bool(),
@@ -5855,7 +5752,7 @@ impl Node {
             && req.host
             && matches!(
                 req.method.as_str(),
-                "__blob" | "__blob_forget" | "__blob_revoke" | "__bytes_egress" | "__egressed"
+                "__bytes_egress" | "__egressed" | "__exported"
             )
         {
             return self.component_blob_cmd(g, req).await;
