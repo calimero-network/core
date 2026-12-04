@@ -1417,6 +1417,39 @@ fn a_result_that_is_empty_or_not_json_splices_as_null_and_size_is_judged_by_shap
 }
 
 #[test]
+fn the_hosts_splice_answer_is_the_same_whatever_a_result_holds() {
+    let huge = format!("\"{}\"", "x".repeat(host::MAX_COMPUTE_ARGS_BYTES));
+    let splice = host::GroupSplice {
+        pointer: "/x".into(),
+        source: host::SpliceSource::Results {
+            label: "a".into(),
+            from: 0,
+            count: 1,
+        },
+        list: false,
+    };
+    let answers: Vec<_> = [
+        b"true".to_vec(),
+        b"false".to_vec(),
+        Vec::new(),
+        b"{not json".to_vec(),
+        huge.into_bytes(),
+    ]
+    .into_iter()
+    .map(|result| {
+        let w = world_with_group(100);
+        let item = with_result("a", 0, &result);
+        let _new = (w.r.machine.state.component.tables.group_items()).insert("g.a.0".into(), item);
+        let runs = w.r.machine.runs_provider(None);
+        runs.splices_ready("g", b"{\"x\":0}", std::slice::from_ref(&splice), 0, 0)
+            .unwrap()
+    })
+    .collect();
+    assert!(answers.iter().all(|a| *a == answers[0]), "{answers:?}");
+    assert_eq!(answers[0], (1, None), "one item row read");
+}
+
+#[test]
 fn a_result_withheld_for_closed_origins_is_not_kept_for_splices() {
     let mut w = world_with_group(100);
     starts_by(&mut w, person(), vec![start_in("g", "a", 0)]);
