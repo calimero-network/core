@@ -51,6 +51,8 @@ class QuotaChanges:
             max_anonymous_view_streams_per_app (Union[Unset, int]):
             max_anonymous_view_streams_per_node (Union[Unset, int]):
             max_egress_starts_per_minute (Union[Unset, int]):
+            max_export_streams_per_node (Union[Unset, int]):
+            max_ref_export_streams_per_node (Union[Unset, int]):
             max_concurrent_runs (Union[None, Unset, int]):
             compute_fuel (Union[None, Unset, str]): an unsigned 64-bit integer as a decimal string, exact past 2^53
             max_file_bytes (Union[None, Unset, int]):
@@ -78,6 +80,8 @@ class QuotaChanges:
     max_anonymous_view_streams_per_app: Union[Unset, int] = UNSET
     max_anonymous_view_streams_per_node: Union[Unset, int] = UNSET
     max_egress_starts_per_minute: Union[Unset, int] = UNSET
+    max_export_streams_per_node: Union[Unset, int] = UNSET
+    max_ref_export_streams_per_node: Union[Unset, int] = UNSET
     max_concurrent_runs: Union[None, Unset, int] = UNSET
     compute_fuel: Union[None, Unset, str] = UNSET
     max_file_bytes: Union[None, Unset, int] = UNSET
@@ -130,6 +134,10 @@ class QuotaChanges:
         max_anonymous_view_streams_per_node = self.max_anonymous_view_streams_per_node
 
         max_egress_starts_per_minute = self.max_egress_starts_per_minute
+
+        max_export_streams_per_node = self.max_export_streams_per_node
+
+        max_ref_export_streams_per_node = self.max_ref_export_streams_per_node
 
         max_concurrent_runs: Union[None, Unset, int]
         if isinstance(self.max_concurrent_runs, Unset):
@@ -200,6 +208,10 @@ class QuotaChanges:
             )
         if max_egress_starts_per_minute is not UNSET:
             field_dict["maxEgressStartsPerMinute"] = max_egress_starts_per_minute
+        if max_export_streams_per_node is not UNSET:
+            field_dict["maxExportStreamsPerNode"] = max_export_streams_per_node
+        if max_ref_export_streams_per_node is not UNSET:
+            field_dict["maxRefExportStreamsPerNode"] = max_ref_export_streams_per_node
         if max_concurrent_runs is not UNSET:
             field_dict["maxConcurrentRuns"] = max_concurrent_runs
         if compute_fuel is not UNSET:
@@ -267,6 +279,10 @@ class QuotaChanges:
 
         max_egress_starts_per_minute = d.pop("maxEgressStartsPerMinute", UNSET)
 
+        max_export_streams_per_node = d.pop("maxExportStreamsPerNode", UNSET)
+
+        max_ref_export_streams_per_node = d.pop("maxRefExportStreamsPerNode", UNSET)
+
         def _parse_max_concurrent_runs(data: object) -> Union[None, Unset, int]:
             if data is None:
                 return data
@@ -319,6 +335,8 @@ class QuotaChanges:
             max_anonymous_view_streams_per_app=max_anonymous_view_streams_per_app,
             max_anonymous_view_streams_per_node=max_anonymous_view_streams_per_node,
             max_egress_starts_per_minute=max_egress_starts_per_minute,
+            max_export_streams_per_node=max_export_streams_per_node,
+            max_ref_export_streams_per_node=max_ref_export_streams_per_node,
             max_concurrent_runs=max_concurrent_runs,
             compute_fuel=compute_fuel,
             max_file_bytes=max_file_bytes,

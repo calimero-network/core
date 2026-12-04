@@ -103,7 +103,8 @@ def sync_detailed(
     file the app holds, as a streamed view sends it: no app code, no egress switch. A file the app does
     not hold, one held by another app, a run-scoped one and one that may not leave are `404`. The stream
     stops when the caller stops being a member, or when the file becomes run-scoped. A node streams at
-    most 32 exports at once (`429 RATE_LIMITED`, with `Retry-After`).
+    most `maxRefExportStreamsPerNode` single-file exports at once, 24 unless an operator sets it (`429
+    RATE_LIMITED`, with `Retry-After`).
 
     **Who:** signed in (a session or an API key).
 
@@ -145,7 +146,8 @@ def sync(
     file the app holds, as a streamed view sends it: no app code, no egress switch. A file the app does
     not hold, one held by another app, a run-scoped one and one that may not leave are `404`. The stream
     stops when the caller stops being a member, or when the file becomes run-scoped. A node streams at
-    most 32 exports at once (`429 RATE_LIMITED`, with `Retry-After`).
+    most `maxRefExportStreamsPerNode` single-file exports at once, 24 unless an operator sets it (`429
+    RATE_LIMITED`, with `Retry-After`).
 
     **Who:** signed in (a session or an API key).
 
@@ -182,7 +184,8 @@ async def asyncio_detailed(
     file the app holds, as a streamed view sends it: no app code, no egress switch. A file the app does
     not hold, one held by another app, a run-scoped one and one that may not leave are `404`. The stream
     stops when the caller stops being a member, or when the file becomes run-scoped. A node streams at
-    most 32 exports at once (`429 RATE_LIMITED`, with `Retry-After`).
+    most `maxRefExportStreamsPerNode` single-file exports at once, 24 unless an operator sets it (`429
+    RATE_LIMITED`, with `Retry-After`).
 
     **Who:** signed in (a session or an API key).
 
@@ -222,7 +225,8 @@ async def asyncio(
     file the app holds, as a streamed view sends it: no app code, no egress switch. A file the app does
     not hold, one held by another app, a run-scoped one and one that may not leave are `404`. The stream
     stops when the caller stops being a member, or when the file becomes run-scoped. A node streams at
-    most 32 exports at once (`429 RATE_LIMITED`, with `Retry-After`).
+    most `maxRefExportStreamsPerNode` single-file exports at once, 24 unless an operator sets it (`429
+    RATE_LIMITED`, with `Retry-After`).
 
     **Who:** signed in (a session or an API key).
 

@@ -332,7 +332,7 @@ async fn lowering_the_export_stream_cap_applies_to_the_next_export() {
         json!({ "maxExportStreamsPerNode": 2, "maxRefExportStreamsPerNode": 2 }),
     )
     .await;
-    let e = export_ref(&w.alice, &w.app, &w.file).await.unwrap_err();
+    let e = export_ref(&w.bob, &w.app, &w.file).await.unwrap_err();
     assert_eq!(code(&e), (429, "RATE_LIMITED".to_owned()), "{e}");
     drop(held);
 }

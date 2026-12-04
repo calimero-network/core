@@ -26,7 +26,10 @@ fn the_defaults_are_the_values_the_limiters_had() {
         (16, 4, 8, 2, 8)
     );
     assert_eq!(
-        (q.max_export_streams_per_node, q.max_ref_export_streams_per_node),
+        (
+            q.max_export_streams_per_node,
+            q.max_ref_export_streams_per_node
+        ),
         (32, 24)
     );
     q.check_byte_caps().expect("the defaults are valid");
@@ -89,14 +92,18 @@ fn the_export_caps_are_refused_by_name_and_the_single_file_one_stays_within_the_
         refused(|q| q.max_export_streams_per_node = MAX_EXPORT_STREAMS_PER_NODE + 1)
             .contains("maxExportStreamsPerNode")
     );
-    assert!(refused(|q| q.max_ref_export_streams_per_node = 0).contains("maxRefExportStreamsPerNode"));
-    assert!(refused(|q| q.max_ref_export_streams_per_node = 33)
-        .contains("maxRefExportStreamsPerNode"));
+    assert!(
+        refused(|q| q.max_ref_export_streams_per_node = 0).contains("maxRefExportStreamsPerNode")
+    );
+    assert!(
+        refused(|q| q.max_ref_export_streams_per_node = 33).contains("maxRefExportStreamsPerNode")
+    );
     assert!(refused(|q| q.max_export_streams_per_node = 23).contains("maxRefExportStreamsPerNode"));
     let q = Quotas {
         max_export_streams_per_node: 5,
         max_ref_export_streams_per_node: 5,
         ..Quotas::default()
     };
-    q.check_byte_caps().expect("equal to the whole cap is allowed");
+    q.check_byte_caps()
+        .expect("equal to the whole cap is allowed");
 }
