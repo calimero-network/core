@@ -600,8 +600,8 @@ async fn run_view(
         true,
     ))
     .await;
-    if logged.is_err() {
-        stream.remark(&d.sub, d.index, false);
+    if let Err(e) = logged {
+        refused_refresh(stream, out, d, &e);
         return None;
     }
     let answer = match run.answer.status {
@@ -632,6 +632,30 @@ async fn run_view(
         read_set,
         last_entry: run.last_entry,
     }))
+}
+
+/// A refresh the egress log refused (`429`, or `404` once egress closed) is told to the watcher
+/// as an error answer, once; the watch tries again after its interval. A log that could not be
+/// reached (`503`) is only tried again.
+fn refused_refresh(stream: &WatchStream, out: &mpsc::Sender<Notice>, d: &Due, e: &ApiError) {
+    stream.remark(&d.sub, d.index, false);
+    if e.status == 503 {
+        return;
+    }
+    let answer = Err(json!({ "code": e.code, "message": e.message }));
+    if !stream.answer_changed(&d.sub, &answer) {
+        return;
+    }
+    let (sub, index, seq) = (d.sub.clone(), d.index, stream.next_seq());
+    let notice = Notice::Result {
+        sub,
+        index,
+        seq,
+        answer,
+    };
+    if out.try_send(notice).is_err() {
+        stream.remark(&d.sub, index, true);
+    }
 }
 
 /// Forgets a watch and tells the client (if it is still there to hear it).

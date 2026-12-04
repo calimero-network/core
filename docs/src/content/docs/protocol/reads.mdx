@@ -199,6 +199,10 @@ applied state:
   reads now. A run that now reads past the caps ends the watch.
 - **A trap or a timeout** sends nothing; the watch tries again after its
   interval.
+- **A refresh the egress log refuses** (`429` past the caller's starts of the minute, which the
+  add and every refresh count against, or `404` once egress is off) sends one `view-result`
+  with `error` `{ code, message }`; the watch tries again after its interval and sends the next
+  answer that differs. A log that cannot be reached (`503`) only tries again.
 
 ### Frames
 
