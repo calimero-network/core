@@ -568,16 +568,19 @@ fn run_path(app: &str, run: &str, attempt: u32) -> String {
 }
 
 /// The record of a run as the API shows it: no arguments, no keys, and the plaintext sizes and
-/// hashes of its files, its progress, queue state and failure text only when `files`.
+/// hashes of its files, its progress, queue state and failure text only when `files`. A group
+/// run names no file: its group's code must never learn one, so no caller is handed one here.
 fn run_json(
     rec: &RunRecord,
     progress: Option<(u8, String)>,
     queue: Option<Value>,
     files: bool,
 ) -> RunView {
+    let grouped = rec.group.is_some();
     let marks = |outputs: &[FileMark]| -> Vec<RunFileView> {
         outputs
             .iter()
+            .filter(|_| !grouped)
             .map(|o| RunFileView {
                 id: o.id.clone(),
                 size: files.then_some(o.size),
@@ -595,6 +598,7 @@ fn run_json(
         inputs: rec
             .inputs
             .iter()
+            .filter(|_| !grouped)
             .map(|i| RunFileView {
                 id: i.id.clone(),
                 size: files.then_some(i.size),

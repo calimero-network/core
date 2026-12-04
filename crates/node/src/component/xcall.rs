@@ -326,13 +326,14 @@ impl XcallHead {
 }
 
 /// The refs `ids` name as the app's records hold them, none unless each is a file the app may
-/// send: not a run's log, nor held in a pipeline run, nor run-scoped.
+/// send: not a run's log, nor held in a pipeline run, nor a group run's output, nor run-scoped.
 fn out_refs(ids: &[String], blobs: &BlobTable) -> Option<Vec<OutRef>> {
     ids.iter()
         .map(|id| {
             let raw = parse_hex32(id)?;
             let record = blobs.records.get(&raw)?;
-            let seal = Some(&record.file).filter(|f| !f.log && f.leaves() && f.scope.is_none())?;
+            let seal = Some(&record.file)
+                .filter(|f| !f.log && !f.grouped && f.leaves() && f.scope.is_none())?;
             Some(OutRef {
                 mark: record.mark(&raw)?,
                 sources: seal.sources.clone(),
