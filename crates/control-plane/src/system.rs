@@ -24,6 +24,7 @@ use crate::types::{
 mod accounts;
 mod approvals;
 mod apps;
+mod byte_caps;
 pub mod cluster_version;
 pub mod codes;
 mod compute;
@@ -49,6 +50,7 @@ pub use accounts::{AccountRows, Accounts, ActivityRows, CredentialRows};
 pub use approvals::{
     egress_args, ApprovedReleases, Deadlines, EgressSet, OutboundApproved, VersionDeadline,
 };
+pub use byte_caps::ByteCaps;
 pub use deployments::{
     check_operator_secret, operator_secret_statement, AppOffered, AppWithdrawn, ClusterOwnerNamed,
     DeployerGranted, DeployerRevoked, DeploymentAccepted, DeploymentDeleted, DeploymentMade,
@@ -133,6 +135,21 @@ pub struct Quotas {
     /// Metadata bytes of every organization one account owns, summed
     /// (`state_caps::MAX_METADATA_BYTES_PER_ACCOUNT`).
     pub max_metadata_bytes_per_account: u64,
+    /// Request bodies one account has in flight on an app's leader, its keys together
+    /// (`byte_caps`). Read when a body is admitted, so a change applies to the next one.
+    pub max_bodies_per_account: u32,
+    /// View streams one node serves at once (`byte_caps`); a change applies to the next stream.
+    pub max_view_streams_per_node: u32,
+    /// One account's share of a node's view streams.
+    pub max_view_streams_per_account: u32,
+    /// One app's share of a node's view streams.
+    pub max_view_streams_per_app: u32,
+    /// The share of callers without an account, per app.
+    pub max_anonymous_view_streams_per_app: u32,
+    /// The share of callers without an account, across every app of a node.
+    pub max_anonymous_view_streams_per_node: u32,
+    /// Starts of bytes egress one caller may make on one app per minute.
+    pub max_egress_starts_per_minute: u32,
 }
 
 /// A `u64` as a decimal string in JSON: digits only, no sign, no leading zero.
@@ -296,6 +313,13 @@ impl Default for Quotas {
             max_teams_per_org: state_caps::MAX_TEAMS_PER_ORG,
             max_metadata_bytes_per_org: state_caps::MAX_METADATA_BYTES_PER_ORG,
             max_metadata_bytes_per_account: state_caps::MAX_METADATA_BYTES_PER_ACCOUNT,
+            max_bodies_per_account: byte_caps::DEFAULT_BODIES_PER_ACCOUNT,
+            max_view_streams_per_node: byte_caps::DEFAULT_VIEW_STREAMS_PER_NODE,
+            max_view_streams_per_account: byte_caps::DEFAULT_VIEW_STREAMS_PER_ACCOUNT,
+            max_view_streams_per_app: byte_caps::DEFAULT_VIEW_STREAMS_PER_APP,
+            max_anonymous_view_streams_per_app: byte_caps::DEFAULT_ANONYMOUS_VIEW_STREAMS_PER_APP,
+            max_anonymous_view_streams_per_node: byte_caps::DEFAULT_ANONYMOUS_VIEW_STREAMS_PER_NODE,
+            max_egress_starts_per_minute: byte_caps::DEFAULT_EGRESS_STARTS_PER_MINUTE,
         }
     }
 }
