@@ -44,6 +44,13 @@ import kotlinx.serialization.Contextual
  * @param maxTeamsPerOrg 
  * @param maxMetadataBytesPerOrg 
  * @param maxMetadataBytesPerAccount 
+ * @param maxBodiesPerAccount 
+ * @param maxViewStreamsPerNode 
+ * @param maxViewStreamsPerAccount 
+ * @param maxViewStreamsPerApp 
+ * @param maxAnonymousViewStreamsPerApp 
+ * @param maxAnonymousViewStreamsPerNode 
+ * @param maxEgressStartsPerMinute 
  * @param orgs 
  */
 @Serializable
@@ -86,6 +93,27 @@ data class QuotaSettings (
 
     @SerialName(value = "maxMetadataBytesPerAccount")
     val maxMetadataBytesPerAccount: kotlin.Long,
+
+    @SerialName(value = "maxBodiesPerAccount")
+    val maxBodiesPerAccount: kotlin.Long,
+
+    @SerialName(value = "maxViewStreamsPerNode")
+    val maxViewStreamsPerNode: kotlin.Long,
+
+    @SerialName(value = "maxViewStreamsPerAccount")
+    val maxViewStreamsPerAccount: kotlin.Long,
+
+    @SerialName(value = "maxViewStreamsPerApp")
+    val maxViewStreamsPerApp: kotlin.Long,
+
+    @SerialName(value = "maxAnonymousViewStreamsPerApp")
+    val maxAnonymousViewStreamsPerApp: kotlin.Long,
+
+    @SerialName(value = "maxAnonymousViewStreamsPerNode")
+    val maxAnonymousViewStreamsPerNode: kotlin.Long,
+
+    @SerialName(value = "maxEgressStartsPerMinute")
+    val maxEgressStartsPerMinute: kotlin.Long,
 
     @Contextual @SerialName(value = "orgs")
     val orgs: kotlin.collections.Map<kotlin.String, OrgQuotas>

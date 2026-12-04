@@ -30,7 +30,7 @@ import kotlinx.serialization.SerialName
 import kotlinx.serialization.Contextual
 
 /**
- * The limits `POST /ops/quotas` changes, each optional: without `org`, the cluster's (those `GET /ops/quotas` answers, `maxFuelPerDeveloperPerDay` a decimal string); with `org`, one payer's (`maxConcurrentRuns`, `computeFuel` a decimal string, `maxFileBytes`; `null` clears one). `orgs` is ignored. Any other property is refused `400 UNKNOWN_QUOTA`.
+ * The limits `POST /ops/quotas` changes, each optional: without `org`, the cluster's (those `GET /ops/quotas` answers, `maxFuelPerDeveloperPerDay` a decimal string; a byte cap out of range is refused `400 BAD_REQUEST` naming it); with `org`, one payer's (`maxConcurrentRuns`, `computeFuel` a decimal string, `maxFileBytes`; `null` clears one). `orgs` is ignored. Any other property is refused `400 UNKNOWN_QUOTA`.
  *
  * @param org 
  * @param operatorProof 
@@ -47,6 +47,13 @@ import kotlinx.serialization.Contextual
  * @param maxTeamsPerOrg 
  * @param maxMetadataBytesPerOrg 
  * @param maxMetadataBytesPerAccount 
+ * @param maxBodiesPerAccount 
+ * @param maxViewStreamsPerNode 
+ * @param maxViewStreamsPerAccount 
+ * @param maxViewStreamsPerApp 
+ * @param maxAnonymousViewStreamsPerApp 
+ * @param maxAnonymousViewStreamsPerNode 
+ * @param maxEgressStartsPerMinute 
  * @param maxConcurrentRuns 
  * @param computeFuel an unsigned 64-bit integer as a decimal string, exact past 2^53
  * @param maxFileBytes 
@@ -101,6 +108,27 @@ data class QuotaChanges (
 
     @SerialName(value = "maxMetadataBytesPerAccount")
     val maxMetadataBytesPerAccount: kotlin.Long? = null,
+
+    @SerialName(value = "maxBodiesPerAccount")
+    val maxBodiesPerAccount: kotlin.Long? = null,
+
+    @SerialName(value = "maxViewStreamsPerNode")
+    val maxViewStreamsPerNode: kotlin.Long? = null,
+
+    @SerialName(value = "maxViewStreamsPerAccount")
+    val maxViewStreamsPerAccount: kotlin.Long? = null,
+
+    @SerialName(value = "maxViewStreamsPerApp")
+    val maxViewStreamsPerApp: kotlin.Long? = null,
+
+    @SerialName(value = "maxAnonymousViewStreamsPerApp")
+    val maxAnonymousViewStreamsPerApp: kotlin.Long? = null,
+
+    @SerialName(value = "maxAnonymousViewStreamsPerNode")
+    val maxAnonymousViewStreamsPerNode: kotlin.Long? = null,
+
+    @SerialName(value = "maxEgressStartsPerMinute")
+    val maxEgressStartsPerMinute: kotlin.Long? = null,
 
     @SerialName(value = "maxConcurrentRuns")
     val maxConcurrentRuns: kotlin.Long? = null,
