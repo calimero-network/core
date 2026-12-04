@@ -8,9 +8,9 @@ use crate::abi::MethodKind;
 use crate::fuel::FUEL_STATE_ACCESS;
 use crate::jobs::{
     runner_method, JobChange, JobStatus, Submission, BAD_MAX_USAGE, BAD_RUNNER, JOB_FILE_MISSING,
-    JOB_INPUT_TWICE, JOB_RECORDS_UNREADABLE, JOB_SUBMITTER_UNKNOWN, MAX_JOB_INPUTS, MAX_OPEN_JOBS,
-    MAX_OPEN_JOBS_PER_ACCOUNT, MAX_USAGE_REQUIRED, NOT_IN_RESULT_METHOD, NO_SUCH_JOB,
-    ONE_JOB_PER_CALL, TOO_MANY_JOBS, TOO_MANY_JOB_INPUTS,
+    JOB_FILE_SCOPED, JOB_INPUT_TWICE, JOB_RECORDS_UNREADABLE, JOB_SUBMITTER_UNKNOWN,
+    MAX_JOB_INPUTS, MAX_OPEN_JOBS, MAX_OPEN_JOBS_PER_ACCOUNT, MAX_USAGE_REQUIRED,
+    NOT_IN_RESULT_METHOD, NO_SUCH_JOB, ONE_JOB_PER_CALL, TOO_MANY_JOBS, TOO_MANY_JOB_INPUTS,
 };
 use crate::runs::{NOT_A_COMPUTE_METHOD, NO_COMPUTE_COMPONENT};
 use crate::types::{Caller, HostDenied, InvocationKind};
@@ -84,6 +84,9 @@ impl HostCore {
             self.burn(FUEL_STATE_ACCESS);
             if self.provider.info(id).is_none() {
                 return Ok(Some(JOB_FILE_MISSING));
+            }
+            if self.provider.scoped(id) {
+                return Ok(Some(JOB_FILE_SCOPED));
             }
         }
         let open = (self.runs.open_jobs(&self.inv.caller))
