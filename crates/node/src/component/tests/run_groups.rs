@@ -1683,6 +1683,19 @@ fn a_group_runs_outputs_never_leave_when_its_group_record_is_gone() {
 }
 
 #[test]
+fn a_groups_declared_inputs_are_the_groups_too() {
+    let mut w = world_with_files(&[1]);
+    call_with(
+        &mut w,
+        person(),
+        None,
+        vec![create_with_inputs("g", vec![super::fid(1)])],
+    );
+    let declared = group_seal(&w, 1);
+    assert!(declared.held && declared.grouped, "{declared:?}");
+}
+
+#[test]
 fn every_output_of_a_group_run_is_the_groups_final_or_not() {
     let mut w = World::new();
     call_with(
