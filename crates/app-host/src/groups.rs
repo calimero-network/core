@@ -33,6 +33,8 @@ pub const NOT_IN_RESULT_METHOD: &str = "NOT_IN_RESULT_METHOD";
 pub const ONE_GROUP_PER_CALL: &str = "ONE_GROUP_PER_CALL";
 pub const GROUP_CREATOR_UNKNOWN: &str = "GROUP_CREATOR_UNKNOWN";
 pub const GROUP_RECORDS_UNREADABLE: &str = "run group records are unreadable";
+pub const BAD_FILE_BYTES: &str = "BAD_FILE_BYTES";
+pub const INPUT_TOO_LARGE: &str = "INPUT_TOO_LARGE";
 
 /// The soft errors of `runs.start-in`.
 pub const NO_SUCH_GROUP: &str = "NO_SUCH_GROUP";
@@ -63,6 +65,9 @@ pub struct GroupPolicy {
     pub max_usage: Option<Units>,
     /// Files the group's runs may name by position.
     pub inputs: Vec<String>,
+    /// The most bytes one file of the group holds: each declared input and each output of its
+    /// runs, so what a run reads is bounded by its count of files, never by their sizes.
+    pub max_file_bytes: u64,
 }
 
 /// A file a group run reads, named by position, never by id.
@@ -102,6 +107,8 @@ pub struct GroupInfo {
     pub left: Units,
     /// Each label's next index: how many runs were started under it.
     pub next: BTreeMap<String, u32>,
+    /// The policy's most bytes for one file.
+    pub file_bytes: u64,
 }
 
 /// Caps a group run asks for below its method's.

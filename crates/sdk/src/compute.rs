@@ -62,7 +62,10 @@ mod backend {
         core::arch::wasm32::unreachable()
     }
 
-    pub fn create_group(_max_usage: Option<(u64, u64)>) -> Result<String, String> {
+    pub fn create_group(
+        _max_usage: Option<(u64, u64)>,
+        _max_file_bytes: u64,
+    ) -> Result<String, String> {
         core::arch::wasm32::unreachable()
     }
 }
@@ -89,12 +92,16 @@ mod backend {
         runs::cancel(run)
     }
 
-    pub fn create_group(max_usage: Option<(u64, u64)>) -> Result<String, String> {
+    pub fn create_group(
+        max_usage: Option<(u64, u64)>,
+        max_file_bytes: u64,
+    ) -> Result<String, String> {
         use crate::bindings::calimero::app::rungroups;
         let max_usage = max_usage.map(|(fuel, wall_ms)| rungroups::Units { fuel, wall_ms });
         rungroups::create(&rungroups::Policy {
             max_usage,
             inputs: Vec::new(),
+            max_file_bytes,
         })
     }
 }
@@ -119,7 +126,10 @@ mod backend {
         Err("compute runs need a node".to_owned())
     }
 
-    pub fn create_group(_max_usage: Option<(u64, u64)>) -> Result<String, String> {
+    pub fn create_group(
+        _max_usage: Option<(u64, u64)>,
+        _max_file_bytes: u64,
+    ) -> Result<String, String> {
         Err("run groups need a node".to_owned())
     }
 }
@@ -157,9 +167,13 @@ pub fn start<A: Serialize + ?Sized>(method: &str, args: &A, inputs: &[BlobRef]) 
 }
 
 /// Creates a run group under the budget the call's caller stated, lowered to `max_usage` (fuel,
-/// wall milliseconds) when given; answers its id, or the node's refusal code.
-pub fn create_group(max_usage: Option<(u64, u64)>) -> std::result::Result<String, String> {
-    backend::create_group(max_usage)
+/// wall milliseconds) when given, whose files each hold at most `max_file_bytes`; answers its id,
+/// or the node's refusal code.
+pub fn create_group(
+    max_usage: Option<(u64, u64)>,
+    max_file_bytes: u64,
+) -> std::result::Result<String, String> {
+    backend::create_group(max_usage, max_file_bytes)
 }
 
 /// Asks for an active run to end: its result method then receives a cancelled outcome.

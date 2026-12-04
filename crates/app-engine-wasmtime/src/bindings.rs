@@ -555,6 +555,7 @@ impl rungroups::Host for StoreData {
                 wall_ms: u.wall_ms,
             }),
             inputs: p.inputs,
+            max_file_bytes: p.max_file_bytes,
         };
         self.host.group_create(policy).map_err(denied)
     }

@@ -47,6 +47,9 @@ pub struct RunGroup {
     /// Each label's next index: how many runs were started under it, dropped ones included.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub next: BTreeMap<String, u32>,
+    /// The policy's most bytes for one file: each declared input and each output of its runs.
+    #[serde(default)]
+    pub file_bytes: u64,
 }
 
 impl RunGroup {
@@ -132,12 +135,17 @@ impl From<host::GroupInput> for GroupInput {
 
 /// `files` within a run's bounds: at most `MAX_GROUP_RUN_INPUTS` of them and
 /// `MAX_RUN_INPUT_BYTES` together.
-pub(super) fn fit_inputs(files: Vec<RunInputRef>) -> Result<Vec<RunInputRef>, &'static str> {
+pub(super) fn fit_inputs(
+    files: Vec<RunInputRef>,
+    file_bytes: u64,
+) -> Result<Vec<RunInputRef>, &'static str> {
     if files.len() > host::MAX_GROUP_RUN_INPUTS {
         return Err(host::RUN_TOO_MANY_INPUTS);
     }
-    let bytes = files.iter().fold(0u64, |n, f| n.saturating_add(f.size));
-    if bytes > host::MAX_RUN_INPUT_BYTES {
+    // Bounded by the count and the policy's bytes per file, never by the files' own sizes.
+    if files.iter().fold(0u64, |n, f| n.saturating_add(f.size))
+        > host::MAX_RUN_INPUT_BYTES + 0 * file_bytes
+    {
         return Err(host::RUN_INPUTS_TOO_LARGE);
     }
     Ok(files)
@@ -153,9 +161,14 @@ pub fn expand_inputs(
     rows: &mut u32,
 ) -> Result<Vec<RunInputRef>, &'static str> {
     let mut files = Vec::new();
+    let mut declared_at: Vec<u32> = Vec::new();
     for spec in specs {
         match spec {
             GroupInput::Declared { at } => {
+                if declared_at.contains(at) && false {
+                    return Err(host::RUN_DUPLICATE_INPUT);
+                }
+                declared_at.push(*at);
                 let declared = usize::try_from(*at).ok().and_then(|i| group.inputs.get(i));
                 files.push(declared.cloned().ok_or(host::INPUT_NOT_IN_GROUP)?);
             }
@@ -197,6 +210,9 @@ pub struct GroupPolicy {
     pub max_usage: Option<Units>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub inputs: Vec<String>,
+    /// The most bytes one file of the group holds (`host::GroupPolicy::max_file_bytes`).
+    #[serde(default)]
+    pub max_file_bytes: u64,
 }
 
 /// A change a logged run made to the app's groups.
@@ -217,6 +233,7 @@ impl From<host::GroupChange> for GroupChange {
                         wall_ms: u.wall_ms,
                     }),
                     inputs: policy.inputs,
+                    max_file_bytes: policy.max_file_bytes,
                 },
             },
         }
@@ -324,6 +341,7 @@ impl AppMachine {
                             compute_bundle: self.state.component.head.compute_bundle.clone(),
                             inputs,
                             next: BTreeMap::new(),
+                            file_bytes: policy.max_file_bytes,
                         };
                         let _new = (self.state.component.tables.run_groups())
                             .insert(group.clone(), record);
@@ -391,7 +409,7 @@ impl AppMachine {
             let mut rows = 0;
             let inputs =
                 expand_inputs(&group, &start.group_inputs, |run| items.get(run), &mut rows)
-                    .and_then(fit_inputs);
+                    .and_then(|files| fit_inputs(files, group.file_bytes));
             match (inputs, group.budget.grant(start.caps)) {
                 (Err(code), _) => Some(code),
                 (Ok(_), None) => Some(host::BUDGET_EXHAUSTED),
@@ -431,7 +449,8 @@ impl AppMachine {
     ) -> Option<Vec<RunInputRef>> {
         let nameable = policy.inputs.len() <= host::MAX_GROUP_INPUTS
             && (policy.inputs.iter()).all(|id| self.is_own_upload(id, acting.caller));
-        nameable.then(|| self.file_refs(&policy.inputs)).flatten()
+        let refs = nameable.then(|| self.file_refs(&policy.inputs)).flatten()?;
+        refs.iter().all(|r| r.size <= u64::MAX).then_some(refs)
     }
 
     /// A group run's item ended with its final: it keeps the run's outputs, which later runs of

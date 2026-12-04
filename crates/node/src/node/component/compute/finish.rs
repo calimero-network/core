@@ -122,7 +122,16 @@ impl Drive<'_> {
             return false;
         }
         watch.held = Some((attempt.attempt, report.clone(), signature.clone()));
-        let plan = if report.status == ReportStatus::Done {
+        let sizes: Vec<u64> = report.outputs.iter().map(|o| o.size).collect();
+        let over_cap = report.status == ReportStatus::Done
+            && !self
+                .g
+                .read_local(|m, _| m.group_outputs_fit(self.rec, &sizes));
+        let plan = if over_cap {
+            // A group's file past its bytes per file ends the run failed, as its own status.
+            self.note_signed(attempt.attempt, &report);
+            FinalPlan::failed(self.rec, FailedReason::TooLarge)
+        } else if report.status == ReportStatus::Done {
             // Charged only once the outputs are known to hold up too, or to pass the payer's quota.
             match self.stage(attempt, &report, watch).await {
                 Staging::Ready(outputs) => {

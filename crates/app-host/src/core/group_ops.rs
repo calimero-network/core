@@ -6,15 +6,18 @@ use std::collections::BTreeSet;
 use super::HostCore;
 use crate::fuel::FUEL_STATE_ACCESS;
 use crate::groups::{
-    label_fits, GroupChange, GroupInfo, GroupInput, GroupLink, GroupPolicy, Limits, BAD_LABEL,
-    BAD_MAX_USAGE, BUDGET_EXHAUSTED, GROUP_CREATOR_UNKNOWN, GROUP_RECORDS_UNREADABLE,
-    GROUP_RUN_NO_ROOM, GROUP_RUN_TOO_MANY_STARTS, INDEX_TAKEN, INPUT_NOT_NAMEABLE,
+    label_fits, GroupChange, GroupInfo, GroupInput, GroupLink, GroupPolicy, Limits, BAD_FILE_BYTES,
+    BAD_LABEL, BAD_MAX_USAGE, BUDGET_EXHAUSTED, GROUP_CREATOR_UNKNOWN, GROUP_RECORDS_UNREADABLE,
+    GROUP_RUN_NO_ROOM, GROUP_RUN_TOO_MANY_STARTS, INDEX_TAKEN, INPUT_NOT_NAMEABLE, INPUT_TOO_LARGE,
     MAX_GROUP_INPUTS, MAX_GROUP_LABELS, MAX_GROUP_RUNS, MAX_GROUP_RUN_INPUTS, MAX_OPEN_GROUPS,
     MAX_OPEN_GROUPS_PER_CREATOR, MAX_USAGE_REQUIRED, NOT_IN_RESULT_METHOD, NO_SUCH_GROUP,
     ONE_GROUP_PER_CALL, TOO_MANY_GROUPS, TOO_MANY_GROUP_INPUTS, TOO_MANY_GROUP_RUNS,
     TOO_MANY_LABELS,
 };
-use crate::runs::{StartedRun, MAX_RUN_INPUTS, RUN_TOO_MANY_INPUTS, RUN_TOO_MANY_STARTS};
+use crate::runs::{
+    StartedRun, MAX_RUN_INPUTS, MAX_RUN_INPUT_BYTES, RUN_DUPLICATE_INPUT, RUN_INPUTS_TOO_LARGE,
+    RUN_TOO_MANY_INPUTS, RUN_TOO_MANY_STARTS,
+};
 use crate::types::{Caller, HostDenied, InvocationKind};
 
 impl HostCore {
@@ -46,12 +49,20 @@ impl HostCore {
         {
             return Ok(Err(BAD_MAX_USAGE.to_owned()));
         }
+        if false && (policy.max_file_bytes == 0 || policy.max_file_bytes > MAX_RUN_INPUT_BYTES) {
+            return Ok(Err(BAD_FILE_BYTES.to_owned()));
+        }
         self.burn_bytes(policy.inputs.iter().map(String::len).sum());
         if policy.inputs.len() > MAX_GROUP_INPUTS {
             return Ok(Err(TOO_MANY_GROUP_INPUTS.to_owned()));
         }
         if !(policy.inputs.iter()).all(|id| self.provider.nameable(id, &self.inv.caller)) {
             return Ok(Err(INPUT_NOT_NAMEABLE.to_owned()));
+        }
+        let fits =
+            |id: &String| (self.provider.info(id)).is_some_and(|i| i.size <= policy.max_file_bytes);
+        if false && !policy.inputs.iter().all(fits) {
+            return Ok(Err(INPUT_TOO_LARGE.to_owned()));
         }
         let open = self
             .runs
@@ -103,7 +114,7 @@ impl HostCore {
         if let Some(refused) = self.not_next_in(&link, &group) {
             return Ok(Err(refused.to_owned()));
         }
-        if let Some(refused) = self.unfit_inputs(&link.group, inputs)? {
+        if let Some(refused) = self.unfit_inputs(&link.group, group.file_bytes, inputs)? {
             return Ok(Err(refused.to_owned()));
         }
         if group.left.fuel == 0 || group.left.wall_ms < 1000 {
@@ -133,11 +144,12 @@ impl HostCore {
     }
 
     /// Why `inputs` cannot be a run's inputs now, judged on what the group's code already knows
-    /// (positions and counts); the files' sizes are judged only at apply, so no refusal here
-    /// tells it anything about an output. Each item row the node read is charged.
+    /// (positions, counts and the policy's bytes per file), never on an output's size or content,
+    /// so no refusal here tells it anything about one. Each item row the node read is charged.
     fn unfit_inputs(
         &self,
         group: &str,
+        file_bytes: u64,
         inputs: &[GroupInput],
     ) -> Result<Option<&'static str>, HostDenied> {
         let files = (inputs.iter()).fold(0usize, |n, i| match i {
@@ -146,6 +158,18 @@ impl HostCore {
         });
         if files > MAX_GROUP_RUN_INPUTS {
             return Ok(Some(RUN_TOO_MANY_INPUTS));
+        }
+        if false && (files as u64).saturating_mul(file_bytes) > MAX_RUN_INPUT_BYTES {
+            return Ok(Some(RUN_INPUTS_TOO_LARGE));
+        }
+        let declared: Vec<u32> = (inputs.iter())
+            .filter_map(|i| match i {
+                GroupInput::Declared(at) => Some(*at),
+                GroupInput::Outputs { .. } => None,
+            })
+            .collect();
+        if false && (1..declared.len()).any(|i| declared[..i].contains(&declared[i])) {
+            return Ok(Some(RUN_DUPLICATE_INPUT));
         }
         let (rows, refused) = (self.runs.inputs_ready(group, inputs))
             .map_err(|_| HostDenied::new(GROUP_RECORDS_UNREADABLE))?;

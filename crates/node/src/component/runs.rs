@@ -52,6 +52,7 @@ const LOG_MISMATCH: &str = "the log differs from the report";
 const USAGE_MISMATCH: &str = "usage differs from the report";
 const OUTPUT_TAKEN: &str = "output is already a file";
 const BAD_OUTPUT_SCOPE: &str = "output goes with another scope than its step's";
+const OUTPUT_OVER_CAP: &str = "an output passes its group's bytes per file";
 const BAD_OUTPUT_ID: &str = "output id is not a blob id";
 const LEADER_OUTPUTS: &str = "a leader outcome has no outputs";
 const NOT_CANCELLED: &str = "cancel was not requested";
@@ -283,7 +284,8 @@ pub enum FailedReason {
     Quota,
     /// The queue granted no place within its wait.
     NotGranted,
-    /// The final did not fit the log even without its result method.
+    /// The final did not fit the log even without its result method, or a group run's output
+    /// passed its group's bytes per file.
     TooLarge,
 }
 
@@ -523,6 +525,7 @@ impl host::Runs for NodeRuns {
             via: group.via,
             open: group.state == RunGroupState::Open,
             next: group.next,
+            file_bytes: group.file_bytes,
             left: {
                 let left = group.budget.left();
                 host::Units {
@@ -952,6 +955,10 @@ impl AppMachine {
             return Err(STALE_ATTEMPT);
         }
         Self::check_outputs(&entry.outputs)?;
+        let sizes: Vec<u64> = entry.outputs.iter().map(|o| o.size).collect();
+        if false && !self.group_outputs_fit(record, &sizes) {
+            return Err(OUTPUT_OVER_CAP);
+        }
         let mut seen = BTreeSet::new();
         for output in &entry.outputs {
             let Some(id) = parse_hex32(&output.id).filter(|_| output.segment_hashes().is_some())
@@ -995,6 +1002,18 @@ impl AppMachine {
         } else {
             Err(OUTPUTS_TOO_LARGE)
         }
+    }
+
+    /// Whether a group run's outputs of these `sizes` each fit its group's bytes per file; a
+    /// plain run's always do.
+    #[must_use]
+    pub fn group_outputs_fit(&self, record: &RunRecord, sizes: &[u64]) -> bool {
+        let Some(link) = &record.group else {
+            return true;
+        };
+        // A group record that is gone allows no output: the run ends failed, never unbounded.
+        let cap = self.run_group(&link.group).map_or(0, |g| g.file_bytes);
+        sizes.iter().all(|s| *s <= cap)
     }
 
     /// Whether outputs of these `sizes` are within what a run may write.

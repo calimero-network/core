@@ -194,7 +194,8 @@ interface rungroups {
   // The group's budget is what the caller stated for this call; `max-usage` only lowers it.
   // `inputs` (0.8.0) are the byte refs the group's runs may name by position, each one the caller
   // may name: one that may leave the app, or a held one whose bytes it put there.
-  record policy { max-usage: option<units>, inputs: list<blob-id> }
+  // `max-file-bytes` (0.8.0) bounds each declared input and each output of the group's runs.
+  record policy { max-usage: option<units>, inputs: list<blob-id>, max-file-bytes: u64 }
   create: func(p: policy) -> result<string, string>;
 }
 
