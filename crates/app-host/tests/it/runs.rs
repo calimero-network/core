@@ -70,6 +70,7 @@ fn active(run: &str, method: &str, args: &[u8], inputs: &[&str]) -> ActiveRun {
         args_sha256: Sha256::digest(args).to_vec(),
         inputs: owned(inputs),
         cancel_requested: false,
+        group: None,
     }
 }
 

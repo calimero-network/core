@@ -12,7 +12,7 @@ use calimero_log::StateTx;
 use serde::{Deserialize, Serialize};
 
 use super::budget::{Budget, Units};
-use super::runs::{ComputeStart, RunRecord};
+use super::runs::{ComputeStart, RunInputRef, RunRecord};
 use super::tables::AppTables;
 use crate::app::AppMachine;
 use crate::types::Caller;
@@ -41,9 +41,15 @@ pub struct RunGroup {
     /// The compute component its runs execute, fixed at creation so an upgrade moves none.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub compute_bundle: Option<String>,
+    /// The files its runs may name by position, held and pinned while it keeps them.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub inputs: Vec<RunInputRef>,
     /// Each label's next index: how many runs were started under it, dropped ones included.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub next: BTreeMap<String, u32>,
+    /// The policy's most bytes for one file: each declared input and each output of its runs.
+    #[serde(default)]
+    pub file_bytes: u64,
 }
 
 impl RunGroup {
@@ -94,6 +100,101 @@ pub struct GroupItem {
     /// Why apply recorded no run for it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub dropped: Option<String>,
+    /// Whether it ended: its run's final applied, or it was dropped.
+    #[serde(default)]
+    pub ended: bool,
+    /// The outputs of its run, once it ended done.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub outputs: Vec<RunInputRef>,
+}
+
+/// A file a group run reads, named by position, as the start's entry carries it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "camelCase")]
+pub enum GroupInput {
+    Declared {
+        at: u32,
+    },
+    Outputs {
+        label: String,
+        from: u32,
+        count: u32,
+    },
+}
+
+impl From<host::GroupInput> for GroupInput {
+    fn from(i: host::GroupInput) -> Self {
+        match i {
+            host::GroupInput::Declared(at) => Self::Declared { at },
+            host::GroupInput::Outputs { label, from, count } => {
+                Self::Outputs { label, from, count }
+            }
+        }
+    }
+}
+
+/// `files` within a run's bounds: at most `MAX_GROUP_RUN_INPUTS` of them and
+/// `MAX_RUN_INPUT_BYTES` together.
+pub(super) fn fit_inputs(
+    files: Vec<RunInputRef>,
+    file_bytes: u64,
+) -> Result<Vec<RunInputRef>, &'static str> {
+    if files.len() > host::MAX_GROUP_RUN_INPUTS {
+        return Err(host::RUN_TOO_MANY_INPUTS);
+    }
+    // Bounded by the count and the policy's bytes per file, never by the files' own sizes.
+    if (files.len() as u64).saturating_mul(file_bytes) > host::MAX_RUN_INPUT_BYTES {
+        return Err(host::RUN_INPUTS_TOO_LARGE);
+    }
+    Ok(files)
+}
+
+/// The files `specs` name in `group`, in order: a declared input by position, or a label's
+/// outputs by position. `item` reads an item row by run id; `rows` counts every row read for
+/// the start, refused or not, against [`host::MAX_EXPANDED_ITEMS`].
+pub fn expand_inputs(
+    group: &RunGroup,
+    specs: &[GroupInput],
+    item: impl Fn(&str) -> Option<GroupItem>,
+    rows: &mut u32,
+) -> Result<Vec<RunInputRef>, &'static str> {
+    let mut files = Vec::new();
+    let mut declared_at: Vec<u32> = Vec::new();
+    for spec in specs {
+        match spec {
+            GroupInput::Declared { at } => {
+                if declared_at.contains(at) {
+                    return Err(host::RUN_DUPLICATE_INPUT);
+                }
+                declared_at.push(*at);
+                let declared = usize::try_from(*at).ok().and_then(|i| group.inputs.get(i));
+                files.push(declared.cloned().ok_or(host::INPUT_NOT_IN_GROUP)?);
+            }
+            GroupInput::Outputs { label, from, count } => {
+                let (from, count) = (*from as usize, *count as usize);
+                let mut done: Vec<RunInputRef> = Vec::new();
+                // Positions count only over the label's ended prefix, so every replica reads the same.
+                for index in 0..u32::MAX {
+                    if done.len() >= from.saturating_add(count) {
+                        break;
+                    }
+                    *rows = rows.saturating_add(1);
+                    if *rows as usize > host::MAX_EXPANDED_ITEMS {
+                        return Err(host::EXPANSION_TOO_LARGE);
+                    }
+                    match item(&host::group_run_id(&group.id, label, index)) {
+                        Some(ended) if ended.ended => done.extend(ended.outputs),
+                        _ => break,
+                    }
+                }
+                if done.len() < from.saturating_add(count) {
+                    return Err(host::SELECTOR_NOT_READY);
+                }
+                files.extend(done.into_iter().skip(from).take(count));
+            }
+        }
+    }
+    Ok(files)
 }
 
 /// Why a group's start made no run: its budget grants nothing, or the run could not be queued.
@@ -105,6 +206,11 @@ pub const NOT_QUEUED: &str = "NOT_QUEUED";
 pub struct GroupPolicy {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub max_usage: Option<Units>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub inputs: Vec<String>,
+    /// The most bytes one file of the group holds (`host::GroupPolicy::max_file_bytes`).
+    #[serde(default)]
+    pub max_file_bytes: u64,
 }
 
 /// A change a logged run made to the app's groups.
@@ -124,6 +230,8 @@ impl From<host::GroupChange> for GroupChange {
                         fuel: u.fuel,
                         wall_ms: u.wall_ms,
                     }),
+                    inputs: policy.inputs,
+                    max_file_bytes: policy.max_file_bytes,
                 },
             },
         }
@@ -201,6 +309,7 @@ impl AppMachine {
     /// Applies the group changes of a run that ended `Ok`; a change that breaks a rule is dropped.
     pub(super) fn apply_group_changes(
         &mut self,
+        tx: &mut StateTx<'_>,
         ts_ms: u64,
         acting: Acting<'_>,
         changes: &[GroupChange],
@@ -212,13 +321,14 @@ impl AppMachine {
                 GroupChange::Create { .. } if created => {}
                 GroupChange::Create { group, policy } => {
                     created = true;
-                    if let Some(max) = Self::create_budget(
+                    let max = Self::create_budget(
                         &self.state.component.tables,
                         &self.state.component.head.open_groups,
                         acting,
                         group,
                         policy,
-                    ) {
+                    );
+                    if let (Some(max), Some(inputs)) = (max, self.declared_inputs(acting, policy)) {
                         let record = RunGroup {
                             id: group.clone(),
                             principal: acting.caller.clone(),
@@ -227,10 +337,14 @@ impl AppMachine {
                             state: GroupState::Open,
                             budget: Budget::new(max),
                             compute_bundle: self.state.component.head.compute_bundle.clone(),
+                            inputs,
                             next: BTreeMap::new(),
+                            file_bytes: policy.max_file_bytes,
                         };
                         let _new = (self.state.component.tables.run_groups())
                             .insert(group.clone(), record);
+                        self.pin_files(tx, &policy.inputs, 1, ts_ms);
+                        self.hold_files(tx, policy.inputs.iter());
                         let _new = self.state.component.head.open_groups.insert(group.clone());
                     }
                 }
@@ -252,6 +366,7 @@ impl AppMachine {
         let max = policy.max_usage.map_or(stated, |p| p.min(stated));
         let fits = max.fuel > 0
             && max.wall_ms > 0
+            && (1..=host::MAX_RUN_INPUT_BYTES).contains(&policy.max_file_bytes)
             && !matches!(acting.origin, Origin::ResultOf(_))
             && group_id_fits(group)
             && open.len() < host::MAX_OPEN_GROUPS
@@ -289,11 +404,21 @@ impl AppMachine {
             Some(code)
         } else {
             let _prev = group.next.insert(link.label.clone(), link.index + 1);
-            match group.budget.grant(start.caps) {
-                None => Some(host::BUDGET_EXHAUSTED),
-                Some(caps) => {
+            let items = self.state.component.tables.group_items();
+            let mut rows = 0;
+            let inputs =
+                expand_inputs(&group, &start.group_inputs, |run| items.get(run), &mut rows)
+                    .and_then(|files| fit_inputs(files, group.file_bytes));
+            match (inputs, group.budget.grant(start.caps)) {
+                (Err(code), _) => Some(code),
+                (Ok(_), None) => Some(host::BUDGET_EXHAUSTED),
+                (Ok(inputs), Some(caps)) => {
                     let pin = (caps, group.compute_bundle.clone());
-                    if self.start_run(tx, ts_ms, acting.caller, start, pin) {
+                    let start = ComputeStart {
+                        inputs,
+                        ..start.clone()
+                    };
+                    if self.start_run(tx, ts_ms, acting.caller, &start, pin) {
                         group.budget.hold(caps);
                         None
                     } else {
@@ -305,11 +430,53 @@ impl AppMachine {
         let item = GroupItem {
             label: link.label.clone(),
             index: link.index,
+            ended: dropped.is_some(),
             dropped: dropped.map(str::to_owned),
+            outputs: Vec::new(),
         };
         let tables = &self.state.component.tables;
         let _new = tables.group_items().insert(start.run.clone(), item);
         let _new = tables.run_groups().insert(group.id.clone(), group);
+    }
+
+    /// The refs of the files a create declares, each one its creator may name; none when one is
+    /// not, so the create is dropped.
+    fn declared_inputs(
+        &self,
+        acting: Acting<'_>,
+        policy: &GroupPolicy,
+    ) -> Option<Vec<RunInputRef>> {
+        let nameable = policy.inputs.len() <= host::MAX_GROUP_INPUTS
+            && (policy.inputs.iter()).all(|id| self.is_own_upload(id, acting.caller));
+        let refs = nameable.then(|| self.file_refs(&policy.inputs)).flatten()?;
+        refs.iter()
+            .all(|r| r.size <= policy.max_file_bytes)
+            .then_some(refs)
+    }
+
+    /// A group run's item ended with its final: it keeps the run's outputs, which later runs of
+    /// the group name by position.
+    pub(super) fn end_group_item(
+        &mut self,
+        record: &RunRecord,
+        outputs: &[crate::component::FileMark],
+    ) {
+        if record.group.is_none() {
+            return;
+        }
+        let items = self.state.component.tables.group_items();
+        let Some(mut item) = items.get(&record.run) else {
+            return;
+        };
+        item.ended = true;
+        item.outputs = (outputs.iter())
+            .map(|o| RunInputRef {
+                id: o.id.clone(),
+                size: o.size,
+                sha256: hex::encode(&o.sha256.0),
+            })
+            .collect();
+        let _new = (self.state.component.tables.group_items()).insert(record.run.clone(), item);
     }
 
     /// Whether another attempt of `record` fits what its pipeline run's and its group's budgets

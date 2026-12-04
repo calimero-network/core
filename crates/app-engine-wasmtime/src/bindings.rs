@@ -521,12 +521,22 @@ impl runs::Host for StoreData {
             label: spec.label,
             index: spec.index,
         };
+        let inputs: Vec<host::GroupInput> = (spec.inputs.into_iter())
+            .map(|i| match i {
+                runs::Input::Declared(n) => host::GroupInput::Declared(n),
+                runs::Input::Outputs(o) => host::GroupInput::Outputs {
+                    label: o.label,
+                    from: o.from,
+                    count: o.count,
+                },
+            })
+            .collect();
         self.host
             .compute_start_in(
                 link,
                 &spec.method,
                 &spec.args,
-                &spec.inputs,
+                &inputs,
                 spec.limits.map(|l| host::Limits {
                     fuel: l.fuel,
                     memory_mib: l.memory_mib,
@@ -544,6 +554,8 @@ impl rungroups::Host for StoreData {
                 fuel: u.fuel,
                 wall_ms: u.wall_ms,
             }),
+            inputs: p.inputs,
+            max_file_bytes: p.max_file_bytes,
         };
         self.host.group_create(policy).map_err(denied)
     }

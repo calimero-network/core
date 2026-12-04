@@ -93,6 +93,7 @@ impl HostCore {
             args_sha256: args_hash(args),
             inputs: inputs.to_vec(),
             cancel_requested: false,
+            group: None,
         };
         if let Some(same) = self.same_run(&wanted)? {
             return Ok(Ok(same));
@@ -108,6 +109,7 @@ impl HostCore {
             inputs: files,
             caps,
             group: None,
+            group_inputs: Vec::new(),
         });
         Ok(Ok(run))
     }
@@ -163,8 +165,17 @@ impl HostCore {
         if !self.is_logged_write() {
             return Err(self.denied("runs.cancel"));
         }
-        if !self.active_runs()?.iter().any(|r| r.run == run) {
-            return Ok(Err(NO_ACTIVE_RUN.to_owned()));
+        let group = match self.active_runs()?.iter().find(|r| r.run == run) {
+            None => return Ok(Err(NO_ACTIVE_RUN.to_owned())),
+            Some(active) => active.group.clone(),
+        };
+        // A group's run is cancelled only by who may act on the group, else it is not there.
+        if let Some(group) = group {
+            let info = (self.runs.group(&group))
+                .map_err(|_| HostDenied::new(crate::groups::GROUP_RECORDS_UNREADABLE))?;
+            if !info.is_some_and(|g| self.may_act_on(&group, &g)) {
+                return Ok(Err(NO_ACTIVE_RUN.to_owned()));
+            }
         }
         if !self.cancels.iter().any(|c| c == run) {
             self.cancels.push(run.to_owned());

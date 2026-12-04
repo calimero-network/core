@@ -581,6 +581,22 @@ impl Files for NodeFiles {
         }
     }
 
+    fn nameable(&self, id: &str, caller: &calimero_app_host::Caller) -> bool {
+        let keyed = match caller {
+            calimero_app_host::Caller::ApiKey { key_id, account } => {
+                Some(key_uploader(account, key_id))
+            }
+            _ => None,
+        };
+        let names: Vec<&str> = keyed
+            .as_deref()
+            .into_iter()
+            .chain(caller.account())
+            .collect();
+        (parse_blob_id(id).and_then(|raw| self.blobs.get(&raw)))
+            .is_some_and(|r| !r.file.log && r.file.uploaded_by(&names))
+    }
+
     fn body(&self) -> Option<String> {
         self.body.as_ref().map(|(id, _)| hex::encode(id))
     }
@@ -1575,6 +1591,44 @@ mod tests {
             opened: Arc::default(),
         };
         (files, mark.id)
+    }
+
+    #[test]
+    fn a_creator_names_only_a_ref_whose_bytes_it_put_there() {
+        use calimero_app_host::Caller;
+        let alice = Caller::Account("alice".into());
+        let key = Caller::ApiKey {
+            key_id: "k1".into(),
+            account: "alice".into(),
+        };
+        let own_key = key_uploader("alice", "k1");
+        for (uploader, held, final_refs, caller, named) in [
+            ("alice", true, 0, &alice, true),
+            ("bob", true, 0, &alice, false),
+            ("sender-app", true, 0, &alice, false),
+            ("sender-app", false, 0, &alice, false),
+            ("bob", false, 0, &alice, false),
+            ("bob", true, 1, &alice, false),
+            ("alice", false, 0, &alice, true),
+            (own_key.as_str(), true, 0, &key, true),
+            (
+                own_key.as_str(),
+                true,
+                0,
+                &Caller::Account("bob".into()),
+                false,
+            ),
+        ] {
+            let (mut files, id) = files_with(held, final_refs);
+            let blobs = Arc::get_mut(&mut files.blobs).unwrap();
+            let record = blobs.values_mut().next().unwrap();
+            record.file.uploader = Some(uploader.to_owned());
+            assert_eq!(
+                files.nameable(&id, caller),
+                named,
+                "{uploader} held={held} final={final_refs} {caller:?}"
+            );
+        }
     }
 
     #[test]

@@ -21,7 +21,11 @@ fn person() -> Caller {
 fn create(group: &str, max_usage: Option<Units>) -> GroupChange {
     GroupChange::Create {
         group: group.into(),
-        policy: GroupPolicy { max_usage },
+        policy: GroupPolicy {
+            max_usage,
+            inputs: Vec::new(),
+            max_file_bytes: 1 << 20,
+        },
     }
 }
 
@@ -738,8 +742,7 @@ fn a_group_run_that_ends_cancelled_timed_out_or_lost_gives_back_its_grants() {
             assert!(!a.conflict, "{a:?}");
         }
         if outcome == FinalOutcome::Cancelled {
-            let a = w.call(Vec::new(), &["g.a.0"]);
-            assert!(!a.conflict, "{a:?}");
+            cancels_by(&mut w, person(), "g.a.0");
         }
         let a = w.finish(leader_final(&w, "g.a.0", outcome));
         assert!(!a.conflict, "{outcome:?}: {a:?}");
@@ -805,4 +808,484 @@ fn another_attempt_is_affordable_only_while_the_group_budget_holds_its_grant() {
     let mut w = World::new();
     w.start("plain");
     assert!(w.r.machine.affords_attempt(&w.record("plain")));
+}
+
+/// A world whose app holds the files `n` of `ns`, made by a call.
+fn world_with_files(ns: &[u8]) -> World {
+    let mut w = World::new();
+    let ComponentCmd::Call(mut c) =
+        crate::component::decode_entry(&super::call(w.last, None, Vec::new())).unwrap()
+    else {
+        unreachable!()
+    };
+    c.outcome.files = ns.iter().map(|n| super::runs::out(*n)).collect();
+    let a = w.push(&ComponentCmd::Call(c));
+    assert!(!a.conflict, "{a:?}");
+    uploaded_by(&mut w, ns, "ada");
+    w
+}
+
+/// Records `ns` as `account`'s uploads, as its call bodies would be.
+fn uploaded_by(w: &mut World, ns: &[u8], account: &str) {
+    let records = std::sync::Arc::make_mut(&mut w.r.machine.state.component.blobs.records);
+    for n in ns {
+        let record = records.get_mut(&FileMark::fixture_id(*n)).unwrap();
+        record.file.uploader = Some(account.to_owned());
+    }
+}
+
+#[test]
+fn a_group_declares_only_its_creators_own_uploads() {
+    let mut w = world_with_files(&[1, 2]);
+    uploaded_by(&mut w, &[2], "bob");
+    let theirs = w.r.machine.state.component.blobs.records[&FileMark::fixture_id(2)].clone();
+    assert!(theirs.file.leaves(), "bob's upload may leave the app");
+    call_with(
+        &mut w,
+        person(),
+        None,
+        vec![create_with_inputs("g", vec![super::fid(2)])],
+    );
+    assert!(w.r.machine.run_group("g").is_none(), "not ada's to declare");
+    let after = &w.r.machine.state.component.blobs.records[&FileMark::fixture_id(2)];
+    assert!(!after.file.held, "and not locked for bob");
+    call_with(
+        &mut w,
+        person(),
+        None,
+        vec![create_with_inputs("g", vec![super::fid(1)])],
+    );
+    assert!(w.r.machine.run_group("g").is_some(), "her own");
+}
+
+fn create_with_inputs(group: &str, inputs: Vec<String>) -> GroupChange {
+    GroupChange::Create {
+        group: group.into(),
+        policy: GroupPolicy {
+            max_usage: None,
+            inputs,
+            max_file_bytes: 1 << 20,
+        },
+    }
+}
+
+#[test]
+fn a_groups_declared_inputs_are_held_and_one_its_creator_may_not_name_drops_the_create() {
+    let mut w = world_with_files(&[1, 2]);
+    let ids = vec![super::fid(1), super::fid(2)];
+    call_with(
+        &mut w,
+        person(),
+        None,
+        vec![create_with_inputs("g", ids.clone())],
+    );
+    let g = w.r.machine.run_group("g").unwrap();
+    let named: Vec<&str> = g.inputs.iter().map(|i| i.id.as_str()).collect();
+    assert_eq!(named, [ids[0].as_str(), ids[1].as_str()]);
+    for n in [1, 2] {
+        let record = &w.r.machine.state.component.blobs.records[&FileMark::fixture_id(n)];
+        assert!(record.file.held, "{n} held");
+        assert!(record.refs > 0, "{n} pinned");
+    }
+    let unknown = vec![super::fid(1), super::fid(9)];
+    call_with(
+        &mut w,
+        person(),
+        None,
+        vec![create_with_inputs("g2", unknown)],
+    );
+    assert!(w.r.machine.run_group("g2").is_none());
+}
+
+fn input_ref(n: u8) -> crate::component::runs::RunInputRef {
+    crate::component::runs::RunInputRef {
+        id: super::fid(n),
+        size: u64::from(n),
+        sha256: format!("{n:02x}").repeat(32),
+    }
+}
+
+fn ended(label: &str, index: u32, outputs: Vec<u8>) -> run_groups::GroupItem {
+    run_groups::GroupItem {
+        label: label.into(),
+        index,
+        dropped: None,
+        ended: true,
+        outputs: outputs.into_iter().map(input_ref).collect(),
+    }
+}
+
+#[test]
+fn positional_inputs_expand_over_a_labels_ended_prefix_in_index_order() {
+    use run_groups::GroupInput::{Declared, Outputs};
+    let mut w = world_with_group(100);
+    let mut group = w.r.machine.run_group("g").unwrap();
+    group.inputs = vec![input_ref(7), input_ref(8)];
+    let _ = &mut w;
+    let mut failed = ended("a", 1, Vec::new());
+    failed.dropped = Some("x".into());
+    let running = run_groups::GroupItem {
+        ended: false,
+        ..ended("a", 3, Vec::new())
+    };
+    let items = BTreeMap::from([
+        ("g.a.0".to_owned(), ended("a", 0, vec![1, 2])),
+        ("g.a.1".to_owned(), failed),
+        ("g.a.2".to_owned(), ended("a", 2, vec![3])),
+        ("g.a.3".to_owned(), running),
+        ("g.a.4".to_owned(), ended("a", 4, vec![4])),
+    ]);
+    let expand = |specs: &[run_groups::GroupInput]| {
+        let mut rows = 0;
+        run_groups::expand_inputs(&group, specs, |id| items.get(id).cloned(), &mut rows)
+            .map(|files| (files, rows))
+    };
+    let rows_of = |specs: &[run_groups::GroupInput]| {
+        let mut rows = 0;
+        let _ = run_groups::expand_inputs(&group, specs, |id| items.get(id).cloned(), &mut rows);
+        rows
+    };
+    let ids = |r: Result<(Vec<crate::component::runs::RunInputRef>, u32), &'static str>| {
+        r.map(|(v, _)| v.into_iter().map(|i| i.size).collect::<Vec<u64>>())
+    };
+    let outputs = |from, count| Outputs {
+        label: "a".into(),
+        from,
+        count,
+    };
+    assert_eq!(
+        ids(expand(&[Declared { at: 1 }, outputs(0, 3)])),
+        Ok(vec![8, 1, 2, 3])
+    );
+    assert_eq!(ids(expand(&[outputs(2, 1)])), Ok(vec![3]));
+    assert_eq!(expand(&[outputs(0, 3)]).map(|(_, rows)| rows), Ok(3));
+    assert_eq!(ids(expand(&[outputs(0, 0)])), Ok(vec![]));
+    assert_eq!(
+        ids(expand(&[Declared { at: 2 }])),
+        Err(host::INPUT_NOT_IN_GROUP)
+    );
+    assert_eq!(ids(expand(&[outputs(0, 4)])), Err(host::SELECTOR_NOT_READY));
+    assert_eq!(
+        rows_of(&[outputs(0, 4)]),
+        4,
+        "a refusal counts the rows it read"
+    );
+    assert_eq!(
+        rows_of(&[outputs(0, 3), outputs(0, 3)]),
+        6,
+        "one counter for the whole start"
+    );
+    let other = Outputs {
+        label: "b".into(),
+        from: 0,
+        count: 1,
+    };
+    assert_eq!(ids(expand(&[other])), Err(host::SELECTOR_NOT_READY));
+}
+
+#[test]
+fn an_expansion_reads_at_most_its_item_limit_empty_items_included() {
+    use run_groups::GroupInput::Outputs;
+    let w = world_with_group(100);
+    let group = w.r.machine.run_group("g").unwrap();
+    let limit = u32::try_from(host::MAX_EXPANDED_ITEMS).unwrap();
+    let items: BTreeMap<String, run_groups::GroupItem> = (0..=limit)
+        .map(|i| {
+            let outputs = if i == limit - 1 { vec![1] } else { Vec::new() };
+            (format!("g.a.{i}"), ended("a", i, outputs))
+        })
+        .collect();
+    let expand = |count| {
+        let spec = Outputs {
+            label: "a".into(),
+            from: 0,
+            count,
+        };
+        let mut rows = 0;
+        run_groups::expand_inputs(&group, &[spec], |id| items.get(id).cloned(), &mut rows)
+            .map(|files| (files.len(), rows))
+    };
+    assert_eq!(expand(1), Ok((1, limit)), "the last row inside the limit");
+    assert_eq!(expand(2), Err(host::EXPANSION_TOO_LARGE));
+}
+
+#[test]
+fn a_group_run_reads_what_its_inputs_expand_to_when_its_start_applies() {
+    use run_groups::GroupInput::{Declared, Outputs};
+    let mut w = world_with_files(&[1, 2]);
+    let ids = vec![super::fid(1), super::fid(2)];
+    call_with(
+        &mut w,
+        person(),
+        None,
+        vec![create_with_inputs("g", ids.clone())],
+    );
+    let mut first = start_in("g", "a", 0);
+    first.group_inputs = vec![Declared { at: 1 }, Declared { at: 0 }];
+    let mut bad = start_in("g", "a", 1);
+    bad.group_inputs = vec![Outputs {
+        label: "z".into(),
+        from: 0,
+        count: 1,
+    }];
+    starts_by(&mut w, person(), vec![first, bad]);
+    let read: Vec<String> = w.record("g.a.0").inputs.into_iter().map(|i| i.id).collect();
+    assert_eq!(read, [ids[1].clone(), ids[0].clone()]);
+    assert_eq!(
+        item(&w, "g.a.1").unwrap().dropped.as_deref(),
+        Some(host::SELECTOR_NOT_READY)
+    );
+    assert_eq!(w.r.machine.run_group("g").unwrap().next["a"], 2);
+}
+
+#[test]
+fn a_crafted_starts_own_inputs_are_replaced_by_its_expansion_at_apply() {
+    use run_groups::GroupInput::Declared;
+    let mut w = world_with_files(&[1, 2]);
+    call_with(
+        &mut w,
+        person(),
+        None,
+        vec![create_with_inputs("g", vec![super::fid(1)])],
+    );
+    let mut crafted = start_in("g", "a", 0);
+    crafted.group_inputs = vec![Declared { at: 0 }];
+    crafted.inputs = vec![input_ref(2)];
+    starts_by(&mut w, person(), vec![crafted]);
+    let read: Vec<String> = w.record("g.a.0").inputs.into_iter().map(|i| i.id).collect();
+    assert_eq!(read, [super::fid(1)], "never the entry's own list");
+}
+
+#[test]
+fn a_plain_start_cannot_name_a_groups_held_input() {
+    let mut w = world_with_files(&[1, 2]);
+    call_with(
+        &mut w,
+        person(),
+        None,
+        vec![create_with_inputs("g", vec![super::fid(1)])],
+    );
+    let plain = |run: &str, n| ComputeStart {
+        inputs: vec![input_ref(n)],
+        ..super::runs::started(run)
+    };
+    starts_by(&mut w, person(), vec![plain("held", 1), plain("free", 2)]);
+    assert!(
+        w.r.machine.run_record("held").is_none(),
+        "the group holds it"
+    );
+    assert!(w.r.machine.run_record("free").is_some());
+}
+
+#[test]
+fn a_group_runs_final_ends_its_item_with_its_outputs() {
+    let mut w = world_with_group(100);
+    starts_by(&mut w, person(), vec![start_in("g", "a", 0)]);
+    assert!(!item(&w, "g.a.0").unwrap().ended);
+    let k = job_key(1);
+    let _a = w.assign("g.a.0", &k);
+    let done = w.done("g.a.0", &k);
+    let outputs: Vec<String> = done.outputs.iter().map(|o| o.id.clone()).collect();
+    let a = w.finish(done);
+    assert!(!a.conflict, "{a:?}");
+    let it = item(&w, "g.a.0").unwrap();
+    assert!(it.ended);
+    let kept: Vec<String> = it.outputs.into_iter().map(|o| o.id).collect();
+    assert_eq!(kept, outputs);
+}
+
+#[test]
+fn a_run_reads_at_most_its_file_count_and_the_policys_bytes_per_file_never_their_sum() {
+    let one = |size| crate::component::runs::RunInputRef {
+        id: super::fid(1),
+        size,
+        sha256: String::new(),
+    };
+    let wide = vec![one(1); host::MAX_GROUP_RUN_INPUTS + 1];
+    assert_eq!(
+        run_groups::fit_inputs(wide, 1).unwrap_err(),
+        host::RUN_TOO_MANY_INPUTS
+    );
+    let cap = host::MAX_RUN_INPUT_BYTES;
+    assert_eq!(
+        run_groups::fit_inputs(vec![one(1), one(1)], cap).unwrap_err(),
+        host::RUN_INPUTS_TOO_LARGE,
+        "two files of the cap, however small they are"
+    );
+    assert_eq!(run_groups::fit_inputs(vec![one(1)], cap).unwrap().len(), 1);
+    assert!(
+        run_groups::fit_inputs(vec![one(cap), one(cap)], cap / 2).is_ok(),
+        "sizes are never summed"
+    );
+}
+
+#[test]
+fn a_group_declares_at_most_its_input_limit_at_apply() {
+    let mut w = world_with_files(&[1]);
+    let many = vec![super::fid(1); host::MAX_GROUP_INPUTS + 1];
+    call_with(&mut w, person(), None, vec![create_with_inputs("g", many)]);
+    assert!(w.r.machine.run_group("g").is_none());
+}
+
+#[test]
+fn the_host_sees_only_the_counts_of_the_expansion_apply_makes() {
+    let mut w = world_with_files(&[1, 2]);
+    let ids = vec![super::fid(1), super::fid(2)];
+    call_with(
+        &mut w,
+        person(),
+        None,
+        vec![create_with_inputs("g", ids.clone())],
+    );
+    let rows =
+        w.r.machine
+            .runs_provider(None)
+            .inputs_ready("g", &[host::GroupInput::Declared(1)])
+            .unwrap();
+    assert_eq!(rows, (0, None), "a declared input reads no item row");
+    let missing =
+        w.r.machine
+            .runs_provider(None)
+            .inputs_ready("g", &[host::GroupInput::Declared(2)])
+            .unwrap();
+    assert_eq!(missing, (0, Some(host::INPUT_NOT_IN_GROUP)));
+}
+
+/// A call by `caller` whose outcome cancels `run`.
+fn cancels_by(w: &mut World, caller: Caller, run: &str) {
+    let ComponentCmd::Call(mut c) =
+        crate::component::decode_entry(&super::call(w.last, None, Vec::new())).unwrap()
+    else {
+        unreachable!()
+    };
+    c.caller = caller;
+    c.outcome.compute_cancels = vec![run.to_owned()];
+    let a = w.push(&ComponentCmd::Call(c));
+    assert!(!a.conflict, "{a:?}");
+}
+
+#[test]
+fn a_group_runs_args_are_never_hashed_for_the_host_and_only_its_actors_cancel_it() {
+    let mut w = world_with_group(100);
+    starts_by(&mut w, person(), vec![start_in("g", "a", 0)]);
+    let active = w.r.machine.runs_provider(None).active().unwrap();
+    let listed = active.iter().find(|r| r.run == "g.a.0").unwrap();
+    assert!(listed.args_sha256.is_empty(), "{listed:?}");
+    assert_eq!(listed.group.as_deref(), Some("g"));
+    let bob = Caller::Account {
+        account: "bob".into(),
+    };
+    cancels_by(&mut w, bob, "g.a.0");
+    assert!(!w.record("g.a.0").cancel_requested, "not bob's group");
+    cancels_by(&mut w, person(), "g.a.0");
+    assert!(w.record("g.a.0").cancel_requested);
+}
+
+/// Sets group `g`'s bytes per file in its record.
+fn set_file_bytes(w: &World, file_bytes: u64) {
+    let mut groups = w.r.machine.state.component.tables.run_groups();
+    let mut g = groups.get("g").unwrap();
+    g.file_bytes = file_bytes;
+    let _new = groups.insert("g".into(), g);
+}
+
+#[test]
+fn a_starts_outcome_is_the_same_whatever_size_its_inputs_are() {
+    use run_groups::GroupInput::Outputs;
+    let outcome = |sizes: [u64; 2]| {
+        let mut w = world_with_files(&[1, 2]);
+        let max = Units {
+            fuel: 100,
+            wall_ms: 60_000,
+        };
+        call_with(&mut w, person(), None, vec![create("g", Some(max))]);
+        set_file_bytes(&w, host::MAX_RUN_INPUT_BYTES / 2);
+        let mut done = ended("a", 0, vec![1, 2]);
+        for (o, size) in done.outputs.iter_mut().zip(sizes) {
+            o.size = size;
+        }
+        let _new = (w.r.machine.state.component.tables.group_items()).insert("g.a.0".into(), done);
+        let mut groups = w.r.machine.state.component.tables.run_groups();
+        let mut g = groups.get("g").unwrap();
+        let _next = g.next.insert("a".into(), 1);
+        let _new = groups.insert("g".into(), g);
+        let mut start = start_in("g", "b", 0);
+        start.group_inputs = vec![Outputs {
+            label: "a".into(),
+            from: 0,
+            count: 2,
+        }];
+        starts_by(&mut w, person(), vec![start]);
+        (
+            w.r.machine.run_record("g.b.0").is_some(),
+            item(&w, "g.b.0").unwrap().dropped,
+        )
+    };
+    let small = outcome([1, 1]);
+    assert_eq!(small, (true, None));
+    assert_eq!(
+        outcome([host::MAX_RUN_INPUT_BYTES, host::MAX_RUN_INPUT_BYTES]),
+        small,
+        "sizes never decide"
+    );
+}
+
+#[test]
+fn a_crafted_start_naming_a_declared_input_twice_is_dropped() {
+    use run_groups::GroupInput::Declared;
+    let mut w = world_with_files(&[1]);
+    call_with(
+        &mut w,
+        person(),
+        None,
+        vec![create_with_inputs("g", vec![super::fid(1)])],
+    );
+    let mut twice = start_in("g", "a", 0);
+    twice.group_inputs = vec![Declared { at: 0 }, Declared { at: 0 }];
+    starts_by(&mut w, person(), vec![twice]);
+    assert_eq!(
+        item(&w, "g.a.0").unwrap().dropped.as_deref(),
+        Some(host::RUN_DUPLICATE_INPUT)
+    );
+}
+
+#[test]
+fn a_create_names_a_bytes_per_file_its_declared_inputs_fit() {
+    let with_cap = |cap: u64| GroupChange::Create {
+        group: "g".into(),
+        policy: GroupPolicy {
+            max_usage: None,
+            inputs: vec![super::fid(4)],
+            max_file_bytes: cap,
+        },
+    };
+    // File 4 holds 14 bytes.
+    for (cap, created) in [
+        (0, false),
+        (host::MAX_RUN_INPUT_BYTES + 1, false),
+        (13, false),
+        (14, true),
+    ] {
+        let mut w = world_with_files(&[4]);
+        call_with(&mut w, person(), None, vec![with_cap(cap)]);
+        assert_eq!(w.r.machine.run_group("g").is_some(), created, "cap {cap}");
+    }
+}
+
+#[test]
+fn a_group_runs_output_past_its_bytes_per_file_ends_it_too_large() {
+    let mut w = world_with_group(100);
+    starts_by(&mut w, person(), vec![start_in("g", "a", 0)]);
+    let k = job_key(1);
+    let _a = w.assign("g.a.0", &k);
+    set_file_bytes(&w, 0);
+    let refused = w.finish(w.done("g.a.0", &k));
+    assert_ne!(refused.status, Status::Ok, "a done final past the cap");
+    assert!(w.record("g.a.0").state.is_active());
+    let too_large = FinalOutcome::Failed {
+        reason: FailedReason::TooLarge,
+    };
+    let a = w.finish(leader_final(&w, "g.a.0", too_large));
+    assert_eq!(a.status, Status::Ok, "{a:?}");
+    assert_eq!(w.record("g.a.0").final_.unwrap().outcome, too_large);
 }

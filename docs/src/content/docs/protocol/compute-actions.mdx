@@ -296,7 +296,20 @@ A group's id is `g` and the call's unique id with `-` for `.`: at most 64 bytes,
 Apply judges a create again from the entry and drops one that breaks a rule, so a create exists on every replica or on none.
 A group pins the app's compute component at creation, so an upgrade moves none of its runs.
 
+`policy.inputs` declares the byte refs the group's runs may read: at most `MAX_GROUP_INPUTS` (1,024, else `TOO_MANY_GROUP_INPUTS`), each one bytes its creator put there itself (`INPUT_NOT_NAMEABLE` otherwise): a call's byte body (`bytes.body`) by the creator or one of its API keys.
+Another account's upload, or a ref another app sent (`bytes.received`), is never the creator's to declare, even one that may leave the app, so no group locks another's file.
+The node holds and pins them for the group.
 `runs.start-in(group, { label, index, method, args, inputs })` starts a compute run in a group.
+Its inputs are named by position, never by id, which group code does not see: `declared(i)`, the group's `i`-th declared input (`INPUT_NOT_IN_GROUP` past them), or `outputs { label, from, count }`, the outputs of `label`'s runs in index order over its ended prefix, so `count` outputs from position `from` must all exist (`SELECTOR_NOT_READY` otherwise).
+The entry carries only the positions.
+`policy.maxFileBytes` (1 to `MAX_RUN_INPUT_BYTES`, else `BAD_FILE_BYTES`) is the most bytes one file of the group holds: each declared input must fit it (`INPUT_TOO_LARGE`), and the leader ends a group run whose output passes it `too-large`, a failure its result method sees as its own status, which apply checks too.
+A start's bytes are therefore its file count times `maxFileBytes`, never the sum of its files' sizes.
+When the start is judged, the host refuses only what the group's code already knows: more than `MAX_RUN_INPUTS` (64) specs, or more than 10,000 files counted from the specs themselves (`RUN_TOO_MANY_INPUTS`), that count times `maxFileBytes` past `MAX_RUN_INPUT_BYTES` (`RUN_INPUTS_TOO_LARGE`), a declared input named twice (`RUN_DUPLICATE_INPUT`), and a position not yet there (`INPUT_NOT_IN_GROUP`, `SELECTOR_NOT_READY`).
+It never sees the files, so no refusal depends on an output's size, and every item row the node reads, for a refused start too, is charged as a state access, at most `MAX_EXPANDED_ITEMS` (10,000) rows per start, empty items included (`EXPANSION_TOO_LARGE`).
+Apply expands them from the group's item rows by the same rules; a start it cannot expand is kept as dropped with the code, which the group's code cannot read.
+A group run's final ends its item and keeps its outputs there; a failed or cancelled run keeps none.
+A group run answers no `runs.start`, whatever its arguments: the node lists no hash of them for the host to match.
+`runs.cancel` of a group run is for whoever may start runs in its group; to anyone else, on the host or in a logged entry, the run is not there.
 Its id is `<group>.<label>.<index>`, and `index` must be the label's next: the number of runs started under that label, dropped ones included (`INDEX_TAKEN` otherwise), so an item never starts twice.
 A group has at most `MAX_GROUP_LABELS` (256) labels (`TOO_MANY_LABELS`) and starts at most `MAX_GROUP_RUNS` (20,000) runs (`TOO_MANY_GROUP_RUNS`), counting the starts the same run made before, and the node keeps a row per started run with its group.
 `limits { fuel, memoryMib, wallSecs }` lower the method's caps for that run, never raise them.

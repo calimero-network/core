@@ -312,3 +312,8 @@ why = "the removed blob upload took `?sealed=`"
 field = "segments"
 pr = 5807
 why = "the removed file export answered a file's segment list"
+
+[[cutover]]
+wit = "0.8.0"
+pr = 5831
+why = "a run group's runs name their inputs by position and its policy declares them as byte refs: group-start.inputs and rungroups.policy change shape, and the engine links calimero:app at 0.8.z only, so an app built on 0.7.z must be rebuilt with this release's SDK"

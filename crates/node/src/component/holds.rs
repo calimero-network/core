@@ -61,19 +61,22 @@ impl AppMachine {
     /// for a key that acts as the person, the account's; apply cannot tell the two apart, so the
     /// API (which can) holds a pipeline key to its own.
     pub(super) fn may_name_input(&self, id: &str, caller: &Caller, own_outputs: bool) -> bool {
-        let keyed = match caller {
-            Caller::ApiKey { key, account } => Some(crate::node::key_uploader(account, key)),
-            _ => None,
-        };
-        let names: Vec<&str> = keyed
-            .as_deref()
-            .into_iter()
-            .chain(caller.account())
-            .collect();
+        let names = upload_names(caller);
+        let names: Vec<&str> = names.iter().map(String::as_str).collect();
         let blobs = &self.state.component.blobs.records;
         parse_hex32(id)
             .and_then(|id| blobs.get(&id))
             .is_some_and(|r| r.file.named_by(&names, own_outputs))
+    }
+
+    /// Whether `caller` put the bytes of the sealed file `id` there: a run group declares only those.
+    pub(super) fn is_own_upload(&self, id: &str, caller: &Caller) -> bool {
+        let names = upload_names(caller);
+        let names: Vec<&str> = names.iter().map(String::as_str).collect();
+        let blobs = &self.state.component.blobs.records;
+        parse_hex32(id)
+            .and_then(|id| blobs.get(&id))
+            .is_some_and(|r| !r.file.log && r.file.uploaded_by(&names))
     }
 
     /// Adds `delta` to the final-output count of the file `id`; whether the app holds it.
@@ -83,4 +86,16 @@ impl AppMachine {
         };
         self.state.component.blobs.count_final(tx, &id, delta)
     }
+}
+
+/// The uploader names `caller`'s uploads carry: its account's, and its API key's own.
+fn upload_names(caller: &Caller) -> Vec<String> {
+    let keyed = match caller {
+        Caller::ApiKey { key, account } => Some(crate::node::key_uploader(account, key)),
+        _ => None,
+    };
+    keyed
+        .into_iter()
+        .chain(caller.account().map(str::to_owned))
+        .collect()
 }

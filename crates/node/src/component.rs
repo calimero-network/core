@@ -1485,7 +1485,7 @@ impl AppMachine {
                 }
             }
             self.apply_run_changes(tx, ts_ms, acting, outcome);
-            self.apply_group_changes(ts_ms, acting, &outcome.group_changes);
+            self.apply_group_changes(tx, ts_ms, acting, &outcome.group_changes);
             self.note_touched(index, touched);
             if !outcome.xcalls.is_empty() {
                 let c = &mut self.state.component;

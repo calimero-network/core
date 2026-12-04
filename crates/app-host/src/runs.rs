@@ -4,7 +4,7 @@
 use sha2::{Digest, Sha256};
 
 use crate::abi::ComputeCaps;
-use crate::groups::{GroupInfo, GroupLink, OpenGroups};
+use crate::groups::{GroupInfo, GroupInput, GroupLink, OpenGroups};
 use crate::types::Caller;
 
 /// Input files one run may name.
@@ -45,13 +45,19 @@ pub struct ActiveRun {
     /// A cancel is recorded: the run is ending, so it is no one's answer to a start, but it still
     /// counts toward the cap and its inputs stay protected.
     pub cancel_requested: bool,
+    /// The run group it runs in: such a run answers no other start, and only who may act on its
+    /// group cancels it.
+    pub group: Option<String>,
 }
 
 impl ActiveRun {
-    /// Whether `other` asks for the same job: the same method, arguments and inputs in order.
+    /// Whether `other` asks for the same job: the same method, arguments and inputs in order. A
+    /// group run never does, so no start can probe what its arguments hold.
     #[must_use]
     pub fn same_job(&self, other: &Self) -> bool {
-        self.method == other.method
+        self.group.is_none()
+            && other.group.is_none()
+            && self.method == other.method
             && self.args_sha256 == other.args_sha256
             && self.inputs == other.inputs
     }
@@ -76,6 +82,8 @@ pub struct StartedRun {
     pub caps: ComputeCaps,
     /// The group it was started in; the node grants its caps from the group's budget.
     pub group: Option<GroupLink>,
+    /// A group run's inputs by position; the node expands them when the start applies.
+    pub group_inputs: Vec<GroupInput>,
 }
 
 impl StartedRun {
@@ -88,6 +96,7 @@ impl StartedRun {
             args_sha256: Sha256::digest(&self.args).to_vec(),
             inputs: self.inputs.iter().map(|i| i.id.clone()).collect(),
             cancel_requested: false,
+            group: self.group.as_ref().map(|g| g.group.clone()),
         }
     }
 }
@@ -106,6 +115,17 @@ pub trait Runs: Send + Sync {
 
     /// The group of the run whose result method this invocation is.
     fn ending_group(&self) -> Option<String>;
+
+    /// Whether `inputs` of a run in group `id` expand now, by counts alone: the item rows read,
+    /// charged whatever the answer, and the code that refuses them, if any. Never the files:
+    /// their ids and sizes stay in the node.
+    fn inputs_ready(
+        &self,
+        _id: &str,
+        _inputs: &[GroupInput],
+    ) -> Result<(u32, Option<&'static str>), String> {
+        Ok((0, Some(crate::groups::INPUT_NOT_IN_GROUP)))
+    }
 }
 
 /// The provider of an app with no run records.

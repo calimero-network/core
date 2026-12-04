@@ -17,7 +17,7 @@ use calimero_log::{Bytes, StateTx};
 use serde::{Deserialize, Serialize};
 
 use super::blobs::{add_sources, BlobRecord, Blobs};
-use super::run_groups::{Acting, GroupLink, GroupState as RunGroupState};
+use super::run_groups::{Acting, GroupInput, GroupLink, GroupState as RunGroupState};
 use super::tables::AppTables;
 use super::{host_answer, parse_hex32, Applied, FileMark, Outcome};
 use crate::app::AppMachine;
@@ -52,6 +52,7 @@ const LOG_MISMATCH: &str = "the log differs from the report";
 const USAGE_MISMATCH: &str = "usage differs from the report";
 const OUTPUT_TAKEN: &str = "output is already a file";
 const BAD_OUTPUT_SCOPE: &str = "output goes with another scope than its step's";
+const OUTPUT_OVER_CAP: &str = "an output passes its group's bytes per file";
 const BAD_OUTPUT_ID: &str = "output id is not a blob id";
 const LEADER_OUTPUTS: &str = "a leader outcome has no outputs";
 const NOT_CANCELLED: &str = "cancel was not requested";
@@ -118,6 +119,9 @@ pub struct ComputeStart {
     /// The run group, label and index it is started under; its id is then the link's.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub group: Option<GroupLink>,
+    /// A group run's inputs by position, expanded when the start applies.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub group_inputs: Vec<GroupInput>,
 }
 
 impl From<host::StartedRun> for ComputeStart {
@@ -143,6 +147,7 @@ impl From<host::StartedRun> for ComputeStart {
             result_method: run.caps.result,
             owner: String::new(),
             group: run.group.map(GroupLink::from),
+            group_inputs: run.group_inputs.into_iter().map(GroupInput::from).collect(),
         }
     }
 }
@@ -279,7 +284,8 @@ pub enum FailedReason {
     Quota,
     /// The queue granted no place within its wait.
     NotGranted,
-    /// The final did not fit the log even without its result method.
+    /// The final did not fit the log even without its result method, or a group run's output
+    /// passed its group's bytes per file.
     TooLarge,
 }
 
@@ -469,12 +475,19 @@ impl host::Runs for NodeRuns {
                     .runs()
                     .get(id.as_str())
                     .ok_or_else(|| format!("no readable record of run {id}"))?;
+                let group = record.group.map(|g| g.group);
+                // A group run's arguments are never hashed for the host: no start may match them.
+                let args_sha256 = match group {
+                    Some(_) => Vec::new(),
+                    None => calimero_identity::sha256(&record.args.0).to_vec(),
+                };
                 Ok(host::ActiveRun {
                     run: record.run,
                     method: record.method,
-                    args_sha256: calimero_identity::sha256(&record.args.0).to_vec(),
+                    args_sha256,
                     inputs: record.inputs.into_iter().map(|i| i.id).collect(),
                     cancel_requested: record.cancel_requested,
+                    group,
                 })
             })
             .collect()
@@ -512,6 +525,7 @@ impl host::Runs for NodeRuns {
             via: group.via,
             open: group.state == RunGroupState::Open,
             next: group.next,
+            file_bytes: group.file_bytes,
             left: {
                 let left = group.budget.left();
                 host::Units {
@@ -520,6 +534,21 @@ impl host::Runs for NodeRuns {
                 }
             },
         }))
+    }
+
+    fn inputs_ready(
+        &self,
+        id: &str,
+        inputs: &[host::GroupInput],
+    ) -> Result<(u32, Option<&'static str>), String> {
+        let group =
+            (self.tables.run_groups().get(id)).ok_or_else(|| format!("no record of group {id}"))?;
+        let specs: Vec<GroupInput> = inputs.iter().cloned().map(GroupInput::from).collect();
+        let items = self.tables.group_items();
+        let item = |run: &str| items.get(run);
+        let mut rows = 0;
+        let refused = super::run_groups::expand_inputs(&group, &specs, item, &mut rows).err();
+        Ok((rows, refused))
     }
 
     fn ending_group(&self) -> Option<String> {
@@ -645,6 +674,13 @@ impl AppMachine {
                 continue;
             }
             if let Some(mut record) = self.state.component.tables.runs().get(run) {
+                let ours = (record.group.as_ref()).is_none_or(|link| {
+                    (self.state.component.tables.run_groups().get(&link.group))
+                        .is_some_and(|g| acting.may_act_on(&g))
+                });
+                if !ours {
+                    continue;
+                }
                 record.cancel_requested = true;
                 let _new = self
                     .state
@@ -675,7 +711,7 @@ impl AppMachine {
         let Some(bundle) = self.state.bundle.clone() else {
             return false;
         };
-        if !self.holds_files(&start.inputs) {
+        if !self.holds_files(&start.inputs, start.group.is_some()) {
             return false;
         }
         let record = RunRecord {
@@ -805,6 +841,7 @@ impl AppMachine {
             .runs()
             .insert(record.run.clone(), record.clone());
         self.settle_group_run(&record);
+        self.end_group_item(&record, &entry.outputs);
         self.finish_run(tx, &entry.run, entry.ts_ms);
         self.pin_inputs(tx, &record.inputs, -1, entry.ts_ms);
         // Registered before the result method's diff, so a `BlobRef` it stores is counted.
@@ -864,13 +901,14 @@ impl AppMachine {
     }
 
     /// Whether every input is a sealed file the app holds and may let a run read, as the app's code
-    /// sees it ([`crate::component::blobs::FileSeal::leaves`]).
-    fn holds_files(&self, inputs: &[RunInputRef]) -> bool {
+    /// sees it ([`crate::component::blobs::FileSeal::leaves`]); a group run's may be `held`, since
+    /// only its group names them, by position.
+    fn holds_files(&self, inputs: &[RunInputRef], held: bool) -> bool {
         let blobs = &self.state.component.blobs.records;
         inputs.iter().all(|i| {
             parse_hex32(&i.id)
                 .and_then(|id| blobs.get(&id))
-                .is_some_and(|r| !r.file.log && r.file.leaves())
+                .is_some_and(|r| !r.file.log && (held || r.file.leaves()))
         })
     }
 
@@ -917,6 +955,10 @@ impl AppMachine {
             return Err(STALE_ATTEMPT);
         }
         Self::check_outputs(&entry.outputs)?;
+        let sizes: Vec<u64> = entry.outputs.iter().map(|o| o.size).collect();
+        if entry.outcome == FinalOutcome::Done && !self.group_outputs_fit(record, &sizes) {
+            return Err(OUTPUT_OVER_CAP);
+        }
         let mut seen = BTreeSet::new();
         for output in &entry.outputs {
             let Some(id) = parse_hex32(&output.id).filter(|_| output.segment_hashes().is_some())
@@ -960,6 +1002,18 @@ impl AppMachine {
         } else {
             Err(OUTPUTS_TOO_LARGE)
         }
+    }
+
+    /// Whether a group run's outputs of these `sizes` each fit its group's bytes per file; a
+    /// plain run's always do.
+    #[must_use]
+    pub fn group_outputs_fit(&self, record: &RunRecord, sizes: &[u64]) -> bool {
+        let Some(link) = &record.group else {
+            return true;
+        };
+        // A group record that is gone allows no output: the run ends failed, never unbounded.
+        let cap = self.run_group(&link.group).map_or(0, |g| g.file_bytes);
+        sizes.iter().all(|s| *s <= cap)
     }
 
     /// Whether outputs of these `sizes` are within what a run may write.

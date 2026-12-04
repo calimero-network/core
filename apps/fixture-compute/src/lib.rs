@@ -41,33 +41,58 @@ impl Compute {
 
     /// Streams every input into one output (input XOR a seeded keystream) and returns the
     /// SHA-256 of each input in order.
-    #[app::compute(fuel = 20_000_000_000, memory_mib = 256, wall_secs = 60, result = "on_done")]
+    #[app::compute(
+        fuel = 20_000_000_000,
+        memory_mib = 256,
+        wall_secs = 60,
+        result = "on_done"
+    )]
     pub fn digest() -> app::Result<Vec<String>> {
         digest_inputs()
     }
 
     /// [`Compute::digest`] with a 10 s wall cap: the tests that wait for a run's ceiling (wall cap,
     /// grace and outage credit) wait that much less.
-    #[app::compute(fuel = 20_000_000_000, memory_mib = 256, wall_secs = 10, result = "on_done")]
+    #[app::compute(
+        fuel = 20_000_000_000,
+        memory_mib = 256,
+        wall_secs = 10,
+        result = "on_done"
+    )]
     pub fn digest_brief() -> app::Result<Vec<String>> {
         digest_inputs()
     }
 
     /// [`Compute::digest`] whose result method keeps no output.
-    #[app::compute(fuel = 20_000_000_000, memory_mib = 256, wall_secs = 60, result = "on_drop")]
+    #[app::compute(
+        fuel = 20_000_000_000,
+        memory_mib = 256,
+        wall_secs = 60,
+        result = "on_drop"
+    )]
     pub fn digest_unkept() -> app::Result<Vec<String>> {
         digest_inputs()
     }
 
     /// [`Compute::digest`] whose result method starts another `digest` run.
-    #[app::compute(fuel = 20_000_000_000, memory_mib = 256, wall_secs = 60, result = "on_then")]
+    #[app::compute(
+        fuel = 20_000_000_000,
+        memory_mib = 256,
+        wall_secs = 60,
+        result = "on_then"
+    )]
     pub fn digest_then() -> app::Result<Vec<String>> {
         digest_inputs()
     }
 
     /// Copies each input to the output and returns the bytes copied; fails if an input holds
     /// `fail`.
-    #[app::compute(fuel = 20_000_000_000, memory_mib = 64, wall_secs = 30, result = "on_done")]
+    #[app::compute(
+        fuel = 20_000_000_000,
+        memory_mib = 64,
+        wall_secs = 30,
+        result = "on_done"
+    )]
     pub fn check() -> app::Result<u64> {
         let mut writer = calimero_sdk::files::create()?;
         let mut total = 0u64;
@@ -85,7 +110,12 @@ impl Compute {
     }
 
     /// Copies each input to the output and one more byte, so the output is never an input.
-    #[app::compute(fuel = 20_000_000_000, memory_mib = 64, wall_secs = 30, result = "on_done")]
+    #[app::compute(
+        fuel = 20_000_000_000,
+        memory_mib = 64,
+        wall_secs = 30,
+        result = "on_done"
+    )]
     pub fn append() -> app::Result<u64> {
         let mut writer = calimero_sdk::files::create()?;
         let mut total = 0u64;
@@ -101,13 +131,23 @@ impl Compute {
     }
 
     /// Returns its argument, so a pipeline test sees what a step was given.
-    #[app::compute(fuel = 20_000_000_000, memory_mib = 64, wall_secs = 30, result = "on_done")]
+    #[app::compute(
+        fuel = 20_000_000_000,
+        memory_mib = 64,
+        wall_secs = 30,
+        result = "on_done"
+    )]
     pub fn echo(value: Vec<String>) -> app::Result<Vec<String>> {
         Ok(value)
     }
 
     /// Loops until the wall clock ends it.
-    #[app::compute(fuel = 1_000_000_000_000, memory_mib = 64, wall_secs = 2, result = "on_done")]
+    #[app::compute(
+        fuel = 1_000_000_000_000,
+        memory_mib = 64,
+        wall_secs = 2,
+        result = "on_done"
+    )]
     pub fn spin() -> app::Result<()> {
         let mut n = 0u64;
         loop {
@@ -116,7 +156,12 @@ impl Compute {
     }
 
     /// Grows memory until the run's memory cap refuses it.
-    #[app::compute(fuel = 20_000_000_000, memory_mib = 64, wall_secs = 30, result = "on_done")]
+    #[app::compute(
+        fuel = 20_000_000_000,
+        memory_mib = 64,
+        wall_secs = 30,
+        result = "on_done"
+    )]
     pub fn hog() -> app::Result<u64> {
         let mut held: Vec<Vec<u8>> = Vec::new();
         loop {
@@ -134,13 +179,23 @@ impl Compute {
     }
 
     /// Returns more bytes than a run may hand back.
-    #[app::compute(fuel = 20_000_000_000, memory_mib = 64, wall_secs = 30, result = "on_done")]
+    #[app::compute(
+        fuel = 20_000_000_000,
+        memory_mib = 64,
+        wall_secs = 30,
+        result = "on_done"
+    )]
     pub fn big() -> app::Result<Vec<u8>> {
         Ok(vec![7u8; 70_000])
     }
 
     /// Logs two lines and returns.
-    #[app::compute(fuel = 20_000_000_000, memory_mib = 64, wall_secs = 30, result = "on_done")]
+    #[app::compute(
+        fuel = 20_000_000_000,
+        memory_mib = 64,
+        wall_secs = 30,
+        result = "on_done"
+    )]
     pub fn chatter() -> app::Result<u64> {
         calimero_sdk::env::log("first line");
         calimero_sdk::env::log("second line");
@@ -148,20 +203,35 @@ impl Compute {
     }
 
     /// Logs a line, then fails with an app error.
-    #[app::compute(fuel = 20_000_000_000, memory_mib = 64, wall_secs = 30, result = "on_done")]
+    #[app::compute(
+        fuel = 20_000_000_000,
+        memory_mib = 64,
+        wall_secs = 30,
+        result = "on_done"
+    )]
     pub fn fail_loudly() -> app::Result<u64> {
         calimero_sdk::env::log("about to fail");
         app::bail!(Error::Failed)
     }
 
     /// Returns without logging.
-    #[app::compute(fuel = 20_000_000_000, memory_mib = 64, wall_secs = 30, result = "on_done")]
+    #[app::compute(
+        fuel = 20_000_000_000,
+        memory_mib = 64,
+        wall_secs = 30,
+        result = "on_done"
+    )]
     pub fn quiet() -> app::Result<u64> {
         Ok(0)
     }
 
     /// Opens the file `id`, which a test names outside the run's inputs.
-    #[app::compute(fuel = 20_000_000_000, memory_mib = 64, wall_secs = 30, result = "on_done")]
+    #[app::compute(
+        fuel = 20_000_000_000,
+        memory_mib = 64,
+        wall_secs = 30,
+        result = "on_done"
+    )]
     pub fn peek(id: BlobRef) -> app::Result<u64> {
         let _reader = calimero_sdk::files::open(&id)?;
         Ok(0)
@@ -244,7 +314,10 @@ impl Compute {
     /// `refused:<code>`.
     pub fn open_group(&mut self, fuel: Option<u64>) -> app::Result<String> {
         let lowered = fuel.map(|f| (f, u64::MAX));
-        Ok(compute::create_group(lowered).unwrap_or_else(|code| format!("refused:{code}")))
+        Ok(
+            compute::create_group(lowered, 1 << 20)
+                .unwrap_or_else(|code| format!("refused:{code}")),
+        )
     }
 
     /// Asks for the active run `run` to end.

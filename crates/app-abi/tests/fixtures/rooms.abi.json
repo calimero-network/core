@@ -257,5 +257,5 @@
       "kind": "record"
     }
   },
-  "world": "calimero:app@0.7.2"
+  "world": "calimero:app@0.8.0"
 }
