@@ -421,10 +421,11 @@ async fn a_request_for_an_organization_a_node_holds_no_copy_of_is_relayed_to_one
         .set_member(&org, &carol_id, OrgRole::Member, Some(&mut bob_pk))
         .await
         .unwrap();
+    // The first request went through the relay; the client then sent the rest to the holder
+    // it named (`x-calimero-holders`).
     assert!(
-        node.relayed_requests() >= before + 4,
-        "each request went to a holder: {} relayed",
-        node.relayed_requests() - before
+        node.relayed_requests() > before,
+        "the first request went to a holder through the relay"
     );
     let seen = harness::wire(alice.orgs().get(&org, None, None, None).await.unwrap());
     assert!(
@@ -490,10 +491,10 @@ async fn an_apps_request_through_a_node_without_its_organization_reaches_a_repli
         .await
         .unwrap();
     assert_eq!(v.result, json!("1"));
+    // The call went through the relay; the view then went to the replica it named.
     assert!(
-        node.relayed_requests() >= before + 2,
-        "the call and the view went to a replica: {} relayed",
-        node.relayed_requests() - before
+        node.relayed_requests() > before,
+        "the call went to a replica through the relay"
     );
 }
 
@@ -833,7 +834,7 @@ async fn a_relayed_read_goes_on_to_the_next_holder_when_one_is_down() {
     assert_eq!(seen["orgId"], org.as_str(), "{seen}");
 }
 
-/// A client following holders (`Client::follow_holders`) sends its next requests about an
+/// A client sends its next requests about an
 /// organization to the node a relay named (`x-calimero-holders`), sparing the relay; when that
 /// node stops, a read goes through the relay again, to another holder. Before, every request
 /// through a node without a copy paid the relay.
@@ -843,7 +844,6 @@ async fn a_client_following_holders_skips_the_relay_after_its_first_request() {
     let node = c.nodes[outside].as_ref().unwrap().node.clone();
     let reader = c.client(outside);
     reader.use_session(alice.session().await.unwrap()).await;
-    reader.follow_holders(true);
     let before = node.relayed_requests();
     for _ in 0..4 {
         let seen = harness::wire(reader.orgs().get(&org, None, None, None).await.unwrap());

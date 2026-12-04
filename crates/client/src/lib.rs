@@ -287,12 +287,6 @@ impl Client {
         self.transport.follow_leaders(follow);
     }
 
-    /// Send each request about an organization or app to a node that holds it once a relay
-    /// named one, sparing the relay ([`Transport::follow_holders`]). Off by default.
-    pub fn follow_holders(&self, follow: bool) {
-        self.transport.follow_holders(follow);
-    }
-
     /// Use an API key for every request.
     pub async fn use_api_key(&self, key: &str) {
         self.transport.use_api_key(key).await;

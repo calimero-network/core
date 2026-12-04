@@ -160,15 +160,6 @@ export interface NodeTransportOptions {
    * answers `421` is forgotten. Views always go to the node in use. Default `false`.
    */
   followLeaders?: boolean;
-  /**
-   * Send a request about an organization or app (`orgs/{org}/…`, `apps/{app}/…`, a `POST apps`
-   * naming its `org`) to a node that holds it, once a node that relayed one named the holders
-   * ({@link HOLDERS_HEADER}): a relay is always one hop more than the holder itself. The holder
-   * is attested under `policy` first, as any node is; one that cannot be reached or answers
-   * `421` is forgotten, and the request goes to the node in use when sending it twice is safe.
-   * Default `false`.
-   */
-  followHolders?: boolean;
 }
 
 /**
@@ -464,8 +455,6 @@ export class NodeTransport implements Transport {
   private followLeaders: boolean;
   /** Each app's leader and where its calls go ({@link LeaderRoute}). */
   private readonly leaders = new Map<string, LeaderRoute>();
-  /** Whether requests may go to a holder a relay named ({@link NodeTransportOptions.followHolders}). */
-  private followHolders: boolean;
   /** The node holding each organization or app a relayed answer named, by {@link subjectOf}. */
   private readonly holders = new Map<string, string>();
 
@@ -476,7 +465,6 @@ export class NodeTransport implements Transport {
     this.retry = { ...DEFAULT_RETRY, ...options.retry };
     this.holderKey = options.holder;
     this.followLeaders = options.followLeaders ?? false;
-    this.followHolders = options.followHolders ?? false;
     const given = options.fetch ?? ((input, init) => fetch(input, init));
     // `fetch` rejects with a `TypeError` when it gets no answer: the connection
     // was refused, reset or dropped before the response. The sealed fetch passes
@@ -517,17 +505,6 @@ export class NodeTransport implements Transport {
   useLeaders(follow: boolean): void {
     this.followLeaders = follow;
     if (!follow) this.leaders.clear();
-  }
-
-  /** Send requests to the holder a relay names, or stop ({@link NodeTransportOptions.followHolders}). */
-  useHolders(follow: boolean): void {
-    this.followHolders = follow;
-    if (!follow) this.holders.clear();
-  }
-
-  /** Whether requests go to the holder a relay names ({@link NodeTransportOptions.followHolders}). */
-  get followsHolders(): boolean {
-    return this.followHolders;
   }
 
   /** The node holding `subject` (`org:{org}`, `app:{app}`), if a relay named one. */
@@ -815,7 +792,7 @@ export class NodeTransport implements Transport {
       }
     };
     // To a node holding what the request names, once a relay named one; else the node in use.
-    const subject = this.followHolders ? subjectOf(method, path, options.body) : undefined;
+    const subject = subjectOf(method, path, options.body);
     const sendHinted = async () => {
       if (subject === undefined) return sendTo(this.nodeUrl);
       const holder = this.holders.get(subject);
@@ -1133,7 +1110,6 @@ export async function directoryTransport(options: {
   retry?: RetryOptions;
   random?: () => number;
   followLeaders?: boolean;
-  followHolders?: boolean;
 }): Promise<NodeTransport> {
   const random = options.random ?? Math.random;
   const fetcher = options.fetch ?? ((input, init) => fetch(input, init));
@@ -1146,7 +1122,6 @@ export async function directoryTransport(options: {
     fetch: options.fetch,
     retry: options.retry,
     followLeaders: options.followLeaders,
-    followHolders: options.followHolders,
   });
   transport.useDirectory({
     directory: options.directory,

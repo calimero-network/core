@@ -733,7 +733,7 @@ describe('following the holder a relay names', () => {
     node.answer = () => ({ status: 200, json: { result: 'relayed' }, headers: [[HOLDERS_HEADER, `${holder.url}/,https://other.example`]] });
   });
   const following = () =>
-    new NodeTransport({ baseUrl: node.url, policy: { allowMock: true }, retry: { baseDelayMs: 1 }, followHolders: true });
+    new NodeTransport({ baseUrl: node.url, policy: { allowMock: true }, retry: { baseDelayMs: 1 } });
 
   it('sends the next requests about an organization or app a relay named a holder for there', async () => {
     const t = following();
@@ -745,14 +745,6 @@ describe('following the holder a relay names', () => {
     await t.json('GET', 'auth/me');
     expect(holder.requests.map((r) => r.head.path)).toEqual(['/orgs/o1/members', '/apps']);
     expect(node.requests.map((r) => r.head.path)).toEqual(['/orgs/o1', '/orgs/o2', '/auth/me']);
-  });
-
-  it('is off by default', async () => {
-    const t = transport();
-    await t.json('GET', 'orgs/o1');
-    await t.json('GET', 'orgs/o1');
-    expect(holder.requests).toHaveLength(0);
-    expect(t.holderOf('org:o1')).toBeUndefined();
   });
 
   it('goes back to the node in use when the holder cannot be reached, sending a read again', async () => {

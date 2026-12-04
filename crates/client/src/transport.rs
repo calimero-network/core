@@ -162,7 +162,7 @@ impl Request {
         (!app.is_empty() && !method.is_empty()).then_some((app, method))
     }
 
-    /// What the request is about, as [`Transport::follow_holders`] keys it: `org:{org}` for a
+    /// What the request is about, as the holders a relay named are kept: `org:{org}` for a
     /// route under `orgs/{org}` or a `POST apps` whose body names `org`, `app:{app}` for one
     /// under `apps/{app}`. `None` for any other.
     fn subject(&self) -> Option<String> {
@@ -272,7 +272,7 @@ pub const LEADER_HEADER: &str = "x-calimero-leader";
 
 /// The response header in which a node that relayed a request names the nodes that hold the
 /// organization or app it named, the one that answered first: where
-/// [`Transport::follow_holders`] sends the next requests about it
+/// [`Transport::send`] sends the next requests about it
 /// ([Clients are sent to a holder](https://calimero-network.github.io/core/protocol/write-path/#clients-are-sent-to-a-holder)).
 pub const HOLDERS_HEADER: &str = "x-calimero-holders";
 
@@ -399,9 +399,6 @@ pub struct Transport {
     held: Arc<Held>,
     /// Whether calls may go to the app's leader once a node named it ([`Self::follow_leaders`]).
     follow: AtomicBool,
-    /// Whether requests may go to a node holding what they name once a relay named it
-    /// ([`Self::follow_holders`]).
-    follow_holders: AtomicBool,
     leaders: std::sync::Mutex<Leaders>,
 }
 
@@ -448,7 +445,6 @@ impl Transport {
             policy,
             held,
             follow: AtomicBool::new(false),
-            follow_holders: AtomicBool::new(false),
             leaders: std::sync::Mutex::default(),
         }
     }
@@ -462,22 +458,7 @@ impl Transport {
     pub fn follow_leaders(&self, follow: bool) {
         self.follow.store(follow, Ordering::Relaxed);
         if !follow {
-            *self.leaders() = Leaders::default();
-        }
-    }
-
-    /// Send a request about an organization or app (`orgs/{org}/…`, `apps/{app}/…`, a `POST
-    /// apps` naming its `org`) to a node that holds it, once a node that relayed one named the
-    /// holders ([`HOLDERS_HEADER`]): a relay is always one hop more than the holder itself.
-    /// The holder is attested under this transport's policy first, as any node is. One that
-    /// cannot be reached or answers `421` is forgotten, and the request goes to this
-    /// transport's node when sending it twice is safe (a read, or a call with its idempotency
-    /// key and no passkey's approval). A holder that has since lost its copy relays the
-    /// request itself and names the holders anew. Off by default.
-    pub fn follow_holders(&self, follow: bool) {
-        self.follow_holders.store(follow, Ordering::Relaxed);
-        if !follow {
-            self.leaders().holders.clear();
+            self.leaders().routes.clear();
         }
     }
 
@@ -496,7 +477,6 @@ impl Transport {
             policy: Policy::default(),
             held: Arc::default(),
             follow: AtomicBool::new(false),
-            follow_holders: AtomicBool::new(false),
             leaders: std::sync::Mutex::default(),
         }
     }
@@ -609,16 +589,16 @@ impl Transport {
         Ok(resp)
     }
 
-    /// [`Self::send`] to a node holding what `req` names when one is known
-    /// ([`Self::follow_holders`]), else to this transport's node; learns the holders an answer
-    /// names.
+    /// [`Self::send`] to a node holding what `req` names when a relay named one, else to this
+    /// transport's node; learns the holders an answer names. A request about an organization
+    /// or app (`orgs/{org}/…`, `apps/{app}/…`, a `POST apps` naming its `org`) goes to the
+    /// holder: a relay is always one hop more. The holder is attested under this transport's
+    /// policy first, as any node is. One that cannot be reached or answers `421` is forgotten,
+    /// and the request goes to this transport's node when sending it twice is safe (a read, or
+    /// a call with its idempotency key and no passkey's approval). A holder that has since lost
+    /// its copy relays the request itself and names the holders anew.
     async fn send_hinted(&self, req: Request) -> Result<reqwest::Response> {
-        let subject = if self.follow_holders.load(Ordering::Relaxed) {
-            req.subject()
-        } else {
-            None
-        };
-        let Some(subject) = subject else {
+        let Some(subject) = req.subject() else {
             return self.send_here(req).await;
         };
         if let Some(holder) = self.holder_for(&subject) {

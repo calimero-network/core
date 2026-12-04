@@ -124,14 +124,6 @@ describe('CalimeroClient.connectHere', () => {
     expect(asked).toEqual([]);
   });
 
-  it('follows the holders a relay names unless told not to', async () => {
-    const { fetch } = fake({});
-    const fallback = { baseUrl: 'http://127.0.0.1:2501' };
-    expect((await CalimeroClient.connectHere({ policy, fetch, fallback })).transport.followsHolders).toBe(true);
-    expect((await CalimeroClient.connectHere({ policy, fetch, fallback, followHolders: false })).transport.followsHolders).toBe(false);
-    expect(new CalimeroClient({ baseUrl: fallback.baseUrl, policy }).transport.followsHolders).toBe(false);
-  });
-
   it('never falls back on a Calimero Cloud app host whose manifest cannot be read', async () => {
     const origin = 'https://abc.apps.calimero.network';
     const { fetch } = fake({ [`${origin}/.well-known/calimero.json`]: 503 });

@@ -51,8 +51,7 @@ device), `peers` (no gossip), `tee fleet-join` (`ops add-node`).
   `/api/v2/...`. Tests: `publish_pushes_the_bundle_to_the_registry` (a
   service serving only `/api/v2` is refused with its `404`),
   `cloud_signs_in_lists_and_uses_a_cluster`.
-- Every `Client` meroctl makes (`Env::connect`, `Env::at`) follows holders
-  (`Client::follow_holders`): a node that relays a request about an organization
+- Every `Client` follows holders (`crates/client/AGENTS.md`), so meroctl's do: a node that relays a request about an organization
   or app names the nodes that hold it, and the next requests about it go there
   ([Clients are sent to a holder](https://calimero-network.github.io/core/protocol/write-path/#clients-are-sent-to-a-holder)).
 - Sessions are kept per node URL in `{home}/meroctl/sessions.json` (0600) and
