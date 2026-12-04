@@ -22,8 +22,8 @@ pub(crate) fn collateral() -> QuoteCollateralV3 {
 }
 
 /// [`QUOTE`], parsed.
-pub(crate) fn tdx_quote() -> tdx_quote::Quote {
-    tdx_quote::Quote::from_bytes(QUOTE).expect("fixture quote parses")
+pub(crate) fn tdx_quote() -> crate::quote::RawQuote {
+    crate::quote::parse_tdx_quote(QUOTE).expect("fixture quote parses")
 }
 
 /// `nonce || binding`, the 64 bytes of a quote's report data.

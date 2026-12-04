@@ -1,13 +1,16 @@
 //! Quote generation: the TD asking the TDX module to sign its report data.
 //!
 //! Only the machine being attested runs this. On Linux it goes through the
-//! kernel's TSM configfs interface (`configfs-tsm`); elsewhere there is no TDX,
+//! kernel's TSM configfs interface (`tsm`); elsewhere there is no TDX,
 //! so it falls back to a mock quote under `mock-attestation` and fails without.
 //!
 //! Spec: [Generating quotes](https://calimero-network.github.io/core/protocol/tee-attestation/#generating-quotes).
 
 use crate::error::AttestationError;
 use crate::quote::Quote;
+
+#[cfg(target_os = "linux")]
+mod tsm;
 
 /// A generated attestation.
 #[derive(Debug, Clone)]
@@ -36,9 +39,9 @@ pub fn generate_attestation(report_data: [u8; 64]) -> Result<AttestationResult, 
 
     use crate::quote::{parse_tdx_quote, to_quote};
 
-    let quote_bytes = configfs_tsm::create_tdx_quote(report_data).map_err(|err| {
-        error!(error = ?err, "Failed to generate TDX quote");
-        AttestationError::QuoteGenerationFailed(format!("{err:?}"))
+    let quote_bytes = tsm::create_tdx_quote(&report_data).map_err(|err| {
+        error!(error = %err, "Failed to generate TDX quote");
+        AttestationError::QuoteGenerationFailed(err)
     })?;
     let quote = parse_tdx_quote(&quote_bytes)
         .and_then(to_quote)

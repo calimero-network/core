@@ -39,7 +39,6 @@ thiserror.workspace = true
 # Quote verification dependencies (cross-platform)
 dcap-qvl.workspace = true
 reqwest.workspace = true
-tdx-quote.workspace = true
 # Reads collateral `nextUpdate` (RFC 3339) to refuse superseded collateral.
 time.workspace = true
 
@@ -51,9 +50,6 @@ tokio = { workspace = true, features = ["rt", "macros"], optional = true }
 name = "calimero-tee-verify"
 path = "src/bin/verify_cli.rs"
 required-features = ["cli"]
-
-[target.'cfg(target_os = "linux")'.dependencies]
-configfs-tsm.workspace = true
 
 [dev-dependencies]
 axum.workspace = true

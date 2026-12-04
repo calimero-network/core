@@ -21,7 +21,7 @@ The tests are offline: a real production quote and its 2025 Intel collateral (`t
 flowchart LR
     subgraph TD["attested TD (merod)"]
         RD["report data<br/>nonce ‖ binding"] --> GEN[generate_attestation]
-        GEN -->|configfs-tsm| TDX[(TDX module)]
+        GEN -->|configfs TSM report| TDX[(TDX module)]
     end
     GEN -- quote bytes --> V
     subgraph Verifier["verifier (client, peer, merod checking its KMS)"]
@@ -71,7 +71,7 @@ sequenceDiagram
     participant S as collateral source<br/>(Intel PCS or CALIMERO_TEE_COLLATERAL_URL)
 
     C->>V: verify_attestation(quote, nonce, app_hash)
-    V->>Q: parse_tdx_quote (length-checked, panic-safe)
+    V->>Q: parse_tdx_quote (every length bounds-checked)
     V->>K: fetch_collateral
     K->>K: dry run with no network<br/>(certification data parses?)
     K->>S: PCK cert, CRLs, TCB info, QE identity
@@ -90,7 +90,7 @@ An outage that reads as a rejection is noise; a rejection that reads as an outag
 
 | What happened | Error | Meaning |
 | --- | --- | --- |
-| Bytes are not a quote, too short, or the parser panicked | `QuoteParsingFailed` | verdict |
+| Bytes are not a quote, too short, or a declared length overruns them | `QuoteParsingFailed` | verdict |
 | Certification data does not parse (caught by the no-network dry run, before any request) | `QuoteParsingFailed` | verdict |
 | Source answered **400 or 404** to the **PCK certificate** or **TCB info** request (they carry the node's PPID and FMSPC) | `QuoteVerificationFailed` | verdict |
 | Signature chain does not verify, or a debug TD | `quote_verified: false` | verdict |
@@ -223,6 +223,8 @@ flowchart TD
 | --- | --- |
 | `src/lib.rs` | Crate docs and the public API |
 | `src/quote.rs` | `Quote` and its parts (a wire format, unchanged since v1's `admin::Quote`), `parse_tdx_quote`, `is_debug_td` |
+| `src/quote/raw.rs` | The quote's byte layout (v4, v5; TD 1.0 and 1.5 bodies), bounds-checked |
+| `src/generate/tsm.rs` | The kernel's configfs TSM report interface (`/sys/kernel/config/tsm/report`) |
 | `src/report_data.rs` | `attest_transport_binding`, `ReportDataCheck` (the nonce and binding comparison both verifiers use) |
 | `src/generate.rs` | `generate_attestation` (Linux; non-Linux with and without `mock-attestation`), `AttestationResult` |
 | `src/collateral.rs` | The collateral source, the fetch and how its failures are typed, `refuse_expired_collateral`, `tcb_evaluation_data_number_of` |
@@ -251,7 +253,8 @@ Each module's unit tests live in `src/<module>/tests.rs`; `tests/verify_cli.rs` 
 ## Gotchas
 
 - **A debug TD is never crypto-valid.** `TDATTRIBUTES.DEBUG` leaves the measurements unchanged while the host can read the TD's memory, so no allowlist catches it. The check is folded into `quote_verified`, which every caller builds on; do not move it into `policy_valid` alone, or the `is_valid` callers lose it.
-- **Quote bytes are untrusted input.** Everything reads them through `parse_tdx_quote`, which refuses a quote too short for its version's body and catches a parser panic; the `quote_parse` fuzz target drives it.
+- **Quote bytes are untrusted input.** Everything reads them through `parse_tdx_quote` (`src/quote/raw.rs`, our own reader of Intel's v4/v5 layout), which bounds-checks every declared length and refuses a non-TDX or non-P-256 quote; the `quote_parse` fuzz target drives it.
+- **No AGPL code.** Quotes are parsed by `src/quote/raw.rs` and generated through configfs by `src/generate/tsm.rs`; both replace AGPL-3.0 crates (`tdx-quote`, `configfs-tsm`). `tests/fixtures/tdx_quote.json` is the old parser's output for the fixture quote and pins `Quote`'s JSON byte for byte.
 - **`AttestationError` carries strings**, not upstream errors: match on the variant, never on text or a downcast.
 - **`Quote`'s JSON is a wire format** read by mero-kms and mero-tee: changing a field name or shape changes them too.
 - **This crate is in `TRUST_BOUNDARY_PATHS`** ([`scripts/check-trust-boundary.py`](../../scripts/check-trust-boundary.py)); a PR touching it answers the PR template's Trust boundary block.

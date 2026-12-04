@@ -1,7 +1,7 @@
 //! The one error type of this crate.
 //!
-//! Variants carry a `String` rather than the upstream error (`dcap_qvl`,
-//! `tdx_quote`, `configfs_tsm`): what a caller acts on is the variant, and
+//! Variants carry a `String` rather than the upstream error (`dcap_qvl`, the
+//! kernel's configfs-tsm interface): what a caller acts on is the variant, and
 //! `CollateralFetchFailed` in particular means "no verdict", never "refused".
 
 /// Why an attestation could not be generated or verified.
