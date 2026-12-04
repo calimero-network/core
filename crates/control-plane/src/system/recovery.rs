@@ -4,6 +4,11 @@
 //! `system.rs` sends a command here by its [`super::Area`]. Each arm of either
 //! is one call to a function of its own, in the order of the arms, and each
 //! refusal of this area's own rules is a named [`Rejection`] below.
+//!
+//! This area owns its tables ([`Recovery`]): the recovery codes, the account recoveries under
+//! way and the recovery disk's backup keys.
+//!
+//! Design: [Areas own their tables](https://github.com/calimero-network/core/blob/master/docs/design/control-plane-code.md#3-areas-own-their-tables)
 
 #[allow(
     clippy::wildcard_imports,
@@ -11,6 +16,63 @@
 )]
 use super::*;
 use crate::proof::verify_consent;
+
+/// The recovery area's tables. [`SystemState`] holds them flattened (`recovery`), so the
+/// state's rows and its JSON are what they were when these were its own fields: each keeps its
+/// row name (`recovery_keys`, `account_recoveries`, `backup_keys`).
+#[derive(Debug, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Recovery {
+    /// Recovery codes: the code's public key ([`crate::proof::recovery_key`],
+    /// hex) -> the account it recovers. At most one per account; the code
+    /// itself is never logged. Stored as the state's `recovery_keys` field was, and left out
+    /// when empty, so state from before reads and writes as it did.
+    #[serde(
+        rename = "recoveryKeys",
+        default,
+        skip_serializing_if = "rows::skip::empty_map"
+    )]
+    pub codes: TrackedMap<String, AccountId>,
+    /// Account recoveries under way, by account: the passkey the start
+    /// logged and when it may finish ([Account recovery](https://calimero-network.github.io/core/protocol/identities/#account-recovery)). At
+    /// most one per account. Stored as the state's `account_recoveries` field was, and left
+    /// out when empty, as `codes`.
+    #[serde(
+        rename = "accountRecoveries",
+        default,
+        skip_serializing_if = "rows::skip::empty_map"
+    )]
+    pub pending: TrackedMap<AccountId, crate::types::PendingAccountRecovery>,
+    /// The public keys the recovery disk encrypts backups to, by
+    /// [`BackupHolder::key`] (`SetBackupKey`): whoever upgrades an app holds
+    /// the key that opens its backups ([`SystemState::backup_holder`]). Left
+    /// out when empty, so state from before reads and writes as it did.
+    #[serde(default, skip_serializing_if = "rows::skip::empty_map")]
+    pub backup_keys: TrackedMap<String, BackupKey>,
+}
+
+impl Recovery {
+    /// Read `store`: each map as it holds it ([`SystemState::attach`]).
+    pub(super) fn attach(&mut self, store: &rows::Store) {
+        self.codes = TrackedMap::load(store, "recovery_keys");
+        self.pending = TrackedMap::load(store, "account_recoveries");
+        self.backup_keys = TrackedMap::load(store, "backup_keys");
+    }
+
+    /// Hand the changed keys of each map to `store` ([`SystemState::flush`]).
+    pub(super) fn flush(&mut self, store: &mut rows::Store) {
+        self.codes.flush("recovery_keys", store);
+        self.pending.flush("account_recoveries", store);
+        self.backup_keys.flush("backup_keys", store);
+    }
+
+    /// Every row of these maps, into `out` ([`SystemState::to_rows`]).
+    pub(super) fn write(&self, out: &mut rows::Store) {
+        self.codes.write_all("recovery_keys", out);
+        self.pending.write_all("account_recoveries", out);
+        self.backup_keys.write_all("backup_keys", out);
+    }
+}
 
 /// What an organization recovery's start answers: when it started and when it may finish
 /// (Unix seconds).
@@ -240,7 +302,7 @@ fn authorize_account_recovery_start(
     signature: &str,
 ) -> Result<Option<String>, Rejection> {
     let state = proofs.s;
-    if state.recovery_keys.get(recovery_key).map(String::as_str) != Some(account) {
+    if state.recovery.codes.get(recovery_key).map(String::as_str) != Some(account) {
         return Err(UNKNOWN_RECOVERY_CODE.into());
     }
     let used = crate::proof::verify_recover(recovery_key, account, credential, at, signature)?;
@@ -261,7 +323,8 @@ fn authorize_account_recovery_finish(
 ) -> Result<Option<String>, Rejection> {
     let pending = proofs
         .s
-        .account_recoveries
+        .recovery
+        .pending
         .get(account)
         .ok_or(NO_ACCOUNT_RECOVERY_PENDING)?;
     let new = std::slice::from_ref(&pending.credential);
@@ -350,9 +413,9 @@ pub(super) fn apply(m: &mut super::Apply<'_>, cmd: SystemCmd) -> Result<Value, R
             ..
         } => set_account_recovery_key(state, account, recovery_key),
         SystemCmd::RemoveAccountRecoveryKey { account, .. } => {
-            let before = state.recovery_keys.len();
-            state.recovery_keys.retain(|_, holder| *holder != account);
-            if state.recovery_keys.len() == before {
+            let before = state.recovery.codes.len();
+            state.recovery.codes.retain(|_, holder| *holder != account);
+            if state.recovery.codes.len() == before {
                 return Err(NO_CODE_SET);
             }
             Ok(Value::Null)
@@ -370,13 +433,14 @@ pub(super) fn apply(m: &mut super::Apply<'_>, cmd: SystemCmd) -> Result<Value, R
             ..
         } => {
             if state
-                .account_recoveries
+                .recovery
+                .pending
                 .get(&account)
                 .is_none_or(|pending| pending.credential.id != credential_id)
             {
                 return Err(NO_ACCOUNT_RECOVERY_PENDING.into());
             }
-            let _gone = state.account_recoveries.remove(&account);
+            let _gone = state.recovery.pending.remove(&account);
             Ok(Value::Null)
         }
         SystemCmd::FinishAccountRecovery {
@@ -437,7 +501,7 @@ fn set_backup_key(
         set_at: at,
         set_by: actor,
     };
-    let _prev = state.backup_keys.insert(holder.key(), key);
+    let _prev = state.recovery.backup_keys.insert(holder.key(), key);
     Ok(Value::Null)
 }
 
@@ -448,14 +512,14 @@ fn set_account_recovery_key(
     account: AccountId,
     recovery_key: String,
 ) -> Result<Value, Rejection> {
-    if !state.accounts.contains_key(&account) {
+    if !state.accounts.records.contains_key(&account) {
         return Err(UNKNOWN_ACCOUNT);
     }
-    if state.recovery_keys.contains_key(&recovery_key) {
+    if state.recovery.codes.contains_key(&recovery_key) {
         return Err(CODE_IN_USE);
     }
-    state.recovery_keys.retain(|_, holder| *holder != account);
-    let _prev = state.recovery_keys.insert(recovery_key, account);
+    state.recovery.codes.retain(|_, holder| *holder != account);
+    let _prev = state.recovery.codes.insert(recovery_key, account);
     Ok(Value::Null)
 }
 
@@ -468,34 +532,35 @@ fn start_account_recovery(
     credential: Credential,
     at: u64,
 ) -> Result<Value, Rejection> {
-    if state.recovery_keys.get(recovery_key) != Some(&account) {
+    if state.recovery.codes.get(recovery_key) != Some(&account) {
         return Err(UNKNOWN_RECOVERY_CODE.into());
     }
-    if !state.accounts.contains_key(&account) {
+    if !state.accounts.records.contains_key(&account) {
         return Err(UNKNOWN_ACCOUNT);
     }
     // One at a time: a code holder cannot replace a pending recovery with
     // their own, nor stack a second.
-    if state.account_recoveries.contains_key(&account) {
+    if state.recovery.pending.contains_key(&account) {
         return Err(ACCOUNT_RECOVERY_PENDING);
     }
-    if state.credentials.contains_key(&credential.id)
+    if state.accounts.credentials.contains_key(&credential.id)
         || state
-            .account_recoveries
+            .recovery
+            .pending
             .values()
             .any(|pending| pending.credential.id == credential.id)
     {
         return Err(CREDENTIAL_REGISTERED);
     }
     // Single use, whether it finishes or is cancelled.
-    let _spent = state.recovery_keys.remove(recovery_key);
+    let _spent = state.recovery.codes.remove(recovery_key);
     let pending = crate::types::PendingAccountRecovery {
         credential,
         started_at: at,
         ready_at: at.saturating_add(crate::types::RECOVERY_DELAY_SECS),
     };
     let out = json!(pending.view(&account));
-    let _prev = state.account_recoveries.insert(account, pending);
+    let _prev = state.recovery.pending.insert(account, pending);
     Ok(out)
 }
 
@@ -511,13 +576,18 @@ fn finish_account_recovery(
     revoke_api_keys: bool,
 ) -> Result<Value, Rejection> {
     let pending = state
-        .account_recoveries
+        .recovery
+        .pending
         .get(&account)
         .ok_or(NO_ACCOUNT_RECOVERY_PENDING)?;
     if at < pending.ready_at {
         return Err(RECOVERY_NOT_READY);
     }
-    if state.credentials.contains_key(&pending.credential.id) {
+    if state
+        .accounts
+        .credentials
+        .contains_key(&pending.credential.id)
+    {
         return Err(CREDENTIAL_REGISTERED);
     }
     if state.sessions.known(&refresh.hash) {
@@ -532,7 +602,11 @@ fn finish_account_recovery(
     {
         credential.sign_count = credential.sign_count.max(count);
     }
-    let mut record = state.accounts.get_mut(&account).ok_or(UNKNOWN_ACCOUNT)?;
+    let mut record = state
+        .accounts
+        .records
+        .get_mut(&account)
+        .ok_or(UNKNOWN_ACCOUNT)?;
     // Not held to the 10-passkey cap: a person who lost every passkey of a
     // full account must still get back in. Each recovery spends a code a
     // passkey approved, so this grows by one per code at most.
@@ -549,14 +623,20 @@ fn finish_account_recovery(
         let _prev = record.passkey_times.insert(credential.id.clone(), times);
     }
     drop(record);
-    let _prev = state.credentials.insert(credential.id, account.clone());
-    let _done = state.account_recoveries.remove(&account);
+    let _prev = state
+        .accounts
+        .credentials
+        .insert(credential.id, account.clone());
+    let _done = state.recovery.pending.remove(&account);
     let revoked = state.revoke_account_sessions(&account, at);
-    let keys_before = state.api_keys.len();
+    let keys_before = state.accounts.api_keys.len();
     if revoke_api_keys {
-        state.api_keys.retain(|_, key| key.account != account);
+        state
+            .accounts
+            .api_keys
+            .retain(|_, key| key.account != account);
     }
-    let revoked_keys = keys_before - state.api_keys.len();
+    let revoked_keys = keys_before - state.accounts.api_keys.len();
     if let Some(entry) = sign_in_of(&refresh.record) {
         state.record_activity(&account, entry);
     }
@@ -602,7 +682,7 @@ fn start_recovery(
     account: AccountId,
     at: u64,
 ) -> Result<Value, Rejection> {
-    if !state.accounts.contains_key(&account) {
+    if !state.accounts.records.contains_key(&account) {
         return Err(UNKNOWN_ACCOUNT);
     }
     let organization = state.orgs.get_mut(org).ok_or(NO_SUCH_ORG)?;
@@ -659,7 +739,7 @@ fn finish_recovery(
     at: u64,
     actor: AccountId,
 ) -> Result<Value, Rejection> {
-    if !state.accounts.contains_key(&actor) {
+    if !state.accounts.records.contains_key(&actor) {
         return Err(UNKNOWN_ACCOUNT);
     }
     let organization = state.orgs.get_mut(&org).ok_or(NO_SUCH_ORG)?;
@@ -733,12 +813,12 @@ fn import_holder(
     let incoming: Vec<&SliceAccount> = slice
         .accounts
         .iter()
-        .filter(|account| !state.accounts.contains_key(&account.account_id))
+        .filter(|account| !state.accounts.records.contains_key(&account.account_id))
         .collect();
     if incoming
         .iter()
         .flat_map(|account| account.passkeys.iter())
-        .any(|credential| state.credentials.contains_key(&credential.id))
+        .any(|credential| state.accounts.credentials.contains_key(&credential.id))
     {
         return Err(ALREADY_HERE.into());
     }
@@ -794,7 +874,7 @@ fn import_holder(
         set_at: at,
         set_by: OPERATOR.to_owned(),
     };
-    let _prev = state.backup_keys.insert(holder.key(), key);
+    let _prev = state.recovery.backup_keys.insert(holder.key(), key);
     let mut answer = json!({ "apps": groups });
     let locked = locked_passkeys(state, &incoming);
     if !locked.is_empty() {
@@ -812,6 +892,7 @@ fn locked_passkeys(state: &SystemState, incoming: &[&SliceAccount]) -> Vec<Value
         .filter_map(|a| {
             let gone: Vec<String> = state
                 .accounts
+                .records
                 .get(&a.account_id)?
                 .passkey_sites
                 .into_values()
@@ -968,7 +1049,7 @@ fn check_importable(
             }
         }
         BackupHolder::Account(account) => {
-            if state.accounts.contains_key(account) {
+            if state.accounts.records.contains_key(account) {
                 return Err(ALREADY_HERE.into());
             }
         }
@@ -1031,9 +1112,13 @@ fn add_imported_accounts(state: &mut SystemState, incoming: &[&SliceAccount]) {
         };
         for credential in &imported.passkeys {
             let _prev = state
+                .accounts
                 .credentials
                 .insert(credential.id.clone(), imported.account_id.clone());
         }
-        let _prev = state.accounts.insert(imported.account_id.clone(), account);
+        let _prev = state
+            .accounts
+            .records
+            .insert(imported.account_id.clone(), account);
     }
 }

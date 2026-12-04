@@ -1312,16 +1312,16 @@ public struct Client: APIProtocol {
                     let chosenContentType = try converter.bestContentType(
                         received: contentType,
                         options: [
-                            "*/*"
+                            "application/vnd.calimero.stream"
                         ]
                     )
                     switch chosenContentType {
-                    case "*/*":
+                    case "application/vnd.calimero.stream":
                         body = try converter.getResponseBodyAsBinary(
                             OpenAPIRuntime.HTTPBody.self,
                             from: responseBody,
                             transforming: { value in
-                                .any(value)
+                                .applicationVnd_calimero_stream(value)
                             }
                         )
                     default:
@@ -1445,16 +1445,16 @@ public struct Client: APIProtocol {
                     let chosenContentType = try converter.bestContentType(
                         received: contentType,
                         options: [
-                            "*/*"
+                            "application/vnd.calimero.stream"
                         ]
                     )
                     switch chosenContentType {
-                    case "*/*":
+                    case "application/vnd.calimero.stream":
                         body = try converter.getResponseBodyAsBinary(
                             OpenAPIRuntime.HTTPBody.self,
                             from: responseBody,
                             transforming: { value in
-                                .any(value)
+                                .applicationVnd_calimero_stream(value)
                             }
                         )
                     default:
@@ -2085,6 +2085,16 @@ public struct Client: APIProtocol {
                     method: .post
                 )
                 suppressMutabilityWarning(&request)
+                try converter.setHeaderFieldAsURI(
+                    in: &request.headerFields,
+                    name: "x-calimero-args",
+                    value: input.headers.xCalimeroArgs
+                )
+                try converter.setHeaderFieldAsURI(
+                    in: &request.headerFields,
+                    name: "idempotency-key",
+                    value: input.headers.idempotencyKey
+                )
                 converter.setAcceptHeader(
                     in: &request.headerFields,
                     contentTypes: input.headers.accept
@@ -2097,6 +2107,12 @@ public struct Client: APIProtocol {
                         headerFields: &request.headerFields,
                         contentType: "application/json; charset=utf-8"
                     )
+                case let .binary(value):
+                    body = try converter.setRequiredRequestBodyAsBinary(
+                        value,
+                        headerFields: &request.headerFields,
+                        contentType: "application/octet-stream"
+                    )
                 }
                 return (request, body)
             },
@@ -2108,7 +2124,8 @@ public struct Client: APIProtocol {
                     let chosenContentType = try converter.bestContentType(
                         received: contentType,
                         options: [
-                            "application/json"
+                            "application/json",
+                            "application/vnd.calimero.stream"
                         ]
                     )
                     switch chosenContentType {
@@ -2118,6 +2135,14 @@ public struct Client: APIProtocol {
                             from: responseBody,
                             transforming: { value in
                                 .json(value)
+                            }
+                        )
+                    case "application/vnd.calimero.stream":
+                        body = try converter.getResponseBodyAsBinary(
+                            OpenAPIRuntime.HTTPBody.self,
+                            from: responseBody,
+                            transforming: { value in
+                                .applicationVnd_calimero_stream(value)
                             }
                         )
                     default:
@@ -4973,7 +4998,7 @@ public struct Client: APIProtocol {
     }
     /// Read with a view method
     ///
-    /// Read linearizably (`consistency: "strong"`, the default; any value but `"stale"` reads as it): the replica answering waits until it applied the index the app's leader names once it confirmed it leads, and sends the view to the leader if it cannot catch up; or (`"stale"`) on the replica answering, as it stands; `minIndex` waits until the replica applied it (`503 NOT_CAUGHT_UP`). `args`, `result` and each event's `data` are the app's own JSON, free-form here: the app's ABI (`GET /apps/{app}/abi`, or its OpenAPI document) types them. A view that answers a stream of byte parts (`bytes.answer-stream`) is answered not with a `ViewResult` but with `Content-Type: application/vnd.calimero.stream`: a 4-byte big-endian length and that many bytes of JSON record (`{ size, pieces: [{ segment, segmentLen, offset, len }] }`: the total length and each piece's segment hash as stored), then the bytes of the pieces in order, then the 32-byte SHA-256 of those bytes. A client checks each whole segment against its stored hash as it arrives, and the trailer at the end, which alone confirms a ranged piece; a body that ends before the trailer is cut short. A node serves at most 16 streams at once, 4 to one account, 2 to the callers of one app that have no account and 8 to one app (`503 BUSY` past the first, `429 RATE_LIMITED` past a share), sends at most 256 KiB at a time, drops a reader that takes nothing for 30 seconds and cuts a stream that lasts longer than 60 seconds plus its size at 64 KiB a second; an answer whose distinct segments are longer than the bytes it sends plus 64 MiB is `422 STREAM_TOO_SPARSE`; the view's own value is dropped, and the stream goes to whoever the view answered.
+    /// Read linearizably (`consistency: "strong"`, the default; any value but `"stale"` reads as it): the replica answering waits until it applied the index the app's leader names once it confirmed it leads, and sends the view to the leader if it cannot catch up; or (`"stale"`) on the replica answering, as it stands; `minIndex` waits until the replica applied it (`503 NOT_CAUGHT_UP`). `args`, `result` and each event's `data` are the app's own JSON, free-form here: the app's ABI (`GET /apps/{app}/abi`, or its OpenAPI document) types them. A view that answers a stream of byte parts (`bytes.answer-stream`) is answered not with a `ViewResult` but with `Content-Type: application/vnd.calimero.stream`: a 4-byte big-endian length and that many bytes of JSON record (`{ size, pieces: [{ segment, segmentLen, offset, len }] }`: the total length and each piece's segment hash as stored), then the bytes of the pieces in order, then the 32-byte SHA-256 of those bytes. A client checks each whole segment against its stored hash as it arrives, and the trailer at the end, which alone confirms a ranged piece; a body that ends before the trailer is cut short. A node serves at most 16 streams at once, 4 to one account, 2 to the callers of one app that have no account and 8 to one app (`503 BUSY` past the first, `429 RATE_LIMITED` past a share, with `Retry-After`), sends at most 256 KiB at a time, drops a reader that takes nothing for 30 seconds and cuts a stream that lasts longer than 60 seconds plus its size at 64 KiB a second; an answer whose distinct segments are longer than the bytes it sends plus 64 MiB is `422 STREAM_TOO_SPARSE`; the view's own value is dropped, and the stream goes to whoever the view answered.
     ///
     /// **Who:** whoever the app's grants admit (`anyone`: any signed-in account).
     ///
@@ -5018,7 +5043,8 @@ public struct Client: APIProtocol {
                     let chosenContentType = try converter.bestContentType(
                         received: contentType,
                         options: [
-                            "application/json"
+                            "application/json",
+                            "application/vnd.calimero.stream"
                         ]
                     )
                     switch chosenContentType {
@@ -5028,6 +5054,14 @@ public struct Client: APIProtocol {
                             from: responseBody,
                             transforming: { value in
                                 .json(value)
+                            }
+                        )
+                    case "application/vnd.calimero.stream":
+                        body = try converter.getResponseBodyAsBinary(
+                            OpenAPIRuntime.HTTPBody.self,
+                            from: responseBody,
+                            transforming: { value in
+                                .applicationVnd_calimero_stream(value)
                             }
                         )
                     default:

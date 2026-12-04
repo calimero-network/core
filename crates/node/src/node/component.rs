@@ -2736,7 +2736,7 @@ impl Node {
             Caller::Account { account } => Some(account.clone()),
             Caller::ApiKey { key, account } => self
                 .sys(|s| {
-                    (s.api_keys.values())
+                    (s.accounts.api_keys.values())
                         .find(|r| r.key_id == *key && r.account == *account)
                         .map(|r| r.pipelines.is_some())
                 })

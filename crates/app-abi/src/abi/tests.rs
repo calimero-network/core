@@ -35,6 +35,25 @@ fn node_only_methods_are_not_client_methods() {
 }
 
 #[test]
+fn the_byte_body_and_stream_flags_are_read() {
+    let abi = AppAbi::from_json(&json!({
+        "abiVersion": 1,
+        "methods": {
+            "put": { "kind": "call", "params": [], "acceptsBody": true },
+            "get": { "kind": "view", "params": [], "answersStream": true },
+            "shown": { "kind": "view", "params": [], "answersStream": true, "publicView": true },
+            "plain": { "kind": "view", "params": [] },
+        },
+    }))
+    .unwrap();
+    let m = &abi.methods;
+    assert!(m["put"].accepts_body && !m["put"].answers_stream);
+    assert!(m["get"].answers_stream && !m["get"].public_view);
+    assert!(m["shown"].answers_stream && m["shown"].public_view);
+    assert!(!m["plain"].accepts_body && !m["plain"].answers_stream && !m["plain"].public_view);
+}
+
+#[test]
 fn types_are_read_and_an_unreadable_entry_is_left_out() {
     let abi = AppAbi::from_json(&json!({
         "abiVersion": 1,
@@ -81,4 +100,29 @@ fn a_wrong_shape_is_refused() {
     assert!(AppAbi::from_json(&bad).is_err());
     let bad = json!({ "abiVersion": 1, "methods": { "a": { "kind": "call", "confirm": "yes" } } });
     assert!(AppAbi::from_json(&bad).is_err());
+}
+
+#[test]
+fn a_method_is_sent_by_what_it_takes_and_answers() {
+    let abi = AppAbi::from_json(&json!({
+        "abiVersion": 1,
+        "methods": {
+            "call": { "kind": "call", "params": [] },
+            "put": { "kind": "call", "params": [], "acceptsBody": true },
+            "view": { "kind": "view", "params": [] },
+            "get": { "kind": "view", "params": [], "answersStream": true },
+            "shown": { "kind": "view", "params": [], "answersStream": true, "publicView": true },
+            "plainPublic": { "kind": "view", "params": [], "publicView": true },
+            "confirmed": { "kind": "view", "params": [], "answersStream": true, "confirm": true },
+        },
+    }))
+    .unwrap();
+    let wire = |name: &str| abi.methods[name].wire();
+    assert_eq!(wire("call"), Wire::Call);
+    assert_eq!(wire("put"), Wire::CallBody);
+    assert_eq!(wire("view"), Wire::View);
+    assert_eq!(wire("get"), Wire::ViewStream);
+    assert_eq!(wire("shown"), Wire::PublicRead);
+    assert_eq!(wire("plainPublic"), Wire::View);
+    assert_eq!(wire("confirmed"), Wire::Call);
 }

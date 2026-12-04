@@ -2,6 +2,7 @@
 //! group's leader, and talks to peers over attested sealed channels.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::future::Future;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, RwLock, Weak};
 use std::time::Duration;
@@ -857,7 +858,7 @@ impl ReadRounds {
     /// with `read`. A failed round (`None`) is never leased; it is tried again.
     async fn round<F>(&self, lease: Duration, read: F) -> Option<u64>
     where
-        F: std::future::Future<Output = Option<u64>>,
+        F: Future<Output = Option<u64>>,
     {
         use std::sync::atomic::Ordering;
         let arrived = self.begun.load(Ordering::SeqCst);
@@ -1085,6 +1086,12 @@ pub const REVOKE_RETRY_FOR: Duration = Duration::from_secs(300);
 /// reaches the other nodes base64-encoded inside one sealed request
 /// (`calimero_sealed::server::MAX_SEALED_BYTES`), with 1 MiB left for the rest.
 pub const MAX_BLOB_BYTES: usize = (calimero_sealed::server::MAX_SEALED_BYTES - (1 << 20)) / 4 * 3;
+
+/// Whether an entry is in `g`'s log, uncommitted: a write of this leader's still in flight.
+fn write_in_flight(g: &Group<SystemMachine>) -> bool {
+    let st = g.status();
+    st.last_log.is_some_and(|last| last > st.applied)
+}
 
 /// New work refused past a release deadline: `409 RELEASE_DEADLINE`, naming
 /// the release to approve and its deadline in `details`.
@@ -2692,6 +2699,7 @@ impl Node {
                         m.state.orgs.contains_key(org),
                         m.state
                             .accounts
+                            .records
                             .get(account)
                             .is_some_and(|a| !a.passkeys.is_empty()),
                     )
@@ -3903,6 +3911,15 @@ impl Node {
         // Idle groups go quiet once every node decodes the quiet-group notices
         // (`Feature::QuietGroups`; calimero_log's `quiet` module).
         self.engine.set_quiet(self.quiets_groups());
+        // A leader voted out of a group hands it on once every node decodes the transfer
+        // (`Feature::LeaderTransfer`).
+        self.engine.set_transfer_leader(self.sys(|s| {
+            crate::system::cluster_version::check(
+                s.cluster_version.as_deref(),
+                &[crate::system::cluster_version::Feature::LeaderTransfer],
+            )
+            .is_ok()
+        }));
         // App groups take the read lease once the cluster version brings it (and drop it if
         // the operator, or a node's clock, no longer allows it).
         if self.app_read_lease.is_none() {
@@ -3922,7 +3939,7 @@ impl Node {
         // the operator's signed `/ops/nodes` (`RegisterNode` carries the
         // operator's signature, checked where it applies).
         if self.system.status().is_leader {
-            let empty = self.sys(|s| s.governance.is_none() && s.accounts.is_empty());
+            let empty = self.sys(|s| s.governance.is_none() && s.accounts.records.is_empty());
             if empty && self.config.restore_from.is_some() {
                 if let Err(e) = self.refound().await {
                     warn!(error = %format!("{e:#}"), "the cluster was not founded again from its backups");
@@ -3956,7 +3973,7 @@ impl Node {
             // on; what it logged before applies as it did (`RequireSessionProofs`).
             if self.sys(|s| {
                 s.session_proofs_from.is_none()
-                    && (s.governance.is_some() || !s.accounts.is_empty())
+                    && (s.governance.is_some() || !s.accounts.records.is_empty())
             }) {
                 let _r = self.sys_write(&SystemCmd::RequireSessionProofs).await;
             }
@@ -3968,7 +3985,7 @@ impl Node {
             // `sys_write` would refuse it each pass.
             if self.sys(|s| {
                 !*s.attributes_by_release
-                    && (s.governance.is_some() || !s.accounts.is_empty())
+                    && (s.governance.is_some() || !s.accounts.records.is_empty())
                     && cv::check(s.cluster_version.as_deref(), &[Feature::AttributeByRelease])
                         .is_ok()
             }) {
@@ -3981,7 +3998,7 @@ impl Node {
             // `sys_write` would refuse it each pass.
             if self.sys(|s| {
                 s.current_rules_from.is_none()
-                    && (s.governance.is_some() || !s.accounts.is_empty())
+                    && (s.governance.is_some() || !s.accounts.records.is_empty())
                     && cv::check(s.cluster_version.as_deref(), &[Feature::CurrentRules]).is_ok()
             }) {
                 let _r = self.sys_write(&SystemCmd::RequireCurrentRules).await;
@@ -3990,7 +4007,7 @@ impl Node {
             // (`ExpireProofs`), once the logged cluster version brings it.
             if self.sys(|s| {
                 !*s.expires_proofs
-                    && (s.governance.is_some() || !s.accounts.is_empty())
+                    && (s.governance.is_some() || !s.accounts.records.is_empty())
                     && cv::check(s.cluster_version.as_deref(), &[Feature::ExpireProofs]).is_ok()
             }) {
                 let _r = self.sys_write(&SystemCmd::ExpireProofs).await;
@@ -4187,6 +4204,11 @@ impl Node {
             .remove(org)?;
         let group = g.id();
         drop(g);
+        let _restore = self
+            .tenant_restores
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .remove(org);
         let _gone = self
             .tenant_reads
             .lock()
@@ -4243,6 +4265,60 @@ impl Node {
         }
     }
 
+    /// Resolves once root has deleted organization `org`: its tenant group never commits again.
+    async fn org_deleted(&self, org: &str) {
+        while self.sys(|s| s.tenant_groups.contains_key(org)) {
+            tokio::time::sleep(SYS_FRESH_RETRY).await;
+        }
+    }
+
+    /// Run `fut` until it ends, `SYSTEM_WRITE_TIMEOUT` passes or root deletes `org`; `None` if
+    /// cut short. Only for steps that stay safe dropped and are redone from state next reconcile.
+    async fn while_org_lives<F: Future>(&self, org: &str, fut: F) -> Option<F::Output> {
+        tokio::select! {
+            out = tokio::time::timeout(SYSTEM_WRITE_TIMEOUT, fut) => out.ok(),
+            () = self.org_deleted(org) => None,
+        }
+    }
+
+    /// What a tenant's leader keeps in step each reconcile. Each step is bounded on its own, so
+    /// a slow one does not starve the later ones, and is redone from the groups' state.
+    async fn lead_tenant(&self, g: &Group<SystemMachine>, org: &crate::types::OrgId) {
+        let lag = g.read_local(|m, _| {
+            self.sys(|root| crate::system::tenant_marks_lag(org, &m.state, root))
+        });
+        // A write of ours still in the log (a cut one) is not proposed again.
+        if let Some(cmd) = lag.filter(|_| !write_in_flight(g)) {
+            let _cut = self
+                .while_org_lives(org, self.write_tenant(g, org, &cmd))
+                .await;
+        }
+        // Backstop of the write path: the replica of root's
+        // registries and root's mirror of the tenant, each brought
+        // level when a write did not (a node that failed between).
+        let _cut = self.while_org_lives(org, self.tend_family_voters(g)).await;
+        let _cut = self.while_org_lives(org, self.record_group_voters(g)).await;
+        let _cut = self
+            .while_org_lives(org, async {
+                if self.tenants_held_where_used() {
+                    self.tend_tenant_learners(g, org).await;
+                } else {
+                    self.add_system_learners(g).await;
+                }
+            })
+            .await;
+        let soon = tokio::time::Instant::now() + Duration::from_secs(1);
+        let _cut = self
+            .while_org_lives(
+                org,
+                self.sync_tenant(org, soon, &std::collections::BTreeSet::new(), false),
+            )
+            .await;
+        let _cut = self
+            .while_org_lives(org, self.mirror_tenant(org, g.applied()))
+            .await;
+    }
+
     /// One tenant group's share of the reconcile: host it, seed it once, and on
     /// its leader keep it in step (root's marks, its voters the system
     /// group's, the replica of root's registries, root's mirror of it).
@@ -4272,33 +4348,16 @@ impl Node {
         // rule marks), which its `apply` judges by: without them a
         // tenant applies under the earliest rules.
         if seeded && g.status().is_leader {
-            let lag = g.read_local(|m, _| {
-                self.sys(|root| crate::system::tenant_marks_lag(&org, &m.state, root))
-            });
-            if let Some(cmd) = lag {
-                self.write_tenant(&g, &org, &cmd).await;
-            }
-            // Backstop of the write path: the replica of root's
-            // registries and root's mirror of the tenant, each brought
-            // level when a write did not (a node that failed between).
-            self.tend_family_voters(&g).await;
-            self.record_group_voters(&g).await;
-            if self.tenants_held_where_used() {
-                self.tend_tenant_learners(&g, &org).await;
-            } else {
-                self.add_system_learners(&g).await;
-            }
-            let soon = tokio::time::Instant::now() + Duration::from_secs(1);
-            let _through = self
-                .sync_tenant(&org, soon, &std::collections::BTreeSet::new(), false)
-                .await;
-            self.mirror_tenant(&org, g.applied()).await;
+            self.lead_tenant(&g, &org).await;
         }
-        if !seeded && g.status().is_leader {
+        if !seeded && g.status().is_leader && !write_in_flight(&g) {
             if let Some((record, members)) = self.sys(|s| {
                 s.orgs.get(&org).map(|o| {
-                    let members: Vec<crate::types::Account> =
-                        o.members.keys().filter_map(|a| s.accounts.get(a)).collect();
+                    let members: Vec<crate::types::Account> = o
+                        .members
+                        .keys()
+                        .filter_map(|a| s.accounts.records.get(a))
+                        .collect();
                     (o.clone(), members)
                 })
             }) {
@@ -4311,11 +4370,13 @@ impl Node {
                     apps,
                 };
                 match crate::system::encode_cmd(&cmd) {
-                    Ok(bytes) => {
-                        if let Err(e) = g.write(bytes).await {
+                    Ok(bytes) => match self.while_org_lives(&org, g.write(bytes)).await {
+                        Some(Err(e)) => {
                             debug!(org = %org, group, error = %e, "tenant seed not yet written");
                         }
-                    }
+                        Some(Ok(_)) => {}
+                        None => debug!(org = %org, group, "tenant seed cut short"),
+                    },
                     Err(e) => {
                         let error_kind = crate::log_safe::cbor(&e);
                         warn!(org = %org, error_kind = %error_kind, "a tenant seed does not serialize");
@@ -4468,7 +4529,7 @@ impl Node {
             return;
         };
         let _caught_up = self.sys_fresh().await;
-        if !self.sys(|s| admitted.iter().all(|a| s.accounts.contains_key(a))) {
+        if !self.sys(|s| admitted.iter().all(|a| s.accounts.records.contains_key(a))) {
             return;
         }
         let _unbound = self
@@ -5014,7 +5075,12 @@ impl Node {
             invites: invites.clone(),
             used_proofs: used_proofs.clone(),
         };
-        if let Err(e) = Box::pin(self.sys_write(&cmd)).await {
+        // Cut only for a deleted org (its restore is dropped); the write itself has a deadline.
+        let written = tokio::select! {
+            w = Box::pin(self.sys_write(&cmd)) => w,
+            () = self.org_deleted(org) => return,
+        };
+        if let Err(e) = written {
             debug!(org = %org, error = %e.message, "tenant restore not yet written");
             let _prev = self
                 .tenant_restores
@@ -6759,7 +6825,7 @@ pub(crate) async fn retry_within<T, E, F, Fut>(
 ) -> Result<T, E>
 where
     F: FnMut() -> Fut,
-    Fut: std::future::Future<Output = Result<T, E>>,
+    Fut: Future<Output = Result<T, E>>,
 {
     let deadline = tokio::time::Instant::now() + within;
     loop {

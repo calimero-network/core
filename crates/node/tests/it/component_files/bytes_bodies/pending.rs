@@ -42,18 +42,54 @@ async fn one_caller_has_a_bounded_number_of_bodies_in_flight() {
     let held = |seed| f.body_call_once(leader, "putBody", None, stream(10_000, seed));
     let third = async {
         tokio::time::sleep(SHORT_WAIT / 2).await;
-        f.body_call(leader, "putBody", None, stream(10_000, 30))
+        f.body_call_once(leader, "putBody", None, stream(10_000, 30))
             .await
     };
     let (one, two, three) = tokio::join!(held(20), held(21), third);
-    assert_eq!(
-        code(&three.unwrap_err()),
-        (429, "TOO_MANY_BODIES".to_owned())
-    );
+    let three = three.unwrap_err();
+    assert_eq!(code(&three), (429, "TOO_MANY_BODIES".to_owned()));
+    assert_eq!(three.details(), Some(&json!({ "retryAfter": 1 })));
     for refused in [one, two] {
         assert_eq!(code(&refused.unwrap_err()).0, 503);
     }
     assert_eq!((f.charged().await, f.marks()), (0, 0));
+}
+
+type Sent = Result<calimero_client::types::MethodResult, Box<calimero_client::Error>>;
+
+/// Three bodies sent to the leader, the last two together once the first is held: how many it
+/// admits. An admitted body ends as 503 (no replica takes it), a refused one as 429.
+async fn three_bodies(f: &Fixture, seed: u64) -> usize {
+    let leader = f.leader();
+    f.node(leader).set_upload_complete_wait(SHORT_WAIT);
+    f.node(leader).set_upload_op_wait(SHORT_WAIT);
+    for i in (0..3).filter(|i| *i != leader) {
+        f.node(i).set_peer_blobs(PeerBlobs::Refuse);
+    }
+    let held = |seed| f.body_call_once(leader, "putBody", None, stream(10_000, seed));
+    let later = |seed| async move {
+        tokio::time::sleep(SHORT_WAIT / 2).await;
+        f.body_call_once(leader, "putBody", None, stream(10_000, seed))
+            .await
+    };
+    let (one, two, three) = tokio::join!(held(seed), later(seed + 1), later(seed + 2));
+    let statuses = [one, two, three].map(|r: Sent| code(&r.unwrap_err()).0);
+    assert!(
+        statuses.iter().all(|s| [429, 503].contains(s)),
+        "{statuses:?}"
+    );
+    statuses.iter().filter(|s| **s == 503).count()
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn the_bodies_in_flight_cap_follows_the_cluster_s_quota_without_a_restart() {
+    let f = start().await;
+    f.set_byte_caps(json!({ "maxBodiesPerAccount": 1 })).await;
+    assert_eq!(three_bodies(&f, 40).await, 1, "a cap of 1");
+    f.set_byte_caps(json!({ "maxBodiesPerAccount": 3 })).await;
+    assert_eq!(three_bodies(&f, 50).await, 3, "a cap of 3");
+    f.set_byte_caps(json!({ "maxBodiesPerAccount": 2 })).await;
+    assert_eq!(three_bodies(&f, 60).await, 2, "back at 2");
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]

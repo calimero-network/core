@@ -29,6 +29,7 @@ use pyo3::prelude::*;
 #[pymodule]
 fn _native(_py: Python<'_>, m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<client::PyCloudClient>()?;
+    m.add_class::<client::PyVerifiedStream>()?;
     m.add_class::<passkey::PySoftPasskey>()?;
     m.add_class::<visitor::PyVisitor>()?;
     m.add("CloudError", m.py().get_type::<error::CloudError>())?;

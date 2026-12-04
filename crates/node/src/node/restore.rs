@@ -284,7 +284,7 @@ impl Node {
             })
             .collect();
         crate::system::refound(&mut state, &founders, self.config.replicas);
-        let counts = (state.apps.len(), state.accounts.len());
+        let counts = (state.apps.len(), state.accounts.records.len());
         let rows = state.to_rows()?;
         let _written = super::off_workers(|| {
             self.system.replace_state_rows(|put| {
@@ -323,7 +323,7 @@ impl Node {
                 "this node was not started with --bootstrap --recover-from",
             ));
         };
-        if !self.sys(|s| s.governance.is_none() && s.accounts.is_empty()) {
+        if !self.sys(|s| s.governance.is_none() && s.accounts.records.is_empty()) {
             return Err(ApiError::new(
                 409,
                 "NOT_RECOVERING",

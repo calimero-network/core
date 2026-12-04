@@ -107,7 +107,7 @@
     release: "Server version approval", upgrade: "Update request", upgradeUnit: "Update request",
     outbound: "Outbound access", createOrg: "New organization", createInvite: "Invite",
     acceptInvite: "Invitation", install: "New app", updatePolicy: "Update policy", updates: "Updates",
-    setEgress: "Data leaving the cluster",
+    setEgress: "Data leaving the cluster", createPublicLink: "Public link", revokePublicLink: "Public link",
   };
   // The updates page (`updates`): approving unlocks its list instead of leaving.
   var hub = false;
@@ -550,6 +550,14 @@
       });
     }
     if (m.kind === "outbound") techOutbound(t, m.outbound);
+    if ((m.kind === "createPublicLink" || m.kind === "revokePublicLink") && m.publicLink) techPublicLink(t, m.kind, m.publicLink);
+  }
+  // The terms the passkey signs, the label included.
+  function techPublicLink(t, kind, l) {
+    t.appendChild(el("h3", "The link"));
+    var rows = [["Instance", l.app], ["Label", l.label], ["Key", l.link], ["Requests a minute, per visitor", l.ratePerMinute]];
+    if (kind === "createPublicLink") rows.push(["Expires", l.expiresAt ? new Date(l.expiresAt * 1000).toLocaleString() : "when revoked"]);
+    t.appendChild(facts(rows));
   }
   function techDelegate(t, d) {
     t.appendChild(facts([

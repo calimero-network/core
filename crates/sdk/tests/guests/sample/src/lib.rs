@@ -139,6 +139,15 @@ impl Rooms {
         Ok(calimero_sdk::files::body().is_some())
     }
 
+    /// Answers anyone with the room's file as a stream.
+    #[app::view]
+    #[app::public_view]
+    #[app::answers_stream]
+    pub fn room_file(&self, room_id: String) -> app::Result<()> {
+        let _ = room_id;
+        Ok(())
+    }
+
     /// Books `room_id` at `start`; `Taken` when the slot is held.
     pub fn book(&mut self, room_id: String, start: u64, title: String) -> app::Result<String> {
         if title.is_empty() {

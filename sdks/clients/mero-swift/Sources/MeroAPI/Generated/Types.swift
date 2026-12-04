@@ -636,7 +636,7 @@ public protocol APIProtocol: Sendable {
     func appUsage(_ input: Operations.AppUsage.Input) async throws -> Operations.AppUsage.Output
     /// Read with a view method
     ///
-    /// Read linearizably (`consistency: "strong"`, the default; any value but `"stale"` reads as it): the replica answering waits until it applied the index the app's leader names once it confirmed it leads, and sends the view to the leader if it cannot catch up; or (`"stale"`) on the replica answering, as it stands; `minIndex` waits until the replica applied it (`503 NOT_CAUGHT_UP`). `args`, `result` and each event's `data` are the app's own JSON, free-form here: the app's ABI (`GET /apps/{app}/abi`, or its OpenAPI document) types them. A view that answers a stream of byte parts (`bytes.answer-stream`) is answered not with a `ViewResult` but with `Content-Type: application/vnd.calimero.stream`: a 4-byte big-endian length and that many bytes of JSON record (`{ size, pieces: [{ segment, segmentLen, offset, len }] }`: the total length and each piece's segment hash as stored), then the bytes of the pieces in order, then the 32-byte SHA-256 of those bytes. A client checks each whole segment against its stored hash as it arrives, and the trailer at the end, which alone confirms a ranged piece; a body that ends before the trailer is cut short. A node serves at most 16 streams at once, 4 to one account, 2 to the callers of one app that have no account and 8 to one app (`503 BUSY` past the first, `429 RATE_LIMITED` past a share), sends at most 256 KiB at a time, drops a reader that takes nothing for 30 seconds and cuts a stream that lasts longer than 60 seconds plus its size at 64 KiB a second; an answer whose distinct segments are longer than the bytes it sends plus 64 MiB is `422 STREAM_TOO_SPARSE`; the view's own value is dropped, and the stream goes to whoever the view answered.
+    /// Read linearizably (`consistency: "strong"`, the default; any value but `"stale"` reads as it): the replica answering waits until it applied the index the app's leader names once it confirmed it leads, and sends the view to the leader if it cannot catch up; or (`"stale"`) on the replica answering, as it stands; `minIndex` waits until the replica applied it (`503 NOT_CAUGHT_UP`). `args`, `result` and each event's `data` are the app's own JSON, free-form here: the app's ABI (`GET /apps/{app}/abi`, or its OpenAPI document) types them. A view that answers a stream of byte parts (`bytes.answer-stream`) is answered not with a `ViewResult` but with `Content-Type: application/vnd.calimero.stream`: a 4-byte big-endian length and that many bytes of JSON record (`{ size, pieces: [{ segment, segmentLen, offset, len }] }`: the total length and each piece's segment hash as stored), then the bytes of the pieces in order, then the 32-byte SHA-256 of those bytes. A client checks each whole segment against its stored hash as it arrives, and the trailer at the end, which alone confirms a ranged piece; a body that ends before the trailer is cut short. A node serves at most 16 streams at once, 4 to one account, 2 to the callers of one app that have no account and 8 to one app (`503 BUSY` past the first, `429 RATE_LIMITED` past a share, with `Retry-After`), sends at most 256 KiB at a time, drops a reader that takes nothing for 30 seconds and cuts a stream that lasts longer than 60 seconds plus its size at 64 KiB a second; an answer whose distinct segments are longer than the bytes it sends plus 64 MiB is `422 STREAM_TOO_SPARSE`; the view's own value is dropped, and the stream goes to whoever the view answered.
     ///
     /// **Who:** whoever the app's grants admit (`anyone`: any signed-in account).
     ///
@@ -2996,7 +2996,7 @@ extension APIProtocol {
     }
     /// Read with a view method
     ///
-    /// Read linearizably (`consistency: "strong"`, the default; any value but `"stale"` reads as it): the replica answering waits until it applied the index the app's leader names once it confirmed it leads, and sends the view to the leader if it cannot catch up; or (`"stale"`) on the replica answering, as it stands; `minIndex` waits until the replica applied it (`503 NOT_CAUGHT_UP`). `args`, `result` and each event's `data` are the app's own JSON, free-form here: the app's ABI (`GET /apps/{app}/abi`, or its OpenAPI document) types them. A view that answers a stream of byte parts (`bytes.answer-stream`) is answered not with a `ViewResult` but with `Content-Type: application/vnd.calimero.stream`: a 4-byte big-endian length and that many bytes of JSON record (`{ size, pieces: [{ segment, segmentLen, offset, len }] }`: the total length and each piece's segment hash as stored), then the bytes of the pieces in order, then the 32-byte SHA-256 of those bytes. A client checks each whole segment against its stored hash as it arrives, and the trailer at the end, which alone confirms a ranged piece; a body that ends before the trailer is cut short. A node serves at most 16 streams at once, 4 to one account, 2 to the callers of one app that have no account and 8 to one app (`503 BUSY` past the first, `429 RATE_LIMITED` past a share), sends at most 256 KiB at a time, drops a reader that takes nothing for 30 seconds and cuts a stream that lasts longer than 60 seconds plus its size at 64 KiB a second; an answer whose distinct segments are longer than the bytes it sends plus 64 MiB is `422 STREAM_TOO_SPARSE`; the view's own value is dropped, and the stream goes to whoever the view answered.
+    /// Read linearizably (`consistency: "strong"`, the default; any value but `"stale"` reads as it): the replica answering waits until it applied the index the app's leader names once it confirmed it leads, and sends the view to the leader if it cannot catch up; or (`"stale"`) on the replica answering, as it stands; `minIndex` waits until the replica applied it (`503 NOT_CAUGHT_UP`). `args`, `result` and each event's `data` are the app's own JSON, free-form here: the app's ABI (`GET /apps/{app}/abi`, or its OpenAPI document) types them. A view that answers a stream of byte parts (`bytes.answer-stream`) is answered not with a `ViewResult` but with `Content-Type: application/vnd.calimero.stream`: a 4-byte big-endian length and that many bytes of JSON record (`{ size, pieces: [{ segment, segmentLen, offset, len }] }`: the total length and each piece's segment hash as stored), then the bytes of the pieces in order, then the 32-byte SHA-256 of those bytes. A client checks each whole segment against its stored hash as it arrives, and the trailer at the end, which alone confirms a ranged piece; a body that ends before the trailer is cut short. A node serves at most 16 streams at once, 4 to one account, 2 to the callers of one app that have no account and 8 to one app (`503 BUSY` past the first, `429 RATE_LIMITED` past a share, with `Retry-After`), sends at most 256 KiB at a time, drops a reader that takes nothing for 30 seconds and cuts a stream that lasts longer than 60 seconds plus its size at 64 KiB a second; an answer whose distinct segments are longer than the bytes it sends plus 64 MiB is `422 STREAM_TOO_SPARSE`; the view's own value is dropped, and the stream goes to whoever the view answered.
     ///
     /// **Who:** whoever the app's grants admit (`anyone`: any signed-in account).
     ///
@@ -10084,6 +10084,8 @@ public enum Components {
                 case install = "install"
                 case updatePolicy = "updatePolicy"
                 case updates = "updates"
+                case createPublicLink = "createPublicLink"
+                case revokePublicLink = "revokePublicLink"
             }
             /// - Remark: Generated from `#/components/schemas/ConsentResult/kind`.
             public var kind: Components.Schemas.ConsentResult.KindPayload
@@ -10133,6 +10135,10 @@ public enum Components {
                 }
                 /// - Remark: Generated from `#/components/schemas/ConsentResult/outcome/links`.
                 public var links: Components.Schemas.ConsentResult.OutcomePayload.LinksPayload?
+                /// - Remark: Generated from `#/components/schemas/ConsentResult/outcome/app`.
+                public var app: Swift.String?
+                /// - Remark: Generated from `#/components/schemas/ConsentResult/outcome/link`.
+                public var link: Swift.String?
                 /// Creates a new `OutcomePayload`.
                 ///
                 /// - Parameters:
@@ -10144,6 +10150,8 @@ public enum Components {
                 ///   - apps:
                 ///   - appId:
                 ///   - links:
+                ///   - app:
+                ///   - link:
                 public init(
                     orgId: Swift.String? = nil,
                     teamId: Swift.String? = nil,
@@ -10152,7 +10160,9 @@ public enum Components {
                     name: Swift.String? = nil,
                     apps: [Swift.String]? = nil,
                     appId: Swift.String? = nil,
-                    links: Components.Schemas.ConsentResult.OutcomePayload.LinksPayload? = nil
+                    links: Components.Schemas.ConsentResult.OutcomePayload.LinksPayload? = nil,
+                    app: Swift.String? = nil,
+                    link: Swift.String? = nil
                 ) {
                     self.orgId = orgId
                     self.teamId = teamId
@@ -10162,6 +10172,8 @@ public enum Components {
                     self.apps = apps
                     self.appId = appId
                     self.links = links
+                    self.app = app
+                    self.link = link
                 }
                 public enum CodingKeys: String, CodingKey {
                     case orgId
@@ -10172,6 +10184,8 @@ public enum Components {
                     case apps
                     case appId
                     case links
+                    case app
+                    case link
                 }
             }
             /// - Remark: Generated from `#/components/schemas/ConsentResult/outcome`.
@@ -13990,7 +14004,7 @@ public enum Components {
                 case learners
             }
         }
-        /// The per-account limits, and the compute and file limits of each organization (or personal account) that has no override. `maxFuelPerDeveloperPerDay` (0: no limit) is a decimal string; the others are JSON numbers. `maxTeamsPerOrg`, `maxMetadataBytesPerOrg` and `maxMetadataBytesPerAccount` bound what an organization, and the organizations an account owns, keep in the system state (absent from a node before 1.0.0-rc.39; a change from their defaults needs that cluster version, `409 FEATURE_NOT_ACTIVE`).
+        /// The per-account limits, and the compute and file limits of each organization (or personal account) that has no override. `maxFuelPerDeveloperPerDay` (0: no limit) is a decimal string; the others are JSON numbers. `maxTeamsPerOrg`, `maxMetadataBytesPerOrg` and `maxMetadataBytesPerAccount` bound what an organization, and the organizations an account owns, keep in the system state (absent from a node before 1.0.0-rc.39; a change from their defaults needs that cluster version, `409 FEATURE_NOT_ACTIVE`). `maxBodiesPerAccount`, the `maxViewStreams*` and `maxAnonymousViewStreams*` shares and `maxEgressStartsPerMinute` cap the byte bodies, view streams and starts of bytes egress a node admits; each is at least 1, a share is at most the node's, and a change applies to the next body or stream (`409 UPGRADE_PENDING` while a node runs an earlier release and a cap is not its default).
         ///
         /// - Remark: Generated from `#/components/schemas/Quotas`.
         public struct Quotas: Codable, Hashable, Sendable {
@@ -14020,6 +14034,20 @@ public enum Components {
             public var maxMetadataBytesPerOrg: Swift.Int64
             /// - Remark: Generated from `#/components/schemas/Quotas/maxMetadataBytesPerAccount`.
             public var maxMetadataBytesPerAccount: Swift.Int64
+            /// - Remark: Generated from `#/components/schemas/Quotas/maxBodiesPerAccount`.
+            public var maxBodiesPerAccount: Swift.Int64
+            /// - Remark: Generated from `#/components/schemas/Quotas/maxViewStreamsPerNode`.
+            public var maxViewStreamsPerNode: Swift.Int64
+            /// - Remark: Generated from `#/components/schemas/Quotas/maxViewStreamsPerAccount`.
+            public var maxViewStreamsPerAccount: Swift.Int64
+            /// - Remark: Generated from `#/components/schemas/Quotas/maxViewStreamsPerApp`.
+            public var maxViewStreamsPerApp: Swift.Int64
+            /// - Remark: Generated from `#/components/schemas/Quotas/maxAnonymousViewStreamsPerApp`.
+            public var maxAnonymousViewStreamsPerApp: Swift.Int64
+            /// - Remark: Generated from `#/components/schemas/Quotas/maxAnonymousViewStreamsPerNode`.
+            public var maxAnonymousViewStreamsPerNode: Swift.Int64
+            /// - Remark: Generated from `#/components/schemas/Quotas/maxEgressStartsPerMinute`.
+            public var maxEgressStartsPerMinute: Swift.Int64
             /// Creates a new `Quotas`.
             ///
             /// - Parameters:
@@ -14035,6 +14063,13 @@ public enum Components {
             ///   - maxTeamsPerOrg:
             ///   - maxMetadataBytesPerOrg:
             ///   - maxMetadataBytesPerAccount:
+            ///   - maxBodiesPerAccount:
+            ///   - maxViewStreamsPerNode:
+            ///   - maxViewStreamsPerAccount:
+            ///   - maxViewStreamsPerApp:
+            ///   - maxAnonymousViewStreamsPerApp:
+            ///   - maxAnonymousViewStreamsPerNode:
+            ///   - maxEgressStartsPerMinute:
             public init(
                 maxAppsPerAccount: Swift.Int64,
                 maxBundleBytesPerAccount: Swift.Int64,
@@ -14047,7 +14082,14 @@ public enum Components {
                 maxFuelPerDeveloperPerDay: Swift.String,
                 maxTeamsPerOrg: Swift.Int64,
                 maxMetadataBytesPerOrg: Swift.Int64,
-                maxMetadataBytesPerAccount: Swift.Int64
+                maxMetadataBytesPerAccount: Swift.Int64,
+                maxBodiesPerAccount: Swift.Int64,
+                maxViewStreamsPerNode: Swift.Int64,
+                maxViewStreamsPerAccount: Swift.Int64,
+                maxViewStreamsPerApp: Swift.Int64,
+                maxAnonymousViewStreamsPerApp: Swift.Int64,
+                maxAnonymousViewStreamsPerNode: Swift.Int64,
+                maxEgressStartsPerMinute: Swift.Int64
             ) {
                 self.maxAppsPerAccount = maxAppsPerAccount
                 self.maxBundleBytesPerAccount = maxBundleBytesPerAccount
@@ -14061,6 +14103,13 @@ public enum Components {
                 self.maxTeamsPerOrg = maxTeamsPerOrg
                 self.maxMetadataBytesPerOrg = maxMetadataBytesPerOrg
                 self.maxMetadataBytesPerAccount = maxMetadataBytesPerAccount
+                self.maxBodiesPerAccount = maxBodiesPerAccount
+                self.maxViewStreamsPerNode = maxViewStreamsPerNode
+                self.maxViewStreamsPerAccount = maxViewStreamsPerAccount
+                self.maxViewStreamsPerApp = maxViewStreamsPerApp
+                self.maxAnonymousViewStreamsPerApp = maxAnonymousViewStreamsPerApp
+                self.maxAnonymousViewStreamsPerNode = maxAnonymousViewStreamsPerNode
+                self.maxEgressStartsPerMinute = maxEgressStartsPerMinute
             }
             public enum CodingKeys: String, CodingKey {
                 case maxAppsPerAccount
@@ -14075,6 +14124,13 @@ public enum Components {
                 case maxTeamsPerOrg
                 case maxMetadataBytesPerOrg
                 case maxMetadataBytesPerAccount
+                case maxBodiesPerAccount
+                case maxViewStreamsPerNode
+                case maxViewStreamsPerAccount
+                case maxViewStreamsPerApp
+                case maxAnonymousViewStreamsPerApp
+                case maxAnonymousViewStreamsPerNode
+                case maxEgressStartsPerMinute
             }
         }
         /// How an organization's owner and admins let an app's updates apply (`POST /orgs/{org}/upgrade-policy`, `POST /apps/{app}/upgrade-policy`); every field is answered; a request may leave any out (its default). `secondApprover` (default off): a red update needs two distinct owners or admins. `autoApply` (default `never`; `noDestinations`: a green update that removes no method and moves none of the apps it created, of an app whose unit has no destinations before or after it, so no data leaves Calimero) and `holdHours` (24 to 168, default 24): such an update applies on its own once `holdHours` have passed since the release was logged (its install, or its deployment's offer), after a restore point.
@@ -21260,6 +21316,170 @@ public enum Components {
                 ])
             }
         }
+        /// - Remark: Generated from `#/components/schemas/ConsentPageCreateBodyCreatePublicLink`.
+        public struct ConsentPageCreateBodyCreatePublicLink: Codable, Hashable, Sendable {
+            /// - Remark: Generated from `#/components/schemas/ConsentPageCreateBodyCreatePublicLink/kind`.
+            @frozen public enum KindPayload: String, Codable, Hashable, Sendable, CaseIterable {
+                case createPublicLink = "createPublicLink"
+            }
+            /// - Remark: Generated from `#/components/schemas/ConsentPageCreateBodyCreatePublicLink/kind`.
+            public var kind: Components.Schemas.ConsentPageCreateBodyCreatePublicLink.KindPayload
+            /// - Remark: Generated from `#/components/schemas/ConsentPageCreateBodyCreatePublicLink/subject`.
+            public struct SubjectPayload: Codable, Hashable, Sendable {
+                /// - Remark: Generated from `#/components/schemas/ConsentPageCreateBodyCreatePublicLink/subject/app`.
+                public var app: Swift.String
+                /// - Remark: Generated from `#/components/schemas/ConsentPageCreateBodyCreatePublicLink/subject/label`.
+                public var label: Swift.String?
+                /// - Remark: Generated from `#/components/schemas/ConsentPageCreateBodyCreatePublicLink/subject/expiresAt`.
+                public var expiresAt: Swift.Int64?
+                /// - Remark: Generated from `#/components/schemas/ConsentPageCreateBodyCreatePublicLink/subject/ratePerMinute`.
+                public var ratePerMinute: Swift.Int64?
+                /// Creates a new `SubjectPayload`.
+                ///
+                /// - Parameters:
+                ///   - app:
+                ///   - label:
+                ///   - expiresAt:
+                ///   - ratePerMinute:
+                public init(
+                    app: Swift.String,
+                    label: Swift.String? = nil,
+                    expiresAt: Swift.Int64? = nil,
+                    ratePerMinute: Swift.Int64? = nil
+                ) {
+                    self.app = app
+                    self.label = label
+                    self.expiresAt = expiresAt
+                    self.ratePerMinute = ratePerMinute
+                }
+                public enum CodingKeys: String, CodingKey {
+                    case app
+                    case label
+                    case expiresAt
+                    case ratePerMinute
+                }
+            }
+            /// - Remark: Generated from `#/components/schemas/ConsentPageCreateBodyCreatePublicLink/subject`.
+            public var subject: Components.Schemas.ConsentPageCreateBodyCreatePublicLink.SubjectPayload
+            /// - Remark: Generated from `#/components/schemas/ConsentPageCreateBodyCreatePublicLink/returnTo`.
+            public var returnTo: Swift.String
+            /// Creates a new `ConsentPageCreateBodyCreatePublicLink`.
+            ///
+            /// - Parameters:
+            ///   - kind:
+            ///   - subject:
+            ///   - returnTo:
+            public init(
+                kind: Components.Schemas.ConsentPageCreateBodyCreatePublicLink.KindPayload,
+                subject: Components.Schemas.ConsentPageCreateBodyCreatePublicLink.SubjectPayload,
+                returnTo: Swift.String
+            ) {
+                self.kind = kind
+                self.subject = subject
+                self.returnTo = returnTo
+            }
+            public enum CodingKeys: String, CodingKey {
+                case kind
+                case subject
+                case returnTo
+            }
+            public init(from decoder: any Decoder) throws {
+                let container = try decoder.container(keyedBy: CodingKeys.self)
+                self.kind = try container.decode(
+                    Components.Schemas.ConsentPageCreateBodyCreatePublicLink.KindPayload.self,
+                    forKey: .kind
+                )
+                self.subject = try container.decode(
+                    Components.Schemas.ConsentPageCreateBodyCreatePublicLink.SubjectPayload.self,
+                    forKey: .subject
+                )
+                self.returnTo = try container.decode(
+                    Swift.String.self,
+                    forKey: .returnTo
+                )
+                try decoder.ensureNoAdditionalProperties(knownKeys: [
+                    "kind",
+                    "subject",
+                    "returnTo"
+                ])
+            }
+        }
+        /// - Remark: Generated from `#/components/schemas/ConsentPageCreateBodyRevokePublicLink`.
+        public struct ConsentPageCreateBodyRevokePublicLink: Codable, Hashable, Sendable {
+            /// - Remark: Generated from `#/components/schemas/ConsentPageCreateBodyRevokePublicLink/kind`.
+            @frozen public enum KindPayload: String, Codable, Hashable, Sendable, CaseIterable {
+                case revokePublicLink = "revokePublicLink"
+            }
+            /// - Remark: Generated from `#/components/schemas/ConsentPageCreateBodyRevokePublicLink/kind`.
+            public var kind: Components.Schemas.ConsentPageCreateBodyRevokePublicLink.KindPayload
+            /// - Remark: Generated from `#/components/schemas/ConsentPageCreateBodyRevokePublicLink/subject`.
+            public struct SubjectPayload: Codable, Hashable, Sendable {
+                /// - Remark: Generated from `#/components/schemas/ConsentPageCreateBodyRevokePublicLink/subject/app`.
+                public var app: Swift.String
+                /// - Remark: Generated from `#/components/schemas/ConsentPageCreateBodyRevokePublicLink/subject/link`.
+                public var link: Swift.String
+                /// Creates a new `SubjectPayload`.
+                ///
+                /// - Parameters:
+                ///   - app:
+                ///   - link:
+                public init(
+                    app: Swift.String,
+                    link: Swift.String
+                ) {
+                    self.app = app
+                    self.link = link
+                }
+                public enum CodingKeys: String, CodingKey {
+                    case app
+                    case link
+                }
+            }
+            /// - Remark: Generated from `#/components/schemas/ConsentPageCreateBodyRevokePublicLink/subject`.
+            public var subject: Components.Schemas.ConsentPageCreateBodyRevokePublicLink.SubjectPayload
+            /// - Remark: Generated from `#/components/schemas/ConsentPageCreateBodyRevokePublicLink/returnTo`.
+            public var returnTo: Swift.String
+            /// Creates a new `ConsentPageCreateBodyRevokePublicLink`.
+            ///
+            /// - Parameters:
+            ///   - kind:
+            ///   - subject:
+            ///   - returnTo:
+            public init(
+                kind: Components.Schemas.ConsentPageCreateBodyRevokePublicLink.KindPayload,
+                subject: Components.Schemas.ConsentPageCreateBodyRevokePublicLink.SubjectPayload,
+                returnTo: Swift.String
+            ) {
+                self.kind = kind
+                self.subject = subject
+                self.returnTo = returnTo
+            }
+            public enum CodingKeys: String, CodingKey {
+                case kind
+                case subject
+                case returnTo
+            }
+            public init(from decoder: any Decoder) throws {
+                let container = try decoder.container(keyedBy: CodingKeys.self)
+                self.kind = try container.decode(
+                    Components.Schemas.ConsentPageCreateBodyRevokePublicLink.KindPayload.self,
+                    forKey: .kind
+                )
+                self.subject = try container.decode(
+                    Components.Schemas.ConsentPageCreateBodyRevokePublicLink.SubjectPayload.self,
+                    forKey: .subject
+                )
+                self.returnTo = try container.decode(
+                    Swift.String.self,
+                    forKey: .returnTo
+                )
+                try decoder.ensureNoAdditionalProperties(knownKeys: [
+                    "kind",
+                    "subject",
+                    "returnTo"
+                ])
+            }
+        }
     }
     /// Types generated from the `#/components/parameters` section of the OpenAPI document.
     public enum Parameters {}
@@ -23922,16 +24142,16 @@ public enum Operations {
             public struct Ok: Sendable, Hashable {
                 /// - Remark: Generated from `#/paths/apps/{app}/export/POST/responses/200/content`.
                 @frozen public enum Body: Sendable, Hashable {
-                    /// - Remark: Generated from `#/paths/apps/{app}/export/POST/responses/200/content/*\/*`.
-                    case any(OpenAPIRuntime.HTTPBody)
-                    /// The associated value of the enum case if `self` is `.any`.
+                    /// - Remark: Generated from `#/paths/apps/{app}/export/POST/responses/200/content/application\/vnd.calimero.stream`.
+                    case applicationVnd_calimero_stream(OpenAPIRuntime.HTTPBody)
+                    /// The associated value of the enum case if `self` is `.applicationVnd_calimero_stream`.
                     ///
-                    /// - Throws: An error if `self` is not `.any`.
-                    /// - SeeAlso: `.any`.
-                    public var any: OpenAPIRuntime.HTTPBody {
+                    /// - Throws: An error if `self` is not `.applicationVnd_calimero_stream`.
+                    /// - SeeAlso: `.applicationVnd_calimero_stream`.
+                    public var applicationVnd_calimero_stream: OpenAPIRuntime.HTTPBody {
                         get throws {
                             switch self {
-                            case let .any(body):
+                            case let .applicationVnd_calimero_stream(body):
                                 return body
                             }
                         }
@@ -23976,12 +24196,12 @@ public enum Operations {
             case undocumented(statusCode: Swift.Int, OpenAPIRuntime.UndocumentedPayload)
         }
         @frozen public enum AcceptableContentType: AcceptableProtocol {
-            case any
+            case applicationVnd_calimero_stream
             case other(Swift.String)
             public init?(rawValue: Swift.String) {
                 switch rawValue.lowercased() {
-                case "*/*":
-                    self = .any
+                case "application/vnd.calimero.stream":
+                    self = .applicationVnd_calimero_stream
                 default:
                     self = .other(rawValue)
                 }
@@ -23990,13 +24210,13 @@ public enum Operations {
                 switch self {
                 case let .other(string):
                     return string
-                case .any:
-                    return "*/*"
+                case .applicationVnd_calimero_stream:
+                    return "application/vnd.calimero.stream"
                 }
             }
             public static var allCases: [Self] {
                 [
-                    .any
+                    .applicationVnd_calimero_stream
                 ]
             }
         }
@@ -24193,16 +24413,16 @@ public enum Operations {
             public struct Ok: Sendable, Hashable {
                 /// - Remark: Generated from `#/paths/apps/{app}/export/{reference}/POST/responses/200/content`.
                 @frozen public enum Body: Sendable, Hashable {
-                    /// - Remark: Generated from `#/paths/apps/{app}/export/{reference}/POST/responses/200/content/*\/*`.
-                    case any(OpenAPIRuntime.HTTPBody)
-                    /// The associated value of the enum case if `self` is `.any`.
+                    /// - Remark: Generated from `#/paths/apps/{app}/export/{reference}/POST/responses/200/content/application\/vnd.calimero.stream`.
+                    case applicationVnd_calimero_stream(OpenAPIRuntime.HTTPBody)
+                    /// The associated value of the enum case if `self` is `.applicationVnd_calimero_stream`.
                     ///
-                    /// - Throws: An error if `self` is not `.any`.
-                    /// - SeeAlso: `.any`.
-                    public var any: OpenAPIRuntime.HTTPBody {
+                    /// - Throws: An error if `self` is not `.applicationVnd_calimero_stream`.
+                    /// - SeeAlso: `.applicationVnd_calimero_stream`.
+                    public var applicationVnd_calimero_stream: OpenAPIRuntime.HTTPBody {
                         get throws {
                             switch self {
-                            case let .any(body):
+                            case let .applicationVnd_calimero_stream(body):
                                 return body
                             }
                         }
@@ -24247,12 +24467,12 @@ public enum Operations {
             case undocumented(statusCode: Swift.Int, OpenAPIRuntime.UndocumentedPayload)
         }
         @frozen public enum AcceptableContentType: AcceptableProtocol {
-            case any
+            case applicationVnd_calimero_stream
             case other(Swift.String)
             public init?(rawValue: Swift.String) {
                 switch rawValue.lowercased() {
-                case "*/*":
-                    self = .any
+                case "application/vnd.calimero.stream":
+                    self = .applicationVnd_calimero_stream
                 default:
                     self = .other(rawValue)
                 }
@@ -24261,13 +24481,13 @@ public enum Operations {
                 switch self {
                 case let .other(string):
                     return string
-                case .any:
-                    return "*/*"
+                case .applicationVnd_calimero_stream:
+                    return "application/vnd.calimero.stream"
                 }
             }
             public static var allCases: [Self] {
                 [
-                    .any
+                    .applicationVnd_calimero_stream
                 ]
             }
         }
@@ -25598,12 +25818,28 @@ public enum Operations {
             public var path: Operations.AppMethod.Input.Path
             /// - Remark: Generated from `#/paths/apps/{app}/methods/{method}/POST/header`.
             public struct Headers: Sendable, Hashable {
+                /// The call's args: base64url of their JSON, at most 8 KiB (`400 BAD_ARGS_HEADER`). Only with a byte body.
+                ///
+                /// - Remark: Generated from `#/paths/apps/{app}/methods/{method}/POST/header/x-calimero-args`.
+                public var xCalimeroArgs: Swift.String?
+                /// The call's idempotency key, as `idempotencyKey` is in the JSON body. Only with a byte body.
+                ///
+                /// - Remark: Generated from `#/paths/apps/{app}/methods/{method}/POST/header/idempotency-key`.
+                public var idempotencyKey: Swift.String?
                 public var accept: [OpenAPIRuntime.AcceptHeaderContentType<Operations.AppMethod.AcceptableContentType>]
                 /// Creates a new `Headers`.
                 ///
                 /// - Parameters:
+                ///   - xCalimeroArgs: The call's args: base64url of their JSON, at most 8 KiB (`400 BAD_ARGS_HEADER`). Only with a byte body.
+                ///   - idempotencyKey: The call's idempotency key, as `idempotencyKey` is in the JSON body. Only with a byte body.
                 ///   - accept:
-                public init(accept: [OpenAPIRuntime.AcceptHeaderContentType<Operations.AppMethod.AcceptableContentType>] = .defaultValues()) {
+                public init(
+                    xCalimeroArgs: Swift.String? = nil,
+                    idempotencyKey: Swift.String? = nil,
+                    accept: [OpenAPIRuntime.AcceptHeaderContentType<Operations.AppMethod.AcceptableContentType>] = .defaultValues()
+                ) {
+                    self.xCalimeroArgs = xCalimeroArgs
+                    self.idempotencyKey = idempotencyKey
                     self.accept = accept
                 }
             }
@@ -25690,6 +25926,8 @@ public enum Operations {
                 }
                 /// - Remark: Generated from `#/paths/apps/{app}/methods/{method}/POST/requestBody/content/application\/json`.
                 case json(Operations.AppMethod.Input.Body.JsonPayload)
+                /// - Remark: Generated from `#/paths/apps/{app}/methods/{method}/POST/requestBody/content/application\/octet-stream`.
+                case binary(OpenAPIRuntime.HTTPBody)
             }
             public var body: Operations.AppMethod.Input.Body
             /// Creates a new `Input`.
@@ -25723,6 +25961,30 @@ public enum Operations {
                             switch self {
                             case let .json(body):
                                 return body
+                            default:
+                                try throwUnexpectedResponseBody(
+                                    expectedContent: "application/json",
+                                    body: self
+                                )
+                            }
+                        }
+                    }
+                    /// - Remark: Generated from `#/paths/apps/{app}/methods/{method}/POST/responses/200/content/application\/vnd.calimero.stream`.
+                    case applicationVnd_calimero_stream(OpenAPIRuntime.HTTPBody)
+                    /// The associated value of the enum case if `self` is `.applicationVnd_calimero_stream`.
+                    ///
+                    /// - Throws: An error if `self` is not `.applicationVnd_calimero_stream`.
+                    /// - SeeAlso: `.applicationVnd_calimero_stream`.
+                    public var applicationVnd_calimero_stream: OpenAPIRuntime.HTTPBody {
+                        get throws {
+                            switch self {
+                            case let .applicationVnd_calimero_stream(body):
+                                return body
+                            default:
+                                try throwUnexpectedResponseBody(
+                                    expectedContent: "application/vnd.calimero.stream",
+                                    body: self
+                                )
                             }
                         }
                     }
@@ -25767,11 +26029,14 @@ public enum Operations {
         }
         @frozen public enum AcceptableContentType: AcceptableProtocol {
             case json
+            case applicationVnd_calimero_stream
             case other(Swift.String)
             public init?(rawValue: Swift.String) {
                 switch rawValue.lowercased() {
                 case "application/json":
                     self = .json
+                case "application/vnd.calimero.stream":
+                    self = .applicationVnd_calimero_stream
                 default:
                     self = .other(rawValue)
                 }
@@ -25782,11 +26047,14 @@ public enum Operations {
                     return string
                 case .json:
                     return "application/json"
+                case .applicationVnd_calimero_stream:
+                    return "application/vnd.calimero.stream"
                 }
             }
             public static var allCases: [Self] {
                 [
-                    .json
+                    .json,
+                    .applicationVnd_calimero_stream
                 ]
             }
         }
@@ -32119,7 +32387,7 @@ public enum Operations {
     }
     /// Read with a view method
     ///
-    /// Read linearizably (`consistency: "strong"`, the default; any value but `"stale"` reads as it): the replica answering waits until it applied the index the app's leader names once it confirmed it leads, and sends the view to the leader if it cannot catch up; or (`"stale"`) on the replica answering, as it stands; `minIndex` waits until the replica applied it (`503 NOT_CAUGHT_UP`). `args`, `result` and each event's `data` are the app's own JSON, free-form here: the app's ABI (`GET /apps/{app}/abi`, or its OpenAPI document) types them. A view that answers a stream of byte parts (`bytes.answer-stream`) is answered not with a `ViewResult` but with `Content-Type: application/vnd.calimero.stream`: a 4-byte big-endian length and that many bytes of JSON record (`{ size, pieces: [{ segment, segmentLen, offset, len }] }`: the total length and each piece's segment hash as stored), then the bytes of the pieces in order, then the 32-byte SHA-256 of those bytes. A client checks each whole segment against its stored hash as it arrives, and the trailer at the end, which alone confirms a ranged piece; a body that ends before the trailer is cut short. A node serves at most 16 streams at once, 4 to one account, 2 to the callers of one app that have no account and 8 to one app (`503 BUSY` past the first, `429 RATE_LIMITED` past a share), sends at most 256 KiB at a time, drops a reader that takes nothing for 30 seconds and cuts a stream that lasts longer than 60 seconds plus its size at 64 KiB a second; an answer whose distinct segments are longer than the bytes it sends plus 64 MiB is `422 STREAM_TOO_SPARSE`; the view's own value is dropped, and the stream goes to whoever the view answered.
+    /// Read linearizably (`consistency: "strong"`, the default; any value but `"stale"` reads as it): the replica answering waits until it applied the index the app's leader names once it confirmed it leads, and sends the view to the leader if it cannot catch up; or (`"stale"`) on the replica answering, as it stands; `minIndex` waits until the replica applied it (`503 NOT_CAUGHT_UP`). `args`, `result` and each event's `data` are the app's own JSON, free-form here: the app's ABI (`GET /apps/{app}/abi`, or its OpenAPI document) types them. A view that answers a stream of byte parts (`bytes.answer-stream`) is answered not with a `ViewResult` but with `Content-Type: application/vnd.calimero.stream`: a 4-byte big-endian length and that many bytes of JSON record (`{ size, pieces: [{ segment, segmentLen, offset, len }] }`: the total length and each piece's segment hash as stored), then the bytes of the pieces in order, then the 32-byte SHA-256 of those bytes. A client checks each whole segment against its stored hash as it arrives, and the trailer at the end, which alone confirms a ranged piece; a body that ends before the trailer is cut short. A node serves at most 16 streams at once, 4 to one account, 2 to the callers of one app that have no account and 8 to one app (`503 BUSY` past the first, `429 RATE_LIMITED` past a share, with `Retry-After`), sends at most 256 KiB at a time, drops a reader that takes nothing for 30 seconds and cuts a stream that lasts longer than 60 seconds plus its size at 64 KiB a second; an answer whose distinct segments are longer than the bytes it sends plus 64 MiB is `422 STREAM_TOO_SPARSE`; the view's own value is dropped, and the stream goes to whoever the view answered.
     ///
     /// **Who:** whoever the app's grants admit (`anyone`: any signed-in account).
     ///
@@ -32232,6 +32500,30 @@ public enum Operations {
                             switch self {
                             case let .json(body):
                                 return body
+                            default:
+                                try throwUnexpectedResponseBody(
+                                    expectedContent: "application/json",
+                                    body: self
+                                )
+                            }
+                        }
+                    }
+                    /// - Remark: Generated from `#/paths/apps/{app}/views/POST/responses/200/content/application\/vnd.calimero.stream`.
+                    case applicationVnd_calimero_stream(OpenAPIRuntime.HTTPBody)
+                    /// The associated value of the enum case if `self` is `.applicationVnd_calimero_stream`.
+                    ///
+                    /// - Throws: An error if `self` is not `.applicationVnd_calimero_stream`.
+                    /// - SeeAlso: `.applicationVnd_calimero_stream`.
+                    public var applicationVnd_calimero_stream: OpenAPIRuntime.HTTPBody {
+                        get throws {
+                            switch self {
+                            case let .applicationVnd_calimero_stream(body):
+                                return body
+                            default:
+                                try throwUnexpectedResponseBody(
+                                    expectedContent: "application/vnd.calimero.stream",
+                                    body: self
+                                )
                             }
                         }
                     }
@@ -32276,11 +32568,14 @@ public enum Operations {
         }
         @frozen public enum AcceptableContentType: AcceptableProtocol {
             case json
+            case applicationVnd_calimero_stream
             case other(Swift.String)
             public init?(rawValue: Swift.String) {
                 switch rawValue.lowercased() {
                 case "application/json":
                     self = .json
+                case "application/vnd.calimero.stream":
+                    self = .applicationVnd_calimero_stream
                 default:
                     self = .other(rawValue)
                 }
@@ -32291,11 +32586,14 @@ public enum Operations {
                     return string
                 case .json:
                     return "application/json"
+                case .applicationVnd_calimero_stream:
+                    return "application/vnd.calimero.stream"
                 }
             }
             public static var allCases: [Self] {
                 [
-                    .json
+                    .json,
+                    .applicationVnd_calimero_stream
                 ]
             }
         }
@@ -37770,6 +38068,8 @@ public enum Operations {
                     case createInvite(Components.Schemas.ConsentPageCreateBodyCreateInvite)
                     /// - Remark: Generated from `#/paths/consent/requests/POST/requestBody/json/ConsentPageCreateBodyCreateOrg`.
                     case createOrg(Components.Schemas.ConsentPageCreateBodyCreateOrg)
+                    /// - Remark: Generated from `#/paths/consent/requests/POST/requestBody/json/ConsentPageCreateBodyCreatePublicLink`.
+                    case createPublicLink(Components.Schemas.ConsentPageCreateBodyCreatePublicLink)
                     /// - Remark: Generated from `#/paths/consent/requests/POST/requestBody/json/ConsentPageCreateBodyDelegate`.
                     case delegate(Components.Schemas.ConsentPageCreateBodyDelegate)
                     /// - Remark: Generated from `#/paths/consent/requests/POST/requestBody/json/ConsentPageCreateBodyDeleteOrg`.
@@ -37790,6 +38090,8 @@ public enum Operations {
                     case renameOrg(Components.Schemas.ConsentPageCreateBodyRenameOrg)
                     /// - Remark: Generated from `#/paths/consent/requests/POST/requestBody/json/ConsentPageCreateBodyRevokeInvite`.
                     case revokeInvite(Components.Schemas.ConsentPageCreateBodyRevokeInvite)
+                    /// - Remark: Generated from `#/paths/consent/requests/POST/requestBody/json/ConsentPageCreateBodyRevokePublicLink`.
+                    case revokePublicLink(Components.Schemas.ConsentPageCreateBodyRevokePublicLink)
                     /// - Remark: Generated from `#/paths/consent/requests/POST/requestBody/json/ConsentPageCreateBodySetAllApps`.
                     case setAllApps(Components.Schemas.ConsentPageCreateBodySetAllApps)
                     /// - Remark: Generated from `#/paths/consent/requests/POST/requestBody/json/ConsentPageCreateBodySetCapabilities`.
@@ -37824,6 +38126,8 @@ public enum Operations {
                             self = .createInvite(try .init(from: decoder))
                         case "createOrg":
                             self = .createOrg(try .init(from: decoder))
+                        case "createPublicLink":
+                            self = .createPublicLink(try .init(from: decoder))
                         case "delegate":
                             self = .delegate(try .init(from: decoder))
                         case "deleteOrg":
@@ -37844,6 +38148,8 @@ public enum Operations {
                             self = .renameOrg(try .init(from: decoder))
                         case "revokeInvite":
                             self = .revokeInvite(try .init(from: decoder))
+                        case "revokePublicLink":
+                            self = .revokePublicLink(try .init(from: decoder))
                         case "setAllApps":
                             self = .setAllApps(try .init(from: decoder))
                         case "setCapabilities":
@@ -37878,6 +38184,8 @@ public enum Operations {
                             try value.encode(to: encoder)
                         case let .createOrg(value):
                             try value.encode(to: encoder)
+                        case let .createPublicLink(value):
+                            try value.encode(to: encoder)
                         case let .delegate(value):
                             try value.encode(to: encoder)
                         case let .deleteOrg(value):
@@ -37897,6 +38205,8 @@ public enum Operations {
                         case let .renameOrg(value):
                             try value.encode(to: encoder)
                         case let .revokeInvite(value):
+                            try value.encode(to: encoder)
+                        case let .revokePublicLink(value):
                             try value.encode(to: encoder)
                         case let .setAllApps(value):
                             try value.encode(to: encoder)

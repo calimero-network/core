@@ -796,15 +796,18 @@ async fn passkey_add_begin(
         None,
     )?;
     let (name, exclude): (String, Vec<Value>) = node.sys(|s| {
-        s.accounts.get(&account).map_or_else(Default::default, |a| {
-            (
-                a.name.clone(),
-                a.passkeys
-                    .iter()
-                    .map(|c| json!({ "type": "public-key", "id": c.id }))
-                    .collect(),
-            )
-        })
+        s.accounts
+            .records
+            .get(&account)
+            .map_or_else(Default::default, |a| {
+                (
+                    a.name.clone(),
+                    a.passkeys
+                        .iter()
+                        .map(|c| json!({ "type": "public-key", "id": c.id }))
+                        .collect(),
+                )
+            })
     });
     let shown = passkeys::passkey_user_name(
         &name,
@@ -1055,7 +1058,7 @@ async fn refresh(
     // records are its session group's, the passkeys root's, so judged here on
     // root's directory, fresh.
     if let Some(passkey) = &rec.passkey {
-        if node.sys(|s| s.credentials.get(passkey).as_ref() != Some(&rec.account)) {
+        if node.sys(|s| s.accounts.credentials.get(passkey).as_ref() != Some(&rec.account)) {
             return Err(ApiError::unauthenticated(
                 "the passkey this session used was removed",
             ));
@@ -1246,7 +1249,7 @@ fn kept_refresh(
     let passkey_held = node.sys(|s| {
         rec.passkey
             .as_ref()
-            .is_none_or(|p| s.credentials.get(p).as_ref() == Some(&rec.account))
+            .is_none_or(|p| s.accounts.credentials.get(p).as_ref() == Some(&rec.account))
     });
     let live = passkey_held
         && node.session_sys(&rec.session, |s| {
@@ -1445,7 +1448,7 @@ pub(super) struct ActivityQuery {
 }
 
 /// `GET /auth/activity`: what the caller's passkeys did, newest first
-/// (`SystemState::activity`): each sign-in, with the package and origin
+/// (`Accounts::activity`): each sign-in, with the package and origin
 /// its session is bound to, and each change a passkey approved, with the
 /// method and subject its consent states. The account holder's alone, as
 /// `GET /auth/sessions` is: never an API key or a package-bound session,
@@ -1460,13 +1463,16 @@ async fn activity_list(
     let p = holder(&node, &headers).await?;
     let account = p.account()?;
     let activity = node.sys(|s| {
-        s.activity.get(&account).map_or_else(Vec::new, |a| {
-            a.iter()
-                .rev()
-                .filter(|e| e.at > q.after)
-                .map(activity_entry)
-                .collect::<Vec<_>>()
-        })
+        s.accounts
+            .activity
+            .get(&account)
+            .map_or_else(Vec::new, |a| {
+                a.iter()
+                    .rev()
+                    .filter(|e| e.at > q.after)
+                    .map(activity_entry)
+                    .collect::<Vec<_>>()
+            })
     });
     Ok(Json(ActivityList { activity }))
 }
@@ -1503,13 +1509,14 @@ async fn me(State(node): State<Arc<Node>>, headers: HeaderMap) -> ApiResult<Json
     let account = p.account()?;
     // An instance's own site learns the account's name and that instance's organization alone.
     let (acc, orgs, (recovery, pending), site) = node.sys(|s| {
-        let acc = s.accounts.get(&account);
+        let acc = s.accounts.records.get(&account);
         let site = p
             .site_instance(s)
             .map(|app| s.apps.get(&app).map(|a| a.org.clone()));
         let recovery = (
-            site.is_none() && s.recovery_keys.values().any(|a| *a == account),
-            s.account_recoveries
+            site.is_none() && s.recovery.codes.values().any(|a| *a == account),
+            s.recovery
+                .pending
                 .get(&account)
                 .filter(|_| site.is_none())
                 .map(|p| p.view(&account)),
@@ -2163,7 +2170,8 @@ async fn apikey_list(
 ) -> ApiResult<Json<ApiKeyList>> {
     let account = holder(&node, &headers).await?.account()?;
     let keys: Vec<ApiKeyRecord> = node.sys(|s| {
-        s.api_keys
+        s.accounts
+            .api_keys
             .values()
             .filter(|k| k.account == account)
             .cloned()
@@ -2185,7 +2193,8 @@ async fn apikey_revoke(
     // Asked before the passkey: a key the account does not have is not one
     // to approve revoking.
     let theirs = node.sys(|s| {
-        s.api_keys
+        s.accounts
+            .api_keys
             .values()
             .any(|k| k.key_id == key_id && k.account == account)
     });
@@ -2270,7 +2279,14 @@ async fn alias_get(
     p.beyond_instance(&node)?;
     let account = p.account()?;
     let app = node
-        .sys(|s| s.accounts.get(&account)?.aliases.get(&alias).cloned())
+        .sys(|s| {
+            s.accounts
+                .records
+                .get(&account)?
+                .aliases
+                .get(&alias)
+                .cloned()
+        })
         .ok_or_else(|| ApiError::not_found("no such alias"))?;
     Ok(Json(AliasView { alias, app_id: app }))
 }
@@ -2284,6 +2300,7 @@ async fn alias_list(
     let account = p.account()?;
     let aliases = node.sys(|s| {
         s.accounts
+            .records
             .get(&account)
             .map(|a| a.aliases.clone())
             .unwrap_or_default()
@@ -2336,7 +2353,12 @@ async fn usage(State(node): State<Arc<Node>>, headers: HeaderMap) -> ApiResult<J
             .map(|b| b.size)
             .sum::<u64>()
             .to_string(),
-        api_keys: s.api_keys.values().filter(|k| k.account == account).count(),
+        api_keys: s
+            .accounts
+            .api_keys
+            .values()
+            .filter(|k| k.account == account)
+            .count(),
         orgs_owned: s
             .orgs
             .values()

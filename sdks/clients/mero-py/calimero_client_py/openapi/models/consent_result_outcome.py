@@ -29,6 +29,8 @@ class ConsentResultOutcome:
         apps (Union[Unset, list[str]]):
         app_id (Union[Unset, str]):
         links (Union[Unset, ConsentResultOutcomeLinks]):
+        app (Union[Unset, str]):
+        link (Union[Unset, str]):
     """
 
     org_id: Union[Unset, str] = UNSET
@@ -39,6 +41,8 @@ class ConsentResultOutcome:
     apps: Union[Unset, list[str]] = UNSET
     app_id: Union[Unset, str] = UNSET
     links: Union[Unset, "ConsentResultOutcomeLinks"] = UNSET
+    app: Union[Unset, str] = UNSET
+    link: Union[Unset, str] = UNSET
     additional_properties: dict[str, Any] = _attrs_field(init=False, factory=dict)
 
     def to_dict(self) -> dict[str, Any]:
@@ -64,6 +68,10 @@ class ConsentResultOutcome:
         if not isinstance(self.links, Unset):
             links = self.links.to_dict()
 
+        app = self.app
+
+        link = self.link
+
         field_dict: dict[str, Any] = {}
         field_dict.update(self.additional_properties)
         field_dict.update({})
@@ -83,6 +91,10 @@ class ConsentResultOutcome:
             field_dict["appId"] = app_id
         if links is not UNSET:
             field_dict["links"] = links
+        if app is not UNSET:
+            field_dict["app"] = app
+        if link is not UNSET:
+            field_dict["link"] = link
 
         return field_dict
 
@@ -112,6 +124,10 @@ class ConsentResultOutcome:
         else:
             links = ConsentResultOutcomeLinks.from_dict(_links)
 
+        app = d.pop("app", UNSET)
+
+        link = d.pop("link", UNSET)
+
         consent_result_outcome = cls(
             org_id=org_id,
             team_id=team_id,
@@ -121,6 +137,8 @@ class ConsentResultOutcome:
             apps=apps,
             app_id=app_id,
             links=links,
+            app=app,
+            link=link,
         )
 
         consent_result_outcome.additional_properties = d

@@ -355,6 +355,24 @@ impl Diff {
                 "no longer subscribable: its watches end and new ones are refused",
             ),
         );
+        flag(
+            o.answers_stream,
+            n.answers_stream,
+            (
+                Severity::Breaking,
+                "now answers a stream in place of its value",
+            ),
+            (
+                Severity::Breaking,
+                "no longer answers a stream: callers read its value",
+            ),
+        );
+        flag(
+            o.accepts_body,
+            n.accepts_body,
+            (Severity::Compatible, "now takes a byte body"),
+            (Severity::Breaking, "no longer takes a byte body"),
+        );
         let lost: Vec<&String> = if n.allow_apps.iter().any(|a| a == "*") {
             Vec::new()
         } else {

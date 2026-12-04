@@ -23,6 +23,7 @@ mod install;
 mod orgs;
 mod page;
 mod private_releases;
+mod public_links;
 mod release_approvals;
 mod units;
 mod update_classes;

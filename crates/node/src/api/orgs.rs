@@ -61,7 +61,7 @@ async fn org_members(
             .iter()
             .filter(|(m, _)| o.sees_member(&account, m))
             .map(|(m, role)| {
-                let acc = s.accounts.get(m);
+                let acc = s.accounts.records.get(m);
                 let passkeys = acc.map_or(0, |a| a.passkeys.len());
                 MemberSecurity {
                     account: m.clone(),
@@ -83,7 +83,7 @@ async fn org_members(
                     } else {
                         PasskeyCount::Exactly(passkeys)
                     },
-                    recovery_code: s.recovery_keys.values().any(|a| a == m),
+                    recovery_code: s.recovery.codes.values().any(|a| a == m),
                     last_active_day: last_active(s, m, &used).and_then(utc_day),
                     sessions: used.get(m.as_str()).map_or(0, |u| u.0),
                 }
@@ -661,7 +661,7 @@ pub(crate) async fn set_member_role(
     let args = json!({ "account": account, "role": role });
     let consent = org_consent(node, p, &org, "__set_org_role", &args, confirm).await?;
     // The member's account, from the root directory, for the tenant to register.
-    let member = node.sys(|s| s.accounts.get(&account).map(Box::new));
+    let member = node.sys(|s| s.accounts.records.get(&account).map(Box::new));
     let _ok = node
         .sys_write(&SystemCmd::SetOrgRole {
             org,
@@ -1515,7 +1515,7 @@ pub(crate) async fn redeem_invite(node: &Node, account: String, token: &str) -> 
     let (org, redeemer) = node.sys(|s| {
         (
             s.invite_org.get(&invite_key).cloned(),
-            s.accounts.get(&account).map(Box::new),
+            s.accounts.records.get(&account).map(Box::new),
         )
     });
     let bound = org.clone().map(|o| (invite_key.clone(), o));

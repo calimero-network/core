@@ -30,6 +30,8 @@ EXCLUDED=(
   onSessionChange    # ditto
   events             # SSE stream — consumed live by the chat screen, not a form
   presenceStream     # SSE stream, as events
+  callWithBody       # raw bytes as a call's body: an app's own file picker, not a form
+  viewStream         # a view's byte parts, as a Flow: not a form
   put                # raw escape hatch; get and post have entries
   delete             # ditto
   postConfirmed      # raw escape hatch behind the confirmed methods

@@ -72,14 +72,12 @@ impl SignUpLimit {
             reason = "between 1 and 60, as `per_minute` is at least 1"
         )]
         let secs = secs as u32;
-        Err(ApiError {
-            retry_after: Some(secs),
-            ..ApiError::new(
-                429,
-                "RATE_LIMITED",
-                "this node has taken as many sign-ups as it takes for now; try again later or on another node",
-            )
-        })
+        Err(ApiError::new(
+            429,
+            "RATE_LIMITED",
+            "this node has taken as many sign-ups as it takes for now; try again later or on another node",
+        )
+        .with_retry_after(secs))
     }
 }
 
@@ -538,7 +536,8 @@ async fn sign_up_invite_list(
     }
     Ok(Json(node.sys(|s| {
         let invites: Vec<SignUpInviteView> = s
-            .sign_up_invites
+            .sign_up
+            .invites
             .iter()
             .map(|(k, i)| sign_up_invite_json(k, i))
             .collect();

@@ -15,7 +15,7 @@ use tokio::sync::Mutex;
 use super::files::{hex32, names_requested_file, write_plaintext};
 use super::{route, Client, ExportedFile, Passkey, Result};
 use crate::transport::{confirmation, Request};
-use crate::view_stream::pump;
+use crate::view_stream::{open, pump};
 
 /// Where a whole-app export puts the state's rows, under the directory it is given.
 pub const STATE_FILE: &str = "state.rows";
@@ -147,10 +147,7 @@ impl Client {
             route::segment(app),
             route::segment(reference)
         );
-        let resp = self
-            .transport()
-            .send(Request::new(Method::POST, path))
-            .await?;
+        let resp = open(self.transport(), Request::new(Method::POST, path)).await?;
         let (size, sha256) = pump(
             resp,
             async |record| Ok(check_ref(record, reference)?),

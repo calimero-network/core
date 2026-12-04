@@ -92,6 +92,8 @@ fn why(code: &str, details: &Value) -> String {
 const CALL_RETRIES: u32 = 6;
 const CALL_RETRY_FIRST: std::time::Duration = std::time::Duration::from_millis(200);
 const CALL_RETRY_MAX: std::time::Duration = std::time::Duration::from_secs(2);
+const CAP_TRIES: u32 = 4; // sends in all of a request a 429 that says when to try again may cause
+const CAP_WAIT_MAX: std::time::Duration = std::time::Duration::from_secs(30); // the longest one such wait; a longer one is returned at once
 
 /// A new idempotency key for a call the caller gave none. It only has to
 /// outlive this client's own retries, so it takes the node's short-lived class:
@@ -105,7 +107,8 @@ fn new_call_key() -> String {
 }
 
 /// Runs `attempt` until it succeeds, fails for good, or [`CALL_RETRIES`] retries
-/// are spent; only [`Error::is_unavailable`] is retried.
+/// are spent; only [`Error::is_unavailable`] and, up to [`CAP_TRIES`] sends in all, a
+/// [`Error::cap_wait`] are retried.
 /// `wait` scaled to a random point between half and all of it, so clients a
 /// busy node refused together do not all come back together.
 fn jittered(wait: std::time::Duration) -> std::time::Duration {
@@ -118,13 +121,20 @@ where
     F: FnMut() -> Fut,
     Fut: std::future::Future<Output = Result<T>>,
 {
-    let mut wait = CALL_RETRY_FIRST;
+    let (mut wait, mut capped) = (CALL_RETRY_FIRST, 0);
     for _ in 0..CALL_RETRIES {
         match attempt().await {
             Err(e) if e.is_unavailable() => {
                 tokio::time::sleep(jittered(wait)).await;
                 wait = (wait * 2).min(CALL_RETRY_MAX);
             }
+            Err(e) => match e.cap_wait().filter(|_| capped + 1 < CAP_TRIES) {
+                Some(after) => {
+                    capped += 1;
+                    tokio::time::sleep(after).await;
+                }
+                None => return Err(e),
+            },
             done => return done,
         }
     }
@@ -154,6 +164,22 @@ impl Error {
                     .is_some_and(|r| r.is_connect() || r.is_timeout())
             }),
         }
+    }
+
+    /// How long a `429` asks to wait before the same request is sent again (its
+    /// `details.retryAfter`), if that is no more than [`CAP_WAIT_MAX`]; a `429`
+    /// that names no time is a quota, which a wait does not fix.
+    fn cap_wait(&self) -> Option<std::time::Duration> {
+        let Self::Api {
+            status: 429,
+            details,
+            ..
+        } = self
+        else {
+            return None;
+        };
+        let wait = std::time::Duration::from_secs(details["retryAfter"].as_u64()?);
+        (wait <= CAP_WAIT_MAX).then_some(wait)
     }
 
     #[must_use]
@@ -746,7 +772,7 @@ mod retry_tests {
 
     use serde_json::Value;
 
-    use super::{path_segment, retry_unavailable, Error, CALL_RETRIES};
+    use super::{path_segment, retry_unavailable, Error, CALL_RETRIES, CAP_TRIES, CAP_WAIT_MAX};
 
     fn api(status: u16) -> Error {
         Error::Api {
@@ -754,6 +780,15 @@ mod retry_tests {
             code: "X".into(),
             message: String::new(),
             details: Value::Null,
+        }
+    }
+
+    fn capped(retry_after: Option<u64>) -> Error {
+        Error::Api {
+            status: 429,
+            code: "RATE_LIMITED".into(),
+            message: String::new(),
+            details: retry_after.map_or(Value::Null, |s| serde_json::json!({ "retryAfter": s })),
         }
     }
 
@@ -842,6 +877,57 @@ mod retry_tests {
         .await
         .unwrap();
         assert_eq!(out, 3);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_429_that_says_when_is_sent_again_after_that_long() {
+        let (sent, start) = (Mutex::new(0), tokio::time::Instant::now());
+        let out = retry_unavailable(|| {
+            let n = {
+                let mut s = sent.lock().unwrap();
+                *s += 1;
+                *s
+            };
+            async move {
+                if n < 3 {
+                    Err(capped(Some(2)))
+                } else {
+                    Ok(n)
+                }
+            }
+        })
+        .await
+        .unwrap();
+        assert_eq!(
+            (out, start.elapsed()),
+            (3, std::time::Duration::from_secs(4))
+        );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_429_that_keeps_saying_when_ends_with_the_nodes_error() {
+        let sent = Mutex::new(0);
+        let out: Result<(), Error> = retry_unavailable(|| {
+            *sent.lock().unwrap() += 1;
+            async { Err(capped(Some(1))) }
+        })
+        .await;
+        assert!(matches!(out, Err(Error::Api { status: 429, .. })));
+        assert_eq!(*sent.lock().unwrap(), CAP_TRIES);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_429_that_names_no_time_or_too_long_a_one_is_returned_at_once() {
+        for says in [None, Some(CAP_WAIT_MAX.as_secs() + 1)] {
+            let sent = Mutex::new(0);
+            let out: Result<(), Error> = retry_unavailable(|| {
+                *sent.lock().unwrap() += 1;
+                async move { Err(capped(says)) }
+            })
+            .await;
+            assert!(matches!(out, Err(Error::Api { status: 429, .. })));
+            assert_eq!(*sent.lock().unwrap(), 1);
+        }
     }
 
     #[tokio::test(start_paused = true)]

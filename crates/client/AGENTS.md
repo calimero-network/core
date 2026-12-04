@@ -120,7 +120,9 @@ idempotencyKey`) always sends an idempotency key (the caller's, else a new
 `node:c-…` key, which the node keeps in its short-lived class, 10 minutes) and
 sends the call again with that key while the node answers `503` or cannot be
 reached (`Error::is_unavailable`; 200 ms doubling to 2 s, 6 retries); `apps().view`
-is retried too. A call that did commit is answered from its record. A call sent
+is retried too.
+A `429` that names a wait of at most 30 s (`details.retryAfter`: a concurrency cap; a quota names none, and one above 30 s is returned at once) is sent again after that long, 4 sends in all;
+`call_with_body` shares this loop, and `view_stream_to` and `export_ref` use it for the request alone, before any byte of the stream. A call that did commit is answered from its record. A call sent
 with a passkey (a `confirm` method) is not retried: its challenge is single-use. Tests: `retry_tests`, and `calls_without_a_key_each_run_once` in
 `crates/node/tests/it/cluster/calls.rs`.
 
@@ -168,6 +170,7 @@ Each job key is then held to `jobAttestations[key]`: the job node's `purpose=job
 What a job signed is proven this way; the rest (the run's and steps' states, cached runs, and the node and key a leader-ended run names) is the signing replica's word, and a job quote is judged under today's policy, so a platform whose TCB has since fallen out of date fails it.
 A receipt of version 1 (the default answer, and every answer of a node before this) or a proof written before job evidence existed is refused, never passed. mero-js `src/client/receipts.ts` implements the same checks; change both or neither.
 Core owns the vectors mero-js tests that against: `tests/receipt_vectors.rs` builds `tests/fixtures/receipt-vectors.json` from these functions and fails while the file differs; `UPDATE_RECEIPT_VECTORS=1 cargo test -p calimero-client --test receipt_vectors` rewrites it.
+The same holds for streamed views: `tests/stream_vectors.rs` builds `tests/fixtures/stream-vectors.json` (valid, bad segment hash, bad trailer, truncated, ...) and `UPDATE_STREAM_VECTORS=1 cargo test -p calimero-client --test stream_vectors` rewrites it; mero-js's `viewStream` reads the same file.
 CI's `clients` job copies it over mero-js's and fails on any difference, so refresh mero-js's copy in the paired PR.
 
 `pipeline_events.rs` holds the typed, metadata-only events of `GET /apps/{app}/pipeline-runs/{run}/events` (`RunEvent`, `StepEvent`, `Snapshot`, `PipelineEvent`) and `RunProgress`, which reads the run view's JSON into only those fields and diffs two views; the node sends them and `Client::pipeline_run_events` (`meroctl cloud compute pipeline watch`) reads them. A key set test pins each event's fields, so a new record field never reaches a stream.

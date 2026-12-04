@@ -20,7 +20,6 @@ use serde_json::json;
 use tokio::task::JoinHandle;
 
 use super::files::Logged;
-use super::limits::EGRESS_STARTS_PER_MINUTE;
 use super::{consent, holder, manages_app, may_handle_files, ApiResult};
 use crate::app::Status;
 use crate::component::blobs::{
@@ -450,13 +449,22 @@ impl Node {
             return Err(ApiError::not_found("no such stream"));
         }
         let by = named(caller);
-        let per_minute = tuned!(self, EGRESS_STARTS, EGRESS_STARTS_PER_MINUTE);
-        if limited && !self.api_limits.egress_start(&app.app_id, &by, per_minute) {
-            return Err(ApiError::new(
-                429,
-                "RATE_LIMITED",
-                "this caller has started too many streams of this app's files; try again later",
-            ));
+        let per_minute = tuned!(
+            self,
+            EGRESS_STARTS,
+            self.sys(|s| s.quotas.max_egress_starts_per_minute)
+        );
+        if limited {
+            self.api_limits
+                .egress_start(&app.app_id, &by, per_minute)
+                .map_err(|secs| {
+                    ApiError::new(
+                        429,
+                        "RATE_LIMITED",
+                        "this caller has started too many streams of this app's files; try again later",
+                    )
+                    .with_retry_after(secs)
+                })?;
         }
         let a = self
             .call(&CallRequest::host(

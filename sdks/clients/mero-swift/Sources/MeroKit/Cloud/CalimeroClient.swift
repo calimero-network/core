@@ -135,7 +135,7 @@ public actor CalimeroClient {
     private var sessionObserver: (@Sendable (CalimeroSession?) -> Void)?
     private var stepUpPasskey: (any PasskeyProvider)?
     private var operatorKey: (any OperatorSigner)?
-    private let sleep: @Sendable (Double) async -> Void
+    let sleep: @Sendable (Double) async -> Void
     /// Where ``openConsentPage(_:options:)`` keeps the request it started.
     let consentStore: any ConsentRequestStore
 
@@ -371,7 +371,7 @@ public actor CalimeroClient {
     /// ``request``, answering a lost issuing node, a node on the wrong
     /// release or a follower: a successful response, or the refusal as a
     /// typed error. (== mero-js `send`.)
-    private func send(
+    func send(
         _ method: String, _ path: String, body: Data? = nil, contentType: String = "application/json",
         headers: [String: String] = [:]
     ) async throws -> SealedResponse {
@@ -561,7 +561,7 @@ public actor CalimeroClient {
     }
 
     /// `operation`, again while the node answers 503 or cannot be reached (see ``retried(_:body:once:)``).
-    private func retrying<T>(once: Bool, _ operation: () async throws -> T) async throws -> T {
+    func retrying<T>(once: Bool, _ operation: () async throws -> T) async throws -> T {
         let limit = once ? 0 : retry.retries
         var tried = Set<String>()
         while true {

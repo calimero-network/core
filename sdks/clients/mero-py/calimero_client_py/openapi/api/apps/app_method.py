@@ -7,19 +7,33 @@ from ...client import AuthenticatedClient, Client
 from ...types import Response, UNSET
 from ... import errors
 
-from ...models.app_method_body import AppMethodBody
+from ...models.app_method_json_body import AppMethodJsonBody
 from ...models.error import Error
 from ...models.method_result import MethodResult
+from ...types import File, FileTypes
+from ...types import UNSET, Unset
+from io import BytesIO
 from typing import cast
+from typing import Union
 
 
 def _get_kwargs(
     app: str,
     method: str,
     *,
-    body: AppMethodBody,
+    body: Union[
+        AppMethodJsonBody,
+        File,
+    ],
+    x_calimero_args: Union[Unset, str] = UNSET,
+    idempotency_key: Union[Unset, str] = UNSET,
 ) -> dict[str, Any]:
     headers: dict[str, Any] = {}
+    if not isinstance(x_calimero_args, Unset):
+        headers["x-calimero-args"] = x_calimero_args
+
+    if not isinstance(idempotency_key, Unset):
+        headers["idempotency-key"] = idempotency_key
 
     _kwargs: dict[str, Any] = {
         "method": "post",
@@ -29,9 +43,14 @@ def _get_kwargs(
         ),
     }
 
-    _kwargs["json"] = body.to_dict()
+    if isinstance(body, AppMethodJsonBody):
+        _kwargs["json"] = body.to_dict()
 
-    headers["Content-Type"] = "application/json"
+        headers["Content-Type"] = "application/json"
+    if isinstance(body, File):
+        _kwargs["content"] = body.payload
+
+        headers["Content-Type"] = "application/octet-stream"
 
     _kwargs["headers"] = headers
     return _kwargs
@@ -122,7 +141,12 @@ def sync_detailed(
     method: str,
     *,
     client: AuthenticatedClient,
-    body: AppMethodBody,
+    body: Union[
+        AppMethodJsonBody,
+        File,
+    ],
+    x_calimero_args: Union[Unset, str] = UNSET,
+    idempotency_key: Union[Unset, str] = UNSET,
 ) -> Response[Union[Error, MethodResult]]:
     """Call a method by its path
 
@@ -151,7 +175,10 @@ def sync_detailed(
     Args:
         app (str):
         method (str):
-        body (AppMethodBody):
+        x_calimero_args (Union[Unset, str]):
+        idempotency_key (Union[Unset, str]):
+        body (AppMethodJsonBody):
+        body (File):
 
     Raises:
         errors.UnexpectedStatus: If the server returns an undocumented status code and Client.raise_on_unexpected_status is True.
@@ -165,6 +192,8 @@ def sync_detailed(
         app=app,
         method=method,
         body=body,
+        x_calimero_args=x_calimero_args,
+        idempotency_key=idempotency_key,
     )
 
     response = client.get_httpx_client().request(
@@ -179,7 +208,12 @@ def sync(
     method: str,
     *,
     client: AuthenticatedClient,
-    body: AppMethodBody,
+    body: Union[
+        AppMethodJsonBody,
+        File,
+    ],
+    x_calimero_args: Union[Unset, str] = UNSET,
+    idempotency_key: Union[Unset, str] = UNSET,
 ) -> Optional[Union[Error, MethodResult]]:
     """Call a method by its path
 
@@ -208,7 +242,10 @@ def sync(
     Args:
         app (str):
         method (str):
-        body (AppMethodBody):
+        x_calimero_args (Union[Unset, str]):
+        idempotency_key (Union[Unset, str]):
+        body (AppMethodJsonBody):
+        body (File):
 
     Raises:
         errors.UnexpectedStatus: If the server returns an undocumented status code and Client.raise_on_unexpected_status is True.
@@ -223,6 +260,8 @@ def sync(
         method=method,
         client=client,
         body=body,
+        x_calimero_args=x_calimero_args,
+        idempotency_key=idempotency_key,
     ).parsed
 
 
@@ -231,7 +270,12 @@ async def asyncio_detailed(
     method: str,
     *,
     client: AuthenticatedClient,
-    body: AppMethodBody,
+    body: Union[
+        AppMethodJsonBody,
+        File,
+    ],
+    x_calimero_args: Union[Unset, str] = UNSET,
+    idempotency_key: Union[Unset, str] = UNSET,
 ) -> Response[Union[Error, MethodResult]]:
     """Call a method by its path
 
@@ -260,7 +304,10 @@ async def asyncio_detailed(
     Args:
         app (str):
         method (str):
-        body (AppMethodBody):
+        x_calimero_args (Union[Unset, str]):
+        idempotency_key (Union[Unset, str]):
+        body (AppMethodJsonBody):
+        body (File):
 
     Raises:
         errors.UnexpectedStatus: If the server returns an undocumented status code and Client.raise_on_unexpected_status is True.
@@ -274,6 +321,8 @@ async def asyncio_detailed(
         app=app,
         method=method,
         body=body,
+        x_calimero_args=x_calimero_args,
+        idempotency_key=idempotency_key,
     )
 
     response = await client.get_async_httpx_client().request(**kwargs)
@@ -286,7 +335,12 @@ async def asyncio(
     method: str,
     *,
     client: AuthenticatedClient,
-    body: AppMethodBody,
+    body: Union[
+        AppMethodJsonBody,
+        File,
+    ],
+    x_calimero_args: Union[Unset, str] = UNSET,
+    idempotency_key: Union[Unset, str] = UNSET,
 ) -> Optional[Union[Error, MethodResult]]:
     """Call a method by its path
 
@@ -315,7 +369,10 @@ async def asyncio(
     Args:
         app (str):
         method (str):
-        body (AppMethodBody):
+        x_calimero_args (Union[Unset, str]):
+        idempotency_key (Union[Unset, str]):
+        body (AppMethodJsonBody):
+        body (File):
 
     Raises:
         errors.UnexpectedStatus: If the server returns an undocumented status code and Client.raise_on_unexpected_status is True.
@@ -331,5 +388,7 @@ async def asyncio(
             method=method,
             client=client,
             body=body,
+            x_calimero_args=x_calimero_args,
+            idempotency_key=idempotency_key,
         )
     ).parsed

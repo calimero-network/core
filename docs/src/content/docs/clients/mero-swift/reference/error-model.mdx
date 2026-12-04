@@ -26,11 +26,13 @@ the code together. Every one is a subclass of `CalimeroError` (`status`,
 | `400 BAD_ORIGIN`, `400 BAD_RP_ID` | `BadOrigin` | `code` says which |
 | `409 ORIGIN_TAKEN` | `OriginTaken` | |
 | `429 QUOTA_EXCEEDED` | `QuotaExceeded` | origins, an organization's file bytes |
+| `429 *` with `Retry-After` | `RateLimited` | `retryAfter`; what `callWithBody` and `viewStream` wait out, up to a bound |
 | `409 RECOVERY_NOT_READY` | `RecoveryNotReady` | `readyAt` (Unix seconds) |
 | `422 APP_ERROR` | `AppError` | `appCode`, `fields` |
 | `422 TRAP` | `TrapError` | `kind` |
 | `503 *`, or no answer | `UnavailableError` | `reason`, `committed` (`.no` / `.unknown`), `retryAfter`; after retries |
 
 Not node refusals: `ConfirmCancelled` (the person declined a step-up),
-`PasskeyCancelled`, `TeeTrustError` (the node did not attest), and
+`PasskeyCancelled`, `TeeTrustError` (the node did not attest),
+`StreamError` (`badAnswer`, `tampered`: a streamed view failed a check here), and
 `AccountError` (`invalidInput`, `protocolViolation`, `notSignedIn`, `noRelay`).

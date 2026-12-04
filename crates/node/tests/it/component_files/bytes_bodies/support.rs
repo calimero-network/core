@@ -5,6 +5,27 @@ use super::*;
 use calimero_sealed::file::{ARGS_HEADER, KEY_HEADER};
 
 impl Fixture {
+    /// Sets the cluster's byte caps through node 1 and waits until every node holds them.
+    pub(in super::super) async fn set_byte_caps(&self, caps: Value) {
+        let ops = self.c.client(1);
+        ops.use_api_key("ops-secret").await;
+        let _ok = ops
+            .ops()
+            .quotas_set(typed(caps.clone()), Some(&common::operator_sign))
+            .await
+            .unwrap();
+        self.until("every node holds the caps", || {
+            (0..3).all(|i| {
+                let held = serde_json::to_value(self.node(i).sys(|s| s.quotas.clone()));
+                caps.as_object()
+                    .unwrap()
+                    .iter()
+                    .all(|(k, v)| held.as_ref().is_ok_and(|h| &h[k] == v))
+            })
+        })
+        .await;
+    }
+
     pub(in super::super) async fn body_call(
         &self,
         via: usize,

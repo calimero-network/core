@@ -261,13 +261,11 @@ async fn a_view_on_the_apps_own_page_is_logged_as_a_read_outside_the_organizatio
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
 async fn a_view_whose_read_cannot_be_logged_is_not_answered() {
     let mut w = open_with(true, |cfg| {
-        calimero_node::testing::egress_starts_per_minute(&cfg.data_dir, 2);
+        calimero_node::testing::egress_starts_per_minute(&cfg.data_dir, 1);
     })
     .await;
     set(&mut w, true).await;
-    for _ in 0..2 {
-        assert_eq!(read_view(&w, &w.carol[0]).await.unwrap(), read_ok());
-    }
+    assert_eq!(read_view(&w, &w.carol[0]).await.unwrap(), read_ok());
     let e = read_view(&w, &w.carol[0]).await.unwrap_err();
     assert_eq!(code(&e), (429, "RATE_LIMITED".to_owned()), "{e}");
     assert_eq!(read_view(&w, &w.bob).await.unwrap(), read_ok(), "a member");

@@ -2569,6 +2569,10 @@ pub enum ConsentResultKind {
     UpdatePolicy,
     /// `updates`.
     Updates,
+    /// `createPublicLink`.
+    CreatePublicLink,
+    /// `revokePublicLink`.
+    RevokePublicLink,
     /// A value this client does not know yet.
     Other(String),
 }
@@ -2600,6 +2604,8 @@ impl ConsentResultKind {
             Self::Install => "install",
             Self::UpdatePolicy => "updatePolicy",
             Self::Updates => "updates",
+            Self::CreatePublicLink => "createPublicLink",
+            Self::RevokePublicLink => "revokePublicLink",
             Self::Other(s) => s,
         }
     }
@@ -2636,6 +2642,8 @@ impl<'de> Deserialize<'de> for ConsentResultKind {
             "install" => Self::Install,
             "updatePolicy" => Self::UpdatePolicy,
             "updates" => Self::Updates,
+            "createPublicLink" => Self::CreatePublicLink,
+            "revokePublicLink" => Self::RevokePublicLink,
             other => Self::Other(other.to_owned()),
         })
     }
@@ -2704,6 +2712,10 @@ pub struct ConsentResultOutcome {
     pub app_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub links: Option<BTreeMap<String, String>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub app: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub link: Option<String>,
     /// The fields this client does not name, as the node sent them.
     #[serde(flatten)]
     pub extra: Map<String, Value>,
@@ -4468,7 +4480,7 @@ pub struct UploadPosition {
     pub next: u64,
 }
 
-/// `details` of a `503 TIMEOUT`, `503 FILES_UNAVAILABLE` or `503 BYTES_UNAVAILABLE`: the seconds to wait before sending the same request (with the same idempotency key) again.
+/// `details` of a `503 TIMEOUT`, `503 FILES_UNAVAILABLE`, `503 BYTES_UNAVAILABLE`, `429 TOO_MANY_BODIES` or a `429 RATE_LIMITED` that carries `Retry-After`: the seconds to wait before sending the same request (with the same idempotency key) again.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct RetryAfter {
     #[serde(rename = "retryAfter")]
@@ -4861,7 +4873,7 @@ pub struct NodeRecord {
     pub extra: Map<String, Value>,
 }
 
-/// The per-account limits, and the compute and file limits of each organization (or personal account) that has no override. `maxFuelPerDeveloperPerDay` (0: no limit) is a decimal string; the others are JSON numbers. `maxTeamsPerOrg`, `maxMetadataBytesPerOrg` and `maxMetadataBytesPerAccount` bound what an organization, and the organizations an account owns, keep in the system state (absent from a node before 1.0.0-rc.39; a change from their defaults needs that cluster version, `409 FEATURE_NOT_ACTIVE`).
+/// The per-account limits, and the compute and file limits of each organization (or personal account) that has no override. `maxFuelPerDeveloperPerDay` (0: no limit) is a decimal string; the others are JSON numbers. `maxTeamsPerOrg`, `maxMetadataBytesPerOrg` and `maxMetadataBytesPerAccount` bound what an organization, and the organizations an account owns, keep in the system state (absent from a node before 1.0.0-rc.39; a change from their defaults needs that cluster version, `409 FEATURE_NOT_ACTIVE`). `maxBodiesPerAccount`, the `maxViewStreams*` and `maxAnonymousViewStreams*` shares and `maxEgressStartsPerMinute` cap the byte bodies, view streams and starts of bytes egress a node admits; each is at least 1, a share is at most the node's, and a change applies to the next body or stream (`409 UPGRADE_PENDING` while a node runs an earlier release and a cap is not its default).
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct Quotas {
     #[serde(rename = "maxAppsPerAccount")]
@@ -4889,6 +4901,20 @@ pub struct Quotas {
     pub max_metadata_bytes_per_org: u64,
     #[serde(rename = "maxMetadataBytesPerAccount")]
     pub max_metadata_bytes_per_account: u64,
+    #[serde(rename = "maxBodiesPerAccount")]
+    pub max_bodies_per_account: u64,
+    #[serde(rename = "maxViewStreamsPerNode")]
+    pub max_view_streams_per_node: u64,
+    #[serde(rename = "maxViewStreamsPerAccount")]
+    pub max_view_streams_per_account: u64,
+    #[serde(rename = "maxViewStreamsPerApp")]
+    pub max_view_streams_per_app: u64,
+    #[serde(rename = "maxAnonymousViewStreamsPerApp")]
+    pub max_anonymous_view_streams_per_app: u64,
+    #[serde(rename = "maxAnonymousViewStreamsPerNode")]
+    pub max_anonymous_view_streams_per_node: u64,
+    #[serde(rename = "maxEgressStartsPerMinute")]
+    pub max_egress_starts_per_minute: u64,
     /// The fields this client does not name, as the node sent them.
     #[serde(flatten)]
     pub extra: Map<String, Value>,
@@ -4940,6 +4966,20 @@ pub struct QuotaSettings {
     pub max_metadata_bytes_per_org: u64,
     #[serde(rename = "maxMetadataBytesPerAccount")]
     pub max_metadata_bytes_per_account: u64,
+    #[serde(rename = "maxBodiesPerAccount")]
+    pub max_bodies_per_account: u64,
+    #[serde(rename = "maxViewStreamsPerNode")]
+    pub max_view_streams_per_node: u64,
+    #[serde(rename = "maxViewStreamsPerAccount")]
+    pub max_view_streams_per_account: u64,
+    #[serde(rename = "maxViewStreamsPerApp")]
+    pub max_view_streams_per_app: u64,
+    #[serde(rename = "maxAnonymousViewStreamsPerApp")]
+    pub max_anonymous_view_streams_per_app: u64,
+    #[serde(rename = "maxAnonymousViewStreamsPerNode")]
+    pub max_anonymous_view_streams_per_node: u64,
+    #[serde(rename = "maxEgressStartsPerMinute")]
+    pub max_egress_starts_per_minute: u64,
     pub orgs: BTreeMap<String, OrgQuotas>,
     /// The fields this client does not name, as the node sent them.
     #[serde(flatten)]
@@ -7351,7 +7391,7 @@ pub struct ConfirmOnly {
     pub confirm: Option<Confirm>,
 }
 
-/// The limits `POST /ops/quotas` changes, each optional: without `org`, the cluster's (those `GET /ops/quotas` answers, `maxFuelPerDeveloperPerDay` a decimal string); with `org`, one payer's (`maxConcurrentRuns`, `computeFuel` a decimal string, `maxFileBytes`; `null` clears one). `orgs` is ignored. Any other property is refused `400 UNKNOWN_QUOTA`.
+/// The limits `POST /ops/quotas` changes, each optional: without `org`, the cluster's (those `GET /ops/quotas` answers, `maxFuelPerDeveloperPerDay` a decimal string; a byte cap out of range is refused `400 BAD_REQUEST` naming it); with `org`, one payer's (`maxConcurrentRuns`, `computeFuel` a decimal string, `maxFileBytes`; `null` clears one). `orgs` is ignored. Any other property is refused `400 UNKNOWN_QUOTA`.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct QuotaChanges {
@@ -7404,6 +7444,27 @@ pub struct QuotaChanges {
     #[serde(rename = "maxMetadataBytesPerAccount")]
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub max_metadata_bytes_per_account: Option<u64>,
+    #[serde(rename = "maxBodiesPerAccount")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_bodies_per_account: Option<u64>,
+    #[serde(rename = "maxViewStreamsPerNode")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_view_streams_per_node: Option<u64>,
+    #[serde(rename = "maxViewStreamsPerAccount")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_view_streams_per_account: Option<u64>,
+    #[serde(rename = "maxViewStreamsPerApp")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_view_streams_per_app: Option<u64>,
+    #[serde(rename = "maxAnonymousViewStreamsPerApp")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_anonymous_view_streams_per_app: Option<u64>,
+    #[serde(rename = "maxAnonymousViewStreamsPerNode")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_anonymous_view_streams_per_node: Option<u64>,
+    #[serde(rename = "maxEgressStartsPerMinute")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_egress_starts_per_minute: Option<u64>,
     #[serde(rename = "maxConcurrentRuns")]
     #[serde(
         default,
@@ -8141,6 +8202,25 @@ pub struct ConsentPageCreateRequestUpdatesSubject {
     pub org: Option<String>,
 }
 
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct ConsentPageCreateRequestCreatePublicLinkSubject {
+    pub app: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub label: Option<String>,
+    #[serde(rename = "expiresAt")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expires_at: Option<u64>,
+    #[serde(rename = "ratePerMinute")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rate_per_minute: Option<u64>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct ConsentPageCreateRequestRevokePublicLinkSubject {
+    pub app: String,
+    pub link: String,
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "kind")]
 pub enum ConsentPageCreateRequest {
@@ -8279,6 +8359,18 @@ pub enum ConsentPageCreateRequest {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         subject: Option<ConsentPageCreateRequestUpdatesSubject>,
     },
+    #[serde(rename = "createPublicLink")]
+    CreatePublicLink {
+        #[serde(rename = "returnTo")]
+        return_to: String,
+        subject: ConsentPageCreateRequestCreatePublicLinkSubject,
+    },
+    #[serde(rename = "revokePublicLink")]
+    RevokePublicLink {
+        #[serde(rename = "returnTo")]
+        return_to: String,
+        subject: ConsentPageCreateRequestRevokePublicLinkSubject,
+    },
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -8379,7 +8471,7 @@ pub struct OpsPricesSetRequestTable {
     pub egress_gib: u64,
 }
 
-/// The limits `POST /ops/quotas` changes, each optional: without `org`, the cluster's (those `GET /ops/quotas` answers, `maxFuelPerDeveloperPerDay` a decimal string); with `org`, one payer's (`maxConcurrentRuns`, `computeFuel` a decimal string, `maxFileBytes`; `null` clears one). `orgs` is ignored. Any other property is refused `400 UNKNOWN_QUOTA`.
+/// The limits `POST /ops/quotas` changes, each optional: without `org`, the cluster's (those `GET /ops/quotas` answers, `maxFuelPerDeveloperPerDay` a decimal string; a byte cap out of range is refused `400 BAD_REQUEST` naming it); with `org`, one payer's (`maxConcurrentRuns`, `computeFuel` a decimal string, `maxFileBytes`; `null` clears one). `orgs` is ignored. Any other property is refused `400 UNKNOWN_QUOTA`.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct OpsQuotasSetRequest {
@@ -8436,6 +8528,27 @@ pub struct OpsQuotasSetRequest {
     #[serde(rename = "maxMetadataBytesPerAccount")]
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub max_metadata_bytes_per_account: Option<u64>,
+    #[serde(rename = "maxBodiesPerAccount")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_bodies_per_account: Option<u64>,
+    #[serde(rename = "maxViewStreamsPerNode")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_view_streams_per_node: Option<u64>,
+    #[serde(rename = "maxViewStreamsPerAccount")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_view_streams_per_account: Option<u64>,
+    #[serde(rename = "maxViewStreamsPerApp")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_view_streams_per_app: Option<u64>,
+    #[serde(rename = "maxAnonymousViewStreamsPerApp")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_anonymous_view_streams_per_app: Option<u64>,
+    #[serde(rename = "maxAnonymousViewStreamsPerNode")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_anonymous_view_streams_per_node: Option<u64>,
+    #[serde(rename = "maxEgressStartsPerMinute")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_egress_starts_per_minute: Option<u64>,
     #[serde(rename = "maxConcurrentRuns")]
     #[serde(
         default,

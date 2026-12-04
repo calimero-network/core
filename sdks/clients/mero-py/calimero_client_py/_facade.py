@@ -208,6 +208,11 @@ class Group:
         # reach another route.
         segments = tuple(quote(str(p), safe="") for p in path)
         request = op.module._get_kwargs(*segments, **kwargs)
+        if "json" not in request and "content" not in request and "body" in kwargs:
+            # A call that takes JSON or bytes picks by `isinstance`, which
+            # `_Raw` is not one of.
+            request["json"] = kwargs["body"].to_dict()
+            request["headers"]["Content-Type"] = "application/json"
         if content_type is not None:
             # A body of any media type: the generated call names `*/*`.
             request["headers"]["Content-Type"] = content_type

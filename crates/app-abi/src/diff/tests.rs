@@ -187,6 +187,36 @@ fn a_view_no_longer_subscribable_breaks_and_a_new_rate_does_not() {
     );
 }
 
+/// A stream replaces the JSON answer, so a flip either way breaks readers; a call that starts
+/// taking a byte body breaks nobody, one that stops refuses the callers who send it.
+#[test]
+fn a_stream_answer_or_a_lost_byte_body_breaks() {
+    let old = abi(json!({
+        "a": { "kind": "view", "params": [] },
+        "b": { "kind": "view", "params": [], "answersStream": true },
+        "c": { "kind": "call", "params": [], "acceptsBody": true },
+        "d": { "kind": "call", "params": [] },
+    }));
+    let new = abi(json!({
+        "a": { "kind": "view", "params": [], "answersStream": true },
+        "b": { "kind": "view", "params": [] },
+        "c": { "kind": "call", "params": [] },
+        "d": { "kind": "call", "params": [], "acceptsBody": true },
+    }));
+    let r = diff(&old, &new);
+    assert_eq!(
+        breaking(&r),
+        [
+            "method a: now answers a stream in place of its value",
+            "method b: no longer answers a stream: callers read its value",
+            "method c: no longer takes a byte body",
+        ]
+    );
+    assert!(r
+        .to_string()
+        .contains("compatible method d: now takes a byte body"));
+}
+
 #[test]
 fn errors_and_events() {
     let old = abi_with(

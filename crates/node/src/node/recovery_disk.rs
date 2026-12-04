@@ -7,7 +7,7 @@
 //! the app ([`SystemState::backup_holder`]); the bundles those apps run; and
 //! per holder its slice of the system state ([`SystemState::holder_slice`]),
 //! or for the operator the whole system state. Nothing is written for a
-//! holder with no key ([`SystemState::backup_keys`]); a subject whose state
+//! holder with no key ([`Recovery::backup_keys`](calimero_control_plane::system::Recovery::backup_keys)); a subject whose state
 //! did not move since the last file is not written again; the newest
 //! [`crate::recovery_disk::KEEP`] files of each subject are kept.
 
@@ -193,7 +193,7 @@ impl Node {
         let Some(dir) = self.config.recovery_dir.clone() else {
             return Ok(pass);
         };
-        let keys = self.sys(|s| s.backup_keys.clone());
+        let keys = self.sys(|s| s.recovery.backup_keys.clone());
         if keys.is_empty() {
             pass.without_key = self.apps.read().map(|a| a.len()).unwrap_or_default();
             return Ok(pass);

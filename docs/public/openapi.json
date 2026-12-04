@@ -97,6 +97,9 @@
     "PART_OUT_OF_ORDER": {
       "$ref": "#/components/schemas/UploadPosition"
     },
+    "RATE_LIMITED": {
+      "$ref": "#/components/schemas/RetryAfter"
+    },
     "RECOVERY_NOT_READY": {
       "$ref": "#/components/schemas/RecoveryNotReady"
     },
@@ -107,6 +110,9 @@
       "$ref": "#/components/schemas/RuntimeTooOld"
     },
     "TIMEOUT": {
+      "$ref": "#/components/schemas/RetryAfter"
+    },
+    "TOO_MANY_BODIES": {
       "$ref": "#/components/schemas/RetryAfter"
     },
     "TRAP": {
@@ -888,7 +894,7 @@
             ]
           },
           "429": {
-            "description": "`RATE_LIMITED`: a node's limit on open streams, ceremonies or sign-ups (that one with `Retry-After`)",
+            "description": "`RATE_LIMITED`: a node's limit on open streams, ceremonies, sign-ups or stream starts (a stream share, a sign-up or a stream start with `Retry-After` and its `details`). `details` of `RATE_LIMITED`: a `RetryAfter`.",
             "content": {
               "application/json": {
                 "schema": {
@@ -898,7 +904,12 @@
             },
             "x-calimero-codes": [
               "RATE_LIMITED"
-            ]
+            ],
+            "x-calimero-details": {
+              "RATE_LIMITED": {
+                "$ref": "#/components/schemas/RetryAfter"
+              }
+            }
           },
           "503": {
             "description": "`UNAVAILABLE`: the cluster cannot answer now",
@@ -2034,7 +2045,7 @@
             ]
           },
           "429": {
-            "description": "`RATE_LIMITED`: a node's limit on open streams, ceremonies or sign-ups (that one with `Retry-After`)",
+            "description": "`RATE_LIMITED`: a node's limit on open streams, ceremonies, sign-ups or stream starts (a stream share, a sign-up or a stream start with `Retry-After` and its `details`). `details` of `RATE_LIMITED`: a `RetryAfter`.",
             "content": {
               "application/json": {
                 "schema": {
@@ -2044,7 +2055,12 @@
             },
             "x-calimero-codes": [
               "RATE_LIMITED"
-            ]
+            ],
+            "x-calimero-details": {
+              "RATE_LIMITED": {
+                "$ref": "#/components/schemas/RetryAfter"
+              }
+            }
           },
           "503": {
             "description": "`UNAVAILABLE`: the cluster cannot answer now",
@@ -2110,10 +2126,11 @@
           "200": {
             "description": "OK: the stream, `application/vnd.calimero.stream`.",
             "content": {
-              "*/*": {
+              "application/vnd.calimero.stream": {
                 "schema": {
                   "type": "string",
-                  "format": "binary"
+                  "format": "binary",
+                  "contentMediaType": "application/vnd.calimero.stream"
                 }
               }
             }
@@ -2380,10 +2397,11 @@
           "200": {
             "description": "OK: the stream, `application/vnd.calimero.stream`.",
             "content": {
-              "*/*": {
+              "application/vnd.calimero.stream": {
                 "schema": {
                   "type": "string",
-                  "format": "binary"
+                  "format": "binary",
+                  "contentMediaType": "application/vnd.calimero.stream"
                 }
               }
             }
@@ -3721,6 +3739,25 @@
             "schema": {
               "type": "string"
             }
+          },
+          {
+            "name": "x-calimero-args",
+            "in": "header",
+            "required": false,
+            "description": "The call's args: base64url of their JSON, at most 8 KiB (`400 BAD_ARGS_HEADER`). Only with a byte body.",
+            "schema": {
+              "type": "string",
+              "maxLength": 8192
+            }
+          },
+          {
+            "name": "idempotency-key",
+            "in": "header",
+            "required": false,
+            "description": "The call's idempotency key, as `idempotencyKey` is in the JSON body. Only with a byte body.",
+            "schema": {
+              "type": "string"
+            }
           }
         ],
         "requestBody": {
@@ -3754,6 +3791,12 @@
                 },
                 "additionalProperties": false
               }
+            },
+            "application/octet-stream": {
+              "schema": {
+                "type": "string",
+                "format": "binary"
+              }
             }
           }
         },
@@ -3764,6 +3807,13 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/MethodResult"
+                }
+              },
+              "application/vnd.calimero.stream": {
+                "schema": {
+                  "type": "string",
+                  "format": "binary",
+                  "contentMediaType": "application/vnd.calimero.stream"
                 }
               }
             }
@@ -3916,7 +3966,7 @@
             }
           },
           "429": {
-            "description": "`QUOTA_EXCEEDED`; `TOO_MANY_BODIES`; `TOO_MANY_UNUSED_BODIES`",
+            "description": "`QUOTA_EXCEEDED`; `TOO_MANY_BODIES`; `TOO_MANY_UNUSED_BODIES`. `details` of `TOO_MANY_BODIES`: a `RetryAfter`.",
             "content": {
               "application/json": {
                 "schema": {
@@ -3928,7 +3978,12 @@
               "QUOTA_EXCEEDED",
               "TOO_MANY_BODIES",
               "TOO_MANY_UNUSED_BODIES"
-            ]
+            ],
+            "x-calimero-details": {
+              "TOO_MANY_BODIES": {
+                "$ref": "#/components/schemas/RetryAfter"
+              }
+            }
           },
           "503": {
             "description": "`BYTES_UNAVAILABLE`; `NOT_CAUGHT_UP`; `TIMEOUT`; `UNAVAILABLE`: the cluster cannot answer now. `details` of `BYTES_UNAVAILABLE`: a `RetryAfter`, `TIMEOUT`: a `RetryAfter`.",
@@ -9177,7 +9232,7 @@
         ],
         "x-calimero-group": "apps",
         "summary": "Read with a view method",
-        "description": "Read linearizably (`consistency: \"strong\"`, the default; any value but `\"stale\"` reads as it): the replica answering waits until it applied the index the app's leader names once it confirmed it leads, and sends the view to the leader if it cannot catch up; or (`\"stale\"`) on the replica answering, as it stands; `minIndex` waits until the replica applied it (`503 NOT_CAUGHT_UP`). `args`, `result` and each event's `data` are the app's own JSON, free-form here: the app's ABI (`GET /apps/{app}/abi`, or its OpenAPI document) types them. A view that answers a stream of byte parts (`bytes.answer-stream`) is answered not with a `ViewResult` but with `Content-Type: application/vnd.calimero.stream`: a 4-byte big-endian length and that many bytes of JSON record (`{ size, pieces: [{ segment, segmentLen, offset, len }] }`: the total length and each piece's segment hash as stored), then the bytes of the pieces in order, then the 32-byte SHA-256 of those bytes. A client checks each whole segment against its stored hash as it arrives, and the trailer at the end, which alone confirms a ranged piece; a body that ends before the trailer is cut short. A node serves at most 16 streams at once, 4 to one account, 2 to the callers of one app that have no account and 8 to one app (`503 BUSY` past the first, `429 RATE_LIMITED` past a share), sends at most 256 KiB at a time, drops a reader that takes nothing for 30 seconds and cuts a stream that lasts longer than 60 seconds plus its size at 64 KiB a second; an answer whose distinct segments are longer than the bytes it sends plus 64 MiB is `422 STREAM_TOO_SPARSE`; the view's own value is dropped, and the stream goes to whoever the view answered.\n\n**Who:** whoever the app's grants admit (`anyone`: any signed-in account).",
+        "description": "Read linearizably (`consistency: \"strong\"`, the default; any value but `\"stale\"` reads as it): the replica answering waits until it applied the index the app's leader names once it confirmed it leads, and sends the view to the leader if it cannot catch up; or (`\"stale\"`) on the replica answering, as it stands; `minIndex` waits until the replica applied it (`503 NOT_CAUGHT_UP`). `args`, `result` and each event's `data` are the app's own JSON, free-form here: the app's ABI (`GET /apps/{app}/abi`, or its OpenAPI document) types them. A view that answers a stream of byte parts (`bytes.answer-stream`) is answered not with a `ViewResult` but with `Content-Type: application/vnd.calimero.stream`: a 4-byte big-endian length and that many bytes of JSON record (`{ size, pieces: [{ segment, segmentLen, offset, len }] }`: the total length and each piece's segment hash as stored), then the bytes of the pieces in order, then the 32-byte SHA-256 of those bytes. A client checks each whole segment against its stored hash as it arrives, and the trailer at the end, which alone confirms a ranged piece; a body that ends before the trailer is cut short. A node serves at most 16 streams at once, 4 to one account, 2 to the callers of one app that have no account and 8 to one app (`503 BUSY` past the first, `429 RATE_LIMITED` past a share, with `Retry-After`), sends at most 256 KiB at a time, drops a reader that takes nothing for 30 seconds and cuts a stream that lasts longer than 60 seconds plus its size at 64 KiB a second; an answer whose distinct segments are longer than the bytes it sends plus 64 MiB is `422 STREAM_TOO_SPARSE`; the view's own value is dropped, and the stream goes to whoever the view answered.\n\n**Who:** whoever the app's grants admit (`anyone`: any signed-in account).",
         "security": [
           {
             "session": []
@@ -9241,6 +9296,13 @@
                 "schema": {
                   "$ref": "#/components/schemas/ViewResult"
                 }
+              },
+              "application/vnd.calimero.stream": {
+                "schema": {
+                  "type": "string",
+                  "format": "binary",
+                  "contentMediaType": "application/vnd.calimero.stream"
+                }
               }
             }
           },
@@ -9294,7 +9356,7 @@
             }
           },
           "429": {
-            "description": "`RATE_LIMITED`: a node's limit on open streams, ceremonies or sign-ups (that one with `Retry-After`)",
+            "description": "`RATE_LIMITED`: a node's limit on open streams, ceremonies, sign-ups or stream starts (a stream share, a sign-up or a stream start with `Retry-After` and its `details`). `details` of `RATE_LIMITED`: a `RetryAfter`.",
             "content": {
               "application/json": {
                 "schema": {
@@ -9304,7 +9366,12 @@
             },
             "x-calimero-codes": [
               "RATE_LIMITED"
-            ]
+            ],
+            "x-calimero-details": {
+              "RATE_LIMITED": {
+                "$ref": "#/components/schemas/RetryAfter"
+              }
+            }
           },
           "503": {
             "description": "`BUSY`; `NOT_CAUGHT_UP`; `TIMEOUT`. `details` of `TIMEOUT`: a `RetryAfter`.",
@@ -11383,7 +11450,7 @@
             }
           },
           "429": {
-            "description": "`RATE_LIMITED`: a node's limit on open streams, ceremonies or sign-ups (that one with `Retry-After`)",
+            "description": "`RATE_LIMITED`: a node's limit on open streams, ceremonies, sign-ups or stream starts (a stream share, a sign-up or a stream start with `Retry-After` and its `details`). `details` of `RATE_LIMITED`: a `RetryAfter`.",
             "content": {
               "application/json": {
                 "schema": {
@@ -11393,7 +11460,12 @@
             },
             "x-calimero-codes": [
               "RATE_LIMITED"
-            ]
+            ],
+            "x-calimero-details": {
+              "RATE_LIMITED": {
+                "$ref": "#/components/schemas/RetryAfter"
+              }
+            }
           }
         }
       }
@@ -11559,7 +11631,7 @@
             ]
           },
           "429": {
-            "description": "`RATE_LIMITED`: a node's limit on open streams, ceremonies or sign-ups (that one with `Retry-After`)",
+            "description": "`RATE_LIMITED`: a node's limit on open streams, ceremonies, sign-ups or stream starts (a stream share, a sign-up or a stream start with `Retry-After` and its `details`). `details` of `RATE_LIMITED`: a `RetryAfter`.",
             "content": {
               "application/json": {
                 "schema": {
@@ -11569,7 +11641,12 @@
             },
             "x-calimero-codes": [
               "RATE_LIMITED"
-            ]
+            ],
+            "x-calimero-details": {
+              "RATE_LIMITED": {
+                "$ref": "#/components/schemas/RetryAfter"
+              }
+            }
           }
         }
       }
@@ -11725,7 +11802,7 @@
             ]
           },
           "429": {
-            "description": "`RATE_LIMITED`: a node's limit on open streams, ceremonies or sign-ups (that one with `Retry-After`)",
+            "description": "`RATE_LIMITED`: a node's limit on open streams, ceremonies, sign-ups or stream starts (a stream share, a sign-up or a stream start with `Retry-After` and its `details`). `details` of `RATE_LIMITED`: a `RetryAfter`.",
             "content": {
               "application/json": {
                 "schema": {
@@ -11735,7 +11812,12 @@
             },
             "x-calimero-codes": [
               "RATE_LIMITED"
-            ]
+            ],
+            "x-calimero-details": {
+              "RATE_LIMITED": {
+                "$ref": "#/components/schemas/RetryAfter"
+              }
+            }
           }
         }
       }
@@ -12449,7 +12531,7 @@
             ]
           },
           "429": {
-            "description": "`RATE_LIMITED`: a node's limit on open streams, ceremonies or sign-ups (that one with `Retry-After`)",
+            "description": "`RATE_LIMITED`: a node's limit on open streams, ceremonies, sign-ups or stream starts (a stream share, a sign-up or a stream start with `Retry-After` and its `details`). `details` of `RATE_LIMITED`: a `RetryAfter`.",
             "content": {
               "application/json": {
                 "schema": {
@@ -12459,7 +12541,12 @@
             },
             "x-calimero-codes": [
               "RATE_LIMITED"
-            ]
+            ],
+            "x-calimero-details": {
+              "RATE_LIMITED": {
+                "$ref": "#/components/schemas/RetryAfter"
+              }
+            }
           }
         }
       }
@@ -14240,6 +14327,85 @@
                     },
                     "required": [
                       "kind",
+                      "returnTo"
+                    ],
+                    "additionalProperties": false
+                  },
+                  {
+                    "type": "object",
+                    "properties": {
+                      "kind": {
+                        "type": "string",
+                        "enum": [
+                          "createPublicLink"
+                        ]
+                      },
+                      "subject": {
+                        "type": "object",
+                        "properties": {
+                          "app": {
+                            "type": "string"
+                          },
+                          "label": {
+                            "type": "string"
+                          },
+                          "expiresAt": {
+                            "type": "integer",
+                            "format": "int64",
+                            "minimum": 0
+                          },
+                          "ratePerMinute": {
+                            "type": "integer",
+                            "format": "int64",
+                            "minimum": 0
+                          }
+                        },
+                        "required": [
+                          "app"
+                        ]
+                      },
+                      "returnTo": {
+                        "type": "string"
+                      }
+                    },
+                    "required": [
+                      "kind",
+                      "subject",
+                      "returnTo"
+                    ],
+                    "additionalProperties": false
+                  },
+                  {
+                    "type": "object",
+                    "properties": {
+                      "kind": {
+                        "type": "string",
+                        "enum": [
+                          "revokePublicLink"
+                        ]
+                      },
+                      "subject": {
+                        "type": "object",
+                        "properties": {
+                          "app": {
+                            "type": "string"
+                          },
+                          "link": {
+                            "type": "string"
+                          }
+                        },
+                        "required": [
+                          "app",
+                          "link"
+                        ]
+                      },
+                      "returnTo": {
+                        "type": "string"
+                      }
+                    },
+                    "required": [
+                      "kind",
+                      "subject",
                       "returnTo"
                     ],
                     "additionalProperties": false
@@ -33824,7 +33990,9 @@
               "setEgress",
               "install",
               "updatePolicy",
-              "updates"
+              "updates",
+              "createPublicLink",
+              "revokePublicLink"
             ]
           },
           "status": {
@@ -33875,6 +34043,12 @@
                 "additionalProperties": {
                   "type": "string"
                 }
+              },
+              "app": {
+                "type": "string"
+              },
+              "link": {
+                "type": "string"
               }
             }
           }
@@ -36698,7 +36872,7 @@
         "required": [
           "retryAfter"
         ],
-        "description": "`details` of a `503 TIMEOUT`, `503 FILES_UNAVAILABLE` or `503 BYTES_UNAVAILABLE`: the seconds to wait before sending the same request (with the same idempotency key) again."
+        "description": "`details` of a `503 TIMEOUT`, `503 FILES_UNAVAILABLE`, `503 BYTES_UNAVAILABLE`, `429 TOO_MANY_BODIES` or a `429 RATE_LIMITED` that carries `Retry-After`: the seconds to wait before sending the same request (with the same idempotency key) again."
       },
       "ServiceRefused": {
         "type": "object",
@@ -37374,6 +37548,41 @@
             "type": "integer",
             "format": "int64",
             "minimum": 0
+          },
+          "maxBodiesPerAccount": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "maxViewStreamsPerNode": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "maxViewStreamsPerAccount": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "maxViewStreamsPerApp": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "maxAnonymousViewStreamsPerApp": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "maxAnonymousViewStreamsPerNode": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "maxEgressStartsPerMinute": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
           }
         },
         "required": [
@@ -37388,9 +37597,16 @@
           "maxFuelPerDeveloperPerDay",
           "maxTeamsPerOrg",
           "maxMetadataBytesPerOrg",
-          "maxMetadataBytesPerAccount"
+          "maxMetadataBytesPerAccount",
+          "maxBodiesPerAccount",
+          "maxViewStreamsPerNode",
+          "maxViewStreamsPerAccount",
+          "maxViewStreamsPerApp",
+          "maxAnonymousViewStreamsPerApp",
+          "maxAnonymousViewStreamsPerNode",
+          "maxEgressStartsPerMinute"
         ],
-        "description": "The per-account limits, and the compute and file limits of each organization (or personal account) that has no override. `maxFuelPerDeveloperPerDay` (0: no limit) is a decimal string; the others are JSON numbers. `maxTeamsPerOrg`, `maxMetadataBytesPerOrg` and `maxMetadataBytesPerAccount` bound what an organization, and the organizations an account owns, keep in the system state (absent from a node before 1.0.0-rc.39; a change from their defaults needs that cluster version, `409 FEATURE_NOT_ACTIVE`)."
+        "description": "The per-account limits, and the compute and file limits of each organization (or personal account) that has no override. `maxFuelPerDeveloperPerDay` (0: no limit) is a decimal string; the others are JSON numbers. `maxTeamsPerOrg`, `maxMetadataBytesPerOrg` and `maxMetadataBytesPerAccount` bound what an organization, and the organizations an account owns, keep in the system state (absent from a node before 1.0.0-rc.39; a change from their defaults needs that cluster version, `409 FEATURE_NOT_ACTIVE`). `maxBodiesPerAccount`, the `maxViewStreams*` and `maxAnonymousViewStreams*` shares and `maxEgressStartsPerMinute` cap the byte bodies, view streams and starts of bytes egress a node admits; each is at least 1, a share is at most the node's, and a change applies to the next body or stream (`409 UPGRADE_PENDING` while a node runs an earlier release and a cap is not its default)."
       },
       "OrgQuotas": {
         "type": "object",
@@ -37476,6 +37692,41 @@
             "format": "int64",
             "minimum": 0
           },
+          "maxBodiesPerAccount": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "maxViewStreamsPerNode": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "maxViewStreamsPerAccount": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "maxViewStreamsPerApp": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "maxAnonymousViewStreamsPerApp": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "maxAnonymousViewStreamsPerNode": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "maxEgressStartsPerMinute": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
           "orgs": {
             "type": "object",
             "additionalProperties": {
@@ -37496,6 +37747,13 @@
           "maxTeamsPerOrg",
           "maxMetadataBytesPerOrg",
           "maxMetadataBytesPerAccount",
+          "maxBodiesPerAccount",
+          "maxViewStreamsPerNode",
+          "maxViewStreamsPerAccount",
+          "maxViewStreamsPerApp",
+          "maxAnonymousViewStreamsPerApp",
+          "maxAnonymousViewStreamsPerNode",
+          "maxEgressStartsPerMinute",
           "orgs"
         ],
         "description": "`GET /ops/quotas`: the cluster's limits and, under `orgs`, each payer's overrides by payer id."
@@ -40797,6 +41055,41 @@
             "format": "int64",
             "minimum": 0
           },
+          "maxBodiesPerAccount": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "maxViewStreamsPerNode": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "maxViewStreamsPerAccount": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "maxViewStreamsPerApp": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "maxAnonymousViewStreamsPerApp": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "maxAnonymousViewStreamsPerNode": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "maxEgressStartsPerMinute": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
           "maxConcurrentRuns": {
             "type": [
               "integer",
@@ -40822,7 +41115,7 @@
             "minimum": 0
           }
         },
-        "description": "The limits `POST /ops/quotas` changes, each optional: without `org`, the cluster's (those `GET /ops/quotas` answers, `maxFuelPerDeveloperPerDay` a decimal string); with `org`, one payer's (`maxConcurrentRuns`, `computeFuel` a decimal string, `maxFileBytes`; `null` clears one). `orgs` is ignored. Any other property is refused `400 UNKNOWN_QUOTA`.",
+        "description": "The limits `POST /ops/quotas` changes, each optional: without `org`, the cluster's (those `GET /ops/quotas` answers, `maxFuelPerDeveloperPerDay` a decimal string; a byte cap out of range is refused `400 BAD_REQUEST` naming it); with `org`, one payer's (`maxConcurrentRuns`, `computeFuel` a decimal string, `maxFileBytes`; `null` clears one). `orgs` is ignored. Any other property is refused `400 UNKNOWN_QUOTA`.",
         "additionalProperties": false
       }
     },

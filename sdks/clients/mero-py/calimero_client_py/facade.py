@@ -298,7 +298,7 @@ from .openapi.models import AppCreateBody
 from .openapi.models import AppDelegateBody
 from .openapi.models import AppInviteCreateBody
 from .openapi.models import AppLinkBody
-from .openapi.models import AppMethodBody
+from .openapi.models import AppMethodJsonBody
 from .openapi.models import AppMoveBody
 from .openapi.models import AppOriginAddBody
 from .openapi.models import AppOriginRemoveBody
@@ -331,6 +331,8 @@ from .openapi.models import ConsentPageCreateBodyType19
 from .openapi.models import ConsentPageCreateBodyType2
 from .openapi.models import ConsentPageCreateBodyType20
 from .openapi.models import ConsentPageCreateBodyType21
+from .openapi.models import ConsentPageCreateBodyType22
+from .openapi.models import ConsentPageCreateBodyType23
 from .openapi.models import ConsentPageCreateBodyType3
 from .openapi.models import ConsentPageCreateBodyType4
 from .openapi.models import ConsentPageCreateBodyType5
@@ -556,7 +558,7 @@ _APP_METADATA = Operation(
 _APP_METHOD = Operation(
     _app_method,
     "app_method",
-    body=AppMethodBody,
+    body=AppMethodJsonBody,
     answer="json",
     confirm=True,
     retry_requires="idempotencyKey",
@@ -2170,7 +2172,7 @@ class Apps(Group):
     def view(self, *, app, method, args=UNSET, consistency=UNSET, min_index=UNSET):
         """Read with a view method (`POST /apps/{app}/views`, `views`).
 
-        Read linearizably (`consistency: "strong"`, the default; any value but `"stale"` reads as it): the replica answering waits until it applied the index the app's leader names once it confirmed it leads, and sends the view to the leader if it cannot catch up; or (`"stale"`) on the replica answering, as it stands; `minIndex` waits until the replica applied it (`503 NOT_CAUGHT_UP`). `args`, `result` and each event's `data` are the app's own JSON, free-form here: the app's ABI (`GET /apps/{app}/abi`, or its OpenAPI document) types them. A view that answers a stream of byte parts (`bytes.answer-stream`) is answered not with a `ViewResult` but with `Content-Type: application/vnd.calimero.stream`: a 4-byte big-endian length and that many bytes of JSON record (`{ size, pieces: [{ segment, segmentLen, offset, len }] }`: the total length and each piece's segment hash as stored), then the bytes of the pieces in order, then the 32-byte SHA-256 of those bytes. A client checks each whole segment against its stored hash as it arrives, and the trailer at the end, which alone confirms a ranged piece; a body that ends before the trailer is cut short. A node serves at most 16 streams at once, 4 to one account, 2 to the callers of one app that have no account and 8 to one app (`503 BUSY` past the first, `429 RATE_LIMITED` past a share), sends at most 256 KiB at a time, drops a reader that takes nothing for 30 seconds and cuts a stream that lasts longer than 60 seconds plus its size at 64 KiB a second; an answer whose distinct segments are longer than the bytes it sends plus 64 MiB is `422 STREAM_TOO_SPARSE`; the view's own value is dropped, and the stream goes to whoever the view answered.
+        Read linearizably (`consistency: "strong"`, the default; any value but `"stale"` reads as it): the replica answering waits until it applied the index the app's leader names once it confirmed it leads, and sends the view to the leader if it cannot catch up; or (`"stale"`) on the replica answering, as it stands; `minIndex` waits until the replica applied it (`503 NOT_CAUGHT_UP`). `args`, `result` and each event's `data` are the app's own JSON, free-form here: the app's ABI (`GET /apps/{app}/abi`, or its OpenAPI document) types them. A view that answers a stream of byte parts (`bytes.answer-stream`) is answered not with a `ViewResult` but with `Content-Type: application/vnd.calimero.stream`: a 4-byte big-endian length and that many bytes of JSON record (`{ size, pieces: [{ segment, segmentLen, offset, len }] }`: the total length and each piece's segment hash as stored), then the bytes of the pieces in order, then the 32-byte SHA-256 of those bytes. A client checks each whole segment against its stored hash as it arrives, and the trailer at the end, which alone confirms a ranged piece; a body that ends before the trailer is cut short. A node serves at most 16 streams at once, 4 to one account, 2 to the callers of one app that have no account and 8 to one app (`503 BUSY` past the first, `429 RATE_LIMITED` past a share, with `Retry-After`), sends at most 256 KiB at a time, drops a reader that takes nothing for 30 seconds and cuts a stream that lasts longer than 60 seconds plus its size at 64 KiB a second; an answer whose distinct segments are longer than the bytes it sends plus 64 MiB is `422 STREAM_TOO_SPARSE`; the view's own value is dropped, and the stream goes to whoever the view answered.
 
         **Who:** whoever the app's grants admit (`anyone`: any signed-in account).
 
@@ -2989,6 +2991,8 @@ _CONSENT_PAGE_CREATE = Operation(
         ConsentPageCreateBodyType2,
         ConsentPageCreateBodyType20,
         ConsentPageCreateBodyType21,
+        ConsentPageCreateBodyType22,
+        ConsentPageCreateBodyType23,
         ConsentPageCreateBodyType3,
         ConsentPageCreateBodyType4,
         ConsentPageCreateBodyType5,
@@ -3018,7 +3022,7 @@ class Consent(Group):
         **Who:** a passkey session (an API key is refused).
 
         Args:
-            body: the body, one of ConsentPageCreateBodyType0, ConsentPageCreateBodyType1, ConsentPageCreateBodyType10, ConsentPageCreateBodyType11, ConsentPageCreateBodyType12, ConsentPageCreateBodyType13, ConsentPageCreateBodyType14, ConsentPageCreateBodyType15, ConsentPageCreateBodyType16, ConsentPageCreateBodyType17, ConsentPageCreateBodyType18, ConsentPageCreateBodyType19, ConsentPageCreateBodyType2, ConsentPageCreateBodyType20, ConsentPageCreateBodyType21, ConsentPageCreateBodyType3, ConsentPageCreateBodyType4, ConsentPageCreateBodyType5, ConsentPageCreateBodyType6, ConsentPageCreateBodyType7, ConsentPageCreateBodyType8, ConsentPageCreateBodyType9
+            body: the body, one of ConsentPageCreateBodyType0, ConsentPageCreateBodyType1, ConsentPageCreateBodyType10, ConsentPageCreateBodyType11, ConsentPageCreateBodyType12, ConsentPageCreateBodyType13, ConsentPageCreateBodyType14, ConsentPageCreateBodyType15, ConsentPageCreateBodyType16, ConsentPageCreateBodyType17, ConsentPageCreateBodyType18, ConsentPageCreateBodyType19, ConsentPageCreateBodyType2, ConsentPageCreateBodyType20, ConsentPageCreateBodyType21, ConsentPageCreateBodyType22, ConsentPageCreateBodyType23, ConsentPageCreateBodyType3, ConsentPageCreateBodyType4, ConsentPageCreateBodyType5, ConsentPageCreateBodyType6, ConsentPageCreateBodyType7, ConsentPageCreateBodyType8, ConsentPageCreateBodyType9
 
         Returns: ConsentRequestMade
         """
@@ -4260,6 +4264,13 @@ class Ops(Group):
         max_teams_per_org=UNSET,
         max_metadata_bytes_per_org=UNSET,
         max_metadata_bytes_per_account=UNSET,
+        max_bodies_per_account=UNSET,
+        max_view_streams_per_node=UNSET,
+        max_view_streams_per_account=UNSET,
+        max_view_streams_per_app=UNSET,
+        max_anonymous_view_streams_per_app=UNSET,
+        max_anonymous_view_streams_per_node=UNSET,
+        max_egress_starts_per_minute=UNSET,
         max_concurrent_runs=UNSET,
         compute_fuel=UNSET,
         max_file_bytes=UNSET,
@@ -4286,6 +4297,13 @@ class Ops(Group):
             max_teams_per_org: body `maxTeamsPerOrg`
             max_metadata_bytes_per_org: body `maxMetadataBytesPerOrg`
             max_metadata_bytes_per_account: body `maxMetadataBytesPerAccount`
+            max_bodies_per_account: body `maxBodiesPerAccount`
+            max_view_streams_per_node: body `maxViewStreamsPerNode`
+            max_view_streams_per_account: body `maxViewStreamsPerAccount`
+            max_view_streams_per_app: body `maxViewStreamsPerApp`
+            max_anonymous_view_streams_per_app: body `maxAnonymousViewStreamsPerApp`
+            max_anonymous_view_streams_per_node: body `maxAnonymousViewStreamsPerNode`
+            max_egress_starts_per_minute: body `maxEgressStartsPerMinute`
             max_concurrent_runs: body `maxConcurrentRuns`
             compute_fuel: body `computeFuel`
             max_file_bytes: body `maxFileBytes`
@@ -4312,6 +4330,13 @@ class Ops(Group):
                 "maxTeamsPerOrg": max_teams_per_org,
                 "maxMetadataBytesPerOrg": max_metadata_bytes_per_org,
                 "maxMetadataBytesPerAccount": max_metadata_bytes_per_account,
+                "maxBodiesPerAccount": max_bodies_per_account,
+                "maxViewStreamsPerNode": max_view_streams_per_node,
+                "maxViewStreamsPerAccount": max_view_streams_per_account,
+                "maxViewStreamsPerApp": max_view_streams_per_app,
+                "maxAnonymousViewStreamsPerApp": max_anonymous_view_streams_per_app,
+                "maxAnonymousViewStreamsPerNode": max_anonymous_view_streams_per_node,
+                "maxEgressStartsPerMinute": max_egress_starts_per_minute,
                 "maxConcurrentRuns": max_concurrent_runs,
                 "computeFuel": compute_fuel,
                 "maxFileBytes": max_file_bytes,

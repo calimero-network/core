@@ -527,7 +527,13 @@ async fn a_node_paces_the_accounts_it_creates() {
     let ops = ops(&c).await;
     // Every sign-up on node 0 redeems this invite, so the ones counted are invited.
     let _invite = operator_invite(&ops, "inv_many_sign_ups", 2 * BURST as u32).await;
-    let accounts = || c.nodes[0].as_ref().unwrap().node.sys(|s| s.accounts.len());
+    let accounts = || {
+        c.nodes[0]
+            .as_ref()
+            .unwrap()
+            .node
+            .sys(|s| s.accounts.records.len())
+    };
     let first = accounts();
     let started = std::time::Instant::now();
     let mut taken = 0;
@@ -613,7 +619,7 @@ async fn a_single_use_org_invite_admits_one_of_many_sign_ups_at_once() {
     let node = &c.nodes[0].as_ref().unwrap().node;
     let _fresh = node.sys_fresh().await;
     assert_eq!(
-        node.sys(|s| s.accounts.len()),
+        node.sys(|s| s.accounts.records.len()),
         2,
         "alice and the one invited"
     );
@@ -681,7 +687,11 @@ async fn an_org_invite_redeemer_still_waiting_gets_its_account_after_the_last_us
 
     let node = &c.nodes[0].as_ref().unwrap().node;
     let _fresh = node.sys_fresh().await;
-    assert_eq!(node.sys(|s| s.accounts.len()), 3, "alice and both invited");
+    assert_eq!(
+        node.sys(|s| s.accounts.records.len()),
+        3,
+        "alice and both invited"
+    );
     let key = calimero_node::proof::invite_key(&token);
     assert!(
         node.sys(|s| !s.invite_org.contains_key(&key)),

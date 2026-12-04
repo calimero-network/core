@@ -19,6 +19,7 @@ from ._native import (
 )
 from .client import Client, CloudClient, Visitor, new_visitor_seed
 from .products.calimero import Calimero
+from .stream import StreamError
 
 __all__ = [
     "Calimero",
@@ -28,6 +29,7 @@ __all__ = [
     "FeatureNotActive",
     "LoginRequired",
     "SoftPasskey",
+    "StreamError",
     "Visitor",
     "WrongNode",
     "VERSION",

@@ -305,7 +305,8 @@ rest, deleting their data from that node.
   each later app moves one node along. It is ordered on the leader, before the
   entry, so every node applies the same order and apply never recomputes it; the
   order spreads the initial leadership only, since core moves leadership no
-  further (`Group::transfer_leader` is not implemented), and ongoing balance is the
+  further (`Group::transfer_leader` is not implemented; a leader voted out of its
+  group hands leadership on, as [Removing nodes](#removing-nodes) says), and ongoing balance is the
   cluster manager's. The first replica stays one that holds the group: a
   move keeps the current replicas first in every list it records, and the
   nodes it adds after them, so a node that has not joined yet never forms a
@@ -436,7 +437,7 @@ nodes; the first app a cluster creates is unchanged (its lowest-id replica still
 later app moves one along. The leader orders the set before it records it in the entry, so apply
 never recomputes it and no node disagrees across a mixed-version rollout. It changes the order only,
 never the set, and never a group that already exists: core does not move a live group's leadership
-(`Group::transfer_leader` is not implemented), so evening out leadership after failovers, or as the fleet
+(`Group::transfer_leader` is not implemented; only a leader voted out of its group hands it on), so evening out leadership after failovers, or as the fleet
 grows, is the cluster manager's through replica moves.
 
 ### Joining nodes
@@ -493,6 +494,14 @@ Tenant and session groups are placed across the fleet once the cluster version b
   groups. Each group's leader moves its vote; the same request then removes the node. Placement
   never picks a draining node, for these groups or for an app. Registering it again ends the
   drain.
+- **A leader voted out hands leadership on.** When a group's leader removes its own vote, it
+  waits 150 ms (openraft's `removed_leader_step_down`) and then sends `RpcRequest::TransferLeader` to
+  the group's voters: the most caught-up one starts an election at once, and the others let go of
+  the old leader's lease so they can vote for it. Without it the group has no leader until an
+  election timeout. The transfer is a Raft message an earlier release cannot decode, so a node
+  sends it only once the cluster version brings `leaderTransfer` (`Engine::set_transfer_leader`,
+  from `Node::reconcile`); below that, the step-down reports no peer to hand to and the group
+  waits for an election as before.
 
 Tests: `system_placement::new_groups_vote_on_nodes_across_the_fleet`,
 `system_placement::a_node_is_drained_of_its_votes_before_it_is_removed`,

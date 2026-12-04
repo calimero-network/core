@@ -233,7 +233,7 @@ async fn a_member_of_the_old_organization_is_outside_a_moved_app_before_the_mirr
     hold_mirrors(&w.c, false);
 }
 
-const START_LIMIT: u32 = 4; // egress starts a minute the limit tests allow
+const START_LIMIT: u32 = 1; // egress starts a minute the limit tests allow: its wait is too long for the client to retry
 
 /// A caller that starts streams faster than the limit is refused `429` on that app, and no
 /// other caller or member is.
@@ -249,6 +249,11 @@ async fn a_caller_that_starts_egress_too_often_is_refused_and_others_are_not() {
     }
     let e = stream(&w, &w.carol[0]).await.unwrap_err();
     assert_eq!(code(&e), (429, "RATE_LIMITED".to_owned()), "{e}");
+    let wait = e.details().and_then(|d| d["retryAfter"].as_u64());
+    assert!(
+        matches!(wait, Some(59..=60)),
+        "the time until a start frees, of {START_LIMIT} a minute: {wait:?}"
+    );
     let rows = log(&w).await;
     let streams: u64 = rows.iter().map(|r| r.count).sum();
     assert_eq!(
@@ -266,6 +271,31 @@ async fn a_caller_that_starts_egress_too_often_is_refused_and_others_are_not() {
     for _ in 0..=START_LIMIT {
         assert_eq!(stream(&w, &w.bob).await.unwrap(), file_bytes(), "a member");
     }
+}
+
+/// The starts a minute are the cluster's `maxEgressStartsPerMinute`, read at each start.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn the_egress_starts_a_minute_follow_the_cluster_s_quota() {
+    let mut w = open(true).await;
+    set(&mut w, true).await;
+    let ops = w.c.client(1);
+    ops.use_api_key("ops-secret").await;
+    let _ok = ops
+        .ops()
+        .quotas_set(
+            typed(json!({ "maxEgressStartsPerMinute": 1 })),
+            Some(&crate::harness::operator_sign),
+        )
+        .await
+        .unwrap();
+    for _ in 0..50 {
+        if stream(&w, &w.carol[0]).await.is_err() {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    }
+    let e = stream(&w, &w.carol[0]).await.unwrap_err();
+    assert_eq!(code(&e), (429, "RATE_LIMITED".to_owned()), "{e}");
 }
 
 /// Identical streams of one caller fold into the newest row, so a loop of them does not push an

@@ -377,7 +377,7 @@ fn deployment_refusals_keep_their_wording_and_code() {
 #[test]
 fn account_refusals_keep_their_wording_and_code() {
     let (mut m, _alice, _bob, _carol) = proven_cluster();
-    let passkey = m.state.accounts.get("alice").unwrap().passkeys[0]
+    let passkey = m.state.accounts.records.get("alice").unwrap().passkeys[0]
         .id
         .clone();
     assert_rejected(

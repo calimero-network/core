@@ -332,7 +332,7 @@ fn a_cluster_founded_again_keeps_its_people_and_waits_for_its_apps() {
         Some(crate::types::PendingRestore::AWAITING_BACKUP)
     );
     assert!(app.restore.as_ref().unwrap().awaits_backup());
-    assert_eq!(s.accounts.len(), before.accounts.len());
+    assert_eq!(s.accounts.records.len(), before.accounts.records.len());
     assert_eq!(s.operator_key, before.operator_key);
     assert_eq!(s.orgs.len(), before.orgs.len());
     assert_eq!(s.next_group, before.next_group);

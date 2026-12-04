@@ -112,6 +112,7 @@ use crate::types::{now_secs, Caller, OrgRole};
 
 mod diff;
 mod orgs;
+mod public_links;
 mod updates;
 
 pub use orgs::{
@@ -306,6 +307,16 @@ pub enum CreateBody {
         subject: UpdatesSubject,
         return_to: String,
     },
+    /// Make a public link of an instance; the app gets its token.
+    CreatePublicLink {
+        subject: public_links::CreatePublicLinkSubject,
+        return_to: String,
+    },
+    /// Revoke one of an instance's public links.
+    RevokePublicLink {
+        subject: public_links::RevokePublicLinkSubject,
+        return_to: String,
+    },
 }
 
 impl CreateBody {
@@ -316,7 +327,9 @@ impl CreateBody {
             Self::Upgrade { .. }
             | Self::UpgradeUnit { .. }
             | Self::Delegate { .. }
-            | Self::AcceptInvite { .. } => true,
+            | Self::AcceptInvite { .. }
+            | Self::CreatePublicLink { .. }
+            | Self::RevokePublicLink { .. } => true,
             Self::UpdatePolicy { subject, .. } => subject.names_app(),
             _ => false,
         }
@@ -577,6 +590,8 @@ enum Action {
     },
     /// A membership change or a setting of an organization (`orgs`).
     Org(orgs::OrgAction),
+    /// A public link of an instance made or revoked (`public_links`).
+    PublicLink(public_links::LinkAction),
     /// The first of two approvals of a red update (`secondApprover`): `app` to `version`,
     /// with `unit` its members too.
     ApproveFirst {
@@ -1334,6 +1349,18 @@ async fn create_here(
             let to = allowed_return_to(&node, &account, package.as_deref(), &return_to).await?;
             let (action, model) = accept_invite_request(&node, &p, &account, subject)?;
             (action, model, to)
+        }
+        CreateBody::CreatePublicLink { subject, return_to } => {
+            let to = allowed_return_to(&node, &account, package.as_deref(), &return_to).await?;
+            let (action, model) =
+                public_links::create_request(&node, &p, &account, subject).await?;
+            (Action::PublicLink(action), model, to)
+        }
+        CreateBody::RevokePublicLink { subject, return_to } => {
+            let to = allowed_return_to(&node, &account, package.as_deref(), &return_to).await?;
+            let (action, model) =
+                public_links::revoke_request(&node, &p, &account, subject).await?;
+            (Action::PublicLink(action), model, to)
         }
         CreateBody::Install { subject, return_to } => {
             let to = allowed_return_to(&node, &account, package.as_deref(), &return_to).await?;
@@ -3619,7 +3646,8 @@ fn still_current(node: &Node, req: &ConsentRequest) -> Result<(), ApiError> {
         Action::Release { .. }
         | Action::CreateOrg { .. }
         | Action::CreateInvite { .. }
-        | Action::AcceptInvite { .. } => Ok(()),
+        | Action::AcceptInvite { .. }
+        | Action::PublicLink(_) => Ok(()),
         Action::Org(a) => orgs::still_current(node, a),
         Action::Updates { .. } => Ok(()),
         Action::Install { install, mpk } => {
@@ -3823,6 +3851,7 @@ async fn act(
     let account_subject = format!("account:{}", req.account);
     let Json(v) = match &req.action {
         Action::Org(a) => return orgs::act(node, &p, a, confirm).await,
+        Action::PublicLink(a) => return public_links::act(node, &p, a, confirm).await,
         Action::Updates { org } => {
             // Nothing is logged: the passkey shows the list to the person on this page,
             // never to the app that holds its address.

@@ -200,8 +200,18 @@ def generate(document: dict) -> str:
             sig = inspect.signature(module.sync_detailed)
             params = [p for n, p in sig.parameters.items() if n != "client"]
             path_params = [p for p in params if p.kind is p.POSITIONAL_OR_KEYWORD]
+            # Header parameters are for hand-written code, not the facade.
+            headers = {
+                python_name(h["name"])
+                for h in op.get("parameters", [])
+                if h.get("in") == "header"
+            }
             query_params = [
-                p for p in params if p.kind is p.KEYWORD_ONLY and p.name != "body"
+                p
+                for p in params
+                if p.kind is p.KEYWORD_ONLY
+                and p.name != "body"
+                and p.name not in headers
             ]
             body_param = sig.parameters.get("body")
             args, path_exprs, query_exprs, body_exprs = [], [], [], []
@@ -235,6 +245,17 @@ def generate(document: dict) -> str:
             any_type = False
             if body_param is not None:
                 ann = body_param.annotation
+                # JSON or raw bytes: the facade sends the JSON.
+                shapes = [
+                    a
+                    for a in typing.get_args(ann)
+                    if getattr(a, "__forward_arg__", getattr(a, "__name__", ""))
+                    != "File"
+                ]
+                if typing.get_origin(ann) is typing.Union and len(shapes) == 1:
+                    ann = shapes[0]
+                    if hasattr(ann, "__forward_arg__"):
+                        ann = getattr(module, ann.__forward_arg__)
                 ann_name = getattr(ann, "__name__", str(ann))
                 if ann_name == "File":
                     body_kind = "bytes"
@@ -321,7 +342,7 @@ def generate(document: dict) -> str:
             ok = responses.get("200", {}).get("content", {})
             if "text/plain" in ok:
                 answer = "text"
-            elif any("json" not in t for t in ok):
+            elif ok and not any("json" in t for t in ok):
                 answer = "bytes"
             flags = {
                 "confirm": confirm,

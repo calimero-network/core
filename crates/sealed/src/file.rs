@@ -58,7 +58,9 @@ mod stream;
 
 #[cfg(any(test, feature = "testing"))]
 pub use stream::stream_wire;
-pub use stream::{pieces_of, ExportManifest, ExportRef, StreamPiece, StreamReader, StreamRecord};
+pub use stream::{
+    pieces_of, ExportManifest, ExportRef, StreamFault, StreamPiece, StreamReader, StreamRecord,
+};
 
 /// What a finished file adds up to.
 pub struct Sealed {

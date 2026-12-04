@@ -79,7 +79,7 @@ fn sign_up_invite(token: &str, uses: u32, expires_at: u64) -> SystemCmd {
 /// Alice (an account from before, whatever the policy) owns `org`,
 /// which has a one-use member invite under `token`.
 fn org_invite(m: &mut SystemMachine, token: &str) {
-    let _prev = m.state.accounts.insert(
+    let _prev = m.state.accounts.records.insert(
         "alice".into(),
         serde_json::from_value(
             json!({ "accountId": "alice", "name": "a", "createdAt": 0, "passkeys": [] }),
@@ -168,7 +168,7 @@ fn an_open_cluster_takes_anyone() {
     let mut m = machine(SignUp::Open);
     let _ok = m.run(signing_up("a", None, 10)).unwrap();
     let _e = refused(m.run(signing_up("b", Some("inv_unknown"), 10)));
-    assert!(!m.state.accounts.contains_key("b"));
+    assert!(!m.state.accounts.records.contains_key("b"));
     org_invite(&mut m, "inv_org");
     let v = m.run(signing_up("c", Some("inv_org"), 10)).unwrap();
     assert_eq!(v["org"], "org");
@@ -220,17 +220,17 @@ fn an_invite_cluster_takes_only_invited_people() {
     let _ok = m.run(sign_up_invite("sup_two", 2, 50)).unwrap();
     let _ok = m.run(signing_up("b", Some("sup_two"), 10)).unwrap();
     assert_eq!(
-        m.state.sign_up_invites[&crate::proof::invite_key("sup_two")].uses_left,
+        m.state.sign_up.invites[&crate::proof::invite_key("sup_two")].uses_left,
         1
     );
     let _e = refused(m.run(signing_up("c", Some("sup_two"), 50)));
     let _ok = m.run(signing_up("c", Some("sup_two"), 11)).unwrap();
     assert!(
-        m.state.sign_up_invites.is_empty(),
+        m.state.sign_up.invites.is_empty(),
         "the last use removes it"
     );
     let _e = refused(m.run(signing_up("d", Some("sup_two"), 12)));
-    assert_eq!(m.state.accounts.len(), 4);
+    assert_eq!(m.state.accounts.records.len(), 4);
 }
 
 /// Closed: only a sign-up invite (a pre-authorization) lets anyone
@@ -321,7 +321,7 @@ fn the_policy_changes_only_with_the_operators_signature() {
     // longer changes the policy.
     m.state.governance.as_mut().unwrap().deployers = super::super::Deployers::Owner;
     let _e = refused(m.run(signing_up("owner", None, 10)));
-    let _prev = m.state.accounts.insert(
+    let _prev = m.state.accounts.records.insert(
         "owner".into(),
         serde_json::from_value(
             json!({ "accountId": "owner", "name": "o", "createdAt": 0, "passkeys": [] }),
@@ -355,7 +355,7 @@ fn state_from_before_sign_up_reads_as_open() {
     assert!(old["governance"].get("signUp").is_none(), "{old}");
     let mut restored: SystemState = serde_json::from_value(old.clone()).unwrap();
     assert_eq!(restored.governance().sign_up, SignUp::Open);
-    assert!(restored.sign_up_invites.is_empty());
+    assert!(restored.sign_up.invites.is_empty());
     assert_eq!(serde_json::to_value(&restored).unwrap(), old);
     // A command the previous release logged.
     let cmd: SystemCmd = serde_json::from_value(json!({
@@ -369,5 +369,5 @@ fn state_from_before_sign_up_reads_as_open() {
     };
     let _ok = m.run_authorized(cmd).unwrap();
     restored = m.state;
-    assert!(restored.accounts.contains_key("a"));
+    assert!(restored.accounts.records.contains_key("a"));
 }

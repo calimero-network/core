@@ -93,6 +93,26 @@ connection with the **same key** (6 times, 200 ms doubling to 2 s). When it give
 `UnavailableError`, whose `committed` is `Committed.No` (the node said it did not run) or
 `Committed.Unknown`. An app's own refusal is `AppError(appCode, fields)`.
 
+## Files: a byte body and a streamed view
+
+A file reaches an app as the byte body of a call, up to 16 MiB; a view that answers byte parts is read as they check out.
+
+```kotlin
+client.callWithBody(appId, "put", buildJsonObject { put("name", "notes.txt") }, bytes)   // MethodResult
+
+val stream = client.viewStream(appId, "read", buildJsonObject { put("name", "notes.txt") })
+stream.chunks.collect { out.write(it) }
+val proof = stream.result   // StreamedView(size, sha256), set once the whole stream checked out
+```
+
+The args travel in the `X-Calimero-Args` header, and the idempotency key (yours, or one made once) in `Idempotency-Key`.
+A `503` is sent again with the same key, and so is a `429` that carries a whole-second `Retry-After` of at most 30, up to 4 sends in all; any other `429` is thrown at once.
+`viewStream` waits out a `429` only before its first byte.
+
+Each chunk is emitted once its segment hash checks out; the closing SHA-256 is checked last.
+A bad hash, a bad or missing trailer, a cut-off stream, bytes after the trailer, a bad record or a view that answered a value throws `StreamError`, and what was emitted before may be a prefix to discard.
+`minIndex` reads on a node that applied that log index, else `503 NOT_CAUGHT_UP`.
+
 ## Events
 
 ```kotlin

@@ -62,8 +62,8 @@ from .app_link_list import AppLinkList
 from .app_links import AppLinks
 from .app_list import AppList
 from .app_metadata_response_200 import AppMetadataResponse200
-from .app_method_body import AppMethodBody
-from .app_method_body_consistency import AppMethodBodyConsistency
+from .app_method_json_body import AppMethodJsonBody
+from .app_method_json_body_consistency import AppMethodJsonBodyConsistency
 from .app_move_body import AppMoveBody
 from .app_moved import AppMoved
 from .app_offered import AppOffered
@@ -208,6 +208,12 @@ from .consent_page_create_body_type_20_subject_policy_type_0_auto_apply import (
 from .consent_page_create_body_type_21 import ConsentPageCreateBodyType21
 from .consent_page_create_body_type_21_kind import ConsentPageCreateBodyType21Kind
 from .consent_page_create_body_type_21_subject import ConsentPageCreateBodyType21Subject
+from .consent_page_create_body_type_22 import ConsentPageCreateBodyType22
+from .consent_page_create_body_type_22_kind import ConsentPageCreateBodyType22Kind
+from .consent_page_create_body_type_22_subject import ConsentPageCreateBodyType22Subject
+from .consent_page_create_body_type_23 import ConsentPageCreateBodyType23
+from .consent_page_create_body_type_23_kind import ConsentPageCreateBodyType23Kind
+from .consent_page_create_body_type_23_subject import ConsentPageCreateBodyType23Subject
 from .consent_page_create_body_type_2_kind import ConsentPageCreateBodyType2Kind
 from .consent_page_create_body_type_2_subject import ConsentPageCreateBodyType2Subject
 from .consent_page_create_body_type_3 import ConsentPageCreateBodyType3
@@ -870,8 +876,8 @@ __all__ = (
     "AppLinks",
     "AppList",
     "AppMetadataResponse200",
-    "AppMethodBody",
-    "AppMethodBodyConsistency",
+    "AppMethodJsonBody",
+    "AppMethodJsonBodyConsistency",
     "AppMoveBody",
     "AppMoved",
     "AppOffered",
@@ -996,6 +1002,12 @@ __all__ = (
     "ConsentPageCreateBodyType21",
     "ConsentPageCreateBodyType21Kind",
     "ConsentPageCreateBodyType21Subject",
+    "ConsentPageCreateBodyType22",
+    "ConsentPageCreateBodyType22Kind",
+    "ConsentPageCreateBodyType22Subject",
+    "ConsentPageCreateBodyType23",
+    "ConsentPageCreateBodyType23Kind",
+    "ConsentPageCreateBodyType23Subject",
     "ConsentPageCreateBodyType2Kind",
     "ConsentPageCreateBodyType2Subject",
     "ConsentPageCreateBodyType3",

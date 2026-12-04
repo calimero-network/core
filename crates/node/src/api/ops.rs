@@ -100,7 +100,7 @@ async fn ops_status(
         (
             s.nodes.values().cloned().collect::<Vec<_>>(),
             s.apps.len(),
-            s.accounts.len(),
+            s.accounts.records.len(),
         )
     });
     // Counts and ids only: the Ops API never returns app state, names or
@@ -936,11 +936,18 @@ async fn ops_quotas_set(
     }
     let quotas: crate::system::Quotas = serde_json::from_value(merged)
         .map_err(|e| ApiError::bad_request("BAD_REQUEST", &e.to_string()))?;
+    quotas
+        .check_byte_caps()
+        .map_err(|why| ApiError::bad_request("BAD_REQUEST", &why))?;
     // A fuel cap is written only once every node runs a release that knows it: an
     // older node drops the field, and its snapshots would bring the cap back to 0.
     // Judged before the operator is asked to sign, so a refused write is never signed.
     if quotas.max_fuel_per_developer_per_day != 0 {
         node.require_current_release("a fuel cap").await?;
+    }
+    // An earlier release drops the byte caps as it drops the fuel cap, and would enforce today's.
+    if !quotas.byte_caps_are_default() {
+        node.require_current_release("byte caps").await?;
     }
     // The bounds on the system state: an earlier release drops them, as it drops the fuel cap.
     let defaults = crate::system::Quotas::default();

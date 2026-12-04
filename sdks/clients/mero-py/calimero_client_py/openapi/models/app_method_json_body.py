@@ -6,7 +6,7 @@ from attrs import field as _attrs_field
 
 from ..types import UNSET, Unset
 
-from ..models.app_method_body_consistency import AppMethodBodyConsistency
+from ..models.app_method_json_body_consistency import AppMethodJsonBodyConsistency
 from ..types import UNSET, Unset
 from typing import cast
 from typing import Union
@@ -15,11 +15,11 @@ if TYPE_CHECKING:
     from ..models.confirm import Confirm
 
 
-T = TypeVar("T", bound="AppMethodBody")
+T = TypeVar("T", bound="AppMethodJsonBody")
 
 
 @_attrs_define
-class AppMethodBody:
+class AppMethodJsonBody:
     """
     Attributes:
         args (Union[Unset, Any]): Free-form JSON: its shape is not this API's (see the description around it for whose
@@ -27,14 +27,14 @@ class AppMethodBody:
         idempotency_key (Union[Unset, str]):
         confirm (Union[Unset, Confirm]): A passkey assertion over the challenge a `412 CONFIRM_REQUIRED` named: the same
             request sent again with it approves exactly that request.
-        consistency (Union[Unset, AppMethodBodyConsistency]):
+        consistency (Union[Unset, AppMethodJsonBodyConsistency]):
         min_index (Union[Unset, int]):
     """
 
     args: Union[Unset, Any] = UNSET
     idempotency_key: Union[Unset, str] = UNSET
     confirm: Union[Unset, "Confirm"] = UNSET
-    consistency: Union[Unset, AppMethodBodyConsistency] = UNSET
+    consistency: Union[Unset, AppMethodJsonBodyConsistency] = UNSET
     min_index: Union[Unset, int] = UNSET
 
     def to_dict(self) -> dict[str, Any]:
@@ -87,15 +87,15 @@ class AppMethodBody:
             confirm = Confirm.from_dict(_confirm)
 
         _consistency = d.pop("consistency", UNSET)
-        consistency: Union[Unset, AppMethodBodyConsistency]
+        consistency: Union[Unset, AppMethodJsonBodyConsistency]
         if isinstance(_consistency, Unset):
             consistency = UNSET
         else:
-            consistency = AppMethodBodyConsistency(_consistency)
+            consistency = AppMethodJsonBodyConsistency(_consistency)
 
         min_index = d.pop("minIndex", UNSET)
 
-        app_method_body = cls(
+        app_method_json_body = cls(
             args=args,
             idempotency_key=idempotency_key,
             confirm=confirm,
@@ -103,4 +103,4 @@ class AppMethodBody:
             min_index=min_index,
         )
 
-        return app_method_body
+        return app_method_json_body

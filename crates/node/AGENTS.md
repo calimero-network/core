@@ -184,7 +184,9 @@ All paths are under `src/`. Each file's `//!` says what it owns; this is the ind
   `system.rs` (state, shared rules and queries, dispatch), `system/<area>.rs` (one per `Area`:
   `fleet`, `packages`, `apps`, `compute`, `accounts`, `sessions`, `recovery`, `approvals`,
   `deployments`, `sign_up`, `orgs`, `updates`; each holds its commands and the queries only it
-  calls, and `sessions` also owns its tables (`SystemState::sessions`); each
+  calls, and `accounts`, `sessions`, `recovery` and `sign_up` also own their tables
+  (`SystemState::accounts`, `SystemState::sessions`, `SystemState::recovery`,
+  `SystemState::sign_up`); each
   area's unit tests in `system/tests/<area>.rs`, beside `refusals.rs` and `shared.rs`, their
   helpers in `system/tests.rs`), `system/cluster_version.rs`, `system/routing.rs` (derived
   indexes for Raft admission), `system/effects.rs`, `proof.rs`, `types.rs`, `stored.rs`,
@@ -210,7 +212,7 @@ All paths are under `src/`. Each file's `//!` says what it owns; this is the ind
   `node/component/{files,uploads,compute}.rs`, `node/component/compute/` (driving compute
   and pipeline runs), `compile.rs`.
   A view that answers `bytes.answer-stream` is served by `api/view_stream.rs` (a record, the segments, a trailer;
-  at most `MAX_CONCURRENT_STREAMS` at once, a share each for an account, an app and callers without an account (per app and on the whole node), sent in 256 KiB chunks, a stalled or too slow reader dropped); `Node::view` refuses such an answer, `Node::view_streamed` passes it on.
+  at most `maxViewStreamsPerNode` (a cluster quota, read at each admission) at once, a share each for an account, an app and callers without an account (per app and on the whole node), sent in 256 KiB chunks, a stalled or too slow reader dropped); `Node::view` refuses such an answer, `Node::view_streamed` passes it on.
   `api/app_export.rs` serves `POST /apps/{app}/export` (the app's state and files as one stream whose record carries a manifest, from one snapshot; one at a time per app; the owner or an organization admin with a passkey step-up, never an API key) and `/export/{ref}` (the owner and members, a pipeline key held to its files by `reach_file`), running no app code and ignoring the egress switch, and logs each export through these two routes in the export log (`GET /apps/{app}/export/log`), apart from the egress log; a stream asks again every `EGRESS_RECHECK` whether its caller still may export.
   `api/public_views.rs` serves a view marked `public_view` to anyone at `GET /apps/{app}/public/{method}`, in the clear (a middleware outside the sealed channel and CORS) and over the sealed route: the anonymous caller runs it through `ViewRequest::public_view` once the release declares `bytes.egress` and the owner has it on, a stream goes out as its bytes alone (`view_stream::serve` with `raw`) and is logged as `public`.
 - **HTTP API**: `api.rs` (router, `principal`, `gate`, shared helpers), `api/<area>.rs` (one per

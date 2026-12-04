@@ -1521,6 +1521,8 @@ open class AppsApi(basePath: kotlin.String = defaultBasePath, client: Call.Facto
      * @param app 
      * @param method 
      * @param appMethodRequest 
+     * @param xCalimeroArgs The call&#39;s args: base64url of their JSON, at most 8 KiB (&#x60;400 BAD_ARGS_HEADER&#x60;). Only with a byte body. (optional)
+     * @param idempotencyKey The call&#39;s idempotency key, as &#x60;idempotencyKey&#x60; is in the JSON body. Only with a byte body. (optional)
      * @return MethodResult
      * @throws IllegalStateException If the request is not correctly configured
      * @throws IOException Rethrows the OkHttp execute method exception
@@ -1530,8 +1532,8 @@ open class AppsApi(basePath: kotlin.String = defaultBasePath, client: Call.Facto
      */
     @Suppress("UNCHECKED_CAST")
     @Throws(IllegalStateException::class, IOException::class, UnsupportedOperationException::class, ClientException::class, ServerException::class)
-    suspend fun appMethod(app: kotlin.String, method: kotlin.String, appMethodRequest: AppMethodRequest) : MethodResult = withContext(Dispatchers.IO) {
-        val localVarResponse = appMethodWithHttpInfo(app = app, method = method, appMethodRequest = appMethodRequest)
+    suspend fun appMethod(app: kotlin.String, method: kotlin.String, appMethodRequest: AppMethodRequest, xCalimeroArgs: kotlin.String? = null, idempotencyKey: kotlin.String? = null) : MethodResult = withContext(Dispatchers.IO) {
+        val localVarResponse = appMethodWithHttpInfo(app = app, method = method, appMethodRequest = appMethodRequest, xCalimeroArgs = xCalimeroArgs, idempotencyKey = idempotencyKey)
 
         return@withContext when (localVarResponse.responseType) {
             ResponseType.Success -> (localVarResponse as Success<*>).data as MethodResult
@@ -1555,14 +1557,16 @@ open class AppsApi(basePath: kotlin.String = defaultBasePath, client: Call.Facto
      * @param app 
      * @param method 
      * @param appMethodRequest 
+     * @param xCalimeroArgs The call&#39;s args: base64url of their JSON, at most 8 KiB (&#x60;400 BAD_ARGS_HEADER&#x60;). Only with a byte body. (optional)
+     * @param idempotencyKey The call&#39;s idempotency key, as &#x60;idempotencyKey&#x60; is in the JSON body. Only with a byte body. (optional)
      * @return ApiResponse<MethodResult?>
      * @throws IllegalStateException If the request is not correctly configured
      * @throws IOException Rethrows the OkHttp execute method exception
      */
     @Suppress("UNCHECKED_CAST")
     @Throws(IllegalStateException::class, IOException::class)
-    suspend fun appMethodWithHttpInfo(app: kotlin.String, method: kotlin.String, appMethodRequest: AppMethodRequest) : ApiResponse<MethodResult?> = withContext(Dispatchers.IO) {
-        val localVariableConfig = appMethodRequestConfig(app = app, method = method, appMethodRequest = appMethodRequest)
+    suspend fun appMethodWithHttpInfo(app: kotlin.String, method: kotlin.String, appMethodRequest: AppMethodRequest, xCalimeroArgs: kotlin.String?, idempotencyKey: kotlin.String?) : ApiResponse<MethodResult?> = withContext(Dispatchers.IO) {
+        val localVariableConfig = appMethodRequestConfig(app = app, method = method, appMethodRequest = appMethodRequest, xCalimeroArgs = xCalimeroArgs, idempotencyKey = idempotencyKey)
 
         return@withContext request<AppMethodRequest, MethodResult>(
             localVariableConfig
@@ -1575,14 +1579,18 @@ open class AppsApi(basePath: kotlin.String = defaultBasePath, client: Call.Facto
      * @param app 
      * @param method 
      * @param appMethodRequest 
+     * @param xCalimeroArgs The call&#39;s args: base64url of their JSON, at most 8 KiB (&#x60;400 BAD_ARGS_HEADER&#x60;). Only with a byte body. (optional)
+     * @param idempotencyKey The call&#39;s idempotency key, as &#x60;idempotencyKey&#x60; is in the JSON body. Only with a byte body. (optional)
      * @return RequestConfig
      */
-    fun appMethodRequestConfig(app: kotlin.String, method: kotlin.String, appMethodRequest: AppMethodRequest) : RequestConfig<AppMethodRequest> {
+    fun appMethodRequestConfig(app: kotlin.String, method: kotlin.String, appMethodRequest: AppMethodRequest, xCalimeroArgs: kotlin.String?, idempotencyKey: kotlin.String?) : RequestConfig<AppMethodRequest> {
         val localVariableBody = appMethodRequest
         val localVariableQuery: MultiValueMap = mutableMapOf()
         val localVariableHeaders: MutableMap<String, String> = mutableMapOf()
         localVariableHeaders["Content-Type"] = "application/json"
         localVariableHeaders["Accept"] = "application/json"
+        xCalimeroArgs?.apply { localVariableHeaders["x-calimero-args"] = this.toString() }
+        idempotencyKey?.apply { localVariableHeaders["idempotency-key"] = this.toString() }
 
         return RequestConfig(
             method = RequestMethod.POST,
@@ -5598,7 +5606,7 @@ open class AppsApi(basePath: kotlin.String = defaultBasePath, client: Call.Facto
     /**
      * POST /apps/{app}/views
      * Read with a view method
-     * Read linearizably (&#x60;consistency: \&quot;strong\&quot;&#x60;, the default; any value but &#x60;\&quot;stale\&quot;&#x60; reads as it): the replica answering waits until it applied the index the app&#39;s leader names once it confirmed it leads, and sends the view to the leader if it cannot catch up; or (&#x60;\&quot;stale\&quot;&#x60;) on the replica answering, as it stands; &#x60;minIndex&#x60; waits until the replica applied it (&#x60;503 NOT_CAUGHT_UP&#x60;). &#x60;args&#x60;, &#x60;result&#x60; and each event&#39;s &#x60;data&#x60; are the app&#39;s own JSON, free-form here: the app&#39;s ABI (&#x60;GET /apps/{app}/abi&#x60;, or its OpenAPI document) types them. A view that answers a stream of byte parts (&#x60;bytes.answer-stream&#x60;) is answered not with a &#x60;ViewResult&#x60; but with &#x60;Content-Type: application/vnd.calimero.stream&#x60;: a 4-byte big-endian length and that many bytes of JSON record (&#x60;{ size, pieces: [{ segment, segmentLen, offset, len }] }&#x60;: the total length and each piece&#39;s segment hash as stored), then the bytes of the pieces in order, then the 32-byte SHA-256 of those bytes. A client checks each whole segment against its stored hash as it arrives, and the trailer at the end, which alone confirms a ranged piece; a body that ends before the trailer is cut short. A node serves at most 16 streams at once, 4 to one account, 2 to the callers of one app that have no account and 8 to one app (&#x60;503 BUSY&#x60; past the first, &#x60;429 RATE_LIMITED&#x60; past a share), sends at most 256 KiB at a time, drops a reader that takes nothing for 30 seconds and cuts a stream that lasts longer than 60 seconds plus its size at 64 KiB a second; an answer whose distinct segments are longer than the bytes it sends plus 64 MiB is &#x60;422 STREAM_TOO_SPARSE&#x60;; the view&#39;s own value is dropped, and the stream goes to whoever the view answered.  **Who:** whoever the app&#39;s grants admit (&#x60;anyone&#x60;: any signed-in account).
+     * Read linearizably (&#x60;consistency: \&quot;strong\&quot;&#x60;, the default; any value but &#x60;\&quot;stale\&quot;&#x60; reads as it): the replica answering waits until it applied the index the app&#39;s leader names once it confirmed it leads, and sends the view to the leader if it cannot catch up; or (&#x60;\&quot;stale\&quot;&#x60;) on the replica answering, as it stands; &#x60;minIndex&#x60; waits until the replica applied it (&#x60;503 NOT_CAUGHT_UP&#x60;). &#x60;args&#x60;, &#x60;result&#x60; and each event&#39;s &#x60;data&#x60; are the app&#39;s own JSON, free-form here: the app&#39;s ABI (&#x60;GET /apps/{app}/abi&#x60;, or its OpenAPI document) types them. A view that answers a stream of byte parts (&#x60;bytes.answer-stream&#x60;) is answered not with a &#x60;ViewResult&#x60; but with &#x60;Content-Type: application/vnd.calimero.stream&#x60;: a 4-byte big-endian length and that many bytes of JSON record (&#x60;{ size, pieces: [{ segment, segmentLen, offset, len }] }&#x60;: the total length and each piece&#39;s segment hash as stored), then the bytes of the pieces in order, then the 32-byte SHA-256 of those bytes. A client checks each whole segment against its stored hash as it arrives, and the trailer at the end, which alone confirms a ranged piece; a body that ends before the trailer is cut short. A node serves at most 16 streams at once, 4 to one account, 2 to the callers of one app that have no account and 8 to one app (&#x60;503 BUSY&#x60; past the first, &#x60;429 RATE_LIMITED&#x60; past a share, with &#x60;Retry-After&#x60;), sends at most 256 KiB at a time, drops a reader that takes nothing for 30 seconds and cuts a stream that lasts longer than 60 seconds plus its size at 64 KiB a second; an answer whose distinct segments are longer than the bytes it sends plus 64 MiB is &#x60;422 STREAM_TOO_SPARSE&#x60;; the view&#39;s own value is dropped, and the stream goes to whoever the view answered.  **Who:** whoever the app&#39;s grants admit (&#x60;anyone&#x60;: any signed-in account).
      * @param app 
      * @param viewsRequest 
      * @return ViewResult
@@ -5631,7 +5639,7 @@ open class AppsApi(basePath: kotlin.String = defaultBasePath, client: Call.Facto
     /**
      * POST /apps/{app}/views
      * Read with a view method
-     * Read linearizably (&#x60;consistency: \&quot;strong\&quot;&#x60;, the default; any value but &#x60;\&quot;stale\&quot;&#x60; reads as it): the replica answering waits until it applied the index the app&#39;s leader names once it confirmed it leads, and sends the view to the leader if it cannot catch up; or (&#x60;\&quot;stale\&quot;&#x60;) on the replica answering, as it stands; &#x60;minIndex&#x60; waits until the replica applied it (&#x60;503 NOT_CAUGHT_UP&#x60;). &#x60;args&#x60;, &#x60;result&#x60; and each event&#39;s &#x60;data&#x60; are the app&#39;s own JSON, free-form here: the app&#39;s ABI (&#x60;GET /apps/{app}/abi&#x60;, or its OpenAPI document) types them. A view that answers a stream of byte parts (&#x60;bytes.answer-stream&#x60;) is answered not with a &#x60;ViewResult&#x60; but with &#x60;Content-Type: application/vnd.calimero.stream&#x60;: a 4-byte big-endian length and that many bytes of JSON record (&#x60;{ size, pieces: [{ segment, segmentLen, offset, len }] }&#x60;: the total length and each piece&#39;s segment hash as stored), then the bytes of the pieces in order, then the 32-byte SHA-256 of those bytes. A client checks each whole segment against its stored hash as it arrives, and the trailer at the end, which alone confirms a ranged piece; a body that ends before the trailer is cut short. A node serves at most 16 streams at once, 4 to one account, 2 to the callers of one app that have no account and 8 to one app (&#x60;503 BUSY&#x60; past the first, &#x60;429 RATE_LIMITED&#x60; past a share), sends at most 256 KiB at a time, drops a reader that takes nothing for 30 seconds and cuts a stream that lasts longer than 60 seconds plus its size at 64 KiB a second; an answer whose distinct segments are longer than the bytes it sends plus 64 MiB is &#x60;422 STREAM_TOO_SPARSE&#x60;; the view&#39;s own value is dropped, and the stream goes to whoever the view answered.  **Who:** whoever the app&#39;s grants admit (&#x60;anyone&#x60;: any signed-in account).
+     * Read linearizably (&#x60;consistency: \&quot;strong\&quot;&#x60;, the default; any value but &#x60;\&quot;stale\&quot;&#x60; reads as it): the replica answering waits until it applied the index the app&#39;s leader names once it confirmed it leads, and sends the view to the leader if it cannot catch up; or (&#x60;\&quot;stale\&quot;&#x60;) on the replica answering, as it stands; &#x60;minIndex&#x60; waits until the replica applied it (&#x60;503 NOT_CAUGHT_UP&#x60;). &#x60;args&#x60;, &#x60;result&#x60; and each event&#39;s &#x60;data&#x60; are the app&#39;s own JSON, free-form here: the app&#39;s ABI (&#x60;GET /apps/{app}/abi&#x60;, or its OpenAPI document) types them. A view that answers a stream of byte parts (&#x60;bytes.answer-stream&#x60;) is answered not with a &#x60;ViewResult&#x60; but with &#x60;Content-Type: application/vnd.calimero.stream&#x60;: a 4-byte big-endian length and that many bytes of JSON record (&#x60;{ size, pieces: [{ segment, segmentLen, offset, len }] }&#x60;: the total length and each piece&#39;s segment hash as stored), then the bytes of the pieces in order, then the 32-byte SHA-256 of those bytes. A client checks each whole segment against its stored hash as it arrives, and the trailer at the end, which alone confirms a ranged piece; a body that ends before the trailer is cut short. A node serves at most 16 streams at once, 4 to one account, 2 to the callers of one app that have no account and 8 to one app (&#x60;503 BUSY&#x60; past the first, &#x60;429 RATE_LIMITED&#x60; past a share, with &#x60;Retry-After&#x60;), sends at most 256 KiB at a time, drops a reader that takes nothing for 30 seconds and cuts a stream that lasts longer than 60 seconds plus its size at 64 KiB a second; an answer whose distinct segments are longer than the bytes it sends plus 64 MiB is &#x60;422 STREAM_TOO_SPARSE&#x60;; the view&#39;s own value is dropped, and the stream goes to whoever the view answered.  **Who:** whoever the app&#39;s grants admit (&#x60;anyone&#x60;: any signed-in account).
      * @param app 
      * @param viewsRequest 
      * @return ApiResponse<ViewResult?>

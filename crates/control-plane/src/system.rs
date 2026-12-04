@@ -24,6 +24,7 @@ use crate::types::{
 mod accounts;
 mod approvals;
 mod apps;
+mod byte_caps;
 pub mod cluster_version;
 pub mod codes;
 mod compute;
@@ -45,9 +46,11 @@ mod state_caps;
 pub mod tenant_sync;
 mod updates;
 
+pub use accounts::{AccountRows, Accounts, ActivityRows, CredentialRows};
 pub use approvals::{
     egress_args, ApprovedReleases, Deadlines, EgressSet, OutboundApproved, VersionDeadline,
 };
+pub use byte_caps::ByteCaps;
 pub use deployments::{
     check_operator_secret, operator_secret_statement, AppOffered, AppWithdrawn, ClusterOwnerNamed,
     DeployerGranted, DeployerRevoked, DeploymentAccepted, DeploymentDeleted, DeploymentMade,
@@ -60,6 +63,7 @@ pub use orgs::{
 };
 pub use packages::{PublisherBound, Uninstalled};
 pub use prejudge::{prejudge, refused_without_role};
+pub use recovery::Recovery;
 pub use recovery::{RecoveryFinished, RecoveryStarted};
 pub use sessions::{
     RefreshRows, RevokedAtRows, Rotated, RotatedRows, Sessions, SessionsRevoked,
@@ -87,7 +91,7 @@ pub struct ScopedTeam {
     pub dropped: usize,
 }
 pub use rejection::{Rejection, RejectionKind};
-pub use sign_up::InviteKeyAnswer;
+pub use sign_up::{InviteKeyAnswer, SignUps};
 pub use updates::PolicyView;
 
 /// Per-account limits, replicated so every node enforces the same ones at apply.
@@ -132,6 +136,21 @@ pub struct Quotas {
     /// Metadata bytes of every organization one account owns, summed
     /// (`state_caps::MAX_METADATA_BYTES_PER_ACCOUNT`).
     pub max_metadata_bytes_per_account: u64,
+    /// Request bodies one account has in flight on an app's leader, its keys together
+    /// (`byte_caps`). Read when a body is admitted, so a change applies to the next one.
+    pub max_bodies_per_account: u32,
+    /// View streams one node serves at once (`byte_caps`); a change applies to the next stream.
+    pub max_view_streams_per_node: u32,
+    /// One account's share of a node's view streams.
+    pub max_view_streams_per_account: u32,
+    /// One app's share of a node's view streams.
+    pub max_view_streams_per_app: u32,
+    /// The share of callers without an account, per app.
+    pub max_anonymous_view_streams_per_app: u32,
+    /// The share of callers without an account, across every app of a node.
+    pub max_anonymous_view_streams_per_node: u32,
+    /// Starts of bytes egress one caller may make on one app per minute.
+    pub max_egress_starts_per_minute: u32,
 }
 
 /// A `u64` as a decimal string in JSON: digits only, no sign, no leading zero.
@@ -295,6 +314,13 @@ impl Default for Quotas {
             max_teams_per_org: state_caps::MAX_TEAMS_PER_ORG,
             max_metadata_bytes_per_org: state_caps::MAX_METADATA_BYTES_PER_ORG,
             max_metadata_bytes_per_account: state_caps::MAX_METADATA_BYTES_PER_ACCOUNT,
+            max_bodies_per_account: byte_caps::DEFAULT_BODIES_PER_ACCOUNT,
+            max_view_streams_per_node: byte_caps::DEFAULT_VIEW_STREAMS_PER_NODE,
+            max_view_streams_per_account: byte_caps::DEFAULT_VIEW_STREAMS_PER_ACCOUNT,
+            max_view_streams_per_app: byte_caps::DEFAULT_VIEW_STREAMS_PER_APP,
+            max_anonymous_view_streams_per_app: byte_caps::DEFAULT_ANONYMOUS_VIEW_STREAMS_PER_APP,
+            max_anonymous_view_streams_per_node: byte_caps::DEFAULT_ANONYMOUS_VIEW_STREAMS_PER_NODE,
+            max_egress_starts_per_minute: byte_caps::DEFAULT_EGRESS_STARTS_PER_MINUTE,
         }
     }
 }
@@ -955,36 +981,21 @@ pub struct SystemState {
     pub apps: TrackedMap<AppId, AppRecord>,
     pub next_group: Tracked<u64>,
     pub bundles: TrackedMap<String, BundleRecord>,
-    pub accounts: Rows<AccountRows>,
-    /// What each account's passkeys did, oldest first: each sign-in and each
-    /// change one approved, the last [`crate::types::ACTIVITY_KEPT`]. Shown
-    /// to the account holder alone (`GET /auth/activity`). Written at apply
-    /// from entries that carry their time; an earlier release's entries carry
-    /// none and add nothing. Kept beside the accounts, not in them, so the
-    /// account a sign-up's passkey signs (`account_args`) is unchanged; left
-    /// out when empty, so state from before reads and writes as it did.
-    #[serde(default, skip_serializing_if = "Rows::is_empty")]
-    pub activity: Rows<ActivityRows>,
-    /// credential id -> account
-    pub credentials: Rows<CredentialRows>,
-    /// API key hash -> record
-    pub api_keys: TrackedMap<String, ApiKeyRecord>,
-    /// Recovery codes: the code's public key ([`crate::proof::recovery_key`],
-    /// hex) -> the account it recovers. At most one per account; the code
-    /// itself is never logged. Left out when empty, so state from before
-    /// reads and writes as it did.
-    #[serde(default, skip_serializing_if = "rows::skip::empty_map")]
-    pub recovery_keys: TrackedMap<String, AccountId>,
+    /// The accounts area's tables ([`Accounts`]): accounts, their activity, their passkeys'
+    /// credentials and API keys. Flattened: the state reads and writes as it did when they
+    /// were its own.
+    #[serde(flatten)]
+    pub accounts: accounts::Accounts,
+    /// The recovery area's tables ([`Recovery`]): recovery codes, account recoveries under
+    /// way and the recovery disk's backup keys. Flattened: the state reads and writes as it did
+    /// when they were its own.
+    #[serde(flatten)]
+    pub recovery: recovery::Recovery,
     /// What each person lets an app do as them (`SetDelegation`): account -> source app ->
     /// target app -> the target's methods the source's runs for that person call as them.
     /// Left out when empty, so state from before reads and writes as it did.
     #[serde(default, skip_serializing_if = "rows::skip::empty_map")]
     pub delegations: TrackedMap<AccountId, BTreeMap<AppId, BTreeMap<AppId, Vec<String>>>>,
-    /// Account recoveries under way, by account: the passkey the start
-    /// logged and when it may finish ([Account recovery](https://calimero-network.github.io/core/protocol/identities/#account-recovery)). At
-    /// most one per account. Left out when empty, as `recovery_keys`.
-    #[serde(default, skip_serializing_if = "rows::skip::empty_map")]
-    pub account_recoveries: TrackedMap<AccountId, crate::types::PendingAccountRecovery>,
     /// The sessions area's tables ([`Sessions`]): refresh tokens, exchanged ones,
     /// revoked sessions. Flattened: the state reads and writes as it did when they were its own.
     #[serde(flatten)]
@@ -1220,12 +1231,10 @@ pub struct SystemState {
     /// `app_file_bytes` summed per payer, kept in step by `set_app_file_bytes`.
     #[serde(default)]
     pub payer_file_bytes: TrackedMap<String, u64>,
-    /// Cluster sign-up invites (`CreateSignUpInvite`), by the token's Ed25519
-    /// public key ([`crate::proof::invite_key`]): what lets someone create an
-    /// account where sign-up is `invite` or `closed`. Left out when empty, so
-    /// state from before reads and writes as it did.
-    #[serde(default, skip_serializing_if = "rows::skip::empty_map")]
-    pub sign_up_invites: TrackedMap<String, SignUpInvite>,
+    /// The sign-up area's table ([`SignUps`]): the cluster's sign-up invites. Flattened: the
+    /// state reads and writes as it did when it was its own.
+    #[serde(flatten)]
+    pub sign_up: sign_up::SignUps,
     /// The compute runs queued or granted, by app and run id.
     #[serde(default, skip_serializing_if = "rows::skip::empty_map")]
     pub compute: TrackedMap<AppId, BTreeMap<String, RunSlot>>,
@@ -1242,12 +1251,6 @@ pub struct SystemState {
     /// The last run ids released per app, oldest first.
     #[serde(default, skip_serializing_if = "rows::skip::empty_map")]
     pub released_runs: TrackedMap<AppId, VecDeque<String>>,
-    /// The public keys the recovery disk encrypts backups to, by
-    /// [`BackupHolder::key`] (`SetBackupKey`): whoever upgrades an app holds
-    /// the key that opens its backups ([`SystemState::backup_holder`]). Left
-    /// out when empty, so state from before reads and writes as it did.
-    #[serde(default, skip_serializing_if = "rows::skip::empty_map")]
-    pub backup_keys: TrackedMap<String, BackupKey>,
 }
 
 /// Who holds the key that opens an app's recovery-disk backups: the party
@@ -1258,34 +1261,6 @@ pub use rows::{Rows, Tracked, TrackedMap, TrackedSet};
 /// [`SystemState::delegations`]: per account, per source app, the target apps and the methods
 /// granted on each.
 pub type Delegations = BTreeMap<AccountId, BTreeMap<AppId, BTreeMap<AppId, Vec<String>>>>;
-
-/// [`SystemState::accounts`]'s table.
-pub struct AccountRows;
-impl rows::Collection for AccountRows {
-    const NAME: &'static str = "accounts";
-    type Key = AccountId;
-    type Value = Account;
-}
-
-/// [`SystemState::activity`]'s table.
-pub struct ActivityRows;
-impl rows::Collection for ActivityRows {
-    const NAME: &'static str = "activity";
-    type Key = AccountId;
-    type Value = VecDeque<crate::types::ActivityEntry>;
-}
-
-/// [`SystemState::credentials`]'s table: credential id -> account, indexed by account.
-pub struct CredentialRows;
-impl rows::Collection for CredentialRows {
-    const NAME: &'static str = "credentials";
-    type Key = String;
-    type Value = AccountId;
-    const INDEXES: &'static [calimero_collections::table::FieldSet] = &[("account", &["account"])];
-    fn field(value: &AccountId, _field: &str) -> KeyPart {
-        KeyPart::Str(value.clone())
-    }
-}
 
 /// [`SystemState::used_proofs`]'s table: a proof spent -> when it is forgotten (Unix seconds;
 /// `None`: kept for good), indexed by that time, so the expired ones are a range of the index.
@@ -1437,10 +1412,7 @@ macro_rules! map_fields {
             org_quotas,
             apps,
             bundles,
-            api_keys,
-            recovery_keys,
             delegations,
-            account_recoveries,
             orgs,
             tenant_groups,
             mirrored,
@@ -1463,11 +1435,9 @@ macro_rules! map_fields {
             package_origins,
             app_file_bytes,
             payer_file_bytes,
-            sign_up_invites,
             compute,
             run_served,
-            released_runs,
-            backup_keys
+            released_runs
         )
     };
 }
@@ -1482,7 +1452,7 @@ macro_rules! set_fields {
 /// Calls `$m!` with every table of [`SystemState`] ([`rows::Rows`]).
 macro_rules! table_fields {
     ($m:ident) => {
-        $m!(accounts, activity, credentials, used_proofs)
+        $m!(used_proofs)
     };
 }
 
@@ -1522,6 +1492,9 @@ impl SystemState {
             ($($f:ident),*) => { $( self.$f.attach(store.clone()); )* };
         }
         table_fields!(attach);
+        self.accounts.attach(&store);
+        self.recovery.attach(&store);
+        self.sign_up.attach(&store);
         self.sessions.attach(&store);
         self.store = rows::StoreSlot(Some(store));
     }
@@ -1542,6 +1515,9 @@ impl SystemState {
         small_fields!(flush);
         map_fields!(flush);
         set_fields!(flush);
+        self.accounts.flush(&mut store);
+        self.recovery.flush(&mut store);
+        self.sign_up.flush(&mut store);
         self.sessions.flush(&mut store);
         if self.store.0.is_none() {
             return;
@@ -1575,6 +1551,9 @@ impl SystemState {
             ($($f:ident),*) => { $( self.$f.copy_rows(&out); )* };
         }
         table_fields!(copy);
+        self.accounts.write(&mut out);
+        self.recovery.write(&mut out);
+        self.sign_up.write(&mut out);
         self.sessions.write(&mut out);
         out
     }
@@ -3949,7 +3928,10 @@ impl SystemState {
     #[must_use]
     pub fn deployer_named(&self, owner: &Deployer) -> (&'static str, Option<String>) {
         match owner {
-            Deployer::Account(a) => ("account", self.accounts.get(a).map(|a| a.name.clone())),
+            Deployer::Account(a) => (
+                "account",
+                self.accounts.records.get(a).map(|a| a.name.clone()),
+            ),
             Deployer::Org(o) => ("org", self.orgs.get(o).map(|o| o.name.clone())),
         }
     }
@@ -3979,7 +3961,7 @@ impl SystemState {
         let admission = match invite {
             None => Admission::Open,
             Some((key, now)) => {
-                if let Some(i) = self.sign_up_invites.get(key) {
+                if let Some(i) = self.sign_up.invites.get(key) {
                     if i.expires_at <= now || i.uses_left == 0 {
                         return Err(Rejection::sign_up("the invite has expired"));
                     }
@@ -4141,7 +4123,7 @@ impl SystemState {
     #[must_use]
     pub fn exists(&self, deployer: &Deployer) -> bool {
         match deployer {
-            Deployer::Account(a) => self.accounts.contains_key(a),
+            Deployer::Account(a) => self.accounts.records.contains_key(a),
             Deployer::Org(o) => self.orgs.contains_key(o),
         }
     }
@@ -4801,7 +4783,7 @@ impl SystemState {
         }
         let accounts = people
             .into_iter()
-            .filter_map(|id| self.accounts.get(id))
+            .filter_map(|id| self.accounts.records.get(id))
             .map(|a| SliceAccount {
                 account_id: a.account_id.clone(),
                 name: a.name.clone(),
@@ -4857,7 +4839,7 @@ impl SystemState {
             }
             BackupHolder::Org(org) => !by_operator && self.manages_apps_self(org, actor, None),
             BackupHolder::Account(account) => {
-                !by_operator && actor == account && self.accounts.contains_key(account)
+                !by_operator && actor == account && self.accounts.records.contains_key(account)
             }
         }
     }
@@ -5680,7 +5662,10 @@ impl SystemState {
 
 impl SystemState {
     pub fn account_of_credential(&self, cred_id: &str) -> Option<(Account, Credential)> {
-        let account = self.accounts.get(&self.credentials.get(cred_id)?)?;
+        let account = self
+            .accounts
+            .records
+            .get(&self.accounts.credentials.get(cred_id)?)?;
         let cred = account.passkeys.iter().find(|c| c.id == cred_id)?.clone();
         Some((account, cred))
     }
@@ -5855,10 +5840,11 @@ impl SystemState {
     /// # Errors
     /// Why not, as `CreateApiKey` refuses it.
     pub fn api_key_room(&self, account: &str) -> Result<(), Rejection> {
-        if !self.accounts.contains_key(account) {
+        if !self.accounts.records.contains_key(account) {
             return Err("unknown account".into());
         }
         let keys = self
+            .accounts
             .api_keys
             .values()
             .filter(|k| k.account == account)
@@ -5869,12 +5855,16 @@ impl SystemState {
         Ok(())
     }
 
-    /// Records `entry` in `account`'s activity ([`Self::activity`]); none
+    /// Records `entry` in `account`'s activity ([`Accounts::activity`]); none
     /// for an account the state does not hold.
     pub fn record_activity(&mut self, account: &str, entry: crate::types::ActivityEntry) {
-        if self.accounts.contains_key(account) {
+        if self.accounts.records.contains_key(account) {
             crate::types::record_activity(
-                &mut self.activity.entry(account.to_owned()).or_default(),
+                &mut self
+                    .accounts
+                    .activity
+                    .entry(account.to_owned())
+                    .or_default(),
                 entry,
             );
         }
@@ -5978,6 +5968,7 @@ impl Proofs<'_> {
         let credentials = self
             .s
             .accounts
+            .records
             .get(actor)
             .map(|a| a.passkeys)
             .ok_or("unknown account")?;
@@ -7587,7 +7578,7 @@ pub enum SystemCmd {
         proof: Value,
     },
     /// Set (or replace) the public key the recovery disk encrypts `holder`'s
-    /// backups to ([`SystemState::backup_keys`]). `proof` is the operator's
+    /// backups to ([`Recovery::backup_keys`]). `proof` is the operator's
     /// signature for [`BackupHolder::Operator`], else `actor`'s passkey
     /// consent; either over `<holder key> / __set_backup_key / { publicKey }`.
     /// Judged at apply by [`SystemState::may_set_backup_key`].
@@ -9012,7 +9003,7 @@ fn approval_of(
         (c.at > 0 && c.used().ok()? == used).then_some(c)
     })?;
     let passkey = consent.assertion.credential_id;
-    let account = s.credentials.get(&passkey)?.clone();
+    let account = s.accounts.credentials.get(&passkey)?.clone();
     let text = |t: &str| t.chars().take(crate::types::ACTIVITY_TEXT_CHARS).collect();
     let entry = |method: &str, subject: &str| crate::types::ActivityEntry {
         at: consent.at,

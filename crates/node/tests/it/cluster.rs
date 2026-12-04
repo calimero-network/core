@@ -51,48 +51,71 @@ impl Cluster {
     /// for the cluster key, serving `/health`, until the operator registers it
     /// (`/ops/nodes`, no zone yet) and a peer delivers the key to its address.
     async fn join_with(&mut self, configure: impl Fn(&mut calimero_node::Config)) -> usize {
-        let id = self.urls.len() as u64 + 1;
-        let url = format!("http://127.0.0.1:{}/", free_port());
-        self.urls.push(url.clone());
+        self.join_many_with(1, configure).await[0]
+    }
+
+    /// [`Self::join_with`] for `n` nodes at once: all start, then the operator registers each,
+    /// and each takes the key and joins while the others do, as a release's new nodes come up
+    /// together. Answers their indexes, in the order of their ids.
+    async fn join_many_with(
+        &mut self,
+        n: usize,
+        configure: impl Fn(&mut calimero_node::Config),
+    ) -> Vec<usize> {
+        let first = self.urls.len();
+        for _ in 0..n {
+            self.urls.push(format!("http://127.0.0.1:{}/", free_port()));
+        }
         let peers: BTreeMap<u64, String> = self
             .urls
             .iter()
             .enumerate()
             .map(|(i, u)| (i as u64 + 1, u.clone()))
             .collect();
-        let dir = tempfile::tempdir().unwrap();
-        let mut config = node_config(id, &peers, dir.path());
-        config.cluster.clone_from(&self.name);
-        config.bootstrap = false;
-        configure(&mut config);
-        let starting = tokio::spawn(run(config));
-        let mut waiting = Value::Null;
-        for _ in 0..100 {
-            if let Ok(r) = reqwest::get(format!("{url}health")).await {
-                waiting = r.json().await.unwrap_or_default();
-                break;
-            }
-            tokio::time::sleep(Duration::from_millis(50)).await;
+        let mut starting = Vec::new();
+        for i in first..first + n {
+            let id = i as u64 + 1;
+            let url = self.urls[i].clone();
+            let dir = tempfile::tempdir().unwrap();
+            let mut config = node_config(id, &peers, dir.path());
+            config.cluster.clone_from(&self.name);
+            config.bootstrap = false;
+            configure(&mut config);
+            starting.push((id, url, dir, tokio::spawn(run(config))));
         }
-        assert!(waiting["waiting"].is_string(), "{waiting}");
         let at = self.nodes.iter().position(Option::is_some).unwrap();
-        let _ = ops_at(self, at)
-            .await
-            .ops()
-            .register_node(
-                id,
-                &url,
-                Some(""),
-                None,
-                None,
-                Some(&harness::operator_sign),
-            )
-            .await
-            .map(wire)
-            .unwrap();
-        self.nodes.push(Some(starting.await.unwrap().unwrap()));
-        self._dirs.push(dir);
-        self.nodes.len() - 1
+        for (id, url, _, _) in &starting {
+            let mut waiting = Value::Null;
+            for _ in 0..100 {
+                if let Ok(r) = reqwest::get(format!("{url}health")).await {
+                    waiting = r.json().await.unwrap_or_default();
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(50)).await;
+            }
+            assert!(waiting["waiting"].is_string(), "{waiting}");
+            let _ = ops_at(self, at)
+                .await
+                .ops()
+                .register_node(
+                    *id,
+                    url,
+                    Some(""),
+                    None,
+                    None,
+                    Some(&harness::operator_sign),
+                )
+                .await
+                .map(wire)
+                .unwrap();
+        }
+        let mut joined = Vec::new();
+        for (_, _, dir, running) in starting {
+            self.nodes.push(Some(running.await.unwrap().unwrap()));
+            self._dirs.push(dir);
+            joined.push(self.nodes.len() - 1);
+        }
+        joined
     }
 
     /// Stop node `i` and start it again on its data directory, as a restart
