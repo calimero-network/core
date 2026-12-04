@@ -237,7 +237,8 @@ It does not decide whether bytes may leave an app: the [egress rules](/protocol/
 
 Apply resolves every ref against the sender's records and holds each idle from the send, as a new mark would.
 A message naming a ref that no longer resolves, or that goes with a run's scope, is dead-lettered whole, without a sequence number, and none of its refs is dropped quietly.
-The queued message records each ref's mark and the apps its bytes came from.
+The queued message records only the ids of its refs: each delivery attempt reads the mark and the apps its bytes came from from the sender's record at that time, so an origin the record gained since the send is named, and a record that is gone dead-letters the message without delivering a byte.
+A delivery that would name a file with more than 64 origins (`MAX_REF_SOURCES`), the sender included, is dead-lettered as well.
 The rules above are judged again at each delivery attempt and on the target's leader, as the system stands then: a release or link changed since the send stops the message, which goes to the dead letters.
 The sender's leader then puts the segments on a majority of the target's replicas and asks the target to run the method.
 Within the hour a delivery that cannot reach the target is retried; after it the message is dead-lettered with the last reason, and the target holds nothing.
@@ -263,12 +264,15 @@ An origin that has been deleted counts as closed.
 Origins follow the bytes through compute.
 A compute run opens only the files it was given as inputs, and the origins of each are the run's.
 Every output of the run, and every file its result method makes, gets the union of those origins, on top of the ones its record already has.
-Bytes the app already holds as received only gain origins, so a copy, a re-encoding or a concatenation of received bytes is gated by the same apps.
+The origin's switch governs the received file itself and what a compute run makes from it.
+Bytes the app already holds as received only gain origins.
 The leader decides the union when it ends the run and carries it in the final's entry, so every replica records the same.
 A union of more than 64 origins (`MAX_REF_SOURCES`), or an output that would pass it, ends the run as failed with reason `quota` and records no output.
+A file the result method makes that would pass it denies the result method: the run still ends, with no effect of the result method.
 When egress is closed for an origin of the run, or cannot be read, the result method is told `reason: "origins-closed"` with no `result` in place of the value, and the outputs are still recorded with their origins.
 A pipeline step in that case keeps no result, and a step that read received files is not cached.
 Files a call, view or timer makes after `bytes.open` of received bytes carry no origin: that read needed every origin open.
+Sending bytes with an xcall hands them over: what the receiving app's code copies while it was allowed to read is that app's own.
 
 A sending app may leave only 256 received refs unreferenced in one target (`MAX_UNREFERENCED_PER_SOURCE`): refs no stored value of the target refers to yet.
 The next delivery from it fails with `QUOTA_EXCEEDED` until the target stores a reference to them or retention collects them after an hour idle.
