@@ -23,6 +23,7 @@ pub const STATE_FILE: &str = "state.rows";
 pub const REFS_DIR: &str = "refs";
 /// The manifest, written last: its presence says every file was checked.
 pub const MANIFEST_FILE: &str = "manifest.json";
+const MANIFEST_TMP: &str = ".manifest.json.tmp"; // where the manifest is written before it takes its name
 
 /// An export was asked to write into a directory that already holds something; it is the source
 /// of the [`crate::Error::Transport`] such a call answers.
@@ -54,6 +55,37 @@ fn check_manifest(record: &StreamRecord, manifest: &ExportManifest) -> eyre::Res
         eyre::bail!("the export's pieces are not the files its manifest lists");
     }
     Ok(())
+}
+
+/// The manifest names the app that was asked for: by its id, or by the SHA-256 of it that the node
+/// also accepts for an app.
+fn check_app(asked: &str, manifest: &ExportManifest) -> eyre::Result<()> {
+    let hashed = hex::encode(calimero_identity::sha256(manifest.app.as_bytes()));
+    if asked == manifest.app || asked.eq_ignore_ascii_case(&hashed) {
+        return Ok(());
+    }
+    eyre::bail!(
+        "the node exported app {}, not the one asked for ({asked})",
+        manifest.app
+    )
+}
+
+/// Writes `manifest` as `dir`'s `manifest.json` through a file renamed into place, so a crash
+/// leaves no truncated marker.
+async fn write_manifest(dir: &Path, manifest: &ExportManifest) -> eyre::Result<()> {
+    let json = serde_json::to_vec_pretty(manifest)?;
+    let tmp = dir.join(MANIFEST_TMP);
+    let written = async {
+        let mut file = File::create(&tmp).await?;
+        file.write_all(&json).await?;
+        file.sync_all().await?;
+        tokio::fs::rename(&tmp, dir.join(MANIFEST_FILE)).await
+    }
+    .await;
+    if written.is_err() {
+        let _gone = tokio::fs::remove_file(&tmp).await;
+    }
+    Ok(written?)
 }
 
 /// A file being written and what it must hash to.
@@ -178,6 +210,7 @@ impl Client {
         let mut on_record = async |record: &StreamRecord| {
             let manifest = (record.manifest.clone())
                 .ok_or_else(|| eyre::eyre!("the node answered no manifest"))?;
+            check_app(app, &manifest)?;
             check_manifest(record, &manifest)?;
             *split.lock().await = Some((Splitter::new(dir, &manifest).await?, manifest));
             Ok(())
@@ -202,10 +235,7 @@ impl Client {
         let Some((_, manifest)) = split.into_inner().filter(|(s, _)| s.done()) else {
             return Err(eyre::eyre!("the export ended before its files").into());
         };
-        let json = serde_json::to_vec_pretty(&manifest).map_err(eyre::Report::from)?;
-        tokio::fs::write(dir.join(MANIFEST_FILE), json)
-            .await
-            .map_err(eyre::Report::from)?;
+        write_manifest(dir, &manifest).await?;
         Ok(manifest)
     }
 }
