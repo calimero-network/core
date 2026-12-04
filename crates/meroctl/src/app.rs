@@ -19,6 +19,7 @@ use serde_json::{json, Value};
 use crate::env::{load_dev_passkey, read_file, save_passkey, to_json, DevPasskey, Env, Home};
 use crate::registry::{Registry, DEFAULT_REGISTRY};
 
+pub mod bytes_egress;
 pub mod check;
 
 #[derive(Debug, Subcommand)]
@@ -83,6 +84,19 @@ pub enum AppCmd {
         /// Accept an export that leaves out files that could not be fetched.
         #[arg(long)]
         allow_incomplete: bool,
+    },
+    /// The app's bytes egress switch: whether a caller outside its owner and organization may
+    /// be served its files. Without a state, read it (and whether the release declares
+    /// `bytes.egress`). `on` or `off` sets it: its owner or an organization admin, with a
+    /// passkey (`--dev-passkey` on a development cluster). Not the network egress of `org egress`.
+    Egress {
+        /// The app instance (alias or id).
+        app: String,
+        #[arg(value_enum)]
+        state: Option<crate::namespace::EgressState>,
+        /// The passkey file that approves a change.
+        #[arg(long)]
+        dev_passkey: Option<PathBuf>,
     },
     /// Ship a release in one step: `pack` (build from DIR, default `.`, and
     /// sign), then install it on the cluster, ready for `meroctl deployment
@@ -296,6 +310,11 @@ pub async fn run(cmd: AppCmd, env: &Env) -> eyre::Result<Value> {
             };
             export(env, &app, reference.as_deref(), &out, &whole).await?
         }
+        AppCmd::Egress {
+            app,
+            state,
+            dev_passkey,
+        } => bytes_egress::run(env, &app, state, dev_passkey.as_deref()).await?,
         AppCmd::New(_)
         | AppCmd::Build(_)
         | AppCmd::Codegen { .. }
