@@ -10,10 +10,11 @@ use std::path::{Path, PathBuf};
 
 /// Direct reads of the package table, matched with a chain's lines joined.
 const DIRECT_READS: &[&str] = &[
-    "packages.get(",
-    "packages.contains_key(",
-    "packages.values(",
-    "packages.iter(",
+    // The package table is `Packages::records`, read as `s.packages.records`.
+    "packages.records.get(",
+    "packages.records.contains_key(",
+    "packages.records.values(",
+    "packages.records.iter(",
     ".versions.get(",
     ".versions.contains_key(",
     ".versions.values(",
@@ -29,25 +30,25 @@ const DIRECT_READS: &[&str] = &[
 /// (file under `src/`, a fragment of exactly one joined line, why no client names the release).
 #[rustfmt::skip]
 const READS_ALLOWED: &[(&str, &str, &str)] = &[
-    ("api/apps.rs", "s.packages.contains_key(pkg)", "a bound session's own package: an app frontend stays public by name"),
-    ("api/apps.rs", "s.packages.get(&r.package).and_then(|p| p.versions.get(&r.version)).cloned()", "instance_org_of: a release the create resolved"),
-    ("api/apps.rs", "let v = s.packages.get(&r.package)?.versions.get(&r.version)?;", "chosen_parts: the member unit_members chose"),
-    ("api/apps.rs", "s.packages.get(&release.package).and_then(|p| p.versions.get(&release.version))", "unit_members: a release its callers resolved"),
-    ("api/apps.rs", "s.packages.get(&u.package).map(|p| {", "unit_members: the member rule itself"),
+    ("api/apps.rs", "s.packages.records.contains_key(pkg)", "a bound session's own package: an app frontend stays public by name"),
+    ("api/apps.rs", "s.packages.records.get(&r.package).and_then(|p| p.versions.get(&r.version)).cloned()", "instance_org_of: a release the create resolved"),
+    ("api/apps.rs", "let v = s.packages.records.get(&r.package)?.versions.get(&r.version)?;", "chosen_parts: the member unit_members chose"),
+    ("api/apps.rs", "s.packages.records.get(&release.package).and_then(|p| p.versions.get(&release.version))", "unit_members: a release its callers resolved"),
+    ("api/apps.rs", "s.packages.records.get(&u.package).map(|p| {", "unit_members: the member rule itself"),
     ("api/apps.rs", "p.versions.iter().filter(|(_, v)| {", "unit_members: the member rule itself, now reading release visibility across the serving orgs' shards (sees_release_with)"),
-    ("api/packages.rs", "s.packages.values().filter_map(|p| {", "package_list: package_json lists the releases used"),
-    ("api/packages.rs", "s.packages.values().filter_map(|p| package_json(s, p, crate::system::OPERATOR, false))", "ops_package_list: the operator's"),
-    ("api/passkeys.rs", "s.packages.get(package)?.latest_where(|v| {", "app_name: a name only from a release open to anyone"),
-    ("api/upgrades.rs", "let v = s.packages.get(&to.package)?.versions.get(&to.version)?;", "auto_upgrade: the leader's own pass, judged by auto_update_allows"),
-    ("api/upgrades.rs", "&& s.packages.get(&package).and_then(|pk| s.publisher_of_signer(&pk.signer_id))", "publisher_upgrade: the package's own publisher"),
-    ("api/upgrades.rs", "s.packages.get(&release.at.package).and_then(|p| p.versions.get(&release.at.version))", "refuse_off_unit_range: the release the unit's instance runs"),
-    ("consent_page.rs", "let v = s.packages.get(package)?.versions.get(version)?;", "requested_release: a unit member's target from unit_plan"),
-    ("consent_page.rs", "node.sys(|s| s.packages.get(p)?.versions.get(v).cloned())", "target_manifest_hash: the target upgrade_app resolved"),
-    ("consent_page.rs", "s.packages.get(&package)?.versions.get(&to_version).cloned()", "upgrade_request: the target requested_release resolved"),
-    ("consent_page.rs", "s.packages.get(&install.package)?.versions.get(install.version.as_deref()?)", "still_current: a pending action the node built, by hash"),
-    ("consent_page.rs", "s.packages.get(package).and_then(|p| p.versions.get(version)).map(|v| v.mpk.clone())", "still_current: a pending action the node built, by hash"),
-    ("consent_page/updates.rs", "s.packages.get(&release.package)?.versions.get(&release.version).cloned()", "install_request: the release resolved above"),
-    ("consent_page/updates.rs", "s.packages.get(&r.package).and_then(|p| p.versions.get(&r.version)).cloned()", "install_request: a member release_unit chose"),
+    ("api/packages.rs", "s.packages.records.values().filter_map(|p| {", "package_list: package_json lists the releases used"),
+    ("api/packages.rs", "s.packages.records.values().filter_map(|p| package_json(s, p, crate::system::OPERATOR, false))", "ops_package_list: the operator's"),
+    ("api/passkeys.rs", "s.packages.records.get(package)?.latest_where(|v| {", "app_name: a name only from a release open to anyone"),
+    ("api/upgrades.rs", "let v = s.packages.records.get(&to.package)?.versions.get(&to.version)?;", "auto_upgrade: the leader's own pass, judged by auto_update_allows"),
+    ("api/upgrades.rs", "&& s.packages.records.get(&package).and_then(|pk| s.publisher_of_signer(&pk.signer_id))", "publisher_upgrade: the package's own publisher"),
+    ("api/upgrades.rs", "s.packages.records.get(&release.at.package).and_then(|p| p.versions.get(&release.at.version))", "refuse_off_unit_range: the release the unit's instance runs"),
+    ("consent_page.rs", "let v = s.packages.records.get(package)?.versions.get(version)?;", "requested_release: a unit member's target from unit_plan"),
+    ("consent_page.rs", "node.sys(|s| s.packages.records.get(p)?.versions.get(v).cloned())", "target_manifest_hash: the target upgrade_app resolved"),
+    ("consent_page.rs", "s.packages.records.get(&package)?.versions.get(&to_version).cloned()", "upgrade_request: the target requested_release resolved"),
+    ("consent_page.rs", "s.packages.records.get(&install.package)?.versions.get(install.version.as_deref()?)", "still_current: a pending action the node built, by hash"),
+    ("consent_page.rs", "s.packages.records.get(package).and_then(|p| p.versions.get(version)).map(|v| v.mpk.clone())", "still_current: a pending action the node built, by hash"),
+    ("consent_page/updates.rs", "s.packages.records.get(&release.package)?.versions.get(&release.version).cloned()", "install_request: the release resolved above"),
+    ("consent_page/updates.rs", "s.packages.records.get(&r.package).and_then(|p| p.versions.get(&r.version)).cloned()", "install_request: a member release_unit chose"),
 ];
 
 /// Every `.rs` file under `dir`.
