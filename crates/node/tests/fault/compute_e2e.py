@@ -50,8 +50,8 @@ VIEW_BYTES = 100_000  # a small input, so the scenarios that only need a result 
 BIG_MIB = 16  # one call body, the most a file can arrive as; long enough to kill the job node mid-run
 WAIT = 180
 REDACT_PACKAGE = "com.calimero.compute-redact"
-REDACT_ROWS = 150_000  # about 38 MB: a part runs for seconds, long enough to kill its job node
-REDACT_PER_PART = 60_000  # three parts, so the pseudonyms must agree across parts
+REDACT_ROWS = 60_000  # about 15 MB, under one call body; a part runs for seconds, long enough to kill its job node
+REDACT_PER_PART = 20_000  # three parts, so the pseudonyms must agree across parts
 REDACT_SEED = 20260413  # the fake people are the same on every run
 REDACT_SALT = "pepper"
 REDACT_COLUMNS = {"name": "pseudonym", "email": "mask", "phone": "mask", "card": "mask", "ssn": "drop", "note": "scan"}
@@ -457,6 +457,7 @@ def redact_job(cl):
     admin_client.call(1, "setPolicy", {"policy": policy})
 
     data = people_csv(REDACT_SEED, REDACT_ROWS)
+    assert len(data) <= PART_BYTES, "the CSV is sent as one call body"
     csv_path = wd / "people.csv"
     csv_path.write_bytes(data)
     no_body = refused_with("NoBody", lambda: member_client.call(1, "submit", {"rowsPerPart": REDACT_PER_PART}))
