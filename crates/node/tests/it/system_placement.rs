@@ -351,10 +351,10 @@ async fn a_node_without_a_copy_proves_an_org_admin_from_the_organizations_leader
         .as_str()
         .unwrap()
         .to_owned();
-    for (role, signed) in [(OrgRole::Admin, true), (OrgRole::Member, false)] {
+    for (role, refused) in [(OrgRole::Admin, None), (OrgRole::Member, Some(403))] {
         let _ = alice
             .orgs()
-            .set_member(&org, &bob_id, role, Some(&mut alice_pk))
+            .set_member(&org, &bob_id, role.clone(), Some(&mut alice_pk))
             .await
             .unwrap();
         let asked = node.remote_org_reads();
@@ -367,7 +367,11 @@ async fn a_node_without_a_copy_proves_an_org_admin_from_the_organizations_leader
                 Some(&mut bob_pk),
             )
             .await;
-        assert_eq!(proof.is_ok(), signed, "admin {signed}: {:?}", proof.err());
+        let status = proof.err().map(|e| match e {
+            calimero_client::Error::Api { status, .. } => status,
+            other => panic!("not an API refusal: {other}"),
+        });
+        assert_eq!(status, refused, "{role:?}");
         assert!(
             node.remote_org_reads() > asked,
             "judged by the organization's leader"

@@ -236,8 +236,18 @@ async fn only_an_orgs_owner_or_admin_gets_it_signed_with_a_fresh_passkey() {
         moved.statement.org = Some("another-org".into());
         assert!(!moved.verify(&key), "another org's name breaks it");
     }
-    // A passkey answers the challenge for these exact values, never another nonce or audience.
+    let other_org = alice
+        .orgs()
+        .create("Other", None, None)
+        .await
+        .map(wire)
+        .unwrap()["orgId"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    // A passkey answers the challenge for these exact values, never another org, nonce or audience.
     for (key, other) in [
+        ("org", other_org.as_str()),
         ("nonce", "5f2b9c0d1e3a5b7c9d0e1f2a3b4c5d6e"),
         ("audience", "x"),
     ] {
