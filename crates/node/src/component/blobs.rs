@@ -576,6 +576,18 @@ impl BlobTable {
         self.put(tx, *id, record);
     }
 
+    /// Holds the sealed file `id` as an output of a group run: the app's code never reads it.
+    pub fn hold_for_group(&mut self, tx: &mut StateTx<'_>, id: &[u8; 32]) {
+        let Some(mut record) = self.records.get(id).cloned() else {
+            return;
+        };
+        if record.file.held && record.file.grouped {
+            return;
+        }
+        (record.file.held, record.file.grouped) = (true, true);
+        self.put(tx, *id, record);
+    }
+
     /// Adds `delta` to the count of run records that name the sealed file `id` a final output;
     /// whether the app holds the file.
     pub fn count_final(&mut self, tx: &mut StateTx<'_>, id: &[u8; 32], delta: i64) -> bool {

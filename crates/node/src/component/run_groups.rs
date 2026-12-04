@@ -711,11 +711,12 @@ impl AppMachine {
         let leaves = (self.state.component.tables.run_groups().get(&link.group)).is_some_and(|g| {
             g.final_labels.contains(&link.label) && !g.closed_labels.contains(&link.label)
         });
-        let ids: Vec<String> = outputs.iter().map(|o| o.id.clone()).collect();
-        self.hold_files(tx, ids.iter());
-        if leaves {
-            for id in &ids {
-                let _held = self.count_final(tx, id, 1);
+        for o in outputs {
+            if let Some(id) = super::parse_hex32(&o.id) {
+                self.state.component.blobs.hold_for_group(tx, &id);
+            }
+            if leaves {
+                let _held = self.count_final(tx, &o.id, 1);
             }
         }
     }
