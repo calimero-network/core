@@ -502,7 +502,7 @@ spent once (`used_proofs`). Its expiry is judged at the signed `now`.
 An unknown, expired or used-up invite is refused on every policy, before
 anything changes.
 
-Cluster sign-up invites (`SystemState::sign_up_invites`, by the token's public
+Cluster sign-up invites (`SignUps::invites`, by the token's public
 key; `CreateSignUpInvite`, `RevokeSignUpInvite`) and the policy itself
 (`SetSignUp`) are run by one party: the operator, with its key, until the
 operator names the cluster's owner where `deployers: owner`; then whoever acts
@@ -857,5 +857,5 @@ Code: `Governance::sign_up`, left out of the governance JSON when `open`.
 - The invite is a `SignUpRedemption { inviteKey, now, signature }` (`proof::sign_invite_redeem` over the new account), spent in `used_proofs`.
 - Refusals are `Rejection::sign_up` (`403 SIGN_UP_REFUSED`).
 - `api::refuse_sign_up` refuses `register/begin` and `register/finish` first, on fresh state; the finish refuses before its challenge is spent.
-- `SystemState::sign_up_invites` is bounded by `MAX_SIGN_UP_INVITES` and `MAX_SIGN_UP_INVITE_USES`.
+- `SignUps::invites` is bounded by `MAX_SIGN_UP_INVITES` and `MAX_SIGN_UP_INVITE_USES`.
 - `SystemState::runs_sign_up` says who runs the invites and `SetSignUp`: the operator until the owner is named, then the owner.
