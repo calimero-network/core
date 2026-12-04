@@ -220,6 +220,33 @@ public protocol APIProtocol: Sendable {
     /// - Remark: HTTP `GET /apps/{app}/events`.
     /// - Remark: Generated from `#/paths//apps/{app}/events/get(events)`.
     func events(_ input: Operations.Events.Input) async throws -> Operations.Events.Output
+    /// Export the whole app
+    ///
+    /// The app's owner or an admin of its organization, with a passkey over this export (`412` first; the retry's body adds `confirm`), and never an API key (`403`, whatever its scope). Anyone else is refused as `GET /apps/{app}/egress/bytes/log` refuses them. 30 a minute per account, one at a time per app (`503 BUSY`). No app code runs, and the egress switch does not apply. Answers `Content-Type: application/vnd.calimero.stream` as a streamed view does (its record, the bytes, the SHA-256 trailer), and the record also carries `manifest`: `{ app, index, atMs, state, refs, missing, plainBlobs, complete }`, the log index the export is taken at, the app's state as a file of rows (`state`: id, size, SHA-256, segments), each file the app holds that may leave and whose segments could be had (`refs`: id, size, SHA-256, `contentType`, segments), the files whose segments could not be had (`missing`), the plain blobs whose records are in the state and whose bytes are not exported (`plainBlobs`), and `complete`: both lists are empty. The bytes are the state, then each ref in the manifest's order; a segment that cannot be had after the manifest was sent ends the body with an error, so a cut stream never looks whole. Never in the export: secrets, run scopes, run-scoped files, a run's logs and files a pipeline run holds. A node that does not host the app answers `503`; so does one that cannot show the caller still manages the app, and a stream already going stops when they no longer do.
+    ///
+    /// **Who:** an account holder (a passkey session not bound to an app's frontend). **Step-up:** answers `412 CONFIRM_REQUIRED` first; send the same request again with `confirm`, a passkey assertion over `details.challenge`.
+    ///
+    /// - Remark: HTTP `POST /apps/{app}/export`.
+    /// - Remark: Generated from `#/paths//apps/{app}/export/post(export_app)`.
+    func exportApp(_ input: Operations.ExportApp.Input) async throws -> Operations.ExportApp.Output
+    /// An app's export log
+    ///
+    /// Every export made through `POST /apps/{app}/export` and `POST /apps/{app}/export/{reference}` by the app's owner or an organization member, as core logged it before any byte left (the app cannot write or drop a row), the last 1,000, with `by` as `account:<id>`, `refs` the file's id or for a whole export the state's SHA-256 followed by the first files, and `bytes`; the egress log holds none of them. The app's owner or an admin of its organization.
+    ///
+    /// **Who:** an account holder (a passkey session not bound to an app's frontend).
+    ///
+    /// - Remark: HTTP `GET /apps/{app}/export/log`.
+    /// - Remark: Generated from `#/paths//apps/{app}/export/log/get(export_log)`.
+    func exportLog(_ input: Operations.ExportLog.Input) async throws -> Operations.ExportLog.Output
+    /// Export one file of the app
+    ///
+    /// The owner and the organization's members, 30 a minute per account (shared with the whole-app export), held to the files routes' reach rules: an API key made for pipelines reaches only the files of its pipelines (`404` for another), and a key scoped to methods without `__blob` is `403`. One file the app holds, as a streamed view sends it: no app code, no egress switch. A file the app does not hold, one held by another app, a run-scoped one and one that may not leave are `404`. The stream stops when the caller stops being a member.
+    ///
+    /// **Who:** signed in (a session or an API key).
+    ///
+    /// - Remark: HTTP `POST /apps/{app}/export/{reference}`.
+    /// - Remark: Generated from `#/paths//apps/{app}/export/{reference}/post(export_ref)`.
+    func exportRef(_ input: Operations.ExportRef.Input) async throws -> Operations.ExportRef.Output
     /// List an app's files
     ///
     /// **Who:** signed in (a session or an API key).
@@ -2275,6 +2302,59 @@ extension APIProtocol {
         try await events(Operations.Events.Input(
             path: path,
             query: query,
+            headers: headers
+        ))
+    }
+    /// Export the whole app
+    ///
+    /// The app's owner or an admin of its organization, with a passkey over this export (`412` first; the retry's body adds `confirm`), and never an API key (`403`, whatever its scope). Anyone else is refused as `GET /apps/{app}/egress/bytes/log` refuses them. 30 a minute per account, one at a time per app (`503 BUSY`). No app code runs, and the egress switch does not apply. Answers `Content-Type: application/vnd.calimero.stream` as a streamed view does (its record, the bytes, the SHA-256 trailer), and the record also carries `manifest`: `{ app, index, atMs, state, refs, missing, plainBlobs, complete }`, the log index the export is taken at, the app's state as a file of rows (`state`: id, size, SHA-256, segments), each file the app holds that may leave and whose segments could be had (`refs`: id, size, SHA-256, `contentType`, segments), the files whose segments could not be had (`missing`), the plain blobs whose records are in the state and whose bytes are not exported (`plainBlobs`), and `complete`: both lists are empty. The bytes are the state, then each ref in the manifest's order; a segment that cannot be had after the manifest was sent ends the body with an error, so a cut stream never looks whole. Never in the export: secrets, run scopes, run-scoped files, a run's logs and files a pipeline run holds. A node that does not host the app answers `503`; so does one that cannot show the caller still manages the app, and a stream already going stops when they no longer do.
+    ///
+    /// **Who:** an account holder (a passkey session not bound to an app's frontend). **Step-up:** answers `412 CONFIRM_REQUIRED` first; send the same request again with `confirm`, a passkey assertion over `details.challenge`.
+    ///
+    /// - Remark: HTTP `POST /apps/{app}/export`.
+    /// - Remark: Generated from `#/paths//apps/{app}/export/post(export_app)`.
+    public func exportApp(
+        path: Operations.ExportApp.Input.Path,
+        headers: Operations.ExportApp.Input.Headers = .init(),
+        body: Operations.ExportApp.Input.Body
+    ) async throws -> Operations.ExportApp.Output {
+        try await exportApp(Operations.ExportApp.Input(
+            path: path,
+            headers: headers,
+            body: body
+        ))
+    }
+    /// An app's export log
+    ///
+    /// Every export made through `POST /apps/{app}/export` and `POST /apps/{app}/export/{reference}` by the app's owner or an organization member, as core logged it before any byte left (the app cannot write or drop a row), the last 1,000, with `by` as `account:<id>`, `refs` the file's id or for a whole export the state's SHA-256 followed by the first files, and `bytes`; the egress log holds none of them. The app's owner or an admin of its organization.
+    ///
+    /// **Who:** an account holder (a passkey session not bound to an app's frontend).
+    ///
+    /// - Remark: HTTP `GET /apps/{app}/export/log`.
+    /// - Remark: Generated from `#/paths//apps/{app}/export/log/get(export_log)`.
+    public func exportLog(
+        path: Operations.ExportLog.Input.Path,
+        headers: Operations.ExportLog.Input.Headers = .init()
+    ) async throws -> Operations.ExportLog.Output {
+        try await exportLog(Operations.ExportLog.Input(
+            path: path,
+            headers: headers
+        ))
+    }
+    /// Export one file of the app
+    ///
+    /// The owner and the organization's members, 30 a minute per account (shared with the whole-app export), held to the files routes' reach rules: an API key made for pipelines reaches only the files of its pipelines (`404` for another), and a key scoped to methods without `__blob` is `403`. One file the app holds, as a streamed view sends it: no app code, no egress switch. A file the app does not hold, one held by another app, a run-scoped one and one that may not leave are `404`. The stream stops when the caller stops being a member.
+    ///
+    /// **Who:** signed in (a session or an API key).
+    ///
+    /// - Remark: HTTP `POST /apps/{app}/export/{reference}`.
+    /// - Remark: Generated from `#/paths//apps/{app}/export/{reference}/post(export_ref)`.
+    public func exportRef(
+        path: Operations.ExportRef.Input.Path,
+        headers: Operations.ExportRef.Input.Headers = .init()
+    ) async throws -> Operations.ExportRef.Output {
+        try await exportRef(Operations.ExportRef.Input(
+            path: path,
             headers: headers
         ))
     }
@@ -10460,7 +10540,7 @@ public enum Components {
                 case _switch = "switch"
             }
         }
-        /// `GET /apps/{app}/egress/bytes/log`: the last 1,000 rows of streams to callers outside the owner and the organization's members, oldest first: `refs` (the first 16 distinct files, hex), `refCount`, `by` (`account:<id>`, `key:<id>`, `visitor:<key>` or `public`), `bytes`, `atMs` and `count` (the identical streams of that caller within a minute of the first that the row folds, `bytes` their sum); `totals` count every stream ever logged, which the trimming of `rows` does not lower.
+        /// `GET /apps/{app}/egress/bytes/log`: the last 1,000 rows of streams to callers outside the owner and the organization's members, oldest first (`GET /apps/{app}/export/log` answers the same shape for the exports of the owner and members, each row one export): `refs` (the first 16 distinct files, hex), `refCount`, `by` (`account:<id>`, `key:<id>`, `visitor:<key>` or `public`), `bytes`, `atMs` and `count` (the identical streams of that caller within a minute of the first that the row folds, `bytes` their sum); `totals` count every stream ever logged, which the trimming of `rows` does not lower.
         ///
         /// - Remark: Generated from `#/components/schemas/BytesEgressLog`.
         public struct BytesEgressLog: Codable, Hashable, Sendable {
@@ -25431,6 +25511,443 @@ public enum Operations {
             public static var allCases: [Self] {
                 [
                     .textEventStream
+                ]
+            }
+        }
+    }
+    /// Export the whole app
+    ///
+    /// The app's owner or an admin of its organization, with a passkey over this export (`412` first; the retry's body adds `confirm`), and never an API key (`403`, whatever its scope). Anyone else is refused as `GET /apps/{app}/egress/bytes/log` refuses them. 30 a minute per account, one at a time per app (`503 BUSY`). No app code runs, and the egress switch does not apply. Answers `Content-Type: application/vnd.calimero.stream` as a streamed view does (its record, the bytes, the SHA-256 trailer), and the record also carries `manifest`: `{ app, index, atMs, state, refs, missing, plainBlobs, complete }`, the log index the export is taken at, the app's state as a file of rows (`state`: id, size, SHA-256, segments), each file the app holds that may leave and whose segments could be had (`refs`: id, size, SHA-256, `contentType`, segments), the files whose segments could not be had (`missing`), the plain blobs whose records are in the state and whose bytes are not exported (`plainBlobs`), and `complete`: both lists are empty. The bytes are the state, then each ref in the manifest's order; a segment that cannot be had after the manifest was sent ends the body with an error, so a cut stream never looks whole. Never in the export: secrets, run scopes, run-scoped files, a run's logs and files a pipeline run holds. A node that does not host the app answers `503`; so does one that cannot show the caller still manages the app, and a stream already going stops when they no longer do.
+    ///
+    /// **Who:** an account holder (a passkey session not bound to an app's frontend). **Step-up:** answers `412 CONFIRM_REQUIRED` first; send the same request again with `confirm`, a passkey assertion over `details.challenge`.
+    ///
+    /// - Remark: HTTP `POST /apps/{app}/export`.
+    /// - Remark: Generated from `#/paths//apps/{app}/export/post(export_app)`.
+    public enum ExportApp {
+        public static let id: Swift.String = "export_app"
+        public struct Input: Sendable, Hashable {
+            /// - Remark: Generated from `#/paths/apps/{app}/export/POST/path`.
+            public struct Path: Sendable, Hashable {
+                /// - Remark: Generated from `#/paths/apps/{app}/export/POST/path/app`.
+                public var app: Swift.String
+                /// Creates a new `Path`.
+                ///
+                /// - Parameters:
+                ///   - app:
+                public init(app: Swift.String) {
+                    self.app = app
+                }
+            }
+            public var path: Operations.ExportApp.Input.Path
+            /// - Remark: Generated from `#/paths/apps/{app}/export/POST/header`.
+            public struct Headers: Sendable, Hashable {
+                public var accept: [OpenAPIRuntime.AcceptHeaderContentType<Operations.ExportApp.AcceptableContentType>]
+                /// Creates a new `Headers`.
+                ///
+                /// - Parameters:
+                ///   - accept:
+                public init(accept: [OpenAPIRuntime.AcceptHeaderContentType<Operations.ExportApp.AcceptableContentType>] = .defaultValues()) {
+                    self.accept = accept
+                }
+            }
+            public var headers: Operations.ExportApp.Input.Headers
+            /// - Remark: Generated from `#/paths/apps/{app}/export/POST/requestBody`.
+            @frozen public enum Body: Sendable, Hashable {
+                /// - Remark: Generated from `#/paths/apps/{app}/export/POST/requestBody/json`.
+                public struct JsonPayload: Codable, Hashable, Sendable {
+                    /// - Remark: Generated from `#/paths/apps/{app}/export/POST/requestBody/json/confirm`.
+                    public var confirm: Components.Schemas.Confirm?
+                    /// Creates a new `JsonPayload`.
+                    ///
+                    /// - Parameters:
+                    ///   - confirm:
+                    public init(confirm: Components.Schemas.Confirm? = nil) {
+                        self.confirm = confirm
+                    }
+                    public enum CodingKeys: String, CodingKey {
+                        case confirm
+                    }
+                    public init(from decoder: any Decoder) throws {
+                        let container = try decoder.container(keyedBy: CodingKeys.self)
+                        self.confirm = try container.decodeIfPresent(
+                            Components.Schemas.Confirm.self,
+                            forKey: .confirm
+                        )
+                        try decoder.ensureNoAdditionalProperties(knownKeys: [
+                            "confirm"
+                        ])
+                    }
+                }
+                /// - Remark: Generated from `#/paths/apps/{app}/export/POST/requestBody/content/application\/json`.
+                case json(Operations.ExportApp.Input.Body.JsonPayload)
+            }
+            public var body: Operations.ExportApp.Input.Body
+            /// Creates a new `Input`.
+            ///
+            /// - Parameters:
+            ///   - path:
+            ///   - headers:
+            ///   - body:
+            public init(
+                path: Operations.ExportApp.Input.Path,
+                headers: Operations.ExportApp.Input.Headers = .init(),
+                body: Operations.ExportApp.Input.Body
+            ) {
+                self.path = path
+                self.headers = headers
+                self.body = body
+            }
+        }
+        @frozen public enum Output: Sendable, Hashable {
+            public struct Ok: Sendable, Hashable {
+                /// - Remark: Generated from `#/paths/apps/{app}/export/POST/responses/200/content`.
+                @frozen public enum Body: Sendable, Hashable {
+                    /// - Remark: Generated from `#/paths/apps/{app}/export/POST/responses/200/content/*\/*`.
+                    case any(OpenAPIRuntime.HTTPBody)
+                    /// The associated value of the enum case if `self` is `.any`.
+                    ///
+                    /// - Throws: An error if `self` is not `.any`.
+                    /// - SeeAlso: `.any`.
+                    public var any: OpenAPIRuntime.HTTPBody {
+                        get throws {
+                            switch self {
+                            case let .any(body):
+                                return body
+                            }
+                        }
+                    }
+                }
+                /// Received HTTP response body
+                public var body: Operations.ExportApp.Output.Ok.Body
+                /// Creates a new `Ok`.
+                ///
+                /// - Parameters:
+                ///   - body: Received HTTP response body
+                public init(body: Operations.ExportApp.Output.Ok.Body) {
+                    self.body = body
+                }
+            }
+            /// OK: the stream, `application/vnd.calimero.stream`.
+            ///
+            /// - Remark: Generated from `#/paths//apps/{app}/export/post(export_app)/responses/200`.
+            ///
+            /// HTTP response code: `200 ok`.
+            case ok(Operations.ExportApp.Output.Ok)
+            /// The associated value of the enum case if `self` is `.ok`.
+            ///
+            /// - Throws: An error if `self` is not `.ok`.
+            /// - SeeAlso: `.ok`.
+            public var ok: Operations.ExportApp.Output.Ok {
+                get throws {
+                    switch self {
+                    case let .ok(response):
+                        return response
+                    default:
+                        try throwUnexpectedResponseStatus(
+                            expectedStatus: "ok",
+                            response: self
+                        )
+                    }
+                }
+            }
+            /// Undocumented response.
+            ///
+            /// A response with a code that is not documented in the OpenAPI document.
+            case undocumented(statusCode: Swift.Int, OpenAPIRuntime.UndocumentedPayload)
+        }
+        @frozen public enum AcceptableContentType: AcceptableProtocol {
+            case any
+            case other(Swift.String)
+            public init?(rawValue: Swift.String) {
+                switch rawValue.lowercased() {
+                case "*/*":
+                    self = .any
+                default:
+                    self = .other(rawValue)
+                }
+            }
+            public var rawValue: Swift.String {
+                switch self {
+                case let .other(string):
+                    return string
+                case .any:
+                    return "*/*"
+                }
+            }
+            public static var allCases: [Self] {
+                [
+                    .any
+                ]
+            }
+        }
+    }
+    /// An app's export log
+    ///
+    /// Every export made through `POST /apps/{app}/export` and `POST /apps/{app}/export/{reference}` by the app's owner or an organization member, as core logged it before any byte left (the app cannot write or drop a row), the last 1,000, with `by` as `account:<id>`, `refs` the file's id or for a whole export the state's SHA-256 followed by the first files, and `bytes`; the egress log holds none of them. The app's owner or an admin of its organization.
+    ///
+    /// **Who:** an account holder (a passkey session not bound to an app's frontend).
+    ///
+    /// - Remark: HTTP `GET /apps/{app}/export/log`.
+    /// - Remark: Generated from `#/paths//apps/{app}/export/log/get(export_log)`.
+    public enum ExportLog {
+        public static let id: Swift.String = "export_log"
+        public struct Input: Sendable, Hashable {
+            /// - Remark: Generated from `#/paths/apps/{app}/export/log/GET/path`.
+            public struct Path: Sendable, Hashable {
+                /// - Remark: Generated from `#/paths/apps/{app}/export/log/GET/path/app`.
+                public var app: Swift.String
+                /// Creates a new `Path`.
+                ///
+                /// - Parameters:
+                ///   - app:
+                public init(app: Swift.String) {
+                    self.app = app
+                }
+            }
+            public var path: Operations.ExportLog.Input.Path
+            /// - Remark: Generated from `#/paths/apps/{app}/export/log/GET/header`.
+            public struct Headers: Sendable, Hashable {
+                public var accept: [OpenAPIRuntime.AcceptHeaderContentType<Operations.ExportLog.AcceptableContentType>]
+                /// Creates a new `Headers`.
+                ///
+                /// - Parameters:
+                ///   - accept:
+                public init(accept: [OpenAPIRuntime.AcceptHeaderContentType<Operations.ExportLog.AcceptableContentType>] = .defaultValues()) {
+                    self.accept = accept
+                }
+            }
+            public var headers: Operations.ExportLog.Input.Headers
+            /// Creates a new `Input`.
+            ///
+            /// - Parameters:
+            ///   - path:
+            ///   - headers:
+            public init(
+                path: Operations.ExportLog.Input.Path,
+                headers: Operations.ExportLog.Input.Headers = .init()
+            ) {
+                self.path = path
+                self.headers = headers
+            }
+        }
+        @frozen public enum Output: Sendable, Hashable {
+            public struct Ok: Sendable, Hashable {
+                /// - Remark: Generated from `#/paths/apps/{app}/export/log/GET/responses/200/content`.
+                @frozen public enum Body: Sendable, Hashable {
+                    /// - Remark: Generated from `#/paths/apps/{app}/export/log/GET/responses/200/content/application\/json`.
+                    case json(Components.Schemas.BytesEgressLog)
+                    /// The associated value of the enum case if `self` is `.json`.
+                    ///
+                    /// - Throws: An error if `self` is not `.json`.
+                    /// - SeeAlso: `.json`.
+                    public var json: Components.Schemas.BytesEgressLog {
+                        get throws {
+                            switch self {
+                            case let .json(body):
+                                return body
+                            }
+                        }
+                    }
+                }
+                /// Received HTTP response body
+                public var body: Operations.ExportLog.Output.Ok.Body
+                /// Creates a new `Ok`.
+                ///
+                /// - Parameters:
+                ///   - body: Received HTTP response body
+                public init(body: Operations.ExportLog.Output.Ok.Body) {
+                    self.body = body
+                }
+            }
+            /// OK
+            ///
+            /// - Remark: Generated from `#/paths//apps/{app}/export/log/get(export_log)/responses/200`.
+            ///
+            /// HTTP response code: `200 ok`.
+            case ok(Operations.ExportLog.Output.Ok)
+            /// The associated value of the enum case if `self` is `.ok`.
+            ///
+            /// - Throws: An error if `self` is not `.ok`.
+            /// - SeeAlso: `.ok`.
+            public var ok: Operations.ExportLog.Output.Ok {
+                get throws {
+                    switch self {
+                    case let .ok(response):
+                        return response
+                    default:
+                        try throwUnexpectedResponseStatus(
+                            expectedStatus: "ok",
+                            response: self
+                        )
+                    }
+                }
+            }
+            /// Undocumented response.
+            ///
+            /// A response with a code that is not documented in the OpenAPI document.
+            case undocumented(statusCode: Swift.Int, OpenAPIRuntime.UndocumentedPayload)
+        }
+        @frozen public enum AcceptableContentType: AcceptableProtocol {
+            case json
+            case other(Swift.String)
+            public init?(rawValue: Swift.String) {
+                switch rawValue.lowercased() {
+                case "application/json":
+                    self = .json
+                default:
+                    self = .other(rawValue)
+                }
+            }
+            public var rawValue: Swift.String {
+                switch self {
+                case let .other(string):
+                    return string
+                case .json:
+                    return "application/json"
+                }
+            }
+            public static var allCases: [Self] {
+                [
+                    .json
+                ]
+            }
+        }
+    }
+    /// Export one file of the app
+    ///
+    /// The owner and the organization's members, 30 a minute per account (shared with the whole-app export), held to the files routes' reach rules: an API key made for pipelines reaches only the files of its pipelines (`404` for another), and a key scoped to methods without `__blob` is `403`. One file the app holds, as a streamed view sends it: no app code, no egress switch. A file the app does not hold, one held by another app, a run-scoped one and one that may not leave are `404`. The stream stops when the caller stops being a member.
+    ///
+    /// **Who:** signed in (a session or an API key).
+    ///
+    /// - Remark: HTTP `POST /apps/{app}/export/{reference}`.
+    /// - Remark: Generated from `#/paths//apps/{app}/export/{reference}/post(export_ref)`.
+    public enum ExportRef {
+        public static let id: Swift.String = "export_ref"
+        public struct Input: Sendable, Hashable {
+            /// - Remark: Generated from `#/paths/apps/{app}/export/{reference}/POST/path`.
+            public struct Path: Sendable, Hashable {
+                /// - Remark: Generated from `#/paths/apps/{app}/export/{reference}/POST/path/app`.
+                public var app: Swift.String
+                /// - Remark: Generated from `#/paths/apps/{app}/export/{reference}/POST/path/reference`.
+                public var reference: Swift.String
+                /// Creates a new `Path`.
+                ///
+                /// - Parameters:
+                ///   - app:
+                ///   - reference:
+                public init(
+                    app: Swift.String,
+                    reference: Swift.String
+                ) {
+                    self.app = app
+                    self.reference = reference
+                }
+            }
+            public var path: Operations.ExportRef.Input.Path
+            /// - Remark: Generated from `#/paths/apps/{app}/export/{reference}/POST/header`.
+            public struct Headers: Sendable, Hashable {
+                public var accept: [OpenAPIRuntime.AcceptHeaderContentType<Operations.ExportRef.AcceptableContentType>]
+                /// Creates a new `Headers`.
+                ///
+                /// - Parameters:
+                ///   - accept:
+                public init(accept: [OpenAPIRuntime.AcceptHeaderContentType<Operations.ExportRef.AcceptableContentType>] = .defaultValues()) {
+                    self.accept = accept
+                }
+            }
+            public var headers: Operations.ExportRef.Input.Headers
+            /// Creates a new `Input`.
+            ///
+            /// - Parameters:
+            ///   - path:
+            ///   - headers:
+            public init(
+                path: Operations.ExportRef.Input.Path,
+                headers: Operations.ExportRef.Input.Headers = .init()
+            ) {
+                self.path = path
+                self.headers = headers
+            }
+        }
+        @frozen public enum Output: Sendable, Hashable {
+            public struct Ok: Sendable, Hashable {
+                /// - Remark: Generated from `#/paths/apps/{app}/export/{reference}/POST/responses/200/content`.
+                @frozen public enum Body: Sendable, Hashable {
+                    /// - Remark: Generated from `#/paths/apps/{app}/export/{reference}/POST/responses/200/content/*\/*`.
+                    case any(OpenAPIRuntime.HTTPBody)
+                    /// The associated value of the enum case if `self` is `.any`.
+                    ///
+                    /// - Throws: An error if `self` is not `.any`.
+                    /// - SeeAlso: `.any`.
+                    public var any: OpenAPIRuntime.HTTPBody {
+                        get throws {
+                            switch self {
+                            case let .any(body):
+                                return body
+                            }
+                        }
+                    }
+                }
+                /// Received HTTP response body
+                public var body: Operations.ExportRef.Output.Ok.Body
+                /// Creates a new `Ok`.
+                ///
+                /// - Parameters:
+                ///   - body: Received HTTP response body
+                public init(body: Operations.ExportRef.Output.Ok.Body) {
+                    self.body = body
+                }
+            }
+            /// OK: the stream, `application/vnd.calimero.stream`.
+            ///
+            /// - Remark: Generated from `#/paths//apps/{app}/export/{reference}/post(export_ref)/responses/200`.
+            ///
+            /// HTTP response code: `200 ok`.
+            case ok(Operations.ExportRef.Output.Ok)
+            /// The associated value of the enum case if `self` is `.ok`.
+            ///
+            /// - Throws: An error if `self` is not `.ok`.
+            /// - SeeAlso: `.ok`.
+            public var ok: Operations.ExportRef.Output.Ok {
+                get throws {
+                    switch self {
+                    case let .ok(response):
+                        return response
+                    default:
+                        try throwUnexpectedResponseStatus(
+                            expectedStatus: "ok",
+                            response: self
+                        )
+                    }
+                }
+            }
+            /// Undocumented response.
+            ///
+            /// A response with a code that is not documented in the OpenAPI document.
+            case undocumented(statusCode: Swift.Int, OpenAPIRuntime.UndocumentedPayload)
+        }
+        @frozen public enum AcceptableContentType: AcceptableProtocol {
+            case any
+            case other(Swift.String)
+            public init?(rawValue: Swift.String) {
+                switch rawValue.lowercased() {
+                case "*/*":
+                    self = .any
+                default:
+                    self = .other(rawValue)
+                }
+            }
+            public var rawValue: Swift.String {
+                switch self {
+                case let .other(string):
+                    return string
+                case .any:
+                    return "*/*"
+                }
+            }
+            public static var allCases: [Self] {
+                [
+                    .any
                 ]
             }
         }

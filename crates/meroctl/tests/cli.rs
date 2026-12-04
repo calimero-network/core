@@ -228,14 +228,20 @@ async fn every_command_group_works_against_a_cluster() {
     let root = dir.path().to_path_buf();
 
     // meroctl blocks, so it runs off the runtime the cluster serves on.
-    tokio::task::spawn_blocking(move || scenario(&root, &url))
+    let nodes: Vec<_> = cluster.nodes.iter().map(|n| n.node.clone()).collect();
+    let forget = move |segment: &str| {
+        for node in &nodes {
+            node.engine.delete_segment(segment).unwrap();
+        }
+    };
+    tokio::task::spawn_blocking(move || scenario(&root, &url, &forget))
         .await
         .unwrap();
     cluster.stop().await;
 }
 
 #[allow(clippy::too_many_lines)]
-fn scenario(root: &Path, url: &str) {
+fn scenario(root: &Path, url: &str, forget: &dyn Fn(&str)) {
     let alice = Meroctl {
         home: root.join("alice"),
     };
@@ -546,20 +552,123 @@ fn scenario(root: &Path, url: &str) {
     let up = alice.run(&["file", "upload", path(&sealed), "--instance", "notes"]);
     let id = s(up.get("id").unwrap());
     let back = root.join("sealed.out");
-    let done = alice.run(&["file", "download", "notes", &id, "--out", path(&back)]);
+    let done = alice.run(&["app", "export", "notes", "--ref", &id, "--out", path(&back)]);
     assert_eq!(done["size"], json!(17));
     assert_eq!(std::fs::read(&back).unwrap(), b"hello sealed file");
     let missing = alice
         .try_run(&[
-            "file",
-            "download",
+            "app",
+            "export",
             "notes",
+            "--ref",
             &"11".repeat(32),
             "--out",
             path(&back),
         ])
         .unwrap_err();
     assert!(missing.contains("NOT_FOUND"), "{missing}");
+    let everything = root.join("everything");
+    let whole = alice.run(&[
+        "app",
+        "export",
+        "notes",
+        "--out",
+        path(&everything),
+        "--dev-passkey",
+        pk,
+    ]);
+    assert_eq!(whole["files"], json!(1), "{whole}");
+    assert_eq!(
+        std::fs::read(everything.join("refs").join(&id)).unwrap(),
+        b"hello sealed file"
+    );
+    assert!(everything.join("manifest.json").exists());
+    assert_eq!(whole["complete"], json!(true), "{whole}");
+
+    // A file no replica holds any more is listed as missing: the export is not complete unless accepted.
+    let lost = write("lost.txt", b"gone from every replica");
+    let lost_id = s(alice
+        .run(&["file", "upload", path(&lost), "--instance", "notes"])
+        .get("id")
+        .unwrap());
+    let before = root.join("before-loss");
+    let _ = alice.run(&[
+        "app",
+        "export",
+        "notes",
+        "--out",
+        path(&before),
+        "--dev-passkey",
+        pk,
+    ]);
+    let manifest: Value =
+        serde_json::from_slice(&std::fs::read(before.join("manifest.json")).unwrap()).unwrap();
+    let listed = manifest["refs"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|r| r["id"] == json!(lost_id))
+        .unwrap();
+    forget(listed["segments"][0].as_str().unwrap());
+    let cut = root.join("after-loss");
+    let refused = alice
+        .try_run(&[
+            "app",
+            "export",
+            "notes",
+            "--out",
+            path(&cut),
+            "--dev-passkey",
+            pk,
+        ])
+        .unwrap_err();
+    assert!(
+        refused.contains("1 files the node could not fetch"),
+        "{refused}"
+    );
+    let accepted = root.join("after-loss-accepted");
+    let kept_going = alice.run(&[
+        "app",
+        "export",
+        "notes",
+        "--out",
+        path(&accepted),
+        "--dev-passkey",
+        pk,
+        "--allow-incomplete",
+    ]);
+    assert_eq!(kept_going["missing"], json!([lost_id]), "{kept_going}");
+    assert_eq!(kept_going["complete"], json!(false), "{kept_going}");
+
+    // A plain blob's bytes are not in an export: it is not complete unless accepted.
+    let kept = write("kept.txt", b"plain bytes");
+    let _ = alice.run(&["blob", "upload", path(&kept), "--instance", "notes"]);
+    let partial = root.join("partial");
+    let incomplete = alice
+        .try_run(&[
+            "app",
+            "export",
+            "notes",
+            "--out",
+            path(&partial),
+            "--dev-passkey",
+            pk,
+        ])
+        .unwrap_err();
+    assert!(incomplete.contains("not complete"), "{incomplete}");
+    let accepted = root.join("accepted");
+    let allowed = alice.run(&[
+        "app",
+        "export",
+        "notes",
+        "--out",
+        path(&accepted),
+        "--dev-passkey",
+        pk,
+        "--allow-incomplete",
+    ]);
+    assert_eq!(allowed["complete"], json!(false), "{allowed}");
+    assert_eq!(allowed["plainBlobs"].as_array().map(Vec::len), Some(1));
 
     // pipeline: a release without pipelines has none to run; its list is empty.
     let none = alice

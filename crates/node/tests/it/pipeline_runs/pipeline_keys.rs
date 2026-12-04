@@ -378,6 +378,48 @@ async fn a_pipeline_key_reaches_no_segment_or_log_it_may_not() {
     );
 }
 
+/// The export routes hold a pipeline key to its pipelines' files, as the files routes do, and
+/// never give it the whole app.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_pipeline_key_exports_only_its_pipelines_files_and_never_the_whole_app() {
+    let mut rig = Rig::start(&[JOB_A]).await;
+    set_prices(&rig).await;
+    let body = json!({ "apps": [rig.app], "pipelines": ["chain"], "methods": ["__blob"] });
+    let key = rig.key_client(body).await.unwrap();
+    let theirs = rig
+        .alice
+        .upload_bytes(&rig.app, b"theirs".to_vec())
+        .await
+        .unwrap();
+    let theirs = theirs["id"].as_str().unwrap().to_owned();
+    let mine = key.upload_bytes(&rig.app, b"mine".to_vec()).await.unwrap();
+    let mine = mine["id"].as_str().unwrap().to_owned();
+    let body = json!({ "inputs": { "docs": [mine] }, "maxUsage": ample_usage() });
+    let run = key
+        .start_pipeline_run_with(&rig.app, "chain", body)
+        .await
+        .unwrap();
+    let done = rig.ended(run["run"].as_str().unwrap()).await;
+    let made = output_ids(&done, "b").remove(0);
+
+    let mut out = Vec::new();
+    key.export_ref(&rig.app, &made, &mut out)
+        .await
+        .expect("its run's output");
+    let e = key
+        .export_ref(&rig.app, &theirs, &mut Vec::new())
+        .await
+        .unwrap_err();
+    assert_eq!(refused::<()>(Err(e)).0, 404, "another file");
+    let dir = tempfile::tempdir().unwrap();
+    let e = key
+        .export_app(&rig.app, dir.path(), None)
+        .await
+        .unwrap_err();
+    assert_eq!(refused::<()>(Err(e)).0, 403, "the whole app");
+    assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 0);
+}
+
 /// Begins from one key, all at once, never hold more than its cap: the check and the session
 /// are one step.
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]

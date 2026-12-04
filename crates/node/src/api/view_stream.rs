@@ -3,19 +3,21 @@
 
 use std::collections::{HashMap, VecDeque};
 use std::io;
+use std::path::PathBuf;
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use axum::body::{Body, Bytes};
 use axum::http::{header, HeaderValue};
 use axum::response::{IntoResponse, Response};
-use calimero_sealed::file::{StreamPiece, StreamRecord, SEGMENT_BYTES, STREAM_CONTENT_TYPE};
+use calimero_sealed::file::{StreamPiece, StreamRecord, STREAM_CONTENT_TYPE};
 use futures_util::{stream, StreamExt};
 use ring::digest::{Context, SHA256};
 use tokio::sync::{mpsc, oneshot};
 use tokio_stream::wrappers::ReceiverStream;
 use tracing::{debug, warn};
 
+use super::app_export::Holder;
 use super::bytes_egress::EgressWatch;
 use super::files::sealed_file;
 use super::{may_handle_files, parse_blob_id, Principal};
@@ -39,38 +41,19 @@ const LOAD_SLACK: u64 = 64 << 20; // what an answer may load beyond the bytes it
 const RECORD_READS: usize = 16; // file records asked of the leader at once
 const LOAD_BUDGET_MIB: u64 = 4096; // MiB an app's streams may load a minute beyond what they send
 const MIB: u64 = 1 << 20; // the unit loads are charged in
+const EGRESS_RECHECK: Duration = Duration::from_millis(250); // how often a member's export asks if the holder's right still holds
 
 /// A part of the answer as the view named it: a file's id and its byte range, if any.
 pub(crate) type Part = (String, Option<(u64, u64)>);
 
-/// The pieces of one part: the segments of a file of `size` bytes it covers, each cut to `range`.
-fn pieces_of(
+/// The pieces of one part, or `500` for a range or a record that does not fit its file.
+pub(crate) fn pieces_of(
     size: u64,
     segments: &[String],
     range: Option<(u64, u64)>,
 ) -> Result<Vec<StreamPiece>, ApiError> {
-    let wrong = || ApiError::internal("a streamed range is outside its file");
-    let (start, end) = range.unwrap_or((0, size));
-    let segment_bytes = SEGMENT_BYTES as u64;
-    if start >= end || end > size || segments.len() as u64 != size.div_ceil(segment_bytes) {
-        return Err(wrong());
-    }
-    (start / segment_bytes..=(end - 1) / segment_bytes)
-        .map(|k| {
-            let at = k * segment_bytes;
-            let segment_len = segment_bytes.min(size - at);
-            let (from, to) = (start.max(at) - at, end.min(at + segment_len) - at);
-            Ok(StreamPiece {
-                segment: segments
-                    .get(usize::try_from(k).map_err(|_| wrong())?)
-                    .ok_or_else(wrong)?
-                    .clone(),
-                segment_len,
-                offset: from,
-                len: to - from,
-            })
-        })
-        .collect()
+    calimero_sealed::file::pieces_of(size, segments, range)
+        .map_err(|e| ApiError::internal(&e.to_string()))
 }
 
 /// A file as its leader holds it: its size and its record.
@@ -197,7 +180,15 @@ async fn plan(
     let content_type = parts
         .first()
         .and_then(|(id, _)| records[id].1.content_type.clone());
-    Ok((StreamRecord { size, pieces }, scoped, content_type))
+    Ok((
+        StreamRecord {
+            size,
+            pieces,
+            manifest: None,
+        },
+        scoped,
+        content_type,
+    ))
 }
 
 /// The streams a node serves, with its shares for one account and one app.
@@ -228,7 +219,41 @@ struct Sending {
     last: Option<(String, Bytes)>,
     /// A stream to a non-member: its check that egress is still on.
     egress: Option<EgressWatch>,
+    /// A member's export: whose right to it is asked about again, and when it last was.
+    holder: Option<(Holder, Instant)>,
+    /// A directory holding segments the store lacks (a whole-app export's state).
+    local: Option<PathBuf>,
     _slot: StreamSlot,
+    _hold: Option<Box<dyn Send>>,
+}
+
+impl Sending {
+    fn new(
+        node: &Arc<Node>,
+        app: &AppRecord,
+        slot: StreamSlot,
+        head: Option<Vec<u8>>,
+        pieces: Vec<StreamPiece>,
+    ) -> Self {
+        Self {
+            node: Arc::clone(node),
+            app: app.app_id.clone(),
+            peers: node.other_replicas(app),
+            scoped: Scoped::new(),
+            head,
+            pieces: pieces.into(),
+            rest: Bytes::new(),
+            hasher: Context::new(&SHA256),
+            done: false,
+            raw: false,
+            last: None,
+            egress: None,
+            holder: None,
+            local: None,
+            _slot: slot,
+            _hold: None,
+        }
+    }
 }
 
 /// The next chunk: the record, each piece in sub-chunks, the trailer. A segment that cannot be
@@ -267,6 +292,15 @@ async fn next(mut s: Sending) -> Option<(Result<Bytes, io::Error>, Sending)> {
             return Some((Err(io::Error::other(why)), s));
         }
     }
+    if let Some((holder, checked)) = s.holder.as_mut() {
+        if checked.elapsed() >= EGRESS_RECHECK {
+            *checked = Instant::now();
+            if !holder.holds(&s.node).await {
+                s.done = true;
+                return Some((Err(io::Error::other("the right to export was lost")), s));
+            }
+        }
+    }
     let chunk = s.rest.split_to(SUB_CHUNK.min(s.rest.len()));
     s.hasher.update(&chunk);
     Some((Ok(chunk), s))
@@ -288,6 +322,16 @@ async fn segment(s: &mut Sending, piece: &StreamPiece) -> Result<Bytes, &'static
     if let Some((hash, bytes)) = &s.last {
         if *hash == piece.segment {
             return Ok(bytes.clone());
+        }
+    }
+    if let Some(dir) = &s.local {
+        if let Ok(bytes) = tokio::fs::read(dir.join(&piece.segment)).await {
+            if bytes.len() as u64 != piece.segment_len {
+                return Err("a segment is not the length its file lists");
+            }
+            let bytes = Bytes::from(bytes);
+            s.last = Some((piece.segment.clone(), bytes.clone()));
+            return Ok(bytes);
         }
     }
     let loading = s.node.segment_from(&piece.segment, &s.peers);
@@ -333,23 +377,40 @@ fn deadline_for(size: u64) -> Duration {
     (DEADLINE_FLOOR + Duration::from_secs(size / MIN_RATE)).min(DEADLINE_CAP)
 }
 
+/// The exports a node serves, held to one account's share only: no other app's or account's
+/// streams keep an organization from taking its data out.
+pub(crate) fn export_streams() -> EventStreams {
+    EventStreams::with_limits(usize::MAX, MAX_STREAMS_PER_ACCOUNT, usize::MAX, 0, 0)
+}
+
 /// A slot for one stream of `account` on `app`, or the share it would go past.
-fn slot(node: &Node, account: Option<&str>, app: &str) -> Result<StreamSlot, ApiError> {
-    node.view_streams
-        .take(account, app)
-        .map_err(|full| match full {
-            Full::Node => ApiError::busy("this node serves as many streams as it can; try again"),
-            Full::Account => ApiError::new(
-                429,
-                "RATE_LIMITED",
-                "this caller has reached its share of streams on this node; close one or try later",
-            ),
-            Full::App => ApiError::new(
-                429,
-                "RATE_LIMITED",
-                "this app has reached its share of streams on this node; try another node or later",
-            ),
-        })
+pub(crate) fn slot(node: &Node, account: Option<&str>, app: &str) -> Result<StreamSlot, ApiError> {
+    slot_of(&node.view_streams, account, app)
+}
+
+/// A slot for one export by `account`, or `429` past its share.
+pub(super) fn export_slot(node: &Node, account: &str, app: &str) -> Result<StreamSlot, ApiError> {
+    slot_of(&node.export_streams, Some(account), app)
+}
+
+fn slot_of(
+    streams: &Arc<EventStreams>,
+    account: Option<&str>,
+    app: &str,
+) -> Result<StreamSlot, ApiError> {
+    streams.take(account, app).map_err(|full| match full {
+        Full::Node => ApiError::busy("this node serves as many streams as it can; try again"),
+        Full::Account => ApiError::new(
+            429,
+            "RATE_LIMITED",
+            "this caller has reached its share of streams on this node; close one or try later",
+        ),
+        Full::App => ApiError::new(
+            429,
+            "RATE_LIMITED",
+            "this app has reached its share of streams on this node; try another node or later",
+        ),
+    })
 }
 
 /// The files `parts` name, each once, as hex.
@@ -419,21 +480,18 @@ async fn answer(
         )
     };
     let size = record.size;
-    let sending = Sending {
-        node: Arc::clone(node),
-        app: app.app_id.clone(),
-        peers: node.other_replicas(app),
-        scoped,
-        head,
-        pieces: record.pieces.into(),
-        rest: Bytes::new(),
-        hasher: Context::new(&SHA256),
-        done: false,
-        raw,
-        last: None,
-        egress: egress.then(|| EgressWatch::new(app.clone())),
-        _slot: slot,
-    };
+    let mut sending = Sending::new(node, app, slot, head, record.pieces);
+    sending.scoped = scoped;
+    sending.raw = raw;
+    sending.egress = egress.then(|| EgressWatch::new(app.clone()));
+    let body = launch(sending, limits);
+    if !raw {
+        return Ok(([(header::CONTENT_TYPE, STREAM_CONTENT_TYPE)], body).into_response());
+    }
+    Ok(raw_response(content_type.as_deref(), size, body))
+}
+
+fn launch(sending: Sending, limits: (Duration, Duration)) -> Body {
     let (tx, rx) = mpsc::channel(1);
     let (whole, ended_whole) = oneshot::channel();
     let _feeder = tokio::spawn(feed(sending, tx, limits, whole));
@@ -444,11 +502,31 @@ async fn answer(
             .map(|_| Err(io::Error::other("the stream was cut")))
     })
     .filter_map(std::future::ready);
-    let body = Body::from_stream(ReceiverStream::new(rx).chain(cut));
-    if !raw {
-        return Ok(([(header::CONTENT_TYPE, STREAM_CONTENT_TYPE)], body).into_response());
-    }
-    Ok(raw_response(content_type.as_deref(), size, body))
+    Body::from_stream(ReceiverStream::new(rx).chain(cut))
+}
+
+/// An export's stream: `record` (a whole-app export's manifest first), the segments `local` holds
+/// for the state and the store's for the files. `holder`'s right is asked about again as it
+/// goes; `hold` is dropped when the stream ends.
+pub(super) fn serve_export(
+    node: &Arc<Node>,
+    app: &AppRecord,
+    slot: StreamSlot,
+    record: StreamRecord,
+    local: Option<PathBuf>,
+    holder: Holder,
+    hold: Box<dyn Send>,
+) -> Result<Response, ApiError> {
+    let head = record
+        .head()
+        .map_err(|e| ApiError::internal(&e.to_string()))?;
+    let limits = time_limits(node, record.size);
+    let mut sending = Sending::new(node, app, slot, Some(head), record.pieces);
+    sending.local = local;
+    sending.holder = Some((holder, Instant::now()));
+    sending._hold = Some(hold);
+    let body = launch(sending, limits);
+    Ok(([(header::CONTENT_TYPE, STREAM_CONTENT_TYPE)], body).into_response())
 }
 
 /// A public stream's answer: the first file's content type and the length of the bytes.

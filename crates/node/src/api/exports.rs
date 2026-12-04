@@ -19,6 +19,7 @@ use calimero_sealed::file::SEGMENT_BYTES;
 use futures_util::StreamExt;
 use serde::{Deserialize, Serialize};
 
+use super::app_export::exportable;
 use super::files::{files_gate_p, reach_file, reach_segment, sealed_file};
 use super::pipeline_receipt::ended_run;
 use super::pipelines::component_app;
@@ -133,14 +134,14 @@ async fn granted(
     Ok((app, p))
 }
 
-/// The app's file `id` as its leader holds it, else 404. A run's log an earlier release kept
-/// may hold user data: it leaves the node no more.
+/// The app's file `id` as its leader holds it, else 404. A run's log, a file a pipeline run holds
+/// and a run-scoped file leave the node no more.
 async fn exported_file(
     node: &Node,
     app: &crate::types::AppRecord,
     raw: &[u8; 32],
 ) -> Result<(u64, crate::component::blobs::FileSeal), ApiError> {
-    sealed_file(node, app, raw, |seal| !seal.log && seal.leaves()).await
+    sealed_file(node, app, raw, exportable).await
 }
 
 /// Lets a session on the app's own page take `bytes` of the files `refs` (hex) as a stream does:
@@ -160,7 +161,7 @@ async fn release(
 }
 
 /// Takes one export from `account`'s budget, else `429 TOO_MANY_EXPORTS`.
-fn spend_export(node: &Node, account: &str) -> Result<(), ApiError> {
+pub(super) fn spend_export(node: &Node, account: &str) -> Result<(), ApiError> {
     if node
         .api_limits
         .exports()

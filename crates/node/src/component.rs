@@ -805,6 +805,18 @@ pub enum ComponentCmd {
         bytes: u64,
         ts_ms: u64,
     },
+    /// An owner or a member exported files of the app: the node's own command, built by the
+    /// export's route.
+    #[serde(rename = "componentExported")]
+    Exported {
+        refs: Vec<String>,
+        /// How many files left, of which `refs` names the first.
+        #[serde(default)]
+        ref_count: u64,
+        by: String,
+        bytes: u64,
+        ts_ms: u64,
+    },
     /// Applies as nothing: committed through the leader to settle which earlier entries stand.
     /// The app's owner set its own value of a secret its release declares (`PUT
     /// /apps/{app}/secrets/{name}`): the node's own command, built by the API after judging
@@ -1659,6 +1671,44 @@ impl AppMachine {
         }
     }
 
+    /// `componentEgressed` or, with `exported`, `componentExported`: one row of the egress log
+    /// or the export log, as long as it names distinct files.
+    fn apply_stream_log(
+        &mut self,
+        tx: &mut StateTx<'_>,
+        index: u64,
+        exported: bool,
+        counted: u64,
+        (refs, by, bytes, ts_ms): (Vec<String>, String, u64, u64),
+    ) -> Applied {
+        let c = &mut self.state.component;
+        c.head.last_ts_ms = c.head.last_ts_ms.max(ts_ms);
+        let distinct: BTreeSet<_> = refs.iter().collect();
+        let fits = !refs.is_empty()
+            && distinct.len() == refs.len()
+            && refs.iter().all(|r| parse_hex32(r).is_some())
+            && by.len() <= blobs::MAX_EGRESS_BY_BYTES;
+        if fits {
+            let ref_count = counted.max(refs.len() as u64);
+            let row = blobs::EgressRow {
+                seq: 0,
+                refs: refs.into_iter().take(blobs::MAX_EGRESS_ROW_REFS).collect(),
+                ref_count,
+                by,
+                bytes,
+                at_ms: ts_ms,
+                count: 1,
+            };
+            if exported {
+                c.blobs.log_export(tx, row);
+            } else {
+                c.blobs.log_egress(tx, row);
+            }
+        }
+        let what = if exported { "export" } else { "egress" };
+        host_answer(index, fits, &format!("not an {what} of files"))
+    }
+
     /// Apply one entry of a component app. An entry that is not a component's
     /// (an SDK 0.12 app's format) changes nothing.
     pub(crate) fn apply_component(
@@ -1725,6 +1775,7 @@ impl AppMachine {
                 | ComponentCmd::File { ts_ms, .. }
                 | ComponentCmd::BytesEgress { ts_ms, .. }
                 | ComponentCmd::Egressed { ts_ms, .. }
+                | ComponentCmd::Exported { ts_ms, .. }
                 | ComponentCmd::Sweep { ts_ms }
                 | ComponentCmd::XcallDone { ts_ms, .. }
                 | ComponentCmd::ActionEnd { ts_ms, .. }
@@ -1932,31 +1983,14 @@ impl AppMachine {
                 by,
                 bytes,
                 ts_ms,
-            }) => {
-                let c = &mut self.state.component;
-                c.head.last_ts_ms = c.head.last_ts_ms.max(ts_ms);
-                let distinct: BTreeSet<_> = refs.iter().collect();
-                let fits = !refs.is_empty()
-                    && distinct.len() == refs.len()
-                    && refs.iter().all(|r| parse_hex32(r).is_some())
-                    && by.len() <= blobs::MAX_EGRESS_BY_BYTES;
-                if fits {
-                    let ref_count = refs.len() as u64;
-                    c.blobs.log_egress(
-                        tx,
-                        blobs::EgressRow {
-                            seq: 0,
-                            refs: refs.into_iter().take(blobs::MAX_EGRESS_ROW_REFS).collect(),
-                            ref_count,
-                            by,
-                            bytes,
-                            at_ms: ts_ms,
-                            count: 1,
-                        },
-                    );
-                }
-                host_answer(index, fits, "not an egress of files")
-            }
+            }) => self.apply_stream_log(tx, index, false, 0, (refs, by, bytes, ts_ms)),
+            Ok(ComponentCmd::Exported {
+                refs,
+                ref_count,
+                by,
+                bytes,
+                ts_ms,
+            }) => self.apply_stream_log(tx, index, true, ref_count, (refs, by, bytes, ts_ms)),
             Ok(ComponentCmd::Barrier) => host_answer(index, true, ""),
             Ok(ComponentCmd::Restored { .. }) => {
                 let head = &mut self.state.component.head;

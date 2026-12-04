@@ -99,6 +99,20 @@ def test_confirm_false_raises_the_412():
     assert len(native.sent) == 1
 
 
+def test_the_whole_app_export_answers_its_412_and_returns_the_stream():
+    stream = b"\x01\x02\x03"
+    native = Native(
+        refusal(412, "CONFIRM_REQUIRED", challenge_details()),
+        (200, [("content-type", "application/vnd.calimero.stream")], stream),
+    )
+    client = client_on(native)
+    client.use_passkey(SoftPasskey())
+    assert client.json.apps.export_app(app="a1") == stream
+    first, second = native.sent
+    assert first["path"] == second["path"] == "/apps/a1/export"
+    assert second["body"]["confirm"]["challengeId"] == "ch-1"
+
+
 def test_a_ready_confirm_goes_in_the_body():
     native = Native(answer(200, {"token": "t"}))
     ready = {

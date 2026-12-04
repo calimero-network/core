@@ -696,6 +696,21 @@ pub fn sha256_hex(bytes: &[u8]) -> String {
     hex::encode(calimero_identity::sha256(bytes))
 }
 
+/// The `len` bytes `putFile(len, seed)` writes: splitmix64 words, little endian.
+pub fn stream(len: usize, seed: u64) -> Vec<u8> {
+    let mut state = seed;
+    let mut out = Vec::with_capacity(len + 8);
+    while out.len() < len {
+        state = state.wrapping_add(0x9E37_79B9_7F4A_7C15);
+        let mut z = state;
+        z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+        z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+        out.extend_from_slice(&(z ^ (z >> 31)).to_le_bytes());
+    }
+    out.truncate(len);
+    out
+}
+
 /// Reads the rest of `resp`: its bytes and whether the body ended without an error.
 pub async fn drain(mut resp: reqwest::Response) -> (usize, bool) {
     let mut bytes = 0;

@@ -444,6 +444,7 @@ pub const HOST_METHODS: &[&str] = &[
     "__blob_revoke",
     "__bytes_egress",
     "__egressed",
+    "__exported",
     "__pipeline_start",
     "__pipeline_cancel",
     "__secret_set",
@@ -755,6 +756,7 @@ pub struct Node {
     pub event_streams: std::sync::Arc<crate::event_streams::EventStreams>,
     /// Views answered as byte streams this node serves, in total, by account and by app (`api::view_stream`).
     pub(crate) view_streams: Arc<crate::event_streams::EventStreams>,
+    pub(crate) export_streams: Arc<crate::event_streams::EventStreams>,
     /// The view watches of the streams this node serves.
     pub watches: crate::watch::Watches,
     /// The live text of the actions this node runs, for their starters to watch.
@@ -1233,6 +1235,7 @@ impl Node {
             .is_some()
             .then(|| config.data_dir.join("search"));
         std::fs::create_dir_all(&config.data_dir)?;
+        crate::api::clear_leftovers(&config.data_dir);
         let receipt_key =
             crate::signing_key::load_or_create(&config.data_dir, &config.storage_key)?;
         let peer_transport = Arc::new(PeerTransport {
@@ -1363,6 +1366,7 @@ impl Node {
             challenges: Mutex::new(crate::api::Ceremonies::default()),
             event_streams: std::sync::Arc::default(),
             view_streams: Arc::new(crate::api::view_stream::streams()),
+            export_streams: Arc::new(crate::api::view_stream::export_streams()),
             watches: crate::watch::Watches::default(),
             action_streams: Arc::default(),
             pipeline_subscribers: Mutex::new(HashMap::new()),
@@ -5872,7 +5876,12 @@ impl Node {
             && req.host
             && matches!(
                 req.method.as_str(),
-                "__blob" | "__blob_forget" | "__blob_revoke" | "__bytes_egress" | "__egressed"
+                "__blob"
+                    | "__blob_forget"
+                    | "__blob_revoke"
+                    | "__bytes_egress"
+                    | "__egressed"
+                    | "__exported"
             )
         {
             return self.component_blob_cmd(g, req).await;

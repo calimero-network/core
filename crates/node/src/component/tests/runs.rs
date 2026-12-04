@@ -2585,6 +2585,7 @@ fn the_egress_switch_and_log_survive_a_restart_and_the_log_stays_bounded() {
         switch,
         rows: log,
         totals,
+        ..
     } = w.r.machine.bytes_egress(true);
     assert_eq!((switch.clone(), log.clone()), (before.switch, before.rows));
     assert!(switch.is_some_and(|s| s.on && s.by == "account:alice" && s.at_ms == 30));
@@ -2647,6 +2648,50 @@ fn identical_streams_within_a_minute_fold_into_one_egress_row() {
     );
 }
 
+/// An export is a row of the export log, not the egress log: each keeps its own last
+/// `MAX_EGRESS_LOG` rows and totals, and a restart reads both back.
+#[test]
+fn exports_are_logged_apart_from_egress_and_each_log_stays_bounded() {
+    let mut w = World::new();
+    let file = hex::encode([7; 32]);
+    let egressed = ComponentCmd::Egressed {
+        refs: vec![file.clone()],
+        by: "account:carol".to_owned(),
+        bytes: 3,
+        ts_ms: 50,
+    };
+    assert_eq!(owner_cmd(&mut w, &egressed).status, Status::Ok);
+    let streams = blobs::MAX_EGRESS_LOG as u64 + 5;
+    for n in 0..streams {
+        let exported = ComponentCmd::Exported {
+            refs: vec![file.clone()],
+            ref_count: 0,
+            by: "account:bob".to_owned(),
+            bytes: n + 1,
+            ts_ms: 60 + n,
+        };
+        assert_eq!(owner_cmd(&mut w, &exported).status, Status::Ok);
+    }
+    let bad = ComponentCmd::Exported {
+        refs: vec![],
+        ref_count: 0,
+        by: "account:bob".to_owned(),
+        bytes: 1,
+        ts_ms: 9_000,
+    };
+    assert_eq!(why(&owner_cmd(&mut w, &bad)), "not an export of files");
+    calimero_log::Machine::restore(&mut w.r.machine, &[]).unwrap();
+    let state = w.r.machine.bytes_egress(true);
+    assert_eq!(state.rows.len(), 1, "the egress log keeps no export");
+    assert_eq!((state.totals.rows, state.totals.bytes), (1, 3));
+    assert_eq!(state.export_rows.len(), blobs::MAX_EGRESS_LOG);
+    assert_eq!(
+        (state.export_totals.rows, state.export_totals.bytes),
+        (streams, streams * (streams + 1) / 2)
+    );
+    assert_eq!(state.export_rows[0].seq, 6, "the oldest five dropped");
+}
+
 /// A stream names more files than a row keeps: the row keeps the first ones and counts all.
 #[test]
 fn an_egress_row_keeps_the_first_refs_and_counts_them_all() {
@@ -2664,4 +2709,20 @@ fn an_egress_row_keeps_the_first_refs_and_counts_them_all() {
     let log = w.r.machine.bytes_egress(true).rows;
     assert_eq!(log[0].refs, refs[..blobs::MAX_EGRESS_ROW_REFS]);
     assert_eq!(log[0].ref_count, refs.len() as u64);
+}
+
+/// An export of more files than its entry names counts them all in its row.
+#[test]
+fn an_export_row_counts_the_files_its_entry_does_not_name() {
+    let mut w = World::new();
+    let exported = ComponentCmd::Exported {
+        refs: vec![hex::encode([1; 32])],
+        ref_count: 100_000,
+        by: "account:a".to_owned(),
+        bytes: 9,
+        ts_ms: 40,
+    };
+    assert_eq!(owner_cmd(&mut w, &exported).status, Status::Ok);
+    let log = w.r.machine.bytes_egress(true).export_rows;
+    assert_eq!((log[0].refs.len(), log[0].ref_count), (1, 100_000));
 }
