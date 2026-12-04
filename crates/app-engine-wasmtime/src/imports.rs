@@ -1,7 +1,7 @@
 //! What a component may import, and how many memories it may define: the checks `prepare`
 //! makes before it compiles anything.
 //!
-//! Interfaces are pinned to WASI 0.2.12 and `calimero:app` 0.9.0. An import of an older patch
+//! Interfaces are pinned to WASI 0.2.12 and `calimero:app` 0.10.0. An import of an older patch
 //! of the same minor links through wasmtime's semver matching, so an app built before a patch
 //! keeps installing and running.
 //!
@@ -16,7 +16,7 @@ use crate::errors::compile_error;
 use crate::{World, MAX_MEMORIES};
 
 /// The interface families whose older patches are accepted, and the `major.minor.` of each.
-const PATCHED: [(&str, &str); 2] = [("wasi:", "0.2."), ("calimero:app/", "0.9.")];
+const PATCHED: [(&str, &str); 2] = [("wasi:", "0.2."), ("calimero:app/", "0.10.")];
 
 /// Refuses the first import `world` does not allow.
 pub(crate) fn check(world: World, component: &[u8]) -> Result<(), PrepareError> {
@@ -63,7 +63,7 @@ fn allowed(world: World, import: &str) -> bool {
     })
 }
 
-/// The patch number of a `wasi:*@0.2.<patch>` or `calimero:app/*@0.9.<patch>` version.
+/// The patch number of a `wasi:*@0.2.<patch>` or `calimero:app/*@0.10.<patch>` version.
 fn patch_of(interface: &str, version: &str) -> Option<u32> {
     let (_, minor) = PATCHED
         .iter()

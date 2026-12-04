@@ -322,3 +322,8 @@ why = "a run group's runs name their inputs by position and its policy declares 
 wit = "0.9.0"
 pr = 5863
 why = "a group start carries splices: group-start changes shape, and the engine links calimero:app at 0.9.z only, so an app built on 0.8.z must be rebuilt with this release's SDK"
+
+[[cutover]]
+wit = "0.10.0"
+pr = 5865
+why = "a group's policy names its final labels: rungroups.policy changes shape, and the engine links calimero:app at 0.10.z only, so an app built on 0.9.z must be rebuilt with this release's SDK"
