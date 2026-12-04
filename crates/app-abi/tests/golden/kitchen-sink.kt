@@ -9,6 +9,7 @@ package calimero.generated.kitchensink
 import com.calimero.mero.AppError
 import com.calimero.mero.CalimeroClient
 import com.calimero.mero.PasskeyProvider
+import com.calimero.mero.ViewStream
 import com.calimero.mero.api.models.AppMethodRequest
 import com.calimero.mero.app.CloudContextContract
 import com.calimero.mero.app.ContextContractCalling
@@ -65,6 +66,16 @@ class KitchenSinkClient private constructor(
     /** Calls and views through [backend]'s contract in the app instance [app]. */
     constructor(backend: MeroAppBackend, app: String) : this(backend.contract.bound(app))
 
+    /** view `avatar`; answers a stream, verified as it arrives. */
+    fun avatar(
+        minIndex: Long? = null,
+    ): ViewStream =
+        invokeStream(
+            "avatar",
+            JsonObject(emptyMap()),
+            minIndex,
+        )
+
     /** view `blobOf`. */
     suspend fun blobOf(
         key: String,
@@ -95,6 +106,32 @@ class KitchenSinkClient private constructor(
             stale,
             minIndex,
             U64AsString,
+        )
+
+    /** view `download`; answers a stream, verified as it arrives. */
+    fun download(
+        id: String,
+        minIndex: Long? = null,
+    ): ViewStream =
+        invokeStream(
+            "download",
+            buildJsonObject {
+                put("id", encode(String.serializer(), id))
+            },
+            minIndex,
+        )
+
+    /** view `downloadPublic`; answers a stream read from the public route, whole and unverified. */
+    suspend fun downloadPublic(
+        id: String,
+        minIndex: Long? = null,
+    ): ByteArray =
+        invokePublicRead(
+            "downloadPublic",
+            buildJsonObject {
+                put("id", encode(String.serializer(), id))
+            },
+            minIndex,
         )
 
     /** call `events`. */
@@ -279,6 +316,22 @@ class KitchenSinkClient private constructor(
             Tree.serializer(),
         )
 
+    /** call `upload`; the bytes are the request's body. */
+    suspend fun upload(
+        name: String,
+        data: ByteArray,
+        idempotencyKey: String? = null,
+    ): String =
+        invokeCallBody(
+            "upload",
+            buildJsonObject {
+                put("name", encode(String.serializer(), name))
+            },
+            data,
+            idempotencyKey,
+            String.serializer(),
+        )
+
     /** call `wipe`; [passkey] approves it (`confirm`). */
     suspend fun wipe(
         reason: String? = null,
@@ -345,6 +398,36 @@ class KitchenSinkClient private constructor(
         val node = client ?: throw UnsupportedOperationException("$method needs a passkey step-up, so a CalimeroClient")
         val answer = node.apps.method(app, method, args, idempotencyKey = idempotencyKey ?: newKey(), passkey = passkey).result ?: JsonNull
         return json.decodeFromJsonElement(result, answer)
+    }
+
+    private suspend fun <T> invokeCallBody(
+        method: String,
+        args: JsonObject,
+        data: ByteArray,
+        idempotencyKey: String?,
+        result: KSerializer<T>,
+    ): T {
+        val node = client ?: throw UnsupportedOperationException("$method sends a byte body, so a CalimeroClient")
+        val answer = node.callWithBody(app, method, args, data, idempotencyKey).result ?: JsonNull
+        return json.decodeFromJsonElement(result, answer)
+    }
+
+    private fun invokeStream(
+        method: String,
+        args: JsonObject,
+        minIndex: Long?,
+    ): ViewStream {
+        val node = client ?: throw UnsupportedOperationException("$method answers a stream, so a CalimeroClient")
+        return node.viewStream(app, method, args, minIndex)
+    }
+
+    private suspend fun invokePublicRead(
+        method: String,
+        args: JsonObject,
+        minIndex: Long?,
+    ): ByteArray {
+        val node = client ?: throw UnsupportedOperationException("$method is read from the public route, so a CalimeroClient")
+        return node.apps.publicViewRead(app, method, args.toString(), minIndex)
     }
 
     /** An event of the app, as [appEvents] and `MeroAppBackend.events` carry it. */

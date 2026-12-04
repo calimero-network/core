@@ -99,6 +99,7 @@ method_attribute!(
     view,
     confirm,
     accepts_body,
+    answers_stream,
     public,
     public_view,
     every,

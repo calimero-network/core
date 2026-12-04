@@ -56,6 +56,7 @@ Every output reads the same `AppAbi` and names its types through the same `names
 src/
 ├── lib.rs              crate docs, module list
 ├── abi.rs              AppAbi::from_json, Method, Kind, State, TypeDef, Shape, VariantData
+├── abi/wire.rs         Wire: the one place that tells a call, byte-body call, view, stream view and public stream view apart
 ├── ty.rs               Type::parse (ABI type strings), Int, Display round-trip
 ├── names.rs            pascal, type_name, Names (collision-free type names), *_name helpers
 ├── load.rs             JSON, .wasm (incl. nested core module), .mpk, manifest.json → Loaded
@@ -63,7 +64,7 @@ src/
 ├── codegen.rs          public entry points: typescript(), python(), swift(), kotlin(), Target
 ├── codegen/
 │   ├── ident.rs        Swift + Kotlin shared: sanitize, escaped, quoted, Scope, payloads
-│   ├── typescript.rs   class over mero-js
+│   ├── typescript.rs   class over mero-js (typescript/bytes.rs: the byte methods)
 │   ├── python.rs       class over calimero-client-py
 │   ├── swift.rs        struct over swift-sdk (MeroKit)
 │   ├── kotlin.rs       class over kotlin-sdk (mero-core)

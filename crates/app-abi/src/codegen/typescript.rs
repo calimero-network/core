@@ -11,15 +11,21 @@ use crate::abi::{AppAbi, EnumRepr, Field, Fields, Kind, Shape, TypeDef, VariantD
 use crate::names::{args_name, error_name, event_name, Names};
 use crate::ty::Type;
 
+mod bytes;
+
 /// The names every module declares, kept from app types.
 const OWN_NAMES: &[&str] = &[
+    "AppBytesTransport",
     "AppCallTransport",
     "AppErrorCode",
     "AppEvent",
     "AppTransport",
+    "BodyCallOptions",
     "CallAnswer",
     "CallOptions",
     "ClientOptions",
+    "StreamOptions",
+    "StreamedView",
     "ViewAnswer",
     "ViewOptions",
 ];
@@ -447,11 +453,15 @@ pub(super) fn module(abi: &AppAbi, class: &str) -> String {
     );
 
     body.push_str(PRELUDE);
+    if abi.client_methods().any(|(_, m)| m.wire().moves_bytes()) {
+        body.push_str(bytes::PRELUDE);
+    }
     // The methods alone, so a caller's test double can stand in for the class.
     let mut iface = String::new();
     let mut raw_iface = String::new();
     let mut raw_fields = String::new();
     let mut class_body = String::new();
+    let mut has_bytes = false;
     for (name, m) in abi.client_methods() {
         let ret = ts.ty(&m.returns);
         let method = property(name);
@@ -467,6 +477,26 @@ pub(super) fn module(abi: &AppAbi, class: &str) -> String {
         }
         if m.public {
             doc.push_str("; public");
+        }
+        if let Some(note) = m.wire().note() {
+            let _ = write!(doc, "; {note}");
+        }
+        if let Some((declared, written)) = bytes::method(
+            m,
+            &bytes::Method {
+                class,
+                name,
+                lit: &lit,
+                ret: &ret,
+                args_param: &args_param,
+                args_value: &args_value,
+                doc: &doc,
+            },
+        ) {
+            let _ = writeln!(iface, "{declared}");
+            class_body.push_str(&written);
+            has_bytes = true;
+            continue;
         }
         let (send, options, answer) = if m.runs_as_view() {
             ("view", "ViewOptions", "ViewAnswer")
@@ -518,6 +548,9 @@ pub(super) fn module(abi: &AppAbi, class: &str) -> String {
         "\n/**\n * The app's methods, over a signed-in `CalimeroClient`, `Pick<CalimeroClient, 'apps'>` or any\n * {{@link AppCallTransport}}; `{stream}()` needs an {{@link AppTransport}}.\n */\nexport class {class}<T extends AppCallTransport = AppTransport> implements {api} {{\n  readonly #client: T;\n  readonly #app: string;\n  readonly #after: ClientOptions['after'];\n  /**\n   * The same methods answering whole: `{{ result, index, events }}` for a call, `{{ result, index }}`\n   * for a view.\n   */\n  readonly {raw}: {raw_api};\n\n  constructor(client: T, app: string, options: ClientOptions = {{}}) {{\n    this.#client = client;\n    this.#app = app;\n    this.#after = options.after;\n    this.{raw} = {{\n{raw_fields}    }};\n  }}\n"
     );
     body.push_str(SENDERS);
+    if has_bytes {
+        body.push_str(&bytes::SENDERS.replace("{class}", class));
+    }
     body.push_str(&class_body);
     let _ = writeln!(
         body,
@@ -564,5 +597,7 @@ pub(super) fn module(abi: &AppAbi, class: &str) -> String {
     out
 }
 
+#[cfg(test)]
+mod bytes_tests;
 #[cfg(test)]
 mod tests;
