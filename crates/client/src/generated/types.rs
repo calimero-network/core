@@ -4468,7 +4468,7 @@ pub struct UploadPosition {
     pub next: u64,
 }
 
-/// `details` of a `503 TIMEOUT`, `503 FILES_UNAVAILABLE` or `503 BYTES_UNAVAILABLE`: the seconds to wait before sending the same request (with the same idempotency key) again.
+/// `details` of a `503 TIMEOUT`, `503 FILES_UNAVAILABLE`, `503 BYTES_UNAVAILABLE`, `429 TOO_MANY_BODIES` or a `429 RATE_LIMITED` that carries `Retry-After`: the seconds to wait before sending the same request (with the same idempotency key) again.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct RetryAfter {
     #[serde(rename = "retryAfter")]

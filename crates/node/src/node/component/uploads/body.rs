@@ -119,6 +119,9 @@ fn unused_bytes(
     total
 }
 
+#[cfg(test)]
+mod tests;
+
 impl Node {
     /// A call's byte body on a majority of the app's voters, unlogged and uncharged: its mark. It
     /// stays counted and kept until the hold drops, then goes unless an entry records it.

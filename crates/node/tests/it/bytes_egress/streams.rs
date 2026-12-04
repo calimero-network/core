@@ -249,6 +249,11 @@ async fn a_caller_that_starts_egress_too_often_is_refused_and_others_are_not() {
     }
     let e = stream(&w, &w.carol[0]).await.unwrap_err();
     assert_eq!(code(&e), (429, "RATE_LIMITED".to_owned()), "{e}");
+    let wait = e.details().and_then(|d| d["retryAfter"].as_u64());
+    assert!(
+        matches!(wait, Some(14..=15)),
+        "the time until a start frees, of {START_LIMIT} a minute: {wait:?}"
+    );
     let rows = log(&w).await;
     let streams: u64 = rows.iter().map(|r| r.count).sum();
     assert_eq!(

@@ -69,15 +69,15 @@ const _: () = assert!(PUSH_RETRY_MAX.as_millis() < COMPLETE_WAIT.as_millis());
 // Session segments are not pinned: the sweep's grace must outlive any session.
 const _: () = assert!(UPLOAD_TTL.as_secs() < crate::node::segments::SEGMENT_GRACE.as_secs());
 
-/// `429 code` when a caller that has `files` files and `bytes` bytes may not add one of `size`
-/// bytes under `(max_files, max_bytes)`.
+/// `429 code` (at a cap, with `Retry-After`) when a caller that has `files` files and `bytes`
+/// bytes may not add one of `size` bytes under `(max_files, max_bytes)`.
 fn room(
     (files, bytes, size): (usize, u64, u64),
     (max_files, max_bytes): (usize, u64),
     (code, why): (&str, &str),
 ) -> Result<(), ApiError> {
     if files >= max_files || bytes.saturating_add(size) > max_bytes {
-        return Err(ApiError::new(429, code, why));
+        return Err(ApiError::at_cap(code, why));
     }
     Ok(())
 }

@@ -404,13 +404,11 @@ fn slot_of(
 ) -> Result<StreamSlot, ApiError> {
     streams.take(account, app).map_err(|full| match full {
         Full::Node => ApiError::busy("this node serves as many streams as it can; try again"),
-        Full::Account => ApiError::new(
-            429,
+        Full::Account => ApiError::at_cap(
             "RATE_LIMITED",
             "this caller has reached its share of streams on this node; close one or try later",
         ),
-        Full::App => ApiError::new(
-            429,
+        Full::App => ApiError::at_cap(
             "RATE_LIMITED",
             "this app has reached its share of streams on this node; try another node or later",
         ),

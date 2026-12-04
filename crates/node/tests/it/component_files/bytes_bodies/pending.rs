@@ -42,14 +42,13 @@ async fn one_caller_has_a_bounded_number_of_bodies_in_flight() {
     let held = |seed| f.body_call_once(leader, "putBody", None, stream(10_000, seed));
     let third = async {
         tokio::time::sleep(SHORT_WAIT / 2).await;
-        f.body_call(leader, "putBody", None, stream(10_000, 30))
+        f.body_call_once(leader, "putBody", None, stream(10_000, 30))
             .await
     };
     let (one, two, three) = tokio::join!(held(20), held(21), third);
-    assert_eq!(
-        code(&three.unwrap_err()),
-        (429, "TOO_MANY_BODIES".to_owned())
-    );
+    let three = three.unwrap_err();
+    assert_eq!(code(&three), (429, "TOO_MANY_BODIES".to_owned()));
+    assert_eq!(three.details(), Some(&json!({ "retryAfter": 1 })));
     for refused in [one, two] {
         assert_eq!(code(&refused.unwrap_err()).0, 503);
     }
