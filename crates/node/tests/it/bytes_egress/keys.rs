@@ -1,5 +1,5 @@
-//! A client's idempotency key never starts with the prefix the node gives a page session's keys,
-//! so no console key can equal a page's saved answer.
+//! A client's idempotency key that starts with the prefix the node gives a page session's keys is
+//! refused with `400` on every surface.
 
 use super::*;
 
