@@ -111,7 +111,9 @@ fn ty<T: DeserializeOwned>() -> Ty {
                 .map(drop)
                 .map_err(|e| e.body_text());
         }
-        serde_json::from_value::<T>(v.clone())
+        // From text, as the node reads a body: a type holding the raw bytes (`RawValue`)
+        // cannot be read from a parsed tree.
+        serde_json::from_str::<T>(&v.to_string())
             .map(drop)
             .map_err(|e| e.to_string())
     }

@@ -891,21 +891,6 @@ impl Apps<'_> {
         route::json(self.client.transport(), req, None, None, false).await
     }
 
-    /// A compute run's attempt logs.
-    ///
-    /// `GET /apps/{app}/runs/{run}/logs` (`app_run_logs`). Who: signed in (a session or an API key).
-    pub async fn run_logs(self, app: &str, run: &str) -> Result<RunLogs> {
-        let req = Request::new(
-            Method::GET,
-            format!(
-                "apps/{}/runs/{}/logs",
-                route::segment(app),
-                route::segment(run)
-            ),
-        );
-        route::json(self.client.transport(), req, None, None, false).await
-    }
-
     /// An app's compute runs.
     ///
     /// `GET /apps/{app}/runs` (`app_runs`). Who: whoever the app's grants admit (`anyone`: any signed-in account).
@@ -1252,14 +1237,6 @@ impl Auth<'_> {
         route::json(self.client.transport(), req, None, None, false).await
     }
 
-    /// The account's backup key.
-    ///
-    /// `GET /auth/backup-key` (`account_backup_key`). Who: an account holder (a passkey session not bound to an app's frontend).
-    pub async fn account_backup_key(self) -> Result<BackupKeyAnswer> {
-        let req = Request::new(Method::GET, "auth/backup-key");
-        route::json(self.client.transport(), req, None, None, false).await
-    }
-
     /// Prove the account to another party.
     ///
     /// `POST /auth/account-proof` (`account_proof_prove`). Who: a passkey session (an API key is refused).
@@ -1330,23 +1307,6 @@ impl Auth<'_> {
         let body = Value::Object(fields);
         let req = Request::new(Method::POST, "auth/recovery/start").json(body);
         route::json(self.client.transport(), req, None, None, false).await
-    }
-
-    /// Set the account's backup key.
-    ///
-    /// `POST /auth/backup-key` (`account_set_backup_key`). Who: an account holder (a passkey session not bound to an app's frontend).
-    ///
-    /// Step-up: answers `412 CONFIRM_REQUIRED` first; `passkey` answers it (user verification `required`), without one the refusal is returned.
-    pub async fn account_set_backup_key(
-        self,
-        public_key: &str,
-        passkey: Option<&mut dyn Passkey>,
-    ) -> Result<BackupKeyAnswer> {
-        let mut fields = Map::new();
-        route::put(&mut fields, "publicKey", &public_key)?;
-        let body = Value::Object(fields);
-        let req = Request::new(Method::POST, "auth/backup-key").json(body);
-        route::json(self.client.transport(), req, passkey, None, false).await
     }
 
     /// What the account's passkeys did.

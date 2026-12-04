@@ -486,8 +486,9 @@ pub struct AppRecord {
     pub executor: Executor,
     pub replicas: Vec<u64>,
     pub created_at: u64,
-    /// The arguments `init` ran with (JSON; `null` for none).
-    #[serde(default)]
+    /// The arguments `init` ran with (JSON; `null` for none, then left out as it is written,
+    /// as the API leaves it out for a member who does not manage the app).
+    #[serde(default, skip_serializing_if = "serde_json::Value::is_null")]
     pub init_args: serde_json::Value,
     /// The compute component of the release `bundle` came from, set with `bundle` at create
     /// and upgrade; `None` when that release ships none (or `bundle` is a raw upload).
