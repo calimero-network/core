@@ -864,6 +864,7 @@ async fn as_node(
             seen_release: Arc::default(),
         }),
         f.node(from).transport.static_key(),
+        f.node(from).sealed_peer_proof(),
     );
     let mut request = reqwest::Client::new()
         .request(method.clone(), format!("{}{path}", f.c.urls[to]))

@@ -31,12 +31,23 @@ The sealed transport (wire format v2) between clients and the node.
   no plain request; the node keys per-client limits on it (anonymous passkey
   ceremonies). Test: `an_opened_request_names_its_session`.
 - **Limits apart** (`server::handshake`, `session::Sessions`): identified
-  handshakes draw on their own token bucket (`IDENTIFIED_HANDSHAKES_PER_SECOND`)
-  and identified sessions on their own cap (`MAX_IDENTIFIED_SESSIONS`), so a
-  flood of anonymous handshakes neither starves peers' handshakes nor evicts
-  their sessions. The version byte picks the bucket, so at most a handshake's
-  length is read first. Tests:
+  handshakes that prove their caller a node of the cluster draw on their own
+  token bucket (`IDENTIFIED_HANDSHAKES_PER_SECOND`) and their sessions on their
+  own cap (`MAX_IDENTIFIED_SESSIONS`), so a flood of anonymous handshakes
+  neither starves peers' handshakes nor evicts their sessions. The proof is the
+  outer header `x-calimero-peer-proof` (`identity::PEER_PROOF_HEADER`): unix
+  seconds and an HMAC-SHA256 over them and the handshake body under
+  `PeerProofKey`, which the node derives from K_c (`SealedOptions::peer_proof`,
+  `client::SealedTransport::identified_as`); within two minutes of the
+  server's clock, each proof counted once. The version byte alone proves
+  nothing: an identified handshake without a valid proof is charged to the
+  anonymous bucket and its session held among the anonymous ones (it still
+  names its `PeerKey`). A header, not the body, so nodes that do not read it
+  still serve the handshake, and mero-js (NK only) is unaffected. At most a
+  handshake's length and one MAC are checked before the limit. Tests:
   `a_flood_of_anonymous_handshakes_leaves_peers_their_own`,
+  `a_flood_of_strangers_identified_handshakes_leaves_peers_their_own`,
+  `server::tests::a_peer_proof_counts_once_under_its_cluster_key_while_fresh`,
   `session::tests::anonymous_sessions_never_displace_a_peers`.
   The anonymous rate is `SealedOptions::handshakes_per_second` (`None`:
   `HANDSHAKES_PER_SECOND`, burst twice it), merod's

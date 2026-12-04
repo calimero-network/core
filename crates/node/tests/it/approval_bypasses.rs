@@ -53,6 +53,7 @@ fn as_node(c: &Cluster, from: usize, to: usize) -> SealedClient {
             seen_release: Arc::default(),
         }),
         running(c, from).node.transport.static_key(),
+        running(c, from).node.sealed_peer_proof(),
     )
 }
 

@@ -48,7 +48,7 @@ use tokio::sync::Mutex;
 use url::Url;
 use zeroize::Zeroizing;
 
-use crate::identity::{StaticKey, IDENTIFIED_VERSION};
+use crate::identity::{unix_secs, PeerProofKey, StaticKey, IDENTIFIED_VERSION, PEER_PROOF_HEADER};
 
 /// How many times a handshake refused `busy` is tried again before the
 /// refusal is returned, and the longest pause between tries.
@@ -163,9 +163,10 @@ pub struct SealedTransport {
     api_url: Url,
     http: reqwest::Client,
     key: KeySource,
-    /// The static key a node identifies itself with to a peer, if this is a
-    /// node's channel to a peer.
-    identity: Option<StaticKey>,
+    /// The static key a node identifies itself with to a peer, and the key it
+    /// proves itself a node of the cluster with, if this is a node's channel
+    /// to a peer.
+    identity: Option<(StaticKey, PeerProofKey)>,
     state: Mutex<State>,
 }
 
@@ -203,16 +204,19 @@ impl SealedTransport {
 
     /// [`Self::attested`] for a node calling a peer: each session is opened
     /// identified (Noise IK) with `key`, this node's own transport key, so the
-    /// peer knows which attested node calls.
+    /// peer knows which attested node calls, and each handshake carries a
+    /// proof under `proof`, the cluster's peer proof key, so the peer charges
+    /// it to its peers' handshake budget rather than strangers'.
     #[must_use]
     pub fn identified_as(
         api_url: Url,
         http: reqwest::Client,
         attestor: Arc<dyn Attest>,
         key: StaticKey,
+        proof: PeerProofKey,
     ) -> Self {
         let mut transport = Self::with_source(api_url, http, KeySource::Attested(attestor));
-        transport.identity = Some(key);
+        transport.identity = Some((key, proof));
         transport
     }
 
@@ -411,7 +415,7 @@ impl SealedTransport {
     async fn handshake_once(&self, transport_key: &[u8; 32]) -> Result<Session> {
         let start = |err| eyre!("failed to start the handshake: {err}");
         let (mut noise, version, message_len) = match &self.identity {
-            Some(key) => (
+            Some((key, _)) => (
                 noise_builder(NOISE_PARAMS_IDENTIFIED)?
                     .local_private_key(key.secret())
                     .remote_public_key(transport_key)
@@ -433,10 +437,14 @@ impl SealedTransport {
         let len = noise.write_message(&[], &mut message_1).map_err(start)?;
         let body = [&[version][..], transport_key, &message_1[..len]].concat();
 
-        let response = self
+        let mut request = self
             .http
             .post(resolve_path(&self.api_url, HANDSHAKE_PATH)?)
-            .header(CONTENT_TYPE, SEALED_CONTENT_TYPE)
+            .header(CONTENT_TYPE, SEALED_CONTENT_TYPE);
+        if let Some((_, proof)) = &self.identity {
+            request = request.header(PEER_PROOF_HEADER, proof.prove(unix_secs(), &body));
+        }
+        let response = request
             .body(body)
             .send()
             .await

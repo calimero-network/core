@@ -41,8 +41,10 @@ const SESSION_IDLE: Duration = Duration::from_secs(10 * 60);
 /// the least recently used. A flood of handshakes therefore displaces its own
 /// sessions before any client's.
 pub(crate) const MAX_SESSIONS: usize = 1 << 14;
-/// Identified (IK) sessions held at once, apart from the anonymous ones: an
-/// anonymous session never displaces a peer's, nor a peer's an anonymous one.
+/// Identified (IK) sessions whose handshake proved its caller a peer, held at
+/// once apart from the rest: an anonymous session never displaces a peer's,
+/// nor a peer's an anonymous one. An identified session without that proof is
+/// held among the anonymous ones.
 pub(crate) const MAX_IDENTIFIED_SESSIONS: usize = 1 << 12;
 /// Request ids remembered per session. An id at or below the oldest one
 /// forgotten is refused too, so a request can be replayed neither inside nor
@@ -212,7 +214,7 @@ impl Session {
     }
 }
 
-/// Every open session, anonymous and identified apart, each under its own cap.
+/// Every open session, anonymous and proven peers' apart, each under its own cap.
 #[derive(Default)]
 pub(crate) struct Sessions {
     anonymous: HashMap<SessionId, Session>,
@@ -225,9 +227,10 @@ impl Sessions {
         id: SessionId,
         keys: SessionKeys,
         peer: Option<[u8; 32]>,
+        proven: bool,
         now: Instant,
     ) {
-        let (map, cap) = if peer.is_some() {
+        let (map, cap) = if proven {
             (&mut self.identified, MAX_IDENTIFIED_SESSIONS)
         } else {
             (&mut self.anonymous, MAX_SESSIONS)
@@ -364,12 +367,12 @@ mod tests {
         let start = Instant::now();
         let mut sessions = Sessions::default();
         let peer = id(usize::MAX);
-        sessions.insert(peer, keys(), Some([1; 32]), start);
+        sessions.insert(peer, keys(), Some([1; 32]), true, start);
         sessions.admit(&peer, 1, start).unwrap();
 
         let later = start + Duration::from_secs(1);
         for n in 0..=MAX_SESSIONS {
-            sessions.insert(id(n), keys(), None, later);
+            sessions.insert(id(n), keys(), None, false, later);
             sessions.admit(&id(n), 1, later).unwrap();
         }
         assert!(sessions.keys(&peer, later).is_ok());

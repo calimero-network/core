@@ -71,6 +71,7 @@
 
 use core::ops::Range;
 use core::time::Duration;
+use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError, Weak};
 use std::time::Instant;
@@ -99,7 +100,9 @@ use tokio_util::sync::CancellationToken;
 use tracing::debug;
 use zeroize::{Zeroize, Zeroizing};
 
-use crate::identity::{PeerKey, StaticKey, IDENTIFIED_VERSION};
+use crate::identity::{
+    unix_secs, PeerKey, PeerProofKey, StaticKey, IDENTIFIED_VERSION, PEER_PROOF_HEADER,
+};
 pub use crate::session::SESSION_LIFETIME;
 use crate::session::{
     is_zero, SessionId, SessionKeys, Sessions, IDENTIFIED_MESSAGE_1_LEN, MESSAGE_1_LEN,
@@ -155,11 +158,18 @@ const MAX_HEAD_LEN: usize = MAX_FRAME_DATA; // an inner request's head, as large
 /// addresses are known. It covers anonymous (NK) handshakes only.
 pub const HANDSHAKES_PER_SECOND: f64 = 100.0;
 pub const HANDSHAKE_BURST: f64 = 200.0;
-/// The same for identified (IK) handshakes, the ones peers open, in a bucket of
-/// their own: a flood of anonymous handshakes never keeps a peer from opening
-/// its session.
+/// The same for identified (IK) handshakes that prove their caller a peer
+/// ([`PEER_PROOF_HEADER`]), in a bucket of their own: a flood of anonymous
+/// handshakes, or of identified ones from strangers, never keeps a peer from
+/// opening its session. An identified handshake without a valid proof draws on
+/// the anonymous bucket: its version byte is anybody's to send.
 const IDENTIFIED_HANDSHAKES_PER_SECOND: f64 = 50.0;
 const IDENTIFIED_HANDSHAKE_BURST: f64 = 100.0;
+/// Peer proofs remembered at once, each until it is too old to verify: one
+/// relayed again is charged as anonymous. Only valid proofs are remembered,
+/// which only the cluster's nodes can make; past this many, a new proof counts
+/// as none rather than displace one.
+const MAX_SEEN_PEER_PROOFS: usize = 1 << 14;
 /// How often expired sessions are swept, which bounds how long their keys
 /// outlive them.
 const EXPIRY_SWEEP: Duration = Duration::from_secs(30);
@@ -189,6 +199,10 @@ pub struct SealedOptions {
     /// (`None`: [`HANDSHAKE_BURST`]). A cluster expecting many people to arrive
     /// at once (a sign-in rush) raises it.
     pub handshakes_per_second: Option<u32>,
+    /// The key an identified handshake proves its caller a node of this
+    /// cluster with ([`PEER_PROOF_HEADER`]); `None` (a node with no cluster
+    /// key yet, a job node): every handshake is charged as anonymous.
+    pub peer_proof: Option<PeerProofKey>,
 }
 
 /// The peer's X25519 public key is a low-order point: every secret with it is known.
@@ -235,6 +249,9 @@ pub struct SealedTransport {
     sessions: Mutex<Sessions>,
     handshakes: Mutex<HandshakeLimit>,
     identified_handshakes: Mutex<HandshakeLimit>,
+    peer_proof: Option<PeerProofKey>,
+    /// Peer proofs already spent, each with the second it expires.
+    seen_peer_proofs: Mutex<HashMap<[u8; 32], u64>>,
     /// Bytes of [`MAX_SEALED_IN_FLIGHT`] not held by a request.
     in_flight: Arc<Semaphore>,
     /// Where the envelope is served: the root, and the path prefix if any.
@@ -288,6 +305,8 @@ impl SealedTransport {
                 IDENTIFIED_HANDSHAKE_BURST,
                 Instant::now(),
             )),
+            peer_proof: options.peer_proof.clone(),
+            seen_peer_proofs: Mutex::default(),
             in_flight: Arc::new(Semaphore::new(MAX_SEALED_IN_FLIGHT)),
             mounts: vec![String::new()],
             unsealed_allowed,
@@ -375,6 +394,29 @@ impl SealedTransport {
         held.merge(permit);
         sealed.reserve_exact(capacity - sealed.len());
         Ok(())
+    }
+
+    /// Whether `proof` proves the identified handshake `body` a peer's, under
+    /// this cluster's key, and has not been spent before.
+    fn proves_peer(&self, proof: Option<&str>, body: &[u8]) -> bool {
+        let (Some(key), Some(proof)) = (&self.peer_proof, proof) else {
+            return false;
+        };
+        let now = unix_secs();
+        let Some((mac, expires)) = key.verify(proof, body, now) else {
+            return false;
+        };
+        let mut seen = self
+            .seen_peer_proofs
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        if seen.len() >= MAX_SEEN_PEER_PROOFS {
+            seen.retain(|_, expires| *expires >= now);
+        }
+        if seen.len() >= MAX_SEEN_PEER_PROOFS {
+            return false;
+        }
+        seen.insert(mac, expires).is_none()
     }
 
     fn refuse(&self, refusal: &Refusal) {
@@ -489,14 +531,21 @@ pub async fn intercept(
 }
 
 async fn handshake(transport: &SealedTransport, request: Request) -> Result<Response, Refusal> {
-    // At most a handshake's length is read before the limit: the version
-    // byte names the bucket it draws on.
+    // At most a handshake's length is read before the limit, and only a MAC
+    // checked: an identified handshake that proves its caller a peer draws on
+    // the peers' bucket, and every other one on the anonymous bucket.
+    let proof = request
+        .headers()
+        .get(PEER_PROOF_HEADER)
+        .and_then(|value| value.to_str().ok())
+        .map(str::to_owned);
     let body = to_bytes(request.into_body(), IDENTIFIED_HANDSHAKE_LEN)
         .await
         .map_err(|_| malformed())?;
     let (&[version], rest) = body.split_first_chunk::<1>().ok_or_else(malformed)?;
     let identified = version == IDENTIFIED_VERSION;
-    let limit = if identified {
+    let proven = identified && transport.proves_peer(proof.as_deref(), &body);
+    let limit = if proven {
         &transport.identified_handshakes
     } else {
         &transport.handshakes
@@ -547,7 +596,7 @@ async fn handshake(transport: &SealedTransport, request: Request) -> Result<Resp
     };
     {
         let mut sessions = transport.sessions();
-        sessions.insert(session_id, keys, peer, Instant::now());
+        sessions.insert(session_id, keys, peer, proven, Instant::now());
         transport.record_session_count(&sessions);
     }
     let _previous = transport.metrics.handshakes.fetch_add(1, Ordering::Relaxed);
@@ -1083,4 +1132,34 @@ fn header_pairs(headers: &HeaderMap) -> Vec<(String, String)> {
             Some((name.as_str().to_owned(), value.to_str().ok()?.to_owned()))
         })
         .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{unix_secs, PeerProofKey, SealedOptions, SealedTransport};
+
+    /// A peer proof counts once, under this cluster's key, while it is fresh:
+    /// one a relay saw and sends again, one under another cluster's key and
+    /// one from the wrong time all leave the handshake anonymous.
+    #[test]
+    fn a_peer_proof_counts_once_under_its_cluster_key_while_fresh() {
+        let key = PeerProofKey::new([9; 32]);
+        let transport = SealedTransport::generate(&SealedOptions {
+            peer_proof: Some(key.clone()),
+            ..SealedOptions::default()
+        });
+        let body = b"an identified handshake";
+        let now = unix_secs();
+        let proof = key.prove(now, body);
+        assert!(transport.proves_peer(Some(&proof), body));
+        assert!(!transport.proves_peer(Some(&proof), body), "spent");
+        assert!(!transport.proves_peer(Some(&key.prove(now, b"another")), body));
+        let stranger = PeerProofKey::new([8; 32]);
+        assert!(!transport.proves_peer(Some(&stranger.prove(now, body)), body));
+        assert!(!transport.proves_peer(Some(&key.prove(now - 600, body)), body));
+        assert!(!transport.proves_peer(None, body));
+
+        let keyless = SealedTransport::generate(&SealedOptions::default());
+        assert!(!keyless.proves_peer(Some(&key.prove(now, body)), body));
+    }
 }

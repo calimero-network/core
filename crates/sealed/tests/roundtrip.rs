@@ -18,7 +18,7 @@ use axum::Extension;
 use axum::Router;
 use calimero_sealed::client::{SealedTransport as Client, StaleTransportKey};
 use calimero_sealed::{
-    intercept, LowOrder, PeerKey, SealedOptions, SealedSession, SealedTransport,
+    intercept, LowOrder, PeerKey, PeerProofKey, SealedOptions, SealedSession, SealedTransport,
 };
 use curve25519_dalek::montgomery::MontgomeryPoint;
 use futures_util::StreamExt;
@@ -74,6 +74,36 @@ impl calimero_sealed::client::Attest for Known {
     ) -> futures_util::future::BoxFuture<'a, eyre::Result<[u8; 32]>> {
         Box::pin(async move { Ok(self.0) })
     }
+}
+
+/// The cluster's peer proof key, as every node of a test cluster derives it.
+fn cluster_proof() -> PeerProofKey {
+    PeerProofKey::new([9; 32])
+}
+
+/// A node of the test cluster: it knows the cluster's peer proof key.
+fn cluster_node() -> SealedOptions {
+    SealedOptions {
+        peer_proof: Some(cluster_proof()),
+        ..SealedOptions::default()
+    }
+}
+
+/// The `x-calimero-peer-proof` header a node of the test cluster sends with
+/// the identified handshake `body`, built from the wire format alone.
+fn peer_proof(body: &[u8]) -> String {
+    let secs = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs();
+    let key = ring::hmac::Key::new(ring::hmac::HMAC_SHA256, &[9; 32]);
+    let message = [
+        &b"calimero.sealed.peer-proof.v1\0"[..],
+        &secs.to_be_bytes(),
+        body,
+    ]
+    .concat();
+    format!("{secs}.{}", hex::encode(ring::hmac::sign(&key, &message)))
 }
 
 async fn serve(options: SealedOptions) -> (Url, Arc<SealedTransport>, tokio::task::JoinHandle<()>) {
@@ -300,6 +330,7 @@ async fn required_mode_refuses_plain_requests() {
         required: true,
         unsealed_paths: vec!["/attestation".into()],
         handshakes_per_second: None,
+        peer_proof: None,
     };
     let (url, _transport, _h) = serve(options).await;
     let plain = reqwest::get(url.join("apps/x/intents").unwrap())
@@ -454,7 +485,7 @@ async fn a_request_past_the_cap_is_answered_after_it_is_sent() {
 /// request of that session names it; an anonymous session names nobody.
 #[tokio::test]
 async fn an_identified_session_names_its_caller() {
-    let (url, transport, _h) = serve(SealedOptions::default()).await;
+    let (url, transport, _h) = serve(cluster_node()).await;
     let http = reqwest::Client::new();
     let me = SealedTransport::generate(&SealedOptions::default());
     let peer = Client::identified_as(
@@ -462,6 +493,7 @@ async fn an_identified_session_names_its_caller() {
         http.clone(),
         Arc::new(Known(transport.public_key())),
         me.static_key(),
+        cluster_proof(),
     );
     for _ in 0..2 {
         let req = http.get(url.join("caller").unwrap()).build().unwrap();
@@ -509,7 +541,7 @@ async fn an_identified_handshake_with_another_nodes_key_is_refused() {
 /// budgets.
 #[tokio::test]
 async fn a_flood_of_anonymous_handshakes_leaves_peers_their_own() {
-    let (url, transport, _h) = serve(SealedOptions::default()).await;
+    let (url, transport, _h) = serve(cluster_node()).await;
     let http = reqwest::Client::new();
     let handshake = url.join("sealed/handshake").unwrap();
     // Well-formed NK requests whose ephemeral key is zero: charged, then refused.
@@ -556,11 +588,90 @@ async fn a_flood_of_anonymous_handshakes_leaves_peers_their_own() {
     let len = noise.write_message(&[], &mut message_1).unwrap();
     message_1.truncate(len);
     let body = [&[3u8][..], &transport.public_key(), &message_1].concat();
-    let r = http.post(handshake).body(body).send().await.unwrap();
+    let r = http
+        .post(handshake)
+        .header("x-calimero-peer-proof", peer_proof(&body))
+        .body(body)
+        .send()
+        .await
+        .unwrap();
     for flooder in flooders {
         flooder.abort();
     }
     assert_eq!(r.status(), 200);
+}
+
+/// Floods `handshake` with `body` from eight tasks until the node refuses
+/// one `503`, and leaves them running.
+async fn flood(
+    http: &reqwest::Client,
+    handshake: &Url,
+    body: Vec<u8>,
+) -> Vec<tokio::task::JoinHandle<()>> {
+    let (refused_tx, mut refused) = tokio::sync::watch::channel(false);
+    let flooders = (0..8)
+        .map(|_| {
+            let (http, handshake, body, refused_tx) = (
+                http.clone(),
+                handshake.clone(),
+                body.clone(),
+                refused_tx.clone(),
+            );
+            tokio::spawn(async move {
+                loop {
+                    let r = http.post(handshake.clone()).body(body.clone()).send().await;
+                    if r.is_ok_and(|r| r.status() == 503) {
+                        let _sent = refused_tx.send(true);
+                    }
+                }
+            })
+        })
+        .collect();
+    tokio::time::timeout(
+        std::time::Duration::from_secs(30),
+        refused.wait_for(|refused| *refused),
+    )
+    .await
+    .expect("handshakes are limited")
+    .unwrap();
+    flooders
+}
+
+/// A stranger cannot spend the peers' handshake budget by sending the
+/// identified version byte: without the cluster's peer proof its handshakes
+/// draw on the anonymous budget, and a real peer still opens its session.
+/// Regression for a stranger's `0x03` and 96 zero bytes draining the peers'
+/// bucket, which broke every node-to-node channel within an hour.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_flood_of_strangers_identified_handshakes_leaves_peers_their_own() {
+    let (url, transport, _h) = serve(cluster_node()).await;
+    let http = reqwest::Client::new();
+    let handshake = url.join("sealed/handshake").unwrap();
+    let body = [&[3u8][..], &transport.public_key(), &[0u8; 96]].concat();
+    let flooders = flood(&http, &handshake, body).await;
+
+    let me = SealedTransport::generate(&SealedOptions::default());
+    let peer = Client::identified_as(
+        url.clone(),
+        http.clone(),
+        Arc::new(Known(transport.public_key())),
+        me.static_key(),
+        cluster_proof(),
+    );
+    let req = http.get(url.join("caller").unwrap()).build().unwrap();
+    // Without its own retries: a refused handshake is the failure under test.
+    let outcome =
+        tokio::time::timeout(std::time::Duration::from_millis(900), peer.execute(req)).await;
+    for flooder in flooders {
+        flooder.abort();
+    }
+    assert_eq!(
+        outcome
+            .expect("opened without waiting on a busy bucket")
+            .unwrap()
+            .status(),
+        200
+    );
 }
 
 const SALT: &[u8] = b"salt";

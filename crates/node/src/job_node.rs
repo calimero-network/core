@@ -311,6 +311,8 @@ pub async fn run_job(config: JobConfig) -> eyre::Result<RunningJob> {
         required: config.sealed_required,
         unsealed_paths: vec!["/attestation".into(), "/health".into()],
         handshakes_per_second: None,
+        // Nodes call a job node anonymously; it holds no K_c.
+        peer_proof: None,
     }));
     let job_key = ed25519_dalek::SigningKey::from_bytes(&calimero_identity::random::<32>());
     let public = job_key.verifying_key().to_bytes();

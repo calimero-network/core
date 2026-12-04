@@ -1240,6 +1240,7 @@ impl Node {
                 required: config.sealed_required,
                 unsealed_paths: vec!["/attestation".into(), "/health".into()],
                 handshakes_per_second: config.sealed_handshakes_per_second,
+                peer_proof: Some(sealed_peer_proof(&cluster_key, &config.cluster)),
             },
         ));
         // Compiled components live in the node's data directory, which the host can
@@ -6463,6 +6464,21 @@ impl Node {
         }
         Ok(())
     }
+}
+
+/// The key this cluster's nodes prove an identified sealed handshake a peer's
+/// with (`calimero_sealed::PEER_PROOF_HEADER`), so a stranger cannot spend the
+/// peers' handshake budget: a MAC of the cluster name under K_c, apart from
+/// [`cluster_secret`]'s.
+/// Spec: <https://calimero-network.github.io/core/protocol/networking/#between-nodes>
+pub(crate) fn sealed_peer_proof(
+    cluster_key: &[u8; 32],
+    cluster: &str,
+) -> calimero_sealed::PeerProofKey {
+    calimero_sealed::PeerProofKey::new(crate::backup::tag(
+        cluster_key,
+        format!("calimero.sealed.peer-proof.v1|{cluster}"),
+    ))
 }
 
 /// What peers present as `x-cluster-auth`: a MAC of the cluster name under K_c.
