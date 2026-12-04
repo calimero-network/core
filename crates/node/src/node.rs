@@ -89,8 +89,8 @@ pub struct SignedPipelineReceipt {
 pub(crate) use component::{bytes_unavailable, files_unavailable, upload_refusal};
 
 pub use crate::system::codes::{
-    CANNOT_GRANT_UNHELD, DEPLOY_NOT_GRANTED, QUOTA_EXCEEDED, REJECTED,
-    RELEASE_DEADLINE, UNKNOWN_CAPABILITIES,
+    CANNOT_GRANT_UNHELD, DEPLOY_NOT_GRANTED, QUOTA_EXCEEDED, REJECTED, RELEASE_DEADLINE,
+    UNKNOWN_CAPABILITIES,
 };
 pub use crate::system::shard::SYSTEM_GROUP;
 

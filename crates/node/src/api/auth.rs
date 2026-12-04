@@ -2075,14 +2075,7 @@ async fn apikey_create(
     // The calls first: one that fails leaves no key, and those before it name
     // a key id that never exists. In a task of its own, so a caller that
     // disconnects does not stop it between a committed call and the key.
-    let made = make_key(
-        Arc::clone(&node),
-        p,
-        hash,
-        record,
-        c.consent,
-        then,
-    );
+    let made = make_key(Arc::clone(&node), p, hash, record, c.consent, then);
     let count = follow_ups.len();
     let results = tokio::spawn(made).await.map_err(|_| interrupted(count))??;
     Ok(Json(json!(ApiKeyMade {

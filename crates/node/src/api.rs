@@ -148,8 +148,8 @@ pub(crate) use sign_up::SignUpLimit;
 pub use sign_up::SIGN_UPS_PER_MINUTE;
 pub(crate) use update_policies::{approve_upgrade, approver_of, set_upgrade_policy};
 pub(crate) use upgrades::{
-    move_class, refuse_stalled, unit_plan, update_view,
-    upgrade_app, upgrade_refusal, upgrade_unit, UpgradeBody,
+    move_class, refuse_stalled, unit_plan, update_view, upgrade_app, upgrade_refusal, upgrade_unit,
+    UpgradeBody,
 };
 // The request bodies the OpenAPI registry names as `super::<Body>`.
 #[cfg(test)]

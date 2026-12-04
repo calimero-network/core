@@ -452,12 +452,7 @@ async fn run_upgrade(
     let judge_upgrade = |s: &crate::system::SystemState| -> Option<ApiError> {
         let a = s.apps.get(&app_id)?;
         if who.auto {
-            if let Err(why) = s.auto_update_allows(
-                a,
-                release.as_ref(),
-                class.as_ref(),
-                begun,
-            ) {
+            if let Err(why) = s.auto_update_allows(a, release.as_ref(), class.as_ref(), begun) {
                 return Some(crate::node::rejected(why));
             }
         } else if !who.by_operator && !s.may_upgrade(a, &who.actor) {
@@ -883,9 +878,7 @@ async fn start_run_with(
     };
     // A publisher's run spans organizations its own tenant does not hold: the
     // apps root's mirror finds go with the entry.
-    let published = Some(
-        node.sys(|s| s.upgrade_run_apps(&org, &run, &who.consent)),
-    );
+    let published = Some(node.sys(|s| s.upgrade_run_apps(&org, &run, &who.consent)));
     let stored = node
         .sys_write(&SystemCmd::StartUpgradeRun {
             org: org.clone(),
@@ -1846,8 +1839,7 @@ pub(crate) async fn update_view(
         Some(json!({ "package": r.package, "version": v.version, "source": "release" }))
     });
     let may_approve = !by_operator
-        && account
-            .is_some_and(|a| node.sys(|s| upgrade_refusal(s, &app, a).is_none()));
+        && account.is_some_and(|a| node.sys(|s| upgrade_refusal(s, &app, a).is_none()));
     let approvers = if by_operator {
         "operator"
     } else {

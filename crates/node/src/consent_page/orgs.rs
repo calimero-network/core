@@ -730,11 +730,9 @@ fn set_teams(
     }
     let (o, _role) = org_for(s, &org, actor)?;
     o.role(&account).ok_or_else(not_a_member)?;
-    crate::system::judge_team_rows(&o, &account, &teams, actor).map_err(|e| {
-        match e.kind() {
-            crate::system::RejectionKind::Rejected => refusal(e.message(), "BAD_TEAMS"),
-            _ => crate::node::rejected(e),
-        }
+    crate::system::judge_team_rows(&o, &account, &teams, actor).map_err(|e| match e.kind() {
+        crate::system::RejectionKind::Rejected => refusal(e.message(), "BAD_TEAMS"),
+        _ => crate::node::rejected(e),
     })?;
     let name = o.name.clone();
     let who = person(s, &o, actor, &account);
