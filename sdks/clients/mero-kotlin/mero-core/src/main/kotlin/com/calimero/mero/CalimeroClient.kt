@@ -172,6 +172,9 @@ class CalimeroClient(
     private val channels = HashMap<String, SealedTransport>()
     private val lock = Any()
 
+    /** The node a relay named as holding each organization or app ([HOLDERS_HEADER]); its channel is one of [channels]. */
+    private val holders = Holders()
+
     @Volatile private var credential: String? = null
 
     /** A public link's visitor ([useVisitor]): a credential signed fresh for each request, in place of [credential]. */
@@ -392,17 +395,21 @@ class CalimeroClient(
 
     private fun jsonBody(value: JsonElement): Body = Body(value.toString().encodeToByteArray(), "application/json")
 
-    /** Send one request to the node in use, with the credential held now, and answer the response whatever its status. */
+    /**
+     * Send one request to the node in use (or to [at]), with the credential held now, and answer
+     * the response whatever its status.
+     */
     @Suppress("ThrowsCount")
     private suspend fun request(
         method: String,
         path: String,
         body: Body?,
         stream: Boolean,
+        at: String? = null,
     ): Response =
         withContext(Dispatchers.IO) {
             source?.let { if (it.options.now() >= it.due) reread() }
-            val url = nodeUrl
+            val url = at ?: nodeUrl
             val builder = Request.Builder().url("$url/$path")
             (visitor?.bearer() ?: credential)?.let { builder.header("authorization", "Bearer $it") }
             body?.headers?.forEach { (name, value) -> builder.header(name, value) }
@@ -457,10 +464,16 @@ class CalimeroClient(
     ): Response {
         var refreshed = false
         var moved = false
+        val json = body?.takeIf { it.contentType.startsWith(JSON) }?.let { Holders.jsonObject(it.bytes) }
+        val subject = if (stream || ceremony(path)) null else Holders.subject(method, path, json)
         while (true) {
             val token = credential
             val from = nodeUrl
-            val response = request(method, path, body, stream)
+            val response =
+                subject?.let { atHolder(it, json, method, path, body) }
+                    ?: request(method, path, body, stream).also { r ->
+                        subject?.let { holders.learn(it, r.header(HOLDERS_HEADER), from) }
+                    }
             if (response.isSuccessful) return response
             val error = refusal(response)
             if (error is WrongNode && !moved) {
@@ -473,6 +486,53 @@ class CalimeroClient(
             }
             throw error
         }
+    }
+
+    /**
+     * The answer of the node a relay named as holding [subject], or null to send the request to the
+     * node in use: none is known, or it could not answer the request (out of reach or `503` when
+     * sending it again is safe; `421`; `401`). A request about an organization or app goes there
+     * because a relay only adds a hop
+     * ([Clients are sent to a holder](https://calimero-network.github.io/core/protocol/write-path/#clients-are-sent-to-a-holder)).
+     * The holder is attested under the client's policy as any node is, and takes the same
+     * credential. A `421` or `401` means it ran nothing, so the node in use is sent the request
+     * then (and refreshes the session if it must), unless it carries a passkey's single-use
+     * approval.
+     */
+    @Suppress("TooGenericExceptionCaught", "ReturnCount")
+    private suspend fun atHolder(
+        subject: String,
+        json: JsonObject?,
+        method: String,
+        path: String,
+        body: Body?,
+    ): Response? {
+        val holder = holders.get(subject) ?: return null
+        val response =
+            try {
+                request(method, path, body, false, holder)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                holders.forget(subject)
+                if (Holders.safeToResend(method, json)) return null
+                throw e
+            }
+        if (response.code == 503 && Holders.safeToResend(method, json)) {
+            // Unavailable there: the node in use answers it, and names the holders anew.
+            holders.forget(subject)
+            response.close()
+            return null
+        }
+        if (response.code == 421 || response.code == 401) {
+            holders.forget(subject)
+            if (response.code == 421 || json?.containsKey("confirm") != true) {
+                response.close()
+                return null
+            }
+        }
+        holders.learn(subject, response.header(HOLDERS_HEADER), holder)
+        return response
     }
 
     private suspend fun json(

@@ -120,7 +120,7 @@ pub(crate) use public_links::{
     revoke_public_link, PublicLinkBody,
 };
 mod recovery;
-mod relay;
+pub(crate) mod relay;
 mod restore;
 mod sign_up;
 mod undo;

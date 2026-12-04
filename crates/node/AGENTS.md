@@ -108,12 +108,22 @@ that implements it. A module's own detail is in its `//!` doc. Read
   heartbeating until it is written to (calimero-log's `quiet`); `internal/raft` takes a node's
   `Alive` notice on its sender alone, and `internal/raft/batch` carries `Quiet` and `Wake`
   notices judged as a heartbeat of their group. `calimero_raft_quiet_groups` counts them.
+- **An organization lives where it is used.** Once the cluster version brings
+  `TenantsOnReplicas`, a tenant group is held by its voters and the replicas of its
+  organization's apps only (`Node::meant_to_hold`): its leader adds those as learners and
+  removes the rest (`tend_tenant_learners`), and any other node drops its copy after
+  `TENANT_DROP_GRACE`. Below it, every system member holds every tenant group.
 - **An organization without a copy is asked of its leader.** Once the cluster version brings
   `TenantsOnReplicas`, a node that holds no copy of an organization reads a governance
   standing from its tenant group's leader (`internal/org-read`, `node/org_read.rs`), found
   through root's `group_voters`; the answer is `Org::as_seen_by` the accounts asked about.
   Every other route naming such an organization or one of its apps is relayed whole to a node
   that holds it (`api/relay.rs`), which judges it; a relayed request is never relayed on.
+  A route naming its organization in the body relays from its handler (`relay::for_subject`:
+  `POST /apps`, consent requests), and an invite sign-up asks the leader for the invite.
+  `Node::org_fresh` on such a node fails at once and counts (`Node::fresh_without_copy`), so
+  a route that should relay never judges on root's mirror. A system write about such an
+  organization is written by a holder (`internal/system/write`, `Node::sys_write_on_holder`).
 - **One request per leader.** A follower asks a leader about every group it leads in one
   `internal/read-index` (`Node::leader_index`, `node/read_index.rs`), and a leader shares one
   confirmation among the peers asking (`led_read_index`); each index is still from a round begun

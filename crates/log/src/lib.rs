@@ -1426,6 +1426,26 @@ impl<M: Machine> Group<M> {
         }
     }
 
+    /// Remove learners `ids` from the group (a voter among them is refused, and the group is
+    /// left as it was). A removed node is sent nothing more; its copy is its own to drop.
+    pub async fn remove_learners(&self, ids: BTreeSet<NodeId>) -> Result<(), WriteError> {
+        if ids.is_empty() {
+            return Ok(());
+        }
+        self.renew_quorum_if_lapsed().await?;
+        match self
+            .raft()
+            .change_membership(openraft::ChangeMembers::RemoveNodes(ids), false)
+            .await
+        {
+            Ok(_) => Ok(()),
+            Err(RaftError::APIError(ClientWriteError::ForwardToLeader(f))) => {
+                forward(f.leader_id, f.leader_node)
+            }
+            Err(e) => Err(WriteError::Unavailable(e.to_string())),
+        }
+    }
+
     /// Hand leadership to `target` if it is a caught-up voter.
     pub async fn transfer_leader(&self, target: NodeId) -> Result<(), WriteError> {
         let status = self.status();

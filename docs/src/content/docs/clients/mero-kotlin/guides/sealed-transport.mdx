@@ -66,3 +66,10 @@ refusal (`404`, say), which is reported as a `SealedTransportException`; no othe
 Responses stream frame by frame, so server-sent events are sealed too. A restarted node
 (`stale_transport_key`) is attested again; a dropped session (`unknown_session`) is reopened and
 the request resent. `CalimeroClient` keeps one sealed channel per node.
+
+A request about an organization or app (a route under `orgs/{org}` or `apps/{app}`, or a
+`POST apps` naming its `org`) goes to the node that holds it once a node has relayed one and named
+the holders (`x-calimero-holders`): the relay only adds a hop. The holder is attested like any node
+and takes the client's credential. One that cannot be reached, answers `421` or `401`, or answers
+`503` to a request safe to send twice, is forgotten, and the request goes to the node in use
+([Clients are sent to a holder](/protocol/write-path/#clients-are-sent-to-a-holder)).

@@ -695,6 +695,47 @@ async fn new_node_catches_up_and_becomes_voter() {
     c.dirs.push(dir);
 }
 
+/// A learner removed from a group is sent no more entries, and a voter cannot be removed as one.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_removed_learner_gets_no_more_entries() {
+    let c = cluster(3).await;
+    let first = put(&c, "a", "1").await;
+    let dir = tempfile::tempdir().unwrap();
+    let (_e, g4) = start_node(&c.net, 4, &dir).await;
+    let lid = leader(&c).await;
+    c.groups[&lid]
+        .add_learner(4, "node-4".into())
+        .await
+        .unwrap();
+    assert!(g4.wait_applied(first, Duration::from_secs(10)).await);
+
+    let lid = leader(&c).await;
+    assert!(
+        c.groups[&lid]
+            .remove_learners([lid].into_iter().collect())
+            .await
+            .is_err(),
+        "a voter is not removed as a learner"
+    );
+    c.groups[&lid]
+        .remove_learners([4].into_iter().collect())
+        .await
+        .unwrap();
+    assert!(!c.groups[&lid].status().learners.contains(&4));
+    let at_removal = g4.applied();
+    let later = put(&c, "b", "2").await;
+    for g in c.groups.values() {
+        assert!(g.wait_applied(later, Duration::from_secs(5)).await);
+    }
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    assert!(
+        g4.applied() < later,
+        "the removed learner applied {} of {later}",
+        g4.applied()
+    );
+    assert!(g4.applied() >= at_removal);
+}
+
 /// The store keeps rows as they are, on the TD's encrypted data disk (store formats 2 and 3); what
 /// leaves that disk, a snapshot file, is sealed: no row's key or value is in it in the clear.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]

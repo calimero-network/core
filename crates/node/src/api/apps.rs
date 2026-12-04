@@ -469,14 +469,67 @@ pub(crate) async fn create_installed(
         unit_release: None,
         from_frontend: i.from_frontend,
     };
-    create_instance(node, p, owner, body, 0).await
+    create_instance(node, p, owner, body, 0, None).await
 }
 
+/// `503` naming organization `org`, which this node holds no copy of, as the one a new
+/// instance goes into: [`app_create`] relays the request to a node that holds it, with `org`
+/// chosen ([`crate::api::relay::CHOSEN_ORG_HEADER`]).
+fn held_elsewhere(org: &str) -> ApiError {
+    ApiError::unavailable("the instance's organization is held on other nodes")
+        .with_details(json!({ "heldElsewhere": org }))
+}
+
+/// `POST /apps`. An instance for an organization this node holds no copy of is made on a
+/// node that holds it (`api/relay.rs`): at once when the body names it, else once this node
+/// chose it (the account's only or personal organization, or one made for the instance),
+/// with the organization it chose, so the other node does not choose again.
 async fn app_create(
     State(node): State<Arc<Node>>,
+    method: axum::http::Method,
+    uri: axum::http::Uri,
+    key: Option<Extension<calimero_sealed::PeerKey>>,
     headers: HeaderMap,
     body: axum::body::Bytes,
+) -> axum::response::Response {
+    use axum::response::IntoResponse as _;
+    let chosen = super::relay::chosen_org(&node, &headers, key).await;
+    let named = serde_json::from_slice::<Value>(&body)
+        .ok()
+        .and_then(|v| v["org"].as_str().map(str::to_owned));
+    let relay = |org: String, chosen: bool| {
+        let (node, method, uri, headers, body) = (&node, &method, &uri, &headers, body.clone());
+        async move {
+            super::relay::for_subject(node, Some(&org), None, method, uri, headers, body, chosen)
+                .await
+        }
+    };
+    if let Some(org) = named.filter(|_| chosen.is_none()) {
+        if let Some(relayed) = relay(org, false).await {
+            return relayed;
+        }
+    }
+    match app_create_here(&node, &headers, body.clone(), chosen).await {
+        Err(e) if e.details["heldElsewhere"].is_string() => {
+            let org = e.details["heldElsewhere"]
+                .as_str()
+                .unwrap_or_default()
+                .to_owned();
+            relay(org, true).await.unwrap_or_else(|| e.into_response())
+        }
+        answer => answer.into_response(),
+    }
+}
+
+/// [`app_create`] on this node, in organization `chosen` when a relaying node chose it.
+async fn app_create_here(
+    node: &Arc<Node>,
+    headers: &HeaderMap,
+    body: axum::body::Bytes,
+    chosen: Option<String>,
 ) -> ApiResult {
+    let node = Arc::clone(node);
+    let headers = headers.clone();
     let raw: Value = serde_json::from_slice(&body)
         .map_err(|e| ApiError::bad_request("BAD_REQUEST", &e.to_string()))?;
     // The single access mode clients before 1.0.0-rc.33 sent is refused, never ignored:
@@ -518,7 +571,9 @@ async fn app_create(
         return Err(ApiError::forbidden("read-only API key"));
     }
     let owner = p.account()?;
-    create_instance(&node, &p, owner, body, 0).await.map(Json)
+    create_instance(&node, &p, owner, body, 0, chosen)
+        .await
+        .map(Json)
 }
 
 /// Refused `403 DEPLOY_NOT_GRANTED` when `owner` may not create an instance from no
@@ -556,6 +611,7 @@ async fn create_instance(
     owner: String,
     body: CreateAppBody,
     depth: usize,
+    chosen: Option<String>,
 ) -> Result<Value, ApiError> {
     // Release visibility, publisher and membership are read below: not from a lagging replica.
     node.require_fresh(None).await?;
@@ -631,10 +687,17 @@ async fn create_instance(
     let confirm_methods: Vec<String> = Vec::new();
     // Every instance is in an organization: a unit's member joins its instance's, any
     // other goes where its release's instance mode says (`instance_org`).
-    let org = match (&body.org, depth) {
-        (Some(org), 1..) => org.clone(),
+    let org = match (&body.org, depth, chosen) {
+        (_, 0, Some(chosen)) => chosen,
+        (Some(org), 1.., _) => org.clone(),
         _ => instance_org(node, &owner, &body, release.as_ref()).await?,
     };
+    // An organization this node holds no copy of is judged where it is held
+    // ([`held_elsewhere`]); a unit's members follow their instance there.
+    node.await_org_placed(&org).await;
+    if depth == 0 && node.reads_org_remotely(&org) {
+        return Err(held_elsewhere(&org));
+    }
     // The organization's approvals, as of now: a replica without them reads as unrestricted.
     node.require_fresh(Some(&org)).await?;
     // Past a release deadline the app's approver has not met, no new app;
@@ -734,8 +797,15 @@ async fn create_instance(
                         unit_release: Some(chosen),
                         from_frontend: body.from_frontend,
                     };
-                    let made = Box::pin(create_instance(node, p, owner.clone(), member, depth + 1))
-                        .await?;
+                    let made = Box::pin(create_instance(
+                        node,
+                        p,
+                        owner.clone(),
+                        member,
+                        depth + 1,
+                        None,
+                    ))
+                    .await?;
                     let id = made["appId"].as_str().unwrap_or_default().to_owned();
                     let _prev = links.insert(name, id);
                 }

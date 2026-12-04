@@ -447,6 +447,19 @@ async fn internal_system(
     }
 }
 
+/// A system command another node passed on because it holds no copy of the organization the
+/// command is about (`Node::sys_write`): judged and written here as this node's own write,
+/// never passed on again. Used only from `TenantsOnReplicas` on, when every node serves it.
+async fn internal_system_write(
+    State(node): State<Arc<Node>>,
+    headers: HeaderMap,
+    key: Option<Extension<calimero_sealed::PeerKey>>,
+    Json(cmd): Json<SystemCmd>,
+) -> ApiResult {
+    let _caller = peer(&node, &headers, key).await?;
+    node.sys_write_here(&cmd).await.map(Json)
+}
+
 #[derive(Deserialize)]
 struct BlobBody {
     hash: String,
@@ -1023,7 +1036,14 @@ async fn internal_org_read(
             ),
         ));
     }
-    let answer = node.org_read_here(&body.org, &body.accounts).await?;
+    let answer = node
+        .org_read_here(
+            &body.org,
+            &body.accounts,
+            body.invite.as_deref(),
+            body.members,
+        )
+        .await?;
     Ok(Json(json!(answer)))
 }
 
@@ -1244,6 +1264,7 @@ pub(super) fn routes() -> Router<Arc<Node>> {
         .route("/internal/raft", post(internal_raft))
         .route("/internal/raft-batch", post(internal_raft_batch))
         .route("/internal/system", post(internal_system))
+        .route("/internal/system/write", post(internal_system_write))
         .route("/internal/system/index", post(internal_system_index))
         .route("/internal/session/index", post(internal_session_index))
         .route("/internal/tenant/index", post(internal_tenant_index))

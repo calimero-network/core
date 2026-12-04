@@ -263,6 +263,25 @@ difference: a call through a follower took 4.80 ms, following the leader 3.99 ms
 itself 3.98 ms. Across regions the gain is the replicas' hop less the client's longer path, which the
 measurement decides per client; where an app's replicas are placed decides more.
 
+### Clients are sent to a holder
+
+A node that relays a request about an organization it holds no copy of, or one of its apps
+([Access is judged fresh](/protocol/reads/#access-is-judged-fresh)), answers with the nodes
+that hold it in `x-calimero-holders` (`relay::HOLDERS_HEADER`), the one that answered first, then
+the others, as the addresses clients reach them at. A node that answers a request itself adds
+nothing. A client may send its next requests about that organization or app (a route under
+`orgs/{org}` or `apps/{app}`, or a `POST apps` whose body names the `org`) to the first holder
+named: unlike the leader above, a holder is always the shorter way, since the relay only adds a
+hop, so nothing is measured. `calimero-client` (so `meroctl`), mero-js, mero-py, mero-kotlin and mero-swift always do so; none has a switch to turn it off. The client attests the holder as it would any node,
+so the header only picks where to go; the session it holds verifies on any node. A holder that
+cannot be reached or answers `421` is forgotten, and the request goes to the node the client
+connected to when sending it twice is safe (a read, or a call with its idempotency key and no
+`confirm`). A holder that has since lost its copy relays the request itself and names the holders
+anew, so a stale hint costs one relay. A holder need not lead: it answers a read itself after one
+small read-index round to the leader, and forwards a write to the leader inside the cluster; an
+app's calls then follow the leader as above. Test:
+`system_placement::a_client_following_holders_skips_the_relay_after_its_first_request`.
+
 ### Runs leave the async workers
 
 Code: `node::off_workers`.

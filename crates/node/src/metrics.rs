@@ -217,6 +217,12 @@ struct Registry {
     /// Client requests answered `503` at once because the node served as many
     /// as it takes (`api::admit`).
     requests_shed: u64,
+    /// Route template → requests this node relayed whole to a node holding the organization
+    /// they name (`api/relay.rs`), because it holds no copy.
+    relayed: BTreeMap<String, u64>,
+    /// Fresh reads of an organization this node holds no copy of, refused rather than judged
+    /// on root's mirror (`Node::org_fresh`): a route that should relay and does not.
+    fresh_without_copy: u64,
     job_scratch_refused: u64,
     /// Live views' runs and answers, by [`LiveView`].
     live_views: [u64; LiveView::ALL.len()],
@@ -331,6 +337,22 @@ pub fn undecodable_entry(log: LogKind) -> u64 {
 /// served as many as `Config::max_inflight_requests` allows (`api::admit`).
 pub fn request_shed() {
     registry().requests_shed += 1;
+}
+
+/// Count one request relayed whole to a node holding the organization it names, by its route
+/// template ([Clients are sent to a holder](https://calimero-network.github.io/core/protocol/write-path/#clients-are-sent-to-a-holder)).
+pub fn relayed(route: &str) {
+    *registry().relayed.entry(route.to_owned()).or_default() += 1;
+}
+
+/// The requests of `route` this node relayed so far (every node of a test process together).
+pub fn relayed_of(route: &str) -> u64 {
+    registry().relayed.get(route).copied().unwrap_or_default()
+}
+
+/// Count one fresh read of an organization this node holds no copy of (`Node::org_fresh`).
+pub fn fresh_without_copy() {
+    registry().fresh_without_copy += 1;
 }
 
 /// Count one job node this node sent no work to because its attestation does not keep its runs'
@@ -645,6 +667,21 @@ pub fn render(out: &mut String) {
         out,
         "# HELP calimero_http_requests_shed_total Client requests answered 503 at once because the node already served as many as --max-inflight-requests allows; clients retry them. Steady growth means the node is past what it can serve.\n# TYPE calimero_http_requests_shed_total counter\ncalimero_http_requests_shed_total {}",
         r.requests_shed
+    );
+    let _w = writeln!(
+        out,
+        "# HELP calimero_relayed_requests_total Requests this node relayed whole to a node holding the organization they name, because it holds no copy, by route template. A client follows the holder it is named after the first, so each organization or app costs about one; steady growth on one route is a client that does not follow holders.\n# TYPE calimero_relayed_requests_total counter"
+    );
+    for (path, n) in &r.relayed {
+        let _w = writeln!(
+            out,
+            "calimero_relayed_requests_total{{path=\"{path}\"}} {n}"
+        );
+    }
+    let _w = writeln!(
+        out,
+        "# HELP calimero_org_fresh_reads_without_copy_total Fresh reads of an organization this node holds no copy of, refused rather than judged on root's mirror: a route that should relay to a holder and does not. Anything but zero is a bug.\n# TYPE calimero_org_fresh_reads_without_copy_total counter\ncalimero_org_fresh_reads_without_copy_total {}",
+        r.fresh_without_copy
     );
     let _w = writeln!(
         out,

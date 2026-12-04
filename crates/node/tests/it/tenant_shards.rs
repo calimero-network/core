@@ -191,8 +191,9 @@ async fn wedged_tenant_leader() -> (Cluster, Client, SoftAuthenticator, String, 
     }
     let before = node(leader).tenant_status(&doomed).unwrap().last_log;
     calimero_node::testing::advertise_cluster_version(&c.urls[2], None);
+    // The cluster version rises over several reconciles, which can take longer than `EVENTUALLY`.
     poll_eventually(
-        EVENTUALLY,
+        Duration::from_secs(30),
         "the leader's tenant write is proposed and stuck",
         || async {
             let s = node(leader).tenant_status(&doomed).unwrap();

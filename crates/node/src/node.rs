@@ -651,6 +651,9 @@ pub struct Node {
     /// When this node first found each system-family group it hosts unformed
     /// (`Node::initialize_on_system_voters`, `founding_grace`).
     founding_seen: Mutex<HashMap<GroupId, tokio::time::Instant>>,
+    /// When this node first found each tenant group it hosts no longer meant for it
+    /// (`Node::meant_to_hold`); dropped after [`TENANT_DROP_GRACE`].
+    unmeant_since: Mutex<HashMap<crate::types::OrgId, tokio::time::Instant>>,
     /// Held while this node places a new tenant or session group and records it
     /// (`FoundGroup`), so the groups it founds in one reconcile each count the ones before
     /// in their load rather than all picking the same voters.
@@ -1040,6 +1043,11 @@ fn forwarded_view_error(e: eyre::Report) -> ApiError {
 /// How long a forwarded call or read waits for the leader before retrying.
 pub const FORWARD_TIMEOUT: Duration = Duration::from_secs(5);
 
+/// How long a node keeps a tenant group it is no longer meant to hold (`Node::meant_to_hold`)
+/// before it drops its copy: long enough that a move of the group's voters, or of an app's
+/// replicas, settles in between, so a copy is not dropped and caught up again in a turn.
+pub const TENANT_DROP_GRACE: Duration = Duration::from_secs(10);
+
 /// How long a read of what an app holds waits for its leader to answer, an election included.
 pub const LEADER_ANSWER_WAIT: Duration = Duration::from_secs(5);
 
@@ -1300,6 +1308,7 @@ impl Node {
             leader_indexes: read_index::LeaderIndexes::default(),
             org_leaders: org_read::OrgLeaders::default(),
             founding_seen: Mutex::default(),
+            unmeant_since: Mutex::default(),
             placing: tokio::sync::Mutex::new(()),
             inflight,
             apps: RwLock::new(HashMap::new()),
@@ -1430,8 +1439,10 @@ impl Node {
     /// metadata is a same-size placeholder (`tenant_sync::root_view`), never served.
     #[must_use]
     pub(crate) fn tenant_holds(&self, org: &str) -> bool {
-        self.hosted_tenant(org)
-            .is_some_and(|g| g.read_local(|m, _| m.state.orgs.records.contains_key(org)))
+        !self.told_to_read_remotely(org)
+            && self
+                .hosted_tenant(org)
+                .is_some_and(|g| g.read_local(|m, _| m.state.orgs.records.contains_key(org)))
     }
 
     /// Read the system state that holds organization `org`'s own data: its
@@ -1450,6 +1461,7 @@ impl Node {
             // it: for a new organization, the record `CreateOrg` wrote.
             if let Some(g) = self
                 .hosted_tenant(org)
+                .filter(|_| !self.told_to_read_remotely(org))
                 .filter(|g| g.read_local(|m, _| m.state.orgs.records.contains_key(org)))
             {
                 return g.read_local(|m, _| f(&m.state));
@@ -1512,6 +1524,7 @@ impl Node {
         // A node that holds no copy of the organization asks its tenant group's leader, which
         // answers as of a round begun after the request arrived (`node/org_read.rs`); no
         // answer judges as no organization, never root's mirror.
+        self.await_org_placed(org).await;
         if self.reads_org_remotely(org) {
             return self
                 .org_from_leader(org, accounts)
@@ -1879,6 +1892,15 @@ impl Node {
         if !self.sys(|s| s.tenant_groups.contains_key(org)) {
             return true;
         }
+        self.await_org_placed(org).await;
+        // An organization this node holds no copy of is never read fresh here: a request about
+        // it is relayed to a node that holds it (`api/relay.rs`), and one that reaches this is
+        // a route that does not relay yet, refused rather than judged on root's mirror.
+        if self.reads_org_remotely(org) {
+            tracing::warn!(target: "calimero::org_read", "fresh read of an organization this node holds no copy of");
+            self.note_fresh_without_copy();
+            return false;
+        }
         // A tenant this node does not host or has not seeded yet (an organization made a
         // moment ago) is hosted and waited for now, as a write does, so the read is the
         // tenant's and not root's mirror of it (`Node::tenant_holds`).
@@ -1898,6 +1920,7 @@ impl Node {
             Some(org) => self.org_fresh_with(org, Duration::ZERO).await,
             None => true,
         };
+
         require_caught_up(root && tenant)
     }
 
@@ -2310,7 +2333,7 @@ impl Node {
     #[cfg(feature = "testing")]
     #[must_use]
     pub fn hosts_tenant(&self, org: &str) -> bool {
-        self.hosted_tenant(org).is_some()
+        self.hosted_tenant_copy(org).is_some()
     }
 
     /// Test hook: the group ids of the session groups (`shard::SESSION_SHARDS` of them).
@@ -2690,6 +2713,22 @@ impl Node {
     /// version ([`Node::require_features`]), and the refusal `apply` would
     /// answer for one it judges refused already (`Node::sys_prejudge`).
     pub async fn sys_write(&self, cmd: &SystemCmd) -> Result<Value, ApiError> {
+        // An organization's command, on a node that holds no copy of it, is written by a node
+        // that does: judging it and bringing the tenant's replica of root in step need the
+        // tenant's records (`internal/system/write`).
+        if let crate::system::shard::ShardId::Tenant(org) = self.shard_of(cmd) {
+            self.await_org_placed(&org).await;
+            if self.reads_org_remotely(&org) {
+                return self.sys_write_on_holder(&org, cmd).await;
+            }
+        }
+        self.sys_write_here(cmd).await
+    }
+
+    /// [`Node::sys_write`] on this node, whether or not it holds the organization the command
+    /// is about: for a write another node passed on (`internal/system/write`), never passed on
+    /// again.
+    pub(crate) async fn sys_write_here(&self, cmd: &SystemCmd) -> Result<Value, ApiError> {
         // Nothing is proposed that a node of the cluster cannot apply.
         self.require_features(&cmd.features()).await?;
         // Authority first: a caller who may not act learns that (or that the subject is
@@ -2712,6 +2751,34 @@ impl Node {
             .await;
         }
         Ok(out)
+    }
+
+    /// [`Node::sys_write`] of organization `org`'s command `cmd` by a node that holds the
+    /// organization (`Node::org_holders`, its leader first), which judges and writes it as its
+    /// own: sent to the first that answers, and only on to the next when one could not be
+    /// reached, so a write that may have applied is never made twice. Root's mirror of the
+    /// change is read here once it answered.
+    async fn sys_write_on_holder(&self, org: &str, cmd: &SystemCmd) -> Result<Value, ApiError> {
+        let holders = self.org_holders(org);
+        let body = serde_json::to_value(cmd).map_err(|e| ApiError::internal(&e.to_string()))?;
+        for id in holders {
+            let Some(addr) = self.sys(|s| s.nodes.get(&id).map(|n| n.addr.clone())) else {
+                continue;
+            };
+            match self.peer_post(&addr, "internal/system/write", &body).await {
+                Ok(v) => {
+                    let _caught_up = self.sys_fresh().await;
+                    return Ok(v);
+                }
+                Err(e) => match e.downcast::<ApiError>() {
+                    Ok(api) => return Err(api),
+                    Err(e) => debug!(holder = id, error = %e, "a holder could not be reached"),
+                },
+            }
+        }
+        Err(ApiError::unavailable(
+            "no node that holds this organization could be reached; try again",
+        ))
     }
 
     /// Refuse, before it costs a log entry, a command `apply` would refuse
@@ -4067,16 +4134,21 @@ impl Node {
                     .await;
             }
         }
-        // Every member of the system group holds every tenant group (a node
-        // that does not vote, as a learner), so an organization's own records
-        // are read from its tenant everywhere, never from root's mirror.
+        // Below `TenantsOnReplicas` every member of the system group holds every tenant group
+        // (a node that does not vote, as a learner); from it, only the nodes meant to hold one
+        // (`Node::meant_to_hold`: its voters and the replicas of its organization's apps) do,
+        // and a node no longer meant to drops its copy after `TENANT_DROP_GRACE`.
         if self.in_system_group() {
-            let tenants: Vec<(crate::types::OrgId, GroupId)> = self.sys(|s| {
-                s.tenant_groups
-                    .iter()
-                    .map(|(o, g)| (o.clone(), *g))
-                    .collect()
-            });
+            let mut tenants: Vec<(crate::types::OrgId, GroupId)> = Vec::new();
+            let mut unmeant: Vec<crate::types::OrgId> = Vec::new();
+            for (org, group, meant) in self.tenants_meant_here() {
+                if meant {
+                    tenants.push((org, group));
+                } else {
+                    unmeant.push(org);
+                }
+            }
+            self.drop_unmeant_tenants(&tenants, unmeant).await;
             // Every tenant group at once: tending one waits on its members
             // (a learner's catch-up), and a membership change must reach them
             // all before the next node removal.
@@ -4114,28 +4186,81 @@ impl Node {
             return;
         }
         for org in gone(self) {
-            let removed = self
-                .tenants
-                .write()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .remove(&org);
-            if let Some(g) = removed {
-                let group = g.id();
-                let _restore = self
-                    .tenant_restores
-                    .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner)
-                    .remove(&org);
-                let _gone = self
-                    .tenant_reads
-                    .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner)
-                    .remove(&org);
-                let _r = self.engine.remove_group(group).await;
-                crate::metrics::forget_family_state("tenant", &org.to_string());
+            if let Some(group) = self.stop_hosting_tenant(&org).await {
                 info!(
                     group,
                     "stopped hosting a deleted organization's tenant group"
+                );
+            }
+        }
+    }
+
+    /// Stop hosting organization `org`'s tenant group and drop its data; the group's id when
+    /// this node hosted it.
+    async fn stop_hosting_tenant(&self, org: &crate::types::OrgId) -> Option<GroupId> {
+        let g = self
+            .tenants
+            .write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .remove(org)?;
+        let group = g.id();
+        drop(g);
+        let _restore = self
+            .tenant_restores
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .remove(org);
+        let _gone = self
+            .tenant_reads
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .remove(org);
+        let _r = self.engine.remove_group(group).await;
+        crate::metrics::forget_family_state("tenant", &org.to_string());
+        Some(group)
+    }
+
+    /// Drop the tenant groups this node hosts but is no longer meant to (`unmeant`: it neither
+    /// votes in them nor runs an app of their organization), once each has been so for
+    /// [`TENANT_DROP_GRACE`], so a node a group's voters are moving to, or an app replica
+    /// moving off, is not dropped and added back in a turn. `meant` are the ones it keeps.
+    async fn drop_unmeant_tenants(
+        &self,
+        meant: &[(crate::types::OrgId, GroupId)],
+        unmeant: Vec<crate::types::OrgId>,
+    ) {
+        let due: Vec<crate::types::OrgId> = {
+            let hosted = self
+                .tenants
+                .read()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let mut since = self
+                .unmeant_since
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            for (org, _) in meant {
+                let _kept = since.remove(org);
+            }
+            let now = tokio::time::Instant::now();
+            unmeant
+                .into_iter()
+                .filter(|org| hosted.contains_key(org))
+                .filter(|org| {
+                    now.duration_since(*since.entry(org.clone()).or_insert(now))
+                        >= TENANT_DROP_GRACE
+                })
+                .collect()
+        };
+        for org in due {
+            let _seen = self
+                .unmeant_since
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .remove(&org);
+            if let Some(group) = self.stop_hosting_tenant(&org).await {
+                info!(
+                    group,
+                    "stopped hosting a tenant group this node neither votes in nor runs apps of"
                 );
             }
         }
@@ -4174,7 +4299,15 @@ impl Node {
         // level when a write did not (a node that failed between).
         let _cut = self.while_org_lives(org, self.tend_family_voters(g)).await;
         let _cut = self.while_org_lives(org, self.record_group_voters(g)).await;
-        let _cut = self.while_org_lives(org, self.add_system_learners(g)).await;
+        let _cut = self
+            .while_org_lives(org, async {
+                if self.tenants_held_where_used() {
+                    self.tend_tenant_learners(g, org).await;
+                } else {
+                    self.add_system_learners(g).await;
+                }
+            })
+            .await;
         let soon = tokio::time::Instant::now() + Duration::from_secs(1);
         let _cut = self
             .while_org_lives(
@@ -4387,19 +4520,14 @@ impl Node {
     /// account by a sign-up that never finishes, which keeps every invite of `org` spent
     /// meanwhile bound, is harmless.
     pub(crate) async fn unbind_if_spent(&self, invite_key: &str, org: &str) {
-        let _fresh = self.org_fresh(org).await;
-        let Some(admitted) = self.hosted_tenant(org).and_then(|g| {
-            g.read_local(|m, _| {
-                (!m.state.orgs.invites.contains_key(invite_key)).then(|| {
-                    m.state
-                        .orgs
-                        .records
-                        .get(org)
-                        .map(|o| o.members.keys().cloned().collect::<Vec<_>>())
-                        .unwrap_or_default()
-                })
-            })
-        }) else {
+        // A node that holds no copy of the organization asks its leader.
+        let admitted = if self.reads_org_remotely(org) {
+            self.spent_invite_members(org, invite_key).await
+        } else {
+            let _fresh = self.org_fresh(org).await;
+            self.spent_here(invite_key, org)
+        };
+        let Some(admitted) = admitted else {
             return;
         };
         let _caught_up = self.sys_fresh().await;
@@ -4412,6 +4540,23 @@ impl Node {
                 org: org.to_owned(),
             })
             .await;
+    }
+
+    /// [`Node::unbind_if_spent`]'s question, on this node's copy of organization `org`: every
+    /// member's account id once invite `invite_key` is spent; `None` while it is held.
+    fn spent_here(&self, invite_key: &str, org: &str) -> Option<Vec<String>> {
+        self.hosted_tenant(org).and_then(|g| {
+            g.read_local(|m, _| {
+                (!m.state.orgs.invites.contains_key(invite_key)).then(|| {
+                    m.state
+                        .orgs
+                        .records
+                        .get(org)
+                        .map(|o| o.members.keys().cloned().collect::<Vec<_>>())
+                        .unwrap_or_default()
+                })
+            })
+        })
     }
 
     /// Bring root's mirror of organization `org`'s records to its tenant group
@@ -4515,6 +4660,16 @@ impl Node {
                 .filter(|g| s.tenant_groups.values().any(|id| *id == g.id()))
                 .collect()
         });
+        // Only a copy this node is meant to hold is current.
+        let meant: std::collections::BTreeSet<GroupId> = self
+            .tenants_meant_here()
+            .into_iter()
+            .filter_map(|(_, g, meant)| meant.then_some(g))
+            .collect();
+        let live: Vec<Arc<Group<SystemMachine>>> = live
+            .into_iter()
+            .filter(|g| meant.contains(&g.id()))
+            .collect();
         live.iter()
             .find_map(|g| g.read_local(|m, _| m.state.apps.get(app_id).cloned()))
     }
@@ -4552,7 +4707,26 @@ impl Node {
     fn family_load(&self) -> BTreeMap<NodeId, usize> {
         let mut load = BTreeMap::new();
         let mut counted = std::collections::BTreeSet::new();
-        for g in self.family_groups() {
+        // From `TenantsOnReplicas` on this node holds only some tenant groups: each counts by the
+        // voters root records for it (`group_voters`), and only session groups by its copies.
+        let mut groups = self.family_groups();
+        if self.tenants_held_where_used() {
+            groups.retain(|g| !crate::system::shard::is_tenant_group(g.id()));
+            let recorded: Vec<(GroupId, Vec<NodeId>)> = self.sys(|s| {
+                s.group_voters
+                    .iter()
+                    .filter(|(g, _)| crate::system::shard::is_tenant_group(**g))
+                    .map(|(g, v)| (*g, v.clone()))
+                    .collect()
+            });
+            for (group, voters) in recorded {
+                let _new = counted.insert(group);
+                for v in voters {
+                    *load.entry(v).or_default() += 1;
+                }
+            }
+        }
+        for g in groups {
             let voters = g.status().voters;
             if !voters.is_empty() {
                 let _new = counted.insert(g.id());
@@ -4603,7 +4777,30 @@ impl Node {
     /// formed, until this node learns its membership. Read as "no voters", it would let a node
     /// go while a group just placed on it still votes on it.
     pub(crate) fn family_groups_voting_on(&self, id: NodeId) -> Vec<GroupId> {
-        let groups = self.family_groups();
+        // From `TenantsOnReplicas` on, this node may hold no copy of a tenant group, or a
+        // copy it was removed from (frozen at the voters it last saw): root's record of each
+        // tenant group's voters answers for them, and only the session groups, which every
+        // system member holds, are read from this node's copies.
+        let mut voting: Vec<GroupId> = Vec::new();
+        let where_used = self.tenants_held_where_used();
+        if where_used {
+            voting = self.sys(|s| {
+                s.tenant_groups
+                    .values()
+                    .filter(|g| {
+                        s.group_voters
+                            .get(*g)
+                            .or_else(|| s.founding.get(*g))
+                            .is_none_or(|v| v.contains(&id))
+                    })
+                    .copied()
+                    .collect()
+            });
+        }
+        let mut groups = self.family_groups();
+        if where_used {
+            groups.retain(|g| !crate::system::shard::is_tenant_group(g.id()));
+        }
         let founding = self.sys(|s| {
             groups
                 .iter()
@@ -4620,6 +4817,7 @@ impl Node {
                 st.voters.contains(&id) || st.leader == Some(id)
             })
             .map(|g| g.id())
+            .chain(voting)
             .collect()
     }
 
@@ -4668,6 +4866,21 @@ impl Node {
             return;
         };
         if voters.is_empty() || recorded.as_ref() == Some(&voters) {
+            return;
+        }
+        // A move of the group's voters names the new ones on root before they join
+        // (`Node::tend_placed_voters`), so they hold the group; root keeps naming them while
+        // one is still a learner catching up.
+        let moving = recorded.as_ref().is_some_and(|r| {
+            self.sys(|s| {
+                r.iter().any(|v| {
+                    st.learners.contains(v)
+                        && s.replica_node(v).is_some()
+                        && !s.draining_nodes.contains(v)
+                })
+            })
+        });
+        if moving {
             return;
         }
         let cmd = SystemCmd::NoteGroupVoters { group, voters };
@@ -4727,6 +4940,23 @@ impl Node {
             .filter(|id| !st.learners.contains(id))
             .filter_map(|id| self.sys(|s| s.nodes.get(id).map(|n| (*id, n.addr.clone()))))
             .collect();
+        // Once tenant groups live only where used, the new voters hold the group only once root
+        // names them (`Node::meant_to_hold`): name the old and new voters together first.
+        if !joining.is_empty() && self.tenants_held_where_used() {
+            let named: Vec<NodeId> = have.union(&want).copied().collect();
+            let group = g.id();
+            let recorded = self.sys(|s| s.group_voters.get(&group).cloned());
+            if recorded.as_ref() != Some(&named) && self.sys(|s| s.formed_groups.contains(&group)) {
+                let cmd = SystemCmd::NoteGroupVoters {
+                    group,
+                    voters: named,
+                };
+                if let Err(e) = Box::pin(self.sys_write(&cmd)).await {
+                    debug!(group, error = %e.message, "moving voters not yet named on root");
+                    return;
+                }
+            }
+        }
         let joined = futures_util::future::join_all(
             joining
                 .into_iter()
@@ -4772,6 +5002,38 @@ impl Node {
         }
         if let Err(e) = g.change_voters(want).await {
             debug!(error = %e, "tenant group voters not yet changed");
+        }
+    }
+
+    /// Keep tenant group `g`'s learners, on its voting leader, from `TenantsOnReplicas` on: the
+    /// nodes that run organization `org`'s apps join it (`Node::tenant_learners_wanted`) and
+    /// every other learner is removed, so a tenant group lives on its voters and its apps'
+    /// replicas only
+    /// ([design](https://github.com/calimero-network/core/blob/master/docs/design/organizations-on-their-replicas.md)).
+    async fn tend_tenant_learners(&self, g: &Group<SystemMachine>, org: &str) {
+        let st = g.status();
+        if !st.is_leader || !st.voters.contains(&self.config.node_id) {
+            return;
+        }
+        let want = self.tenant_learners_wanted(org, g.id());
+        let joining: Vec<(NodeId, String)> = want
+            .iter()
+            .filter(|id| !st.voters.contains(id) && !st.learners.contains(id))
+            .filter_map(|id| self.sys(|s| s.nodes.get(id).map(|n| (*id, n.addr.clone()))))
+            .collect();
+        for (id, addr) in joining {
+            if let Err(e) = g.add_learner(id, addr).await {
+                debug!(error = %e, "tenant group learner not yet added");
+            }
+        }
+        let leaving: std::collections::BTreeSet<NodeId> = st
+            .learners
+            .iter()
+            .copied()
+            .filter(|id| !want.contains(id))
+            .collect();
+        if let Err(e) = g.remove_learners(leaving).await {
+            debug!(error = %e, "tenant group learners not yet removed");
         }
     }
 
@@ -4870,8 +5132,16 @@ impl Node {
             .is_some_and(|g| g.status().is_leader)
     }
 
-    /// The tenant group of organization `org`, when this node hosts it.
+    /// The tenant group of organization `org`, when this node hosts it and is meant to
+    /// ([`Node::meant_to_hold`]): a copy kept through `TENANT_DROP_GRACE`, which its leader may
+    /// have stopped updating, answers nothing.
     fn hosted_tenant(&self, org: &str) -> Option<Arc<Group<SystemMachine>>> {
+        self.hosted_tenant_copy(org)
+            .filter(|_| self.meant_to_hold(org))
+    }
+
+    /// The tenant group of organization `org` when this node hosts a copy, current or not.
+    pub(crate) fn hosted_tenant_copy(&self, org: &str) -> Option<Arc<Group<SystemMachine>>> {
         self.tenants
             .read()
             .unwrap_or_else(std::sync::PoisonError::into_inner)

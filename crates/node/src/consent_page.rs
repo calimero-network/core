@@ -1206,12 +1206,77 @@ async fn manifest_origins(
 // ---------------------------------------------------------------- creating
 
 /// `POST /consent/requests`: hold a consent request for the signed-in
-/// account and answer where its page is.
+/// account and answer where its page is. A request about an organization this node holds no
+/// copy of, or one of its apps, is made on a node that holds it (`api/relay.rs`): that node
+/// judges it, holds it (its id names that node) and serves its page at its own URL.
 pub async fn create(
     State(node): State<Arc<Node>>,
+    method: Method,
+    uri: axum::http::Uri,
     headers: HeaderMap,
     body: Bytes,
+) -> Response {
+    if body.len() <= MAX_CONSENT_BODY_BYTES {
+        if let Ok(raw) = serde_json::from_slice::<Value>(&body) {
+            let (org, app) = about(&node, &raw);
+            if let Some(relayed) = crate::api::relay::for_subject(
+                &node,
+                org.as_deref(),
+                app.as_deref(),
+                &method,
+                &uri,
+                &headers,
+                body.clone(),
+                false,
+            )
+            .await
+            {
+                return relayed;
+            }
+        }
+    }
+    create_here(&node, &headers, body).await.into_response()
+}
+
+/// The organization, or else the app, a consent request's body is about: its scope's
+/// organization, its subject's `org` or `app`, or an invite's organization. `(None, None)` for
+/// a new organization, the updates page (several organizations) and an install into an
+/// organization not named yet, which this node judges itself.
+fn about(node: &Node, raw: &Value) -> (Option<String>, Option<String>) {
+    let text = |v: &Value| v.as_str().map(str::to_owned);
+    let subject = &raw["subject"];
+    if let Some(org) = text(&raw["scope"]["org"]) {
+        return (Some(org), None);
+    }
+    match raw["kind"].as_str() {
+        Some("createOrg" | "updates") => (None, None),
+        Some("acceptInvite") => {
+            let Some(token) = subject["token"].as_str() else {
+                return (None, None);
+            };
+            let key = crate::proof::invite_key(token);
+            node.sys(|s| {
+                s.orgs.invite_org.get(&key).cloned().map_or_else(
+                    || (None, s.app_invites.get(&key).map(|i| i.app.clone())),
+                    |org| (Some(org), None),
+                )
+            })
+        }
+        _ => match text(&subject["org"]) {
+            Some(org) => (Some(org), None),
+            None => (None, text(&subject["app"])),
+        },
+    }
+}
+
+/// [`create`] on this node.
+async fn create_here(
+    node: &Arc<Node>,
+    headers: &HeaderMap,
+    body: Bytes,
 ) -> Result<Json<ConsentRequestMade>, ApiError> {
+    let node = Arc::clone(node);
+    let headers = headers.clone();
     if body.len() > MAX_CONSENT_BODY_BYTES {
         return Err(ApiError::new(413, "TOO_LARGE", "consent request too large"));
     }

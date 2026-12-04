@@ -181,6 +181,47 @@ export interface NodeTransportOptions {
 }
 
 /**
+ * The response header in which a node that relayed a request names the nodes that hold the
+ * organization or app it named, the one that answered first
+ * ([Clients are sent to a holder](https://calimero-network.github.io/core/protocol/write-path/#clients-are-sent-to-a-holder)).
+ */
+export const HOLDERS_HEADER = 'x-calimero-holders';
+
+/** Most organizations and apps whose holder a transport remembers; past it, it forgets them all and learns them again. */
+export const MAX_HOLDER_HINTS = 1024;
+
+/**
+ * What a request is about, as `calimero-client`'s `Request::subject` keys it: `org:{org}` for a
+ * route under `orgs/{org}` or a `POST apps` whose body names `org`, `app:{app}` for one under
+ * `apps/{app}`; `undefined` for any other.
+ */
+export function subjectOf(method: string, path: string, body: unknown): string | undefined {
+  const [kind, id] = path.replace(/^\/+/, '').split('?')[0].split('/');
+  if ((kind === 'orgs' || kind === 'apps') && id) return `${kind === 'orgs' ? 'org' : 'app'}:${id}`;
+  if (kind === 'apps' && id === undefined && method === 'POST') {
+    const org = (body as { org?: unknown } | undefined)?.org;
+    return typeof org === 'string' && org !== '' ? `org:${org}` : undefined;
+  }
+  return undefined;
+}
+
+/** Whether a request may be sent again to another node after one failed to answer it: a read, or a call {@link resendable} says may. */
+export function safeToResend(method: string, body: unknown): boolean {
+  return method === 'GET' || method === 'HEAD' || resendable(body);
+}
+
+/** A node's base URL as a hint names it (`http` or `https`, no trailing `/`), or `undefined`. */
+function nodeUrlOf(named: string): string | undefined {
+  try {
+    const parsed = new URL(named);
+    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return undefined;
+    return parsed.toString().replace(/\/+$/, '');
+  } catch {
+    return undefined;
+  }
+}
+
+/**
  * The response header in which a replica that does not lead an app names the node that
  * does, on a call it answered (forwarded)
  * ([Clients are sent to the leader](https://calimero-network.github.io/core/protocol/write-path/#clients-are-sent-to-the-leader)).
@@ -432,6 +473,8 @@ export class NodeTransport implements Transport {
   private followLeaders: boolean;
   /** Each app's leader and where its calls go ({@link LeaderRoute}). */
   private readonly leaders = new Map<string, LeaderRoute>();
+  /** The node holding each organization or app a relayed answer named, by {@link subjectOf}. */
+  private readonly holders = new Map<string, string>();
 
   constructor(options: NodeTransportOptions) {
     const trim = (url: string) => url.replace(/\/+$/, '');
@@ -482,6 +525,31 @@ export class NodeTransport implements Transport {
     if (!follow) this.leaders.clear();
   }
 
+  /** The node holding `subject` (`org:{org}`, `app:{app}`), if a relay named one. */
+  holderOf(subject: string): string | undefined {
+    return this.holders.get(subject);
+  }
+
+  /**
+   * Remember the first holder `response` names for `subject`; one naming the node in use
+   * forgets it. An answer that names none leaves what is known.
+   */
+  private learnHolders(subject: string, response: Response): void {
+    const named = response.headers.get(HOLDERS_HEADER);
+    if (!named) return;
+    const url = named
+      .split(',')
+      .map((u) => nodeUrlOf(u.trim()))
+      .find((u) => u !== undefined);
+    if (url === undefined) return;
+    if (url === this.nodeUrl) {
+      this.holders.delete(subject);
+      return;
+    }
+    if (this.holders.size >= MAX_HOLDER_HINTS && !this.holders.has(subject)) this.holders.clear();
+    this.holders.set(subject, url);
+  }
+
   /** `app`'s leader and where its calls go, if a node named one. */
   leaderOf(app: string): LeaderRoute | undefined {
     return this.leaders.get(app);
@@ -495,14 +563,8 @@ export class NodeTransport implements Transport {
   private learnLeader(app: string, method: string, response: Response): void {
     const named = response.headers.get(LEADER_HEADER);
     if (!named) return;
-    let url: string;
-    try {
-      const parsed = new URL(named);
-      if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return;
-      url = parsed.toString().replace(/\/+$/, '');
-    } catch {
-      return;
-    }
+    const url = nodeUrlOf(named);
+    if (url === undefined) return;
     if (url === this.nodeUrl) {
       this.leaders.delete(app);
       return;
@@ -747,8 +809,31 @@ export class NodeTransport implements Transport {
         throw sealedError(error);
       }
     };
+    // To a node holding what the request names, once a relay named one; else the node in use.
+    const subject = subjectOf(method, path, options.body);
+    const sendHinted = async () => {
+      if (subject === undefined) return sendTo(this.nodeUrl);
+      const holder = this.holders.get(subject);
+      if (holder !== undefined) {
+        try {
+          const response = await sendTo(holder);
+          if (response.status !== 421) {
+            this.learnHolders(subject, response);
+            return response;
+          }
+          this.holders.delete(subject);
+          if (!safeToResend(method, options.body)) return response;
+        } catch (error) {
+          this.holders.delete(subject);
+          if (!safeToResend(method, options.body) || options.signal?.aborted) throw error;
+        }
+      }
+      const response = await sendTo(this.nodeUrl);
+      this.learnHolders(subject, response);
+      return response;
+    };
     const call = this.followLeaders ? leaderCall(method, path, options.body) : undefined;
-    if (call === undefined) return sendTo(this.nodeUrl);
+    if (call === undefined) return sendHinted();
     const route = this.leaders.get(call.app);
     if (route?.methods.has(call.method) && route.toLeader()) {
       // A leader that cannot be reached or refuses (`421`) is forgotten, and the call goes to
@@ -769,7 +854,7 @@ export class NodeTransport implements Transport {
       }
     }
     const started = Date.now();
-    const response = await sendTo(this.nodeUrl);
+    const response = await sendHinted();
     this.learnLeader(call.app, call.method, response);
     if (response.ok) this.leaders.get(call.app)?.record(false, Date.now() - started);
     return response;

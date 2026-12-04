@@ -156,7 +156,8 @@ reach its leader.
 | Account and session routes | any node serves them, and they read the person's standing | org-read |
 | Any route naming one organization or one app (`{org}`, `{app}`) | the client reached a node without a copy | relay |
 | A copy just moved | an app moved or a voter was drained after the client was routed | relay |
-| Sign-up with an invite | the client arrives before it knows the organization; root's `invite_org` names it | relay (later) |
+| A route that names one organization in its body (`POST /apps`, `POST /consent/requests`) | the organization is in the body, or chosen by the node (the account's only or personal organization, or one made for the instance) | relay from the handler, with the organization chosen (`x-calimero-relay-org`, from an identified peer only) |
+| Sign-up with an invite | the client arrives before it knows the organization; root's `invite_org` names it, and the passkey ceremony stays on the node the person reached | org-read (the invite) |
 
 An xcall needs nothing new: it reaches only apps of the calling app's organization
 (`same_boundary`), and the calling app's leader runs an app of that organization, so it holds a
@@ -258,6 +259,13 @@ is the exception.
 - **Relay:** a read, a write and a passkey-confirmed write of an organization through a node
   without a copy are answered by a holder; an app's call and strong view likewise reach a
   replica; and with no holder left a relayed request answers `503`, never relayed on.
+- **Body-named organizations:** `POST /apps` through a node without a copy, with the
+  organization named and chosen; a consent request made and approved on a holder; a sign-up
+  with that invite through the node without a copy; an existing account accepting an invite
+  there, and the spent invite leaving root's directory. None reads the organization fresh there.
+- **Relay edges:** a client's own `x-calimero-relay-org` is ignored, sent to a holder or through
+  a relay; a read goes on to the next holder when the first is down; a fresh read without a copy
+  fails at once and is counted, so the counter the other tests check can move.
 - **Rollout:** a cluster below the version keeps every learner; raising it removes them, and
   every org route still answers on every node.
 - **Upgrade case:** `group_voters` is a new kind of stored data: a case in
@@ -272,16 +280,55 @@ is the exception.
    [calimero-network/core#5816](https://github.com/calimero-network/core/pull/5816).
 2. `internal/org-read` for `Node::standing`, and a relay of every route naming an organization
    or an app to a node that holds it (behaviour-preserving: a node that holds the tenant answers
-   locally, and every node holds every tenant until step 3). Left for later: requests that read
-   several organizations without naming one (`/orgs` listings, `auth/me`, `scope_report`,
-   `release_org_view`) and invite redemption, which still read root's mirror on a node without
-   a copy.
-3. `tend_tenant_learners` (voters plus app replica nodes) behind the version; drop a tenant's data
-   when the node leaves it.
+   locally, and every node holds every tenant until step 3). Done:
+   [calimero-network/core#5843](https://github.com/calimero-network/core/pull/5843).
+   Then the routes that name an organization only in their body: `POST /apps` and consent
+   requests are relayed from their handlers (`relay::for_subject`), with the organization the
+   relaying node chose when the body named none; a sign-up with an invite, and the unbinding of
+   a spent invite (`Node::unbind_if_spent`), ask the organization's leader (`internal/org-read`
+   answers an invite and the member ids). `Node::org_fresh` on a node without a copy fails at
+   once and is counted (`Node::fresh_without_copy`), never judged on root's mirror, so a route
+   that does not relay yet shows in tests. What still reads root's mirror on a node without a
+   copy, as it does on every node today (a lag like a learner's, no worse): the listings across
+   an account's organizations (`GET /apps`, `GET /auth/apps`, `GET /auth/me`, the updates page,
+   private releases in `GET /packages`). What must not, and step 3 settles: an app replica reads
+   its organization on every run, watch and event (`component.rs` `with_org`, `api/watches.rs`,
+   `local_events`), so a replica holds its organization's copy and waits for it, never root's
+   mirror. An install whose organization is chosen on the consent page itself is approved on
+   the node that holds the request; through a node without a copy of the chosen organization it
+   answers `503`.
+3. Done (on [calimero-network/core#5851](https://github.com/calimero-network/core/pull/5851)):
+   from `TenantsOnReplicas` on, `Node::meant_to_hold` decides who holds a tenant group: the
+   voters root names (`group_voters`, else `founding`), a node whose own copy says it votes, and
+   the replicas of the organization's apps (`SystemMachine::apps_on`). The group's voting leader
+   adds the replicas as learners and removes every other learner (`Node::tend_tenant_learners`,
+   `calimero_log::Group::remove_learners`); a node no longer meant to hold a group drops its copy
+   after `TENANT_DROP_GRACE` (10 s), so a move does not drop and catch up a copy in a turn. A
+   move of a group's voters names the old and new voters on root together first
+   (`Node::tend_placed_voters`), so the new ones hold the group before they join, and root keeps
+   naming them until the last has caught up (`Node::record_group_voters`). "Holds no copy" is
+   "is not meant to hold one" (`Node::reads_org_remotely`): a node meant to hold a copy it has
+   not caught up yet waits for it. An organization made a moment ago is held everywhere until its
+   group is founded, so a request waits for root to name the voters first
+   (`Node::await_org_placed`) and never decides one way and judges the other. A system write
+   about an organization a node holds no copy of is written by a holder
+   (`internal/system/write`, `Node::sys_write_on_holder`): judging it and bringing the tenant's
+   replica of root in step need the tenant's records. The switch `TENANTS_HELD_WHERE_USED` is
+   gone. Test: `an_organization_is_held_by_its_voters_and_its_apps_replicas_only`.
 4. Tests above, docs ([replication](https://calimero-network.github.io/core/protocol/replication/),
    [reads](https://calimero-network.github.io/core/protocol/reads/)), mdma routing to a holder, and
    a count of the requests that reach a node without a copy (by path), which decides whether
-   `MayGrant`, `Invite` and `Record` become queries.
+   `MayGrant`, `Invite` and `Record` become queries. Done on
+   [calimero-network/core#5851](https://github.com/calimero-network/core/pull/5851): the tests and
+   docs; every client in `sdks/clients/` and `calimero-client` follows `x-calimero-holders`, so an
+   organization or app costs a client about one relay; `calimero_relayed_requests_total{path}`
+   counts relays by route template and `calimero_org_fresh_reads_without_copy_total` the fresh
+   reads refused on a node without a copy. Not done, each filed as an issue: mdma sending a client
+   to a holder first (the holder hint already saves all but one relay per organization, and mdma
+   would have to learn which nodes hold which organization); the listings across an account's
+   organizations that still read root's mirror; a check that every route naming an organization or
+   app relays or answers locally; the session groups, which every system member still holds; and
+   measuring on separate machines (`scale_load --urls`).
 
 ## Open questions
 
