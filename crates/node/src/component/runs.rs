@@ -175,6 +175,18 @@ pub struct Final {
     /// The failure text of the job's signed report, if it carried one.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub message: String,
+    /// The entry carried the attempt's signed report, so `usage` is what its job node signed: a
+    /// job's outcome always, a leader's `timeout` when the attempt reported it ran to its wall cap.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub reported: bool,
+}
+
+impl Final {
+    /// Whether this final carried its attempt's signed report, and so states its usage.
+    #[must_use]
+    pub const fn carries_report(&self) -> bool {
+        self.reported || self.outcome.carries_report()
+    }
 }
 
 /// The record of one run.
@@ -251,8 +263,9 @@ pub enum FailedReason {
     Lost,
     /// Acquiring a place was refused for good before any attempt.
     Refused,
-    /// No report by the deadline, or an attempt ran until its wall cap (its job node signed
-    /// what it used, which is charged; the final carries none of it).
+    /// No report by the deadline, or an attempt ran until its wall cap. From
+    /// `Feature::SignedTimeouts` the final of the latter carries the job node's signed
+    /// `timeout` report and its usage, which is what is charged.
     Timeout,
     /// The outputs would pass the payer's stored-file quota.
     Quota,
@@ -320,9 +333,10 @@ impl FinalOutcome {
         }
     }
 
-    /// Whether a final of this outcome carries its job's signed report, and so its usage. A
-    /// leader's cancel carries none here: the leader proposes the job node's cancel as
-    /// `Failed { Cancelled }`.
+    /// Whether a final of this outcome always carries its job's signed report, and so its
+    /// usage. A leader's cancel carries none here: the leader proposes the job node's cancel as
+    /// `Failed { Cancelled }`. A leader's `timeout` may carry one; [`Final::carries_report`]
+    /// says whether a given final did.
     #[must_use]
     pub const fn carries_report(self) -> bool {
         match self {
@@ -344,10 +358,14 @@ impl FinalOutcome {
     }
 
     /// The reason a job report must carry, when the outcome is a job's: a cancel is the job
-    /// node's when it brings its report, the leader's when it does not.
+    /// node's when it brings its report, the leader's when it does not; a `timeout` that brings
+    /// one is an attempt whose job node signed that it ran to its wall cap.
     fn job_reason(self, has_report: bool) -> Option<Option<FailReason>> {
         match self {
             Self::Done => Some(None),
+            Self::Failed {
+                reason: FailedReason::Timeout,
+            } => has_report.then_some(Some(FailReason::Timeout)),
             Self::Failed { reason } => reason.job().map(Some),
             Self::Cancelled => has_report.then_some(Some(FailReason::Cancelled)),
         }
@@ -669,6 +687,7 @@ impl AppMachine {
                 .as_ref()
                 .map(|r| r.message.clone())
                 .unwrap_or_default(),
+            reported: entry.report.is_some(),
         });
         let _new = self
             .state

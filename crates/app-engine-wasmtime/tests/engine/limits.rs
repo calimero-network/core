@@ -47,6 +47,37 @@ fn epoch_deadline_times_out() {
     assert_within(started, Duration::from_secs(2));
 }
 
+/// A loop stopped by the epoch reports its whole fuel budget as used: wasmtime does not write
+/// the fuel a loop burns back to the store before the epoch handler traps, so the store's fuel
+/// would say the loop used next to nothing (`invoke::stopped_by_epoch`).
+#[test]
+fn a_loop_the_epoch_stops_reports_its_whole_fuel_budget() {
+    let fx = Fixture::new();
+    let app = fx.prepare("spin");
+    // Far more than 200 ms of spinning can burn, so only the wall clock can stop it.
+    let fuel = 1_000_000_000_000;
+    let budget = Budget {
+        fuel,
+        ..wall_only(Duration::from_millis(200))
+    };
+    let out = fx
+        .engine
+        .invoke(&app, host(InvocationKind::Call, "spin", b""), budget);
+    assert_trap(&out, TrapKind::Timeout);
+    assert_eq!(out.usage.fuel, fuel);
+
+    // The same through the per-tick callback of a cancellable run.
+    let cancel = std::sync::Arc::default();
+    let out = fx.engine.invoke_cancellable(
+        &app,
+        host(InvocationKind::Call, "spin", b""),
+        budget,
+        cancel,
+    );
+    assert_trap(&out, TrapKind::Timeout);
+    assert_eq!(out.usage.fuel, fuel);
+}
+
 #[test]
 fn memory_bomb_is_out_of_memory() {
     let fx = Fixture::new();

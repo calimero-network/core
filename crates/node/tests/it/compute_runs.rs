@@ -1689,16 +1689,20 @@ async fn a_run_whose_compute_component_is_missing_is_refused_promptly_without_a_
     }
 }
 
-/// A run that outlasts its wall clock ends `timeout` on its first attempt (its job node signed
-/// it ran until the cap), not retried and not `lost`.
+/// A run that outlasts its wall clock ends `timeout` on its first attempt, not retried and not
+/// `lost`. Its job node signed that it ran until the cap, and the final carries that report: its
+/// usage is the one charged, with the whole fuel budget (the engine cannot know less of a run its
+/// wall clock stopped).
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
 async fn a_run_that_outlasts_its_wall_clock_ends_timed_out_without_a_retry() {
     let rig = Rig::start(&[JOB_A]).await;
     let run = rig.begin("startRun", json!({ "method": "spin" })).await;
     let rec = until_ended(&rig, &run, 120).await;
-    let end = rec.final_.unwrap();
+    let end = rec.final_.clone().unwrap();
     assert_eq!(end.outcome, failed(FailedReason::Timeout));
-    assert_eq!(end.usage, ReportUsage::default(), "a leader's final");
+    assert!(end.carries_report(), "the job node's signed timeout report");
+    assert_eq!(end.usage.fuel, rec.caps.fuel, "its whole fuel budget");
+    assert!(end.usage.cpu_micros > 0, "{:?}", end.usage);
     assert_eq!(rec.attempts.len(), 1, "a wall cap is not retried");
 }
 
@@ -3073,8 +3077,16 @@ async fn an_attempt_that_hits_its_wall_cap_ends_the_run_and_is_billed_what_its_j
     let (signed, reports) = rig.signed(&run);
     assert_eq!(rec.attempts.len(), 1, "a wall cap is not retried");
     assert_eq!(reports, 1, "one signed report");
-    assert_ne!(signed.fuel, 0);
+    assert_eq!(
+        signed.fuel, rec.caps.fuel,
+        "stopped by time: its whole fuel"
+    );
     assert_ne!(signed.cpu_micros, 0);
+    assert_eq!(
+        rec.final_.unwrap().usage,
+        signed,
+        "the final states what is billed"
+    );
     rig.billed_exactly(Billed::of(signed, 1, 0)).await;
 }
 

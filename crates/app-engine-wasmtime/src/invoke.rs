@@ -291,8 +291,12 @@ fn set_deadline(
 
 /// The fuel the run used, capped at `budget`. Every wrapped host call paid as it ran; what
 /// is still owed (a resource's drop, which is not wrapped) is paid now, and a run that cannot
-/// pay it ran out of fuel, whatever it returned.
+/// pay it ran out of fuel, whatever it returned. A run the epoch stopped (its wall clock or a
+/// cancel, [`stopped_by_epoch`]) used its whole budget.
 fn settle_fuel(store: &mut Store<StoreData>, budget: u64, ran: Ran) -> (Ran, u64) {
+    if stopped_by_epoch(&ran) {
+        return (ran, budget);
+    }
     let owed = store.data_mut().host.take_host_fuel();
     let used = budget
         .saturating_sub(store.get_fuel().unwrap_or(0))
@@ -302,6 +306,25 @@ fn settle_fuel(store: &mut Store<StoreData>, budget: u64, ran: Ran) -> (Ran, u64
         other => other,
     };
     (ran, used.min(budget))
+}
+
+/// Whether the epoch ended the run: its deadline passed (`Trap::Interrupt`) or the epoch
+/// callback saw the cancel flag ([`Cancelled`]).
+///
+/// The store's fuel cannot say what such a run used. Compiled code keeps the fuel it is
+/// burning in a local and writes it back to the store only around calls out of wasm (host
+/// calls, libcalls that may consume fuel) and on return; wasmtime 51's epoch check calls the
+/// epoch handler without writing it back first. So when the handler traps, `get_fuel` still
+/// holds what the store had at the last write-back, often the fuel at the function's entry:
+/// a guest that spun for its whole wall clock in one loop would look as if it used almost
+/// nothing (measured: a 2 s loop read 50,354 fuel, as much as a method that returns at once).
+/// The whole budget is the only number that never undercounts: the run had all of it and was
+/// stopped only by time.
+fn stopped_by_epoch(ran: &Ran) -> bool {
+    ran.as_ref().err().is_some_and(|e| {
+        matches!(e.downcast_ref::<Trap>(), Some(Trap::Interrupt))
+            || e.downcast_ref::<Cancelled>().is_some()
+    })
 }
 
 /// The status and result a run ended with.

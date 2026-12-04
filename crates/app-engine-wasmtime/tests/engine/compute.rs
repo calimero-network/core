@@ -178,6 +178,10 @@ fn a_compute_run_past_its_wall_is_a_timeout() {
             detail: WALL_CLOCK_EXCEEDED.to_owned()
         }
     );
+    assert_eq!(
+        out.usage.fuel, budget.fuel,
+        "a wall-capped run used its whole fuel"
+    );
     assert!(
         started.elapsed() < Duration::from_secs(3),
         "{:?}",
@@ -217,6 +221,8 @@ fn a_compute_run_is_cancelled_from_another_thread() {
             detail: CANCELLED.to_owned()
         }
     );
+    // Stopped by the epoch, like a wall clock: the store cannot say what it used.
+    assert_eq!(out.usage.fuel, compute_budget().fuel);
     assert!(
         started.elapsed() < Duration::from_secs(5),
         "{:?}",

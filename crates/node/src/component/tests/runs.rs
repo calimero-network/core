@@ -990,6 +990,54 @@ fn lost_needs_every_attempt_used_and_timeout_a_run_that_was_assigned() {
     }
 }
 
+/// The leader's `timeout` of a run whose job node signed that its latest attempt ran to its
+/// wall cap, carrying that report.
+pub(super) fn signed_timeout(w: &World, run: &str, signer: &SigningKey) -> FinalEntry {
+    let n = u32::try_from(w.record(run).attempts.len()).unwrap();
+    let rep = report(run, n, ReportStatus::Failed, Some(FailReason::Timeout), &[]);
+    FinalEntry {
+        signature: Some(sign_report(signer, &DIGEST, &rep).unwrap()),
+        report: Some(rep),
+        usage: usage(),
+        ..leader(
+            w,
+            run,
+            FinalOutcome::Failed {
+                reason: FailedReason::Timeout,
+            },
+        )
+    }
+}
+
+#[test]
+fn a_wall_capped_timeout_carries_its_jobs_signed_report_and_its_usage() {
+    let k = job_key(1);
+    let mut w = World::new();
+    w.start("r1");
+    let _a = w.assign("r1", &k);
+    let forged = signed_timeout(&w, "r1", &job_key(2));
+    assert_eq!(
+        why(&w.finish(forged)),
+        "report not signed by the assigned job node"
+    );
+    let mut other_usage = signed_timeout(&w, "r1", &k);
+    other_usage.usage.fuel += 1;
+    assert_eq!(why(&w.finish(other_usage)), "usage differs from the report");
+    // A report of another end does not make a timeout.
+    let mut trap = signed_timeout(&w, "r1", &k);
+    let rep = report("r1", 1, ReportStatus::Failed, Some(FailReason::Trap), &[]);
+    trap.signature = Some(sign_report(&k, &DIGEST, &rep).unwrap());
+    trap.report = Some(rep);
+    assert_eq!(why(&w.finish(trap)), "report does not match the outcome");
+    assert_eq!(w.state("r1"), RunState::Running);
+    assert!(!w.finish(signed_timeout(&w, "r1", &k)).conflict);
+    let end = w.record("r1").final_.unwrap();
+    assert_eq!(w.state("r1"), RunState::Failed);
+    assert_eq!(end.usage, usage(), "the usage its job node signed");
+    assert!(end.carries_report());
+    assert!(w.files().is_empty());
+}
+
 #[test]
 fn a_leader_outcome_has_no_outputs_and_a_lost_or_timed_out_run_no_usage() {
     let mut w = World::new();

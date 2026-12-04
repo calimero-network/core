@@ -477,6 +477,21 @@ fn job_receipt() -> Value {
     };
     let message = report.message_bytes();
     let signature = key(job_seed).sign(&message);
+    // An attempt that ran to its wall cap: the leader's `timeout` carries its signed report.
+    let spin = Report {
+        assignment: digest("spin.assignment"),
+        app: "app-1",
+        run: "run-1.spin.0",
+        attempt: 1,
+        reason: Some("timeout"),
+        message: "",
+        result_sha256: digest(""),
+        outputs: Vec::new(),
+        usage: [2_000_000, 125_000, 4_000_000_000],
+        log: None,
+    };
+    let spin_message = spin.message_bytes();
+    let spin_signature = key(job_seed).sign(&spin_message);
     let file = |o: &JobOutput| json!({"id": o.id, "size": o.size, "sha256": o.sha256});
     let doc = job_doc(job_key, identity, node);
     json!({
@@ -487,7 +502,10 @@ fn job_receipt() -> Value {
         "pipeline": "etl",
         "release": "1.0.0",
         "pipelineHash": hx([0xcd; 32]),
-        "modules": {"load": hx([0xef; 32]), "merge": hx([0xee; 32]), "self": hx([0x12; 32])},
+        "modules": {
+            "load": hx([0xef; 32]), "merge": hx([0xee; 32]), "self": hx([0x12; 32]),
+            "spin": hx([0xed; 32]),
+        },
         "inputs": {"data": [{"id": hx([1; 32]), "size": 7, "sha256": hx([2; 32])}]},
         "params": {},
         "state": "failed",
@@ -517,6 +535,18 @@ fn job_receipt() -> Value {
                     "outcome": "failed:lost", "attempt": 1, "node": 5, "jobKey": hx(public(0x42)),
                     "outputs": [],
                     "usage": {"cpuMicros": "0", "gibMicros": "0", "fuel": "0"}
+                }
+            ]},
+            "spin": {"status": "failed", "reason": "timeout", "runs": [
+                {
+                    "run": "run-1.spin.0", "step": "spin", "index": 0,
+                    "outcome": "failed:timeout", "attempt": 1, "node": node,
+                    "jobKey": hx(job_key), "assignmentDigest": hx(spin.assignment),
+                    "reportSha256": hx(Sha256::digest(&spin_message)),
+                    "signature": hx(spin_signature.to_bytes()),
+                    "outputs": [],
+                    "usage": {"cpuMicros": "2000000", "gibMicros": "125000", "fuel": "4000000000"},
+                    "job": {"resultSha256": hx(spin.result_sha256), "segments": []}
                 }
             ]}
         },
