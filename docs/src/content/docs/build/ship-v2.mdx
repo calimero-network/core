@@ -138,7 +138,7 @@ read what v1 deleted. `migrations/1.0.0.org.json` names the organization, as
 release (copy it from `apps/kv-store/tests/migrations.rs`):
 
 ```rust
-use calimero_sdk::testing::{release_component, run_migration};
+use calimero_sdk::testing::{release_component, run_migration, skip_unlinked_release};
 
 #[test]
 fn every_release_upgrades_to_this_build() {
@@ -147,6 +147,9 @@ fn every_release_upgrades_to_this_build() {
         let version = path.file_stem().and_then(|s| s.to_str()).unwrap_or_default();
         let mpk = std::fs::read(dir.join("releases").join(format!("{version}.mpk"))).unwrap();
         let old = release_component(&mpk, None).unwrap();
+        if skip_unlinked_release(version, &old) {
+            continue;
+        }
         run_migration(&old, common::component(), common::org_of(&path), common::T0, &path)
             .unwrap_or_else(|e| panic!("{}: {e:#}", path.display()));
     }

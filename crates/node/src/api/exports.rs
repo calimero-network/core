@@ -38,10 +38,10 @@ const RUN_EXPORT_READS: usize = 16; // file records one run export asks the lead
 const TOO_MANY_EXPORTS: &str = "TOO_MANY_EXPORTS";
 const NO_SUCH_SEGMENT: &str = "NO_SUCH_SEGMENT";
 
-/// A token bucket per account (`MAX_EXPORTS_PER_MINUTE`) and per app whose grants are used
-/// (`app:<id>`, `MAX_GRANT_EXPORTS_PER_MINUTE`), each refilled evenly over a minute.
+/// A token bucket per account, per app whose grants are used (`app:<id>`) and per public read
+/// scope (`public:<id>`, `public:*`), each refilled evenly over a minute.
 #[derive(Default)]
-pub struct ExportLimits(Mutex<HashMap<String, (f64, Instant)>>);
+pub struct ExportLimits(Mutex<HashMap<String, (f64, Instant, f64)>>);
 
 impl ExportLimits {
     /// Takes a token from `key`'s bucket of `per_minute`; false when it is empty or the node
@@ -57,22 +57,26 @@ impl ExportLimits {
             .0
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let refill = |(tokens, at): &(f64, Instant)| {
-            (tokens + now.duration_since(*at).as_secs_f64() * per_minute / 60.0).min(per_minute)
+        let refill = |(tokens, at, rate): &(f64, Instant, f64)| {
+            (tokens + now.duration_since(*at).as_secs_f64() * rate / 60.0).min(*rate)
         };
         if buckets.len() >= MAX_TRACKED_ACCOUNTS && !buckets.contains_key(key) {
-            buckets.retain(|_, b| refill(b) < per_minute);
+            buckets.retain(|_, b| refill(b) < b.2);
             if buckets.len() >= MAX_TRACKED_ACCOUNTS {
                 return false;
             }
         }
-        let bucket = buckets.entry(key.to_owned()).or_insert((per_minute, now));
+        let bucket = buckets
+            .entry(key.to_owned())
+            .or_insert((per_minute, now, per_minute));
         let tokens = refill(bucket);
         if tokens < cost {
-            *bucket = (tokens, now);
+            bucket.0 = tokens;
+            bucket.1 = now;
             return false;
         }
-        *bucket = (tokens - cost, now);
+        bucket.0 = tokens - cost;
+        bucket.1 = now;
         true
     }
 }
@@ -378,5 +382,14 @@ mod tests {
         }
         assert!(!limits.take("one-more", MAX_EXPORTS_PER_MINUTE));
         assert!(limits.take("account-0", MAX_EXPORTS_PER_MINUTE));
+    }
+
+    #[test]
+    fn a_full_table_judges_each_bucket_by_its_own_rate() {
+        let limits = ExportLimits::default();
+        for n in 0..MAX_TRACKED_ACCOUNTS {
+            assert!(limits.take(&format!("app:{n}"), MAX_GRANT_EXPORTS_PER_MINUTE));
+        }
+        assert!(!limits.take("account", MAX_EXPORTS_PER_MINUTE));
     }
 }

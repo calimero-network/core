@@ -416,7 +416,7 @@ impl HostCore {
         } else {
             Vec::new()
         };
-        let (new_files, published, public_changes) = if ok {
+        let (new_files, published) = if ok {
             self.files.into_outputs()
         } else {
             Default::default()
@@ -432,7 +432,6 @@ impl HostCore {
             http: self.http_log,
             new_files,
             published,
-            public_changes,
             stream,
             compute_starts: kept(ok, self.starts),
             compute_cancels: kept(ok, self.cancels),

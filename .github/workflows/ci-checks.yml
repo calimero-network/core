@@ -299,6 +299,10 @@ jobs:
         if: ${{ !cancelled() }}
         run: bash scripts/tests/install-test.sh
 
+      - name: Test wit-cutover
+        if: ${{ !cancelled() }}
+        run: python3 scripts/tests/wit-cutover-test.py
+
       # The previous-release app comes from the pinned release, never from one still uploading.
       - name: Test fetch-release-app
         if: ${{ !cancelled() }}
@@ -524,14 +528,29 @@ jobs:
       # on the in-process cluster, with the scenario runner this shard already built.
       # `--workspace`, as `Cargo test` builds: `-p calimero-node` alone resolves other
       # features and rebuilds about 200 crates (3.5 minutes) before the one scenario.
-      - name: Fetch the previous release's kv bundle
+
+      # Apps built before a WIT minor move cannot load: a tree that declares one reports the
+      # cutover instead of running the previous release's apps.
+      - name: Previous release's apps or the WIT cutover
+        id: previous
         if: ${{ !cancelled() && matrix.shard == 2 }}
+        run: |
+          wit="$(python3 -I scripts/wit-cutover.py)"
+          if [ -n "$wit" ]; then
+            msg="Apps of the previous release are not run: this tree declares a WIT cutover (calimero:app $(paste -sd' ' - <<<"$wit")); apps are rebuilt with this release's SDK."
+            echo "::warning::$msg"
+            echo "$msg" >>"$GITHUB_STEP_SUMMARY"
+            echo "cutover=true" >>"$GITHUB_OUTPUT"
+          fi
+
+      - name: Fetch the previous release's kv bundle
+        if: ${{ !cancelled() && matrix.shard == 2 && steps.previous.outputs.cutover != 'true' }}
         env:
           GH_TOKEN: ${{ github.token }}
         run: python3 -I scripts/fetch-release-app.py --out target/previous-release
 
       - name: Apps of the previous release, on this tree's node
-        if: ${{ !cancelled() && matrix.shard == 2 }}
+        if: ${{ !cancelled() && matrix.shard == 2 && steps.previous.outputs.cutover != 'true' }}
         run: |
           export PREVIOUS_RELEASE_DIR="$PWD/target/previous-release"
           SCENARIO_FILES=crates/node/tests/previous-release/kv-store.json \

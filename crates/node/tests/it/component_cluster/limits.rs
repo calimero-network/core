@@ -281,18 +281,14 @@ async fn oversized_view_args_are_refused_before_running() {
     for r in c.nodes.iter().flatten() {
         let e = r
             .node
-            .view(&calimero_node::node::ViewRequest {
-                app_id: app.clone(),
-                method: "linked".to_owned(),
-                args: big.clone(),
-                caller: calimero_node::types::Caller::Account {
+            .view(&calimero_node::node::ViewRequest::new(
+                app.clone(),
+                "linked".to_owned(),
+                big.clone(),
+                calimero_node::types::Caller::Account {
                     account: alice_id.clone(),
                 },
-                strong: true,
-                min_index: 0,
-                via: None,
-                action: None,
-            })
+            ))
             .await
             .unwrap_err();
         assert_eq!((e.status, e.code.as_str()), (413, "ARGS_TOO_LARGE"));

@@ -236,15 +236,6 @@ public protocol APIProtocol: Sendable {
     /// - Remark: HTTP `POST /apps/{app}/files`.
     /// - Remark: Generated from `#/paths//apps/{app}/files/post(files_upload)`.
     func filesUpload(_ input: Operations.FilesUpload.Input) async throws -> Operations.FilesUpload.Output
-    /// An app's public files
-    ///
-    /// Every file one of the app's runs asked to make public: pending (no `approvedBy`) or approved, with its size, content type and uploader; the app's owner or an admin of its organization.
-    ///
-    /// **Who:** signed in (a session or an API key).
-    ///
-    /// - Remark: HTTP `GET /apps/{app}/files/public`.
-    /// - Remark: Generated from `#/paths//apps/{app}/files/public/get(public_files_list)`.
-    func publicFilesList(_ input: Operations.PublicFilesList.Input) async throws -> Operations.PublicFilesList.Output
     /// Begin a file upload
     ///
     /// A session for a file of `size` bytes, sent in parts of `partBytes`; `contentType` (printable ASCII, at most 127 bytes) is the file's.
@@ -304,33 +295,6 @@ public protocol APIProtocol: Sendable {
     /// - Remark: HTTP `POST /apps/{app}/files/{id}/export`.
     /// - Remark: Generated from `#/paths//apps/{app}/files/{id}/export/post(exports_export)`.
     func exportsExport(_ input: Operations.ExportsExport.Input) async throws -> Operations.ExportsExport.Output
-    /// Read a public file
-    ///
-    /// The file's bytes, with its content type (`application/octet-stream` for none), for anyone: a file one of the app's runs asked to make public (`runs.request-public`, a release declaring `files.grants` `public`) and the app's owner or an admin of its organization approved. Also served in the clear (a `GET` or `HEAD` outside the sealed channel, `Access-Control-Allow-Origin: *`), so a browser's `<img>` reads it; sandboxed by `Content-Security-Policy` and cached at most 60 s. Any other file, an app whose release no longer declares public files, or a file made private again is `404`. At most 600 reads a minute per app per node (`429 TOO_MANY_READS`); `409 FEATURE_NOT_ACTIVE` below cluster version 1.0.0-rc.41.
-    ///
-    /// **Who:** anyone.
-    ///
-    /// - Remark: HTTP `GET /apps/{app}/files/{id}/public`.
-    /// - Remark: Generated from `#/paths//apps/{app}/files/{id}/public/get(public_files_read)`.
-    func publicFilesRead(_ input: Operations.PublicFilesRead.Input) async throws -> Operations.PublicFilesRead.Output
-    /// Approve a public file
-    ///
-    /// Makes the file readable by anyone at `GET .../public`: the app's owner or an admin of its organization approves a run's pending request (`runs.request-public`), with a passkey over `{ id, size, contentType }` (`412` first; the retry's JSON body is `{ confirm }`). No pending request is `404`; a release that does not declare `files.grants` `public` is `409 PUBLIC_NOT_DECLARED`; `409 FEATURE_NOT_ACTIVE` below cluster version 1.0.0-rc.41.
-    ///
-    /// **Who:** signed in (a session or an API key). **Step-up:** answers `412 CONFIRM_REQUIRED` first; send the same request again with `confirm`, a passkey assertion over `details.challenge`.
-    ///
-    /// - Remark: HTTP `POST /apps/{app}/files/{id}/public`.
-    /// - Remark: Generated from `#/paths//apps/{app}/files/{id}/public/post(public_files_approve)`.
-    func publicFilesApprove(_ input: Operations.PublicFilesApprove.Input) async throws -> Operations.PublicFilesApprove.Output
-    /// Make a file private
-    ///
-    /// The file is private again, or its pending request dropped: the app's owner or an admin of its organization, no passkey. A file the app does not hold is `404`.
-    ///
-    /// **Who:** signed in (a session or an API key).
-    ///
-    /// - Remark: HTTP `DELETE /apps/{app}/files/{id}/public`.
-    /// - Remark: Generated from `#/paths//apps/{app}/files/{id}/public/delete(public_files_make_private)`.
-    func publicFilesMakePrivate(_ input: Operations.PublicFilesMakePrivate.Input) async throws -> Operations.PublicFilesMakePrivate.Output
     /// One segment of a file
     ///
     /// Segment `k` (from 0) of the file, raw; the owner and the organization's members, or the holder of an export `grant` for the file (as `export`).
@@ -626,6 +590,15 @@ public protocol APIProtocol: Sendable {
     /// - Remark: HTTP `DELETE /apps/{app}/public-links/{link}`.
     /// - Remark: Generated from `#/paths//apps/{app}/public-links/{link}/delete(public_link_revoke)`.
     func publicLinkRevoke(_ input: Operations.PublicLinkRevoke.Input) async throws -> Operations.PublicLinkRevoke.Output
+    /// Read a public view
+    ///
+    /// A view the app's release marks `public_view`, run as an anonymous visitor with no credentials: a value answers as JSON (at most 64 KiB, `413 TOO_LARGE`), a stream as its bytes with the first file's content type (`application/octet-stream` for none). Egress: the release declares `bytes.egress` and the owner has it on, else `404` with no hint whether the method exists, as for a method not marked `public_view`. `args` is the view's arguments as URL-encoded JSON (at most 16 KiB of query; `400 BAD_QUERY`), `minIndex` an entry the view waits for (`503 NOT_CAUGHT_UP`). Also served in the clear (a `GET` or `HEAD` outside the sealed channel, `Access-Control-Allow-Origin: *`), so a browser's `<img>` reads it; every answer carries `Content-Security-Policy: sandbox; default-src 'none'` and `X-Content-Type-Options: nosniff`, and a success is cached at most 60 s. A stream is logged in the egress log as `public` and is cut when the owner turns egress off. A read that reaches a marked method of an app this node holds open takes from 600 a minute per app on each node and 6,000 per node (`429 TOO_MANY_READS`); each default read is served through the app's leader, which carries the sum over nodes. A value is not logged or counted, so with the switch on up to about 37.5 MiB a minute per app per node (600 values of 64 KiB) leave unlogged; streams are logged. The operator rate-limits per client at the TLS front. A `HEAD` of a stream sends its headers only: no body, no stream slot, no log row. Anything short of a declaring app, a marked method and the switch on (as this node holds it) is the same `404`, before `args` is read and before a read token is taken. Any other method is `405`; `Range` is not supported.
+    ///
+    /// **Who:** anyone.
+    ///
+    /// - Remark: HTTP `GET /apps/{app}/public/{method}`.
+    /// - Remark: Generated from `#/paths//apps/{app}/public/{method}/get(public_view_read)`.
+    func publicViewRead(_ input: Operations.PublicViewRead.Input) async throws -> Operations.PublicViewRead.Output
     /// An app's compute runs
     ///
     /// Newest first, `limit` (1 to 100, default 20) at a time; `next` is the `before` of the next page, `null` on the last.
@@ -2339,23 +2312,6 @@ extension APIProtocol {
             body: body
         ))
     }
-    /// An app's public files
-    ///
-    /// Every file one of the app's runs asked to make public: pending (no `approvedBy`) or approved, with its size, content type and uploader; the app's owner or an admin of its organization.
-    ///
-    /// **Who:** signed in (a session or an API key).
-    ///
-    /// - Remark: HTTP `GET /apps/{app}/files/public`.
-    /// - Remark: Generated from `#/paths//apps/{app}/files/public/get(public_files_list)`.
-    public func publicFilesList(
-        path: Operations.PublicFilesList.Input.Path,
-        headers: Operations.PublicFilesList.Input.Headers = .init()
-    ) async throws -> Operations.PublicFilesList.Output {
-        try await publicFilesList(Operations.PublicFilesList.Input(
-            path: path,
-            headers: headers
-        ))
-    }
     /// Begin a file upload
     ///
     /// A session for a file of `size` bytes, sent in parts of `partBytes`; `contentType` (printable ASCII, at most 127 bytes) is the file's.
@@ -2474,59 +2430,6 @@ extension APIProtocol {
         try await exportsExport(Operations.ExportsExport.Input(
             path: path,
             query: query,
-            headers: headers
-        ))
-    }
-    /// Read a public file
-    ///
-    /// The file's bytes, with its content type (`application/octet-stream` for none), for anyone: a file one of the app's runs asked to make public (`runs.request-public`, a release declaring `files.grants` `public`) and the app's owner or an admin of its organization approved. Also served in the clear (a `GET` or `HEAD` outside the sealed channel, `Access-Control-Allow-Origin: *`), so a browser's `<img>` reads it; sandboxed by `Content-Security-Policy` and cached at most 60 s. Any other file, an app whose release no longer declares public files, or a file made private again is `404`. At most 600 reads a minute per app per node (`429 TOO_MANY_READS`); `409 FEATURE_NOT_ACTIVE` below cluster version 1.0.0-rc.41.
-    ///
-    /// **Who:** anyone.
-    ///
-    /// - Remark: HTTP `GET /apps/{app}/files/{id}/public`.
-    /// - Remark: Generated from `#/paths//apps/{app}/files/{id}/public/get(public_files_read)`.
-    public func publicFilesRead(
-        path: Operations.PublicFilesRead.Input.Path,
-        headers: Operations.PublicFilesRead.Input.Headers = .init()
-    ) async throws -> Operations.PublicFilesRead.Output {
-        try await publicFilesRead(Operations.PublicFilesRead.Input(
-            path: path,
-            headers: headers
-        ))
-    }
-    /// Approve a public file
-    ///
-    /// Makes the file readable by anyone at `GET .../public`: the app's owner or an admin of its organization approves a run's pending request (`runs.request-public`), with a passkey over `{ id, size, contentType }` (`412` first; the retry's JSON body is `{ confirm }`). No pending request is `404`; a release that does not declare `files.grants` `public` is `409 PUBLIC_NOT_DECLARED`; `409 FEATURE_NOT_ACTIVE` below cluster version 1.0.0-rc.41.
-    ///
-    /// **Who:** signed in (a session or an API key). **Step-up:** answers `412 CONFIRM_REQUIRED` first; send the same request again with `confirm`, a passkey assertion over `details.challenge`.
-    ///
-    /// - Remark: HTTP `POST /apps/{app}/files/{id}/public`.
-    /// - Remark: Generated from `#/paths//apps/{app}/files/{id}/public/post(public_files_approve)`.
-    public func publicFilesApprove(
-        path: Operations.PublicFilesApprove.Input.Path,
-        headers: Operations.PublicFilesApprove.Input.Headers = .init(),
-        body: Operations.PublicFilesApprove.Input.Body? = nil
-    ) async throws -> Operations.PublicFilesApprove.Output {
-        try await publicFilesApprove(Operations.PublicFilesApprove.Input(
-            path: path,
-            headers: headers,
-            body: body
-        ))
-    }
-    /// Make a file private
-    ///
-    /// The file is private again, or its pending request dropped: the app's owner or an admin of its organization, no passkey. A file the app does not hold is `404`.
-    ///
-    /// **Who:** signed in (a session or an API key).
-    ///
-    /// - Remark: HTTP `DELETE /apps/{app}/files/{id}/public`.
-    /// - Remark: Generated from `#/paths//apps/{app}/files/{id}/public/delete(public_files_make_private)`.
-    public func publicFilesMakePrivate(
-        path: Operations.PublicFilesMakePrivate.Input.Path,
-        headers: Operations.PublicFilesMakePrivate.Input.Headers = .init()
-    ) async throws -> Operations.PublicFilesMakePrivate.Output {
-        try await publicFilesMakePrivate(Operations.PublicFilesMakePrivate.Input(
-            path: path,
             headers: headers
         ))
     }
@@ -3127,6 +3030,25 @@ extension APIProtocol {
             path: path,
             headers: headers,
             body: body
+        ))
+    }
+    /// Read a public view
+    ///
+    /// A view the app's release marks `public_view`, run as an anonymous visitor with no credentials: a value answers as JSON (at most 64 KiB, `413 TOO_LARGE`), a stream as its bytes with the first file's content type (`application/octet-stream` for none). Egress: the release declares `bytes.egress` and the owner has it on, else `404` with no hint whether the method exists, as for a method not marked `public_view`. `args` is the view's arguments as URL-encoded JSON (at most 16 KiB of query; `400 BAD_QUERY`), `minIndex` an entry the view waits for (`503 NOT_CAUGHT_UP`). Also served in the clear (a `GET` or `HEAD` outside the sealed channel, `Access-Control-Allow-Origin: *`), so a browser's `<img>` reads it; every answer carries `Content-Security-Policy: sandbox; default-src 'none'` and `X-Content-Type-Options: nosniff`, and a success is cached at most 60 s. A stream is logged in the egress log as `public` and is cut when the owner turns egress off. A read that reaches a marked method of an app this node holds open takes from 600 a minute per app on each node and 6,000 per node (`429 TOO_MANY_READS`); each default read is served through the app's leader, which carries the sum over nodes. A value is not logged or counted, so with the switch on up to about 37.5 MiB a minute per app per node (600 values of 64 KiB) leave unlogged; streams are logged. The operator rate-limits per client at the TLS front. A `HEAD` of a stream sends its headers only: no body, no stream slot, no log row. Anything short of a declaring app, a marked method and the switch on (as this node holds it) is the same `404`, before `args` is read and before a read token is taken. Any other method is `405`; `Range` is not supported.
+    ///
+    /// **Who:** anyone.
+    ///
+    /// - Remark: HTTP `GET /apps/{app}/public/{method}`.
+    /// - Remark: Generated from `#/paths//apps/{app}/public/{method}/get(public_view_read)`.
+    public func publicViewRead(
+        path: Operations.PublicViewRead.Input.Path,
+        query: Operations.PublicViewRead.Input.Query = .init(),
+        headers: Operations.PublicViewRead.Input.Headers = .init()
+    ) async throws -> Operations.PublicViewRead.Output {
+        try await publicViewRead(Operations.PublicViewRead.Input(
+            path: path,
+            query: query,
+            headers: headers
         ))
     }
     /// An app's compute runs
@@ -7733,7 +7655,7 @@ public enum Components {
                 case next
             }
         }
-        /// `GET /packages/{package}/{version}/capabilities`: a release's capability card (the release, its signer, outbound prefixes, the origins its page may connect to (`connect`), secrets, `uses`, `fileGrants` (`export` when its runs may grant a caller the export of a file) and ABI, as the consent page shows each side of an upgrade), and where an instance of it could send data (`null`: a member release is not installed here).
+        /// `GET /packages/{package}/{version}/capabilities`: a release's capability card (the release, its signer, outbound prefixes, the origins its page may connect to (`connect`), secrets, `uses`, `fileGrants` (`export` when its runs may grant a caller the export of a file), `publicViews` (the views it serves to anyone) and ABI, as the consent page shows each side of an upgrade), and where an instance of it could send data (`null`: a member release is not installed here).
         ///
         /// - Remark: Generated from `#/components/schemas/CapabilityCard`.
         public struct CapabilityCard: Codable, Hashable, Sendable {
@@ -7776,7 +7698,6 @@ public enum Components {
             /// - Remark: Generated from `#/components/schemas/CapabilityCard/FileGrantsPayload`.
             @frozen public enum FileGrantsPayloadPayload: String, Codable, Hashable, Sendable, CaseIterable {
                 case export = "export"
-                case _public = "public"
             }
             /// - Remark: Generated from `#/components/schemas/CapabilityCard/fileGrants`.
             public typealias FileGrantsPayload = [Components.Schemas.CapabilityCard.FileGrantsPayloadPayload]
@@ -7784,6 +7705,8 @@ public enum Components {
             public var fileGrants: Components.Schemas.CapabilityCard.FileGrantsPayload?
             /// - Remark: Generated from `#/components/schemas/CapabilityCard/bytesEgress`.
             public var bytesEgress: Swift.Bool?
+            /// - Remark: Generated from `#/components/schemas/CapabilityCard/publicViews`.
+            public var publicViews: [Swift.String]?
             /// - Remark: Generated from `#/components/schemas/CapabilityCard/destinations`.
             public var destinations: [Swift.String]?
             /// - Remark: Generated from `#/components/schemas/CapabilityCard/members`.
@@ -7826,6 +7749,7 @@ public enum Components {
             ///   - abi: Free-form JSON: its shape is not this API's (see the description around it for whose it is).
             ///   - fileGrants:
             ///   - bytesEgress:
+            ///   - publicViews:
             ///   - destinations:
             ///   - members:
             public init(
@@ -7846,6 +7770,7 @@ public enum Components {
                 abi: OpenAPIRuntime.OpenAPIValueContainer,
                 fileGrants: Components.Schemas.CapabilityCard.FileGrantsPayload? = nil,
                 bytesEgress: Swift.Bool? = nil,
+                publicViews: [Swift.String]? = nil,
                 destinations: [Swift.String]? = nil,
                 members: Components.Schemas.CapabilityCard.MembersPayload? = nil
             ) {
@@ -7866,6 +7791,7 @@ public enum Components {
                 self.abi = abi
                 self.fileGrants = fileGrants
                 self.bytesEgress = bytesEgress
+                self.publicViews = publicViews
                 self.destinations = destinations
                 self.members = members
             }
@@ -7887,6 +7813,7 @@ public enum Components {
                 case abi
                 case fileGrants
                 case bytesEgress
+                case publicViews
                 case destinations
                 case members
             }
@@ -10471,78 +10398,6 @@ public enum Components {
                 case size
                 case sha256
                 case contentType
-            }
-        }
-        /// `GET /apps/{app}/files/public`: the files a run asked to make public, pending (no `approvedBy`) or approved.
-        ///
-        /// - Remark: Generated from `#/components/schemas/PublicFiles`.
-        public struct PublicFiles: Codable, Hashable, Sendable {
-            /// - Remark: Generated from `#/components/schemas/PublicFiles/FilesPayload`.
-            public struct FilesPayloadPayload: Codable, Hashable, Sendable {
-                /// - Remark: Generated from `#/components/schemas/PublicFiles/FilesPayload/id`.
-                public var id: Swift.String
-                /// - Remark: Generated from `#/components/schemas/PublicFiles/FilesPayload/size`.
-                public var size: Swift.Int64
-                /// - Remark: Generated from `#/components/schemas/PublicFiles/FilesPayload/contentType`.
-                public var contentType: Swift.String?
-                /// - Remark: Generated from `#/components/schemas/PublicFiles/FilesPayload/uploader`.
-                public var uploader: Swift.String?
-                /// - Remark: Generated from `#/components/schemas/PublicFiles/FilesPayload/requestedMs`.
-                public var requestedMs: Swift.Int64
-                /// - Remark: Generated from `#/components/schemas/PublicFiles/FilesPayload/approvedBy`.
-                public var approvedBy: Swift.String?
-                /// - Remark: Generated from `#/components/schemas/PublicFiles/FilesPayload/approvedMs`.
-                public var approvedMs: Swift.Int64?
-                /// Creates a new `FilesPayloadPayload`.
-                ///
-                /// - Parameters:
-                ///   - id:
-                ///   - size:
-                ///   - contentType:
-                ///   - uploader:
-                ///   - requestedMs:
-                ///   - approvedBy:
-                ///   - approvedMs:
-                public init(
-                    id: Swift.String,
-                    size: Swift.Int64,
-                    contentType: Swift.String? = nil,
-                    uploader: Swift.String? = nil,
-                    requestedMs: Swift.Int64,
-                    approvedBy: Swift.String? = nil,
-                    approvedMs: Swift.Int64? = nil
-                ) {
-                    self.id = id
-                    self.size = size
-                    self.contentType = contentType
-                    self.uploader = uploader
-                    self.requestedMs = requestedMs
-                    self.approvedBy = approvedBy
-                    self.approvedMs = approvedMs
-                }
-                public enum CodingKeys: String, CodingKey {
-                    case id
-                    case size
-                    case contentType
-                    case uploader
-                    case requestedMs
-                    case approvedBy
-                    case approvedMs
-                }
-            }
-            /// - Remark: Generated from `#/components/schemas/PublicFiles/files`.
-            public typealias FilesPayload = [Components.Schemas.PublicFiles.FilesPayloadPayload]
-            /// - Remark: Generated from `#/components/schemas/PublicFiles/files`.
-            public var files: Components.Schemas.PublicFiles.FilesPayload
-            /// Creates a new `PublicFiles`.
-            ///
-            /// - Parameters:
-            ///   - files:
-            public init(files: Components.Schemas.PublicFiles.FilesPayload) {
-                self.files = files
-            }
-            public enum CodingKeys: String, CodingKey {
-                case files
             }
         }
         /// `GET /apps/{app}/egress/bytes`: whether the app's release declares `bytes.egress`, and the owner's switch as last set (absent while it never was: off).
@@ -25851,138 +25706,6 @@ public enum Operations {
             }
         }
     }
-    /// An app's public files
-    ///
-    /// Every file one of the app's runs asked to make public: pending (no `approvedBy`) or approved, with its size, content type and uploader; the app's owner or an admin of its organization.
-    ///
-    /// **Who:** signed in (a session or an API key).
-    ///
-    /// - Remark: HTTP `GET /apps/{app}/files/public`.
-    /// - Remark: Generated from `#/paths//apps/{app}/files/public/get(public_files_list)`.
-    public enum PublicFilesList {
-        public static let id: Swift.String = "public_files_list"
-        public struct Input: Sendable, Hashable {
-            /// - Remark: Generated from `#/paths/apps/{app}/files/public/GET/path`.
-            public struct Path: Sendable, Hashable {
-                /// - Remark: Generated from `#/paths/apps/{app}/files/public/GET/path/app`.
-                public var app: Swift.String
-                /// Creates a new `Path`.
-                ///
-                /// - Parameters:
-                ///   - app:
-                public init(app: Swift.String) {
-                    self.app = app
-                }
-            }
-            public var path: Operations.PublicFilesList.Input.Path
-            /// - Remark: Generated from `#/paths/apps/{app}/files/public/GET/header`.
-            public struct Headers: Sendable, Hashable {
-                public var accept: [OpenAPIRuntime.AcceptHeaderContentType<Operations.PublicFilesList.AcceptableContentType>]
-                /// Creates a new `Headers`.
-                ///
-                /// - Parameters:
-                ///   - accept:
-                public init(accept: [OpenAPIRuntime.AcceptHeaderContentType<Operations.PublicFilesList.AcceptableContentType>] = .defaultValues()) {
-                    self.accept = accept
-                }
-            }
-            public var headers: Operations.PublicFilesList.Input.Headers
-            /// Creates a new `Input`.
-            ///
-            /// - Parameters:
-            ///   - path:
-            ///   - headers:
-            public init(
-                path: Operations.PublicFilesList.Input.Path,
-                headers: Operations.PublicFilesList.Input.Headers = .init()
-            ) {
-                self.path = path
-                self.headers = headers
-            }
-        }
-        @frozen public enum Output: Sendable, Hashable {
-            public struct Ok: Sendable, Hashable {
-                /// - Remark: Generated from `#/paths/apps/{app}/files/public/GET/responses/200/content`.
-                @frozen public enum Body: Sendable, Hashable {
-                    /// - Remark: Generated from `#/paths/apps/{app}/files/public/GET/responses/200/content/application\/json`.
-                    case json(Components.Schemas.PublicFiles)
-                    /// The associated value of the enum case if `self` is `.json`.
-                    ///
-                    /// - Throws: An error if `self` is not `.json`.
-                    /// - SeeAlso: `.json`.
-                    public var json: Components.Schemas.PublicFiles {
-                        get throws {
-                            switch self {
-                            case let .json(body):
-                                return body
-                            }
-                        }
-                    }
-                }
-                /// Received HTTP response body
-                public var body: Operations.PublicFilesList.Output.Ok.Body
-                /// Creates a new `Ok`.
-                ///
-                /// - Parameters:
-                ///   - body: Received HTTP response body
-                public init(body: Operations.PublicFilesList.Output.Ok.Body) {
-                    self.body = body
-                }
-            }
-            /// OK
-            ///
-            /// - Remark: Generated from `#/paths//apps/{app}/files/public/get(public_files_list)/responses/200`.
-            ///
-            /// HTTP response code: `200 ok`.
-            case ok(Operations.PublicFilesList.Output.Ok)
-            /// The associated value of the enum case if `self` is `.ok`.
-            ///
-            /// - Throws: An error if `self` is not `.ok`.
-            /// - SeeAlso: `.ok`.
-            public var ok: Operations.PublicFilesList.Output.Ok {
-                get throws {
-                    switch self {
-                    case let .ok(response):
-                        return response
-                    default:
-                        try throwUnexpectedResponseStatus(
-                            expectedStatus: "ok",
-                            response: self
-                        )
-                    }
-                }
-            }
-            /// Undocumented response.
-            ///
-            /// A response with a code that is not documented in the OpenAPI document.
-            case undocumented(statusCode: Swift.Int, OpenAPIRuntime.UndocumentedPayload)
-        }
-        @frozen public enum AcceptableContentType: AcceptableProtocol {
-            case json
-            case other(Swift.String)
-            public init?(rawValue: Swift.String) {
-                switch rawValue.lowercased() {
-                case "application/json":
-                    self = .json
-                default:
-                    self = .other(rawValue)
-                }
-            }
-            public var rawValue: Swift.String {
-                switch self {
-                case let .other(string):
-                    return string
-                case .json:
-                    return "application/json"
-                }
-            }
-            public static var allCases: [Self] {
-                [
-                    .json
-                ]
-            }
-        }
-    }
     /// Begin a file upload
     ///
     /// A session for a file of `size` bytes, sent in parts of `partBytes`; `contentType` (printable ASCII, at most 127 bytes) is the file's.
@@ -26979,432 +26702,6 @@ public enum Operations {
             /// - Throws: An error if `self` is not `.ok`.
             /// - SeeAlso: `.ok`.
             public var ok: Operations.ExportsExport.Output.Ok {
-                get throws {
-                    switch self {
-                    case let .ok(response):
-                        return response
-                    default:
-                        try throwUnexpectedResponseStatus(
-                            expectedStatus: "ok",
-                            response: self
-                        )
-                    }
-                }
-            }
-            /// Undocumented response.
-            ///
-            /// A response with a code that is not documented in the OpenAPI document.
-            case undocumented(statusCode: Swift.Int, OpenAPIRuntime.UndocumentedPayload)
-        }
-        @frozen public enum AcceptableContentType: AcceptableProtocol {
-            case json
-            case other(Swift.String)
-            public init?(rawValue: Swift.String) {
-                switch rawValue.lowercased() {
-                case "application/json":
-                    self = .json
-                default:
-                    self = .other(rawValue)
-                }
-            }
-            public var rawValue: Swift.String {
-                switch self {
-                case let .other(string):
-                    return string
-                case .json:
-                    return "application/json"
-                }
-            }
-            public static var allCases: [Self] {
-                [
-                    .json
-                ]
-            }
-        }
-    }
-    /// Read a public file
-    ///
-    /// The file's bytes, with its content type (`application/octet-stream` for none), for anyone: a file one of the app's runs asked to make public (`runs.request-public`, a release declaring `files.grants` `public`) and the app's owner or an admin of its organization approved. Also served in the clear (a `GET` or `HEAD` outside the sealed channel, `Access-Control-Allow-Origin: *`), so a browser's `<img>` reads it; sandboxed by `Content-Security-Policy` and cached at most 60 s. Any other file, an app whose release no longer declares public files, or a file made private again is `404`. At most 600 reads a minute per app per node (`429 TOO_MANY_READS`); `409 FEATURE_NOT_ACTIVE` below cluster version 1.0.0-rc.41.
-    ///
-    /// **Who:** anyone.
-    ///
-    /// - Remark: HTTP `GET /apps/{app}/files/{id}/public`.
-    /// - Remark: Generated from `#/paths//apps/{app}/files/{id}/public/get(public_files_read)`.
-    public enum PublicFilesRead {
-        public static let id: Swift.String = "public_files_read"
-        public struct Input: Sendable, Hashable {
-            /// - Remark: Generated from `#/paths/apps/{app}/files/{id}/public/GET/path`.
-            public struct Path: Sendable, Hashable {
-                /// - Remark: Generated from `#/paths/apps/{app}/files/{id}/public/GET/path/app`.
-                public var app: Swift.String
-                /// - Remark: Generated from `#/paths/apps/{app}/files/{id}/public/GET/path/id`.
-                public var id: Swift.String
-                /// Creates a new `Path`.
-                ///
-                /// - Parameters:
-                ///   - app:
-                ///   - id:
-                public init(
-                    app: Swift.String,
-                    id: Swift.String
-                ) {
-                    self.app = app
-                    self.id = id
-                }
-            }
-            public var path: Operations.PublicFilesRead.Input.Path
-            /// - Remark: Generated from `#/paths/apps/{app}/files/{id}/public/GET/header`.
-            public struct Headers: Sendable, Hashable {
-                public var accept: [OpenAPIRuntime.AcceptHeaderContentType<Operations.PublicFilesRead.AcceptableContentType>]
-                /// Creates a new `Headers`.
-                ///
-                /// - Parameters:
-                ///   - accept:
-                public init(accept: [OpenAPIRuntime.AcceptHeaderContentType<Operations.PublicFilesRead.AcceptableContentType>] = .defaultValues()) {
-                    self.accept = accept
-                }
-            }
-            public var headers: Operations.PublicFilesRead.Input.Headers
-            /// Creates a new `Input`.
-            ///
-            /// - Parameters:
-            ///   - path:
-            ///   - headers:
-            public init(
-                path: Operations.PublicFilesRead.Input.Path,
-                headers: Operations.PublicFilesRead.Input.Headers = .init()
-            ) {
-                self.path = path
-                self.headers = headers
-            }
-        }
-        @frozen public enum Output: Sendable, Hashable {
-            public struct Ok: Sendable, Hashable {
-                /// - Remark: Generated from `#/paths/apps/{app}/files/{id}/public/GET/responses/200/content`.
-                @frozen public enum Body: Sendable, Hashable {
-                    /// - Remark: Generated from `#/paths/apps/{app}/files/{id}/public/GET/responses/200/content/*\/*`.
-                    case any(OpenAPIRuntime.HTTPBody)
-                    /// The associated value of the enum case if `self` is `.any`.
-                    ///
-                    /// - Throws: An error if `self` is not `.any`.
-                    /// - SeeAlso: `.any`.
-                    public var any: OpenAPIRuntime.HTTPBody {
-                        get throws {
-                            switch self {
-                            case let .any(body):
-                                return body
-                            }
-                        }
-                    }
-                }
-                /// Received HTTP response body
-                public var body: Operations.PublicFilesRead.Output.Ok.Body
-                /// Creates a new `Ok`.
-                ///
-                /// - Parameters:
-                ///   - body: Received HTTP response body
-                public init(body: Operations.PublicFilesRead.Output.Ok.Body) {
-                    self.body = body
-                }
-            }
-            /// OK: the file's bytes, with its content type.
-            ///
-            /// - Remark: Generated from `#/paths//apps/{app}/files/{id}/public/get(public_files_read)/responses/200`.
-            ///
-            /// HTTP response code: `200 ok`.
-            case ok(Operations.PublicFilesRead.Output.Ok)
-            /// The associated value of the enum case if `self` is `.ok`.
-            ///
-            /// - Throws: An error if `self` is not `.ok`.
-            /// - SeeAlso: `.ok`.
-            public var ok: Operations.PublicFilesRead.Output.Ok {
-                get throws {
-                    switch self {
-                    case let .ok(response):
-                        return response
-                    default:
-                        try throwUnexpectedResponseStatus(
-                            expectedStatus: "ok",
-                            response: self
-                        )
-                    }
-                }
-            }
-            /// Undocumented response.
-            ///
-            /// A response with a code that is not documented in the OpenAPI document.
-            case undocumented(statusCode: Swift.Int, OpenAPIRuntime.UndocumentedPayload)
-        }
-        @frozen public enum AcceptableContentType: AcceptableProtocol {
-            case any
-            case other(Swift.String)
-            public init?(rawValue: Swift.String) {
-                switch rawValue.lowercased() {
-                case "*/*":
-                    self = .any
-                default:
-                    self = .other(rawValue)
-                }
-            }
-            public var rawValue: Swift.String {
-                switch self {
-                case let .other(string):
-                    return string
-                case .any:
-                    return "*/*"
-                }
-            }
-            public static var allCases: [Self] {
-                [
-                    .any
-                ]
-            }
-        }
-    }
-    /// Approve a public file
-    ///
-    /// Makes the file readable by anyone at `GET .../public`: the app's owner or an admin of its organization approves a run's pending request (`runs.request-public`), with a passkey over `{ id, size, contentType }` (`412` first; the retry's JSON body is `{ confirm }`). No pending request is `404`; a release that does not declare `files.grants` `public` is `409 PUBLIC_NOT_DECLARED`; `409 FEATURE_NOT_ACTIVE` below cluster version 1.0.0-rc.41.
-    ///
-    /// **Who:** signed in (a session or an API key). **Step-up:** answers `412 CONFIRM_REQUIRED` first; send the same request again with `confirm`, a passkey assertion over `details.challenge`.
-    ///
-    /// - Remark: HTTP `POST /apps/{app}/files/{id}/public`.
-    /// - Remark: Generated from `#/paths//apps/{app}/files/{id}/public/post(public_files_approve)`.
-    public enum PublicFilesApprove {
-        public static let id: Swift.String = "public_files_approve"
-        public struct Input: Sendable, Hashable {
-            /// - Remark: Generated from `#/paths/apps/{app}/files/{id}/public/POST/path`.
-            public struct Path: Sendable, Hashable {
-                /// - Remark: Generated from `#/paths/apps/{app}/files/{id}/public/POST/path/app`.
-                public var app: Swift.String
-                /// - Remark: Generated from `#/paths/apps/{app}/files/{id}/public/POST/path/id`.
-                public var id: Swift.String
-                /// Creates a new `Path`.
-                ///
-                /// - Parameters:
-                ///   - app:
-                ///   - id:
-                public init(
-                    app: Swift.String,
-                    id: Swift.String
-                ) {
-                    self.app = app
-                    self.id = id
-                }
-            }
-            public var path: Operations.PublicFilesApprove.Input.Path
-            /// - Remark: Generated from `#/paths/apps/{app}/files/{id}/public/POST/header`.
-            public struct Headers: Sendable, Hashable {
-                public var accept: [OpenAPIRuntime.AcceptHeaderContentType<Operations.PublicFilesApprove.AcceptableContentType>]
-                /// Creates a new `Headers`.
-                ///
-                /// - Parameters:
-                ///   - accept:
-                public init(accept: [OpenAPIRuntime.AcceptHeaderContentType<Operations.PublicFilesApprove.AcceptableContentType>] = .defaultValues()) {
-                    self.accept = accept
-                }
-            }
-            public var headers: Operations.PublicFilesApprove.Input.Headers
-            /// - Remark: Generated from `#/paths/apps/{app}/files/{id}/public/POST/requestBody`.
-            @frozen public enum Body: Sendable, Hashable {
-                /// - Remark: Generated from `#/paths/apps/{app}/files/{id}/public/POST/requestBody/content/application\/json`.
-                case json(Components.Schemas.ConfirmOnly)
-            }
-            public var body: Operations.PublicFilesApprove.Input.Body?
-            /// Creates a new `Input`.
-            ///
-            /// - Parameters:
-            ///   - path:
-            ///   - headers:
-            ///   - body:
-            public init(
-                path: Operations.PublicFilesApprove.Input.Path,
-                headers: Operations.PublicFilesApprove.Input.Headers = .init(),
-                body: Operations.PublicFilesApprove.Input.Body? = nil
-            ) {
-                self.path = path
-                self.headers = headers
-                self.body = body
-            }
-        }
-        @frozen public enum Output: Sendable, Hashable {
-            public struct Ok: Sendable, Hashable {
-                /// - Remark: Generated from `#/paths/apps/{app}/files/{id}/public/POST/responses/200/content`.
-                @frozen public enum Body: Sendable, Hashable {
-                    /// - Remark: Generated from `#/paths/apps/{app}/files/{id}/public/POST/responses/200/content/application\/json`.
-                    case json(Components.Schemas.Logged)
-                    /// The associated value of the enum case if `self` is `.json`.
-                    ///
-                    /// - Throws: An error if `self` is not `.json`.
-                    /// - SeeAlso: `.json`.
-                    public var json: Components.Schemas.Logged {
-                        get throws {
-                            switch self {
-                            case let .json(body):
-                                return body
-                            }
-                        }
-                    }
-                }
-                /// Received HTTP response body
-                public var body: Operations.PublicFilesApprove.Output.Ok.Body
-                /// Creates a new `Ok`.
-                ///
-                /// - Parameters:
-                ///   - body: Received HTTP response body
-                public init(body: Operations.PublicFilesApprove.Output.Ok.Body) {
-                    self.body = body
-                }
-            }
-            /// OK
-            ///
-            /// - Remark: Generated from `#/paths//apps/{app}/files/{id}/public/post(public_files_approve)/responses/200`.
-            ///
-            /// HTTP response code: `200 ok`.
-            case ok(Operations.PublicFilesApprove.Output.Ok)
-            /// The associated value of the enum case if `self` is `.ok`.
-            ///
-            /// - Throws: An error if `self` is not `.ok`.
-            /// - SeeAlso: `.ok`.
-            public var ok: Operations.PublicFilesApprove.Output.Ok {
-                get throws {
-                    switch self {
-                    case let .ok(response):
-                        return response
-                    default:
-                        try throwUnexpectedResponseStatus(
-                            expectedStatus: "ok",
-                            response: self
-                        )
-                    }
-                }
-            }
-            /// Undocumented response.
-            ///
-            /// A response with a code that is not documented in the OpenAPI document.
-            case undocumented(statusCode: Swift.Int, OpenAPIRuntime.UndocumentedPayload)
-        }
-        @frozen public enum AcceptableContentType: AcceptableProtocol {
-            case json
-            case other(Swift.String)
-            public init?(rawValue: Swift.String) {
-                switch rawValue.lowercased() {
-                case "application/json":
-                    self = .json
-                default:
-                    self = .other(rawValue)
-                }
-            }
-            public var rawValue: Swift.String {
-                switch self {
-                case let .other(string):
-                    return string
-                case .json:
-                    return "application/json"
-                }
-            }
-            public static var allCases: [Self] {
-                [
-                    .json
-                ]
-            }
-        }
-    }
-    /// Make a file private
-    ///
-    /// The file is private again, or its pending request dropped: the app's owner or an admin of its organization, no passkey. A file the app does not hold is `404`.
-    ///
-    /// **Who:** signed in (a session or an API key).
-    ///
-    /// - Remark: HTTP `DELETE /apps/{app}/files/{id}/public`.
-    /// - Remark: Generated from `#/paths//apps/{app}/files/{id}/public/delete(public_files_make_private)`.
-    public enum PublicFilesMakePrivate {
-        public static let id: Swift.String = "public_files_make_private"
-        public struct Input: Sendable, Hashable {
-            /// - Remark: Generated from `#/paths/apps/{app}/files/{id}/public/DELETE/path`.
-            public struct Path: Sendable, Hashable {
-                /// - Remark: Generated from `#/paths/apps/{app}/files/{id}/public/DELETE/path/app`.
-                public var app: Swift.String
-                /// - Remark: Generated from `#/paths/apps/{app}/files/{id}/public/DELETE/path/id`.
-                public var id: Swift.String
-                /// Creates a new `Path`.
-                ///
-                /// - Parameters:
-                ///   - app:
-                ///   - id:
-                public init(
-                    app: Swift.String,
-                    id: Swift.String
-                ) {
-                    self.app = app
-                    self.id = id
-                }
-            }
-            public var path: Operations.PublicFilesMakePrivate.Input.Path
-            /// - Remark: Generated from `#/paths/apps/{app}/files/{id}/public/DELETE/header`.
-            public struct Headers: Sendable, Hashable {
-                public var accept: [OpenAPIRuntime.AcceptHeaderContentType<Operations.PublicFilesMakePrivate.AcceptableContentType>]
-                /// Creates a new `Headers`.
-                ///
-                /// - Parameters:
-                ///   - accept:
-                public init(accept: [OpenAPIRuntime.AcceptHeaderContentType<Operations.PublicFilesMakePrivate.AcceptableContentType>] = .defaultValues()) {
-                    self.accept = accept
-                }
-            }
-            public var headers: Operations.PublicFilesMakePrivate.Input.Headers
-            /// Creates a new `Input`.
-            ///
-            /// - Parameters:
-            ///   - path:
-            ///   - headers:
-            public init(
-                path: Operations.PublicFilesMakePrivate.Input.Path,
-                headers: Operations.PublicFilesMakePrivate.Input.Headers = .init()
-            ) {
-                self.path = path
-                self.headers = headers
-            }
-        }
-        @frozen public enum Output: Sendable, Hashable {
-            public struct Ok: Sendable, Hashable {
-                /// - Remark: Generated from `#/paths/apps/{app}/files/{id}/public/DELETE/responses/200/content`.
-                @frozen public enum Body: Sendable, Hashable {
-                    /// - Remark: Generated from `#/paths/apps/{app}/files/{id}/public/DELETE/responses/200/content/application\/json`.
-                    case json(Components.Schemas.Logged)
-                    /// The associated value of the enum case if `self` is `.json`.
-                    ///
-                    /// - Throws: An error if `self` is not `.json`.
-                    /// - SeeAlso: `.json`.
-                    public var json: Components.Schemas.Logged {
-                        get throws {
-                            switch self {
-                            case let .json(body):
-                                return body
-                            }
-                        }
-                    }
-                }
-                /// Received HTTP response body
-                public var body: Operations.PublicFilesMakePrivate.Output.Ok.Body
-                /// Creates a new `Ok`.
-                ///
-                /// - Parameters:
-                ///   - body: Received HTTP response body
-                public init(body: Operations.PublicFilesMakePrivate.Output.Ok.Body) {
-                    self.body = body
-                }
-            }
-            /// OK
-            ///
-            /// - Remark: Generated from `#/paths//apps/{app}/files/{id}/public/delete(public_files_make_private)/responses/200`.
-            ///
-            /// HTTP response code: `200 ok`.
-            case ok(Operations.PublicFilesMakePrivate.Output.Ok)
-            /// The associated value of the enum case if `self` is `.ok`.
-            ///
-            /// - Throws: An error if `self` is not `.ok`.
-            /// - SeeAlso: `.ok`.
-            public var ok: Operations.PublicFilesMakePrivate.Output.Ok {
                 get throws {
                     switch self {
                     case let .ok(response):
@@ -32925,6 +32222,168 @@ public enum Operations {
             public static var allCases: [Self] {
                 [
                     .json
+                ]
+            }
+        }
+    }
+    /// Read a public view
+    ///
+    /// A view the app's release marks `public_view`, run as an anonymous visitor with no credentials: a value answers as JSON (at most 64 KiB, `413 TOO_LARGE`), a stream as its bytes with the first file's content type (`application/octet-stream` for none). Egress: the release declares `bytes.egress` and the owner has it on, else `404` with no hint whether the method exists, as for a method not marked `public_view`. `args` is the view's arguments as URL-encoded JSON (at most 16 KiB of query; `400 BAD_QUERY`), `minIndex` an entry the view waits for (`503 NOT_CAUGHT_UP`). Also served in the clear (a `GET` or `HEAD` outside the sealed channel, `Access-Control-Allow-Origin: *`), so a browser's `<img>` reads it; every answer carries `Content-Security-Policy: sandbox; default-src 'none'` and `X-Content-Type-Options: nosniff`, and a success is cached at most 60 s. A stream is logged in the egress log as `public` and is cut when the owner turns egress off. A read that reaches a marked method of an app this node holds open takes from 600 a minute per app on each node and 6,000 per node (`429 TOO_MANY_READS`); each default read is served through the app's leader, which carries the sum over nodes. A value is not logged or counted, so with the switch on up to about 37.5 MiB a minute per app per node (600 values of 64 KiB) leave unlogged; streams are logged. The operator rate-limits per client at the TLS front. A `HEAD` of a stream sends its headers only: no body, no stream slot, no log row. Anything short of a declaring app, a marked method and the switch on (as this node holds it) is the same `404`, before `args` is read and before a read token is taken. Any other method is `405`; `Range` is not supported.
+    ///
+    /// **Who:** anyone.
+    ///
+    /// - Remark: HTTP `GET /apps/{app}/public/{method}`.
+    /// - Remark: Generated from `#/paths//apps/{app}/public/{method}/get(public_view_read)`.
+    public enum PublicViewRead {
+        public static let id: Swift.String = "public_view_read"
+        public struct Input: Sendable, Hashable {
+            /// - Remark: Generated from `#/paths/apps/{app}/public/{method}/GET/path`.
+            public struct Path: Sendable, Hashable {
+                /// - Remark: Generated from `#/paths/apps/{app}/public/{method}/GET/path/app`.
+                public var app: Swift.String
+                /// - Remark: Generated from `#/paths/apps/{app}/public/{method}/GET/path/method`.
+                public var method: Swift.String
+                /// Creates a new `Path`.
+                ///
+                /// - Parameters:
+                ///   - app:
+                ///   - method:
+                public init(
+                    app: Swift.String,
+                    method: Swift.String
+                ) {
+                    self.app = app
+                    self.method = method
+                }
+            }
+            public var path: Operations.PublicViewRead.Input.Path
+            /// - Remark: Generated from `#/paths/apps/{app}/public/{method}/GET/query`.
+            public struct Query: Sendable, Hashable {
+                /// - Remark: Generated from `#/paths/apps/{app}/public/{method}/GET/query/args`.
+                public var args: Swift.String?
+                /// - Remark: Generated from `#/paths/apps/{app}/public/{method}/GET/query/minIndex`.
+                public var minIndex: Swift.Int64?
+                /// Creates a new `Query`.
+                ///
+                /// - Parameters:
+                ///   - args:
+                ///   - minIndex:
+                public init(
+                    args: Swift.String? = nil,
+                    minIndex: Swift.Int64? = nil
+                ) {
+                    self.args = args
+                    self.minIndex = minIndex
+                }
+            }
+            public var query: Operations.PublicViewRead.Input.Query
+            /// - Remark: Generated from `#/paths/apps/{app}/public/{method}/GET/header`.
+            public struct Headers: Sendable, Hashable {
+                public var accept: [OpenAPIRuntime.AcceptHeaderContentType<Operations.PublicViewRead.AcceptableContentType>]
+                /// Creates a new `Headers`.
+                ///
+                /// - Parameters:
+                ///   - accept:
+                public init(accept: [OpenAPIRuntime.AcceptHeaderContentType<Operations.PublicViewRead.AcceptableContentType>] = .defaultValues()) {
+                    self.accept = accept
+                }
+            }
+            public var headers: Operations.PublicViewRead.Input.Headers
+            /// Creates a new `Input`.
+            ///
+            /// - Parameters:
+            ///   - path:
+            ///   - query:
+            ///   - headers:
+            public init(
+                path: Operations.PublicViewRead.Input.Path,
+                query: Operations.PublicViewRead.Input.Query = .init(),
+                headers: Operations.PublicViewRead.Input.Headers = .init()
+            ) {
+                self.path = path
+                self.query = query
+                self.headers = headers
+            }
+        }
+        @frozen public enum Output: Sendable, Hashable {
+            public struct Ok: Sendable, Hashable {
+                /// - Remark: Generated from `#/paths/apps/{app}/public/{method}/GET/responses/200/content`.
+                @frozen public enum Body: Sendable, Hashable {
+                    /// - Remark: Generated from `#/paths/apps/{app}/public/{method}/GET/responses/200/content/*\/*`.
+                    case any(OpenAPIRuntime.HTTPBody)
+                    /// The associated value of the enum case if `self` is `.any`.
+                    ///
+                    /// - Throws: An error if `self` is not `.any`.
+                    /// - SeeAlso: `.any`.
+                    public var any: OpenAPIRuntime.HTTPBody {
+                        get throws {
+                            switch self {
+                            case let .any(body):
+                                return body
+                            }
+                        }
+                    }
+                }
+                /// Received HTTP response body
+                public var body: Operations.PublicViewRead.Output.Ok.Body
+                /// Creates a new `Ok`.
+                ///
+                /// - Parameters:
+                ///   - body: Received HTTP response body
+                public init(body: Operations.PublicViewRead.Output.Ok.Body) {
+                    self.body = body
+                }
+            }
+            /// OK: the view's value as JSON, or the stream's bytes.
+            ///
+            /// - Remark: Generated from `#/paths//apps/{app}/public/{method}/get(public_view_read)/responses/200`.
+            ///
+            /// HTTP response code: `200 ok`.
+            case ok(Operations.PublicViewRead.Output.Ok)
+            /// The associated value of the enum case if `self` is `.ok`.
+            ///
+            /// - Throws: An error if `self` is not `.ok`.
+            /// - SeeAlso: `.ok`.
+            public var ok: Operations.PublicViewRead.Output.Ok {
+                get throws {
+                    switch self {
+                    case let .ok(response):
+                        return response
+                    default:
+                        try throwUnexpectedResponseStatus(
+                            expectedStatus: "ok",
+                            response: self
+                        )
+                    }
+                }
+            }
+            /// Undocumented response.
+            ///
+            /// A response with a code that is not documented in the OpenAPI document.
+            case undocumented(statusCode: Swift.Int, OpenAPIRuntime.UndocumentedPayload)
+        }
+        @frozen public enum AcceptableContentType: AcceptableProtocol {
+            case any
+            case other(Swift.String)
+            public init?(rawValue: Swift.String) {
+                switch rawValue.lowercased() {
+                case "*/*":
+                    self = .any
+                default:
+                    self = .other(rawValue)
+                }
+            }
+            public var rawValue: Swift.String {
+                switch self {
+                case let .other(string):
+                    return string
+                case .any:
+                    return "*/*"
+                }
+            }
+            public static var allCases: [Self] {
+                [
+                    .any
                 ]
             }
         }

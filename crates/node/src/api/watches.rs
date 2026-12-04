@@ -561,14 +561,13 @@ async fn run_view(
     version: (u64, u64),
 ) -> Option<Arc<SharedRun>> {
     let req = ViewRequest {
-        app_id: stream.app.clone(),
-        method: d.view.clone(),
-        args: d.args.clone(),
-        caller: stream.holder.caller.clone(),
         strong: false,
-        min_index: 0,
-        via: None,
-        action: None,
+        ..ViewRequest::new(
+            stream.app.clone(),
+            d.view.clone(),
+            d.args.clone(),
+            stream.holder.caller.clone(),
+        )
     };
     let run = {
         let _permit = node.watches.runs.permits.acquire().await.ok()?;
@@ -840,14 +839,13 @@ async fn add_local(node: &Arc<Node>, add: AddWatch) -> Result<Value, ApiError> {
         return Err(too_many(Full::Caller));
     }
     let req = ViewRequest {
-        app_id: add.app.clone(),
-        method: add.view.clone(),
-        args: add.args.clone(),
-        caller: add.holder.caller.clone(),
         strong: false,
-        min_index: 0,
-        via: None,
-        action: None,
+        ..ViewRequest::new(
+            add.app.clone(),
+            add.view.clone(),
+            add.args.clone(),
+            add.holder.caller.clone(),
+        )
     };
     let run = node.view_component(&g, &req, None, true).await?;
     let a = &run.answer;

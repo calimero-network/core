@@ -24,3 +24,12 @@ fn exports_only_handle() {
 fn does_not_import_job() {
     assert!(!Wit::load().imports("app").contains(&app_interface("job")));
 }
+
+#[test]
+fn runs_no_longer_asks_that_a_file_be_public() {
+    let wit = Wit::load();
+    for gone in ["request-public", "make-private"] {
+        assert!(!wit.declares("runs", gone), "runs.{gone}");
+    }
+    assert!(wit.declares("runs", "grant-export"));
+}

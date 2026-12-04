@@ -253,16 +253,16 @@ async fn app_usage_is_counted_on_the_node_that_ran_the_wasm() {
         .unwrap()
         .node
         .view(&calimero_node::node::ViewRequest {
-            app_id: app.clone(),
-            method: "get".to_owned(),
-            args: json!({ "key": "k0" }),
-            caller: calimero_node::types::Caller::Account {
-                account: alice_id.clone(),
-            },
             strong: false,
             min_index: at,
-            via: None,
-            action: None,
+            ..calimero_node::node::ViewRequest::new(
+                app.clone(),
+                "get".to_owned(),
+                json!({ "key": "k0" }),
+                calimero_node::types::Caller::Account {
+                    account: alice_id.clone(),
+                },
+            )
         })
         .await
         .unwrap();
@@ -407,18 +407,14 @@ async fn a_runs_memory_is_billed_at_its_peak_not_its_declared_memory() {
         let started = std::time::Instant::now();
         let answer = r
             .node
-            .view(&calimero_node::node::ViewRequest {
-                app_id: app.clone(),
-                method: "hold".to_owned(),
-                args: json!({ "pages": pages }),
-                caller: calimero_node::types::Caller::Account {
+            .view(&calimero_node::node::ViewRequest::new(
+                app.clone(),
+                "hold".to_owned(),
+                json!({ "pages": pages }),
+                calimero_node::types::Caller::Account {
                     account: alice_id.clone(),
                 },
-                strong: true,
-                min_index: 0,
-                via: None,
-                action: None,
-            })
+            ))
             .await
             .unwrap();
         let elapsed = started.elapsed().as_secs_f64();
