@@ -3,6 +3,7 @@
 //! ([compute actions](https://calimero-network.github.io/core/protocol/compute-actions/)).
 
 use serde::{Deserialize, Serialize};
+use serde_json::Value;
 
 use super::runs::{RunCaps, RunRecord};
 
@@ -58,6 +59,22 @@ impl Units {
     #[must_use]
     pub fn is_zero(&self) -> bool {
         *self == Self::default()
+    }
+
+    /// As the run view shows it: decimal strings.
+    #[must_use]
+    pub fn view(self) -> Value {
+        serde_json::json!({ "fuel": self.fuel.to_string(), "wallMs": self.wall_ms.to_string() })
+    }
+
+    /// What `view` wrote.
+    #[must_use]
+    pub fn from_view(v: &Value) -> Option<Self> {
+        let n = |k: &str| v[k].as_str()?.parse().ok();
+        Some(Self {
+            fuel: n("fuel")?,
+            wall_ms: n("wallMs")?,
+        })
     }
 }
 
@@ -140,7 +157,7 @@ impl Budget {
 }
 
 /// How many grants a run holds: one for its first attempt and one more for each retry.
-fn grants_held(record: &RunRecord) -> u32 {
+pub(super) fn grants_held(record: &RunRecord) -> u32 {
     u32::try_from(record.attempts.len())
         .unwrap_or(u32::MAX)
         .max(1)
