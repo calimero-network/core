@@ -385,6 +385,8 @@ async fn a_member_who_does_not_manage_an_app_sees_only_their_own_grant() {
             "name": "shared",
             "bundle": &bundle,
             "org": org,
+            // Not null, which the record leaves out for everyone.
+            "initArgs": {},
             "grants": [
                 { "kind": "team", "team": team },
                 { "kind": "account", "account": bob_id },

@@ -526,7 +526,8 @@ async fn methods_run_as_intents_and_views_and_the_openapi_document_lists_them() 
         .call(
             &app,
             "set",
-            Some(json!({ "key": "a", "value": "2" })),
+            // The same call: a key sent again with other arguments is refused.
+            Some(json!({ "key": "a", "value": "1" })),
             Some("k-1"),
             None,
         )
