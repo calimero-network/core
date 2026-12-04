@@ -80,6 +80,7 @@ fn harness_runs_the_real_component() {
 #[test]
 fn files_made_in_calls_are_kept_after_they_commit_and_a_view_reads_them() {
     let mut t = app();
+    t.set_bytes_egress(true);
     let id = t
         .as_("bob")
         .call("saveFile", json!({ "data": "aGVsbG8" }))

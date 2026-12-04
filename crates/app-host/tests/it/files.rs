@@ -1328,3 +1328,13 @@ fn a_sequential_read_just_under_the_budget_succeeds_and_a_segment_past_it_is_ref
         before + 4
     );
 }
+
+#[test]
+fn removing_a_file_forgets_its_uploader() {
+    let files = MemoryFiles::default();
+    let id = files.insert_by(b"gone", "ada");
+    assert_eq!(files.uploader(&id).as_deref(), Some("ada"));
+    files.remove(&id);
+    assert_eq!(files.get(&id), None);
+    assert_eq!(files.uploader(&id), None);
+}

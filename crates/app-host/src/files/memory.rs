@@ -30,6 +30,8 @@ struct Store {
     grants_exports: bool,
     /// The file the call's request body made.
     body: Option<String>,
+    /// The app's bytes egress is off.
+    egress_off: bool,
 }
 
 impl MemoryFiles {
@@ -53,8 +55,25 @@ impl MemoryFiles {
     /// Stores `bytes` as the byte body of the call: `body` answers its id.
     pub fn insert_body(&self, bytes: &[u8]) -> String {
         let id = self.insert(bytes);
-        self.store().body = Some(id.clone());
+        self.set_body(Some(&id));
         id
+    }
+
+    /// Makes `body` answer `id`, or nothing, from now on.
+    pub fn set_body(&self, id: Option<&str>) {
+        self.store().body = id.map(str::to_owned);
+    }
+
+    /// Drops the file `id`, as the node's collection does one nothing refers to.
+    pub fn remove(&self, id: &str) {
+        let mut store = self.store();
+        let _ = store.files.remove(id);
+        let _ = store.uploaders.remove(id);
+    }
+
+    /// Plays an app whose bytes egress is off (`false`): `bytes_readable` answers no. On by default.
+    pub fn set_egress(&self, on: bool) {
+        self.store().egress_off = !on;
     }
 
     /// Makes `id` an output of a done run: the only kind of file `publish` accepts.
@@ -132,6 +151,10 @@ impl Files for MemoryFiles {
             size: bytes.len() as u64,
             bytes: bytes.clone(),
         })
+    }
+
+    fn bytes_readable(&self) -> Result<bool, FileError> {
+        Ok(!self.store().egress_off)
     }
 
     fn body(&self) -> Option<String> {

@@ -61,6 +61,10 @@ pub const GRANTS_NOT_DECLARED: &str = "the release does not declare files.grants
 pub const READ_TOO_LARGE: &str = "read too large";
 /// A read that would take a call, view or timer past [`MAX_RUN_READ_BYTES`].
 pub const RUN_READ_TOO_MUCH: &str = "run read too much";
+/// The most JSON a public view's value may be on the node's public route (`MAX_PUSHED_ANSWER_BYTES`).
+pub const MAX_PUBLIC_VALUE_BYTES: usize = 64 * 1024;
+/// The most base64url a byte-body call's args header may be on the node (`MAX_ARGS_HEADER_BYTES`).
+pub const MAX_ARGS_HEADER_BYTES: usize = 8 * 1024;
 /// `bytes.open` where the app's bytes egress is not declared and switched on.
 pub const EGRESS_OFF: &str = "EGRESS_OFF";
 pub const STREAM_NO_PARTS: &str = "a stream needs at least one part";

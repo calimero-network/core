@@ -28,6 +28,14 @@ fn an_escaped_path_is_this_routes_and_the_layer_refuses_it() {
 }
 
 #[test]
+fn the_harnesss_public_value_cap_is_this_routes() {
+    assert_eq!(
+        calimero_app_host::MAX_PUBLIC_VALUE_BYTES,
+        MAX_PUSHED_ANSWER_BYTES
+    );
+}
+
+#[test]
 fn a_value_at_the_cap_is_served_and_one_byte_over_is_refused() {
     let fits = Value::String("a".repeat(MAX_PUSHED_ANSWER_BYTES - 2));
     assert_eq!(json_value(&fits).unwrap().status(), 200);
