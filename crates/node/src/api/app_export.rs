@@ -506,7 +506,7 @@ struct Collected {
 }
 
 /// What an export does with a row of the app's state.
-enum Row {
+pub(crate) enum Row {
     Skip,
     State,
     File(ExportRef),
@@ -520,7 +520,7 @@ pub(super) fn exportable(f: &FileSeal) -> bool {
 
 /// Secrets and run scopes never leave; a file that may not leave, with its record, is not
 /// exported.
-fn classify(row: &PortableRow) -> eyre::Result<Row> {
+pub(crate) fn classify(row: &PortableRow) -> eyre::Result<Row> {
     let PortableRow::Hidden { tag, key, value } = row else {
         return Ok(Row::State);
     };

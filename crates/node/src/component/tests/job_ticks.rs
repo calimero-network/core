@@ -4,12 +4,14 @@
 use serde_json::json;
 
 use super::jobs::{call_with, person, seal_of, submission, submit_of, world, RUNNER_CAPS};
-use super::runs::{job_key, report, reported_as, signed_timeout, World, DIGEST, INPUT};
+use super::runs::{job_key, leader, report, reported_as, signed_timeout, World, DIGEST, INPUT};
 use super::*;
+use crate::api::app_export::{classify, Row};
+use crate::app::rows;
 use crate::component::budget::Units;
 use crate::component::job_ticks::*;
 use crate::component::jobs::{job_file_id, Job, JobState, Submission};
-use crate::job_wire::{sign_report, ReportStatus};
+use crate::job_wire::{sign_report, FailReason, ReportStatus};
 
 const T0: &str = "j1.t0";
 
@@ -620,4 +622,99 @@ fn a_job_delivers_at_most_its_limit_of_files() {
     assert!(judge(&j, &one, &[]).is_ok());
     j.deliveries.push(j.deliveries[0].clone());
     assert_eq!(judge(&j, &one, &[]), Err(BAD_COMMANDS));
+}
+
+/// The bytes of every row of the app group's state an export keeps: the node's tables, the
+/// files' records, the app's storage and idempotency rows, and the head.
+fn exported(w: &World, all: bool) -> Vec<u8> {
+    let state = w.r.engine.group_state(5);
+    let mut out = state.get(rows::HEAD).unwrap_or_default();
+    for tag in [rows::TABLES, rows::CBLOB, rows::CKV, rows::CIDEM] {
+        let keep = |key: &[u8], value: &[u8]| {
+            let row = calimero_log::PortableRow::Hidden {
+                tag,
+                key: key.to_vec(),
+                value: value.to_vec(),
+            };
+            all || !matches!(classify(&row).unwrap(), Row::Skip)
+        };
+        state
+            .scan_hidden(tag, |key, value| {
+                if keep(key, value) {
+                    out.extend(key);
+                    out.extend(value);
+                }
+                Ok(true)
+            })
+            .unwrap();
+    }
+    out
+}
+
+fn holds(bytes: &[u8], text: &str) -> bool {
+    bytes.windows(text.len()).any(|w| w == text.as_bytes())
+}
+
+#[test]
+fn an_export_carries_nothing_a_runner_wrote() {
+    let mut w = submitted(None);
+    let f = file_mark(4);
+    let list = json!({ "v": 1, "commands": [
+        { "start": { "step": "secretstep", "method": "step", "args": { "k": "SECRET-ARGS" } } },
+        { "deliver": { "file": f.id, "name": "SECRET-NAME" } },
+    ] });
+    end_tick(&mut w, T0, &list, vec![f]);
+    call_with(&mut w, person(), None, vec![submit_of("j2", submission())]);
+    let failed = list_failing(&mut w, "j2.t0", "SECRET-MESSAGE");
+    let a = w.finish(failed);
+    assert!(a.status == Status::Ok, "{a:?}");
+    call_with(&mut w, person(), None, vec![submit_of("j3", submission())]);
+    let fail = json!({ "v": 1, "commands": [{ "fail": { "reason": "SECRET-REASON" } }] });
+    end_tick(&mut w, "j3.t0", &fail, Vec::new());
+
+    let state = exported(&w, true);
+    for text in ["secretstep", "SECRET-ARGS", "SECRET-NAME", "SECRET-REASON"] {
+        assert!(holds(&state, text), "the state keeps {text}");
+    }
+    let export = exported(&w, false);
+    for text in [
+        "secretstep",
+        "SECRET-ARGS",
+        "SECRET-NAME",
+        "SECRET-REASON",
+        "SECRET-MESSAGE",
+    ] {
+        assert!(!holds(&export, text), "the export carries {text}");
+    }
+    assert!(
+        !holds(&state, "SECRET-MESSAGE"),
+        "a job run's message is never kept"
+    );
+}
+
+/// A new attempt of `run` and its job node's signed app-error final with `message`.
+fn list_failing(w: &mut World, run: &str, message: &str) -> FinalEntry {
+    let a = w.assign(run, &job_key(1));
+    assert!(a.status == Status::Ok, "{a:?}");
+    let n = u32::try_from(w.record(run).attempts.len()).unwrap();
+    let mut rep = report(
+        run,
+        n,
+        ReportStatus::Failed,
+        Some(FailReason::AppError),
+        &[],
+    );
+    rep.message = message.to_owned();
+    FinalEntry {
+        signature: Some(sign_report(&job_key(1), &DIGEST, &rep).unwrap()),
+        usage: rep.usage,
+        report: Some(rep),
+        ..leader(
+            w,
+            run,
+            FinalOutcome::Failed {
+                reason: FailedReason::AppError,
+            },
+        )
+    }
 }
