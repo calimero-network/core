@@ -254,8 +254,18 @@ async fn a_node_at_its_cap_of_export_streams_refuses_another() {
         assert_eq!(resp.status().as_u16(), 200);
         held.push(resp);
     }
-    let e = export_ref(&w.bob, &w.app, &w.file).await.unwrap_err();
-    assert_eq!(code(&e), (429, "RATE_LIMITED".to_owned()), "{e}");
+    let refused = (w.bob.transport())
+        .send(Request::new(Method::POST, path.clone()))
+        .await
+        .unwrap();
+    assert_eq!(refused.status().as_u16(), 429);
+    assert_eq!(
+        refused.headers().get("retry-after").map(|v| v.as_bytes()),
+        Some(&b"1"[..])
+    );
+    let body: serde_json::Value = refused.json().await.unwrap();
+    assert_eq!(body["error"], "RATE_LIMITED");
+    assert_eq!(body["details"]["retryAfter"], 1);
     drop(held);
     let mut ok = false;
     for _ in 0..100 {

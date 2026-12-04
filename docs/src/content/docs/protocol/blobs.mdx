@@ -253,7 +253,7 @@ Neither runs app code, and neither depends on the egress declaration or the swit
   A run's log, a file a pipeline run holds and a run-scoped file are left out with their records, as a backup leaves the run-scoped ones out; one file's export refuses them too.
   The egress log and the export log are rows of the state, so they are in the export, as in a backup.
 - **Limits.** An export takes one of the 30 a minute of the account, after it has one of the account's 4 export slots, so a refused slot costs no budget.
-  An export is not held to the node's or the app's share of view streams, so other tenants' slow readers do not keep it waiting; a node streams at most 32 exports at once, of which at most 24 are single-file ones so a whole-app export keeps a slot, and a further one is `429 RATE_LIMITED` before it spends a token.
+  An export is not held to the node's or the app's share of view streams, so other tenants' slow readers do not keep it waiting; a node streams at most 32 exports at once, of which at most 24 are single-file ones so a whole-app export keeps a slot, and a further one is `429 RATE_LIMITED` with `Retry-After: 1` before it spends a token.
   A whole-app export of more than 200,000 files, 8 GiB of state or a state that takes over ten minutes to read is refused `413 TOO_LARGE` before any byte or log row.
   One whole-app export of an app runs at a time on a node (`503 BUSY`).
   The passkey approval is consumed last: a whole-app export refused for the budget or by a node that does not host the app leaves it unused, and an approval that does not verify takes no token.
