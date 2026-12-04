@@ -189,6 +189,8 @@ A stream that could not be logged is not sent (`503`), and a view that could not
 A call's row is part of the call's own log entry, written when the entry applies on every replica, so a call that took effect has its row and a retry with the same idempotency key replays the recorded answer without writing a second one.
 A stream, read or export of the same caller and files that starts within a minute of the newest row's first folds into that row: `count` rises and `bytes` adds up, so a loop of identical requests does not push an earlier row out of the log.
 One caller starts at most 120 streams, reads and exports a minute on one app on one node (`429 RATE_LIMITED`); a call's read is logged but not counted, since its row is part of its entry.
+A visitor of a public link is one caller per key, so one that mints a new key for each request gets a fresh allowance each time and this limit does not hold it; a shared allowance would let one visitor block all the others.
+`totals` still count every one of those streams.
 The log keeps the last 1,000 rows, and `totals` (`rows` and `bytes`) count every stream ever logged, so trimming drops no evidence of how much left.
 `GET /apps/{app}/egress/bytes/log` reads it, for the owner and organization admins only.
 `GET /apps/{app}/egress` is unrelated: it names where the app's unit may send data over the network.
