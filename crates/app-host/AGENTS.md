@@ -55,11 +55,11 @@ sequenceDiagram
 | `core/context.rs` | `context.*` (caller, `via`, org, roles, teams, grants, links), `unique_id`, clocks, randomness, `log` |
 | `core/events.rs` | `emit` and its `EMIT_*` soft errors |
 | `core/xcall_ops.rs` | `xcall.send` (outbox) and `xcall.call`/`view`/`batch` (synchronous) |
-| `core/action_ops.rs` | `start_action`, `action.*`, `http_send` |
+| `core/action_ops.rs` | `start_action`, `action.*` (`action_usage` included), `http_send` |
 | `core/blob_ops.rs` | `blobs.info`, `blobs.grant`, the `BlobRef` check on `storage_put` |
 | `core/search_ops.rs` | `search.query` |
 | `core/crypto_ops.rs` | `crypto.sign`, `crypto.verify`, `MAX_CRYPTO_DATA_BYTES` |
-| `core/file_ops.rs` | `files.*`, `writer.*`, `reader.*`, `runs.publish`/`uploader`/`grant-export`/`request-public`/`make-private` |
+| `core/file_ops.rs` | `files.*`, `writer.*`, `reader.*`, `runs.publish`/`uploader`/`grant-export` |
 | `core/compute_ops.rs` | the `job` interface inside a compute run, `runs.start`/`cancel`, the result cap |
 | `types.rs` | `Invocation`, `InvocationKind`, `Caller`, `Budget`, `Outcome`, `Status`, `Directory`, `HostDenied` |
 | `abi.rs` | `Abi::from_json`: method kinds and attributes from the bundle's `calimero:abi` section |
@@ -69,6 +69,7 @@ sequenceDiagram
 | `fuel.rs` | the host-work fuel table and `SearchBudget` |
 | `time.rs` | the clocks and the random source each kind of run sees |
 | `action.rs`, `xcall.rs`, `blobs.rs`, `search.rs`, `files.rs`, `runs.rs` | provider traits, their `No*` defaults, wire types, keys and limits; `files/memory.rs` is `MemoryFiles` |
+| `units.rs` | `UnitMeter`: an app's reported usage by unit, shared with the node; `is_unit`, the `USAGE_*` soft errors |
 | `entry.rs` | `entry_bytes`: the size of the log entry a node writes for a run |
 
 Tests: unit tests sit beside their module (`src/<module>/tests.rs`); the integration tests are one binary, `tests/it/main.rs`, with a module per area (`storage`, `ranges`, `context`, `events`, `abi`, `live_views`, `blobs`, `search`, `fuel`, `xcalls`, `actions`, `files`, `compute`, `runs`) and shared fixtures in `tests/it/common.rs` (`NoDirectory`, `inv`, `core_for`, `empty_host`, `compute_inv`, `finish_ok`, ...).
@@ -103,7 +104,7 @@ flowchart TD
 | `http_send` | ✓ | ✓ | | ✓ | | ✓ | | |
 | `xcall_call` | ✓ | ✓ | | | | ✓ | | |
 | `xcall_view`, `xcall_batch` (views only) | ✓ | ✓ | | | ✓ | ✓ | | |
-| `action_key/view/call` | | | | | | ✓ (with `with_action`) | | |
+| `action_key/view/call`, `action_usage` | | | | | | ✓ (with `with_action`) | | |
 | `blobs_info`, `blobs_grant` | ✓ | ✓ | ✓ | ✓ | ✓ | | | |
 | `search_query` | | | | | ✓ | | | |
 | `crypto_sign`, `crypto_verify` | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | | |
@@ -114,7 +115,7 @@ flowchart TD
 | `files_info` | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ (inputs only) | |
 | `files_uploader` | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | | |
 | `files_grant_export` | ✓ | ✓ | ✓ | ✓ | ✓ | | | |
-| `compute_publish`, `files_request_public/make_private`, `compute_start/cancel` | ✓ | ✓ | ✓ | ✓ | | | | |
+| `compute_publish`, `compute_start/cancel` | ✓ | ✓ | ✓ | ✓ | | | | |
 | `compute_progress` | | | | | | | ✓ | |
 | `rebuild_*` | | | | | | | | ✗ (migrations are not enabled) |
 
@@ -126,7 +127,7 @@ A compute run also sees a constant context (see Compute runs below), and `org_ro
 
 - `HostCore` is `Send + 'static` (a wasmtime `Store`'s data): `HostCore::new(app_id, Arc<dyn StateView>, applied_index, Invocation, Arc<dyn Directory>)` owns or shares its inputs and returns `Err(InvalidInvocation)` for a `Timer` without `TimerCtx`, a `TimerCtx` on any other kind, or a `ComputeCtx` on anything but an `Action` (`RunOutsideAction`).
 - Providers default to ones that offer nothing: `NoBlobs`, `NoSearch` (every table "declares no search fields"), `NoHttp` (refused), `NoFiles` (nothing exists, `create` is `"files are not enabled"`), `NoRuns`, no action host, no xcall host (`XCALL_SYNC_UNAVAILABLE`), an empty `Abi`.
-- `finish(status, result, usage)`: any status but `Ok` empties everything the run would have changed (diff, events, xcalls, started actions, new files, published outputs, public changes, compute starts and cancels); the result, the logs and the HTTP exchanges stay. `usage.writes` is the core's own count; `Usage.peak_memory` is set by the engine.
+- `finish(status, result, usage)`: any status but `Ok` empties everything the run would have changed (diff, events, xcalls, started actions, new files, published outputs, compute starts and cancels); the result, the logs and the HTTP exchanges stay. `usage.writes` is the core's own count; `Usage.peak_memory` is set by the engine.
 - `Outcome::logs` are the app's own lines and may hold user data, so `HostCore` keeps none unless its embedder asks with `with_logs(true)` (default off: `log` drops each line at once), at most `MAX_LOG_BYTES` (64 KiB) then one `[log truncated]` line: a development node (`Config::app_logs`, `--dev`) and `meroctl local compute run` ask, a production node and a job node never do. Regression: `a_host_keeps_no_log_lines_unless_its_embedder_asks`. `Outcome`'s `Debug` prints only their count (`an_outcomes_debug_counts_its_log_lines_and_never_prints_them`), and the node stores none of them.
 - The executor, not this crate, refuses a log entry over 1 MiB. That check covers the diff and the events together, so a run within every event limit can still be refused as "entry too large".
 - `entry_bytes(EntryOf, EntryIds, &Outcome)` (`entry.rs`) is the length of the log entry (its format byte, then CBOR) `calimero-node` writes for a call, tick or `init` (pinned by the node's `the_host_cores_entry_size_is_the_logs`), with `MAX_ENTRY_BYTES`; the SDK's harness refuses a run over it as the node does. It leaves out a delivery's source fields and the marks of files, published outputs and compute starts.
@@ -201,6 +202,7 @@ The core adds to what the run owes; the engine takes it with `take_host_fuel()` 
 
 - `start_action` queues an `ActionStart` (key `a.<term>.<seq>.<n>` from the run's unique ids, at most `MAX_STARTED_ACTIONS`) on `Outcome::actions`, emptied unless `Ok`.
 - In a plain action with `HostCore::with_action(Arc<dyn ActionHost>)`: `action_key`, `action_view`, `action_call` (at most `MAX_ACTION_SUBCALLS` per run; a `__` method is the soft `ACTION_RESERVED_METHOD`; each call's key is `subcall_key(action key, method, args, occurrence)`, the occurrence counting identical (method, args hash) calls in the run). Storage stays off in actions.
+- `action_usage(unit, amount)` (WIT `action.usage`) adds to the app's `UnitMeter`, which the node hands a run with `HostCore::with_units` and keeps across runs. Soft errors: `USAGE_BAD_UNIT` (a unit outside 1 to `MAX_USAGE_UNIT_BYTES` of `[a-z0-9_:./-]`), `USAGE_TOO_MANY_UNITS` (a new unit past `MAX_USAGE_UNITS`, 32, per meter; a known one still adds) and `USAGE_NOT_METERED` (no meter: a node below the cluster version that brings it). Counts saturate. Regression: `only_a_plain_action_reports_usage`.
 - `http_send` ([Outbound HTTP from component calls](https://calimero-network.github.io/core/protocol/execution/#outbound-http-from-component-calls)) through `HostCore::with_http(Arc<dyn HttpHost>)`, at most `MAX_HTTP_REQUESTS` and `MAX_HTTP_BODY_BYTES`; a logged run records each exchange (`HttpExchange::record`, bodies cut to `MAX_RECORDED_BODY_BYTES` with their lengths) on `Outcome::http`, kept whatever the status.
 - `Budget::action(wall_secs)`: the action's wall clock, fuel and memory a call's. `MethodKind::Action { wall_secs }` (`"action"`, with `"action": { "wallSecs" }` in `1..=MAX_ACTION_WALL_SECS` (300), default `DEFAULT_ACTION_WALL_SECS` (10), refused on any other kind) and `MethodAbi::action_only` (`allowAction`) come from the ABI.
 
@@ -243,15 +245,15 @@ Files are sealed blobs written by runs ([Files of component apps](https://calime
 - A write refused for either cap, a failed provider `write` or a failed `finish` leaves the writer failed, so `finish` never seals a truncated file and the writer answers `"file write failed"` (`FILE_FAILED`), never `"file already finished"`.
 - `reader_read` fills to `min(max, remaining)` by looping over the provider, so chunking depends only on the file and `max`; a provider failure met after some bytes is answered by the next read.
 
-**Publishing and sharing** ([Publishing a compute output](https://calimero-network.github.io/core/protocol/blobs/#publishing-a-compute-output), [Export grants](https://calimero-network.github.io/core/protocol/blobs/#export-grants), [Public files](https://calimero-network.github.io/core/protocol/blobs/#public-files)):
+**Publishing and sharing** ([Publishing a compute output](https://calimero-network.github.io/core/protocol/blobs/#publishing-a-compute-output), [Export grants](https://calimero-network.github.io/core/protocol/blobs/#export-grants)):
 
 - `compute_publish(id)` asks `Files::publish`, which answers a `PublishedFile { source, id, size, bytes }` for an output of one of the app's done runs, else the soft `NOT_A_RUN_OUTPUT` (the default). Publishing a source twice in a run answers the same id and records one; at most `MAX_PUBLISHED_PER_RUN` (16) per run, then `"too many new files"`; at most `MAX_PUBLISHED_BYTES` (64 MiB) of plaintext, judged from `Files::info` before the bytes are read, then `"run published too much"`. `Outcome::published` carries them only for status `Ok`, and `storage_put` accepts a `BlobRef` to a blob the run published.
 - `files_uploader(id)` (the WIT `runs.uploader`) asks `Files::uploader`, which answers the account that uploaded the file, else none.
 - `files_grant_export(id, ttl_secs)` (the WIT `runs.grant-export`) answers, in order, the soft `GRANT_TTL` outside 1..=`MAX_EXPORT_GRANT_SECS` (600), `GRANT_NO_HOLDER` for a caller who is no person or API key, `NO_SUCH_FILE` for a file the provider does not hold (a file this run made included), then `Files::grant_export(id, holder, ttl)` with the holder `account:<id>` or `key:<id>` (default: the soft `GRANTS_NOT_DECLARED`).
-- `files_request_public(id)` needs `Files::declares_public` (else `PUBLIC_NOT_DECLARED`), `files_make_private(id)` needs `Files::public_enabled` (else `PUBLIC_DISABLED`); both need a file the provider holds (`NO_SUCH_FILE`), at most `MAX_PUBLIC_CHANGES_PER_RUN` (16) together (`PUBLIC_TOO_MANY`), and land on `Outcome::public_changes` only for status `Ok`. `files_create_typed(content_type)` labels a file (1 to `MAX_CONTENT_TYPE_BYTES` printable ASCII, else `BAD_CONTENT_TYPE`).
-- `MemoryFiles` (feature `testing`) is an in-memory provider: ids are the hex SHA-256 of the content, kept as one segment per file, and `apply(new_files)` plays the node applying an entry. `mark_output(id)` makes a stored file publishable, `insert_by(bytes, uploader)` stores a file as uploaded, `grant_exports()` plays a release that declares grants (its `grant_export` answers `grant.<holder>.<id>.<ttl>`), and `declare_public()` one that declares public files.
-- Byte body: `bytes_body()` (the WIT `bytes.body`) asks `Files::body`, which answers the id of the file the call's request body made (not yet in the app's state), in a `Call` invocation only (none in every other kind, and in compute runs, which do not import `bytes`); `MemoryFiles::insert_body(bytes)` plays a call that carried one. `MethodAbi::accepts_body` is `acceptsBody`, refused on any kind but a call and beside `confirm`.
-- Bytes reads: `bytes_open` (the WIT `bytes.open`) opens a file in a call, a view or a timer (`HostDenied` elsewhere), and `reader_read` of it then answers the soft `READ_TOO_LARGE` for a `max` over `MAX_READ_CHUNK` and `RUN_READ_TOO_MUCH` once the bytes the run loads from storage, charged with their fuel before each is fetched (`FileRead::next_load`), or a read asking for more than the run has left, would pass `MAX_RUN_READ_BYTES` (64 MiB); a compute run's reads are clamped as before.
+- `files_create_typed(content_type)` labels a file (1 to `MAX_CONTENT_TYPE_BYTES` printable ASCII, else `BAD_CONTENT_TYPE`).
+- `MemoryFiles` (feature `testing`) is an in-memory provider: ids are the hex SHA-256 of the content, kept as one segment per file, and `apply(new_files)` plays the node applying an entry. `mark_output(id)` makes a stored file publishable, `insert_by(bytes, uploader)` stores a file as uploaded, `grant_exports()` plays a release that declares grants (its `grant_export` answers `grant.<holder>.<id>.<ttl>`).
+- Byte body: `bytes_body()` (the WIT `bytes.body`) asks `Files::body`, which answers the id of the file the call's request body made (not yet in the app's state), in a `Call` invocation only (none in every other kind, and in compute runs, which do not import `bytes`); `MemoryFiles::insert_body(bytes)` plays a call that carried one. `MethodAbi::accepts_body` is `acceptsBody`, refused on any kind but a call and beside `confirm`; `MethodAbi::public_view` is `publicView`, refused on any kind but a view and beside `confirm`.
+- Bytes reads: `bytes_open` (the WIT `bytes.open`) opens a file in a call, a view or a timer (`HostDenied` elsewhere) when `Files::bytes_readable` allows it (default true; the node's says the release declares bytes egress and the owner turned it on, else the soft `EGRESS_OFF` and no byte reaches the guest), and `reader_read` of it then answers the soft `READ_TOO_LARGE` for a `max` over `MAX_READ_CHUNK` and `RUN_READ_TOO_MUCH` once the bytes the run loads from storage, charged with their fuel before each is fetched (`FileRead::next_load`), or a read asking for more than the run has left, would pass `MAX_RUN_READ_BYTES` (64 MiB); a compute run's reads are clamped as before.
 - Stream: `bytes_stream(&[StreamPart { id, range }])` (the WIT `bytes.answer-stream`) is `HostDenied` outside a view; a view answers once (`STREAM_TWICE`), at least one part (`STREAM_NO_PARTS`) and at most `MAX_STREAM_PARTS` (1,024, `STREAM_TOO_MANY_PARTS`), each a file the provider holds (`NO_SUCH_FILE`) with a range that is non-empty and inside it (`STREAM_BAD_RANGE`, also for a total that overflows); `Outcome::stream` carries the parts only for status `Ok`.
 
 ### Compute runs
@@ -273,7 +275,7 @@ Files are sealed blobs written by runs ([Files of component apps](https://calime
 ### The ABI
 
 - `Abi::from_json` requires `abiVersion` in `SUPPORTED_ABI_VERSIONS` (`[1]`; missing is `MissingAbiVersion`, unsupported is `UnsupportedAbiVersion`), ignores unknown keys at the top level and per method, and refuses a known key with a wrongly shaped value (`BadAbi`).
-- `"kind": "compute"` with `"compute": { fuel, memoryMib, wallSecs, result }` is `MethodKind::Compute(ComputeCaps)`; `computeResult` is `MethodAbi::compute_result` (call methods only). `from_json` refuses caps outside `1..=MAX_COMPUTE_FUEL` (10^12), 4,096 MiB, 900 s, a missing fuel or result, a `result` that is not a `computeResult` method of the same ABI (not checked for a compute component's ABI, `"world": "calimero:app/compute@0.5.12"`, which lists compute methods only and refuses any other kind), and `compute` on another kind; `Budget::compute(&caps)` is the run's budget.
+- `"kind": "compute"` with `"compute": { fuel, memoryMib, wallSecs, result }` is `MethodKind::Compute(ComputeCaps)`; `computeResult` is `MethodAbi::compute_result` (call methods only). `from_json` refuses caps outside `1..=MAX_COMPUTE_FUEL` (10^12), 4,096 MiB, 900 s, a missing fuel or result, a `result` that is not a `computeResult` method of the same ABI (not checked for a compute component's ABI, `"world": "calimero:app/compute@0.6.0"`, which lists compute methods only and refuses any other kind), and `compute` on another kind; `Budget::compute(&caps)` is the run's budget.
 - `subscribable` is `MethodAbi::subscribable`, refused on anything but a view; `watchIntervalMs` is `MethodAbi::watch_interval`, refused outside `MIN_WATCH_INTERVAL`..=`MAX_WATCH_INTERVAL` (250 ms–10 s) and on non-subscribable methods. A timer needs `every` (`"<n>s"`, `"<n>m"`, `"<n>h"`), which every other kind refuses.
 
 ### Live views

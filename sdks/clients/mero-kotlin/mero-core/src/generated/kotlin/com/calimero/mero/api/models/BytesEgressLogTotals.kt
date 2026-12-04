@@ -31,38 +31,18 @@ import kotlinx.serialization.Contextual
 /**
  * 
  *
- * @param id 
- * @param propertySize 
- * @param requestedMs 
- * @param contentType 
- * @param uploader 
- * @param approvedBy 
- * @param approvedMs 
+ * @param rows 
+ * @param bytes 
  */
 @Serializable
 
-data class PublicFilesFilesInner (
+data class BytesEgressLogTotals (
 
-    @SerialName(value = "id")
-    val id: kotlin.String,
+    @SerialName(value = "rows")
+    val rows: kotlin.Long,
 
-    @SerialName(value = "size")
-    val propertySize: kotlin.Long,
-
-    @SerialName(value = "requestedMs")
-    val requestedMs: kotlin.Long,
-
-    @SerialName(value = "contentType")
-    val contentType: kotlin.String? = null,
-
-    @SerialName(value = "uploader")
-    val uploader: kotlin.String? = null,
-
-    @SerialName(value = "approvedBy")
-    val approvedBy: kotlin.String? = null,
-
-    @SerialName(value = "approvedMs")
-    val approvedMs: kotlin.Long? = null
+    @SerialName(value = "bytes")
+    val bytes: kotlin.Long
 
 ) {
 

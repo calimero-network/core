@@ -7,8 +7,8 @@ from ...client import AuthenticatedClient, Client
 from ...types import Response, UNSET
 from ... import errors
 
+from ...models.bytes_egress import BytesEgress
 from ...models.error import Error
-from ...models.public_files import PublicFiles
 from typing import cast
 
 
@@ -18,7 +18,7 @@ def _get_kwargs(
 
     _kwargs: dict[str, Any] = {
         "method": "get",
-        "url": "/apps/{app}/files/public".format(
+        "url": "/apps/{app}/egress/bytes".format(
             app=app,
         ),
     }
@@ -28,9 +28,9 @@ def _get_kwargs(
 
 def _parse_response(
     *, client: Union[AuthenticatedClient, Client], response: httpx.Response
-) -> Optional[Union[Error, PublicFiles]]:
+) -> Optional[Union[BytesEgress, Error]]:
     if response.status_code == 200:
-        response_200 = PublicFiles.from_dict(response.json())
+        response_200 = BytesEgress.from_dict(response.json())
 
         return response_200
 
@@ -44,10 +44,10 @@ def _parse_response(
 
         return response_403
 
-    if response.status_code == 409:
-        response_409 = Error.from_dict(response.json())
+    if response.status_code == 404:
+        response_404 = Error.from_dict(response.json())
 
-        return response_409
+        return response_404
 
     if response.status_code == 421:
         response_421 = Error.from_dict(response.json())
@@ -62,7 +62,7 @@ def _parse_response(
 
 def _build_response(
     *, client: Union[AuthenticatedClient, Client], response: httpx.Response
-) -> Response[Union[Error, PublicFiles]]:
+) -> Response[Union[BytesEgress, Error]]:
     return Response(
         status_code=HTTPStatus(response.status_code),
         content=response.content,
@@ -75,13 +75,13 @@ def sync_detailed(
     app: str,
     *,
     client: AuthenticatedClient,
-) -> Response[Union[Error, PublicFiles]]:
-    """An app's public files
+) -> Response[Union[BytesEgress, Error]]:
+    """An app's bytes egress switch
 
-     Every file one of the app's runs asked to make public: pending (no `approvedBy`) or approved, with
-    its size, content type and uploader; the app's owner or an admin of its organization.
+     Whether the app's release declares `bytes.egress` and the owner's switch as last set (none while it
+    never was: off); the app's owner or an admin of its organization.
 
-    **Who:** signed in (a session or an API key).
+    **Who:** an account holder (a passkey session not bound to an app's frontend).
 
     Args:
         app (str):
@@ -91,7 +91,7 @@ def sync_detailed(
         httpx.TimeoutException: If the request takes longer than Client.timeout.
 
     Returns:
-        Response[Union[Error, PublicFiles]]
+        Response[Union[BytesEgress, Error]]
     """
 
     kwargs = _get_kwargs(
@@ -109,13 +109,13 @@ def sync(
     app: str,
     *,
     client: AuthenticatedClient,
-) -> Optional[Union[Error, PublicFiles]]:
-    """An app's public files
+) -> Optional[Union[BytesEgress, Error]]:
+    """An app's bytes egress switch
 
-     Every file one of the app's runs asked to make public: pending (no `approvedBy`) or approved, with
-    its size, content type and uploader; the app's owner or an admin of its organization.
+     Whether the app's release declares `bytes.egress` and the owner's switch as last set (none while it
+    never was: off); the app's owner or an admin of its organization.
 
-    **Who:** signed in (a session or an API key).
+    **Who:** an account holder (a passkey session not bound to an app's frontend).
 
     Args:
         app (str):
@@ -125,7 +125,7 @@ def sync(
         httpx.TimeoutException: If the request takes longer than Client.timeout.
 
     Returns:
-        Union[Error, PublicFiles]
+        Union[BytesEgress, Error]
     """
 
     return sync_detailed(
@@ -138,13 +138,13 @@ async def asyncio_detailed(
     app: str,
     *,
     client: AuthenticatedClient,
-) -> Response[Union[Error, PublicFiles]]:
-    """An app's public files
+) -> Response[Union[BytesEgress, Error]]:
+    """An app's bytes egress switch
 
-     Every file one of the app's runs asked to make public: pending (no `approvedBy`) or approved, with
-    its size, content type and uploader; the app's owner or an admin of its organization.
+     Whether the app's release declares `bytes.egress` and the owner's switch as last set (none while it
+    never was: off); the app's owner or an admin of its organization.
 
-    **Who:** signed in (a session or an API key).
+    **Who:** an account holder (a passkey session not bound to an app's frontend).
 
     Args:
         app (str):
@@ -154,7 +154,7 @@ async def asyncio_detailed(
         httpx.TimeoutException: If the request takes longer than Client.timeout.
 
     Returns:
-        Response[Union[Error, PublicFiles]]
+        Response[Union[BytesEgress, Error]]
     """
 
     kwargs = _get_kwargs(
@@ -170,13 +170,13 @@ async def asyncio(
     app: str,
     *,
     client: AuthenticatedClient,
-) -> Optional[Union[Error, PublicFiles]]:
-    """An app's public files
+) -> Optional[Union[BytesEgress, Error]]:
+    """An app's bytes egress switch
 
-     Every file one of the app's runs asked to make public: pending (no `approvedBy`) or approved, with
-    its size, content type and uploader; the app's owner or an admin of its organization.
+     Whether the app's release declares `bytes.egress` and the owner's switch as last set (none while it
+    never was: off); the app's owner or an admin of its organization.
 
-    **Who:** signed in (a session or an API key).
+    **Who:** an account holder (a passkey session not bound to an app's frontend).
 
     Args:
         app (str):
@@ -186,7 +186,7 @@ async def asyncio(
         httpx.TimeoutException: If the request takes longer than Client.timeout.
 
     Returns:
-        Union[Error, PublicFiles]
+        Union[BytesEgress, Error]
     """
 
     return (

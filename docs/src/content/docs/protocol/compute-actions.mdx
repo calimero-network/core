@@ -273,6 +273,7 @@ To read a compute method's log lines, run it on your own machine with `meroctl l
 - **Deadline.** A run with no report by its attempt's timestamp plus its wall cap plus `DEADLINE_GRACE` (60 s), less the leader's outages (at most `QUEUED_RUN_TIMEOUT`), ends as failed with reason `timeout`.
 - **Cancel.** `runs.cancel(run)` in a logged write marks the run; the leader stops the job and commits a cancelled final entry, which may carry the job node's signed cancelled report and its usage.
   A cancel whose job node does not answer has no usage, and a run that already finished keeps its report and outputs (done stays done).
+  A job its cancel stops reports its whole fuel budget, as one stopped by its wall cap does.
   A job node that keeps answering that the run still runs cannot hold the run open: `CANCEL_DEADLINE` (20 s of healthy time, at most ten times that in wall time) after the current leader first sees the cancel, the run ends from the signed report the leader already holds for the attempt, else cancelled with no usage, and the job node is sent a last delete.
   Later reports for the attempt change nothing, as the first final wins.
   The result method sees `cancelled`.
@@ -398,9 +399,10 @@ What is left of it is the budget, less what the jobs that ended used, less what 
 A job starts with `fuel = min(its cap, fuel left)` and `wall = min(its cap, wall left)`, so parallel jobs can never jointly exceed the budget.
 Its granted caps are held while it runs and, when it ends, it gives back what it did not use.
 A job charges every attempt it made, each cut to that attempt's grant.
-An attempt's wall time is the time the logged entries put between its start and its end: the first attempt starts at the grant, so it counts the wait for a job node, which errs on the safe side.
+Only its last attempt, and only when the run's final carries that attempt's signed report (a job's own outcome, or a wall-capped `timeout`), is charged what it used: the fuel its report says, and the time the logged entries put between its start and its end (the first attempt starts at the grant, so it counts the wait for a job node, which errs on the safe side).
 A report has no wall figure, and the CPU time it does carry is not what a waiting job holds.
-Its fuel is what the last attempt's report says it used, and the granted fuel for an attempt that ended in a retry or left no report (lost, out of time, or stopped by the leader's cancel).
+Every other attempt is charged its whole grant of fuel and wall time: one that ended in a retry, whose job node may run on to its caps after the leader gave it up, and a last one whose final carries no report (lost, out of time by the deadline, the quota, a final too large, stopped by the leader's cancel).
+A job that ran to its wall cap, or that its cancel stopped, reports its whole granted fuel: the engine cannot know how much less it burned ([What host work costs](/protocol/limits/#what-host-work-costs)).
 A retry holds one more grant while it runs: when the budget has none to hold, the retry is refused and the job ends `timeout`.
 When the run ends, what its jobs still hold is freed, and a job that ends after that still counts what it used.
 A job that would get no fuel or less than a second of wall time is not started.
@@ -484,10 +486,11 @@ Someone else exports only with an [export grant](/protocol/blobs/#export-grants)
 The job node measures CPU seconds, peak memory times wall time (GiB-seconds) and fuel used, and signs them in its report.
 Every attempt that left a signed report that holds up is charged what it signed, however the run ended: done, an app failure, a cancel the payer asked for, an attempt that ran until its wall cap (its job node signs a `timeout` report and the run ends `timeout`), the leader's deadline or a cancel after the report came, outputs over the file quota, a final too large.
 A report that does not hold up (it names a log, cancels unasked, passes the run's caps, or its outputs do not match what it signed or do not fit) is not charged: its attempt is lost and retried, and counts as unaccounted like a silent one, so a job node's failure never costs the payer.
-The `timeout` job reason is never in a final entry: the leader ends such a run itself, so the final is a leader's `timeout` with no report, and a leader of an earlier release, which cannot decode the reason, reads the attempt as lost as before.
+The leader ends a wall-capped run itself, as `timeout`; from the cluster version that brings `signedTimeouts` its final carries the job node's signed `timeout` report and that report's usage (replicas verify it as they verify a job's outcome), so the run's record, its result method's `usage` and its pipeline receipt state exactly what the counters charge, and a payer can check the job signed it. Below that version the final carries no report, and a leader of an earlier release, which cannot decode the reason, reads the attempt as lost as before.
 It is added to `calimero_app_compute_cpu_seconds_total`, `calimero_app_compute_gib_seconds_total` and `calimero_app_compute_fuel_total` (labels `app`, `org`, `developer`) by the node that built the entry leaving the attempt behind (the next attempt, by its assignment digest, or the run's final, by its `idTerm`, which only one leader mints), once the run's record shows that entry applied, so exactly one node counts it and an answer lost to a retry or a leader change does not lose it.
 A run whose last attempt left a report that holds up counts one call in `calimero_app_calls_total{kind="compute"}`; an attempt left behind with no such report counts in `calimero_app_compute_unaccounted_attempts_total`.
-The run's final keeps its own usage as before: a leader's outcome records none.
+The run's final states the usage the counters charge for its last attempt whenever it carries that attempt's report: a job's outcome, or a wall-capped `timeout`.
+The other leader outcomes record none: one by the deadline (no report came), the quota, a final too large, or the leader's cancel is charged the signed report the leader holds, if any, so its receipt does not state it.
 
 Not covered, so neither charged nor counted as unaccounted:
 
@@ -732,10 +735,10 @@ The first valid final of the latest attempt (0 before any) wins.
 | `cancelled` | `cancelRequested`; either the leader's (no report, zero usage) or the job node's verified cancelled report |
 | `failed lost` | Every attempt used |
 | `failed quota` | Nothing further |
-| `failed timeout` | A run that was assigned |
+| `failed timeout` | A run that was assigned; it may carry the latest attempt's report, verified as a job's, whose reason is `timeout`, with `usage` exactly the report's and no outputs |
 | `failed refused`, `failed not-granted` | A run with no attempt |
 
-Leader outcomes carry no report, no outputs and zero usage.
+Leader outcomes carry no report, no outputs and zero usage, but a `timeout` that carries its attempt's signed `timeout` report.
 Outputs are bounded by `MAX_NEW_FILES`, `MAX_FILE_BYTES` each and `MAX_COMPUTE_FILE_BYTES` together.
 A job's CPU and memory usage are at most the wall cap plus `DEADLINE_GRACE`.
 An output id that is not a blob id, is already a blob of the app, or is listed twice is refused.
@@ -938,7 +941,7 @@ The only caches are of immutable data: `Node::pipeline_by_hash` and `caps_of_com
 
 #### Receipts
 
-- A linked run's final writes a `StepRunProof` (`component/proofs.rs`, the `stepProofs` table by step run id); a leader-ended run's proof has no report fields.
+- A linked run's final writes a `StepRunProof` (`component/proofs.rs`, the `stepProofs` table by step run id); a leader-ended run's proof has no report fields, except a wall-capped `failed:timeout`, whose proof carries the job's signed `timeout` report and its usage like a job's outcome (`SIGNED_LEADER_REASONS` in `calimero_client::receipt`, which every client's verifier lists).
 - Proofs go with the pipeline run's record (`drop_step_proofs`), so they outlive the `RunRecord`s.
 - A cached run has no proof; its item row keeps its cache key.
 - `PipelineRun::input_files` records each input's size and hash at start.
@@ -952,7 +955,7 @@ The only caches are of immutable data: `Node::pipeline_by_hash` and `caps_of_com
 #### Usage budget
 
 `PipelineRun::usage` is a `UsageCap { maxUsage, worstCase }` (each a `Units { fuel, wallMs }`), written by the start route once `Feature::PipelineUsageBudget` is logged; the leader refuses a start entry that names one before.
-`PipelineRun::usage_so_far` sums what ended jobs charged (`charged_usage`, added in `settle_step_run`) and `usage_held` what running jobs hold: a grant when apply starts a wave, one more for each retry (`hold_retry`, refused with `BUDGET_EXHAUSTED` when the budget has none), all released in `settle_step_run` and zeroed when the run ends (`settle_pipeline`).
+`PipelineRun::usage_so_far` sums what ended jobs charged (`charged_usage`, added in `settle_step_run`; `Final::carries_report` decides whether the last attempt is charged its report or its grant) and `usage_held` what running jobs hold: a grant when apply starts a wave, one more for each retry (`hold_retry`, refused with `BUDGET_EXHAUSTED` when the budget has none), all released in `settle_step_run` and zeroed when the run ends (`settle_pipeline`).
 `plan` cuts each wave with `Budget::afford`, then `Budget::spend` cuts each run's caps to what is left, and `Failed{BUDGET_EXHAUSTED}` is added for the step only when nothing is left and nothing is held.
 Apply refuses a `Start` or `More` whose granted caps pass what is left and takes `Failed{BUDGET_EXHAUSTED}` on a running step as `StepState::capped`.
 A run that started with a `CostCap` (`PipelineRun::cost`) keeps the rules it started under.

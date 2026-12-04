@@ -38,6 +38,9 @@ Generated from core's `docs/public/openapi.json`.
 | `blob_list(app)` | `GET /apps/{app}/blobs` | List an app's blobs |
 | `blob_revoke(app, id)` | `POST /apps/{app}/blobs/{id}/revoke` | Invalidate a blob's grants |
 | `blob_upload(app, sealed=…, body, content_type='application/octet-stream')` | `POST /apps/{app}/blobs` | Upload a blob. *Refusals:* `400 USE_FILES_API`, `429 QUOTA_EXCEEDED` |
+| `bytes_egress_log(app)` | `GET /apps/{app}/egress/bytes/log` | An app's bytes egress log |
+| `bytes_egress_read(app)` | `GET /apps/{app}/egress/bytes` | An app's bytes egress switch |
+| `bytes_egress_set(app, on, confirm=None)` | `POST /apps/{app}/egress/bytes` | Turn an app's bytes egress on or off. **passkey**. *Refusals:* `403 ASSERTION_REFUSED`, `403 SIGN_COUNT_REPLAYED`, `409 BYTES_EGRESS_NOT_DECLARED` |
 | `call(app, method, args=…, idempotency_key=…, confirm=None)` | `POST /apps/{app}/intents` | Call a method. **passkey** (the method is a `confirm` method of the app's ABI). *Refusals:* `400 RESERVED_IDEMPOTENCY_KEY`, `403 ASSERTION_REFUSED`, `403 SIGN_COUNT_REPLAYED`, `409 RELEASE_DEADLINE`, `413 ARGS_TOO_LARGE`, `422 APP_ERROR`, `422 TRAP`, `429 QUOTA_EXCEEDED`, `503 TIMEOUT` |
 | `create(name=…, bundle=…, package=…, version=…, service=…, org=…, new_org=…, grants=…, init_args=…, metadata=…, deployment=…)` | `POST /apps` | Create an app instance. *Refusals:* `400 ACCESS_REMOVED`, `400 AMBIGUOUS_COMPUTE`, `400 NOT_OFFERED`, `400 NO_SUCH_SERVICE`, `400 ORG_INSTANCE`, `400 ORG_REQUIRED`, `400 STANDALONE_INSTANCE`, `400 VERSION_REQUIRED`, `403 ACCOUNT_NOT_LINKED`, `409 FEATURE_NOT_ACTIVE`, `409 NO_ORGANIZATION`, `409 RELEASE_DEADLINE`, `409 RUNTIME_TOO_OLD`, `422 INIT_FAILED`, `429 QUOTA_EXCEEDED` |
 | `delegate(app, target, confirm=None)` | `PUT /apps/{app}/delegations/{target}` | Let an app call another as you. **passkey**. *Refusals:* `403 ASSERTION_REFUSED`, `403 SIGN_COUNT_REPLAYED`, `409 FEATURE_NOT_ACTIVE`, `409 NOTHING_TO_DELEGATE` |
@@ -79,13 +82,10 @@ Generated from core's `docs/public/openapi.json`.
 | `policy_set(app, policy=…, confirm=None)` | `POST /apps/{app}/upgrade-policy` | Set an app's own update policy. **passkey**. *Refusals:* `400 BAD_UPGRADE_POLICY`, `403 ASSERTION_REFUSED`, `403 SIGN_COUNT_REPLAYED`, `409 FEATURE_NOT_ACTIVE` |
 | `presence_get(app)` | `GET /apps/{app}/presence` | Who is present |
 | `presence_publish(app, seq, state=…)` | `POST /apps/{app}/presence` | Publish presence. *Refusals:* `400 BAD_STATE` |
-| `public_files_approve(app, id, confirm=None)` | `POST /apps/{app}/files/{id}/public` | Approve a public file. **passkey**. *Refusals:* `403 ASSERTION_REFUSED`, `403 SIGN_COUNT_REPLAYED`, `409 FEATURE_NOT_ACTIVE`, `409 PUBLIC_NOT_DECLARED` |
-| `public_files_list(app)` | `GET /apps/{app}/files/public` | An app's public files. *Refusals:* `409 FEATURE_NOT_ACTIVE` |
-| `public_files_make_private(app, id)` | `DELETE /apps/{app}/files/{id}/public` | Make a file private. *Refusals:* `409 FEATURE_NOT_ACTIVE` |
-| `public_files_read(app, id)` | `GET /apps/{app}/files/{id}/public` | Read a public file. *Refusals:* `409 FEATURE_NOT_ACTIVE`, `429 TOO_MANY_READS` |
 | `public_link_create(app, label=…, expires_at=…, rate_per_minute=…, confirm=None)` | `POST /apps/{app}/public-links` | Make a public link of an instance. **passkey**. *Refusals:* `403 ASSERTION_REFUSED`, `403 SIGN_COUNT_REPLAYED`, `409 FEATURE_NOT_ACTIVE`, `409 PUBLIC_LINKS_OFF`, `429 QUOTA_EXCEEDED` |
 | `public_link_list(app)` | `GET /apps/{app}/public-links` | An instance's public links |
 | `public_link_revoke(app, link, confirm=None)` | `DELETE /apps/{app}/public-links/{link}` | Revoke a public link. **passkey**. *Refusals:* `403 ASSERTION_REFUSED`, `403 SIGN_COUNT_REPLAYED` |
+| `public_view_read(app, method, args=…, min_index=…)` | `GET /apps/{app}/public/{method}` | Read a public view. *Refusals:* `400 BAD_QUERY`, `429 TOO_MANY_READS`, `503 NOT_CAUGHT_UP` |
 | `run(app, run)` | `GET /apps/{app}/runs/{run}` | One compute run |
 | `run_logs(app, run)` | `GET /apps/{app}/runs/{run}/logs` | A compute run's attempt logs |
 | `runs(app, limit=…, before=…)` | `GET /apps/{app}/runs` | An app's compute runs. *Refusals:* `400 BAD_CURSOR`, `400 BAD_LIMIT` |

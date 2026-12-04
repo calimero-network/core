@@ -11,8 +11,10 @@
 //! - An attempt the next attempt left behind is charged its signed usage by the node that
 //!   committed the next one; with no such report it is counted as unaccounted instead.
 //! - The final's attempt is charged by the node that built the final: the final's own usage
-//!   when it carries the job's report, else the signed usage this node holds for that attempt
-//!   (a timeout, a cancel, the quota, a final too large), else counted as unaccounted.
+//!   when it carries the job's report (a job's outcome, or a `timeout` that carries the report
+//!   of an attempt that ran to its wall cap, so the run's receipt states what was charged), else
+//!   the signed usage this node holds for that attempt (a timeout by the deadline, a cancel, the
+//!   quota, a final too large), else counted as unaccounted.
 //!
 //! A report that does not hold up (it names a log, cancels unasked, passes the caps, or its
 //! outputs do not match or fit) is its job node's failure, not the payer's cost: the caller never
@@ -121,7 +123,7 @@ impl Ledger {
         if !std::mem::take(&mut self.final_terms).contains(&end.id_term) {
             return true;
         }
-        if end.outcome.carries_report() {
+        if end.carries_report() {
             charge.add(&end.usage);
             charge.reported = true;
         } else if end.attempt > 0 {
@@ -200,6 +202,7 @@ mod tests {
             id_term,
             id_seq: 1,
             message: String::new(),
+            reported: outcome.carries_report(),
         });
         rec
     }
@@ -277,6 +280,20 @@ mod tests {
         let mut cancel = sole_leader(Some(4));
         let rec = ended(record(1), FinalOutcome::Cancelled, 0, 7);
         assert_eq!(settle(&mut cancel, &rec), (charged(4, true, 0), true));
+    }
+
+    #[test]
+    fn a_timeout_that_carries_the_signed_report_is_charged_its_finals_usage_alone() {
+        // The leader holds the wall-capped attempt's report (noted, and also noted again late
+        // by the delete after the final): only the final's usage, the receipt's, is charged.
+        let mut ledger = sole_leader(Some(9));
+        let mut rec = ended(record(1), failed(FailedReason::Timeout), 9, 7);
+        if let Some(end) = rec.final_.as_mut() {
+            end.reported = true;
+        }
+        assert_eq!(settle(&mut ledger, &rec), (charged(9, true, 0), true));
+        ledger.signed(1, usage(9));
+        assert_eq!(settle(&mut ledger, &rec), (Charge::default(), true), "once");
     }
 
     #[test]

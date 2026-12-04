@@ -240,7 +240,7 @@ async fn may_run(
     account: &str,
     sys_index: Option<u64>,
 ) -> Result<(), ApiError> {
-    if !node.sys(|s| may_handle_files(s, app, Some(account))) {
+    if !may_handle_files(node, app, Some(account)) {
         return Err(ApiError::forbidden(
             "only the app's owner and its organization's members run its pipelines",
         ));
@@ -710,16 +710,12 @@ async fn started_before(
     launch: &Launch,
 ) -> Result<Option<PipelineStarted>, ApiError> {
     let known = node
-        .view(&crate::node::ViewRequest {
-            app_id: app.app_id.clone(),
-            method: PIPELINE_VIEW.to_owned(),
-            args: json!({ "key": key, "files": false, "items": false, "secrets": true }),
-            caller: caller.clone(),
-            strong: true,
-            min_index: 0,
-            via: None,
-            action: None,
-        })
+        .view(&crate::node::ViewRequest::new(
+            app.app_id.clone(),
+            PIPELINE_VIEW.to_owned(),
+            json!({ "key": key, "files": false, "items": false, "secrets": true }),
+            caller.clone(),
+        ))
         .await?
         .result;
     if known.is_null() {
@@ -875,16 +871,12 @@ async fn run_view(
     files: bool,
 ) -> Result<Value, ApiError> {
     let answer = node
-        .view(&crate::node::ViewRequest {
-            app_id: app.app_id.clone(),
-            method: PIPELINE_VIEW.to_owned(),
-            args: json!({ "run": run, "files": files }),
-            caller: caller.clone(),
-            strong: true,
-            min_index: 0,
-            via: None,
-            action: None,
-        })
+        .view(&crate::node::ViewRequest::new(
+            app.app_id.clone(),
+            PIPELINE_VIEW.to_owned(),
+            json!({ "run": run, "files": files }),
+            caller.clone(),
+        ))
         .await?;
     Ok(answer.result)
 }
@@ -978,16 +970,12 @@ pub(super) async fn retry(
     let (app, p) = runner(&node, &headers, &app_id, "retry").await?;
     node.require_upgraded_nodes().await?;
     let answer = node
-        .view(&crate::node::ViewRequest {
+        .view(&crate::node::ViewRequest::new(
             app_id,
-            method: PIPELINE_VIEW.to_owned(),
-            args: json!({ "run": run, "files": false, "items": false, "secrets": true }),
-            caller: p.caller.clone(),
-            strong: true,
-            min_index: 0,
-            via: None,
-            action: None,
-        })
+            PIPELINE_VIEW.to_owned(),
+            json!({ "run": run, "files": false, "items": false, "secrets": true }),
+            p.caller.clone(),
+        ))
         .await?;
     let original = answer.result;
     if original.is_null() || !shows(&p, &original) {
@@ -1051,18 +1039,14 @@ pub(super) async fn get(
     let app_id = node.canonical_app_id(&app_id);
     let app = component_app(&node, &app_id).await?;
     let p = pipeline_gate(&node, &headers, &app, false).await?;
-    let files = node.sys(|s| may_handle_files(s, &app, p.caller.account()));
+    let files = may_handle_files(&node, &app, p.caller.account());
     let answer = node
-        .view(&crate::node::ViewRequest {
+        .view(&crate::node::ViewRequest::new(
             app_id,
-            method: PIPELINE_VIEW.to_owned(),
-            args: json!({ "run": run, "files": files }),
-            caller: p.caller.clone(),
-            strong: true,
-            min_index: 0,
-            via: None,
-            action: None,
-        })
+            PIPELINE_VIEW.to_owned(),
+            json!({ "run": run, "files": files }),
+            p.caller.clone(),
+        ))
         .await?;
     match answer.result {
         view if view.is_object() && shows(&p, &view) => Ok(Json(view)),
@@ -1087,7 +1071,7 @@ pub(super) async fn list(
     let app_id = node.canonical_app_id(&app_id);
     let app = component_app(&node, &app_id).await?;
     let p = pipeline_gate(&node, &headers, &app, false).await?;
-    let files = node.sys(|s| may_handle_files(s, &app, p.caller.account()));
+    let files = may_handle_files(&node, &app, p.caller.account());
     let pipelines = p.api_key.as_ref().and_then(|k| k.pipelines.clone());
     let limit = match q.limit {
         None => Value::Null,
@@ -1096,16 +1080,12 @@ pub(super) async fn list(
             .map_err(|_| ApiError::bad_request("BAD_LIMIT", "limit is a whole number"))?),
     };
     let answer = node
-        .view(&crate::node::ViewRequest {
+        .view(&crate::node::ViewRequest::new(
             app_id,
-            method: PIPELINE_VIEW.to_owned(),
-            args: json!({ "limit": limit, "files": files, "pipelines": pipelines }),
-            caller: p.caller.clone(),
-            strong: true,
-            min_index: 0,
-            via: None,
-            action: None,
-        })
+            PIPELINE_VIEW.to_owned(),
+            json!({ "limit": limit, "files": files, "pipelines": pipelines }),
+            p.caller.clone(),
+        ))
         .await?;
     let mut result = answer.result;
     keep_shown(&p, &mut result);

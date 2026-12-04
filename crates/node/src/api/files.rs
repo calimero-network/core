@@ -401,14 +401,8 @@ pub(super) async fn files_gate_p(
     let Some(account) = p.caller.account().map(str::to_owned) else {
         return Err(ApiError::unauthenticated("sign in to use files"));
     };
-    if app.executor != crate::types::Executor::Component {
-        return Err(ApiError::new(
-            409,
-            "NOT_SUPPORTED",
-            "only a component app holds files",
-        ));
-    }
-    if !node.sys(|s| may_handle_files(s, &app, Some(&account))) {
+    app.require_files_app()?;
+    if !may_handle_files(node, &app, Some(&account)) {
         return Err(ApiError::forbidden(
             "only the app's owner and its organization's members use its files",
         ));
@@ -430,16 +424,12 @@ pub(super) async fn key_files(
     #[cfg(feature = "testing")]
     crate::testing::count_key_scan();
     let answer = node
-        .view(&crate::node::ViewRequest {
-            app_id: app.app_id.clone(),
-            method: crate::node::PIPELINE_VIEW.to_owned(),
-            args: json!({ "pipelines": names, "fileIds": true }),
-            caller: p.caller.clone(),
-            strong: true,
-            min_index: 0,
-            via: None,
-            action: None,
-        })
+        .view(&crate::node::ViewRequest::new(
+            app.app_id.clone(),
+            crate::node::PIPELINE_VIEW.to_owned(),
+            json!({ "pipelines": names, "fileIds": true }),
+            p.caller.clone(),
+        ))
         .await?;
     // `pipelineKeyScope` is active, so every leader answers the ask; a missing list reaches none.
     let ids = answer.result["files"]
@@ -779,14 +769,7 @@ pub(super) fn routes() -> Router<Arc<Node>> {
             "/apps/{app}/files/uploads/{upload}/complete",
             post(upload_complete),
         )
-        .route("/apps/{app}/files/public", get(public_files::list))
         .route("/apps/{app}/files/{id}", get(file_info))
-        .route(
-            "/apps/{app}/files/{id}/public",
-            get(public_files::read)
-                .post(public_files::approve)
-                .delete(public_files::make_private),
-        )
         .route("/apps/{app}/files/{id}/export", post(exports::export))
         .route("/apps/{app}/files/{id}/segments/{k}", get(exports::segment))
         .route(

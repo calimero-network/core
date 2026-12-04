@@ -702,6 +702,45 @@ extension CalimeroClient {
             }
         }
 
+        /// An app's bytes egress log: `GET /apps/{app}/egress/bytes/log` (`bytes_egress_log`).
+        ///
+        /// Every stream that started to a caller who is neither the app's owner nor a member of its organization, as core logged it (the app cannot write or drop a row), the last 1,000; the app's owner or an admin of its organization.
+        ///
+        /// **Who:** an account holder (a passkey session not bound to an app's frontend).
+        @discardableResult
+        public func bytesEgressLog(app: Swift.String) async throws -> Components.Schemas.BytesEgressLog {
+            let input = Operations.BytesEgressLog.Input(path: .init(app: app))
+            return try await client.perform { api in
+                try await api.bytesEgressLog(input).ok.body.json
+            }
+        }
+
+        /// An app's bytes egress switch: `GET /apps/{app}/egress/bytes` (`bytes_egress_read`).
+        ///
+        /// Whether the app's release declares `bytes.egress` and the owner's switch as last set (none while it never was: off); the app's owner or an admin of its organization.
+        ///
+        /// **Who:** an account holder (a passkey session not bound to an app's frontend).
+        @discardableResult
+        public func bytesEgressRead(app: Swift.String) async throws -> Components.Schemas.BytesEgress {
+            let input = Operations.BytesEgressRead.Input(path: .init(app: app))
+            return try await client.perform { api in
+                try await api.bytesEgressRead(input).ok.body.json
+            }
+        }
+
+        /// Turn an app's bytes egress on or off: `POST /apps/{app}/egress/bytes` (`bytes_egress_set`).
+        ///
+        /// Whether a view's stream may go to a caller who is neither the app's owner nor a member of its organization: off on every new install, even when the release declares `bytes.egress`; while off or undeclared such a stream is `404`, and the owner's and members' streams are never affected. The app's owner or an admin of its organization, with a passkey over `{ on }` either way (`412` first; the retry's body adds `confirm`). Turning it on for a release that does not declare it is `409 BYTES_EGRESS_NOT_DECLARED`.
+        ///
+        /// **Who:** an account holder (a passkey session not bound to an app's frontend). **Step-up:** answers `412 CONFIRM_REQUIRED` first; send the same request again with `confirm`, a passkey assertion over `details.challenge`.
+        @discardableResult
+        public func bytesEgressSet(app: Swift.String, on: Swift.Bool, passkey: (any PasskeyProvider)? = nil) async throws -> Components.Schemas.Logged {
+            let input = Operations.BytesEgressSet.Input(path: .init(app: app), body: .json(.init(on: on)))
+            return try await client.perform(passkey: passkey) { api in
+                try await api.bytesEgressSet(input).ok.body.json
+            }
+        }
+
         /// An app's events as server-sent events: `GET /apps/{app}/events` (`events`).
         ///
         /// Committed events from index `from`, then live ones, each to its audience. With `watch=true`, a watch stream instead: its first frame is `event: stream` with `{ stream }`, then `event: view-result` (`id: <index>:<seq>`, `{ sub, index, answer }`, or `{ sub, index, error }` for an app error) when a watched view's answer changed (the first change at once, then at most one per the watch's interval), `event: view-changed` (`{ sub, index }`) when the new answer is over 64 KiB (read it), and `event: watch-ended` (`{ sub, reason }`: `access-lost`, `view-refused` or `read-set-unbounded`) when a watch is dropped. `stream` with `last` (or `Last-Event-ID`) resumes a stream within 30 s: each watch touched after `last` is sent its current answer again; a stream that is gone comes back as a new one followed by `event: watch-reset` (`{}`), and its watches must be added again.
@@ -960,58 +999,6 @@ extension CalimeroClient {
             }
         }
 
-        /// Approve a public file: `POST /apps/{app}/files/{id}/public` (`public_files_approve`).
-        ///
-        /// Makes the file readable by anyone at `GET .../public`: the app's owner or an admin of its organization approves a run's pending request (`runs.request-public`), with a passkey over `{ id, size, contentType }` (`412` first; the retry's JSON body is `{ confirm }`). No pending request is `404`; a release that does not declare `files.grants` `public` is `409 PUBLIC_NOT_DECLARED`; `409 FEATURE_NOT_ACTIVE` below cluster version 1.0.0-rc.41.
-        ///
-        /// **Who:** signed in (a session or an API key). **Step-up:** answers `412 CONFIRM_REQUIRED` first; send the same request again with `confirm`, a passkey assertion over `details.challenge`.
-        @discardableResult
-        public func publicFilesApprove(app: Swift.String, id: Swift.String, passkey: (any PasskeyProvider)? = nil) async throws -> Components.Schemas.Logged {
-            let input = Operations.PublicFilesApprove.Input(path: .init(app: app, id: id))
-            return try await client.perform(passkey: passkey) { api in
-                try await api.publicFilesApprove(input).ok.body.json
-            }
-        }
-
-        /// An app's public files: `GET /apps/{app}/files/public` (`public_files_list`).
-        ///
-        /// Every file one of the app's runs asked to make public: pending (no `approvedBy`) or approved, with its size, content type and uploader; the app's owner or an admin of its organization.
-        ///
-        /// **Who:** signed in (a session or an API key).
-        @discardableResult
-        public func publicFilesList(app: Swift.String) async throws -> Components.Schemas.PublicFiles {
-            let input = Operations.PublicFilesList.Input(path: .init(app: app))
-            return try await client.perform { api in
-                try await api.publicFilesList(input).ok.body.json
-            }
-        }
-
-        /// Make a file private: `DELETE /apps/{app}/files/{id}/public` (`public_files_make_private`).
-        ///
-        /// The file is private again, or its pending request dropped: the app's owner or an admin of its organization, no passkey. A file the app does not hold is `404`.
-        ///
-        /// **Who:** signed in (a session or an API key).
-        @discardableResult
-        public func publicFilesMakePrivate(app: Swift.String, id: Swift.String) async throws -> Components.Schemas.Logged {
-            let input = Operations.PublicFilesMakePrivate.Input(path: .init(app: app, id: id))
-            return try await client.perform { api in
-                try await api.publicFilesMakePrivate(input).ok.body.json
-            }
-        }
-
-        /// Read a public file: `GET /apps/{app}/files/{id}/public` (`public_files_read`).
-        ///
-        /// The file's bytes, with its content type (`application/octet-stream` for none), for anyone: a file one of the app's runs asked to make public (`runs.request-public`, a release declaring `files.grants` `public`) and the app's owner or an admin of its organization approved. Also served in the clear (a `GET` or `HEAD` outside the sealed channel, `Access-Control-Allow-Origin: *`), so a browser's `<img>` reads it; sandboxed by `Content-Security-Policy` and cached at most 60 s. Any other file, an app whose release no longer declares public files, or a file made private again is `404`. At most 600 reads a minute per app per node (`429 TOO_MANY_READS`); `409 FEATURE_NOT_ACTIVE` below cluster version 1.0.0-rc.41.
-        ///
-        /// **Who:** anyone.
-        @discardableResult
-        public func publicFilesRead(app: Swift.String, id: Swift.String) async throws -> Data {
-            let input = Operations.PublicFilesRead.Input(path: .init(app: app, id: id))
-            return try await client.perform { api in
-                try await Data(collecting: api.publicFilesRead(input).ok.body.any, upTo: .max)
-            }
-        }
-
         /// Make a public link of an instance: `POST /apps/{app}/public-links` (`public_link_create`).
         ///
         /// A link whose token lets anyone call the instance's `#[app::public]` methods as an anonymous visitor (`Caller::Visitor { link, key }`), whatever its access: send `Authorization: Bearer vis1.<token>.<visitor key>.<at>.<signature>`, the visitor's own Ed25519 key (64 hex) signing `"calimero.visitor.v1\0" ‖ link ‖ 0 ‖ key ‖ 0 ‖ at` (hex) with `at` within 5 minutes of the node's clock. Whoever may change the instance's access, while its organization allows public links (`409 PUBLIC_LINKS_OFF`). `ratePerMinute` (1 to 600, default 60) bounds each visitor's calls on each node; `expiresAt` (Unix seconds) is optional. The token is answered once; the log keeps only its public key (`link`). At most 16 per instance. `412` first; `409 FEATURE_NOT_ACTIVE` below cluster version 1.0.0-rc.33.
@@ -1048,6 +1035,19 @@ extension CalimeroClient {
             let input = Operations.PublicLinkRevoke.Input(path: .init(app: app, link: link))
             return try await client.perform(passkey: passkey) { api in
                 try await api.publicLinkRevoke(input).ok.body.json
+            }
+        }
+
+        /// Read a public view: `GET /apps/{app}/public/{method}` (`public_view_read`).
+        ///
+        /// A view the app's release marks `public_view`, run as an anonymous visitor with no credentials: a value answers as JSON (at most 64 KiB, `413 TOO_LARGE`), a stream as its bytes with the first file's content type (`application/octet-stream` for none). Egress: the release declares `bytes.egress` and the owner has it on, else `404` with no hint whether the method exists, as for a method not marked `public_view`. `args` is the view's arguments as URL-encoded JSON (at most 16 KiB of query; `400 BAD_QUERY`), `minIndex` an entry the view waits for (`503 NOT_CAUGHT_UP`). Also served in the clear (a `GET` or `HEAD` outside the sealed channel, `Access-Control-Allow-Origin: *`), so a browser's `<img>` reads it; every answer carries `Content-Security-Policy: sandbox; default-src 'none'` and `X-Content-Type-Options: nosniff`, and a success is cached at most 60 s. A stream is logged in the egress log as `public` and is cut when the owner turns egress off. A read that reaches a marked method of an app this node holds open takes from 600 a minute per app on each node and 6,000 per node (`429 TOO_MANY_READS`); each default read is served through the app's leader, which carries the sum over nodes. A value is not logged or counted, so with the switch on up to about 37.5 MiB a minute per app per node (600 values of 64 KiB) leave unlogged; streams are logged. The operator rate-limits per client at the TLS front. A `HEAD` of a stream sends its headers only: no body, no stream slot, no log row. Anything short of a declaring app, a marked method and the switch on (as this node holds it) is the same `404`, before `args` is read and before a read token is taken. Any other method is `405`; `Range` is not supported.
+        ///
+        /// **Who:** anyone.
+        @discardableResult
+        public func publicViewRead(app: Swift.String, method: Swift.String, args: Swift.String? = nil, minIndex: Swift.Int64? = nil) async throws -> Data {
+            let input = Operations.PublicViewRead.Input(path: .init(app: app, method: method), query: .init(args: args, minIndex: minIndex))
+            return try await client.perform { api in
+                try await Data(collecting: api.publicViewRead(input).ok.body.any, upTo: .max)
             }
         }
 

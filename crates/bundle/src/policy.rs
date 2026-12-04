@@ -110,9 +110,6 @@ pub enum FileGrants {
     /// The app's runs may grant one caller the export of one file for a few minutes
     /// (`runs.grant-export`): the caller then exports it as the owner would.
     Export,
-    /// The app's runs may ask that a file be readable by anyone (`runs.request-public`); a
-    /// person (the instance's owner or an admin of its organization) approves each request.
-    Public,
 }
 
 impl FileGrants {
@@ -121,7 +118,6 @@ impl FileGrants {
     pub const fn as_str(self) -> &'static str {
         match self {
             Self::Export => "export",
-            Self::Public => "public",
         }
     }
 }
@@ -145,6 +141,15 @@ impl BundleFiles {
     }
 }
 
+/// What the release declares about the bytes its views stream (`bytes`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct BundleBytes {
+    /// Its views may stream bytes to callers who are neither the instance's owner nor a member
+    /// of its organization, once the owner turns that on.
+    pub egress: bool,
+}
+
 /// Reads `files.grants`: one word or a list of distinct words, at least one, returned
 /// sorted. A node reads a release record's grants with it too.
 ///
@@ -166,7 +171,7 @@ pub fn file_grants<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Vec<FileGra
     grants.dedup();
     if grants.is_empty() || grants.len() != named {
         return Err(serde::de::Error::custom(
-            "files.grants names each of export and public at most once, and at least one",
+            "files.grants names export at most once, and at least one",
         ));
     }
     Ok(grants)

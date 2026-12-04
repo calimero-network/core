@@ -89,22 +89,30 @@ fn moving_into_a_release_that_grants_exports_is_red() {
     assert_eq!(back.class, Class::Green, "{back:?}");
 }
 
-/// A release that newly declares `files.grants` `public` is red, beside one that already
-/// grants exports: its runs may ask for a file to be public, a new way out.
+/// Moving into a release declaring `bytes.egress` from one that does not is red: its views
+/// may then stream bytes to callers outside the organization, once the owner turns it on.
 #[test]
-fn moving_into_a_release_that_asks_for_public_files_is_red() {
-    let public = |mut u: Unit| {
-        u.app.grants_exports = true;
-        u.app.grants_public = true;
+fn moving_into_a_release_that_declares_bytes_egress_is_red() {
+    let declares = |mut u: Unit| {
+        u.app.bytes_egress = true;
         u
     };
-    let mut exports = local_unit("1.0.0");
-    exports.app.grants_exports = true;
-    let c = classify(&exports, &public(local_unit("1.1.0")));
+    let c = classify(&local_unit("1.0.0"), &declares(local_unit("1.1.0")));
     assert_eq!(c.class, Class::Red);
-    assert_eq!(codes(&c), ["grantsPublicFiles"]);
-    let again = classify(&public(local_unit("1.0.0")), &public(local_unit("1.1.0")));
+    assert_eq!(codes(&c), ["bytesEgress"]);
+    let mut member = local_unit("1.1.0");
+    member.members.get_mut("store").unwrap().bytes_egress = true;
+    assert_eq!(
+        codes(&classify(&local_unit("1.0.0"), &member)),
+        ["bytesEgress"]
+    );
+    let again = classify(
+        &declares(local_unit("1.0.0")),
+        &declares(local_unit("1.1.0")),
+    );
     assert_eq!(again.class, Class::Green, "{again:?}");
+    let back = classify(&declares(local_unit("1.0.0")), &local_unit("1.1.0"));
+    assert_eq!(back.class, Class::Green, "{back:?}");
 }
 
 /// Moving into a release declaring `lineage: pinned` from one that does not is red: the

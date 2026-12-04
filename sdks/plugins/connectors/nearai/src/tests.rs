@@ -485,3 +485,15 @@ fn a_stream_cut_short_or_not_of_chunks_is_unusable_and_an_error_status_reads_as_
         })
     );
 }
+
+#[test]
+fn a_models_unit_is_lowercased_with_other_bytes_replaced_and_cut_to_the_hosts_cap() {
+    assert_eq!(
+        unit(TOKENS_IN, "Qwen/Qwen3.8-27B"),
+        "tokens_in:qwen/qwen3.8-27b"
+    );
+    assert_eq!(unit(TOKENS_OUT, "a b@ć"), "tokens_out:a_b__");
+    let long = unit(TOKENS_IN, &"M".repeat(500));
+    assert_eq!(long.len(), env::MAX_USAGE_UNIT_BYTES);
+    assert!(long.bytes().skip(10).all(|b| b == b'm'), "{long}");
+}

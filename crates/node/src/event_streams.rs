@@ -43,8 +43,8 @@ struct Counts {
 }
 
 /// The streams open on this node, in total, by account and by app, and the shares allowed
-/// (node, account, app, callers without an account per app).
-pub struct EventStreams(Mutex<Counts>, (usize, usize, usize, usize));
+/// (node, account, app, callers without an account per app, those callers on the whole node).
+pub struct EventStreams(Mutex<Counts>, (usize, usize, usize, usize, usize));
 
 impl Default for EventStreams {
     fn default() -> Self {
@@ -53,16 +53,26 @@ impl Default for EventStreams {
             MAX_EVENT_STREAMS_PER_ACCOUNT,
             MAX_EVENT_STREAMS_PER_APP,
             MAX_EVENT_STREAMS_PER_APP,
+            MAX_EVENT_STREAMS,
         )
     }
 }
 
 impl EventStreams {
-    /// Streams limited to `node` in all, `account` per account, `app` per app and `anonymous`
-    /// per app for callers without an account.
+    /// Streams limited to `node` in all, `account` per account, `app` per app, `anonymous`
+    /// per app for callers without an account and `anonymous_node` of them on the whole node.
     #[must_use]
-    pub fn with_limits(node: usize, account: usize, app: usize, anonymous: usize) -> Self {
-        Self(Mutex::default(), (node, account, app, anonymous))
+    pub fn with_limits(
+        node: usize,
+        account: usize,
+        app: usize,
+        anonymous: usize,
+        anonymous_node: usize,
+    ) -> Self {
+        Self(
+            Mutex::default(),
+            (node, account, app, anonymous, anonymous_node),
+        )
     }
 
     fn counts(&self) -> MutexGuard<'_, Counts> {
@@ -85,13 +95,15 @@ impl EventStreams {
     /// The share the stream would go past, the account's (the anonymous callers', as
     /// [`Full::Account`]) judged first.
     pub fn take(self: &Arc<Self>, account: Option<&str>, app: &str) -> Result<StreamSlot, Full> {
-        let (node, per_account, per_app, per_anonymous) = self.1;
+        let (node, per_account, per_app, per_anonymous, anonymous_node) = self.1;
         let mut c = self.counts();
         let (held, share) = match account {
             Some(a) => (c.by_account.get(a), per_account),
             None => (c.anonymous.get(app), per_anonymous),
         };
-        if held.copied().unwrap_or(0) >= share {
+        if held.copied().unwrap_or(0) >= share
+            || (account.is_none() && c.anonymous.values().sum::<usize>() >= anonymous_node)
+        {
             return Err(Full::Account);
         }
         if c.by_app.get(app).copied().unwrap_or(0) >= per_app {
@@ -198,7 +210,7 @@ mod tests {
 
     #[test]
     fn callers_without_an_account_share_a_small_share_per_app_and_leave_accounts_theirs() {
-        let s = Arc::new(EventStreams::with_limits(16, 4, 8, 2));
+        let s = Arc::new(EventStreams::with_limits(16, 4, 8, 2, 8));
         let anon: Vec<_> = (0..2).map(|_| s.take(None, "app").unwrap()).collect();
         assert_eq!(s.take(None, "app").err(), Some(Full::Account));
         s.take(None, "other").expect("another app's share");
@@ -207,5 +219,20 @@ mod tests {
             .expect("an account is not held back");
         drop(anon);
         let _again = s.take(None, "app").expect("the dropped slots are back");
+    }
+
+    #[test]
+    fn callers_without_an_account_cannot_take_the_nodes_streams_across_apps() {
+        let s = Arc::new(EventStreams::with_limits(16, 4, 8, 2, 8));
+        let anon: Vec<_> = (0..4)
+            .flat_map(|n| (0..2).map(move |_| n))
+            .map(|n| s.take(None, &format!("app{n}")).expect("within the shares"))
+            .collect();
+        assert_eq!(s.take(None, "app4").err(), Some(Full::Account));
+        let _alice = s
+            .take(Some("alice"), "app4")
+            .expect("an account still starts");
+        drop(anon);
+        let _again = s.take(None, "app4").expect("the dropped slots are back");
     }
 }

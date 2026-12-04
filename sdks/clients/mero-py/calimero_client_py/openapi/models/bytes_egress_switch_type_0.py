@@ -6,39 +6,42 @@ from attrs import field as _attrs_field
 
 from ..types import UNSET, Unset
 
-from typing import cast
-
-if TYPE_CHECKING:
-    from ..models.public_files_files_item import PublicFilesFilesItem
-
-
-T = TypeVar("T", bound="PublicFiles")
+T = TypeVar("T", bound="BytesEgressSwitchType0")
 
 
 @_attrs_define
-class PublicFiles:
-    """`GET /apps/{app}/files/public`: the files a run asked to make public, pending (no `approvedBy`) or approved.
-
+class BytesEgressSwitchType0:
+    """
     Attributes:
-        files (list['PublicFilesFilesItem']):
+        on (bool):
+        by (str):
+        at_ms (int):
+        epoch (int):
     """
 
-    files: list["PublicFilesFilesItem"]
+    on: bool
+    by: str
+    at_ms: int
+    epoch: int
     additional_properties: dict[str, Any] = _attrs_field(init=False, factory=dict)
 
     def to_dict(self) -> dict[str, Any]:
-        from ..models.public_files_files_item import PublicFilesFilesItem
+        on = self.on
 
-        files = []
-        for files_item_data in self.files:
-            files_item = files_item_data.to_dict()
-            files.append(files_item)
+        by = self.by
+
+        at_ms = self.at_ms
+
+        epoch = self.epoch
 
         field_dict: dict[str, Any] = {}
         field_dict.update(self.additional_properties)
         field_dict.update(
             {
-                "files": files,
+                "on": on,
+                "by": by,
+                "atMs": at_ms,
+                "epoch": epoch,
             }
         )
 
@@ -46,22 +49,24 @@ class PublicFiles:
 
     @classmethod
     def from_dict(cls: type[T], src_dict: Mapping[str, Any]) -> T:
-        from ..models.public_files_files_item import PublicFilesFilesItem
-
         d = dict(src_dict)
-        files = []
-        _files = d.pop("files")
-        for files_item_data in _files:
-            files_item = PublicFilesFilesItem.from_dict(files_item_data)
+        on = d.pop("on")
 
-            files.append(files_item)
+        by = d.pop("by")
 
-        public_files = cls(
-            files=files,
+        at_ms = d.pop("atMs")
+
+        epoch = d.pop("epoch")
+
+        bytes_egress_switch_type_0 = cls(
+            on=on,
+            by=by,
+            at_ms=at_ms,
+            epoch=epoch,
         )
 
-        public_files.additional_properties = d
-        return public_files
+        bytes_egress_switch_type_0.additional_properties = d
+        return bytes_egress_switch_type_0
 
     @property
     def additional_keys(self) -> list[str]:

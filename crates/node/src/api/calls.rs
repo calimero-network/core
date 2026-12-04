@@ -148,16 +148,14 @@ async fn component_intents(
         .is_some_and(|m| m.kind == calimero_app_host::MethodKind::View && !m.confirm)
     {
         let a = node
-            .view(&ViewRequest {
-                app_id: app_id.clone(),
-                method: body.method,
-                args: body.args,
-                caller: p.caller.clone(),
-                strong: true,
-                min_index: 0,
-                via: None,
-                action: None,
-            })
+            .view(&ViewRequest::new(
+                app_id.clone(),
+                body.method,
+                body.args,
+                p.caller.clone(),
+            ))
+            .await?;
+        node.egress_reads(&app_id, &p.caller, p.bound_app().is_some(), &a.opened, true)
             .await?;
         return Ok(component_answer(
             node,
@@ -194,8 +192,8 @@ async fn component_intents(
         }
         None => (None, None),
     };
-    let applied = match node
-        .call_component(&CallRequest {
+    let (applied, opened) = match node
+        .call_component_reading(&CallRequest {
             idempotency_key: body.idempotency_key,
             consent: consent_value,
             sys_index: p.sys_index,
@@ -216,6 +214,8 @@ async fn component_intents(
         }
         other => other?,
     };
+    node.egress_reads(&app_id, &p.caller, p.bound_app().is_some(), &opened, false)
+        .await?;
     // A call (never a view, which a replica answers itself) names the app's leader.
     Ok(with_leader_hint(
         node,
@@ -233,8 +233,8 @@ pub(super) async fn call_consented(
     idempotency_key: String,
     consent: Value,
 ) -> Result<(u64, Value), ApiError> {
-    let a = node
-        .call_component(&CallRequest {
+    let (a, opened) = node
+        .call_component_reading(&CallRequest {
             idempotency_key: Some(idempotency_key),
             consent: Some(consent),
             sys_index: p.sys_index,
@@ -247,6 +247,14 @@ pub(super) async fn call_consented(
             )
         })
         .await?;
+    node.egress_reads(
+        &follow_up.app,
+        &p.caller,
+        p.bound_app().is_some(),
+        &opened,
+        false,
+    )
+    .await?;
     applied_refusal(&a).map_or(Ok((a.index, a.result)), Err)
 }
 
@@ -311,24 +319,20 @@ async fn views(
     let app_id = node.canonical_app_id(&app_id);
     let app = node.app(&app_id).await?;
     let p = gate(&node, &headers, &app, &body.method, false).await?;
-    let account = p.caller.account().map(str::to_owned);
     let a = node
         .view_streamed(&ViewRequest {
-            app_id: app_id.clone(),
-            method: body.method,
-            args: body.args,
-            caller: p.caller,
             strong: body.consistency.as_deref() != Some("stale"),
             min_index: body.min_index,
-            via: None,
-            action: None,
+            ..ViewRequest::new(app_id.clone(), body.method, body.args, p.caller.clone())
         })
+        .await?;
+    node.egress_reads(&app_id, &p.caller, p.bound_app().is_some(), &a.opened, true)
         .await?;
     Ok(
         match component_failure(a.index, &a.status, &a.error, a.timeout) {
             Some(e) => e.into_response(),
             None if !a.stream.is_empty() => {
-                return super::view_stream::serve(&node, &app, account.as_deref(), &a.stream).await;
+                return super::view_stream::serve_session(&node, &app, &p, &a.stream).await;
             }
             None => {
                 let receipt = node.receipt(&app_id, a.index, &a.result);
@@ -643,18 +647,14 @@ async fn app_run(
         return Err(ApiError::not_found("no such run"));
     }
     let p = gate(&node, &headers, &app, "*", false).await?;
-    let files = node.sys(|s| may_handle_files(s, &app, p.caller.account()));
+    let files = may_handle_files(&node, &app, p.caller.account());
     let answer = node
-        .view(&ViewRequest {
+        .view(&ViewRequest::new(
             app_id,
-            method: crate::node::RUN_VIEW.to_owned(),
-            args: json!({ "run": run, "files": files }),
-            caller: p.caller,
-            strong: true,
-            min_index: 0,
-            via: None,
-            action: None,
-        })
+            crate::node::RUN_VIEW.to_owned(),
+            json!({ "run": run, "files": files }),
+            p.caller,
+        ))
         .await?;
     if answer.result.is_null() {
         return Err(ApiError::not_found("no such run"));
@@ -673,16 +673,12 @@ async fn app_run_logs(
     let (app, account, p) = files_gate_p(&node, &headers, &app_id, false).await?;
     refuse_pipeline_key(&p)?;
     let answer = node
-        .view(&ViewRequest {
-            app_id: app.app_id,
-            method: crate::node::RUN_VIEW.to_owned(),
-            args: json!({ "run": run, "files": true }),
-            caller: Caller::Account { account },
-            strong: true,
-            min_index: 0,
-            via: None,
-            action: None,
-        })
+        .view(&ViewRequest::new(
+            app.app_id,
+            crate::node::RUN_VIEW.to_owned(),
+            json!({ "run": run, "files": true }),
+            Caller::Account { account },
+        ))
         .await?;
     if answer.result.is_null() {
         return Err(ApiError::not_found("no such run"));
@@ -713,7 +709,7 @@ async fn app_runs(
         return Err(ApiError::not_found("no such run"));
     }
     let p = gate(&node, &headers, &app, "*", false).await?;
-    let files = node.sys(|s| may_handle_files(s, &app, p.caller.account()));
+    let files = may_handle_files(&node, &app, p.caller.account());
     let limit = match q.limit {
         None => Value::Null,
         Some(l) => json!(l
@@ -721,16 +717,12 @@ async fn app_runs(
             .map_err(|_| { ApiError::bad_request("BAD_LIMIT", "limit is a whole number") })?),
     };
     let answer = node
-        .view(&ViewRequest {
+        .view(&ViewRequest::new(
             app_id,
-            method: crate::node::RUN_VIEW.to_owned(),
-            args: json!({ "limit": limit, "before": q.before, "files": files }),
-            caller: p.caller,
-            strong: true,
-            min_index: 0,
-            via: None,
-            action: None,
-        })
+            crate::node::RUN_VIEW.to_owned(),
+            json!({ "limit": limit, "before": q.before, "files": files }),
+            p.caller,
+        ))
         .await?;
     Ok(Json(answer.result))
 }

@@ -47,6 +47,7 @@ use crate::types::{
     Directory, Event, HostDenied, InvalidInvocation, Invocation, InvocationKind, Outcome, Status,
     TrapKind, Usage, Xcall, WALL_CLOCK_EXCEEDED,
 };
+use crate::units::UnitMeter;
 use crate::xcall::XcallHost;
 
 pub(crate) mod action_ops;
@@ -84,6 +85,8 @@ pub struct HostCore {
     mac_key: Option<hmac::Key>,
     search: Arc<dyn SearchHost>,
     action: Option<Arc<dyn ActionHost>>,
+    /// The app's reported usage ([`HostCore::with_units`]); `None`: `action.usage` is refused.
+    units: Option<UnitMeter>,
     http: Arc<dyn HttpHost>,
     /// Other apps this run may reach synchronously; `None`: it reaches none.
     xcall_host: Option<Arc<dyn XcallHost>>,
@@ -188,6 +191,7 @@ impl HostCore {
             mac_key: None,
             search: Arc::new(NoSearch),
             action: None,
+            units: None,
             http: Arc::new(NoHttp),
             xcall_host: None,
             provider: Arc::new(NoFiles),
@@ -242,6 +246,13 @@ impl HostCore {
     #[must_use]
     pub fn with_mac_key(mut self, key: [u8; 32]) -> Self {
         self.mac_key = Some(hmac::Key::new(hmac::HMAC_SHA256, &key));
+        self
+    }
+
+    /// The app's usage counters `action.usage` adds to; without them it is refused.
+    #[must_use]
+    pub fn with_units(mut self, units: UnitMeter) -> Self {
+        self.units = Some(units);
         self
     }
 
@@ -405,7 +416,7 @@ impl HostCore {
         } else {
             Vec::new()
         };
-        let (new_files, published, public_changes) = if ok {
+        let (new_files, published) = if ok {
             self.files.into_outputs()
         } else {
             Default::default()
@@ -421,7 +432,6 @@ impl HostCore {
             http: self.http_log,
             new_files,
             published,
-            public_changes,
             stream,
             compute_starts: kept(ok, self.starts),
             compute_cancels: kept(ok, self.cancels),

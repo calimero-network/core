@@ -191,6 +191,50 @@ impl Apps<'_> {
         route::json(self.client.transport(), req, None, None, false).await
     }
 
+    /// An app's bytes egress log.
+    ///
+    /// `GET /apps/{app}/egress/bytes/log` (`bytes_egress_log`). Who: an account holder (a passkey session not bound to an app's frontend).
+    pub async fn bytes_egress_log(self, app: &str) -> Result<BytesEgressLog> {
+        let req = Request::new(
+            Method::GET,
+            format!("apps/{}/egress/bytes/log", route::segment(app)),
+        );
+        route::json(self.client.transport(), req, None, None, false).await
+    }
+
+    /// An app's bytes egress switch.
+    ///
+    /// `GET /apps/{app}/egress/bytes` (`bytes_egress_read`). Who: an account holder (a passkey session not bound to an app's frontend).
+    pub async fn bytes_egress_read(self, app: &str) -> Result<BytesEgress> {
+        let req = Request::new(
+            Method::GET,
+            format!("apps/{}/egress/bytes", route::segment(app)),
+        );
+        route::json(self.client.transport(), req, None, None, false).await
+    }
+
+    /// Turn an app's bytes egress on or off.
+    ///
+    /// `POST /apps/{app}/egress/bytes` (`bytes_egress_set`). Who: an account holder (a passkey session not bound to an app's frontend).
+    ///
+    /// Step-up: answers `412 CONFIRM_REQUIRED` first; `passkey` answers it (user verification `required`), without one the refusal is returned.
+    pub async fn bytes_egress_set(
+        self,
+        app: &str,
+        on: bool,
+        passkey: Option<&mut dyn Passkey>,
+    ) -> Result<Logged> {
+        let mut fields = Map::new();
+        route::put(&mut fields, "on", &on)?;
+        let body = Value::Object(fields);
+        let req = Request::new(
+            Method::POST,
+            format!("apps/{}/egress/bytes", route::segment(app)),
+        )
+        .json(body);
+        route::json(self.client.transport(), req, passkey, None, false).await
+    }
+
     /// Call a method.
     ///
     /// `POST /apps/{app}/intents` (`intents`). Who: whoever the app's grants admit (`anyone`: any signed-in account).
@@ -881,71 +925,6 @@ impl Apps<'_> {
         route::json(self.client.transport(), req, None, None, false).await
     }
 
-    /// Approve a public file.
-    ///
-    /// `POST /apps/{app}/files/{id}/public` (`public_files_approve`). Who: signed in (a session or an API key).
-    ///
-    /// Step-up: answers `412 CONFIRM_REQUIRED` first; `passkey` answers it (user verification `required`), without one the refusal is returned.
-    pub async fn public_files_approve(
-        self,
-        app: &str,
-        id: &str,
-        passkey: Option<&mut dyn Passkey>,
-    ) -> Result<Logged> {
-        let body = Value::Object(Map::new());
-        let req = Request::new(
-            Method::POST,
-            format!(
-                "apps/{}/files/{}/public",
-                route::segment(app),
-                route::segment(id)
-            ),
-        )
-        .json(body);
-        route::json(self.client.transport(), req, passkey, None, false).await
-    }
-
-    /// An app's public files.
-    ///
-    /// `GET /apps/{app}/files/public` (`public_files_list`). Who: signed in (a session or an API key).
-    pub async fn public_files_list(self, app: &str) -> Result<PublicFiles> {
-        let req = Request::new(
-            Method::GET,
-            format!("apps/{}/files/public", route::segment(app)),
-        );
-        route::json(self.client.transport(), req, None, None, false).await
-    }
-
-    /// Make a file private.
-    ///
-    /// `DELETE /apps/{app}/files/{id}/public` (`public_files_make_private`). Who: signed in (a session or an API key).
-    pub async fn public_files_make_private(self, app: &str, id: &str) -> Result<Logged> {
-        let req = Request::new(
-            Method::DELETE,
-            format!(
-                "apps/{}/files/{}/public",
-                route::segment(app),
-                route::segment(id)
-            ),
-        );
-        route::json(self.client.transport(), req, None, None, false).await
-    }
-
-    /// Read a public file.
-    ///
-    /// `GET /apps/{app}/files/{id}/public` (`public_files_read`). Who: anyone.
-    pub async fn public_files_read(self, app: &str, id: &str) -> Result<Vec<u8>> {
-        let req = Request::new(
-            Method::GET,
-            format!(
-                "apps/{}/files/{}/public",
-                route::segment(app),
-                route::segment(id)
-            ),
-        );
-        route::bytes(self.client.transport(), req).await
-    }
-
     /// Make a public link of an instance.
     ///
     /// `POST /apps/{app}/public-links` (`public_link_create`). Who: an account holder (a passkey session not bound to an app's frontend).
@@ -1005,6 +984,33 @@ impl Apps<'_> {
         )
         .json(body);
         route::json(self.client.transport(), req, passkey, None, false).await
+    }
+
+    /// Read a public view.
+    ///
+    /// `GET /apps/{app}/public/{method}` (`public_view_read`). Who: anyone.
+    pub async fn public_view_read(
+        self,
+        app: &str,
+        method: &str,
+        args: Option<&str>,
+        min_index: Option<u64>,
+    ) -> Result<Vec<u8>> {
+        let mut req = Request::new(
+            Method::GET,
+            format!(
+                "apps/{}/public/{}",
+                route::segment(app),
+                route::segment(method)
+            ),
+        );
+        if let Some(v) = args {
+            req = req.query("args", v);
+        }
+        if let Some(v) = min_index {
+            req = req.query("minIndex", v.to_string());
+        }
+        route::bytes(self.client.transport(), req).await
     }
 
     /// One compute run.

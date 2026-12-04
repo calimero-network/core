@@ -895,8 +895,8 @@ fn components() -> Vec<Component> {
         .of::<super::ops::BackupWritten>(),
         component(
             "CapabilityCard",
-            "`GET /packages/{package}/{version}/capabilities`: a release's capability card (the release, its signer, outbound prefixes, the origins its page may connect to (`connect`), secrets, `uses`, `fileGrants` (`export` when its runs may grant a caller the export of a file) and ABI, as the consent page shows each side of an upgrade), and where an instance of it could send data (`null`: a member release is not installed here).",
-            "{ package: string, version: string, service: string | null, bundle: string, mpk: string, manifestHash: string, signer: string, name: string | null, author: string | null, outbound: string[], connect?: string[], secrets: any, secretBindings: string[], uses: any, abi: any, fileGrants?: (\"export\" | \"public\")[], destinations: string[] | null, members: { [string]: #UnitMember } | null }",
+            "`GET /packages/{package}/{version}/capabilities`: a release's capability card (the release, its signer, outbound prefixes, the origins its page may connect to (`connect`), secrets, `uses`, `fileGrants` (`export` when its runs may grant a caller the export of a file), `publicViews` (the views it serves to anyone) and ABI, as the consent page shows each side of an upgrade), and where an instance of it could send data (`null`: a member release is not installed here).",
+            "{ package: string, version: string, service: string | null, bundle: string, mpk: string, manifestHash: string, signer: string, name: string | null, author: string | null, outbound: string[], connect?: string[], secrets: any, secretBindings: string[], uses: any, abi: any, fileGrants?: (\"export\")[], bytesEgress?: bool, publicViews?: string[], destinations: string[] | null, members: { [string]: #UnitMember } | null }",
         )
         .of::<super::packages::CapabilityCard>(),
         component(
@@ -1338,11 +1338,17 @@ fn components() -> Vec<Component> {
         )
         .of::<super::files::FileView>(),
         component(
-            "PublicFiles",
-            "`GET /apps/{app}/files/public`: the files a run asked to make public, pending (no `approvedBy`) or approved.",
-            "{ files: { id: string, size: uint, contentType?: string | null, uploader?: string | null, requestedMs: uint, approvedBy?: string | null, approvedMs?: uint | null }[] }",
+            "BytesEgress",
+            "`GET /apps/{app}/egress/bytes`: whether the app's release declares `bytes.egress`, and the owner's switch as last set (absent while it never was: off).",
+            "{ declared: bool, switch: { on: bool, by: string, atMs: uint, epoch: uint } | null }",
         )
-        .of::<super::public_files::PublicFiles>(),
+        .of::<super::bytes_egress::BytesEgress>(),
+        component(
+            "BytesEgressLog",
+            "`GET /apps/{app}/egress/bytes/log`: the last 1,000 rows of streams to callers outside the owner and the organization's members, oldest first: `refs` (the first 16 distinct files, hex), `refCount`, `by` (`account:<id>`, `key:<id>`, `visitor:<key>` or `public`), `bytes`, `atMs` and `count` (the identical streams of that caller within a minute of the first that the row folds, `bytes` their sum); `totals` count every stream ever logged, which the trimming of `rows` does not lower.",
+            "{ rows: { seq: uint, refs: string[], refCount: uint, by: string, bytes: uint, atMs: uint, count: uint }[], totals: { rows: uint, bytes: uint } }",
+        )
+        .of::<super::bytes_egress::BytesEgressLog>(),
         component(
             "Logged",
             "A change logged on the app: the index of its entry.",
@@ -2135,8 +2141,8 @@ fn components() -> Vec<Component> {
         .of::<crate::egress::UnitMember>(),
         component(
             "UpdateReason",
-            "Why an update is red (`calimero_bundle::update::Reason`): `member` names a member by its path, `null` for the instance itself. `secretBindingChanged`: the release declares secret `name` it did not (`before` null) or binds it elsewhere (another host or place, or a path its earlier binding did not cover; fewer paths is not a change), each binding in one line. `unclassified`: the release a part runs or moves to (`package`, `version`) is no longer installed, so the update could not be classified and is taken as red. `pinsLineage`: the part, not pinned yet, moves into a release of `package` declaring `lineage: pinned`, so from then on it moves only to that package's newer releases by the same publisher. `grantsFileExports`: the part moves into a release of `package` declaring `files.grants = export` from one that does not, so its runs may let someone other than the owner and the organization's members export one of its files.",
-            r#"{ code: "signerChanged", member: string | null, from: string, to: string } | { code: "egressAdded", destinations: string[] } | { code: "stateVersionChanged", member: string | null, from: uint | null, to: uint | null } | { code: "memberAdded", member: string, package: string, egress: string[] } | { code: "memberRemoved", member: string, package: string, egress: string[] } | { code: "delegatedMethodsAdded", member: string | null, package: string, methods: string[] } | { code: "secretBindingChanged", member: string | null, name: string, before: string | null, after: string } | { code: "pinsLineage", member: string | null, package: string } | { code: "unclassified", member: string | null, package: string, version: string }"#,
+            "Why an update is red (`calimero_bundle::update::Reason`): `member` names a member by its path, `null` for the instance itself. `secretBindingChanged`: the release declares secret `name` it did not (`before` null) or binds it elsewhere (another host or place, or a path its earlier binding did not cover; fewer paths is not a change), each binding in one line. `unclassified`: the release a part runs or moves to (`package`, `version`) is no longer installed, so the update could not be classified and is taken as red. `pinsLineage`: the part, not pinned yet, moves into a release of `package` declaring `lineage: pinned`, so from then on it moves only to that package's newer releases by the same publisher. `grantsFileExports`: the part moves into a release of `package` declaring `files.grants = export` from one that does not, so its runs may let someone other than the owner and the organization's members export one of its files. `bytesEgress`: the part moves into a release of `package` declaring `bytes.egress` from one that does not, so its views may stream bytes to callers outside the organization once the owner turns that on.",
+            r#"{ code: "signerChanged", member: string | null, from: string, to: string } | { code: "egressAdded", destinations: string[] } | { code: "stateVersionChanged", member: string | null, from: uint | null, to: uint | null } | { code: "memberAdded", member: string, package: string, egress: string[] } | { code: "memberRemoved", member: string, package: string, egress: string[] } | { code: "delegatedMethodsAdded", member: string | null, package: string, methods: string[] } | { code: "secretBindingChanged", member: string | null, name: string, before: string | null, after: string } | { code: "pinsLineage", member: string | null, package: string } | { code: "bytesEgress", member: string | null, package: string } | { code: "unclassified", member: string | null, package: string, version: string }"#,
         )
         .of::<calimero_bundle::update::Reason>(),
         component(
@@ -2249,8 +2255,8 @@ fn components() -> Vec<Component> {
         .of::<crate::types::UpgradeRun>(),
         component(
             "App",
-            "An app instance as the directory records it. `executor` is absent for an SDK 0.12 app (wasmer), which this node lists but does not run; `release` is the package release it runs, absent for a record from before or a raw upload; `restore` is a restore from a backup under way; `restorePoint` the restore point of its last upgrade, which an owner or admin may undo for a week (`POST /apps/{app}/undo`); `egressOff`: the instance's own egress switch is off (`POST /apps/{app}/egress`), absent while on; `lineage`: the package and signer a release declaring `lineage: pinned` pinned it to, and `floor`, the newest version it has been judged at, absent while unpinned: it moves only to releases of that package, never one older than `floor`.",
-            r#"{ appId: string, name: string, group: uint, bundle: string, owner: string, org: string | null, grants: #Grant[], confirmMethods: string[], executor?: "component" | "wasmer", replicas: uint[], createdAt: uint, initArgs: any, computeBundle?: string, components?: "computeOnly", metadata: any, lastUpgrade?: #Upgrade, ownerSeenAt?: uint, deployment?: string, release?: #PackageRef, restore?: { seed?: uint, source?: { name: string, sha256: string, index: uint } }, links?: { [string]: string }, attached?: { [string]: string }, restorePoint?: #RestorePoint, egressOff?: bool, lineage?: { package: string, signerId: string, floor: string } }"#,
+            "An app instance as the directory records it. `executor` is absent for an SDK 0.12 app (wasmer), which this node lists but does not run; `release` is the package release it runs, absent for a record from before or a raw upload; `restore` is a restore from a backup under way; `restorePoint` the restore point of its last upgrade, which an owner or admin may undo for a week (`POST /apps/{app}/undo`); `egressEpoch` counts what ends the owner's bytes egress switch (a move, a release that does not declare it, an undo, a restore), absent at zero; `egressOff`: the instance's own egress switch is off (`POST /apps/{app}/egress`), absent while on; `lineage`: the package and signer a release declaring `lineage: pinned` pinned it to, and `floor`, the newest version it has been judged at, absent while unpinned: it moves only to releases of that package, never one older than `floor`.",
+            r#"{ appId: string, name: string, group: uint, bundle: string, owner: string, org: string | null, grants: #Grant[], confirmMethods: string[], executor?: "component" | "wasmer", replicas: uint[], createdAt: uint, initArgs: any, computeBundle?: string, components?: "computeOnly", metadata: any, lastUpgrade?: #Upgrade, ownerSeenAt?: uint, deployment?: string, release?: #PackageRef, restore?: { seed?: uint, source?: { name: string, sha256: string, index: uint } }, links?: { [string]: string }, attached?: { [string]: string }, restorePoint?: #RestorePoint, egressEpoch?: uint, egressOff?: bool, lineage?: { package: string, signerId: string, floor: string } }"#,
         )
         .of::<crate::types::AppRecord>(),
         component(
@@ -2999,24 +3005,11 @@ fn operations() -> Vec<Op> {
             .query::<super::exports::ExportGrant>("{ grant?: string }")
             .ok("#FileExport")
             .errors(&[(400, "BAD_REQUEST"), (403, "FORBIDDEN"), (404, "NOT_FOUND"), (409, "FEATURE_NOT_ACTIVE"), (429, "TOO_MANY_EXPORTS")]),
-        get("/apps/{app}/files/{id}/public", "public_files::read", Anyone, "Read a public file")
-            .about("The file's bytes, with its content type (`application/octet-stream` for none), for anyone: a file one of the app's runs asked to make public (`runs.request-public`, a release declaring `files.grants` `public`) and the app's owner or an admin of its organization approved. Also served in the clear (a `GET` or `HEAD` outside the sealed channel, `Access-Control-Allow-Origin: *`), so a browser's `<img>` reads it; sandboxed by `Content-Security-Policy` and cached at most 60 s. Any other file, an app whose release no longer declares public files, or a file made private again is `404`. At most 600 reads a minute per app per node (`429 TOO_MANY_READS`); `409 FEATURE_NOT_ACTIVE` below cluster version 1.0.0-rc.41.")
-            .any_bytes("the file's bytes, with its content type")
-            .errors(&[(404, "NOT_FOUND"), (409, "FEATURE_NOT_ACTIVE"), (429, "TOO_MANY_READS")]),
-        post("/apps/{app}/files/{id}/public", "public_files::approve", SignedIn, "Approve a public file")
-            .about("Makes the file readable by anyone at `GET .../public`: the app's owner or an admin of its organization approves a run's pending request (`runs.request-public`), with a passkey over `{ id, size, contentType }` (`412` first; the retry's JSON body is `{ confirm }`). No pending request is `404`; a release that does not declare `files.grants` `public` is `409 PUBLIC_NOT_DECLARED`; `409 FEATURE_NOT_ACTIVE` below cluster version 1.0.0-rc.41.")
-            .opt_json::<super::ConfirmOnlyBody>("#ConfirmOnly")
-            .ok("#Logged")
-            .errors(&[(403, "FORBIDDEN"), (404, "NOT_FOUND"), (409, "PUBLIC_NOT_DECLARED"), (409, "FEATURE_NOT_ACTIVE")])
-            .step_up(),
-        delete("/apps/{app}/files/{id}/public", "public_files::make_private", SignedIn, "Make a file private")
-            .about("The file is private again, or its pending request dropped: the app's owner or an admin of its organization, no passkey. A file the app does not hold is `404`.")
-            .ok("#Logged")
-            .errors(&[(403, "FORBIDDEN"), (404, "NOT_FOUND"), (409, "FEATURE_NOT_ACTIVE")]),
-        get("/apps/{app}/files/public", "public_files::list", SignedIn, "An app's public files")
-            .about("Every file one of the app's runs asked to make public: pending (no `approvedBy`) or approved, with its size, content type and uploader; the app's owner or an admin of its organization.")
-            .ok("#PublicFiles")
-            .errors(&[(403, "FORBIDDEN"), (409, "FEATURE_NOT_ACTIVE")]),
+        get("/apps/{app}/public/{method}", "public_view_read", Anyone, "Read a public view")
+            .about("A view the app's release marks `public_view`, run as an anonymous visitor with no credentials: a value answers as JSON (at most 64 KiB, `413 TOO_LARGE`), a stream as its bytes with the first file's content type (`application/octet-stream` for none). Egress: the release declares `bytes.egress` and the owner has it on, else `404` with no hint whether the method exists, as for a method not marked `public_view`. `args` is the view's arguments as URL-encoded JSON (at most 16 KiB of query; `400 BAD_QUERY`), `minIndex` an entry the view waits for (`503 NOT_CAUGHT_UP`). Also served in the clear (a `GET` or `HEAD` outside the sealed channel, `Access-Control-Allow-Origin: *`), so a browser's `<img>` reads it; every answer carries `Content-Security-Policy: sandbox; default-src 'none'` and `X-Content-Type-Options: nosniff`, and a success is cached at most 60 s. A stream is logged in the egress log as `public` and is cut when the owner turns egress off. A read that reaches a marked method of an app this node holds open takes from 600 a minute per app on each node and 6,000 per node (`429 TOO_MANY_READS`); each default read is served through the app's leader, which carries the sum over nodes. A value is not logged or counted, so with the switch on up to about 37.5 MiB a minute per app per node (600 values of 64 KiB) leave unlogged; streams are logged. The operator rate-limits per client at the TLS front. A `HEAD` of a stream sends its headers only: no body, no stream slot, no log row. Anything short of a declaring app, a marked method and the switch on (as this node holds it) is the same `404`, before `args` is read and before a read token is taken. Any other method is `405`; `Range` is not supported.")
+            .query::<super::public_views::PublicViewQuery>("{ args?: string, minIndex?: uint }")
+            .any_bytes("the view's value as JSON, or the stream's bytes")
+            .errors(&[(400, "BAD_QUERY"), (404, "NOT_FOUND"), (413, "TOO_LARGE"), (429, "TOO_MANY_READS"), (503, "NOT_CAUGHT_UP")]),
         get("/apps/{app}/files/{id}/segments/{k}", "exports::segment", SignedIn, "One segment of a file")
             .about("Segment `k` (from 0) of the file, raw; the owner and the organization's members, or the holder of an export `grant` for the file (as `export`).")
             .query::<super::exports::ExportGrant>("{ grant?: string }")
@@ -3222,6 +3215,20 @@ fn operations() -> Vec<Op> {
             .ok("#EgressSet")
             .step_up()
             .errors(&[(403, "FORBIDDEN"), (403, "CONSENT_PAGE_REQUIRED"), (404, "NOT_FOUND")]),
+        get("/apps/{app}/egress/bytes", "bytes_egress_read", AccountHolder, "An app's bytes egress switch")
+            .about("Whether the app's release declares `bytes.egress` and the owner's switch as last set (none while it never was: off); the app's owner or an admin of its organization.")
+            .ok("#BytesEgress")
+            .errors(&[(403, "FORBIDDEN"), (404, "NOT_FOUND")]),
+        post("/apps/{app}/egress/bytes", "bytes_egress_set", AccountHolder, "Turn an app's bytes egress on or off")
+            .about("Whether a view's stream may go to a caller who is neither the app's owner nor a member of its organization: off on every new install, even when the release declares `bytes.egress`; while off or undeclared such a stream is `404`, and the owner's and members' streams are never affected. The app's owner or an admin of its organization, with a passkey over `{ on }` either way (`412` first; the retry's body adds `confirm`). Turning it on for a release that does not declare it is `409 BYTES_EGRESS_NOT_DECLARED`.")
+            .json::<super::bytes_egress::EgressBody>("{ on: bool, confirm?: #Confirm }")
+            .ok("#Logged")
+            .step_up()
+            .errors(&[(403, "FORBIDDEN"), (404, "NOT_FOUND"), (409, "BYTES_EGRESS_NOT_DECLARED")]),
+        get("/apps/{app}/egress/bytes/log", "bytes_egress_log", AccountHolder, "An app's bytes egress log")
+            .about("Every stream that started to a caller who is neither the app's owner nor a member of its organization, as core logged it (the app cannot write or drop a row), the last 1,000; the app's owner or an admin of its organization.")
+            .ok("#BytesEgressLog")
+            .errors(&[(403, "FORBIDDEN"), (404, "NOT_FOUND")]),
         post("/apps/{app}/egress", "app_set_egress", AccountHolder, "Turn one app's egress off or on")
             .about("As `POST /orgs/{org}/egress`, for this instance alone, by its organization's owner or an admin: off, it sends nothing out of the cluster whatever was approved; on again (the consent page only, `kind: setEgress` with `app`) lets it send only while its organization's egress is on too.")
             .json::<super::EgressBody>(EGRESS)
@@ -4124,7 +4131,6 @@ mod tests {
         ("crate::consent_page::", include_str!("../consent_page.rs")),
         ("restore::", include_str!("restore.rs")),
         ("exports::", include_str!("exports.rs")),
-        ("public_files::", include_str!("public_files.rs")),
         ("pipelines::", include_str!("pipelines.rs")),
         ("pipeline_events::", include_str!("pipeline_events.rs")),
         ("pipeline_receipt::", include_str!("pipeline_receipt.rs")),

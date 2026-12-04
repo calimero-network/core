@@ -561,14 +561,13 @@ async fn run_view(
     version: (u64, u64),
 ) -> Option<Arc<SharedRun>> {
     let req = ViewRequest {
-        app_id: stream.app.clone(),
-        method: d.view.clone(),
-        args: d.args.clone(),
-        caller: stream.holder.caller.clone(),
         strong: false,
-        min_index: 0,
-        via: None,
-        action: None,
+        ..ViewRequest::new(
+            stream.app.clone(),
+            d.view.clone(),
+            d.args.clone(),
+            stream.holder.caller.clone(),
+        )
     };
     let run = {
         let _permit = node.watches.runs.permits.acquire().await.ok()?;
@@ -592,6 +591,19 @@ async fn run_view(
             return None;
         }
     };
+    let held = &stream.holder;
+    let logged = (node.egress_reads(
+        &stream.app,
+        &held.caller,
+        held.on_own_page(),
+        &run.answer.opened,
+        true,
+    ))
+    .await;
+    if logged.is_err() {
+        stream.remark(&d.sub, d.index, false);
+        return None;
+    }
     let answer = match run.answer.status {
         Status::Ok => Ok(run.answer.result),
         Status::AppError => Err(run.answer.error),
@@ -827,17 +839,19 @@ async fn add_local(node: &Arc<Node>, add: AddWatch) -> Result<Value, ApiError> {
         return Err(too_many(Full::Caller));
     }
     let req = ViewRequest {
-        app_id: add.app.clone(),
-        method: add.view.clone(),
-        args: add.args.clone(),
-        caller: add.holder.caller.clone(),
         strong: false,
-        min_index: 0,
-        via: None,
-        action: None,
+        ..ViewRequest::new(
+            add.app.clone(),
+            add.view.clone(),
+            add.args.clone(),
+            add.holder.caller.clone(),
+        )
     };
     let run = node.view_component(&g, &req, None, true).await?;
     let a = &run.answer;
+    let held = &add.holder;
+    node.egress_reads(&add.app, &held.caller, held.on_own_page(), &a.opened, true)
+        .await?;
     if let Some(e) = super::calls::component_failure(a.index, &a.status, &a.error, a.timeout) {
         return Err(e);
     }

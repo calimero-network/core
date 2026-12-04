@@ -7,21 +7,19 @@ from ...client import AuthenticatedClient, Client
 from ...types import Response, UNSET
 from ... import errors
 
+from ...models.bytes_egress_log import BytesEgressLog
 from ...models.error import Error
-from ...models.logged import Logged
 from typing import cast
 
 
 def _get_kwargs(
     app: str,
-    id: str,
 ) -> dict[str, Any]:
 
     _kwargs: dict[str, Any] = {
-        "method": "delete",
-        "url": "/apps/{app}/files/{id}/public".format(
+        "method": "get",
+        "url": "/apps/{app}/egress/bytes/log".format(
             app=app,
-            id=id,
         ),
     }
 
@@ -30,9 +28,9 @@ def _get_kwargs(
 
 def _parse_response(
     *, client: Union[AuthenticatedClient, Client], response: httpx.Response
-) -> Optional[Union[Error, Logged]]:
+) -> Optional[Union[BytesEgressLog, Error]]:
     if response.status_code == 200:
-        response_200 = Logged.from_dict(response.json())
+        response_200 = BytesEgressLog.from_dict(response.json())
 
         return response_200
 
@@ -51,11 +49,6 @@ def _parse_response(
 
         return response_404
 
-    if response.status_code == 409:
-        response_409 = Error.from_dict(response.json())
-
-        return response_409
-
     if response.status_code == 421:
         response_421 = Error.from_dict(response.json())
 
@@ -69,7 +62,7 @@ def _parse_response(
 
 def _build_response(
     *, client: Union[AuthenticatedClient, Client], response: httpx.Response
-) -> Response[Union[Error, Logged]]:
+) -> Response[Union[BytesEgressLog, Error]]:
     return Response(
         status_code=HTTPStatus(response.status_code),
         content=response.content,
@@ -80,32 +73,30 @@ def _build_response(
 
 def sync_detailed(
     app: str,
-    id: str,
     *,
     client: AuthenticatedClient,
-) -> Response[Union[Error, Logged]]:
-    """Make a file private
+) -> Response[Union[BytesEgressLog, Error]]:
+    """An app's bytes egress log
 
-     The file is private again, or its pending request dropped: the app's owner or an admin of its
-    organization, no passkey. A file the app does not hold is `404`.
+     Every stream that started to a caller who is neither the app's owner nor a member of its
+    organization, as core logged it (the app cannot write or drop a row), the last 1,000; the app's
+    owner or an admin of its organization.
 
-    **Who:** signed in (a session or an API key).
+    **Who:** an account holder (a passkey session not bound to an app's frontend).
 
     Args:
         app (str):
-        id (str):
 
     Raises:
         errors.UnexpectedStatus: If the server returns an undocumented status code and Client.raise_on_unexpected_status is True.
         httpx.TimeoutException: If the request takes longer than Client.timeout.
 
     Returns:
-        Response[Union[Error, Logged]]
+        Response[Union[BytesEgressLog, Error]]
     """
 
     kwargs = _get_kwargs(
         app=app,
-        id=id,
     )
 
     response = client.get_httpx_client().request(
@@ -117,64 +108,60 @@ def sync_detailed(
 
 def sync(
     app: str,
-    id: str,
     *,
     client: AuthenticatedClient,
-) -> Optional[Union[Error, Logged]]:
-    """Make a file private
+) -> Optional[Union[BytesEgressLog, Error]]:
+    """An app's bytes egress log
 
-     The file is private again, or its pending request dropped: the app's owner or an admin of its
-    organization, no passkey. A file the app does not hold is `404`.
+     Every stream that started to a caller who is neither the app's owner nor a member of its
+    organization, as core logged it (the app cannot write or drop a row), the last 1,000; the app's
+    owner or an admin of its organization.
 
-    **Who:** signed in (a session or an API key).
+    **Who:** an account holder (a passkey session not bound to an app's frontend).
 
     Args:
         app (str):
-        id (str):
 
     Raises:
         errors.UnexpectedStatus: If the server returns an undocumented status code and Client.raise_on_unexpected_status is True.
         httpx.TimeoutException: If the request takes longer than Client.timeout.
 
     Returns:
-        Union[Error, Logged]
+        Union[BytesEgressLog, Error]
     """
 
     return sync_detailed(
         app=app,
-        id=id,
         client=client,
     ).parsed
 
 
 async def asyncio_detailed(
     app: str,
-    id: str,
     *,
     client: AuthenticatedClient,
-) -> Response[Union[Error, Logged]]:
-    """Make a file private
+) -> Response[Union[BytesEgressLog, Error]]:
+    """An app's bytes egress log
 
-     The file is private again, or its pending request dropped: the app's owner or an admin of its
-    organization, no passkey. A file the app does not hold is `404`.
+     Every stream that started to a caller who is neither the app's owner nor a member of its
+    organization, as core logged it (the app cannot write or drop a row), the last 1,000; the app's
+    owner or an admin of its organization.
 
-    **Who:** signed in (a session or an API key).
+    **Who:** an account holder (a passkey session not bound to an app's frontend).
 
     Args:
         app (str):
-        id (str):
 
     Raises:
         errors.UnexpectedStatus: If the server returns an undocumented status code and Client.raise_on_unexpected_status is True.
         httpx.TimeoutException: If the request takes longer than Client.timeout.
 
     Returns:
-        Response[Union[Error, Logged]]
+        Response[Union[BytesEgressLog, Error]]
     """
 
     kwargs = _get_kwargs(
         app=app,
-        id=id,
     )
 
     response = await client.get_async_httpx_client().request(**kwargs)
@@ -184,33 +171,31 @@ async def asyncio_detailed(
 
 async def asyncio(
     app: str,
-    id: str,
     *,
     client: AuthenticatedClient,
-) -> Optional[Union[Error, Logged]]:
-    """Make a file private
+) -> Optional[Union[BytesEgressLog, Error]]:
+    """An app's bytes egress log
 
-     The file is private again, or its pending request dropped: the app's owner or an admin of its
-    organization, no passkey. A file the app does not hold is `404`.
+     Every stream that started to a caller who is neither the app's owner nor a member of its
+    organization, as core logged it (the app cannot write or drop a row), the last 1,000; the app's
+    owner or an admin of its organization.
 
-    **Who:** signed in (a session or an API key).
+    **Who:** an account holder (a passkey session not bound to an app's frontend).
 
     Args:
         app (str):
-        id (str):
 
     Raises:
         errors.UnexpectedStatus: If the server returns an undocumented status code and Client.raise_on_unexpected_status is True.
         httpx.TimeoutException: If the request takes longer than Client.timeout.
 
     Returns:
-        Union[Error, Logged]
+        Union[BytesEgressLog, Error]
     """
 
     return (
         await asyncio_detailed(
             app=app,
-            id=id,
             client=client,
         )
     ).parsed

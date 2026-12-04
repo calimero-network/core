@@ -29,8 +29,6 @@ pub const MAX_PUBLISHED_BYTES: u64 = 64 * 1024 * 1024;
 pub const MAX_EXPORT_GRANT_SECS: u32 = 600;
 /// The longest content type a file carries, as a plain blob's (printable ASCII).
 pub const MAX_CONTENT_TYPE_BYTES: usize = 127;
-/// Public requests and makings private one logged run may record together.
-pub const MAX_PUBLIC_CHANGES_PER_RUN: usize = 16;
 /// Bytes one call, view or timer may read through `bytes.open`.
 pub const MAX_RUN_READ_BYTES: u64 = 64 * 1024 * 1024;
 /// Parts one streamed answer may name.
@@ -59,16 +57,12 @@ pub const GRANT_TTL: &str = "an export grant lasts 1 to 600 seconds";
 pub const GRANT_NO_HOLDER: &str = "an export grant is for a person or an API key";
 /// `runs.grant-export` by a release whose manifest does not declare `files.grants = export`.
 pub const GRANTS_NOT_DECLARED: &str = "the release does not declare files.grants";
-/// `runs.request-public` by a release whose manifest does not declare `files.grants` `public`.
-pub const PUBLIC_NOT_DECLARED: &str = "the release does not declare public files";
-/// `runs.make-private` where the cluster does not serve public files yet.
-pub const PUBLIC_DISABLED: &str = "public files are not enabled";
-/// More than [`MAX_PUBLIC_CHANGES_PER_RUN`] public requests and makings private in one run.
-pub const PUBLIC_TOO_MANY: &str = "too many public changes";
 /// A read of more than [`MAX_READ_CHUNK`] bytes in a call, view or timer.
 pub const READ_TOO_LARGE: &str = "read too large";
 /// A read that would take a call, view or timer past [`MAX_RUN_READ_BYTES`].
 pub const RUN_READ_TOO_MUCH: &str = "run read too much";
+/// `bytes.open` where the app's bytes egress is not declared and switched on.
+pub const EGRESS_OFF: &str = "EGRESS_OFF";
 pub const STREAM_NO_PARTS: &str = "a stream needs at least one part";
 pub const STREAM_TOO_MANY_PARTS: &str = "too many stream parts";
 pub const STREAM_BAD_RANGE: &str = "a stream range is empty, inverted or past the file";
@@ -121,15 +115,6 @@ pub struct NewFile {
     pub segments: Vec<NewSegment>,
     /// What `files.create-typed` named; the host core sets it, a provider leaves it none.
     pub content_type: Option<String>,
-}
-
-/// A file a logged run asked to make public (`runs.request-public`) or made private
-/// (`runs.make-private`), in the order the run asked.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct PublicChange {
-    pub id: String,
-    /// `true` for a request, `false` for making it private.
-    pub public: bool,
 }
 
 /// A compute output a logged run published: the plaintext, to be stored as a plain blob.
@@ -192,6 +177,11 @@ pub trait Files: Send + Sync {
     fn uploader(&self, _id: &str) -> Option<String> {
         None
     }
+    /// Whether a call, view or timer may read file content through `bytes.open`; `Unavailable`
+    /// when that cannot be told now (a logged run is then aborted and retried).
+    fn bytes_readable(&self) -> Result<bool, FileError> {
+        Ok(true)
+    }
     /// The ref of the byte body the call being run carried; none for any other run.
     fn body(&self) -> Option<String> {
         None
@@ -205,15 +195,6 @@ pub trait Files: Send + Sync {
     /// the provider holds, for `ttl_secs`; a soft error when the release grants no exports.
     fn grant_export(&self, _id: &str, _holder: &str, _ttl_secs: u32) -> Result<String, String> {
         Err(GRANTS_NOT_DECLARED.to_owned())
-    }
-    /// Whether the running release declares `files.grants` `public` where the cluster serves
-    /// public files: only then may a run ask that a file be made public.
-    fn declares_public(&self) -> bool {
-        false
-    }
-    /// Whether the cluster serves public files: only then may a run make a file private.
-    fn public_enabled(&self) -> bool {
-        false
     }
 }
 

@@ -23,8 +23,9 @@ T = TypeVar("T", bound="CapabilityCard")
 class CapabilityCard:
     """`GET /packages/{package}/{version}/capabilities`: a release's capability card (the release, its signer, outbound
     prefixes, the origins its page may connect to (`connect`), secrets, `uses`, `fileGrants` (`export` when its runs may
-    grant a caller the export of a file) and ABI, as the consent page shows each side of an upgrade), and where an
-    instance of it could send data (`null`: a member release is not installed here).
+    grant a caller the export of a file), `publicViews` (the views it serves to anyone) and ABI, as the consent page
+    shows each side of an upgrade), and where an instance of it could send data (`null`: a member release is not
+    installed here).
 
         Attributes:
             package (str):
@@ -45,6 +46,8 @@ class CapabilityCard:
             members (Union['CapabilityCardMembersType0', None]):
             connect (Union[Unset, list[str]]):
             file_grants (Union[Unset, list[CapabilityCardFileGrantsItem]]):
+            bytes_egress (Union[Unset, bool]):
+            public_views (Union[Unset, list[str]]):
     """
 
     package: str
@@ -65,6 +68,8 @@ class CapabilityCard:
     members: Union["CapabilityCardMembersType0", None]
     connect: Union[Unset, list[str]] = UNSET
     file_grants: Union[Unset, list[CapabilityCardFileGrantsItem]] = UNSET
+    bytes_egress: Union[Unset, bool] = UNSET
+    public_views: Union[Unset, list[str]] = UNSET
     additional_properties: dict[str, Any] = _attrs_field(init=False, factory=dict)
 
     def to_dict(self) -> dict[str, Any]:
@@ -125,6 +130,12 @@ class CapabilityCard:
                 file_grants_item = file_grants_item_data.value
                 file_grants.append(file_grants_item)
 
+        bytes_egress = self.bytes_egress
+
+        public_views: Union[Unset, list[str]] = UNSET
+        if not isinstance(self.public_views, Unset):
+            public_views = self.public_views
+
         field_dict: dict[str, Any] = {}
         field_dict.update(self.additional_properties)
         field_dict.update(
@@ -151,6 +162,10 @@ class CapabilityCard:
             field_dict["connect"] = connect
         if file_grants is not UNSET:
             field_dict["fileGrants"] = file_grants
+        if bytes_egress is not UNSET:
+            field_dict["bytesEgress"] = bytes_egress
+        if public_views is not UNSET:
+            field_dict["publicViews"] = public_views
 
         return field_dict
 
@@ -241,6 +256,10 @@ class CapabilityCard:
 
             file_grants.append(file_grants_item)
 
+        bytes_egress = d.pop("bytesEgress", UNSET)
+
+        public_views = cast(list[str], d.pop("publicViews", UNSET))
+
         capability_card = cls(
             package=package,
             version=version,
@@ -260,6 +279,8 @@ class CapabilityCard:
             members=members,
             connect=connect,
             file_grants=file_grants,
+            bytes_egress=bytes_egress,
+            public_views=public_views,
         )
 
         capability_card.additional_properties = d

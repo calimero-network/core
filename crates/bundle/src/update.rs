@@ -94,10 +94,10 @@ pub struct Release {
     /// the instance's files.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub grants_exports: bool,
-    /// Its manifest declares `files.grants` `public`: its runs may ask that one of the
-    /// instance's files be readable by anyone, which a person then approves.
+    /// Its manifest declares `bytes.egress`: its views may stream bytes to callers outside the
+    /// owner and the organization's members, once the owner turns it on.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    pub grants_public: bool,
+    pub bytes_egress: bool,
 }
 
 impl Release {
@@ -136,8 +136,7 @@ impl Release {
             pinned: manifest.lineage == Some(Lineage::Pinned),
             grants_exports: (manifest.files.as_ref())
                 .is_some_and(|f| f.declares(FileGrants::Export)),
-            grants_public: (manifest.files.as_ref())
-                .is_some_and(|f| f.declares(FileGrants::Public)),
+            bytes_egress: manifest.bytes.is_some_and(|b| b.egress),
         }
     }
 
@@ -324,11 +323,11 @@ pub enum Reason {
         member: Option<String>,
         package: String,
     },
-    /// It moves into a release declaring `files.grants` `public` from one that does not: its
-    /// runs may then ask that one of its files be readable by anyone (a person still approves
-    /// each request).
+    /// It moves into a release declaring `bytes.egress` from one that does not: its views may
+    /// then stream bytes to callers outside the owner and the organization's members, once the
+    /// owner turns it on.
     #[serde(rename_all = "camelCase")]
-    GrantsPublicFiles {
+    BytesEgress {
         member: Option<String>,
         package: String,
     },
@@ -404,8 +403,8 @@ pub fn classify(before: &Unit, after: &Unit) -> Classification {
                 package: to.package.clone(),
             });
         }
-        if newly(|r| r.grants_public) {
-            reasons.push(Reason::GrantsPublicFiles {
+        if newly(|r| r.bytes_egress) {
+            reasons.push(Reason::BytesEgress {
                 member: at.clone(),
                 package: to.package.clone(),
             });

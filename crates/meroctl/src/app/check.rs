@@ -506,8 +506,8 @@ fn say(r: &Reason) -> String {
             "{} declares files.grants export: its runs may let others than the owner and the organization's members export a file of {package}",
             who(member.as_ref())
         ),
-        Reason::GrantsPublicFiles { member, package } => format!(
-            "{} declares files.grants public: its runs may ask that a file of {package} be readable by anyone, which a person approves",
+        Reason::BytesEgress { member, package } => format!(
+            "{} declares bytes.egress: its views may stream bytes of {package} to callers outside the organization once the owner turns it on",
             who(member.as_ref())
         ),
         Reason::PinsLineage { member, package } => format!(

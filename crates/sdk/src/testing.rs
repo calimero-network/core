@@ -7,6 +7,7 @@
 //! and resolves event audiences against the org when events are read.
 
 mod directory;
+mod linked;
 #[cfg(feature = "releases")]
 mod release;
 mod scenario;
@@ -20,7 +21,7 @@ use calimero_app_host::{
     blob_refs, stored_key as host_key, Audience as HostAudience, BlobHost, BlobInfo, Budget,
     Caller as HostCaller, Engine, HostCore, Invocation, InvocationKind, MemoryFiles, MethodKind,
     OrgRole, Outcome, Prepared, SearchHit as HostHit, SearchHost, SearchPage, SearchQuery, Status,
-    TimerCtx, Usage,
+    TimerCtx, UnitMeter, Usage,
 };
 use calimero_app_host::{entry_bytes, EntryIds, EntryOf, ENTRY_TOO_LARGE, MAX_ENTRY_BYTES};
 use calimero_app_host::{ActionHost, ActionStart, HttpHost, DEFAULT_ACTION_WALL_SECS};
@@ -33,6 +34,7 @@ pub use calimero_app_host::{HttpRequest, HttpResponse, TrapKind};
 use crate::blob::BlobRef;
 
 pub use directory::{Org, ORG_ID, OWNER};
+pub use linked::skip_unlinked_release;
 #[cfg(feature = "releases")]
 pub use release::release_component;
 pub use scenario::{run_migration, run_scenario};
@@ -251,6 +253,8 @@ pub struct TestApp {
     last_tick: BTreeMap<String, u64>,
     events: Vec<Logged>,
     usage: Usage,
+    /// What the app's actions reported (`env::usage`).
+    units: UnitMeter,
     blobs: BTreeMap<[u8; 32], BlobInfo>,
     outbox: Vec<SentXcall>,
     /// Actions logged runs started, with their caller, not run yet.
@@ -264,8 +268,6 @@ pub struct TestApp {
     /// Set while an action's sub-calls run: `allow(action)` methods are reachable.
     in_action: bool,
     files: MemoryFiles,
-    /// Files committed runs asked to make public and no run has made private since.
-    public_requests: std::collections::BTreeSet<String>,
 }
 
 /// What `mock_app` answers another app's synchronous xcalls with: the JSON result, or
@@ -536,6 +538,7 @@ impl TestApp {
             last_tick: BTreeMap::new(),
             events: Vec::new(),
             usage: Usage::default(),
+            units: UnitMeter::default(),
             blobs: BTreeMap::new(),
             outbox: Vec::new(),
             started: Vec::new(),
@@ -545,7 +548,6 @@ impl TestApp {
             apps: BTreeMap::new(),
             in_action: false,
             files: MemoryFiles::default(),
-            public_requests: std::collections::BTreeSet::new(),
         };
         let owner = HostCaller::Account(OWNER.to_owned());
         let res = app.run(InvocationKind::Init, owner, "init", Vec::new(), None);
@@ -894,6 +896,7 @@ impl TestApp {
         let http = Arc::new(HarnessHttp(self.http.clone()));
         let apps = Arc::new(HarnessApps::new(self.apps.clone(), None));
         let dir = Arc::new(HarnessDir(self.org.clone()));
+        let units = self.units.clone();
         // The action lends the harness to its own sub-calls while it runs.
         let blank = self.blank();
         let lent = Arc::new(std::sync::Mutex::new(std::mem::replace(self, blank)));
@@ -906,6 +909,7 @@ impl TestApp {
             Ok(host) => engine.invoke(
                 &prepared,
                 host.with_action(runner)
+                    .with_units(units)
                     .with_http(http)
                     .with_xcall_host(apps),
                 budget,
@@ -960,6 +964,7 @@ impl TestApp {
             last_tick: BTreeMap::new(),
             events: Vec::new(),
             usage: Usage::default(),
+            units: UnitMeter::default(),
             blobs: BTreeMap::new(),
             outbox: Vec::new(),
             started: Vec::new(),
@@ -969,8 +974,13 @@ impl TestApp {
             apps: BTreeMap::new(),
             in_action: false,
             files: MemoryFiles::default(),
-            public_requests: std::collections::BTreeSet::new(),
         }
+    }
+
+    /// The totals the app's actions reported with `env::usage`, by unit.
+    #[must_use]
+    pub fn reported_usage(&self) -> BTreeMap<String, u64> {
+        self.units.totals()
     }
 
     /// The usage of the last invocation.
@@ -1005,22 +1015,6 @@ impl TestApp {
     /// `account:<id>` or `key:<id>` as on a node) instead of refusing.
     pub fn grant_exports(&self) {
         self.files.grant_exports();
-    }
-
-    /// Plays a release whose manifest declares `files.grants = ["public"]`: from then on
-    /// `files::request_public` and `files::make_private` record instead of refusing.
-    pub fn declare_public_files(&self) {
-        self.files.declare_public();
-    }
-
-    /// The files committed runs asked to make public, pending a person's approval on a node,
-    /// less those a later run made private.
-    #[must_use]
-    pub fn public_requests(&self) -> Vec<BlobRef> {
-        self.public_requests
-            .iter()
-            .filter_map(|id| BlobRef::parse(id))
-            .collect()
     }
 
     /// The content of a file the app holds.
@@ -1210,13 +1204,6 @@ impl TestApp {
                 if !is_view {
                     self.outbox.extend(sent);
                     self.files.apply(&out.new_files);
-                    for change in &out.public_changes {
-                        if change.public {
-                            let _new = self.public_requests.insert(change.id.clone());
-                        } else {
-                            let _had = self.public_requests.remove(&change.id);
-                        }
-                    }
                     for p in &out.published {
                         let _id = self.upload_blob(&p.bytes, "");
                     }

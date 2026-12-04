@@ -23,23 +23,27 @@
 
 package com.calimero.mero.api.models
 
-import com.calimero.mero.api.models.PublicFilesFilesInner
+import com.calimero.mero.api.models.BytesEgressSwitch
 
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Contextual
 
 /**
- * `GET /apps/{app}/files/public`: the files a run asked to make public, pending (no `approvedBy`) or approved.
+ * `GET /apps/{app}/egress/bytes`: whether the app's release declares `bytes.egress`, and the owner's switch as last set (absent while it never was: off).
  *
- * @param files 
+ * @param declared 
+ * @param switch 
  */
 @Serializable
 
-data class PublicFiles (
+data class BytesEgress (
 
-    @SerialName(value = "files")
-    val files: kotlin.collections.List<PublicFilesFilesInner>
+    @SerialName(value = "declared")
+    val declared: kotlin.Boolean,
+
+    @SerialName(value = "switch")
+    val switch: BytesEgressSwitch?
 
 ) {
 

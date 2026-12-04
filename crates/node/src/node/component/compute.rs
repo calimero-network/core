@@ -491,6 +491,22 @@ impl FinalPlan {
         Self::leader(rec, FinalOutcome::Failed { reason })
     }
 
+    /// The leader's `timeout`, carrying `signed`, the job node's report that the run's latest
+    /// attempt ran to its wall cap, when there is one: its usage is then the final's, so the
+    /// record and the receipt state what the counters charge.
+    fn timeout(rec: &RunRecord, signed: Option<(Report, String)>) -> Self {
+        let plan = Self::failed(rec, FailedReason::Timeout);
+        match signed {
+            Some((report, signature)) if report.attempt == plan.attempt => Self {
+                usage: report.usage,
+                report: Some(report),
+                signature: Some(signature),
+                ..plan
+            },
+            _ => plan,
+        }
+    }
+
     /// A job's outcome, as its signed report says.
     fn reported(report: Report, signature: String, outputs: Vec<FileMark>) -> Self {
         let outcome = match report.reason {
@@ -851,6 +867,7 @@ impl Node {
             error: Value::Null,
             timeout: false,
             stream: Vec::new(),
+            opened: Vec::new(),
         })
     }
 
@@ -935,6 +952,7 @@ impl Node {
             error: Value::Null,
             timeout: false,
             stream: Vec::new(),
+            opened: Vec::new(),
         })
     }
 }
@@ -1354,9 +1372,23 @@ impl Drive<'_> {
         passed > wall + limits.deadline_grace + limits.outage_credit
     }
 
+    /// Ends the run `timeout`. When the latest attempt's job node signed that it ran to its wall
+    /// cap, the final carries that report (from `Feature::SignedTimeouts`, which every replica
+    /// must apply), so its usage is the one charged and the one the receipt states.
     async fn end_timeout(&self, watch: &mut Watch) {
-        let plan = FinalPlan::failed(self.rec, FailedReason::Timeout);
-        self.end(&plan, watch).await;
+        let signed = watch
+            .held_for(attempts_made(self.rec))
+            .filter(|(r, _)| {
+                r.status == ReportStatus::Failed && r.reason == Some(FailReason::Timeout)
+            })
+            .filter(|_| self.node.signs_timeouts());
+        let plan = FinalPlan::timeout(self.rec, signed);
+        if self.end(&plan, watch).await {
+            // The state refused the report for good: the run still ends, as the leader's own.
+            watch.refused = None;
+            let bare = FinalPlan::timeout(self.rec, None);
+            self.end(&bare, watch).await;
+        }
     }
 
     /// A cancel was requested: a job that finished first is taken as it reports, else the run is
@@ -1497,14 +1529,16 @@ impl Drive<'_> {
         }
         if let Some(attempt) = self.rec.attempts.last() {
             // A job that ended after a leader's timeout or cancel still signs its usage, owed by
-            // the payer. Not after a `lost` final: that attempt failed on its job node's side.
-            let leaders_stop = matches!(
-                plan.outcome,
-                FinalOutcome::Cancelled
-                    | FinalOutcome::Failed {
-                        reason: FailedReason::Timeout
-                    }
-            );
+            // the payer. Not after a `lost` final: that attempt failed on its job node's side,
+            // nor after a final that carried the attempt's report: its usage is charged.
+            let leaders_stop = plan.report.is_none()
+                && matches!(
+                    plan.outcome,
+                    FinalOutcome::Cancelled
+                        | FinalOutcome::Failed {
+                            reason: FailedReason::Timeout
+                        }
+                );
             if let job_io::Deleted::Ended(report, _) = self.delete_job_run(attempt).await {
                 if leaders_stop {
                     self.note_signed(attempt.attempt, &report);
@@ -1543,6 +1577,7 @@ impl Drive<'_> {
         let args = finish::result_args(rec, plan);
         let (mut superseded, mut unfit) = (false, false);
         let mut persisted = Stored::default();
+        let egress_fenced = node.egress_fenced(app_id, &bundle).await;
         let proposed = self
             .g
             .propose_led_staged(|stage, leadership| {
@@ -1559,6 +1594,7 @@ impl Drive<'_> {
                             id_seq,
                             runs,
                             compute_component,
+                            egress_epoch,
                             ..
                         } = run;
                         let result_prepared = prepared.as_ref().filter(|p| {
@@ -1590,6 +1626,8 @@ impl Drive<'_> {
                                     ahead: None,
                                     runs: Some(runs),
                                     compute_component,
+                                    egress_epoch,
+                                    egress_fenced,
                                     ..RunExtras::default()
                                 },
                             )
@@ -1599,6 +1637,7 @@ impl Drive<'_> {
                                 blobs: Vec::new(),
                                 _pending: None,
                                 read_set: None,
+                                opened: Vec::new(),
                             }
                         } else {
                             Ran {
@@ -1609,6 +1648,7 @@ impl Drive<'_> {
                                 blobs: Vec::new(),
                                 _pending: None,
                                 read_set: None,
+                                opened: Vec::new(),
                             }
                         };
                         let entry = FinalEntry {
@@ -1690,6 +1730,7 @@ impl Drive<'_> {
                         runs: m.runs_provider(Some(&rec.run)),
                         compute_component: m.state.component.head.compute_bundle.is_some(),
                         secrets: m.instance_secrets(),
+                        egress_epoch: m.state.component.blobs.egress_epoch(),
                     },
                     current.result_method.clone(),
                 ))
@@ -1878,6 +1919,7 @@ mod tests {
             id_term: id.0,
             id_seq: id.1,
             message: String::new(),
+            reported: true,
         });
         rec
     }

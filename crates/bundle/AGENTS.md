@@ -74,7 +74,7 @@ flowchart TD
 | `src/archive.rs` | `extract_bundle_manifest`, `is_bundle_blob`, path validators, `VerifiedBundle` (`open`, `wasm`, `contents`), `fuzz_api` |
 | `src/signature.rs` | `canonicalize_manifest`, `compute_bundle_hash`, `compute_signing_payload`, `sign_manifest_json`, `verify_manifest_signature`, `derive_signer_id_did_key`, `DEV_SIGNER_ID` |
 | `src/manifest.rs` | `BundleManifest`, `BundleArtifact`, `BundleService`, the other nested shapes, `artifacts()`, `wasm_artifacts()`, the package limits |
-| `src/policy.rs` | `UpgradeAuthority`, `InstanceOrg`, `GuestPolicy`, `Lineage`, `FileGrants`/`BundleFiles` and `file_grants` |
+| `src/policy.rs` | `UpgradeAuthority`, `InstanceOrg`, `GuestPolicy`, `Lineage`, `FileGrants`/`BundleFiles`, `BundleBytes` and `file_grants` |
 | `src/url.rs` | `is_web_url`, `is_outbound_url`, `outbound_host`, `MAX_OUTBOUND_URL_BYTES` |
 | `src/uses.rs` | `BundleUse`, `UseMode`, `BundleManifest::check_uses`, `UsesError` and the name rules |
 | `src/secrets.rs` | `BundleSecret`, `SecretPlacement`, `BundleManifest::check_secrets`, `path_covers`, `describe`/`narrows`, the limits |
@@ -125,6 +125,7 @@ canonical bytes  (RFC 8785: sorted keys, canonical numbers)
 | `uses` | `BTreeMap<String, BundleUse>` | Other apps it calls, their range, lock and delegated methods | `check_uses` |
 | `upgrades`, `instanceOrg`, `guests`, `lineage` | `policy.rs` enums | Who upgrades, where instances go, guests, pinning | The node, from `PackageVersion` |
 | `files` | `BundleFiles` | `grants`: `export` and/or `public` | The node, gated by `Feature::FileGrants` |
+| `bytes` | `BundleBytes` | `egress`: the release's views may stream bytes to callers outside the owner and the organization once the owner turns it on (`deny_unknown_fields`); the node keeps it on `PackageVersion::bytes_egress`, and `update::Release::bytes_egress` and the red reason `bytesEgress` carry it into the classifier | The node |
 | `metadata`, `links`, `frontendAliases`, `handlers`, `buildInfo`, `interfaces` | display shapes | What a person sees; none of them moves an app's id | `is_web_url` where a URL |
 
 Every optional field is left out when absent, so a manifest that does not use a newer field signs exactly as before the field existed; an older node ignores fields it does not know.

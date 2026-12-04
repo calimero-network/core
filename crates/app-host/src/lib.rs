@@ -22,6 +22,7 @@ mod search;
 mod state;
 mod time;
 mod types;
+mod units;
 mod xcall;
 
 pub use abi::{
@@ -58,9 +59,8 @@ pub use entry::{entry_bytes, EntryIds, EntryOf, MAX_ENTRY_BYTES};
 #[cfg(feature = "testing")]
 pub use files::MemoryFiles;
 pub use files::{
-    is_content_type, PublicChange, StreamPart, BAD_CONTENT_TYPE, MAX_CONTENT_TYPE_BYTES,
-    MAX_PUBLIC_CHANGES_PER_RUN, MAX_RUN_READ_BYTES, MAX_STREAM_PARTS, PUBLIC_DISABLED,
-    PUBLIC_NOT_DECLARED, PUBLIC_TOO_MANY, READ_TOO_LARGE, RUN_READ_TOO_MUCH, STREAM_BAD_RANGE,
+    is_content_type, StreamPart, BAD_CONTENT_TYPE, EGRESS_OFF, MAX_CONTENT_TYPE_BYTES,
+    MAX_RUN_READ_BYTES, MAX_STREAM_PARTS, READ_TOO_LARGE, RUN_READ_TOO_MUCH, STREAM_BAD_RANGE,
     STREAM_NO_PARTS, STREAM_TOO_MANY_PARTS, STREAM_TWICE,
 };
 pub use files::{
@@ -97,6 +97,7 @@ pub use types::{
     InvalidInvocation, Invocation, InvocationKind, OrgRole, Outcome, Status, TimerCtx, TrapKind,
     Usage, Write, Xcall, CALL_WALL_CLOCK, DEFAULT_FUEL, DEFAULT_MEMORY_PAGES, WALL_CLOCK_EXCEEDED,
 };
+pub use units::{UnitMeter, USAGE_BAD_UNIT, USAGE_NOT_METERED, USAGE_TOO_MANY_UNITS};
 pub use xcall::{
     sync_xcall_key, SyncXcall, XcallHost, XcallKind, XcallRequest, MAX_SYNC_XCALLS,
     MAX_SYNC_XCALL_ARGS_BYTES, MAX_SYNC_XCALL_RESULT_BYTES, XCALL_SYNC_SELF, XCALL_SYNC_TOO_MANY,

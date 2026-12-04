@@ -767,8 +767,6 @@ pub struct BackupWritten {
 pub enum CapabilityCardFileGrantsItem {
     /// `export`.
     Export,
-    /// `public`.
-    Public,
     /// A value this client does not know yet.
     Other(String),
 }
@@ -779,7 +777,6 @@ impl CapabilityCardFileGrantsItem {
     pub fn as_str(&self) -> &str {
         match self {
             Self::Export => "export",
-            Self::Public => "public",
             Self::Other(s) => s,
         }
     }
@@ -795,13 +792,12 @@ impl<'de> Deserialize<'de> for CapabilityCardFileGrantsItem {
     fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
         Ok(match String::deserialize(d)?.as_str() {
             "export" => Self::Export,
-            "public" => Self::Public,
             other => Self::Other(other.to_owned()),
         })
     }
 }
 
-/// `GET /packages/{package}/{version}/capabilities`: a release's capability card (the release, its signer, outbound prefixes, the origins its page may connect to (`connect`), secrets, `uses`, `fileGrants` (`export` when its runs may grant a caller the export of a file) and ABI, as the consent page shows each side of an upgrade), and where an instance of it could send data (`null`: a member release is not installed here).
+/// `GET /packages/{package}/{version}/capabilities`: a release's capability card (the release, its signer, outbound prefixes, the origins its page may connect to (`connect`), secrets, `uses`, `fileGrants` (`export` when its runs may grant a caller the export of a file), `publicViews` (the views it serves to anyone) and ABI, as the consent page shows each side of an upgrade), and where an instance of it could send data (`null`: a member release is not installed here).
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct CapabilityCard {
     pub package: String,
@@ -828,6 +824,12 @@ pub struct CapabilityCard {
     #[serde(rename = "fileGrants")]
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub file_grants: Option<Vec<CapabilityCardFileGrantsItem>>,
+    #[serde(rename = "bytesEgress")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bytes_egress: Option<bool>,
+    #[serde(rename = "publicViews")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub public_views: Option<Vec<String>>,
     pub destinations: Option<Vec<String>>,
     pub members: Option<BTreeMap<String, UnitMember>>,
     /// The fields this client does not name, as the node sent them.
@@ -2546,47 +2548,57 @@ pub struct FileView {
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
-pub struct PublicFilesFilesItem {
-    pub id: String,
-    pub size: u64,
-    #[serde(rename = "contentType")]
-    #[serde(
-        default,
-        skip_serializing_if = "Option::is_none",
-        with = "crate::route::present"
-    )]
-    pub content_type: Option<Option<String>>,
-    #[serde(
-        default,
-        skip_serializing_if = "Option::is_none",
-        with = "crate::route::present"
-    )]
-    pub uploader: Option<Option<String>>,
-    #[serde(rename = "requestedMs")]
-    pub requested_ms: u64,
-    #[serde(rename = "approvedBy")]
-    #[serde(
-        default,
-        skip_serializing_if = "Option::is_none",
-        with = "crate::route::present"
-    )]
-    pub approved_by: Option<Option<String>>,
-    #[serde(rename = "approvedMs")]
-    #[serde(
-        default,
-        skip_serializing_if = "Option::is_none",
-        with = "crate::route::present"
-    )]
-    pub approved_ms: Option<Option<u64>>,
+pub struct BytesEgressSwitch {
+    pub on: bool,
+    pub by: String,
+    #[serde(rename = "atMs")]
+    pub at_ms: u64,
+    pub epoch: u64,
     /// The fields this client does not name, as the node sent them.
     #[serde(flatten)]
     pub extra: Map<String, Value>,
 }
 
-/// `GET /apps/{app}/files/public`: the files a run asked to make public, pending (no `approvedBy`) or approved.
+/// `GET /apps/{app}/egress/bytes`: whether the app's release declares `bytes.egress`, and the owner's switch as last set (absent while it never was: off).
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
-pub struct PublicFiles {
-    pub files: Vec<PublicFilesFilesItem>,
+pub struct BytesEgress {
+    pub declared: bool,
+    pub switch: Option<BytesEgressSwitch>,
+    /// The fields this client does not name, as the node sent them.
+    #[serde(flatten)]
+    pub extra: Map<String, Value>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct BytesEgressLogRowsItem {
+    pub seq: u64,
+    pub refs: Vec<String>,
+    #[serde(rename = "refCount")]
+    pub ref_count: u64,
+    pub by: String,
+    pub bytes: u64,
+    #[serde(rename = "atMs")]
+    pub at_ms: u64,
+    pub count: u64,
+    /// The fields this client does not name, as the node sent them.
+    #[serde(flatten)]
+    pub extra: Map<String, Value>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct BytesEgressLogTotals {
+    pub rows: u64,
+    pub bytes: u64,
+    /// The fields this client does not name, as the node sent them.
+    #[serde(flatten)]
+    pub extra: Map<String, Value>,
+}
+
+/// `GET /apps/{app}/egress/bytes/log`: the last 1,000 rows of streams to callers outside the owner and the organization's members, oldest first: `refs` (the first 16 distinct files, hex), `refCount`, `by` (`account:<id>`, `key:<id>`, `visitor:<key>` or `public`), `bytes`, `atMs` and `count` (the identical streams of that caller within a minute of the first that the row folds, `bytes` their sum); `totals` count every stream ever logged, which the trimming of `rows` does not lower.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct BytesEgressLog {
+    pub rows: Vec<BytesEgressLogRowsItem>,
+    pub totals: BytesEgressLogTotals,
     /// The fields this client does not name, as the node sent them.
     #[serde(flatten)]
     pub extra: Map<String, Value>,
@@ -5297,7 +5309,7 @@ pub struct UnitMember {
     pub extra: Map<String, Value>,
 }
 
-/// Why an update is red (`calimero_bundle::update::Reason`): `member` names a member by its path, `null` for the instance itself. `secretBindingChanged`: the release declares secret `name` it did not (`before` null) or binds it elsewhere (another host or place, or a path its earlier binding did not cover; fewer paths is not a change), each binding in one line. `unclassified`: the release a part runs or moves to (`package`, `version`) is no longer installed, so the update could not be classified and is taken as red. `pinsLineage`: the part, not pinned yet, moves into a release of `package` declaring `lineage: pinned`, so from then on it moves only to that package's newer releases by the same publisher. `grantsFileExports`: the part moves into a release of `package` declaring `files.grants = export` from one that does not, so its runs may let someone other than the owner and the organization's members export one of its files.
+/// Why an update is red (`calimero_bundle::update::Reason`): `member` names a member by its path, `null` for the instance itself. `secretBindingChanged`: the release declares secret `name` it did not (`before` null) or binds it elsewhere (another host or place, or a path its earlier binding did not cover; fewer paths is not a change), each binding in one line. `unclassified`: the release a part runs or moves to (`package`, `version`) is no longer installed, so the update could not be classified and is taken as red. `pinsLineage`: the part, not pinned yet, moves into a release of `package` declaring `lineage: pinned`, so from then on it moves only to that package's newer releases by the same publisher. `grantsFileExports`: the part moves into a release of `package` declaring `files.grants = export` from one that does not, so its runs may let someone other than the owner and the organization's members export one of its files. `bytesEgress`: the part moves into a release of `package` declaring `bytes.egress` from one that does not, so its views may stream bytes to callers outside the organization once the owner turns that on.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "code")]
 pub enum UpdateReason {
@@ -5342,6 +5354,11 @@ pub enum UpdateReason {
     },
     #[serde(rename = "pinsLineage")]
     PinsLineage {
+        package: String,
+        member: Option<String>,
+    },
+    #[serde(rename = "bytesEgress")]
+    BytesEgress {
         package: String,
         member: Option<String>,
     },
@@ -6168,7 +6185,7 @@ pub struct AppLineage {
     pub extra: Map<String, Value>,
 }
 
-/// An app instance as the directory records it. `executor` is absent for an SDK 0.12 app (wasmer), which this node lists but does not run; `release` is the package release it runs, absent for a record from before or a raw upload; `restore` is a restore from a backup under way; `restorePoint` the restore point of its last upgrade, which an owner or admin may undo for a week (`POST /apps/{app}/undo`); `egressOff`: the instance's own egress switch is off (`POST /apps/{app}/egress`), absent while on; `lineage`: the package and signer a release declaring `lineage: pinned` pinned it to, and `floor`, the newest version it has been judged at, absent while unpinned: it moves only to releases of that package, never one older than `floor`.
+/// An app instance as the directory records it. `executor` is absent for an SDK 0.12 app (wasmer), which this node lists but does not run; `release` is the package release it runs, absent for a record from before or a raw upload; `restore` is a restore from a backup under way; `restorePoint` the restore point of its last upgrade, which an owner or admin may undo for a week (`POST /apps/{app}/undo`); `egressEpoch` counts what ends the owner's bytes egress switch (a move, a release that does not declare it, an undo, a restore), absent at zero; `egressOff`: the instance's own egress switch is off (`POST /apps/{app}/egress`), absent while on; `lineage`: the package and signer a release declaring `lineage: pinned` pinned it to, and `floor`, the newest version it has been judged at, absent while unpinned: it moves only to releases of that package, never one older than `floor`.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct App {
     #[serde(rename = "appId")]
@@ -6215,6 +6232,9 @@ pub struct App {
     #[serde(rename = "restorePoint")]
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub restore_point: Option<RestorePoint>,
+    #[serde(rename = "egressEpoch")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub egress_epoch: Option<u64>,
     #[serde(rename = "egressOff")]
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub egress_off: Option<bool>,

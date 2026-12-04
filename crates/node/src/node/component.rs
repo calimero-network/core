@@ -277,6 +277,7 @@ fn abi_check(
     view: bool,
     consented: bool,
     from_action: bool,
+    public_view: bool,
 ) -> Result<(), ApiError> {
     if super::reserved_method(method) {
         return Err(app_refusal("UnknownMethod"));
@@ -306,8 +307,12 @@ fn abi_check(
     if view && m.kind != MethodKind::View {
         return Err(app_refusal("NotAView"));
     }
+    // The public route reaches only a `publicView`, as the anonymous caller.
+    if public_view && !(view && m.public_view && matches!(caller, Caller::Public)) {
+        return Err(app_refusal("Forbidden"));
+    }
     match caller {
-        Caller::Public if !m.public => {
+        Caller::Public if !m.public && !public_view => {
             Err(ApiError::unauthenticated("sign in to call this method"))
         }
         // A visitor through a public link reaches only `#[app::public]` methods.
@@ -404,7 +409,8 @@ fn entry_bytes(cmd: &mut ComponentCmd) -> (Vec<u8>, bool) {
         | ComponentCmd::BlobsCollected { .. }
         | ComponentCmd::Sweep { .. }
         | ComponentCmd::File { .. }
-        | ComponentCmd::FilePublic { .. }
+        | ComponentCmd::BytesEgress { .. }
+        | ComponentCmd::Egressed { .. }
         | ComponentCmd::Barrier
         | ComponentCmd::Restored { .. }
         | ComponentCmd::XcallDone { .. }
@@ -524,6 +530,30 @@ fn moves_runs(outcome: &Outcome) -> bool {
     !outcome.compute_starts.is_empty() || !outcome.compute_cancels.is_empty()
 }
 
+/// The files a run opened with `bytes.open` (hex id and size), each once.
+pub(crate) type Opened = Vec<(String, u64)>;
+
+/// What `internal/call` answers: the applied call, and under `opened` the files its run opened.
+pub(super) fn applied_json(a: &Applied, opened: &Opened) -> Result<Value, ApiError> {
+    let mut v = serde_json::to_value(a).map_err(|e| ApiError::internal(&e.to_string()))?;
+    if let (Some(map), false) = (v.as_object_mut(), opened.is_empty()) {
+        let _prev = map.insert("opened".to_owned(), json!(opened));
+    }
+    Ok(v)
+}
+
+/// [`applied_json`] read back.
+fn applied_with_opened(mut v: Value) -> Result<(Applied, Opened), ApiError> {
+    let opened = v
+        .as_object_mut()
+        .and_then(|map| map.remove("opened"))
+        .map(serde_json::from_value)
+        .transpose()
+        .map_err(|e| ApiError::internal(&e.to_string()))?;
+    let applied = serde_json::from_value(v).map_err(|e| ApiError::internal(&e.to_string()))?;
+    Ok((applied, opened.unwrap_or_default()))
+}
+
 /// A finished run: its outcome, and the ciphertext of the files it made, which stays
 /// out of the outcome (the log carries marks only).
 struct Ran {
@@ -533,6 +563,7 @@ struct Ran {
     _pending: Option<Arc<PendingBytes>>,
     /// What a view read, when its run recorded it (`RunExtras::read_set`).
     read_set: Option<calimero_app_host::ReadSet>,
+    opened: Opened,
 }
 
 /// A view run on this replica ([`Node::view_component`]).
@@ -1040,24 +1071,6 @@ impl Node {
         .unwrap_or(false)
     }
 
-    /// Whether a run of `app_id` on `bundle` may ask that a file be public: the release the
-    /// app's record names declares `files.grants` `public`, once the cluster serves public
-    /// files ([Public files](https://calimero-network.github.io/core/protocol/blobs/#public-files)).
-    pub(crate) fn declares_public(&self, app_id: &str, bundle: &str) -> bool {
-        self.sys(|s| {
-            if !s.cluster_brings(crate::system::cluster_version::Feature::PublicFiles) {
-                return false;
-            }
-            let Some(app) = s.apps.get(app_id).filter(|a| a.bundle == bundle) else {
-                return false;
-            };
-            app.release
-                .as_ref()
-                .and_then(|at| s.packages.get(&at.package)?.versions.get(&at.version))
-                .is_some_and(|v| v.file_grants.contains(&calimero_bundle::FileGrants::Public))
-        })
-    }
-
     /// Run one invocation of `app_id` against `state` and its blobs at `applied`.
     fn run_component(
         &self,
@@ -1128,9 +1141,13 @@ impl Node {
         let this = self.this.lock().map(|w| w.clone()).unwrap_or_default();
         let directory = Arc::new(SysDirectory::new(this, app_id.to_owned()));
         let held = Arc::clone(&blobs);
+        // Open on a system state not known to be caught up is not told: a read then fails
+        // `Unavailable` (a logged run is retried) instead of resting on a stale "on".
+        let open = self.egress_open(app_id, &prepared.hash, extras.egress_epoch);
         let files = NodeFiles::new(self, app_id, Arc::clone(&blobs), invocation.kind)
             .running(&prepared.hash)
-            .with_body(extras.body.clone());
+            .with_body(extras.body.clone())
+            .reading((!open || extras.egress_fenced).then_some(open));
         let pending = files.pending();
         let files = Arc::new(files);
         let blobs = Arc::new(RunBlobs {
@@ -1178,6 +1195,7 @@ impl Node {
                 };
                 let mut out = self.engines.app().invoke(prepared, host, self.budget());
                 let read_set = out.read_set.take();
+                let opened = files.opened();
                 print_app_logs(app_id, kind, &method, &out.logs);
                 let mut blobs: Vec<Blob> = out.new_files.iter_mut().flat_map(blobs_of).collect();
                 // A blob the app already holds (or that another publish of this run made) is
@@ -1213,6 +1231,7 @@ impl Node {
                     blobs,
                     _pending: Some(pending),
                     read_set,
+                    opened,
                 }
             }
             Err(e) => Ran {
@@ -1220,6 +1239,7 @@ impl Node {
                 blobs: Vec::new(),
                 _pending: None,
                 read_set: None,
+                opened: Vec::new(),
             },
         }
     }
@@ -1482,6 +1502,7 @@ impl Node {
                                 blobs: Vec::new(),
                                 _pending: None,
                                 read_set: None,
+                                opened: Vec::new(),
                             },
                         };
                         let outcome = ran.outcome;
@@ -1531,6 +1552,7 @@ impl Node {
                     runs: m.runs_provider(None),
                     compute_component: m.state.component.head.compute_bundle.is_some(),
                     secrets: m.instance_secrets(),
+                    egress_epoch: m.state.component.blobs.egress_epoch(),
                 })
             })
             .await
@@ -1736,6 +1758,7 @@ impl Node {
         // What each run that timed out used, a rebuild's included: a rebuild burns fuel again
         // and does not give back what the run before it burned.
         let mut timed_out = Vec::new();
+        let egress_fenced = self.egress_fenced(app_id, &prepared.hash).await;
         let proposed = g
             .propose_led_staged(|stage, leadership| {
                 let (m, applied) = match stage {
@@ -1751,6 +1774,7 @@ impl Node {
                             runs,
                             compute_component,
                             secrets,
+                            egress_epoch,
                             ..
                         } = run;
                         let ran = self.run_logged(
@@ -1783,6 +1807,8 @@ impl Node {
                                 read_only: false,
                                 via: None,
                                 secrets,
+                                egress_epoch,
+                                egress_fenced,
                                 searches: None,
                                 xcall_budget: None,
                                 read_set: false,
@@ -1840,6 +1866,7 @@ impl Node {
                     runs: m.runs_provider(None),
                     compute_component: m.state.component.head.compute_bundle.is_some(),
                     secrets: m.instance_secrets(),
+                    egress_epoch: m.state.component.blobs.egress_epoch(),
                 }, previous_ms))
             })
             .await;
@@ -1862,12 +1889,13 @@ impl Node {
         Ok(())
     }
 
-    /// Run a component's call on this node, which must be the app group's leader.
+    /// Run a component's call on this node, which must be the app group's leader; with the files
+    /// its run opened, which a call that did not run (a replay, a refusal) has none of.
     async fn call_local_component(
         &self,
         g: &Group<AppMachine>,
         req: &CallRequest,
-    ) -> Result<Applied, LocalError> {
+    ) -> Result<(Applied, Opened), LocalError> {
         let bundle = g
             .read_local(|m, _| m.component_bundle())
             .ok_or_else(|| WriteError::Unavailable("the app is not initialized yet".into()))?;
@@ -1920,14 +1948,15 @@ impl Node {
             _ => true,
         };
         if visitor_out || !reached {
-            return Ok(Applied::unlogged(
+            let unreached = Applied::unlogged(
                 g.applied(),
                 Outcome {
                     status: Status::AppError,
                     error: Value::String(NOT_REACHED.into()),
                     ..Outcome::default()
                 },
-            ));
+            );
+            return Ok((unreached, Opened::new()));
         }
         // A read-only member's call runs, but one that would write keys or emit
         // events is refused (v1 discarded such writes; a client is told).
@@ -1966,6 +1995,7 @@ impl Node {
         let meter = self.meter(&req.app_id, &bundle);
         let mut answered = false;
         let mut persisted = Stored::default();
+        let mut opened = Opened::new();
         // The run that built the entry, and when the entry was proposed: a logged
         // call's two phases (`calimero_call_phase_duration_seconds`).
         let mut ran_for = None;
@@ -1979,6 +2009,7 @@ impl Node {
         // Built before the calls ahead of it commit, once every replica refuses such a call on
         // a state it did not run on (`CallEntry::base_digest`).
         let pipelined = self.pipelines_calls();
+        let egress_fenced = self.egress_fenced(&req.app_id, &bundle).await;
         let mut build = |stage: Stage<'_, AppMachine, LoggedRun>, basis: Basis| {
             let leadership = basis.leadership;
             let (m, applied) = match stage {
@@ -1994,6 +2025,7 @@ impl Node {
                         runs,
                         compute_component,
                         secrets,
+                        egress_epoch,
                     } = run;
                     let starts_action = prepared
                         .abi
@@ -2022,6 +2054,7 @@ impl Node {
                             blobs: Vec::new(),
                             _pending: None,
                             read_set: None,
+                            opened: Vec::new(),
                         }
                     } else {
                         let started = Instant::now();
@@ -2066,6 +2099,8 @@ impl Node {
                                 compute_component,
                                 via: req.via.clone(),
                                 secrets,
+                                egress_epoch,
+                                egress_fenced,
                                 searches: None,
                                 xcall_budget: req
                                     .xcall
@@ -2085,6 +2120,7 @@ impl Node {
                         }
                         ran
                     };
+                    opened.clone_from(&ran.opened);
                     let outcome = ran.outcome;
                     // A retryable run (wall clock or node unavailable) is not logged and does not spend the
                     // key.
@@ -2202,6 +2238,7 @@ impl Node {
                 false,
                 req.consent.is_some(),
                 req.action.is_some(),
+                false,
             ) {
                 refused = Some(e);
                 return Staged::Done(Proposal::Reply(Vec::new()));
@@ -2240,6 +2277,7 @@ impl Node {
                 runs: m.runs_provider(None),
                 compute_component: m.state.component.head.compute_bundle.is_some(),
                 secrets: m.instance_secrets(),
+                egress_epoch: m.state.component.blobs.egress_epoch(),
             })
         };
         let proposed = if pipelined {
@@ -2289,7 +2327,11 @@ impl Node {
         if answered && !a.conflict {
             self.usage.called(&meter, RunKind::Mutation);
         }
-        Ok(a)
+        // Only a run whose entry was logged answers with what it opened.
+        if !(p.appended && answered) || a.conflict {
+            opened.clear();
+        }
+        Ok((a, opened))
     }
 
     /// `app`'s usage book (what it used per UTC day), read at the app group's read
@@ -2543,7 +2585,35 @@ impl Node {
         from_action: bool,
     ) -> Result<(), ApiError> {
         let prepared = self.prepared_for(&self.running_bundle(app)).await?;
-        abi_check(&prepared, method, caller, view, consented, from_action)
+        abi_check(
+            &prepared,
+            method,
+            caller,
+            view,
+            consented,
+            from_action,
+            false,
+        )
+    }
+
+    /// [`Self::abi_gate`] for the view `req` names, with the public route's rule.
+    pub(crate) async fn abi_gate_view(
+        &self,
+        app: &AppRecord,
+        req: &ViewRequest,
+    ) -> Result<(), ApiError> {
+        let prepared = self.prepared_for(&self.running_bundle(app)).await?;
+        let from_action = req.action.is_some();
+        let (method, caller) = (&req.method, &req.caller);
+        abi_check(
+            &prepared,
+            method,
+            caller,
+            true,
+            false,
+            from_action,
+            req.public_view,
+        )
     }
 
     /// The bundle `app` runs: the app group's own record on this replica, else (this
@@ -2558,6 +2628,14 @@ impl Node {
 
     /// Run a component app's call wherever the app's leader is.
     pub async fn call_component(&self, req: &CallRequest) -> Result<Applied, ApiError> {
+        Ok(self.call_component_reading(req).await?.0)
+    }
+
+    /// [`Self::call_component`], and the files the call's run opened with `bytes.open`.
+    pub async fn call_component_reading(
+        &self,
+        req: &CallRequest,
+    ) -> Result<(Applied, Opened), ApiError> {
         // The loop below retries forwards that timed out and calls that raced a
         // leader change; a call that did commit must replay, not run again.
         // A call that came with a key may be a retry of one that committed, which
@@ -2601,8 +2679,8 @@ impl Node {
             // applied nothing and recorded no idempotency key: run it again.
             let target = if let Some(g) = self.replica_group(&app) {
                 match self.call_local_component(&g, req).await {
-                    Ok(a) if a.conflict => None,
-                    Ok(a) => return Ok(a),
+                    Ok((a, _)) if a.conflict => None,
+                    Ok(ran) => return Ok(ran),
                     Err(LocalError::Refused(e)) => return Err(e),
                     Err(LocalError::Write(e @ WriteError::TooLarge { .. })) => {
                         return Err(entry_refused(&e))
@@ -2621,10 +2699,9 @@ impl Node {
             if let Some(addr) = target {
                 match self.peer_forward(&addr, "internal/call", &body).await {
                     Ok(v) => {
-                        let a: Applied = serde_json::from_value(v)
-                            .map_err(|e| ApiError::internal(&e.to_string()))?;
-                        if !a.conflict {
-                            return Ok(a);
+                        let ran = applied_with_opened(v)?;
+                        if !ran.0.conflict {
+                            return Ok(ran);
                         }
                     }
                     Err(e) => match e.downcast::<ApiError>() {
@@ -2684,7 +2761,7 @@ impl Node {
         &self,
         app: &AppRecord,
         req: &CallRequest,
-    ) -> Result<Applied, ApiError> {
+    ) -> Result<(Applied, Opened), ApiError> {
         if args_bytes(&req.args).len() > MAX_ARGS_BYTES {
             return Err(args_too_large());
         }
@@ -2693,7 +2770,7 @@ impl Node {
             .app_group(app.group)
             .ok_or_else(|| ApiError::unavailable("app not hosted here"))?;
         match self.call_local_component(&g, req).await {
-            Ok(a) => Ok(a),
+            Ok(ran) => Ok(ran),
             Err(LocalError::Refused(e)) => Err(e),
             Err(LocalError::Write(WriteError::NotLeader {
                 leader: Some((id, addr)),
@@ -2707,7 +2784,7 @@ impl Node {
                         e.downcast::<ApiError>()
                             .unwrap_or_else(|e| ApiError::unavailable(&e.to_string()))
                     })?;
-                serde_json::from_value(v).map_err(|e| ApiError::internal(&e.to_string()))
+                applied_with_opened(v)
             }
             Err(LocalError::Write(e @ WriteError::TooLarge { .. })) => Err(entry_refused(&e)),
             Err(LocalError::Write(e)) => Err(status_of(&e)),
@@ -2739,6 +2816,7 @@ impl Node {
                 error: Value::Null,
                 timeout: false,
                 stream: Vec::new(),
+                opened: Vec::new(),
             });
         }
         if req.method == crate::node::SECRETS_VIEW {
@@ -2759,6 +2837,7 @@ impl Node {
                 error: Value::Null,
                 timeout: false,
                 stream: Vec::new(),
+                opened: Vec::new(),
             });
         }
         Ok(self.view_component(g, req, searches, false).await?.answer)
@@ -2785,6 +2864,7 @@ impl Node {
             true,
             false,
             req.action.is_some(),
+            req.public_view,
         )?;
         if record
             && !prepared
@@ -2807,17 +2887,19 @@ impl Node {
         let setup = Instant::now();
         // The state, its blobs and the search index as of one applied index; an upgrade
         // applied since the bundle was read runs on its own bundle next time.
-        let (bundle_now, state, applied, ts_ms, search, last_entry) = g.read_local(|m, applied| {
-            (
-                m.component_bundle(),
-                (m.view(), m.blob_view()),
-                applied,
-                m.state.component.head.last_ts_ms,
-                self.component_search
-                    .for_view(&prepared.abi.search, m, applied),
-                m.state.last_index,
-            )
-        });
+        let (bundle_now, state, applied, ts_ms, search, last_entry, egress_epoch) =
+            g.read_local(|m, applied| {
+                (
+                    m.component_bundle(),
+                    (m.view(), m.blob_view()),
+                    applied,
+                    m.state.component.head.last_ts_ms,
+                    self.component_search
+                        .for_view(&prepared.abi.search, m, applied),
+                    m.state.last_index,
+                    m.state.component.blobs.egress_epoch(),
+                )
+            });
         if bundle_now.as_deref() != Some(bundle.as_str()) {
             return Err(ApiError::unavailable("the app was upgraded; retry"));
         }
@@ -2827,6 +2909,20 @@ impl Node {
             .ok()
             .and_then(|w| w.upgrade())
             .ok_or_else(|| ApiError::unavailable("the node is shutting down"))?;
+        // A replica behind may still hold the switch on: the leader confirms it, and a view that
+        // cannot be confirmed is `503`, not answered as off; its own code, as a view retries
+        // `UNAVAILABLE` 30 times, each waiting `read_wait` for this very check.
+        let egress_epoch = match egress_epoch {
+            Some(epoch) => {
+                let app = node.app(&req.app_id).await?;
+                let open = node
+                    .egress_open_now(&app)
+                    .await
+                    .map_err(|e| ApiError::new(503, crate::api::EGRESS_UNCONFIRMED, &e.message))?;
+                open.then_some(epoch)
+            }
+            None => None,
+        };
         let (app_id, invocation) = (
             req.app_id.clone(),
             Invocation {
@@ -2867,6 +2963,8 @@ impl Node {
                         read_only: false,
                         via,
                         secrets: crate::component::InstanceSecrets::new(),
+                        egress_epoch,
+                        egress_fenced: true,
                         searches,
                         xcall_budget: None,
                         read_set: record,
@@ -2876,7 +2974,8 @@ impl Node {
                 )
             })
         });
-        let (out, read_set) = (out.outcome, out.read_set);
+        let (opened, read_set) = (out.opened, out.read_set);
+        let out = out.outcome;
         self.usage.ran(&meter, run, out.peak_memory);
         crate::metrics::wasm_run(InvocationKind::View, run.wall);
         if !out.is_retryable() {
@@ -2890,15 +2989,15 @@ impl Node {
                 result: out.result,
                 error: out.error,
                 stream: out.stream,
+                opened,
             },
             read_set,
             last_entry,
         })
     }
 
-    /// A component's blob command on its leader: `__blob { id, size, mime, metered }` (an upload),
-    /// `__blob_forget` or `__blob_revoke` (`{ id }`, the owner's), `__file_public` (`{ id, by }`)
-    /// or `__file_private` (`{ id }`), built by the API after judging who may.
+    /// A component's blob, file or bytes egress command on its leader (`__blob`, `__blob_forget`,
+    /// `__bytes_egress`, `__egressed`, ...), built by the API after judging who may.
     pub(super) async fn component_blob_cmd(
         &self,
         g: &Group<AppMachine>,
@@ -2916,14 +3015,16 @@ impl Node {
                         metered: req.args["metered"].as_bool().unwrap_or(false),
                     },
                     "__blob_revoke" => ComponentCmd::BlobRevoke { id: id.clone() },
-                    "__file_public" => ComponentCmd::FilePublic {
-                        id: id.clone(),
-                        by: req.args["by"].as_str().map(str::to_owned),
+                    "__bytes_egress" => ComponentCmd::BytesEgress {
+                        on: req.args["on"].as_bool().unwrap_or(false),
+                        by: req.args["by"].as_str().unwrap_or_default().to_owned(),
+                        epoch: req.args["epoch"].as_u64().unwrap_or_default(),
                         ts_ms: self.stamp(m),
                     },
-                    "__file_private" => ComponentCmd::FilePublic {
-                        id: id.clone(),
-                        by: None,
+                    "__egressed" => ComponentCmd::Egressed {
+                        refs: serde_json::from_value(req.args["refs"].clone()).unwrap_or_default(),
+                        by: req.args["by"].as_str().unwrap_or_default().to_owned(),
+                        bytes: req.args["bytes"].as_u64().unwrap_or_default(),
                         ts_ms: self.stamp(m),
                     },
                     _ => ComponentCmd::BlobForget { id: id.clone() },
@@ -3169,6 +3270,9 @@ impl Node {
             ahead: None,
         });
         let meter = self.meter(app_id, &prepared.hash);
+        let units = self
+            .sys(|s| s.cluster_brings(crate::system::cluster_version::Feature::ReportedUsage))
+            .then(|| self.usage.units(&meter.app, &meter.billed));
         // An action runs outside the machine's lock: the instance's own secrets as applied here.
         let own_secrets = self
             .hosted(app_id)
@@ -3215,6 +3319,10 @@ impl Node {
                     directory,
                 ) {
                     Ok(host) => {
+                        let host = match units {
+                            Some(units) => host.with_units(units),
+                            None => host,
+                        };
                         let out = wasm.invoke(
                             &prepared,
                             host.with_deadline(deadline)
@@ -3676,14 +3784,13 @@ impl calimero_app_host::ActionHost for NodeAction {
     fn view(&self, method: &str, args: &[u8]) -> Result<Vec<u8>, String> {
         let args = parse_args(args)?;
         let req = ViewRequest {
-            app_id: self.app_id.clone(),
-            method: method.to_owned(),
-            args,
-            caller: self.caller.clone(),
-            strong: true,
-            min_index: 0,
-            via: None,
             action: Some(self.key.clone()),
+            ..ViewRequest::new(
+                self.app_id.clone(),
+                method.to_owned(),
+                args,
+                self.caller.clone(),
+            )
         };
         let node = Arc::clone(&self.node);
         match self.wait(async move { node.view(&req).await }) {
@@ -3770,6 +3877,12 @@ impl Node {
             )
             .is_ok()
         })
+    }
+
+    /// Whether a leader's `timeout` final carries the wall-capped attempt's signed report: from
+    /// the logged cluster version that brings `Feature::SignedTimeouts` on.
+    pub(crate) fn signs_timeouts(&self) -> bool {
+        self.sys(|s| s.cluster_brings(crate::system::cluster_version::Feature::SignedTimeouts))
     }
 
     /// Whether a pipeline run's caller may name its own upload a run also made as an output
@@ -3950,6 +4063,7 @@ struct LoggedRun {
     runs: Arc<dyn Runs>,
     compute_component: bool,
     secrets: crate::component::InstanceSecrets,
+    egress_epoch: Option<u64>,
 }
 
 /// What a component run reaches besides its own state, by the kind of run.
@@ -3987,6 +4101,12 @@ struct RunExtras {
     ahead: Option<Arc<AtomicBool>>,
     /// Record what the run reads (a watched view's read set).
     read_set: bool,
+    /// The `egress_epoch` the owner's bytes egress switch is on under, as applied where the run
+    /// reads its state; none while it is off.
+    egress_epoch: Option<u64>,
+    /// Whether that and the release's declaration rest on a caught-up system state
+    /// ([`Node::egress_fenced`]).
+    egress_fenced: bool,
     /// A call's byte body (`CallRequest::body`): `bytes.body` here.
     body: Option<crate::component::CallBody>,
 }
@@ -4161,14 +4281,8 @@ impl NodeXcall {
             self.node
                 .caller_for(&self.source, &target, method, self.person.as_ref());
         let req = ViewRequest {
-            app_id: target,
-            method: method.to_owned(),
-            args,
-            caller,
-            strong: true,
-            min_index: 0,
             via,
-            action: None,
+            ..ViewRequest::new(target, method.to_owned(), args, caller)
         };
         let (node, searches) = (Arc::clone(&self.node), self.searches.clone());
         Ok(Box::pin(async move {
@@ -4624,11 +4738,78 @@ mod tests {
             for (view, from_action) in [(false, false), (true, false), (false, true)] {
                 for method in ["digest", "onDone"] {
                     let refused =
-                        abi_check(&prepared, method, &caller, view, true, from_action).unwrap_err();
+                        abi_check(&prepared, method, &caller, view, true, from_action, false)
+                            .unwrap_err();
                     assert_eq!(refused.details["code"], "WrongKind", "{method} {caller:?}");
                 }
             }
         }
-        assert!(abi_check(&prepared, "plain", &Caller::System, false, true, false).is_ok());
+        assert!(abi_check(
+            &prepared,
+            "plain",
+            &Caller::System,
+            false,
+            true,
+            false,
+            false
+        )
+        .is_ok());
+    }
+
+    #[test]
+    fn the_anonymous_caller_reaches_a_public_view_only_through_the_public_route() {
+        let abi = calimero_app_host::Abi::from_json(&json!({
+            "abiVersion": 1,
+            "methods": {
+                "shown": { "kind": "view", "publicView": true },
+                "hidden": { "kind": "view" },
+            }
+        }))
+        .unwrap();
+        let prepared = Prepared {
+            hash: String::new(),
+            abi,
+            inner: std::sync::Arc::new(()),
+        };
+        let check = |method: &str, caller: &Caller, view: bool, route: bool| {
+            abi_check(&prepared, method, caller, view, true, false, route)
+        };
+        let account = Caller::Account {
+            account: "alice".to_owned(),
+        };
+        assert!(check("shown", &Caller::Public, true, true).is_ok());
+        for (what, got) in [
+            (
+                "an anonymous call elsewhere",
+                check("shown", &Caller::Public, true, false),
+            ),
+            (
+                "an unmarked view",
+                check("hidden", &Caller::Public, true, true),
+            ),
+            (
+                "an account through the route",
+                check("shown", &account, true, true),
+            ),
+            (
+                "a visitor through the route",
+                check(
+                    "shown",
+                    &Caller::Visitor {
+                        link: "l".to_owned(),
+                        key: "k".to_owned(),
+                    },
+                    true,
+                    true,
+                ),
+            ),
+            ("a call of it", check("shown", &Caller::Public, false, true)),
+        ] {
+            assert!(got.is_err(), "{what}");
+        }
+        assert!(
+            check("shown", &account, true, false).is_ok(),
+            "a signed-in caller as before"
+        );
     }
 }

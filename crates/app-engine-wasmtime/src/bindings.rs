@@ -539,14 +539,6 @@ impl runs::Host for StoreData {
             .files_grant_export(&id, ttl_seconds)
             .map_err(denied)
     }
-
-    fn request_public(&mut self, id: String) -> Result<std::result::Result<(), String>> {
-        self.host.files_request_public(&id).map_err(denied)
-    }
-
-    fn make_private(&mut self, id: String) -> Result<std::result::Result<(), String>> {
-        self.host.files_make_private(&id).map_err(denied)
-    }
 }
 
 impl xcall::Host for StoreData {
@@ -616,6 +608,10 @@ impl action::Host for StoreData {
         args: Vec<u8>,
     ) -> Result<std::result::Result<Vec<u8>, String>> {
         self.host.action_call(&method, &args).map_err(denied)
+    }
+
+    fn usage(&mut self, unit: String, amount: u64) -> Result<std::result::Result<(), String>> {
+        self.host.action_usage(&unit, amount).map_err(denied)
     }
 }
 
@@ -749,12 +745,6 @@ pub(crate) fn charge_calls(linker: &mut Linker<StoreData>) -> Result<()> {
         charged!(i, "grant-export", |d, id: String, ttl: u32| {
             runs::Host::grant_export(d, id, ttl)
         });
-        charged!(i, "request-public", |d, id: String| {
-            runs::Host::request_public(d, id)
-        });
-        charged!(i, "make-private", |d, id: String| runs::Host::make_private(
-            d, id
-        ));
     }
     {
         let mut i = calimero(linker, "xcall")?;
@@ -788,6 +778,9 @@ pub(crate) fn charge_calls(linker: &mut Linker<StoreData>) -> Result<()> {
         });
         charged!(i, "call", |d, method: String, args: Vec<u8>| {
             action::Host::call(d, method, args)
+        });
+        charged!(i, "usage", |d, unit: String, amount: u64| {
+            action::Host::usage(d, unit, amount)
         });
     }
     let mut i = linker.instance("wasi:http/outgoing-handler@0.2.12")?;

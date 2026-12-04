@@ -103,8 +103,6 @@ struct StatsWire {
     #[serde(default)]
     files: Vec<(String, u64, String)>,
     #[serde(default)]
-    public: Vec<crate::app::PublicRow>,
-    #[serde(default)]
     content_types: std::collections::BTreeMap<String, String>,
     #[serde(default)]
     hidden_files: u64,
@@ -133,7 +131,6 @@ impl From<StatsWire> for crate::app::StorageStats {
                     Some((id, size, hex::decode(sha256).ok()?.try_into().ok()?))
                 })
                 .collect(),
-            public: w.public,
             content_types: w.content_types,
         }
     }
@@ -445,8 +442,8 @@ pub const HOST_METHODS: &[&str] = &[
     "__blob",
     "__blob_forget",
     "__blob_revoke",
-    "__file_public",
-    "__file_private",
+    "__bytes_egress",
+    "__egressed",
     "__pipeline_start",
     "__pipeline_cancel",
     "__secret_set",
@@ -467,6 +464,16 @@ pub const PIPELINE_SETTINGS_VIEW: &str = "__pipeline_settings";
 #[must_use]
 pub fn reserved_method(method: &str) -> bool {
     method.starts_with("__")
+}
+
+/// Whether `req` names a view the node answers from its own data, with no ABI gate; a public
+/// view never does, whatever its release declares.
+fn answered_by_node(req: &ViewRequest) -> bool {
+    !req.public_view
+        && matches!(
+            req.method.as_str(),
+            component::RUN_VIEW | component::PIPELINE_VIEW | SECRETS_VIEW | PIPELINE_SETTINGS_VIEW
+        )
 }
 
 impl CallRequest {
@@ -534,6 +541,28 @@ pub struct ViewRequest {
     /// by the node's action runner; peers pass it along on `internal/view`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub action: Option<String>,
+    /// Served at `GET /apps/{app}/public/{method}`: the anonymous caller reaches a `publicView`
+    /// only through here, and the API judged the egress first.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub public_view: bool,
+}
+
+impl ViewRequest {
+    /// A strong view by `caller`, none of the optional parts set.
+    #[must_use]
+    pub fn new(app_id: String, method: String, args: Value, caller: Caller) -> Self {
+        Self {
+            app_id,
+            method,
+            args,
+            caller,
+            strong: true,
+            min_index: 0,
+            via: None,
+            action: None,
+            public_view: false,
+        }
+    }
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -550,6 +579,10 @@ pub struct ViewAnswer {
     /// place of `result`: only `Node::view_streamed` passes them on.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub stream: Vec<(String, Option<(u64, u64)>)>,
+    /// The files (hex id and size) the view opened with `bytes.open`, each once: what the API
+    /// logs as an egress when the caller is outside the organization.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub opened: Vec<(String, u64)>,
 }
 
 /// A replica move of one app in progress on this node ([`Node::begin_move`]).
@@ -4381,6 +4414,10 @@ impl Node {
     /// (app hosting, Raft admission, placement) and this node's reads see it.
     pub(crate) async fn mirror_tenant(&self, org: &str, index: u64) {
         use crate::system::tenant_sync;
+        #[cfg(feature = "testing")]
+        if crate::testing::mirror_held(&self.config.public_url) {
+            return;
+        }
         let Some(g) = self.hosted_tenant(org) else {
             return;
         };
@@ -4434,6 +4471,15 @@ impl Node {
                 return;
             }
         }
+    }
+
+    /// App `app_id`'s record for a decision root's mirror must not make: the tenant's, else
+    /// root's only where this node holds no record of the organization the mirror names.
+    pub(crate) fn authoritative_app(&self, app_id: &str) -> Option<AppRecord> {
+        self.tenant_app(app_id).or_else(|| {
+            let app = self.sys(|s| s.apps.get(app_id).cloned())?;
+            (!self.tenant_holds(&app.org)).then_some(app)
+        })
     }
 
     /// App `app_id`'s record from its organization's tenant group, when this
@@ -5849,7 +5895,7 @@ impl Node {
             && req.host
             && matches!(
                 req.method.as_str(),
-                "__blob" | "__blob_forget" | "__blob_revoke" | "__file_public" | "__file_private"
+                "__blob" | "__blob_forget" | "__blob_revoke" | "__bytes_egress" | "__egressed"
             )
         {
             return self.component_blob_cmd(g, req).await;
@@ -6052,8 +6098,8 @@ impl Node {
         }
         if !req.host {
             app.require_app_component()?;
-            let a = self.call_here_component(&app, req).await?;
-            return serde_json::to_value(a).map_err(|e| ApiError::internal(&e.to_string()));
+            let (a, opened) = self.call_here_component(&app, req).await?;
+            return component::applied_json(&a, &opened);
         }
         let a = self.call_here(req).await?;
         serde_json::to_value(a).map_err(|e| ApiError::internal(&e.to_string()))
@@ -6255,20 +6301,8 @@ impl Node {
         ) {
             app.require_app_component()?;
         }
-        if req.method != component::RUN_VIEW
-            && req.method != component::PIPELINE_VIEW
-            && req.method != SECRETS_VIEW
-            && req.method != PIPELINE_SETTINGS_VIEW
-        {
-            self.abi_gate(
-                &app,
-                &req.method,
-                &req.caller,
-                true,
-                false,
-                req.action.is_some(),
-            )
-            .await?;
+        if !answered_by_node(req) {
+            self.abi_gate_view(&app, req).await?;
         }
         // Like calls, ride out an election (e.g. right after the leader moved off).
         let mut last = None;
@@ -6743,6 +6777,38 @@ mod capability_refusal_tests {
         assert_eq!((e.status, e.code.as_str()), (403, "CANNOT_GRANT_UNHELD"));
         let e = rejected(crate::system::UNKNOWN_CAPABILITIES);
         assert_eq!((e.status, e.code.as_str()), (400, "UNKNOWN_CAPABILITIES"));
+    }
+}
+
+#[cfg(test)]
+mod reserved_view_tests {
+    use super::*;
+
+    fn view(method: &str, public_view: bool) -> ViewRequest {
+        ViewRequest {
+            strong: false,
+            public_view,
+            ..ViewRequest::new(
+                "a".to_owned(),
+                method.to_owned(),
+                Value::Null,
+                Caller::Public,
+            )
+        }
+    }
+
+    #[test]
+    fn a_public_view_is_gated_by_the_abi_even_when_it_names_a_reserved_view() {
+        for name in [
+            RUN_VIEW,
+            PIPELINE_VIEW,
+            SECRETS_VIEW,
+            PIPELINE_SETTINGS_VIEW,
+        ] {
+            assert!(answered_by_node(&view(name, false)), "{name}");
+            assert!(!answered_by_node(&view(name, true)), "{name}");
+        }
+        assert!(!answered_by_node(&view("publicEcho", false)));
     }
 }
 

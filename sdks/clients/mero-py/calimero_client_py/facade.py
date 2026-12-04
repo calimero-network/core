@@ -99,6 +99,9 @@ from .openapi.api.apps import blob_info as _blob_info
 from .openapi.api.apps import blob_list as _blob_list
 from .openapi.api.apps import blob_revoke as _blob_revoke
 from .openapi.api.apps import blob_upload as _blob_upload
+from .openapi.api.apps import bytes_egress_log as _bytes_egress_log
+from .openapi.api.apps import bytes_egress_read as _bytes_egress_read
+from .openapi.api.apps import bytes_egress_set as _bytes_egress_set
 from .openapi.api.apps import exports_export as _exports_export
 from .openapi.api.apps import exports_export_run as _exports_export_run
 from .openapi.api.apps import exports_segment as _exports_segment
@@ -116,13 +119,10 @@ from .openapi.api.apps import pipelines_start as _pipelines_start
 from .openapi.api.apps import pipelines_validate as _pipelines_validate
 from .openapi.api.apps import presence_get as _presence_get
 from .openapi.api.apps import presence_publish as _presence_publish
-from .openapi.api.apps import public_files_approve as _public_files_approve
-from .openapi.api.apps import public_files_list as _public_files_list
-from .openapi.api.apps import public_files_make_private as _public_files_make_private
-from .openapi.api.apps import public_files_read as _public_files_read
 from .openapi.api.apps import public_link_create as _public_link_create
 from .openapi.api.apps import public_link_list as _public_link_list
 from .openapi.api.apps import public_link_revoke as _public_link_revoke
+from .openapi.api.apps import public_view_read as _public_view_read
 from .openapi.api.apps import upload_abort as _upload_abort
 from .openapi.api.apps import upload_begin as _upload_begin
 from .openapi.api.apps import upload_complete as _upload_complete
@@ -327,6 +327,7 @@ from .openapi.models import AppUpgradeUnitBody
 from .openapi.models import AttestationForm
 from .openapi.models import AttestationPurpose
 from .openapi.models import BackupKeyBody
+from .openapi.models import BytesEgressSetBody
 from .openapi.models import CapabilitiesBody
 from .openapi.models import ConfirmOnly
 from .openapi.models import ConsentPageCreateBodyType0
@@ -485,6 +486,25 @@ _BLOB_UPLOAD = Operation(
     "blob_upload",
     body="bytes",
     answer="json",
+)
+_BYTES_EGRESS_LOG = Operation(
+    _bytes_egress_log,
+    "bytes_egress_log",
+    body="none",
+    answer="json",
+)
+_BYTES_EGRESS_READ = Operation(
+    _bytes_egress_read,
+    "bytes_egress_read",
+    body="none",
+    answer="json",
+)
+_BYTES_EGRESS_SET = Operation(
+    _bytes_egress_set,
+    "bytes_egress_set",
+    body=BytesEgressSetBody,
+    answer="json",
+    confirm=True,
 )
 _INTENTS = Operation(
     _intents,
@@ -735,31 +755,6 @@ _PRESENCE_PUBLISH = Operation(
     body=PresencePublishBody,
     answer="json",
 )
-_PUBLIC_FILES_APPROVE = Operation(
-    _public_files_approve,
-    "public_files_approve",
-    body=ConfirmOnly,
-    answer="json",
-    confirm=True,
-)
-_PUBLIC_FILES_LIST = Operation(
-    _public_files_list,
-    "public_files_list",
-    body="none",
-    answer="json",
-)
-_PUBLIC_FILES_MAKE_PRIVATE = Operation(
-    _public_files_make_private,
-    "public_files_make_private",
-    body="none",
-    answer="json",
-)
-_PUBLIC_FILES_READ = Operation(
-    _public_files_read,
-    "public_files_read",
-    body="none",
-    answer="bytes",
-)
 _PUBLIC_LINK_CREATE = Operation(
     _public_link_create,
     "public_link_create",
@@ -779,6 +774,12 @@ _PUBLIC_LINK_REVOKE = Operation(
     body=ConfirmOnly,
     answer="json",
     confirm=True,
+)
+_PUBLIC_VIEW_READ = Operation(
+    _public_view_read,
+    "public_view_read",
+    body="none",
+    answer="bytes",
 )
 _APP_RUN = Operation(
     _app_run,
@@ -1116,6 +1117,50 @@ class Apps(Group):
         return self._run(
             _BLOB_UPLOAD, (app,), {"sealed": sealed}, body, content_type=content_type
         )
+
+    def bytes_egress_log(self, *, app):
+        """An app's bytes egress log (`GET /apps/{app}/egress/bytes/log`, `bytes_egress_log`).
+
+        Every stream that started to a caller who is neither the app's owner nor a member of its organization, as core logged it (the app cannot write or drop a row), the last 1,000; the app's owner or an admin of its organization.
+
+        **Who:** an account holder (a passkey session not bound to an app's frontend).
+
+        Args:
+            app: path
+
+        Returns: BytesEgressLog
+        """
+        return self._run(_BYTES_EGRESS_LOG, (app,), {}, None)
+
+    def bytes_egress_read(self, *, app):
+        """An app's bytes egress switch (`GET /apps/{app}/egress/bytes`, `bytes_egress_read`).
+
+        Whether the app's release declares `bytes.egress` and the owner's switch as last set (none while it never was: off); the app's owner or an admin of its organization.
+
+        **Who:** an account holder (a passkey session not bound to an app's frontend).
+
+        Args:
+            app: path
+
+        Returns: BytesEgress
+        """
+        return self._run(_BYTES_EGRESS_READ, (app,), {}, None)
+
+    def bytes_egress_set(self, *, app, on, confirm=None):
+        """Turn an app's bytes egress on or off (`POST /apps/{app}/egress/bytes`, `bytes_egress_set`).
+
+        Whether a view's stream may go to a caller who is neither the app's owner nor a member of its organization: off on every new install, even when the release declares `bytes.egress`; while off or undeclared such a stream is `404`, and the owner's and members' streams are never affected. The app's owner or an admin of its organization, with a passkey over `{ on }` either way (`412` first; the retry's body adds `confirm`). Turning it on for a release that does not declare it is `409 BYTES_EGRESS_NOT_DECLARED`.
+
+        **Who:** an account holder (a passkey session not bound to an app's frontend). **Step-up:** answers `412 CONFIRM_REQUIRED` first; send the same request again with `confirm`, a passkey assertion over `details.challenge`.
+
+        Args:
+            app: path
+            on: body `on`
+            confirm: a passkey for the step-up, a ready `confirm`, or False
+
+        Returns: Logged
+        """
+        return self._run(_BYTES_EGRESS_SET, (app,), {}, {"on": on}, confirm=confirm)
 
     def call(self, *, app, method, args=UNSET, idempotency_key=UNSET, confirm=None):
         """Call a method (`POST /apps/{app}/intents`, `intents`).
@@ -1990,91 +2035,6 @@ class Apps(Group):
         """
         return self._run(_PRESENCE_PUBLISH, (app,), {}, {"seq": seq, "state": state})
 
-    def public_files_approve(self, *, app, id, confirm=None):
-        """Approve a public file (`POST /apps/{app}/files/{id}/public`, `public_files_approve`).
-
-        Makes the file readable by anyone at `GET .../public`: the app's owner or an admin of its organization approves a run's pending request (`runs.request-public`), with a passkey over `{ id, size, contentType }` (`412` first; the retry's JSON body is `{ confirm }`). No pending request is `404`; a release that does not declare `files.grants` `public` is `409 PUBLIC_NOT_DECLARED`; `409 FEATURE_NOT_ACTIVE` below cluster version 1.0.0-rc.41.
-
-        **Who:** signed in (a session or an API key). **Step-up:** answers `412 CONFIRM_REQUIRED` first; send the same request again with `confirm`, a passkey assertion over `details.challenge`.
-
-        Args:
-            app: path
-            id: path
-            confirm: a passkey for the step-up, a ready `confirm`, or False
-
-        Returns: Logged
-        """
-        return self._run(
-            _PUBLIC_FILES_APPROVE,
-            (
-                app,
-                id,
-            ),
-            {},
-            {},
-            confirm=confirm,
-        )
-
-    def public_files_list(self, *, app):
-        """An app's public files (`GET /apps/{app}/files/public`, `public_files_list`).
-
-        Every file one of the app's runs asked to make public: pending (no `approvedBy`) or approved, with its size, content type and uploader; the app's owner or an admin of its organization.
-
-        **Who:** signed in (a session or an API key).
-
-        Args:
-            app: path
-
-        Returns: PublicFiles
-        """
-        return self._run(_PUBLIC_FILES_LIST, (app,), {}, None)
-
-    def public_files_make_private(self, *, app, id):
-        """Make a file private (`DELETE /apps/{app}/files/{id}/public`, `public_files_make_private`).
-
-        The file is private again, or its pending request dropped: the app's owner or an admin of its organization, no passkey. A file the app does not hold is `404`.
-
-        **Who:** signed in (a session or an API key).
-
-        Args:
-            app: path
-            id: path
-
-        Returns: Logged
-        """
-        return self._run(
-            _PUBLIC_FILES_MAKE_PRIVATE,
-            (
-                app,
-                id,
-            ),
-            {},
-            None,
-        )
-
-    def public_files_read(self, *, app, id):
-        """Read a public file (`GET /apps/{app}/files/{id}/public`, `public_files_read`).
-
-        The file's bytes, with its content type (`application/octet-stream` for none), for anyone: a file one of the app's runs asked to make public (`runs.request-public`, a release declaring `files.grants` `public`) and the app's owner or an admin of its organization approved. Also served in the clear (a `GET` or `HEAD` outside the sealed channel, `Access-Control-Allow-Origin: *`), so a browser's `<img>` reads it; sandboxed by `Content-Security-Policy` and cached at most 60 s. Any other file, an app whose release no longer declares public files, or a file made private again is `404`. At most 600 reads a minute per app per node (`429 TOO_MANY_READS`); `409 FEATURE_NOT_ACTIVE` below cluster version 1.0.0-rc.41.
-
-        **Who:** anyone.
-
-        Args:
-            app: path
-            id: path
-
-        Returns: File
-        """
-        return self._run(
-            _PUBLIC_FILES_READ,
-            (
-                app,
-                id,
-            ),
-            {},
-            None,
-        )
-
     def public_link_create(
         self, *, app, label=UNSET, expires_at=UNSET, rate_per_minute=UNSET, confirm=None
     ):
@@ -2138,6 +2098,31 @@ class Apps(Group):
             {},
             {},
             confirm=confirm,
+        )
+
+    def public_view_read(self, *, app, method, args=UNSET, min_index=UNSET):
+        """Read a public view (`GET /apps/{app}/public/{method}`, `public_view_read`).
+
+        A view the app's release marks `public_view`, run as an anonymous visitor with no credentials: a value answers as JSON (at most 64 KiB, `413 TOO_LARGE`), a stream as its bytes with the first file's content type (`application/octet-stream` for none). Egress: the release declares `bytes.egress` and the owner has it on, else `404` with no hint whether the method exists, as for a method not marked `public_view`. `args` is the view's arguments as URL-encoded JSON (at most 16 KiB of query; `400 BAD_QUERY`), `minIndex` an entry the view waits for (`503 NOT_CAUGHT_UP`). Also served in the clear (a `GET` or `HEAD` outside the sealed channel, `Access-Control-Allow-Origin: *`), so a browser's `<img>` reads it; every answer carries `Content-Security-Policy: sandbox; default-src 'none'` and `X-Content-Type-Options: nosniff`, and a success is cached at most 60 s. A stream is logged in the egress log as `public` and is cut when the owner turns egress off. A read that reaches a marked method of an app this node holds open takes from 600 a minute per app on each node and 6,000 per node (`429 TOO_MANY_READS`); each default read is served through the app's leader, which carries the sum over nodes. A value is not logged or counted, so with the switch on up to about 37.5 MiB a minute per app per node (600 values of 64 KiB) leave unlogged; streams are logged. The operator rate-limits per client at the TLS front. A `HEAD` of a stream sends its headers only: no body, no stream slot, no log row. Anything short of a declaring app, a marked method and the switch on (as this node holds it) is the same `404`, before `args` is read and before a read token is taken. Any other method is `405`; `Range` is not supported.
+
+        **Who:** anyone.
+
+        Args:
+            app: path
+            method: path
+            args: query
+            min_index: query
+
+        Returns: File
+        """
+        return self._run(
+            _PUBLIC_VIEW_READ,
+            (
+                app,
+                method,
+            ),
+            {"args": args, "min_index": min_index},
+            None,
         )
 
     def run(self, *, app, run):

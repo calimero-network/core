@@ -988,6 +988,54 @@ fn lost_needs_every_attempt_used_and_timeout_a_run_that_was_assigned() {
     }
 }
 
+/// The leader's `timeout` of a run whose job node signed that its latest attempt ran to its
+/// wall cap, carrying that report.
+pub(super) fn signed_timeout(w: &World, run: &str, signer: &SigningKey) -> FinalEntry {
+    let n = u32::try_from(w.record(run).attempts.len()).unwrap();
+    let rep = report(run, n, ReportStatus::Failed, Some(FailReason::Timeout), &[]);
+    FinalEntry {
+        signature: Some(sign_report(signer, &DIGEST, &rep).unwrap()),
+        report: Some(rep),
+        usage: usage(),
+        ..leader(
+            w,
+            run,
+            FinalOutcome::Failed {
+                reason: FailedReason::Timeout,
+            },
+        )
+    }
+}
+
+#[test]
+fn a_wall_capped_timeout_carries_its_jobs_signed_report_and_its_usage() {
+    let k = job_key(1);
+    let mut w = World::new();
+    w.start("r1");
+    let _a = w.assign("r1", &k);
+    let forged = signed_timeout(&w, "r1", &job_key(2));
+    assert_eq!(
+        why(&w.finish(forged)),
+        "report not signed by the assigned job node"
+    );
+    let mut other_usage = signed_timeout(&w, "r1", &k);
+    other_usage.usage.fuel += 1;
+    assert_eq!(why(&w.finish(other_usage)), "usage differs from the report");
+    // A report of another end does not make a timeout.
+    let mut trap = signed_timeout(&w, "r1", &k);
+    let rep = report("r1", 1, ReportStatus::Failed, Some(FailReason::Trap), &[]);
+    trap.signature = Some(sign_report(&k, &DIGEST, &rep).unwrap());
+    trap.report = Some(rep);
+    assert_eq!(why(&w.finish(trap)), "report does not match the outcome");
+    assert_eq!(w.state("r1"), RunState::Running);
+    assert!(!w.finish(signed_timeout(&w, "r1", &k)).conflict);
+    let end = w.record("r1").final_.unwrap();
+    assert_eq!(w.state("r1"), RunState::Failed);
+    assert_eq!(end.usage, usage(), "the usage its job node signed");
+    assert!(end.carries_report());
+    assert!(w.files().is_empty());
+}
+
 #[test]
 fn a_leader_outcome_has_no_outputs_and_a_lost_or_timed_out_run_no_usage() {
     let mut w = World::new();
@@ -2486,4 +2534,134 @@ fn a_log_that_cannot_be_a_new_file_is_dropped_and_the_run_still_ends() {
         assert!(seal.is_none_or(|r| !r.file.as_ref().unwrap().log), "{name}");
         assert!(held(&w.r).len() >= held_before.len(), "{name}");
     }
+}
+
+/// The owner's switch of the app's bytes egress and its egress log are rows of the group: a
+/// restart reads them back, and the log keeps only its last `MAX_EGRESS_LOG` rows
+/// ([Bytes egress](https://calimero-network.github.io/core/protocol/blobs/#bytes-egress)).
+#[test]
+fn the_egress_switch_and_log_survive_a_restart_and_the_log_stays_bounded() {
+    let mut w = World::new();
+    assert!(
+        w.r.machine.bytes_egress(false).on_under().is_none(),
+        "off by default"
+    );
+    let switch = ComponentCmd::BytesEgress {
+        on: true,
+        by: "account:alice".to_owned(),
+        epoch: 0,
+        ts_ms: 30,
+    };
+    assert_eq!(owner_cmd(&mut w, &switch).status, Status::Ok);
+    let file = hex::encode([7; 32]);
+    for n in 0..blobs::MAX_EGRESS_LOG as u64 + 5 {
+        let egressed = ComponentCmd::Egressed {
+            refs: vec![file.clone()],
+            by: format!("account:carol{n}"),
+            bytes: n + 1,
+            ts_ms: 50 + n,
+        };
+        assert_eq!(owner_cmd(&mut w, &egressed).status, Status::Ok);
+    }
+    let bad = |refs: Vec<String>, by: &str| ComponentCmd::Egressed {
+        refs,
+        by: by.to_owned(),
+        bytes: 1,
+        ts_ms: 60,
+    };
+    for refs in [
+        vec!["not a file".to_owned()],
+        vec![],
+        vec![file.clone(), file.clone()],
+    ] {
+        let refused = owner_cmd(&mut w, &bad(refs, "public"));
+        assert_eq!(why(&refused), "not an egress of files");
+    }
+    let refused = owner_cmd(&mut w, &bad(vec![file], &"x".repeat(161)));
+    assert_eq!(why(&refused), "not an egress of files");
+    let before = w.r.machine.bytes_egress(true);
+    calimero_log::Machine::restore(&mut w.r.machine, &[]).unwrap();
+    let blobs::EgressState {
+        switch,
+        rows: log,
+        totals,
+    } = w.r.machine.bytes_egress(true);
+    assert_eq!((switch.clone(), log.clone()), (before.switch, before.rows));
+    assert!(switch.is_some_and(|s| s.on && s.by == "account:alice" && s.at_ms == 30));
+    assert_eq!(log.len(), blobs::MAX_EGRESS_LOG);
+    let streams = blobs::MAX_EGRESS_LOG as u64 + 5;
+    assert_eq!(
+        (totals.rows, totals.bytes),
+        (streams, streams * (streams + 1) / 2),
+        "the totals count the rows trimming dropped"
+    );
+    assert_eq!(
+        (log[0].seq, log[0].bytes),
+        (6, 6),
+        "the oldest five dropped"
+    );
+    assert_eq!(
+        log.last().map(|r| r.seq),
+        Some(blobs::MAX_EGRESS_LOG as u64 + 5)
+    );
+}
+
+/// Streams of one caller and files within a minute of the row's first fold into it; another
+/// caller, other files or a later minute start a row.
+#[test]
+fn identical_streams_within_a_minute_fold_into_one_egress_row() {
+    let mut w = World::new();
+    let file = hex::encode([7; 32]);
+    let other = hex::encode([8; 32]);
+    let stream = |refs: &str, by: &str, ts_ms: u64| ComponentCmd::Egressed {
+        refs: vec![refs.to_owned()],
+        by: by.to_owned(),
+        bytes: 10,
+        ts_ms,
+    };
+    let at = 1_000;
+    for cmd in [
+        stream(&file, "account:carol", at),
+        stream(&file, "account:carol", at + 5),
+        stream(&file, "account:carol", at + blobs::EGRESS_FOLD_MS - 1),
+        stream(&file, "account:dave", at + 6),
+        stream(&other, "account:dave", at + 7),
+        stream(&other, "account:dave", at + 8),
+        stream(&other, "account:dave", at + 7 + blobs::EGRESS_FOLD_MS),
+    ] {
+        assert_eq!(owner_cmd(&mut w, &cmd).status, Status::Ok);
+    }
+    let state = w.r.machine.bytes_egress(true);
+    let shape: Vec<_> = state
+        .rows
+        .iter()
+        .map(|r| (r.seq, r.count, r.bytes))
+        .collect();
+    assert_eq!(shape, [(1, 3, 30), (2, 1, 10), (3, 2, 20), (4, 1, 10)]);
+    assert_eq!((state.totals.rows, state.totals.bytes), (7, 70));
+    calimero_log::Machine::restore(&mut w.r.machine, &[]).unwrap();
+    assert_eq!(
+        w.r.machine.bytes_egress(true).rows,
+        state.rows,
+        "a folded row is what a restore reads back"
+    );
+}
+
+/// A stream names more files than a row keeps: the row keeps the first ones and counts all.
+#[test]
+fn an_egress_row_keeps_the_first_refs_and_counts_them_all() {
+    let mut w = World::new();
+    let refs: Vec<String> = (0..blobs::MAX_EGRESS_ROW_REFS as u8 + 4)
+        .map(|n| hex::encode([n; 32]))
+        .collect();
+    let egressed = ComponentCmd::Egressed {
+        refs: refs.clone(),
+        by: "key:k".to_owned(),
+        bytes: 9,
+        ts_ms: 40,
+    };
+    assert_eq!(owner_cmd(&mut w, &egressed).status, Status::Ok);
+    let log = w.r.machine.bytes_egress(true).rows;
+    assert_eq!(log[0].refs, refs[..blobs::MAX_EGRESS_ROW_REFS]);
+    assert_eq!(log[0].ref_count, refs.len() as u64);
 }

@@ -7,7 +7,7 @@ from ...client import AuthenticatedClient, Client
 from ...types import Response, UNSET
 from ... import errors
 
-from ...models.confirm_only import ConfirmOnly
+from ...models.bytes_egress_set_body import BytesEgressSetBody
 from ...models.error import Error
 from ...models.logged import Logged
 from typing import cast
@@ -15,17 +15,15 @@ from typing import cast
 
 def _get_kwargs(
     app: str,
-    id: str,
     *,
-    body: ConfirmOnly,
+    body: BytesEgressSetBody,
 ) -> dict[str, Any]:
     headers: dict[str, Any] = {}
 
     _kwargs: dict[str, Any] = {
         "method": "post",
-        "url": "/apps/{app}/files/{id}/public".format(
+        "url": "/apps/{app}/egress/bytes".format(
             app=app,
-            id=id,
         ),
     }
 
@@ -99,27 +97,26 @@ def _build_response(
 
 def sync_detailed(
     app: str,
-    id: str,
     *,
     client: AuthenticatedClient,
-    body: ConfirmOnly,
+    body: BytesEgressSetBody,
 ) -> Response[Union[Error, Logged]]:
-    """Approve a public file
+    """Turn an app's bytes egress on or off
 
-     Makes the file readable by anyone at `GET .../public`: the app's owner or an admin of its
-    organization approves a run's pending request (`runs.request-public`), with a passkey over `{ id,
-    size, contentType }` (`412` first; the retry's JSON body is `{ confirm }`). No pending request is
-    `404`; a release that does not declare `files.grants` `public` is `409 PUBLIC_NOT_DECLARED`; `409
-    FEATURE_NOT_ACTIVE` below cluster version 1.0.0-rc.41.
+     Whether a view's stream may go to a caller who is neither the app's owner nor a member of its
+    organization: off on every new install, even when the release declares `bytes.egress`; while off or
+    undeclared such a stream is `404`, and the owner's and members' streams are never affected. The
+    app's owner or an admin of its organization, with a passkey over `{ on }` either way (`412` first;
+    the retry's body adds `confirm`). Turning it on for a release that does not declare it is `409
+    BYTES_EGRESS_NOT_DECLARED`.
 
-    **Who:** signed in (a session or an API key). **Step-up:** answers `412 CONFIRM_REQUIRED` first;
-    send the same request again with `confirm`, a passkey assertion over `details.challenge`.
+    **Who:** an account holder (a passkey session not bound to an app's frontend). **Step-up:** answers
+    `412 CONFIRM_REQUIRED` first; send the same request again with `confirm`, a passkey assertion over
+    `details.challenge`.
 
     Args:
         app (str):
-        id (str):
-        body (ConfirmOnly): The body of a step-up that names nothing else: none (or `{}`) at
-            first, the passkey assertion after the `412`.
+        body (BytesEgressSetBody):
 
     Raises:
         errors.UnexpectedStatus: If the server returns an undocumented status code and Client.raise_on_unexpected_status is True.
@@ -131,7 +128,6 @@ def sync_detailed(
 
     kwargs = _get_kwargs(
         app=app,
-        id=id,
         body=body,
     )
 
@@ -144,27 +140,26 @@ def sync_detailed(
 
 def sync(
     app: str,
-    id: str,
     *,
     client: AuthenticatedClient,
-    body: ConfirmOnly,
+    body: BytesEgressSetBody,
 ) -> Optional[Union[Error, Logged]]:
-    """Approve a public file
+    """Turn an app's bytes egress on or off
 
-     Makes the file readable by anyone at `GET .../public`: the app's owner or an admin of its
-    organization approves a run's pending request (`runs.request-public`), with a passkey over `{ id,
-    size, contentType }` (`412` first; the retry's JSON body is `{ confirm }`). No pending request is
-    `404`; a release that does not declare `files.grants` `public` is `409 PUBLIC_NOT_DECLARED`; `409
-    FEATURE_NOT_ACTIVE` below cluster version 1.0.0-rc.41.
+     Whether a view's stream may go to a caller who is neither the app's owner nor a member of its
+    organization: off on every new install, even when the release declares `bytes.egress`; while off or
+    undeclared such a stream is `404`, and the owner's and members' streams are never affected. The
+    app's owner or an admin of its organization, with a passkey over `{ on }` either way (`412` first;
+    the retry's body adds `confirm`). Turning it on for a release that does not declare it is `409
+    BYTES_EGRESS_NOT_DECLARED`.
 
-    **Who:** signed in (a session or an API key). **Step-up:** answers `412 CONFIRM_REQUIRED` first;
-    send the same request again with `confirm`, a passkey assertion over `details.challenge`.
+    **Who:** an account holder (a passkey session not bound to an app's frontend). **Step-up:** answers
+    `412 CONFIRM_REQUIRED` first; send the same request again with `confirm`, a passkey assertion over
+    `details.challenge`.
 
     Args:
         app (str):
-        id (str):
-        body (ConfirmOnly): The body of a step-up that names nothing else: none (or `{}`) at
-            first, the passkey assertion after the `412`.
+        body (BytesEgressSetBody):
 
     Raises:
         errors.UnexpectedStatus: If the server returns an undocumented status code and Client.raise_on_unexpected_status is True.
@@ -176,7 +171,6 @@ def sync(
 
     return sync_detailed(
         app=app,
-        id=id,
         client=client,
         body=body,
     ).parsed
@@ -184,27 +178,26 @@ def sync(
 
 async def asyncio_detailed(
     app: str,
-    id: str,
     *,
     client: AuthenticatedClient,
-    body: ConfirmOnly,
+    body: BytesEgressSetBody,
 ) -> Response[Union[Error, Logged]]:
-    """Approve a public file
+    """Turn an app's bytes egress on or off
 
-     Makes the file readable by anyone at `GET .../public`: the app's owner or an admin of its
-    organization approves a run's pending request (`runs.request-public`), with a passkey over `{ id,
-    size, contentType }` (`412` first; the retry's JSON body is `{ confirm }`). No pending request is
-    `404`; a release that does not declare `files.grants` `public` is `409 PUBLIC_NOT_DECLARED`; `409
-    FEATURE_NOT_ACTIVE` below cluster version 1.0.0-rc.41.
+     Whether a view's stream may go to a caller who is neither the app's owner nor a member of its
+    organization: off on every new install, even when the release declares `bytes.egress`; while off or
+    undeclared such a stream is `404`, and the owner's and members' streams are never affected. The
+    app's owner or an admin of its organization, with a passkey over `{ on }` either way (`412` first;
+    the retry's body adds `confirm`). Turning it on for a release that does not declare it is `409
+    BYTES_EGRESS_NOT_DECLARED`.
 
-    **Who:** signed in (a session or an API key). **Step-up:** answers `412 CONFIRM_REQUIRED` first;
-    send the same request again with `confirm`, a passkey assertion over `details.challenge`.
+    **Who:** an account holder (a passkey session not bound to an app's frontend). **Step-up:** answers
+    `412 CONFIRM_REQUIRED` first; send the same request again with `confirm`, a passkey assertion over
+    `details.challenge`.
 
     Args:
         app (str):
-        id (str):
-        body (ConfirmOnly): The body of a step-up that names nothing else: none (or `{}`) at
-            first, the passkey assertion after the `412`.
+        body (BytesEgressSetBody):
 
     Raises:
         errors.UnexpectedStatus: If the server returns an undocumented status code and Client.raise_on_unexpected_status is True.
@@ -216,7 +209,6 @@ async def asyncio_detailed(
 
     kwargs = _get_kwargs(
         app=app,
-        id=id,
         body=body,
     )
 
@@ -227,27 +219,26 @@ async def asyncio_detailed(
 
 async def asyncio(
     app: str,
-    id: str,
     *,
     client: AuthenticatedClient,
-    body: ConfirmOnly,
+    body: BytesEgressSetBody,
 ) -> Optional[Union[Error, Logged]]:
-    """Approve a public file
+    """Turn an app's bytes egress on or off
 
-     Makes the file readable by anyone at `GET .../public`: the app's owner or an admin of its
-    organization approves a run's pending request (`runs.request-public`), with a passkey over `{ id,
-    size, contentType }` (`412` first; the retry's JSON body is `{ confirm }`). No pending request is
-    `404`; a release that does not declare `files.grants` `public` is `409 PUBLIC_NOT_DECLARED`; `409
-    FEATURE_NOT_ACTIVE` below cluster version 1.0.0-rc.41.
+     Whether a view's stream may go to a caller who is neither the app's owner nor a member of its
+    organization: off on every new install, even when the release declares `bytes.egress`; while off or
+    undeclared such a stream is `404`, and the owner's and members' streams are never affected. The
+    app's owner or an admin of its organization, with a passkey over `{ on }` either way (`412` first;
+    the retry's body adds `confirm`). Turning it on for a release that does not declare it is `409
+    BYTES_EGRESS_NOT_DECLARED`.
 
-    **Who:** signed in (a session or an API key). **Step-up:** answers `412 CONFIRM_REQUIRED` first;
-    send the same request again with `confirm`, a passkey assertion over `details.challenge`.
+    **Who:** an account holder (a passkey session not bound to an app's frontend). **Step-up:** answers
+    `412 CONFIRM_REQUIRED` first; send the same request again with `confirm`, a passkey assertion over
+    `details.challenge`.
 
     Args:
         app (str):
-        id (str):
-        body (ConfirmOnly): The body of a step-up that names nothing else: none (or `{}`) at
-            first, the passkey assertion after the `412`.
+        body (BytesEgressSetBody):
 
     Raises:
         errors.UnexpectedStatus: If the server returns an undocumented status code and Client.raise_on_unexpected_status is True.
@@ -260,7 +251,6 @@ async def asyncio(
     return (
         await asyncio_detailed(
             app=app,
-            id=id,
             client=client,
             body=body,
         )
