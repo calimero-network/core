@@ -6,13 +6,13 @@ use std::collections::BTreeSet;
 use super::HostCore;
 use crate::fuel::FUEL_STATE_ACCESS;
 use crate::groups::{
-    label_fits, GroupChange, GroupInfo, GroupInput, GroupLink, GroupPolicy, Limits, BAD_FILE_BYTES,
-    BAD_LABEL, BAD_MAX_USAGE, BUDGET_EXHAUSTED, GROUP_CREATOR_UNKNOWN, GROUP_RECORDS_UNREADABLE,
-    GROUP_RUN_NO_ROOM, GROUP_RUN_TOO_MANY_STARTS, INDEX_TAKEN, INPUT_NOT_NAMEABLE, INPUT_TOO_LARGE,
-    MAX_GROUP_INPUTS, MAX_GROUP_LABELS, MAX_GROUP_RUNS, MAX_GROUP_RUN_INPUTS, MAX_OPEN_GROUPS,
-    MAX_OPEN_GROUPS_PER_CREATOR, MAX_USAGE_REQUIRED, NOT_IN_RESULT_METHOD, NO_SUCH_GROUP,
-    ONE_GROUP_PER_CALL, TOO_MANY_GROUPS, TOO_MANY_GROUP_INPUTS, TOO_MANY_GROUP_RUNS,
-    TOO_MANY_LABELS,
+    label_fits, GroupChange, GroupInfo, GroupInput, GroupLink, GroupPolicy, GroupSplice, Limits,
+    BAD_FILE_BYTES, BAD_LABEL, BAD_MAX_USAGE, BAD_SPLICE, BUDGET_EXHAUSTED, GROUP_CREATOR_UNKNOWN,
+    GROUP_RECORDS_UNREADABLE, GROUP_RUN_NO_ROOM, GROUP_RUN_TOO_MANY_STARTS, INDEX_TAKEN,
+    INPUT_NOT_NAMEABLE, INPUT_TOO_LARGE, MAX_GROUP_INPUTS, MAX_GROUP_LABELS, MAX_GROUP_RUNS,
+    MAX_GROUP_RUN_INPUTS, MAX_OPEN_GROUPS, MAX_OPEN_GROUPS_PER_CREATOR, MAX_SPLICES,
+    MAX_USAGE_REQUIRED, NOT_IN_RESULT_METHOD, NO_SUCH_GROUP, ONE_GROUP_PER_CALL, TOO_MANY_GROUPS,
+    TOO_MANY_GROUP_INPUTS, TOO_MANY_GROUP_RUNS, TOO_MANY_LABELS,
 };
 use crate::runs::{
     StartedRun, MAX_RUN_INPUTS, MAX_RUN_INPUT_BYTES, RUN_DUPLICATE_INPUT, RUN_INPUTS_TOO_LARGE,
@@ -90,11 +90,15 @@ impl HostCore {
         method: &str,
         args: &[u8],
         inputs: &[GroupInput],
+        splices: &[GroupSplice],
         limits: Option<Limits>,
     ) -> Result<Result<String, String>, HostDenied> {
         self.burn_bytes(link.group.len().saturating_add(link.label.len()));
         if inputs.len() > MAX_RUN_INPUTS {
             return Ok(Err(RUN_TOO_MANY_INPUTS.to_owned()));
+        }
+        if splices.len() > MAX_SPLICES {
+            return Ok(Err(BAD_SPLICE.to_owned()));
         }
         let (mut caps, files) = match self.run_spec("runs.start-in", method, args, &[])? {
             Ok(spec) => spec,
@@ -114,7 +118,9 @@ impl HostCore {
         if let Some(refused) = self.not_next_in(&link, &group) {
             return Ok(Err(refused.to_owned()));
         }
-        if let Some(refused) = self.unfit_inputs(&link.group, group.file_bytes, inputs)? {
+        if let Some(refused) =
+            self.unfit_spec(&link.group, group.file_bytes, args, inputs, splices)?
+        {
             return Ok(Err(refused.to_owned()));
         }
         if group.left.fuel == 0 || group.left.wall_ms < 1000 {
@@ -139,18 +145,21 @@ impl HostCore {
             caps,
             group: Some(link),
             group_inputs: inputs.to_vec(),
+            splices: splices.to_vec(),
         });
         Ok(Ok(run))
     }
 
-    /// Why `inputs` cannot be a run's inputs now, judged on what the group's code already knows
-    /// (positions, counts and the policy's bytes per file), never on an output's size or content,
-    /// so no refusal here tells it anything about one. Each item row the node read is charged.
-    fn unfit_inputs(
+    /// Why `inputs` or `splices` cannot make a run now, judged on what the group's code already
+    /// knows (positions, counts, its own args and the policy's bytes per file), never on an
+    /// output's size or a result's content. Every item row the node read is charged.
+    fn unfit_spec(
         &self,
         group: &str,
         file_bytes: u64,
+        args: &[u8],
         inputs: &[GroupInput],
+        splices: &[GroupSplice],
     ) -> Result<Option<&'static str>, HostDenied> {
         let files = (inputs.iter()).fold(0usize, |n, i| match i {
             GroupInput::Declared(_) => n.saturating_add(1),
@@ -171,8 +180,15 @@ impl HostCore {
         if (1..declared.len()).any(|i| declared[..i].contains(&declared[i])) {
             return Ok(Some(RUN_DUPLICATE_INPUT));
         }
-        let (rows, refused) = (self.runs.inputs_ready(group, inputs))
-            .map_err(|_| HostDenied::new(GROUP_RECORDS_UNREADABLE))?;
+        let unreadable = |_| HostDenied::new(GROUP_RECORDS_UNREADABLE);
+        let (rows, refused) = self.runs.inputs_ready(group, inputs).map_err(unreadable)?;
+        // One row counter for the start: the splices read on from where the inputs stopped.
+        let (rows, refused) = match refused {
+            Some(code) => (rows, Some(code)),
+            None => {
+                (self.runs.splices_ready(group, args, splices, files, rows)).map_err(unreadable)?
+            }
+        };
         self.burn(u64::from(rows).saturating_mul(FUEL_STATE_ACCESS));
         Ok(refused)
     }

@@ -531,12 +531,30 @@ impl runs::Host for StoreData {
                 },
             })
             .collect();
+        let splices: Vec<host::GroupSplice> = (spec.splices.into_iter())
+            .map(|s| host::GroupSplice {
+                pointer: s.pointer,
+                list: s.list,
+                source: match s.source {
+                    runs::Source::Results(o) => host::SpliceSource::Results {
+                        label: o.label,
+                        from: o.from,
+                        count: o.count,
+                    },
+                    runs::Source::Inputs(p) => host::SpliceSource::Inputs {
+                        from: p.from,
+                        count: p.count,
+                    },
+                },
+            })
+            .collect();
         self.host
             .compute_start_in(
                 link,
                 &spec.method,
                 &spec.args,
                 &inputs,
+                &splices,
                 spec.limits.map(|l| host::Limits {
                     fuel: l.fuel,
                     memory_mib: l.memory_mib,

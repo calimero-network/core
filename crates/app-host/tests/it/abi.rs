@@ -12,7 +12,7 @@ use serde_json::{json, Value};
 fn abi_reads_method_attributes() {
     let abi = Abi::from_json(&json!({
         "abiVersion": 1,
-        "world": "calimero:app@0.8.0",
+        "world": "calimero:app@0.9.0",
         "methods": {
             "init": { "kind": "init", "params": [], "returns": null },
             "book": { "kind": "call", "params": [["roomId", "string"]], "returns": "string" },
@@ -298,7 +298,7 @@ fn bad_compute_caps_are_refused() {
 fn a_compute_world_abi_lists_compute_methods_without_their_result_methods() {
     let only_digest = json!({
         "abiVersion": 1,
-        "world": "calimero:app/compute@0.8.0",
+        "world": "calimero:app/compute@0.9.0",
         "methods": { "digest": { "kind": "compute", "compute": { "fuel": 5, "result": "onDone" } } },
     });
     let abi = Abi::from_json(&only_digest).unwrap();
@@ -317,7 +317,7 @@ fn a_compute_world_abi_lists_compute_methods_without_their_result_methods() {
         Err(PrepareError::BadAbi(_))
     ));
     let mut app_world = only_digest;
-    app_world["world"] = json!("calimero:app@0.8.0");
+    app_world["world"] = json!("calimero:app@0.9.0");
     assert!(matches!(
         Abi::from_json(&app_world),
         Err(PrepareError::BadAbi(_))

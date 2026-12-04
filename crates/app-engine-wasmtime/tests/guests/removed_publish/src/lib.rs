@@ -1,4 +1,4 @@
-//! Test guest that imports `runs.publish`, which the 0.8.0 world does not have: a node refuses it.
+//! Test guest that imports `runs.publish`, which the 0.9.0 world does not have: a node refuses it.
 
 use calimero::app::runs;
 
@@ -8,7 +8,7 @@ wit_bindgen::generate!({
     generate_all,
 });
 
-const ABI_JSON: &[u8] = br#"{"abiVersion":1,"world":"calimero:app@0.8.0","methods":{"go":{"kind":"call"}}}"#;
+const ABI_JSON: &[u8] = br#"{"abiVersion":1,"world":"calimero:app@0.9.0","methods":{"go":{"kind":"call"}}}"#;
 
 #[link_section = "calimero:abi"]
 #[used]

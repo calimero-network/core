@@ -912,6 +912,7 @@ fn ended(label: &str, index: u32, outputs: Vec<u8>) -> run_groups::GroupItem {
         dropped: None,
         ended: true,
         outputs: outputs.into_iter().map(input_ref).collect(),
+        result: None,
     }
 }
 
@@ -1288,4 +1289,269 @@ fn a_group_runs_output_past_its_bytes_per_file_ends_it_too_large() {
     let a = w.finish(leader_final(&w, "g.a.0", too_large));
     assert_eq!(a.status, Status::Ok, "{a:?}");
     assert_eq!(w.record("g.a.0").final_.unwrap().outcome, too_large);
+}
+
+fn with_result(label: &str, index: u32, result: &[u8]) -> run_groups::GroupItem {
+    run_groups::GroupItem {
+        result: Some(calimero_log::Bytes(result.to_vec())),
+        ..ended(label, index, Vec::new())
+    }
+}
+
+fn results(from: u32, count: u32, list: bool, pointer: &str) -> run_groups::GroupSplice {
+    run_groups::GroupSplice {
+        pointer: pointer.into(),
+        source: run_groups::SpliceSource::Results {
+            label: "a".into(),
+            from,
+            count,
+        },
+        list,
+    }
+}
+
+#[test]
+fn a_splice_puts_results_or_the_runs_own_input_ids_at_a_pointer_of_its_args() {
+    let w = world_with_group(100);
+    let group = w.r.machine.run_group("g").unwrap();
+    let mut failed = ended("a", 1, Vec::new());
+    failed.dropped = Some("x".into());
+    let items = BTreeMap::from([
+        ("g.a.0".to_owned(), with_result("a", 0, br#"{"x":1}"#)),
+        ("g.a.1".to_owned(), failed),
+        ("g.a.2".to_owned(), with_result("a", 2, b"2")),
+        (
+            "g.a.3".to_owned(),
+            run_groups::GroupItem {
+                ended: false,
+                ..ended("a", 3, Vec::new())
+            },
+        ),
+        ("g.a.4".to_owned(), with_result("a", 4, b"4")),
+    ]);
+    let inputs = vec![input_ref(7), input_ref(8)];
+    let splice = |args: &[u8], splices: &[run_groups::GroupSplice]| {
+        let mut rows = 0;
+        let read = |id: &str| items.get(id).cloned();
+        run_groups::splice_args(&group, args, splices, &inputs, read, &mut rows)
+            .map(|a| serde_json::from_slice::<Value>(&a).unwrap())
+    };
+    let args = br#"{"prior":null,"one":null,"ids":null}"#;
+    let ids = run_groups::GroupSplice {
+        pointer: "/ids".into(),
+        source: run_groups::SpliceSource::Inputs { from: 0, count: 2 },
+        list: true,
+    };
+    let spliced = splice(
+        args,
+        &[
+            results(0, 2, true, "/prior"),
+            results(1, 1, false, "/one"),
+            ids,
+        ],
+    )
+    .unwrap();
+    assert_eq!(
+        spliced,
+        serde_json::json!({ "prior": [{ "x": 1 }, 2], "one": 2, "ids": [super::fid(7), super::fid(8)] })
+    );
+    assert_eq!(
+        splice(args, &[]).unwrap(),
+        serde_json::from_slice::<Value>(args).unwrap()
+    );
+    for (splices, code) in [
+        (
+            vec![results(0, 3, true, "/prior")],
+            host::SELECTOR_NOT_READY,
+        ),
+        (vec![results(0, 2, false, "/prior")], host::BAD_SPLICE),
+        (vec![results(0, 1, false, "/missing/x")], host::BAD_SPLICE),
+        (
+            vec![run_groups::GroupSplice {
+                pointer: "/ids".into(),
+                source: run_groups::SpliceSource::Inputs { from: 2, count: 1 },
+                list: false,
+            }],
+            host::BAD_SPLICE,
+        ),
+    ] {
+        assert_eq!(splice(args, &splices).unwrap_err(), code, "{splices:?}");
+    }
+    assert_eq!(
+        splice(b"not json", &[results(0, 1, false, "/x")]).unwrap_err(),
+        host::BAD_SPLICE
+    );
+}
+
+#[test]
+fn a_result_that_is_empty_or_not_json_splices_as_null_and_size_is_judged_by_shape_alone() {
+    let w = world_with_group(100);
+    let group = w.r.machine.run_group("g").unwrap();
+    let spliced = |result: &[u8]| {
+        let items = BTreeMap::from([("g.a.0".to_owned(), with_result("a", 0, result))]);
+        let mut rows = 0;
+        let read = |id: &str| items.get(id).cloned();
+        let splice = [results(0, 1, false, "/x")];
+        run_groups::splice_args(&group, b"{\"x\":0}", &splice, &[], read, &mut rows)
+    };
+    assert_eq!(spliced(b"").unwrap(), br#"{"x":null}"#);
+    assert_eq!(spliced(b"{not json").unwrap(), br#"{"x":null}"#);
+    assert_eq!(spliced(b"[1, 2]").unwrap(), br#"{"x":[1,2]}"#);
+    // 16 results of the cap pass the args limit whatever they hold: refused by shape, alike.
+    let many: Vec<_> = (0..16)
+        .map(|n| results(n, 1, false, &format!("/r{n}")))
+        .collect();
+    let args = serde_json::to_vec(&serde_json::json!((0..16)
+        .map(|n| (format!("r{n}"), 0))
+        .collect::<BTreeMap<_, _>>()))
+    .unwrap();
+    for result in [b"1".as_slice(), b"\"big\"".as_slice()] {
+        let items: BTreeMap<String, run_groups::GroupItem> = (0..16)
+            .map(|n| (format!("g.a.{n}"), with_result("a", n, result)))
+            .collect();
+        let mut rows = 0;
+        let read = |id: &str| items.get(id).cloned();
+        let got = run_groups::splice_args(&group, &args, &many, &[], read, &mut rows);
+        assert_eq!(got.unwrap_err(), host::RESULTS_TOO_LARGE);
+    }
+}
+
+#[test]
+fn the_hosts_splice_answer_is_the_same_whatever_a_result_holds() {
+    let huge = format!("\"{}\"", "x".repeat(host::MAX_COMPUTE_ARGS_BYTES));
+    let splice = host::GroupSplice {
+        pointer: "/x".into(),
+        source: host::SpliceSource::Results {
+            label: "a".into(),
+            from: 0,
+            count: 1,
+        },
+        list: false,
+    };
+    let answers: Vec<_> = [
+        b"true".to_vec(),
+        b"false".to_vec(),
+        Vec::new(),
+        b"{not json".to_vec(),
+        huge.into_bytes(),
+    ]
+    .into_iter()
+    .map(|result| {
+        let w = world_with_group(100);
+        let item = with_result("a", 0, &result);
+        let _new = (w.r.machine.state.component.tables.group_items()).insert("g.a.0".into(), item);
+        let runs = w.r.machine.runs_provider(None);
+        runs.splices_ready("g", b"{\"x\":0}", std::slice::from_ref(&splice), 0, 0)
+            .unwrap()
+    })
+    .collect();
+    assert!(answers.iter().all(|a| *a == answers[0]), "{answers:?}");
+    assert_eq!(answers[0], (1, None), "one item row read");
+}
+
+#[test]
+fn a_result_withheld_for_closed_origins_is_not_kept_for_splices() {
+    let mut w = world_with_group(100);
+    starts_by(&mut w, person(), vec![start_in("g", "a", 0)]);
+    let k = job_key(1);
+    let _a = w.assign("g.a.0", &k);
+    let mut done = w.done("g.a.0", &k);
+    done.origins.closed = true;
+    let a = w.finish(done);
+    assert!(!a.conflict, "{a:?}");
+    let kept = item(&w, "g.a.0").unwrap();
+    assert!(kept.ended);
+    assert_eq!(kept.result, None);
+}
+
+#[test]
+fn a_group_runs_final_keeps_its_result_and_a_later_start_reads_it_spliced() {
+    let mut w = world_with_group(100);
+    starts_by(&mut w, person(), vec![start_in("g", "a", 0)]);
+    let k = job_key(1);
+    let _a = w.assign("g.a.0", &k);
+    let done = w.done("g.a.0", &k);
+    let kept = done.report.as_ref().unwrap().result.clone();
+    let a = w.finish(done);
+    assert!(!a.conflict, "{a:?}");
+    assert_eq!(
+        item(&w, "g.a.0").unwrap().result.map(|r| r.0),
+        Some(kept.clone())
+    );
+
+    let mut next = start_in("g", "b", 0);
+    next.args = calimero_log::Bytes(br#"{"prior":null}"#.to_vec());
+    next.splices = vec![results(0, 1, false, "/prior")];
+    let mut bad = start_in("g", "b", 1);
+    bad.splices = vec![results(0, 1, false, "/missing")];
+    starts_by(&mut w, person(), vec![next, bad]);
+    let args: Value = serde_json::from_slice(&w.record("g.b.0").args.0).unwrap();
+    let prior: Value = serde_json::from_slice(&kept).unwrap_or(Value::Null);
+    assert_eq!(args["prior"], prior);
+    assert_eq!(
+        item(&w, "g.b.1").unwrap().dropped.as_deref(),
+        Some(host::BAD_SPLICE)
+    );
+}
+
+#[test]
+fn a_group_runs_result_past_its_cap_ends_it_too_large() {
+    let mut w = world_with_group(100);
+    starts_by(&mut w, person(), vec![start_in("g", "a", 0)]);
+    let k = job_key(1);
+    let _a = w.assign("g.a.0", &k);
+    let mut done = w.done("g.a.0", &k);
+    let big = format!("\"{}\"", "x".repeat(host::MAX_GROUP_RESULT_BYTES));
+    done.report.as_mut().unwrap().result = big.into_bytes();
+    let refused = w.finish(done);
+    assert_eq!(
+        refused.error,
+        Value::String(crate::component::runs::OUTPUT_OVER_CAP.into()),
+        "refused for its result's size, before anything else"
+    );
+    let too_large = FinalOutcome::Failed {
+        reason: FailedReason::TooLarge,
+    };
+    let a = w.finish(leader_final(&w, "g.a.0", too_large));
+    assert_eq!(a.status, Status::Ok, "{a:?}");
+}
+
+#[test]
+fn a_kept_result_is_its_json_written_again_or_null() {
+    assert_eq!(run_groups::kept_result(b" [1, 2] "), b"[1,2]");
+    assert_eq!(run_groups::kept_result(b""), b"null");
+    assert_eq!(run_groups::kept_result(b"{not json"), b"null");
+}
+
+#[test]
+fn a_starts_outcome_is_the_same_whatever_its_spliced_results_hold() {
+    let near_cap = format!("\"{}\"", "x".repeat(host::MAX_GROUP_RESULT_BYTES - 2));
+    let outcomes: Vec<_> = [
+        b"true".to_vec(),
+        b"false".to_vec(),
+        Vec::new(),
+        b"{not json".to_vec(),
+        near_cap.into_bytes(),
+    ]
+    .into_iter()
+    .map(|result| {
+        let mut w = world_with_group(100);
+        // As written, even bytes no final keeps: apply never refuses on what they hold.
+        let done = with_result("a", 0, &result);
+        let _new = (w.r.machine.state.component.tables.group_items()).insert("g.a.0".into(), done);
+        let mut groups = w.r.machine.state.component.tables.run_groups();
+        let mut g = groups.get("g").unwrap();
+        let _next = g.next.insert("a".into(), 1);
+        let _new = groups.insert("g".into(), g);
+        let mut start = start_in("g", "b", 0);
+        start.args = calimero_log::Bytes(br#"{"x":0}"#.to_vec());
+        start.splices = vec![results(0, 1, false, "/x")];
+        starts_by(&mut w, person(), vec![start]);
+        (
+            w.r.machine.run_record("g.b.0").is_some(),
+            item(&w, "g.b.0").unwrap().dropped,
+        )
+    })
+    .collect();
+    assert!(outcomes.iter().all(|o| *o == (true, None)), "{outcomes:?}");
 }

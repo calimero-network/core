@@ -1,4 +1,4 @@
-package calimero:app@0.8.0;
+package calimero:app@0.9.0;
 
 interface types {
   type blob-id = string;

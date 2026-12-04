@@ -24,6 +24,11 @@ pub const MAX_GROUP_INPUTS: usize = 1024;
 pub const MAX_GROUP_RUN_INPUTS: usize = 10_000;
 /// Item rows one start's inputs read to expand, empty items included.
 pub const MAX_EXPANDED_ITEMS: usize = 10_000;
+/// Splices in one group start.
+pub const MAX_SPLICES: usize = 16;
+/// Bytes of one group run's result as kept to splice (normalized JSON): what bounds a start's
+/// spliced arguments by its counts alone.
+pub const MAX_GROUP_RESULT_BYTES: usize = 4096;
 
 /// The soft errors of `rungroups.create`, fixed so every engine and SDK matches the same strings.
 pub const MAX_USAGE_REQUIRED: &str = "MAX_USAGE_REQUIRED";
@@ -48,6 +53,10 @@ pub const INPUT_NOT_NAMEABLE: &str = "INPUT_NOT_NAMEABLE";
 pub const INPUT_NOT_IN_GROUP: &str = "INPUT_NOT_IN_GROUP";
 pub const SELECTOR_NOT_READY: &str = "SELECTOR_NOT_READY";
 pub const EXPANSION_TOO_LARGE: &str = "EXPANSION_TOO_LARGE";
+pub const BAD_SPLICE: &str = "BAD_SPLICE";
+pub const NO_RESULT: &str = "NO_RESULT";
+pub const BAD_RESULT: &str = "BAD_RESULT";
+pub const RESULTS_TOO_LARGE: &str = "RESULTS_TOO_LARGE";
 /// `runs.start-in`'s codes for the room `runs.start` answers in words.
 pub const GROUP_RUN_NO_ROOM: &str = "RUN_TOO_MANY_ACTIVE";
 pub const GROUP_RUN_TOO_MANY_STARTS: &str = "RUN_TOO_MANY_STARTS";
@@ -68,6 +77,28 @@ pub struct GroupPolicy {
     /// The most bytes one file of the group holds: each declared input and each output of its
     /// runs, so what a run reads is bounded by its count of files, never by their sizes.
     pub max_file_bytes: u64,
+}
+
+/// What a splice puts into a run's args.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum SpliceSource {
+    /// Results of `label`'s done runs, `count` from position `from`, over its ended prefix.
+    Results {
+        label: String,
+        from: u32,
+        count: u32,
+    },
+    /// Ids of this run's own inputs, `count` from position `from`, in expansion order.
+    Inputs { from: u32, count: u32 },
+}
+
+/// The JSON value at `pointer` (RFC 6901) of a run's args, replaced by what `source` names: one
+/// value, or a list of them.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct GroupSplice {
+    pub pointer: String,
+    pub source: SpliceSource,
+    pub list: bool,
 }
 
 /// A file a group run reads, named by position, never by id.

@@ -4660,6 +4660,7 @@ mod tests {
             owner: String::new(),
             group: None,
             group_inputs: Vec::new(),
+            splices: Vec::new(),
         });
         assert!(writes(&start));
         let cancel = Outcome {
