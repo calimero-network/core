@@ -20,10 +20,12 @@ const FOUNDED: std::time::Duration = std::time::Duration::from_secs(30);
 /// Organizations made in each test: enough that, placed by load, their groups reach every node.
 const ORGS: usize = 6;
 
-/// Wait until the logged cluster version brings placement on every node.
+/// Wait until the logged cluster version brings placement on every node: the system leader
+/// raises it once every node reports, which on a loaded CI runner can take past
+/// `harness::poll::EVENTUALLY`.
 async fn placement_on(c: &Cluster) {
     harness::poll::until(
-        harness::poll::EVENTUALLY,
+        FOUNDED,
         "the cluster version brings placed system groups",
         || {
             c.nodes.iter().flatten().all(|r| {
