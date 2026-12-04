@@ -301,7 +301,9 @@ A ref another app sent (`bytes.received`) names that app, so its creator names i
 The node holds and pins them for the group.
 `runs.start-in(group, { label, index, method, args, inputs })` starts a compute run in a group.
 Its inputs are named by position, never by id, which group code does not see: `declared(i)`, the group's `i`-th declared input (`INPUT_NOT_IN_GROUP` past them), or `outputs { label, from, count }`, the outputs of `label`'s runs in index order over its ended prefix, so `count` outputs from position `from` must all exist (`SELECTOR_NOT_READY` otherwise).
-The node expands them when the start is judged and again when it applies, from the group's item rows, and the entry carries only the positions; the expansion is at most `MAX_RUN_INPUTS` (64) specs, 10,000 files and `MAX_RUN_INPUT_BYTES`, and a start that apply cannot expand is kept as dropped with the code.
+The entry carries only the positions.
+When the start is judged, the host refuses only what the group's code already knows: more than `MAX_RUN_INPUTS` (64) specs, or more than 10,000 files counted from the specs themselves (`RUN_TOO_MANY_INPUTS`), and a position not yet there (`INPUT_NOT_IN_GROUP`, `SELECTOR_NOT_READY`); it never sees the files, so no refusal depends on an output's size, and each item row the node reads is charged as a state access.
+Apply expands them from the group's item rows, reading at most `MAX_EXPANDED_ITEMS` (10,000) rows, empty items included (`EXPANSION_TOO_LARGE`), and judges `MAX_RUN_INPUT_BYTES`; a start it cannot expand is kept as dropped with the code, which the group's code cannot read.
 A group run's final ends its item and keeps its outputs there; a failed or cancelled run keeps none.
 Its id is `<group>.<label>.<index>`, and `index` must be the label's next: the number of runs started under that label, dropped ones included (`INDEX_TAKEN` otherwise), so an item never starts twice.
 A group has at most `MAX_GROUP_LABELS` (256) labels (`TOO_MANY_LABELS`) and starts at most `MAX_GROUP_RUNS` (20,000) runs (`TOO_MANY_GROUP_RUNS`), counting the starts the same run made before, and the node keeps a row per started run with its group.
