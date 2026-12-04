@@ -149,9 +149,7 @@ impl HostCore {
         }
         let (rows, refused) = (self.runs.inputs_ready(group, inputs))
             .map_err(|_| HostDenied::new(GROUP_RECORDS_UNREADABLE))?;
-        if refused.is_none() {
-            self.burn(u64::from(rows).saturating_mul(FUEL_STATE_ACCESS));
-        }
+        self.burn(u64::from(rows).saturating_mul(FUEL_STATE_ACCESS));
         Ok(refused)
     }
 
