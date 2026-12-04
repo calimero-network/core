@@ -3,7 +3,7 @@
 
 use super::*;
 
-const STARTS: u32 = 2; // a caller's starts of the minute
+const STARTS: u32 = 1; // a caller's starts of the minute: its wait is too long for the client to retry
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
 async fn a_non_members_calls_past_its_starts_are_refused_and_logged_nowhere() {
@@ -19,6 +19,11 @@ async fn a_non_members_calls_past_its_starts_are_refused_and_logged_nowhere() {
         .await
         .expect_err("past the starts");
     assert_eq!(code(&e), (429, "RATE_LIMITED".to_owned()), "{e}");
+    let wait = e.details().and_then(|d| d["retryAfter"].as_u64());
+    assert!(
+        matches!(wait, Some(59..=60)),
+        "the time until a start frees, of {STARTS} a minute: {wait:?}"
+    );
     let log = w.alice.apps().bytes_egress_log(&w.app).await.unwrap();
     assert_eq!(log.totals.rows, u64::from(STARTS), "{:?}", log.rows);
     for n in 0..=STARTS {
