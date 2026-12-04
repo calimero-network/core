@@ -530,22 +530,23 @@ impl BlobTable {
     }
 
     /// Records `record`'s bytes as the job file `key`, a record only its job uses and never an
-    /// app file's, held from the start; one the job has already is kept as it is.
+    /// app file's, held from the start; one the job has already is kept as it is. Whether it is new.
     pub fn add_job_file(
         &mut self,
         tx: &mut StateTx<'_>,
         key: [u8; 32],
         mut record: BlobRecord,
         ts_ms: u64,
-    ) {
+    ) -> bool {
         if self.records.contains_key(&key) {
-            return;
+            return false;
         }
         (record.refs, record.idle_since_ms) = (0, ts_ms);
         let seal = &mut record.file;
         (seal.held, seal.final_refs, seal.uploader, seal.scope) = (true, 0, None, None);
         let _new = self.idle.insert((ts_ms, key));
         self.put(tx, key, record);
+        true
     }
 
     /// Holds the unreferenced file `id` from `ts_ms` on, as a new mark of it would: an xcall

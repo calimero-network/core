@@ -206,10 +206,13 @@ impl AppMachine {
         let id = job_file_id(job, &input.id);
         let blobs = &mut self.state.component.blobs;
         let file = (super::parse_hex32(&input.id)).and_then(|raw| blobs.records.get(&raw).cloned());
-        if let (Some(file), Some(key)) = (file, super::parse_hex32(&id)) {
-            blobs.add_job_file(tx, key, file, ts_ms);
+        let added = match (file, super::parse_hex32(&id)) {
+            (Some(file), Some(key)) => blobs.add_job_file(tx, key, file, ts_ms),
+            _ => false,
+        };
+        if added {
+            self.pin_files(tx, [&id], 1, ts_ms);
         }
-        self.pin_files(tx, [&id], 1, ts_ms);
         RunInputRef { id, ..input }
     }
 }
