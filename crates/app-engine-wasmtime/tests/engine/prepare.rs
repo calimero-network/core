@@ -63,7 +63,7 @@ fn a_component_that_imports_a_removed_runs_function_is_refused_at_prepare() {
         .expect("a component importing runs.publish");
     assert!(
         matches!(&err, PrepareError::Compile(m)
-            if m.contains("calimero:app/runs@0.7.0") && m.contains("not found in the linker")),
+            if m.contains("calimero:app/runs@1.0.0") && m.contains("not found in the linker")),
         "the refusal names the instance the host no longer matches: {err:?}"
     );
 }

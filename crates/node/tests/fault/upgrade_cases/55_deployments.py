@@ -39,7 +39,7 @@ def _component(w, name: str) -> bytes:
 class DeploymentUsedSecrets(DeepCase):
     name = "deployment-used-secrets"
     area = "Deployments"
-    since = "1.0.0-rc.32"
+    since = "1.0.0"
     seeds = ("a deployment offering a release that uses (`uses`) another package, whose release declares a "
              "secret, and the deployment's value of that secret; the release's `uses` and the value wait for "
              "the cluster version that brings them, so they are made after the roll")
@@ -116,7 +116,7 @@ class DeploymentOfferUpgrades(DeepCase):
     area = "Deployments"
     # Offers and `OUTSIDE_DEPLOYMENT` are rc.32's, but `GET /apps/{app}/update` (and its
     # `owner-and-admins` approvers, `Feature::OwnerApprovedUpgrades`) came with rc.33.
-    since = "1.0.0-rc.33"
+    since = "1.0.0"
     seeds = ("a deployment offering release 1.0.0 of a package whose 1.1.0, 1.2.0 and 1.3.0 are installed too, and a "
              "customer's two instances from it; the customer's owner refused an upgrade outside the offer "
              "(`409 OUTSIDE_DEPLOYMENT`), then, the deployment offering 1.1.0, accepting it on one instance without "
@@ -189,7 +189,7 @@ class DeploymentOfferUpgrades(DeepCase):
 class DeploymentNamedToCustomers(DeepCase):
     name = "deployment-named-to-customers"
     area = "Deployments"
-    since = "1.0.0-rc.38"
+    since = "1.0.0"
     seeds = "a deployment offering a release, and a customer's instance from it"
     verifies = ("`GET /apps/{app}/update` names the instance's deployment with its id and its owner's kind and name "
                 "(names are not unique), as `GET /deployments/{id}` names the owner; on the new release a second "
@@ -228,7 +228,7 @@ def _recovery_key(seed: bytes) -> str:
 class DeploymentNeedsRecovery(DeepCase):
     name = "deployment-needs-recovery"
     area = "Deployments"
-    since = "1.0.0-rc.38"
+    since = "1.0.0"
     seeds = "an organization with a recovery key, and a deployment it owns"
     verifies = ("the organization keeps its key; removing it is refused (`409 RECOVERY_KEY_REQUIRED`) while it owns "
                 "the deployment, before the passkey; on the new release rotating it succeeds, and another "
@@ -266,7 +266,7 @@ class DeploymentNeedsRecovery(DeepCase):
 class DeploymentTransfer(DeepCase):
     name = "deployment-transfer"
     area = "Deployments"
-    since = "1.0.0-rc.38"
+    since = "1.0.0"
     seeds = ("an account's deployment offering a release, with a customer's instance from it, handed to an "
              "organization with a recovery key: offered by the account, accepted by the organization")
     verifies = ("the organization owns it (`GET /deployments/{id}`), its offer and the customer's instance stay, the "

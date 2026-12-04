@@ -27,20 +27,20 @@ which version it is, and how a change that cannot keep it is declared.
 | Surface | Version now | Where it is declared | Who reads it |
 | --- | --- | --- | --- |
 | Node release (`merod`, `meroctl`, the SDK) | `1.0.0-rc.40` | `[workspace.metadata.workspaces] version` in `Cargo.toml` | mdma (`release_compat`), the attestation (`--min-release`), a bundle's `minRuntimeVersion` |
-| App world (WIT) | `calimero:app@0.7.0` | `crates/app-wit/wit/calimero-app.wit` | The engine: a component importing `calimero:app/*@0.7.z` with `z` up to the world's links; anything else is refused at install |
+| App world (WIT) | `calimero:app@1.0.0` | `crates/app-wit/wit/calimero-app.wit` | The engine: a component importing `calimero:app/*@1.0.z` with `z` up to the world's links; anything else is refused at install |
 | App ABI | `abiVersion` 1 | the SDK's `ABI_VERSION` (`crates/sdk-macros`), the host's `SUPPORTED_ABI_VERSIONS` (`crates/app-host`) | The host, when it loads a component's ABI |
 | App package (`.mpk`) | manifest `version` `1.0`, `minRuntimeVersion` | the bundle's `manifest.json` (`crates/bundle`) | The node at install: it refuses a package whose `minRuntimeVersion` is above its release |
 | Node API | none in the path | the routes of `crates/node/src/api.rs` and `api/`; deprecations in `crates/node/api-deprecations.toml` | mero-js, calimero-client-py, `meroctl`, app frontends |
 | Sealed channel and attestation | the envelope's version | `crates/sealed`, `crates/client/src/attest.rs` (mirrored by mero-js) | Every client and every peer |
 | Peer protocol | the node release | `/internal/*` and a job node's `/job/*` routes, Raft RPCs | The other nodes of a cluster, on this release or the one before |
-| Stored formats | store 8, snapshot 6, app entry 3, app files' segment list v2 (`calimero.file.segments.v2`) | `calimero_log::STORE_FORMAT`, `SNAPSHOT_FORMAT`, `component::ENTRY_FORMAT`, the file domain strings ([Storage schema](/protocol/storage/)) | The node that opens a data directory, installs a snapshot or applies an entry |
+| Stored formats | store 1, snapshot 1, app entry 1, app files' segment list v2 (`calimero.file.segments.v2`) | `calimero_log::STORE_FORMAT`, `SNAPSHOT_FORMAT`, `component::ENTRY_FORMAT`, the file domain strings ([Storage schema](/protocol/storage/)) | The node that opens a data directory, installs a snapshot or applies an entry |
 | Clients | mero-js `35.x`, calimero-client-py | their own repositories | Developers; `e2e.yml`'s `clients` job runs both against every PR's `merod` |
 | Operator tooling | mdma | `shared/mdma_common/release_compat.py` (`CUTOVERS`, `FEATURES`) | mdma, which refuses a rollout across a cutover |
 
 ## Guarantees
 
 **Apps.** A component built with release `x`'s SDK (its WIT and ABI) installs
-and runs on every later node release with the same WIT minor (`0.7.*` today)
+and runs on every later node release with the same WIT minor (`1.0.*` today)
 and an ABI version the host still supports. A WIT minor bump or a dropped ABI
 version is a hard cutover, deprecated at least **3 releases** before it ships
 (proposal). CI runs the previous release's own app bundle on every PR.
@@ -77,6 +77,18 @@ is a bug, and the CI checks below fail it.
 
 `crates/node/api-deprecations.toml` deprecates nothing now.
 
+**1.0.0: a hard cutover from every release candidate.** Every stored format
+starts again at 1 under a new marker: the store's sealed node row is
+`store-format` (the release candidates' was `format`), a snapshot or backup
+file's first line is `CALIMERO-SNAPSHOT-V1-1`, an app entry's first byte is
+format 1, and the WIT world is `calimero:app@1.0.0`. No 1.0.0-rc.N store,
+snapshot, backup, log entry or app component is read: a node refuses such a
+store as from a release before 1.0.0 and does not start, refuses such a
+snapshot by its first line, and stops a group on such an entry. Clusters are
+recreated on 1.0.0, not rolled (`.github/upgrade-from`, mdma's `CUTOVERS`), and
+apps are rebuilt with its SDK. The release candidates' cutovers below are kept
+as history.
+
 **1.0.0-rc.41: openraft 0.10.** `calimero-log` moves from openraft 0.9 to 0.10
 ([#5691](https://github.com/calimero-network/core/pull/5691)): the Raft messages
 (append answers, snapshot pieces) change shape, so an rc.40 node and an rc.41 node
@@ -111,7 +123,7 @@ Uploads, plain blobs and export grants are gone ([Blobs](/protocol/blobs/)).
 It rides the cutover above, so a cluster on rc.40 is recreated:
 
 - **Data.** rc.41 reads no rc.40 data, so no plain blob, upload session or export grant exists to read or migrate.
-- **Apps.** The WIT world moves to `calimero:app@0.7.0` (`[[cutover]] wit`): `blobs`, `runs.uploader`, `runs.publish` and `runs.grant-export` are gone, and an app built on an earlier minor of the world is refused at install.
+- **Apps.** The WIT world moves to `calimero:app@1.0.0` (`[[cutover]] wit`): `blobs`, `runs.uploader`, `runs.publish` and `runs.grant-export` are gone, and an app built on an earlier minor of the world is refused at install.
   A release whose manifest declares `files.grants` is refused with `REMOVED_DECLARATION`.
   Apps rebuild against the SDK: `BlobRef::info`, `BlobRef::grant`, `files::uploader`, `files::grant_export` and `compute::publish` are gone, and `files::info` answers a file's size, hash and content type.
 - **Clients.** The routes under `/apps/{app}/blobs` and `/apps/{app}/files`, the pipeline-run export route and the `storage` answer's `blobs` field are gone (`[[cutover]]` entries); clients send a file as a call's byte body and take it out with an export.
@@ -220,12 +232,12 @@ A stored or replicated shape (a row, a log entry, a snapshot frame, a sealed
 file record) changes by raising its version and keeping a reader for the old
 one, in the same PR:
 
-- the store: raise `STORE_FORMAT` and append the migration step to
-  `calimero_log::format::MIGRATIONS`; snapshots carry rows, so raise
-  `SNAPSHOT_FORMAT` too;
-- an app's log entry: raise `ENTRY_FORMAT`, keep decoding format 1 (no
-  marker), and write the new format only once every replica of the group
-  reads it. A field added to an entry is the exception when a `Feature`
+- the store: raise `STORE_FORMAT` and keep a reader for the format before
+  (a step in `calimero_log::format` that brings its rows forward); snapshots
+  carry rows, so raise `SNAPSHOT_FORMAT` too;
+- an app's log entry: raise `ENTRY_FORMAT`, keep decoding the format before
+  (format 1, the first since 1.0.0), and write the new format only once every
+  replica of the group reads it. A field added to an entry is the exception when a `Feature`
   gates it (`system::cluster_version::FEATURES`): no leader writes it below
   the cluster version that brings it, which the system leader raises only once
   every node reads it, so no replica meets it unread, and an entry without it

@@ -276,7 +276,7 @@ def personal_org(p):
 class PersonalOrg(DeepCase):
     name = "personal-org"
     area = "Organizations"
-    since = "1.0.0-rc.20"
+    since = "1.0.0"
     # From 1.0.0-rc.32 a cluster's organizations are ordinary: no sign-up makes a personal one,
     # so a roll from rc.32 or later carries none (`ordinary-orgs` covers what replaced them).
     until = "1.0.0-rc.32"
@@ -323,7 +323,7 @@ class PersonalOrg(DeepCase):
 class OrdinaryOrgs(DeepCase):
     name = "ordinary-orgs"
     area = "Organizations"
-    since = "1.0.0-rc.32"
+    since = "1.0.0"
     seeds = ("an account signed up once organizations are ordinary (no organization from sign-up), an instance it "
              "made naming none (in a new organization of its own), and its data")
     verifies = ("the account is in that one organization, its owner, not personal; the instance there with its "
@@ -361,7 +361,7 @@ class OrdinaryOrgs(DeepCase):
 class OrgCapabilities(DeepCase):
     name = "org-capabilities"
     area = "Organizations"
-    since = "1.0.0-rc.29"
+    since = "1.0.0"
     seeds = ("an organization created with member default capabilities (`POST /orgs { capabilities }`) and an "
              "invite carrying capabilities, redeemed by a new member; both fields wait for the cluster "
              "version that brings them, so they are made after the roll")
@@ -397,7 +397,7 @@ class OrgCapabilities(DeepCase):
 class Guests(DeepCase):
     name = "instance-guests"
     area = "Organizations"
-    since = "1.0.0-rc.33"
+    since = "1.0.0"
     seeds = ("an organization's instance of a release that admits guests (`guests: allowed`): an outsider named on it "
              "with an app-defined scope (an `account` grant), and an instance invite with a scope that another "
              "outsider redeemed")
@@ -485,7 +485,7 @@ class Guests(DeepCase):
 class StateCaps(DeepCase):
     name = "state-caps"
     area = "Organizations"
-    since = "1.0.0-rc.39"
+    since = "1.0.0"
     seeds = ("an organization with two teams and its own metadata, made while the operator held `maxTeamsPerOrg` at 2 "
              "and `maxMetadataBytesPerOrg` at 20 000 (a third team and team metadata past the bound refused "
              "`429 QUOTA_EXCEEDED`), then put the quotas back")
@@ -543,7 +543,7 @@ class StateCaps(DeepCase):
 class PlacedGroups(DeepCase):
     name = "placed-org-groups"
     area = "Organizations"
-    since = "1.0.0-rc.41"
+    since = "1.0.0"
     seeds = ("an organization with a member and metadata, made once the cluster version brings "
              "`placedSystemGroups`, so its tenant group is founded on voters placed across the fleet "
              "(on a three-node cluster, all three)")

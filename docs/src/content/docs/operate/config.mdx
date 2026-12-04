@@ -139,7 +139,7 @@ holds, emptied at each start: as they are on a data disk the TD encrypts with a
 key from mero-kms (`kms-disk-evidence`), with a disk identity of its own, or on
 tmpfs; on any other disk, each segment sealed under a key it holds only in memory.
 
-A `store/` from before store format 2 is refused at start; the node starts on a
+A `store/` from a release before 1.0.0 is refused at start; the node starts on a
 new data directory (a rollout's new nodes always do).
 
 ## Registry

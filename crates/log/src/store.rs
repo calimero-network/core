@@ -717,6 +717,13 @@ impl Db {
         self.get_meta(NODE_ROWS, name)
     }
 
+    /// Whether node row `name` exists, without opening it.
+    pub(crate) fn has_sealed_meta(&self, name: &str) -> eyre::Result<bool> {
+        Ok(self
+            .raw_get(Column::Meta, &meta_key(NODE_ROWS, name))?
+            .is_some())
+    }
+
     /// Stage `value` as group metadata `name`.
     pub(crate) fn stage_meta<T: Serialize>(
         &self,

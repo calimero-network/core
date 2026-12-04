@@ -55,11 +55,13 @@ happened), the events with their audiences, the xcalls and actions it started,
 the outbound HTTP exchange it recorded, the files it wrote and the compute runs
 it started or cancelled.
 
-An entry is format 1 (`component::ENTRY_FORMAT`): it carries no marker. A
-release that changes what an entry means writes `{"v":N,` first, and only once
-every replica of the group reads format `N`; a replica that finds a newer
-format applies the entry as a no-op that names it, so it never applies part of
-one ([Format versions](/protocol/storage/#format-versions)). An SDK 0.12 app's
+An entry is format 1 (`component::ENTRY_FORMAT`): its first byte is the format,
+a CBOR integer below 24, then the command as CBOR (`{ "op", "args" }`). A
+release that changes what an entry means raises the format, and writes it only
+once every replica of the group reads it, or declares a cutover; a replica that
+finds an entry of another format, a release candidate's included, stops the
+group there, so it never applies part of one
+([Format versions](/protocol/storage/#format-versions)). An SDK 0.12 app's
 entries (`AppCmd`, wasmer) apply as no-ops: that runtime is gone.
 
 Entries are capped at `MAX_ENTRY_BYTES`, 1 MiB. openraft gives each append RPC
@@ -401,17 +403,16 @@ sequence.
 
 ## Upgrading the on-disk format
 
-The store names its format (`calimero_log::STORE_FORMAT`, 7) in a sealed node
-row, settled when the engine opens it: an empty store takes it, any other
+The store names its format (`calimero_log::STORE_FORMAT`, 1) in the sealed node
+row `store-format`, settled when the engine opens it: an empty store takes it, any other
 format is refused ([Format versions](/protocol/storage/#format-versions)).
-No earlier store, and no `log.redb` store from before RocksDB, is read: a
-rollout's new nodes start empty and receive their data by snapshot.
+No earlier store is read: a rollout's new nodes start empty and receive their
+data by snapshot.
 
-:::caution[1.0.0-rc.20 is a hard cutover]
-Every app is in an organization from 1.0.0-rc.20 on, and a data directory or
-log that holds an app outside one is not read: clusters are recreated on this
-release, and nothing written before it is replayed ([changelog](https://github.com/calimero-network/core/blob/5757c837baf65fc1b58c79b111c489acfb05a300/CHANGELOG.md)). The
-migrations above matter only within that line.
+:::caution[1.0.0 is a hard cutover]
+1.0.0 started every format at 1 under new markers, and no store, snapshot,
+backup or log entry of a release candidate (1.0.0-rc.N) is read: clusters are
+recreated on 1.0.0, and nothing written before it is replayed.
 :::
 
 ## In `calimero-node`

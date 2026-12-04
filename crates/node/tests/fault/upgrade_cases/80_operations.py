@@ -60,7 +60,7 @@ class Approvals(DeepCase):
 class UpgradePolicies(DeepCase):
     name = "upgrade-policies"
     area = "Governance"
-    since = "1.0.0-rc.34"
+    since = "1.0.0"
     seeds = "an organization's update policy asking for a second approver, with a two-day hold (`org upgrade-policy`)"
     verifies = ("the policy as the organization's owner reads it on every node; dropped on the new release and "
                 "read back as the defaults")
@@ -152,7 +152,7 @@ class OpsState(DeepCase):
 class ControlGroups(DeepCase):
     name = "ops-control-groups"
     area = "Ops"
-    since = "1.0.0-rc.41"
+    since = "1.0.0"
     seeds = "an organization, so each node hosts its tenant group beside root and the session groups"
     verifies = ("`GET /ops/groups` on every node lists root, the organization's tenant group and the four "
                 "session groups, and each of them has exactly one leader across the nodes")
@@ -193,7 +193,7 @@ OPERATOR_GRANTEE = "org:UpgradeCaseGrantee0000"
 class OperatorSecrets(DeepCase):
     name = "ops-operator-secrets"
     area = "Ops"
-    since = "1.0.0-rc.41"
+    since = "1.0.0"
     seeds = ("the cluster operator's secret `API_KEY`, scoped to a package, a signer and a host and granted to "
              "an organization; it waits for the cluster version that brings it, so it is made after the roll")
     verifies = ("`GET /ops/secrets/API_KEY`, `GET /ops/secrets` and `GET /ops/secrets/API_KEY/grants` answer its "
@@ -226,8 +226,8 @@ class OperatorSecrets(DeepCase):
 class BackupKeys(DeepCase):
     name = "backup-keys"
     area = "Ops"
-    since = "1.0.0-rc.20"
-    seeds = "an organization's and an account's backup key (what the recovery disk seals their apps' files to)"
+    since = "1.0.0"
+    seeds = "an organization's backup key (what the recovery disk seals its apps' files to)"
     verifies = ("each key as its holder reads it, or the same refusal where governance gives app upgrades "
                 "to the operator; how many apps each covers")
 
@@ -236,16 +236,13 @@ class BackupKeys(DeepCase):
         org = new_org(rae, "Backup Org")
         s = {"org": org, "decisions": {
             "org key": decision(lambda: rae.raw("post", f"orgs/{org}/backup-key", {"publicKey": "ab" * 32})),
-            "own key": decision(lambda: rae.raw("post", "auth/backup-key", {"publicKey": "cd" * 32})),
         }}
         s["org_key"] = scrub(rae.get(f"orgs/{org}/backup-key"))
-        s["own_key"] = scrub(rae.get("auth/backup-key"))
         return s
 
     def check(self, w, s):
         rae = person(w, "rae")
         subset(scrub(rae.get(f"orgs/{s['org']}/backup-key")), s["org_key"], "the organization's backup key")
-        subset(scrub(rae.get("auth/backup-key")), s["own_key"], "the account's backup key")
 
 
 UNITS = "calimero_app_units_total{"  # what apps' actions reported they used, per node
@@ -265,7 +262,7 @@ def _units(w, app, unit):
 class ReportedUsage(DeepCase):
     name = "reported-usage"
     area = "Operations"
-    since = "1.0.0-rc.41"
+    since = "1.0.0"
     seeds = "a kv instance whose action reported usage of a unit (`env::usage`)"
     verifies = ("a report adds its amount to the app's `calimero_app_units_total` series of that unit, on the node "
                 "that ran the action, and a malformed unit adds nothing; the counters are each node's memory, so the "
@@ -333,7 +330,7 @@ def _comparisons(w, apps):
 class StateDigests(DeepCase):
     name = "state-digests"
     area = "Ops"
-    since = "1.0.0-rc.31"
+    since = "1.0.0"
     seeds = "two apps with data written, replicated on the old nodes (each leader compares its replicas' state digests)"
     verifies = ("on every node no replica is reported diverged and none ever was (`calimero_group_diverged`, "
                 "`calimero_group_divergences_total`), in the mixed cluster, after the roll and after a restart; "
@@ -396,7 +393,7 @@ UNKNOWN_INVITE = "deep-signup-unknown-" + "y" * 16
 class SignUpInvites(DeepCase):
     name = "sign-up-invites"
     area = "Accounts"
-    since = "1.0.0-rc.18"
+    since = "1.0.0"
     seeds = "two cluster sign-up invites issued by the operator (a token each), one of them revoked"
     verifies = ("the invite list as the operator reads it; on every node, new ones included, a sign-up beginning "
                 "with a live token is taken and one with a revoked or an unknown token is refused `SIGN_UP_REFUSED`, "
@@ -452,7 +449,7 @@ class SignUpInvites(DeepCase):
 class RestoreBackup(DeepCase):
     name = "restore-backup"
     area = "Ops"
-    since = "1.0.0-rc.18"
+    since = "1.0.0"
     seeds = ("an app with a key and a sealed file, backed up on every node (`POST /ops/backup`), then given another "
              "key and another file: the second ones are not in the backup")
     verifies = ("the app answers with both keys as before; on the new release the operator restores the old "
@@ -533,7 +530,7 @@ def _in_states(answer, job, states):
 class JobNodeAttestation(DeepCase):
     name = "job-node-attestation"
     area = "Ops"
-    since = "1.0.0-rc.25"
+    since = "1.0.0"
     seeds = "the job node the cluster registered (compute runs use it); nothing is stored beyond its registration"
     verifies = ("the operator's read of each registered job node's attestation answers `admitted`: the old "
                 "release's nodes judging the old job node, then every new node judging that old job node once it "

@@ -46,15 +46,12 @@ release that holds that K_r opens it.
 Each node's snapshot frames and backups, and the node rows that mark its store,
 are sealed under one 32-byte **cluster key**, K_c, which the node keeps on disk
 wrapped under its **storage key**, K_r, from mero-kms. Its Raft entries, votes,
-state rows, blobs and app files' segments are kept as they are (store formats 2 and 3) on the data disk the TD
+state rows, blobs and app files' segments are kept as they are on the data disk the TD
 encrypts with a key from mero-kms: `merod kms disk-key` fetches it for the image's
 boot script under the same signed release policy, and the boot script opens the
 LUKS2 volume (`aes-xts-plain64`, `hmac-sha256` integrity) inside the TD. A node
 that takes its storage key from mero-kms refuses to start without that disk's
 record (`--kms-disk-evidence`) unless its data directory is in memory (tmpfs).
-Store format 1 sealed each of those values under K_c as well, encrypting the same
-bytes twice; format 2 dropped that and reads no earlier store (a rollout's new
-nodes start empty and receive their data by snapshot).
 Search indexes, derived data tantivy writes as it is, are kept the same way: on
 that disk when the node has its record, and in memory otherwise.
 A job node keeps its runs' files as they are on such a disk too, with a disk
@@ -288,10 +285,10 @@ the app's organization or owner account).
 
 - A backup key is an X25519 key pair made on the holder's own machine
   (`meroctl ops recovery-keygen` for the operator; mero-js's and
-  calimero-client-py's `recovery` modules for an organization or account).
+  calimero-client-py's `recovery` modules for an organization).
   Only the public half reaches the cluster, logged by `SetBackupKey`
-  (`POST /ops/backup-key`, operator-signed; `POST /orgs/{org}/backup-key` and
-  `POST /auth/backup-key`, passkey; the `backupKeys` feature, 1.0.0-rc.20).
+  (`POST /ops/backup-key`, operator-signed; `POST /orgs/{org}/backup-key`,
+  passkey).
 - Each file's body is sealed under a fresh data key
   (64 KiB AES-256-GCM chunks), and the data key is sealed to the holder's key
   with HPKE (RFC 9180, base mode, DHKEM(X25519, HKDF-SHA256), HKDF-SHA256,

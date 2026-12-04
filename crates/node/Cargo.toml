@@ -24,7 +24,7 @@ reqwest = { workspace = true, features = ["json", "stream"] }
 ring.workspace = true
 semver.workspace = true
 serde = { workspace = true, features = ["derive"] }
-serde_json.workspace = true
+serde_json = { workspace = true, features = ["raw_value"] }
 subtle.workspace = true
 time.workspace = true
 thiserror.workspace = true

@@ -67,119 +67,10 @@ class Packages(DeepCase):
 
 
 @case
-class ReleaseVisibility(DeepCase):
-    name = "release-visibility"
-    area = "Packages"
-    until = "1.0.0-rc.38"
-    seeds = ("kv-b 1.0.0 installed from the registry by an account whose organization holds a second member, "
-             "who never installed it (a release recorded before it was public or private)")
-    verifies = ("the release from before keeps exactly its rule: the member lists it on every node and, on the "
-                "new release, creates an instance of it, and an account sharing no organization with its installer "
-                "does not list it on any node; kv-c installed on the new release, which the registry serves "
-                "to anyone, is public: an account in no organization lists it and creates an instance of it")
-
-    def populate(self, w):
-        ines, ivo = people(w, "ines", "ivo")
-        org = new_org(ines, "Ines Packages")
-        join(ines, org, ivo)
-        # A member creates apps only with CREATE_APP (bit 0), which no member holds by default.
-        ines.raw("post", f"orgs/{org}/capabilities", {"account": ivo.id, "capabilities": 1})
-        p, v = install(ines, w, "kv-b-1.0.0.mpk")
-        return {"org": org, "before": [p, v], "after": None}
-
-    def check(self, w, s):
-        ivo, isla = people(w, "ivo", "isla")
-        p, v = s["before"]
-        for n in w.members():
-            check(v in json.dumps(ivo.get(f"packages/{p}", node=n)), f"ivo lists {p}@{v} on node {n}")
-            refused(("NOT_FOUND", "404"), lambda n=n: isla.get(f"packages/{p}", node=n),
-                    f"isla, in no organization of its installer, does not list {p} on node {n}")
-        if s["after"]:
-            p, v = s["after"]
-            check(v in json.dumps(isla.get(f"packages/{p}")), f"isla lists the public {p}@{v}")
-
-    def exercise(self, w, s):
-        ines, ivo, isla = people(w, "ines", "ivo", "isla")
-        p, v = s["before"]
-        ivo.raw("post", "apps", {"name": "vis-before", "package": p, "version": v, "org": s["org"]})
-        p, v = install(ines, w, "kv-c-1.0.0.mpk")
-        isla.raw("post", "apps", {"name": "vis-after", "package": p, "version": v})
-        s["after"] = [p, v]
-
-class Services(DeepCase):
-    name = "package-services"
-    area = "Packages"
-    since = "1.0.0-rc.25"
-    seeds = "a package of two services (`alpha`, `beta`) installed; an instance of each, written to"
-    verifies = ("the package and each instance's release naming its service, each instance answering with its own "
-                "data, an instance naming no service or an unknown one refused; on the new release a new instance "
-                "of a named service, the capability card of each service, and the alpha instance upgraded to a later "
-                "release of the package keeping its service and its data")
-
-    def _create(self, p, s, service):
-        body = {"name": f"svc-{service}", "package": s["package"], "version": s["version"]}
-        return p.raw("post", "apps", {**body, "service": service} if service else body)
-
-    def _instances(self, s):
-        """`(app, service)` of every instance the case made."""
-        return [(a, sv) for sv, a in s["apps"].items()] + [(a, "beta") for a in s.get("extra", [])]
-
-    def _decisions(self, w, s):
-        mel = person(w, "mel")
-        return decisions({"no service": lambda: self._create(mel, s, None),
-                             "unknown service": lambda: self._create(mel, s, "gamma")})
-
-    def populate(self, w):
-        mel = person(w, "mel")
-        package, version = install(mel, w, "kv-svc-1.0.0.mpk")
-        s = {"package": package, "version": version, "apps": {}}
-        for service in ("alpha", "beta"):
-            s["apps"][service] = self._create(mel, s, service)["appId"]
-            mel.call(s["apps"][service], "set", {"key": "service", "value": service})
-        s["decisions"] = self._decisions(w, s)
-        check("ok" not in s["decisions"].values(), f"a missing or unknown service was accepted: {s['decisions']}")
-        self._record(w, s)
-        return s
-
-    def _record(self, w, s):
-        mel = person(w, "mel")
-        s["read"] = snap(mel, f"packages/{s['package']}")
-        s["records"] = {a: snap(mel, f"apps/{a}") for a, _ in self._instances(s)}
-        for a, service in self._instances(s):
-            check(service in json.dumps(s["records"][a]["release"]), f"{a}'s release names {service}: {s['records'][a]}")
-
-    def check(self, w, s):
-        mel = person(w, "mel")
-        same_read(mel, f"packages/{s['package']}", s["read"], "the package")
-        for a, service in self._instances(s):
-            same_read(mel, f"apps/{a}", s["records"][a], f"the {service} instance")
-            eq(mel.result(a, "get", {"key": "service"}), service, f"the {service} instance's data")
-        same_decisions(self._decisions(w, s), s["decisions"], "an instance's service")
-
-    def exercise(self, w, s):
-        mel = person(w, "mel")
-        late = self._create(mel, s, "beta")["appId"]
-        mel.call(late, "set", {"key": "service", "value": "beta"})
-        eq(mel.result(late, "get", {"key": "service"}), "beta", "a new instance of a named service")
-        for service in s["apps"]:
-            card = mel.get(f"packages/{s['package']}/{s['version']}/capabilities?service={service}")
-            eq(card["service"], service, "the capability card's service")
-        refused("NO_SUCH_SERVICE", lambda: mel.get(f"packages/{s['package']}/{s['version']}/capabilities"),
-                "the card of a release with several services, naming none")
-        s["extra"] = [late]
-        _, later = install(mel, w, "kv-svc-1.1.0.mpk")
-        alpha = s["apps"]["alpha"]
-        mel.raw("post", f"apps/{alpha}/upgrade", {"version": later})
-        check(later in json.dumps(snap(mel, f"apps/{alpha}")["release"]), f"alpha runs {later} after the upgrade")
-        eq(mel.result(alpha, "get", {"key": "service"}), "alpha", "the alpha instance's data across its upgrade")
-        self._record(w, s)
-
-
-@case
 class PackageOrigins(DeepCase):
     name = "package-origins"
     area = "Packages"
-    since = "1.0.0-rc.16"
+    since = "1.0.0"
     seeds = ("two web origins registered for a package by its manager: one plain and one the cluster serves "
              "(a custom domain)")
     verifies = ("the manager's list as they read it; the operator's served-origins list naming the package's host "
@@ -419,7 +310,7 @@ def _red(update, version):
 class UpdateApprovals(DeepCase):
     name = "update-classes-approvals"
     area = "Upgrades"
-    since = "1.0.0-rc.34"
+    since = "1.0.0"
     seeds = ("notes 1.0.0 and 2.0.0 (red: its state version changes) in an organization whose update policy asks "
              "for a second approver; one app upgraded by an admin on the owner's first approval, one with the "
              "owner's first approval still waiting (`instance approve-update`)")
@@ -494,7 +385,7 @@ def _undone(p, app, version):
 class RestorePoints(DeepCase):
     name = "restore-points-undo"
     area = "Upgrades"
-    since = "1.0.0-rc.34"
+    since = "1.0.0"
     seeds = ("two notes apps upgraded from 1.0.0 to 2.0.0, each taking a restore point, and written to after; "
              "one of them undone back to 1.0.0 and its note from before (`instance undo`)")
     verifies = ("the kept app's restore point and `lastUpgrade` as its owner reads them, its undo offered while "
@@ -587,7 +478,7 @@ def _unclassified(update, version, reason):
 class UnclassifiedUpdates(DeepCase):
     name = "unclassified-updates"
     area = "Upgrades"
-    since = "1.0.0-rc.35"
+    since = "1.0.0"
     seeds = ("kv-r 1.0.0 and 1.1.0 (one WASM) installed and 1.0.0 uninstalled under three apps that run it, so "
              "their update cannot be classified (red, an `unclassified` reason naming the release that is gone); in "
              "an organization whose policy asks for a second approver, one app upgraded by an admin on the owner's "

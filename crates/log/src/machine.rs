@@ -185,24 +185,21 @@ fn digest_of_rows(db: &Db, group: GroupId, generation: u32) -> eyre::Result<Stat
 pub const CHECKPOINT_KEY: &[u8] = b"\0calimero.log.checkpoint";
 
 /// The snapshot file format this release writes, and the only one it reads: the number in the
-/// file's first line, `CALIMERO-SNAPSHOT-<format>\n`. Format 1 held each row in one frame;
-/// format 2 let a row span frames (`PIECE`), so an in-memory machine's checkpoint (the whole
-/// system state) past `MAX_FRAME_BYTES` reads back; format 3 is format 2's framing with the
-/// rows of store format 4 (`format::STORE_FORMAT`: CBOR where they were JSON), a hard cutover,
-/// so a file of an earlier format is refused, backups included; format 4 carries the rows of
-/// store format 6, where the node's system groups keep their state as rows (one per account,
-/// session, passkey, used proof and small field) instead of one checkpoint row, another hard
-/// cutover; format 5 carries the rows of store format 7, where those rows are the
-/// `calimero-collections` tables, maps, sets and cells, another; format 6 carries the rows of
-/// store format 8, where an app group's own records are such tables too, another. A change to
-/// the framing, or to the rows a snapshot carries, raises it.
-/// ([Format versions](https://calimero-network.github.io/core/protocol/storage/#format-versions))
-pub const SNAPSHOT_FORMAT: u32 = 6;
+/// file's first line, `CALIMERO-SNAPSHOT-V1-<format>\n`. Format 1 frames sealed rows of
+/// store format 1 (`format::STORE_FORMAT`), a row spanning frames as `PIECE`s. 1.0.0 started the
+/// numbering again under a new first line: a release candidate's file (`CALIMERO-SNAPSHOT-<n>`,
+/// formats 1 to 6) is refused as from before 1.0.0's cutover, backups included. A change to the
+/// framing, or to the rows a snapshot carries, raises it and keeps a reader for the format before
+/// ([Format versions](https://calimero-network.github.io/core/protocol/storage/#format-versions)).
+pub const SNAPSHOT_FORMAT: u32 = 1;
 /// A row entry whose value length has this bit set is a piece of the row: the next entry,
 /// under the same key, continues it (a frame's values are far below 2 GiB).
 const PIECE: u32 = 1 << 31;
 /// The first line of a snapshot file, before its format number.
-const SNAPSHOT_MAGIC_PREFIX: &[u8] = b"CALIMERO-SNAPSHOT-";
+const SNAPSHOT_MAGIC_PREFIX: &[u8] = b"CALIMERO-SNAPSHOT-V1-";
+/// The first line of a release candidate's snapshot file (before 1.0.0) is this, then its format
+/// number; it is also the start of [`SNAPSHOT_MAGIC_PREFIX`].
+const PRE_1_0_MAGIC_PREFIX: &[u8] = b"CALIMERO-SNAPSHOT-";
 /// The longest format number a first line may carry (a `u32`).
 const MAX_FORMAT_DIGITS: usize = 10;
 /// Rows per frame stop growing past this many plaintext bytes.
@@ -336,9 +333,21 @@ fn first_line() -> Vec<u8> {
 /// The first line of a snapshot file: its format number. Anything else is not a snapshot file.
 fn read_format(r: &mut impl Read) -> eyre::Result<u32> {
     let not_a_snapshot = || eyre::eyre!("not a snapshot file");
-    let mut prefix = [0; SNAPSHOT_MAGIC_PREFIX.len()];
-    r.read_exact(&mut prefix).map_err(|_| not_a_snapshot())?;
-    if prefix != SNAPSHOT_MAGIC_PREFIX {
+    let mut shared = [0; PRE_1_0_MAGIC_PREFIX.len()];
+    r.read_exact(&mut shared).map_err(|_| not_a_snapshot())?;
+    if shared != PRE_1_0_MAGIC_PREFIX {
+        return Err(not_a_snapshot());
+    }
+    let mut rest = [0; SNAPSHOT_MAGIC_PREFIX.len() - PRE_1_0_MAGIC_PREFIX.len()];
+    r.read_exact(&mut rest[..1]).map_err(|_| not_a_snapshot())?;
+    if rest[0].is_ascii_digit() {
+        eyre::bail!(
+            "a snapshot file from a release before 1.0.0, whose hard cutover reads no earlier \
+             snapshot or backup; this release reads snapshot format {SNAPSHOT_FORMAT} only"
+        );
+    }
+    r.read_exact(&mut rest[1..]).map_err(|_| not_a_snapshot())?;
+    if rest != SNAPSHOT_MAGIC_PREFIX[PRE_1_0_MAGIC_PREFIX.len()..] {
         return Err(not_a_snapshot());
     }
     let mut digits = String::new();
@@ -372,8 +381,7 @@ fn read_frames(
     }
     if format < SNAPSHOT_FORMAT {
         eyre::bail!(
-            "snapshot file format {format}, from before a hard cutover (format \
-             {SNAPSHOT_FORMAT}: the system state and the app groups' records as tables); this release reads snapshot format \
+            "snapshot file format {format}; this release reads snapshot format \
              {SNAPSHOT_FORMAT} only"
         );
     }
@@ -1527,10 +1535,10 @@ mod snapshot_format {
         read_format(&mut &bytes[..])
     }
 
-    /// This release's files begin `CALIMERO-SNAPSHOT-6\n`, and the first line reads back.
+    /// This release's files begin `CALIMERO-SNAPSHOT-V1-1\n`, and the first line reads back.
     #[test]
-    fn the_first_line_written_reads_as_format_6() {
-        assert_eq!(first_line(), b"CALIMERO-SNAPSHOT-6\n");
+    fn the_first_line_written_reads_as_format_1() {
+        assert_eq!(first_line(), b"CALIMERO-SNAPSHOT-V1-1\n");
         assert_eq!(read_header(&first_line()).unwrap(), SNAPSHOT_FORMAT);
     }
 
@@ -1540,10 +1548,13 @@ mod snapshot_format {
             &b""[..],
             b"CALIMERO-SNAPSHOT-",
             b"CALIMERO-SNAPSHOT-\n",
-            b"CALIMERO-SNAPSHOT-1",
-            b"CALIMERO-SNAPSHOT-x\n",
-            b"CALIMERO-SNAPSHOT-12345678901\n",
-            b"calimero-snapshot-1\n",
+            b"CALIMERO-SNAPSHOT-V1-",
+            b"CALIMERO-SNAPSHOT-V1-\n",
+            b"CALIMERO-SNAPSHOT-V1-1",
+            b"CALIMERO-SNAPSHOT-V1-x\n",
+            b"CALIMERO-SNAPSHOT-V2-1\n",
+            b"CALIMERO-SNAPSHOT-V1-12345678901\n",
+            b"calimero-snapshot-v1-1\n",
         ] {
             let e = read_header(bad).unwrap_err().to_string();
             assert_eq!(e, "not a snapshot file", "{bad:?}");
@@ -1556,12 +1567,12 @@ mod snapshot_format {
     fn a_snapshot_from_a_later_release_is_refused_by_its_format() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("g1-x.snap");
-        std::fs::write(&path, b"CALIMERO-SNAPSHOT-7\n\x01\x00\x00\x00\x00").unwrap();
+        std::fs::write(&path, b"CALIMERO-SNAPSHOT-V1-2\n\x01\x00\x00\x00\x00").unwrap();
         let e = read_snapshot_file(&[0; 32], 1, "x", &path, |_, _| Ok(()))
             .unwrap_err()
             .to_string();
         assert!(
-            e.contains("format 7") && e.contains("snapshot format 6"),
+            e.contains("format 2") && e.contains("snapshot format 1"),
             "{e}"
         );
     }
@@ -1741,14 +1752,13 @@ mod large_rows {
         }
     }
 
-    /// A snapshot file from before the cutovers (format 1 and 2, JSON rows; format 3, the
-    /// system state as one checkpoint row) is refused, and says why, not read as rows it would
-    /// misread.
+    /// A snapshot file from a release before 1.0.0 (`CALIMERO-SNAPSHOT-<n>`, formats 1 to 6) is
+    /// refused, and says why, not read as rows it would misread.
     #[test]
     fn a_file_from_before_the_cutover_is_refused() {
         let dir = tempfile::tempdir().unwrap();
         let db = Db::open(dir.path(), &[7; 32]).unwrap();
-        for format in [1, 2, 3] {
+        for format in [1, 2, 6] {
             let path = dir.path().join("old.snap");
             std::fs::write(&path, format!("CALIMERO-SNAPSHOT-{format}\n\x01")).unwrap();
             let e = read_frames(
@@ -1759,7 +1769,7 @@ mod large_rows {
                 |_, _| Ok(()),
             )
             .unwrap_err();
-            assert!(e.to_string().contains("hard cutover"), "{e}");
+            assert!(e.to_string().contains("before 1.0.0"), "{e}");
         }
     }
 
