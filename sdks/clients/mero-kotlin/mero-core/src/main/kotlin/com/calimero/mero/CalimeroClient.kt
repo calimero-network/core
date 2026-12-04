@@ -13,6 +13,7 @@ import com.calimero.mero.api.infrastructure.RequestConfig
 import com.calimero.mero.api.infrastructure.Serializer
 import com.calimero.mero.api.models.AppCreateRequest
 import com.calimero.mero.api.models.IntentsRequest
+import com.calimero.mero.api.models.MethodResult
 import com.calimero.mero.api.models.RecoveryStartBody
 import com.calimero.mero.api.models.ViewsRequest
 import com.calimero.mero.crypto.DeviceSigner
@@ -23,6 +24,7 @@ import com.calimero.mero.http.MeroCallFactory
 import com.calimero.mero.http.NetworkException
 import com.calimero.mero.http.PlainJsonHttp
 import com.calimero.mero.http.trimBase
+import com.calimero.mero.http.waitOutRateLimit
 import com.calimero.mero.tee.SealedTransport
 import com.calimero.mero.tee.SealedTransportException
 import com.calimero.mero.tee.StaleTransportKeyException
@@ -385,6 +387,7 @@ class CalimeroClient(
     private class Body(
         val bytes: ByteArray,
         val contentType: String,
+        val headers: Map<String, String> = emptyMap(),
     )
 
     private fun jsonBody(value: JsonElement): Body = Body(value.toString().encodeToByteArray(), "application/json")
@@ -402,6 +405,7 @@ class CalimeroClient(
             val url = nodeUrl
             val builder = Request.Builder().url("$url/$path")
             (visitor?.bearer() ?: credential)?.let { builder.header("authorization", "Bearer $it") }
+            body?.headers?.forEach { (name, value) -> builder.header(name, value) }
             val payload = body?.let { it.bytes.toRequestBody(it.contentType.toMediaType()) }
             when (method) {
                 "GET" -> builder.get()
@@ -504,6 +508,7 @@ class CalimeroClient(
         path: String,
         body: Body?,
         once: Boolean = false,
+        stream: Boolean = false,
     ): Response {
         val retries = if (once) 0 else options.retry.retries
         val tried = HashSet<String>()
@@ -516,7 +521,7 @@ class CalimeroClient(
                 tried += node
                 unavailable =
                     try {
-                        return exchange(method, path, body)
+                        return exchange(method, path, body, stream)
                     } catch (e: UnavailableError) {
                         e
                     } catch (e: SealedTransportException) {
@@ -1063,6 +1068,64 @@ class CalimeroClient(
         return wire.decodeFromJsonElement(CallResult.serializer(), raw(defaultApi.apps.intentsRequestConfig(app, request)))
     }
 
+    /**
+     * Call [method] of [app] with [data] (at most 16 MiB) as the request's byte body: the node holds it
+     * as a file and the method reads its ref. [args] travel in the `X-Calimero-Args` header. A `503`
+     * is sent again with the same [idempotencyKey] (one is made without it), and so is a `429` that
+     * says when to come back, a few times.
+     */
+    suspend fun callWithBody(
+        app: String,
+        method: String,
+        args: JsonElement = JsonObject(emptyMap()),
+        data: ByteArray,
+        idempotencyKey: String? = null,
+    ): MethodResult {
+        val headers = mapOf(ARGS_HEADER to b64url(args.toString().encodeToByteArray()), KEY_HEADER to (idempotencyKey ?: newIdempotencyKey()))
+        val body = Body(data, OCTET_STREAM, headers)
+        val response = waitOutRateLimit { retriedExchange("POST", "apps/${idSeg(app)}/methods/${idSeg(method)}", body) }
+        return wire.decodeFromJsonElement(MethodResult.serializer(), parse(response))
+    }
+
+    /**
+     * Read the view [method] of [app], which answers byte parts, as they check out ([ViewStream]).
+     * [minIndex] reads on a node that applied that log index, else `503 NOT_CAUGHT_UP`. A `429` that
+     * says when to come back is waited out before the first byte, never after it.
+     */
+    fun viewStream(
+        app: String,
+        method: String,
+        args: JsonElement = JsonObject(emptyMap()),
+        minIndex: Long? = null,
+    ): ViewStream =
+        ViewStream { emit ->
+            val body =
+                buildJsonObject {
+                    put("method", method)
+                    put("args", args)
+                    minIndex?.let {
+                        put("minIndex", it)
+                        put("consistency", "stale")
+                    }
+                }
+            val response = waitOutRateLimit { retriedExchange("POST", "apps/${idSeg(app)}/views", jsonBody(body), stream = true) }
+            response.use { readStream(it, emit) }
+        }
+
+    private suspend fun readStream(
+        response: Response,
+        emit: suspend (ByteArray) -> Unit,
+    ): StreamedView {
+        if (response.header("content-type") != STREAM_CONTENT_TYPE) throw StreamError(StreamErrorCode.BAD_ANSWER, "the view answered a value, not a stream")
+        val source = response.body?.source() ?: throw StreamError(StreamErrorCode.BAD_ANSWER, "the view's answer has no body")
+        val reader = StreamReader()
+        val buffer = Buffer()
+        while (withContext(Dispatchers.IO) { source.read(buffer, STREAM_READ_BYTES) } >= 0) {
+            reader.push(buffer.readByteArray()).forEach { emit(it) }
+        }
+        return reader.finish()
+    }
+
     /** Run a read-only method: strong by default, or [stale] from any replica. */
     internal suspend fun view(
         app: String,
@@ -1414,6 +1477,10 @@ class CalimeroClient(
 
         internal const val OCTET_STREAM = "application/octet-stream"
 
+        private const val ARGS_HEADER = "x-calimero-args" // base64url JSON
+        private const val KEY_HEADER = "idempotency-key"
+        private const val STREAM_READ_BYTES = 64L * 1024
+
         private const val JSON = "application/json"
 
         /**
@@ -1456,6 +1523,12 @@ class CalimeroClient(
         internal fun seg(value: String): String = URLEncoder.encode(value, "UTF-8").replace("+", "%20")
 
         internal fun enc(value: String): String = seg(value)
+
+        /** [seg] for an id that names a route's one segment: an empty, `.` or `..` id is refused before anything is sent. */
+        private fun idSeg(value: String): String {
+            require(value.isNotEmpty() && value != "." && value != "..") { "an empty, '.' or '..' id" }
+            return seg(value)
+        }
 
         internal fun parseOrNull(text: String): JsonElement? = runCatching { wire.parseToJsonElement(text) }.getOrNull()
 

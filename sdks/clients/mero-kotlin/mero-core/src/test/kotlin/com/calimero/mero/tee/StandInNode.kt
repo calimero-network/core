@@ -40,6 +40,9 @@ internal class StandInNode(
     @Volatile var transport = X25519KeyPair.of()
     var handshakes = 0
     val requests: MutableList<Pair<JsonObject, String>> = java.util.Collections.synchronizedList(mutableListOf())
+
+    /** Each request's body as bytes, in order (`requests` has it as text). */
+    val bodies: MutableList<ByteArray> = java.util.Collections.synchronizedList(mutableListOf())
     private val sessions = ConcurrentHashMap<String, Pair<ByteArray, ByteArray>>()
 
     val transportKey: ByteArray get() = transport.publicKey
@@ -98,6 +101,7 @@ internal class StandInNode(
         val head = Json.parseToJsonElement(String(inner, 4, len)).jsonObject
         val text = String(inner, 4 + len, inner.size - 4 - len)
         requests += head to text
+        bodies += inner.copyOfRange(4 + len, inner.size)
         val reply = answer(head, text)
         var index = 0
         val frame = { kind: Int, data: ByteArray ->
