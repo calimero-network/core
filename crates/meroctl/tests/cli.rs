@@ -553,6 +553,25 @@ fn scenario(root: &Path, url: &str) {
     assert!(everything.join("manifest.json").exists());
     assert_eq!(whole["complete"], json!(true), "{whole}");
 
+    // app egress: the bytes switch reads without a state; either change needs the passkey, and
+    // `on` needs a release that declares `bytes.egress`.
+    let switch = alice.run(&["app", "egress", "notes"]);
+    assert_eq!(switch["declared"], json!(false), "{switch}");
+    assert!(switch["switch"].is_null(), "{switch}");
+    let asked = alice
+        .try_run(&["app", "egress", "notes", "off"])
+        .unwrap_err();
+    assert!(asked.contains("CONFIRM_REQUIRED"), "{asked}");
+    let undeclared = alice
+        .try_run(&["app", "egress", "notes", "on", "--dev-passkey", pk])
+        .unwrap_err();
+    assert!(
+        undeclared.contains("BYTES_EGRESS_NOT_DECLARED"),
+        "{undeclared}"
+    );
+    let off = alice.run(&["app", "egress", "notes", "off", "--dev-passkey", pk]);
+    assert!(off["index"].as_u64().unwrap() > 0, "{off}");
+
     // pipeline: a release without pipelines has none to run; its list is empty.
     let none = alice
         .try_run(&[

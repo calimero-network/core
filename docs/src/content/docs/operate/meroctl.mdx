@@ -315,6 +315,16 @@ Taking an app's data out of the cluster.
 | `app export APP (-o\|--out) DIR [--dev-passkey FILE] [--allow-incomplete]` | `POST /apps/{app}/export` | Take the app's state and every file it holds out as its owner or an organization admin, with a passkey step-up, whatever the app's code does and whether or not egress is on, into an empty directory: `state.rows`, `refs/<id>` for each file, and `manifest.json` last, once every file matched its SHA-256 and segment hashes. Exits non-zero when the manifest says `complete: false` (plain blobs whose bytes are not exported, files that could not be fetched) unless `--allow-incomplete`. |
 | `app export APP --ref ID (-o\|--out) FILE` | `POST /apps/{app}/export/{ref}` | As the owner or an organization member, take one file the app holds out, checked against its segment hashes and the id before `FILE` appears. |
 
+## app egress
+
+An app's [bytes egress](../../protocol/blobs/#bytes-egress) switch: whether a caller outside its owner and organization may be served its files.
+It is not the network egress of `org egress`.
+
+| Command | Route | Meaning |
+| --- | --- | --- |
+| `app egress APP` | `GET /apps/{app}/egress/bytes` | Print whether the release declares `bytes.egress` and the switch as last set (`null` while it never was, which is off). |
+| `app egress APP (on\|off) [--dev-passkey FILE]` | `POST /apps/{app}/egress/bytes` | Turn it on or off as the app's owner or an organization admin, with a passkey step-up. `on` is refused with `409 BYTES_EGRESS_NOT_DECLARED` when the release does not declare `bytes.egress`. |
+
 ## org
 
 Organizations (v1's namespaces). `ROLE` is `guest`, `member`,

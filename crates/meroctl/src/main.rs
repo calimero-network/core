@@ -805,6 +805,17 @@ mod tests {
             ],
             &["meroctl", "attest", "app", "c"],
             &["meroctl", "app", "new", "x"],
+            &["meroctl", "app", "egress", "notes"],
+            &["meroctl", "app", "egress", "notes", "on"],
+            &[
+                "meroctl",
+                "app",
+                "egress",
+                "notes",
+                "off",
+                "--dev-passkey",
+                "pk.json",
+            ],
             &["meroctl", "registry", "list", "--mine"],
             &[
                 "meroctl",
