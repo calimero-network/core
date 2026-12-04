@@ -2126,10 +2126,11 @@
           "200": {
             "description": "OK: the stream, `application/vnd.calimero.stream`.",
             "content": {
-              "*/*": {
+              "application/vnd.calimero.stream": {
                 "schema": {
                   "type": "string",
-                  "format": "binary"
+                  "format": "binary",
+                  "contentMediaType": "application/vnd.calimero.stream"
                 }
               }
             }
@@ -2396,10 +2397,11 @@
           "200": {
             "description": "OK: the stream, `application/vnd.calimero.stream`.",
             "content": {
-              "*/*": {
+              "application/vnd.calimero.stream": {
                 "schema": {
                   "type": "string",
-                  "format": "binary"
+                  "format": "binary",
+                  "contentMediaType": "application/vnd.calimero.stream"
                 }
               }
             }
@@ -3737,6 +3739,25 @@
             "schema": {
               "type": "string"
             }
+          },
+          {
+            "name": "x-calimero-args",
+            "in": "header",
+            "required": false,
+            "description": "The call's args: base64url of their JSON, at most 8 KiB (`400 BAD_ARGS_HEADER`). Only with a byte body.",
+            "schema": {
+              "type": "string",
+              "maxLength": 8192
+            }
+          },
+          {
+            "name": "idempotency-key",
+            "in": "header",
+            "required": false,
+            "description": "The call's idempotency key, as `idempotencyKey` is in the JSON body. Only with a byte body.",
+            "schema": {
+              "type": "string"
+            }
           }
         ],
         "requestBody": {
@@ -3770,6 +3791,12 @@
                 },
                 "additionalProperties": false
               }
+            },
+            "application/octet-stream": {
+              "schema": {
+                "type": "string",
+                "format": "binary"
+              }
             }
           }
         },
@@ -3780,6 +3807,13 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/MethodResult"
+                }
+              },
+              "application/vnd.calimero.stream": {
+                "schema": {
+                  "type": "string",
+                  "format": "binary",
+                  "contentMediaType": "application/vnd.calimero.stream"
                 }
               }
             }
@@ -9261,6 +9295,13 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/ViewResult"
+                }
+              },
+              "application/vnd.calimero.stream": {
+                "schema": {
+                  "type": "string",
+                  "format": "binary",
+                  "contentMediaType": "application/vnd.calimero.stream"
                 }
               }
             }

@@ -30,7 +30,7 @@ import java.math.BigInteger
 /**
  * mero-js `client/receipts.test.ts`, over core's `receipt_vectors` (`fixtures/receipt-vectors.json`,
  * a copy of `crates/client/tests/fixtures/receipt-vectors.json` made by
- * `scripts/refresh-receipt-vectors.sh`).
+ * `scripts/refresh-vectors.sh`).
  */
 @Suppress("LargeClass", "UNCHECKED_CAST")
 class ReceiptsTest {

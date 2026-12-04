@@ -35,6 +35,8 @@ import type { PackageCapabilities } from './package-capabilities.js';
 import { createRoutes, type Routes } from '../generated/methods.js';
 import { passkeyConfirm, type PasskeyConfirmOptions } from '../runtime/passkey.js';
 
+import { callWithBody, type BodyData, type CallBodyOptions, type MethodResult } from './call-body.js';
+import { viewStream, type StreamedView, type ViewStreamOptions } from './view-stream.js';
 import { signRecovery } from './recovery-key.js';
 import { Updates } from './updates.js';
 import { ViewWatches, type WatchHandle, type WatchHost, type WatchViewOptions } from './watches.js';
@@ -907,6 +909,22 @@ export class CalimeroClient {
    */
   watchView<T = unknown>(app: string, view: string, args: unknown, options: WatchViewOptions<T>): WatchHandle {
     return this.watches.watch<T>(app, view, args, options);
+  }
+
+  /**
+   * Call `method` of app `app` with `data` as the request's byte body ({@link callWithBody});
+   * `args` travel in a header.
+   */
+  callWithBody(app: string, method: string, args: unknown, data: BodyData, options?: CallBodyOptions): Promise<MethodResult> {
+    return callWithBody(this.transport, app, method, args, data, options);
+  }
+
+  /**
+   * Call the view `method` of app `app`, which answers byte parts, and yield them as they check
+   * out ({@link viewStream}); the generator returns the size and SHA-256 once the stream ended whole.
+   */
+  viewStream(app: string, method: string, args: unknown, options?: ViewStreamOptions): AsyncGenerator<Uint8Array, StreamedView> {
+    return viewStream(this.transport, app, method, args, options);
   }
 
   // ---------------------------------------------------------------- presence

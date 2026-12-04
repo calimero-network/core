@@ -74,6 +74,8 @@ struct Net {
     deaf: Mutex<BTreeSet<NodeId>>,
     /// Nodes whose answers arrive `LATE`, past a heartbeat's timeout.
     late: Mutex<BTreeSet<NodeId>>,
+    /// How many leader transfers were sent.
+    transfers: std::sync::atomic::AtomicUsize,
 }
 
 struct Wire(Arc<Net>, NodeId);
@@ -88,6 +90,11 @@ impl Transport for Wire {
     ) -> BoxFuture<Result<RpcResponse, String>> {
         let net = Arc::clone(&self.0);
         let me = self.1;
+        if matches!(request, RpcRequest::TransferLeader(_)) {
+            let _ = net
+                .transfers
+                .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        }
         Box::pin(async move {
             let down = net.down.lock().unwrap().clone();
             if down.contains(&target) || down.contains(&me) {
@@ -1969,4 +1976,73 @@ async fn a_snapshot_of_several_pieces_reaches_a_new_node_whole() {
             "row k{i}"
         );
     }
+}
+
+/// Three nodes whose elections take seconds (`election_min_ms` 4 s), with leader transfer on
+/// or off; the leader votes itself out. How long the two left take to have a leader, if one
+/// comes within 1 s of the removal, and how many transfers were sent.
+async fn removed_leader_hands_off(transfer: bool) -> (Option<Duration>, usize) {
+    let slow = Config {
+        heartbeat_ms: 100,
+        election_min_ms: 4_000,
+        election_max_ms: 5_000,
+        ..config()
+    };
+    let net = Arc::new(Net::default());
+    let mut dirs = Vec::new();
+    let mut groups = HashMap::new();
+    for id in 1..=3 {
+        let dir = tempfile::tempdir().unwrap();
+        let engine = Engine::open(
+            id,
+            dir.path(),
+            &KEY,
+            Arc::new(Wire(Arc::clone(&net), id)),
+            slow.clone(),
+        )
+        .unwrap();
+        engine.set_transfer_leader(transfer);
+        let g = engine.start_group(1, Kv::default()).await.unwrap();
+        let _prev = net.engines.write().unwrap().insert(id, engine);
+        let _prev = groups.insert(id, g);
+        dirs.push(dir);
+    }
+    let voters: BTreeMap<NodeId, String> = (1..=3).map(|i| (i, format!("node-{i}"))).collect();
+    groups[&1].initialize(voters).await.unwrap();
+    let c = Cluster { net, dirs, groups };
+    let _ = put(&c, "a", "1").await;
+    let old = leader(&c).await;
+    let left: BTreeSet<NodeId> = (1..=3).filter(|id| *id != old).collect();
+    c.groups[&old].change_voters(left.clone()).await.unwrap();
+    let removed = std::time::Instant::now();
+    let mut elected = None;
+    while removed.elapsed() < Duration::from_secs(1) {
+        if left.iter().any(|id| c.groups[id].status().is_leader) {
+            elected = Some(removed.elapsed());
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    let sent = c.net.transfers.load(std::sync::atomic::Ordering::Relaxed);
+    (elected, sent)
+}
+
+/// A leader voted out of its group hands leadership to the most caught-up voter, which is
+/// elected at once instead of after an election timeout (openraft's
+/// `removed_leader_step_down`, carried by `RpcRequest::TransferLeader`).
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_removed_leader_hands_leadership_on() {
+    let (elected, sent) = removed_leader_hands_off(true).await;
+    assert!(sent > 0, "no transfer was sent");
+    let elected = elected.expect("no leader within 1 s; an election takes 4 s");
+    assert!(elected < Duration::from_secs(1), "{elected:?}");
+}
+
+/// Until every node decodes the transfer (the node turns it on with its cluster version), a
+/// removed leader sends none, and the group waits out an election.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_removed_leader_sends_no_transfer_while_it_is_off() {
+    let (elected, sent) = removed_leader_hands_off(false).await;
+    assert_eq!(sent, 0);
+    assert_eq!(elected, None);
 }

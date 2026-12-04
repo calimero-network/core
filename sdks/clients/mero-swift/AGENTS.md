@@ -36,7 +36,7 @@ module or product: that breaks every app that imports it.
 - `Tests/`: `MeroKitTests` (unit and journey), `MeroKitUITests`, `MeroKitE2ETests` (need a node; skipped without `MERO_E2E_NODE_URL`).
 - `examples/MeroSampleApp/`: the sample app (XcodeGen `project.yml`; the `.xcodeproj` is generated, not committed).
 - `openapi/`: the generator's configuration (`openapi-generator-config.yaml`) and version (`generator`).
-- `scripts/`: the generator, `refresh-receipt-vectors.sh`, and `dev-cluster.sh` (a `merod local` cluster on a Mac, at `ci/core-version`).
+- `scripts/`: the generator, `refresh-vectors.sh`, and `dev-cluster.sh` (a `merod local` cluster on a Mac, at `ci/core-version`).
 - `CHANGELOG.md`: the history from when this was its own repository. New entries go in core's release notes.
 
 ## Build, test, lint
@@ -78,11 +78,11 @@ checked in. They are `sdk.json`'s `generated`. Never hand-edit them.
   (`SWIFT_IMAGE` in `scripts/sdks.py`) and needs Docker instead; the generator
   then builds into `.build/openapi-generator-container`.
 - `scripts/generate-openapi.sh check` fails when the checked-in output is stale.
-- `Tests/MeroKitTests/Fixtures/receipts/receipt-vectors.json` is generated
-  too: `scripts/refresh-receipt-vectors.sh` (part of `generate`) copies core's
-  `crates/client/tests/fixtures/receipt-vectors.json`, which `ReceiptTests`
-  checks receipt verification against; `refresh-receipt-vectors.sh check`
-  fails when the copy differs. Never edit the copy.
+- `Tests/MeroKitTests/Fixtures/receipts/receipt-vectors.json` and
+  `streams/stream-vectors.json` are generated too: `scripts/refresh-vectors.sh`
+  (part of `generate`) copies core's `crates/client/tests/fixtures/` vectors,
+  which `ReceiptTests` and `StreamTests` check receipt and stream verification
+  against; `refresh-vectors.sh check` fails when a copy differs. Never edit a copy.
 - A wrong route or type is fixed in core's server (and so its document),
   `scripts/openapi-normalize.py`, `scripts/generate-facade.py` or
   `openapi/openapi-generator-config.yaml`, never in the output.

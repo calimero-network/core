@@ -34,6 +34,10 @@ sidebar:
   old nodes have left the cluster; for instance `client.apps.move(...)`, or
   `client.orgs.app_teams_scope(...)` naming a package's `join`/`keep`, on a cluster still holding a node from
   before 1.0.0-rc.15.
+- **`StreamError`** (not a `CloudError`; `code` is `BAD_ANSWER` or `TAMPERED`) -
+  a streamed view (`view_stream`) failed a check here: a bad segment hash, a bad
+  or missing trailer, a stream cut short or continued past its trailer, a bad
+  record, or an answer that is not a stream. Discard what was yielded.
 - **`ValueError`** — an argument caught before sending: a body the document
   does not allow (a value outside an enum, a missing required field), an
   `app_hash` that is not 32 bytes of hex, an unparseable URL. A generated

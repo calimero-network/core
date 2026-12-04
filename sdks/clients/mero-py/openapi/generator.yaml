@@ -11,5 +11,6 @@ post_hooks: []
 content_type_overrides:
   application/wasm: application/octet-stream
 # The export and public-view routes answer bytes under a type of their own
-# (`*/*`): read it as bytes.
+# (`*/*`, or the stream's): read them as bytes.
   "*/*": application/octet-stream
+  application/vnd.calimero.stream: application/octet-stream

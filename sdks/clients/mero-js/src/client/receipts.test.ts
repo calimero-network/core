@@ -27,7 +27,7 @@ import {
 } from './receipts.js';
 
 // fixtures/receipt-vectors.json is core's `receipt_vectors` test output (refresh it with
-// `pnpm refresh:receipt-vectors`); core's e2e `clients` job fails when this copy differs from its own.
+// `pnpm refresh:vectors`); core's e2e `clients` job fails when this copy differs from its own.
 interface Vectors {
   bindings: { receiptKey: string; governance: Governance; governanceCanonical: string; cluster: string; node: number; binding: string }[];
   nonce: string;

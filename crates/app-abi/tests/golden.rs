@@ -106,6 +106,10 @@ fn generated_documents_and_clients_match_the_golden_files() {
 fn uses_client(json: &Value) -> String {
     let mut json = json.clone();
     for method in json["methods"].as_object_mut().unwrap().values_mut() {
+        // The `uses` client sends neither a byte body nor reads a stream.
+        if method["acceptsBody"] == true || method["answersStream"] == true {
+            continue;
+        }
         method["allowApps"] = serde_json::json!(["*"]);
     }
     let abi = AppAbi::from_json(&json).unwrap();

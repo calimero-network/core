@@ -506,7 +506,7 @@ case, dashes and spaces are ignored, and `O`, `I`, `L` read as `0`, `1`, `1`
 The code stands for an Ed25519 key, as an invite token does: its seed is
 `SHA-256("calimero.account-recovery-code.v1\0" ‖ code)`
 (`proof::recovery_signing_key`). The log keeps only the public half
-(`SystemState::recovery_keys`, key → account), so neither the code nor anything
+(`Recovery::codes`, key → account), so neither the code nor anything
 that redeems it is logged.
 
 | Step | Route | Who | Proof logged | Effect where it applies |
@@ -662,9 +662,9 @@ Code: `api::auth::follow_ups`, `types::KeyFollowUp`.
 Code: `system/recovery.rs`, `api/recovery.rs`; the same `RECOVERY_DELAY_SECS` as [organization recovery](/protocol/organizations/#recovery).
 
 - The code is made by `calimero_identity::new_recovery_code` and read with `normalize_recovery_code` (at most `MAX_RECOVERY_CODE_CHARS`).
-- The log keeps only its Ed25519 key (`proof::recovery_key`) in `SystemState::recovery_keys`.
+- The log keeps only its Ed25519 key (`proof::recovery_key`) in `Recovery::codes`.
 - `SetAccountRecoveryKey` uses `consent_minted`; `RemoveAccountRecoveryKey` is `DELETE /auth/recovery`.
-- `StartAccountRecovery` carries `proof::sign_recover`, checked in `authorize` and spent, and records `SystemState::account_recoveries[a]` (`types::PendingAccountRecovery`).
+- `StartAccountRecovery` carries `proof::sign_recover`, checked in `authorize` and spent, and records `Recovery::pending[a]` (`types::PendingAccountRecovery`).
 - `FinishAccountRecovery` (`Pending::RecoverFinish`) is verified at apply under the pending credential, then calls `SystemState::revoke_account_sessions`.
   With `revoke_api_keys` (which the API sets) it also revokes the account's API keys; an entry without the flag replays keeping them.
   The new session is an `api::NewSession`, as `CreateRefresh`; `409 RECOVERY_NOT_READY` before `readyAt` on `app_clock`.

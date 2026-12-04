@@ -17,9 +17,11 @@ use std::collections::BTreeMap;
 
 use serde_json::{json, Map, Value};
 
-use crate::abi::{AppAbi, EnumRepr, Field, Fields, Method, Shape, TypeDef, VariantData};
+use crate::abi::{AppAbi, EnumRepr, Field, Fields, Method, Shape, TypeDef, VariantData, Wire};
 use crate::names::{args_name, error_name, event_name, pascal, Names};
 use crate::ty::{Int, Type};
+
+const STREAM_CONTENT_TYPE: &str = "application/vnd.calimero.stream"; // a stream view's answer
 
 /// The document's `info`.
 #[derive(Clone, Debug)]
@@ -130,6 +132,25 @@ struct Ctx {
     names: Names,
     schemas: Map<String, Value>,
     types: BTreeMap<String, TypeDef>,
+}
+
+/// What the call route lists for a byte body: the octet-stream request and the two headers
+/// that carry the args and the idempotency key.
+fn declare_byte_body(op: &mut Value) {
+    op["x-calimero-method"]["acceptsBody"] = true.into();
+    op["requestBody"]["content"]["application/octet-stream"] =
+        json!({ "schema": { "type": "string", "format": "binary" } });
+    let parameters = op["parameters"].as_array_mut().expect("parameters");
+    parameters.push(json!({
+        "name": "x-calimero-args", "in": "header", "required": false,
+        "description": "The call's args: base64url of their JSON, at most 8 KiB (`400 BAD_ARGS_HEADER`). Only with a byte body.",
+        "schema": { "type": "string", "maxLength": 8192 },
+    }));
+    parameters.push(json!({
+        "name": "idempotency-key", "in": "header", "required": false,
+        "description": "The call's idempotency key, as `idempotencyKey` is in the JSON body. Only with a byte body.",
+        "schema": { "type": "string" },
+    }));
 }
 
 fn reference(name: &str) -> Value {
@@ -390,13 +411,20 @@ impl Ctx {
             flags["rate"] = Value::String(rate.clone());
         }
 
+        let wire = m.wire();
+        let mut ok_content = json!({
+            "application/json": { "schema": reference(&format!("{pascal_name}Response")) },
+        });
+        if matches!(wire, Wire::ViewStream | Wire::PublicRead) {
+            flags["answersStream"] = true.into();
+            ok_content[STREAM_CONTENT_TYPE] = json!({
+                "schema": { "type": "string", "format": "binary", "contentMediaType": STREAM_CONTENT_TYPE },
+            });
+        }
         let mut responses = Map::new();
         let _ = responses.insert(
             "200".into(),
-            json!({
-                "description": "The method ran.",
-                "content": { "application/json": { "schema": reference(&format!("{pascal_name}Response")) } },
-            }),
+            json!({ "description": "The method ran.", "content": ok_content }),
         );
         for (status, name) in [
             ("400", "BadRequest"),
@@ -449,6 +477,9 @@ impl Ctx {
             },
             "responses": responses,
         });
+        if wire == Wire::CallBody {
+            declare_byte_body(&mut op);
+        }
         if let Some(doc) = &m.doc {
             op["x-calimero-publisher-description"] = doc.as_str().into();
         }

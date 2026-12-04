@@ -23,7 +23,8 @@ The unit tests need no network and no node:
 |---|---|
 | `mero-core` `tee/CalimeroClientTest` | `CalimeroClient` against stand-in cloud nodes, through the real Noise NK sealed channel with a mock attestation: mock quotes refused unless allowed, intents/views, 503 retries with one idempotency key, single-flight refresh on 401, 421 failover, failover of a call whose node stays unavailable (one idempotency key across nodes), `connect` through the node directory, 412 step-ups on invites/members/API keys (and the app layer without a passkey), blob content types and grants, deployments/deployers/xcalls routes, collateral age, sealed SSE, consent, the app backend's mapping, `SoftPasskey` signatures. |
 | `mero-core` `tee/*` | The sealed transport's wire format, DCAP, Sigstore releases and PCCS collateral, against pinned vectors. |
-| `mero-core` `ReceiptsTest` | Pipeline receipt verification over core's `receipt_vectors` (`fixtures/receipt-vectors.json`, copied by `scripts/refresh-receipt-vectors.sh`): receipt-key bindings, replica attestation, the receipt's signature and schema, each job's report and job node attestation. |
+| `mero-core` `ReceiptsTest` | Pipeline receipt verification over core's `receipt_vectors` (`fixtures/receipt-vectors.json`, copied by `scripts/refresh-vectors.sh`): receipt-key bindings, replica attestation, the receipt's signature and schema, each job's report and job node attestation. |
+| `mero-core` `StreamTest` | The streamed-view reader and `viewStream` over core's `stream_vectors` (`fixtures/stream-vectors.json`, copied by `scripts/refresh-vectors.sh`) at chunk sizes 1, 7 and whole, and `callWithBody`, with the `429 Retry-After` and `503` retry rules. |
 | `mero-core` `app/*` | `ContextContract`, `InMemoryAppBackend`. |
 | `mero-core` `agentgate/*` | The agent gate client. |
 | `mero-compose` `MeroAppSessionConsentTest` | The consent request id kept in the session's store across restarts. |

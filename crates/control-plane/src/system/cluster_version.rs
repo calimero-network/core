@@ -408,6 +408,12 @@ pub enum Feature {
     /// An earlier release refuses a leader's outcome that carries a report, so the leader adds it
     /// only from this version. An app's entry, not a system one.
     SignedTimeouts,
+    /// A leader voted out of a group hands leadership to the most caught-up voter, which is
+    /// elected at once instead of after an election timeout
+    /// ([Removing nodes](https://calimero-network.github.io/core/protocol/replication/#removing-nodes)). The transfer is a
+    /// Raft message an earlier release cannot decode, so a node sends it only from this version
+    /// (`Node::reconcile`). No entry names it.
+    LeaderTransfer,
 }
 
 /// Every feature, oldest first.
@@ -498,6 +504,7 @@ pub const FEATURES: &[Feature] = &[
     Feature::OperatorSecrets,
     Feature::ReportedUsage,
     Feature::SignedTimeouts,
+    Feature::LeaderTransfer,
 ];
 
 impl Feature {
@@ -591,6 +598,7 @@ impl Feature {
             Self::OperatorSecrets => "operatorSecrets",
             Self::ReportedUsage => "reportedUsage",
             Self::SignedTimeouts => "signedTimeouts",
+            Self::LeaderTransfer => "leaderTransfer",
         }
     }
 
@@ -598,8 +606,8 @@ impl Feature {
     /// `InviteCreatorStanding`, `BackupKeyApprovers` and `StateCaps` are rules apply reads from
     /// the logged version, and `XcallBudget`, `XcallKeepsQueue`,
     /// `PipelinedCalls`, `PipelineAppCaller`, `FinalOutputsOnly`, `FileRetention`, `RunScopedFiles`,
-    /// `MeteredRuns`, `PipelineUsageBudget`, `OwnUploadsAsInputs` and `SignedTimeouts` shape an app's entry (and `IndexedSessions` is a rule apply reads, `QuietGroups` a
-    /// Raft message a node sends by the logged version, `ReportedUsage` a run's host the leader builds by it),
+    /// `MeteredRuns`, `PipelineUsageBudget`, `OwnUploadsAsInputs` and `SignedTimeouts` shape an app's entry (and `IndexedSessions` is a rule apply reads, `QuietGroups` and `LeaderTransfer`
+    /// Raft messages a node sends by the logged version, `ReportedUsage` a run's host the leader builds by it),
     /// which the node writes by the logged version:
     /// no system entry names them.
     #[must_use]
@@ -625,6 +633,7 @@ impl Feature {
                 | Self::OwnUploadsAsInputs
                 | Self::ReportedUsage
                 | Self::SignedTimeouts
+                | Self::LeaderTransfer
         )
     }
 
@@ -717,7 +726,8 @@ impl Feature {
             | Self::OwnUploadsAsInputs
             | Self::OperatorSecrets
             | Self::ReportedUsage
-            | Self::SignedTimeouts => "1.0.0-rc.41",
+            | Self::SignedTimeouts
+            | Self::LeaderTransfer => "1.0.0-rc.41",
         }
     }
 }
@@ -1906,7 +1916,8 @@ mod tests {
             | Feature::PipelineUsageBudget
             | Feature::OwnUploadsAsInputs
             | Feature::ReportedUsage
-            | Feature::SignedTimeouts => unreachable!("no system entry names {feature:?}"),
+            | Feature::SignedTimeouts
+            | Feature::LeaderTransfer => unreachable!("no system entry names {feature:?}"),
             Feature::NamedPool => entry(json!({
                 "op": "acquireRun", "args": { "app": "app", "run": "r", "payer": "p", "fuel": 1,
                 "memory_mib": 1, "pool": "big" }

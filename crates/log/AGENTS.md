@@ -331,6 +331,14 @@ app instance plus a system group per cluster, on [openraft](https://docs.rs/open
   follower accepts an append from any node with a higher term:
   `RpcRequest::sender` names it so the node checks it against the identified
   caller and the group's members before `handle_rpc`.
+- Leader transfer, off until `Engine::set_transfer_leader` (the node turns it on with its
+  cluster version, `leaderTransfer`): a leader that a committed membership removes waits 150 ms
+  (openraft's `removed_leader_step_down`) and sends its voters `RpcRequest::TransferLeader`
+  (`Connection::transfer_leader`); the most caught-up one is elected at once, rather than after
+  an election timeout. While off, the connection answers `Unreachable` and openraft hands
+  nothing on. `Group::transfer_leader`, a transfer on demand, is still not implemented.
+  Regressions (`tests/cluster.rs`): `a_removed_leader_hands_leadership_on`,
+  `a_removed_leader_sends_no_transfer_while_it_is_off`.
 
 Tests: `cargo test -p calimero-log` runs a 3-node cluster in one process
 (replication, failover, restart from disk, a lost or older commit index, learner catch-up, no plaintext in snapshot files,

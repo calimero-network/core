@@ -1,7 +1,7 @@
 from enum import Enum
 
 
-class AppMethodBodyConsistency(str, Enum):
+class AppMethodJsonBodyConsistency(str, Enum):
     STALE = "stale"
     STRONG = "strong"
 

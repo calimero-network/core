@@ -396,6 +396,18 @@ class UnavailableError(
     val committed: Committed = if (code == "TIMEOUT" || code == "MIGRATING") Committed.No else Committed.Unknown
 }
 
+/**
+ * A `429` that says when to come back (`Retry-After`, whole seconds): the call or view is sent again after
+ * that long, a few times ([waitOutRateLimit]), before this reaches the caller.
+ */
+class RateLimited(
+    code: String,
+    message: String,
+    details: JsonObject = JsonObject(emptyMap()),
+    /** Whole seconds the node asked to wait. */
+    val retryAfter: Long,
+) : CalimeroError(429, code, message, details)
+
 internal fun JsonObject?.string(key: String): String? = ((this?.get(key)) as? JsonPrimitive)?.takeIf { it.isString }?.contentOrNull
 
 private fun retryAfterOf(
@@ -404,6 +416,8 @@ private fun retryAfterOf(
 ): Double? =
     listOf((details["retryAfter"] as? JsonPrimitive)?.doubleOrNull, header?.toDoubleOrNull())
         .firstOrNull { it != null && it.isFinite() && it >= 0 }
+
+private fun wholeSeconds(header: String?): Long? = header?.toLongOrNull()?.takeIf { it >= 0 }
 
 /**
  * The error for a refusal the node answered with [status] and [body] (its JSON
@@ -444,6 +458,6 @@ fun errorFrom(
         "413 ARGS_TOO_LARGE" -> ArgsTooLarge(message, details)
         "422 APP_ERROR" -> AppError(message, details)
         "422 TRAP" -> TrapError(message, details)
-        else -> CalimeroError(status, code, message, details)
+        else -> wholeSeconds(retryAfterHeader).takeIf { status == 429 }?.let { RateLimited(code, message, details, it) } ?: CalimeroError(status, code, message, details)
     }
 }
