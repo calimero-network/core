@@ -270,6 +270,34 @@ pub fn fail_egress_log(data_dir: &std::path::Path, writes: u32) {
     EGRESS_LOG_FAILS.set(data_dir, writes);
 }
 
+/// Per node: whether call answers wait before their post-commit egress check, and how many wait.
+pub(crate) static CALL_ANSWERS: PerNode<(bool, u32)> = PerNode::new();
+
+/// Make the node whose data directory is `data_dir` hold every call answer just before its
+/// post-commit egress check, until `hold` is `false`.
+pub fn hold_call_answers(data_dir: &std::path::Path, hold: bool) {
+    CALL_ANSWERS.set(data_dir, (hold, 0));
+}
+
+/// How many call answers of the node wait under [`hold_call_answers`].
+pub fn parked_call_answers(data_dir: &std::path::Path) -> u32 {
+    CALL_ANSWERS.get(data_dir).map_or(0, |(_, n)| n)
+}
+
+pub(crate) async fn park_call_answer(data_dir: &std::path::Path) {
+    if CALL_ANSWERS.update(data_dir, |(hold, n)| {
+        *n += u32::from(*hold);
+        *hold
+    }) != Some(true)
+    {
+        return;
+    }
+    while CALL_ANSWERS.get(data_dir).is_some_and(|(hold, _)| hold) {
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    let _left = CALL_ANSWERS.update(data_dir, |(_, n)| *n = n.saturating_sub(1));
+}
+
 /// Nodes whose `GET /internal/segment/{hash}` answers late, by public URL.
 static SLOW_SEGMENT_READS: Mutex<Vec<(String, Duration)>> = Mutex::new(Vec::new());
 

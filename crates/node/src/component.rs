@@ -621,6 +621,15 @@ pub struct Egressed {
     pub bytes: u64,
 }
 
+/// Whether an egress or export row naming `refs` (distinct hex file ids) for `by` is kept.
+pub(crate) fn stream_row_fits(refs: &[String], by: &str) -> bool {
+    let distinct: BTreeSet<_> = refs.iter().collect();
+    !refs.is_empty()
+        && distinct.len() == refs.len()
+        && refs.iter().all(|r| parse_hex32(r).is_some())
+        && by.len() <= blobs::MAX_EGRESS_BY_BYTES
+}
+
 /// A timer tick as recorded in the log
 /// ([Timers](https://calimero-network.github.io/core/protocol/execution/#timers)).
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -1652,11 +1661,7 @@ impl AppMachine {
     ) -> Applied {
         let c = &mut self.state.component;
         c.head.last_ts_ms = c.head.last_ts_ms.max(ts_ms);
-        let distinct: BTreeSet<_> = refs.iter().collect();
-        let fits = !refs.is_empty()
-            && distinct.len() == refs.len()
-            && refs.iter().all(|r| parse_hex32(r).is_some())
-            && by.len() <= blobs::MAX_EGRESS_BY_BYTES;
+        let fits = stream_row_fits(&refs, &by);
         if fits {
             let ref_count = counted.max(refs.len() as u64);
             let row = blobs::EgressRow {
@@ -1874,7 +1879,8 @@ impl AppMachine {
                 if let (Some(e), false) = (&call.egressed, a.conflict) {
                     let by = crate::api::named(&call.caller);
                     let row = (e.refs.clone(), by, e.bytes, call.ts_ms);
-                    let _logged = self.apply_stream_log(tx, index, false, e.ref_count, row);
+                    let logged = self.apply_stream_log(tx, index, false, e.ref_count, row);
+                    debug_assert!(logged.status == Status::Ok, "the leader checked the row");
                 }
                 // Whatever its status, a delivered xcall was answered: an app error or a trap
                 // is a final answer, never retried.

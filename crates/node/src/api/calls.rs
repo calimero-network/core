@@ -13,6 +13,8 @@ use crate::event_streams::Full;
 use crate::event_streams::StreamSlot;
 use axum::extract::FromRequest;
 
+const PAGE_KEY_PREFIX: &str = "page:"; // keeps a page session's saved answers apart from the console's
+
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub(super) struct IntentBody {
@@ -127,6 +129,10 @@ async fn component_intents(
     mut body: IntentBody,
 ) -> Result<Response, ApiError> {
     crate::types::require_app_component(app)?;
+    if p.bound_app().is_some() {
+        body.idempotency_key =
+            (body.idempotency_key.take()).map(|k| format!("{PAGE_KEY_PREFIX}{k}"));
+    }
     let app_id = app.app_id.clone();
     let method = node
         .prepared_for(&node.running_bundle(app))
@@ -192,8 +198,8 @@ async fn component_intents(
         }
         None => (None, None),
     };
-    let applied = match node
-        .call_component(&CallRequest {
+    let (applied, opened) = match node
+        .call_component_reading(&CallRequest {
             idempotency_key: body.idempotency_key,
             consent: consent_value,
             sys_index: p.sys_index,
@@ -215,6 +221,10 @@ async fn component_intents(
         }
         other => other?,
     };
+    if applied.status == crate::app::Status::Ok {
+        node.egress_recheck(&app_id, &p.caller, p.bound_app().is_some(), &opened)
+            .await?;
+    }
     // A call (never a view, which a replica answers itself) names the app's leader.
     Ok(with_leader_hint(
         node,
@@ -232,9 +242,13 @@ pub(super) async fn call_consented(
     idempotency_key: String,
     consent: Value,
 ) -> Result<(u64, Value), ApiError> {
-    let a = node
-        .call_component(&CallRequest {
-            idempotency_key: Some(idempotency_key),
+    let (a, opened) = node
+        .call_component_reading(&CallRequest {
+            idempotency_key: Some(if p.bound_app().is_some() {
+                format!("{PAGE_KEY_PREFIX}{idempotency_key}")
+            } else {
+                idempotency_key
+            }),
             consent: Some(consent),
             sys_index: p.sys_index,
             site: p.site(),
@@ -247,6 +261,10 @@ pub(super) async fn call_consented(
             )
         })
         .await?;
+    if a.status == crate::app::Status::Ok {
+        node.egress_recheck(&follow_up.app, &p.caller, p.bound_app().is_some(), &opened)
+            .await?;
+    }
     applied_refusal(&a).map_or(Ok((a.index, a.result)), Err)
 }
 

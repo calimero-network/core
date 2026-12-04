@@ -494,7 +494,7 @@ async fn refresh(
                 // An answer too large to push is not kept for others: each client reads
                 // it itself, and the node holds no copy of it.
                 let keep = answer_bytes(&run.answer) <= MAX_PUSHED_ANSWER_BYTES;
-                if keep && !run.read_set.reads_caller() {
+                if keep && run.for_any_caller() {
                     let free = runs.slot((stream.app.clone(), d.view.clone(), args, None));
                     if let Ok(mut kept) = free.try_lock() {
                         *kept = Some(Arc::clone(&run));
@@ -631,15 +631,21 @@ async fn run_view(
         answer,
         read_set,
         last_entry: run.last_entry,
+        opened: !run.answer.opened.is_empty(),
     }))
 }
 
-/// A refresh the egress log refused (`429`, or `404` once egress closed) is told to the watcher
-/// as an error answer, once; the watch tries again after its interval. A log that could not be
-/// reached (`503`) is only tried again.
+/// Whether a refused refresh is told to the watcher: the log's own refusals (`429`, or `404`
+/// once egress closed); anything else is only tried again.
+fn told(e: &ApiError) -> bool {
+    matches!(e.status, 404 | 429)
+}
+
+/// A refresh the egress log refused is told to the watcher as an error answer, once; the watch
+/// tries again after its interval.
 fn refused_refresh(stream: &WatchStream, out: &mpsc::Sender<Notice>, d: &Due, e: &ApiError) {
     stream.remark(&d.sub, d.index, false);
-    if e.status == 503 {
+    if !told(e) {
         return;
     }
     let answer = Err(json!({ "code": e.code, "message": e.message }));
@@ -1030,5 +1036,20 @@ mod tests {
             "the app is not initialized yet"
         )));
         assert!(!refuses(&ApiError::bad_request("BAD_ARGS", "args")));
+    }
+
+    /// Only the egress log's refusals reach the watcher; a failure of the node's own is retried.
+    #[test]
+    fn only_the_logs_refusals_are_told_to_the_watcher() {
+        assert!(told(&ApiError::not_found("no such stream")));
+        assert!(told(&ApiError::new(429, "RATE_LIMITED", "slow down")));
+        for e in [
+            ApiError::unavailable("not logged"),
+            ApiError::internal("boom"),
+            ApiError::new(403, "FORBIDDEN", "no"),
+            ApiError::bad_request("BAD_ARGS", "args"),
+        ] {
+            assert!(!told(&e), "{}", e.status);
+        }
     }
 }
