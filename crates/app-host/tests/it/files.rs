@@ -3,14 +3,14 @@
 use std::sync::Arc;
 
 use calimero_app_host::{
-    BlobHost, BlobInfo, FileError, FileInfo, FileRead, FileWrite, Files, HostCore, HostDenied,
-    Invocation, InvocationKind, MemoryFiles, NewFile, ReadError, ReaderId, Status, StreamPart,
-    TrapKind, WriterId, FILES_DISABLED, FILE_CORRUPT, FILE_FAILED, FILE_FINISHED,
+    FileError, FileInfo, FileRead, FileWrite, Files, HostCore, HostDenied, Invocation,
+    InvocationKind, MemoryFiles, NewFile, ReadError, ReaderId, Status, StreamPart, TrapKind,
+    WriterId, EGRESS_OFF, FILES_DISABLED, FILE_CORRUPT, FILE_FAILED, FILE_FINISHED,
     FILE_TOO_MANY_NEW, FILE_TOO_MANY_OPEN, FILE_UNAVAILABLE, MAX_NEW_FILES, MAX_OPEN_FILES,
-    MAX_PUBLISHED_BYTES, MAX_PUBLISHED_PER_RUN, MAX_READ_CHUNK, MAX_RUN_FILE_BYTES,
-    MAX_RUN_READ_BYTES, MAX_STREAM_PARTS, NOT_A_RUN_OUTPUT, NO_SUCH_FILE, READ_TOO_LARGE,
-    RUN_PUBLISHED_TOO_MUCH, RUN_READ_TOO_MUCH, RUN_WROTE_TOO_MUCH, STREAM_BAD_RANGE,
-    STREAM_NO_PARTS, STREAM_TOO_MANY_PARTS, STREAM_TWICE,
+    MAX_READ_CHUNK, MAX_RUN_FILE_BYTES, MAX_RUN_READ_BYTES, MAX_STREAM_PARTS, MAX_XCALL_REFS,
+    NO_SUCH_FILE, READ_TOO_LARGE, RUN_READ_TOO_MUCH, RUN_WROTE_TOO_MUCH, STREAM_BAD_RANGE,
+    STREAM_NO_PARTS, STREAM_TOO_MANY_PARTS, STREAM_TWICE, XCALL_BYTES_REFUSED, XCALL_DUPLICATE_REF,
+    XCALL_REF_SCOPED, XCALL_TOO_MANY_REFS,
 };
 
 use crate::common::{blob_ref_to, compute_inv, compute_run, denied, empty_host, finish, inv};
@@ -523,48 +523,17 @@ fn a_provider_failure_in_finish_does_not_read_as_finished() {
 }
 
 #[test]
-fn blobs_info_answers_for_a_file_with_an_empty_mime() {
+fn files_info_answers_for_a_held_and_a_fresh_file_with_an_empty_content_type() {
     let files = MemoryFiles::default();
     let held = files.insert(b"hello");
     let mut h = call_host(&files);
-    let info = h.blobs_info(&held).unwrap().unwrap();
-    assert_eq!((info.size, info.mime.as_str()), (5, ""));
-    assert_eq!(info.sha256, h.files_info(&held).unwrap().unwrap().sha256);
+    let info = h.files_info(&held).unwrap().unwrap();
+    assert_eq!((info.size, info.content_type.as_str()), (5, ""));
     let w = h.files_create().unwrap().unwrap();
     h.writer_write(w, b"fresh").unwrap().unwrap();
     let fresh = h.writer_finish(w).unwrap().unwrap();
-    assert_eq!(h.blobs_info(&fresh).unwrap().unwrap().size, 5);
     assert_eq!(h.files_info(&fresh).unwrap().unwrap().size, 5);
-    assert!(h.blobs_info(&"0".repeat(64)).unwrap().is_none());
-}
-
-/// A blob store that knows every id, so only the file rule can refuse a grant.
-struct AnyBlob;
-
-impl BlobHost for AnyBlob {
-    fn info(&self, _id: &[u8; 32]) -> Option<BlobInfo> {
-        Some(BlobInfo {
-            size: 1,
-            sha256: Vec::new(),
-            mime: String::new(),
-        })
-    }
-
-    fn grant(&self, _id: &[u8; 32], _expires_ms: u64) -> String {
-        "grant".to_owned()
-    }
-}
-
-#[test]
-fn blobs_grant_refuses_a_sealed_file_but_not_a_blob() {
-    let files = MemoryFiles::default();
-    let held = files.insert(b"hello");
-    let mut h = call_host(&files).with_blobs(Arc::new(AnyBlob));
-    denied(h.blobs_grant(&held, 60));
-    let w = h.files_create().unwrap().unwrap();
-    let fresh = h.writer_finish(w).unwrap().unwrap();
-    denied(h.blobs_grant(&fresh, 60));
-    assert_eq!(h.blobs_grant(&"1".repeat(64), 60).unwrap(), "grant");
+    assert!(h.files_info(&"0".repeat(64)).unwrap().is_none());
 }
 
 #[test]
@@ -758,143 +727,6 @@ fn a_read_fills_to_max_whatever_the_provider_chunks() {
     assert!(h.reader_read(r, 3).unwrap().unwrap().is_empty());
 }
 
-fn plain_blob_id(bytes: &[u8]) -> String {
-    use sha2::{Digest, Sha256};
-    hex::encode(Sha256::digest(bytes))
-}
-
-#[test]
-fn publish_is_a_logged_write_only() {
-    let files = MemoryFiles::default();
-    let id = files.insert(b"report");
-    files.mark_output(&id);
-    for kind in [
-        InvocationKind::Call,
-        InvocationKind::Init,
-        InvocationKind::XcallDeliver,
-    ] {
-        let mut h = host(inv(kind), Arc::new(files.clone()));
-        assert_eq!(
-            h.compute_publish(&id).unwrap().unwrap(),
-            plain_blob_id(b"report")
-        );
-    }
-    let mut h = host(inv(InvocationKind::Timer), Arc::new(files.clone()));
-    assert!(h.compute_publish(&id).unwrap().is_ok());
-    for kind in [
-        InvocationKind::View,
-        InvocationKind::Action,
-        InvocationKind::Migrate,
-    ] {
-        let mut h = host(inv(kind), Arc::new(files.clone()));
-        denied(h.compute_publish(&id));
-    }
-    let mut run = inv(InvocationKind::Action);
-    run.compute = Some(compute_run("r", &[&id]));
-    let mut h = host(run, Arc::new(files));
-    denied(h.compute_publish(&id));
-}
-
-#[test]
-fn a_published_file_reaches_the_outcome_with_its_bytes_only_when_the_run_is_ok() {
-    let files = MemoryFiles::default();
-    let id = files.insert(b"report");
-    files.mark_output(&id);
-    let mut h = call_host(&files);
-    let blob = h.compute_publish(&id).unwrap().unwrap();
-    let out = finish(h, Status::Ok);
-    assert_eq!(out.published.len(), 1);
-    let published = &out.published[0];
-    assert_eq!(
-        (
-            published.source.as_str(),
-            published.id.as_str(),
-            published.size
-        ),
-        (id.as_str(), blob.as_str(), 6)
-    );
-    assert_eq!(published.bytes, b"report");
-
-    let mut h = call_host(&files);
-    h.compute_publish(&id).unwrap().unwrap();
-    let trapped = Status::Trap {
-        kind: TrapKind::Fault,
-        detail: String::new(),
-    };
-    assert!(finish(h, trapped).published.is_empty());
-}
-
-#[test]
-fn publishing_the_same_file_twice_answers_the_same_blob_and_records_one() {
-    let files = MemoryFiles::default();
-    let id = files.insert(b"report");
-    files.mark_output(&id);
-    let mut h = call_host(&files);
-    let first = h.compute_publish(&id).unwrap().unwrap();
-    assert_eq!(h.compute_publish(&id).unwrap().unwrap(), first);
-    assert_eq!(finish(h, Status::Ok).published.len(), 1);
-}
-
-#[test]
-fn a_file_the_store_does_not_call_an_output_is_a_soft_error_and_records_nothing() {
-    let files = MemoryFiles::default();
-    let uploaded = files.insert(b"secret");
-    let mut h = call_host(&files);
-    assert_eq!(
-        h.compute_publish(&uploaded).unwrap().unwrap_err(),
-        NOT_A_RUN_OUTPUT
-    );
-    assert_eq!(
-        h.compute_publish("nope").unwrap().unwrap_err(),
-        NOT_A_RUN_OUTPUT
-    );
-    let w = h.files_create().unwrap().unwrap();
-    h.writer_write(w, b"made here").unwrap().unwrap();
-    let made = h.writer_finish(w).unwrap().unwrap();
-    assert_eq!(
-        h.compute_publish(&made).unwrap().unwrap_err(),
-        NOT_A_RUN_OUTPUT
-    );
-    assert!(finish(h, Status::Ok).published.is_empty());
-}
-
-#[test]
-fn a_run_may_publish_a_bounded_number_of_files() {
-    let files = MemoryFiles::default();
-    let mut h = call_host(&files);
-    for n in 0..=MAX_PUBLISHED_PER_RUN {
-        let id = files.insert(format!("file {n}").as_bytes());
-        files.mark_output(&id);
-        let answer = h.compute_publish(&id).unwrap();
-        assert_eq!(answer.is_ok(), n < MAX_PUBLISHED_PER_RUN, "{n}");
-    }
-}
-
-#[test]
-fn the_uploader_of_a_file_is_known_to_the_app_and_not_to_a_compute_run() {
-    let files = MemoryFiles::default();
-    let uploaded = files.insert_by(b"theirs", "bob");
-    let made = files.insert(b"made by a call");
-    for kind in [
-        InvocationKind::Call,
-        InvocationKind::View,
-        InvocationKind::Action,
-    ] {
-        let h = host(inv(kind), Arc::new(files.clone()));
-        assert_eq!(
-            h.files_uploader(&uploaded).unwrap(),
-            Some("bob".to_owned()),
-            "{kind:?}"
-        );
-        assert_eq!(h.files_uploader(&made).unwrap(), None);
-        assert_eq!(h.files_uploader("nope").unwrap(), None);
-    }
-    denied(host(inv(InvocationKind::Migrate), Arc::new(files.clone())).files_uploader(&uploaded));
-    let mut run = inv(InvocationKind::Action);
-    run.compute = Some(compute_run("r", &[&uploaded]));
-    denied(host(run, Arc::new(files)).files_uploader(&uploaded));
-}
-
 #[test]
 fn the_byte_body_is_known_to_a_call_and_to_no_other_run() {
     let files = MemoryFiles::default();
@@ -921,101 +753,6 @@ fn the_byte_body_is_known_to_a_call_and_to_no_other_run() {
         host(inv(InvocationKind::Call), Arc::new(MemoryFiles::default())).bytes_body(),
         None
     );
-}
-
-#[test]
-fn a_run_may_publish_a_bounded_number_of_bytes() {
-    let files = MemoryFiles::default();
-    let big = |n: u8| {
-        let id = files.insert(&vec![n; (MAX_PUBLISHED_BYTES / 2 + 1) as usize]);
-        files.mark_output(&id);
-        id
-    };
-    let (first, second) = (big(1), big(2));
-    let mut h = call_host(&files);
-    assert!(h.compute_publish(&first).unwrap().is_ok());
-    assert_eq!(
-        h.compute_publish(&second).unwrap().unwrap_err(),
-        RUN_PUBLISHED_TOO_MUCH
-    );
-    assert_eq!(finish(h, Status::Ok).published.len(), 1);
-}
-
-/// A store whose sealed files are named by their ciphertext, so a published plain blob's id is
-/// no file's id.
-struct SealedNames(MemoryFiles);
-
-impl Files for SealedNames {
-    fn open(&self, id: &str) -> Result<Box<dyn FileRead>, FileError> {
-        self.0.open(id)
-    }
-    fn info(&self, id: &str) -> Option<FileInfo> {
-        (id == "sealed-name").then(|| FileInfo {
-            size: 6,
-            sha256: Vec::new(),
-            content_type: String::new(),
-        })
-    }
-    fn create(&self) -> Result<Box<dyn FileWrite>, FileError> {
-        self.0.create()
-    }
-    fn publish(&self, id: &str) -> Result<calimero_app_host::PublishedFile, FileError> {
-        let plain = b"report".to_vec();
-        Ok(calimero_app_host::PublishedFile {
-            source: id.to_owned(),
-            id: plain_blob_id(&plain),
-            size: plain.len() as u64,
-            bytes: plain,
-        })
-    }
-}
-
-#[test]
-fn a_published_blob_may_be_stored_in_the_run_that_published_it() {
-    let mut h = host(
-        inv(InvocationKind::Call),
-        Arc::new(SealedNames(MemoryFiles::default())),
-    );
-    denied(h.storage_put(b"early", &blob_ref_to(&plain_blob_id(b"report"))));
-    let blob = h.compute_publish("sealed-name").unwrap().unwrap();
-    h.storage_put(b"published", &blob_ref_to(&blob))
-        .unwrap()
-        .unwrap();
-}
-
-/// A store that cannot get a file's bytes now.
-struct UnavailablePublish;
-
-impl Files for UnavailablePublish {
-    fn open(&self, _id: &str) -> Result<Box<dyn FileRead>, FileError> {
-        Err(FileError::Unavailable)
-    }
-    fn info(&self, _id: &str) -> Option<FileInfo> {
-        None
-    }
-    fn create(&self) -> Result<Box<dyn FileWrite>, FileError> {
-        Err(FileError::Unavailable)
-    }
-    fn publish(&self, _id: &str) -> Result<calimero_app_host::PublishedFile, FileError> {
-        Err(FileError::Unavailable)
-    }
-}
-
-#[test]
-fn a_publish_the_node_cannot_serve_aborts_the_logged_run_as_unavailable() {
-    let mut h = host(inv(InvocationKind::Call), Arc::new(UnavailablePublish));
-    denied(h.compute_publish("f"));
-    let trapped = Status::Trap {
-        kind: TrapKind::HostDenied,
-        detail: String::new(),
-    };
-    assert!(matches!(
-        finish(h, trapped).status,
-        Status::Trap {
-            kind: TrapKind::Unavailable,
-            ..
-        }
-    ));
 }
 
 fn part(id: &str, range: Option<(u64, u64)>) -> StreamPart {
@@ -1126,6 +863,48 @@ fn bytes_open_reads_in_calls_views_and_timers_and_nowhere_else() {
     ] {
         denied(host(inv(kind), Arc::new(files.clone())).bytes_open(&a));
     }
+}
+
+/// A provider whose app may not read file bytes: every other answer is its inner provider's.
+struct Closed(MemoryFiles);
+
+impl Files for Closed {
+    fn open(&self, id: &str) -> Result<Box<dyn FileRead>, FileError> {
+        self.0.open(id)
+    }
+    fn info(&self, id: &str) -> Option<FileInfo> {
+        self.0.info(id)
+    }
+    fn create(&self) -> Result<Box<dyn FileWrite>, FileError> {
+        self.0.create()
+    }
+    fn bytes_readable(&self, _id: &str) -> Result<bool, FileError> {
+        Ok(false)
+    }
+}
+
+#[test]
+fn bytes_open_of_a_provider_that_refuses_content_is_a_typed_error_and_files_info_still_answers() {
+    let files = MemoryFiles::default();
+    let a = files.insert(b"hello");
+    for run in [
+        inv(InvocationKind::Call),
+        inv(InvocationKind::View),
+        inv(InvocationKind::Timer),
+    ] {
+        let mut h = host(run, Arc::new(Closed(files.clone())));
+        assert_eq!(h.bytes_open(&a).unwrap().unwrap_err(), EGRESS_OFF);
+        assert_eq!(h.files_info(&a).unwrap().unwrap().size, 5);
+    }
+}
+
+#[test]
+fn a_compute_run_reads_its_inputs_whatever_the_provider_says_of_app_code() {
+    let files = MemoryFiles::default();
+    let a = files.insert(b"hello");
+    let mut h = run_host(Arc::new(Closed(files)), &[&a]);
+    let r = h.files_open(&a).unwrap().unwrap();
+    assert_eq!(h.reader_read(r, 16).unwrap().unwrap(), b"hello");
 }
 
 #[test]
@@ -1285,4 +1064,127 @@ fn a_sequential_read_just_under_the_budget_succeeds_and_a_segment_past_it_is_ref
         fetches.load(std::sync::atomic::Ordering::SeqCst),
         before + 4
     );
+}
+
+#[test]
+fn removing_a_file_drops_it() {
+    let files = MemoryFiles::default();
+    let id = files.insert(b"gone");
+    files.remove(&id);
+    assert_eq!(files.get(&id), None);
+}
+
+/// `xcall.send-with-bytes` from a logged run: refs the app holds, each once, at most
+/// `MAX_XCALL_REFS`, to a target the provider lets them reach; the xcall carries their ids.
+/// A view sends none.
+#[test]
+fn an_xcall_carries_refs_the_app_holds_to_a_target_the_provider_allows() {
+    let files = MemoryFiles::default();
+    let held = files.insert(b"report");
+    let other = files.insert(b"payroll");
+    let send =
+        |h: &mut HostCore, ids: &[String]| h.xcall_send_with_bytes("sql", "take", b"{}", ids);
+
+    let mut h = call_host(&files);
+    assert_eq!(
+        send(&mut h, std::slice::from_ref(&held)),
+        Ok(Err(XCALL_BYTES_REFUSED.to_owned())),
+        "a target the provider does not allow"
+    );
+    files.send_to("sql");
+    assert_eq!(
+        send(&mut h, &["0".repeat(64)]),
+        Ok(Err(NO_SUCH_FILE.to_owned()))
+    );
+    assert_eq!(
+        send(&mut h, &[held.clone(), held.clone()]),
+        Ok(Err(XCALL_DUPLICATE_REF.to_owned()))
+    );
+    let many: Vec<String> = (0..=MAX_XCALL_REFS).map(|n| format!("{n:064}")).collect();
+    assert_eq!(send(&mut h, &many), Ok(Err(XCALL_TOO_MANY_REFS.to_owned())));
+    // A file this run made is not held yet.
+    let w = h.files_create().unwrap().unwrap();
+    h.writer_write(w, b"draft").unwrap().unwrap();
+    let made = h.writer_finish(w).unwrap().unwrap();
+    assert_eq!(send(&mut h, &[made]), Ok(Err(NO_SUCH_FILE.to_owned())));
+    assert_eq!(send(&mut h, &[held.clone(), other.clone()]), Ok(Ok(())));
+    let out = finish(h, Status::Ok);
+    assert_eq!(out.xcalls.len(), 1, "only the send that passed is queued");
+    assert_eq!(out.xcalls[0].refs, vec![held.clone(), other]);
+
+    denied(send(
+        &mut host(inv(InvocationKind::View), Arc::new(files.clone())),
+        &[held],
+    ));
+}
+
+/// A provider that will not let the file `.1` go with an xcall.
+struct Unsendable(MemoryFiles, String);
+
+impl Files for Unsendable {
+    fn open(&self, id: &str) -> Result<Box<dyn FileRead>, FileError> {
+        self.0.open(id)
+    }
+    fn info(&self, id: &str) -> Option<FileInfo> {
+        self.0.info(id)
+    }
+    fn create(&self) -> Result<Box<dyn FileWrite>, FileError> {
+        self.0.create()
+    }
+    fn may_send_to(&self, target: &str) -> Result<(), String> {
+        self.0.may_send_to(target)
+    }
+    fn may_send_ref(&self, id: &str) -> Result<(), String> {
+        (id != self.1)
+            .then_some(())
+            .ok_or_else(|| XCALL_REF_SCOPED.to_owned())
+    }
+}
+
+#[test]
+fn a_ref_the_provider_will_not_send_refuses_the_whole_send() {
+    let files = MemoryFiles::default();
+    let (plain, scoped) = (files.insert(b"report"), files.insert(b"draft"));
+    files.send_to("sql");
+    let mut h = host(
+        inv(InvocationKind::Call),
+        Arc::new(Unsendable(files, scoped.clone())),
+    );
+    assert_eq!(
+        h.xcall_send_with_bytes("sql", "take", b"{}", &[plain.clone(), scoped]),
+        Ok(Err(XCALL_REF_SCOPED.to_owned()))
+    );
+    assert_eq!(
+        h.xcall_send_with_bytes("sql", "take", b"{}", &[plain]),
+        Ok(Ok(()))
+    );
+    assert_eq!(
+        finish(h, Status::Ok).xcalls.len(),
+        1,
+        "only the send that passed"
+    );
+}
+
+/// `bytes.received` lists the refs an xcall delivered to the run and nothing in any other kind.
+#[test]
+fn the_refs_an_xcall_delivered_are_known_to_its_delivery_and_to_no_other_run() {
+    let files = MemoryFiles::default();
+    let id = files.insert_received(b"sent along");
+    assert_eq!(
+        host(inv(InvocationKind::XcallDeliver), Arc::new(files.clone())).bytes_received(),
+        vec![id]
+    );
+    for kind in [
+        InvocationKind::Call,
+        InvocationKind::View,
+        InvocationKind::Action,
+        InvocationKind::Init,
+    ] {
+        assert!(
+            host(inv(kind), Arc::new(files.clone()))
+                .bytes_received()
+                .is_empty(),
+            "{kind:?}"
+        );
+    }
 }

@@ -11,7 +11,7 @@
 /// The `calimero:app` package version, as in `package calimero:app@…;` of the WIT.
 macro_rules! app_version {
     () => {
-        "0.5.12"
+        "0.7.0"
     };
 }
 
@@ -70,13 +70,16 @@ pub const COMPUTE_WORLD: &str = app!("compute");
 
 /// Most bytes one `wasi:random` call returns; the host refuses more and the SDK asks in pieces.
 pub const MAX_RANDOM_BYTES_PER_CALL: usize = 1024 * 1024;
+/// Most distinct units one app reports through `action.usage`; the host refuses another.
+pub const MAX_USAGE_UNITS: usize = 32;
+/// Longest unit name `action.usage` takes.
+pub const MAX_USAGE_UNIT_BYTES: usize = 128;
 
 const ALLOWED_IMPORTS: &[&str] = with_guest_wasi![
     app!("types"),
     app!("storage"),
     app!("context"),
     app!("events"),
-    app!("blobs"),
     app!("search"),
     app!("crypto"),
     app!("bytes"),
@@ -125,8 +128,8 @@ pub fn stubbed_imports() -> &'static [&'static str] {
 
 /// Whether an ABI's `world` names the compute world at this crate's patch or an older one.
 ///
-/// A patch only adds to the world, so a compute component built against an older `0.5` patch
-/// (`calimero:app/compute@0.5.1`) still runs; a newer patch or another minor does not.
+/// A patch only adds to the world, so a compute component built against an older `0.7` patch
+/// still runs; a newer patch or another minor (`calimero:app/compute@0.6.1`) does not.
 #[must_use]
 pub fn names_compute_world(world: &str) -> bool {
     let (minor, newest) = COMPUTE_WORLD

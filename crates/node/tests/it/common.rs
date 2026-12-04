@@ -14,6 +14,8 @@ use calimero_identity::testing::SoftAuthenticator;
 use calimero_node::attest::Mode;
 use calimero_node::{run, run_job, Config, JobConfig, Running, RunningJob};
 
+pub mod egress;
+
 /// The app `apps/<name>` (e.g. "fixture-kv" or "team-space") as a component, built on first use and cached
 /// by source hash under `target/app-components` (the fixture, the SDK crates, the toolchain and
 /// app-build's post-processing are hashed; see `calimero_app_build::cache_key`).
@@ -24,6 +26,11 @@ pub fn component(name: &str) -> Vec<u8> {
 /// The app `apps/<name>`'s app component and, when it declares compute methods, its compute component.
 pub fn components(name: &str) -> CachedApp {
     build(&Path::new("apps").join(name))
+}
+
+/// The guest crate at `dir` (relative to the repository root), cached like [`component`].
+pub fn guest(dir: &str) -> Vec<u8> {
+    build(Path::new(dir)).app
 }
 
 /// The Rooms reference app (`apps/rooms`) as a component, cached like [`component`].
@@ -445,37 +452,19 @@ pub fn mpk_parts(
         &[],
         false,
         None,
+        None,
         key,
     )
 }
 
-/// A signed single-service `.mpk` of `wasm` whose manifest declares `files.grants = export`.
-pub fn mpk_granting_exports(
+/// A signed single-service `.mpk` of `wasm` whose manifest declares the removed `files.grants`.
+pub fn mpk_declaring_file_grants(
     package: &str,
     version: &str,
     wasm: &[u8],
     key: &ed25519_dalek::SigningKey,
 ) -> Vec<u8> {
-    mpk_with_file_grants(
-        package,
-        version,
-        wasm,
-        &[calimero_bundle::FileGrants::Export],
-        key,
-    )
-}
-
-/// A signed single-service `.mpk` of `wasm` whose manifest declares `files.grants = grants`.
-pub fn mpk_with_file_grants(
-    package: &str,
-    version: &str,
-    wasm: &[u8],
-    grants: &[calimero_bundle::FileGrants],
-    key: &ed25519_dalek::SigningKey,
-) -> Vec<u8> {
-    let files = calimero_bundle::BundleFiles {
-        grants: grants.to_vec(),
-    };
+    let files = Some(serde_json::json!({ "grants": "export" }));
     mpk_build(
         package,
         version,
@@ -484,7 +473,30 @@ pub fn mpk_with_file_grants(
         "0.1.0",
         &[],
         false,
-        Some(files),
+        files,
+        None,
+        key,
+    )
+}
+
+/// A signed single-service `.mpk` of `wasm` whose manifest declares `bytes.egress`.
+pub fn mpk_with_bytes_egress(
+    package: &str,
+    version: &str,
+    wasm: &[u8],
+    key: &ed25519_dalek::SigningKey,
+) -> Vec<u8> {
+    let bytes = Some(calimero_bundle::BundleBytes { egress: true });
+    mpk_build(
+        package,
+        version,
+        Some(wasm),
+        None,
+        "0.1.0",
+        &[],
+        false,
+        None,
+        bytes,
         key,
     )
 }
@@ -499,7 +511,7 @@ pub fn mpk_with_pipelines(
     key: &ed25519_dalek::SigningKey,
 ) -> Vec<u8> {
     mpk_build(
-        package, version, wasm, compute, "0.1.0", pipelines, false, None, key,
+        package, version, wasm, compute, "0.1.0", pipelines, false, None, None, key,
     )
 }
 
@@ -514,7 +526,7 @@ pub fn mpk_named_service(
 ) -> Vec<u8> {
     let (wasm, compute) = (Some(wasm), Some(compute));
     mpk_build(
-        package, version, wasm, compute, "0.1.0", pipelines, true, None, key,
+        package, version, wasm, compute, "0.1.0", pipelines, true, None, None, key,
     )
 }
 
@@ -527,7 +539,8 @@ fn mpk_build(
     min_runtime: &str,
     pipelines: &[(&str, &str)],
     named_service: bool,
-    files: Option<calimero_bundle::BundleFiles>,
+    files: Option<serde_json::Value>,
+    bytes: Option<calimero_bundle::BundleBytes>,
     key: &ed25519_dalek::SigningKey,
 ) -> Vec<u8> {
     use sha2::Digest;
@@ -567,6 +580,7 @@ fn mpk_build(
             .map(|(name, yaml)| artifact(name, yaml.as_bytes()))
             .collect(),
         files,
+        bytes,
         recipes: Vec::new(),
         signature: None,
     };
@@ -599,7 +613,8 @@ fn mpk_build(
     tar.into_inner().unwrap().finish().unwrap()
 }
 
-/// Uploads in-memory bytes as a sealed file, through the client's session-or-single upload.
+/// Hands bytes to the app as a call's byte body (`dropBody` of the fixture apps), which keeps no
+/// reference. Answers its `id`, `blobId`, `size`, `sha256` and the call's `index`.
 pub trait UploadBytes {
     fn upload_bytes(
         &self,
@@ -614,9 +629,32 @@ impl UploadBytes for Client {
         app: &str,
         bytes: Vec<u8>,
     ) -> calimero_client::Result<serde_json::Value> {
-        let size = bytes.len() as u64;
-        self.upload_file(app, std::io::Cursor::new(bytes), size)
-            .await
+        use sha2::Digest;
+        let (size, sha256) = (
+            bytes.len() as u64,
+            hex::encode(sha2::Sha256::digest(&bytes)),
+        );
+        let done = self
+            .call_with_body(app, "dropBody", &serde_json::json!({}), None, bytes)
+            .await?;
+        let id = done.result.as_str().unwrap_or_default().to_owned();
+        Ok(serde_json::json!({
+            "id": id, "blobId": id, "size": size, "sha256": sha256, "index": done.index,
+        }))
+    }
+}
+
+/// The plaintext of file `id` of `app`, taken out as a member does (`POST /apps/{app}/export/{id}`).
+#[allow(async_fn_in_trait, reason = "a test helper, awaited in place")]
+pub trait ExportFile {
+    async fn export_file(&self, app: &str, id: &str) -> calimero_client::Result<Vec<u8>>;
+}
+
+impl ExportFile for Client {
+    async fn export_file(&self, app: &str, id: &str) -> calimero_client::Result<Vec<u8>> {
+        let mut out = Vec::new();
+        let _done = self.export_ref(app, id, &mut out).await?;
+        Ok(out)
     }
 }
 
@@ -653,5 +691,44 @@ fn a_free_port_is_below_the_range_the_os_gives_outgoing_connections() {
             "{port}"
         );
         assert!(std::net::TcpListener::bind(("127.0.0.1", port)).is_ok());
+    }
+}
+
+/// The node's refusal as `(status, code)`.
+pub fn code(e: &calimero_client::Error) -> (u16, String) {
+    match e {
+        calimero_client::Error::Api { status, code, .. } => (*status, code.clone()),
+        other => panic!("{other:?}"),
+    }
+}
+
+pub fn sha256_hex(bytes: &[u8]) -> String {
+    hex::encode(calimero_identity::sha256(bytes))
+}
+
+/// The `len` bytes `putFile(len, seed)` writes: splitmix64 words, little endian.
+pub fn stream(len: usize, seed: u64) -> Vec<u8> {
+    let mut state = seed;
+    let mut out = Vec::with_capacity(len + 8);
+    while out.len() < len {
+        state = state.wrapping_add(0x9E37_79B9_7F4A_7C15);
+        let mut z = state;
+        z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+        z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+        out.extend_from_slice(&(z ^ (z >> 31)).to_le_bytes());
+    }
+    out.truncate(len);
+    out
+}
+
+/// Reads the rest of `resp`: its bytes and whether the body ended without an error.
+pub async fn drain(mut resp: reqwest::Response) -> (usize, bool) {
+    let mut bytes = 0;
+    loop {
+        match resp.chunk().await {
+            Ok(Some(chunk)) => bytes += chunk.len(),
+            Ok(None) => return (bytes, true),
+            Err(_) => return (bytes, false),
+        }
     }
 }

@@ -1,6 +1,6 @@
 //! Reading a view that answers a stream of byte parts, checked as it arrives.
 
-use calimero_sealed::file::{StreamReader, STREAM_CONTENT_TYPE};
+use calimero_sealed::file::{StreamReader, StreamRecord, STREAM_CONTENT_TYPE};
 use futures_util::StreamExt;
 use reqwest::Method;
 use serde_json::Value;
@@ -44,20 +44,26 @@ impl Client {
         let req =
             Request::new(Method::POST, format!("apps/{}/views", route::segment(app))).json(body);
         let resp = self.transport().send(req).await?;
-        let (size, sha256) =
-            pump(resp, async |bytes| write_plaintext(&mut *out, bytes).await).await?;
+        let (size, sha256) = pump(
+            resp,
+            async |_| Ok(()),
+            async |bytes| write_plaintext(&mut *out, bytes).await,
+        )
+        .await?;
         Ok(StreamedView { size, sha256 })
     }
 }
 
-/// Reads a streamed answer to its end, handing each run of authentic plaintext to `on_bytes` as it
-/// is checked; the stream's total length and SHA-256 once it ended whole.
+/// Reads a streamed answer to its end: `on_record` sees the record before any byte, then each run
+/// of authentic plaintext goes to `on_bytes` as it is checked; the stream's total length and
+/// SHA-256 once it ended whole.
 ///
 /// # Errors
 /// The node's refusal, an answer that is not a stream, one that does not check out or ends
-/// early, or a failed `on_bytes`.
+/// early, or a failed `on_record` or `on_bytes`.
 pub(crate) async fn pump(
     resp: reqwest::Response,
+    mut on_record: impl AsyncFnMut(&StreamRecord) -> Result<()>,
     mut on_bytes: impl AsyncFnMut(&[u8]) -> Result<()>,
 ) -> Result<(u64, [u8; 32])> {
     let status = resp.status().as_u16();
@@ -72,10 +78,14 @@ pub(crate) async fn pump(
     if !streamed {
         return Err(eyre::eyre!("the view answered a value, not a stream").into());
     }
-    let (mut reader, mut plaintext) = (StreamReader::new(), Vec::new());
+    let (mut reader, mut plaintext, mut seen) = (StreamReader::new(), Vec::new(), false);
     let mut chunks = resp.bytes_stream();
     while let Some(chunk) = chunks.next().await {
         reader.push(&chunk.map_err(eyre::Report::from)?, &mut plaintext)?;
+        if let (false, Some(record)) = (seen, reader.record()) {
+            on_record(record).await?;
+            seen = true;
+        }
         on_bytes(&plaintext).await?;
         plaintext.clear();
     }

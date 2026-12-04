@@ -87,7 +87,7 @@ A few series keep conventional names (`http_requests_total`,
 | `process_cpu_seconds_total` | | Counter: user and system CPU seconds (Linux). |
 | `http_requests_total` | `method`, `path`, `status`, `group` | Counter: requests answered, by method, route template (`path`) and status class (`2xx`, `4xx`, ...; `cancelled` when the caller went away before the answer), including peers' (`internal`, `raft`). |
 | `calimero_http_errors_total` | `group`, `code` | Counter: error answers by the node's error code (`NOT_FOUND`, `QUOTA_EXCEEDED`, `TOO_LARGE`, ...; anything else, and a refusal without a code such as a malformed body's, is `OTHER`). |
-| `http_request_duration_seconds` | `method`, `path`, `status`, `group` | Histogram: time to a response's head (buckets 1 ms doubling to 16 s); `group` is the route group (`calls`, `views`, `sign_in`, `account`, `apps`, `blobs`, `streams`, `orgs`, `packages`, `ops`, `raft`, `internal`, `attestation`, `health`, `other`). |
+| `http_request_duration_seconds` | `method`, `path`, `status`, `group` | Histogram: time to a response's head (buckets 1 ms doubling to 16 s); `group` is the route group (`calls`, `views`, `sign_in`, `account`, `apps`, `streams`, `orgs`, `packages`, `ops`, `raft`, `internal`, `attestation`, `health`, `other`). |
 | `calimero_wasm_run_duration_seconds` | `kind` | Histogram: wall time of each WASM run this node made, whatever became of its result (buckets 250 µs doubling to 16 s). `kind` is `call` (a call through `/intents`), `xcall` (a delivered cross-app call), `view`, `init`, `timer`, `action` or `migrate`. Runs happen where usage is counted: calls, `init`, timers, xcalls and actions on the app's leader, a view on the replica that answered it. |
 | `calimero_call_phase_duration_seconds` | `phase` | Histogram: a logged call's time on the app's leader (same buckets), each call observed once in each phase. `run`: the WASM run that built its entry. `commit`: from proposing the entry until the log committed it and this node applied it (the Raft round trip to a majority, plus the apply). A call answered without an entry (a replay, a timeout, a refusal) is in neither. |
 | `calimero_wasm_run_phase_seconds` | `phase` | Histogram (5 µs to 82 ms): one WASM run's time by part, on the node that ran it. `prepare`: a view's state view, search index and invocation; `dispatch`: a view's hand-off off the async workers (`block_in_place`) until its run begins (views only; a call runs inside its proposal). Then every run of an app's component, and of its compute component run on this node: `store` (the store, host state, memory limiter, epoch deadline and fuel), `instantiate` (from the component's pre-linked form), `call` (the guest's own work and its host calls) and `finish` (the host core's finish: diff, events, answer). |
@@ -138,15 +138,16 @@ group's read index, so a read made right after a call counts it on any node
 | `calimero_app_calls_total` | counter | `app`, `org`, `developer`, `kind` | WASM calls this node ran for the app whose answer stood. `kind` is `mutation` (a call through `/intents`, the app's `init`, an upgrade's migration), `view` (a view, strong or stale, and a declared `#[app::view]` called through `/intents`), `followup` (an event handler, a timer, an xcall, counted on the app it called), `compute` (a compute run whose last attempt left a job node's signed report that held up, however the run ended) or `action` (one attempt at an `#[app::action]`, on the leader that ran it, once its end entry applied as that attempt's: a timed-out attempt that is retried counts, and so does the attempt that ends it). A call or tick that timed out counts in no kind; its CPU and memory are in the two counters below, and its fuel in the app's usage book. |
 | `calimero_app_wasm_cpu_seconds_total` | counter | `app`, `org`, `developer` | CPU seconds the app's WASM runs took on this node: the run's **thread CPU time** (`CLOCK_THREAD_CPUTIME_ID` around the run, which runs on one thread) on Linux and other Unix systems; wall time elsewhere (the metric's `# HELP` says which). Includes the host functions the run called (state reads, sealing), not the time an outbound request waits (that runs on a thread of its own). |
 | `calimero_app_wasm_memory_byte_seconds_total` | counter | `app`, `org`, `developer` | Peak linear memory bytes × wall seconds of the app's runs on this node, as compute runs are billed. The peak is the most linear memory the runtime granted the run (its initial memory and every growth after it). Peak × wall is an upper bound of the byte-seconds the run held: a run near its peak only briefly is overcharged. A run the runtime never started is billed the linear memory its module declares. |
-| `calimero_app_compute_cpu_seconds_total` | counter | `app`, `org`, `developer` | CPU seconds compute attempts of the app took on job nodes, as each job node's signed report states: every attempt that left a signed report that held up, however the run ended (done, failed, timed out, cancelled, over the file quota). A report that did not hold up (it names a log, cancels unasked, passes the run's caps, or its outputs do not match or fit) is the job node's failure and is not charged: its attempt counts as unaccounted. Timed out covers both the leader's deadline and an attempt that ran until its wall cap: that attempt's job node signs what it used, so the run is charged it and counts one compute call (an attempt that hits its wall cap ends the run, never retried). Counted once, by the node that built the entry that left the attempt behind (the next attempt, or the run's final), when that entry applies there, so an entry whose answer was lost to a retry or a leader change still counts, on that node. A run whose last attempt left a report that held up also counts in `calimero_app_calls_total{kind="compute"}`. |
+| `calimero_app_compute_cpu_seconds_total` | counter | `app`, `org`, `developer` | CPU seconds compute attempts of the app took on job nodes, as each job node's signed report states: every attempt that left a signed report that held up, however the run ended (done, failed, timed out, cancelled, over the file quota). A report that did not hold up (it names a log, cancels unasked, passes the run's caps, or its outputs do not match or fit) is the job node's failure and is not charged: its attempt counts as unaccounted. Timed out covers both the leader's deadline and an attempt that ran until its wall cap: that attempt's job node signs what it used (its whole fuel budget: the engine cannot know less of a run its wall clock stopped), so the run is charged it and counts one compute call (an attempt that hits its wall cap ends the run, never retried), and its final and pipeline receipt state that same usage. Counted once, by the node that built the entry that left the attempt behind (the next attempt, or the run's final), when that entry applies there, so an entry whose answer was lost to a retry or a leader change still counts, on that node. A run whose last attempt left a report that held up also counts in `calimero_app_calls_total{kind="compute"}`. |
 | `calimero_app_compute_gib_seconds_total` | counter | `app`, `org`, `developer` | GiB-seconds of memory (peak memory times wall time) of those attempts. |
 | `calimero_app_compute_fuel_total` | counter | `app`, `org`, `developer` | Fuel those attempts used. |
 | `calimero_app_compute_unaccounted_attempts_total` | counter | `app`, `org`, `developer` | Compute attempts left behind with no signed report that held up (a job node that went silent, was lost, never answered a cancel, or signed a report that did not hold up): their usage is unknown and in none of the totals above. Counted by the same node, the same way. |
 | `calimero_app_outbound_requests_total` | counter | `app`, `org`, `developer` | Outbound HTTPS requests the app's runs on this node sent. A request the gate refused, or a malformed one, never left the node and is not counted; one that failed on the network is. |
-| `calimero_app_egress_bytes_total` | counter | `app`, `org`, `developer`, `via`, `status` | Body bytes this node sent on the app's behalf ([Egress](#egress)). `via` is `api`, `events`, `blobs`, `frontend` or `outbound`; `status` is the answer's class (`2xx`, `3xx`, `4xx`, `5xx`): error answers count too. |
+| `calimero_app_egress_bytes_total` | counter | `app`, `org`, `developer`, `via`, `status` | Body bytes this node sent on the app's behalf ([Egress](#egress)). `via` is `api`, `events`, `frontend` or `outbound`; `status` is the answer's class (`2xx`, `3xx`, `4xx`, `5xx`): error answers count too. |
 | `calimero_app_outbound_bytes_total` | counter | `app`, `org`, `developer`, `direction` | Body bytes of the app's outbound HTTPS requests on this node: `sent` (as handed to the network, credentials attached) and `received` (before redaction). Headers are not counted. |
+| `calimero_app_units_total` | counter | `app`, `org`, `developer`, `unit` | What the app's actions on this node reported they used, by the unit the app named ([Usage an app reports](#usage-an-app-reports)). |
 | `calimero_app_state_bytes` | gauge | `app`, `org`, `developer` | Key and value bytes of the app's state on this replica (blob marks excluded), sampled every 5 minutes. Logical bytes: the store's sealing and indexes are not counted. |
-| `calimero_app_blob_bytes` | gauge | `app`, `org`, `developer` | Bytes of the blobs the app holds, on this replica, sampled with the state. |
+| `calimero_app_blob_bytes` | gauge | `app`, `org`, `developer` | Bytes of the files the app holds, on this replica, sampled with the state. |
 
 **Labels.** `app` is the app's id (as `/apps` lists it). `org` is the app's
 payer, whose quotas it counts against: its organization's id (every app is in
@@ -157,14 +158,15 @@ usage on a shared cluster: for an instance a customer made from a deployment
 organization's id, or `account:{id}`); for an app made from a release
 directly, the same value as `org`. A transfer to another payer starts a new
 series from zero. Beside `kind`, `via`, `status` and `direction`, each a
-short fixed list, no other label exists (a page's bytes may also be counted
+short fixed list, and `unit`, at most 32 names per app, no other label exists (a page's bytes may also be counted
 under a deployment or a package: [Egress](#egress)).
 
 **Cardinality.** `org` and `developer` each have one value per app at a time,
-so they add no series: a node exports at most 36 `calimero_app_*` series per
-app it runs or hosts (below), whatever the number of developers: 14 for its runs
+so they add no series: a node exports at most 68 `calimero_app_*` series per
+app it runs or hosts (below), whatever the number of developers: 46 for its runs
 and stored bytes (5 call kinds with `action`, CPU, memory, 4 compute (CPU,
-GiB-seconds, fuel, unaccounted attempts), outbound requests, state, blobs) and
+GiB-seconds, fuel, unaccounted attempts), outbound requests, state, blobs, and
+32 units its actions reported) and
 22 for its egress (20 `calimero_app_egress_bytes_total`, 2
 `calimero_app_outbound_bytes_total`); a node that only answers the app's
 clients exports its 22 egress series at most.
@@ -191,10 +193,22 @@ mutations and views costs 5 series on each node that runs or hosts it
 (`mutation`, `view`, CPU, memory, state bytes), and one more
 (`calimero_app_egress_bytes_total{via="api",status="2xx"}`) on each node its
 clients call; up to 14 of the first kind with blobs, follow-ups, actions,
-outbound requests and compute runs, and up to 22 egress series. An app's run and
+outbound requests and compute runs, 32 more for the units its actions report,
+and up to 22 egress series. An app's run and
 stored-bytes series leave the node's output once it is deleted or its replica
 moves off the node; its egress series once the cluster forgets it
 ([Egress](#egress)).
+
+### Usage an app reports
+
+An action can count what it used of something only the app sees, such as a model's tokens or a provider's credits, with `env::usage(unit, amount)` ([The world underneath](/build/host-functions/#the-world-underneath)).
+The node adds `amount` to `calimero_app_units_total{unit}` under the app's labels, on the leader that ran the action, at once: the amount is spent even if the attempt later fails or is retried, so each attempt that reports counts.
+The app can only add to its own series.
+A unit name is a label every scraper of the node sees: name what was used (`tokens_in:<model>`), never a person or anything the app keeps private.
+`unit` is 1 to 128 of `[a-z0-9_:./-]`, so it never needs escaping, and an app has at most 32 units on a node: a 33rd is refused to the action as an error (`Usage`), never dropped unseen.
+The counters are the node's memory, as every counter here is: they start at zero when the process starts, and an app's go once it leaves the node; a report an action makes while its app changes payer or leaves the node is lost with them.
+Below the cluster version that brings `reportedUsage` an action's report is refused (`Usage`), so no node counts what another drops while a rollout is under way.
+The NEAR AI connector reports `tokens_in:<model>` and `tokens_out:<model>` for each answer.
 
 ### Egress
 
@@ -203,12 +217,9 @@ hands them to the connection (never a declared length), on the node the client
 asked:
 
 - `api`: answers on the app's routes (`/apps/{app}` and below) that are none of
-  the others: calls, views, runs, settings, an upload's answer.
+  the others: calls, views, runs, settings, exports and public views.
 - `events`: the app's event streams (`/apps/{app}/events`, its presence stream, a
   pipeline run's events), counted as each event goes out.
-- `blobs`: downloads of the app's blobs and sealed files' segments. A body goes
-  out in slices of at most 64 KiB, each counted as it is written, so a download
-  the client abandons counts about what was sent, not the whole blob.
 - `frontend`: the pages an app host serves. A page counts under the deployment
   (`app` is the deployment's id, `org` is empty, `developer` its owner) or the
   package (`app` is `package:{name}`, `org` is empty, `developer` the account
@@ -262,6 +273,9 @@ sum by (developer, app) (increase(calimero_app_wasm_memory_byte_seconds_total[1h
 
 # Outbound requests
 sum by (developer, app) (increase(calimero_app_outbound_requests_total[1h]))
+
+# What apps' actions reported, by unit, over the last hour
+sum by (developer, app, unit) (increase(calimero_app_units_total[1h]))
 
 # Egress GB, by where it went, over the last hour
 sum by (developer, app, via) (increase(calimero_app_egress_bytes_total[1h])) / 1e9

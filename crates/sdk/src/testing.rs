@@ -7,6 +7,7 @@
 //! and resolves event audiences against the org when events are read.
 
 mod directory;
+mod linked;
 #[cfg(feature = "releases")]
 mod release;
 mod scenario;
@@ -17,40 +18,33 @@ use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 use calimero_app_engine_wasmtime::WasmtimeEngine;
 use calimero_app_host::SearchMode as HostSearchMode;
 use calimero_app_host::{
-    blob_refs, stored_key as host_key, Audience as HostAudience, BlobHost, BlobInfo, Budget,
-    Caller as HostCaller, Engine, HostCore, Invocation, InvocationKind, MemoryFiles, MethodKind,
-    OrgRole, Outcome, Prepared, SearchHit as HostHit, SearchHost, SearchPage, SearchQuery, Status,
-    TimerCtx, Usage,
+    blob_refs, stored_key as host_key, Audience as HostAudience, Budget, Caller as HostCaller,
+    Engine, HostCore, Invocation, InvocationKind, MemoryFiles, MethodKind, OrgRole, Outcome,
+    Prepared, SearchHit as HostHit, SearchHost, SearchPage, SearchQuery, Status, TimerCtx,
+    UnitMeter, Usage,
 };
-use calimero_app_host::{entry_bytes, EntryIds, EntryOf, ENTRY_TOO_LARGE, MAX_ENTRY_BYTES};
+use calimero_app_host::{
+    entry_bytes, EntryIds, EntryOf, ENTRY_TOO_LARGE, MAX_ARGS_HEADER_BYTES, MAX_ENTRY_BYTES,
+    MAX_PUBLIC_VALUE_BYTES,
+};
 use calimero_app_host::{ActionHost, ActionStart, HttpHost, DEFAULT_ACTION_WALL_SECS};
 use calimero_primitives::search::{SearchMode as IndexMode, SearchOrder, SearchRequest};
 use calimero_search::records::{record_prefix, TableSearch, GENERATION_PREFIX};
 use serde_json::Value;
+use sha2::{Digest as _, Sha256};
 
 pub use calimero_app_host::{HttpRequest, HttpResponse, TrapKind};
 
 use crate::blob::BlobRef;
+use crate::files::StreamPart;
 
 pub use directory::{Org, ORG_ID, OWNER};
+pub use linked::skip_unlinked_release;
 #[cfg(feature = "releases")]
 pub use release::release_component;
 pub use scenario::{run_migration, run_scenario};
 
 use directory::HarnessDir;
-
-/// The harness's blobs: what `upload_blob` recorded; a grant is `"<id>.<expires_ms>"`.
-struct HarnessBlobs(BTreeMap<[u8; 32], BlobInfo>);
-
-impl BlobHost for HarnessBlobs {
-    fn info(&self, id: &[u8; 32]) -> Option<BlobInfo> {
-        self.0.get(id).cloned()
-    }
-
-    fn grant(&self, id: &[u8; 32], expires_ms: u64) -> String {
-        format!("{}.{expires_ms}", hex32(id))
-    }
-}
 
 /// The harness's search: the node's own index (`calimero-search`), built
 /// from the run's state the first time a view queries a table, with the node's documents
@@ -186,7 +180,6 @@ fn entry_checked(
         xcalls: Vec::new(),
         actions: Vec::new(),
         new_files: Vec::new(),
-        published: Vec::new(),
         compute_starts: Vec::new(),
         compute_cancels: Vec::new(),
         ..out
@@ -224,6 +217,8 @@ const APP_ID: &str = "test-app";
 const MAX_ARGS_BYTES: usize = 512 * 1024;
 /// Method names the node keeps for the platform (`node::RESERVED_PREFIX`).
 const RESERVED_PREFIX: &str = "__";
+/// The largest byte body a node takes for one call (`PART_BYTES`).
+const MAX_BODY_BYTES: usize = 16 * 1024 * 1024;
 const TERM: u64 = 1;
 /// The app key the harness signs under.
 const MAC_KEY: [u8; 32] = [7; 32];
@@ -251,7 +246,8 @@ pub struct TestApp {
     last_tick: BTreeMap<String, u64>,
     events: Vec<Logged>,
     usage: Usage,
-    blobs: BTreeMap<[u8; 32], BlobInfo>,
+    /// What the app's actions reported (`env::usage`).
+    units: UnitMeter,
     outbox: Vec<SentXcall>,
     /// Actions logged runs started, with their caller, not run yet.
     started: Vec<(HostCaller, ActionStart)>,
@@ -264,8 +260,7 @@ pub struct TestApp {
     /// Set while an action's sub-calls run: `allow(action)` methods are reachable.
     in_action: bool,
     files: MemoryFiles,
-    /// Files committed runs asked to make public and no run has made private since.
-    public_requests: std::collections::BTreeSet<String>,
+    stream: Vec<StreamPart>,
 }
 
 /// What `mock_app` answers another app's synchronous xcalls with: the JSON result, or
@@ -332,6 +327,13 @@ impl HarnessApps {
             },
         )
     }
+}
+
+/// The app's files with bytes egress off, as a node's are until the owner turns it on.
+fn bytes_closed() -> MemoryFiles {
+    let files = MemoryFiles::default();
+    files.set_egress(false);
+    files
 }
 
 /// The person a run's calls to other apps may run as (with their grant): its own caller
@@ -486,6 +488,8 @@ pub struct SentXcall {
     pub method: String,
     /// The JSON arguments.
     pub args: Value,
+    /// The refs it carried (`env::xcall_with_bytes`), by id; empty for `env::xcall`.
+    pub refs: Vec<String>,
     /// The person the sending run served: a node delivers the message as them when they
     /// granted the sending app the method (`t.deliver_for`).
     pub on_behalf_of: Option<crate::env::Caller>,
@@ -536,7 +540,7 @@ impl TestApp {
             last_tick: BTreeMap::new(),
             events: Vec::new(),
             usage: Usage::default(),
-            blobs: BTreeMap::new(),
+            units: UnitMeter::default(),
             outbox: Vec::new(),
             started: Vec::new(),
             forwarding: None,
@@ -544,8 +548,8 @@ impl TestApp {
             http: BTreeMap::new(),
             apps: BTreeMap::new(),
             in_action: false,
-            files: MemoryFiles::default(),
-            public_requests: std::collections::BTreeSet::new(),
+            files: bytes_closed(),
+            stream: Vec::new(),
         };
         let owner = HostCaller::Account(OWNER.to_owned());
         let res = app.run(InvocationKind::Init, owner, "init", Vec::new(), None);
@@ -559,7 +563,8 @@ impl TestApp {
         self.caller(HostCaller::Account(account.to_owned()))
     }
 
-    /// Calls with no account.
+    /// Calls with no account: only a `#[app::public_view]` view answers, as the node's
+    /// `GET /apps/{app}/public/{method}` does, and only while bytes egress is on.
     pub fn anonymous(&mut self) -> As<'_> {
         self.caller(HostCaller::Public)
     }
@@ -610,7 +615,7 @@ impl TestApp {
     }
 
     /// Switches the app to `component`, as a node's upgrade does: code only. The state,
-    /// org, clock, events, blobs and files stay as they are and no method runs (there is no
+    /// org, clock, events and files stay as they are and no method runs (there is no
     /// `#[app::migrate]` in this version), so every later call is the new code reading what
     /// the old code stored. Start the test on an earlier release's component (feature
     /// `releases`: `release_component` reads it from the release's `.mpk`) to test an
@@ -725,22 +730,6 @@ impl TestApp {
             e.frozen = Some(reached.collect());
         }
         self.org.remove(account);
-    }
-
-    /// Uploads a blob as a client would (`POST /apps/{app}/blobs`): the app holds it from
-    /// now on and runs may refer to it. Returns its id (64 lowercase hex digits).
-    pub fn upload_blob(&mut self, bytes: &[u8], mime: &str) -> String {
-        use sha2::Digest as _;
-        let sha: [u8; 32] = sha2::Sha256::digest(bytes).into();
-        let _prev = self.blobs.insert(
-            sha,
-            BlobInfo {
-                size: bytes.len() as u64,
-                sha256: sha.to_vec(),
-                mime: mime.to_owned(),
-            },
-        );
-        hex32(&sha)
     }
 
     /// How many stored values refer to blob `id` (hex): what the node's retention counts.
@@ -894,6 +883,7 @@ impl TestApp {
         let http = Arc::new(HarnessHttp(self.http.clone()));
         let apps = Arc::new(HarnessApps::new(self.apps.clone(), None));
         let dir = Arc::new(HarnessDir(self.org.clone()));
+        let units = self.units.clone();
         // The action lends the harness to its own sub-calls while it runs.
         let blank = self.blank();
         let lent = Arc::new(std::sync::Mutex::new(std::mem::replace(self, blank)));
@@ -906,6 +896,7 @@ impl TestApp {
             Ok(host) => engine.invoke(
                 &prepared,
                 host.with_action(runner)
+                    .with_units(units)
                     .with_http(http)
                     .with_xcall_host(apps),
                 budget,
@@ -960,7 +951,7 @@ impl TestApp {
             last_tick: BTreeMap::new(),
             events: Vec::new(),
             usage: Usage::default(),
-            blobs: BTreeMap::new(),
+            units: UnitMeter::default(),
             outbox: Vec::new(),
             started: Vec::new(),
             forwarding: None,
@@ -968,9 +959,55 @@ impl TestApp {
             http: BTreeMap::new(),
             apps: BTreeMap::new(),
             in_action: false,
-            files: MemoryFiles::default(),
-            public_requests: std::collections::BTreeSet::new(),
+            files: bytes_closed(),
+            stream: Vec::new(),
         }
+    }
+
+    /// The totals the app's actions reported with `env::usage`, by unit.
+    #[must_use]
+    pub fn reported_usage(&self) -> BTreeMap<String, u64> {
+        self.units.totals()
+    }
+
+    /// Bytes egress is OFF by default, as on a node: call `set_bytes_egress(true)` to read bytes as a non-member.
+    /// Off, `files::open` answers `EGRESS_OFF` and a non-member's stream and a public view are `404`.
+    pub fn set_bytes_egress(&mut self, on: bool) {
+        self.files.set_egress(on);
+    }
+
+    /// Whether the node serves `caller` a stream only with bytes egress open: it is no owner or
+    /// member of the org (a guest, a visitor, the public, an API key of a guest).
+    fn streams_need_egress(&self, caller: &HostCaller) -> bool {
+        let (HostCaller::Account(a) | HostCaller::ApiKey { account: a, .. }) = caller else {
+            return true;
+        };
+        !self.org.role(a).is_some_and(|r| r >= OrgRole::Member)
+    }
+
+    /// The parts the last call streamed (`app::stream`); empty otherwise. The node's sparse-stream
+    /// bound (`STREAM_TOO_SPARSE`) is not applied: the testing guide lists every limit not modelled.
+    #[must_use]
+    pub fn last_stream(&self) -> &[StreamPart] {
+        &self.stream
+    }
+
+    /// The bytes a node would send for [`Self::last_stream`]: each part's range, in order.
+    /// None when the last run did not stream. The node's sparse-answer bound is not applied.
+    #[must_use]
+    pub fn last_stream_bytes(&self) -> Option<Vec<u8>> {
+        if self.stream.is_empty() {
+            return None;
+        }
+        self.stream.iter().try_fold(Vec::new(), |mut all, part| {
+            let file = self.file(&part.file)?;
+            let range = part.range.as_ref().map_or(0..file.len(), |r| {
+                usize::try_from(r.start).unwrap_or(usize::MAX)
+                    ..usize::try_from(r.end).unwrap_or(usize::MAX)
+            });
+            all.extend_from_slice(file.get(range)?);
+            Some(all)
+        })
     }
 
     /// The usage of the last invocation.
@@ -985,42 +1022,10 @@ impl TestApp {
         BlobRef::parse(&self.files.insert(bytes)).expect("a file id is a blob id")
     }
 
-    /// [`Self::add_file`] as a file `uploader` uploaded.
-    #[must_use]
-    pub fn add_file_by(&self, bytes: &[u8], uploader: &str) -> BlobRef {
-        BlobRef::parse(&self.files.insert_by(bytes, uploader)).expect("a file id is a blob id")
-    }
-
-    /// Puts a file in the store as the output of a done compute run: the only kind of file
-    /// `compute::publish` accepts.
-    #[must_use]
-    pub fn add_run_output(&self, bytes: &[u8]) -> BlobRef {
-        let id = self.add_file(bytes);
-        self.files.mark_output(&id.id());
-        id
-    }
-
-    /// Plays a release whose manifest declares `files.grants = "export"`: from then on
-    /// `files::grant_export` answers a grant (`grant.<holder>.<id>.<ttl>` here, the holder
-    /// `account:<id>` or `key:<id>` as on a node) instead of refusing.
-    pub fn grant_exports(&self) {
-        self.files.grant_exports();
-    }
-
-    /// Plays a release whose manifest declares `files.grants = ["public"]`: from then on
-    /// `files::request_public` and `files::make_private` record instead of refusing.
-    pub fn declare_public_files(&self) {
-        self.files.declare_public();
-    }
-
-    /// The files committed runs asked to make public, pending a person's approval on a node,
-    /// less those a later run made private.
-    #[must_use]
-    pub fn public_requests(&self) -> Vec<BlobRef> {
-        self.public_requests
-            .iter()
-            .filter_map(|id| BlobRef::parse(id))
-            .collect()
+    /// `env::xcall_with_bytes` to app `target` passes the node's checks (same organization, named
+    /// by the release's `uses`, egress rule); without it every target is refused.
+    pub fn send_bytes_to(&self, target: &str) {
+        self.files.send_to(target);
     }
 
     /// The content of a file the app holds.
@@ -1129,7 +1134,6 @@ impl TestApp {
         // SAFETY: the harness builds timer slots exactly for timer invocations, and a
         // via only for a person's delivery.
         .expect("harness builds valid invocations")
-        .with_blobs(Arc::new(HarnessBlobs(self.blobs.clone())))
         .with_mac_key(MAC_KEY)
         .with_search(search)
         .with_xcall_host(Arc::new(HarnessApps::new(self.apps.clone(), forward.clone())))
@@ -1151,6 +1155,14 @@ impl TestApp {
             out = entry_checked(kind, method, &entry_args, &caller, timer, ids, out);
         }
         self.usage = out.usage;
+        self.stream = std::mem::take(&mut out.stream)
+            .into_iter()
+            .map(|p| StreamPart {
+                // SAFETY: the harness's file ids are hex SHA-256s, which are blob ids.
+                file: BlobRef::parse(&p.id).expect("a file id is a blob id"),
+                range: p.range.map(|(start, end)| start..end),
+            })
+            .collect();
         if matches!(
             out.status,
             Status::Trap {
@@ -1204,22 +1216,13 @@ impl TestApp {
                         app: x.app,
                         method: x.method,
                         args,
+                        refs: x.refs,
                         on_behalf_of: self.forwarding.as_ref().map(sdk_caller),
                     });
                 }
                 if !is_view {
                     self.outbox.extend(sent);
                     self.files.apply(&out.new_files);
-                    for change in &out.public_changes {
-                        if change.public {
-                            let _new = self.public_requests.insert(change.id.clone());
-                        } else {
-                            let _had = self.public_requests.remove(&change.id);
-                        }
-                    }
-                    for p in &out.published {
-                        let _id = self.upload_blob(&p.bytes, "");
-                    }
                     for w in out.diff {
                         match w.value {
                             Some(v) => self.state.insert(w.key, v),
@@ -1255,13 +1258,15 @@ impl TestApp {
     /// the ABI does not name (or a reserved `__` name) `UnknownMethod`, `init` and timers
     /// `WrongKind`, a `confirm` method as a view `ConfirmNotAView`, any other non-view as a
     /// view `NotAView`, `Forbidden` for System without `allowSystem`, `ConfirmRequired`.
+    /// It also drops the last call's stream, so every call starts without one.
     fn gate(
-        &self,
+        &mut self,
         method: &str,
         caller: &HostCaller,
         confirmed: bool,
         call_args: Option<&[u8]>,
     ) -> Option<Failure> {
+        self.stream.clear();
         let view = call_args.is_none();
         if let HostCaller::Account(a) | HostCaller::ApiKey { account: a, .. } = caller {
             if self.org.role(a).is_none() {
@@ -1272,10 +1277,19 @@ impl TestApp {
             }
         }
         if matches!(caller, HostCaller::Public) {
-            return Some(Failure::Refused {
-                status: 401,
-                code: "UNAUTHENTICATED".to_owned(),
-            });
+            let public_view =
+                view && (self.prepared.abi.methods.get(method)).is_some_and(|m| m.public_view);
+            let (status, code) = match (public_view, self.files.egress_on()) {
+                (true, true) => (0, ""),
+                (true, false) => (404, "NOT_FOUND"),
+                (false, _) => (401, "UNAUTHENTICATED"),
+            };
+            if status != 0 {
+                return Some(Failure::Refused {
+                    status,
+                    code: code.to_owned(),
+                });
+            }
         }
         // A call's arguments over the node's cap are refused before anything runs.
         if call_args.is_some_and(|a| a.len() > MAX_ARGS_BYTES) {
@@ -1389,6 +1403,68 @@ impl As<'_> {
         )
     }
 
+    /// [`As::call`] with a byte body that `files::body()` answers in this call only, refused as a node refuses.
+    /// The file stays only if the call applies and state refers to it.
+    ///
+    /// # Errors
+    ///
+    /// The refusal, or the call's `Failure`.
+    pub fn call_with_body(
+        &mut self,
+        method: &str,
+        args: Value,
+        body: &[u8],
+    ) -> Result<Value, Failure> {
+        // The refusals below come before the gate, which clears it for the rest.
+        self.app.stream.clear();
+        let refuse = |status, code: &str| Err(refused(status, code));
+        if body.len() > MAX_BODY_BYTES {
+            return refuse(413, "TOO_LARGE");
+        }
+        let args = args_bytes(&args);
+        // The args ride in a base64url header on the node, which reads it before judging the caller.
+        if (args.len() * 4).div_ceil(3) > MAX_ARGS_HEADER_BYTES {
+            return refuse(400, "BAD_ARGS_HEADER");
+        }
+        let gated = self
+            .app
+            .gate(method, &self.caller, self.confirmed, Some(&args));
+        // The node judges who calls before whether the method takes a body.
+        if let Some(refusal @ Failure::Refused { .. }) = gated.clone() {
+            return Err(refusal);
+        }
+        if !(self.app.prepared.abi.methods.get(method)).is_some_and(|m| m.accepts_body) {
+            return refuse(400, "NO_BODY_EXPECTED");
+        }
+        if let Some(failure) = gated {
+            return Err(failure);
+        }
+        if !matches!(
+            self.caller,
+            HostCaller::Account(_) | HostCaller::ApiKey { .. }
+        ) {
+            return refuse(403, "FORBIDDEN");
+        }
+        let id = hex32(&Sha256::digest(body).into());
+        let held = self.app.files.get(&id).is_some();
+        if !held {
+            let _id = self.app.files.insert(body);
+        }
+        self.app.files.set_body(Some(&id));
+        let out = self.app.run(
+            InvocationKind::Call,
+            self.caller.clone(),
+            method,
+            args,
+            None,
+        );
+        self.app.files.set_body(None);
+        if !held && self.app.blob_refs(&id) == 0 {
+            self.app.files.remove(&id);
+        }
+        out
+    }
+
     /// Starts `method` as an action and runs it at once (`t.as_("bob")
     /// .action("enrich_company", args)`), as this caller; its result.
     ///
@@ -1420,13 +1496,41 @@ impl As<'_> {
         if let Some(f) = self.app.gate(method, &self.caller, self.confirmed, None) {
             return Err(f);
         }
-        self.app.run(
+        let out = self.app.run(
             InvocationKind::View,
             self.caller.clone(),
             method,
             args_bytes(&args),
             None,
-        )
+        );
+        self.served(out)
+    }
+
+    /// What the node's egress and public-route checks leave of a view's answer: a stream to a
+    /// non-member needs egress open (`404`), a public view's JSON value is capped (`413`).
+    fn served(&mut self, out: Result<Value, Failure>) -> Result<Value, Failure> {
+        let Ok(value) = &out else { return out };
+        if self.app.stream.is_empty() {
+            let public = matches!(self.caller, HostCaller::Public);
+            let over = serde_json::to_vec(value).map_or(0, |v| v.len()) > MAX_PUBLIC_VALUE_BYTES;
+            return if public && over {
+                Err(refused(413, "TOO_LARGE"))
+            } else {
+                out
+            };
+        }
+        if self.app.streams_need_egress(&self.caller) && !self.app.files.egress_on() {
+            self.app.stream.clear();
+            return Err(refused(404, "NOT_FOUND"));
+        }
+        out
+    }
+}
+
+fn refused(status: u16, code: &str) -> Failure {
+    Failure::Refused {
+        status,
+        code: code.to_owned(),
     }
 }
 

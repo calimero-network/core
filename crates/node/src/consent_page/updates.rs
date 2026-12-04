@@ -109,16 +109,12 @@ pub fn reason_words(r: &Reason) -> String {
             None => format!("{}Newly {after}.", of(member)),
             Some(before) => format!("{}Now {after}; it {before}.", of(member)),
         },
+        Reason::BytesEgress { member, package } => format!(
+            "{}Lets {package} stream your bytes to people outside your organization, once you turn that on.",
+            of(member)
+        ),
         Reason::PinsLineage { member, package } => format!(
             "{}Pins it to {package} and its publisher: from then on it moves only to their newer releases, and never back.",
-            of(member)
-        ),
-        Reason::GrantsFileExports { member, package } => format!(
-            "{}Lets {package} choose who may take a copy of your files out of the cluster, besides you and your organization's members.",
-            of(member)
-        ),
-        Reason::GrantsPublicFiles { member, package } => format!(
-            "{}Lets {package} ask that one of your files be readable by anyone; you or an admin of your organization approves each request.",
             of(member)
         ),
         Reason::Unclassified {

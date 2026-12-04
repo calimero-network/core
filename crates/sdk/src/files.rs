@@ -113,38 +113,19 @@ pub fn info(id: &BlobRef) -> Option<FileInfo> {
 }
 
 /// The byte body of the call being run as a file ref, in a `#[app::accepts_body]` method; none otherwise.
-/// It is attributed to the call's caller, not to `uploader(&body)`; store the ref to keep the bytes.
+/// It is attributed to the call's caller; store the ref to keep the bytes.
 pub fn body() -> Option<BlobRef> {
     backend::body().and_then(|id| BlobRef::parse(&id))
 }
 
-/// The account that uploaded the file, fixed at its upload (`account#keyId` for a pipeline
-/// key's upload); none for a file a call or a run made, and for one the app does not hold. Not available in a compute run.
-pub fn uploader(id: &BlobRef) -> Option<String> {
-    crate::compute::uploader(id)
-}
-
-/// A grant for this run's caller (a person or an API key) to export the file `id` for
-/// `ttl_secs` (1 to 600): with it they take the file out as the owner would, over their sealed
-/// channel (`POST /apps/{app}/files/{id}/export?grant=`). Only a release whose manifest declares
-/// `files.grants` `export` mints one; the decision of who gets one is the app's, in the method
-/// that calls this. A refusal is the `Files` error with the host's message.
-pub fn grant_export(id: &BlobRef, ttl_secs: u32) -> Result<String> {
-    crate::compute::grant_export(id, ttl_secs).map_err(fail)
-}
-
-/// Asks that the file `id`, one the app holds, be readable by anyone at
-/// `GET /apps/{app}/files/{id}/public`. The file stays private until the instance's owner or an
-/// admin of its organization approves the request with a passkey. Logged writes only, and only
-/// a release whose manifest declares `files.grants` `public`.
-pub fn request_public(id: &BlobRef) -> Result<()> {
-    crate::compute::request_public(id).map_err(fail)
-}
-
-/// Makes the file `id` private again, or drops its pending request; needs no approval. Logged
-/// writes only.
-pub fn make_private(id: &BlobRef) -> Result<()> {
-    crate::compute::make_private(id).map_err(fail)
+/// The refs another app sent this delivery with `env::xcall_with_bytes`, in the order they were
+/// sent, in a `#[app::accepts_body]` method; empty in any other run. They are this app's own once
+/// the delivery commits: store a ref to keep its bytes.
+pub fn received() -> Vec<BlobRef> {
+    backend::received()
+        .iter()
+        .filter_map(|id| BlobRef::parse(id))
+        .collect()
 }
 
 impl Writer {

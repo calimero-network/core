@@ -7,7 +7,8 @@ use calimero_client::{Request, StreamedView};
 use calimero_node::node::ViewRequest;
 use reqwest::Method;
 
-use super::bytes_bodies::{code, shared_app, BODY_MAX};
+use super::bytes_bodies::{shared_app, BODY_MAX};
+use crate::common::code;
 
 const MAX_STREAMS_PER_ACCOUNT: usize = 4; // the node's share of streams for one account
 const TWO_SEGMENTS: usize = BODY_MAX + MIB; // a segment is 16 MiB: the second is a short one
@@ -454,7 +455,7 @@ async fn a_stream_that_ends_frees_its_slot() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_call_and_a_view_read_a_file_within_the_bounds_and_are_refused_past_them() {
-    let f = start().await;
+    let f = start_reading().await;
     let (id, sha, index) = f.put(100_000, 5).await;
     f.node_applied(1, index).await;
     let read = f.clients[1]
@@ -518,38 +519,8 @@ async fn a_call_and_a_view_read_a_file_within_the_bounds_and_are_refused_past_th
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn a_sequential_read_is_charged_once_for_the_bytes_it_loads() {
-    let f = start_with(Cluster::start_with(3, more_fuel).await).await;
-    let sum = |id: &str, rounds: &str| {
-        f.clients[1].apps().view(
-            &f.app,
-            "readSum",
-            Some(json!({ "id": id, "max": MIB.to_string(), "rounds": rounds })),
-            Some(ViewsRequestConsistency::Strong),
-            None,
-        )
-    };
-    let up = f.upload(0, 63 * MIB, 11).await.unwrap();
-    let under = up["id"].as_str().unwrap().to_owned();
-    f.node_applied(1, up["index"].as_u64().unwrap()).await;
-    assert_eq!(
-        sum(&under, "64").await.unwrap().result,
-        json!((63 * MIB).to_string()),
-        "a read of just under the budget"
-    );
-    let up = f.upload(0, 65 * MIB, 12).await.unwrap();
-    let over = up["id"].as_str().unwrap().to_owned();
-    f.node_applied(1, up["index"].as_u64().unwrap()).await;
-    let e = sum(&over, "65").await.unwrap_err();
-    assert!(
-        format!("{:?}", e.details()).contains("run read too much"),
-        "{e}"
-    );
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn opening_a_file_to_read_one_byte_again_and_again_is_charged_for_the_segments_it_loads() {
-    let f = start().await;
+    let f = start_reading().await;
     let (id, _sha, index) = f.put(4 * MIB, 9).await;
     f.node_applied(1, index).await;
     let reopen = |times: &str| {
@@ -577,16 +548,12 @@ async fn a_view_that_streams_is_not_answered_through_a_route_that_cannot_serve_i
     let account = f.account().await;
     let e = f
         .node(0)
-        .view(&ViewRequest {
-            app_id: f.app.clone(),
-            method: "streamParts".to_owned(),
-            args: json!({ "parts": [whole(&id)] }),
-            caller: Caller::Account { account },
-            strong: true,
-            min_index: 0,
-            via: None,
-            action: None,
-        })
+        .view(&ViewRequest::new(
+            f.app.clone(),
+            "streamParts".to_owned(),
+            json!({ "parts": [whole(&id)] }),
+            Caller::Account { account },
+        ))
         .await
         .unwrap_err();
     assert_eq!(e.code, "STREAM_NOT_SERVED");
@@ -746,7 +713,7 @@ async fn repeated_sparse_answers_hit_the_apps_load_budget_and_dense_downloads_do
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn callers_without_an_account_share_two_streams_per_app_whatever_their_keys() {
-    let f = start().await;
+    let f = start_reading().await;
     let (id, index) = f.kept_body(BODY_MAX, 97).await;
     f.node_applied(1, index).await;
     let made = f.clients[0]

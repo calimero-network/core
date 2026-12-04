@@ -1,65 +1,15 @@
-//! `meroctl file`: an instance's sealed files.
+//! Taking one file of an instance out to disk (`meroctl app export <ref>`).
 
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 
-use calimero_client::{ExportedFile, RunExport};
-use clap::Subcommand;
+use calimero_client::ExportedFile;
 use eyre::WrapErr;
 use serde_json::{json, Value};
 use tokio::fs::File;
 use tokio::io::AsyncWriteExt;
 
-use crate::env::{to_json, DevPasskey, Env};
-
-#[derive(Debug, Subcommand)]
-pub enum FileCmd {
-    /// Upload a sealed file (one request up to 16 MiB, else resumable parts); prints its id, size and SHA-256.
-    Upload {
-        file: PathBuf,
-        #[arg(long = "instance", short = 'i', value_name = "INSTANCE")]
-        #[arg(value_name = "INSTANCE")]
-        context: String,
-    },
-    /// Download a sealed file's plaintext to `--out`: the node sends ciphertext and the file's key
-    /// wrapped to a key made here, and `--out` appears only after every byte is checked.
-    Download {
-        /// The app instance (alias or id).
-        app: String,
-        id: String,
-        #[arg(long, short)]
-        out: PathBuf,
-    },
-    /// Files an app's runs asked to make readable by anyone: list them, approve one with a
-    /// passkey, or make one private again.
-    #[command(subcommand)]
-    Public(PublicCmd),
-}
-
-/// `meroctl file public`: only the app's owner or an admin of its organization.
-#[derive(Debug, Subcommand)]
-pub enum PublicCmd {
-    /// The files the app's runs asked to make public: pending (no `approvedBy`) or approved.
-    List {
-        /// The app instance (alias or id).
-        app: String,
-    },
-    /// Make file `id` readable by anyone at `GET /apps/{app}/files/{id}/public`, approving its
-    /// pending request with a passkey (without `--dev-passkey`, approve in the console).
-    Approve {
-        /// The app instance (alias or id).
-        app: String,
-        id: String,
-        #[arg(long)]
-        dev_passkey: Option<PathBuf>,
-    },
-    /// Make file `id` private again, or drop its pending request.
-    Revoke {
-        /// The app instance (alias or id).
-        app: String,
-        id: String,
-    },
-}
+use crate::env::Env;
 
 /// A download in progress: written to `<target>.part`, moved onto the target by [`Part::commit`],
 /// and removed when dropped first, so a failed download leaves the target as it was.
@@ -107,14 +57,7 @@ impl Drop for Part {
 /// `out` appears only once every check passed.
 pub async fn download(env: &Env, app: &str, id: &str, out: &Path) -> eyre::Result<Value> {
     let mut part = Part::create(out).await?;
-    let done = env.client.export_file_to(app, id, &mut part.file).await?;
-    keep(part, id, done, out).await
-}
-
-/// [`download`] for one output of a run taken out under one export.
-pub async fn download_output(run: &RunExport<'_>, id: &str, out: &Path) -> eyre::Result<Value> {
-    let mut part = Part::create(out).await?;
-    let done = run.file_to(id, &mut part.file).await?;
+    let done = env.client.export_ref(app, id, &mut part.file).await?;
     keep(part, id, done, out).await
 }
 
@@ -122,46 +65,6 @@ pub async fn download_output(run: &RunExport<'_>, id: &str, out: &Path) -> eyre:
 async fn keep(part: Part, id: &str, done: ExportedFile, out: &Path) -> eyre::Result<Value> {
     part.commit(out).await?;
     Ok(json!({ "id": id, "size": done.size, "path": out.display().to_string() }))
-}
-
-pub async fn run(cmd: FileCmd, env: &Env) -> eyre::Result<Value> {
-    Ok(match cmd {
-        FileCmd::Upload { file, context } => {
-            let at = || file.display().to_string();
-            let reader = tokio::fs::File::open(&file).await.wrap_err_with(at)?;
-            let size = reader.metadata().await.wrap_err_with(at)?.len();
-            env.client
-                .upload_file(&env.app(&context).await?, reader, size)
-                .await?
-        }
-        FileCmd::Download { app, id, out } => {
-            download(env, &env.app(&app).await?, &id, &out).await?
-        }
-        FileCmd::Public(cmd) => public(cmd, env).await?,
-    })
-}
-
-async fn public(cmd: PublicCmd, env: &Env) -> eyre::Result<Value> {
-    let apps = env.client.apps();
-    Ok(match cmd {
-        PublicCmd::List { app } => to_json(&apps.public_files_list(&env.app(&app).await?).await?)?,
-        PublicCmd::Approve {
-            app,
-            id,
-            dev_passkey,
-        } => {
-            let app = env.app(&app).await?;
-            let mut pk = DevPasskey::load(dev_passkey.as_deref())?;
-            let out = apps.public_files_approve(&app, &id, pk.get()).await;
-            pk.save()?;
-            to_json(&out?)?
-        }
-        PublicCmd::Revoke { app, id } => to_json(
-            &apps
-                .public_files_make_private(&env.app(&app).await?, &id)
-                .await?,
-        )?,
-    })
 }
 
 #[cfg(test)]

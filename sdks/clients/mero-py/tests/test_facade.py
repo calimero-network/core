@@ -99,6 +99,20 @@ def test_confirm_false_raises_the_412():
     assert len(native.sent) == 1
 
 
+def test_the_whole_app_export_answers_its_412_and_returns_the_stream():
+    stream = b"\x01\x02\x03"
+    native = Native(
+        refusal(412, "CONFIRM_REQUIRED", challenge_details()),
+        (200, [("content-type", "application/vnd.calimero.stream")], stream),
+    )
+    client = client_on(native)
+    client.use_passkey(SoftPasskey())
+    assert client.json.apps.export_app(app="a1") == stream
+    first, second = native.sent
+    assert first["path"] == second["path"] == "/apps/a1/export"
+    assert second["body"]["confirm"]["challengeId"] == "ch-1"
+
+
 def test_a_ready_confirm_goes_in_the_body():
     native = Native(answer(200, {"token": "t"}))
     ready = {
@@ -177,14 +191,11 @@ def test_a_refusal_raises_cloud_error():
 
 
 def test_a_raw_body_is_body():
-    native = Native(answer(200, {"blobId": "b", "id": "i", "size": 3, "index": 1}))
-    client_on(native).apps.blob_upload(app="a", body=b"xyz")
+    native = Native(answer(200, {"hash": "h"}))
+    client_on(native).packages.bundle_put(body=b"xyz")
     sent = native.sent[0]
     assert sent["raw"] == b"xyz"
-    assert sent["headers"]["content-type"] == "application/octet-stream"
-    native = Native(answer(200, {"blobId": "b", "id": "i", "size": 3, "index": 1}))
-    client_on(native).apps.blob_upload(app="a", body=b"xyz", content_type="image/png")
-    assert native.sent[0]["headers"]["content-type"] == "image/png"
+    assert sent["headers"]["content-type"] == "application/wasm"
 
 
 def test_an_enum_query_takes_its_value():
@@ -504,30 +515,6 @@ CASES = [
         {"metadata": None},
         {},
         {},
-    ),
-    (
-        lambda c: c.json.apps.blob_list(app="a1"),
-        "GET",
-        "/apps/a1/blobs",
-        None,
-        {"blobs": []},
-        {"blobs": []},
-    ),
-    (
-        lambda c: c.json.apps.blob_info(app="a1", id="b1"),
-        "GET",
-        "/apps/a1/blobs/b1/info",
-        None,
-        {"id": "b1"},
-        {"id": "b1"},
-    ),
-    (
-        lambda c: c.json.apps.blob_delete(app="a1", id="b1"),
-        "DELETE",
-        "/apps/a1/blobs/b1",
-        None,
-        {"deleted": True},
-        {"deleted": True},
     ),
     (
         lambda c: c.json.orgs.create(name="Acme", recovery_key="pk")["orgId"],
@@ -1009,7 +996,7 @@ def test_the_byte_routes():
     )
     client = client_on(native)
     assert client.json.packages.bundle_put(body=b"\0asm")["hash"] == "h"
-    assert client.json.apps.blob_download(app="a1", id="b1") == b"\x00\x01"
+    assert client.json.apps.export_ref(app="a1", reference="r1") == b"\x00\x01"
     assert client.json.ops.metrics() == "metric 1\n"
     assert client.json.packages.upload(body=b"mpk") == {"name": "p"}
     assert native.sent[0]["headers"]["content-type"] == "application/wasm"

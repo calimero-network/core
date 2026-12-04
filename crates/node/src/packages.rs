@@ -427,6 +427,9 @@ impl Node {
             }
         }
         manifest
+            .check_removed()
+            .map_err(|e| ApiError::bad_request(e.code(), &e.to_string()))?;
+        manifest
             .check_secrets()
             .map_err(|e| ApiError::bad_request(e.code(), &e.to_string()))?;
         manifest
@@ -643,9 +646,7 @@ impl Node {
                     .as_ref()
                     .map(|f| f.connect.clone())
                     .unwrap_or_default(),
-                file_grants: (manifest.files.as_ref())
-                    .map(|f| f.grants.clone())
-                    .unwrap_or_default(),
+                bytes_egress: manifest.bytes.is_some_and(|b| b.egress),
                 components: if only_compute {
                     Components::ComputeOnly
                 } else {

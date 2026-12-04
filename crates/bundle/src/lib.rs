@@ -43,13 +43,11 @@ pub use frontend::{
 pub use html::check_frontend_html;
 pub use manifest::{
     BundleArtifact, BundleBuildInfo, BundleHandlers, BundleInterfaces, BundleLinks, BundleManifest,
-    BundleMetadata, BundleService, BundleSignature, WasmArtifact, MAX_MANIFEST_BYTES,
+    BundleMetadata, BundleService, BundleSignature, RemovedError, WasmArtifact, MAX_MANIFEST_BYTES,
     MAX_PIPELINES_PER_PACKAGE, MAX_PIPELINE_BYTES, MAX_RECIPES_PER_PACKAGE, MAX_RECIPE_BYTES,
     RECIPES_DIR, RECIPE_EXTENSION,
 };
-pub use policy::{
-    file_grants, BundleFiles, FileGrants, GuestPolicy, InstanceOrg, Lineage, UpgradeAuthority,
-};
+pub use policy::{BundleBytes, GuestPolicy, InstanceOrg, Lineage, UpgradeAuthority};
 pub use secrets::{
     is_forbidden_header, is_secret_body_field, is_secret_format, is_secret_header, is_secret_name,
     is_secret_path, is_stream_text, path_covers, BundleSecret, BundleStream, SecretPlacement,
@@ -59,9 +57,9 @@ pub use secrets::{
 };
 pub use signature::{
     canonicalize_manifest, compute_bundle_hash, compute_signing_payload, decode_public_key,
-    decode_signature, derive_signer_id_did_key, format_bundle_hash, sign_manifest_json,
-    verify_ed25519, verify_manifest_signature, ManifestVerification, DEV_SIGNER_ID,
-    MANIFEST_SIGNING_DOMAIN,
+    decode_signature, derive_signer_id_did_key, format_bundle_hash, is_signer_id_did_key,
+    sign_manifest_json, verify_ed25519, verify_manifest_signature, ManifestVerification,
+    DEV_SIGNER_ID, MANIFEST_SIGNING_DOMAIN,
 };
 pub use url::{is_outbound_url, is_web_url, outbound_host, MAX_OUTBOUND_URL_BYTES};
 pub use uses::{

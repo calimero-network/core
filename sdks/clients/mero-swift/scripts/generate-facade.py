@@ -15,7 +15,7 @@ call, else the client's own. An operation the document marks
 `x-calimero-retry-safe` is retried on a 503 or a lost connection, with
 failover (one marked `x-calimero-retry-requires: idempotencyKey` only when
 the call gives one). A binary body whose document lists `*/*` takes a
-`contentType:` argument (`apps.blobUpload(app:body:contentType:)`): alone,
+`contentType:` argument: alone,
 it defaults to `application/octet-stream`; beside a named type, it is
 optional and nil sends that type. An optional body property the
 document makes nullable is a `T??` argument: `.some(nil)` sends an explicit
@@ -298,7 +298,7 @@ def facade(document, ops, taken):
                         arg("contentType", "Swift.String", '"application/octet-stream"')
                         content_type = True
                     elif "any" in op["bodyCases"]:
-                        # `*/*` beside a named type (`blob_upload`: `application/octet-stream`, `*/*`):
+                        # `*/*` beside a named type (`application/octet-stream`, `*/*`):
                         # the node stores the type the request names, so the caller may name it; nil
                         # sends the first listed type. The `*/*` case carries it (the transport sets
                         # the header), the listed case keeps the generator's own.

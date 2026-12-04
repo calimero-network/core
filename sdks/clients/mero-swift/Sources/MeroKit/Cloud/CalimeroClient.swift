@@ -759,37 +759,6 @@ public actor CalimeroClient {
         return session
     }
 
-    // MARK: - Bundles and blobs
-
-    /// ``downloadBlob(_:_:)`` (or, with `grant`,
-    /// ``downloadBlobGranted(_:_:grant:)``) with the content type the node
-    /// serves it as: the uploader's, for a component app;
-    /// `application/octet-stream` otherwise.
-    public func blobContent(_ app: String, _ id: String, grant: String? = nil) async throws -> BlobContent {
-        // The document says `application/octet-stream`, but a component
-        // app's blob comes back as the uploader's type, which the generated
-        // decoder refuses: the tap keeps the bytes and the node's type.
-        let tap = AnswerTap()
-        do {
-            _ = try await AnswerTap.$current.withValue(tap) {
-                try await self.apps.blobDownload(app: app, id: id, grant: grant)
-            }
-        } catch {
-            guard tap.data != nil else { throw error }
-        }
-        return BlobContent(data: tap.data ?? Data(), contentType: tap.contentType ?? "application/octet-stream")
-    }
-
-    /// `app`'s blobs.
-    public func listBlobs(_ app: String) async throws -> [BlobInfo] {
-        try decode(BlobList.self, try await answerBytes { try await self.apps.blobList(app: app) }).blobs
-    }
-
-    /// One of `app`'s blobs' id and size; ``NotFound`` if the app has no such blob.
-    public func blobInfo(_ app: String, _ id: String) async throws -> BlobInfo {
-        try decode(BlobInfo.self, try await answerBytes { try await self.apps.blobInfo(app: app, id: id) })
-    }
-
     // MARK: - Receipts
 
     /// Verify every replica of `app` under this client's policy: each one's
@@ -1189,7 +1158,6 @@ public enum AppSource: Sendable, Equatable {
     case package(String, version: String? = nil, service: String? = nil, deployment: String? = nil)
 }
 
-private struct BlobList: Decodable { let blobs: [BlobInfo] }
 struct PackageOriginList: Decodable { let origins: [PackageOrigin] }
 struct PackageList: Decodable { let packages: [PackageInfo] }
 struct AppList: Decodable { let apps: [AppInfo] }

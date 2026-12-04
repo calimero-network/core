@@ -426,6 +426,7 @@ fn undo_one(
     app.bundle = point.from_bundle.clone();
     app.compute_bundle = point.from_compute.clone();
     app.release = point.from_release.clone();
+    app.egress_epoch += 1;
     let Some(file) = &point.file else {
         return Ok(None);
     };

@@ -26,7 +26,7 @@ import kotlinx.serialization.json.JsonNull
  * [com.calimero.mero.CalimeroClient]. View models take this interface, so a test hands them
  * mero-testkit's `InMemoryAppBackend` instead.
  *
- * The names, blobs, leaving and members calls have defaults that throw
+ * The names, leaving and members calls have defaults that throw
  * [UnsupportedOperationException] naming the call, so a backend of an app's own still compiles.
  */
 @Suppress("TooManyFunctions")
@@ -139,20 +139,6 @@ interface MeroAppBackend {
         name: String,
     ): Unit = unsupported("setContextName")
 
-    // ---- blobs ---------------------------------------------------------------------------
-
-    /** Store [data] as one of [contextId]'s blobs (`POST /apps/{app}/blobs`). */
-    suspend fun uploadBlob(
-        contextId: String,
-        data: ByteArray,
-    ): AppBlob = unsupported("uploadBlob")
-
-    /** A blob's bytes, one of [contextId]'s (`GET /apps/{app}/blobs/{id}`). */
-    suspend fun getBlob(
-        blobId: String,
-        contextId: String,
-    ): ByteArray = unsupported("getBlob")
-
     // ---- leaving and deleting ------------------------------------------------------------
 
     /** Leave an organization (`DELETE /orgs/{org}/members/{me}`, a passkey step-up): every team and app in it with it. */
@@ -233,12 +219,6 @@ enum class GovernanceMemberRole {
     Member,
     ReadOnly,
 }
-
-/** One of an app instance's blobs. (Swift `AppBlob`.) */
-data class AppBlob(
-    val blobId: String,
-    val size: Long,
-)
 
 /** An organization this account is in. (Swift `AppNamespace`.) */
 data class AppNamespace(

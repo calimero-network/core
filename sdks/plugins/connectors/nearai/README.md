@@ -51,6 +51,9 @@ A model can take longer than an action's default 10 s, so declare up to 300 s wi
 An action that declares more than 10 s is not retried after a timeout, because NEAR AI may already have charged for the request: it fails, and the app's `onActionFailed` decides.
 The request body, tools and history included, may be up to 256 KiB.
 
+Each answer's tokens are reported as the app's usage (`env::usage`): `tokens_in:<model>` (its `prompt_tokens`) and `tokens_out:<model>` (its `completion_tokens`), `<model>` the prompt's model lowercased with any byte outside `[a-z0-9_:./-]` as `_`.
+The node counts them in `calimero_app_units_total` ([Usage an app reports](https://calimero-network.github.io/core/operate/observability/#usage-an-app-reports)); an app may use 16 models before its units run out, and a report refused then leaves the answer as it is.
+
 `Prompt`, `Answer` and the message types derive `AbiType`, so they can be a method's arguments or result.
 They keep OpenAI's snake_case field names on the wire.
 An answer's `message` goes straight back into the next prompt's `messages`, which is how a tool call's result returns to the model.

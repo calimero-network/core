@@ -28,10 +28,12 @@
 //!   replica reports the same app, so a scraper takes one, never the sum.
 //!
 //! Labels are opaque ids only: `app`, its payer `org` ([`payer`]), the
-//! `developer` billed for it ([`developer`]), and `kind`. `org` and
+//! `developer` billed for it ([`developer`]), and `kind`; and `unit`, a name an
+//! app's action reported usage under (`env::usage`), at most
+//! `MAX_USAGE_UNITS` (32) per app and 128 bytes of `[a-z0-9_:./-]` each. `org` and
 //! `developer` are functions of `app` (one value each per app at a time), so
-//! they add no series: a node exports at most 14 series per app it hosts (5
-//! call kinds, CPU, memory, 4 compute, outbound, state, blobs), and an app that changes
+//! they add no series: a node exports at most 46 series per app it hosts (5
+//! call kinds, CPU, memory, 4 compute, outbound, state, blobs, 32 units), and an app that changes
 //! payer or developer starts over under the new values (`Usage::entry`).
 //! An app's series go once it leaves this node (deleted, or its replica moved).
 //! Counters start at zero when the process starts.
@@ -49,7 +51,7 @@
 //! (sent, received); at most 4 per deployment and per package (their frontend's).
 //! They go once the cluster forgets the app, deployment or package
 //! ([`Usage::retain_egress`]): a node answers an app's clients whether or not it
-//! hosts a replica. With the 14 above, an app this node hosts costs at most 36
+//! hosts a replica. With the 46 above, an app this node hosts costs at most 68
 //! `calimero_app_*` series on it, and an app it only answers clients for at most 22.
 
 pub mod egress;
@@ -59,6 +61,8 @@ use std::fmt::Write as _;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
+
+use calimero_app_host::UnitMeter;
 
 use crate::job_wire::ReportUsage;
 use crate::types::AppRecord;
@@ -207,6 +211,8 @@ struct AppUsage {
     compute: ReportUsage,
     /// Compute attempts this node left behind with no signed report.
     unaccounted: u64,
+    /// What its actions on this node reported (`action.usage`), at most `MAX_USAGE_UNITS` units.
+    units: UnitMeter,
 }
 
 /// Every app's usage on this node, in memory.
@@ -304,6 +310,13 @@ impl Usage {
     pub fn outbound(&self, app: &str, billed: &Billed) -> Arc<AtomicU64> {
         let mut apps = lock(&self.apps);
         Arc::clone(&Self::entry(&mut apps, app, billed).outbound)
+    }
+
+    /// The counters `app`'s actions report into, for its run's host.
+    #[must_use]
+    pub fn units(&self, app: &str, billed: &Billed) -> UnitMeter {
+        let mut apps = lock(&self.apps);
+        Self::entry(&mut apps, app, billed).units.clone()
     }
 
     /// Record a sample of `app`'s state and blob bytes.
@@ -428,6 +441,18 @@ impl Usage {
                 .filter_map(|(app, u)| {
                     let n = u.outbound.load(Ordering::Relaxed);
                     (n > 0).then(|| (labels(app, u), n.to_string()))
+                })
+                .collect(),
+        );
+        family(
+            "calimero_app_units_total",
+            "counter",
+            "What an app's actions on this node reported they used (`env::usage`), by the unit the app named.",
+            rows.iter()
+                .flat_map(|(app, u)| {
+                    u.units.totals().into_iter().map(move |(unit, n)| {
+                        (format!("{},unit=\"{}\"", labels(app, u), escape(&unit)), n.to_string())
+                    })
                 })
                 .collect(),
         );
@@ -760,5 +785,26 @@ mod tests {
     #[test]
     fn label_values_are_escaped() {
         assert_eq!(escape("a\"b\\c\nd"), "a\\\"b\\\\c\\nd");
+    }
+
+    #[test]
+    fn reported_units_are_one_series_each_under_the_apps_labels() {
+        let u = Usage::default();
+        let m = meter("app1", "org1");
+        let units = u.units(&m.app, &m.billed);
+        units.add("tokens_in:m-1", 12).unwrap();
+        u.units(&m.app, &m.billed).add("tokens_in:m-1", 3).unwrap();
+        units.add("tokens_out:m-1", 2).unwrap();
+        let out = rendered(&u);
+        assert!(
+            out.contains("# TYPE calimero_app_units_total counter"),
+            "{out}"
+        );
+        for line in [
+            "calimero_app_units_total{app=\"app1\",org=\"org1\",developer=\"org1\",unit=\"tokens_in:m-1\"} 15",
+            "calimero_app_units_total{app=\"app1\",org=\"org1\",developer=\"org1\",unit=\"tokens_out:m-1\"} 2",
+        ] {
+            assert!(out.lines().any(|l| l == line), "{line}\n{out}");
+        }
     }
 }

@@ -66,8 +66,8 @@ pub use pipelines::{
 };
 pub use runs::{
     Attempt, AttemptEntry, ComputeStart, FailedReason, Final, FinalEntry, FinalOutcome,
-    PipelineLink, RunCaps, RunInputRef, RunRecord, RunState, DEADLINE_GRACE, FINISHED_RUNS_KEPT,
-    MAX_ATTEMPTS,
+    PipelineLink, RunCaps, RunInputRef, RunOrigins, RunRecord, RunState, DEADLINE_GRACE,
+    FINISHED_RUNS_KEPT, MAX_ATTEMPTS,
 };
 pub use step_cache::{
     cache_key, CacheEntry, CachedRun, CACHE_EXPIRY_STEP, CACHE_TTL_MS, MAX_CACHED_PER_DECISION,
@@ -117,13 +117,6 @@ pub struct Outcome {
     /// nothing.
     #[serde(default)]
     pub usage: RunUsage,
-    /// The compute outputs the run published as plain blobs: marks only, the plaintext never
-    /// enters the log; empty unless `Ok`.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub published: Vec<PublishedMark>,
-    /// The files the run asked to make public or made private, in order; empty unless `Ok`.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub public: Vec<PublicMark>,
     /// The parts a view answered as a stream (a file's id and byte range); never logged.
     #[serde(skip)]
     pub stream: Vec<(String, Option<(u64, u64)>)>,
@@ -225,17 +218,13 @@ pub struct FileMark {
 pub struct CallBody {
     pub mark: FileMark,
     pub uploader: String,
-}
-
-/// A file a logged run asked to make public (`public`), or made private again: applied in
-/// order after the entry's new files
-/// ([Public files](https://calimero-network.github.io/core/protocol/blobs/#public-files)).
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct PublicMark {
-    /// Hex file id.
-    pub id: String,
-    pub public: bool,
+    /// For a delivered ref: the apps its bytes came from, the sending app among them.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub sources: Vec<String>,
+    /// For a body or ref the app held already when the entry was built: it only updates the
+    /// record's sources and is charged nothing.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub known: bool,
 }
 
 impl FileMark {
@@ -270,18 +259,6 @@ impl FileMark {
             scope: None,
         }
     }
-}
-
-/// A compute output a run published: applying it records the plain blob, after checking that
-/// `source` is a done run's output of this app and `id` and `size` are its plaintext's.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct PublishedMark {
-    /// Hex id of the sealed output.
-    pub source: String,
-    /// Hex SHA-256 of the plaintext: the plain blob's id.
-    pub id: String,
-    pub size: u64,
 }
 
 /// What one logged run cost, measured by the leader and stored in its entry;
@@ -406,8 +383,6 @@ impl Outcome {
         let measured = out.usage;
         let http = out.http.into_iter().map(HttpRecord::from).collect();
         let files = out.new_files;
-        let published = out.published;
-        let public = out.public_changes;
         let stream = out.stream;
         let (starts, cancels) = (out.compute_starts, out.compute_cancels);
         let mut outcome = match out.status {
@@ -425,13 +400,6 @@ impl Outcome {
         outcome.http = http;
         if outcome.status == Status::Ok {
             outcome.files = files.into_iter().map(FileMark::from).collect();
-            outcome.published = published.into_iter().map(PublishedMark::from).collect();
-            outcome.public = (public.into_iter())
-                .map(|c| PublicMark {
-                    id: c.id,
-                    public: c.public,
-                })
-                .collect();
             outcome.compute_starts = starts.into_iter().map(ComputeStart::from).collect();
             outcome.compute_cancels = cancels;
             outcome.stream = stream.into_iter().map(|p| (p.id, p.range)).collect();
@@ -506,6 +474,7 @@ impl Outcome {
                 args
             };
             sent.push(XcallOut {
+                refs: x.refs,
                 app: x.app,
                 method: x.method,
                 args,
@@ -546,8 +515,6 @@ impl Outcome {
             actions: started,
             http: Vec::new(),
             files: Vec::new(),
-            published: Vec::new(),
-            public: Vec::new(),
             stream: Vec::new(),
             compute_starts: Vec::new(),
             compute_cancels: Vec::new(),
@@ -571,16 +538,6 @@ impl Outcome {
             && [host::TrapKind::Timeout, host::TrapKind::Unavailable]
                 .into_iter()
                 .any(|kind| self.error["kind"] == trap_name(kind))
-    }
-}
-
-impl From<host::PublishedFile> for PublishedMark {
-    fn from(file: host::PublishedFile) -> Self {
-        Self {
-            source: file.source,
-            id: file.id,
-            size: file.size,
-        }
     }
 }
 
@@ -636,6 +593,10 @@ pub struct CallEntry {
     /// The call's byte body when the app did not hold it yet and the run ended `Ok`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub body: Option<CallBody>,
+    /// The refs an xcall delivered that the app did not hold yet, when the run ended `Ok`: each
+    /// is recorded as the app's own and charged, naming the sending app as its uploader.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub received: Vec<CallBody>,
     /// The SHA-256 of the byte body the call came with, hex, whatever came of it: its idempotency
     /// record keeps it, so a spent key answers only the body it was spent on.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -770,30 +731,8 @@ pub enum ComponentCmd {
         compute_bundle: Option<String>,
         base_index: u64,
     },
-    /// A blob uploaded for the app (its bytes are in the blob store already): the
-    /// app holds it, idle until a value refers to it ([`blobs`]).
-    #[serde(rename = "componentBlob")]
-    Blob {
-        /// Its SHA-256, hex.
-        id: String,
-        size: u64,
-        mime: String,
-        /// The entry timestamp: its idle time starts here.
-        ts_ms: u64,
-        /// The uploader charged `size` to the quota
-        /// ([`Feature::MeteredBlobs`](crate::system::cluster_version::Feature::MeteredBlobs));
-        /// absent in an entry an earlier release logged, which charged nothing.
-        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-        metered: bool,
-    },
-    /// The app's owner deleted a blob: the app no longer holds it, whatever refers to it.
-    #[serde(rename = "componentBlobForget")]
-    BlobForget { id: String },
-    /// The app's owner revoked the download grants of a published blob.
-    #[serde(rename = "componentBlobRevoke")]
-    BlobRevoke { id: String },
     /// An uploaded file (its ciphertext is on the replicas already): the app holds it, idle
-    /// until a value refers to it ([`blobs`]). The node's own command, built by the upload route.
+    /// until a value refers to it ([`blobs`]). The node's own command, built when a call's body is kept.
     #[serde(rename = "componentFile")]
     File {
         mark: FileMark,
@@ -806,16 +745,37 @@ pub enum ComponentCmd {
         #[serde(default)]
         uploader: Option<String>,
     },
-    /// A person (the instance's owner or an admin of its organization) approved, with a
-    /// passkey, a run's request to make file `id` public (`by` set), or made it private (`by`
-    /// none): the node's own command, built by the API after judging who may
-    /// ([Public files](https://calimero-network.github.io/core/protocol/blobs/#public-files)).
-    #[serde(rename = "componentFilePublic")]
-    FilePublic {
-        id: String,
-        /// `account:<id>` of the approver; none to make it private.
+    /// The owner or an admin turned the app's bytes egress on or off, with a passkey: the node's
+    /// own command, built by the API after judging who may.
+    #[serde(rename = "componentBytesEgress")]
+    BytesEgress {
+        on: bool,
+        /// `account:<id>` of the person.
+        by: String,
+        /// The app's `egress_epoch` when the switch was set.
         #[serde(default)]
-        by: Option<String>,
+        epoch: u64,
+        ts_ms: u64,
+    },
+    /// A stream started to a caller outside the owner and the organization's members: the
+    /// node's own command, built by the stream's route.
+    #[serde(rename = "componentEgressed")]
+    Egressed {
+        refs: Vec<String>,
+        by: String,
+        bytes: u64,
+        ts_ms: u64,
+    },
+    /// An owner or a member exported files of the app: the node's own command, built by the
+    /// export's route.
+    #[serde(rename = "componentExported")]
+    Exported {
+        refs: Vec<String>,
+        /// How many files left, of which `refs` names the first.
+        #[serde(default)]
+        ref_count: u64,
+        by: String,
+        bytes: u64,
         ts_ms: u64,
     },
     /// Applies as nothing: committed through the leader to settle which earlier entries stand.
@@ -1431,17 +1391,6 @@ impl AppMachine {
             .is_some_and(|last| *last >= slot)
     }
 
-    /// Whether every published mark names a done run's output the app holds, with that output's
-    /// own plaintext hash and size: judged on the records, so no leader can publish more.
-    fn publishes_only_outputs(&self, marks: &[PublishedMark]) -> bool {
-        let blobs = &self.state.component.blobs;
-        marks.len() <= host::MAX_PUBLISHED_PER_RUN
-            && marks.iter().all(|m| {
-                let ids = (parse_hex32(&m.source), parse_hex32(&m.id));
-                matches!(ids, (Some(source), Some(id)) if blobs.is_output_of(&source, &id, m.size))
-            })
-    }
-
     fn apply_component_outcome(
         &mut self,
         tx: &mut StateTx<'_>,
@@ -1449,14 +1398,11 @@ impl AppMachine {
         base_index: u64,
         ts_ms: u64,
         outcome: &Outcome,
-        (starter, body): (&Caller, Option<&CallBody>),
+        (starter, body, received, taint): (&Caller, Option<&CallBody>, &[CallBody], &[String]),
     ) -> Applied {
         let caller = starter.account();
         if base_index != self.state.last_index {
             return Applied::conflict(index, "conflict: retry");
-        }
-        if outcome.status == Status::Ok && !self.publishes_only_outputs(&outcome.published) {
-            return host_answer(index, false, host::NOT_A_RUN_OUTPUT);
         }
         if outcome.status == Status::Ok && self.refers_to_scoped(&outcome.diff) {
             return host_answer(index, false, run_scope::REFERS_TO_SCOPED);
@@ -1465,24 +1411,18 @@ impl AppMachine {
         let c = &mut self.state.component;
         c.head.last_ts_ms = c.head.last_ts_ms.max(ts_ms);
         if outcome.status == Status::Ok {
-            // Files and published blobs first, so the references this entry's diff stores to
-            // them are counted.
+            // Files first, so the references this entry's diff stores to them are counted.
             for mark in &outcome.files {
-                c.blobs.add_file(tx, mark, ts_ms);
+                c.blobs.add_file(tx, mark, ts_ms, taint);
             }
-            if let Some(body) = body {
-                let by = Some(body.uploader.clone());
-                c.blobs.add_uploaded(tx, &body.mark, ts_ms, by);
+            if let Some(held) = body {
+                let by = Some(held.uploader.clone());
+                c.blobs.add_uploaded(tx, &held.mark, ts_ms, by);
             }
-            for mark in &outcome.published {
-                if let Some(id) = parse_hex32(&mark.id) {
-                    c.blobs.add_published(tx, id, mark.size, ts_ms);
-                }
-            }
-            for mark in &outcome.public {
-                if let Some(id) = parse_hex32(&mark.id) {
-                    c.blobs.set_public_request(tx, &id, mark.public, ts_ms);
-                }
+            for held in received {
+                let by = held.uploader.clone();
+                c.blobs
+                    .add_received(tx, &held.mark, ts_ms, by, &held.sources);
             }
             if !outcome.diff.is_empty() {
                 // References to blobs move with the values that hold them.
@@ -1519,9 +1459,14 @@ impl AppMachine {
             self.note_touched(index, touched);
             if !outcome.xcalls.is_empty() {
                 let c = &mut self.state.component;
-                c.head
-                    .xcall
-                    .send(&c.tables, &outcome.xcalls, outcome.keep_queue, ts_ms);
+                c.head.xcall.send(
+                    tx,
+                    &c.tables,
+                    &outcome.xcalls,
+                    outcome.keep_queue,
+                    ts_ms,
+                    &mut c.blobs,
+                );
             }
             if !outcome.actions.is_empty() {
                 let c = &mut self.state.component;
@@ -1633,7 +1578,7 @@ impl AppMachine {
             tick.base_index,
             tick.ts_ms,
             &tick.outcome,
-            (&Caller::System, None),
+            (&Caller::System, None, &[], &[]),
         );
         if !a.conflict {
             self.state
@@ -1675,6 +1620,44 @@ impl AppMachine {
         if let (Some(key), false) = (key, known) {
             self.remember_component(tx, ts_ms, &Caller::System, key, (applied, None));
         }
+    }
+
+    /// `componentEgressed` or, with `exported`, `componentExported`: one row of the egress log
+    /// or the export log, as long as it names distinct files.
+    fn apply_stream_log(
+        &mut self,
+        tx: &mut StateTx<'_>,
+        index: u64,
+        exported: bool,
+        counted: u64,
+        (refs, by, bytes, ts_ms): (Vec<String>, String, u64, u64),
+    ) -> Applied {
+        let c = &mut self.state.component;
+        c.head.last_ts_ms = c.head.last_ts_ms.max(ts_ms);
+        let distinct: BTreeSet<_> = refs.iter().collect();
+        let fits = !refs.is_empty()
+            && distinct.len() == refs.len()
+            && refs.iter().all(|r| parse_hex32(r).is_some())
+            && by.len() <= blobs::MAX_EGRESS_BY_BYTES;
+        if fits {
+            let ref_count = counted.max(refs.len() as u64);
+            let row = blobs::EgressRow {
+                seq: 0,
+                refs: refs.into_iter().take(blobs::MAX_EGRESS_ROW_REFS).collect(),
+                ref_count,
+                by,
+                bytes,
+                at_ms: ts_ms,
+                count: 1,
+            };
+            if exported {
+                c.blobs.log_export(tx, row);
+            } else {
+                c.blobs.log_egress(tx, row);
+            }
+        }
+        let what = if exported { "export" } else { "egress" };
+        host_answer(index, fits, &format!("not an {what} of files"))
     }
 
     /// Apply one entry of a component app. An entry that is not a component's
@@ -1739,9 +1722,10 @@ impl AppMachine {
             Ok(ComponentCmd::PipelineStep(step)) => Some(step.ts_ms),
             Ok(ComponentCmd::PipelineCancel(cancel)) => Some(cancel.ts_ms),
             Ok(
-                ComponentCmd::Blob { ts_ms, .. }
-                | ComponentCmd::File { ts_ms, .. }
-                | ComponentCmd::FilePublic { ts_ms, .. }
+                ComponentCmd::File { ts_ms, .. }
+                | ComponentCmd::BytesEgress { ts_ms, .. }
+                | ComponentCmd::Egressed { ts_ms, .. }
+                | ComponentCmd::Exported { ts_ms, .. }
                 | ComponentCmd::Sweep { ts_ms }
                 | ComponentCmd::XcallDone { ts_ms, .. }
                 | ComponentCmd::ActionEnd { ts_ms, .. }
@@ -1749,8 +1733,6 @@ impl AppMachine {
             ) => Some(*ts_ms),
             Ok(
                 ComponentCmd::Upgrade { .. }
-                | ComponentCmd::BlobForget { .. }
-                | ComponentCmd::BlobRevoke { .. }
                 | ComponentCmd::SecretSet { .. }
                 | ComponentCmd::SecretClear { .. }
                 | ComponentCmd::ResultDays { .. }
@@ -1797,7 +1779,7 @@ impl AppMachine {
                         base_index,
                         ts_ms,
                         &outcome,
-                        (&Caller::System, None),
+                        (&Caller::System, None, &[], &[]),
                     );
                     if a.conflict {
                         self.state.bundle = before;
@@ -1829,7 +1811,7 @@ impl AppMachine {
                     base_index,
                     0,
                     &Outcome::default(),
-                    (&Caller::System, None),
+                    (&Caller::System, None, &[], &[]),
                 );
                 if !a.conflict {
                     // Taken before `init` applied: the entry names the executor.
@@ -1853,7 +1835,7 @@ impl AppMachine {
                         call.base_index,
                         call.ts_ms,
                         &call.outcome,
-                        (&call.caller, call.body.as_ref()),
+                        (&call.caller, call.body.as_ref(), &call.received, &[]),
                     )
                 };
                 if !a.conflict {
@@ -1879,27 +1861,6 @@ impl AppMachine {
                 a
             }
             Ok(ComponentCmd::Tick(tick)) => self.apply_tick(tx, index, &tick),
-            Ok(ComponentCmd::Blob {
-                id,
-                size,
-                mime,
-                ts_ms,
-                metered,
-            }) => {
-                let c = &mut self.state.component;
-                c.head.last_ts_ms = c.head.last_ts_ms.max(ts_ms);
-                let took = parse_hex32(&id)
-                    .and_then(|raw| c.blobs.upload(tx, raw, size, &mime, ts_ms, metered));
-                if took.is_some() {
-                    c.head.note_write(ts_ms);
-                }
-                // Whether this entry holds the uploader's charge; the uploader gives back one
-                // it does not.
-                Applied {
-                    result: json!({ "metered": took == Some(true) }),
-                    ..host_answer(index, took.is_some(), "the app holds too many blobs")
-                }
-            }
             Ok(ComponentCmd::File {
                 mark,
                 ts_ms,
@@ -1908,11 +1869,7 @@ impl AppMachine {
             }) => {
                 let c = &mut self.state.component;
                 c.head.last_ts_ms = c.head.last_ts_ms.max(ts_ms);
-                // A file the app holds already is this one (a file is named by its bytes); any
-                // other record of the id refuses it.
-                let raw = parse_hex32(&mark.id)
-                    .filter(|id| c.blobs.records.get(id).is_none_or(|r| r.file.is_some()));
-                let a = if raw.is_some() {
+                let a = if parse_hex32(&mark.id).is_some() {
                     c.blobs.add_uploaded(tx, &mark, ts_ms, uploader);
                     c.head.note_write(ts_ms);
                     Applied {
@@ -1925,21 +1882,38 @@ impl AppMachine {
                 self.remember_command(tx, ts_ms, key.as_deref(), &a);
                 a
             }
-            Ok(ComponentCmd::FilePublic { id, by, ts_ms }) => {
+            Ok(ComponentCmd::BytesEgress {
+                on,
+                by,
+                epoch,
+                ts_ms,
+            }) => {
                 let c = &mut self.state.component;
                 c.head.last_ts_ms = c.head.last_ts_ms.max(ts_ms);
-                match (parse_hex32(&id), by) {
-                    (Some(raw), Some(by)) => {
-                        let approved = c.blobs.approve_public(tx, &raw, by, ts_ms);
-                        host_answer(index, approved, "no public request for that file")
-                    }
-                    (Some(raw), None) => {
-                        let held = c.blobs.set_public_request(tx, &raw, false, ts_ms);
-                        host_answer(index, held, "no such file in this app")
-                    }
-                    (None, _) => host_answer(index, false, "no such file in this app"),
-                }
+                c.blobs.set_egress(
+                    tx,
+                    blobs::EgressSwitch {
+                        on,
+                        by,
+                        at_ms: ts_ms,
+                        epoch,
+                    },
+                );
+                host_answer(index, true, "")
             }
+            Ok(ComponentCmd::Egressed {
+                refs,
+                by,
+                bytes,
+                ts_ms,
+            }) => self.apply_stream_log(tx, index, false, 0, (refs, by, bytes, ts_ms)),
+            Ok(ComponentCmd::Exported {
+                refs,
+                ref_count,
+                by,
+                bytes,
+                ts_ms,
+            }) => self.apply_stream_log(tx, index, true, ref_count, (refs, by, bytes, ts_ms)),
             Ok(ComponentCmd::Barrier) => host_answer(index, true, ""),
             Ok(ComponentCmd::Restored { .. }) => {
                 let head = &mut self.state.component.head;
@@ -1954,14 +1928,6 @@ impl AppMachine {
             Ok(ComponentCmd::PipelineStep(step)) => self.apply_pipeline_step(tx, index, &step),
             Ok(ComponentCmd::PipelineCancel(cancel)) => {
                 self.apply_pipeline_cancel(tx, index, &cancel)
-            }
-            Ok(ComponentCmd::BlobForget { id }) => {
-                let c = &mut self.state.component;
-                let forgotten = parse_hex32(&id).and_then(|raw| c.blobs.forget_blob(tx, &raw));
-                if let Some(size) = forgotten.filter(|size| *size > 0) {
-                    c.queue_collect(id, Some(size));
-                }
-                host_answer(index, forgotten.is_some(), "no such blob in this app")
             }
             Ok(ComponentCmd::SecretSet { name, secret }) => {
                 let mut all = instance_secrets_in(tx);
@@ -1978,13 +1944,6 @@ impl AppMachine {
                 let had = all.remove(&name).is_some();
                 put_instance_secrets(tx, &all);
                 host_answer(index, had, "no value of that secret here")
-            }
-            Ok(ComponentCmd::BlobRevoke { id }) => {
-                let c = &mut self.state.component;
-                let revoked = parse_hex32(&id)
-                    .ok_or("no such published blob")
-                    .and_then(|raw| c.blobs.revoke(tx, &raw));
-                host_answer(index, revoked.is_ok(), revoked.err().unwrap_or_default())
             }
             Ok(ComponentCmd::ActionEnd {
                 id,
@@ -2187,9 +2146,15 @@ impl SecretValue {
     /// consent names, to tell values apart without showing one.
     #[must_use]
     pub fn fingerprint(&self) -> String {
-        let mut hex = hex::encode(calimero_identity::sha256(self.0.as_bytes()));
+        let mut hex = self.digest();
         hex.truncate(16);
         hex
+    }
+
+    /// The value's whole SHA-256 in lowercase hex: what a signature over the value binds.
+    #[must_use]
+    pub fn digest(&self) -> String {
+        hex::encode(calimero_identity::sha256(self.0.as_bytes()))
     }
 
     /// Whether it is 1 to [`MAX_SECRET_VALUE_BYTES`] bytes.
@@ -2453,6 +2418,7 @@ mod tests {
 
     mod pipelines;
     mod runs;
+    mod xcall_refs;
     use crate::component::blobs::BLOB_IDLE_MS;
 
     /// The test harness, which has no log, refuses a run whose entry would be over the
@@ -2482,7 +2448,6 @@ mod tests {
             host::HttpExchange::record(&request, &response)
         };
         let ok = host::Outcome {
-            public_changes: Vec::new(),
             stream: Vec::new(),
             status: host::Status::Ok,
             result: br#"{"id":"7","n":[1,2.5,"\u00e9"]}"#.to_vec(),
@@ -2513,11 +2478,13 @@ mod tests {
             .collect(),
             xcalls: vec![
                 host::Xcall {
+                    refs: Vec::new(),
                     app: "other".into(),
                     method: "take".into(),
                     args: br#"{"n":"1"}"#.to_vec(),
                 },
                 host::Xcall {
+                    refs: Vec::new(),
                     app: "other".into(),
                     method: "ping".into(),
                     args: Vec::new(),
@@ -2531,7 +2498,6 @@ mod tests {
             logs: Vec::new(),
             http: vec![exchange(true), exchange(false)],
             new_files: Vec::new(),
-            published: Vec::new(),
             compute_starts: Vec::new(),
             compute_cancels: Vec::new(),
             usage: host::Usage {
@@ -2609,6 +2575,7 @@ mod tests {
                 let cmd = ComponentCmd::Call(Box::new(CallEntry {
                     base_digest: None,
                     body: None,
+                    received: Vec::new(),
                     body_hash: None,
                     method: "addNote".into(),
                     args: serde_json::from_slice(args).expect("json"),
@@ -2752,7 +2719,6 @@ mod tests {
             body: br#"{"success":true}"#.to_vec(),
         });
         let out = Outcome::from_host(host::Outcome {
-            public_changes: Vec::new(),
             stream: Vec::new(),
             status: host::Status::AppError {
                 code: "No".into(),
@@ -2766,7 +2732,6 @@ mod tests {
             logs: Vec::new(),
             http: vec![host::HttpExchange::record(&request, &response)],
             new_files: Vec::new(),
-            published: Vec::new(),
             compute_starts: Vec::new(),
             compute_cancels: Vec::new(),
             usage: host::Usage::default(),
@@ -2787,7 +2752,6 @@ mod tests {
     #[test]
     fn the_outcome_of_a_run_carries_its_new_files_as_marks_and_only_when_ok() {
         let run = |status| host::Outcome {
-            public_changes: Vec::new(),
             stream: Vec::new(),
             status,
             result: Vec::new(),
@@ -2799,7 +2763,6 @@ mod tests {
             http: Vec::new(),
             compute_starts: Vec::new(),
             compute_cancels: Vec::new(),
-            published: Vec::new(),
             new_files: vec![host::NewFile {
                 content_type: None,
                 id: fid(1),
@@ -2831,7 +2794,6 @@ mod tests {
     fn a_runs_log_lines_never_reach_its_entry() {
         const LINE: &str = "user typed: my secret diagnosis";
         let run = |status| host::Outcome {
-            public_changes: Vec::new(),
             stream: Vec::new(),
             status,
             result: b"null".to_vec(),
@@ -2842,7 +2804,6 @@ mod tests {
             logs: vec![LINE.to_owned()],
             http: Vec::new(),
             new_files: Vec::new(),
-            published: Vec::new(),
             compute_starts: Vec::new(),
             compute_cancels: Vec::new(),
             usage: host::Usage::default(),
@@ -2864,6 +2825,7 @@ mod tests {
             let call = enc(&ComponentCmd::Call(Box::new(CallEntry {
                 base_digest: None,
                 body: None,
+                received: Vec::new(),
                 body_hash: None,
                 method: "m".into(),
                 args: Value::Null,
@@ -3104,6 +3066,7 @@ mod tests {
         enc(&ComponentCmd::Call(Box::new(CallEntry {
             base_digest: None,
             body: None,
+            received: Vec::new(),
             body_hash: None,
             method: "m".into(),
             args: Value::Null,
@@ -3174,11 +3137,6 @@ mod tests {
     /// A write of a `BlobRef` to file `n`.
     fn store_ref(key: &str, n: u8) -> Write {
         store_blob(key, FileMark::fixture_id(n))
-    }
-
-    /// A write of a `BlobRef` to the plain blob whose id is 32 bytes of `n`.
-    fn store_plain_ref(key: &str, n: u8) -> Write {
-        store_blob(key, [n; 32])
     }
 
     fn store_blob(key: &str, id: [u8; 32]) -> Write {
@@ -3401,27 +3359,6 @@ mod tests {
     }
 
     #[test]
-    fn an_uploaded_file_records_who_uploaded_it_and_no_later_upload_replaces_that() {
-        let mut r = Rig::new();
-        let _i = r.apply(1, &init(0));
-        assert_eq!(
-            r.apply(2, &file_by(1, 5, None, Some("bob"))).status,
-            Status::Ok
-        );
-        let who = |r: &Rig, n: u8| r.machine.file_uploader(&FileMark::fixture_id(n));
-        assert_eq!(who(&r, 1), Some("bob".to_owned()));
-        let again = r.apply(3, &file_by(1, 6, None, Some("cy")));
-        assert_eq!(again.status, Status::Ok, "the same bytes are the same file");
-        assert_eq!(who(&r, 1), Some("bob".to_owned()));
-        let _a = r.apply(4, &file_by(2, 7, None, None));
-        assert_eq!(who(&r, 2), None);
-        let made = r.apply(5, &file_call(4, 8, Status::Ok, vec![mark(3)], vec![]));
-        assert_eq!(made.status, Status::Ok);
-        assert_eq!(who(&r, 3), None, "a file a call made has no uploader");
-        assert_eq!(who(&r, 9), None, "an unknown id");
-    }
-
-    #[test]
     fn a_file_record_without_segments_is_refused() {
         let whole = json!({ "sha256": "", "wrappedKey": "" });
         assert!(serde_json::from_value::<blobs::FileSeal>(whole).is_err());
@@ -3447,7 +3384,7 @@ mod tests {
         assert_eq!(up.result["mark"]["id"], json!(fid(1)));
         assert_eq!(held(&r), [fid(1)]);
         let record = &r.machine.state.component.blobs.records[&FileMark::fixture_id(1)];
-        assert!((record.file.is_some(), record.refs, record.idle_since_ms) == (true, 0, 5));
+        assert!((record.refs, record.idle_since_ms) == (0, 5));
         // Its answer is what a retry under the key gets back.
         let kept = r
             .machine
@@ -3495,7 +3432,7 @@ mod tests {
             3,
             &file_call(2, BLOB_IDLE_MS + 2, Status::Ok, vec![], vec![]),
         );
-        // A plain blob queued for collection is no file's quota.
+        // A queued id that is no file's is no file's quota.
         r.machine.state.component.head.collect.push(fid(9));
         let a = r.apply(4, &collected(&[fid(9)]));
         assert_eq!(a.result["freed"], json!(0));
@@ -3543,7 +3480,7 @@ mod tests {
     }
 
     #[test]
-    fn the_stored_files_count_as_blob_bytes_with_their_tags_and_stay_out_of_the_blob_list() {
+    fn the_stored_files_count_as_blob_bytes() {
         let mut r = Rig::new();
         let _i = r.apply(1, &init(0));
         let _a = r.apply(
@@ -3552,7 +3489,6 @@ mod tests {
         );
         let stats = r.machine.storage_stats();
         assert_eq!(stats.blob_bytes, 2 * 5);
-        assert!(stats.blobs.is_empty());
     }
 
     #[test]
@@ -3565,38 +3501,9 @@ mod tests {
         );
         calimero_log::Machine::restore(&mut r.machine, &[]).unwrap();
         let record = &r.machine.state.component.blobs.records[&FileMark::fixture_id(1)];
-        let seal = record.file.as_ref().expect("the seal is kept");
+        let seal = &record.file;
         assert_eq!(seal.sha256, mark(1).sha256);
         assert_eq!((record.size, record.refs), (5, 1));
-    }
-
-    #[test]
-    fn an_upload_or_an_owner_delete_cannot_touch_a_sealed_file() {
-        let mut r = Rig::new();
-        let _i = r.apply(1, &init(0));
-        let _a = r.apply(2, &file_call(1, 1, Status::Ok, vec![mark(1)], vec![]));
-        let upload = enc(&ComponentCmd::Blob {
-            id: fid(1),
-            size: 9,
-            mime: "text/plain".into(),
-            ts_ms: 2,
-            metered: false,
-        })
-        .unwrap();
-        assert_eq!(
-            r.apply(3, &upload).status,
-            Status::AppError,
-            "an upload claimed a file id"
-        );
-        let forget = enc(&ComponentCmd::BlobForget { id: fid(1) }).unwrap();
-        assert_eq!(
-            r.apply(4, &forget).status,
-            Status::AppError,
-            "an owner delete took a file"
-        );
-        let record = &r.machine.state.component.blobs.records[&FileMark::fixture_id(1)];
-        assert_eq!((record.size, record.mime.as_str()), (5, ""));
-        assert!(record.file.is_some());
     }
 
     /// A call stamped `ts_ms` on `base`, which ended with `status` and `diff`.
@@ -3640,15 +3547,8 @@ mod tests {
                 .conflict
         );
         assert_eq!(r.machine.last_write_ms(), Some(100), "none of those wrote");
-        let blob = enc(&ComponentCmd::Blob {
-            id: fid(9),
-            size: 3,
-            mime: "text/plain".into(),
-            ts_ms: 600,
-            metered: false,
-        })
-        .unwrap();
-        assert_eq!(r.apply(7, &blob).status, Status::Ok);
+        let upload = file_by(9, 600, None, None);
+        assert_eq!(r.apply(7, &upload).status, Status::Ok);
         assert_eq!(r.machine.last_write_ms(), Some(600), "an upload writes");
 
         let mut again = AppMachine::new("app".into());
@@ -4492,6 +4392,7 @@ mod tests {
     #[test]
     fn a_replica_catching_up_keeps_the_dead_letter_its_leader_wrote() {
         let x = XcallOut {
+            refs: Vec::new(),
             app: "no-such-app".into(),
             method: "setFromApp".into(),
             args: json!({}),
@@ -4517,6 +4418,7 @@ mod tests {
     /// delivered; the two sending entries carry `keep_queue`.
     fn past_a_full_outbox(keep_queue: bool) -> Value {
         let x = XcallOut {
+            refs: Vec::new(),
             app: "b".into(),
             method: "m".into(),
             args: json!({}),

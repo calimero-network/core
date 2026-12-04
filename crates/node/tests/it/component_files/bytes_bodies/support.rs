@@ -58,7 +58,7 @@ impl Fixture {
         let mut on_nodes = Vec::new();
         for i in 0..3 {
             applied_on(self, i, index).await;
-            on_nodes.push(self.mark(i, id).unwrap().file.unwrap().content_type);
+            on_nodes.push(self.mark(i, id).unwrap().file.content_type);
         }
         (in_app, on_nodes)
     }
@@ -94,13 +94,6 @@ fn with_args(req: Request) -> Request {
         HeaderName::from_static(ARGS_HEADER),
         HeaderValue::from_str(&calimero_identity::b64url(b"{}")).unwrap(),
     )
-}
-
-pub(in super::super) fn code(e: &calimero_client::Error) -> (u16, String) {
-    match e {
-        calimero_client::Error::Api { status, code, .. } => (*status, code.clone()),
-        other => panic!("{other:?}"),
-    }
 }
 
 /// Alice owns an app of a shared organization, and bob (a member) can call it.
@@ -162,6 +155,8 @@ pub(super) fn forwarded(f: &Fixture, method: &str, account: String, mark: FileMa
         body: Some(CallBody {
             mark,
             uploader: account.clone(),
+            sources: Vec::new(),
+            known: false,
         }),
         ..CallRequest::new(
             f.app.clone(),
@@ -200,6 +195,8 @@ pub(super) fn body_call_of(
         body: Some(CallBody {
             mark,
             uploader: uploader.clone(),
+            sources: Vec::new(),
+            known: false,
         }),
         ..CallRequest::new(
             f.app.clone(),
@@ -246,7 +243,12 @@ pub(super) async fn key_body_call(
         .await
         .unwrap();
     let req = CallRequest {
-        body: Some(CallBody { mark, uploader }),
+        body: Some(CallBody {
+            mark,
+            uploader,
+            sources: Vec::new(),
+            known: false,
+        }),
         ..CallRequest::new(
             f.app.clone(),
             "putBody".to_owned(),

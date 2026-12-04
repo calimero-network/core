@@ -39,7 +39,6 @@ use tracing::{info, warn};
 use crate::app::{AppMachine, Status};
 use crate::attest::{kms_report_data, report_data, AttestationDoc};
 use crate::error::ApiError;
-use crate::node::blob_guards::MAX_LEASE_IDS;
 use crate::node::{CallRequest, Issuer, JobAttestError, Node, ViewRequest};
 use crate::packages::Via;
 use crate::report::{self, Reader, MAX_REPORT_PAGE};
@@ -67,14 +66,32 @@ const AMBIGUOUS_COMPUTE: &str = "AMBIGUOUS_COMPUTE";
 
 type ApiResult<T = Json<Value>> = Result<T, ApiError>;
 
+/// What a test set in `testing::$hook` for `$node`, else `$default`.
+macro_rules! tuned {
+    ($node:expr, $hook:ident, $default:expr) => {{
+        #[cfg(feature = "testing")]
+        let set = crate::testing::$hook.get(&$node.config.data_dir);
+        #[cfg(not(feature = "testing"))]
+        let set = {
+            let _ = &$node;
+            None
+        };
+        set.unwrap_or($default)
+    }};
+}
+
 mod account_proof;
 mod actions;
 mod approvals;
 pub(crate) mod apps;
 mod auth;
 pub use auth::{MAX_ACCOUNT_NAME_CHARS, MAX_PASSKEY_CEREMONY_BYTES};
+mod app_export;
+pub(crate) use app_export::clear_leftovers;
 mod backup_keys;
+mod bytes_egress;
 mod call_body;
+pub(crate) use bytes_egress::EGRESS_UNCONFIRMED;
 mod calls;
 mod deployments;
 mod deprecation;
@@ -96,9 +113,10 @@ mod passkeys;
 mod pipeline_events;
 pub(crate) mod pipeline_receipt;
 pub(crate) mod pipelines;
-pub(crate) mod public_files;
 mod public_links;
+pub(crate) mod public_views;
 mod recovery;
+mod relay;
 mod restore;
 mod sign_up;
 mod undo;
@@ -148,8 +166,10 @@ use {
         ClusterOwnerBody, DeployerBody, DeploymentBody, DeploymentSecretBody,
         DeploymentTransferBody, OfferBody,
     },
-    files::{BeginUpload, BlobGrant, BlobUploadQuery},
-    ops::{BackupQuery, NodeBody, PoolsBody, PricesBody, ReplicaBody},
+    ops::{
+        BackupQuery, NodeBody, OperatorSecretBody, OperatorSecretChange, PoolsBody, PricesBody,
+        ReplicaBody,
+    },
     orgs::{
         AllAppsBody, MemberBody, MembersQuery, OrgBody, OrgQuery, OrgSettingsBody, RenameOrgBody,
         ScopeAppsBody, TeamBody, TeamDeleteBody, TeamIdsBody, TeamMemberBody, TeamRowsBody,
@@ -168,18 +188,20 @@ use {
 /// `metrics`).
 #[cfg(test)]
 pub(crate) const AREA_SOURCES: &[(&str, &str)] = &[
+    ("app_export", include_str!("api/app_export.rs")),
     ("approvals", include_str!("api/approvals.rs")),
     ("backup_keys", include_str!("api/backup_keys.rs")),
+    ("bytes_egress", include_str!("api/bytes_egress.rs")),
     ("apps", include_str!("api/apps.rs")),
     ("auth", include_str!("api/auth.rs")),
     ("calls", include_str!("api/calls.rs")),
     ("deployments", include_str!("api/deployments.rs")),
-    ("files", include_str!("api/files.rs")),
     ("internal", include_str!("api/internal.rs")),
     ("ops", include_str!("api/ops.rs")),
     ("orgs", include_str!("api/orgs.rs")),
     ("packages", include_str!("api/packages.rs")),
     ("public_links", include_str!("api/public_links.rs")),
+    ("public_views", include_str!("api/public_views.rs")),
     ("recovery", include_str!("api/recovery.rs")),
     ("sign_up", include_str!("api/sign_up.rs")),
     ("undo", include_str!("api/undo.rs")),
@@ -2558,20 +2580,17 @@ fn parse_blob_id(id: &str) -> Result<[u8; 32], ApiError> {
 
 /// Whether `account` may upload and list the files of `app`: its owner and the members of its
 /// organization (not guests), even where the app is public; an organization's app's owner only
-/// while a member ([`crate::system::SystemState::owner_acts`]). Judged on the record as `s`
-/// holds it ([`fresh_record`]), not the one in hand.
-fn may_handle_files(
-    s: &crate::system::SystemState,
-    app: &crate::types::AppRecord,
-    account: Option<&str>,
-) -> bool {
-    let Some(app) = fresh_record(s, app) else {
+/// while a member ([`crate::system::SystemState::owner_acts`]). Judged on the app's and the
+/// organization's own records ([`Node::authoritative_app`]), not root's mirror of them.
+fn may_handle_files(node: &Node, app: &crate::types::AppRecord, account: Option<&str>) -> bool {
+    let Some(app) = node.authoritative_app(&app.app_id) else {
         return false;
     };
+    let org = node.org_of(&app.org);
     account.is_some_and(|a| {
-        s.owner_acts_self(app, a)
-            || s.orgs
-                .get(&app.org)
+        node.sys(|s| s.owner_acts(&app, a, org.as_ref()))
+            || org
+                .as_ref()
                 .is_some_and(|o| o.role(a).is_some_and(|r| r >= OrgRole::Member))
     })
 }
@@ -3171,10 +3190,11 @@ struct OpsProofBody {
     operator_proof: Option<OperatorProofBody>,
 }
 
-/// [`OpsProofBody`] from a body that may be empty (a `DELETE`).
-fn ops_proof_body(body: &[u8]) -> Result<OpsProofBody, ApiError> {
+/// An operator decision's body ([`OpsProofBody`] or the like) from bytes that may be empty
+/// (a `DELETE`).
+fn ops_proof_body<T: Default + serde::de::DeserializeOwned>(body: &[u8]) -> Result<T, ApiError> {
     if body.is_empty() {
-        return Ok(OpsProofBody::default());
+        return Ok(T::default());
     }
     serde_json::from_slice(body).map_err(|e| ApiError::bad_request("BAD_REQUEST", &e.to_string()))
 }
@@ -3211,6 +3231,20 @@ fn bad_secret_value() -> ApiError {
     ApiError::bad_request("BAD_SECRET", crate::component::SECRET_VALUE_SIZE)
 }
 
+/// `400 BAD_SECRET` unless `name` is a secret's name and `value` fits.
+fn check_secret(name: &str, value: &crate::component::SecretValue) -> Result<(), ApiError> {
+    if !calimero_bundle::is_secret_name(name) {
+        return Err(ApiError::bad_request(
+            "BAD_SECRET",
+            "a secret's name is A-Z, 0-9 and _, starting with a letter",
+        ));
+    }
+    if !value.fits() {
+        return Err(bad_secret_value());
+    }
+    Ok(())
+}
+
 /// The node's router: every route the sealed envelope may reach.
 pub fn router(node: Arc<Node>) -> Router {
     Router::new()
@@ -3240,7 +3274,9 @@ pub fn router(node: Arc<Node>) -> Router {
         .merge(packages::routes())
         .merge(apps::routes())
         .merge(calls::routes())
-        .merge(files::routes())
+        .merge(app_export::routes())
+        .merge(bytes_egress::routes())
+        .merge(public_views::routes())
         .merge(upgrades::routes())
         .merge(update_policies::routes())
         .merge(undo::routes())
@@ -3251,6 +3287,12 @@ pub fn router(node: Arc<Node>) -> Router {
         .merge(internal::routes())
         .merge(watches::routes())
         .merge(ops::routes())
+        // A route naming an organization this node holds no copy of goes whole to one that
+        // holds it (`relay.rs`); innermost, so it is metered and counted as any answer is.
+        .route_layer(axum::middleware::from_fn_with_state(
+            Arc::clone(&node),
+            relay::relay,
+        ))
         // Each app route's answer bytes, for the app (`usage::egress`); inside
         // the sealed envelope, so a sealed answer counts its plaintext once.
         .route_layer(axum::middleware::from_fn_with_state(
@@ -3609,13 +3651,15 @@ mod tests {
         }
     }
 
-    /// An id people type never starts with `-`, which `meroctl` would read as a flag.
+    /// An id people type never starts with `-`, which `meroctl` would read as a flag, and an
+    /// operator secret may be granted to it.
     #[test]
     fn a_typed_id_never_starts_with_a_dash() {
         for _ in 0..10_000 {
             let id = typed_id::<16>();
             assert!(!id.starts_with('-'), "{id}");
-            assert_eq!(id.len(), 22);
+            assert_eq!(id.len(), crate::system::TYPED_ID_CHARS);
+            assert!(crate::system::Grantee::Org(id).is_well_formed());
         }
     }
 

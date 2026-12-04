@@ -170,7 +170,12 @@ pub fn effect_of(cmd: &SystemCmd) -> SysEffect {
         | C::UnbindInvite { .. }
         | C::FoundGroup { .. }
         | C::NoteGroupVoters { .. }
-        | C::MarkGroupsFormed { .. } => SysEffect::Quiet,
+        | C::MarkGroupsFormed { .. }
+        // A value reaches only a run's outbound requests, which no view sends.
+        | C::SetOperatorSecret { .. }
+        | C::ClearOperatorSecret { .. }
+        | C::GrantOperatorSecret { .. }
+        | C::RevokeOperatorSecret { .. } => SysEffect::Quiet,
         C::RevokeSession { .. }
         | C::RevokeAllSessions { .. }
         | C::RevokeShardSessions { .. }
@@ -374,6 +379,46 @@ mod tests {
             "signature": "s" }
         }));
         assert_eq!(effect_of(&invited), effect_of(&redeem));
+    }
+
+    /// No view reads the operator's secrets or their grants: a value reaches only a run's
+    /// outbound requests, which views never send.
+    #[test]
+    fn an_operator_secret_change_re_runs_nothing() {
+        let grantee = crate::system::Grantee::App("a".into());
+        let (name, version, proof) = (String::from("API_KEY"), 1, serde_json::Value::Null);
+        let changes = [
+            SystemCmd::SetOperatorSecret {
+                name: name.clone(),
+                value: crate::component::SecretValue("v".into()),
+                packages: ["p".to_owned()].into(),
+                signers: ["s".to_owned()].into(),
+                hosts: ["h".to_owned()].into(),
+                at: 0,
+                version,
+                proof: proof.clone(),
+            },
+            SystemCmd::ClearOperatorSecret {
+                name: name.clone(),
+                version,
+                proof: proof.clone(),
+            },
+            SystemCmd::GrantOperatorSecret {
+                name: name.clone(),
+                grantee: grantee.clone(),
+                version,
+                proof: proof.clone(),
+            },
+            SystemCmd::RevokeOperatorSecret {
+                name,
+                grantee,
+                version,
+                proof,
+            },
+        ];
+        for change in &changes {
+            assert_eq!(effect_of(change), SysEffect::Quiet, "{change:?}");
+        }
     }
 
     #[test]

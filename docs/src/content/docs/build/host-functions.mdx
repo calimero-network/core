@@ -81,6 +81,7 @@ Events are delivered once the entry commits. See [Events](/build/guides/events/)
 | Function | Does |
 | --- | --- |
 | `env::xcall(app, method, &args)` | Sends a message delivered after this run commits, only if it succeeds, at least once and in order per sending app. The target must be in the same organization and allow this app. At most 100 per run. |
+| `env::xcall_with_bytes(app, method, &args, &[blob])` | `env::xcall` with byte refs this app holds, which the target receives as its own (`files::received()` in a `#[app::accepts_body]` method). The target must be named by this release's `uses` (or attached by the owner), and a target that declares `bytes.egress` takes bytes only from a release that declares it too. At most 16 refs ([Bytes in xcalls](/protocol/xcall/#bytes-in-xcalls)). |
 | `env::xcall_call::<T>(app, method, &args)` | A future: calls the target (one call in its own log, not atomic with this run) and decodes its result as `T`. Calls, timers and actions. |
 | `env::xcall_view::<T>(app, method, &args)` | A future: reads the target's latest committed state. Calls, timers, views and actions. |
 | `app::join!(a, b, ..)`, `app::join_all(v)` | Awaits futures together: their xcalls go to the node in one batch, which it runs at once. `app::block_on(fut)` runs a future from a plain `fn`; an `async fn` app method needs none. |
@@ -101,22 +102,17 @@ starts an `#[app::action]` method and returns its key. See
 ## Files, blobs and search
 
 `calimero_sdk::files` writes and reads files (`files::create()`,
-`files::open(&BlobRef)`); `BlobRef::info` and `BlobRef::grant` wrap
-`env::blob_info` and `env::blob_grant`. `Table::search` wraps
+`files::open(&BlobRef)`, `files::info(&BlobRef)`). `Table::search` wraps
 `env::search_query`. See [Blobs](/build/guides/blobs/) and
 [Search](/build/guides/search/).
 
 ## Compute runs
 
 `calimero_sdk::compute` starts and cancels runs from a logged write
-(`compute::start(method, &args, &inputs)`, `compute::cancel(&run)`), publishes a
-done run's output (`compute::publish(&output)`), and, inside an
+(`compute::start(method, &args, &inputs)`, `compute::cancel(&run)`) and, inside an
 `#[app::compute]` method, lists the run's inputs (`compute::inputs()`) and
 reports progress (`compute::progress(percent, step)`).
-`files::uploader(&file)` names the account that uploaded a file (`account#keyId` for one a pipeline key uploaded), and
-`files::grant_export(&file, ttl_secs)` gives the run's caller an
-[export grant](/protocol/blobs/#export-grants) for it (a release declaring
-`files.grants = "export"` only). See
+See
 [Compute actions](/build/guides/compute-actions/).
 
 ## Logging
@@ -139,7 +135,7 @@ To diagnose a production app, reproduce the call on a development node.
 
 ## The world underneath
 
-An app is a component of the world `calimero:app@0.5.12`
+An app is a component of the world `calimero:app@0.7.0`
 (`crates/app-wit/wit/calimero-app.wit`). It exports one function,
 `handle(kind, method, args) -> result<list<u8>, app-error>`, which
 `#[app::logic]` generates, and imports the interfaces below. The node refuses at
@@ -152,14 +148,13 @@ system, a socket or the network except through these.
 | `rebuild` | Nothing: it is for state migrations, which this version does not run |
 | `context` | `env::caller` (with `visitor`), `via`, `grant_scope`, `app_id`, `linked`, `unit_of`, `app_owner`, `org`, `org_role`, `in_team`, `applied_index`, `unique_id`, `start_action` (`org-role-strict` and `orgs-of` have no SDK wrapper) |
 | `events` | `env::emit`, `env::emit_raw` |
-| `blobs` | `BlobRef::info`, `BlobRef::grant` (`env::blob_info`, `env::blob_grant`) |
 | `search` | `Table::search` (`env::search_query`), views only |
 | `crypto` (0.5.10) | `env::sign`, `env::verify`: an HMAC-SHA256 tag of up to 64 KiB of data, valid on every node of the cluster and for this app only, in every run but a migration and a compute run |
-| `bytes` (0.5.11) | `files::body`: the ref of the byte body of the call being run, in a method marked `#[app::accepts_body]`; `files::open` (0.5.12), in a call, a view or a timer, 1 MiB a read and 64 MiB a run; `app::stream` (0.5.12), a view answered with byte ranges of files the app holds, which the node sends to the caller |
+| `bytes` (0.5.11) | `files::body`: the ref of the byte body of the call being run, in a method marked `#[app::accepts_body]`; `files::open` (0.5.12), in a call, a view or a timer while the release declares `bytes.egress` and the owner has it on (else the error `EGRESS_OFF`), 1 MiB a read and 64 MiB a run; `app::stream` (0.5.12), a view answered with byte ranges of files the app holds, which the node sends to the caller |
 | `files` | `files::create`, `files::open` (a compute run), `files::info` |
-| `xcall` (`send`, `batch`; `call` and `view` for components built before 0.5.4) | `env::xcall`; `env::xcall_call`, `env::xcall_view` and typed clients, awaited, through `batch` |
-| `action` | `ActionCtx::key`, `view`, `call` inside an `#[app::action]` |
-| `runs` | `compute::start`, `cancel`, `publish`, `files::uploader`, `files::grant_export` (0.5.8), `files::request_public` and `files::make_private` (0.5.9) |
+| `xcall` (`send`, `send-with-bytes` (0.6.1), `batch`; `call` and `view` for components built before 0.5.4) | `env::xcall`, `env::xcall_with_bytes`; `env::xcall_call`, `env::xcall_view` and typed clients, awaited, through `batch` |
+| `action` | `ActionCtx::key`, `view`, `call` inside an `#[app::action]`; `env::usage` (0.5.13): add to the app's counter of a unit it names, for the node's [usage metrics](/operate/observability/#usage-an-app-reports), actions only |
+| `runs` | `compute::start`, `cancel` |
 | `wasi:clocks`, `wasi:random` | `env::time_now`, `env::random_bytes` (and `std`'s clock and `HashMap` seed), served by the host so a logged run is deterministic |
 | `wasi:cli/stdout`, `stderr` | `env::log` |
 | `wasi:http` | `env::fetch`, `ActionCtx::fetch` |

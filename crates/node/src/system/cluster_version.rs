@@ -264,12 +264,6 @@ pub enum Feature {
     /// this one refuses, holds it below the version; so are the three quotas, which an earlier
     /// release drops, written only from it.
     StateCaps,
-    /// `componentBlob { metered }` in an app's log: an uploaded blob's bytes are charged to the
-    /// app's payer (`ChargeFileBytes`) and given back when the app forgets it
-    /// (`component::blobs::BlobRecord::metered`). An earlier release ignores the field and would
-    /// keep no record of the charge, so it would never give it back. Below it, uploads are not
-    /// charged. No system entry names it: the API reads the logged version before an upload.
-    MeteredBlobs,
     /// A component app's xcall carries its chain's budget (`XcallOut::budget`), and apply
     /// dead-letters one sent with none left
     /// ([Chain budget](https://calimero-network.github.io/core/protocol/xcall/#chain-budget)).
@@ -352,16 +346,6 @@ pub enum Feature {
     /// an earlier release would hold it as a compute component it cannot load, so its apps
     /// could neither be created nor start a run.
     PipelinesOnly,
-    /// `InstallPackage` of a release whose manifest declares `files.grants`, an upgrade class
-    /// carrying `grantsFileExports`, and `ImportHolder` bringing such a release: an earlier
-    /// release cannot read them, nor honour a grant its runs make
-    /// ([Export grants](https://calimero-network.github.io/core/protocol/blobs/#export-grants)).
-    FileGrants,
-    /// `InstallPackage` of a release whose manifest declares `files.grants` `public`, an
-    /// upgrade class carrying `grantsPublicFiles`, `ImportHolder` bringing such a release, and
-    /// an app's public requests and approvals: an earlier release cannot read them, nor serve
-    /// a public file ([Public files](https://calimero-network.github.io/core/protocol/blobs/#public-files)).
-    PublicFiles,
     /// `at` on `DeleteOrg`: the deleted organization still counts against its owner's
     /// `maxOrgsPerAccount` while every node drops its tenant group
     /// (`SystemState::held_deleted_orgs`). An earlier release drops the field and would
@@ -406,6 +390,24 @@ pub enum Feature {
     /// ([Compute actions](https://calimero-network.github.io/core/protocol/compute-actions/#events-receipts-and-exports)).
     /// An app's entry, not a system one.
     OwnUploadsAsInputs,
+    /// `SetOperatorSecret` and `ClearOperatorSecret`, the cluster operator's secrets kept in
+    /// `SetOperatorSecret`, `ClearOperatorSecret`, `GrantOperatorSecret` and
+    /// `RevokeOperatorSecret`, the cluster operator's secrets kept in
+    /// the system state (`SystemState::operator_secrets`): an earlier release cannot decode
+    /// them, so an instance led from it would send no cluster value where another leader does.
+    OperatorSecrets,
+    /// An action's `action.usage` counted in `calimero_app_units_total`
+    /// ([Usage an app reports](https://calimero-network.github.io/core/operate/observability/#usage-an-app-reports)):
+    /// below it an action's report is the soft error, so no leader on an earlier release drops one
+    /// another counts. No entry names it.
+    ReportedUsage,
+    /// A leader's `computeFinal` `timeout` that carries the job node's signed `timeout` report
+    /// and its usage: the attempt ran to its wall cap, and the run's record and receipt state
+    /// what its counters charge
+    /// ([Usage and billing](https://calimero-network.github.io/core/protocol/compute-actions/#usage-and-billing)).
+    /// An earlier release refuses a leader's outcome that carries a report, so the leader adds it
+    /// only from this version. An app's entry, not a system one.
+    SignedTimeouts,
 }
 
 /// Every feature, oldest first.
@@ -468,7 +470,6 @@ pub const FEATURES: &[Feature] = &[
     Feature::DeploymentTransfer,
     Feature::SessionHolders,
     Feature::StateCaps,
-    Feature::MeteredBlobs,
     Feature::XcallBudget,
     Feature::PinnedLineage,
     Feature::AppOrigins,
@@ -486,8 +487,6 @@ pub const FEATURES: &[Feature] = &[
     Feature::FrontendConnect,
     Feature::SecretStreams,
     Feature::PipelinesOnly,
-    Feature::FileGrants,
-    Feature::PublicFiles,
     Feature::HeldDeletedOrgs,
     Feature::PlacedSystemGroups,
     Feature::MeteredRuns,
@@ -496,6 +495,9 @@ pub const FEATURES: &[Feature] = &[
     Feature::TenantsOnReplicas,
     Feature::PipelineUsageBudget,
     Feature::OwnUploadsAsInputs,
+    Feature::OperatorSecrets,
+    Feature::ReportedUsage,
+    Feature::SignedTimeouts,
 ];
 
 impl Feature {
@@ -561,7 +563,6 @@ impl Feature {
             Self::DeploymentTransfer => "deploymentTransfer",
             Self::SessionHolders => "sessionHolders",
             Self::StateCaps => "stateCaps",
-            Self::MeteredBlobs => "meteredBlobs",
             Self::XcallBudget => "xcallBudget",
             Self::PinnedLineage => "pinnedLineage",
             Self::AppOrigins => "appOrigins",
@@ -579,8 +580,6 @@ impl Feature {
             Self::FrontendConnect => "frontendConnect",
             Self::SecretStreams => "secretStreams",
             Self::PipelinesOnly => "pipelinesOnly",
-            Self::FileGrants => "fileGrants",
-            Self::PublicFiles => "publicFiles",
             Self::HeldDeletedOrgs => "heldDeletedOrgs",
             Self::PlacedSystemGroups => "placedSystemGroups",
             Self::MeteredRuns => "meteredRuns",
@@ -589,15 +588,19 @@ impl Feature {
             Self::TenantsOnReplicas => "tenantsOnReplicas",
             Self::PipelineUsageBudget => "pipelineUsageBudget",
             Self::OwnUploadsAsInputs => "ownUploadsAsInputs",
+            Self::OperatorSecrets => "operatorSecrets",
+            Self::ReportedUsage => "reportedUsage",
+            Self::SignedTimeouts => "signedTimeouts",
         }
     }
 
     /// Whether a system entry carries it ([`SystemCmd::features`] names it). `HeldTeamGrants`,
     /// `InviteCreatorStanding`, `BackupKeyApprovers` and `StateCaps` are rules apply reads from
-    /// the logged version, and `MeteredBlobs`, `XcallBudget`, `XcallKeepsQueue`,
+    /// the logged version, and `XcallBudget`, `XcallKeepsQueue`,
     /// `PipelinedCalls`, `PipelineAppCaller`, `FinalOutputsOnly`, `FileRetention`, `RunScopedFiles`,
-    /// `MeteredRuns`, `PipelineUsageBudget` and `OwnUploadsAsInputs` shape an app's entry (and `IndexedSessions` is a rule apply reads, `QuietGroups` a
-    /// Raft message a node sends by the logged version), which the node writes by the logged version:
+    /// `MeteredRuns`, `PipelineUsageBudget`, `OwnUploadsAsInputs` and `SignedTimeouts` shape an app's entry (and `IndexedSessions` is a rule apply reads, `QuietGroups` a
+    /// Raft message a node sends by the logged version, `ReportedUsage` a run's host the leader builds by it),
+    /// which the node writes by the logged version:
     /// no system entry names them.
     #[must_use]
     pub const fn names_an_entry(self) -> bool {
@@ -607,7 +610,6 @@ impl Feature {
                 | Self::InviteCreatorStanding
                 | Self::BackupKeyApprovers
                 | Self::StateCaps
-                | Self::MeteredBlobs
                 | Self::XcallBudget
                 | Self::XcallKeepsQueue
                 | Self::PipelinedCalls
@@ -621,6 +623,8 @@ impl Feature {
                 | Self::QuietGroups
                 | Self::PipelineUsageBudget
                 | Self::OwnUploadsAsInputs
+                | Self::ReportedUsage
+                | Self::SignedTimeouts
         )
     }
 
@@ -686,7 +690,6 @@ impl Feature {
             | Self::DeploymentTransfer => "1.0.0-rc.38",
             Self::SessionHolders
             | Self::StateCaps
-            | Self::MeteredBlobs
             | Self::XcallBudget
             | Self::PinnedLineage
             | Self::AppOrigins
@@ -709,11 +712,12 @@ impl Feature {
             | Self::MeteredRuns
             | Self::IndexedSessions
             | Self::PipelineUsageBudget
-            | Self::FileGrants
-            | Self::PublicFiles
             | Self::QuietGroups
             | Self::TenantsOnReplicas
-            | Self::OwnUploadsAsInputs => "1.0.0-rc.41",
+            | Self::OwnUploadsAsInputs
+            | Self::OperatorSecrets
+            | Self::ReportedUsage
+            | Self::SignedTimeouts => "1.0.0-rc.41",
         }
     }
 }
@@ -950,41 +954,6 @@ fn brings_lineage(slice: &super::HolderSlice) -> bool {
             .any(|v| !v.lineage.is_free())
 }
 
-/// Whether `slice` brings a release declaring `files.grants` ([`Feature::FileGrants`]).
-fn brings_file_grants(slice: &super::HolderSlice) -> bool {
-    slice
-        .packages
-        .values()
-        .flat_map(|p| p.versions.values())
-        .any(|v| !v.file_grants.is_empty())
-}
-
-/// Whether `slice` brings a release declaring `files.grants` `public`
-/// ([`Feature::PublicFiles`]).
-fn brings_public_files(slice: &super::HolderSlice) -> bool {
-    slice
-        .packages
-        .values()
-        .flat_map(|p| p.versions.values())
-        .any(|v| v.file_grants.contains(&calimero_bundle::FileGrants::Public))
-}
-
-/// Whether `class` carries a `grantsPublicFiles` reason ([`Feature::PublicFiles`]).
-fn grants_public_files(class: &crate::types::UpgradeClass) -> bool {
-    class
-        .reasons
-        .iter()
-        .any(|r| matches!(r, calimero_bundle::update::Reason::GrantsPublicFiles { .. }))
-}
-
-/// Whether `class` carries a `grantsFileExports` reason ([`Feature::FileGrants`]).
-fn grants_file_exports(class: &crate::types::UpgradeClass) -> bool {
-    class
-        .reasons
-        .iter()
-        .any(|r| matches!(r, calimero_bundle::update::Reason::GrantsFileExports { .. }))
-}
-
 /// Whether `class` carries a `pinsLineage` reason ([`Feature::PinnedLineage`]).
 fn pins_lineage(class: &crate::types::UpgradeClass) -> bool {
     class
@@ -1051,12 +1020,6 @@ impl SystemCmd {
                 if class.as_ref().is_some_and(pins_lineage) {
                     f.push(Feature::PinnedLineage);
                 }
-                if class.as_ref().is_some_and(grants_file_exports) {
-                    f.push(Feature::FileGrants);
-                }
-                if class.as_ref().is_some_and(grants_public_files) {
-                    f.push(Feature::PublicFiles);
-                }
                 if *auto {
                     f.push(Feature::AutoUpdates);
                 }
@@ -1079,12 +1042,6 @@ impl SystemCmd {
                 }
                 if pins_lineage(class) {
                     f.push(Feature::PinnedLineage);
-                }
-                if grants_file_exports(class) {
-                    f.push(Feature::FileGrants);
-                }
-                if grants_public_files(class) {
-                    f.push(Feature::PublicFiles);
                 }
                 f
             }
@@ -1163,6 +1120,10 @@ impl SystemCmd {
             Self::SetDeploymentSecret { .. } | Self::ClearDeploymentSecret { .. } => {
                 vec![Feature::DeploymentSecrets]
             }
+            Self::SetOperatorSecret { .. }
+            | Self::ClearOperatorSecret { .. }
+            | Self::GrantOperatorSecret { .. }
+            | Self::RevokeOperatorSecret { .. } => vec![Feature::OperatorSecrets],
             Self::SetPools { .. } => vec![Feature::ComputePools],
             Self::CreateDeployment {
                 deployment_needs_recovery: true,
@@ -1215,12 +1176,6 @@ impl SystemCmd {
                 }
                 if slice.apps.values().any(|a| a.access.site()) {
                     f.push(Feature::SiteGrants);
-                }
-                if brings_file_grants(slice) {
-                    f.push(Feature::FileGrants);
-                }
-                if brings_public_files(slice) {
-                    f.push(Feature::PublicFiles);
                 }
                 f
             }
@@ -1324,15 +1279,6 @@ impl SystemCmd {
                 }
                 if release.pipelines_only() {
                     f.push(Feature::PipelinesOnly);
-                }
-                if !release.file_grants.is_empty() {
-                    f.push(Feature::FileGrants);
-                }
-                if release
-                    .file_grants
-                    .contains(&calimero_bundle::FileGrants::Public)
-                {
-                    f.push(Feature::PublicFiles);
                 }
                 f
             }
@@ -1925,8 +1871,6 @@ mod tests {
                 "components": "computeOnly", "compute": { "": "h" },
                 "pipelines": { "p1": { "hash": "h", "worstCaseFuel": "1" } },
             })),
-            Feature::FileGrants => install(json!({ "fileGrants": "export" })),
-            Feature::PublicFiles => install(json!({ "fileGrants": ["public"] })),
             Feature::HeldDeletedOrgs => entry(json!({ "op": "deleteOrg", "args": { "org": "org",
                 "actor": "alice", "at": 1 } })),
             Feature::Pipelines => install(json!({
@@ -1941,11 +1885,13 @@ mod tests {
                 "secrets": { "API_KEY": { "host": "api.example.com", "paths": ["/"],
                     "header": "x-api-key", "stream": { "text": "/t" } } },
             })),
+            Feature::OperatorSecrets => entry(json!({ "op": "setOperatorSecret", "args": {
+                "name": "API_KEY", "value": "v", "packages": ["p"], "signers": ["did:key:z"],
+                "hosts": ["api.example.com"], "at": 1, "version": 1 } })),
             Feature::HeldTeamGrants
             | Feature::InviteCreatorStanding
             | Feature::BackupKeyApprovers
             | Feature::StateCaps
-            | Feature::MeteredBlobs
             | Feature::XcallBudget
             | Feature::XcallKeepsQueue
             | Feature::PipelinedCalls
@@ -1958,7 +1904,9 @@ mod tests {
             | Feature::IndexedSessions
             | Feature::QuietGroups
             | Feature::PipelineUsageBudget
-            | Feature::OwnUploadsAsInputs => unreachable!("no system entry names {feature:?}"),
+            | Feature::OwnUploadsAsInputs
+            | Feature::ReportedUsage
+            | Feature::SignedTimeouts => unreachable!("no system entry names {feature:?}"),
             Feature::NamedPool => entry(json!({
                 "op": "acquireRun", "args": { "app": "app", "run": "r", "payer": "p", "fuel": 1,
                 "memory_mib": 1, "pool": "big" }
@@ -2324,8 +2272,6 @@ mod tests {
                 Feature::UnclassifiedUpdates => Feature::UpgradePolicies,
                 Feature::UndoToInstalledRelease => Feature::RestorePoints,
                 Feature::AutoUpdateMembersStay => Feature::AutoUpdates,
-                // A release declaring public files declares `files.grants`.
-                Feature::PublicFiles => Feature::FileGrants,
                 Feature::SiteGrants => Feature::AccessGrants,
                 Feature::SecretStreams => Feature::DeclaredSecrets,
                 _ => feature,
@@ -2678,14 +2624,9 @@ mod tests {
         );
         for &feature in &rc40 {
             let refused = propose(&mut nodes, &uses(feature)).unwrap_err();
-            // A release declaring public files declares `files.grants`, refused first.
-            let first = match feature {
-                Feature::PublicFiles => Feature::FileGrants,
-                _ => feature,
-            };
             assert_eq!(
                 (refused.feature, refused.active.as_deref()),
-                (first, Some(RC39))
+                (feature, Some(RC39))
             );
         }
         for n in &mut nodes {
@@ -2702,28 +2643,21 @@ mod tests {
         // rc.41's wait past rc.40: an rc.40 node drops `DeleteOrg`'s time (a deleted
         // organization held against its owner's quota), and its group leaders would move a
         // placed tenant or session group back onto the system voters and cannot decode
-        // `DrainNode`, and it drops a release's `fileGrants`, so it cannot check the grants
-        // its runs make, nor serve the public files it asks for.
+        // `DrainNode`, and it cannot decode the operator's secrets.
         assert_eq!(
             rc41,
             [
-                Feature::FileGrants,
-                Feature::PublicFiles,
                 Feature::HeldDeletedOrgs,
                 Feature::PlacedSystemGroups,
-                Feature::TenantsOnReplicas
+                Feature::TenantsOnReplicas,
+                Feature::OperatorSecrets
             ]
         );
         for &feature in &rc41 {
             let refused = propose(&mut nodes, &uses(feature)).unwrap_err();
-            // A release declaring public files declares `files.grants`.
-            let first = match feature {
-                Feature::PublicFiles => Feature::FileGrants,
-                _ => feature,
-            };
             assert_eq!(
                 (refused.feature, refused.active.as_deref()),
-                (first, Some(RC40))
+                (feature, Some(RC40))
             );
         }
         for n in &mut nodes {

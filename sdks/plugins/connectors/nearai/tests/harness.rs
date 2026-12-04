@@ -73,6 +73,15 @@ fn an_action_posts_the_prompt_with_no_key_and_returns_the_answer() {
             "usage": { "prompt_tokens": 12, "completion_tokens": 2, "total_tokens": 14 }
         })
     );
+    assert_eq!(
+        t.reported_usage(),
+        [
+            ("tokens_in:qwen/qwen3.8-27b".to_owned(), 12),
+            ("tokens_out:qwen/qwen3.8-27b".to_owned(), 2),
+        ]
+        .into(),
+        "the answer's tokens, under the model asked for"
+    );
     let seen = seen.lock().expect("log");
     assert_eq!(seen.len(), 1);
     let req = &seen[0];
@@ -104,6 +113,10 @@ fn near_ais_error_reaches_the_app_as_its_typed_code() {
             code: "NearAiStatus".into(),
             fields: json!({ "status": 400, "message": "temperature is not supported by this model" }),
         })
+    );
+    assert!(
+        t.reported_usage().is_empty(),
+        "an error status reports no tokens"
     );
 }
 

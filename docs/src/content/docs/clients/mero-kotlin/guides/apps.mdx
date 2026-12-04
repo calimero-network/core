@@ -1,6 +1,6 @@
 ---
 title: Apps
-description: Create app instances from packages, review and apply updates, share public links, call intents, read views, stream events, store blobs and publish presence.
+description: Create app instances from packages, review and apply updates, share public links, call intents, read views, stream events and publish presence.
 ---
 
 ## Create an instance
@@ -101,13 +101,9 @@ client.events(appId, from = 0).collect { event -> /* event.kind, event.data */ }
 
 A sealed server-sent event stream; cancel the collecting coroutine to close it.
 
-## Blobs and presence
+## Presence
 
 ```kotlin
-val blob = client.uploadBlob(appId, bytes, "image/png")      // BlobInfo(blobId base58, id hex, size)
-val back = client.downloadBlob(appId, blob.blobId)
-val content = client.blobContent(appId, blob.blobId)         // bytes + the content type served
-val shared = client.downloadBlobGranted(appId, blobId, grant) // a run's grant: no session needed
 val outbox = client.apps.xcalls(app = appId)                 // a component app's pending xcalls, dead letters
 client.publishPresence(appId, seq = 1, state = "typing".encodeToByteArray())
 client.presence(appId)
@@ -115,21 +111,8 @@ client.presence(appId)
 
 ## Files
 
-A component app's files leave the node only over the attested sealed channel, and only the
-app's owner and its organization's members may export them:
-
-```kotlin
-val file = client.uploadFile(appId, bytes)                  // FileInfo(id, blobId, size, sha256, index)
-val large = client.uploadFile(appId, java.io.File(path))    // past 16 MiB: an upload session, read part by part
-val plain = client.exportFile(appId, file.id)               // in memory
-client.exportFileTo(appId, file.id, FileSink.of(output))    // streamed, one 64 KiB chunk at a time
-```
-
-An export asks the node for the file's segment hashes, checks the list against the file's id and
-every segment against its hash as it arrives, and the size and SHA-256 at the end
-(core's `Client::export_file_to`). A check that fails is an `ExportError` (`BAD_ANSWER`,
-`NOT_THE_FILE`, `TAMPERED`, `TOO_LARGE`); discard what the sink got then, since it may be a prefix.
-Cancel the coroutine to stop a download.
+A file reaches an app as the byte body of a call and leaves it only through an export or a streamed or public view under bytes egress.
+The client has no upload or download helper of its own; `client.apps.exportRef(app, reference)` and `exportApp(app)` take bytes out.
 
 ## Pipeline receipts
 

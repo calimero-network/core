@@ -73,20 +73,6 @@ async fn the_pending_bytes_budget_bounds_bodies_and_is_given_back() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn bodies_in_flight_take_no_upload_session_slots() {
-    let f = start().await;
-    let leader = f.leader();
-    let (_a, _hold_a, _) = stored(&f, leader, stream(10_000, 90)).await;
-    let (_b, _hold_b, _) = stored(&f, leader, stream(10_000, 91)).await;
-    let mut open = Vec::new();
-    for _ in 0..4 {
-        open.push(f.begun(1, 1_000).await);
-    }
-    let (status, code, _) = refusal(f.begin(1, 1_000).await.unwrap_err());
-    assert_eq!((status, code.as_str()), (429, "TOO_MANY_UPLOADS"));
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn bodies_whose_calls_are_still_running_take_none_of_the_pending_budget() {
     let f = start().await;
     let leader = f.leader();

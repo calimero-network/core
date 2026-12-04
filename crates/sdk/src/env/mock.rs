@@ -42,10 +42,10 @@ pub struct MockState {
     pub id_prefix: String,
     /// Events emitted: name, JSON data, audience.
     pub events: Vec<(String, Vec<u8>, Audience)>,
-    /// The app's blobs by id (hex), as the node would record them at upload.
-    pub blobs: HashMap<String, crate::BlobInfo>,
     /// xcalls sent: target app, method, JSON arguments.
     pub xcalls: Vec<(String, String, Vec<u8>)>,
+    /// The refs each xcall in [`Self::xcalls`] carried, by its index there (`xcall_with_bytes`).
+    pub xcall_refs: Vec<(usize, Vec<String>)>,
     /// What `search_query` answers, by table; a table not listed is not searchable.
     pub search: HashMap<String, crate::search::RawPage>,
     /// What answers synchronous xcalls (the JSON result, or the failure as text); without
@@ -77,9 +77,9 @@ impl Default for MockState {
             unique_n: 0,
             id_prefix: "1.1".into(),
             events: Vec::new(),
-            blobs: HashMap::new(),
             search: HashMap::new(),
             xcalls: Vec::new(),
+            xcall_refs: Vec::new(),
             sync_xcalls: None,
             sync_batches: Vec::new(),
         }
@@ -177,20 +177,6 @@ pub fn emit(name: &str, data: Vec<u8>, audience: Audience) -> Result<()> {
     Ok(())
 }
 
-pub fn blob_info(id: &str) -> Option<crate::BlobInfo> {
-    read(|s| s.blobs.get(id).cloned())
-}
-
-/// `"grant:<id>:<ttl>"`; panics, as the host traps, for an unknown blob or a TTL out of range.
-pub fn blob_grant(id: &str, ttl_seconds: u32) -> String {
-    // SAFETY: mirrors the host's trap (`HostDenied`), which ends the run.
-    assert!(
-        (1..=86_400).contains(&ttl_seconds) && blob_info(id).is_some(),
-        "host denied: unknown blob or grant ttl out of range"
-    );
-    format!("grant:{id}:{ttl_seconds}")
-}
-
 /// `"tag:<app id>:<hex SHA-256 of data>"`, so a tag is of its data and its app.
 pub fn crypto_sign(data: &[u8]) -> std::result::Result<Vec<u8>, String> {
     let app = read(|s| s.app_id.clone());
@@ -210,6 +196,20 @@ pub fn search_query(
 ) -> std::result::Result<crate::search::RawPage, String> {
     read(|s| s.search.get(table).cloned())
         .ok_or_else(|| format!("table {table:?} declares no search fields"))
+}
+
+pub fn xcall_with_bytes(
+    app: &str,
+    method: &str,
+    args: &[u8],
+    refs: &[String],
+) -> std::result::Result<(), String> {
+    with_mut(|s| {
+        s.xcall_refs.push((s.xcalls.len(), refs.to_vec()));
+        s.xcalls
+            .push((app.to_owned(), method.to_owned(), args.to_vec()));
+    });
+    Ok(())
 }
 
 pub fn xcall(app: &str, method: &str, args: &[u8]) -> std::result::Result<(), String> {
@@ -252,6 +252,10 @@ pub fn action_key() -> String {
 }
 
 pub fn action_view(_method: &str, _args: &[u8]) -> std::result::Result<Vec<u8>, String> {
+    Err(NO_ACTIONS.to_owned())
+}
+
+pub fn action_usage(_unit: &str, _amount: u64) -> std::result::Result<(), String> {
     Err(NO_ACTIONS.to_owned())
 }
 

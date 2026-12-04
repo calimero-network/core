@@ -12,8 +12,6 @@
 //! - **frontend connect**: the origins the served page may connect to
 //!   (`frontend.connect`, added to its `connect-src`), so data the page holds
 //!   may go there;
-//! - **file grants** (`files.grants`): whether the target's runs may let a caller export a
-//!   sealed file, which the current release's may not;
 //! - **interfaces** the bundle uses and exports;
 //! - **methods** (their kind, whether each needs a passkey confirmation, is
 //!   public, accepts the system, other apps or only the app's actions, and its
@@ -67,14 +65,10 @@ pub fn capability_sheet(from: &Side<'_>, to: &Side<'_>) -> Value {
         ),
         "secrets": secrets(from.manifest, to.manifest),
         "uses": uses(from.manifest, to.manifest),
-        "fileGrants": {
-            "from": from.manifest.files.as_ref().map(|f| &f.grants),
-            "to": to.manifest.files.as_ref().map(|f| &f.grants),
-            "added": (to.manifest.files.as_ref()).is_some_and(|t| {
-                t.grants.iter().any(|g| {
-                    !(from.manifest.files.as_ref()).is_some_and(|f| f.grants.contains(g))
-                })
-            }),
+        "bytesEgress": {
+            "from": declares_bytes_egress(from.manifest),
+            "to": declares_bytes_egress(to.manifest),
+            "added": declares_bytes_egress(to.manifest) && !declares_bytes_egress(from.manifest),
         },
         "frontend": frontend(from.manifest, to.manifest),
         "interfaces": {
@@ -113,7 +107,7 @@ fn side(s: &Side<'_>) -> Value {
 }
 
 /// A release on its own: [`side`] plus its author, outbound prefixes, the origins its page
-/// may connect to and embedded ABI.
+/// may connect to, the views it serves to anyone (`publicViews`, when it has any) and embedded ABI.
 #[must_use]
 pub fn capability_card(s: &Side<'_>) -> Value {
     let mut card = side(s);
@@ -134,11 +128,22 @@ pub fn capability_card(s: &Side<'_>) -> Value {
         .collect::<Vec<_>>());
     card["secrets"] = json!(secrets);
     card["uses"] = json!(s.manifest.uses.clone().unwrap_or_default());
-    if let Some(files) = &s.manifest.files {
-        card["fileGrants"] = json!(files.grants);
+    if declares_bytes_egress(s.manifest) {
+        card["bytesEgress"] = json!(true);
+    }
+    let public_views: BTreeSet<_> = (declared(s.abi))
+        .filter(|(_, m)| m["publicView"].as_bool().unwrap_or(false))
+        .map(|(name, _)| name)
+        .collect();
+    if !public_views.is_empty() {
+        card["publicViews"] = json!(public_views);
     }
     card["abi"] = json!(s.abi);
     card
+}
+
+fn declares_bytes_egress(manifest: &BundleManifest) -> bool {
+    manifest.bytes.is_some_and(|b| b.egress)
 }
 
 /// The secrets each side declares: `{ added, removed, kept }` by name, `bindingChanged`, the
@@ -287,6 +292,7 @@ fn method_facts(m: &Value) -> Value {
         "kind": m["kind"],
         "confirm": flag("confirm"),
         "public": flag("public"),
+        "publicView": flag("publicView"),
         "rate": m["rate"],
         "allowSystem": flag("allowSystem"),
         "allowApps": m.get("allowApps").cloned().unwrap_or_else(|| json!([])),
@@ -507,6 +513,27 @@ mod tests {
         assert_eq!(card["uses"]["inference"]["mode"], json!("create"));
     }
 
+    /// A release's card names the views it marks `public_view`, which anyone reads once the owner
+    /// turns bytes egress on, and the sheet shows the flag of an added or changed method.
+    #[test]
+    fn the_card_lists_the_public_views() {
+        let m = manifest(json!({
+            "version": "1.0", "package": "p", "appVersion": "1.0.0", "minRuntimeVersion": "0.1.0",
+        }));
+        let mut shown = method("view");
+        shown["publicView"] = json!(true);
+        let abi = json!({ "methods": { "shown": shown, "hidden": method("view") } });
+        let card = capability_card(&side("1.0.0", &m, Some(&abi)));
+        assert_eq!(card["publicViews"], json!(["shown"]));
+        assert!(capability_card(&side("1.0.0", &m, None))["publicViews"].is_null());
+        let none = json!({ "methods": { "hidden": method("view") } });
+        let sheet = capability_sheet(
+            &side("1.0.0", &m, Some(&none)),
+            &side("1.1.0", &m, Some(&abi)),
+        );
+        assert_eq!(sheet["methods"]["added"][0]["publicView"], json!(true));
+    }
+
     /// An origin the target's page may connect to that the current one's may not is
     /// listed as added: data the page holds may go there.
     #[test]
@@ -593,7 +620,7 @@ mod tests {
                 "sweep": { "kind": "timer", "every": "1h", "allowSystem": true },
             },
             "events": { "Changed": { "id": "string" }, "Wiped": null },
-            "world": "calimero:app@0.5.12",
+            "world": "calimero:app@0.7.0",
         });
         let sheet = capability_sheet(
             &side("1.0.0", &from, Some(&a)),
@@ -633,7 +660,8 @@ mod tests {
                      system: bool,
                      returns: Value| {
             json!({
-                "name": name, "kind": kind, "confirm": confirm, "public": public, "rate": rate,
+                "name": name, "kind": kind, "confirm": confirm, "public": public, "publicView": false,
+                "rate": rate,
                 "allowSystem": system, "allowApps": [], "allowAction": false,
                 "params": [], "returns": returns,
             })

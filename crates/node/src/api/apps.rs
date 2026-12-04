@@ -789,6 +789,7 @@ async fn create_instance(
                 last_upgrade: None,
                 owner_seen_at: None,
                 deployment: body.deployment,
+                egress_epoch: 0,
                 compute_bundle,
                 components,
                 release,
@@ -1715,7 +1716,7 @@ async fn app_xcalls(
     Ok(Json(node.app_xcalls(&app).await?))
 }
 
-/// What the app's storage holds: keys, bytes, blobs, and when it last
+/// What the app's storage holds: keys, bytes, the bytes of its files, and when it last
 /// committed a write (Unix seconds; `null` before its first).
 async fn app_storage(
     State(node): State<Arc<Node>>,
@@ -1730,7 +1731,6 @@ async fn app_storage(
     Ok(Json(json!(AppStorage {
         keys: stats.keys,
         bytes: stats.bytes,
-        blobs: stats.blobs.len() as u64,
         blob_bytes: stats.blob_bytes,
         last_write_at: last_write.map(|ms| ms / 1000),
     })))
@@ -2101,8 +2101,9 @@ async fn secrets_gate(
 }
 
 /// The secrets the release an instance runs declares, and for each whether the instance
-/// has its own value (`source: app`, with its fingerprint, who set it and when) or uses the
-/// operator's (`source: cluster`). Never a value.
+/// has its own value (`source: app`, with its fingerprint, who set it and when), its
+/// deployment's (`deployment`), the cluster operator's granted one (`operator`) or a node's
+/// (`cluster`). Never a value.
 async fn app_secrets(
     State(node): State<Arc<Node>>,
     headers: HeaderMap,
@@ -2110,27 +2111,37 @@ async fn app_secrets(
 ) -> ApiResult {
     let (p, app, declared) = secrets_gate(&node, &headers, &app_id, false).await?;
     let own = node
-        .view(&ViewRequest {
-            app_id: app.app_id.clone(),
-            method: crate::node::SECRETS_VIEW.to_owned(),
-            args: Value::Null,
-            caller: p.caller,
-            strong: true,
-            min_index: 0,
-            via: None,
-            action: None,
-        })
+        .view(&ViewRequest::new(
+            app.app_id.clone(),
+            crate::node::SECRETS_VIEW.to_owned(),
+            Value::Null,
+            p.caller,
+        ))
         .await?
         .result;
-    // The names its deployment holds a value of: the instance's owner learns only that
-    // one is set there, never its fingerprint nor who set it.
+    // The names its deployment, or the operator through a grant, holds a value of: the
+    // instance's owner learns only that one is set there, never its fingerprint nor who set it.
     let package = node.release_of_app(&app).map(|r| r.at.package);
-    let from_deployment: std::collections::BTreeSet<String> = node.sys(|s| {
-        package
-            .as_deref()
-            .and_then(|p| s.deployment_secrets_of(&app.app_id, p))
+    let (from_deployment, from_operator, managed) = node.sys(|s| {
+        let Some(p) = package.as_deref() else {
+            return Default::default();
+        };
+        let deployment: BTreeSet<String> = s
+            .deployment_secrets_of(&app.app_id, p)
             .map(|h| h.keys().cloned().collect())
-            .unwrap_or_default()
+            .unwrap_or_default();
+        let Some(signer) = s.signer_of(p) else {
+            return (deployment, BTreeSet::new(), BTreeSet::new());
+        };
+        let operator: BTreeSet<String> = s
+            .operator_secrets_for(&app.app_id, (p, signer), &declared)
+            .map(|(name, _)| name.clone())
+            .collect();
+        let managed: BTreeSet<String> = (declared.keys())
+            .filter(|name| s.operator_covers(name, (p, signer)))
+            .cloned()
+            .collect();
+        (deployment, operator, managed)
     });
     let secrets: BTreeMap<String, SecretView> = declared
         .into_iter()
@@ -2148,19 +2159,38 @@ async fn app_secrets(
                 fingerprint: None,
                 set_by: None,
                 set_at: None,
+                managed: managed.contains(&name),
             };
-            if let Some(o) = own.get(&name).filter(|o| o.is_object()) {
+            if row.managed {
+                if from_operator.contains(&name) {
+                    "operator".clone_into(&mut row.source);
+                }
+            } else if let Some(o) = own.get(&name).filter(|o| o.is_object()) {
                 "app".clone_into(&mut row.source);
                 row.fingerprint = o["fingerprint"].as_str().map(str::to_owned);
                 row.set_by = o["setBy"].as_str().map(str::to_owned);
                 row.set_at = o["setAt"].as_u64();
             } else if from_deployment.contains(&name) {
                 "deployment".clone_into(&mut row.source);
+            } else if from_operator.contains(&name) {
+                "operator".clone_into(&mut row.source);
             }
             (name, row)
         })
         .collect();
     Ok(Json(json!(AppSecrets { secrets })))
+}
+
+/// Whether the operator's secret `name` covers the release `app` runs
+/// ([`crate::system::SystemState::operator_covers`]).
+fn operator_covers(node: &Node, app: &crate::types::AppRecord, name: &str) -> bool {
+    let Some(package) = node.release_of_app(app).map(|r| r.at.package) else {
+        return false;
+    };
+    node.sys(|s| {
+        s.signer_of(&package)
+            .is_some_and(|signer| s.operator_covers(name, (&package, signer)))
+    })
 }
 
 /// Set the instance's own value of a secret its release declares, attached only where
@@ -2176,6 +2206,14 @@ async fn app_secret_set(
     if !declared.contains_key(&name) {
         return Err(ApiError::not_found(
             "the release this app runs declares no such secret",
+        ));
+    }
+    if operator_covers(&node, &app, &name) {
+        return Err(ApiError::new(
+            403,
+            "SECRET_MANAGED",
+            "the cluster operator's secret of this name covers the release this app runs: \
+             no value of the instance's own is used",
         ));
     }
     let value = crate::component::SecretValue(body.value);
@@ -2270,16 +2308,12 @@ async fn app_pipeline_settings(
 ) -> ApiResult {
     let (p, app) = pipeline_settings_gate(&node, &headers, &app_id, false).await?;
     let held = node
-        .view(&ViewRequest {
-            app_id: app.app_id.clone(),
-            method: crate::node::PIPELINE_SETTINGS_VIEW.to_owned(),
-            args: Value::Null,
-            caller: p.caller,
-            strong: true,
-            min_index: 0,
-            via: None,
-            action: None,
-        })
+        .view(&ViewRequest::new(
+            app.app_id.clone(),
+            crate::node::PIPELINE_SETTINGS_VIEW.to_owned(),
+            Value::Null,
+            p.caller,
+        ))
         .await?
         .result;
     Ok(Json(json!(PipelineSettings {
@@ -2902,14 +2936,13 @@ pub(super) struct AppInviteView {
     scope: Option<Value>,
 }
 
-/// `GET /apps/{app}/storage`: keys, bytes, blobs, and when it last committed a write (Unix
-/// seconds; `null` before its first).
+/// `GET /apps/{app}/storage`: keys, bytes, the bytes of its files, and when it last committed a
+/// write (Unix seconds; `null` before its first).
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub(super) struct AppStorage {
     keys: u64,
     bytes: u64,
-    blobs: u64,
     blob_bytes: u64,
     last_write_at: Option<u64>,
 }
@@ -2970,7 +3003,8 @@ pub(super) struct AppSecrets {
 }
 
 /// A declared secret: where it goes, and whose value it takes (`app`: the instance's own,
-/// with its fingerprint; `deployment`; `cluster`: the operator's).
+/// with its fingerprint; `deployment`; `operator`; `cluster`: the node's), and whether the
+/// operator's secret covers its release, so no own or deployment value of it is used.
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub(super) struct SecretView {
@@ -2992,6 +3026,8 @@ pub(super) struct SecretView {
     set_by: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     set_at: Option<u64>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    managed: bool,
 }
 
 /// `PUT /apps/{app}/pipeline-settings`: how many days a pipeline run's final outputs are held.

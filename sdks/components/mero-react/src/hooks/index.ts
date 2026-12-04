@@ -36,8 +36,6 @@ export type { CreateInviteInput, InviteRedemption, InviteRedemptionStatus } from
 export { useConsent } from './consent';
 export type { WaitOptions } from './consent';
 
-export { useUploadBlob, useBlobInfo, useBlobUrl, useBlobs, useDeleteBlob } from './blobs';
-export type { BlobHookOptions, UseBlobUrlOptions } from './blobs';
 
 export { useEphemeral, jsonCodec } from './presence';
 export type { Codec, EphemeralEntry, UseEphemeralOptions, UseEphemeralResult } from './presence';

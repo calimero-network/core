@@ -20,7 +20,6 @@ pub struct PutOut {
 #[derive(serde::Serialize, AbiType)]
 pub struct BodyOwner {
     pub caller: String,
-    pub uploader: Option<String>,
 }
 
 #[derive(serde::Serialize, AbiType)]
@@ -150,6 +149,39 @@ impl Files {
         Ok(out)
     }
 
+    /// [`Self::put_file`] without the SHA-256, which a file past one body's size costs too much
+    /// fuel to hash in the guest: the caller hashes the stream itself.
+    pub fn put_big(&mut self, len: u64, seed: u64) -> app::Result<PutOut> {
+        self.puts.add(1)?;
+        let mut writer = calimero_sdk::files::create()?;
+        for piece in stream(len, seed) {
+            writer.write_all(&piece)?;
+        }
+        let id = writer.finish()?;
+        self.kept.insert(&id.to_string(), &id)?;
+        Ok(PutOut {
+            id: id.to_string(),
+            sha256: String::new(),
+        })
+    }
+
+    /// Writes `len` bytes of `seed`'s stream as a file of `content_type` and keeps it.
+    pub fn put_typed(&mut self, content_type: String, len: u64, seed: u64) -> app::Result<PutOut> {
+        self.puts.add(1)?;
+        let mut hash = Sha256::new();
+        let mut writer = calimero_sdk::files::create_typed(&content_type)?;
+        for piece in stream(len, seed) {
+            hash.update(&piece);
+            writer.write_all(&piece)?;
+        }
+        let id = writer.finish()?;
+        self.kept.insert(&id.to_string(), &id)?;
+        Ok(PutOut {
+            id: id.to_string(),
+            sha256: hex(&hash.finalize()),
+        })
+    }
+
     /// Keeps the byte body of the call and answers its id; none when the call carried no body.
     #[app::accepts_body]
     pub fn put_body(&mut self) -> app::Result<Option<String>> {
@@ -184,7 +216,7 @@ impl Files {
         app::bail!(Error::Failed)
     }
 
-    /// Keeps the body and answers the call's caller beside the body's recorded uploader.
+    /// Keeps the body and answers the call's caller.
     #[app::accepts_body]
     pub fn body_owner(&mut self) -> app::Result<BodyOwner> {
         self.puts.add(1)?;
@@ -194,10 +226,63 @@ impl Files {
             calimero_sdk::env::Caller::Account(account) => account,
             _ => String::new(),
         };
-        Ok(BodyOwner {
-            caller,
-            uploader: calimero_sdk::files::uploader(&id),
-        })
+        Ok(BodyOwner { caller })
+    }
+
+    /// Sends the kept refs `ids` to `method` of app `app` with an xcall.
+    pub fn send_bytes(
+        &mut self,
+        app: String,
+        method: String,
+        ids: Vec<BlobRef>,
+    ) -> app::Result<()> {
+        self.puts.add(1)?;
+        let none = std::collections::BTreeMap::<String, String>::new();
+        calimero_sdk::env::xcall_with_bytes(&app, &method, &none, &ids)?;
+        Ok(())
+    }
+
+    /// Keeps the refs another app sent and answers how many.
+    #[app::allow(app = "*")]
+    #[app::accepts_body]
+    pub fn take_bytes(&mut self) -> app::Result<u64> {
+        self.puts.add(1)?;
+        let refs = calimero_sdk::files::received();
+        for id in &refs {
+            self.kept.insert(&id.to_string(), id)?;
+        }
+        Ok(refs.len() as u64)
+    }
+
+    /// Reads the refs another app sent and keeps none: they stay unreferenced.
+    #[app::allow(app = "*")]
+    #[app::accepts_body]
+    pub fn drop_bytes(&mut self) -> app::Result<u64> {
+        self.puts.add(1)?;
+        Ok(calimero_sdk::files::received().len() as u64)
+    }
+
+    /// Keeps a file the app holds, so state refers to it.
+    pub fn keep_file(&mut self, id: BlobRef) -> app::Result<()> {
+        self.puts.add(1)?;
+        self.kept.insert(&id.to_string(), &id)?;
+        Ok(())
+    }
+
+    /// Reads the refs another app sent, then fails: the receiver must hold nothing.
+    #[app::allow(app = "*")]
+    #[app::accepts_body]
+    pub fn take_and_fail(&mut self) -> app::Result<()> {
+        self.puts.add(1)?;
+        let _refs = calimero_sdk::files::received();
+        app::bail!(Error::Failed)
+    }
+
+    /// A method that does not take refs: a send of bytes to it is refused.
+    #[app::allow(app = "*")]
+    pub fn take_plain(&mut self) -> app::Result<()> {
+        self.puts.add(1)?;
+        Ok(())
     }
 
     /// Writes a file and keeps no reference to it: nothing retains it.
@@ -224,6 +309,13 @@ impl Files {
         read_all(&id)
     }
 
+    /// `readFile`, which a client may watch.
+    #[app::view(subscribable)]
+    pub fn watch_file(&self, id: BlobRef) -> app::Result<ReadOut> {
+        let _clock = env::time_now(); // every entry re-runs a view that reads the clock
+        read_all(&id)
+    }
+
     /// Answers the view with these parts as a stream; what it would return is dropped.
     #[app::view]
     pub fn stream_parts(&self, parts: Vec<PartArg>) -> app::Result<()> {
@@ -236,11 +328,76 @@ impl Files {
         app::stream(&parts)
     }
 
+    /// `readFile`, open to any app: an xcall view of it asks for the bytes.
+    #[app::view]
+    #[app::allow(app = "*")]
+    pub fn app_read_file(&self, id: BlobRef) -> app::Result<ReadOut> {
+        read_all(&id)
+    }
+
+    /// `streamParts`, open to any app: an xcall view of it asks for a stream.
+    #[app::view]
+    #[app::allow(app = "*")]
+    pub fn app_stream_parts(&self, parts: Vec<PartArg>) -> app::Result<()> {
+        self.stream_parts(parts)
+    }
+
     /// `streamParts` for a public link's visitor, who has no account.
     #[app::public]
     #[app::view]
     pub fn public_stream_parts(&self, parts: Vec<PartArg>) -> app::Result<()> {
         self.stream_parts(parts)
+    }
+
+    /// `streamParts`, served to anyone at `/apps/{app}/public/publicParts`.
+    #[app::view]
+    #[app::public_view]
+    pub fn public_parts(&self, parts: Vec<PartArg>) -> app::Result<()> {
+        self.stream_parts(parts)
+    }
+
+    /// `streamParts`, for a visitor through a public link.
+    #[app::view]
+    #[app::public]
+    pub fn link_parts(&self, parts: Vec<PartArg>) -> app::Result<()> {
+        self.stream_parts(parts)
+    }
+
+    /// A call that needs the caller's step-up confirmation.
+    #[app::confirm]
+    pub fn confirmed_noop(&mut self) -> app::Result<()> {
+        Ok(())
+    }
+
+    /// `readFile`, served to anyone: a public view reads bytes as any view does.
+    #[app::view]
+    #[app::public_view]
+    pub fn public_read(&self, id: BlobRef) -> app::Result<ReadOut> {
+        read_all(&id)
+    }
+
+    /// A plain value, served to anyone.
+    #[app::view]
+    #[app::public_view]
+    pub fn public_echo(&self, text: String) -> app::Result<String> {
+        Ok(text)
+    }
+
+    /// Never returns: the node's fuel or wall-clock budget stops it, as for any view.
+    #[app::view]
+    #[app::public_view]
+    pub fn public_spin(&self) -> app::Result<()> {
+        let mut n: u64 = 0;
+        loop {
+            n = std::hint::black_box(n.wrapping_add(1));
+        }
+    }
+
+    /// A view a public link's visitor may call, which is not a public view.
+    #[app::view]
+    #[app::public]
+    pub fn link_only(&self) -> app::Result<String> {
+        Ok("link".to_owned())
     }
 
     /// Reads `rounds` times `max` bytes of the file in a view, answering how many came back.
@@ -271,13 +428,13 @@ impl Files {
         read_all(&id)
     }
 
-    /// What `blobs.info` answers for the id: a file answers like any blob, with no content type.
+    /// What `files.info` answers for the id.
     #[app::view]
-    pub fn blob_info(&self, id: BlobRef) -> app::Result<Option<InfoOut>> {
-        Ok(id.info().map(|i| InfoOut {
+    pub fn file_info(&self, id: BlobRef) -> app::Result<Option<InfoOut>> {
+        Ok(calimero_sdk::files::info(&id).map(|i| InfoOut {
             size: i.size.to_string(),
             sha256: hex(&i.sha256),
-            mime: i.mime,
+            mime: i.content_type,
         }))
     }
 
@@ -285,34 +442,6 @@ impl Files {
     #[app::view]
     pub fn type_of(&self, id: BlobRef) -> app::Result<Option<String>> {
         Ok(calimero_sdk::files::info(&id).map(|i| i.content_type))
-    }
-
-    /// Who uploaded the file `id`.
-    #[app::view]
-    pub fn uploader_of(&self, id: BlobRef) -> app::Result<Option<String>> {
-        Ok(calimero_sdk::files::uploader(&id))
-    }
-
-    /// An export grant of the sealed file `id` for the caller, for `ttl` seconds.
-    #[app::view]
-    pub fn grant_export(&self, id: BlobRef, ttl: u32) -> app::Result<String> {
-        calimero_sdk::files::grant_export(&id, ttl)
-    }
-
-    /// Asks that the file `id` be readable by anyone, once a person approves.
-    pub fn request_public(&mut self, id: BlobRef) -> app::Result<()> {
-        calimero_sdk::files::request_public(&id)
-    }
-
-    /// Makes the file `id` private again.
-    pub fn make_private(&mut self, id: BlobRef) -> app::Result<()> {
-        calimero_sdk::files::make_private(&id)
-    }
-
-    /// Asks for a download grant of the id; a sealed file is refused.
-    #[app::view]
-    pub fn share_file(&self, id: BlobRef) -> app::Result<String> {
-        Ok(id.grant(60))
     }
 
     /// Writes a file and `pad` bytes of state: past the log's entry cap the entry is replaced.

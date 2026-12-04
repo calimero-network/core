@@ -735,11 +735,14 @@ pub(super) struct CapabilityCard {
     secrets: Value,
     uses: Value,
     abi: Value,
-    /// The manifest's `files.grants`: `export` when its runs may grant a caller the export of
-    /// a file, `public` when they may ask that a file be readable by anyone (a person
-    /// approves each); absent when only the owner and the organization's members export one.
+    /// `true` when the manifest declares `bytes.egress`: its views may stream bytes to callers
+    /// outside the owner and the organization's members, once the owner turns that on.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    bytes_egress: bool,
+    /// The views the release marks `public_view`, which anyone reads once egress is on; left out
+    /// when it has none.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    file_grants: Vec<calimero_bundle::FileGrants>,
+    public_views: Vec<String>,
     #[serde(default)]
     destinations: Option<Vec<String>>,
     #[serde(default)]

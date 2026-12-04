@@ -1,46 +1,22 @@
-//! `POST /apps/{app}/files/{id}/export` and `GET /apps/{app}/files/{id}/segments/{k}`: taking a
-//! file out of the node over the sealed channel, its record first (size, SHA-256 and segment
-//! list), then each segment, which the client checks against the record.
-//!
-//! The owner and the organization's members export any file; anyone else only with an export
-//! grant one of the app's runs made for them (`?grant=`,
-//! [Export grants](https://calimero-network.github.io/core/protocol/blobs/#export-grants)).
-//! `POST /apps/{app}/pipeline-runs/{run}/export` does so for every file a run made.
+//! The per-account budget of exports ([`ExportLimits`]), which the whole-app and per-file
+//! exports of [`super::app_export`] spend from.
 
-use std::collections::{BTreeSet, HashMap};
-use std::sync::{Arc, Mutex};
+use std::collections::HashMap;
+use std::sync::Mutex;
 use std::time::Instant;
 
-use axum::extract::{Path, Query, State};
-use axum::http::{header, HeaderMap};
-use axum::response::{IntoResponse, Response};
-use axum::Json;
-use futures_util::StreamExt;
-use serde::{Deserialize, Serialize};
-
-use super::files::{files_gate_p, reach_file, reach_segment, sealed_file};
-use super::pipeline_receipt::ended_run;
-use super::pipelines::component_app;
-use super::{gate, may_handle_files, parse_blob_id, ApiResult};
-use crate::component::StepState;
 use crate::error::ApiError;
-use crate::files::export_grant_holds;
 use crate::node::Node;
-use crate::system::cluster_version::Feature;
-use crate::types::{AppRecord, Caller, Executor};
 
 const MAX_EXPORTS_PER_MINUTE: f64 = 30.0; // exports one account may ask of one node per minute
-const MAX_GRANT_EXPORTS_PER_MINUTE: f64 = 300.0; // exports one app's grants may ask of one node per minute
-const MAX_TRACKED_ACCOUNTS: usize = 4096; // accounts and apps whose bucket is kept at once
-const RUN_EXPORT_READS: usize = 16; // file records one run export asks the leader for at once
+const MAX_TRACKED_ACCOUNTS: usize = 4096; // accounts whose bucket is kept at once
 
 const TOO_MANY_EXPORTS: &str = "TOO_MANY_EXPORTS";
-const NO_SUCH_SEGMENT: &str = "NO_SUCH_SEGMENT";
 
-/// A token bucket per account (`MAX_EXPORTS_PER_MINUTE`) and per app whose grants are used
-/// (`app:<id>`, `MAX_GRANT_EXPORTS_PER_MINUTE`), each refilled evenly over a minute.
+/// A token bucket per account and per public read scope (`public:<id>`, `public:*`), each
+/// refilled evenly over a minute.
 #[derive(Default)]
-pub struct ExportLimits(Mutex<HashMap<String, (f64, Instant)>>);
+pub struct ExportLimits(Mutex<HashMap<String, (f64, Instant, f64)>>);
 
 impl ExportLimits {
     /// Takes a token from `key`'s bucket of `per_minute`; false when it is empty or the node
@@ -56,31 +32,28 @@ impl ExportLimits {
             .0
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let refill = |(tokens, at): &(f64, Instant)| {
-            (tokens + now.duration_since(*at).as_secs_f64() * per_minute / 60.0).min(per_minute)
+        let refill = |(tokens, at, rate): &(f64, Instant, f64)| {
+            (tokens + now.duration_since(*at).as_secs_f64() * rate / 60.0).min(*rate)
         };
         if buckets.len() >= MAX_TRACKED_ACCOUNTS && !buckets.contains_key(key) {
-            buckets.retain(|_, b| refill(b) < per_minute);
+            buckets.retain(|_, b| refill(b) < b.2);
             if buckets.len() >= MAX_TRACKED_ACCOUNTS {
                 return false;
             }
         }
-        let bucket = buckets.entry(key.to_owned()).or_insert((per_minute, now));
+        let bucket = buckets
+            .entry(key.to_owned())
+            .or_insert((per_minute, now, per_minute));
         let tokens = refill(bucket);
         if tokens < cost {
-            *bucket = (tokens, now);
+            bucket.0 = tokens;
+            bucket.1 = now;
             return false;
         }
-        *bucket = (tokens - cost, now);
+        bucket.0 = tokens - cost;
+        bucket.1 = now;
         true
     }
-}
-
-/// `?grant=` on an export or a segment: an export grant one of the app's runs made for the caller.
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct ExportGrant {
-    grant: Option<String>,
 }
 
 fn too_many_exports() -> ApiError {
@@ -91,61 +64,8 @@ fn too_many_exports() -> ApiError {
     )
 }
 
-/// The app whose file `raw` the caller may export with `grant`: one who reaches the app
-/// (its access rule, as for a call), a person or an API key named by the grant, which still
-/// holds, from a release that still grants exports. A grant that does not hold answers as a
-/// missing file: it proves nothing.
-async fn granted(
-    node: &Node,
-    headers: &HeaderMap,
-    app_id: &str,
-    raw: &[u8; 32],
-    grant: &str,
-) -> Result<AppRecord, ApiError> {
-    let app = node.app(&node.canonical_app_id(app_id)).await?;
-    if app.executor != Executor::Component {
-        return Err(ApiError::new(
-            409,
-            "NOT_SUPPORTED",
-            "only a component app holds files",
-        ));
-    }
-    node.require_features(&[Feature::FileGrants]).await?;
-    let p = gate(node, headers, &app, "__blob", false).await?;
-    let holder = match &p.caller {
-        Caller::Account { account } => format!("account:{account}"),
-        Caller::ApiKey { key, .. } => format!("key:{key}"),
-        Caller::Public | Caller::App { .. } | Caller::System | Caller::Visitor { .. } => {
-            return Err(ApiError::unauthenticated("sign in to use an export grant"));
-        }
-    };
-    let now = node.app_clock().now_ms();
-    let holds = export_grant_holds(
-        &node.export_grant_key(),
-        &app.app_id,
-        raw,
-        &holder,
-        grant,
-        now,
-    );
-    if !holds || !node.grants_exports(&app.app_id, &app.bundle) {
-        return Err(ApiError::not_found("no such file in this app"));
-    }
-    Ok(app)
-}
-
-/// The app's file `id` as its leader holds it, else 404. A run's log an earlier release kept
-/// may hold user data: it leaves the node no more.
-async fn exported_file(
-    node: &Node,
-    app: &crate::types::AppRecord,
-    raw: &[u8; 32],
-) -> Result<(u64, crate::component::blobs::FileSeal), ApiError> {
-    sealed_file(node, app, raw, |seal| !seal.log && seal.leaves()).await
-}
-
 /// Takes one export from `account`'s budget, else `429 TOO_MANY_EXPORTS`.
-fn spend_export(node: &Node, account: &str) -> Result<(), ApiError> {
+pub(super) fn spend_export(node: &Node, account: &str) -> Result<(), ApiError> {
     if node
         .api_limits
         .exports()
@@ -156,190 +76,9 @@ fn spend_export(node: &Node, account: &str) -> Result<(), ApiError> {
     Err(too_many_exports())
 }
 
-/// What an export answers for `app`'s file `raw`: its record, which the client fetches and
-/// checks the segments against.
-async fn file_export(
-    node: &Node,
-    app: &crate::types::AppRecord,
-    raw: [u8; 32],
-) -> Result<FileExport, ApiError> {
-    let (size, seal) = exported_file(node, app, &raw).await?;
-    Ok(FileExport {
-        app: app.app_id.clone(),
-        id: hex::encode(raw),
-        size,
-        sha256: hex::encode(&seal.sha256.0),
-        segments: seal.segments,
-    })
-}
-
-/// The file's record: what the client needs to fetch its segments and check them.
-pub async fn export(
-    State(node): State<Arc<Node>>,
-    headers: HeaderMap,
-    Path((app_id, id)): Path<(String, String)>,
-    Query(q): Query<ExportGrant>,
-) -> ApiResult<Json<FileExport>> {
-    let raw = parse_blob_id(&id)?;
-    let app = match q.grant.as_deref() {
-        Some(grant) => {
-            let app = granted(&node, &headers, &app_id, &raw, grant).await?;
-            let bucket = format!("app:{}", app.app_id);
-            if !node
-                .api_limits
-                .exports()
-                .take(&bucket, MAX_GRANT_EXPORTS_PER_MINUTE)
-            {
-                return Err(too_many_exports());
-            }
-            app
-        }
-        None => {
-            let (app, account, p) = files_gate_p(&node, &headers, &app_id, false).await?;
-            reach_file(&node, &app, &p, &raw).await?;
-            spend_export(&node, &account)?;
-            app
-        }
-    };
-    Ok(Json(file_export(&node, &app, raw).await?))
-}
-
-/// Every file an ended pipeline run's steps made, each as [`export`] answers it, all for one
-/// export of the caller's budget.
-pub async fn export_run(
-    State(node): State<Arc<Node>>,
-    headers: HeaderMap,
-    Path((app_id, run)): Path<(String, String)>,
-) -> ApiResult<Json<PipelineRunExport>> {
-    let app_id = node.canonical_app_id(&app_id);
-    let app = component_app(&node, &app_id).await?;
-    // Reading a run takes `*`, so an API key scoped to files alone gets no run's outputs.
-    let p = gate(&node, &headers, &app, "*", false).await?;
-    let handles = |a: &&str| node.sys(|s| may_handle_files(s, &app, Some(a)));
-    let Some(account) = p.caller.account().filter(handles).map(str::to_owned) else {
-        return Err(ApiError::forbidden(
-            "only those who handle the app's files export a run's outputs",
-        ));
-    };
-    spend_export(&node, &account)?;
-    let source = ended_run(&node, &app_id, &run, &p, false).await?;
-    let ids: BTreeSet<String> = match &source.run.final_steps {
-        // A run that holds its other files hands out only the finals it counted.
-        Some(_) => source.run.final_files.keys().cloned().collect(),
-        None => (source.run.steps.values())
-            .flat_map(StepState::outputs)
-            .map(|o| o.id.clone())
-            .collect(),
-    };
-    let (node, app) = (&*node, &app);
-    let ids: Vec<String> = ids.into_iter().collect();
-    let results: Vec<_> = futures_util::stream::iter(ids.clone())
-        .map(|id| async move { file_export(node, app, parse_blob_id(&id)?).await })
-        .buffered(RUN_EXPORT_READS)
-        .collect()
-        .await;
-    let (files, missing) = sort_exports(&ids, results)?;
-    Ok(Json(PipelineRunExport { files, missing }))
-}
-
-/// The files of `results` (one per id of `ids`, in order), and the ids of those that are gone;
-/// any other refusal fails the export.
-fn sort_exports(
-    ids: &[String],
-    results: Vec<Result<FileExport, ApiError>>,
-) -> Result<(Vec<FileExport>, Vec<String>), ApiError> {
-    let (mut files, mut missing) = (Vec::new(), Vec::new());
-    for (id, result) in ids.iter().zip(results) {
-        match result {
-            Ok(file) => files.push(file),
-            Err(e) if e.status == 404 => missing.push(id.clone()),
-            Err(e) => return Err(e),
-        }
-    }
-    Ok((files, missing))
-}
-
-/// Segment `k` of a file, raw: from this node's store, else a replica's.
-pub async fn segment(
-    State(node): State<Arc<Node>>,
-    headers: HeaderMap,
-    Path((app_id, id, k)): Path<(String, String, String)>,
-    Query(q): Query<ExportGrant>,
-) -> Result<Response, ApiError> {
-    let raw = parse_blob_id(&id)?;
-    let app = match q.grant.as_deref() {
-        Some(grant) => granted(&node, &headers, &app_id, &raw, grant).await?,
-        None => {
-            let (app, _account, p) = files_gate_p(&node, &headers, &app_id, false).await?;
-            reach_segment(&node, &app, &p, &raw).await?;
-            app
-        }
-    };
-    let (_, seal) = exported_file(&node, &app, &raw).await?;
-    let hash = k
-        .parse::<usize>()
-        .ok()
-        .and_then(|k| seal.segments.get(k))
-        .ok_or_else(|| ApiError::new(404, NO_SUCH_SEGMENT, "the file has no such segment"))?;
-    let bytes = node.segment_from(hash, &node.other_replicas(&app)).await?;
-    Ok(([(header::CONTENT_TYPE, "application/octet-stream")], bytes).into_response())
-}
-
-/// What `POST /apps/{app}/files/{id}/export` answers: the file's size, SHA-256 and segments.
-#[derive(Debug, Serialize, Deserialize)]
-pub struct FileExport {
-    app: String,
-    id: String,
-    size: u64,
-    sha256: String,
-    segments: Vec<String>,
-}
-
-/// What `POST /apps/{app}/pipeline-runs/{run}/export` answers: the files the run's final steps
-/// made, and the ids of those the app no longer holds.
-#[derive(Debug, Serialize, Deserialize)]
-pub struct PipelineRunExport {
-    files: Vec<FileExport>,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    missing: Vec<String>,
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    fn exported(id: &str) -> FileExport {
-        FileExport {
-            app: "app".into(),
-            id: id.into(),
-            size: 1,
-            sha256: String::new(),
-            segments: Vec::new(),
-        }
-    }
-
-    #[test]
-    fn a_gone_file_is_listed_and_the_rest_are_exported() {
-        let ids = ["a", "b", "c"].map(String::from);
-        let results = vec![
-            Ok(exported("a")),
-            Err(ApiError::not_found("no such file in this app")),
-            Ok(exported("c")),
-        ];
-        let (files, missing) = sort_exports(&ids, results).unwrap();
-        assert_eq!(
-            files.iter().map(|f| f.id.as_str()).collect::<Vec<_>>(),
-            ["a", "c"]
-        );
-        assert_eq!(missing, ["b"]);
-    }
-
-    #[test]
-    fn any_other_error_fails_the_export() {
-        let ids = ["a", "b"].map(String::from);
-        let results = vec![Ok(exported("a")), Err(ApiError::unavailable("no leader"))];
-        assert_eq!(sort_exports(&ids, results).unwrap_err().status, 503);
-    }
 
     #[test]
     fn an_account_gets_its_exports_and_no_more_and_others_are_not_affected() {

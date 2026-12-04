@@ -54,25 +54,21 @@ import com.calimero.mero.api.models.AppSecrets
 import com.calimero.mero.api.models.AppSetEgressRequest
 import com.calimero.mero.api.models.AppStorage
 import com.calimero.mero.api.models.AppTransferRequest
-import com.calimero.mero.api.models.AppUndoRequest
 import com.calimero.mero.api.models.AppUnlinkRequest
 import com.calimero.mero.api.models.AppUpgradeRequest
 import com.calimero.mero.api.models.AppUpgradeUnitRequest
 import com.calimero.mero.api.models.AppUsage
 import com.calimero.mero.api.models.ApprovalLogged
-import com.calimero.mero.api.models.BlobList
-import com.calimero.mero.api.models.BlobStored
-import com.calimero.mero.api.models.BlobView
+import com.calimero.mero.api.models.BytesEgress
+import com.calimero.mero.api.models.BytesEgressLog
+import com.calimero.mero.api.models.BytesEgressSetRequest
 import com.calimero.mero.api.models.ConfirmOnly
 import com.calimero.mero.api.models.DelegationMade
 import com.calimero.mero.api.models.Delegations
 import com.calimero.mero.api.models.EgressSet
 import com.calimero.mero.api.models.EgressView
 import com.calimero.mero.api.models.Error
-import com.calimero.mero.api.models.FileExport
-import com.calimero.mero.api.models.FileList
-import com.calimero.mero.api.models.FileStored
-import com.calimero.mero.api.models.FileView
+import com.calimero.mero.api.models.ExportAppRequest
 import com.calimero.mero.api.models.IntentResult
 import com.calimero.mero.api.models.IntentsRequest
 import com.calimero.mero.api.models.LinkRow
@@ -82,9 +78,7 @@ import com.calimero.mero.api.models.MethodResult
 import com.calimero.mero.api.models.OriginRemoved
 import com.calimero.mero.api.models.OutboundLog
 import com.calimero.mero.api.models.PackageOrigin
-import com.calimero.mero.api.models.PartTaken
 import com.calimero.mero.api.models.PipelineCancelled
-import com.calimero.mero.api.models.PipelineRunExport
 import com.calimero.mero.api.models.PipelineRunList
 import com.calimero.mero.api.models.PipelineRunView
 import com.calimero.mero.api.models.PipelineSettings
@@ -98,7 +92,6 @@ import com.calimero.mero.api.models.PipelinesValidateRequest
 import com.calimero.mero.api.models.PolicyView
 import com.calimero.mero.api.models.PresenceList
 import com.calimero.mero.api.models.PresencePublishRequest
-import com.calimero.mero.api.models.PublicFiles
 import com.calimero.mero.api.models.PublicLinkCreateRequest
 import com.calimero.mero.api.models.PublicLinkMade
 import com.calimero.mero.api.models.PublicLinks
@@ -115,9 +108,6 @@ import com.calimero.mero.api.models.UpdateView
 import com.calimero.mero.api.models.UpgradeApplied
 import com.calimero.mero.api.models.UpgradePolicyBody
 import com.calimero.mero.api.models.UpgradeRun
-import com.calimero.mero.api.models.UploadBeginRequest
-import com.calimero.mero.api.models.UploadStatus
-import com.calimero.mero.api.models.UploadView
 import com.calimero.mero.api.models.ViewResult
 import com.calimero.mero.api.models.ViewsRequest
 import com.calimero.mero.api.models.WatchAddRequest
@@ -2676,7 +2666,7 @@ open class AppsApi(basePath: kotlin.String = defaultBasePath, client: Call.Facto
     /**
      * PUT /apps/{app}/secrets/{name}
      * Set an app&#39;s own value of a declared secret
-     * Attached by the node only where the secret&#39;s binding says (its host, header or body field), never shown again (&#x60;app_secrets&#x60; answers its fingerprint), kept in the app&#39;s log on its replicas, out of the app&#39;s own reach. The owner, or whoever manages the organization&#39;s apps, with a step-up over &#x60;{ name, fingerprint }&#x60;: the value is never in the consent. &#x60;404&#x60; for a name the release does not declare; 1 to 4,096 bytes (&#x60;400 BAD_SECRET&#x60;); &#x60;409 CLUSTER_NOT_UPGRADED&#x60; while a node runs an earlier release.  **Who:** an account holder (a passkey session not bound to an app&#39;s frontend). **Step-up:** answers &#x60;412 CONFIRM_REQUIRED&#x60; first; send the same request again with &#x60;confirm&#x60;, a passkey assertion over &#x60;details.challenge&#x60;.
+     * Attached by the node only where the secret&#39;s binding says (its host, header or body field), never shown again (&#x60;app_secrets&#x60; answers its fingerprint), kept in the app&#39;s log on its replicas, out of the app&#39;s own reach. The owner, or whoever manages the organization&#39;s apps, with a step-up over &#x60;{ name, fingerprint }&#x60;: the value is never in the consent. &#x60;404&#x60; for a name the release does not declare; &#x60;403 SECRET_MANAGED&#x60;, before any step-up, for one a secret of the cluster operator&#39;s covers (&#x60;managed&#x60; in &#x60;app_secrets&#x60;); 1 to 4,096 bytes (&#x60;400 BAD_SECRET&#x60;); &#x60;409 CLUSTER_NOT_UPGRADED&#x60; while a node runs an earlier release.  **Who:** an account holder (a passkey session not bound to an app&#39;s frontend). **Step-up:** answers &#x60;412 CONFIRM_REQUIRED&#x60; first; send the same request again with &#x60;confirm&#x60;, a passkey assertion over &#x60;details.challenge&#x60;.
      * @param app 
      * @param name 
      * @param appSecretSetRequest 
@@ -2710,7 +2700,7 @@ open class AppsApi(basePath: kotlin.String = defaultBasePath, client: Call.Facto
     /**
      * PUT /apps/{app}/secrets/{name}
      * Set an app&#39;s own value of a declared secret
-     * Attached by the node only where the secret&#39;s binding says (its host, header or body field), never shown again (&#x60;app_secrets&#x60; answers its fingerprint), kept in the app&#39;s log on its replicas, out of the app&#39;s own reach. The owner, or whoever manages the organization&#39;s apps, with a step-up over &#x60;{ name, fingerprint }&#x60;: the value is never in the consent. &#x60;404&#x60; for a name the release does not declare; 1 to 4,096 bytes (&#x60;400 BAD_SECRET&#x60;); &#x60;409 CLUSTER_NOT_UPGRADED&#x60; while a node runs an earlier release.  **Who:** an account holder (a passkey session not bound to an app&#39;s frontend). **Step-up:** answers &#x60;412 CONFIRM_REQUIRED&#x60; first; send the same request again with &#x60;confirm&#x60;, a passkey assertion over &#x60;details.challenge&#x60;.
+     * Attached by the node only where the secret&#39;s binding says (its host, header or body field), never shown again (&#x60;app_secrets&#x60; answers its fingerprint), kept in the app&#39;s log on its replicas, out of the app&#39;s own reach. The owner, or whoever manages the organization&#39;s apps, with a step-up over &#x60;{ name, fingerprint }&#x60;: the value is never in the consent. &#x60;404&#x60; for a name the release does not declare; &#x60;403 SECRET_MANAGED&#x60;, before any step-up, for one a secret of the cluster operator&#39;s covers (&#x60;managed&#x60; in &#x60;app_secrets&#x60;); 1 to 4,096 bytes (&#x60;400 BAD_SECRET&#x60;); &#x60;409 CLUSTER_NOT_UPGRADED&#x60; while a node runs an earlier release.  **Who:** an account holder (a passkey session not bound to an app&#39;s frontend). **Step-up:** answers &#x60;412 CONFIRM_REQUIRED&#x60; first; send the same request again with &#x60;confirm&#x60;, a passkey assertion over &#x60;details.challenge&#x60;.
      * @param app 
      * @param name 
      * @param appSecretSetRequest 
@@ -2756,7 +2746,7 @@ open class AppsApi(basePath: kotlin.String = defaultBasePath, client: Call.Facto
     /**
      * GET /apps/{app}/secrets
      * The secrets an app&#39;s release declares
-     * For each secret the release the instance runs declares (its signed manifest&#39;s &#x60;secrets&#x60;): its binding, the one &#x60;host&#x60;, the path prefixes there it is attached under (&#x60;paths&#x60;, on whole segments; &#x60;/&#x60; for every path) and the one place the node attaches it (&#x60;header&#x60; with its &#x60;format&#x60;, or &#x60;bodyField&#x60;), with &#x60;binding&#x60; saying it in one line (\&quot;sends OPENAI_API_KEY as the Authorization header (Bearer …) to api.openai.com under /v1/\&quot;), its description and whether it is required, and &#x60;source&#x60;: &#x60;app&#x60; when the instance has its own value (with its &#x60;fingerprint&#x60;, the first 16 hex digits of its SHA-256, &#x60;setBy&#x60; and &#x60;setAt&#x60;), else &#x60;deployment&#x60; when the deployment it was created from holds one (&#x60;deployment_secret_set&#x60;; nothing more of it), else &#x60;cluster&#x60; (the operator&#39;s, if it bound one). Never a value. The owner, or whoever manages the organization&#39;s apps.  **Who:** signed in (a session or an API key).
+     * For each secret the release the instance runs declares (its signed manifest&#39;s &#x60;secrets&#x60;): its binding, the one &#x60;host&#x60;, the path prefixes there it is attached under (&#x60;paths&#x60;, on whole segments; &#x60;/&#x60; for every path) and the one place the node attaches it (&#x60;header&#x60; with its &#x60;format&#x60;, or &#x60;bodyField&#x60;), with &#x60;binding&#x60; saying it in one line (\&quot;sends OPENAI_API_KEY as the Authorization header (Bearer …) to api.openai.com under /v1/\&quot;), its description and whether it is required, and &#x60;source&#x60;: &#x60;app&#x60; when the instance has its own value (with its &#x60;fingerprint&#x60;, the first 16 hex digits of its SHA-256, &#x60;setBy&#x60; and &#x60;setAt&#x60;), else &#x60;deployment&#x60; when the deployment it was created from holds one (&#x60;deployment_secret_set&#x60;; nothing more of it), else &#x60;operator&#x60; when the cluster operator&#39;s value of it is granted to the instance or its organization and scoped to its package, signer and the binding&#39;s host (&#x60;ops_secret_set&#x60;, &#x60;ops_secret_grant&#x60;; nothing more of it), else &#x60;cluster&#x60; (a node&#39;s operator value, if it bound one). &#x60;managed: true&#x60; when a secret of the cluster operator&#39;s of that name is scoped to the release&#39;s package and signer: then no value of the instance&#39;s own or its deployment&#39;s is used, &#x60;source&#x60; is &#x60;operator&#x60; while the secret is granted to the instance and bound to the binding&#39;s host, else &#x60;cluster&#x60;. Never a value. The owner, or whoever manages the organization&#39;s apps.  **Who:** signed in (a session or an API key).
      * @param app 
      * @return AppSecrets
      * @throws IllegalStateException If the request is not correctly configured
@@ -2788,7 +2778,7 @@ open class AppsApi(basePath: kotlin.String = defaultBasePath, client: Call.Facto
     /**
      * GET /apps/{app}/secrets
      * The secrets an app&#39;s release declares
-     * For each secret the release the instance runs declares (its signed manifest&#39;s &#x60;secrets&#x60;): its binding, the one &#x60;host&#x60;, the path prefixes there it is attached under (&#x60;paths&#x60;, on whole segments; &#x60;/&#x60; for every path) and the one place the node attaches it (&#x60;header&#x60; with its &#x60;format&#x60;, or &#x60;bodyField&#x60;), with &#x60;binding&#x60; saying it in one line (\&quot;sends OPENAI_API_KEY as the Authorization header (Bearer …) to api.openai.com under /v1/\&quot;), its description and whether it is required, and &#x60;source&#x60;: &#x60;app&#x60; when the instance has its own value (with its &#x60;fingerprint&#x60;, the first 16 hex digits of its SHA-256, &#x60;setBy&#x60; and &#x60;setAt&#x60;), else &#x60;deployment&#x60; when the deployment it was created from holds one (&#x60;deployment_secret_set&#x60;; nothing more of it), else &#x60;cluster&#x60; (the operator&#39;s, if it bound one). Never a value. The owner, or whoever manages the organization&#39;s apps.  **Who:** signed in (a session or an API key).
+     * For each secret the release the instance runs declares (its signed manifest&#39;s &#x60;secrets&#x60;): its binding, the one &#x60;host&#x60;, the path prefixes there it is attached under (&#x60;paths&#x60;, on whole segments; &#x60;/&#x60; for every path) and the one place the node attaches it (&#x60;header&#x60; with its &#x60;format&#x60;, or &#x60;bodyField&#x60;), with &#x60;binding&#x60; saying it in one line (\&quot;sends OPENAI_API_KEY as the Authorization header (Bearer …) to api.openai.com under /v1/\&quot;), its description and whether it is required, and &#x60;source&#x60;: &#x60;app&#x60; when the instance has its own value (with its &#x60;fingerprint&#x60;, the first 16 hex digits of its SHA-256, &#x60;setBy&#x60; and &#x60;setAt&#x60;), else &#x60;deployment&#x60; when the deployment it was created from holds one (&#x60;deployment_secret_set&#x60;; nothing more of it), else &#x60;operator&#x60; when the cluster operator&#39;s value of it is granted to the instance or its organization and scoped to its package, signer and the binding&#39;s host (&#x60;ops_secret_set&#x60;, &#x60;ops_secret_grant&#x60;; nothing more of it), else &#x60;cluster&#x60; (a node&#39;s operator value, if it bound one). &#x60;managed: true&#x60; when a secret of the cluster operator&#39;s of that name is scoped to the release&#39;s package and signer: then no value of the instance&#39;s own or its deployment&#39;s is used, &#x60;source&#x60; is &#x60;operator&#x60; while the secret is granted to the instance and bound to the binding&#39;s host, else &#x60;cluster&#x60;. Never a value. The owner, or whoever manages the organization&#39;s apps.  **Who:** signed in (a session or an API key).
      * @param app 
      * @return ApiResponse<AppSecrets?>
      * @throws IllegalStateException If the request is not correctly configured
@@ -2906,7 +2896,7 @@ open class AppsApi(basePath: kotlin.String = defaultBasePath, client: Call.Facto
     /**
      * GET /apps/{app}/storage
      * What an app stores
-     * Keys, bytes and blobs held, and &#x60;lastWriteAt&#x60; (Unix seconds of its last committed write, &#x60;null&#x60; before one).  **Who:** whoever the app&#39;s grants admit (&#x60;anyone&#x60;: any signed-in account).
+     * Keys, bytes and the bytes of files held, and &#x60;lastWriteAt&#x60; (Unix seconds of its last committed write, &#x60;null&#x60; before one).  **Who:** whoever the app&#39;s grants admit (&#x60;anyone&#x60;: any signed-in account).
      * @param app 
      * @return AppStorage
      * @throws IllegalStateException If the request is not correctly configured
@@ -2938,7 +2928,7 @@ open class AppsApi(basePath: kotlin.String = defaultBasePath, client: Call.Facto
     /**
      * GET /apps/{app}/storage
      * What an app stores
-     * Keys, bytes and blobs held, and &#x60;lastWriteAt&#x60; (Unix seconds of its last committed write, &#x60;null&#x60; before one).  **Who:** whoever the app&#39;s grants admit (&#x60;anyone&#x60;: any signed-in account).
+     * Keys, bytes and the bytes of files held, and &#x60;lastWriteAt&#x60; (Unix seconds of its last committed write, &#x60;null&#x60; before one).  **Who:** whoever the app&#39;s grants admit (&#x60;anyone&#x60;: any signed-in account).
      * @param app 
      * @return ApiResponse<AppStorage?>
      * @throws IllegalStateException If the request is not correctly configured
@@ -3132,7 +3122,7 @@ open class AppsApi(basePath: kotlin.String = defaultBasePath, client: Call.Facto
      * Undo an app&#39;s last upgrade
      * An owner or admin of the app&#39;s organization, within a week of the upgrade (judged on the logged times), with a step-up over &#x60;&lt;app&gt; / __undo_upgrade / { apps: { &lt;app&gt;: { to, bundle, from, restorePoint } } }&#x60;. The app, and the members its unit&#39;s upgrade moved, go back to the release they ran before and, where the upgrade ran on their group, to their restore point&#39;s state in a new group (seeded by the node that holds it, as a restore is): the one move to an older release. Whatever they wrote since the restore point is lost (&#x60;apps[].lostWrites&#x60;, as &#x60;GET&#x60; showed it). Answers once each group takes calls again, or after a minute with &#x60;restored: false&#x60; (calls answer &#x60;409 APP_RESTORING&#x60; meanwhile; sending the undo again seeds it again). &#x60;409 NO_RESTORE_POINT&#x60;, &#x60;UNDO_WINDOW_PASSED&#x60;, &#x60;UNDO_STALE&#x60; (the app moved on), &#x60;UNDO_RELEASE_GONE&#x60; (the release it would return to is no longer installed), &#x60;UNDO_NOT_AS_NAMED&#x60; (a member its unit&#39;s run moved: undo its instance), &#x60;RESTORE_POINT_UNAVAILABLE&#x60; (its node does not answer), each before the step-up; &#x60;409 FEATURE_NOT_ACTIVE&#x60; below cluster version 1.0.0-rc.34. A pinned instance (its record&#39;s &#x60;lineage&#x60;) goes back only to a release of its own package and publisher, an older one included: &#x60;409 OUTSIDE_LINEAGE&#x60;, before the step-up.  **Who:** an account holder (a passkey session not bound to an app&#39;s frontend). **Step-up:** answers &#x60;412 CONFIRM_REQUIRED&#x60; first; send the same request again with &#x60;confirm&#x60;, a passkey assertion over &#x60;details.challenge&#x60;.
      * @param app 
-     * @param appUndoRequest 
+     * @param appUnlinkRequest 
      * @return UndoDone
      * @throws IllegalStateException If the request is not correctly configured
      * @throws IOException Rethrows the OkHttp execute method exception
@@ -3142,8 +3132,8 @@ open class AppsApi(basePath: kotlin.String = defaultBasePath, client: Call.Facto
      */
     @Suppress("UNCHECKED_CAST")
     @Throws(IllegalStateException::class, IOException::class, UnsupportedOperationException::class, ClientException::class, ServerException::class)
-    suspend fun appUndo(app: kotlin.String, appUndoRequest: AppUndoRequest) : UndoDone = withContext(Dispatchers.IO) {
-        val localVarResponse = appUndoWithHttpInfo(app = app, appUndoRequest = appUndoRequest)
+    suspend fun appUndo(app: kotlin.String, appUnlinkRequest: AppUnlinkRequest) : UndoDone = withContext(Dispatchers.IO) {
+        val localVarResponse = appUndoWithHttpInfo(app = app, appUnlinkRequest = appUnlinkRequest)
 
         return@withContext when (localVarResponse.responseType) {
             ResponseType.Success -> (localVarResponse as Success<*>).data as UndoDone
@@ -3165,17 +3155,17 @@ open class AppsApi(basePath: kotlin.String = defaultBasePath, client: Call.Facto
      * Undo an app&#39;s last upgrade
      * An owner or admin of the app&#39;s organization, within a week of the upgrade (judged on the logged times), with a step-up over &#x60;&lt;app&gt; / __undo_upgrade / { apps: { &lt;app&gt;: { to, bundle, from, restorePoint } } }&#x60;. The app, and the members its unit&#39;s upgrade moved, go back to the release they ran before and, where the upgrade ran on their group, to their restore point&#39;s state in a new group (seeded by the node that holds it, as a restore is): the one move to an older release. Whatever they wrote since the restore point is lost (&#x60;apps[].lostWrites&#x60;, as &#x60;GET&#x60; showed it). Answers once each group takes calls again, or after a minute with &#x60;restored: false&#x60; (calls answer &#x60;409 APP_RESTORING&#x60; meanwhile; sending the undo again seeds it again). &#x60;409 NO_RESTORE_POINT&#x60;, &#x60;UNDO_WINDOW_PASSED&#x60;, &#x60;UNDO_STALE&#x60; (the app moved on), &#x60;UNDO_RELEASE_GONE&#x60; (the release it would return to is no longer installed), &#x60;UNDO_NOT_AS_NAMED&#x60; (a member its unit&#39;s run moved: undo its instance), &#x60;RESTORE_POINT_UNAVAILABLE&#x60; (its node does not answer), each before the step-up; &#x60;409 FEATURE_NOT_ACTIVE&#x60; below cluster version 1.0.0-rc.34. A pinned instance (its record&#39;s &#x60;lineage&#x60;) goes back only to a release of its own package and publisher, an older one included: &#x60;409 OUTSIDE_LINEAGE&#x60;, before the step-up.  **Who:** an account holder (a passkey session not bound to an app&#39;s frontend). **Step-up:** answers &#x60;412 CONFIRM_REQUIRED&#x60; first; send the same request again with &#x60;confirm&#x60;, a passkey assertion over &#x60;details.challenge&#x60;.
      * @param app 
-     * @param appUndoRequest 
+     * @param appUnlinkRequest 
      * @return ApiResponse<UndoDone?>
      * @throws IllegalStateException If the request is not correctly configured
      * @throws IOException Rethrows the OkHttp execute method exception
      */
     @Suppress("UNCHECKED_CAST")
     @Throws(IllegalStateException::class, IOException::class)
-    suspend fun appUndoWithHttpInfo(app: kotlin.String, appUndoRequest: AppUndoRequest) : ApiResponse<UndoDone?> = withContext(Dispatchers.IO) {
-        val localVariableConfig = appUndoRequestConfig(app = app, appUndoRequest = appUndoRequest)
+    suspend fun appUndoWithHttpInfo(app: kotlin.String, appUnlinkRequest: AppUnlinkRequest) : ApiResponse<UndoDone?> = withContext(Dispatchers.IO) {
+        val localVariableConfig = appUndoRequestConfig(app = app, appUnlinkRequest = appUnlinkRequest)
 
-        return@withContext request<AppUndoRequest, UndoDone>(
+        return@withContext request<AppUnlinkRequest, UndoDone>(
             localVariableConfig
         )
     }
@@ -3184,11 +3174,11 @@ open class AppsApi(basePath: kotlin.String = defaultBasePath, client: Call.Facto
      * To obtain the request config of the operation appUndo
      *
      * @param app 
-     * @param appUndoRequest 
+     * @param appUnlinkRequest 
      * @return RequestConfig
      */
-    fun appUndoRequestConfig(app: kotlin.String, appUndoRequest: AppUndoRequest) : RequestConfig<AppUndoRequest> {
-        val localVariableBody = appUndoRequest
+    fun appUndoRequestConfig(app: kotlin.String, appUnlinkRequest: AppUnlinkRequest) : RequestConfig<AppUnlinkRequest> {
+        val localVariableBody = appUnlinkRequest
         val localVariableQuery: MultiValueMap = mutableMapOf()
         val localVariableHeaders: MutableMap<String, String> = mutableMapOf()
         localVariableHeaders["Content-Type"] = "application/json"
@@ -3731,11 +3721,157 @@ open class AppsApi(basePath: kotlin.String = defaultBasePath, client: Call.Facto
     }
 
     /**
-     * DELETE /apps/{app}/blobs/{id}
-     * Forget a blob
-     * The owner or an organization admin.  **Who:** whoever the app&#39;s grants admit (&#x60;anyone&#x60;: any signed-in account).
+     * GET /apps/{app}/egress/bytes/log
+     * An app&#39;s bytes egress log
+     * Every stream that started to a caller who is neither the app&#39;s owner nor a member of its organization, as core logged it (the app cannot write or drop a row), the last 1,000; the app&#39;s owner or an admin of its organization.  **Who:** an account holder (a passkey session not bound to an app&#39;s frontend).
      * @param app 
-     * @param id 
+     * @return BytesEgressLog
+     * @throws IllegalStateException If the request is not correctly configured
+     * @throws IOException Rethrows the OkHttp execute method exception
+     * @throws UnsupportedOperationException If the API returns an informational or redirection response
+     * @throws ClientException If the API returns a client error response
+     * @throws ServerException If the API returns a server error response
+     */
+    @Suppress("UNCHECKED_CAST")
+    @Throws(IllegalStateException::class, IOException::class, UnsupportedOperationException::class, ClientException::class, ServerException::class)
+    suspend fun bytesEgressLog(app: kotlin.String) : BytesEgressLog = withContext(Dispatchers.IO) {
+        val localVarResponse = bytesEgressLogWithHttpInfo(app = app)
+
+        return@withContext when (localVarResponse.responseType) {
+            ResponseType.Success -> (localVarResponse as Success<*>).data as BytesEgressLog
+            ResponseType.Informational -> throw UnsupportedOperationException("Client does not support Informational responses.")
+            ResponseType.Redirection -> throw UnsupportedOperationException("Client does not support Redirection responses.")
+            ResponseType.ClientError -> {
+                val localVarError = localVarResponse as ClientError<*>
+                throw ClientException("Client error : ${localVarError.statusCode} ${localVarError.message.orEmpty()}", localVarError.statusCode, localVarResponse)
+            }
+            ResponseType.ServerError -> {
+                val localVarError = localVarResponse as ServerError<*>
+                throw ServerException("Server error : ${localVarError.statusCode} ${localVarError.message.orEmpty()} ${localVarError.body}", localVarError.statusCode, localVarResponse)
+            }
+        }
+    }
+
+    /**
+     * GET /apps/{app}/egress/bytes/log
+     * An app&#39;s bytes egress log
+     * Every stream that started to a caller who is neither the app&#39;s owner nor a member of its organization, as core logged it (the app cannot write or drop a row), the last 1,000; the app&#39;s owner or an admin of its organization.  **Who:** an account holder (a passkey session not bound to an app&#39;s frontend).
+     * @param app 
+     * @return ApiResponse<BytesEgressLog?>
+     * @throws IllegalStateException If the request is not correctly configured
+     * @throws IOException Rethrows the OkHttp execute method exception
+     */
+    @Suppress("UNCHECKED_CAST")
+    @Throws(IllegalStateException::class, IOException::class)
+    suspend fun bytesEgressLogWithHttpInfo(app: kotlin.String) : ApiResponse<BytesEgressLog?> = withContext(Dispatchers.IO) {
+        val localVariableConfig = bytesEgressLogRequestConfig(app = app)
+
+        return@withContext request<Unit, BytesEgressLog>(
+            localVariableConfig
+        )
+    }
+
+    /**
+     * To obtain the request config of the operation bytesEgressLog
+     *
+     * @param app 
+     * @return RequestConfig
+     */
+    fun bytesEgressLogRequestConfig(app: kotlin.String) : RequestConfig<Unit> {
+        val localVariableBody = null
+        val localVariableQuery: MultiValueMap = mutableMapOf()
+        val localVariableHeaders: MutableMap<String, String> = mutableMapOf()
+        localVariableHeaders["Accept"] = "application/json"
+
+        return RequestConfig(
+            method = RequestMethod.GET,
+            path = "/apps/{app}/egress/bytes/log".replace("{"+"app"+"}", encodeURIComponent(app.toString())),
+            query = localVariableQuery,
+            headers = localVariableHeaders,
+            requiresAuthentication = true,
+            body = localVariableBody
+        )
+    }
+
+    /**
+     * GET /apps/{app}/egress/bytes
+     * An app&#39;s bytes egress switch
+     * Whether the app&#39;s release declares &#x60;bytes.egress&#x60; and the owner&#39;s switch as last set (none while it never was: off); the app&#39;s owner or an admin of its organization.  **Who:** an account holder (a passkey session not bound to an app&#39;s frontend).
+     * @param app 
+     * @return BytesEgress
+     * @throws IllegalStateException If the request is not correctly configured
+     * @throws IOException Rethrows the OkHttp execute method exception
+     * @throws UnsupportedOperationException If the API returns an informational or redirection response
+     * @throws ClientException If the API returns a client error response
+     * @throws ServerException If the API returns a server error response
+     */
+    @Suppress("UNCHECKED_CAST")
+    @Throws(IllegalStateException::class, IOException::class, UnsupportedOperationException::class, ClientException::class, ServerException::class)
+    suspend fun bytesEgressRead(app: kotlin.String) : BytesEgress = withContext(Dispatchers.IO) {
+        val localVarResponse = bytesEgressReadWithHttpInfo(app = app)
+
+        return@withContext when (localVarResponse.responseType) {
+            ResponseType.Success -> (localVarResponse as Success<*>).data as BytesEgress
+            ResponseType.Informational -> throw UnsupportedOperationException("Client does not support Informational responses.")
+            ResponseType.Redirection -> throw UnsupportedOperationException("Client does not support Redirection responses.")
+            ResponseType.ClientError -> {
+                val localVarError = localVarResponse as ClientError<*>
+                throw ClientException("Client error : ${localVarError.statusCode} ${localVarError.message.orEmpty()}", localVarError.statusCode, localVarResponse)
+            }
+            ResponseType.ServerError -> {
+                val localVarError = localVarResponse as ServerError<*>
+                throw ServerException("Server error : ${localVarError.statusCode} ${localVarError.message.orEmpty()} ${localVarError.body}", localVarError.statusCode, localVarResponse)
+            }
+        }
+    }
+
+    /**
+     * GET /apps/{app}/egress/bytes
+     * An app&#39;s bytes egress switch
+     * Whether the app&#39;s release declares &#x60;bytes.egress&#x60; and the owner&#39;s switch as last set (none while it never was: off); the app&#39;s owner or an admin of its organization.  **Who:** an account holder (a passkey session not bound to an app&#39;s frontend).
+     * @param app 
+     * @return ApiResponse<BytesEgress?>
+     * @throws IllegalStateException If the request is not correctly configured
+     * @throws IOException Rethrows the OkHttp execute method exception
+     */
+    @Suppress("UNCHECKED_CAST")
+    @Throws(IllegalStateException::class, IOException::class)
+    suspend fun bytesEgressReadWithHttpInfo(app: kotlin.String) : ApiResponse<BytesEgress?> = withContext(Dispatchers.IO) {
+        val localVariableConfig = bytesEgressReadRequestConfig(app = app)
+
+        return@withContext request<Unit, BytesEgress>(
+            localVariableConfig
+        )
+    }
+
+    /**
+     * To obtain the request config of the operation bytesEgressRead
+     *
+     * @param app 
+     * @return RequestConfig
+     */
+    fun bytesEgressReadRequestConfig(app: kotlin.String) : RequestConfig<Unit> {
+        val localVariableBody = null
+        val localVariableQuery: MultiValueMap = mutableMapOf()
+        val localVariableHeaders: MutableMap<String, String> = mutableMapOf()
+        localVariableHeaders["Accept"] = "application/json"
+
+        return RequestConfig(
+            method = RequestMethod.GET,
+            path = "/apps/{app}/egress/bytes".replace("{"+"app"+"}", encodeURIComponent(app.toString())),
+            query = localVariableQuery,
+            headers = localVariableHeaders,
+            requiresAuthentication = true,
+            body = localVariableBody
+        )
+    }
+
+    /**
+     * POST /apps/{app}/egress/bytes
+     * Turn an app&#39;s bytes egress on or off
+     * Whether a view&#39;s stream may go to a caller who is neither the app&#39;s owner nor a member of its organization: off on every new install, even when the release declares &#x60;bytes.egress&#x60;; while off or undeclared such a stream is &#x60;404&#x60;, and the owner&#39;s and members&#39; streams are never affected. The app&#39;s owner or an admin of its organization, with a passkey over &#x60;{ on }&#x60; either way (&#x60;412&#x60; first; the retry&#39;s body adds &#x60;confirm&#x60;). Turning it on for a release that does not declare it is &#x60;409 BYTES_EGRESS_NOT_DECLARED&#x60;.  **Who:** an account holder (a passkey session not bound to an app&#39;s frontend). **Step-up:** answers &#x60;412 CONFIRM_REQUIRED&#x60; first; send the same request again with &#x60;confirm&#x60;, a passkey assertion over &#x60;details.challenge&#x60;.
+     * @param app 
+     * @param bytesEgressSetRequest 
      * @return Logged
      * @throws IllegalStateException If the request is not correctly configured
      * @throws IOException Rethrows the OkHttp execute method exception
@@ -3745,8 +3881,8 @@ open class AppsApi(basePath: kotlin.String = defaultBasePath, client: Call.Facto
      */
     @Suppress("UNCHECKED_CAST")
     @Throws(IllegalStateException::class, IOException::class, UnsupportedOperationException::class, ClientException::class, ServerException::class)
-    suspend fun blobDelete(app: kotlin.String, id: kotlin.String) : Logged = withContext(Dispatchers.IO) {
-        val localVarResponse = blobDeleteWithHttpInfo(app = app, id = id)
+    suspend fun bytesEgressSet(app: kotlin.String, bytesEgressSetRequest: BytesEgressSetRequest) : Logged = withContext(Dispatchers.IO) {
+        val localVarResponse = bytesEgressSetWithHttpInfo(app = app, bytesEgressSetRequest = bytesEgressSetRequest)
 
         return@withContext when (localVarResponse.responseType) {
             ResponseType.Success -> (localVarResponse as Success<*>).data as Logged
@@ -3764,435 +3900,42 @@ open class AppsApi(basePath: kotlin.String = defaultBasePath, client: Call.Facto
     }
 
     /**
-     * DELETE /apps/{app}/blobs/{id}
-     * Forget a blob
-     * The owner or an organization admin.  **Who:** whoever the app&#39;s grants admit (&#x60;anyone&#x60;: any signed-in account).
+     * POST /apps/{app}/egress/bytes
+     * Turn an app&#39;s bytes egress on or off
+     * Whether a view&#39;s stream may go to a caller who is neither the app&#39;s owner nor a member of its organization: off on every new install, even when the release declares &#x60;bytes.egress&#x60;; while off or undeclared such a stream is &#x60;404&#x60;, and the owner&#39;s and members&#39; streams are never affected. The app&#39;s owner or an admin of its organization, with a passkey over &#x60;{ on }&#x60; either way (&#x60;412&#x60; first; the retry&#39;s body adds &#x60;confirm&#x60;). Turning it on for a release that does not declare it is &#x60;409 BYTES_EGRESS_NOT_DECLARED&#x60;.  **Who:** an account holder (a passkey session not bound to an app&#39;s frontend). **Step-up:** answers &#x60;412 CONFIRM_REQUIRED&#x60; first; send the same request again with &#x60;confirm&#x60;, a passkey assertion over &#x60;details.challenge&#x60;.
      * @param app 
-     * @param id 
+     * @param bytesEgressSetRequest 
      * @return ApiResponse<Logged?>
      * @throws IllegalStateException If the request is not correctly configured
      * @throws IOException Rethrows the OkHttp execute method exception
      */
     @Suppress("UNCHECKED_CAST")
     @Throws(IllegalStateException::class, IOException::class)
-    suspend fun blobDeleteWithHttpInfo(app: kotlin.String, id: kotlin.String) : ApiResponse<Logged?> = withContext(Dispatchers.IO) {
-        val localVariableConfig = blobDeleteRequestConfig(app = app, id = id)
+    suspend fun bytesEgressSetWithHttpInfo(app: kotlin.String, bytesEgressSetRequest: BytesEgressSetRequest) : ApiResponse<Logged?> = withContext(Dispatchers.IO) {
+        val localVariableConfig = bytesEgressSetRequestConfig(app = app, bytesEgressSetRequest = bytesEgressSetRequest)
 
-        return@withContext request<Unit, Logged>(
+        return@withContext request<BytesEgressSetRequest, Logged>(
             localVariableConfig
         )
     }
 
     /**
-     * To obtain the request config of the operation blobDelete
+     * To obtain the request config of the operation bytesEgressSet
      *
      * @param app 
-     * @param id 
+     * @param bytesEgressSetRequest 
      * @return RequestConfig
      */
-    fun blobDeleteRequestConfig(app: kotlin.String, id: kotlin.String) : RequestConfig<Unit> {
-        val localVariableBody = null
+    fun bytesEgressSetRequestConfig(app: kotlin.String, bytesEgressSetRequest: BytesEgressSetRequest) : RequestConfig<BytesEgressSetRequest> {
+        val localVariableBody = bytesEgressSetRequest
         val localVariableQuery: MultiValueMap = mutableMapOf()
         val localVariableHeaders: MutableMap<String, String> = mutableMapOf()
-        localVariableHeaders["Accept"] = "application/json"
-
-        return RequestConfig(
-            method = RequestMethod.DELETE,
-            path = "/apps/{app}/blobs/{id}".replace("{"+"app"+"}", encodeURIComponent(app.toString())).replace("{"+"id"+"}", encodeURIComponent(id.toString())),
-            query = localVariableQuery,
-            headers = localVariableHeaders,
-            requiresAuthentication = true,
-            body = localVariableBody
-        )
-    }
-
-    /**
-     * GET /apps/{app}/blobs/{id}
-     * Download a blob
-     * &#x60;{id}&#x60; is base58 or hex; &#x60;grant&#x60; is a link the app made (&#x60;BlobRef::grant&#x60;).  **Who:** whoever the app&#39;s grants admit (&#x60;anyone&#x60;: any signed-in account).
-     * @param app 
-     * @param id 
-     * @param grant  (optional)
-     * @return kotlin.ByteArray
-     * @throws IllegalStateException If the request is not correctly configured
-     * @throws IOException Rethrows the OkHttp execute method exception
-     * @throws UnsupportedOperationException If the API returns an informational or redirection response
-     * @throws ClientException If the API returns a client error response
-     * @throws ServerException If the API returns a server error response
-     */
-    @Suppress("UNCHECKED_CAST")
-    @Throws(IllegalStateException::class, IOException::class, UnsupportedOperationException::class, ClientException::class, ServerException::class)
-    suspend fun blobDownload(app: kotlin.String, id: kotlin.String, grant: kotlin.String? = null) : kotlin.ByteArray = withContext(Dispatchers.IO) {
-        val localVarResponse = blobDownloadWithHttpInfo(app = app, id = id, grant = grant)
-
-        return@withContext when (localVarResponse.responseType) {
-            ResponseType.Success -> (localVarResponse as Success<*>).data as kotlin.ByteArray
-            ResponseType.Informational -> throw UnsupportedOperationException("Client does not support Informational responses.")
-            ResponseType.Redirection -> throw UnsupportedOperationException("Client does not support Redirection responses.")
-            ResponseType.ClientError -> {
-                val localVarError = localVarResponse as ClientError<*>
-                throw ClientException("Client error : ${localVarError.statusCode} ${localVarError.message.orEmpty()}", localVarError.statusCode, localVarResponse)
-            }
-            ResponseType.ServerError -> {
-                val localVarError = localVarResponse as ServerError<*>
-                throw ServerException("Server error : ${localVarError.statusCode} ${localVarError.message.orEmpty()} ${localVarError.body}", localVarError.statusCode, localVarResponse)
-            }
-        }
-    }
-
-    /**
-     * GET /apps/{app}/blobs/{id}
-     * Download a blob
-     * &#x60;{id}&#x60; is base58 or hex; &#x60;grant&#x60; is a link the app made (&#x60;BlobRef::grant&#x60;).  **Who:** whoever the app&#39;s grants admit (&#x60;anyone&#x60;: any signed-in account).
-     * @param app 
-     * @param id 
-     * @param grant  (optional)
-     * @return ApiResponse<kotlin.ByteArray?>
-     * @throws IllegalStateException If the request is not correctly configured
-     * @throws IOException Rethrows the OkHttp execute method exception
-     */
-    @Suppress("UNCHECKED_CAST")
-    @Throws(IllegalStateException::class, IOException::class)
-    suspend fun blobDownloadWithHttpInfo(app: kotlin.String, id: kotlin.String, grant: kotlin.String?) : ApiResponse<kotlin.ByteArray?> = withContext(Dispatchers.IO) {
-        val localVariableConfig = blobDownloadRequestConfig(app = app, id = id, grant = grant)
-
-        return@withContext request<Unit, kotlin.ByteArray>(
-            localVariableConfig
-        )
-    }
-
-    /**
-     * To obtain the request config of the operation blobDownload
-     *
-     * @param app 
-     * @param id 
-     * @param grant  (optional)
-     * @return RequestConfig
-     */
-    fun blobDownloadRequestConfig(app: kotlin.String, id: kotlin.String, grant: kotlin.String?) : RequestConfig<Unit> {
-        val localVariableBody = null
-        val localVariableQuery: MultiValueMap = mutableMapOf<kotlin.String, kotlin.collections.List<kotlin.String>>()
-            .apply {
-                if (grant != null) {
-                    put("grant", listOf(grant.toString()))
-                }
-            }
-        val localVariableHeaders: MutableMap<String, String> = mutableMapOf()
-        localVariableHeaders["Accept"] = "application/json"
-
-        return RequestConfig(
-            method = RequestMethod.GET,
-            path = "/apps/{app}/blobs/{id}".replace("{"+"app"+"}", encodeURIComponent(app.toString())).replace("{"+"id"+"}", encodeURIComponent(id.toString())),
-            query = localVariableQuery,
-            headers = localVariableHeaders,
-            requiresAuthentication = true,
-            body = localVariableBody
-        )
-    }
-
-    /**
-     * GET /apps/{app}/blobs/{id}/info
-     * A blob&#39;s size
-     * **Who:** whoever the app&#39;s grants admit (&#x60;anyone&#x60;: any signed-in account).
-     * @param app 
-     * @param id 
-     * @return BlobView
-     * @throws IllegalStateException If the request is not correctly configured
-     * @throws IOException Rethrows the OkHttp execute method exception
-     * @throws UnsupportedOperationException If the API returns an informational or redirection response
-     * @throws ClientException If the API returns a client error response
-     * @throws ServerException If the API returns a server error response
-     */
-    @Suppress("UNCHECKED_CAST")
-    @Throws(IllegalStateException::class, IOException::class, UnsupportedOperationException::class, ClientException::class, ServerException::class)
-    suspend fun blobInfo(app: kotlin.String, id: kotlin.String) : BlobView = withContext(Dispatchers.IO) {
-        val localVarResponse = blobInfoWithHttpInfo(app = app, id = id)
-
-        return@withContext when (localVarResponse.responseType) {
-            ResponseType.Success -> (localVarResponse as Success<*>).data as BlobView
-            ResponseType.Informational -> throw UnsupportedOperationException("Client does not support Informational responses.")
-            ResponseType.Redirection -> throw UnsupportedOperationException("Client does not support Redirection responses.")
-            ResponseType.ClientError -> {
-                val localVarError = localVarResponse as ClientError<*>
-                throw ClientException("Client error : ${localVarError.statusCode} ${localVarError.message.orEmpty()}", localVarError.statusCode, localVarResponse)
-            }
-            ResponseType.ServerError -> {
-                val localVarError = localVarResponse as ServerError<*>
-                throw ServerException("Server error : ${localVarError.statusCode} ${localVarError.message.orEmpty()} ${localVarError.body}", localVarError.statusCode, localVarResponse)
-            }
-        }
-    }
-
-    /**
-     * GET /apps/{app}/blobs/{id}/info
-     * A blob&#39;s size
-     * **Who:** whoever the app&#39;s grants admit (&#x60;anyone&#x60;: any signed-in account).
-     * @param app 
-     * @param id 
-     * @return ApiResponse<BlobView?>
-     * @throws IllegalStateException If the request is not correctly configured
-     * @throws IOException Rethrows the OkHttp execute method exception
-     */
-    @Suppress("UNCHECKED_CAST")
-    @Throws(IllegalStateException::class, IOException::class)
-    suspend fun blobInfoWithHttpInfo(app: kotlin.String, id: kotlin.String) : ApiResponse<BlobView?> = withContext(Dispatchers.IO) {
-        val localVariableConfig = blobInfoRequestConfig(app = app, id = id)
-
-        return@withContext request<Unit, BlobView>(
-            localVariableConfig
-        )
-    }
-
-    /**
-     * To obtain the request config of the operation blobInfo
-     *
-     * @param app 
-     * @param id 
-     * @return RequestConfig
-     */
-    fun blobInfoRequestConfig(app: kotlin.String, id: kotlin.String) : RequestConfig<Unit> {
-        val localVariableBody = null
-        val localVariableQuery: MultiValueMap = mutableMapOf()
-        val localVariableHeaders: MutableMap<String, String> = mutableMapOf()
-        localVariableHeaders["Accept"] = "application/json"
-
-        return RequestConfig(
-            method = RequestMethod.GET,
-            path = "/apps/{app}/blobs/{id}/info".replace("{"+"app"+"}", encodeURIComponent(app.toString())).replace("{"+"id"+"}", encodeURIComponent(id.toString())),
-            query = localVariableQuery,
-            headers = localVariableHeaders,
-            requiresAuthentication = true,
-            body = localVariableBody
-        )
-    }
-
-    /**
-     * GET /apps/{app}/blobs
-     * List an app&#39;s blobs
-     * Plain blobs only.  **Who:** whoever the app&#39;s grants admit (&#x60;anyone&#x60;: any signed-in account).
-     * @param app 
-     * @return BlobList
-     * @throws IllegalStateException If the request is not correctly configured
-     * @throws IOException Rethrows the OkHttp execute method exception
-     * @throws UnsupportedOperationException If the API returns an informational or redirection response
-     * @throws ClientException If the API returns a client error response
-     * @throws ServerException If the API returns a server error response
-     */
-    @Suppress("UNCHECKED_CAST")
-    @Throws(IllegalStateException::class, IOException::class, UnsupportedOperationException::class, ClientException::class, ServerException::class)
-    suspend fun blobList(app: kotlin.String) : BlobList = withContext(Dispatchers.IO) {
-        val localVarResponse = blobListWithHttpInfo(app = app)
-
-        return@withContext when (localVarResponse.responseType) {
-            ResponseType.Success -> (localVarResponse as Success<*>).data as BlobList
-            ResponseType.Informational -> throw UnsupportedOperationException("Client does not support Informational responses.")
-            ResponseType.Redirection -> throw UnsupportedOperationException("Client does not support Redirection responses.")
-            ResponseType.ClientError -> {
-                val localVarError = localVarResponse as ClientError<*>
-                throw ClientException("Client error : ${localVarError.statusCode} ${localVarError.message.orEmpty()}", localVarError.statusCode, localVarResponse)
-            }
-            ResponseType.ServerError -> {
-                val localVarError = localVarResponse as ServerError<*>
-                throw ServerException("Server error : ${localVarError.statusCode} ${localVarError.message.orEmpty()} ${localVarError.body}", localVarError.statusCode, localVarResponse)
-            }
-        }
-    }
-
-    /**
-     * GET /apps/{app}/blobs
-     * List an app&#39;s blobs
-     * Plain blobs only.  **Who:** whoever the app&#39;s grants admit (&#x60;anyone&#x60;: any signed-in account).
-     * @param app 
-     * @return ApiResponse<BlobList?>
-     * @throws IllegalStateException If the request is not correctly configured
-     * @throws IOException Rethrows the OkHttp execute method exception
-     */
-    @Suppress("UNCHECKED_CAST")
-    @Throws(IllegalStateException::class, IOException::class)
-    suspend fun blobListWithHttpInfo(app: kotlin.String) : ApiResponse<BlobList?> = withContext(Dispatchers.IO) {
-        val localVariableConfig = blobListRequestConfig(app = app)
-
-        return@withContext request<Unit, BlobList>(
-            localVariableConfig
-        )
-    }
-
-    /**
-     * To obtain the request config of the operation blobList
-     *
-     * @param app 
-     * @return RequestConfig
-     */
-    fun blobListRequestConfig(app: kotlin.String) : RequestConfig<Unit> {
-        val localVariableBody = null
-        val localVariableQuery: MultiValueMap = mutableMapOf()
-        val localVariableHeaders: MutableMap<String, String> = mutableMapOf()
-        localVariableHeaders["Accept"] = "application/json"
-
-        return RequestConfig(
-            method = RequestMethod.GET,
-            path = "/apps/{app}/blobs".replace("{"+"app"+"}", encodeURIComponent(app.toString())),
-            query = localVariableQuery,
-            headers = localVariableHeaders,
-            requiresAuthentication = true,
-            body = localVariableBody
-        )
-    }
-
-    /**
-     * POST /apps/{app}/blobs/{id}/revoke
-     * Invalidate a blob&#39;s grants
-     * The grants made so far for a published blob; the owner or an organization admin.  **Who:** whoever the app&#39;s grants admit (&#x60;anyone&#x60;: any signed-in account).
-     * @param app 
-     * @param id 
-     * @return Logged
-     * @throws IllegalStateException If the request is not correctly configured
-     * @throws IOException Rethrows the OkHttp execute method exception
-     * @throws UnsupportedOperationException If the API returns an informational or redirection response
-     * @throws ClientException If the API returns a client error response
-     * @throws ServerException If the API returns a server error response
-     */
-    @Suppress("UNCHECKED_CAST")
-    @Throws(IllegalStateException::class, IOException::class, UnsupportedOperationException::class, ClientException::class, ServerException::class)
-    suspend fun blobRevoke(app: kotlin.String, id: kotlin.String) : Logged = withContext(Dispatchers.IO) {
-        val localVarResponse = blobRevokeWithHttpInfo(app = app, id = id)
-
-        return@withContext when (localVarResponse.responseType) {
-            ResponseType.Success -> (localVarResponse as Success<*>).data as Logged
-            ResponseType.Informational -> throw UnsupportedOperationException("Client does not support Informational responses.")
-            ResponseType.Redirection -> throw UnsupportedOperationException("Client does not support Redirection responses.")
-            ResponseType.ClientError -> {
-                val localVarError = localVarResponse as ClientError<*>
-                throw ClientException("Client error : ${localVarError.statusCode} ${localVarError.message.orEmpty()}", localVarError.statusCode, localVarResponse)
-            }
-            ResponseType.ServerError -> {
-                val localVarError = localVarResponse as ServerError<*>
-                throw ServerException("Server error : ${localVarError.statusCode} ${localVarError.message.orEmpty()} ${localVarError.body}", localVarError.statusCode, localVarResponse)
-            }
-        }
-    }
-
-    /**
-     * POST /apps/{app}/blobs/{id}/revoke
-     * Invalidate a blob&#39;s grants
-     * The grants made so far for a published blob; the owner or an organization admin.  **Who:** whoever the app&#39;s grants admit (&#x60;anyone&#x60;: any signed-in account).
-     * @param app 
-     * @param id 
-     * @return ApiResponse<Logged?>
-     * @throws IllegalStateException If the request is not correctly configured
-     * @throws IOException Rethrows the OkHttp execute method exception
-     */
-    @Suppress("UNCHECKED_CAST")
-    @Throws(IllegalStateException::class, IOException::class)
-    suspend fun blobRevokeWithHttpInfo(app: kotlin.String, id: kotlin.String) : ApiResponse<Logged?> = withContext(Dispatchers.IO) {
-        val localVariableConfig = blobRevokeRequestConfig(app = app, id = id)
-
-        return@withContext request<Unit, Logged>(
-            localVariableConfig
-        )
-    }
-
-    /**
-     * To obtain the request config of the operation blobRevoke
-     *
-     * @param app 
-     * @param id 
-     * @return RequestConfig
-     */
-    fun blobRevokeRequestConfig(app: kotlin.String, id: kotlin.String) : RequestConfig<Unit> {
-        val localVariableBody = null
-        val localVariableQuery: MultiValueMap = mutableMapOf()
-        val localVariableHeaders: MutableMap<String, String> = mutableMapOf()
+        localVariableHeaders["Content-Type"] = "application/json"
         localVariableHeaders["Accept"] = "application/json"
 
         return RequestConfig(
             method = RequestMethod.POST,
-            path = "/apps/{app}/blobs/{id}/revoke".replace("{"+"app"+"}", encodeURIComponent(app.toString())).replace("{"+"id"+"}", encodeURIComponent(id.toString())),
-            query = localVariableQuery,
-            headers = localVariableHeaders,
-            requiresAuthentication = true,
-            body = localVariableBody
-        )
-    }
-
-    /**
-     * POST /apps/{app}/blobs
-     * Upload a blob
-     * A plain blob, stored with the request&#39;s &#x60;Content-Type&#x60;, which a component app&#39;s download answers with: any media type (printable ASCII, 127 bytes at most; another is &#x60;400 BAD_REQUEST&#x60;), &#x60;application/octet-stream&#x60; when the request names none. Send the blob&#39;s own type, not &#x60;*_/_*&#x60;, which would be stored as its type. Any &#x60;sealed&#x60; parameter, &#x60;true&#x60; or &#x60;false&#x60;, is refused &#x60;400 USE_FILES_API&#x60;: files go through &#x60;/files&#x60;.  **Who:** whoever the app&#39;s grants admit (&#x60;anyone&#x60;: any signed-in account).
-     * @param app 
-     * @param body the blob; its &#x60;Content-Type&#x60; is the type it is stored and served with
-     * @param `sealed`  (optional)
-     * @return BlobStored
-     * @throws IllegalStateException If the request is not correctly configured
-     * @throws IOException Rethrows the OkHttp execute method exception
-     * @throws UnsupportedOperationException If the API returns an informational or redirection response
-     * @throws ClientException If the API returns a client error response
-     * @throws ServerException If the API returns a server error response
-     */
-    @Suppress("UNCHECKED_CAST")
-    @Throws(IllegalStateException::class, IOException::class, UnsupportedOperationException::class, ClientException::class, ServerException::class)
-    suspend fun blobUpload(app: kotlin.String, body: kotlin.ByteArray, `sealed`: kotlin.Boolean? = null) : BlobStored = withContext(Dispatchers.IO) {
-        val localVarResponse = blobUploadWithHttpInfo(app = app, body = body, `sealed` = `sealed`)
-
-        return@withContext when (localVarResponse.responseType) {
-            ResponseType.Success -> (localVarResponse as Success<*>).data as BlobStored
-            ResponseType.Informational -> throw UnsupportedOperationException("Client does not support Informational responses.")
-            ResponseType.Redirection -> throw UnsupportedOperationException("Client does not support Redirection responses.")
-            ResponseType.ClientError -> {
-                val localVarError = localVarResponse as ClientError<*>
-                throw ClientException("Client error : ${localVarError.statusCode} ${localVarError.message.orEmpty()}", localVarError.statusCode, localVarResponse)
-            }
-            ResponseType.ServerError -> {
-                val localVarError = localVarResponse as ServerError<*>
-                throw ServerException("Server error : ${localVarError.statusCode} ${localVarError.message.orEmpty()} ${localVarError.body}", localVarError.statusCode, localVarResponse)
-            }
-        }
-    }
-
-    /**
-     * POST /apps/{app}/blobs
-     * Upload a blob
-     * A plain blob, stored with the request&#39;s &#x60;Content-Type&#x60;, which a component app&#39;s download answers with: any media type (printable ASCII, 127 bytes at most; another is &#x60;400 BAD_REQUEST&#x60;), &#x60;application/octet-stream&#x60; when the request names none. Send the blob&#39;s own type, not &#x60;*_/_*&#x60;, which would be stored as its type. Any &#x60;sealed&#x60; parameter, &#x60;true&#x60; or &#x60;false&#x60;, is refused &#x60;400 USE_FILES_API&#x60;: files go through &#x60;/files&#x60;.  **Who:** whoever the app&#39;s grants admit (&#x60;anyone&#x60;: any signed-in account).
-     * @param app 
-     * @param body the blob; its &#x60;Content-Type&#x60; is the type it is stored and served with
-     * @param `sealed`  (optional)
-     * @return ApiResponse<BlobStored?>
-     * @throws IllegalStateException If the request is not correctly configured
-     * @throws IOException Rethrows the OkHttp execute method exception
-     */
-    @Suppress("UNCHECKED_CAST")
-    @Throws(IllegalStateException::class, IOException::class)
-    suspend fun blobUploadWithHttpInfo(app: kotlin.String, body: kotlin.ByteArray, `sealed`: kotlin.Boolean?) : ApiResponse<BlobStored?> = withContext(Dispatchers.IO) {
-        val localVariableConfig = blobUploadRequestConfig(app = app, body = body, `sealed` = `sealed`)
-
-        return@withContext request<kotlin.ByteArray, BlobStored>(
-            localVariableConfig
-        )
-    }
-
-    /**
-     * To obtain the request config of the operation blobUpload
-     *
-     * @param app 
-     * @param body the blob; its &#x60;Content-Type&#x60; is the type it is stored and served with
-     * @param `sealed`  (optional)
-     * @return RequestConfig
-     */
-    fun blobUploadRequestConfig(app: kotlin.String, body: kotlin.ByteArray, `sealed`: kotlin.Boolean?) : RequestConfig<kotlin.ByteArray> {
-        val localVariableBody = body
-        val localVariableQuery: MultiValueMap = mutableMapOf<kotlin.String, kotlin.collections.List<kotlin.String>>()
-            .apply {
-                if (`sealed` != null) {
-                    put("sealed", listOf(`sealed`.toString()))
-                }
-            }
-        val localVariableHeaders: MutableMap<String, String> = mutableMapOf()
-        localVariableHeaders["Content-Type"] = "application/octet-stream"
-        localVariableHeaders["Accept"] = "application/json"
-
-        return RequestConfig(
-            method = RequestMethod.POST,
-            path = "/apps/{app}/blobs".replace("{"+"app"+"}", encodeURIComponent(app.toString())),
+            path = "/apps/{app}/egress/bytes".replace("{"+"app"+"}", encodeURIComponent(app.toString())),
             query = localVariableQuery,
             headers = localVariableHeaders,
             requiresAuthentication = true,
@@ -4300,173 +4043,11 @@ open class AppsApi(basePath: kotlin.String = defaultBasePath, client: Call.Facto
     }
 
     /**
-     * POST /apps/{app}/files/{id}/export
-     * A file&#39;s record, to export it
-     * The owner and the organization&#39;s members, 30 a minute per account; or, with &#x60;grant&#x60;, an export grant one of the app&#39;s runs made (&#x60;runs.grant-export&#x60;, a release declaring &#x60;files.grants &#x3D; export&#x60;) for the caller, a person or API key who reaches the app, until it expires (at most 10 minutes), 300 a minute per app; a grant that does not hold is &#x60;404&#x60;, and below cluster version 1.0.0-rc.41 &#x60;409 FEATURE_NOT_ACTIVE&#x60;. Answers the file&#39;s size, SHA-256 and &#x60;segments&#x60; (each one&#39;s hash, hex); the client then fetches each segment from &#x60;segments/{k}&#x60; and checks it against its hash, and the whole against the size and SHA-256. A file is not encrypted on its own: it moves only over the sealed channel.  **Who:** signed in (a session or an API key).
+     * POST /apps/{app}/export
+     * Export the whole app
+     * The app&#39;s owner or an admin of its organization, with a passkey over this export (&#x60;412&#x60; first; the retry&#39;s body adds &#x60;confirm&#x60;), and never an API key (&#x60;403&#x60;, whatever its scope). Anyone else is refused as &#x60;GET /apps/{app}/egress/bytes/log&#x60; refuses them. 30 a minute per account, one at a time per app (&#x60;503 BUSY&#x60;). No app code runs, and the egress switch does not apply. Answers &#x60;Content-Type: application/vnd.calimero.stream&#x60; as a streamed view does (its record, the bytes, the SHA-256 trailer), and the record also carries &#x60;manifest&#x60;: &#x60;{ app, index, atMs, state, refs, missing, complete }&#x60;, the log index the export is taken at, the app&#39;s state as a file of rows (&#x60;state&#x60;: id, size, SHA-256, segments), each file the app holds that may leave and whose segments could be had (&#x60;refs&#x60;: id, size, SHA-256, &#x60;contentType&#x60;, segments), the files whose segments could not be had (&#x60;missing&#x60;), and &#x60;complete&#x60;: &#x60;missing&#x60; is empty. The bytes are the state, then each ref in the manifest&#39;s order; a segment that cannot be had after the manifest was sent ends the body with an error, so a cut stream never looks whole. Never in the export: secrets, run scopes, run-scoped files, a run&#39;s logs and files a pipeline run holds. A node that does not host the app answers &#x60;503&#x60;; so does one that cannot show the caller still manages the app, and a stream already going stops when they no longer do.  **Who:** an account holder (a passkey session not bound to an app&#39;s frontend). **Step-up:** answers &#x60;412 CONFIRM_REQUIRED&#x60; first; send the same request again with &#x60;confirm&#x60;, a passkey assertion over &#x60;details.challenge&#x60;.
      * @param app 
-     * @param id 
-     * @param grant  (optional)
-     * @return FileExport
-     * @throws IllegalStateException If the request is not correctly configured
-     * @throws IOException Rethrows the OkHttp execute method exception
-     * @throws UnsupportedOperationException If the API returns an informational or redirection response
-     * @throws ClientException If the API returns a client error response
-     * @throws ServerException If the API returns a server error response
-     */
-    @Suppress("UNCHECKED_CAST")
-    @Throws(IllegalStateException::class, IOException::class, UnsupportedOperationException::class, ClientException::class, ServerException::class)
-    suspend fun exportsExport(app: kotlin.String, id: kotlin.String, grant: kotlin.String? = null) : FileExport = withContext(Dispatchers.IO) {
-        val localVarResponse = exportsExportWithHttpInfo(app = app, id = id, grant = grant)
-
-        return@withContext when (localVarResponse.responseType) {
-            ResponseType.Success -> (localVarResponse as Success<*>).data as FileExport
-            ResponseType.Informational -> throw UnsupportedOperationException("Client does not support Informational responses.")
-            ResponseType.Redirection -> throw UnsupportedOperationException("Client does not support Redirection responses.")
-            ResponseType.ClientError -> {
-                val localVarError = localVarResponse as ClientError<*>
-                throw ClientException("Client error : ${localVarError.statusCode} ${localVarError.message.orEmpty()}", localVarError.statusCode, localVarResponse)
-            }
-            ResponseType.ServerError -> {
-                val localVarError = localVarResponse as ServerError<*>
-                throw ServerException("Server error : ${localVarError.statusCode} ${localVarError.message.orEmpty()} ${localVarError.body}", localVarError.statusCode, localVarResponse)
-            }
-        }
-    }
-
-    /**
-     * POST /apps/{app}/files/{id}/export
-     * A file&#39;s record, to export it
-     * The owner and the organization&#39;s members, 30 a minute per account; or, with &#x60;grant&#x60;, an export grant one of the app&#39;s runs made (&#x60;runs.grant-export&#x60;, a release declaring &#x60;files.grants &#x3D; export&#x60;) for the caller, a person or API key who reaches the app, until it expires (at most 10 minutes), 300 a minute per app; a grant that does not hold is &#x60;404&#x60;, and below cluster version 1.0.0-rc.41 &#x60;409 FEATURE_NOT_ACTIVE&#x60;. Answers the file&#39;s size, SHA-256 and &#x60;segments&#x60; (each one&#39;s hash, hex); the client then fetches each segment from &#x60;segments/{k}&#x60; and checks it against its hash, and the whole against the size and SHA-256. A file is not encrypted on its own: it moves only over the sealed channel.  **Who:** signed in (a session or an API key).
-     * @param app 
-     * @param id 
-     * @param grant  (optional)
-     * @return ApiResponse<FileExport?>
-     * @throws IllegalStateException If the request is not correctly configured
-     * @throws IOException Rethrows the OkHttp execute method exception
-     */
-    @Suppress("UNCHECKED_CAST")
-    @Throws(IllegalStateException::class, IOException::class)
-    suspend fun exportsExportWithHttpInfo(app: kotlin.String, id: kotlin.String, grant: kotlin.String?) : ApiResponse<FileExport?> = withContext(Dispatchers.IO) {
-        val localVariableConfig = exportsExportRequestConfig(app = app, id = id, grant = grant)
-
-        return@withContext request<Unit, FileExport>(
-            localVariableConfig
-        )
-    }
-
-    /**
-     * To obtain the request config of the operation exportsExport
-     *
-     * @param app 
-     * @param id 
-     * @param grant  (optional)
-     * @return RequestConfig
-     */
-    fun exportsExportRequestConfig(app: kotlin.String, id: kotlin.String, grant: kotlin.String?) : RequestConfig<Unit> {
-        val localVariableBody = null
-        val localVariableQuery: MultiValueMap = mutableMapOf<kotlin.String, kotlin.collections.List<kotlin.String>>()
-            .apply {
-                if (grant != null) {
-                    put("grant", listOf(grant.toString()))
-                }
-            }
-        val localVariableHeaders: MutableMap<String, String> = mutableMapOf()
-        localVariableHeaders["Accept"] = "application/json"
-
-        return RequestConfig(
-            method = RequestMethod.POST,
-            path = "/apps/{app}/files/{id}/export".replace("{"+"app"+"}", encodeURIComponent(app.toString())).replace("{"+"id"+"}", encodeURIComponent(id.toString())),
-            query = localVariableQuery,
-            headers = localVariableHeaders,
-            requiresAuthentication = true,
-            body = localVariableBody
-        )
-    }
-
-    /**
-     * POST /apps/{app}/pipeline-runs/{run}/export
-     * Export a pipeline run&#39;s outputs
-     * The owner and the organization&#39;s members. For an ended run: the record of every file its steps made, cached ones included, as a file export answers it; the client fetches and checks each file&#39;s segments as for a file export. However many files, one export of the account&#39;s 30 a minute.  **Who:** signed in (a session or an API key).
-     * @param app 
-     * @param run 
-     * @return PipelineRunExport
-     * @throws IllegalStateException If the request is not correctly configured
-     * @throws IOException Rethrows the OkHttp execute method exception
-     * @throws UnsupportedOperationException If the API returns an informational or redirection response
-     * @throws ClientException If the API returns a client error response
-     * @throws ServerException If the API returns a server error response
-     */
-    @Suppress("UNCHECKED_CAST")
-    @Throws(IllegalStateException::class, IOException::class, UnsupportedOperationException::class, ClientException::class, ServerException::class)
-    suspend fun exportsExportRun(app: kotlin.String, run: kotlin.String) : PipelineRunExport = withContext(Dispatchers.IO) {
-        val localVarResponse = exportsExportRunWithHttpInfo(app = app, run = run)
-
-        return@withContext when (localVarResponse.responseType) {
-            ResponseType.Success -> (localVarResponse as Success<*>).data as PipelineRunExport
-            ResponseType.Informational -> throw UnsupportedOperationException("Client does not support Informational responses.")
-            ResponseType.Redirection -> throw UnsupportedOperationException("Client does not support Redirection responses.")
-            ResponseType.ClientError -> {
-                val localVarError = localVarResponse as ClientError<*>
-                throw ClientException("Client error : ${localVarError.statusCode} ${localVarError.message.orEmpty()}", localVarError.statusCode, localVarResponse)
-            }
-            ResponseType.ServerError -> {
-                val localVarError = localVarResponse as ServerError<*>
-                throw ServerException("Server error : ${localVarError.statusCode} ${localVarError.message.orEmpty()} ${localVarError.body}", localVarError.statusCode, localVarResponse)
-            }
-        }
-    }
-
-    /**
-     * POST /apps/{app}/pipeline-runs/{run}/export
-     * Export a pipeline run&#39;s outputs
-     * The owner and the organization&#39;s members. For an ended run: the record of every file its steps made, cached ones included, as a file export answers it; the client fetches and checks each file&#39;s segments as for a file export. However many files, one export of the account&#39;s 30 a minute.  **Who:** signed in (a session or an API key).
-     * @param app 
-     * @param run 
-     * @return ApiResponse<PipelineRunExport?>
-     * @throws IllegalStateException If the request is not correctly configured
-     * @throws IOException Rethrows the OkHttp execute method exception
-     */
-    @Suppress("UNCHECKED_CAST")
-    @Throws(IllegalStateException::class, IOException::class)
-    suspend fun exportsExportRunWithHttpInfo(app: kotlin.String, run: kotlin.String) : ApiResponse<PipelineRunExport?> = withContext(Dispatchers.IO) {
-        val localVariableConfig = exportsExportRunRequestConfig(app = app, run = run)
-
-        return@withContext request<Unit, PipelineRunExport>(
-            localVariableConfig
-        )
-    }
-
-    /**
-     * To obtain the request config of the operation exportsExportRun
-     *
-     * @param app 
-     * @param run 
-     * @return RequestConfig
-     */
-    fun exportsExportRunRequestConfig(app: kotlin.String, run: kotlin.String) : RequestConfig<Unit> {
-        val localVariableBody = null
-        val localVariableQuery: MultiValueMap = mutableMapOf()
-        val localVariableHeaders: MutableMap<String, String> = mutableMapOf()
-        localVariableHeaders["Accept"] = "application/json"
-
-        return RequestConfig(
-            method = RequestMethod.POST,
-            path = "/apps/{app}/pipeline-runs/{run}/export".replace("{"+"app"+"}", encodeURIComponent(app.toString())).replace("{"+"run"+"}", encodeURIComponent(run.toString())),
-            query = localVariableQuery,
-            headers = localVariableHeaders,
-            requiresAuthentication = true,
-            body = localVariableBody
-        )
-    }
-
-    /**
-     * GET /apps/{app}/files/{id}/segments/{k}
-     * One segment of a file
-     * Segment &#x60;k&#x60; (from 0) of the file, raw; the owner and the organization&#39;s members, or the holder of an export &#x60;grant&#x60; for the file (as &#x60;export&#x60;).  **Who:** signed in (a session or an API key).
-     * @param app 
-     * @param id 
-     * @param k 
-     * @param grant  (optional)
+     * @param exportAppRequest 
      * @return kotlin.ByteArray
      * @throws IllegalStateException If the request is not correctly configured
      * @throws IOException Rethrows the OkHttp execute method exception
@@ -4476,8 +4057,8 @@ open class AppsApi(basePath: kotlin.String = defaultBasePath, client: Call.Facto
      */
     @Suppress("UNCHECKED_CAST")
     @Throws(IllegalStateException::class, IOException::class, UnsupportedOperationException::class, ClientException::class, ServerException::class)
-    suspend fun exportsSegment(app: kotlin.String, id: kotlin.String, k: kotlin.String, grant: kotlin.String? = null) : kotlin.ByteArray = withContext(Dispatchers.IO) {
-        val localVarResponse = exportsSegmentWithHttpInfo(app = app, id = id, k = k, grant = grant)
+    suspend fun exportApp(app: kotlin.String, exportAppRequest: ExportAppRequest) : kotlin.ByteArray = withContext(Dispatchers.IO) {
+        val localVarResponse = exportAppWithHttpInfo(app = app, exportAppRequest = exportAppRequest)
 
         return@withContext when (localVarResponse.responseType) {
             ResponseType.Success -> (localVarResponse as Success<*>).data as kotlin.ByteArray
@@ -4495,21 +4076,169 @@ open class AppsApi(basePath: kotlin.String = defaultBasePath, client: Call.Facto
     }
 
     /**
-     * GET /apps/{app}/files/{id}/segments/{k}
-     * One segment of a file
-     * Segment &#x60;k&#x60; (from 0) of the file, raw; the owner and the organization&#39;s members, or the holder of an export &#x60;grant&#x60; for the file (as &#x60;export&#x60;).  **Who:** signed in (a session or an API key).
+     * POST /apps/{app}/export
+     * Export the whole app
+     * The app&#39;s owner or an admin of its organization, with a passkey over this export (&#x60;412&#x60; first; the retry&#39;s body adds &#x60;confirm&#x60;), and never an API key (&#x60;403&#x60;, whatever its scope). Anyone else is refused as &#x60;GET /apps/{app}/egress/bytes/log&#x60; refuses them. 30 a minute per account, one at a time per app (&#x60;503 BUSY&#x60;). No app code runs, and the egress switch does not apply. Answers &#x60;Content-Type: application/vnd.calimero.stream&#x60; as a streamed view does (its record, the bytes, the SHA-256 trailer), and the record also carries &#x60;manifest&#x60;: &#x60;{ app, index, atMs, state, refs, missing, complete }&#x60;, the log index the export is taken at, the app&#39;s state as a file of rows (&#x60;state&#x60;: id, size, SHA-256, segments), each file the app holds that may leave and whose segments could be had (&#x60;refs&#x60;: id, size, SHA-256, &#x60;contentType&#x60;, segments), the files whose segments could not be had (&#x60;missing&#x60;), and &#x60;complete&#x60;: &#x60;missing&#x60; is empty. The bytes are the state, then each ref in the manifest&#39;s order; a segment that cannot be had after the manifest was sent ends the body with an error, so a cut stream never looks whole. Never in the export: secrets, run scopes, run-scoped files, a run&#39;s logs and files a pipeline run holds. A node that does not host the app answers &#x60;503&#x60;; so does one that cannot show the caller still manages the app, and a stream already going stops when they no longer do.  **Who:** an account holder (a passkey session not bound to an app&#39;s frontend). **Step-up:** answers &#x60;412 CONFIRM_REQUIRED&#x60; first; send the same request again with &#x60;confirm&#x60;, a passkey assertion over &#x60;details.challenge&#x60;.
      * @param app 
-     * @param id 
-     * @param k 
-     * @param grant  (optional)
+     * @param exportAppRequest 
      * @return ApiResponse<kotlin.ByteArray?>
      * @throws IllegalStateException If the request is not correctly configured
      * @throws IOException Rethrows the OkHttp execute method exception
      */
     @Suppress("UNCHECKED_CAST")
     @Throws(IllegalStateException::class, IOException::class)
-    suspend fun exportsSegmentWithHttpInfo(app: kotlin.String, id: kotlin.String, k: kotlin.String, grant: kotlin.String?) : ApiResponse<kotlin.ByteArray?> = withContext(Dispatchers.IO) {
-        val localVariableConfig = exportsSegmentRequestConfig(app = app, id = id, k = k, grant = grant)
+    suspend fun exportAppWithHttpInfo(app: kotlin.String, exportAppRequest: ExportAppRequest) : ApiResponse<kotlin.ByteArray?> = withContext(Dispatchers.IO) {
+        val localVariableConfig = exportAppRequestConfig(app = app, exportAppRequest = exportAppRequest)
+
+        return@withContext request<ExportAppRequest, kotlin.ByteArray>(
+            localVariableConfig
+        )
+    }
+
+    /**
+     * To obtain the request config of the operation exportApp
+     *
+     * @param app 
+     * @param exportAppRequest 
+     * @return RequestConfig
+     */
+    fun exportAppRequestConfig(app: kotlin.String, exportAppRequest: ExportAppRequest) : RequestConfig<ExportAppRequest> {
+        val localVariableBody = exportAppRequest
+        val localVariableQuery: MultiValueMap = mutableMapOf()
+        val localVariableHeaders: MutableMap<String, String> = mutableMapOf()
+        localVariableHeaders["Content-Type"] = "application/json"
+        localVariableHeaders["Accept"] = "application/json"
+
+        return RequestConfig(
+            method = RequestMethod.POST,
+            path = "/apps/{app}/export".replace("{"+"app"+"}", encodeURIComponent(app.toString())),
+            query = localVariableQuery,
+            headers = localVariableHeaders,
+            requiresAuthentication = true,
+            body = localVariableBody
+        )
+    }
+
+    /**
+     * GET /apps/{app}/export/log
+     * An app&#39;s export log
+     * Every export made through &#x60;POST /apps/{app}/export&#x60; and &#x60;POST /apps/{app}/export/{reference}&#x60; by the app&#39;s owner or an organization member, as core logged it before any byte left (the app cannot write or drop a row), the last 1,000, with &#x60;by&#x60; as &#x60;account:&lt;id&gt;&#x60;, &#x60;refs&#x60; the file&#39;s id or for a whole export the state&#39;s SHA-256 followed by the first files, and &#x60;bytes&#x60;; the egress log holds none of them. The app&#39;s owner or an admin of its organization.  **Who:** an account holder (a passkey session not bound to an app&#39;s frontend).
+     * @param app 
+     * @return BytesEgressLog
+     * @throws IllegalStateException If the request is not correctly configured
+     * @throws IOException Rethrows the OkHttp execute method exception
+     * @throws UnsupportedOperationException If the API returns an informational or redirection response
+     * @throws ClientException If the API returns a client error response
+     * @throws ServerException If the API returns a server error response
+     */
+    @Suppress("UNCHECKED_CAST")
+    @Throws(IllegalStateException::class, IOException::class, UnsupportedOperationException::class, ClientException::class, ServerException::class)
+    suspend fun exportLog(app: kotlin.String) : BytesEgressLog = withContext(Dispatchers.IO) {
+        val localVarResponse = exportLogWithHttpInfo(app = app)
+
+        return@withContext when (localVarResponse.responseType) {
+            ResponseType.Success -> (localVarResponse as Success<*>).data as BytesEgressLog
+            ResponseType.Informational -> throw UnsupportedOperationException("Client does not support Informational responses.")
+            ResponseType.Redirection -> throw UnsupportedOperationException("Client does not support Redirection responses.")
+            ResponseType.ClientError -> {
+                val localVarError = localVarResponse as ClientError<*>
+                throw ClientException("Client error : ${localVarError.statusCode} ${localVarError.message.orEmpty()}", localVarError.statusCode, localVarResponse)
+            }
+            ResponseType.ServerError -> {
+                val localVarError = localVarResponse as ServerError<*>
+                throw ServerException("Server error : ${localVarError.statusCode} ${localVarError.message.orEmpty()} ${localVarError.body}", localVarError.statusCode, localVarResponse)
+            }
+        }
+    }
+
+    /**
+     * GET /apps/{app}/export/log
+     * An app&#39;s export log
+     * Every export made through &#x60;POST /apps/{app}/export&#x60; and &#x60;POST /apps/{app}/export/{reference}&#x60; by the app&#39;s owner or an organization member, as core logged it before any byte left (the app cannot write or drop a row), the last 1,000, with &#x60;by&#x60; as &#x60;account:&lt;id&gt;&#x60;, &#x60;refs&#x60; the file&#39;s id or for a whole export the state&#39;s SHA-256 followed by the first files, and &#x60;bytes&#x60;; the egress log holds none of them. The app&#39;s owner or an admin of its organization.  **Who:** an account holder (a passkey session not bound to an app&#39;s frontend).
+     * @param app 
+     * @return ApiResponse<BytesEgressLog?>
+     * @throws IllegalStateException If the request is not correctly configured
+     * @throws IOException Rethrows the OkHttp execute method exception
+     */
+    @Suppress("UNCHECKED_CAST")
+    @Throws(IllegalStateException::class, IOException::class)
+    suspend fun exportLogWithHttpInfo(app: kotlin.String) : ApiResponse<BytesEgressLog?> = withContext(Dispatchers.IO) {
+        val localVariableConfig = exportLogRequestConfig(app = app)
+
+        return@withContext request<Unit, BytesEgressLog>(
+            localVariableConfig
+        )
+    }
+
+    /**
+     * To obtain the request config of the operation exportLog
+     *
+     * @param app 
+     * @return RequestConfig
+     */
+    fun exportLogRequestConfig(app: kotlin.String) : RequestConfig<Unit> {
+        val localVariableBody = null
+        val localVariableQuery: MultiValueMap = mutableMapOf()
+        val localVariableHeaders: MutableMap<String, String> = mutableMapOf()
+        localVariableHeaders["Accept"] = "application/json"
+
+        return RequestConfig(
+            method = RequestMethod.GET,
+            path = "/apps/{app}/export/log".replace("{"+"app"+"}", encodeURIComponent(app.toString())),
+            query = localVariableQuery,
+            headers = localVariableHeaders,
+            requiresAuthentication = true,
+            body = localVariableBody
+        )
+    }
+
+    /**
+     * POST /apps/{app}/export/{reference}
+     * Export one file of the app
+     * The owner and the organization&#39;s members, 30 a minute per account (shared with the whole-app export), held to the files routes&#39; reach rules: an API key made for pipelines reaches only the files of its pipelines (&#x60;404&#x60; for another), and a key scoped to methods without &#x60;__blob&#x60; is &#x60;403&#x60;. One file the app holds, as a streamed view sends it: no app code, no egress switch. A file the app does not hold, one held by another app, a run-scoped one and one that may not leave are &#x60;404&#x60;. The stream stops when the caller stops being a member.  **Who:** signed in (a session or an API key).
+     * @param app 
+     * @param reference 
+     * @return kotlin.ByteArray
+     * @throws IllegalStateException If the request is not correctly configured
+     * @throws IOException Rethrows the OkHttp execute method exception
+     * @throws UnsupportedOperationException If the API returns an informational or redirection response
+     * @throws ClientException If the API returns a client error response
+     * @throws ServerException If the API returns a server error response
+     */
+    @Suppress("UNCHECKED_CAST")
+    @Throws(IllegalStateException::class, IOException::class, UnsupportedOperationException::class, ClientException::class, ServerException::class)
+    suspend fun exportRef(app: kotlin.String, reference: kotlin.String) : kotlin.ByteArray = withContext(Dispatchers.IO) {
+        val localVarResponse = exportRefWithHttpInfo(app = app, reference = reference)
+
+        return@withContext when (localVarResponse.responseType) {
+            ResponseType.Success -> (localVarResponse as Success<*>).data as kotlin.ByteArray
+            ResponseType.Informational -> throw UnsupportedOperationException("Client does not support Informational responses.")
+            ResponseType.Redirection -> throw UnsupportedOperationException("Client does not support Redirection responses.")
+            ResponseType.ClientError -> {
+                val localVarError = localVarResponse as ClientError<*>
+                throw ClientException("Client error : ${localVarError.statusCode} ${localVarError.message.orEmpty()}", localVarError.statusCode, localVarResponse)
+            }
+            ResponseType.ServerError -> {
+                val localVarError = localVarResponse as ServerError<*>
+                throw ServerException("Server error : ${localVarError.statusCode} ${localVarError.message.orEmpty()} ${localVarError.body}", localVarError.statusCode, localVarResponse)
+            }
+        }
+    }
+
+    /**
+     * POST /apps/{app}/export/{reference}
+     * Export one file of the app
+     * The owner and the organization&#39;s members, 30 a minute per account (shared with the whole-app export), held to the files routes&#39; reach rules: an API key made for pipelines reaches only the files of its pipelines (&#x60;404&#x60; for another), and a key scoped to methods without &#x60;__blob&#x60; is &#x60;403&#x60;. One file the app holds, as a streamed view sends it: no app code, no egress switch. A file the app does not hold, one held by another app, a run-scoped one and one that may not leave are &#x60;404&#x60;. The stream stops when the caller stops being a member.  **Who:** signed in (a session or an API key).
+     * @param app 
+     * @param reference 
+     * @return ApiResponse<kotlin.ByteArray?>
+     * @throws IllegalStateException If the request is not correctly configured
+     * @throws IOException Rethrows the OkHttp execute method exception
+     */
+    @Suppress("UNCHECKED_CAST")
+    @Throws(IllegalStateException::class, IOException::class)
+    suspend fun exportRefWithHttpInfo(app: kotlin.String, reference: kotlin.String) : ApiResponse<kotlin.ByteArray?> = withContext(Dispatchers.IO) {
+        val localVariableConfig = exportRefRequestConfig(app = app, reference = reference)
 
         return@withContext request<Unit, kotlin.ByteArray>(
             localVariableConfig
@@ -4517,254 +4246,21 @@ open class AppsApi(basePath: kotlin.String = defaultBasePath, client: Call.Facto
     }
 
     /**
-     * To obtain the request config of the operation exportsSegment
+     * To obtain the request config of the operation exportRef
      *
      * @param app 
-     * @param id 
-     * @param k 
-     * @param grant  (optional)
+     * @param reference 
      * @return RequestConfig
      */
-    fun exportsSegmentRequestConfig(app: kotlin.String, id: kotlin.String, k: kotlin.String, grant: kotlin.String?) : RequestConfig<Unit> {
-        val localVariableBody = null
-        val localVariableQuery: MultiValueMap = mutableMapOf<kotlin.String, kotlin.collections.List<kotlin.String>>()
-            .apply {
-                if (grant != null) {
-                    put("grant", listOf(grant.toString()))
-                }
-            }
-        val localVariableHeaders: MutableMap<String, String> = mutableMapOf()
-        localVariableHeaders["Accept"] = "application/json"
-
-        return RequestConfig(
-            method = RequestMethod.GET,
-            path = "/apps/{app}/files/{id}/segments/{k}".replace("{"+"app"+"}", encodeURIComponent(app.toString())).replace("{"+"id"+"}", encodeURIComponent(id.toString())).replace("{"+"k"+"}", encodeURIComponent(k.toString())),
-            query = localVariableQuery,
-            headers = localVariableHeaders,
-            requiresAuthentication = true,
-            body = localVariableBody
-        )
-    }
-
-    /**
-     * GET /apps/{app}/files/{id}
-     * One file
-     * Its plaintext size and SHA-256, never its key.  **Who:** signed in (a session or an API key).
-     * @param app 
-     * @param id 
-     * @return FileView
-     * @throws IllegalStateException If the request is not correctly configured
-     * @throws IOException Rethrows the OkHttp execute method exception
-     * @throws UnsupportedOperationException If the API returns an informational or redirection response
-     * @throws ClientException If the API returns a client error response
-     * @throws ServerException If the API returns a server error response
-     */
-    @Suppress("UNCHECKED_CAST")
-    @Throws(IllegalStateException::class, IOException::class, UnsupportedOperationException::class, ClientException::class, ServerException::class)
-    suspend fun fileInfo(app: kotlin.String, id: kotlin.String) : FileView = withContext(Dispatchers.IO) {
-        val localVarResponse = fileInfoWithHttpInfo(app = app, id = id)
-
-        return@withContext when (localVarResponse.responseType) {
-            ResponseType.Success -> (localVarResponse as Success<*>).data as FileView
-            ResponseType.Informational -> throw UnsupportedOperationException("Client does not support Informational responses.")
-            ResponseType.Redirection -> throw UnsupportedOperationException("Client does not support Redirection responses.")
-            ResponseType.ClientError -> {
-                val localVarError = localVarResponse as ClientError<*>
-                throw ClientException("Client error : ${localVarError.statusCode} ${localVarError.message.orEmpty()}", localVarError.statusCode, localVarResponse)
-            }
-            ResponseType.ServerError -> {
-                val localVarError = localVarResponse as ServerError<*>
-                throw ServerException("Server error : ${localVarError.statusCode} ${localVarError.message.orEmpty()} ${localVarError.body}", localVarError.statusCode, localVarResponse)
-            }
-        }
-    }
-
-    /**
-     * GET /apps/{app}/files/{id}
-     * One file
-     * Its plaintext size and SHA-256, never its key.  **Who:** signed in (a session or an API key).
-     * @param app 
-     * @param id 
-     * @return ApiResponse<FileView?>
-     * @throws IllegalStateException If the request is not correctly configured
-     * @throws IOException Rethrows the OkHttp execute method exception
-     */
-    @Suppress("UNCHECKED_CAST")
-    @Throws(IllegalStateException::class, IOException::class)
-    suspend fun fileInfoWithHttpInfo(app: kotlin.String, id: kotlin.String) : ApiResponse<FileView?> = withContext(Dispatchers.IO) {
-        val localVariableConfig = fileInfoRequestConfig(app = app, id = id)
-
-        return@withContext request<Unit, FileView>(
-            localVariableConfig
-        )
-    }
-
-    /**
-     * To obtain the request config of the operation fileInfo
-     *
-     * @param app 
-     * @param id 
-     * @return RequestConfig
-     */
-    fun fileInfoRequestConfig(app: kotlin.String, id: kotlin.String) : RequestConfig<Unit> {
+    fun exportRefRequestConfig(app: kotlin.String, reference: kotlin.String) : RequestConfig<Unit> {
         val localVariableBody = null
         val localVariableQuery: MultiValueMap = mutableMapOf()
         val localVariableHeaders: MutableMap<String, String> = mutableMapOf()
-        localVariableHeaders["Accept"] = "application/json"
-
-        return RequestConfig(
-            method = RequestMethod.GET,
-            path = "/apps/{app}/files/{id}".replace("{"+"app"+"}", encodeURIComponent(app.toString())).replace("{"+"id"+"}", encodeURIComponent(id.toString())),
-            query = localVariableQuery,
-            headers = localVariableHeaders,
-            requiresAuthentication = true,
-            body = localVariableBody
-        )
-    }
-
-    /**
-     * GET /apps/{app}/files
-     * List an app&#39;s files
-     * **Who:** signed in (a session or an API key).
-     * @param app 
-     * @return FileList
-     * @throws IllegalStateException If the request is not correctly configured
-     * @throws IOException Rethrows the OkHttp execute method exception
-     * @throws UnsupportedOperationException If the API returns an informational or redirection response
-     * @throws ClientException If the API returns a client error response
-     * @throws ServerException If the API returns a server error response
-     */
-    @Suppress("UNCHECKED_CAST")
-    @Throws(IllegalStateException::class, IOException::class, UnsupportedOperationException::class, ClientException::class, ServerException::class)
-    suspend fun filesList(app: kotlin.String) : FileList = withContext(Dispatchers.IO) {
-        val localVarResponse = filesListWithHttpInfo(app = app)
-
-        return@withContext when (localVarResponse.responseType) {
-            ResponseType.Success -> (localVarResponse as Success<*>).data as FileList
-            ResponseType.Informational -> throw UnsupportedOperationException("Client does not support Informational responses.")
-            ResponseType.Redirection -> throw UnsupportedOperationException("Client does not support Redirection responses.")
-            ResponseType.ClientError -> {
-                val localVarError = localVarResponse as ClientError<*>
-                throw ClientException("Client error : ${localVarError.statusCode} ${localVarError.message.orEmpty()}", localVarError.statusCode, localVarResponse)
-            }
-            ResponseType.ServerError -> {
-                val localVarError = localVarResponse as ServerError<*>
-                throw ServerException("Server error : ${localVarError.statusCode} ${localVarError.message.orEmpty()} ${localVarError.body}", localVarError.statusCode, localVarResponse)
-            }
-        }
-    }
-
-    /**
-     * GET /apps/{app}/files
-     * List an app&#39;s files
-     * **Who:** signed in (a session or an API key).
-     * @param app 
-     * @return ApiResponse<FileList?>
-     * @throws IllegalStateException If the request is not correctly configured
-     * @throws IOException Rethrows the OkHttp execute method exception
-     */
-    @Suppress("UNCHECKED_CAST")
-    @Throws(IllegalStateException::class, IOException::class)
-    suspend fun filesListWithHttpInfo(app: kotlin.String) : ApiResponse<FileList?> = withContext(Dispatchers.IO) {
-        val localVariableConfig = filesListRequestConfig(app = app)
-
-        return@withContext request<Unit, FileList>(
-            localVariableConfig
-        )
-    }
-
-    /**
-     * To obtain the request config of the operation filesList
-     *
-     * @param app 
-     * @return RequestConfig
-     */
-    fun filesListRequestConfig(app: kotlin.String) : RequestConfig<Unit> {
-        val localVariableBody = null
-        val localVariableQuery: MultiValueMap = mutableMapOf()
-        val localVariableHeaders: MutableMap<String, String> = mutableMapOf()
-        localVariableHeaders["Accept"] = "application/json"
-
-        return RequestConfig(
-            method = RequestMethod.GET,
-            path = "/apps/{app}/files".replace("{"+"app"+"}", encodeURIComponent(app.toString())),
-            query = localVariableQuery,
-            headers = localVariableHeaders,
-            requiresAuthentication = true,
-            body = localVariableBody
-        )
-    }
-
-    /**
-     * POST /apps/{app}/files
-     * Upload a file
-     * Up to 16 MiB in one request; the owner and the organization&#39;s members. A &#x60;Content-Type&#x60; other than &#x60;application/octet-stream&#x60; (printable ASCII, at most 127 bytes, else &#x60;400 BAD_CONTENT_TYPE&#x60;) is the file&#39;s; bytes the app holds already keep theirs. A client names a file&#39;s type when it begins an upload session (&#x60;contentType&#x60;).  **Who:** signed in (a session or an API key).
-     * @param app 
-     * @param body the file
-     * @return FileStored
-     * @throws IllegalStateException If the request is not correctly configured
-     * @throws IOException Rethrows the OkHttp execute method exception
-     * @throws UnsupportedOperationException If the API returns an informational or redirection response
-     * @throws ClientException If the API returns a client error response
-     * @throws ServerException If the API returns a server error response
-     */
-    @Suppress("UNCHECKED_CAST")
-    @Throws(IllegalStateException::class, IOException::class, UnsupportedOperationException::class, ClientException::class, ServerException::class)
-    suspend fun filesUpload(app: kotlin.String, body: kotlin.ByteArray) : FileStored = withContext(Dispatchers.IO) {
-        val localVarResponse = filesUploadWithHttpInfo(app = app, body = body)
-
-        return@withContext when (localVarResponse.responseType) {
-            ResponseType.Success -> (localVarResponse as Success<*>).data as FileStored
-            ResponseType.Informational -> throw UnsupportedOperationException("Client does not support Informational responses.")
-            ResponseType.Redirection -> throw UnsupportedOperationException("Client does not support Redirection responses.")
-            ResponseType.ClientError -> {
-                val localVarError = localVarResponse as ClientError<*>
-                throw ClientException("Client error : ${localVarError.statusCode} ${localVarError.message.orEmpty()}", localVarError.statusCode, localVarResponse)
-            }
-            ResponseType.ServerError -> {
-                val localVarError = localVarResponse as ServerError<*>
-                throw ServerException("Server error : ${localVarError.statusCode} ${localVarError.message.orEmpty()} ${localVarError.body}", localVarError.statusCode, localVarResponse)
-            }
-        }
-    }
-
-    /**
-     * POST /apps/{app}/files
-     * Upload a file
-     * Up to 16 MiB in one request; the owner and the organization&#39;s members. A &#x60;Content-Type&#x60; other than &#x60;application/octet-stream&#x60; (printable ASCII, at most 127 bytes, else &#x60;400 BAD_CONTENT_TYPE&#x60;) is the file&#39;s; bytes the app holds already keep theirs. A client names a file&#39;s type when it begins an upload session (&#x60;contentType&#x60;).  **Who:** signed in (a session or an API key).
-     * @param app 
-     * @param body the file
-     * @return ApiResponse<FileStored?>
-     * @throws IllegalStateException If the request is not correctly configured
-     * @throws IOException Rethrows the OkHttp execute method exception
-     */
-    @Suppress("UNCHECKED_CAST")
-    @Throws(IllegalStateException::class, IOException::class)
-    suspend fun filesUploadWithHttpInfo(app: kotlin.String, body: kotlin.ByteArray) : ApiResponse<FileStored?> = withContext(Dispatchers.IO) {
-        val localVariableConfig = filesUploadRequestConfig(app = app, body = body)
-
-        return@withContext request<kotlin.ByteArray, FileStored>(
-            localVariableConfig
-        )
-    }
-
-    /**
-     * To obtain the request config of the operation filesUpload
-     *
-     * @param app 
-     * @param body the file
-     * @return RequestConfig
-     */
-    fun filesUploadRequestConfig(app: kotlin.String, body: kotlin.ByteArray) : RequestConfig<kotlin.ByteArray> {
-        val localVariableBody = body
-        val localVariableQuery: MultiValueMap = mutableMapOf()
-        val localVariableHeaders: MutableMap<String, String> = mutableMapOf()
-        localVariableHeaders["Content-Type"] = "application/octet-stream"
         localVariableHeaders["Accept"] = "application/json"
 
         return RequestConfig(
             method = RequestMethod.POST,
-            path = "/apps/{app}/files".replace("{"+"app"+"}", encodeURIComponent(app.toString())),
+            path = "/apps/{app}/export/{reference}".replace("{"+"app"+"}", encodeURIComponent(app.toString())).replace("{"+"reference"+"}", encodeURIComponent(reference.toString())),
             query = localVariableQuery,
             headers = localVariableHeaders,
             requiresAuthentication = true,
@@ -5780,311 +5276,6 @@ open class AppsApi(basePath: kotlin.String = defaultBasePath, client: Call.Facto
     }
 
     /**
-     * POST /apps/{app}/files/{id}/public
-     * Approve a public file
-     * Makes the file readable by anyone at &#x60;GET .../public&#x60;: the app&#39;s owner or an admin of its organization approves a run&#39;s pending request (&#x60;runs.request-public&#x60;), with a passkey over &#x60;{ id, size, contentType }&#x60; (&#x60;412&#x60; first; the retry&#39;s JSON body is &#x60;{ confirm }&#x60;). No pending request is &#x60;404&#x60;; a release that does not declare &#x60;files.grants&#x60; &#x60;public&#x60; is &#x60;409 PUBLIC_NOT_DECLARED&#x60;; &#x60;409 FEATURE_NOT_ACTIVE&#x60; below cluster version 1.0.0-rc.41.  **Who:** signed in (a session or an API key). **Step-up:** answers &#x60;412 CONFIRM_REQUIRED&#x60; first; send the same request again with &#x60;confirm&#x60;, a passkey assertion over &#x60;details.challenge&#x60;.
-     * @param app 
-     * @param id 
-     * @param confirmOnly May be absent. (optional)
-     * @return Logged
-     * @throws IllegalStateException If the request is not correctly configured
-     * @throws IOException Rethrows the OkHttp execute method exception
-     * @throws UnsupportedOperationException If the API returns an informational or redirection response
-     * @throws ClientException If the API returns a client error response
-     * @throws ServerException If the API returns a server error response
-     */
-    @Suppress("UNCHECKED_CAST")
-    @Throws(IllegalStateException::class, IOException::class, UnsupportedOperationException::class, ClientException::class, ServerException::class)
-    suspend fun publicFilesApprove(app: kotlin.String, id: kotlin.String, confirmOnly: ConfirmOnly? = null) : Logged = withContext(Dispatchers.IO) {
-        val localVarResponse = publicFilesApproveWithHttpInfo(app = app, id = id, confirmOnly = confirmOnly)
-
-        return@withContext when (localVarResponse.responseType) {
-            ResponseType.Success -> (localVarResponse as Success<*>).data as Logged
-            ResponseType.Informational -> throw UnsupportedOperationException("Client does not support Informational responses.")
-            ResponseType.Redirection -> throw UnsupportedOperationException("Client does not support Redirection responses.")
-            ResponseType.ClientError -> {
-                val localVarError = localVarResponse as ClientError<*>
-                throw ClientException("Client error : ${localVarError.statusCode} ${localVarError.message.orEmpty()}", localVarError.statusCode, localVarResponse)
-            }
-            ResponseType.ServerError -> {
-                val localVarError = localVarResponse as ServerError<*>
-                throw ServerException("Server error : ${localVarError.statusCode} ${localVarError.message.orEmpty()} ${localVarError.body}", localVarError.statusCode, localVarResponse)
-            }
-        }
-    }
-
-    /**
-     * POST /apps/{app}/files/{id}/public
-     * Approve a public file
-     * Makes the file readable by anyone at &#x60;GET .../public&#x60;: the app&#39;s owner or an admin of its organization approves a run&#39;s pending request (&#x60;runs.request-public&#x60;), with a passkey over &#x60;{ id, size, contentType }&#x60; (&#x60;412&#x60; first; the retry&#39;s JSON body is &#x60;{ confirm }&#x60;). No pending request is &#x60;404&#x60;; a release that does not declare &#x60;files.grants&#x60; &#x60;public&#x60; is &#x60;409 PUBLIC_NOT_DECLARED&#x60;; &#x60;409 FEATURE_NOT_ACTIVE&#x60; below cluster version 1.0.0-rc.41.  **Who:** signed in (a session or an API key). **Step-up:** answers &#x60;412 CONFIRM_REQUIRED&#x60; first; send the same request again with &#x60;confirm&#x60;, a passkey assertion over &#x60;details.challenge&#x60;.
-     * @param app 
-     * @param id 
-     * @param confirmOnly May be absent. (optional)
-     * @return ApiResponse<Logged?>
-     * @throws IllegalStateException If the request is not correctly configured
-     * @throws IOException Rethrows the OkHttp execute method exception
-     */
-    @Suppress("UNCHECKED_CAST")
-    @Throws(IllegalStateException::class, IOException::class)
-    suspend fun publicFilesApproveWithHttpInfo(app: kotlin.String, id: kotlin.String, confirmOnly: ConfirmOnly?) : ApiResponse<Logged?> = withContext(Dispatchers.IO) {
-        val localVariableConfig = publicFilesApproveRequestConfig(app = app, id = id, confirmOnly = confirmOnly)
-
-        return@withContext request<ConfirmOnly, Logged>(
-            localVariableConfig
-        )
-    }
-
-    /**
-     * To obtain the request config of the operation publicFilesApprove
-     *
-     * @param app 
-     * @param id 
-     * @param confirmOnly May be absent. (optional)
-     * @return RequestConfig
-     */
-    fun publicFilesApproveRequestConfig(app: kotlin.String, id: kotlin.String, confirmOnly: ConfirmOnly?) : RequestConfig<ConfirmOnly> {
-        val localVariableBody = confirmOnly
-        val localVariableQuery: MultiValueMap = mutableMapOf()
-        val localVariableHeaders: MutableMap<String, String> = mutableMapOf()
-        localVariableHeaders["Content-Type"] = "application/json"
-        localVariableHeaders["Accept"] = "application/json"
-
-        return RequestConfig(
-            method = RequestMethod.POST,
-            path = "/apps/{app}/files/{id}/public".replace("{"+"app"+"}", encodeURIComponent(app.toString())).replace("{"+"id"+"}", encodeURIComponent(id.toString())),
-            query = localVariableQuery,
-            headers = localVariableHeaders,
-            requiresAuthentication = true,
-            body = localVariableBody
-        )
-    }
-
-    /**
-     * GET /apps/{app}/files/public
-     * An app&#39;s public files
-     * Every file one of the app&#39;s runs asked to make public: pending (no &#x60;approvedBy&#x60;) or approved, with its size, content type and uploader; the app&#39;s owner or an admin of its organization.  **Who:** signed in (a session or an API key).
-     * @param app 
-     * @return PublicFiles
-     * @throws IllegalStateException If the request is not correctly configured
-     * @throws IOException Rethrows the OkHttp execute method exception
-     * @throws UnsupportedOperationException If the API returns an informational or redirection response
-     * @throws ClientException If the API returns a client error response
-     * @throws ServerException If the API returns a server error response
-     */
-    @Suppress("UNCHECKED_CAST")
-    @Throws(IllegalStateException::class, IOException::class, UnsupportedOperationException::class, ClientException::class, ServerException::class)
-    suspend fun publicFilesList(app: kotlin.String) : PublicFiles = withContext(Dispatchers.IO) {
-        val localVarResponse = publicFilesListWithHttpInfo(app = app)
-
-        return@withContext when (localVarResponse.responseType) {
-            ResponseType.Success -> (localVarResponse as Success<*>).data as PublicFiles
-            ResponseType.Informational -> throw UnsupportedOperationException("Client does not support Informational responses.")
-            ResponseType.Redirection -> throw UnsupportedOperationException("Client does not support Redirection responses.")
-            ResponseType.ClientError -> {
-                val localVarError = localVarResponse as ClientError<*>
-                throw ClientException("Client error : ${localVarError.statusCode} ${localVarError.message.orEmpty()}", localVarError.statusCode, localVarResponse)
-            }
-            ResponseType.ServerError -> {
-                val localVarError = localVarResponse as ServerError<*>
-                throw ServerException("Server error : ${localVarError.statusCode} ${localVarError.message.orEmpty()} ${localVarError.body}", localVarError.statusCode, localVarResponse)
-            }
-        }
-    }
-
-    /**
-     * GET /apps/{app}/files/public
-     * An app&#39;s public files
-     * Every file one of the app&#39;s runs asked to make public: pending (no &#x60;approvedBy&#x60;) or approved, with its size, content type and uploader; the app&#39;s owner or an admin of its organization.  **Who:** signed in (a session or an API key).
-     * @param app 
-     * @return ApiResponse<PublicFiles?>
-     * @throws IllegalStateException If the request is not correctly configured
-     * @throws IOException Rethrows the OkHttp execute method exception
-     */
-    @Suppress("UNCHECKED_CAST")
-    @Throws(IllegalStateException::class, IOException::class)
-    suspend fun publicFilesListWithHttpInfo(app: kotlin.String) : ApiResponse<PublicFiles?> = withContext(Dispatchers.IO) {
-        val localVariableConfig = publicFilesListRequestConfig(app = app)
-
-        return@withContext request<Unit, PublicFiles>(
-            localVariableConfig
-        )
-    }
-
-    /**
-     * To obtain the request config of the operation publicFilesList
-     *
-     * @param app 
-     * @return RequestConfig
-     */
-    fun publicFilesListRequestConfig(app: kotlin.String) : RequestConfig<Unit> {
-        val localVariableBody = null
-        val localVariableQuery: MultiValueMap = mutableMapOf()
-        val localVariableHeaders: MutableMap<String, String> = mutableMapOf()
-        localVariableHeaders["Accept"] = "application/json"
-
-        return RequestConfig(
-            method = RequestMethod.GET,
-            path = "/apps/{app}/files/public".replace("{"+"app"+"}", encodeURIComponent(app.toString())),
-            query = localVariableQuery,
-            headers = localVariableHeaders,
-            requiresAuthentication = true,
-            body = localVariableBody
-        )
-    }
-
-    /**
-     * DELETE /apps/{app}/files/{id}/public
-     * Make a file private
-     * The file is private again, or its pending request dropped: the app&#39;s owner or an admin of its organization, no passkey. A file the app does not hold is &#x60;404&#x60;.  **Who:** signed in (a session or an API key).
-     * @param app 
-     * @param id 
-     * @return Logged
-     * @throws IllegalStateException If the request is not correctly configured
-     * @throws IOException Rethrows the OkHttp execute method exception
-     * @throws UnsupportedOperationException If the API returns an informational or redirection response
-     * @throws ClientException If the API returns a client error response
-     * @throws ServerException If the API returns a server error response
-     */
-    @Suppress("UNCHECKED_CAST")
-    @Throws(IllegalStateException::class, IOException::class, UnsupportedOperationException::class, ClientException::class, ServerException::class)
-    suspend fun publicFilesMakePrivate(app: kotlin.String, id: kotlin.String) : Logged = withContext(Dispatchers.IO) {
-        val localVarResponse = publicFilesMakePrivateWithHttpInfo(app = app, id = id)
-
-        return@withContext when (localVarResponse.responseType) {
-            ResponseType.Success -> (localVarResponse as Success<*>).data as Logged
-            ResponseType.Informational -> throw UnsupportedOperationException("Client does not support Informational responses.")
-            ResponseType.Redirection -> throw UnsupportedOperationException("Client does not support Redirection responses.")
-            ResponseType.ClientError -> {
-                val localVarError = localVarResponse as ClientError<*>
-                throw ClientException("Client error : ${localVarError.statusCode} ${localVarError.message.orEmpty()}", localVarError.statusCode, localVarResponse)
-            }
-            ResponseType.ServerError -> {
-                val localVarError = localVarResponse as ServerError<*>
-                throw ServerException("Server error : ${localVarError.statusCode} ${localVarError.message.orEmpty()} ${localVarError.body}", localVarError.statusCode, localVarResponse)
-            }
-        }
-    }
-
-    /**
-     * DELETE /apps/{app}/files/{id}/public
-     * Make a file private
-     * The file is private again, or its pending request dropped: the app&#39;s owner or an admin of its organization, no passkey. A file the app does not hold is &#x60;404&#x60;.  **Who:** signed in (a session or an API key).
-     * @param app 
-     * @param id 
-     * @return ApiResponse<Logged?>
-     * @throws IllegalStateException If the request is not correctly configured
-     * @throws IOException Rethrows the OkHttp execute method exception
-     */
-    @Suppress("UNCHECKED_CAST")
-    @Throws(IllegalStateException::class, IOException::class)
-    suspend fun publicFilesMakePrivateWithHttpInfo(app: kotlin.String, id: kotlin.String) : ApiResponse<Logged?> = withContext(Dispatchers.IO) {
-        val localVariableConfig = publicFilesMakePrivateRequestConfig(app = app, id = id)
-
-        return@withContext request<Unit, Logged>(
-            localVariableConfig
-        )
-    }
-
-    /**
-     * To obtain the request config of the operation publicFilesMakePrivate
-     *
-     * @param app 
-     * @param id 
-     * @return RequestConfig
-     */
-    fun publicFilesMakePrivateRequestConfig(app: kotlin.String, id: kotlin.String) : RequestConfig<Unit> {
-        val localVariableBody = null
-        val localVariableQuery: MultiValueMap = mutableMapOf()
-        val localVariableHeaders: MutableMap<String, String> = mutableMapOf()
-        localVariableHeaders["Accept"] = "application/json"
-
-        return RequestConfig(
-            method = RequestMethod.DELETE,
-            path = "/apps/{app}/files/{id}/public".replace("{"+"app"+"}", encodeURIComponent(app.toString())).replace("{"+"id"+"}", encodeURIComponent(id.toString())),
-            query = localVariableQuery,
-            headers = localVariableHeaders,
-            requiresAuthentication = true,
-            body = localVariableBody
-        )
-    }
-
-    /**
-     * GET /apps/{app}/files/{id}/public
-     * Read a public file
-     * The file&#39;s bytes, with its content type (&#x60;application/octet-stream&#x60; for none), for anyone: a file one of the app&#39;s runs asked to make public (&#x60;runs.request-public&#x60;, a release declaring &#x60;files.grants&#x60; &#x60;public&#x60;) and the app&#39;s owner or an admin of its organization approved. Also served in the clear (a &#x60;GET&#x60; or &#x60;HEAD&#x60; outside the sealed channel, &#x60;Access-Control-Allow-Origin: *&#x60;), so a browser&#39;s &#x60;&lt;img&gt;&#x60; reads it; sandboxed by &#x60;Content-Security-Policy&#x60; and cached at most 60 s. Any other file, an app whose release no longer declares public files, or a file made private again is &#x60;404&#x60;. At most 600 reads a minute per app per node (&#x60;429 TOO_MANY_READS&#x60;); &#x60;409 FEATURE_NOT_ACTIVE&#x60; below cluster version 1.0.0-rc.41.  **Who:** anyone.
-     * @param app 
-     * @param id 
-     * @return kotlin.ByteArray
-     * @throws IllegalStateException If the request is not correctly configured
-     * @throws IOException Rethrows the OkHttp execute method exception
-     * @throws UnsupportedOperationException If the API returns an informational or redirection response
-     * @throws ClientException If the API returns a client error response
-     * @throws ServerException If the API returns a server error response
-     */
-    @Suppress("UNCHECKED_CAST")
-    @Throws(IllegalStateException::class, IOException::class, UnsupportedOperationException::class, ClientException::class, ServerException::class)
-    suspend fun publicFilesRead(app: kotlin.String, id: kotlin.String) : kotlin.ByteArray = withContext(Dispatchers.IO) {
-        val localVarResponse = publicFilesReadWithHttpInfo(app = app, id = id)
-
-        return@withContext when (localVarResponse.responseType) {
-            ResponseType.Success -> (localVarResponse as Success<*>).data as kotlin.ByteArray
-            ResponseType.Informational -> throw UnsupportedOperationException("Client does not support Informational responses.")
-            ResponseType.Redirection -> throw UnsupportedOperationException("Client does not support Redirection responses.")
-            ResponseType.ClientError -> {
-                val localVarError = localVarResponse as ClientError<*>
-                throw ClientException("Client error : ${localVarError.statusCode} ${localVarError.message.orEmpty()}", localVarError.statusCode, localVarResponse)
-            }
-            ResponseType.ServerError -> {
-                val localVarError = localVarResponse as ServerError<*>
-                throw ServerException("Server error : ${localVarError.statusCode} ${localVarError.message.orEmpty()} ${localVarError.body}", localVarError.statusCode, localVarResponse)
-            }
-        }
-    }
-
-    /**
-     * GET /apps/{app}/files/{id}/public
-     * Read a public file
-     * The file&#39;s bytes, with its content type (&#x60;application/octet-stream&#x60; for none), for anyone: a file one of the app&#39;s runs asked to make public (&#x60;runs.request-public&#x60;, a release declaring &#x60;files.grants&#x60; &#x60;public&#x60;) and the app&#39;s owner or an admin of its organization approved. Also served in the clear (a &#x60;GET&#x60; or &#x60;HEAD&#x60; outside the sealed channel, &#x60;Access-Control-Allow-Origin: *&#x60;), so a browser&#39;s &#x60;&lt;img&gt;&#x60; reads it; sandboxed by &#x60;Content-Security-Policy&#x60; and cached at most 60 s. Any other file, an app whose release no longer declares public files, or a file made private again is &#x60;404&#x60;. At most 600 reads a minute per app per node (&#x60;429 TOO_MANY_READS&#x60;); &#x60;409 FEATURE_NOT_ACTIVE&#x60; below cluster version 1.0.0-rc.41.  **Who:** anyone.
-     * @param app 
-     * @param id 
-     * @return ApiResponse<kotlin.ByteArray?>
-     * @throws IllegalStateException If the request is not correctly configured
-     * @throws IOException Rethrows the OkHttp execute method exception
-     */
-    @Suppress("UNCHECKED_CAST")
-    @Throws(IllegalStateException::class, IOException::class)
-    suspend fun publicFilesReadWithHttpInfo(app: kotlin.String, id: kotlin.String) : ApiResponse<kotlin.ByteArray?> = withContext(Dispatchers.IO) {
-        val localVariableConfig = publicFilesReadRequestConfig(app = app, id = id)
-
-        return@withContext request<Unit, kotlin.ByteArray>(
-            localVariableConfig
-        )
-    }
-
-    /**
-     * To obtain the request config of the operation publicFilesRead
-     *
-     * @param app 
-     * @param id 
-     * @return RequestConfig
-     */
-    fun publicFilesReadRequestConfig(app: kotlin.String, id: kotlin.String) : RequestConfig<Unit> {
-        val localVariableBody = null
-        val localVariableQuery: MultiValueMap = mutableMapOf()
-        val localVariableHeaders: MutableMap<String, String> = mutableMapOf()
-        localVariableHeaders["Accept"] = "application/json"
-
-        return RequestConfig(
-            method = RequestMethod.GET,
-            path = "/apps/{app}/files/{id}/public".replace("{"+"app"+"}", encodeURIComponent(app.toString())).replace("{"+"id"+"}", encodeURIComponent(id.toString())),
-            query = localVariableQuery,
-            headers = localVariableHeaders,
-            requiresAuthentication = false,
-            body = localVariableBody
-        )
-    }
-
-    /**
      * POST /apps/{app}/public-links
      * Make a public link of an instance
      * A link whose token lets anyone call the instance&#39;s &#x60;#[app::public]&#x60; methods as an anonymous visitor (&#x60;Caller::Visitor { link, key }&#x60;), whatever its access: send &#x60;Authorization: Bearer vis1.&lt;token&gt;.&lt;visitor key&gt;.&lt;at&gt;.&lt;signature&gt;&#x60;, the visitor&#39;s own Ed25519 key (64 hex) signing &#x60;\&quot;calimero.visitor.v1\\0\&quot; ‖ link ‖ 0 ‖ key ‖ 0 ‖ at&#x60; (hex) with &#x60;at&#x60; within 5 minutes of the node&#39;s clock. Whoever may change the instance&#39;s access, while its organization allows public links (&#x60;409 PUBLIC_LINKS_OFF&#x60;). &#x60;ratePerMinute&#x60; (1 to 600, default 60) bounds each visitor&#39;s calls on each node; &#x60;expiresAt&#x60; (Unix seconds) is optional. The token is answered once; the log keeps only its public key (&#x60;link&#x60;). At most 16 per instance. &#x60;412&#x60; first; &#x60;409 FEATURE_NOT_ACTIVE&#x60; below cluster version 1.0.0-rc.33.  **Who:** an account holder (a passkey session not bound to an app&#39;s frontend). **Step-up:** answers &#x60;412 CONFIRM_REQUIRED&#x60; first; send the same request again with &#x60;confirm&#x60;, a passkey assertion over &#x60;details.challenge&#x60;.
@@ -6315,12 +5506,14 @@ open class AppsApi(basePath: kotlin.String = defaultBasePath, client: Call.Facto
     }
 
     /**
-     * DELETE /apps/{app}/files/uploads/{upload}
-     * Abort an upload
-     * **Who:** signed in (a session or an API key).
+     * GET /apps/{app}/public/{method}
+     * Read a public view
+     * A view the app&#39;s release marks &#x60;public_view&#x60;, run as an anonymous visitor with no credentials: a value answers as JSON (at most 64 KiB, &#x60;413 TOO_LARGE&#x60;), a stream as its bytes with the first file&#39;s content type (&#x60;application/octet-stream&#x60; for none). Egress: the release declares &#x60;bytes.egress&#x60; and the owner has it on, else &#x60;404&#x60; with no hint whether the method exists, as for a method not marked &#x60;public_view&#x60;. &#x60;args&#x60; is the view&#39;s arguments as URL-encoded JSON (at most 16 KiB of query; &#x60;400 BAD_QUERY&#x60;), &#x60;minIndex&#x60; an entry the view waits for (&#x60;503 NOT_CAUGHT_UP&#x60;). Also served in the clear (a &#x60;GET&#x60; or &#x60;HEAD&#x60; outside the sealed channel, &#x60;Access-Control-Allow-Origin: *&#x60;), so a browser&#39;s &#x60;&lt;img&gt;&#x60; reads it; every answer carries &#x60;Content-Security-Policy: sandbox; default-src &#39;none&#39;&#x60; and &#x60;X-Content-Type-Options: nosniff&#x60;, and a success is cached at most 60 s. A stream is logged in the egress log as &#x60;public&#x60; and is cut when the owner turns egress off. A read that reaches a marked method of an app this node holds open takes from 600 a minute per app on each node and 6,000 per node (&#x60;429 TOO_MANY_READS&#x60;); each default read is served through the app&#39;s leader, which carries the sum over nodes. A value is not logged or counted, so with the switch on up to about 37.5 MiB a minute per app per node (600 values of 64 KiB) leave unlogged; streams are logged. The operator rate-limits per client at the TLS front. A &#x60;HEAD&#x60; of a stream sends its headers only: no body, no stream slot, no log row. Anything short of a declaring app, a marked method and the switch on (as this node holds it) is the same &#x60;404&#x60;, before &#x60;args&#x60; is read and before a read token is taken. Any other method is &#x60;405&#x60;; &#x60;Range&#x60; is not supported.  **Who:** anyone.
      * @param app 
-     * @param upload 
-     * @return kotlinx.serialization.json.JsonObject
+     * @param method 
+     * @param args  (optional)
+     * @param minIndex  (optional)
+     * @return kotlin.ByteArray
      * @throws IllegalStateException If the request is not correctly configured
      * @throws IOException Rethrows the OkHttp execute method exception
      * @throws UnsupportedOperationException If the API returns an informational or redirection response
@@ -6329,11 +5522,11 @@ open class AppsApi(basePath: kotlin.String = defaultBasePath, client: Call.Facto
      */
     @Suppress("UNCHECKED_CAST")
     @Throws(IllegalStateException::class, IOException::class, UnsupportedOperationException::class, ClientException::class, ServerException::class)
-    suspend fun uploadAbort(app: kotlin.String, upload: kotlin.String) : kotlinx.serialization.json.JsonObject = withContext(Dispatchers.IO) {
-        val localVarResponse = uploadAbortWithHttpInfo(app = app, upload = upload)
+    suspend fun publicViewRead(app: kotlin.String, method: kotlin.String, args: kotlin.String? = null, minIndex: kotlin.Long? = null) : kotlin.ByteArray = withContext(Dispatchers.IO) {
+        val localVarResponse = publicViewReadWithHttpInfo(app = app, method = method, args = args, minIndex = minIndex)
 
         return@withContext when (localVarResponse.responseType) {
-            ResponseType.Success -> (localVarResponse as Success<*>).data as kotlinx.serialization.json.JsonObject
+            ResponseType.Success -> (localVarResponse as Success<*>).data as kotlin.ByteArray
             ResponseType.Informational -> throw UnsupportedOperationException("Client does not support Informational responses.")
             ResponseType.Redirection -> throw UnsupportedOperationException("Client does not support Redirection responses.")
             ResponseType.ClientError -> {
@@ -6348,356 +5541,56 @@ open class AppsApi(basePath: kotlin.String = defaultBasePath, client: Call.Facto
     }
 
     /**
-     * DELETE /apps/{app}/files/uploads/{upload}
-     * Abort an upload
-     * **Who:** signed in (a session or an API key).
+     * GET /apps/{app}/public/{method}
+     * Read a public view
+     * A view the app&#39;s release marks &#x60;public_view&#x60;, run as an anonymous visitor with no credentials: a value answers as JSON (at most 64 KiB, &#x60;413 TOO_LARGE&#x60;), a stream as its bytes with the first file&#39;s content type (&#x60;application/octet-stream&#x60; for none). Egress: the release declares &#x60;bytes.egress&#x60; and the owner has it on, else &#x60;404&#x60; with no hint whether the method exists, as for a method not marked &#x60;public_view&#x60;. &#x60;args&#x60; is the view&#39;s arguments as URL-encoded JSON (at most 16 KiB of query; &#x60;400 BAD_QUERY&#x60;), &#x60;minIndex&#x60; an entry the view waits for (&#x60;503 NOT_CAUGHT_UP&#x60;). Also served in the clear (a &#x60;GET&#x60; or &#x60;HEAD&#x60; outside the sealed channel, &#x60;Access-Control-Allow-Origin: *&#x60;), so a browser&#39;s &#x60;&lt;img&gt;&#x60; reads it; every answer carries &#x60;Content-Security-Policy: sandbox; default-src &#39;none&#39;&#x60; and &#x60;X-Content-Type-Options: nosniff&#x60;, and a success is cached at most 60 s. A stream is logged in the egress log as &#x60;public&#x60; and is cut when the owner turns egress off. A read that reaches a marked method of an app this node holds open takes from 600 a minute per app on each node and 6,000 per node (&#x60;429 TOO_MANY_READS&#x60;); each default read is served through the app&#39;s leader, which carries the sum over nodes. A value is not logged or counted, so with the switch on up to about 37.5 MiB a minute per app per node (600 values of 64 KiB) leave unlogged; streams are logged. The operator rate-limits per client at the TLS front. A &#x60;HEAD&#x60; of a stream sends its headers only: no body, no stream slot, no log row. Anything short of a declaring app, a marked method and the switch on (as this node holds it) is the same &#x60;404&#x60;, before &#x60;args&#x60; is read and before a read token is taken. Any other method is &#x60;405&#x60;; &#x60;Range&#x60; is not supported.  **Who:** anyone.
      * @param app 
-     * @param upload 
-     * @return ApiResponse<kotlinx.serialization.json.JsonObject?>
+     * @param method 
+     * @param args  (optional)
+     * @param minIndex  (optional)
+     * @return ApiResponse<kotlin.ByteArray?>
      * @throws IllegalStateException If the request is not correctly configured
      * @throws IOException Rethrows the OkHttp execute method exception
      */
     @Suppress("UNCHECKED_CAST")
     @Throws(IllegalStateException::class, IOException::class)
-    suspend fun uploadAbortWithHttpInfo(app: kotlin.String, upload: kotlin.String) : ApiResponse<kotlinx.serialization.json.JsonObject?> = withContext(Dispatchers.IO) {
-        val localVariableConfig = uploadAbortRequestConfig(app = app, upload = upload)
+    suspend fun publicViewReadWithHttpInfo(app: kotlin.String, method: kotlin.String, args: kotlin.String?, minIndex: kotlin.Long?) : ApiResponse<kotlin.ByteArray?> = withContext(Dispatchers.IO) {
+        val localVariableConfig = publicViewReadRequestConfig(app = app, method = method, args = args, minIndex = minIndex)
 
-        return@withContext request<Unit, kotlinx.serialization.json.JsonObject>(
+        return@withContext request<Unit, kotlin.ByteArray>(
             localVariableConfig
         )
     }
 
     /**
-     * To obtain the request config of the operation uploadAbort
+     * To obtain the request config of the operation publicViewRead
      *
      * @param app 
-     * @param upload 
+     * @param method 
+     * @param args  (optional)
+     * @param minIndex  (optional)
      * @return RequestConfig
      */
-    fun uploadAbortRequestConfig(app: kotlin.String, upload: kotlin.String) : RequestConfig<Unit> {
+    fun publicViewReadRequestConfig(app: kotlin.String, method: kotlin.String, args: kotlin.String?, minIndex: kotlin.Long?) : RequestConfig<Unit> {
         val localVariableBody = null
-        val localVariableQuery: MultiValueMap = mutableMapOf()
-        val localVariableHeaders: MutableMap<String, String> = mutableMapOf()
-        localVariableHeaders["Accept"] = "application/json"
-
-        return RequestConfig(
-            method = RequestMethod.DELETE,
-            path = "/apps/{app}/files/uploads/{upload}".replace("{"+"app"+"}", encodeURIComponent(app.toString())).replace("{"+"upload"+"}", encodeURIComponent(upload.toString())),
-            query = localVariableQuery,
-            headers = localVariableHeaders,
-            requiresAuthentication = true,
-            body = localVariableBody
-        )
-    }
-
-    /**
-     * POST /apps/{app}/files/uploads
-     * Begin a file upload
-     * A session for a file of &#x60;size&#x60; bytes, sent in parts of &#x60;partBytes&#x60;; &#x60;contentType&#x60; (printable ASCII, at most 127 bytes) is the file&#39;s.  **Who:** signed in (a session or an API key).
-     * @param app 
-     * @param uploadBeginRequest 
-     * @return UploadView
-     * @throws IllegalStateException If the request is not correctly configured
-     * @throws IOException Rethrows the OkHttp execute method exception
-     * @throws UnsupportedOperationException If the API returns an informational or redirection response
-     * @throws ClientException If the API returns a client error response
-     * @throws ServerException If the API returns a server error response
-     */
-    @Suppress("UNCHECKED_CAST")
-    @Throws(IllegalStateException::class, IOException::class, UnsupportedOperationException::class, ClientException::class, ServerException::class)
-    suspend fun uploadBegin(app: kotlin.String, uploadBeginRequest: UploadBeginRequest) : UploadView = withContext(Dispatchers.IO) {
-        val localVarResponse = uploadBeginWithHttpInfo(app = app, uploadBeginRequest = uploadBeginRequest)
-
-        return@withContext when (localVarResponse.responseType) {
-            ResponseType.Success -> (localVarResponse as Success<*>).data as UploadView
-            ResponseType.Informational -> throw UnsupportedOperationException("Client does not support Informational responses.")
-            ResponseType.Redirection -> throw UnsupportedOperationException("Client does not support Redirection responses.")
-            ResponseType.ClientError -> {
-                val localVarError = localVarResponse as ClientError<*>
-                throw ClientException("Client error : ${localVarError.statusCode} ${localVarError.message.orEmpty()}", localVarError.statusCode, localVarResponse)
+        val localVariableQuery: MultiValueMap = mutableMapOf<kotlin.String, kotlin.collections.List<kotlin.String>>()
+            .apply {
+                if (args != null) {
+                    put("args", listOf(args.toString()))
+                }
+                if (minIndex != null) {
+                    put("minIndex", listOf(minIndex.toString()))
+                }
             }
-            ResponseType.ServerError -> {
-                val localVarError = localVarResponse as ServerError<*>
-                throw ServerException("Server error : ${localVarError.statusCode} ${localVarError.message.orEmpty()} ${localVarError.body}", localVarError.statusCode, localVarResponse)
-            }
-        }
-    }
-
-    /**
-     * POST /apps/{app}/files/uploads
-     * Begin a file upload
-     * A session for a file of &#x60;size&#x60; bytes, sent in parts of &#x60;partBytes&#x60;; &#x60;contentType&#x60; (printable ASCII, at most 127 bytes) is the file&#39;s.  **Who:** signed in (a session or an API key).
-     * @param app 
-     * @param uploadBeginRequest 
-     * @return ApiResponse<UploadView?>
-     * @throws IllegalStateException If the request is not correctly configured
-     * @throws IOException Rethrows the OkHttp execute method exception
-     */
-    @Suppress("UNCHECKED_CAST")
-    @Throws(IllegalStateException::class, IOException::class)
-    suspend fun uploadBeginWithHttpInfo(app: kotlin.String, uploadBeginRequest: UploadBeginRequest) : ApiResponse<UploadView?> = withContext(Dispatchers.IO) {
-        val localVariableConfig = uploadBeginRequestConfig(app = app, uploadBeginRequest = uploadBeginRequest)
-
-        return@withContext request<UploadBeginRequest, UploadView>(
-            localVariableConfig
-        )
-    }
-
-    /**
-     * To obtain the request config of the operation uploadBegin
-     *
-     * @param app 
-     * @param uploadBeginRequest 
-     * @return RequestConfig
-     */
-    fun uploadBeginRequestConfig(app: kotlin.String, uploadBeginRequest: UploadBeginRequest) : RequestConfig<UploadBeginRequest> {
-        val localVariableBody = uploadBeginRequest
-        val localVariableQuery: MultiValueMap = mutableMapOf()
-        val localVariableHeaders: MutableMap<String, String> = mutableMapOf()
-        localVariableHeaders["Content-Type"] = "application/json"
-        localVariableHeaders["Accept"] = "application/json"
-
-        return RequestConfig(
-            method = RequestMethod.POST,
-            path = "/apps/{app}/files/uploads".replace("{"+"app"+"}", encodeURIComponent(app.toString())),
-            query = localVariableQuery,
-            headers = localVariableHeaders,
-            requiresAuthentication = true,
-            body = localVariableBody
-        )
-    }
-
-    /**
-     * POST /apps/{app}/files/uploads/{upload}/complete
-     * Commit an upload
-     * Charges and commits the file; a retry answers the same file. &#x60;409 UPLOAD_INCOMPLETE&#x60; names the part still missing.  **Who:** signed in (a session or an API key).
-     * @param app 
-     * @param upload 
-     * @return FileStored
-     * @throws IllegalStateException If the request is not correctly configured
-     * @throws IOException Rethrows the OkHttp execute method exception
-     * @throws UnsupportedOperationException If the API returns an informational or redirection response
-     * @throws ClientException If the API returns a client error response
-     * @throws ServerException If the API returns a server error response
-     */
-    @Suppress("UNCHECKED_CAST")
-    @Throws(IllegalStateException::class, IOException::class, UnsupportedOperationException::class, ClientException::class, ServerException::class)
-    suspend fun uploadComplete(app: kotlin.String, upload: kotlin.String) : FileStored = withContext(Dispatchers.IO) {
-        val localVarResponse = uploadCompleteWithHttpInfo(app = app, upload = upload)
-
-        return@withContext when (localVarResponse.responseType) {
-            ResponseType.Success -> (localVarResponse as Success<*>).data as FileStored
-            ResponseType.Informational -> throw UnsupportedOperationException("Client does not support Informational responses.")
-            ResponseType.Redirection -> throw UnsupportedOperationException("Client does not support Redirection responses.")
-            ResponseType.ClientError -> {
-                val localVarError = localVarResponse as ClientError<*>
-                throw ClientException("Client error : ${localVarError.statusCode} ${localVarError.message.orEmpty()}", localVarError.statusCode, localVarResponse)
-            }
-            ResponseType.ServerError -> {
-                val localVarError = localVarResponse as ServerError<*>
-                throw ServerException("Server error : ${localVarError.statusCode} ${localVarError.message.orEmpty()} ${localVarError.body}", localVarError.statusCode, localVarResponse)
-            }
-        }
-    }
-
-    /**
-     * POST /apps/{app}/files/uploads/{upload}/complete
-     * Commit an upload
-     * Charges and commits the file; a retry answers the same file. &#x60;409 UPLOAD_INCOMPLETE&#x60; names the part still missing.  **Who:** signed in (a session or an API key).
-     * @param app 
-     * @param upload 
-     * @return ApiResponse<FileStored?>
-     * @throws IllegalStateException If the request is not correctly configured
-     * @throws IOException Rethrows the OkHttp execute method exception
-     */
-    @Suppress("UNCHECKED_CAST")
-    @Throws(IllegalStateException::class, IOException::class)
-    suspend fun uploadCompleteWithHttpInfo(app: kotlin.String, upload: kotlin.String) : ApiResponse<FileStored?> = withContext(Dispatchers.IO) {
-        val localVariableConfig = uploadCompleteRequestConfig(app = app, upload = upload)
-
-        return@withContext request<Unit, FileStored>(
-            localVariableConfig
-        )
-    }
-
-    /**
-     * To obtain the request config of the operation uploadComplete
-     *
-     * @param app 
-     * @param upload 
-     * @return RequestConfig
-     */
-    fun uploadCompleteRequestConfig(app: kotlin.String, upload: kotlin.String) : RequestConfig<Unit> {
-        val localVariableBody = null
-        val localVariableQuery: MultiValueMap = mutableMapOf()
-        val localVariableHeaders: MutableMap<String, String> = mutableMapOf()
-        localVariableHeaders["Accept"] = "application/json"
-
-        return RequestConfig(
-            method = RequestMethod.POST,
-            path = "/apps/{app}/files/uploads/{upload}/complete".replace("{"+"app"+"}", encodeURIComponent(app.toString())).replace("{"+"upload"+"}", encodeURIComponent(upload.toString())),
-            query = localVariableQuery,
-            headers = localVariableHeaders,
-            requiresAuthentication = true,
-            body = localVariableBody
-        )
-    }
-
-    /**
-     * PUT /apps/{app}/files/uploads/{upload}/parts/{k}
-     * Send one part
-     * Part &#x60;k&#x60; (from 0), raw bytes; a part out of order (&#x60;409 PART_OUT_OF_ORDER&#x60;), or one that differs from the part sent before as &#x60;k&#x60; (&#x60;409 PART_CONFLICT&#x60;), answers the next one expected in &#x60;details.next&#x60;.  **Who:** signed in (a session or an API key).
-     * @param app 
-     * @param upload 
-     * @param k 
-     * @param body the part
-     * @return PartTaken
-     * @throws IllegalStateException If the request is not correctly configured
-     * @throws IOException Rethrows the OkHttp execute method exception
-     * @throws UnsupportedOperationException If the API returns an informational or redirection response
-     * @throws ClientException If the API returns a client error response
-     * @throws ServerException If the API returns a server error response
-     */
-    @Suppress("UNCHECKED_CAST")
-    @Throws(IllegalStateException::class, IOException::class, UnsupportedOperationException::class, ClientException::class, ServerException::class)
-    suspend fun uploadPart(app: kotlin.String, upload: kotlin.String, k: kotlin.String, body: kotlin.ByteArray) : PartTaken = withContext(Dispatchers.IO) {
-        val localVarResponse = uploadPartWithHttpInfo(app = app, upload = upload, k = k, body = body)
-
-        return@withContext when (localVarResponse.responseType) {
-            ResponseType.Success -> (localVarResponse as Success<*>).data as PartTaken
-            ResponseType.Informational -> throw UnsupportedOperationException("Client does not support Informational responses.")
-            ResponseType.Redirection -> throw UnsupportedOperationException("Client does not support Redirection responses.")
-            ResponseType.ClientError -> {
-                val localVarError = localVarResponse as ClientError<*>
-                throw ClientException("Client error : ${localVarError.statusCode} ${localVarError.message.orEmpty()}", localVarError.statusCode, localVarResponse)
-            }
-            ResponseType.ServerError -> {
-                val localVarError = localVarResponse as ServerError<*>
-                throw ServerException("Server error : ${localVarError.statusCode} ${localVarError.message.orEmpty()} ${localVarError.body}", localVarError.statusCode, localVarResponse)
-            }
-        }
-    }
-
-    /**
-     * PUT /apps/{app}/files/uploads/{upload}/parts/{k}
-     * Send one part
-     * Part &#x60;k&#x60; (from 0), raw bytes; a part out of order (&#x60;409 PART_OUT_OF_ORDER&#x60;), or one that differs from the part sent before as &#x60;k&#x60; (&#x60;409 PART_CONFLICT&#x60;), answers the next one expected in &#x60;details.next&#x60;.  **Who:** signed in (a session or an API key).
-     * @param app 
-     * @param upload 
-     * @param k 
-     * @param body the part
-     * @return ApiResponse<PartTaken?>
-     * @throws IllegalStateException If the request is not correctly configured
-     * @throws IOException Rethrows the OkHttp execute method exception
-     */
-    @Suppress("UNCHECKED_CAST")
-    @Throws(IllegalStateException::class, IOException::class)
-    suspend fun uploadPartWithHttpInfo(app: kotlin.String, upload: kotlin.String, k: kotlin.String, body: kotlin.ByteArray) : ApiResponse<PartTaken?> = withContext(Dispatchers.IO) {
-        val localVariableConfig = uploadPartRequestConfig(app = app, upload = upload, k = k, body = body)
-
-        return@withContext request<kotlin.ByteArray, PartTaken>(
-            localVariableConfig
-        )
-    }
-
-    /**
-     * To obtain the request config of the operation uploadPart
-     *
-     * @param app 
-     * @param upload 
-     * @param k 
-     * @param body the part
-     * @return RequestConfig
-     */
-    fun uploadPartRequestConfig(app: kotlin.String, upload: kotlin.String, k: kotlin.String, body: kotlin.ByteArray) : RequestConfig<kotlin.ByteArray> {
-        val localVariableBody = body
-        val localVariableQuery: MultiValueMap = mutableMapOf()
-        val localVariableHeaders: MutableMap<String, String> = mutableMapOf()
-        localVariableHeaders["Content-Type"] = "application/octet-stream"
-        localVariableHeaders["Accept"] = "application/json"
-
-        return RequestConfig(
-            method = RequestMethod.PUT,
-            path = "/apps/{app}/files/uploads/{upload}/parts/{k}".replace("{"+"app"+"}", encodeURIComponent(app.toString())).replace("{"+"upload"+"}", encodeURIComponent(upload.toString())).replace("{"+"k"+"}", encodeURIComponent(k.toString())),
-            query = localVariableQuery,
-            headers = localVariableHeaders,
-            requiresAuthentication = true,
-            body = localVariableBody
-        )
-    }
-
-    /**
-     * GET /apps/{app}/files/uploads/{upload}
-     * Where an upload is
-     * **Who:** signed in (a session or an API key).
-     * @param app 
-     * @param upload 
-     * @return UploadStatus
-     * @throws IllegalStateException If the request is not correctly configured
-     * @throws IOException Rethrows the OkHttp execute method exception
-     * @throws UnsupportedOperationException If the API returns an informational or redirection response
-     * @throws ClientException If the API returns a client error response
-     * @throws ServerException If the API returns a server error response
-     */
-    @Suppress("UNCHECKED_CAST")
-    @Throws(IllegalStateException::class, IOException::class, UnsupportedOperationException::class, ClientException::class, ServerException::class)
-    suspend fun uploadStatus(app: kotlin.String, upload: kotlin.String) : UploadStatus = withContext(Dispatchers.IO) {
-        val localVarResponse = uploadStatusWithHttpInfo(app = app, upload = upload)
-
-        return@withContext when (localVarResponse.responseType) {
-            ResponseType.Success -> (localVarResponse as Success<*>).data as UploadStatus
-            ResponseType.Informational -> throw UnsupportedOperationException("Client does not support Informational responses.")
-            ResponseType.Redirection -> throw UnsupportedOperationException("Client does not support Redirection responses.")
-            ResponseType.ClientError -> {
-                val localVarError = localVarResponse as ClientError<*>
-                throw ClientException("Client error : ${localVarError.statusCode} ${localVarError.message.orEmpty()}", localVarError.statusCode, localVarResponse)
-            }
-            ResponseType.ServerError -> {
-                val localVarError = localVarResponse as ServerError<*>
-                throw ServerException("Server error : ${localVarError.statusCode} ${localVarError.message.orEmpty()} ${localVarError.body}", localVarError.statusCode, localVarResponse)
-            }
-        }
-    }
-
-    /**
-     * GET /apps/{app}/files/uploads/{upload}
-     * Where an upload is
-     * **Who:** signed in (a session or an API key).
-     * @param app 
-     * @param upload 
-     * @return ApiResponse<UploadStatus?>
-     * @throws IllegalStateException If the request is not correctly configured
-     * @throws IOException Rethrows the OkHttp execute method exception
-     */
-    @Suppress("UNCHECKED_CAST")
-    @Throws(IllegalStateException::class, IOException::class)
-    suspend fun uploadStatusWithHttpInfo(app: kotlin.String, upload: kotlin.String) : ApiResponse<UploadStatus?> = withContext(Dispatchers.IO) {
-        val localVariableConfig = uploadStatusRequestConfig(app = app, upload = upload)
-
-        return@withContext request<Unit, UploadStatus>(
-            localVariableConfig
-        )
-    }
-
-    /**
-     * To obtain the request config of the operation uploadStatus
-     *
-     * @param app 
-     * @param upload 
-     * @return RequestConfig
-     */
-    fun uploadStatusRequestConfig(app: kotlin.String, upload: kotlin.String) : RequestConfig<Unit> {
-        val localVariableBody = null
-        val localVariableQuery: MultiValueMap = mutableMapOf()
         val localVariableHeaders: MutableMap<String, String> = mutableMapOf()
         localVariableHeaders["Accept"] = "application/json"
 
         return RequestConfig(
             method = RequestMethod.GET,
-            path = "/apps/{app}/files/uploads/{upload}".replace("{"+"app"+"}", encodeURIComponent(app.toString())).replace("{"+"upload"+"}", encodeURIComponent(upload.toString())),
+            path = "/apps/{app}/public/{method}".replace("{"+"app"+"}", encodeURIComponent(app.toString())).replace("{"+"method"+"}", encodeURIComponent(method.toString())),
             query = localVariableQuery,
             headers = localVariableHeaders,
-            requiresAuthentication = true,
+            requiresAuthentication = false,
             body = localVariableBody
         )
     }

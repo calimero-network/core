@@ -93,6 +93,11 @@ pub struct Holder {
 }
 
 impl Holder {
+    /// Whether the session is bound to an app's own page.
+    pub(crate) fn on_own_page(&self) -> bool {
+        self.session.as_ref().is_some_and(|s| s.app.is_some())
+    }
+
     /// Whether `other` holds the same credential: the same caller through the same session
     /// (a refreshed token keeps its session) or API key. Only it may resume the stream, add
     /// to it or remove its watches: the stream is judged as its own holder, so another
@@ -1072,14 +1077,14 @@ mod tests {
     }
 
     #[test]
-    fn a_clock_reader_follows_every_entry_and_a_blob_reader_blob_changes() {
+    fn a_clock_reader_follows_every_entry_and_a_file_reader_file_changes() {
         let watches = Watches::default();
         let stream = watches.open("s".into(), "app".into(), holder()).unwrap();
         let clock = recorded(&[], |h| {
             let _ = h.wall_ms();
         });
         let blobs = recorded(&[], |h| {
-            let _ = h.blobs_info(&"0".repeat(64));
+            let _ = h.files_info(&"0".repeat(64));
         });
         watches
             .add(&stream, "clock".into(), watch(clock, 1), || 1)

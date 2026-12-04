@@ -27,11 +27,27 @@ and governance. See [The system group](/protocol/system-group/).
 
 **App group** — The group of one app instance, on its replicas only.
 
-**Leader** — The member of a group that proposes entries. For an app group, it
-is the only node that runs calls.
+**Voter** — A member of a group with a vote in it. An entry commits once a
+majority of the group's voters (2 of 3) stored it, and only a voter can be
+elected leader. Each group has its own voters and votes only on its own log:
+root's three system voters, each tenant and session group's three placed voters,
+an app's replicas; a node is usually a voter of some groups and not others.
+
+**Leader** — The voter of a group that proposes entries: it takes every write,
+orders it and confirms fresh reads. For an app group, it is the only node that
+runs calls. Elected by the voters; when it fails, the others elect another.
+
+**Follower** — A voter that is not the leader: it stores the leader's entries,
+votes in elections and forwards a write it receives to the leader. Leader and
+follower change with elections; voter and learner are set by placement.
 
 **Replica** — A node hosting a group. An app's replicas are listed in the
-directory; a **learner** is a replica that receives entries but does not vote.
+directory and are its voters.
+
+**Learner** — A member of a group that receives its entries and keeps a full
+copy but does not vote and is never elected; its copy may be a moment behind.
+It lets its node read the group locally: every system member is a learner of
+the tenant and session groups it does not vote in.
 
 **Entry** — One committed command in a group's log: a `SystemCmd` in the
 system group, a component command (a call's outcome, `init`, an upgrade, a
@@ -235,7 +251,7 @@ organization (`org`), teams of it (`team`), named people (`account`: a member, o
 a **guest**, each with an optional app-defined `scope`), `anyone` (any
 signed-in account; no grant admits a caller without an account), and public
 links (`link`, whose token's holders call its public methods as visitors, the
-only way in without an account). No grant is the owner alone. Not a blob **grant**. See
+only way in without an account). No grant is the owner alone. See
 [App access](/protocol/organizations/#app-access).
 
 **Guest (of an instance)** — An account named on one app instance (an
@@ -347,9 +363,6 @@ version: an upgrade is code only and a named `migrate` is refused
 **Blob** — Content in the cluster's blob store; an app's own blobs are those
 the node records for it and its state refers to with a `BlobRef`. See
 [Blobs](/protocol/blobs/).
-
-**Grant** — A time-limited download link for one of an app's blobs
-(`blobs.grant`, 1 s to 24 h), usable with no session. Not an **access grant**.
 
 **Private space** — An account's own part of an app's state: in
 `calimero-sdk`, a `PerUser<T>` value, which each account reads and writes only

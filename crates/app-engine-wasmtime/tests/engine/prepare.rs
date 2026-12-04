@@ -42,7 +42,7 @@ fn an_older_wasi_patch_of_a_stubbed_interface_is_accepted() {
 }
 
 #[test]
-fn a_component_built_against_0_5_0_still_links_and_runs() {
+fn a_component_built_against_0_5_0_is_refused_at_prepare() {
     let fx = Fixture::new();
     let component = guest("legacy_050");
     let imports = calimero_app_build::imports_of(&component).unwrap();
@@ -50,15 +50,22 @@ fn a_component_built_against_0_5_0_still_links_and_runs() {
         imports.iter().any(|i| i == "calimero:app/storage@0.5.0"),
         "{imports:?}"
     );
+    let err = fx.engine.prepare("legacy", &component).err();
+    assert!(err.is_some(), "a component of the earlier WIT minor links");
+}
+
+#[test]
+fn a_component_that_imports_a_removed_runs_function_is_refused_at_prepare() {
+    let err = Fixture::new()
+        .engine
+        .prepare("publisher-hash", &guest("removed_publish"))
+        .err()
+        .expect("a component importing runs.publish");
     assert!(
-        !imports.iter().any(|i| i.ends_with("@0.5.1")),
-        "{imports:?}"
+        matches!(&err, PrepareError::Compile(m)
+            if m.contains("calimero:app/runs@0.7.0") && m.contains("not found in the linker")),
+        "the refusal names the instance the host no longer matches: {err:?}"
     );
-    let app = fx.engine.prepare("legacy", &component).expect("accepted");
-    let out = fx.call(&app, "bump", b"");
-    assert_ok(&out);
-    assert_eq!(out.result, 1u32.to_le_bytes());
-    assert_eq!(out.diff.len(), 1);
 }
 
 #[test]

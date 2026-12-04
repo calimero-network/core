@@ -1,0 +1,23 @@
+//! Bytes egress ([Bytes egress](https://calimero-network.github.io/core/protocol/blobs/#bytes-egress)):
+//! a view's stream to a caller who is neither the app's owner nor a member of its organization
+//! goes only when the release declares `bytes.egress` and the owner turned it on; core logs it.
+//!
+//! Builds the files fixture `apps/fixture-files` from this checkout.
+
+use calimero_client::types::ViewsRequestConsistency;
+use calimero_client::{Client, Passkey, Request};
+use calimero_node::node::CallRequest;
+use calimero_node::types::Caller;
+use futures_util::StreamExt;
+use reqwest::Method;
+use serde_json::{json, Value};
+
+use crate::common::egress::*;
+use crate::common::{self, code, drain, signed_up, typed, wire};
+
+mod cuts;
+mod lag;
+mod moves;
+mod reads;
+mod streams;
+mod switch;

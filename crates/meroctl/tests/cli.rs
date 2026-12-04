@@ -87,6 +87,7 @@ fn mpk(package: &str, version: &str, wasm: &[u8], key: &ed25519_dalek::SigningKe
         services: None,
         pipelines: Vec::new(),
         files: None,
+        bytes: None,
         recipes: Vec::new(),
         signature: None,
     };
@@ -516,49 +517,41 @@ fn scenario(root: &Path, url: &str) {
         .to_string()
         .contains("0a0b"));
 
-    // blob: upload, list, info, download, delete.
-    let file = write("note.txt", b"hello blob");
-    let up = alice.run(&["blob", "upload", path(&file), "--instance", "notes"]);
-    let blob = s(up.get("blobId").or_else(|| up.get("id")).unwrap());
-    assert!(alice
-        .run(&["blob", "list", "--instance", "notes"])
-        .to_string()
-        .contains(&blob));
-    assert!(alice
-        .run(&["blob", "info", &blob, "--instance", "notes"])
-        .is_object());
-    let out = root.join("note.out");
-    let _ = alice.run(&[
-        "blob",
-        "download",
-        &blob,
-        "--instance",
-        "notes",
-        "--output",
-        path(&out),
-    ]);
-    assert_eq!(std::fs::read(&out).unwrap(), b"hello blob");
-    let _ = alice.run(&["blob", "delete", &blob, "--instance", "notes"]);
+    // The commands of the removed upload and blob routes are no longer offered.
+    for removed in [["blob", "list"], ["blob", "upload"], ["file", "upload"]] {
+        let gone = alice
+            .try_run(&[removed[0], removed[1], "--instance", "notes"])
+            .unwrap_err();
+        assert!(gone.contains("unrecognized subcommand"), "{gone}");
+    }
 
-    // file: upload a sealed file, then download its plaintext through a key made for the call.
-    let sealed = write("sealed.txt", b"hello sealed file");
-    let up = alice.run(&["file", "upload", path(&sealed), "--instance", "notes"]);
-    let id = s(up.get("id").unwrap());
+    // export: a file the app does not hold is not found, and the whole app exports complete.
     let back = root.join("sealed.out");
-    let done = alice.run(&["file", "download", "notes", &id, "--out", path(&back)]);
-    assert_eq!(done["size"], json!(17));
-    assert_eq!(std::fs::read(&back).unwrap(), b"hello sealed file");
     let missing = alice
         .try_run(&[
-            "file",
-            "download",
+            "app",
+            "export",
             "notes",
+            "--ref",
             &"11".repeat(32),
             "--out",
             path(&back),
         ])
         .unwrap_err();
     assert!(missing.contains("NOT_FOUND"), "{missing}");
+    let everything = root.join("everything");
+    let whole = alice.run(&[
+        "app",
+        "export",
+        "notes",
+        "--out",
+        path(&everything),
+        "--dev-passkey",
+        pk,
+    ]);
+    assert_eq!(whole["files"], json!(0), "{whole}");
+    assert!(everything.join("manifest.json").exists());
+    assert_eq!(whole["complete"], json!(true), "{whole}");
 
     // pipeline: a release without pipelines has none to run; its list is empty.
     let none = alice

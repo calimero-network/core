@@ -79,16 +79,10 @@ describe('generated methods: one argument object', () => {
     expect(node.requests[0].body.idempotencyKey).toMatch(/^node:c-/);
   });
 
-  it('sends a raw body as it is, with its query and content type', async () => {
-    node.answer = () => ({ status: 200, json: { blobId: 'b', id: 'ab', size: 3, index: 1 } });
-    const { size } = await client().apps.blobUpload({
-      app: 'a-1',
-      sealed: true,
-      body: new Uint8Array([104, 105, 33]),
-      contentType: 'text/plain',
-    });
-    expect(size).toBe(3);
-    expect(sent()).toEqual([['POST', '/apps/a-1/blobs?sealed=true']]);
+  it('sends a raw body as it is, with its content type', async () => {
+    node.answer = () => ({ status: 200, json: { hash: 'h' } });
+    await client().packages.bundlePut({ body: new Uint8Array([104, 105, 33]), contentType: 'text/plain' });
+    expect(sent()).toEqual([['POST', '/bundles']]);
     expect(header(0, 'content-type')).toBe('text/plain');
     expect(node.requests[0].body).toEqual({ raw: 'hi!' });
   });
@@ -101,10 +95,10 @@ describe('generated methods: one argument object', () => {
 
   it('reads a download as a Blob of its type', async () => {
     node.answer = () => ({ status: 200, bytes: new Uint8Array([1, 2, 3]), contentType: 'image/png' });
-    const blob = await client().apps.blobDownload({ app: 'a-1', id: 'ab', grant: 'g' });
+    const blob = await client().apps.exportRef({ app: 'a-1', reference: 'r-1' });
     expect(new Uint8Array(await blob.arrayBuffer())).toEqual(new Uint8Array([1, 2, 3]));
     expect(blob.type).toBe('image/png');
-    expect(sent()).toEqual([['GET', '/apps/a-1/blobs/ab?grant=g']]);
+    expect(sent()).toEqual([['POST', '/apps/a-1/export/r-1']]);
   });
 
   it('flattens the app attestation query beside its path parameter', async () => {
@@ -169,6 +163,21 @@ describe('generated methods: refusals and challenges', () => {
   it("answers a 412 with the client's confirm when the call gives none", async () => {
     confirming({});
     await client({ confirm: passkeyConfirm(passkey) }).orgs.delete({ org: 'o-1' });
+    expect(node.requests[1].body).toEqual({ confirm: { challengeId: 'c-1', assertion: ASSERTION } });
+  });
+
+  it('answers the 412 of a route that answers a stream and returns the stream', async () => {
+    const stream = new Uint8Array([1, 2, 3]);
+    node.answer = (_, body) =>
+      body.confirm
+        ? { status: 200, bytes: stream, contentType: 'application/vnd.calimero.stream' }
+        : { status: 412, json: { status: 412, error: 'CONFIRM_REQUIRED', message: 'approve', details: CHALLENGE } };
+    const blob = await client().apps.exportApp({ app: 'a-1' }, { confirm: passkeyConfirm(passkey) });
+    expect(new Uint8Array(await blob.arrayBuffer())).toEqual(stream);
+    expect(sent()).toEqual([
+      ['POST', '/apps/a-1/export'],
+      ['POST', '/apps/a-1/export'],
+    ]);
     expect(node.requests[1].body).toEqual({ confirm: { challengeId: 'c-1', assertion: ASSERTION } });
   });
 

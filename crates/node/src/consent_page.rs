@@ -1637,10 +1637,10 @@ fn upgrade_attention(sheet: &Value) -> Vec<Value> {
             hosts(added.iter().map(String::as_str)),
         ));
     }
-    if sheet["fileGrants"]["added"] == json!(true) {
+    if sheet["bytesEgress"]["added"] == json!(true) {
         out.push(attention(
-            "exportsFiles",
-            "Lets the app choose who may take a copy of your files out of the cluster, besides you and your organization's members.".to_owned(),
+            "egressesBytes",
+            "Lets the app stream your bytes to people outside your organization, once you turn that on.".to_owned(),
             vec![],
         ));
     }

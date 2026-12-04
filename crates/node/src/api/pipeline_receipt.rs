@@ -152,16 +152,12 @@ pub(super) async fn ended_run(
     evidence: bool,
 ) -> Result<ReceiptSource, ApiError> {
     let answer = node
-        .view(&crate::node::ViewRequest {
-            app_id: app_id.to_owned(),
-            method: PIPELINE_VIEW.to_owned(),
-            args: json!({ "run": run, "files": true, "receipt": true, "evidence": evidence }),
-            caller: p.caller.clone(),
-            strong: true,
-            min_index: 0,
-            via: None,
-            action: None,
-        })
+        .view(&crate::node::ViewRequest::new(
+            app_id.to_owned(),
+            PIPELINE_VIEW.to_owned(),
+            json!({ "run": run, "files": true, "receipt": true, "evidence": evidence }),
+            p.caller.clone(),
+        ))
         .await?;
     if answer.result.is_null() {
         return Err(ApiError::not_found("no such pipeline run"));
@@ -202,7 +198,7 @@ pub(super) async fn receipt(
     let app_id = node.canonical_app_id(&app_id);
     let app = super::pipelines::component_app(&node, &app_id).await?;
     let p = pipeline_gate(&node, &headers, &app, false).await?;
-    if !node.sys(|s| may_handle_files(s, &app, p.caller.account())) {
+    if !may_handle_files(&node, &app, p.caller.account()) {
         return Err(ApiError::forbidden(
             "only those who handle the app's files read a receipt",
         ));

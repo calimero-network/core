@@ -14,10 +14,10 @@
 //! | `events`        | `emit`                                                   |
 //! | `xcall_ops`     | `xcall.send`, `xcall.call`, `xcall.view`, `xcall.batch`  |
 //! | `action_ops`    | `start-action`, `action.*`, `wasi:http`                  |
-//! | `blob_ops`      | `blobs.*`                                                |
+//! | `blob_ops`      | the check that a stored value refers only to held files  |
 //! | `search_ops`    | `search.query`                                           |
 //! | `crypto_ops`    | `crypto.sign`, `crypto.verify`                           |
-//! | `file_ops`      | `files.*`, `writer.*`, `reader.*`, `runs.publish` and grants |
+//! | `file_ops`      | `files.*`, `writer.*`, `reader.*`                        |
 //! | `compute_ops`   | `job.*`, `runs.start`, `runs.cancel`                     |
 //!
 //! Spec: [App execution](https://calimero-network.github.io/core/protocol/execution/),
@@ -34,7 +34,6 @@ use sha2::{Digest, Sha256};
 
 use crate::abi::Abi;
 use crate::action::{ActionHost, ActionStart, HttpExchange, HttpHost, NoHttp};
-use crate::blobs::{BlobHost, NoBlobs};
 use crate::files::{Files, NoFiles, FILE_UNAVAILABLE};
 use crate::fuel::{per_byte, SearchBudget};
 use crate::overlay::{Buffered, Cursor, Overlay};
@@ -47,6 +46,7 @@ use crate::types::{
     Directory, Event, HostDenied, InvalidInvocation, Invocation, InvocationKind, Outcome, Status,
     TrapKind, Usage, Xcall, WALL_CLOCK_EXCEEDED,
 };
+use crate::units::UnitMeter;
 use crate::xcall::XcallHost;
 
 pub(crate) mod action_ops;
@@ -79,11 +79,12 @@ pub struct HostCore {
     via: Option<String>,
 
     // --- the node's providers (each defaults to one that offers nothing) ----------
-    blobs: Arc<dyn BlobHost>,
     /// The app's signing key ([`HostCore::with_mac_key`]); never handed to the guest.
     mac_key: Option<hmac::Key>,
     search: Arc<dyn SearchHost>,
     action: Option<Arc<dyn ActionHost>>,
+    /// The app's reported usage ([`HostCore::with_units`]); `None`: `action.usage` is refused.
+    units: Option<UnitMeter>,
     http: Arc<dyn HttpHost>,
     /// Other apps this run may reach synchronously; `None`: it reaches none.
     xcall_host: Option<Arc<dyn XcallHost>>,
@@ -184,10 +185,10 @@ impl HostCore {
             applied_index,
             dir,
             via: None,
-            blobs: Arc::new(NoBlobs),
             mac_key: None,
             search: Arc::new(NoSearch),
             action: None,
+            units: None,
             http: Arc::new(NoHttp),
             xcall_host: None,
             provider: Arc::new(NoFiles),
@@ -230,18 +231,18 @@ impl HostCore {
 
     // --- builders ----------------------------------------------------------------------
 
-    /// The app's blobs as the node records them; without it the app has none.
-    #[must_use]
-    pub fn with_blobs(mut self, blobs: Arc<dyn BlobHost>) -> Self {
-        self.blobs = blobs;
-        self
-    }
-
     /// The key `crypto.sign` and `crypto.verify` use, derived from the cluster key and the
     /// app; without it both are refused.
     #[must_use]
     pub fn with_mac_key(mut self, key: [u8; 32]) -> Self {
         self.mac_key = Some(hmac::Key::new(hmac::HMAC_SHA256, &key));
+        self
+    }
+
+    /// The app's usage counters `action.usage` adds to; without them it is refused.
+    #[must_use]
+    pub fn with_units(mut self, units: UnitMeter) -> Self {
+        self.units = Some(units);
         self
     }
 
@@ -405,10 +406,10 @@ impl HostCore {
         } else {
             Vec::new()
         };
-        let (new_files, published, public_changes) = if ok {
+        let new_files = if ok {
             self.files.into_outputs()
         } else {
-            Default::default()
+            Vec::new()
         };
         Outcome {
             status,
@@ -420,8 +421,6 @@ impl HostCore {
             logs: self.logs,
             http: self.http_log,
             new_files,
-            published,
-            public_changes,
             stream,
             compute_starts: kept(ok, self.starts),
             compute_cancels: kept(ok, self.cancels),

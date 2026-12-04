@@ -299,6 +299,10 @@ jobs:
         if: ${{ !cancelled() }}
         run: bash scripts/tests/install-test.sh
 
+      - name: Test wit-cutover
+        if: ${{ !cancelled() }}
+        run: python3 scripts/tests/wit-cutover-test.py
+
       # The previous-release app comes from the pinned release, never from one still uploading.
       - name: Test fetch-release-app
         if: ${{ !cancelled() }}
@@ -424,8 +428,8 @@ jobs:
             target/tmp
             target/app-components
             target/tests/trybuild
-          key: test-apps-v3-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml', 'crates/sdk/**', 'crates/sdk-macros/**', 'crates/app-wit/**', 'crates/app-build/**', 'crates/*/tests/guests/**', 'sdks/plugins/**', 'apps/**') }}
-          restore-keys: test-apps-v3-
+          key: test-apps-v4-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml', 'crates/sdk/**', 'crates/sdk-macros/**', 'crates/app-wit/**', 'crates/app-build/**', 'crates/*/tests/guests/**', 'sdks/plugins/**', 'apps/**') }}
+          restore-keys: test-apps-v4-
 
       # target/tmp and target/tests/trybuild are cargo target dirs, which cargo judges
       # fresh by mtime. setup-rust-ci touched only what changed since the rust-cache's
@@ -434,12 +438,12 @@ jobs:
       # makes cargo rebuild exactly what a change reaches, as long as every workspace
       # crate and guest built in these dirs was built from that commit.
       #
-      # Only shard 1 on master saves, after a run that need not have rebuilt them (a push
-      # to master runs only the tests the queue did not), and a save never replaces an
-      # entry under the same key. So the marker is trusted on an exact key alone: the
-      # entry was then saved by a run that did not restore that key, and such a run
-      # starts these dirs without any workspace build (below), so what it saved was all
-      # built from the commit it recorded. On any other restore (a restore-keys fallback,
+      # Only shard 1 on master saves, and a save never replaces an entry under the same
+      # key, so an entry is saved only by a run that did not restore its key. Such a run
+      # forgets the workspace builds (below), but a push to master runs only the tests
+      # the queue did not, so it may never build them again: the save step builds the
+      # compile-fail cases first and only then records the marker. So the marker is
+      # trusted on an exact key alone. On any other restore (a restore-keys fallback,
       # no marker, or one that cannot be fetched) trybuild forgets the workspace crates'
       # builds but keeps their dependencies' (a cold build of those is over
       # refused_declarations' time limit), and target/tmp starts fresh: its guests are
@@ -468,10 +472,10 @@ jobs:
                   for name in $names; do rm -rf -- "${fp:?}/${name:?}"-????????????????; done
                 done
             rm -rf target/tmp
+            # The entry's marker no longer describes these dirs; the save step writes one.
+            rm -f -- "$marker"
             echo "test apps not from this exact key (exact: ${EXACT:-false}, commit: ${base:-none}): the workspace crates and target/tmp rebuild"
           fi
-          mkdir -p "$(dirname "$marker")"
-          git rev-parse HEAD > "$marker"
 
       # Every test app the tests build, compiled before them into the component cache, so a
       # test only ever reads one: a compile is a build step's time, never a test's (the 15 s
@@ -524,28 +528,57 @@ jobs:
       # on the in-process cluster, with the scenario runner this shard already built.
       # `--workspace`, as `Cargo test` builds: `-p calimero-node` alone resolves other
       # features and rebuilds about 200 crates (3.5 minutes) before the one scenario.
-      - name: Fetch the previous release's kv bundle
+
+      # Apps built before a WIT minor move cannot load: a tree that declares one reports the
+      # cutover instead of running the previous release's apps.
+      - name: Previous release's apps or the WIT cutover
+        id: previous
         if: ${{ !cancelled() && matrix.shard == 2 }}
+        run: |
+          wit="$(python3 -I scripts/wit-cutover.py)"
+          if [ -n "$wit" ]; then
+            msg="Apps of the previous release are not run: this tree declares a WIT cutover (calimero:app $(paste -sd' ' - <<<"$wit")); apps are rebuilt with this release's SDK."
+            echo "::warning::$msg"
+            echo "$msg" >>"$GITHUB_STEP_SUMMARY"
+            echo "cutover=true" >>"$GITHUB_OUTPUT"
+          fi
+
+      - name: Fetch the previous release's kv bundle
+        if: ${{ !cancelled() && matrix.shard == 2 && steps.previous.outputs.cutover != 'true' }}
         env:
           GH_TOKEN: ${{ github.token }}
         run: python3 -I scripts/fetch-release-app.py --out target/previous-release
 
       - name: Apps of the previous release, on this tree's node
-        if: ${{ !cancelled() && matrix.shard == 2 }}
+        if: ${{ !cancelled() && matrix.shard == 2 && steps.previous.outputs.cutover != 'true' }}
         run: |
           export PREVIOUS_RELEASE_DIR="$PWD/target/previous-release"
           SCENARIO_FILES=crates/node/tests/previous-release/kv-store.json \
             cargo test --workspace --test scenarios -- --test-threads 1
 
+      # An entry must hold only builds of the commit its marker names. This run forgot
+      # the workspace builds in trybuild's dir (no exact key), and its filter may have
+      # left out the compile-fail cases (a push to master runs only what the queue did
+      # not), which would save the forgotten builds of an older commit under this one.
+      # So build them here, at HEAD, then record HEAD. On an exact key nothing is saved.
+      - name: Build the compile-fail cases for the test apps' cache
+        if: ${{ !cancelled() && github.ref == 'refs/heads/master' && matrix.shard == 1 && steps.test-apps.outputs.cache-hit != 'true' }}
+        run: |
+          set -euo pipefail
+          # A local run (scripts/check-like-ci.py) saves no cache: nothing to build.
+          [ -n "${GITHUB_ACTIONS:-}" ] || exit 0
+          cargo nextest run --workspace -E 'binary_id(calimero-sdk::compile_fail)'
+          git rev-parse HEAD > target/tests/trybuild/.ci-test-apps-commit
+
       - name: Save the test apps' builds
-        if: ${{ !cancelled() && github.ref == 'refs/heads/master' && matrix.shard == 1 }}
+        if: ${{ !cancelled() && github.ref == 'refs/heads/master' && matrix.shard == 1 && steps.test-apps.outputs.cache-hit != 'true' }}
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
             target/tmp
             target/app-components
             target/tests/trybuild
-          key: test-apps-v3-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml', 'crates/sdk/**', 'crates/sdk-macros/**', 'crates/app-wit/**', 'crates/app-build/**', 'crates/*/tests/guests/**', 'sdks/plugins/**', 'apps/**') }}
+          key: test-apps-v4-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml', 'crates/sdk/**', 'crates/sdk-macros/**', 'crates/app-wit/**', 'crates/app-build/**', 'crates/*/tests/guests/**', 'sdks/plugins/**', 'apps/**') }}
 
 
   # Apps on the component SDK are workspaces of their own, so the workspace tests

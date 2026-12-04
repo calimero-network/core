@@ -122,14 +122,16 @@ from .backup_key_answer_holder_type_2_kind import BackupKeyAnswerHolderType2Kind
 from .backup_key_answer_key_type_0 import BackupKeyAnswerKeyType0
 from .backup_key_body import BackupKeyBody
 from .backup_written import BackupWritten
-from .blob_list import BlobList
-from .blob_stored import BlobStored
-from .blob_view import BlobView
 from .bundle_release import BundleRelease
 from .bundle_stored import BundleStored
+from .bytes_egress import BytesEgress
+from .bytes_egress_log import BytesEgressLog
+from .bytes_egress_log_rows_item import BytesEgressLogRowsItem
+from .bytes_egress_log_totals import BytesEgressLogTotals
+from .bytes_egress_set_body import BytesEgressSetBody
+from .bytes_egress_switch_type_0 import BytesEgressSwitchType0
 from .capabilities_body import CapabilitiesBody
 from .capability_card import CapabilityCard
-from .capability_card_file_grants_item import CapabilityCardFileGrantsItem
 from .capability_card_members_type_0 import CapabilityCardMembersType0
 from .cluster_identity import ClusterIdentity
 from .cluster_owner_named import ClusterOwnerNamed
@@ -306,11 +308,8 @@ from .egress_view_egress import EgressViewEgress
 from .egress_view_members import EgressViewMembers
 from .egress_view_off_by import EgressViewOffBy
 from .error import Error
+from .export_app_body import ExportAppBody
 from .feature_not_active import FeatureNotActive
-from .file_export import FileExport
-from .file_list import FileList
-from .file_stored import FileStored
-from .file_view import FileView
 from .follow_up_failed import FollowUpFailed
 from .follow_up_failed_error import FollowUpFailedError
 from .frontend_digests import FrontendDigests
@@ -381,6 +380,12 @@ from .not_leader import NotLeader
 from .offer import Offer
 from .offer_body import OfferBody
 from .operator_proof import OperatorProof
+from .operator_secret_change import OperatorSecretChange
+from .operator_secret_cleared import OperatorSecretCleared
+from .operator_secret_grants import OperatorSecretGrants
+from .operator_secret_list import OperatorSecretList
+from .operator_secret_list_secrets import OperatorSecretListSecrets
+from .operator_secret_view import OperatorSecretView
 from .operator_signature_required import OperatorSignatureRequired
 from .ops_apps import OpsApps
 from .ops_cluster_owner_body import OpsClusterOwnerBody
@@ -414,6 +419,7 @@ from .ops_release_body import OpsReleaseBody
 from .ops_release_deadline_body import OpsReleaseDeadlineBody
 from .ops_restore_body import OpsRestoreBody
 from .ops_restore_body_recovery import OpsRestoreBodyRecovery
+from .ops_secret_set_body import OpsSecretSetBody
 from .ops_set_backup_key_body import OpsSetBackupKeyBody
 from .ops_set_replicas_body import OpsSetReplicasBody
 from .ops_sign_up_invite_create_body import OpsSignUpInviteCreateBody
@@ -495,7 +501,6 @@ from .package_versions_item_services import PackageVersionsItemServices
 from .package_versions_item_source import PackageVersionsItemSource
 from .package_versions_item_visibility import PackageVersionsItemVisibility
 from .page import Page
-from .part_taken import PartTaken
 from .passkey_add_finish_body import PasskeyAddFinishBody
 from .passkey_added import PasskeyAdded
 from .passkey_challenge import PasskeyChallenge
@@ -525,7 +530,6 @@ from .pipeline_error import PipelineError
 from .pipeline_run_budget import PipelineRunBudget
 from .pipeline_run_cost import PipelineRunCost
 from .pipeline_run_cost_table import PipelineRunCostTable
-from .pipeline_run_export import PipelineRunExport
 from .pipeline_run_list import PipelineRunList
 from .pipeline_run_output import PipelineRunOutput
 from .pipeline_run_step import PipelineRunStep
@@ -576,8 +580,6 @@ from .price_table_view import PriceTableView
 from .proof_only import ProofOnly
 from .public_deployment import PublicDeployment
 from .public_deployment_app import PublicDeploymentApp
-from .public_files import PublicFiles
-from .public_files_files_item import PublicFilesFilesItem
 from .public_link_create_body import PublicLinkCreateBody
 from .public_link_made import PublicLinkMade
 from .public_link_revoke_response_200 import PublicLinkRevokeResponse200
@@ -760,6 +762,8 @@ from .update_reason_type_7 import UpdateReasonType7
 from .update_reason_type_7_code import UpdateReasonType7Code
 from .update_reason_type_8 import UpdateReasonType8
 from .update_reason_type_8_code import UpdateReasonType8Code
+from .update_reason_type_9 import UpdateReasonType9
+from .update_reason_type_9_code import UpdateReasonType9Code
 from .update_view import UpdateView
 from .update_view_approvers import UpdateViewApprovers
 from .update_view_available_type_0 import UpdateViewAvailableType0
@@ -789,11 +793,7 @@ from .upgrade_run import UpgradeRun
 from .upgrade_run_failed import UpgradeRunFailed
 from .upgrade_run_targets import UpgradeRunTargets
 from .upgrade_run_targets_additional_property import UpgradeRunTargetsAdditionalProperty
-from .upload_abort_response_200 import UploadAbortResponse200
-from .upload_begin_body import UploadBeginBody
 from .upload_position import UploadPosition
-from .upload_status import UploadStatus
-from .upload_view import UploadView
 from .usage_day import UsageDay
 from .use_mode import UseMode
 from .version_deadline import VersionDeadline
@@ -926,14 +926,16 @@ __all__ = (
     "BackupKeyAnswerKeyType0",
     "BackupKeyBody",
     "BackupWritten",
-    "BlobList",
-    "BlobStored",
-    "BlobView",
     "BundleRelease",
     "BundleStored",
+    "BytesEgress",
+    "BytesEgressLog",
+    "BytesEgressLogRowsItem",
+    "BytesEgressLogTotals",
+    "BytesEgressSetBody",
+    "BytesEgressSwitchType0",
     "CapabilitiesBody",
     "CapabilityCard",
-    "CapabilityCardFileGrantsItem",
     "CapabilityCardMembersType0",
     "ClusterIdentity",
     "ClusterOwnerNamed",
@@ -1086,11 +1088,8 @@ __all__ = (
     "EgressViewMembers",
     "EgressViewOffBy",
     "Error",
+    "ExportAppBody",
     "FeatureNotActive",
-    "FileExport",
-    "FileList",
-    "FileStored",
-    "FileView",
     "FollowUpFailed",
     "FollowUpFailedError",
     "FrontendDigests",
@@ -1159,6 +1158,12 @@ __all__ = (
     "Offer",
     "OfferBody",
     "OperatorProof",
+    "OperatorSecretChange",
+    "OperatorSecretCleared",
+    "OperatorSecretGrants",
+    "OperatorSecretList",
+    "OperatorSecretListSecrets",
+    "OperatorSecretView",
     "OperatorSignatureRequired",
     "OpsApps",
     "OpsClusterOwnerBody",
@@ -1190,6 +1195,7 @@ __all__ = (
     "OpsReleaseDeadlineBody",
     "OpsRestoreBody",
     "OpsRestoreBodyRecovery",
+    "OpsSecretSetBody",
     "OpsSetBackupKeyBody",
     "OpsSetReplicasBody",
     "OpsSignUpInviteCreateBody",
@@ -1261,7 +1267,6 @@ __all__ = (
     "PackageVersionsItemSource",
     "PackageVersionsItemVisibility",
     "Page",
-    "PartTaken",
     "PasskeyAdded",
     "PasskeyAddFinishBody",
     "PasskeyChallenge",
@@ -1289,7 +1294,6 @@ __all__ = (
     "PipelineRunBudget",
     "PipelineRunCost",
     "PipelineRunCostTable",
-    "PipelineRunExport",
     "PipelineRunList",
     "PipelineRunOutput",
     "PipelineRunStep",
@@ -1336,8 +1340,6 @@ __all__ = (
     "ProofOnly",
     "PublicDeployment",
     "PublicDeploymentApp",
-    "PublicFiles",
-    "PublicFilesFilesItem",
     "PublicLinkCreateBody",
     "PublicLinkMade",
     "PublicLinkRevokeResponse200",
@@ -1514,6 +1516,8 @@ __all__ = (
     "UpdateReasonType7Code",
     "UpdateReasonType8",
     "UpdateReasonType8Code",
+    "UpdateReasonType9",
+    "UpdateReasonType9Code",
     "UpdateView",
     "UpdateViewApprovers",
     "UpdateViewAvailableType0",
@@ -1539,11 +1543,7 @@ __all__ = (
     "UpgradeRunFailed",
     "UpgradeRunTargets",
     "UpgradeRunTargetsAdditionalProperty",
-    "UploadAbortResponse200",
-    "UploadBeginBody",
     "UploadPosition",
-    "UploadStatus",
-    "UploadView",
     "UsageDay",
     "UseMode",
     "VersionDeadline",

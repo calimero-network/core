@@ -15,7 +15,7 @@ hundreds of files at a time.
 
 Three pieces, each built on the one before:
 
-1. **Sealed files**: a member uploads a file, the app keeps a `BlobRef` to it,
+1. **Sealed files**: a member sends a file as the byte body of a call, the app keeps a `BlobRef` to it,
    and only a compute run can read its bytes.
 2. **Compute runs**: a method marked `#[app::compute]` runs on a job node over
    files and writes new files.
@@ -28,33 +28,31 @@ The example is a word counter.
 The Rust code builds for both components, and the pipeline passes
 `calimero_pipeline::compile` and `check` against the app's compute methods.
 
-## Files or blobs
+## What does not work now
 
-| | Plain blob | File |
-| --- | --- | --- |
-| Uploaded with | `POST /apps/{app}/blobs` (`meroctl blob upload`) | `POST /apps/{app}/files`, or an upload session for a large one (`meroctl file upload`) |
-| Who may upload | a signed-in account the app's access admits | the app's owner and its organization's members |
-| Size | 47 MiB | 2 GiB per file, uploaded in 16 MiB parts |
-| App code reads the bytes | no (`BlobRef::info` only) | in a call, view or timer, 1 MiB a read and 64 MiB a run, or in a compute run (`files::open`) |
-| Leaves the cluster | `GET .../blobs/{id}` with a session or a grant | only through an export, over the requester's attested sealed channel, or as a published compute output |
+Pipelines are being moved into an app, and the routes that took a file into a pipeline are gone.
+These do not work:
 
-For blobs, and `grant` links, see [Files and blobs](/build/guides/blobs/).
-The rest of this page is about files.
+- Starting a run over files.
+  A start that names a file the app does not hold answers `410 INPUT_EXPIRED`.
+  A start that binds no file to an input that needs one answers `400 BAD_INPUTS`.
+- A package that is only pipelines and compute methods.
+  It has no app component to hold files.
+- Downloading or verifying a run's outputs.
+  `meroctl cloud compute pipeline download` is gone, and `receipt --verify` checks the receipt's signature only.
+
+Writing, checking and shipping a pipeline in a release works.
+The sections below describe what a run does with the files it is given.
+
+A file reaches an app as the byte body of a call, or a compute run writes it.
+It leaves only through an export, or a streamed or public view under bytes egress.
+App code reads the bytes in a call, view or timer once the release declares `bytes.egress` and the owner turned it on (`EGRESS_OFF` before), 1 MiB a read and 64 MiB a run, or in a compute run (`files::open`).
 
 ## Keep a member's file
 
-The member uploads first, then calls a method with the file's id, which a
-`BlobRef` parameter takes as a 64-hex string:
-
-```bash
-meroctl file upload ./report.txt -i docs        # prints { id, size, sha256, index }
-meroctl call -i docs submit --args '{"file":"<id>"}'
-```
-
-```ts
-const { id } = await client.uploadFile(app, fileFromInput);   // mero-js: one request, or parts that resume
-await client.apps.call({ app, method: 'submit', args: { file: id } });
-```
+The member sends the file as the byte body of a call to a method marked
+`#[app::accepts_body]`, which reads its ref with `files::body()`
+(`Client::call_with_body` in Rust; [Blobs](/protocol/blobs/#byte-bodies-of-calls)).
 
 ```rust
 use calimero_sdk::blob::BlobRef;
@@ -80,7 +78,6 @@ pub enum Error {
 #[derive(serde::Serialize)]
 pub struct DocOut {
     pub size: String,
-    pub uploader: Option<String>,
 }
 
 /// `countWords`'s arguments.
@@ -97,20 +94,18 @@ impl DocIndex {
         Ok(Self::load())
     }
 
-    /// Keep a file the caller uploaded, and count its words in a compute run.
-    pub fn submit(&mut self, file: BlobRef) -> app::Result<RunId> {
-        let Some(_info) = files::info(&file) else {
-            app::bail!(Error::NoSuchFile);
+    /// Keep the file the call carried, and count its words in a compute run.
+    #[app::accepts_body]
+    pub fn submit(&mut self) -> app::Result<RunId> {
+        let _me = guards::require_member()?;
+        let Some(file) = files::body() else {
+            app::bail!(Error::NoBody);
         };
-        let me = guards::require_member()?;
-        if files::uploader(&file).as_deref() != Some(me.as_str()) {
-            app::bail!(Error::NotYourFile);
-        }
         self.docs.insert(&file.id(), &file)?;
         compute::start("countWords", &CountArgs { min_len: 1 }, &[file])
     }
 
-    /// A kept document's size and uploader; its bytes stay sealed.
+    /// A kept document's size; its bytes stay sealed.
     #[app::view]
     pub fn doc(&self, file: BlobRef) -> app::Result<Option<DocOut>> {
         if self.docs.get(&file.id())?.is_none() {
@@ -118,7 +113,6 @@ impl DocIndex {
         }
         Ok(files::info(&file).map(|info| DocOut {
             size: info.size.to_string(),
-            uploader: files::uploader(&file),
         }))
     }
 
@@ -128,15 +122,11 @@ impl DocIndex {
 
 - `files::info(&file)` is `Some(FileInfo { size, sha256 })` for a file
   the app holds, else `None`. It works in every kind of run but a migration.
-- `files::uploader(&file)` is the account the node recorded from the
-  authenticated upload: `None` for a file a call or a run made, and not
-  available inside a compute run.
-  It is how an app decides who may submit what.
 - **A reference in state is what keeps a file.**
-  An uploaded file nothing refers to is forgotten an hour later
+  A file nothing refers to is forgotten an hour later
   (`BLOB_IDLE_MS`), and so is one whose last `BlobRef` the app removes.
   There is no delete call: drop the reference.
-- `files::open` works in a call, a view, a timer and a compute run.
+- `files::open` works in a compute run always, and in a call, a view and a timer only while egress is declared and on, else it fails with `EGRESS_OFF`.
   A read is at most 1 MiB and a run reads at most 64 MiB outside a compute run, else the read answers the `Files` error `read too large` or `run read too much`.
 - `app::stream(&[StreamPart { file, range }])` answers a view with byte ranges of files the app holds, which the node sends to the caller as a stream ([Byte streams of views](/protocol/blobs/#byte-streams-of-views)).
 
@@ -198,7 +188,7 @@ use std::io::{BufRead, BufReader, Write};
 
 `submit` starts `countWords` over one file, and `on_counted` stores the output's
 `BlobRef`, which is what keeps it.
-The rules (caps, determinism, result methods, publishing an output, the
+The rules (caps, determinism, result methods, the
 `meroctl app build --compute-out` build and the `meroctl local compute run` test runner) are in
 [Compute actions](/build/guides/compute-actions/).
 In a compute run, files are bounded by `MAX_FILE_BYTES` (2 GiB each) and 2 GiB
@@ -340,13 +330,11 @@ each pipeline's hash, worst-case fuel, pinned modules and canonical JSON.
   ]} />
 
 ```bash
-id1=$(meroctl file upload ./a.txt -i docs | jq -r .id)  # one id per file
 meroctl cloud compute pipeline estimate docs wordcount --input docs=<id1>,<id2>,<id3>
 meroctl cloud compute pipeline run docs wordcount --input docs=<id1>,<id2>,<id3> \
   --param min-len=4 --max-fuel 50000000000 --max-wall-ms 600000 --wait
 meroctl cloud compute pipeline watch docs <run>                      # snapshot, run and step events, then end
-meroctl cloud compute pipeline receipt docs <run> --verify
-meroctl cloud compute pipeline download docs <run> --out ./counts    # every output as STEP-INDEX.bin
+meroctl cloud compute pipeline receipt docs <run> --verify    # the signature only
 ```
 
 From mero-js the routes are generated methods of `client.apps`:
@@ -358,7 +346,6 @@ const { run } = await client.apps.pipelinesStart({
   maxUsage: { fuel: '50000000000', wallMs: '600000' },
 });
 const state = await client.apps.pipelinesGet({ app, run });   // each step's status, runs and reason
-const bytes = await client.exportFile(app, outputId);          // checked against its hashes before it answers
 ```
 
 In Python, `client.apps.pipelines_start(app=..., name="wordcount", inputs={...})`
@@ -381,7 +368,7 @@ What happens to the run:
   Inputs are held for at least 24 hours after the run ends so a retry can use them,
   the outputs named in the pipeline's `outputs` for the days the app's managers set (1 to 90, 7 by default; `meroctl cloud compute pipeline settings`; a pipeline without `outputs` hands out none), and the other
   steps' outputs only while the step cache keeps them (7 days).
-  Download the outputs you need, or have a call keep them.
+  Have a call keep the outputs you need.
 - A step run whose method, arguments and input contents match an earlier
   successful run in the app is answered from the **step cache**, at no cost.
   `meroctl cloud compute pipeline retry docs <run> --limit count.fuel=80000000000` starts a
@@ -411,11 +398,11 @@ Give the backend a [pipeline key](/protocol/identities/#pipeline-keys), which st
 
 ```bash
 meroctl account api-key create --label ingest --instance docs --pipelines wordcount \
-  --methods __blob --dev-passkey ./dev-passkey.json   # __blob: the key also uploads inputs
+  --dev-passkey ./dev-passkey.json
 ```
 
 Every start and retry with a key takes a `maxUsage`, a budget the caller chooses and the node does not bound.
-To upload inputs the key also names `methods: ["__blob"]`, the only method it may name; it then reads only the files its pipelines' runs took in or made, starts runs only over those or its own uploads, and uploads at most 1000 files and 1 GiB (`429 KEY_UPLOAD_LIMIT`).
+The key may also name `methods: ["__blob"]`, the only method it may name; it then exports only the files its pipelines' runs took in or made.
 `meroctl` resolves no alias for a pipeline key, so name the instance by its id.
 
 ## Start a run from another app
@@ -483,7 +470,7 @@ impl Intake {
 `pipeline::cancel(&jobs, &run)` stops one.
 These calls are not typed by the pipeline: no client is generated from a pipeline's inputs and params, so a misspelled name is refused at run time.
 
-- The files are the pipeline app's own (`meroctl file upload ... -i <pipeline app>`), named by id. An app cannot pass a file of its own to a pipeline.
+- The files are the pipeline app's own, named by id. An app cannot pass a file of its own to a pipeline.
 - The app reads and cancels only the runs it started, and sees their results.
 - Every start gives a `max_usage`: without one it is refused `MAX_USAGE_REQUIRED`.
 - Your code decides which of the app's users may start, read or cancel a run: check the caller before each call. Each run is paid by the pipeline app's payer.
@@ -512,7 +499,6 @@ In the test harness, `mock_app` plays the pipeline app: it is called with the me
 | `409 FEATURE_NOT_ACTIVE` | a calling app's start (`pipelineAppCaller`), or making a pipeline key (`pipelineKeyScope`), before every node runs a release that has it |
 | `409 STILL_RUNNING`, `400 LIMIT_EXCEEDS_CAP`, `400 BAD_LIMITS` | a retry of a running run, or with limits above the method's caps or for a step the pipeline lacks |
 | `409 RUN_NOT_ENDED` | a receipt asked for before the run ended |
-| `429 TOO_MANY_EXPORTS` | more than 30 exports a minute by one account on one node; downloading or verifying a run is one export, however many files it made |
 
 A step that cannot be built fails with its own code in the run's record
 (`TOO_MANY_ITEMS`, `TOO_MANY_INPUTS`, `RUN_TOO_LARGE`, `COST_CAP`,

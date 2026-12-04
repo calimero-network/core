@@ -105,6 +105,12 @@ that implements it. A module's own detail is in its `//!` doc. Read
   heartbeating until it is written to (calimero-log's `quiet`); `internal/raft` takes a node's
   `Alive` notice on its sender alone, and `internal/raft/batch` carries `Quiet` and `Wake`
   notices judged as a heartbeat of their group. `calimero_raft_quiet_groups` counts them.
+- **An organization without a copy is asked of its leader.** Once the cluster version brings
+  `TenantsOnReplicas`, a node that holds no copy of an organization reads a governance
+  standing from its tenant group's leader (`internal/org-read`, `node/org_read.rs`), found
+  through root's `group_voters`; the answer is `Org::as_seen_by` the accounts asked about.
+  Every other route naming such an organization or one of its apps is relayed whole to a node
+  that holds it (`api/relay.rs`), which judges it; a relayed request is never relayed on.
 - **One request per leader.** A follower asks a leader about every group it leads in one
   `internal/read-index` (`Node::leader_index`, `node/read_index.rs`), and a leader shares one
   confirmation among the peers asking (`led_read_index`); each index is still from a round begun
@@ -184,7 +190,9 @@ All paths are under `src/`. Each file's `//!` says what it owns; this is the ind
   `node/component/{files,uploads,compute}.rs`, `node/component/compute/` (driving compute
   and pipeline runs), `compile.rs`.
   A view that answers `bytes.answer-stream` is served by `api/view_stream.rs` (a record, the segments, a trailer;
-  at most `MAX_CONCURRENT_STREAMS` at once, a share each for an account, an app and callers without an account, sent in 256 KiB chunks, a stalled or too slow reader dropped); `Node::view` refuses such an answer, `Node::view_streamed` passes it on.
+  at most `MAX_CONCURRENT_STREAMS` at once, a share each for an account, an app and callers without an account (per app and on the whole node), sent in 256 KiB chunks, a stalled or too slow reader dropped); `Node::view` refuses such an answer, `Node::view_streamed` passes it on.
+  `api/app_export.rs` serves `POST /apps/{app}/export` (the app's state and files as one stream whose record carries a manifest, from one snapshot; one at a time per app; the owner or an organization admin with a passkey step-up, never an API key) and `/export/{ref}` (the owner and members, a pipeline key held to its files by `reach_file`), running no app code and ignoring the egress switch, and logs each export through these two routes in the export log (`GET /apps/{app}/export/log`), apart from the egress log; a stream asks again every `EGRESS_RECHECK` whether its caller still may export.
+  `api/public_views.rs` serves a view marked `public_view` to anyone at `GET /apps/{app}/public/{method}`, in the clear (a middleware outside the sealed channel and CORS) and over the sealed route: the anonymous caller runs it through `ViewRequest::public_view` once the release declares `bytes.egress` and the owner has it on, a stream goes out as its bytes alone (`view_stream::serve` with `raw`) and is logged as `public`.
 - **HTTP API**: `api.rs` (router, `principal`, `gate`, shared helpers), `api/<area>.rs` (one per
   area, each with its `routes()`), `api/openapi.rs` (`docs/public/openapi.json`),
   `api/limits.rs` (`ApiLimits`: the node-local export, sign-up, visitor and unknown-API-key
@@ -234,6 +242,7 @@ All paths are under `src/`. Each file's `//!` says what it owns; this is the ind
 | Upgrades, cluster version, policies, undo | [upgrades](../../docs/src/content/docs/protocol/upgrades.mdx) | `system/updates.rs`, `node/auto_updates.rs` |
 | The consent page | [consent page](../../docs/src/content/docs/protocol/consent-page.mdx) | `consent_page.rs` |
 | Component runs, actions, outbound | [execution](../../docs/src/content/docs/protocol/execution.mdx) | `node/component.rs`, `component/action.rs`, `action_streams.rs` |
+| Secrets, the cluster operator's secrets and their grants | [secrets](../../docs/src/content/docs/protocol/secrets.mdx) | `system/deployments.rs`, `api/ops.rs`, `Node::outbound_for` |
 | Xcalls and delegation | [xcall](../../docs/src/content/docs/protocol/xcall.mdx) | `component/xcall.rs` |
 | Blobs and files | [blobs](../../docs/src/content/docs/protocol/blobs.mdx) | `component/blobs.rs`, `node/component/files.rs` |
 | Compute, job nodes, pipelines | [compute actions](../../docs/src/content/docs/protocol/compute-actions.mdx) | `component/runs.rs`, `job_node.rs` |

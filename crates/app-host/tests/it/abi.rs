@@ -12,7 +12,7 @@ use serde_json::{json, Value};
 fn abi_reads_method_attributes() {
     let abi = Abi::from_json(&json!({
         "abiVersion": 1,
-        "world": "calimero:app@0.5.12",
+        "world": "calimero:app@0.7.0",
         "methods": {
             "init": { "kind": "init", "params": [], "returns": null },
             "book": { "kind": "call", "params": [["roomId", "string"]], "returns": "string" },
@@ -298,7 +298,7 @@ fn bad_compute_caps_are_refused() {
 fn a_compute_world_abi_lists_compute_methods_without_their_result_methods() {
     let only_digest = json!({
         "abiVersion": 1,
-        "world": "calimero:app/compute@0.5.12",
+        "world": "calimero:app/compute@0.7.0",
         "methods": { "digest": { "kind": "compute", "compute": { "fuel": 5, "result": "onDone" } } },
     });
     let abi = Abi::from_json(&only_digest).unwrap();
@@ -309,15 +309,15 @@ fn a_compute_world_abi_lists_compute_methods_without_their_result_methods() {
         Abi::from_json(&other),
         Err(PrepareError::BadAbi(_))
     ));
-    // A compute component built before 0.5.4 names the world at its own patch.
+    // A compute component built on the earlier minor names a world this host no longer runs.
     let mut older = only_digest.clone();
-    older["world"] = json!("calimero:app/compute@0.5.1");
+    older["world"] = json!("calimero:app/compute@0.6.1");
     assert!(matches!(
-        Abi::from_json(&older).unwrap().methods["digest"].kind,
-        MethodKind::Compute(_)
+        Abi::from_json(&older),
+        Err(PrepareError::BadAbi(_))
     ));
     let mut app_world = only_digest;
-    app_world["world"] = json!("calimero:app@0.5.12");
+    app_world["world"] = json!("calimero:app@0.7.0");
     assert!(matches!(
         Abi::from_json(&app_world),
         Err(PrepareError::BadAbi(_))
@@ -392,4 +392,54 @@ fn a_confirm_method_cannot_accept_a_body() {
     }))
     .unwrap_err();
     assert!(err.to_string().contains("`confirm`"), "{err}");
+}
+
+/// `publicView` marks a view served to anyone; the ABI refuses it on any other kind and beside `confirm`.
+#[test]
+fn only_a_view_is_public() {
+    let abi = Abi::from_json(&json!({
+        "abiVersion": 1,
+        "methods": {
+            "shown": { "kind": "view", "publicView": true },
+            "plain": { "kind": "view" }
+        }
+    }))
+    .unwrap();
+    assert!(abi.methods["shown"].public_view);
+    assert!(!abi.methods["plain"].public_view);
+    for kind in ["call", "init", "action"] {
+        let err = Abi::from_json(&json!({
+            "abiVersion": 1,
+            "methods": { "x": { "kind": kind, "publicView": true } }
+        }))
+        .unwrap_err();
+        assert!(err.to_string().contains("only for views"), "{kind}: {err}");
+    }
+    let err = Abi::from_json(&json!({
+        "abiVersion": 1,
+        "methods": { "x": { "kind": "view", "confirm": true, "publicView": true } }
+    }))
+    .unwrap_err();
+    assert!(err.to_string().contains("`confirm`"), "{err}");
+}
+
+/// A name starting with `__` belongs to the node (`__secrets`, `__run`): no release declares one,
+/// public or not.
+#[test]
+fn an_abi_declaring_a_node_reserved_name_is_refused() {
+    for name in ["__secrets", "__run", "__pipeline_run", "__anything"] {
+        for method in [
+            json!({ "kind": "view" }),
+            json!({ "kind": "view", "publicView": true }),
+            json!({ "kind": "call" }),
+        ] {
+            let abi = json!({ "abiVersion": 1, "methods": { name: method } });
+            assert!(
+                matches!(Abi::from_json(&abi), Err(PrepareError::BadAbi(_))),
+                "{name}"
+            );
+        }
+    }
+    let plain = json!({ "abiVersion": 1, "methods": { "a__b": { "kind": "view" } } });
+    assert!(Abi::from_json(&plain).is_ok());
 }

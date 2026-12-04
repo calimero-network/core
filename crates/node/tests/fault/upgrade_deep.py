@@ -505,7 +505,12 @@ def signed_ops(w, method, path, body=None):
         details = e.body["details"]
     seed = bytes.fromhex(OPERATOR_SEED)
     sig = ed25519_sign.sign(seed, base64.b64decode(details["message"])).hex()
-    return ops(w, method, path, {**(body or {}), "operatorProof": {"nonce": details["nonce"], "signature": sig}})
+    signed = {**(body or {}), "operatorProof": {"nonce": details["nonce"], "signature": sig}}
+    # A versioned decision names, beside its proof, the version its statement made.
+    version = json.loads(details["args"]).get("version")
+    if isinstance(version, int) and "version" not in signed:
+        signed["version"] = version
+    return ops(w, method, path, signed)
 
 
 def _http(method, url, body, bearer, timeout):
@@ -585,6 +590,17 @@ def scratch(w, name) -> Path:
 
 def kv_wasm(w) -> Path:
     return fixture(w, "kv-dev.wasm")
+
+
+def kv_since(w, since) -> bytes:
+    """The kv component with what came in `since`: the old release's own once it has it, else
+    this tree's (the case is then seeded on the rolled cluster)."""
+    if release_key(w.fixtures["from_version"]) >= release_key(since):
+        return kv_wasm(w).read_bytes()
+    w.this_tree()
+    with tarfile.open(w.fixtures["kv_next"]) as tar:
+        member = next(m for m in tar.getmembers() if m.name.lstrip("./") == "app.wasm")
+        return tar.extractfile(member).read()
 
 
 def install(p: Person, w, name):

@@ -41,6 +41,11 @@ import com.calimero.mero.api.models.Error
 import com.calimero.mero.api.models.GovernanceSet
 import com.calimero.mero.api.models.InviteKey
 import com.calimero.mero.api.models.NodeRemoved
+import com.calimero.mero.api.models.OperatorSecretChange
+import com.calimero.mero.api.models.OperatorSecretCleared
+import com.calimero.mero.api.models.OperatorSecretGrants
+import com.calimero.mero.api.models.OperatorSecretList
+import com.calimero.mero.api.models.OperatorSecretView
 import com.calimero.mero.api.models.OpsApps
 import com.calimero.mero.api.models.OpsClusterOwnerRequest
 import com.calimero.mero.api.models.OpsGroups
@@ -55,6 +60,7 @@ import com.calimero.mero.api.models.OpsRegisterNodeRequest
 import com.calimero.mero.api.models.OpsReleaseDeadlineRequest
 import com.calimero.mero.api.models.OpsReleaseRequest
 import com.calimero.mero.api.models.OpsRestoreRequest
+import com.calimero.mero.api.models.OpsSecretSetRequest
 import com.calimero.mero.api.models.OpsSetBackupKeyRequest
 import com.calimero.mero.api.models.OpsSetReplicasRequest
 import com.calimero.mero.api.models.OpsSignUpInviteCreateRequest
@@ -2793,6 +2799,536 @@ open class OpsApi(basePath: kotlin.String = defaultBasePath, client: Call.Factor
         return RequestConfig(
             method = RequestMethod.POST,
             path = "/ops/apps/{app}/restore".replace("{"+"app"+"}", encodeURIComponent(app.toString())),
+            query = localVariableQuery,
+            headers = localVariableHeaders,
+            requiresAuthentication = true,
+            body = localVariableBody
+        )
+    }
+
+    /**
+     * GET /ops/secrets/{name}
+     * One of the operator&#39;s secrets
+     * Its fingerprint, scope and grants; never its value. &#x60;404&#x60; when the operator holds none of that name.  **Who:** the ops token.
+     * @param name 
+     * @return OperatorSecretView
+     * @throws IllegalStateException If the request is not correctly configured
+     * @throws IOException Rethrows the OkHttp execute method exception
+     * @throws UnsupportedOperationException If the API returns an informational or redirection response
+     * @throws ClientException If the API returns a client error response
+     * @throws ServerException If the API returns a server error response
+     */
+    @Suppress("UNCHECKED_CAST")
+    @Throws(IllegalStateException::class, IOException::class, UnsupportedOperationException::class, ClientException::class, ServerException::class)
+    suspend fun opsSecret(name: kotlin.String) : OperatorSecretView = withContext(Dispatchers.IO) {
+        val localVarResponse = opsSecretWithHttpInfo(name = name)
+
+        return@withContext when (localVarResponse.responseType) {
+            ResponseType.Success -> (localVarResponse as Success<*>).data as OperatorSecretView
+            ResponseType.Informational -> throw UnsupportedOperationException("Client does not support Informational responses.")
+            ResponseType.Redirection -> throw UnsupportedOperationException("Client does not support Redirection responses.")
+            ResponseType.ClientError -> {
+                val localVarError = localVarResponse as ClientError<*>
+                throw ClientException("Client error : ${localVarError.statusCode} ${localVarError.message.orEmpty()}", localVarError.statusCode, localVarResponse)
+            }
+            ResponseType.ServerError -> {
+                val localVarError = localVarResponse as ServerError<*>
+                throw ServerException("Server error : ${localVarError.statusCode} ${localVarError.message.orEmpty()} ${localVarError.body}", localVarError.statusCode, localVarResponse)
+            }
+        }
+    }
+
+    /**
+     * GET /ops/secrets/{name}
+     * One of the operator&#39;s secrets
+     * Its fingerprint, scope and grants; never its value. &#x60;404&#x60; when the operator holds none of that name.  **Who:** the ops token.
+     * @param name 
+     * @return ApiResponse<OperatorSecretView?>
+     * @throws IllegalStateException If the request is not correctly configured
+     * @throws IOException Rethrows the OkHttp execute method exception
+     */
+    @Suppress("UNCHECKED_CAST")
+    @Throws(IllegalStateException::class, IOException::class)
+    suspend fun opsSecretWithHttpInfo(name: kotlin.String) : ApiResponse<OperatorSecretView?> = withContext(Dispatchers.IO) {
+        val localVariableConfig = opsSecretRequestConfig(name = name)
+
+        return@withContext request<Unit, OperatorSecretView>(
+            localVariableConfig
+        )
+    }
+
+    /**
+     * To obtain the request config of the operation opsSecret
+     *
+     * @param name 
+     * @return RequestConfig
+     */
+    fun opsSecretRequestConfig(name: kotlin.String) : RequestConfig<Unit> {
+        val localVariableBody = null
+        val localVariableQuery: MultiValueMap = mutableMapOf()
+        val localVariableHeaders: MutableMap<String, String> = mutableMapOf()
+        localVariableHeaders["Accept"] = "application/json"
+
+        return RequestConfig(
+            method = RequestMethod.GET,
+            path = "/ops/secrets/{name}".replace("{"+"name"+"}", encodeURIComponent(name.toString())),
+            query = localVariableQuery,
+            headers = localVariableHeaders,
+            requiresAuthentication = true,
+            body = localVariableBody
+        )
+    }
+
+    /**
+     * DELETE /ops/secrets/{name}
+     * Remove an operator&#39;s secret
+     * Its instances fall back to this node&#39;s operator values. Signed over &#x60;cluster / __clear_operator_secret / { name, version }&#x60;, the body carrying &#x60;version&#x60; beside &#x60;operatorProof&#x60; as for a set; &#x60;404&#x60; when the operator holds none of that name.  **Who:** the ops token. **Operator signature:** answers &#x60;428 OPERATOR_SIGNATURE_REQUIRED&#x60; first; send it again with &#x60;operatorProof&#x60;, the operator key&#39;s signature over &#x60;details.message&#x60; and its &#x60;nonce&#x60;.
+     * @param name 
+     * @param operatorSecretChange May be absent. (optional)
+     * @return OperatorSecretCleared
+     * @throws IllegalStateException If the request is not correctly configured
+     * @throws IOException Rethrows the OkHttp execute method exception
+     * @throws UnsupportedOperationException If the API returns an informational or redirection response
+     * @throws ClientException If the API returns a client error response
+     * @throws ServerException If the API returns a server error response
+     */
+    @Suppress("UNCHECKED_CAST")
+    @Throws(IllegalStateException::class, IOException::class, UnsupportedOperationException::class, ClientException::class, ServerException::class)
+    suspend fun opsSecretClear(name: kotlin.String, operatorSecretChange: OperatorSecretChange? = null) : OperatorSecretCleared = withContext(Dispatchers.IO) {
+        val localVarResponse = opsSecretClearWithHttpInfo(name = name, operatorSecretChange = operatorSecretChange)
+
+        return@withContext when (localVarResponse.responseType) {
+            ResponseType.Success -> (localVarResponse as Success<*>).data as OperatorSecretCleared
+            ResponseType.Informational -> throw UnsupportedOperationException("Client does not support Informational responses.")
+            ResponseType.Redirection -> throw UnsupportedOperationException("Client does not support Redirection responses.")
+            ResponseType.ClientError -> {
+                val localVarError = localVarResponse as ClientError<*>
+                throw ClientException("Client error : ${localVarError.statusCode} ${localVarError.message.orEmpty()}", localVarError.statusCode, localVarResponse)
+            }
+            ResponseType.ServerError -> {
+                val localVarError = localVarResponse as ServerError<*>
+                throw ServerException("Server error : ${localVarError.statusCode} ${localVarError.message.orEmpty()} ${localVarError.body}", localVarError.statusCode, localVarResponse)
+            }
+        }
+    }
+
+    /**
+     * DELETE /ops/secrets/{name}
+     * Remove an operator&#39;s secret
+     * Its instances fall back to this node&#39;s operator values. Signed over &#x60;cluster / __clear_operator_secret / { name, version }&#x60;, the body carrying &#x60;version&#x60; beside &#x60;operatorProof&#x60; as for a set; &#x60;404&#x60; when the operator holds none of that name.  **Who:** the ops token. **Operator signature:** answers &#x60;428 OPERATOR_SIGNATURE_REQUIRED&#x60; first; send it again with &#x60;operatorProof&#x60;, the operator key&#39;s signature over &#x60;details.message&#x60; and its &#x60;nonce&#x60;.
+     * @param name 
+     * @param operatorSecretChange May be absent. (optional)
+     * @return ApiResponse<OperatorSecretCleared?>
+     * @throws IllegalStateException If the request is not correctly configured
+     * @throws IOException Rethrows the OkHttp execute method exception
+     */
+    @Suppress("UNCHECKED_CAST")
+    @Throws(IllegalStateException::class, IOException::class)
+    suspend fun opsSecretClearWithHttpInfo(name: kotlin.String, operatorSecretChange: OperatorSecretChange?) : ApiResponse<OperatorSecretCleared?> = withContext(Dispatchers.IO) {
+        val localVariableConfig = opsSecretClearRequestConfig(name = name, operatorSecretChange = operatorSecretChange)
+
+        return@withContext request<OperatorSecretChange, OperatorSecretCleared>(
+            localVariableConfig
+        )
+    }
+
+    /**
+     * To obtain the request config of the operation opsSecretClear
+     *
+     * @param name 
+     * @param operatorSecretChange May be absent. (optional)
+     * @return RequestConfig
+     */
+    fun opsSecretClearRequestConfig(name: kotlin.String, operatorSecretChange: OperatorSecretChange?) : RequestConfig<OperatorSecretChange> {
+        val localVariableBody = operatorSecretChange
+        val localVariableQuery: MultiValueMap = mutableMapOf()
+        val localVariableHeaders: MutableMap<String, String> = mutableMapOf()
+        localVariableHeaders["Content-Type"] = "application/json"
+        localVariableHeaders["Accept"] = "application/json"
+
+        return RequestConfig(
+            method = RequestMethod.DELETE,
+            path = "/ops/secrets/{name}".replace("{"+"name"+"}", encodeURIComponent(name.toString())),
+            query = localVariableQuery,
+            headers = localVariableHeaders,
+            requiresAuthentication = true,
+            body = localVariableBody
+        )
+    }
+
+    /**
+     * PUT /ops/secrets/{name}/grants/{grantee}
+     * Grant an operator&#39;s secret
+     * To one instance (&#x60;app:&lt;id&gt;&#x60;) or every instance of an organization (&#x60;org:&lt;id&gt;&#x60;), which need not exist yet; an organization&#39;s grant reaches an instance only while it is in that organization, and an instance deleted, moved or handed on loses its grant (on a sharded cluster once root&#39;s mirror of its organization takes the change), as does an organization deleted. Granting one it holds changes nothing. Signed over &#x60;cluster / __grant_operator_secret / { name, grantee, version }&#x60;, the body carrying &#x60;version&#x60; beside &#x60;operatorProof&#x60; as for a set; &#x60;400 REJECTED&#x60; for a grantee not shaped as the cluster mints ids, &#x60;404&#x60; when the operator holds none of that name, at most 4,096 grants per secret (&#x60;429 QUOTA_EXCEEDED&#x60;).  **Who:** the ops token. **Operator signature:** answers &#x60;428 OPERATOR_SIGNATURE_REQUIRED&#x60; first; send it again with &#x60;operatorProof&#x60;, the operator key&#39;s signature over &#x60;details.message&#x60; and its &#x60;nonce&#x60;.
+     * @param name 
+     * @param grantee 
+     * @param operatorSecretChange May be absent. (optional)
+     * @return OperatorSecretView
+     * @throws IllegalStateException If the request is not correctly configured
+     * @throws IOException Rethrows the OkHttp execute method exception
+     * @throws UnsupportedOperationException If the API returns an informational or redirection response
+     * @throws ClientException If the API returns a client error response
+     * @throws ServerException If the API returns a server error response
+     */
+    @Suppress("UNCHECKED_CAST")
+    @Throws(IllegalStateException::class, IOException::class, UnsupportedOperationException::class, ClientException::class, ServerException::class)
+    suspend fun opsSecretGrant(name: kotlin.String, grantee: kotlin.String, operatorSecretChange: OperatorSecretChange? = null) : OperatorSecretView = withContext(Dispatchers.IO) {
+        val localVarResponse = opsSecretGrantWithHttpInfo(name = name, grantee = grantee, operatorSecretChange = operatorSecretChange)
+
+        return@withContext when (localVarResponse.responseType) {
+            ResponseType.Success -> (localVarResponse as Success<*>).data as OperatorSecretView
+            ResponseType.Informational -> throw UnsupportedOperationException("Client does not support Informational responses.")
+            ResponseType.Redirection -> throw UnsupportedOperationException("Client does not support Redirection responses.")
+            ResponseType.ClientError -> {
+                val localVarError = localVarResponse as ClientError<*>
+                throw ClientException("Client error : ${localVarError.statusCode} ${localVarError.message.orEmpty()}", localVarError.statusCode, localVarResponse)
+            }
+            ResponseType.ServerError -> {
+                val localVarError = localVarResponse as ServerError<*>
+                throw ServerException("Server error : ${localVarError.statusCode} ${localVarError.message.orEmpty()} ${localVarError.body}", localVarError.statusCode, localVarResponse)
+            }
+        }
+    }
+
+    /**
+     * PUT /ops/secrets/{name}/grants/{grantee}
+     * Grant an operator&#39;s secret
+     * To one instance (&#x60;app:&lt;id&gt;&#x60;) or every instance of an organization (&#x60;org:&lt;id&gt;&#x60;), which need not exist yet; an organization&#39;s grant reaches an instance only while it is in that organization, and an instance deleted, moved or handed on loses its grant (on a sharded cluster once root&#39;s mirror of its organization takes the change), as does an organization deleted. Granting one it holds changes nothing. Signed over &#x60;cluster / __grant_operator_secret / { name, grantee, version }&#x60;, the body carrying &#x60;version&#x60; beside &#x60;operatorProof&#x60; as for a set; &#x60;400 REJECTED&#x60; for a grantee not shaped as the cluster mints ids, &#x60;404&#x60; when the operator holds none of that name, at most 4,096 grants per secret (&#x60;429 QUOTA_EXCEEDED&#x60;).  **Who:** the ops token. **Operator signature:** answers &#x60;428 OPERATOR_SIGNATURE_REQUIRED&#x60; first; send it again with &#x60;operatorProof&#x60;, the operator key&#39;s signature over &#x60;details.message&#x60; and its &#x60;nonce&#x60;.
+     * @param name 
+     * @param grantee 
+     * @param operatorSecretChange May be absent. (optional)
+     * @return ApiResponse<OperatorSecretView?>
+     * @throws IllegalStateException If the request is not correctly configured
+     * @throws IOException Rethrows the OkHttp execute method exception
+     */
+    @Suppress("UNCHECKED_CAST")
+    @Throws(IllegalStateException::class, IOException::class)
+    suspend fun opsSecretGrantWithHttpInfo(name: kotlin.String, grantee: kotlin.String, operatorSecretChange: OperatorSecretChange?) : ApiResponse<OperatorSecretView?> = withContext(Dispatchers.IO) {
+        val localVariableConfig = opsSecretGrantRequestConfig(name = name, grantee = grantee, operatorSecretChange = operatorSecretChange)
+
+        return@withContext request<OperatorSecretChange, OperatorSecretView>(
+            localVariableConfig
+        )
+    }
+
+    /**
+     * To obtain the request config of the operation opsSecretGrant
+     *
+     * @param name 
+     * @param grantee 
+     * @param operatorSecretChange May be absent. (optional)
+     * @return RequestConfig
+     */
+    fun opsSecretGrantRequestConfig(name: kotlin.String, grantee: kotlin.String, operatorSecretChange: OperatorSecretChange?) : RequestConfig<OperatorSecretChange> {
+        val localVariableBody = operatorSecretChange
+        val localVariableQuery: MultiValueMap = mutableMapOf()
+        val localVariableHeaders: MutableMap<String, String> = mutableMapOf()
+        localVariableHeaders["Content-Type"] = "application/json"
+        localVariableHeaders["Accept"] = "application/json"
+
+        return RequestConfig(
+            method = RequestMethod.PUT,
+            path = "/ops/secrets/{name}/grants/{grantee}".replace("{"+"name"+"}", encodeURIComponent(name.toString())).replace("{"+"grantee"+"}", encodeURIComponent(grantee.toString())),
+            query = localVariableQuery,
+            headers = localVariableHeaders,
+            requiresAuthentication = true,
+            body = localVariableBody
+        )
+    }
+
+    /**
+     * GET /ops/secrets/{name}/grants
+     * Whom an operator&#39;s secret is granted to
+     * On fresh state; &#x60;404&#x60; when the operator holds none of that name.  **Who:** the ops token.
+     * @param name 
+     * @return OperatorSecretGrants
+     * @throws IllegalStateException If the request is not correctly configured
+     * @throws IOException Rethrows the OkHttp execute method exception
+     * @throws UnsupportedOperationException If the API returns an informational or redirection response
+     * @throws ClientException If the API returns a client error response
+     * @throws ServerException If the API returns a server error response
+     */
+    @Suppress("UNCHECKED_CAST")
+    @Throws(IllegalStateException::class, IOException::class, UnsupportedOperationException::class, ClientException::class, ServerException::class)
+    suspend fun opsSecretGrants(name: kotlin.String) : OperatorSecretGrants = withContext(Dispatchers.IO) {
+        val localVarResponse = opsSecretGrantsWithHttpInfo(name = name)
+
+        return@withContext when (localVarResponse.responseType) {
+            ResponseType.Success -> (localVarResponse as Success<*>).data as OperatorSecretGrants
+            ResponseType.Informational -> throw UnsupportedOperationException("Client does not support Informational responses.")
+            ResponseType.Redirection -> throw UnsupportedOperationException("Client does not support Redirection responses.")
+            ResponseType.ClientError -> {
+                val localVarError = localVarResponse as ClientError<*>
+                throw ClientException("Client error : ${localVarError.statusCode} ${localVarError.message.orEmpty()}", localVarError.statusCode, localVarResponse)
+            }
+            ResponseType.ServerError -> {
+                val localVarError = localVarResponse as ServerError<*>
+                throw ServerException("Server error : ${localVarError.statusCode} ${localVarError.message.orEmpty()} ${localVarError.body}", localVarError.statusCode, localVarResponse)
+            }
+        }
+    }
+
+    /**
+     * GET /ops/secrets/{name}/grants
+     * Whom an operator&#39;s secret is granted to
+     * On fresh state; &#x60;404&#x60; when the operator holds none of that name.  **Who:** the ops token.
+     * @param name 
+     * @return ApiResponse<OperatorSecretGrants?>
+     * @throws IllegalStateException If the request is not correctly configured
+     * @throws IOException Rethrows the OkHttp execute method exception
+     */
+    @Suppress("UNCHECKED_CAST")
+    @Throws(IllegalStateException::class, IOException::class)
+    suspend fun opsSecretGrantsWithHttpInfo(name: kotlin.String) : ApiResponse<OperatorSecretGrants?> = withContext(Dispatchers.IO) {
+        val localVariableConfig = opsSecretGrantsRequestConfig(name = name)
+
+        return@withContext request<Unit, OperatorSecretGrants>(
+            localVariableConfig
+        )
+    }
+
+    /**
+     * To obtain the request config of the operation opsSecretGrants
+     *
+     * @param name 
+     * @return RequestConfig
+     */
+    fun opsSecretGrantsRequestConfig(name: kotlin.String) : RequestConfig<Unit> {
+        val localVariableBody = null
+        val localVariableQuery: MultiValueMap = mutableMapOf()
+        val localVariableHeaders: MutableMap<String, String> = mutableMapOf()
+        localVariableHeaders["Accept"] = "application/json"
+
+        return RequestConfig(
+            method = RequestMethod.GET,
+            path = "/ops/secrets/{name}/grants".replace("{"+"name"+"}", encodeURIComponent(name.toString())),
+            query = localVariableQuery,
+            headers = localVariableHeaders,
+            requiresAuthentication = true,
+            body = localVariableBody
+        )
+    }
+
+    /**
+     * DELETE /ops/secrets/{name}/grants/{grantee}
+     * Revoke a grant of an operator&#39;s secret
+     * Revoking one it does not hold changes nothing. Signed over &#x60;cluster / __revoke_operator_secret / { name, grantee, version }&#x60;, the body carrying &#x60;version&#x60; beside &#x60;operatorProof&#x60; as for a set; &#x60;400 REJECTED&#x60; for a malformed grantee, &#x60;404&#x60; when the operator holds none of that name.  **Who:** the ops token. **Operator signature:** answers &#x60;428 OPERATOR_SIGNATURE_REQUIRED&#x60; first; send it again with &#x60;operatorProof&#x60;, the operator key&#39;s signature over &#x60;details.message&#x60; and its &#x60;nonce&#x60;.
+     * @param name 
+     * @param grantee 
+     * @param operatorSecretChange May be absent. (optional)
+     * @return OperatorSecretView
+     * @throws IllegalStateException If the request is not correctly configured
+     * @throws IOException Rethrows the OkHttp execute method exception
+     * @throws UnsupportedOperationException If the API returns an informational or redirection response
+     * @throws ClientException If the API returns a client error response
+     * @throws ServerException If the API returns a server error response
+     */
+    @Suppress("UNCHECKED_CAST")
+    @Throws(IllegalStateException::class, IOException::class, UnsupportedOperationException::class, ClientException::class, ServerException::class)
+    suspend fun opsSecretRevoke(name: kotlin.String, grantee: kotlin.String, operatorSecretChange: OperatorSecretChange? = null) : OperatorSecretView = withContext(Dispatchers.IO) {
+        val localVarResponse = opsSecretRevokeWithHttpInfo(name = name, grantee = grantee, operatorSecretChange = operatorSecretChange)
+
+        return@withContext when (localVarResponse.responseType) {
+            ResponseType.Success -> (localVarResponse as Success<*>).data as OperatorSecretView
+            ResponseType.Informational -> throw UnsupportedOperationException("Client does not support Informational responses.")
+            ResponseType.Redirection -> throw UnsupportedOperationException("Client does not support Redirection responses.")
+            ResponseType.ClientError -> {
+                val localVarError = localVarResponse as ClientError<*>
+                throw ClientException("Client error : ${localVarError.statusCode} ${localVarError.message.orEmpty()}", localVarError.statusCode, localVarResponse)
+            }
+            ResponseType.ServerError -> {
+                val localVarError = localVarResponse as ServerError<*>
+                throw ServerException("Server error : ${localVarError.statusCode} ${localVarError.message.orEmpty()} ${localVarError.body}", localVarError.statusCode, localVarResponse)
+            }
+        }
+    }
+
+    /**
+     * DELETE /ops/secrets/{name}/grants/{grantee}
+     * Revoke a grant of an operator&#39;s secret
+     * Revoking one it does not hold changes nothing. Signed over &#x60;cluster / __revoke_operator_secret / { name, grantee, version }&#x60;, the body carrying &#x60;version&#x60; beside &#x60;operatorProof&#x60; as for a set; &#x60;400 REJECTED&#x60; for a malformed grantee, &#x60;404&#x60; when the operator holds none of that name.  **Who:** the ops token. **Operator signature:** answers &#x60;428 OPERATOR_SIGNATURE_REQUIRED&#x60; first; send it again with &#x60;operatorProof&#x60;, the operator key&#39;s signature over &#x60;details.message&#x60; and its &#x60;nonce&#x60;.
+     * @param name 
+     * @param grantee 
+     * @param operatorSecretChange May be absent. (optional)
+     * @return ApiResponse<OperatorSecretView?>
+     * @throws IllegalStateException If the request is not correctly configured
+     * @throws IOException Rethrows the OkHttp execute method exception
+     */
+    @Suppress("UNCHECKED_CAST")
+    @Throws(IllegalStateException::class, IOException::class)
+    suspend fun opsSecretRevokeWithHttpInfo(name: kotlin.String, grantee: kotlin.String, operatorSecretChange: OperatorSecretChange?) : ApiResponse<OperatorSecretView?> = withContext(Dispatchers.IO) {
+        val localVariableConfig = opsSecretRevokeRequestConfig(name = name, grantee = grantee, operatorSecretChange = operatorSecretChange)
+
+        return@withContext request<OperatorSecretChange, OperatorSecretView>(
+            localVariableConfig
+        )
+    }
+
+    /**
+     * To obtain the request config of the operation opsSecretRevoke
+     *
+     * @param name 
+     * @param grantee 
+     * @param operatorSecretChange May be absent. (optional)
+     * @return RequestConfig
+     */
+    fun opsSecretRevokeRequestConfig(name: kotlin.String, grantee: kotlin.String, operatorSecretChange: OperatorSecretChange?) : RequestConfig<OperatorSecretChange> {
+        val localVariableBody = operatorSecretChange
+        val localVariableQuery: MultiValueMap = mutableMapOf()
+        val localVariableHeaders: MutableMap<String, String> = mutableMapOf()
+        localVariableHeaders["Content-Type"] = "application/json"
+        localVariableHeaders["Accept"] = "application/json"
+
+        return RequestConfig(
+            method = RequestMethod.DELETE,
+            path = "/ops/secrets/{name}/grants/{grantee}".replace("{"+"name"+"}", encodeURIComponent(name.toString())).replace("{"+"grantee"+"}", encodeURIComponent(grantee.toString())),
+            query = localVariableQuery,
+            headers = localVariableHeaders,
+            requiresAuthentication = true,
+            body = localVariableBody
+        )
+    }
+
+    /**
+     * PUT /ops/secrets/{name}
+     * Set an operator&#39;s secret
+     * A value for every instance it grants whose release declares the name, runs a package in &#x60;packages&#x60; signed by one of &#x60;signers&#x60;, and binds it to one of &#x60;hosts&#x60;; an instance&#39;s own value and its deployment&#39;s come first. Setting it again keeps its grants. Signed over &#x60;cluster / __set_operator_secret / { name, fingerprint, digest, packages, signers, hosts, version }&#x60;, never the value; &#x60;version&#x60; is the operator&#39;s secrets&#39; change count plus one, which the &#x60;428&#x60; names (&#x60;args.version&#x60;); the signed request sends it back as &#x60;version&#x60; beside &#x60;operatorProof&#x60; (&#x60;400&#x60; without it), and one another change outdated is refused &#x60;409 OPERATOR_SECRET_VERSION&#x60; before its signature is judged. &#x60;400 BAD_SECRET&#x60; for a name outside A-Z, 0-9 and &#x60;_&#x60; or a value outside 1 to 4,096 bytes; &#x60;400 REJECTED&#x60; for &#x60;packages&#x60;, &#x60;signers&#x60; (&#x60;did:key&#x60; of an Ed25519 key) or &#x60;hosts&#x60; (lowercase, no port, at most 253 bytes) not each 1 to 16; at most 16 secrets (&#x60;429 QUOTA_EXCEEDED&#x60;); &#x60;409 FEATURE_NOT_ACTIVE&#x60; below cluster version 1.0.0-rc.41.  **Who:** the ops token. **Operator signature:** answers &#x60;428 OPERATOR_SIGNATURE_REQUIRED&#x60; first; send it again with &#x60;operatorProof&#x60;, the operator key&#39;s signature over &#x60;details.message&#x60; and its &#x60;nonce&#x60;.
+     * @param name 
+     * @param opsSecretSetRequest 
+     * @return OperatorSecretView
+     * @throws IllegalStateException If the request is not correctly configured
+     * @throws IOException Rethrows the OkHttp execute method exception
+     * @throws UnsupportedOperationException If the API returns an informational or redirection response
+     * @throws ClientException If the API returns a client error response
+     * @throws ServerException If the API returns a server error response
+     */
+    @Suppress("UNCHECKED_CAST")
+    @Throws(IllegalStateException::class, IOException::class, UnsupportedOperationException::class, ClientException::class, ServerException::class)
+    suspend fun opsSecretSet(name: kotlin.String, opsSecretSetRequest: OpsSecretSetRequest) : OperatorSecretView = withContext(Dispatchers.IO) {
+        val localVarResponse = opsSecretSetWithHttpInfo(name = name, opsSecretSetRequest = opsSecretSetRequest)
+
+        return@withContext when (localVarResponse.responseType) {
+            ResponseType.Success -> (localVarResponse as Success<*>).data as OperatorSecretView
+            ResponseType.Informational -> throw UnsupportedOperationException("Client does not support Informational responses.")
+            ResponseType.Redirection -> throw UnsupportedOperationException("Client does not support Redirection responses.")
+            ResponseType.ClientError -> {
+                val localVarError = localVarResponse as ClientError<*>
+                throw ClientException("Client error : ${localVarError.statusCode} ${localVarError.message.orEmpty()}", localVarError.statusCode, localVarResponse)
+            }
+            ResponseType.ServerError -> {
+                val localVarError = localVarResponse as ServerError<*>
+                throw ServerException("Server error : ${localVarError.statusCode} ${localVarError.message.orEmpty()} ${localVarError.body}", localVarError.statusCode, localVarResponse)
+            }
+        }
+    }
+
+    /**
+     * PUT /ops/secrets/{name}
+     * Set an operator&#39;s secret
+     * A value for every instance it grants whose release declares the name, runs a package in &#x60;packages&#x60; signed by one of &#x60;signers&#x60;, and binds it to one of &#x60;hosts&#x60;; an instance&#39;s own value and its deployment&#39;s come first. Setting it again keeps its grants. Signed over &#x60;cluster / __set_operator_secret / { name, fingerprint, digest, packages, signers, hosts, version }&#x60;, never the value; &#x60;version&#x60; is the operator&#39;s secrets&#39; change count plus one, which the &#x60;428&#x60; names (&#x60;args.version&#x60;); the signed request sends it back as &#x60;version&#x60; beside &#x60;operatorProof&#x60; (&#x60;400&#x60; without it), and one another change outdated is refused &#x60;409 OPERATOR_SECRET_VERSION&#x60; before its signature is judged. &#x60;400 BAD_SECRET&#x60; for a name outside A-Z, 0-9 and &#x60;_&#x60; or a value outside 1 to 4,096 bytes; &#x60;400 REJECTED&#x60; for &#x60;packages&#x60;, &#x60;signers&#x60; (&#x60;did:key&#x60; of an Ed25519 key) or &#x60;hosts&#x60; (lowercase, no port, at most 253 bytes) not each 1 to 16; at most 16 secrets (&#x60;429 QUOTA_EXCEEDED&#x60;); &#x60;409 FEATURE_NOT_ACTIVE&#x60; below cluster version 1.0.0-rc.41.  **Who:** the ops token. **Operator signature:** answers &#x60;428 OPERATOR_SIGNATURE_REQUIRED&#x60; first; send it again with &#x60;operatorProof&#x60;, the operator key&#39;s signature over &#x60;details.message&#x60; and its &#x60;nonce&#x60;.
+     * @param name 
+     * @param opsSecretSetRequest 
+     * @return ApiResponse<OperatorSecretView?>
+     * @throws IllegalStateException If the request is not correctly configured
+     * @throws IOException Rethrows the OkHttp execute method exception
+     */
+    @Suppress("UNCHECKED_CAST")
+    @Throws(IllegalStateException::class, IOException::class)
+    suspend fun opsSecretSetWithHttpInfo(name: kotlin.String, opsSecretSetRequest: OpsSecretSetRequest) : ApiResponse<OperatorSecretView?> = withContext(Dispatchers.IO) {
+        val localVariableConfig = opsSecretSetRequestConfig(name = name, opsSecretSetRequest = opsSecretSetRequest)
+
+        return@withContext request<OpsSecretSetRequest, OperatorSecretView>(
+            localVariableConfig
+        )
+    }
+
+    /**
+     * To obtain the request config of the operation opsSecretSet
+     *
+     * @param name 
+     * @param opsSecretSetRequest 
+     * @return RequestConfig
+     */
+    fun opsSecretSetRequestConfig(name: kotlin.String, opsSecretSetRequest: OpsSecretSetRequest) : RequestConfig<OpsSecretSetRequest> {
+        val localVariableBody = opsSecretSetRequest
+        val localVariableQuery: MultiValueMap = mutableMapOf()
+        val localVariableHeaders: MutableMap<String, String> = mutableMapOf()
+        localVariableHeaders["Content-Type"] = "application/json"
+        localVariableHeaders["Accept"] = "application/json"
+
+        return RequestConfig(
+            method = RequestMethod.PUT,
+            path = "/ops/secrets/{name}".replace("{"+"name"+"}", encodeURIComponent(name.toString())),
+            query = localVariableQuery,
+            headers = localVariableHeaders,
+            requiresAuthentication = true,
+            body = localVariableBody
+        )
+    }
+
+    /**
+     * GET /ops/secrets
+     * The operator&#39;s secrets
+     * On fresh state: each secret&#39;s fingerprint, scope and grants; never a value.  **Who:** the ops token.
+     * @return OperatorSecretList
+     * @throws IllegalStateException If the request is not correctly configured
+     * @throws IOException Rethrows the OkHttp execute method exception
+     * @throws UnsupportedOperationException If the API returns an informational or redirection response
+     * @throws ClientException If the API returns a client error response
+     * @throws ServerException If the API returns a server error response
+     */
+    @Suppress("UNCHECKED_CAST")
+    @Throws(IllegalStateException::class, IOException::class, UnsupportedOperationException::class, ClientException::class, ServerException::class)
+    suspend fun opsSecrets() : OperatorSecretList = withContext(Dispatchers.IO) {
+        val localVarResponse = opsSecretsWithHttpInfo()
+
+        return@withContext when (localVarResponse.responseType) {
+            ResponseType.Success -> (localVarResponse as Success<*>).data as OperatorSecretList
+            ResponseType.Informational -> throw UnsupportedOperationException("Client does not support Informational responses.")
+            ResponseType.Redirection -> throw UnsupportedOperationException("Client does not support Redirection responses.")
+            ResponseType.ClientError -> {
+                val localVarError = localVarResponse as ClientError<*>
+                throw ClientException("Client error : ${localVarError.statusCode} ${localVarError.message.orEmpty()}", localVarError.statusCode, localVarResponse)
+            }
+            ResponseType.ServerError -> {
+                val localVarError = localVarResponse as ServerError<*>
+                throw ServerException("Server error : ${localVarError.statusCode} ${localVarError.message.orEmpty()} ${localVarError.body}", localVarError.statusCode, localVarResponse)
+            }
+        }
+    }
+
+    /**
+     * GET /ops/secrets
+     * The operator&#39;s secrets
+     * On fresh state: each secret&#39;s fingerprint, scope and grants; never a value.  **Who:** the ops token.
+     * @return ApiResponse<OperatorSecretList?>
+     * @throws IllegalStateException If the request is not correctly configured
+     * @throws IOException Rethrows the OkHttp execute method exception
+     */
+    @Suppress("UNCHECKED_CAST")
+    @Throws(IllegalStateException::class, IOException::class)
+    suspend fun opsSecretsWithHttpInfo() : ApiResponse<OperatorSecretList?> = withContext(Dispatchers.IO) {
+        val localVariableConfig = opsSecretsRequestConfig()
+
+        return@withContext request<Unit, OperatorSecretList>(
+            localVariableConfig
+        )
+    }
+
+    /**
+     * To obtain the request config of the operation opsSecrets
+     *
+     * @return RequestConfig
+     */
+    fun opsSecretsRequestConfig() : RequestConfig<Unit> {
+        val localVariableBody = null
+        val localVariableQuery: MultiValueMap = mutableMapOf()
+        val localVariableHeaders: MutableMap<String, String> = mutableMapOf()
+        localVariableHeaders["Accept"] = "application/json"
+
+        return RequestConfig(
+            method = RequestMethod.GET,
+            path = "/ops/secrets",
             query = localVariableQuery,
             headers = localVariableHeaders,
             requiresAuthentication = true,

@@ -11,6 +11,8 @@ use serde::de::DeserializeOwned;
 use serde::Serialize;
 use serde_json::json;
 
+pub use calimero_app_wit::{MAX_USAGE_UNITS, MAX_USAGE_UNIT_BYTES};
+
 use crate::app::AppEvent;
 use crate::error::{AppError, Result};
 
@@ -244,6 +246,31 @@ pub fn xcall<T: Serialize + ?Sized>(app: &str, method: &str, args: &T) -> Result
     backend::xcall(app, method, &args).map_err(|message| AppError::host_soft("Xcall", message))
 }
 
+/// [`xcall`] with byte refs this app holds, which the target receives as its own
+/// (`files::received` in its method): the bytes are not copied, each app keeps its own refs, and
+/// this app's stay until it drops them.
+///
+/// The target must be in this app's organization and named by this release's `uses` (or attached
+/// to this app by its owner), its method must be `#[app::accepts_body]`, and if its release
+/// declares `bytes.egress` so must this one's, judged again at each delivery. At most 16 refs.
+///
+/// # Errors
+///
+/// `Xcall` with the host's reason: [`xcall`]'s, a ref this app does not hold (one this run made is
+/// not held yet), one named twice, too many refs, or a target the bytes may not reach.
+pub fn xcall_with_bytes<T: Serialize + ?Sized>(
+    app: &str,
+    method: &str,
+    args: &T,
+    refs: &[crate::blob::BlobRef],
+) -> Result<()> {
+    let args = serde_json::to_vec(args)
+        .map_err(|e| AppError::with_fields("Xcall", json!({ "message": e.to_string() })))?;
+    let ids: Vec<String> = refs.iter().map(crate::blob::BlobRef::id).collect();
+    backend::xcall_with_bytes(app, method, &args, &ids)
+        .map_err(|message| AppError::host_soft("Xcall", message))
+}
+
 /// Call `method` of app `app` synchronously and decode its JSON result: the target runs it
 /// as one call in its own log, as `Caller::App(<this app>)`, before this run continues.
 /// The target must be in the same organization (or, for a personal app, have the same
@@ -345,6 +372,12 @@ pub fn start_action<T: Serialize + ?Sized>(method: &str, args: &T) -> Result<Str
         .map_err(|message| AppError::host_soft("StartAction", message))
 }
 
+/// Adds `amount` to this app's counter of `unit` (1 to [`MAX_USAGE_UNIT_BYTES`] of `[a-z0-9_:./-]`, [`MAX_USAGE_UNITS`]
+/// per app) in the node's metrics, which operators read: name what was used, never a person. Actions only; else `Usage`.
+pub fn usage(unit: &str, amount: u64) -> Result<()> {
+    backend::action_usage(unit, amount).map_err(|message| AppError::host_soft("Usage", message))
+}
+
 pub(crate) fn backend_action_key() -> String {
     backend::action_key()
 }
@@ -367,17 +400,6 @@ pub(crate) fn backend_fetch(
     request: &crate::action::Request,
 ) -> std::result::Result<crate::action::Response, String> {
     backend::fetch(request)
-}
-
-/// Blob `id`'s metadata, if the app holds it. Prefer [`crate::BlobRef::info`].
-pub fn blob_info(id: &str) -> Option<crate::BlobInfo> {
-    backend::blob_info(id)
-}
-
-/// A download grant for blob `id`, valid `ttl_seconds` from the run's clock. Prefer
-/// [`crate::BlobRef::grant`].
-pub fn blob_grant(id: &str, ttl_seconds: u32) -> String {
-    backend::blob_grant(id, ttl_seconds)
 }
 
 /// Query the host's full-text index of `table` (views only). Prefer

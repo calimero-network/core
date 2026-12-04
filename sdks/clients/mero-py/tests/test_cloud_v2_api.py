@@ -370,20 +370,11 @@ def test_activity_lists_sign_ins_and_approvals(cluster):
     assert len(bobs) == 1 and bobs[0]["passkey"] != me["passkeyId"], bobs
 
 
-def test_blobs_presence_transfer_and_upgrade_runs_have_typed_calls(cluster, wasm):
+def test_presence_transfer_and_upgrade_runs_have_typed_calls(cluster, wasm):
     alice, pk = person(cluster, 0, "alice-typed")
     bob, _ = person(cluster, 1, "bob-typed")
     bundle = alice.json.packages.bundle_put(body=wasm)["hash"]
     app = alice.json.apps.create(name="typed", bundle=bundle)["appId"]
-
-    up = alice.json.apps.blob_upload(app=app, body=b"hello " * 100)
-    listed = alice.json.apps.blob_list(app=app)
-    assert any(b["id"] == up["id"] for b in listed["blobs"]), listed
-    assert alice.json.apps.blob_info(app=app, id=up["id"])["size"] == 600
-    alice.json.apps.blob_delete(app=app, id=up["id"])
-    with pytest.raises(CloudError) as e:
-        alice.json.apps.blob_info(app=app, id=up["id"])
-    assert code(e.value) == "NOT_FOUND"
 
     alice.json.apps.presence_publish(app=app, seq=1, state=(b"typing").hex())
     seen = alice.json.apps.presence_get(app=app)

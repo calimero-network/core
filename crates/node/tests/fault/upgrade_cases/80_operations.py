@@ -9,8 +9,8 @@ import random
 import time
 from pathlib import Path
 
-from upgrade_deep import (DeepCase, anyone, check, decision, eq, kv_wasm, new_org, ops, ops_text,
-                          person, refused, same_decisions, same_read, scrub, signed_ops, snap, subset, until)
+from upgrade_deep import (DeepCase, anyone, check, decision, eq, kv_since, kv_wasm, new_org, ops, ops_text,
+                          person, scratch, refused, same_decisions, same_read, scrub, signed_ops, snap, subset, until)
 from upgrade_deep import not_covered
 from rv2 import HttpError
 from upgrade_path import case
@@ -183,6 +183,45 @@ def _one_leader_each(w, org):
     return len(leaders) >= 6 and all(v == 1 for v in leaders.values())
 
 
+OPERATOR_SCOPE = {"packages": ["com.calimero.upgrade.kv-secret"],
+                  "signers": ["did:key:z6MkezcQjeyX4vsHEDqmAxaCB6j6mqxToPjvAHFBJKKottN3"],
+                  "hosts": ["api.example.com"]}
+OPERATOR_GRANTEE = "org:UpgradeCaseGrantee0000"
+
+
+@case
+class OperatorSecrets(DeepCase):
+    name = "ops-operator-secrets"
+    area = "Ops"
+    since = "1.0.0-rc.41"
+    seeds = ("the cluster operator's secret `API_KEY`, scoped to a package, a signer and a host and granted to "
+             "an organization; it waits for the cluster version that brings it, so it is made after the roll")
+    verifies = ("`GET /ops/secrets/API_KEY`, `GET /ops/secrets` and `GET /ops/secrets/API_KEY/grants` answer its "
+                "fingerprint, scope and grant, never the value; set again with a new value it has a new "
+                "fingerprint and keeps its grant")
+
+    def populate(self, w):
+        set_ = until("the cluster version takes an operator secret",
+                     lambda: signed_ops(w, "PUT", "ops/secrets/API_KEY", {"value": "operator-key-1", **OPERATOR_SCOPE}),
+                     timeout=120)
+        signed_ops(w, "PUT", f"ops/secrets/API_KEY/grants/{OPERATOR_GRANTEE}")
+        return {"fingerprint": set_["fingerprint"]}
+
+    def check(self, w, s):
+        one = ops(w, "GET", "ops/secrets/API_KEY")
+        subset(one, {"name": "API_KEY", "fingerprint": s["fingerprint"], "grants": [OPERATOR_GRANTEE],
+                     **OPERATOR_SCOPE}, "the operator's secret")
+        eq(ops(w, "GET", "ops/secrets")["secrets"].get("API_KEY"), one, "the operator's secret, listed")
+        eq(ops(w, "GET", "ops/secrets/API_KEY/grants"), {"grants": [OPERATOR_GRANTEE]}, "its grants")
+        check("operator-key" not in json.dumps(one), f"an operator secret's value in its answer: {one}")
+
+    def exercise(self, w, s):
+        set_ = signed_ops(w, "PUT", "ops/secrets/API_KEY", {"value": "operator-key-2", **OPERATOR_SCOPE})
+        check(set_["fingerprint"] != s["fingerprint"], f"a new value has a new fingerprint: {set_}")
+        s["fingerprint"] = set_["fingerprint"]
+        self.check(w, s)
+
+
 @case
 class BackupKeys(DeepCase):
     name = "backup-keys"
@@ -207,6 +246,49 @@ class BackupKeys(DeepCase):
         rae = person(w, "rae")
         subset(scrub(rae.get(f"orgs/{s['org']}/backup-key")), s["org_key"], "the organization's backup key")
         subset(scrub(rae.get("auth/backup-key")), s["own_key"], "the account's backup key")
+
+
+UNITS = "calimero_app_units_total{"  # what apps' actions reported they used, per node
+
+
+def _units(w, app, unit):
+    """`app`'s reported total of `unit`, summed over the nodes."""
+    total = 0
+    for node in w.members():
+        for line in ops_text(w, "ops/metrics", node).splitlines():
+            if line.startswith(UNITS) and f'app="{app}"' in line and f'unit="{unit}"' in line:
+                total += int(line.split()[-1])
+    return total
+
+
+@case
+class ReportedUsage(DeepCase):
+    name = "reported-usage"
+    area = "Operations"
+    since = "1.0.0-rc.41"
+    seeds = "a kv instance whose action reported usage of a unit (`env::usage`)"
+    verifies = ("a report adds its amount to the app's `calimero_app_units_total` series of that unit, on the node "
+                "that ran the action, and a malformed unit adds nothing; the counters are each node's memory, so the "
+                "roll starts them over, and no report counts while the cluster is mixed")
+
+    def populate(self, w):
+        tova = person(w, "tova")
+        wasm = scratch(w, self.name) / "kv.wasm"
+        wasm.write_bytes(kv_since(w, self.since))
+        s = {"app": tova.deploy(wasm, "reported-usage"), "unit": "tokens_in:m-1"}
+        self._report(w, tova, s, 12)
+        return s
+
+    def _report(self, w, p, s, amount):
+        before = _units(w, s["app"], s["unit"])
+        p.call(s["app"], "reportUsage", {"unit": "Bad Unit", "amount": "5"})
+        p.call(s["app"], "reportUsage", {"unit": s["unit"], "amount": str(amount)})
+        until("the report counted", lambda: eq(_units(w, s["app"], s["unit"]), before + amount, "the reported total"))
+        eq(_units(w, s["app"], "Bad Unit"), 0, "a malformed unit's count")
+
+    def check(self, w, s):
+        if w.phase != "mixed":  # below the version that brings it, an action's report is refused
+            self._report(w, person(w, "tova"), s, 7)
 
 
 DIGEST_COMPARE_SECS = 60  # `DIGEST_COMPARE_EVERY`: how often an app's leader compares its replicas' digests
@@ -540,3 +622,9 @@ not_covered("Operations", "Peers attest each other with a quote over their own n
             "has no data to carry and attests across both releases. "
             "`a_peer_is_attested_with_a_quote_over_its_own_nonce` (`attest.rs`) and "
             "`a_flood_of_attestations_does_not_keep_peers_from_attesting` (`cluster/attestation.rs`) cover it on one build")
+
+not_covered("Ops", "A granted run receiving the operator's secret value across the roll (`AppIdentity::operator`)",
+            "a value is seen only in a run's outbound request, and the process suite's nodes run without an outbound "
+            "echo host to receive one; `ops-operator-secrets` carries the secret, its scope and its grant across the "
+            "roll, and `an_operator_secret_reaches_the_instances_its_grants_name` (`component_cluster/secrets.rs`) "
+            "covers the value reaching a granted run on one build")

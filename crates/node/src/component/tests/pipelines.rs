@@ -4,7 +4,9 @@
 use calimero_collections::encoding::key::KeyPart;
 use ed25519_dalek::SigningKey;
 
-use super::runs::{job_key, leader, out, report, started, why, World, DIGEST, INPUT};
+use super::runs::{
+    job_key, leader, out, report, signed_timeout, started, why, World, DIGEST, INPUT,
+};
 use super::*;
 use crate::component::pipelines::{
     BAD_START, BUDGET_EXHAUSTED, CACHE_GONE, CANCELLING, COST_CAP, DECIDED, INPUT_NOT_HELD,
@@ -951,6 +953,44 @@ fn a_done_run_with_a_key_writes_an_entry_and_pins_its_outputs() {
     assert_eq!(refs(&w, 1), 2, "the pipeline run and the entry");
 }
 
+/// [`make_entry`] whose run read files that came from app `a`, and whose egress was `closed`.
+fn make_tainted_entry(w: &mut World, key: &str, closed: bool) {
+    let _b = begin(w, PIPE, &["a"]);
+    let runs = vec![keyed(PIPE, "a", 0, key)];
+    let fan = FanOut::SINGLE;
+    let start = StepVerdict::Start {
+        runs,
+        fan,
+        cached: Vec::new(),
+    };
+    let _s = decide(w, PIPE, "a", start);
+    let k = job_key(1);
+    let _a = w.assign("p1.a.0", &k);
+    let mut done = done_with(w, "p1.a.0", &k, 1);
+    done.origins = RunOrigins {
+        sources: vec!["a".to_owned()],
+        closed,
+    };
+    let a = w.finish(done);
+    assert!(a.status == Status::Ok && !a.conflict, "{a:?}");
+}
+
+#[test]
+fn a_step_run_that_read_received_files_is_not_cached_and_a_closed_one_delivers_no_result() {
+    for (closed, delivered) in [(false, 1), (true, 0)] {
+        let mut w = World::new();
+        make_tainted_entry(&mut w, "k1", closed);
+        assert!(
+            entry(&w, "k1").is_none(),
+            "closed {closed}: a cached result outlives the switch"
+        );
+        let step = &pipeline(&w, PIPE).steps["a"];
+        assert_eq!(step.status, StepStatus::Succeeded, "closed {closed}");
+        assert_eq!(step.outputs().count(), 1, "the output is still the step's");
+        assert_eq!(step.run_results.len(), delivered, "closed {closed}");
+    }
+}
+
 #[test]
 fn a_failed_run_or_a_run_without_a_key_writes_no_entry() {
     let mut w = World::new();
@@ -1438,10 +1478,14 @@ fn a_job_is_charged_the_wall_time_between_its_grant_and_its_end_not_its_cpu_time
 }
 
 #[test]
-fn a_job_that_timed_out_or_was_lost_is_charged_its_granted_fuel_and_its_elapsed_wall_time() {
-    // A timeout ends a run after one attempt; a run is lost once every attempt is used.
+fn a_job_whose_final_carries_no_report_is_charged_every_grant_it_held() {
+    // A timeout by the deadline, the quota and a final too large end a run after one attempt;
+    // a run is lost once every attempt is used. None left a report, so each attempt may have
+    // run on its job node to its caps: its whole grant of fuel and wall time.
     for (reason, attempts) in [
         (FailedReason::Timeout, 1),
+        (FailedReason::Quota, 1),
+        (FailedReason::TooLarge, 1),
         (FailedReason::Lost, MAX_ATTEMPTS),
     ] {
         let mut w = World::new();
@@ -1453,10 +1497,10 @@ fn a_job_that_timed_out_or_was_lost_is_charged_its_granted_fuel_and_its_elapsed_
         let mut end = leader(&w, "p1.a.0", FinalOutcome::Failed { reason });
         end.ts_ms = GRANT_MS + 3_000;
         let _f = w.finish(end);
-        // Each attempt's granted fuel; the wall time from the grant to the end.
+        // Each attempt's grant, though the record puts 3 s between the grant and the end.
         let charged = Units {
             fuel: 5 * u64::from(attempts),
-            wall_ms: 3_000,
+            wall_ms: WALL_MS * u64::from(attempts),
         };
         assert_eq!(
             units(&pipeline(&w, PIPE)),
@@ -1464,6 +1508,75 @@ fn a_job_that_timed_out_or_was_lost_is_charged_its_granted_fuel_and_its_elapsed_
             "{reason:?}"
         );
     }
+}
+
+#[test]
+fn a_wall_capped_timeout_is_charged_the_fuel_its_job_signed_and_its_proof_states_it() {
+    let mut w = World::new();
+    let _b = begin_budgeted(&mut w, PIPE, 100, 100_000);
+    let _s = fan_start(&mut w, "a", 1, 0, 1);
+    let k = job_key(1);
+    assert!(w.assign("p1.a.0", &k).status == Status::Ok);
+    let mut end = signed_timeout(&w, "p1.a.0", &k);
+    let rep = end.report.as_mut().unwrap();
+    rep.usage.fuel = 3;
+    end.signature = Some(sign_report(&k, &DIGEST, rep).unwrap());
+    end.usage.fuel = 3;
+    end.ts_ms = GRANT_MS + 3_000;
+    let _f = w.finish(end);
+    // What it signed, and the wall time between its grant and its end.
+    let charged = Units {
+        fuel: 3,
+        wall_ms: 3_000,
+    };
+    assert_eq!(units(&pipeline(&w, PIPE)), (charged, Units::default()));
+    let p = proof_of(&w, "p1.a.0");
+    assert_eq!(p.outcome, "failed:timeout");
+    assert_eq!(p.usage.fuel, "3", "the usage the counters charge");
+    assert!(p.signature.is_some() && p.report_sha256.is_some());
+    assert!(w.r.machine.job_evidence("p1.a.0").is_some());
+}
+
+#[test]
+fn a_job_its_cancel_stopped_is_charged_the_fuel_it_signed() {
+    // The engine counts a run its cancel stopped as having used its whole fuel budget, so the
+    // job node's `cancelled` report signs the grant.
+    let mut w = World::new();
+    let _b = begin_budgeted(&mut w, PIPE, 100, 100_000);
+    let _s = fan_start(&mut w, "a", 1, 0, 1);
+    let k = job_key(1);
+    assert!(w.assign("p1.a.0", &k).status == Status::Ok);
+    let _c = w.push(&ComponentCmd::PipelineCancel(Box::new(
+        PipelineCancelEntry {
+            run: PIPE.into(),
+            ts_ms: 7,
+        },
+    )));
+    let mut end = leader(
+        &w,
+        "p1.a.0",
+        FinalOutcome::Failed {
+            reason: FailedReason::Cancelled,
+        },
+    );
+    let rep = report(
+        "p1.a.0",
+        1,
+        ReportStatus::Failed,
+        Some(FailReason::Cancelled),
+        &[],
+    );
+    end.usage = rep.usage;
+    end.signature = Some(sign_report(&k, &DIGEST, &rep).unwrap());
+    end.report = Some(rep);
+    end.ts_ms = GRANT_MS + 1_000;
+    let f = w.finish(end);
+    assert!(f.status == Status::Ok, "{f:?}");
+    let charged = Units {
+        fuel: 5,
+        wall_ms: 1_000,
+    };
+    assert_eq!(units(&pipeline(&w, PIPE)), (charged, Units::default()));
 }
 
 #[test]
@@ -1492,11 +1605,12 @@ fn every_attempt_of_a_job_is_charged_and_holds_its_own_grant() {
     );
     let _r = done_after(&mut w, "p1.a.0", 1, 2, 3_000);
     let p = pipeline(&w, PIPE);
-    // Two grants of fuel for the lost attempts and what the third used. The wall time is
-    // each attempt's own: assigned at 101, 102 and 103 ms, the job granted at 6 ms.
+    // Two whole grants for the lost attempts, whose job nodes may have run on to their caps
+    // after the leader gave them up, and what the third used: its fuel, and its own wall time
+    // from its assignment at 103 ms to its end.
     let charged = Units {
         fuel: 5 + 5 + 2,
-        wall_ms: (102 - GRANT_MS) + (103 - 102) + (GRANT_MS + 3_000 - 103),
+        wall_ms: WALL_MS + WALL_MS + (GRANT_MS + 3_000 - 103),
     };
     assert_eq!(units(&p), (charged, Units::default()));
     assert!(charged.fuel <= 15);
@@ -1572,7 +1686,11 @@ fn a_cancelled_run_frees_what_its_jobs_hold_once_they_end() {
     assert_eq!(p.state, PipelineState::Cancelled);
     assert_eq!(p.usage_held, Units::default());
     assert_eq!(
-        p.usage_so_far.fuel, 10,
+        p.usage_so_far,
+        Units {
+            fuel: 10,
+            wall_ms: 2 * WALL_MS
+        },
         "a stopped job left no report: its grant"
     );
 }
@@ -2275,7 +2393,7 @@ fn a_fan_out_failed_between_waves_for_unreadable_items_ends_the_run() {
 
 fn held(w: &World, n: u8) -> bool {
     let record = &w.r.machine.state.component.blobs.records[&FileMark::fixture_id(n)];
-    record.file.as_ref().expect("a sealed file").held
+    record.file.held
 }
 
 fn begin_final(w: &mut World, id: &str, steps: &[&str], names: &[&str]) -> Applied {
@@ -2299,13 +2417,12 @@ fn a_run_with_final_steps_holds_its_inputs_and_the_outputs_of_every_other_step()
     assert!(held(&w, 1), "an intermediate output is held");
     assert!(!held(&w, 2), "a final step's output is not");
     let blobs = &w.r.machine.state.component.blobs;
-    let can_publish = |n: u8| {
+    let can_leave = |n: u8| {
         let record = &blobs.records[&FileMark::fixture_id(n)];
-        let sha = <[u8; 32]>::try_from(record.file.as_ref().unwrap().sha256.0.as_slice()).unwrap();
-        blobs.is_output_of(&FileMark::fixture_id(n), &sha, record.size)
+        record.file.leaves()
     };
-    assert!(!can_publish(1), "a held output is not publishable");
-    assert!(can_publish(2));
+    assert!(!can_leave(1), "a held output does not leave");
+    assert!(can_leave(2));
 }
 
 #[test]
@@ -2357,7 +2474,7 @@ fn a_cache_hit_of_a_final_step_is_not_held() {
 
 fn leaves(w: &World, n: u8) -> bool {
     let record = &w.r.machine.state.component.blobs.records[&FileMark::fixture_id(n)];
-    record.file.as_ref().expect("a sealed file").leaves()
+    record.file.leaves()
 }
 
 /// Pipeline `id` runs the keyed step `a` to done, with output `n`, under final steps `names`.
@@ -2469,7 +2586,7 @@ const DAY: u64 = 24 * HOUR;
 
 fn final_refs(w: &World, n: u8) -> u32 {
     let record = &w.r.machine.state.component.blobs.records[&FileMark::fixture_id(n)];
-    record.file.as_ref().expect("a sealed file").final_refs
+    record.file.final_refs
 }
 
 fn has_file(w: &World, n: u8) -> bool {
@@ -2793,7 +2910,6 @@ fn an_upload_a_run_also_made_stays_its_uploaders_to_name_with_own_uploads() {
         w.r.machine.state.component.blobs.records[&FileMark::fixture_id(7)]
             .file
             .clone()
-            .unwrap()
     };
     assert!(seal(&w).output, "the upload is also the step's output");
     assert_eq!(seal(&w).uploader.as_deref(), Some("alice"));
@@ -2893,17 +3009,14 @@ fn re_applying_a_file_keeps_its_hold_and_its_final_count() {
     hit_under(&mut w, "p1", &["other"]);
     let id = FileMark::fixture_id(1);
     let before = w.r.machine.state.component.blobs.records[&id].clone();
-    assert!(before
-        .file
-        .as_ref()
-        .is_some_and(|f| f.held && f.final_refs == 1));
+    assert!(before.file.held && before.file.final_refs == 1);
     let state = w.r.engine.group_state(5);
     let mut tx = calimero_log::StateTx::new(&state);
     w.r.machine
         .state
         .component
         .blobs
-        .add_output(&mut tx, &out(1), 99);
+        .add_output(&mut tx, &out(1), 99, &[]);
     assert_eq!(w.r.machine.state.component.blobs.records[&id], before);
 }
 
@@ -3088,10 +3201,7 @@ fn granted_start(
 
 fn scope_of(w: &World, n: u8) -> Option<String> {
     let blobs = &w.r.machine.state.component.blobs.records;
-    blobs[&FileMark::fixture_id(n)]
-        .file
-        .as_ref()
-        .and_then(|f| f.scope.clone())
+    blobs[&FileMark::fixture_id(n)].file.scope.clone()
 }
 
 #[test]

@@ -138,15 +138,32 @@ def _b64url(text: str) -> bytes:
     return base64.urlsafe_b64decode(text + "=" * (-len(text) % 4))
 
 
+def _statement_version(details: Dict[str, Any]) -> Optional[int]:
+    """The integer `version` a `428`'s statement names in its `args` (JSON text)."""
+    try:
+        version = json.loads(details.get("args")).get("version")
+    except (TypeError, ValueError, AttributeError):
+        return None
+    return (
+        version if isinstance(version, int) and not isinstance(version, bool) else None
+    )
+
+
 def _with_proof(
-    headers: List[Tuple[str, str]], body: bytes, field: str, proof: Any
+    headers: List[Tuple[str, str]],
+    body: bytes,
+    field: str,
+    proof: Any,
+    version: Optional[int] = None,
 ) -> Optional[Tuple[List[Tuple[str, str]], bytes]]:
-    """The request's JSON body with `field` set to `proof`; `None` when the
-    body is not a JSON object (no proof can go in it)."""
+    """The request's JSON body with `field` set to `proof` (and `version`
+    where the body names none); `None` when the body is not a JSON object."""
     v = _json(body) if body else {}
     if not isinstance(v, dict):
         return None
     v[field] = proof
+    if version is not None:
+        v.setdefault("version", version)
     kept = [(k, x) for k, x in headers if k.lower() != "content-type"]
     kept.append(("content-type", "application/json"))
     return kept, json.dumps(v, separators=(",", ":")).encode()
@@ -262,7 +279,9 @@ class SealedTransport(httpx.BaseTransport):
                 if signature is None:
                     break
                 proof = {"nonce": details.get("nonce"), "signature": signature}
-            again = _with_proof(headers, body, "operatorProof", proof)
+            again = _with_proof(
+                headers, body, "operatorProof", proof, _statement_version(details)
+            )
             if again is None:
                 break
             answer, leader = self._send(method, path, again[0], again[1], leader)

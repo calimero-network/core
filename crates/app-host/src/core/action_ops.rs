@@ -15,6 +15,7 @@ use crate::action::{
     MAX_ACTION_SUBCALLS, MAX_HTTP_BODY_BYTES, MAX_HTTP_REQUESTS, MAX_STARTED_ACTIONS,
 };
 use crate::types::{HostDenied, InvocationKind};
+use crate::units::USAGE_NOT_METERED;
 
 /// An action's `view` or `call` of a reserved `__` method: the node's own views
 /// (`__secrets`, `__run`, `__pipeline_run`) and commands are its routes', never an app's,
@@ -89,6 +90,21 @@ impl HostCore {
         let key = subcall_key(&host.key(), method, args, occurrence);
         let answer = self.blocking(|_| host.call(method, args, &key))?;
         Ok(self.answered(answer))
+    }
+
+    /// Adds `amount` to the app's counter of `unit`: plain actions only, which run once, on the
+    /// leader. A malformed unit, a 33rd unit and a node that keeps no counters are soft errors.
+    pub fn action_usage(
+        &mut self,
+        unit: &str,
+        amount: u64,
+    ) -> Result<Result<(), String>, HostDenied> {
+        self.burn_bytes(unit.len());
+        let _host = self.action_host()?;
+        let Some(units) = &self.units else {
+            return Ok(Err(USAGE_NOT_METERED.to_owned()));
+        };
+        Ok(units.add(unit, amount).map_err(str::to_owned))
     }
 
     /// Sends a run's outgoing HTTP request through the node's gate: actions, calls, timers

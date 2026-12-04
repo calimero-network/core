@@ -34,18 +34,22 @@ async fn metric_on_each_node(c: &Cluster, family: &str, app: &str, select: &str)
     out
 }
 
+/// A call's fuel in the usage tests: more than `spin` can burn before its wall clock, so it
+/// times out, and few enough that a day of such calls sums without saturating.
+const SPIN_FUEL: u64 = 1_000_000_000_000;
+
 /// An action counts once per attempt, on the leader that ran it, in
 /// `calimero_app_calls_total{kind="action"}`, and what the attempt used goes into the app's
 /// usage book, the same on every replica, which the developer's daily fuel cap reads: an
 /// action's fuel alone takes a developer over its cap. A call that times out is no
-/// mutation call, but its CPU is in the counters and the fuel it burned up to its deadline
-/// is in the book as one run.
+/// mutation call, but its CPU is in the counters and its whole fuel budget (the epoch stopped
+/// it, so the engine cannot know less) is in the book as one run.
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
 async fn actions_and_timed_out_calls_are_metered() {
     let c = Cluster::start_with(3, |cfg| {
         cfg.metrics_listen = Some("127.0.0.1:0".parse().unwrap());
         cfg.budget = Some(calimero_app_host::Budget {
-            fuel: u64::MAX,
+            fuel: SPIN_FUEL,
             ..calimero_app_host::Budget::call()
         });
     })
@@ -167,9 +171,10 @@ async fn actions_and_timed_out_calls_are_metered() {
     let (runs3, fuel3) =
         book(&usage_on_every_node(&c, &mut pk, &app, c.applied_on(leader, &app)).await);
     assert_eq!(runs3, runs2 + 1, "the timed-out call is one run");
-    assert!(
-        fuel3 > fuel2,
-        "the fuel it burned up to its deadline is in the book"
+    assert_eq!(
+        fuel3 - fuel2,
+        SPIN_FUEL,
+        "the epoch stopped it: its whole fuel budget is in the book"
     );
     assert_eq!(
         calls("mutation").await.iter().sum::<f64>(),
@@ -198,7 +203,7 @@ async fn actions_and_timed_out_calls_are_metered() {
     assert_eq!(e.code(), Some("TIMEOUT"), "{e}");
     let (_, fuel4) =
         book(&usage_on_every_node(&c, &mut pk, &app, c.applied_on(leader, &app)).await);
-    assert!(fuel4 > used + 1, "{fuel4}");
+    assert_eq!(fuel4, used + SPIN_FUEL, "{fuel4}");
     let refused = alice
         .apps()
         .call(
@@ -701,4 +706,72 @@ async fn only_an_orgs_admins_read_its_usage() {
         .unwrap();
     let err = dave.orgs().usage(&acme).await.unwrap_err();
     assert_eq!(err.code(), Some("FORBIDDEN"), "a demoted admin: {err}");
+}
+
+/// An action's `env::usage` adds to `calimero_app_units_total` under the app's labels and the
+/// unit it named, on the leader that ran it alone; a malformed unit counts nothing.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn an_actions_reported_usage_is_counted_on_the_leader_that_ran_it() {
+    let c = Cluster::start_with(3, |cfg| {
+        cfg.metrics_listen = Some("127.0.0.1:0".parse().unwrap());
+    })
+    .await;
+    // `reportedUsage` ships in the release that brings `meteredRuns`.
+    metered_runs_everywhere(&c).await;
+    let (alice, _pk) = signed_up(&c, 0, "alice").await;
+    let bundle = alice
+        .packages()
+        .bundle_put(kv_wasm())
+        .await
+        .map(|b| b.hash)
+        .unwrap();
+    let app = alice
+        .apps()
+        .create(typed(json!({ "name": "kv", "bundle": &bundle })))
+        .await
+        .map(|a| a.app_id)
+        .unwrap();
+    for (unit, amount) in [
+        ("tokens_in:m-1", "12"),
+        ("Bad Unit", "5"),
+        ("tokens_in:m-1", "30"),
+    ] {
+        let _r = alice
+            .apps()
+            .call(
+                &app,
+                "reportUsage",
+                Some(json!({ "unit": unit, "amount": amount })),
+                None,
+                None,
+            )
+            .await
+            .unwrap();
+    }
+    let counted = crate::harness::poll::eventually(
+        crate::harness::poll::EVENTUALLY,
+        "both reports counted",
+        || async {
+            let all = metric_on_each_node(&c, "calimero_app_units_total", &app, "").await;
+            if all.iter().sum::<f64>() == 42.0 {
+                Ok(all)
+            } else {
+                Err(all)
+            }
+        },
+    )
+    .await;
+    let leader = c.app_leader(&app).unwrap();
+    assert_eq!(
+        counted[leader], 42.0,
+        "on the leader that ran them: {counted:?}"
+    );
+    let named = metric_on_each_node(
+        &c,
+        "calimero_app_units_total",
+        &app,
+        "unit=\"tokens_in:m-1\"",
+    )
+    .await;
+    assert_eq!(named, counted, "one series, the unit the app named");
 }

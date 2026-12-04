@@ -8,7 +8,7 @@ mod common;
 
 use std::path::Path;
 
-use calimero_sdk::testing::{release_component, run_migration};
+use calimero_sdk::testing::{release_component, run_migration, skip_unlinked_release};
 
 #[test]
 fn every_release_upgrades_to_this_build() {
@@ -23,6 +23,9 @@ fn every_release_upgrades_to_this_build() {
         let mpk = dir.join("releases").join(format!("{version}.mpk"));
         let mpk = std::fs::read(&mpk).unwrap_or_else(|e| panic!("{}: {e}", mpk.display()));
         let old = release_component(&mpk, None).unwrap_or_else(|e| panic!("{version}: {e:#}"));
+        if skip_unlinked_release(version, &old) {
+            continue;
+        }
         let org = common::org_of(&path);
         if let Err(e) = run_migration(&old, common::component(), org, common::T0, &path) {
             panic!("{}: {e:#}", path.display());

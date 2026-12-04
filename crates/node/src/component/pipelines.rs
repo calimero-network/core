@@ -775,44 +775,37 @@ fn grants_held(record: &RunRecord) -> u32 {
 }
 
 /// What a job that ended charges against its run's budget, attempt by attempt, each cut to its
-/// grant. An attempt's wall time is the time the logged entries put between its start and its
-/// end (the first starts at the grant, so it counts the wait for a job node): `ReportUsage` has
-/// no wall figure, and the CPU time it does have is not what a waiting job holds. An attempt
-/// that ended in a retry is charged its granted fuel, as is the last when it left no report
-/// (lost, out of time, or stopped by the leader's cancel); otherwise the last is charged the fuel it reported.
+/// grant. Only the last attempt, and only when its final carries the job node's signed report
+/// ([`super::runs::Final::carries_report`]: a job's own outcome, or a `timeout` whose job node signed that it
+/// ran to its wall cap), is charged what it used: the fuel it reported, and the wall time the
+/// logged entries put between its start and its end (the first starts at the grant, so it counts
+/// the wait for a job node): `ReportUsage` has no wall figure, and the CPU time it does have is
+/// not what a waiting job holds. Every other attempt is charged its whole grant of fuel and wall
+/// time: one left behind by a retry, or a last one whose final carries no report (lost, the
+/// leader's deadline or cancel, the quota, a final too large, the queue), may have run on its job
+/// node to its caps whatever the record says, so parallel jobs never jointly pass the budget.
 fn charged_usage(record: &RunRecord) -> Units {
     let granted = Units::of(record.caps);
     let Some(done) = &record.final_ else {
         return granted.times(grants_held(record));
     };
-    let unreported = matches!(
-        done.outcome,
-        FinalOutcome::Cancelled
-            | FinalOutcome::Failed {
-                reason: FailedReason::Lost | FailedReason::Timeout
-            }
-    );
-    let last = record.attempts.len().saturating_sub(1);
-    let mut charged = Units::default();
-    for (i, attempt) in record.attempts.iter().enumerate() {
-        let from = if i == 0 {
-            record.start_ts_ms.min(attempt.ts_ms)
-        } else {
-            attempt.ts_ms
-        };
-        let until = record
-            .attempts
-            .get(i + 1)
-            .map_or(done.ts_ms, |next| next.ts_ms);
-        let fuel = if i < last || unreported {
-            granted.fuel
-        } else {
-            done.usage.fuel.min(granted.fuel)
-        };
-        let wall_ms = until.saturating_sub(from).min(granted.wall_ms);
-        charged = charged.plus(Units { fuel, wall_ms });
+    let Some((last, earlier)) = record.attempts.split_last() else {
+        // Never assigned: no job node ran it.
+        return Units::default();
+    };
+    let charged = granted.times(u32::try_from(earlier.len()).unwrap_or(u32::MAX));
+    if !done.carries_report() {
+        return charged.plus(granted);
     }
-    charged
+    let from = if earlier.is_empty() {
+        record.start_ts_ms.min(last.ts_ms)
+    } else {
+        last.ts_ms
+    };
+    charged.plus(Units {
+        fuel: done.usage.fuel.min(granted.fuel),
+        wall_ms: done.ts_ms.saturating_sub(from).min(granted.wall_ms),
+    })
 }
 
 /// The reason a run that did not finish done gives its step.
@@ -938,7 +931,7 @@ impl AppMachine {
         ids.into_iter()
             .map(|id| {
                 let record = blobs.get(&parse_hex32(id)?)?;
-                let seal = record.file.as_ref().filter(|f| !f.log)?;
+                let seal = Some(&record.file).filter(|f| !f.log)?;
                 Some(RunInputRef {
                     id: id.clone(),
                     size: record.size,
@@ -1539,8 +1532,7 @@ impl AppMachine {
         let blobs = &self.state.component.blobs.records;
         parse_hex32(id)
             .and_then(|id| blobs.get(&id))
-            .and_then(|r| r.file.as_ref())
-            .is_some_and(|f| f.named_by(&names, own_outputs))
+            .is_some_and(|r| r.file.named_by(&names, own_outputs))
     }
 
     /// Settles the visibility of the files `step` of `pipeline` made: a final step's are counted
@@ -1608,7 +1600,7 @@ impl AppMachine {
         tx: &mut StateTx<'_>,
         record: &RunRecord,
         outputs: &[FileMark],
-        result: &[u8],
+        (result, tainted): (&[u8], bool),
         ts_ms: u64,
     ) {
         let Some(link) = &record.pipeline else {
@@ -1622,7 +1614,7 @@ impl AppMachine {
                 sha256: hex::encode(&o.sha256.0),
             })
             .collect();
-        if let (Some(key), None) = (&record.cache_key, failure_of(record)) {
+        if let (Some(key), None, false) = (&record.cache_key, failure_of(record), tainted) {
             if result.len() <= MAX_STEP_RESULT_BYTES && outputs.iter().all(|o| o.scope.is_none()) {
                 let entry = CacheEntry {
                     outputs: made.clone(),

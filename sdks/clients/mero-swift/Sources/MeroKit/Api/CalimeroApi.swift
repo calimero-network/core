@@ -99,9 +99,27 @@ enum StepUp {
         return ["nonce": .string(nonce), "signature": .string(try await signer.sign(bytes))]
     }
 
+    /// The integer `version` a `428`'s statement names in its `args` (JSON
+    /// text), which the retry's body repeats.
+    static func statementVersion(_ required: OperatorSignatureRequired) -> LiteralJSON.Node? {
+        guard let args = required.details["args"]?.stringValue,
+            let node = try? LiteralJSON.parse(Data(args.utf8))["version"],
+            case .number(let literal) = node, Int64(literal) != nil
+        else { return nil }
+        return node
+    }
+
     /// The JSON object `body` (or `{}`) with `field` set to `value`; every
     /// other number is kept as written.
     static func adding(_ field: String, _ value: JSONValue, to body: Data?) throws -> Data {
+        try addingNode(field, try LiteralJSON.parse(CanonicalJSON.data(value)), to: body)
+    }
+
+    /// ``adding(_:_:to:)`` for a parsed value; `replacing: false` keeps a
+    /// `field` the body already has.
+    static func addingNode(
+        _ field: String, _ value: LiteralJSON.Node, to body: Data?, replacing: Bool = true
+    ) throws -> Data {
         var fields: [String: LiteralJSON.Node] = [:]
         if let body, !body.isEmpty {
             guard case .object(let existing) = try LiteralJSON.parse(body) else {
@@ -109,7 +127,7 @@ enum StepUp {
             }
             fields = existing
         }
-        fields[field] = try LiteralJSON.parse(CanonicalJSON.data(value))
+        if replacing || fields[field] == nil { fields[field] = value }
         return Data(LiteralJSON.write(.object(fields)).utf8)
     }
 }
@@ -194,7 +212,7 @@ struct StepUpMiddleware: ClientMiddleware {
             return try await next(request, bytes.map { HTTPBody($0) }, baseURL)
         } catch let error as ClientError {
             let defaults = await client.stepUpDefaults
-            let answered: Data
+            var answered: Data
             if let required = error.underlyingError as? ConfirmRequired {
                 guard let passkey = StepUp.passkey ?? defaults.passkey else { throw error }
                 let confirm = try await StepUp.confirmation(required, passkey: passkey)
@@ -203,6 +221,9 @@ struct StepUpMiddleware: ClientMiddleware {
                 guard let signer = StepUp.operatorSigner ?? defaults.signer else { throw error }
                 let proof = try await StepUp.operatorProof(required, signer: signer)
                 answered = try StepUp.adding("operatorProof", proof, to: bytes)
+                if let version = StepUp.statementVersion(required) {
+                    answered = try StepUp.addingNode("version", version, to: answered, replacing: false)
+                }
             } else {
                 throw error
             }
@@ -214,10 +235,8 @@ struct StepUpMiddleware: ClientMiddleware {
     }
 }
 
-/// Holds the bytes of the answer to the request a deprecated method makes,
-/// for its own decoding: `uploadFile`, `listBlobs`, `blobInfo` (a sealed
-/// file's `sha256` and `sealed`, which the document's blob shapes leave out)
-/// and `blobContent` (the type a blob is served as).
+/// Holds the bytes of the answer to one request, for a caller that decodes
+/// them itself (``CalimeroClient/answerBytes(_:)``).
 final class AnswerTap: @unchecked Sendable {
     @TaskLocal static var current: AnswerTap?
 

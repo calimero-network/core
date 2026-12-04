@@ -243,6 +243,78 @@ pub fn view_stream_scope_lost_after(data_dir: &std::path::Path, checks: usize) {
     VIEW_STREAM_SCOPE.set(data_dir, checks);
 }
 
+/// The grace before a non-member's stream is cut without a confirmation of bytes egress.
+pub(crate) static EGRESS_GRACE: PerNode<Duration> = PerNode::new();
+
+/// Make the node whose data directory is `data_dir` cut a non-member's stream after `grace`
+/// without a confirmation that bytes egress is on. Set it in `Cluster::start_with`'s `configure`.
+pub fn egress_grace(data_dir: &std::path::Path, grace: Duration) {
+    EGRESS_GRACE.set(data_dir, grace);
+}
+
+/// The egress starts a caller may make on one app per minute.
+pub(crate) static EGRESS_STARTS: PerNode<u32> = PerNode::new();
+
+/// Make the node whose data directory is `data_dir` allow each caller `per_minute` starts of
+/// bytes egress on an app. Set it in `Cluster::start_with`'s `configure`.
+pub fn egress_starts_per_minute(data_dir: &std::path::Path, per_minute: u32) {
+    EGRESS_STARTS.set(data_dir, per_minute);
+}
+
+/// Nodes whose `GET /internal/segment/{hash}` answers late, by public URL.
+static SLOW_SEGMENT_READS: Mutex<Vec<(String, Duration)>> = Mutex::new(Vec::new());
+
+/// Make the node at `public_url` answer a peer's read of a segment only after `delay`, as a
+/// peer on a slow link does, so a test sees what waits on a replica's segments.
+pub fn slow_segment_reads(public_url: &str, delay: Duration) {
+    if let Ok(mut s) = SLOW_SEGMENT_READS.lock() {
+        s.retain(|(u, _)| u != public_url);
+        s.push((public_url.to_owned(), delay));
+    }
+}
+
+/// The delay [`slow_segment_reads`] set for the node at `public_url`.
+pub(crate) fn segment_read_delay(public_url: &str) -> Option<Duration> {
+    SLOW_SEGMENT_READS
+        .lock()
+        .ok()?
+        .iter()
+        .find(|(u, _)| u == public_url)
+        .map(|(_, d)| *d)
+}
+
+/// The time nodes give a whole-app export to find its files' segments.
+pub(crate) static EXPORT_PROBE: PerNode<Duration> = PerNode::new();
+
+/// Make the node whose data directory is `data_dir` stop looking for an export's files after
+/// `deadline`, so a test shows what a slow replica costs without waiting out the real one.
+pub fn export_probe_deadline(data_dir: &std::path::Path, deadline: Duration) {
+    EXPORT_PROBE.set(data_dir, deadline);
+}
+
+/// The `(blobs, backlog)` limits of nodes that take refs from an xcall sooner, by data directory.
+static RECEIVED_LIMITS: Mutex<Vec<(std::path::PathBuf, (usize, usize))>> = Mutex::new(Vec::new());
+
+/// Make the node whose data directory is `data_dir` refuse a delivered ref past `blobs` blobs
+/// held in all, or `backlog` unreferenced from one sending app. Set it in
+/// `Cluster::start_with`'s `configure`.
+pub fn received_limits(data_dir: &std::path::Path, blobs: usize, backlog: usize) {
+    if let Ok(mut t) = RECEIVED_LIMITS.lock() {
+        t.retain(|(d, _)| d != data_dir);
+        t.push((data_dir.to_owned(), (blobs, backlog)));
+    }
+}
+
+/// The limits [`received_limits`] set for the node whose data directory is `data_dir`.
+pub(crate) fn received_limits_override(data_dir: &std::path::Path) -> Option<(usize, usize)> {
+    RECEIVED_LIMITS
+        .lock()
+        .ok()?
+        .iter()
+        .find(|(d, _)| d == data_dir)
+        .map(|(_, l)| *l)
+}
+
 /// Backup directories whose file writes take long, each with its delay, and
 /// how many writes wait there now.
 static SLOW_BACKUP_FILES: Mutex<Vec<(std::path::PathBuf, Duration, usize)>> =
@@ -463,6 +535,27 @@ pub(crate) fn raft_held(public_url: &str, group: u64) -> bool {
     HELD_RAFT
         .lock()
         .is_ok_and(|h| h.iter().any(|(u, g)| u == public_url && *g == group))
+}
+
+/// Nodes that bring no tenant's records to root's mirror, by their public URL.
+static HELD_MIRRORS: Mutex<Vec<String>> = Mutex::new(Vec::new());
+
+/// Make the node at `public_url` propose no mirror of a tenant to root, as a node that failed
+/// between the tenant's commit and the mirror's, until `hold` is `false`.
+pub fn hold_mirror(public_url: &str, hold: bool) {
+    if let Ok(mut h) = HELD_MIRRORS.lock() {
+        h.retain(|u| u != public_url);
+        if hold {
+            h.push(public_url.to_owned());
+        }
+    }
+}
+
+/// Whether [`hold_mirror`] holds the node at `public_url`.
+pub(crate) fn mirror_held(public_url: &str) -> bool {
+    HELD_MIRRORS
+        .lock()
+        .is_ok_and(|h| h.iter().any(|u| u == public_url))
 }
 
 /// Sign-ups held between their organization invite's redemption and their account, by the

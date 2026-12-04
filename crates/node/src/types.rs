@@ -534,6 +534,10 @@ pub struct AppRecord {
     /// out, so such a record writes as it did.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub deployment: Option<String>,
+    /// Counts what ends the owner's bytes egress switch: a move, an undeclared release taking
+    /// over, an undo, a restore. The switch holds only under the count it was set under.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub egress_epoch: u64,
     /// The package release this instance runs, set at create (the release
     /// named, or the one its deployment offered) and at every upgrade, one
     /// to a release with the same WASM included: releases may share a WASM
@@ -667,6 +671,19 @@ impl AppRecord {
             Ok(())
         } else {
             Err(crate::error::ApiError::no_app_component())
+        }
+    }
+
+    /// `409 NOT_SUPPORTED` unless the app is a component app, the only kind that holds files.
+    pub fn require_files_app(&self) -> Result<(), crate::error::ApiError> {
+        if self.executor == Executor::Component {
+            Ok(())
+        } else {
+            Err(crate::error::ApiError::new(
+                409,
+                "NOT_SUPPORTED",
+                "only a component app holds files",
+            ))
         }
     }
 }
@@ -1765,6 +1782,31 @@ impl Org {
             app_upgrade_policies: BTreeMap::new(),
             pending_upgrades: BTreeMap::new(),
         }
+    }
+
+    /// This organization as `accounts` see it: every field as it stands, but each roster
+    /// (members, capabilities, member metadata, the all-apps list, and each team's members,
+    /// read-only rows, capabilities and removals) cut to those accounts. Every check that
+    /// judges one of them (a role, a team, an app team, the organization's mode) answers on
+    /// this as on the whole record, and the answer of `internal/org-read` stays the size of
+    /// the accounts asked about, not of the organization
+    /// ([design](https://github.com/calimero-network/core/blob/master/docs/design/organizations-on-their-replicas.md)).
+    #[must_use]
+    pub fn as_seen_by<'a>(&self, accounts: impl IntoIterator<Item = &'a str>) -> Self {
+        let keep: std::collections::BTreeSet<&str> = accounts.into_iter().collect();
+        let mut seen = self.clone();
+        seen.members.retain(|a, _| keep.contains(a.as_str()));
+        seen.capabilities.retain(|a, _| keep.contains(a.as_str()));
+        seen.member_metadata
+            .retain(|a, _| keep.contains(a.as_str()));
+        seen.all_apps.retain(|a| keep.contains(a.as_str()));
+        for t in seen.teams.values_mut() {
+            t.members.retain(|a, _| keep.contains(a.as_str()));
+            t.read_only.retain(|a| keep.contains(a.as_str()));
+            t.capabilities.retain(|a, _| keep.contains(a.as_str()));
+            t.removed.retain(|a| keep.contains(a.as_str()));
+        }
+        seen
     }
 
     #[must_use]

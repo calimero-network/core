@@ -1,0 +1,130 @@
+//! Whole-app export and per-ref export ([Exports](https://calimero-network.github.io/core/protocol/blobs/#exports)):
+//! the owner and the organization's members take an app's state and files out whatever the app's
+//! code does and whatever the egress switch says.
+//!
+//! Builds the files fixture `apps/fixture-files` from this checkout.
+
+#![allow(clippy::disallowed_methods)]
+
+use calimero_client::visitor::Visitor;
+use calimero_client::{Client, Passkey, Request};
+use calimero_identity::testing::SoftAuthenticator;
+use reqwest::Method;
+use serde_json::json;
+
+use crate::common::egress::{
+    file_bytes, hold_mirrors, join, on_own_page, open, open_with, s, set, set_role, PACKAGE,
+    SHORT_READ_WAIT,
+};
+use crate::common::{code, signed_up, stream, typed, wire, Cluster, UploadBytes};
+
+mod access;
+mod contents;
+mod limits;
+mod log;
+mod step_up;
+
+const BIG_LEN: usize = 16 * 1024 * 1024 + 1000; // a file of two segments
+
+/// Uploads a file of `len` bytes of `seed`'s stream into `app` and answers its id.
+async fn put(client: &Client, app: &str, len: usize, seed: u64) -> String {
+    if len <= 16 << 20 {
+        let up = client.upload_bytes(app, stream(len, seed)).await.unwrap();
+        return s(&up["id"]);
+    }
+    let args = json!({ "len": len.to_string(), "seed": seed.to_string() });
+    let made = client
+        .apps()
+        .call(app, "putBig", Some(args), None, None)
+        .await
+        .map(|c| c.result)
+        .unwrap();
+    s(&made["id"])
+}
+
+#[allow(clippy::result_large_err, reason = "the client's own error type")]
+async fn export_ref(
+    client: &Client,
+    app: &str,
+    id: &str,
+) -> Result<Vec<u8>, calimero_client::Error> {
+    let mut out = Vec::new();
+    client.export_ref(app, id, &mut out).await.map(|_| out)
+}
+
+/// The whole-app export of `app` into `dir` by `client`, with `pk` answering the step-up.
+#[allow(clippy::result_large_err, reason = "the client's own error type")]
+async fn export_whole(
+    client: &Client,
+    app: &str,
+    dir: &std::path::Path,
+    pk: Option<&mut SoftAuthenticator>,
+) -> Result<calimero_sealed::file::ExportManifest, calimero_client::Error> {
+    client
+        .export_app(app, dir, pk.map(|p| p as &mut dyn Passkey))
+        .await
+}
+
+/// The `confirm` of `pk` over the step-up `client` is asked for the whole export at `path`.
+async fn step_up(client: &Client, pk: &mut SoftAuthenticator, path: &str) -> serde_json::Value {
+    step_up_for(client, pk, path, json!({})).await
+}
+
+/// The `confirm` of `pk` over the step-up `client` is asked for the POST of `body` to `path`.
+async fn step_up_for(
+    client: &Client,
+    pk: &mut SoftAuthenticator,
+    path: &str,
+    body: serde_json::Value,
+) -> serde_json::Value {
+    let asked = client
+        .transport()
+        .send(Request::new(Method::POST, path.to_owned()).json(body))
+        .await
+        .unwrap();
+    assert_eq!(asked.status().as_u16(), 412);
+    let body: serde_json::Value = asked.json().await.unwrap();
+    let details = &body["details"];
+    let challenge = calimero_identity::from_b64url(details["challenge"].as_str().unwrap()).unwrap();
+    json!({ "challengeId": details["challengeId"], "assertion": pk.assert(&challenge) })
+}
+
+/// Starts the whole export at `path` as `client` with a step-up and leaves the stream unread.
+async fn hold_whole(client: &Client, pk: &mut SoftAuthenticator, path: &str) -> reqwest::Response {
+    let confirm = step_up(client, pk, path).await;
+    let req = Request::new(Method::POST, path.to_owned()).json(json!({ "confirm": confirm }));
+    let held = client.transport().send(req).await.unwrap();
+    assert_eq!(held.status().as_u16(), 200);
+    held
+}
+
+/// The calls every node ran for `app`, from its metrics.
+async fn calls_run(c: &Cluster, app: &str) -> u64 {
+    let mut total = 0;
+    for i in 0..c.nodes.len() {
+        let ops = c.client(i);
+        ops.use_api_key("ops-secret").await;
+        let metrics = ops.ops().metrics().await.unwrap();
+        total += (metrics.lines())
+            .filter(|l| l.starts_with("calimero_app_calls_total{") && l.contains(app))
+            .filter_map(|l| l.rsplit(' ').next()?.parse::<f64>().ok())
+            .sum::<f64>() as u64;
+    }
+    total
+}
+
+#[allow(clippy::result_large_err, reason = "the client's own error type")]
+/// The export log of an app: `{ rows, totals }`, as its owner or an admin reads it.
+async fn export_log(
+    client: &Client,
+    app: &str,
+) -> Result<serde_json::Value, calimero_client::Error> {
+    let req = Request::new(Method::GET, format!("apps/{app}/export/log"));
+    client.transport().json(req).await
+}
+
+/// The rows of the app's export log.
+async fn export_rows(client: &Client, app: &str) -> usize {
+    let log = export_log(client, app).await.unwrap();
+    log["rows"].as_array().unwrap().len()
+}

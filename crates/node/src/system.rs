@@ -49,9 +49,10 @@ pub use approvals::{
     egress_args, ApprovedReleases, Deadlines, EgressSet, OutboundApproved, VersionDeadline,
 };
 pub use deployments::{
-    AppOffered, AppWithdrawn, ClusterOwnerNamed, DeployerGranted, DeployerRevoked,
-    DeploymentAccepted, DeploymentDeleted, DeploymentMade, DeploymentOffered,
-    DeploymentSecretCleared, DeploymentSecretSet, DeploymentTransferCancelled, GovernanceSet,
+    check_operator_secret, operator_secret_statement, AppOffered, AppWithdrawn, ClusterOwnerNamed,
+    DeployerGranted, DeployerRevoked, DeploymentAccepted, DeploymentDeleted, DeploymentMade,
+    DeploymentOffered, DeploymentSecretCleared, DeploymentSecretSet, DeploymentTransferCancelled,
+    GovernanceSet, OperatorSecretCleared, OperatorSecretView, BAD_GRANTEE,
 };
 pub(crate) use orgs::tenant_marks_lag;
 pub use orgs::{
@@ -641,17 +642,10 @@ pub struct PackageVersion {
     /// only from `Feature::FrontendConnect`, so every node's update check counts them.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub frontend_connect: Vec<String>,
-    /// The ways its runs may let a file leave beyond the owner and the organization's
-    /// members, from its signed manifest (`files.grants`, [`calimero_bundle::FileGrants`]):
-    /// `export` installed only from `Feature::FileGrants`, `public` only from
-    /// `Feature::PublicFiles`; left out when empty. A record of the single word reads as a
-    /// list of it.
-    #[serde(
-        default,
-        skip_serializing_if = "Vec::is_empty",
-        deserialize_with = "file_grants_of"
-    )]
-    pub file_grants: Vec<calimero_bundle::FileGrants>,
+    /// Its signed manifest declares `bytes.egress`: its views may stream bytes to callers
+    /// outside the owner and the organization's members, once the owner turns that on.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub bytes_egress: bool,
     /// The oldest runtime its signed manifest says it runs on
     /// (`minRuntimeVersion`), kept so placement and the reports judge it
     /// without the `.mpk` ([`crate::runtime`]). Absent in releases recorded
@@ -1241,6 +1235,16 @@ pub struct SystemState {
     /// before reads and writes as it did.
     #[serde(default, skip_serializing_if = "rows::skip::empty_map")]
     pub deployment_secrets: TrackedMap<String, crate::component::InstanceSecrets>,
+    /// The cluster operator's secret values (`SetOperatorSecret`), by name, each scoped to
+    /// packages, signers and hosts and reaching only the instances it grants
+    /// ([`SystemState::operator_secrets_for`]). Never in an answer, a report or a log line.
+    /// Left out when empty, so state from before reads and writes as it did.
+    #[serde(default, skip_serializing_if = "rows::skip::empty_map")]
+    pub operator_secrets: TrackedMap<String, OperatorSecret>,
+    /// How many changes the operator's secrets took: each signed change names the next, so an
+    /// unused signature goes stale once another lands. Left out when 0.
+    #[serde(default, skip_serializing_if = "rows::skip::zero")]
+    pub operator_secrets_version: Tracked<u64>,
     /// Web origins packages' managers registered for their frontends
     /// (`AddPackageOrigin`), by origin: a passkey ceremony there opens a
     /// session bound to the package ([`crate::origins`]). Left out when
@@ -1516,7 +1520,8 @@ macro_rules! small_fields {
             cluster_version,
             cluster_owner,
             next_run_seq,
-            run_grants
+            run_grants,
+            operator_secrets_version
         )
     };
 }
@@ -1550,6 +1555,7 @@ macro_rules! map_fields {
             deployers,
             deployments,
             deployment_secrets,
+            operator_secrets,
             package_origins,
             app_file_bytes,
             payer_file_bytes,
@@ -2279,6 +2285,25 @@ pub const NO_DEPLOYMENT_SECRET: Rejection = Rejection::new(
     "this deployment holds no value of that secret",
 );
 
+pub const MAX_OPERATOR_SECRETS: usize = 16; // secrets the cluster operator keeps
+pub const MAX_OPERATOR_SECRET_SCOPE: usize = 16; // packages, signers or hosts one secret names
+pub const MAX_OPERATOR_SECRET_HOST_BYTES: usize = 253; // a DNS name's longest
+pub const MAX_OPERATOR_SECRET_GRANTS: usize = 4096; // instances and organizations one secret names
+pub const TYPED_ID_CHARS: usize = 22; // an app or organization id: 16 random bytes, base64url
+
+/// Why a change of the operator's secrets is refused: its signature names another version
+/// than the next, so another change landed since it was signed.
+pub const OPERATOR_SECRET_VERSION: Rejection = Rejection::new(
+    RejectionKind::OperatorSecretVersion,
+    "the operator's secrets changed since this was signed: sign it again",
+);
+
+/// Why clearing an operator secret is refused: the cluster holds none of that name.
+pub const NO_OPERATOR_SECRET: Rejection = Rejection::new(
+    RejectionKind::NotFound,
+    "the operator holds no secret of that name",
+);
+
 /// A deployment's id: derived from the nonce its creator's consent signed,
 /// so the consent binds it and no node picks another (32 lowercase hex
 /// characters: URL- and command-line-safe).
@@ -2371,6 +2396,73 @@ impl Deployer {
             return Some(Self::Account(a.to_owned()));
         }
         key.strip_prefix("org:").map(|o| Self::Org(o.to_owned()))
+    }
+}
+
+/// The cluster operator's value of a secret ([`SystemState::operator_secrets`]): sent only for
+/// a release of one of `packages` signed by one of `signers`, to one of `hosts`, by an
+/// instance `grants` names or one of an organization it names. Its `Debug` never shows the
+/// value.
+///
+/// Spec: [The cluster operator's secrets](https://calimero-network.github.io/core/protocol/secrets/#the-cluster-operators-secrets)
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct OperatorSecret {
+    pub value: crate::component::SecretValue,
+    /// The first 16 hex digits of the value's SHA-256, to tell values apart.
+    pub fingerprint: String,
+    /// Unix seconds.
+    pub set_at: u64,
+    pub packages: BTreeSet<String>,
+    pub signers: BTreeSet<String>,
+    pub hosts: BTreeSet<String>,
+    /// Empty: no instance gets it.
+    #[serde(default)]
+    pub grants: BTreeSet<Grantee>,
+}
+
+/// Whom an operator secret is granted to: one instance, or every instance of an
+/// organization. Its JSON is `app:<id>` or `org:<id>`.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(into = "String", try_from = "String")]
+pub enum Grantee {
+    App(AppId),
+    Org(OrgId),
+}
+
+impl Grantee {
+    /// Whether it names an id shaped as this cluster mints them: [`TYPED_ID_CHARS`]
+    /// base64url characters, not starting with `-`.
+    #[must_use]
+    pub fn is_well_formed(&self) -> bool {
+        let (Self::App(id) | Self::Org(id)) = self;
+        id.len() == TYPED_ID_CHARS
+            && !id.starts_with('-')
+            && id
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+    }
+}
+
+impl From<Grantee> for String {
+    fn from(g: Grantee) -> Self {
+        match g {
+            Grantee::App(a) => format!("app:{a}"),
+            Grantee::Org(o) => format!("org:{o}"),
+        }
+    }
+}
+
+impl TryFrom<String> for Grantee {
+    type Error = &'static str;
+
+    fn try_from(s: String) -> Result<Self, Self::Error> {
+        if let Some(a) = s.strip_prefix("app:") {
+            return Ok(Self::App(a.to_owned()));
+        }
+        s.strip_prefix("org:")
+            .map(|o| Self::Org(o.to_owned()))
+            .ok_or("a grantee is `app:<id>` or `org:<id>`")
     }
 }
 
@@ -2759,6 +2851,7 @@ impl SystemState {
         self.set_app_file_bytes(app_id, 0);
         let _gone = self.apps.remove(app_id);
         self.forget_app_origins(app_id);
+        self.forget_operator_grants(&Grantee::App(app_id.to_owned()));
         // A grant from or to the app goes with it. The accounts and apps that name it are
         // found by reading, so only their rows are written.
         let granting: Vec<AccountId> = self
@@ -3032,6 +3125,13 @@ impl SystemState {
             .iter()
             .find(|(_, o)| o.personal && o.role(account) == Some(OrgRole::Owner))
             .map(|(id, _)| id)
+    }
+
+    /// Whether `release` declares `bytes.egress`; a raw upload declares nothing.
+    #[must_use]
+    pub fn declares_bytes_egress(&self, release: Option<&PackageRef>) -> bool {
+        let version = release.and_then(|r| self.packages.get(&r.package)?.versions.get(&r.version));
+        version.is_some_and(|v| v.bytes_egress)
     }
 
     /// The release whose rules govern an app running `app.bundle`: its
@@ -4558,6 +4658,65 @@ impl SystemState {
         self.deployment_secrets.get(id)
     }
 
+    /// The signer of `package`'s releases, the other half of an operator secret's scope.
+    pub fn signer_of(&self, package: &str) -> Option<&str> {
+        self.packages.get(package).map(|p| p.signer_id.as_str())
+    }
+
+    /// Whether the operator's secret `name` is scoped to `package` and `signer`: then it is the
+    /// only instance-level source of the name for that release, granted or not.
+    ///
+    /// Spec: [The cluster operator's secrets](https://calimero-network.github.io/core/protocol/secrets/#the-cluster-operators-secrets)
+    pub fn operator_covers(&self, name: &str, (package, signer): (&str, &str)) -> bool {
+        self.operator_secrets
+            .get(name)
+            .is_some_and(|s| s.packages.contains(package) && s.signers.contains(signer))
+    }
+
+    /// The operator's secrets a run of `app_id` on a release of `package` signed by `signer`,
+    /// declaring `declared`, may attach: scoped to that package, signer and the binding's host,
+    /// and granted to the instance or to the organization it is in now, so a moved instance
+    /// loses an org's grant.
+    ///
+    /// Spec: [The cluster operator's secrets](https://calimero-network.github.io/core/protocol/secrets/#the-cluster-operators-secrets)
+    pub fn operator_secrets_for<'a>(
+        &'a self,
+        app_id: &str,
+        (package, signer): (&'a str, &'a str),
+        declared: &'a BTreeMap<String, calimero_bundle::BundleSecret>,
+    ) -> impl Iterator<Item = (&'a String, &'a OperatorSecret)> + 'a {
+        let app = Grantee::App(app_id.to_owned());
+        let org = self.apps.get(app_id).map(|a| Grantee::Org(a.org.clone()));
+        self.operator_secrets.iter().filter(move |(name, s)| {
+            declared
+                .get(*name)
+                .is_some_and(|d| s.hosts.contains(&d.host))
+                && s.packages.contains(package)
+                && s.signers.contains(signer)
+                && (s.grants.contains(&app) || org.as_ref().is_some_and(|o| s.grants.contains(o)))
+        })
+    }
+
+    /// Drop `grantee`'s grants of the operator's secrets: an instance deleted, moved or handed
+    /// on, or an organization deleted, is not the one granted, and an id used again inherits
+    /// nothing. A drop moves the version, so a grant signed before it is stale.
+    pub(crate) fn forget_operator_grants(&mut self, grantee: &Grantee) {
+        let held: Vec<String> = self
+            .operator_secrets
+            .iter()
+            .filter(|(_, s)| s.grants.contains(grantee))
+            .map(|(name, _)| name.clone())
+            .collect();
+        for name in &held {
+            if let Some(s) = self.operator_secrets.get_mut(name) {
+                let _gone = s.grants.remove(grantee);
+            }
+        }
+        if !held.is_empty() {
+            *self.operator_secrets_version += 1;
+        }
+    }
+
     /// Whether the logged cluster version brings `feature` to every node: a
     /// rule judged from state at this log position, so replicas agree.
     #[must_use]
@@ -6045,6 +6204,19 @@ impl Proofs<'_> {
         }
     }
 
+    /// The operator's signature, not used before, stating `method` on the
+    /// cluster with arguments `accepts` takes.
+    fn operator_signed(
+        &self,
+        proof: &Value,
+        method: &str,
+        accepts: &dyn Fn(&Value) -> bool,
+    ) -> Result<Option<String>, Rejection> {
+        let (statement, used) = self.fresh(self.operator(proof)?)?;
+        self.states(&statement, "cluster", method, accepts)?;
+        Ok(Some(used))
+    }
+
     /// A deployer grant or revocation: the operator's signature while it
     /// grants deployers, else the passkey consent of the account acting for
     /// the cluster's owner; never the other one's.
@@ -6096,7 +6268,7 @@ pub(crate) enum Area {
     Recovery,
     /// Release approvals, release deadlines and outbound approvals ([`approvals`]).
     Approvals,
-    /// Deployers, the cluster's owner and deployments ([`deployments`]).
+    /// Deployers, the cluster's owner, deployments and the operator's secrets ([`deployments`]).
     Deployments,
     /// The sign-up policy and sign-up invites ([`sign_up`]).
     SignUp,
@@ -6189,6 +6361,10 @@ impl SystemCmd {
             | Self::CancelDeploymentTransfer { .. } => Area::Deployments,
             Self::SetDeploymentSecret { .. } => Area::Deployments,
             Self::ClearDeploymentSecret { .. } => Area::Deployments,
+            Self::SetOperatorSecret { .. }
+            | Self::ClearOperatorSecret { .. }
+            | Self::GrantOperatorSecret { .. }
+            | Self::RevokeOperatorSecret { .. } => Area::Deployments,
             Self::SetOutboundApproval { .. } => Area::Approvals,
             Self::SetEgress { .. } => Area::Approvals,
             Self::DeleteOrg { .. } => Area::Orgs,
@@ -8198,6 +8374,47 @@ pub enum SystemCmd {
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         standings: Vec<crate::types::Org>,
     },
+    /// The operator sets its value of secret `name`, scoped to `packages`, `signers` and
+    /// `hosts`, signed over [`operator_secret_statement`] (the value's fingerprint, never the
+    /// value). A name it holds keeps its grants. `value` never shows in `Debug`.
+    SetOperatorSecret {
+        name: String,
+        value: crate::component::SecretValue,
+        packages: BTreeSet<String>,
+        signers: BTreeSet<String>,
+        hosts: BTreeSet<String>,
+        at: u64,
+        /// [`SystemState::operator_secrets_version`] once it applies.
+        version: u64,
+        /// The operator's signature over it ([`crate::proof`]).
+        #[serde(default)]
+        proof: Value,
+    },
+    /// The operator removes its secret `name`, signed over [`operator_secret_statement`].
+    ClearOperatorSecret {
+        name: String,
+        version: u64,
+        #[serde(default)]
+        proof: Value,
+    },
+    /// The operator grants its secret `name` to `grantee`, signed over
+    /// [`operator_secret_statement`]; a grant it holds changes nothing.
+    GrantOperatorSecret {
+        name: String,
+        grantee: Grantee,
+        version: u64,
+        #[serde(default)]
+        proof: Value,
+    },
+    /// The operator revokes `grantee`'s grant of its secret `name`, signed over
+    /// [`operator_secret_statement`]; a grant it does not hold changes nothing.
+    RevokeOperatorSecret {
+        name: String,
+        grantee: Grantee,
+        version: u64,
+        #[serde(default)]
+        proof: Value,
+    },
     /// The owner approves URL prefixes for a package's publisher to call out
     /// to, in an org's apps or their own outside one. `selection` is the latest release's declared
     /// list or chosen prefixes; `replace` sets exactly those (how a prefix is
@@ -9503,20 +9720,3 @@ mod prop_tests;
 mod rows_tests;
 #[cfg(test)]
 mod tests;
-
-/// Reads a release record's `fileGrants`: absent or `null` (none), one word, or a list.
-fn file_grants_of<'de, D: serde::Deserializer<'de>>(
-    d: D,
-) -> Result<Vec<calimero_bundle::FileGrants>, D::Error> {
-    #[derive(Deserialize)]
-    #[serde(untagged)]
-    enum OneOrMany {
-        One(calimero_bundle::FileGrants),
-        Many(Vec<calimero_bundle::FileGrants>),
-    }
-    Ok(match Option::<OneOrMany>::deserialize(d)? {
-        None => Vec::new(),
-        Some(OneOrMany::One(one)) => vec![one],
-        Some(OneOrMany::Many(many)) => many,
-    })
-}

@@ -7,8 +7,8 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use sha2::{Digest, Sha256};
 
 use super::{
-    FileError, FileInfo, FileRead, FileWrite, Files, NewFile, NewSegment, PublishedFile, ReadError,
-    GRANTS_NOT_DECLARED, NOT_A_RUN_OUTPUT, NO_SUCH_FILE,
+    FileError, FileInfo, FileRead, FileWrite, Files, NewFile, NewSegment, ReadError, NO_SUCH_FILE,
+    XCALL_BYTES_REFUSED,
 };
 
 /// Shared by every clone, so a test keeps a handle while the host core holds another.
@@ -20,18 +20,16 @@ pub struct MemoryFiles(Arc<Mutex<Store>>);
 struct Store {
     /// Plaintext by id.
     files: BTreeMap<String, Vec<u8>>,
-    /// Ids that are outputs of a done compute run: what `publish` accepts.
-    outputs: BTreeSet<String>,
-    /// The account that uploaded each uploaded file.
-    uploaders: BTreeMap<String, String>,
     /// The content type of each file a run made with one.
     content_types: BTreeMap<String, String>,
-    /// The release declares `files.grants = export`.
-    grants_exports: bool,
-    /// The release declares public files and the cluster serves them.
-    declares_public: bool,
     /// The file the call's request body made.
     body: Option<String>,
+    /// The app's bytes egress is off.
+    egress_off: bool,
+    /// The refs an xcall delivered to the run.
+    received: Vec<String>,
+    /// The targets the app may send byte refs to.
+    send_to: BTreeSet<String>,
 }
 
 impl MemoryFiles {
@@ -42,38 +40,45 @@ impl MemoryFiles {
         id
     }
 
-    /// [`Self::insert`] as a file `uploader` uploaded.
-    pub fn insert_by(&self, bytes: &[u8], uploader: &str) -> String {
-        let id = self.insert(bytes);
-        let _ = self
-            .store()
-            .uploaders
-            .insert(id.clone(), uploader.to_owned());
-        id
-    }
-
     /// Stores `bytes` as the byte body of the call: `body` answers its id.
     pub fn insert_body(&self, bytes: &[u8]) -> String {
         let id = self.insert(bytes);
-        self.store().body = Some(id.clone());
+        self.set_body(Some(&id));
         id
     }
 
-    /// Makes `id` an output of a done run: the only kind of file `publish` accepts.
-    pub fn mark_output(&self, id: &str) {
-        let _ = self.store().outputs.insert(id.to_owned());
+    /// Makes `body` answer `id`, or nothing, from now on.
+    pub fn set_body(&self, id: Option<&str>) {
+        self.store().body = id.map(str::to_owned);
     }
 
-    /// Plays a release that declares `files.grants = export`: `grant_export` then answers
-    /// `grant.<holder>.<id>.<ttl>` instead of refusing.
-    pub fn grant_exports(&self) {
-        self.store().grants_exports = true;
+    /// Drops the file `id`, as the node's collection does one nothing refers to.
+    pub fn remove(&self, id: &str) {
+        let mut store = self.store();
+        let _ = store.files.remove(id);
     }
 
-    /// Plays a release that declares `files.grants` `public` on a cluster that serves public
-    /// files: `runs.request-public` and `runs.make-private` then record instead of refusing.
-    pub fn declare_public(&self) {
-        self.store().declares_public = true;
+    /// Plays an app whose bytes egress is off (`false`): `bytes_readable` answers no. On by default.
+    pub fn set_egress(&self, on: bool) {
+        self.store().egress_off = !on;
+    }
+
+    /// Whether the app's bytes egress is on.
+    #[must_use]
+    pub fn egress_on(&self) -> bool {
+        !self.store().egress_off
+    }
+
+    /// Stores `bytes` as a ref an xcall delivered to the run: `received` lists its id.
+    pub fn insert_received(&self, bytes: &[u8]) -> String {
+        let id = self.insert(bytes);
+        self.store().received.push(id.clone());
+        id
+    }
+
+    /// Lets the app send byte refs to `target` with `xcall.send-with-bytes`.
+    pub fn send_to(&self, target: &str) {
+        let _ = self.store().send_to.insert(target.to_owned());
     }
 
     #[must_use]
@@ -123,42 +128,24 @@ impl Files for MemoryFiles {
         Ok(Box::new(Writer(Vec::new())))
     }
 
-    fn uploader(&self, id: &str) -> Option<String> {
-        self.store().uploaders.get(id).cloned()
-    }
-
-    fn publish(&self, id: &str) -> Result<PublishedFile, FileError> {
-        let store = self.store();
-        let bytes = store
-            .files
-            .get(id)
-            .filter(|_| store.outputs.contains(id))
-            .ok_or_else(|| FileError::Failed(NOT_A_RUN_OUTPUT.to_owned()))?;
-        Ok(PublishedFile {
-            source: id.to_owned(),
-            id: hex::encode(Sha256::digest(bytes)),
-            size: bytes.len() as u64,
-            bytes: bytes.clone(),
-        })
+    fn bytes_readable(&self, _id: &str) -> Result<bool, FileError> {
+        Ok(self.egress_on())
     }
 
     fn body(&self) -> Option<String> {
         self.store().body.clone()
     }
 
-    fn grant_export(&self, id: &str, holder: &str, ttl_secs: u32) -> Result<String, String> {
-        if !self.store().grants_exports {
-            return Err(GRANTS_NOT_DECLARED.to_owned());
+    fn received(&self) -> Vec<String> {
+        self.store().received.clone()
+    }
+
+    fn may_send_to(&self, target: &str) -> Result<(), String> {
+        if self.store().send_to.contains(target) {
+            Ok(())
+        } else {
+            Err(XCALL_BYTES_REFUSED.to_owned())
         }
-        Ok(format!("grant.{holder}.{id}.{ttl_secs}"))
-    }
-
-    fn declares_public(&self) -> bool {
-        self.store().declares_public
-    }
-
-    fn public_enabled(&self) -> bool {
-        self.store().declares_public
     }
 }
 

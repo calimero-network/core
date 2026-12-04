@@ -566,6 +566,10 @@ async fn internal_segment_get(
     if !crate::job_wire::is_hash(&hash) {
         return Err(ApiError::bad_request("BAD_REQUEST", "not a segment hash"));
     }
+    #[cfg(feature = "testing")]
+    if let Some(delay) = crate::testing::segment_read_delay(&node.config.public_url) {
+        tokio::time::sleep(delay).await;
+    }
     let holders = hosted_segment_holders(&node, &hash);
     if holders.is_empty() {
         return Err(ApiError::not_found("no such segment here"));
@@ -614,28 +618,6 @@ async fn internal_upload(
     Ok(Json(node.upload_op_here(&app_id, &account, op).await?))
 }
 
-/// The content type a forwarded upload began with.
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct BeginQuery {
-    #[serde(default)]
-    content_type: Option<String>,
-}
-
-async fn internal_upload_begin(
-    State(node): State<Arc<Node>>,
-    headers: HeaderMap,
-    key: Option<Extension<calimero_sealed::PeerKey>>,
-    Path((app_id, account, size)): Path<(String, String, u64)>,
-    Query(q): Query<BeginQuery>,
-) -> ApiResult {
-    let content_type = q
-        .content_type
-        .filter(|c| calimero_app_host::is_content_type(c));
-    let op = crate::node::UploadOp::Begin { size, content_type };
-    internal_upload(&node, &headers, key, (app_id, account), op).await
-}
-
 async fn internal_upload_part(
     State(node): State<Arc<Node>>,
     headers: HeaderMap,
@@ -647,16 +629,6 @@ async fn internal_upload_part(
     internal_upload(&node, &headers, key, (app_id, account), op).await
 }
 
-async fn internal_upload_status(
-    State(node): State<Arc<Node>>,
-    headers: HeaderMap,
-    key: Option<Extension<calimero_sealed::PeerKey>>,
-    Path((app_id, account, upload)): Path<(String, String, String)>,
-) -> ApiResult {
-    let op = crate::node::UploadOp::Status { upload };
-    internal_upload(&node, &headers, key, (app_id, account), op).await
-}
-
 async fn internal_upload_complete(
     State(node): State<Arc<Node>>,
     headers: HeaderMap,
@@ -665,6 +637,14 @@ async fn internal_upload_complete(
 ) -> ApiResult {
     let op = crate::node::UploadOp::Complete { upload };
     internal_upload(&node, &headers, key, (app_id, account), op).await
+}
+
+/// The content type a forwarded body began with.
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct BeginQuery {
+    #[serde(default)]
+    content_type: Option<String>,
 }
 
 async fn internal_upload_begin_body(
@@ -746,6 +726,15 @@ async fn internal_storage(
     let g = node
         .hosted(app)
         .ok_or_else(|| ApiError::unavailable("app not hosted here"))?;
+    // `egress`: the app's bytes egress switch and, with `log`, its egress log instead.
+    if body["egress"].as_bool().unwrap_or(false) {
+        let log = body["log"].as_bool().unwrap_or(false);
+        let state = g
+            .read_strong(|m, _| m.bytes_egress(log))
+            .await
+            .map_err(|e| ApiError::unavailable(&e.to_string()))?;
+        return Ok(Json(json!(state)));
+    }
     // `strong`: answered only by the app's leader, after it confirmed it leads.
     let stats = if body["strong"].as_bool().unwrap_or(false) {
         g.read_strong(|m, _| m.storage_stats())
@@ -759,9 +748,7 @@ async fn internal_storage(
         "bytes": stats.bytes,
         "blobBytes": stats.blob_bytes,
         "hiddenFiles": stats.hidden_files,
-        "blobs": stats.blobs.iter().map(|(id, s)| (hex::encode(id), *s)).collect::<Vec<_>>(),
         "files": stats.files.iter().map(|(id, s, h)| (hex::encode(id), *s, hex::encode(h))).collect::<Vec<_>>(),
-        "public": stats.public,
         "contentTypes": stats.content_types,
     })))
 }
@@ -905,9 +892,6 @@ struct HeldBody {
     /// Ask whether it is held as a sealed file, not whether it is held at all.
     #[serde(default)]
     file: bool,
-    /// Count bytes an entry stored here and has not committed yet as held (strong reads only).
-    #[serde(default)]
-    pinned: bool,
     /// Answer a sealed file's size and seal too (`record`).
     #[serde(default)]
     record: bool,
@@ -931,7 +915,7 @@ async fn internal_blob_held(
         if body.file {
             m.is_sealed_file(&raw)
         } else {
-            m.holds_blob(&raw) || (body.pinned && node.blob_guards.is_pinned(&body.id))
+            m.holds_blob(&raw)
         }
     };
     let read = |m: &AppMachine| {
@@ -940,67 +924,20 @@ async fn internal_blob_held(
         } else {
             None
         };
-        (asks(m), m.blob_standing(&raw), record)
+        (asks(m), record)
     };
-    let (held, standing, record) = if body.strong {
+    let (held, record) = if body.strong {
         g.read_strong(|m, _| read(m))
             .await
             .map_err(|e| ApiError::unavailable(&e.to_string()))?
     } else {
         g.read_local(|m, _| read(m))
     };
-    let (published, epoch) = standing.unwrap_or_default();
-    let mut answer = json!({ "held": held, "published": published, "epoch": epoch });
+    let mut answer = json!({ "held": held });
     if let Some((size, seal)) = record {
         answer["record"] = json!({ "size": size, "seal": seal });
     }
     Ok(Json(answer))
-}
-
-/// Pins ids on this node, the app's leader, for a peer that is about to store their bytes
-/// (`ids`), or releases such a pin (`release`).
-#[derive(Deserialize)]
-struct PinBody {
-    #[serde(default)]
-    app: String,
-    #[serde(default)]
-    ids: Vec<String>,
-    release: Option<u64>,
-}
-
-async fn internal_blob_pin(
-    State(node): State<Arc<Node>>,
-    headers: HeaderMap,
-    key: Option<Extension<calimero_sealed::PeerKey>>,
-    Json(body): Json<PinBody>,
-) -> ApiResult {
-    let caller = peer(&node, &headers, key).await?;
-    let app = node.app(&body.app).await?;
-    caller_may_hold(&node, &caller, &app)?;
-    if let Some(token) = body.release {
-        node.blob_guards.release_lease(&app.app_id, token);
-        return Ok(Json(json!({})));
-    }
-    if body.ids.is_empty() || body.ids.len() > MAX_LEASE_IDS {
-        return Err(ApiError::bad_request(
-            "BAD_REQUEST",
-            "a pin names 1 to 16 blobs",
-        ));
-    }
-    for id in &body.ids {
-        parse_blob_id(id)?;
-    }
-    let g = node
-        .hosted(&app.app_id)
-        .ok_or_else(|| ApiError::unavailable("app not hosted here"))?;
-    g.read_strong(|_, _| ())
-        .await
-        .map_err(|e| ApiError::unavailable(&e.to_string()))?;
-    let token = node
-        .blob_guards
-        .lease(&app.app_id, body.ids)
-        .ok_or_else(|| ApiError::new(429, "TOO_MANY_PINS", "too many blob pins are open"))?;
-    Ok(Json(json!({ "token": token })))
 }
 
 /// The system leader's applied index, once it confirmed it leads (`Node::system_read_index`:
@@ -1061,6 +998,33 @@ async fn internal_tenant_index(
         .await
         .map_err(|e| ApiError::unavailable(&e.to_string()))?;
     Ok(Json(json!({ "index": index })))
+}
+
+/// Organization `org` as some accounts see it (`types::Org::as_seen_by`), from this node as
+/// its tenant group's leader, at a read index begun after the request arrived
+/// (`Node::org_read_here`), for a node that holds no copy of it (`node/org_read.rs`). At most
+/// `org_read::MAX_ORG_READ_ACCOUNTS` accounts; `421 NOT_LEADER` naming the leader this node
+/// knows when it does not lead the group.
+async fn internal_org_read(
+    State(node): State<Arc<Node>>,
+    headers: HeaderMap,
+    key: Option<Extension<calimero_sealed::PeerKey>>,
+    Json(body): Json<crate::node::org_read::OrgReadRequest>,
+) -> ApiResult {
+    let _caller = peer(&node, &headers, key).await?;
+    if body.accounts.len() > crate::node::org_read::MAX_ORG_READ_ACCOUNTS {
+        return Err(ApiError::new(
+            413,
+            "TOO_MANY_ACCOUNTS",
+            &format!(
+                "{} accounts in one organization read; at most {}",
+                body.accounts.len(),
+                crate::node::org_read::MAX_ORG_READ_ACCOUNTS
+            ),
+        ));
+    }
+    let answer = node.org_read_here(&body.org, &body.accounts).await?;
+    Ok(Json(json!(answer)))
 }
 
 /// Several system-family groups' read indexes in one request, from a follower that asks this
@@ -1284,18 +1248,15 @@ pub(super) fn routes() -> Router<Arc<Node>> {
         .route("/internal/session/index", post(internal_session_index))
         .route("/internal/tenant/index", post(internal_tenant_index))
         .route("/internal/read-index", post(internal_read_index))
+        .route("/internal/org-read", post(internal_org_read))
         .route("/internal/app/index", post(internal_app_index))
         .route("/internal/clock", post(internal_clock))
         .route("/internal/runtime", post(internal_runtime))
         .route("/internal/digests", post(internal_digests))
         .route("/internal/call", post(internal_call))
         .route(
-            "/internal/upload-begin/{app}/{account}/{size}",
-            post(internal_upload_begin),
-        )
-        .route(
             "/internal/upload/{app}/{account}/{upload}",
-            get(internal_upload_status).delete(internal_upload_abort),
+            delete(internal_upload_abort),
         )
         .route(
             "/internal/upload/{app}/{account}/{upload}/{k}",
@@ -1318,7 +1279,6 @@ pub(super) fn routes() -> Router<Arc<Node>> {
         .route("/internal/blob/get", post(internal_blob_get))
         .route("/internal/blob/held", post(internal_blob_held))
         .route("/internal/blob/delete", post(internal_blob_delete))
-        .route("/internal/blob/pin", post(internal_blob_pin))
         .route("/internal/storage", post(internal_storage))
         .route("/internal/usage", post(internal_usage))
         .route("/internal/usage/today", post(internal_usage_today))
