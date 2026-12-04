@@ -39,6 +39,21 @@ metrics, and sends each applied entry's effect to the watching views. The node r
   `calimero-app-host`'s; the node fails to compile when they differ.
 - The node's rules list ("Rules a change must not break") applies to every change here.
 
+## Determinism
+
+Every replica applies the same entries and must reach the same state and answer, so what an
+entry does depends on the entry and the state only:
+
+- **An area sees `Apply`, not the machine.** `system::Apply` holds the state, the entry's log
+  index, the shard (`role`) and the cluster's name; an area's `apply(m: &mut Apply, cmd)`
+  reaches nothing else of `SystemMachine` (its routing cache, its registries epoch), so a change
+  that would read them does not compile.
+- **No clock, environment or randomness.** `clippy.toml` disallows `SystemTime::now`,
+  `Instant::now`, `std::env::var*`, `thread::sleep` and `SystemRandom::new`, and the
+  randomly ordered `HashMap` and `HashSet`; CI's clippy (`-D warnings`) fails on a use. Time comes
+  from the entry (`at`, `now`), stamped once by the proposing node. A use outside apply (a
+  test's key, the routing cache's lookups) carries an `#[allow]` with its reason.
+
 ## Verify
 
 ```bash

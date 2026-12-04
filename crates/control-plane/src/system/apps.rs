@@ -615,9 +615,9 @@ fn moved_in(
 ///
 /// A command with more fields than a function takes arguments (`UpgradeApp`,
 /// `UpgradeFailed`) goes whole to its function, which takes its fields by name.
-pub(super) fn apply(m: &mut SystemMachine, cmd: SystemCmd) -> Result<Value, Rejection> {
+pub(super) fn apply(m: &mut super::Apply<'_>, cmd: SystemCmd) -> Result<Value, Rejection> {
     let index = m.index;
-    let state = &mut m.state;
+    let state = &mut *m.state;
     match cmd {
         SystemCmd::CreateApp {
             app,

@@ -679,6 +679,10 @@ pub fn key_proof_id(proof: &Value) -> Option<&str> {
 }
 
 #[cfg(test)]
+#[allow(
+    clippy::disallowed_methods,
+    reason = "a test device's key, made outside any apply"
+)]
 mod holder_tests {
     use ring::rand::SystemRandom;
     use ring::signature::{EcdsaKeyPair, KeyPair, ECDSA_P256_SHA256_FIXED_SIGNING};

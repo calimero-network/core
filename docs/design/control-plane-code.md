@@ -95,9 +95,9 @@ format.
 | --- | --- | --- | --- |
 | 0 | System state as rows ([#5725](https://github.com/calimero-network/core/pull/5725)) | merged | rc.41 |
 | 1 | Shared storage crate; system state on tables with indexes (store format 7) | revoke-by-account reads only that account's sessions; a membership change writes one row; `scale_load` before and after | rc.41 |
-| 2 | Control-plane crate (`crates/control-plane`): move as is, cut the 30 uses: implemented, in review | `calimero-node` builds against it; no behaviour change; the fuzz target and property tests depend on the new crate only | any |
-| 3 | The node's own app-group records on tables (store format 8, snapshot format 6): implemented, in review | actions, outbox, run keys, step cache, pipelines declared as tables; per-table versions in the store | rc.41, else a migration |
-| 4 | Areas own their tables, one area per pull request, sessions and accounts first | `system.rs` holds dispatch only | any |
+| 2 | Control-plane crate (`crates/control-plane`): move as is, cut the 30 uses ([#5837](https://github.com/calimero-network/core/pull/5837), merged) | `calimero-node` builds against it; no behaviour change; the fuzz target and property tests depend on the new crate only | any |
+| 3 | The node's own app-group records on tables (store format 8, snapshot format 6) ([#5827](https://github.com/calimero-network/core/pull/5827), merged) | actions, outbox, run keys, step cache, pipelines declared as tables; per-table versions in the store | rc.41, else a migration |
+| 4 | Areas own their tables, one area per pull request, sessions and accounts first; first, an area applies through `Apply` and the crate reads no clock (in review) | `system.rs` holds dispatch only | any |
 | 5 | Recorded flows: invited sign-up, then organization deletion | each step's crash and race is a test | any, behind a feature gate |
 | 6 | `Node` as services, an area at a time as it is touched | handlers call services; services tested without a cluster | any |
 
