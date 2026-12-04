@@ -65,8 +65,8 @@ use crate::component::xcall::{
     backoff_ms, delivery_refs, share_budget, Outgoing, XcallFrom, DELIVER_BATCH, XCALL_WINDOW_MS,
 };
 use crate::component::{
-    parse_hex32, utc_day, Applied, CallBody, CallEntry, ComponentCmd, DayUsage, FileMark, Outcome,
-    RunUsage, SysDirectory, TickEntry, UsageBook, SWEEP_EVERY_MS,
+    parse_hex32, utc_day, Applied, CallBody, CallEntry, ComponentCmd, DayUsage, Egressed, FileMark,
+    Outcome, RunUsage, SysDirectory, TickEntry, UsageBook, SWEEP_EVERY_MS,
 };
 use crate::error::ApiError;
 use crate::metrics::CallPhase;
@@ -421,6 +421,7 @@ fn entry_bytes(cmd: &mut ComponentCmd) -> (Vec<u8>, bool) {
     match cmd {
         ComponentCmd::Call(entry) => {
             entry.outcome = entry.outcome.denied(DENIED);
+            entry.egressed = None;
             entry.body = None;
             entry.received.clear();
         }
@@ -448,6 +449,17 @@ fn entry_bytes(cmd: &mut ComponentCmd) -> (Vec<u8>, bool) {
         | ComponentCmd::UnloggedRun { .. } => {}
     }
     (crate::component::encode_entry(cmd), true)
+}
+
+/// Why the leader refuses a call whose egress row `apply` would not keep.
+fn call_row_refusal(row: &Egressed, caller: &Caller) -> Option<ApiError> {
+    let by = crate::api::named(caller);
+    (!crate::component::stream_row_fits(&row.refs, &by)).then(|| {
+        ApiError::bad_request(
+            "EGRESS_NOT_LOGGABLE",
+            "this call's file egress cannot be logged",
+        )
+    })
 }
 
 /// Whether an applied entry recorded none of the blobs it stored: it conflicted, or apply
@@ -535,27 +547,37 @@ fn moves_runs(outcome: &Outcome) -> bool {
 }
 
 /// The files a run opened with `bytes.open` (hex id and size), each once.
-pub(crate) type Opened = Vec<(String, u64)>;
+type OpenedFiles = Vec<(String, u64)>;
 
-/// What `internal/call` answers: the applied call, and under `opened` the files its run opened.
+/// What a call's run opened, and whether its entry carries the egress row for it.
+#[derive(Default)]
+pub(crate) struct Opened {
+    pub files: OpenedFiles,
+    pub logged: bool,
+}
+
+/// What `internal/call` answers: the applied call, and under `opened` the files its run opened
+/// and under `rowLogged` whether its entry carries their row.
 pub(super) fn applied_json(a: &Applied, opened: &Opened) -> Result<Value, ApiError> {
     let mut v = serde_json::to_value(a).map_err(|e| ApiError::internal(&e.to_string()))?;
-    if let (Some(map), false) = (v.as_object_mut(), opened.is_empty()) {
-        let _prev = map.insert("opened".to_owned(), json!(opened));
+    if let (Some(map), false) = (v.as_object_mut(), opened.files.is_empty()) {
+        let _prev = map.insert("opened".to_owned(), json!(opened.files));
+        let _prev = map.insert("rowLogged".to_owned(), json!(opened.logged));
     }
     Ok(v)
 }
 
 /// [`applied_json`] read back.
 fn applied_with_opened(mut v: Value) -> Result<(Applied, Opened), ApiError> {
-    let opened = v
-        .as_object_mut()
-        .and_then(|map| map.remove("opened"))
+    let mut take = |key| v.as_object_mut().and_then(|map| map.remove(key));
+    let files = take("opened")
         .map(serde_json::from_value)
         .transpose()
         .map_err(|e| ApiError::internal(&e.to_string()))?;
+    let logged = take("rowLogged").and_then(|l| l.as_bool()).unwrap_or(false);
     let applied = serde_json::from_value(v).map_err(|e| ApiError::internal(&e.to_string()))?;
-    Ok((applied, opened.unwrap_or_default()))
+    let files = files.unwrap_or_default();
+    Ok((applied, Opened { files, logged }))
 }
 
 /// A finished run: its outcome, and the ciphertext of the files it made, which stays
@@ -567,7 +589,7 @@ struct Ran {
     _pending: Option<Arc<PendingBytes>>,
     /// What a view read, when its run recorded it (`RunExtras::read_set`).
     read_set: Option<calimero_app_host::ReadSet>,
-    opened: Opened,
+    opened: OpenedFiles,
 }
 
 /// A view run on this replica ([`Node::view_component`]).
@@ -1969,7 +1991,7 @@ impl Node {
                     ..Outcome::default()
                 },
             );
-            return Ok((unreached, Opened::new()));
+            return Ok((unreached, Opened::default()));
         }
         // A read-only member's call runs, but one that would write keys or emit
         // events is refused (v1 discarded such writes; a client is told).
@@ -2011,7 +2033,7 @@ impl Node {
         let meter = self.meter(&req.app_id, &bundle);
         let mut answered = false;
         let mut persisted = Stored::default();
-        let mut opened = Opened::new();
+        let mut opened = Opened::default();
         // The run that built the entry, and when the entry was proposed: a logged
         // call's two phases (`calimero_call_phase_duration_seconds`).
         let mut ran_for = None;
@@ -2176,10 +2198,25 @@ impl Node {
                         }
                         ran
                     };
-                    opened.clone_from(&ran.opened);
+                    // An answer that is not `Ok` carries no file's bytes.
+                    let sent = ran.outcome.status == Status::Ok;
                     let egressed = app
                         .as_ref()
+                        .filter(|_| sent)
                         .and_then(|app| self.egressed_by_call(app, req, &ran.opened));
+                    if let Some(e) = egressed
+                        .as_ref()
+                        .and_then(|row| call_row_refusal(row, &req.caller))
+                    {
+                        refused = Some(e);
+                        return Staged::Done(Proposal::Reply(Vec::new()));
+                    }
+                    if sent {
+                        opened = Opened {
+                            files: ran.opened.clone(),
+                            logged: egressed.is_some(),
+                        };
+                    }
                     let outcome = ran.outcome;
                     // A retryable run (wall clock or node unavailable) is not logged and does not spend the
                     // key.
@@ -2395,7 +2432,7 @@ impl Node {
         }
         // Only a run whose entry was logged answers with what it opened.
         if !(p.appended && answered) || a.conflict {
-            opened.clear();
+            opened = Opened::default();
         }
         Ok((a, opened))
     }
@@ -2734,7 +2771,7 @@ impl Node {
     }
 
     /// [`Self::call_component`], and the files the call's run opened with `bytes.open`.
-    async fn call_component_reading(
+    pub(crate) async fn call_component_reading(
         &self,
         req: &CallRequest,
     ) -> Result<(Applied, Opened), ApiError> {
@@ -4618,6 +4655,69 @@ mod judged_on_tests {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn egressing_call(args: Value) -> ComponentCmd {
+        ComponentCmd::Call(Box::new(CallEntry {
+            method: "m".into(),
+            args,
+            caller: Caller::Public,
+            idempotency_key: None,
+            consent: None,
+            ts_ms: 0,
+            base_index: 0,
+            id_term: 0,
+            id_seq: 0,
+            outcome: Outcome::default(),
+            xcall: None,
+            base_digest: None,
+            body: None,
+            received: Vec::new(),
+            body_hash: None,
+            egressed: Some(crate::component::Egressed {
+                refs: vec!["ab".repeat(32)],
+                ref_count: 1,
+                bytes: 5,
+            }),
+        }))
+    }
+
+    /// A call whose egress row `apply` would drop (a caller's name too long for it) is refused
+    /// at propose, so no answer goes out without its row.
+    #[test]
+    fn a_call_whose_row_would_not_fit_is_refused() {
+        let row = |refs: Vec<String>| Egressed {
+            refs,
+            ref_count: 1,
+            bytes: 5,
+        };
+        let id = "ab".repeat(32);
+        let visitor = |key: &str| Caller::Visitor {
+            link: "l".into(),
+            key: key.into(),
+        };
+        assert!(call_row_refusal(&row(vec![id.clone()]), &visitor("k")).is_none());
+        let long = "k".repeat(crate::component::blobs::MAX_EGRESS_BY_BYTES);
+        assert!(call_row_refusal(&row(vec![id.clone()]), &visitor(&long)).is_some());
+        assert!(call_row_refusal(&row(vec![]), &visitor("k")).is_some());
+        assert!(call_row_refusal(&row(vec![id.clone(), id]), &visitor("k")).is_some());
+    }
+
+    /// An entry replaced for its size is a denied call: no bytes left, so no row is kept for it.
+    #[test]
+    fn an_oversize_call_keeps_no_egress_row() {
+        let small = egressing_call(Value::Null);
+        let ComponentCmd::Call(entry) = &small else {
+            unreachable!()
+        };
+        assert!(entry.egressed.is_some());
+        let mut big = egressing_call(Value::String("x".repeat(calimero_log::MAX_ENTRY_BYTES)));
+        let (_bytes, replaced) = entry_bytes(&mut big);
+        assert!(replaced);
+        let ComponentCmd::Call(entry) = &big else {
+            unreachable!()
+        };
+        assert!(entry.egressed.is_none(), "{:?}", entry.egressed);
+    }
 
     /// A system state with the apps `sender` (org `o1`), `peer` (`o1`, named by the sender's
     /// release) and `far` (`o2`), each of the release `declares` of its name says declares

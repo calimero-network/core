@@ -20,6 +20,7 @@ mod lag;
 mod moves;
 mod page;
 mod reads;
+mod rechecks;
 mod replays;
 mod streams;
 mod switch;

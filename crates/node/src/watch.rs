@@ -604,6 +604,16 @@ pub struct SharedRun {
     pub read_set: ReadSet,
     /// The app's last entry in the state the view read.
     pub last_entry: u64,
+    /// The run opened files, which each caller that receives them is logged for.
+    pub opened: bool,
+}
+
+impl SharedRun {
+    /// Whether a watch of another caller may take this run as its own.
+    #[must_use]
+    pub fn for_any_caller(&self) -> bool {
+        !self.read_set.reads_caller() && !self.opened
+    }
 }
 
 /// `(app, view, arguments as JSON)` and the caller (`None`: a view that did not read it).
@@ -1156,10 +1166,24 @@ mod tests {
             answer: Ok(Value::Null),
             read_set: ReadSet::default(),
             last_entry: 5,
+            opened: false,
         }));
         assert!(runs.caller_free("app", "v", "{}", (5, 9)).is_some());
         // A state moved on: the kept answer is of a state gone by.
         assert!(runs.caller_free("app", "v", "{}", (6, 9)).is_none());
+    }
+
+    #[test]
+    fn a_run_that_opened_files_is_not_taken_by_another_caller() {
+        let run = |opened| SharedRun {
+            version: (5, 9),
+            answer: Ok(Value::Null),
+            read_set: ReadSet::default(),
+            last_entry: 5,
+            opened,
+        };
+        assert!(run(false).for_any_caller());
+        assert!(!run(true).for_any_caller());
     }
 
     #[test]

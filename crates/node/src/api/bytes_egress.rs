@@ -32,7 +32,7 @@ use crate::component::blobs::{
 };
 use crate::component::{parse_hex32, Egressed};
 use crate::error::ApiError;
-use crate::node::{require_caught_up, CallRequest, Node};
+use crate::node::{require_caught_up, CallRequest, Node, Opened};
 use crate::types::{AppRecord, Caller};
 
 const NOT_DECLARED: &str = "BYTES_EGRESS_NOT_DECLARED";
@@ -513,6 +513,54 @@ impl Node {
         opened: &[(String, u64)],
         limited: bool,
     ) -> Result<(), ApiError> {
+        let Some((app, refs, bytes)) = self.egress_files(app_id, caller, own_page, opened).await?
+        else {
+            return Ok(());
+        };
+        let sources = self.sources_of(&app, &refs).await?;
+        if !self.egress_open_now(&app).await? || !self.sources_open(&sources).await? {
+            return Err(ApiError::not_found("no such stream"));
+        }
+        self.egress_log(&app, caller, refs, bytes, limited).await
+    }
+
+    /// Judges again, after its entry committed, a call's answer that opened files for a caller
+    /// outside the organization: it goes only when the entry carries the row and egress is still
+    /// open for the app and the apps its files came from; nothing is logged or counted.
+    pub(crate) async fn egress_recheck(
+        &self,
+        app_id: &str,
+        caller: &Caller,
+        own_page: bool,
+        opened: &Opened,
+    ) -> Result<(), ApiError> {
+        #[cfg(feature = "testing")]
+        crate::testing::park_call_answer(&self.config.data_dir).await;
+        let Some((app, refs, _)) = self
+            .egress_files(app_id, caller, own_page, &opened.files)
+            .await?
+        else {
+            return Ok(());
+        };
+        let sources = self.sources_of(&app, &refs).await?;
+        if !opened.logged
+            || !self.egress_open_now(&app).await?
+            || !self.sources_open(&sources).await?
+        {
+            return Err(ApiError::not_found("no such stream"));
+        }
+        Ok(())
+    }
+
+    /// The app, hex refs and total size of `opened` when `caller` needs them logged to receive
+    /// them, after a caught-up read of the organization; none when it needs nothing.
+    async fn egress_files(
+        &self,
+        app_id: &str,
+        caller: &Caller,
+        own_page: bool,
+        opened: &[(String, u64)],
+    ) -> Result<Option<(AppRecord, Vec<String>, u64)>, ApiError> {
         let client = matches!(
             caller,
             Caller::Account { .. }
@@ -521,22 +569,18 @@ impl Node {
                 | Caller::Public
         );
         if opened.is_empty() || !client {
-            return Ok(());
+            return Ok(None);
         }
         let app = self.app(app_id).await?;
         require_caught_up(self.org_fresh(&app.org).await)?;
         if !own_page && may_handle_files(self, &app, caller.account()) {
-            return Ok(());
+            return Ok(None);
         }
         let refs: Vec<String> = opened.iter().map(|(id, _)| id.clone()).collect();
         let bytes = opened
             .iter()
             .fold(0, |sum: u64, (_, size)| sum.saturating_add(*size));
-        let sources = self.sources_of(&app, &refs).await?;
-        if !self.egress_open_now(&app).await? || !self.sources_open(&sources).await? {
-            return Err(ApiError::not_found("no such stream"));
-        }
-        self.egress_log(&app, caller, refs, bytes, limited).await
+        Ok(Some((app, refs, bytes)))
     }
 
     /// Counts a release of `refs` and `bytes` to `caller` among its starts of the minute when
