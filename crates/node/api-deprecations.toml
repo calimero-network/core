@@ -28,40 +28,40 @@
 
 [[cutover]]
 route = "GET /apps/{app}/runs/{run}/logs"
-pr = 0  # TODO: this PR's number
+pr = 5896
 why = "a compute run keeps no log, so the route only ever answered { logs: [] }; deprecated since 1.0.0-rc.36, past its remove_after (rc.39)"
 
 [[cutover]]
 route = "GET /job/runs/{app}/{run}/{attempt}/log/{k}"
-pr = 0  # TODO: this PR's number
+pr = 5896
 why = "a job node keeps no run log; deprecated since 1.0.0-rc.36, past its remove_after (rc.39)"
 
 [[cutover]]
 route = "GET /job/runs/{app}/{run}/{attempt}/log/key"
-pr = 0  # TODO: this PR's number
+pr = 5896
 why = "a job node keeps no run log; deprecated since 1.0.0-rc.36, past its remove_after (rc.39)"
 
 [[cutover]]
 wit = "1.0.0"
-pr = 0  # TODO: this PR's number
+pr = 5896
 why = "the calimero:app WIT starts again at 1.0.0 with core 1.0.0: a component built on any 0.y.z world is refused at install and rebuilt with the 1.0 SDK"
 
 [[cutover]]
 route = "GET /auth/backup-key"
-pr = 0  # TODO: this PR's number
+pr = 5896
 why = "every app is in an organization, so no app's backups were ever sealed to an account's own key: the key an account set here was stored and never used (#5103); an organization's key is POST /orgs/{org}/backup-key"
 
 [[cutover]]
 route = "POST /auth/backup-key"
-pr = 0  # TODO: this PR's number
+pr = 5896
 why = "as GET /auth/backup-key: the account's own key was stored and never used"
 
 [[cutover]]
 field = "initArgs"
-pr = 0  # TODO: this PR's number
+pr = 5896
 why = "GET /apps/{app} answers initArgs only to those who manage the app's grants (#5492): a member who does not is answered without it, and without the grants naming other people"
 
 [[cutover]]
 field = "logs"
-pr = 0  # TODO: this PR's number
+pr = 5896
 why = "the field of GET /apps/{app}/runs/{run}/logs, removed with that route: a compute run keeps no log"

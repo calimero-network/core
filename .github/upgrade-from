@@ -11,4 +11,4 @@
 # cutover: replace the version line with `hard-cutover: <PR> <why>` in that PR, title
 # it with `!`, and add it to mdma's release_compat CUTOVERS. The job then
 # reports the cutover instead of running, until the next release puts a version back.
-hard-cutover: 0 core 1.0.0 resets every version to 1 (store, snapshot and entry formats under new markers, calimero:app@1.0.0) and drops every release candidate's feature gates and deprecated routes: no 1.0.0-rc.N store, snapshot, log entry or app component is read, so clusters are recreated, not rolled
+hard-cutover: 5896 core 1.0.0 resets every version to 1 (store, snapshot and entry formats under new markers, calimero:app@1.0.0) and drops every release candidate's feature gates and deprecated routes: no 1.0.0-rc.N store, snapshot, log entry or app component is read, so clusters are recreated, not rolled
