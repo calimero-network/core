@@ -29,6 +29,7 @@ pub struct Fleet {
     /// The operator's prices; left out until set.
     #[serde(default, skip_serializing_if = "rows::skip::none")]
     pub price_table: Tracked<Option<PriceTable>>,
+    #[serde(deserialize_with = "number_keys")]
     pub nodes: Tracked<BTreeMap<u64, NodeRecord>>,
     /// Nodes the operator removed (`RemoveNode`): registered again only by
     /// the operator (`/ops/nodes`).
@@ -41,7 +42,7 @@ pub struct Fleet {
     pub draining_nodes: Tracked<std::collections::BTreeSet<u64>>,
     /// Moves with every registration and removal of a node id, so what a
     /// node kept about an id (an attestation) is dropped when the id changes.
-    #[serde(default)]
+    #[serde(default, deserialize_with = "number_keys")]
     pub node_epoch: Tracked<BTreeMap<u64, u64>>,
     #[serde(default)]
     pub quotas: Tracked<Quotas>,
@@ -49,6 +50,44 @@ pub struct Fleet {
     /// decisions are signed with.
     #[serde(default)]
     pub operator_key: Tracked<Option<crate::proof::OperatorKey>>,
+}
+
+/// Read a map keyed by node id whose keys may come as strings: JSON writes every map key as
+/// one, and a `#[serde(flatten)]` struct's fields reach their own deserializer through serde's
+/// buffer, which hands JSON's keys on as strings where the field's own `Deserialize` would have
+/// read them as numbers.
+fn number_keys<'de, D, V>(d: D) -> Result<Tracked<BTreeMap<u64, V>>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+    V: Deserialize<'de>,
+{
+    #[derive(PartialEq, Eq, PartialOrd, Ord)]
+    struct Id(u64);
+    impl<'de> Deserialize<'de> for Id {
+        fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+            struct Visit;
+            impl serde::de::Visitor<'_> for Visit {
+                type Value = u64;
+                fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                    f.write_str("a node id, as a number or a string")
+                }
+                fn visit_u64<E: serde::de::Error>(self, v: u64) -> Result<u64, E> {
+                    Ok(v)
+                }
+                fn visit_i64<E: serde::de::Error>(self, v: i64) -> Result<u64, E> {
+                    u64::try_from(v).map_err(E::custom)
+                }
+                fn visit_str<E: serde::de::Error>(self, v: &str) -> Result<u64, E> {
+                    v.parse().map_err(E::custom)
+                }
+            }
+            d.deserialize_any(Visit).map(Id)
+        }
+    }
+    let map = BTreeMap::<Id, V>::deserialize(d)?;
+    Ok(Tracked::new(
+        map.into_iter().map(|(Id(k), v)| (k, v)).collect(),
+    ))
 }
 
 impl Fleet {
