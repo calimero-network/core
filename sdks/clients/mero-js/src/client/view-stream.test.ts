@@ -7,6 +7,7 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 
 import { StandInNode } from '../../tests/support/stand-in-node.js';
 import { concat, hex } from '../crypto/internal.js';
+import { THROTTLE_TRIES } from '../runtime/transport.js';
 import { StreamError, StreamReader } from '../sealed/stream.js';
 import { CalimeroClient, CalimeroError } from './index.js';
 import vectors from './fixtures/stream-vectors.json' with { type: 'json' };
@@ -109,5 +110,37 @@ describe('viewStream', () => {
     const { error } = await drain(client().viewStream('app', 'read', {}, { minIndex: 9 }));
     expect(error).toBeInstanceOf(CalimeroError);
     expect((error as CalimeroError).code).toBe('NOT_CAUGHT_UP');
+  });
+
+  describe('a 429 under the stream cap', () => {
+    const capped = (after?: string) => ({
+      status: 429,
+      json: { error: 'RATE_LIMITED', message: 'too many streams' },
+      headers: after === undefined ? [] : ([['retry-after', after]] as Array<[string, string]>),
+    });
+    const valid = VECTORS.find((v) => v.name === 'valid') as Vector;
+
+    it('is sent again after the stated wait, before any byte', async () => {
+      let capsLeft = 2;
+      node.answer = () => (capsLeft-- > 0 ? capped('0') : { status: 200, bytes: bytesOf(valid.wire), contentType: STREAM });
+      const { view, error } = await drain(client().viewStream('app', 'read', {}));
+      expect(error).toBeUndefined();
+      expect(view?.size).toBe(14);
+      expect(node.requests).toHaveLength(3);
+    });
+
+    it('gives up after the tries bound with the node error', async () => {
+      node.answer = () => capped('0');
+      const { error } = await drain(client().viewStream('app', 'read', {}));
+      expect((error as CalimeroError).code).toBe('RATE_LIMITED');
+      expect(node.requests).toHaveLength(THROTTLE_TRIES);
+    });
+
+    it.each([[undefined], ['31'], ['soon']])('is not sent again for Retry-After %s', async (after) => {
+      node.answer = () => capped(after);
+      const { error } = await drain(client().viewStream('app', 'read', {}));
+      expect((error as CalimeroError).code).toBe('RATE_LIMITED');
+      expect(node.requests).toHaveLength(1);
+    });
   });
 });

@@ -43,6 +43,7 @@ export async function callWithBody(
       [KEY_HEADER]: options.idempotencyKey ?? newIdempotencyKey(),
     },
     retry: true,
+    throttle: true,
     signal: options.signal,
   });
   if (!response.ok) throw await refusal(response);

@@ -185,6 +185,8 @@ await client.callWithBody(app, 'put', { name: 'notes.txt' }, bytes); // a Blob, 
 
 The args travel in the `X-Calimero-Args` header.
 A `503` is sent again with the same idempotency key, which you may pass as `{ idempotencyKey }`.
+So is a `429` that carries a `Retry-After` of at most 30 seconds (the node's cap on open bodies or streams), after that wait and up to 4 sends in all; a `429` without one (a quota such as `TOO_MANY_UNUSED_BODIES`) throws at once.
+`viewStream` does the same before its first byte.
 
 A view that answers byte parts is read with `viewStream`:
 

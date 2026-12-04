@@ -4,7 +4,7 @@
  * trailer has confirmed the whole.
  */
 
-import { routePath, type NodeTransport } from '../runtime/transport.js';
+import { refusal, routePath, type NodeTransport } from '../runtime/transport.js';
 import { StreamError, STREAM_CONTENT_TYPE, StreamReader } from '../sealed/stream.js';
 
 export interface ViewStreamOptions {
@@ -27,7 +27,7 @@ export interface StreamedView {
  * them. A failed check is a {@link StreamError}; the node's refusal is the transport's typed error.
  */
 export async function* viewStream(
-  transport: Pick<NodeTransport, 'request'>,
+  transport: Pick<NodeTransport, 'exchange'>,
   app: string,
   method: string,
   args: unknown,
@@ -35,7 +35,13 @@ export async function* viewStream(
 ): AsyncGenerator<Uint8Array, StreamedView> {
   const body: Record<string, unknown> = { method, args };
   if (options.minIndex !== undefined) Object.assign(body, { minIndex: options.minIndex, consistency: 'stale' });
-  const response = await transport.request('POST', routePath('apps/{app}/views', { app }), { body, signal: options.signal });
+  const response = await transport.exchange('POST', routePath('apps/{app}/views', { app }), {
+    body,
+    retry: true,
+    throttle: true,
+    signal: options.signal,
+  });
+  if (!response.ok) throw await refusal(response);
   if (response.headers.get('content-type') !== STREAM_CONTENT_TYPE) {
     await response.body?.cancel();
     throw new StreamError('BAD_ANSWER', 'the view answered a value, not a stream');

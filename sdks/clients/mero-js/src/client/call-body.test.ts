@@ -7,6 +7,7 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 
 import { StandInNode } from '../../tests/support/stand-in-node.js';
 import { fromB64url } from '../runtime/passkey.js';
+import { THROTTLE_TRIES } from '../runtime/transport.js';
 import { CalimeroClient, CalimeroError, UnavailableError } from './index.js';
 
 const node = new StandInNode();
@@ -76,5 +77,35 @@ describe('callWithBody', () => {
   it('encodes the app and method as path segments', async () => {
     await client().callWithBody('a/b', 'm n', {}, BYTES);
     expect(node.requests[0].head.path).toBe('/apps/a%2Fb/methods/m%20n');
+  });
+
+  describe('a 429 under a concurrency cap', () => {
+    const capped = (after?: string) => ({
+      status: 429,
+      json: { error: 'TOO_MANY_BODIES', message: 'too many bodies' },
+      headers: after === undefined ? [] : ([['retry-after', after]] as Array<[string, string]>),
+    });
+
+    it('is sent again after the stated wait, under the same key', async () => {
+      let capsLeft = 2;
+      node.answer = () => (capsLeft-- > 0 ? capped('0') : { status: 200, json: { output: 'ok' } });
+      await client().callWithBody('app', 'put', {}, BYTES);
+      expect(node.requests).toHaveLength(3);
+      expect(new Set(node.requests.map((_, i) => header('idempotency-key', i))).size).toBe(1);
+    });
+
+    it('gives up after the tries bound with the node error', async () => {
+      node.answer = () => capped('0');
+      const error = await client().callWithBody('app', 'put', {}, BYTES).catch((e: unknown) => e);
+      expect((error as CalimeroError).code).toBe('TOO_MANY_BODIES');
+      expect(node.requests).toHaveLength(THROTTLE_TRIES);
+    });
+
+    it.each([[undefined], ['31'], ['soon']])('is not sent again for Retry-After %s', async (after) => {
+      node.answer = () => capped(after);
+      const error = await client().callWithBody('app', 'put', {}, BYTES).catch((e: unknown) => e);
+      expect((error as CalimeroError).code).toBe('TOO_MANY_BODIES');
+      expect(node.requests).toHaveLength(1);
+    });
   });
 });
