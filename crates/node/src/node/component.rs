@@ -519,7 +519,7 @@ fn marked_blobs(cmd: &ComponentCmd, blobs: &[Blob]) -> Vec<Blob> {
 
 /// Whether a call's outcome changes anything a read-only member may not: keys, events,
 /// files, the xcalls it sends and actions it starts (each a later write), and the
-/// compute runs it starts or cancels (they spend the org's run quota).
+/// compute runs it starts or cancels and the jobs it submits (they spend the org's run quota).
 fn writes(outcome: &Outcome) -> bool {
     !outcome.diff.is_empty()
         || !outcome.events.is_empty()
@@ -529,9 +529,11 @@ fn writes(outcome: &Outcome) -> bool {
         || moves_runs(outcome)
 }
 
-/// Whether a call's outcome starts or cancels a compute run.
+/// Whether a call's outcome starts or cancels a compute run, or submits a job.
 fn moves_runs(outcome: &Outcome) -> bool {
-    !outcome.compute_starts.is_empty() || !outcome.compute_cancels.is_empty()
+    !outcome.compute_starts.is_empty()
+        || !outcome.compute_cancels.is_empty()
+        || !outcome.job_changes.is_empty()
 }
 
 /// The files a run opened with `bytes.open` (hex id and size), each once.
