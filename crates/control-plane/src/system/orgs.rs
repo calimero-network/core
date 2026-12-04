@@ -284,7 +284,6 @@ pub(super) fn authorize(proofs: &Proofs<'_>, cmd: &SystemCmd) -> Result<Option<S
             team,
             actor,
             consent,
-            apps_need_consent: true,
             keep_apps,
         } => authorize_team_delete(proofs, org, team, actor, consent, *keep_apps),
         SystemCmd::RemoveTeamMember {
@@ -532,21 +531,12 @@ pub(super) fn prejudge(s: &SystemState, cmd: &SystemCmd) -> Result<(), Rejection
             parent,
             join,
             actor,
-            member_child_teams,
             ..
         } => (
             org,
             parent.as_deref(),
             actor,
-            check_new_team(
-                s,
-                org,
-                team_id,
-                actor,
-                parent.as_deref(),
-                *join,
-                *member_child_teams,
-            ),
+            check_new_team(s, org, team_id, actor, parent.as_deref(), *join),
         ),
         SystemCmd::UpdateTeam {
             org,
@@ -782,11 +772,10 @@ pub(super) fn apply(m: &mut super::Apply<'_>, cmd: SystemCmd) -> Result<Value, R
             team,
             account,
             actor,
-            subtree,
             ..
         } => {
             let organization = state.orgs.get_mut(&org).ok_or(NO_SUCH_ORG)?;
-            remove_team_row(organization, &team, &account, &actor, subtree)?;
+            remove_team_row(organization, &team, &account, &actor)?;
             Ok(Value::Null)
         }
         SystemCmd::RemoveTeamMembers {
@@ -800,15 +789,12 @@ pub(super) fn apply(m: &mut super::Apply<'_>, cmd: SystemCmd) -> Result<Value, R
             invite_key,
             invite,
             actor,
-            teams_seen,
             ..
-        } => create_invite(state, invite_key, invite, actor, teams_seen),
+        } => create_invite(state, invite_key, invite, actor),
         SystemCmd::RedeemInvite {
             invite_key,
             account,
             now,
-            free_when_unchanged,
-            clamp_grants,
             redeemer,
             ..
         } => {
@@ -830,13 +816,7 @@ pub(super) fn apply(m: &mut super::Apply<'_>, cmd: SystemCmd) -> Result<Value, R
                 }
             }
             check_known_account(state, &account)?;
-            let org = state.redeem_org_invite(
-                &invite_key,
-                &account,
-                now,
-                free_when_unchanged,
-                clamp_grants,
-            )?;
+            let org = state.redeem_org_invite(&invite_key, &account, now)?;
             Ok(json!(InviteRedeemed {
                 app: None,
                 org,
@@ -861,22 +841,8 @@ pub(super) fn apply(m: &mut super::Apply<'_>, cmd: SystemCmd) -> Result<Value, R
             shared,
             nonce,
             actor,
-            member_child_teams,
-            all_apps_rows,
-            by_release,
             ..
-        } => state.scope_apps(
-            &org,
-            apps,
-            shared,
-            &nonce,
-            &actor,
-            ScopeAsLogged {
-                member_child_teams,
-                all_apps_rows,
-                by_release,
-            },
-        ),
+        } => state.scope_apps(&org, apps, shared, &nonce, &actor),
         // SAFETY: `SystemCmd::area` sends a command only to the module of
         // its area, and this match has an arm for each command of it.
         _ => unreachable!("a command of another area reached orgs::apply"),
@@ -893,8 +859,6 @@ fn create_org(state: &mut SystemState, cmd: SystemCmd) -> Result<Value, Rejectio
         release,
         recovery_key,
         at,
-        name_fits,
-        personal,
         app_team,
         capabilities,
     } = cmd
@@ -909,9 +873,7 @@ fn create_org(state: &mut SystemState, cmd: SystemCmd) -> Result<Value, Rejectio
     {
         return Err(NO_SUCH_PACKAGE);
     }
-    if name_fits {
-        org_name_fits(&name)?;
-    }
+    org_name_fits(&name)?;
     check_defined_capabilities(capabilities)?;
     let recovery = recovery_key
         .map(|key| recovery_key_of(key, at))
@@ -919,11 +881,11 @@ fn create_org(state: &mut SystemState, cmd: SystemCmd) -> Result<Value, Rejectio
     if state.orgs.contains_key(&org_id) {
         return Err(ORG_EXISTS);
     }
-    check_org_allowance(state, &actor, personal, at)?;
+    check_org_allowance(state, &actor, at)?;
     if at > 0 {
         forget_held_orgs(state, at);
     }
-    let mut org = new_org(org_id.clone(), name, actor.clone(), release, personal);
+    let mut org = new_org(org_id.clone(), name, actor.clone(), release);
     org.recovery = recovery;
     // The default capabilities are set once the app team is made, so its rows
     // are made under a new organization's default; a refused team removes the org.
@@ -1004,17 +966,11 @@ fn seed_tenant(
     Ok(Value::Null)
 }
 
-/// Raise a tenant machine's cluster-wide marks to those `SyncTenantMarks`
-/// carries ([`SystemCmd::SyncTenantMarks`]): the cluster version only ever
-/// rises, and an index mark not yet set starts at this entry.
+/// Raise a tenant machine's cluster version to the one `SyncTenantMarks`
+/// carries ([`SystemCmd::SyncTenantMarks`]): it only ever rises.
 fn sync_tenant_marks(m: &mut super::Apply<'_>, cmd: SystemCmd) -> Result<Value, Rejection> {
     let SystemCmd::SyncTenantMarks {
-        cluster_version,
-        current_rules,
-        session_proofs,
-        attributes_by_release,
-        expires_proofs,
-        ..
+        cluster_version, ..
     } = cmd
     else {
         // SAFETY: `apply` sends only a `SyncTenantMarks` here.
@@ -1023,7 +979,6 @@ fn sync_tenant_marks(m: &mut super::Apply<'_>, cmd: SystemCmd) -> Result<Value, 
     if *m.role == crate::system::shard::ShardId::Root {
         return Err("a tenant's marks are synced only on its tenant group".into());
     }
-    let index = m.index;
     let state = &mut *m.state;
     if let Some(v) = cluster_version {
         let newer = state
@@ -1034,18 +989,10 @@ fn sync_tenant_marks(m: &mut super::Apply<'_>, cmd: SystemCmd) -> Result<Value, 
             *state.cluster_version = Some(v);
         }
     }
-    if current_rules && state.current_rules_from.is_none() {
-        *state.current_rules_from = Some(index);
-    }
-    if session_proofs && state.session_proofs_from.is_none() {
-        *state.session_proofs_from = Some(index);
-    }
-    *state.attributes_by_release |= attributes_by_release;
-    *state.expires_proofs |= expires_proofs;
     Ok(Value::Null)
 }
 
-/// Whether a tenant state lags `root`'s cluster-wide marks
+/// Whether a tenant state lags `root`'s cluster version
 /// ([`SystemCmd::SyncTenantMarks`]), and the command that brings it level.
 pub fn tenant_marks_lag(org: &str, tenant: &SystemState, root: &SystemState) -> Option<SystemCmd> {
     let version_behind = match (&*tenant.cluster_version, &*root.cluster_version) {
@@ -1053,19 +1000,10 @@ pub fn tenant_marks_lag(org: &str, tenant: &SystemState, root: &SystemState) -> 
         (None, Some(_)) => true,
         (Some(held), Some(v)) => compare_versions(held, v) == std::cmp::Ordering::Less,
     };
-    let behind = version_behind
-        || (root.current_rules_from.is_some() && tenant.current_rules_from.is_none())
-        || (root.session_proofs_from.is_some() && tenant.session_proofs_from.is_none())
-        || (*root.attributes_by_release && !*tenant.attributes_by_release)
-        || (*root.expires_proofs && !*tenant.expires_proofs);
-    behind.then(|| SystemCmd::SyncTenantMarks {
+    version_behind.then(|| SystemCmd::SyncTenantMarks {
         session: None,
         org: org.to_owned(),
         cluster_version: root.cluster_version.clone(),
-        current_rules: root.current_rules_from.is_some(),
-        session_proofs: root.session_proofs_from.is_some(),
-        attributes_by_release: *root.attributes_by_release,
-        expires_proofs: *root.expires_proofs,
     })
 }
 
@@ -1092,10 +1030,6 @@ fn check_defined_capabilities(capabilities: Option<u32>) -> Result<(), Rejection
     Ok(())
 }
 
-/// The actor may own one more organization: a personal one only while
-/// organizations are not ordinary and they have none, any other within
-/// `maxOrgsPerAccount` (once organizations are ordinary, a personal one made
-/// before counts too).
 /// Forget the deleted organizations held past [`super::DELETED_ORG_HOLD_SECS`]
 /// as of `at` (an entry's own time, so every replica forgets alike).
 fn forget_held_orgs(state: &mut SystemState, at: u64) {
@@ -1104,25 +1038,12 @@ fn forget_held_orgs(state: &mut SystemState, at: u64) {
         .retain(|_, held| held.at.saturating_add(super::DELETED_ORG_HOLD_SECS) > at);
 }
 
-fn check_org_allowance(
-    state: &SystemState,
-    actor: &str,
-    personal: bool,
-    at: u64,
-) -> Result<(), Rejection> {
-    if personal && state.ordinary_orgs() {
-        return Err(super::NO_PERSONAL_ORGS);
-    }
-    if personal {
-        if state.personal_org_of(actor).is_some() {
-            return Err(PERSONAL_ORG_EXISTS);
-        }
-        return Ok(());
-    }
+/// The actor may own one more organization within `maxOrgsPerAccount`.
+fn check_org_allowance(state: &SystemState, actor: &str, at: u64) -> Result<(), Rejection> {
     let owned = state
         .orgs
         .values()
-        .filter(|org| !state.acts_personal(org) && org.members.get(actor) == Some(&OrgRole::Owner))
+        .filter(|org| org.members.get(actor) == Some(&OrgRole::Owner))
         .count();
     // Its deleted organizations whose tenant groups may still be alive count
     // too, until the hold passes.
@@ -1170,7 +1091,6 @@ fn make_app_team(
         Some(false),
         &format!("{org_id}/app-team"),
         actor,
-        ScopeAsLogged::CURRENT,
     );
     match scoped {
         Ok(scope) => {
@@ -1204,20 +1124,17 @@ fn delete_org(
         return Err(OWNS_A_DEPLOYMENT);
     }
     // Counted against its owner while its tenant group is being dropped, as
-    // it was counted while it lived (a personal one never was).
-    let counted = !state.acts_personal(organization);
+    // it was counted while it lived.
     let _gone = state.orgs.remove(org);
     if at > 0 {
         forget_held_orgs(state, at);
-        if counted {
-            let _prev = state.held_deleted_orgs.insert(
-                org.to_owned(),
-                super::HeldDeletedOrg {
-                    owner: actor.to_owned(),
-                    at,
-                },
-            );
-        }
+        let _prev = state.held_deleted_orgs.insert(
+            org.to_owned(),
+            super::HeldDeletedOrg {
+                owner: actor.to_owned(),
+                at,
+            },
+        );
     }
     // Drop the org's tenant-group binding; its id is never reused
     // (`next_tenant_group` stays monotonic), so no new group can alias it.
@@ -1287,9 +1204,7 @@ fn set_org_metadata(
     actor: &str,
 ) -> Result<Value, Rejection> {
     check_org_metadata(state, org, &metadata, actor)?;
-    if state.caps_state() {
-        state.check_metadata(org, MetadataSlot::Org, &metadata)?;
-    }
+    state.check_metadata(org, MetadataSlot::Org, &metadata)?;
     let organization = state.orgs.get_mut(org).ok_or(NO_SUCH_ORG)?;
     organization.metadata = metadata;
     Ok(Value::Null)
@@ -1325,9 +1240,7 @@ fn set_member_metadata(
     actor: &str,
 ) -> Result<Value, Rejection> {
     check_member_metadata(state, org, &account, &metadata, actor)?;
-    if state.caps_state() {
-        state.check_metadata(org, MetadataSlot::Member(&account), &metadata)?;
-    }
+    state.check_metadata(org, MetadataSlot::Member(&account), &metadata)?;
     let organization = state.orgs.get_mut(org).ok_or(NO_SUCH_ORG)?;
     if metadata.is_null() {
         let _gone = organization.member_metadata.remove(&account);
@@ -1428,24 +1341,14 @@ fn create_team(state: &mut SystemState, cmd: SystemCmd) -> Result<Value, Rejecti
         parent,
         join,
         actor,
-        member_child_teams,
+        ..
     } = cmd
     else {
         // SAFETY: `apply` sends only a `CreateTeam` here.
         unreachable!("create_team applies a CreateTeam")
     };
-    check_new_team(
-        state,
-        &org,
-        &team_id,
-        &actor,
-        parent.as_deref(),
-        join,
-        member_child_teams,
-    )?;
-    if state.caps_state() {
-        state.check_new_team(&org)?;
-    }
+    check_new_team(state, &org, &team_id, &actor, parent.as_deref(), join)?;
+    state.check_new_team(&org)?;
     let organization = state.orgs.get_mut(&org).ok_or(NO_SUCH_ORG)?;
     let members = BTreeMap::from([(actor, true)]);
     let _prev = organization.teams.insert(
@@ -1474,13 +1377,12 @@ fn check_new_team(
     actor: &str,
     parent: Option<&str>,
     join: TeamJoin,
-    member_child_teams: bool,
 ) -> Result<(), Rejection> {
     let organization = state.orgs.get(org).ok_or(NO_SUCH_ORG)?;
     if organization.teams.contains_key(team_id) {
         return Err(TEAM_EXISTS);
     }
-    if !may_create_team(organization, actor, parent, join, member_child_teams) {
+    if !may_create_team(organization, actor, parent, join) {
         return Err(MAY_NOT_CREATE_TEAM);
     }
     Ok(())
@@ -1490,18 +1392,11 @@ fn check_new_team(
 /// with `CREATE_TEAM` at the top; a member who writes a team and holds
 /// `CREATE_CHILD_TEAM` there (an app team's default), a restricted team below
 /// it (a private channel), which they lead.
-fn may_create_team(
-    organization: &Org,
-    actor: &str,
-    parent: Option<&str>,
-    join: TeamJoin,
-    member_child_teams: bool,
-) -> bool {
+fn may_create_team(organization: &Org, actor: &str, parent: Option<&str>, join: TeamJoin) -> bool {
     use crate::types::caps;
 
     let member_creates = |parent: &str| {
-        member_child_teams
-            && join == TeamJoin::Invite
+        join == TeamJoin::Invite
             && organization.writes_team(actor, parent)
             && organization.may(actor, Some(parent), caps::CREATE_CHILD_TEAM)
     };
@@ -1535,22 +1430,13 @@ fn set_team_member(state: &mut SystemState, cmd: SystemCmd) -> Result<Value, Rej
         // SAFETY: `apply` sends only a `SetTeamMember` here.
         unreachable!("set_team_member applies a SetTeamMember")
     };
-    let held = state.cluster_brings(cluster_version::Feature::HeldTeamGrants);
     let organization = state.orgs.get_mut(&org).ok_or(NO_SUCH_ORG)?;
     let role = role.unwrap_or(if lead {
         TeamRole::Lead
     } else {
         TeamRole::Member
     });
-    set_team_row(
-        organization,
-        &team,
-        &account,
-        role,
-        capabilities,
-        &actor,
-        held,
-    )?;
+    set_team_row(organization, &team, &account, role, capabilities, &actor)?;
     Ok(Value::Null)
 }
 
@@ -1565,20 +1451,11 @@ fn set_team_members(
     actor: &str,
 ) -> Result<Value, Rejection> {
     check_team_batch(teams.iter().map(|row| row.team.as_str()))?;
-    let held = state.cluster_brings(cluster_version::Feature::HeldTeamGrants);
     let organization = state.orgs.get_mut(org).ok_or(NO_SUCH_ORG)?;
     let mut next = organization.clone();
     for row in teams {
         let role = row.role.unwrap_or(TeamRole::Member);
-        set_team_row(
-            &mut next,
-            &row.team,
-            account,
-            role,
-            row.capabilities,
-            actor,
-            held,
-        )?;
+        set_team_row(&mut next, &row.team, account, role, row.capabilities, actor)?;
     }
     *organization = next;
     Ok(Value::Null)
@@ -1595,8 +1472,6 @@ fn update_team(state: &mut SystemState, cmd: SystemCmd) -> Result<Value, Rejecti
         parent,
         metadata,
         actor,
-        all_apps_rows,
-        close_drops_below,
     } = cmd
     else {
         // SAFETY: `apply` sends only an `UpdateTeam` here.
@@ -1614,7 +1489,7 @@ fn update_team(state: &mut SystemState, cmd: SystemCmd) -> Result<Value, Rejecti
         join.is_some(),
         metadata.as_ref(),
     )?;
-    if let Some(metadata) = metadata.as_ref().filter(|_| state.caps_state()) {
+    if let Some(metadata) = metadata.as_ref() {
         state.check_metadata(&org, MetadataSlot::Team(&team), metadata)?;
     }
     let organization = state.orgs.get_mut(&org).ok_or(NO_SUCH_ORG)?;
@@ -1634,13 +1509,13 @@ fn update_team(state: &mut SystemState, cmd: SystemCmd) -> Result<Value, Rejecti
     }
     // Marked as an app team now: an app added to the organization. Someone
     // removed from the team before keeps out of it.
-    let all_apps = if all_apps_rows && package_before.is_none() && package_after.is_some() {
+    let all_apps = if package_before.is_none() && package_after.is_some() {
         organization.all_apps_members()
     } else {
         Vec::new()
     };
     // Who is in it before a close: those who lose it go from the teams below too.
-    let closing = close_drops_below && join == Some(TeamJoin::Invite);
+    let closing = join == Some(TeamJoin::Invite);
     let inside: Vec<AccountId> = if closing {
         organization
             .members
@@ -1847,7 +1722,6 @@ fn set_capabilities(
     capabilities: u32,
     actor: &str,
 ) -> Result<Value, Rejection> {
-    let held = state.cluster_brings(cluster_version::Feature::HeldTeamGrants);
     let organization = state.orgs.get_mut(org).ok_or(NO_SUCH_ORG)?;
     if organization.role(&account).is_none() {
         return Err(NOT_A_MEMBER);
@@ -1858,7 +1732,7 @@ fn set_capabilities(
         return Ok(Value::Null);
     };
     check_manages_members(organization, actor, &team)?;
-    team_grant_refusal(organization, &team, actor, Some(capabilities), held)?;
+    team_grant_refusal(organization, &team, actor, Some(capabilities))?;
     let record = organization.teams.get_mut(&team).ok_or(NO_SUCH_TEAM)?;
     if !record.members.contains_key(&account) {
         return Err(NOT_IN_THIS_TEAM);
@@ -1923,7 +1797,6 @@ fn set_default_capabilities(
     capabilities: u32,
     actor: &str,
 ) -> Result<Value, Rejection> {
-    let held = state.cluster_brings(cluster_version::Feature::HeldTeamGrants);
     let organization = state.orgs.get_mut(org).ok_or(NO_SUCH_ORG)?;
     let Some(team) = team else {
         check_admin(organization, actor)?;
@@ -1931,7 +1804,7 @@ fn set_default_capabilities(
         return Ok(Value::Null);
     };
     check_manages_members(organization, actor, &team)?;
-    team_grant_refusal(organization, &team, actor, Some(capabilities), held)?;
+    team_grant_refusal(organization, &team, actor, Some(capabilities))?;
     let record = organization.teams.get_mut(&team).ok_or(NO_SUCH_TEAM)?;
     record.default_capabilities = Some(capabilities);
     Ok(Value::Null)
@@ -1950,7 +1823,7 @@ fn remove_team_members(
     let organization = state.orgs.get_mut(org).ok_or(NO_SUCH_ORG)?;
     let mut next = organization.clone();
     for team in teams {
-        remove_team_row(&mut next, team, account, actor, true)?;
+        remove_team_row(&mut next, team, account, actor)?;
     }
     *organization = next;
     Ok(Value::Null)
@@ -1963,11 +1836,10 @@ fn create_invite(
     invite_key: String,
     invite: Invite,
     actor: AccountId,
-    teams_seen: bool,
 ) -> Result<Value, Rejection> {
     let organization = state.orgs.get(&invite.org).ok_or(NO_SUCH_ORG)?;
     let role = organization.role(&actor).ok_or(NOT_A_MEMBER)?;
-    check_inviter_reach(organization, &invite, &actor, role, teams_seen)?;
+    check_inviter_reach(organization, &invite, &actor, role)?;
     if invite.role > role || (invite.role == OrgRole::Owner) {
         return Err(INVITE_ABOVE_ROLE);
     }
@@ -2001,12 +1873,10 @@ fn check_inviter_reach(
     invite: &Invite,
     actor: &str,
     role: OrgRole,
-    teams_seen: bool,
 ) -> Result<(), Rejection> {
     use crate::types::caps;
 
-    if teams_seen
-        && role < OrgRole::Admin
+    if role < OrgRole::Admin
         && !invite
             .teams
             .iter()
@@ -2080,7 +1950,6 @@ pub(super) fn new_org(
     name: String,
     owner: AccountId,
     release: Option<String>,
-    personal: bool,
 ) -> Org {
     Org {
         org_id,
@@ -2096,7 +1965,7 @@ pub(super) fn new_org(
         upgrade_runs: BTreeMap::new(),
         recovery: None,
         all_apps: BTreeSet::new(),
-        personal,
+        personal: false,
         allow_guests: true,
         allow_public_links: true,
         egress_off: false,
@@ -2108,14 +1977,13 @@ pub(super) fn new_org(
 
 impl SystemState {
     /// The package `app` is an instance of, as a [`SystemCmd::ScopeApps`]
-    /// judges it: with `by_release`, the release the instance records
-    /// (`AppRecord::release`), since two packages may ship one component and
-    /// its bundle's record names only the first; else, and for a record that
-    /// names no release, [`Self::package_of`].
-    fn instance_package<'a>(&'a self, app: &'a AppRecord, by_release: bool) -> Option<&'a str> {
+    /// judges it: the release the instance records (`AppRecord::release`),
+    /// since two packages may ship one component and its bundle's record names
+    /// only the first; for a record that names no release, [`Self::package_of`].
+    fn instance_package<'a>(&'a self, app: &'a AppRecord) -> Option<&'a str> {
         match &app.release {
-            Some(r) if by_release => Some(r.package.as_str()),
-            _ => self.package_of(app),
+            Some(r) => Some(r.package.as_str()),
+            None => self.package_of(app),
         }
     }
 
@@ -2129,7 +1997,6 @@ impl SystemState {
         shared: Option<bool>,
         nonce: &str,
         actor: &str,
-        logged: ScopeAsLogged,
     ) -> Result<Value, Rejection> {
         use crate::types::caps;
 
@@ -2139,8 +2006,7 @@ impl SystemState {
         }
         let in_org = |a: &&AppRecord| a.org == org;
         // A package named outright with no release the actor may use answers as a missing
-        // one; entries logged below the version that brings private releases apply as they did.
-        let gated = self.cluster_brings(cluster_version::Feature::PrivateReleases);
+        // one.
         let named = apps.is_some();
         let specs = match apps {
             Some(specs) => specs,
@@ -2149,7 +2015,7 @@ impl SystemState {
                 .values()
                 .filter(in_org)
                 .filter(|a| a.access.org_wide())
-                .filter_map(|a| self.instance_package(a, logged.by_release))
+                .filter_map(|a| self.instance_package(a))
                 .collect::<BTreeSet<_>>()
                 .into_iter()
                 .map(|package| ScopeApp {
@@ -2192,7 +2058,7 @@ impl SystemState {
                 return Err("a package is named twice".into());
             }
             let record = self.packages.get(&spec.package).ok_or("no such package")?;
-            let newest = record.latest_where(|v| !gated || self.sees_release(v, actor));
+            let newest = record.latest_where(|v| self.sees_release(v, actor));
             if named && newest.is_none() {
                 return Err("no such package".into());
             }
@@ -2225,9 +2091,8 @@ impl SystemState {
                     Some(list.into_iter().collect::<BTreeSet<_>>())
                 }
             };
-            let of_package = |a: &AppRecord| {
-                self.instance_package(a, logged.by_release) == Some(spec.package.as_str())
-            };
+            let of_package =
+                |a: &AppRecord| self.instance_package(a) == Some(spec.package.as_str());
             let instances: Vec<AppId> = match spec.instances {
                 Some(ids) => {
                     if ids.len() > MAX_SCOPE_INSTANCES {
@@ -2297,11 +2162,7 @@ impl SystemState {
                     // only its leads and the admins, until an admin says so.
                     // Either way they make private channels below it.
                     let invite = (!shared).then_some(caps::INVITE_MEMBERS);
-                    let child = logged.member_child_teams.then_some(caps::CREATE_CHILD_TEAM);
-                    let default_capabilities = match (invite, child) {
-                        (None, None) => None,
-                        (a, b) => Some(a.unwrap_or(0) | b.unwrap_or(0)),
-                    };
+                    let default_capabilities = Some(invite.unwrap_or(0) | caps::CREATE_CHILD_TEAM);
                     let _prev = o.teams.insert(
                         id.clone(),
                         Team {
@@ -2323,7 +2184,7 @@ impl SystemState {
             // A new app team is an app added to the organization: whoever
             // gets every app added later is in it, and stays in on a close
             // with a list.
-            let all_apps: BTreeSet<AccountId> = if created && logged.all_apps_rows {
+            let all_apps: BTreeSet<AccountId> = if created {
                 o.all_apps_members().into_iter().collect()
             } else {
                 BTreeSet::new()

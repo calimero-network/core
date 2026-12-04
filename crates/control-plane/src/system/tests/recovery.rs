@@ -80,7 +80,6 @@ fn finish_with(
             "__sign_in",
             &super::sign_in_args(hash, record, &[]),
         ),
-        revoke_api_keys: true,
     }
 }
 
@@ -349,7 +348,9 @@ fn an_account_recovery_finishes_after_the_delay_with_the_new_passkey() {
     // Replay: nothing is pending any more.
     assert_eq!(m.run(finish).unwrap_err(), NO_ACCOUNT_RECOVERY_PENDING);
     // The new passkey signs in as any of the account's.
-    let (_t, h5, r5) = refresh_token("alice", &cred.id, "s6");
+    let (_t, h5, mut r5) = refresh_token("alice", &cred.id, "s6");
+    // Its session outlives the recovery's delay, past which proofs are forgotten.
+    r5.expires_at = u64::MAX;
     let c = consent(
         &mut device,
         "session",
@@ -409,29 +410,6 @@ fn an_account_recovery_revokes_the_accounts_api_keys() {
     );
 }
 
-/// A finish an earlier release logged (no `revoke_api_keys`) replays as
-/// that release applied it: the keys stay, so a replica that replays it
-/// after a restart agrees with one that applied it then.
-#[test]
-fn a_finish_logged_before_key_revocation_replays_as_it_did() {
-    let (mut m, mut alice, _bob, _carol) = proven_cluster();
-    api_key(&mut m, "a1", "alice");
-    let finish = ready_recovery(&mut m, &mut alice);
-    let mut logged = serde_json::to_value(&finish).unwrap();
-    assert_eq!(
-        logged["args"]
-            .as_object_mut()
-            .unwrap()
-            .remove("revoke_api_keys"),
-        Some(json!(true))
-    );
-    let old: SystemCmd = serde_json::from_value(logged).unwrap();
-    let out = m.run(old).unwrap();
-    assert_eq!(out["revokedApiKeys"], json!(0), "{out}");
-    assert!(m.state.accounts.api_keys.contains_key("a1"));
-    assert!(m.state.account_recoveries.is_empty(), "it still finished");
-}
-
 /// State written before account recovery reads with no codes and no
 /// recovery under way, and writes back the same bytes; state holding
 /// both reads back as written.
@@ -481,11 +459,6 @@ fn an_import_refuses_a_release_that_does_not_ship_its_bundle_here() {
     let mut m = SystemMachine::default();
     let _ok = m.run_unproven(genesis(Governance::default())).unwrap();
     register(&mut m, 1, "replica");
-    *m.state.cluster_version = Some(
-        super::cluster_version::Feature::PinnedLineage
-            .since()
-            .into(),
-    );
     let mut theirs = old.state.packages["q"].clone();
     theirs.signer_id = "did:key:other".into();
     let v = theirs.versions.get_mut("1.0.0").unwrap();
@@ -514,13 +487,6 @@ fn an_import_refuses_a_release_that_does_not_ship_its_bundle_here() {
     let refused = m.run_unproven(import.clone()).unwrap_err();
     assert!(refused.message().contains("ship"), "{refused}");
     assert_eq!(serde_json::to_value(&m.state).unwrap(), before);
-    // Below the version that brings the rule, an entry applies as it did.
-    let mut old_rules = SystemMachine {
-        state: m.state.clone(),
-        ..Default::default()
-    };
-    *old_rules.state.cluster_version = Some("1.0.0-rc.38".into());
-    let _ok = old_rules.run_unproven(import.clone()).unwrap();
     // A record that names no release is judged by the release its bundle is recorded from.
     let SystemCmd::ImportHolder { mut slice, .. } = import.clone() else {
         unreachable!()
@@ -549,11 +515,6 @@ fn an_import_judges_a_release_less_record_by_its_bundles_attribution() {
         let mut m = SystemMachine::default();
         let _ok = m.run_unproven(genesis(Governance::default())).unwrap();
         register(&mut m, 1, "replica");
-        *m.state.cluster_version = Some(
-            super::cluster_version::Feature::PinnedLineage
-                .since()
-                .into(),
-        );
         m
     };
     let import = |slice: &super::HolderSlice| SystemCmd::ImportHolder {
@@ -969,7 +930,6 @@ fn where_the_operator_upgrades_apps_it_holds_the_backup_key() {
     let mut m = SystemMachine::default();
     let _ok = m
         .run(SystemCmd::Genesis {
-            session_proofs: true,
             governance: all(Authority::Operator),
             release: Some("2.0.0".into()),
             operator_key: Some(operator_signer().1),
@@ -1040,7 +1000,6 @@ fn an_organizations_slice_is_imported_once_with_the_operators_signature() {
     let mut m = SystemMachine::default();
     let _ok = m
         .run(SystemCmd::Genesis {
-            session_proofs: true,
             governance: all(Authority::Owner),
             release: Some("2.0.0".into()),
             operator_key: Some(operator_signer().1),
@@ -1103,8 +1062,8 @@ fn an_organizations_slice_is_imported_once_with_the_operators_signature() {
 }
 
 /// Setting an organization's backup key is judged on the state when it
-/// applies: a member granted MANAGE_APPLICATION org-wide may, and once
-/// removed from the organization may not, whatever they held before.
+/// applies: an admin may, and once removed from the organization may not,
+/// whatever they held before.
 #[test]
 fn a_removed_member_no_longer_sets_the_organizations_backup_key() {
     let (mut m, _alice, mut bob, _carol) = proven_cluster();
@@ -1113,8 +1072,8 @@ fn a_removed_member_no_longer_sets_the_organizations_backup_key() {
         .orgs
         .get_mut("org")
         .unwrap()
-        .capabilities
-        .insert("bob".into(), crate::types::caps::MANAGE_APPLICATION);
+        .members
+        .insert("bob".into(), OrgRole::Admin);
     let holder = BackupHolder::Org("org".into());
     let key = "ab".repeat(32);
     let c = consent(
@@ -1144,13 +1103,10 @@ fn a_removed_member_no_longer_sets_the_organizations_backup_key() {
 
 /// Regression: an organization's backup key, which every app of it is
 /// backed up to in full, was set by any member holding `MANAGE_APPLICATION`
-/// organization-wide, though only its owner and admins upgrade its apps. From
-/// the logged version that brings `backupKeyApprovers`, it is set only by
-/// those who approve its upgrades; an entry logged before replays as it
-/// applied.
+/// organization-wide, though only its owner and admins upgrade its apps. It is
+/// set only by those who approve its upgrades.
 #[test]
 fn an_organizations_backup_key_is_set_by_its_owner_and_admins() {
-    use super::cluster_version::Feature;
     use crate::types::caps;
 
     let key = "ab".repeat(32);
@@ -1176,14 +1132,8 @@ fn an_organizations_backup_key_is_set_by_its_owner_and_admins() {
         assert!(!m.state.approves_upgrades("org", "bob"));
     };
 
-    // Before the version, as an earlier release applied it.
-    let (mut m, _alice, mut bob, _carol) = cluster_at(None);
-    manages_apps(&mut m);
-    let _ok = set(&mut m, &mut bob, "bob").unwrap();
-    assert_eq!(m.state.backup_keys["org:org"].set_by, "bob");
-
-    // From it, refused for him; the owner, and an admin, set it.
-    let (mut m, mut alice, mut bob, _carol) = cluster_at(Some(Feature::BackupKeyApprovers.since()));
+    // Refused for him; the owner, and an admin, set it.
+    let (mut m, mut alice, mut bob, _carol) = proven_cluster();
     manages_apps(&mut m);
     assert_eq!(set(&mut m, &mut bob, "bob").unwrap_err(), NOT_BACKUP_HOLDER);
     assert!(!m.state.backup_keys.contains_key("org:org"));
@@ -1268,11 +1218,6 @@ fn an_import_carries_its_passkeys_sites() {
         let mut m = SystemMachine::default();
         let _ok = m.run_unproven(genesis(Governance::default())).unwrap();
         register(&mut m, 1, "replica");
-        *m.state.cluster_version = Some(
-            super::cluster_version::Feature::PasskeyScopes
-                .since()
-                .to_owned(),
-        );
         if origins {
             let _prev = m.state.package_origins.insert(NOTES.into(), site.clone());
         }

@@ -210,7 +210,11 @@ mod tests {
         moved.group = 99;
         moved.replicas = vec![7];
         let mut tx = crate::system::rows::MemGroup::new(1).tx();
-        let entry = crate::system::encode_cmd(&SystemCmd::RequireSessionProofs).unwrap();
+        let entry = crate::system::encode_cmd(&SystemCmd::RemoveNode {
+            id: 999,
+            proof: serde_json::Value::Null,
+        })
+        .unwrap();
         let _out = m.apply_entry(5, &entry, &mut tx, || 0);
         assert!(m.app_of_group(2).is_none());
         assert_eq!(m.app_of_group(99).unwrap().app_id, "app-000000");

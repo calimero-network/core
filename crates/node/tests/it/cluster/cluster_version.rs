@@ -15,7 +15,7 @@ use super::*;
 async fn a_feature_is_admitted_only_once_its_version_is_logged() {
     let c = Cluster::start(3).await;
     let node = &c.nodes[0].as_ref().unwrap().node;
-    let feature = calimero_node::system::cluster_version::Feature::RenameOrg;
+    let feature = calimero_node::system::cluster_version::Feature::ClusterVersion;
     node.require_features(&[feature]).await.unwrap();
     let logged = node.sys(|s| s.cluster_version.clone());
     assert!(
@@ -75,23 +75,6 @@ async fn the_cluster_version_rises_to_what_every_node_supports() {
             seen.join("\n")
         );
     }
-
-    // At it, the leader writes the release-attribution mark
-    // (`attributeByRelease`) and the current-rules mark (`currentRules`) once
-    // the cluster holds anything, and every replica applies both.
-    let _alice = signed_up(&c, 0, "alice").await;
-    let marked = |c: &Cluster| {
-        c.nodes.iter().flatten().all(|n| {
-            n.node
-                .sys(|s| *s.attributes_by_release && s.current_rules_from.is_some())
-        })
-    };
-    harness::poll::until(
-        EVENTUALLY_DEADLINE,
-        "the release-attribution and current-rules marks were written",
-        || marked(&c),
-    )
-    .await;
 
     // A node on this build supports it, so it joins and learns it.
     let new = c.join().await;

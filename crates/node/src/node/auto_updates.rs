@@ -29,7 +29,6 @@ use std::time::Duration;
 use tracing::{info, warn};
 
 use super::Node;
-use crate::system::cluster_version::{self as cv, Feature};
 use crate::system::PackageRef;
 
 /// How often the system leader looks for updates to apply on their own.
@@ -213,20 +212,6 @@ impl Node {
         // Only the system leader's pass moves anything: a node that lost the leadership
         // (a failover while its pass waited or ran) would race the new leader's pass.
         if !self.leads_system() {
-            return 0;
-        }
-        let on = self.sys(|s| {
-            cv::check(
-                s.cluster_version.as_deref(),
-                &[
-                    Feature::UpgradeClasses,
-                    Feature::AutoUpdates,
-                    Feature::RestorePoints,
-                ],
-            )
-            .is_ok()
-        });
-        if !on {
             return 0;
         }
         let now = crate::types::update_now();

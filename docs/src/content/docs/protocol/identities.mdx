@@ -25,10 +25,7 @@ and outbound prefixes) are that organization's. A sign-up makes no
 organization: the account's own apps are in one it creates, one made with an
 instance, or one it is invited to (see
 [Where an instance goes](/protocol/organizations/#where-an-instance-goes) and
-[Deployment governance](/protocol/governance/); below cluster version
-1.0.0-rc.32 a sign-up made a
-[personal organization](/protocol/organizations/#personal-organizations) in the
-same entry, `CreateAccount { personalOrg }`). Who may sign up is the
+[Deployment governance](/protocol/governance/)). Who may sign up is the
 cluster's [sign-up policy](/protocol/governance/#sign-up): `open` (the
 default; the operator's `maxAccounts` quota bounds how many accounts a cluster
 takes), `invite` or `closed`. Under any policy a node creates at most 30
@@ -242,8 +239,6 @@ On an `unknown` key, list the account's keys (`GET /auth/apikeys`) and revoke th
 Two retries of different approvals through two different nodes at the account's last free place can still both run their calls; the one the log refuses answers its `applied` calls.
 The account's activity (`GET /auth/activity`) lists the key's approval and one entry per call (`method`, `subject`: the app).
 The hosted consent page does not show `__create_api_key`: a client shows the `412`'s `then` itself.
-A node logs a key with follow-ups only from cluster version 1.0.0-rc.38 (`Feature::KeyFollowUps`; rc.37 was cut without it).
-A node before that release ignores `then` and makes a plain key, so a client checks that the `412` lists `then` and that the answer's `then` is as long as the one it sent.
 
 ## Pipeline keys
 
@@ -268,7 +263,7 @@ A deploy from CI cannot answer a passkey step-up. An **upgrade key** is an API
 key whose scope is one app's upgrades: `POST /auth/apikeys { label, ttlSecs?,
 upgrades: { app, package? } }`, approved with the passkey of someone who [may
 upgrade](/protocol/upgrades/#who-may-upgrade) the app: an owner or admin of its
-organization (`CreateApiKey { owner_approves }`, judged where it applies). Its record keeps the
+organization (`CreateApiKey`, judged where it applies). Its record keeps the
 app, the package (by default the one the app runs) and that package's pinned
 signer, and the public half of an Ed25519 key derived from the key itself
 (`proof::api_key_public`: seed `SHA-256("calimero.api-key.v1\0" || key)`); the
@@ -288,9 +283,7 @@ answered `404 no such package`, as one the cluster lacks, before the passkey.
   app are refused `403`.
 - **The rules that still apply**: governance holding app upgrades for owners,
   the key's account still [may upgrade](/protocol/upgrades/#who-may-upgrade) the
-  app (an admin made a member, or who left, takes the key's power with them; a
-  key a member made before 1.0.0-rc.33 upgrades nothing once that release
-  holds),
+  app (an admin made a member, or who left, takes the key's power with them),
   an owner release is never moved to a publisher one, [release
   deadlines](/protocol/governance/#release-deadlines), and [deployer
   grants](/protocol/governance/#deployers) for a registry install.
@@ -573,11 +566,7 @@ never a recovery under way.
 **API keys end with it.** Whoever took the lost passkey may also have made API
 keys with it, and a key works without a passkey, so a finish revokes every API
 key of the account as it ends every session. The machines the person runs need
-new keys once the recovery finishes. A finish an earlier release logged
-(without `revoke_api_keys`) replays as that release applied it, keeping the
-account's API keys, so a replica that replays it after a restart reaches the
-state the others reached; from the cluster's `RequireCurrentRules` mark on,
-every finish revokes them. An account recovered that way revokes its keys
+new keys once the recovery finishes. An account recovered that way revokes its keys
 itself once signed in (`DELETE /auth/apikeys/{key}`).
 
 | Who | Can they recover the account? | What limits it |
@@ -634,7 +623,7 @@ Code: `api::auth::follow_ups`, `types::KeyFollowUp`.
 
 1. `POST /auth/apikeys { then }` takes up to `MAX_KEY_FOLLOW_UPS` calls; `gate` and the ABI judge each before the passkey (`takes_follow_up`: a `Call`, never an action).
 2. `key:$key` becomes `key:<keyId>` in exact string values only (`for_key`).
-3. The consent (`CreateApiKey { then }`, `Feature::KeyFollowUps`) carries `types::SignedFollowUp`: arguments only as a hash salted per follow-up (`KeyFollowUp::signed`), because the system log reaches unapproved nodes.
+3. The consent (`CreateApiKey { then }`) carries `types::SignedFollowUp`: arguments only as a hash salted per follow-up (`KeyFollowUp::signed`), because the system log reaches unapproved nodes.
 4. Both requests check `SystemState::api_key_room`; the retry takes `Node::api_key_turn`, catches up on the system log and runs `make_key` in a spawned task.
 5. The follow-ups run first through `calls::call_consented` under `follow_up_consent`, with a `FOLLOW_UP_KEY_PREFIX` idempotency key `/intents` refuses from clients.
    A 5xx is retried up to `MAX_FOLLOW_UP_TRIES`; a failure answers `422 FOLLOW_UP_FAILED` with `applied` and `unknown` indexes and makes no key.

@@ -12,7 +12,6 @@
     reason = "the handlers read `api.rs`'s items, as every area does"
 )]
 use super::*;
-use crate::system::cluster_version::Feature;
 use crate::system::{backup_key_fits, BackupHolder, BAD_BACKUP_KEY, NOT_BACKUP_HOLDER, OPERATOR};
 
 #[derive(Deserialize)]
@@ -115,7 +114,6 @@ async fn ops_set_backup_key(
     operator(&node, &headers)?;
     operator_holds(&node, |g| g.app_upgrades, "app upgrades")?;
     checked(&b.public_key)?;
-    node.require_features(&[Feature::BackupKeys]).await?;
     let proof = operator_proof(
         &node,
         OPERATOR,
@@ -169,7 +167,6 @@ async fn org_set_backup_key(
         return Err(ApiError::forbidden(NOT_BACKUP_HOLDER));
     }
     checked(&b.public_key)?;
-    node.require_features(&[Feature::BackupKeys]).await?;
     let args = json!({ "publicKey": b.public_key });
     let proof = org_consent(&node, &p, &org, "__set_backup_key", &args, b.confirm).await?;
     set(&node, holder, b.public_key, actor, proof).await

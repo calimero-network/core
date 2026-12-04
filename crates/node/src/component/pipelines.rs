@@ -56,7 +56,6 @@ pub const TOO_MANY_FAILURES: &str = "TOO_MANY_FAILURES";
 pub const NO_ROOM: &str = "NO_ROOM";
 pub const COST_CAP: &str = "COST_CAP";
 pub const BUDGET_EXHAUSTED: &str = "BUDGET_EXHAUSTED";
-pub const BUDGET_NOT_ACTIVE: &str = "a usage budget needs the cluster version that carries it";
 pub(super) const KNOWN: &str = "the pipeline run exists";
 pub const KEY_TAKEN: &str = "the idempotency key started another pipeline run";
 pub(super) const BAD_START: &str = "the pipeline run is not well formed";
@@ -441,7 +440,7 @@ pub struct UsageCap {
     pub worst_case: Units,
 }
 
-/// The cost cap of a run started before `Feature::PipelineUsageBudget`: what the caller allowed,
+/// The cost cap of a run started without a usage budget: what the caller allowed,
 /// and the price table the run was admitted under, copied so apply never reads system state. Read
 /// only: a run starts under a [`UsageCap`] now.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -520,7 +519,7 @@ pub struct PipelineRun {
     pub stopping: bool,
     pub steps: BTreeMap<String, StepState>,
     pub end_ts_ms: Option<u64>,
-    /// The cost cap a run that started before `Feature::PipelineUsageBudget` has, if it has one.
+    /// The cost cap a run that started without a usage budget has, if it has one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cost: Option<CostCap>,
     /// What the finished runs of all steps used, priced.
@@ -547,8 +546,8 @@ pub struct PipelineRun {
     /// The params the pipeline declares `secret`, shown only as a keyed hash.
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
     pub secret_params: BTreeSet<String>,
-    /// The steps whose outputs the run hands out; none for a run that started before
-    /// `Feature::FinalOutputsOnly`, whose files are not held.
+    /// The steps whose outputs the run hands out; none for a run that named none, whose files
+    /// are not held.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub final_steps: Option<BTreeSet<String>>,
     /// The files counted as this run's final outputs (`FileSeal::final_refs`), once per
@@ -664,8 +663,7 @@ pub struct PipelineStartEntry {
     pub fail_fast: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cost: Option<CostCap>,
-    /// The run's usage budget; the leader writes it only once `Feature::PipelineUsageBudget` is
-    /// logged and refuses a start that names one before.
+    /// The run's usage budget, as the start names it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub usage: Option<UsageCap>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -676,22 +674,20 @@ pub struct PipelineStartEntry {
     pub key: Option<String>,
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
     pub secret_params: BTreeSet<String>,
-    /// The steps whose outputs the run hands out. The API names them; the leader keeps them only
-    /// once `Feature::FinalOutputsOnly` is logged, so the logged entry carries none below it.
+    /// The steps whose outputs the run hands out, as the API names them.
     /// Every other file the run reads or makes is held.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub final_steps: Option<BTreeSet<String>>,
-    /// Set by the leader once the cluster brings `Feature::FileRetention`; read only for a run
-    /// that has `final_steps`.
+    /// The run's file retention, as the start names it; read only for a run that has
+    /// `final_steps`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub retention: Option<Retention>,
-    /// The run's own scope and the inputs moved into it, set by the leader once the cluster
-    /// brings `Feature::RunScopedFiles`; only with `retention`.
+    /// The run's own scope and the inputs moved into it, set by the leader; only with
+    /// `retention`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub run_scope: Option<RunScopeGrant>,
     /// The caller may name its own upload as an input even when a run also made the same bytes
-    /// ([`crate::component::blobs::FileSeal::named_by`]), set by the leader once the cluster
-    /// brings `Feature::OwnUploadsAsInputs`; an entry without it is judged by the earlier rule.
+    /// ([`crate::component::blobs::FileSeal::named_by`]); the leader always sets it.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub own_uploads: bool,
     pub ts_ms: u64,
@@ -1499,8 +1495,8 @@ impl AppMachine {
         host_answer(index, true, "")
     }
 
-    /// Whether `step`'s outputs stay in the run: it started under `Feature::FinalOutputsOnly` and
-    /// its `outputs` do not name the step.
+    /// Whether `step`'s outputs stay in the run: the run names its final steps and its `outputs`
+    /// do not name the step.
     fn hides_outputs(pipeline: &PipelineRun, step: &str) -> bool {
         pipeline
             .final_steps

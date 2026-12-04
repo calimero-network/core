@@ -23,7 +23,7 @@ turned them on, for its hosts or for any host an app declares.
 | --- | --- |
 | `[outbound] enabled = true`, and the request's host is in `hosts` (or `hosts` holds `"*"`: any host an installed app declares) | The cluster's operator |
 | The request's URL is under a prefix in the app's signed release manifest (`outbound`): the same host, and the prefix's path or one below it at a `/`, with any query string | The app's publisher |
-| A prefix covering the URL is approved for the app's publisher | Whoever holds `MANAGE_APPLICATION` org-wide in the app's organization (its owner and admins; a member granted it), its personal organization included; the operator where the cluster was deployed with `--outbound-approvals operator` |
+| A prefix covering the URL is approved for the app's publisher | Whoever holds `MANAGE_APPLICATION` org-wide in the app's organization (its owner and admins; a member granted it); the operator where the cluster was deployed with `--outbound-approvals operator` |
 | Egress is on for the app: neither its organization nor the instance turned it off. Off overrides every approval | The organization's owner or an admin ([Egress off](#egress-off)) |
 | The run is a call that writes: not a view, an `init`, a migration, or a call by a read-only member | The node |
 | One request per run; `GET`, `POST`, `PUT`, `PATCH` or `DELETE`; `https` on port 443 to a DNS name that resolves only to public addresses; no fragment; no redirect followed; no proxy | The node |

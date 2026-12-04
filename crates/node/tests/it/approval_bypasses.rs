@@ -585,8 +585,6 @@ async fn forged_credentials_memberships_and_redemptions_are_refused() {
         account: bob.clone(),
         now,
         signature,
-        free_when_unchanged: true,
-        clamp_grants: true,
         org: None,
         redeemer: None,
     };

@@ -20,22 +20,13 @@ use super::*;
 /// The refusal `run` would answer, or the missing subject's.
 pub fn prejudge(m: &SystemMachine, cmd: &SystemCmd) -> Result<(), Rejection> {
     let s = &m.state;
-    // The entry applies at an index past this one: the marks `run` reads are
-    // judged there, and a mark that lands meanwhile only makes it skip less.
-    let next = m.index.saturating_add(1);
-    let mut cmd = cmd.clone();
-    if s.holds_current_rules(next) {
-        cmd.hold_to_current_rules();
-    }
-    if !cmd.is_session_command() || s.proves_sessions(next) {
-        let _used = authorize(s, &cmd)?;
-    }
-    if let Some(stall) = m.new_work_refusal(&cmd) {
+    let _used = authorize(s, cmd)?;
+    if let Some(stall) = m.new_work_refusal(cmd) {
         return Err(stall.rejection());
     }
     match cmd.area() {
-        Area::Orgs => orgs::prejudge(s, &cmd),
-        Area::Apps => apps::prejudge(s, &cmd),
+        Area::Orgs => orgs::prejudge(s, cmd),
+        Area::Apps => apps::prejudge(s, cmd),
         _ => Ok(()),
     }
 }
@@ -61,12 +52,8 @@ pub fn refused_without_role(m: &SystemMachine, cmd: &SystemCmd) -> Option<Reject
     if !nothing_to_act_on {
         return None;
     }
-    let mut cmd = cmd.clone();
-    if s.holds_current_rules(m.index.saturating_add(1)) {
-        cmd.hold_to_current_rules();
-    }
     match cmd.area() {
-        Area::Orgs => orgs::prejudge(s, &cmd).err(),
-        _ => apps::prejudge(s, &cmd).err(),
+        Area::Orgs => orgs::prejudge(s, cmd).err(),
+        _ => apps::prejudge(s, cmd).err(),
     }
 }

@@ -59,9 +59,8 @@ async fn an_owner_opening_their_own_invite_leaves_it_for_the_invitee() {
 
 /// Member capabilities: a member who is not an admin creates apps in the
 /// organization only with `CREATE_APP` and invites only with `INVITE_MEMBERS`.
-/// Upgrading an org app is the organization's owner's and admins' alone
-/// (`Feature::OwnerApprovedUpgrades`): `MANAGE_APPLICATION` does not give it, nor
-/// does creating the app; an admin upgrades with their own passkey.
+/// Upgrading an org app is the organization's owner's and admins' alone:
+/// `MANAGE_APPLICATION` does not give it, nor does creating the app; an admin upgrades with their own passkey.
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
 async fn a_member_needs_the_capability_to_create_apps_or_invite() {
     const CREATE_APP: u32 = 1 << 0;

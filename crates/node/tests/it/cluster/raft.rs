@@ -3,7 +3,7 @@
 
 use super::*;
 
-/// Idle groups go quiet once the cluster version brings `QuietGroups`: an organization's
+/// Idle groups go quiet: an organization's
 /// tenant group and an app's group stop heartbeating on every node, keeping their leaders and
 /// terms. A write to each still commits at once (the leader renews openraft's quorum lease
 /// first, which a silent leader lets lapse), and the groups go quiet again after.

@@ -33,8 +33,7 @@ pub enum Caller {
     /// An anonymous visitor through one of the instance's public links
     /// (a [`Grant::Link`] of the instance): the link's key and the visitor's Ed25519 public key
     /// (hex), which it proved it holds. It reaches only `#[app::public]` methods of that
-    /// instance. Written in an app's log only from the cluster version that brings
-    /// `Feature::PublicLinks`, so every replica decodes it.
+    /// instance.
     Visitor { link: String, key: String },
 }
 
@@ -109,11 +108,11 @@ pub enum Grant {
     /// token and only to public methods.
     Anyone,
     /// The sessions opened under one of the instance's own origin registrations
-    /// (`Feature::SiteGrants`), while it holds: a property of the session, not the account,
+    /// while it holds: a property of the session, not the account,
     /// so it admits no account ([`crate::system::SystemState::may_reach`]); judged by
     /// [`crate::system::SystemState::site_reaches`].
     Site,
-    /// A public link (`Feature::PublicLinks`): the holders of its token call the instance's
+    /// A public link: the holders of its token call the instance's
     /// `#[app::public]` methods as anonymous visitors (`Caller::Visitor`), nothing else. It
     /// admits no account ([`crate::system::SystemState::may_reach`]); visitors are judged by
     /// [`crate::system::SystemState::public_link_admits`]. Made and revoked only with their
@@ -863,7 +862,7 @@ pub struct Account {
     #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
     pub passkey_times: std::collections::BTreeMap<String, PasskeyTimes>,
     /// The site each passkey made on a package's frontend was registered on, by credential id
-    /// (`Feature::PasskeyScopes`): `origin:..`, `deployment:..` or `package:..` (`api::AppOrigin`).
+    /// `origin:..`, `deployment:..` or `package:..` (`api::AppOrigin`).
     #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
     pub passkey_sites: std::collections::BTreeMap<String, String>,
 }

@@ -29,6 +29,7 @@ fn check(g: &Governance) {
     let mut m = SystemMachine::default();
     let _ok = m.run_authorized(genesis(g.clone())).unwrap();
     let _ok = m.run_authorized(account("alice")).unwrap();
+    own_org(&mut m, "alice");
     if let Some(o) = m.state.orgs.get_mut(&p("alice")) {
         let _new = o.approved_releases.insert("2.0.0".into());
     }
@@ -71,13 +72,8 @@ fn check(g: &Governance) {
         run: None,
         consent: serde_json::Value::Null,
         release: None,
-        owner_in_org: true,
-        owner_in_team: true,
-        in_deployment: false,
-        owner_approves: false,
         class: None,
         auto: false,
-        members_stay: false,
         restore_point: None,
     };
     let by_operator = m.run_authorized(upgrade(true, "")).is_ok();
@@ -244,8 +240,7 @@ fn only_a_write_that_may_change_a_registry_moves_the_registries_epoch() {
 
 /// A system entry in the shape 1.0.0-rc.40 logged (its fields beside `op`) does not decode,
 /// so the system group stops on it ([`super::SystemMachine`]'s `apply`), never reads it with
-/// its fields missing; the same command with its fields under `args` decodes, and a command
-/// with no fields reads the same in both.
+/// its fields missing; the same command with its fields under `args` decodes.
 #[test]
 fn a_system_entry_of_the_earlier_shape_does_not_decode() {
     let entry = |v: Value| crate::stored::entry(&v).unwrap();
@@ -259,11 +254,6 @@ fn a_system_entry_of_the_earlier_shape_does_not_decode() {
     assert!(matches!(
         crate::system::decode_cmd(&tagged).unwrap(),
         SystemCmd::CreateOrg { .. }
-    ));
-    let unit = entry(json!({ "op": "expireProofs" }));
-    assert!(matches!(
-        crate::system::decode_cmd(&unit).unwrap(),
-        SystemCmd::ExpireProofs
     ));
 }
 

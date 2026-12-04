@@ -50,9 +50,7 @@ fn deleting_an_app_or_an_org_frees_its_files() {
         .run_unproven(SystemCmd::DeleteApp {
             app_id: "a".into(),
             actor: "alice".into(),
-            owner_in_org: true,
-            owner_in_team: true,
-            members: None,
+            members: Vec::new(),
         })
         .unwrap();
     assert_eq!(m.state.file_bytes("org"), 10);
@@ -125,61 +123,34 @@ fn the_payer_totals_always_equal_the_sum_over_the_apps() {
     }
     let _ok = m.run_unproven(charge("b", -500)).unwrap();
     assert_totals_are_sums(&m.state);
+    let _prev = m
+        .state
+        .orgs
+        .get_mut("p-alice")
+        .unwrap()
+        .members
+        .insert("bob".into(), crate::types::OrgRole::Member);
     let _ok = m
         .run_unproven(SystemCmd::TransferApp {
             app_id: "c".into(),
             to: "bob".into(),
             actor: "alice".into(),
             consent: serde_json::Value::Null,
-            owner_in_org: true,
-            owner_in_team: true,
             org: None,
         })
         .unwrap();
     assert_totals_are_sums(&m.state);
-    // To bob's personal organization, which pays its files now.
-    assert_eq!(m.state.file_bytes("p-bob"), 70);
-    assert_eq!(m.state.file_bytes("p-alice"), 0);
+    // The app stays in its organization, which still pays its files.
+    assert_eq!(m.state.file_bytes("p-alice"), 70);
     let _ok = m
         .run_unproven(SystemCmd::DeleteApp {
             app_id: "a".into(),
             actor: "alice".into(),
-            owner_in_org: true,
-            owner_in_team: true,
-            members: None,
+            members: Vec::new(),
         })
         .unwrap();
     assert_totals_are_sums(&m.state);
     assert!(!m.state.payer_file_bytes.contains_key("org"));
-}
-
-#[test]
-fn a_personal_app_moves_only_to_an_owner_whose_quota_holds_its_files() {
-    let mut m = machine_with_apps(100, &[("a", None), ("b", None)]);
-    let _ok = m.run_unproven(genesis(all(Authority::Owner))).unwrap();
-    let _ok = m.run_unproven(account("bob")).unwrap();
-    let _ok = m.run_unproven(charge("a", 80)).unwrap();
-    // Bob holds 50 bytes in an app of his own.
-    let mut bobs = m.state.apps["b"].clone();
-    bobs.owner = "bob".into();
-    bobs.org = "p-bob".into();
-    let _prev = m.state.apps.insert("b".into(), bobs);
-    let _ok = m.run_unproven(charge("b", 50)).unwrap();
-    let transfer = SystemCmd::TransferApp {
-        app_id: "a".into(),
-        to: "bob".into(),
-        actor: "alice".into(),
-        consent: serde_json::Value::Null,
-        owner_in_org: true,
-        owner_in_team: true,
-        org: None,
-    };
-    let refused = m.run_unproven(transfer.clone()).unwrap_err();
-    assert!(refused.is_quota(), "{refused}");
-    assert_eq!(m.state.apps["a"].owner, "alice");
-    let _ok = m.run_unproven(charge("b", -50)).unwrap();
-    let _ok = m.run_unproven(transfer).unwrap();
-    assert_eq!(m.state.file_bytes("p-bob"), 80);
 }
 
 #[test]

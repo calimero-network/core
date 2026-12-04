@@ -234,7 +234,6 @@ pub(crate) async fn create_org(
         if !crate::types::Org::defined_caps(bits) {
             return Err(crate::node::unknown_capabilities());
         }
-        node.require_features(&[Feature::OrgCapabilities]).await?;
     }
     let org_id = org_id.unwrap_or_else(typed_id::<16>);
     let v = node
@@ -245,8 +244,6 @@ pub(crate) async fn create_org(
             release: Some(node.own_release()),
             recovery_key,
             at: recovery_now(node),
-            name_fits: true,
-            personal: false,
             app_team,
             capabilities,
         })
@@ -446,15 +443,8 @@ pub(crate) async fn delete_org(
             org,
             actor,
             consent,
-            // Held against the owner's quota from the version that reads it;
-            // below it, deleted as before rather than refused.
-            at: if node
-                .sys(|s| s.cluster_brings(crate::system::cluster_version::Feature::HeldDeletedOrgs))
-            {
-                super::recovery_now(node)
-            } else {
-                0
-            },
+            // Held against the owner's quota.
+            at: super::recovery_now(node),
         })
         .await?,
     ))
@@ -501,7 +491,6 @@ pub(crate) async fn rename_org(
     }
     crate::system::org_name_fits(&name).map_err(malformed)?;
     // Before the passkey step-up: a node that could not apply it refuses it anyway.
-    node.require_features(&[Feature::RenameOrg]).await?;
     let consent = consent(
         node,
         p,
@@ -565,7 +554,6 @@ pub(crate) async fn set_all_apps(
         return Err(ApiError::forbidden(crate::system::ONLY_ADMINS_ALL_APPS));
     }
     // Before the passkey step-up: a node that could not apply it refuses it anyway.
-    node.require_features(&[Feature::AllApps]).await?;
     let args = crate::system::all_apps_args(&account, all_apps);
     let consent = consent(
         node,
@@ -740,7 +728,6 @@ async fn team_create(
             parent: body.parent,
             join: body.join,
             actor,
-            member_child_teams: true,
         })
         .await?;
     Ok(Json(v))
@@ -839,7 +826,6 @@ pub(crate) async fn set_member_teams(
     team_batch(teams.iter().map(|r| r.team.as_str()))?;
     let args = crate::system::team_members_args(&account, &teams);
     // Before the passkey step-up: a node that could not apply it refuses it anyway.
-    node.require_features(&[Feature::TeamMembersBatch]).await?;
     let consent = org_consent(node, p, &org, "__set_team_members", &args, confirm).await?;
     let _ok = node
         .sys_write(&SystemCmd::SetTeamMembers {
@@ -884,7 +870,6 @@ pub(crate) async fn remove_member_teams(
     let args = crate::system::remove_team_members_args(&account, &teams);
     let method = "__remove_team_members";
     // Before the passkey step-up: a node that could not apply it refuses it anyway.
-    node.require_features(&[Feature::TeamMembersBatch]).await?;
     let consent = org_consent(node, p, &org, method, &args, confirm).await?;
     let _ok = node
         .sys_write(&SystemCmd::RemoveTeamMembers {
@@ -1065,8 +1050,6 @@ async fn team_update(
             parent: body.parent,
             metadata: body.metadata,
             actor,
-            all_apps_rows: true,
-            close_drops_below: true,
         })
         .await?;
     Ok(Json(json!({})))
@@ -1098,9 +1081,6 @@ async fn team_delete(
     body: Option<Json<TeamDeleteBody>>,
 ) -> ApiResult {
     let Json(body) = body.unwrap_or_default();
-    if body.keep_apps {
-        node.require_features(&[Feature::KeepTeamApps]).await?;
-    }
     let p = person(&node, &headers).await?;
     p.within_team(&node, &org, &team, OwnTeam::BelowHoldingOwnApps)?;
     let actor = p.account()?;
@@ -1143,7 +1123,6 @@ async fn team_delete(
             team,
             actor,
             consent,
-            apps_need_consent: true,
             keep_apps,
         })
         .await?;
@@ -1251,7 +1230,6 @@ async fn team_remove_member(
             account,
             actor,
             consent,
-            subtree: true,
         })
         .await?;
     Ok(Json(json!({})))
@@ -1326,12 +1304,6 @@ pub(crate) async fn create_invite(
             &format!("ttlSecs is 1 to {}", crate::consent_page::MAX_INVITE_TTL),
         ));
     }
-    // Before the passkey step-up: an earlier release would drop the fields.
-    node.require_features(&crate::system::cluster_version::invite_features(
-        body.all_apps,
-        body.capabilities.is_some(),
-    ))
-    .await?;
     let token = format!("inv_{}", b64url(&random::<24>()));
     let invite = Invite {
         org: org.clone(),
@@ -1395,7 +1367,6 @@ pub(crate) async fn create_invite(
             invite,
             actor,
             consent: c.consent,
-            teams_seen: true,
         })
         .await?;
     Ok(Json(json!(InviteMade { token })))
@@ -1443,14 +1414,6 @@ async fn org_settings(
             "name a setting to change",
         ));
     }
-    let mut needs = Vec::new();
-    if body.settings.allow_guests.is_some() {
-        needs.push(Feature::Guests);
-    }
-    if body.settings.allow_public_links.is_some() {
-        needs.push(Feature::PublicLinks);
-    }
-    node.require_features(&needs).await?;
     let args = serde_json::to_value(&body.settings).unwrap_or_default();
     let consent = org_consent(&node, &p, &org, "__set_org_settings", &args, body.confirm).await?;
     Ok(Json(
@@ -1494,12 +1457,6 @@ pub(crate) async fn redeem_invite(node: &Node, account: String, token: &str) -> 
             .await?;
         return Ok(Json(v));
     }
-    // An earlier release would apply the grant unclamped, so the flag waits
-    // for every node to read it.
-    let clamp_grants = node
-        .require_features(&[Feature::InviteCapabilities])
-        .await
-        .is_ok();
     let invite_key = crate::proof::invite_key(token);
     // Under the cutover the invite and the membership both live in the
     // organization's tenant group. Resolve the org from the root routing
@@ -1525,8 +1482,6 @@ pub(crate) async fn redeem_invite(node: &Node, account: String, token: &str) -> 
             signature: crate::proof::sign_invite_redeem(token, &account, now),
             account,
             now,
-            free_when_unchanged: true,
-            clamp_grants,
             org,
             redeemer,
         })
@@ -1720,10 +1675,6 @@ async fn app_teams_scope(
             "too many packages in one step",
         ));
     }
-    // The API always sets `by_release`.
-    let mut features = scope_app_features(body.apps.as_deref());
-    features.push(Feature::ScopeByRelease);
-    node.require_features(&features).await?;
     // Before the passkey, as apply answers it: a package the actor may not use is missing.
     crate::node::require_caught_up(node.org_fresh_from(p.sys_index, &org).await)?;
     let unusable = node.sys(|s| {
@@ -1745,9 +1696,6 @@ async fn app_teams_scope(
             nonce: b64url(&random::<16>()),
             actor,
             consent,
-            member_child_teams: true,
-            all_apps_rows: true,
-            by_release: true,
         })
         .await?,
     ))

@@ -32,8 +32,7 @@ so two of one person's devices are the same caller.
 role in it (`Guest`, `Member`, `Admin`, `Owner`), and `env::in_team(account,
 team)` its teams. The node answers from the system group's state at the entry
 the run applies on, so every replica agrees. Every app is in an organization
-(an account's own apps in its [personal
-organization](/protocol/organizations/#personal-organizations), which it owns),
+(an account's own apps in one it owns),
 so `env::org()` names one for every app a node of this release runs. The
 `guards` module still has a branch for an app with none (the owner holds
 every role, any other account `Member`), which only a test harness without an

@@ -576,8 +576,7 @@ enum Action {
     CreateOrg {
         name: String,
         /// The package whose app team the organization starts with: the
-        /// asking session's own (an app's frontend), when the cluster
-        /// version takes it ([`crate::system::cluster_version::Feature::OrgAppTeam`]).
+        /// asking session's own (an app's frontend).
         app_team: Option<String>,
         /// The member default capabilities it starts with, as shown.
         capabilities: Option<u32>,
@@ -1473,17 +1472,8 @@ fn scope_of(
     scope: &ScopeBody,
 ) -> Result<(ReleaseScope, Value), ApiError> {
     match scope {
-        // The account's own apps: before organizations are ordinary, its personal
-        // organization's, made at sign-up; after, its only organization's (there is no
-        // personal one to stand for them).
+        // The account's own apps: its only organization's.
         ScopeBody::Account => {
-            if let Some(org) = node.sys(|s| s.personal_org_of(account).cloned()) {
-                return Ok((
-                    ReleaseScope::Org { org: org.clone() },
-                    json!({ "kind": "org", "org": org, "personal": true }),
-                ));
-            }
-            // Shown as the account's own (no name), as the personal one was.
             let mine: Vec<String> = node.sys(|s| s.orgs_of(account).into_iter().cloned().collect());
             match mine.as_slice() {
                 [org] => Ok((
@@ -1502,17 +1492,14 @@ fn scope_of(
             }
         }
         ScopeBody::Org(org) => {
-            let (name, personal) = node
+            let name = node
                 .sys(|s| {
                     let o = s.orgs.get(org)?;
                     o.role(account)?;
-                    Some((o.name.clone(), s.acts_personal(o)))
+                    Some(o.name.clone())
                 })
                 .ok_or_else(|| ApiError::not_found("no such organization"))?;
-            let mut shown = json!({ "kind": "org", "org": org, "name": name });
-            if personal {
-                shown["personal"] = json!(true);
-            }
+            let shown = json!({ "kind": "org", "org": org, "name": name });
             Ok((ReleaseScope::Org { org: org.clone() }, shown))
         }
     }
@@ -2155,8 +2142,7 @@ async fn upgrade_request(
     }
     // The route's own authority rules, asked before anything is shown: only an
     // owner or admin of the app's organization approves its upgrade.
-    let owner_approves = crate::api::owner_approves(node).await;
-    if let Some(e) = node.sys(|s| crate::api::upgrade_refusal(s, &app, account, owner_approves)) {
+    if let Some(e) = node.sys(|s| crate::api::upgrade_refusal(s, &app, account)) {
         return Err(e);
     }
     let current = node.release_of_app(&app).ok_or_else(|| {
@@ -2195,9 +2181,6 @@ async fn upgrade_request(
     // approval waiting is refused before a page exists. A unit's page is judged on the
     // whole unit instead (`unit_upgrade_request`).
     let step = if part == Part::Alone {
-        // An update the log cannot classify is approved only once every node decodes its
-        // reason (`Feature::UnclassifiedUpdates`): refused before a page exists.
-        crate::api::unclassified_gate(node, &app, Some(&to_release)).await?;
         let class = crate::api::move_class(node, &app_id, Some(&to_release)).await;
         let green = class
             .as_ref()
@@ -2310,7 +2293,7 @@ async fn upgrade_request(
         points.push(json!(destinations_point(c, !app.links.is_empty())));
         attention.extend(unit_attention(c, &sheet));
     }
-    let members_move = node.sys(|s| s.members_stay(false) && s.moves_members(&app, &to_release));
+    let members_move = node.sys(|s| s.moves_members(&app, &to_release));
     let update = (!member_of_unit).then(|| {
         updates::update_section(
             node,
@@ -2479,7 +2462,6 @@ async fn unit_upgrade_request(
     };
     // The approval of the whole unit's move, of exactly its targets (as `upgrade-unit` and
     // apply judge it), so a unit red only through a member is approved first here too.
-    crate::api::unclassified_gate(node, &plan.app, Some(&to_release)).await?;
     let step = updates::approval_step(node, &plan.app, &to_release, &plan.targets, green, account)?;
     let moves: Vec<String> = pages
         .iter()
@@ -2500,7 +2482,7 @@ async fn unit_upgrade_request(
         &step,
         (&running.version, &version),
         moves,
-        node.sys(|s| s.members_stay(false) && s.moves_members(&plan.app, &to_release)),
+        node.sys(|s| s.moves_members(&plan.app, &to_release)),
     );
     let mut model = root.clone();
     if let Some(o) = model.as_object_mut() {
@@ -2806,9 +2788,6 @@ async fn org_app_team(
                 .to_owned(),
         )
     })?;
-    node.require_features(&[crate::system::cluster_version::Feature::OrgAppTeam])
-        .await
-        .ok()?;
     Some((package.to_owned(), name))
 }
 
@@ -2823,11 +2802,6 @@ async fn create_org_request(
     let capabilities = subject.capabilities;
     if capabilities.is_some_and(|c| !crate::types::Org::defined_caps(c)) {
         return Err(crate::node::unknown_capabilities());
-    }
-    if capabilities.is_some() {
-        // Before the page: an earlier release would drop the field.
-        node.require_features(&[crate::system::cluster_version::Feature::OrgCapabilities])
-            .await?;
     }
     let team = org_app_team(node, account, package).await;
     let mut points = vec![json!(format!(
@@ -2923,12 +2897,6 @@ async fn create_invite_request(
     if !may_grant {
         return Err(crate::node::cannot_grant_unheld());
     }
-    // Before the page: an earlier release would drop these fields.
-    node.require_features(&crate::system::cluster_version::invite_features(
-        subject.all_apps,
-        subject.capabilities.is_some(),
-    ))
-    .await?;
     let teams = team_names(node, &org, Some(account), &subject.teams);
     let role_text = role_words(subject.role);
     let joins = if teams.is_empty() {

@@ -31,7 +31,6 @@ use crate::component::{
 use crate::error::ApiError;
 use crate::node::{Node, PIPELINE_VIEW};
 use crate::packages::pipelines::{NO_OWN_COMPUTE, SELF_MODULE};
-use crate::system::cluster_version::Feature;
 use crate::types::{AppRecord, Caller, Executor};
 
 const MAX_PARAM_STRING_BYTES: usize = 4096; // a string param's value
@@ -124,10 +123,8 @@ async fn module_methods(
     Ok(out)
 }
 
-/// The usage budget of a start: the cap, and the pipeline's worst case at its caps. A budget
-/// waits for the cluster version that carries it, as a run it would not bind could overspend.
-async fn usage_cap(
-    node: &Node,
+/// The usage budget of a start: the cap, and the pipeline's worst case at its caps.
+fn usage_cap(
     pipeline: &Pipeline,
     modules: &Methods,
     max_usage: Option<Units>,
@@ -135,8 +132,6 @@ async fn usage_cap(
     let Some(max_usage) = max_usage else {
         return Ok(None);
     };
-    node.require_features(&[Feature::PipelineUsageBudget])
-        .await?;
     let env = Env {
         default_module: modules
             .contains_key(SELF_MODULE)
@@ -608,8 +603,8 @@ async fn start_launch(
     }
     let run = typed_id::<12>();
     let names: Vec<&str> = uploader.as_deref().into_iter().collect();
-    // The leader judges the start by the same rule from the same logged version, which only rises.
-    let own_outputs = node.names_own_uploads();
+    // The leader judges the start by the same rule.
+    let own_outputs = true;
     for id in launch.inputs.values().flatten() {
         let raw = parse_hex32(id)
             .ok_or_else(|| ApiError::bad_request(BAD_INPUTS, "an input is not a file id"))?;
@@ -621,7 +616,7 @@ async fn start_launch(
     }
     let priced = with_limits(&launch.pipeline, &launch.limits);
     let methods = module_methods(node, &launch.compute_bundle, &launch.modules).await?;
-    let usage = usage_cap(node, &priced, &methods, launch.max_usage).await?;
+    let usage = usage_cap(&priced, &methods, launch.max_usage)?;
     let retry_of = launch.retry_of.clone();
     // A keyed start that loses a race is answered against the same request.
     let raced = key.is_some().then(|| launch.clone());
@@ -921,7 +916,6 @@ pub(crate) async fn for_app(
                 pipeline,
                 start: mut body,
             } = app_args(args)?;
-            node.require_features(&[Feature::PipelineAppCaller]).await?;
             node.require_upgraded_nodes().await?;
             let key = body.idempotency_key.take().or(key.map(str::to_owned));
             let launch = launch_of(node, &app, pipeline, body).await?;

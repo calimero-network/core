@@ -23,7 +23,6 @@ fn machine(policy: SignUp) -> SystemMachine {
                 cluster: "c".into(),
             }),
             nodes: Vec::new(),
-            session_proofs: true,
         })
         .unwrap();
     m
@@ -50,11 +49,9 @@ fn signing_up(id: &str, token: Option<&str>, now: u64) -> SystemCmd {
             invite_key: crate::proof::invite_key(t),
             now,
             signature: crate::proof::sign_invite_redeem(t, id, now),
-            clamp_grants: false,
         }),
         refresh,
         consent,
-        personal_org: None,
     }
 }
 
@@ -97,28 +94,18 @@ fn org_invite(m: &mut SystemMachine, token: &str) {
         crate::proof::invite_key(token),
         serde_json::from_value(json!({
             "org": "org", "role": "member", "teams": [], "expiresAt": 100, "usesLeft": 1,
+            "createdBy": "alice",
         }))
         .unwrap(),
     );
 }
 
-/// `cmd`, a sign-up, as the API logs it once every node reads the flag.
-fn clamped(mut cmd: SystemCmd) -> SystemCmd {
-    if let SystemCmd::CreateAccount {
-        invite: Some(r), ..
-    } = &mut cmd
-    {
-        r.clamp_grants = true;
-    }
-    cmd
-}
-
 /// Signing up with an organization invite that gives every app added
 /// later grants it only while the invite's creator is still an admin,
-/// as redeeming it does; an entry without the flag grants as minted.
+/// as redeeming it does.
 #[test]
 fn a_sign_up_with_an_all_apps_invite_is_clamped_like_a_redeem() {
-    let granted = |clamp: bool, creator_role: &str, id: &str| {
+    let granted = |creator_role: &str, id: &str| {
         let mut m = machine(SignUp::Open);
         org_invite(&mut m, "inv_x");
         let o = m.state.orgs.get_mut("org").unwrap();
@@ -134,24 +121,12 @@ fn a_sign_up_with_an_all_apps_invite_is_clamped_like_a_redeem() {
         invite.all_apps = true;
         invite.created_by = "alice".into();
         let cmd = signing_up(id, Some("inv_x"), 10);
-        let cmd = if clamp { clamped(cmd) } else { cmd };
         let _ok = m.run(cmd).unwrap();
         assert!(m.state.orgs["org"].members.contains_key(id), "joined");
         m.state.orgs["org"].all_apps.contains(id)
     };
-    assert!(granted(true, "owner", "c"), "the creator still owns it");
-    assert!(!granted(true, "member", "c"), "the creator was demoted");
-    assert!(
-        granted(false, "member", "c"),
-        "as an earlier release logged it"
-    );
-
-    let plain = signing_up("c", Some("inv_x"), 10);
-    assert!(plain.features().is_empty());
-    assert_eq!(
-        clamped(plain).features(),
-        [super::super::cluster_version::Feature::InviteCapabilities]
-    );
+    assert!(granted("owner", "c"), "the creator still owns it");
+    assert!(!granted("member", "c"), "the creator was demoted");
 }
 
 fn refused(r: Result<serde_json::Value, Rejection>) -> Rejection {
@@ -203,11 +178,9 @@ fn an_invite_cluster_takes_only_invited_people() {
             invite_key: crate::proof::invite_key("inv_org"),
             now: 10,
             signature: crate::proof::sign_invite_redeem("inv_guess", "a", 10),
-            clamp_grants: false,
         }),
         refresh,
         consent,
-        personal_org: None,
     };
     assert!(m.run(forged).is_err(), "not the token's key");
     let _ok = m.run(signing_up("a", Some("inv_org"), 10)).unwrap();

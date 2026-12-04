@@ -89,9 +89,6 @@ fn credentials_need_the_accounts_own_passkey() {
         hash: "h1".into(),
         record: record.clone(),
         consent,
-        owner_in_org: true,
-        owner_in_team: true,
-        owner_approves: false,
         then: Vec::new(),
     };
     // Another key's hash under the same consent: refused.
@@ -101,9 +98,6 @@ fn credentials_need_the_accounts_own_passkey() {
             hash: "h2".into(),
             record: record.clone(),
             consent: c,
-            owner_in_org: true,
-            owner_in_team: true,
-            owner_approves: false,
             then: Vec::new(),
         })
         .is_err());
@@ -135,9 +129,6 @@ fn credentials_need_the_accounts_own_passkey() {
             hash: "h2".into(),
             record: record.clone(),
             consent,
-            owner_in_org: true,
-            owner_in_team: true,
-            owner_approves: false,
             then: then.clone(),
         }
     };
@@ -229,7 +220,7 @@ fn a_pipeline_keys_consent_states_its_pipelines() {
         ..scoped
     };
     assert_eq!(
-        SystemState::default().upgrade_key_fits(&upgrade, &scope, false),
+        SystemState::default().upgrade_key_fits(&upgrade, &scope),
         Err("an upgrade key has no other scope")
     );
 }
@@ -249,40 +240,20 @@ fn a_plain_keys_statement_is_unchanged() {
     );
 }
 
-/// A cluster begun before session proofs replays what it logged then as
-/// it applied it, proofless, and requires the proofs from the entry its
-/// first leader on this release wrote; genesis requires them from the
-/// start. The mark is written once and only tightens.
+/// Session commands carry their proofs from genesis: a proofless sign-up is refused on
+/// a cluster that has logged nothing else.
 #[test]
-fn session_commands_logged_before_their_proofs_apply_as_they_did() {
-    let mut m = SystemMachine::default();
-    *m.state.governance = Some(Governance::default());
-    m.index = 3;
-    let _ok = m.run(account("alice")).unwrap();
-    m.index = 5;
-    let _ok = m.run(SystemCmd::RequireSessionProofs).unwrap();
-    assert_eq!(m.state.session_proofs_from, Some(5));
-    assert!(m.run(SystemCmd::RequireSessionProofs).is_err(), "once");
-    m.index = 6;
-    assert!(m.run(account("bob")).is_err(), "proofless after the mark");
-    // A restart from a snapshot before the mark replays what came before it.
-    m.index = 4;
-    let _ok = m.run(account("carol")).unwrap();
-
+fn session_commands_need_their_proofs_from_genesis() {
     let mut fresh = SystemMachine {
         index: 1,
         ..SystemMachine::default()
     };
     let _ok = fresh.run(genesis(all(Authority::Owner))).unwrap();
-    assert_eq!(fresh.state.session_proofs_from, Some(1));
     fresh.index = 2;
     assert!(
         fresh.run(account("alice")).is_err(),
         "required from genesis"
     );
-    // State from before reads without the mark and writes as it did.
-    let before = serde_json::to_value(SystemState::default()).unwrap();
-    assert!(before.get("sessionProofsFrom").is_none());
 }
 
 /// A sign-in's refresh token applies only with that sign-in's assertion,
@@ -517,12 +488,11 @@ fn a_sign_in_follow_up_needs_manage_application_as_the_route_does() {
     assert!(m.state.orgs["org"].outbound_approvals.is_empty());
 }
 
-/// Every sign-in's proof stayed in `used_proofs` for good, so
-/// the system state (one snapshot row) only grew. From the `ExpireProofs` mark
-/// on, a sign-in's proof is forgotten once the session it opened expires (at an
-/// entry's own time, never a clock), and a sign-in whose session expired by
-/// then is refused instead: the forgotten proof cannot be logged again. Proofs
-/// from before the mark are kept, as the releases that logged them kept them.
+/// Every sign-in's proof stayed in `used_proofs` for good, so the system state
+/// (one snapshot row) only grew. A sign-in's proof is forgotten once the session
+/// it opened expires (at an entry's own time, never a clock), and a sign-in whose
+/// session expired by then is refused instead: the forgotten proof cannot be
+/// logged again.
 #[test]
 fn sign_in_proofs_are_forgotten_once_their_session_expires() {
     let (mut m, mut alice, _bob, _carol) = proven_cluster();
@@ -555,9 +525,6 @@ fn sign_in_proofs_are_forgotten_once_their_session_expires() {
             .unwrap();
     };
 
-    let (_, before_mark) = sign_in(&mut m, "s0", 10);
-    let _ok = m.run(SystemCmd::ExpireProofs).unwrap();
-    assert!(m.run(SystemCmd::ExpireProofs).is_err(), "written once");
     let (expiring, used) = sign_in(&mut m, "s1", 20);
     let (_, later) = sign_in(&mut m, "s2", 40);
     assert_eq!(m.state.used_proofs.get(&used).unwrap(), Some(20));
@@ -571,11 +538,10 @@ fn sign_in_proofs_are_forgotten_once_their_session_expires() {
         "that consent was used already"
     );
 
-    // Once it expired (an entry's `now`), it is forgotten; the one from before the
-    // mark stays, and so does the one whose session has not expired.
+    // Once it expired (an entry's `now`), it is forgotten; the one whose session
+    // has not expired stays.
     revoke(&mut m, "s1", 30);
     assert!(!m.state.used_proofs.contains_key(&used));
-    assert!(m.state.used_proofs.contains_key(&before_mark));
     assert!(m.state.used_proofs.contains_key(&later));
     assert_eq!(m.state.proofs_forgotten_through, 20);
 
@@ -589,17 +555,6 @@ fn sign_in_proofs_are_forgotten_once_their_session_expires() {
     // A sign-in whose session is still to come applies as before.
     let (_, fresh) = sign_in(&mut m, "s3", 50);
     assert!(m.state.used_proofs.contains_key(&fresh));
-}
-
-/// State from before the mark reads and writes as it did: none of the new fields
-/// is written until `ExpireProofs` applies.
-#[test]
-fn proofs_from_before_the_expiry_mark_read_and_write_as_they_did() {
-    let (m, _alice, _bob, _carol) = proven_cluster();
-    let v = serde_json::to_value(&m.state).unwrap();
-    for field in ["expiresProofs", "proofExpiry", "proofsForgottenThrough"] {
-        assert!(v.get(field).is_none(), "{field}");
-    }
 }
 
 /// A reused token that was bound to a holder key revokes its session only with that key's proof
@@ -993,7 +948,6 @@ fn passkey_and_session_times_come_from_their_entries() {
             invite: None,
             refresh: Some(grant),
             at: 70,
-            personal_org: None,
         })
         .unwrap();
     assert_eq!(
@@ -1201,7 +1155,6 @@ fn an_account_is_created_by_its_own_passkey() {
         invite: None,
         refresh,
         consent,
-        personal_org: None,
     };
     let args = super::account_args(&account, Some(&grant));
     let mut elsewhere = account.clone();
@@ -1343,16 +1296,16 @@ fn a_counter_moves_with_the_assertion_that_moved_it() {
 
 /// An upgrade key's upgrade is judged where it applies, on fresh state:
 /// the key's own signature, spent once; refused once its account may no
-/// longer upgrade the app (a member who lost `MANAGE_APPLICATION`, or
-/// left), once the key is revoked or expired, and for a bundle of another
-/// package or of its package reinstalled under another signer.
+/// longer upgrade the app (an admin demoted, or gone), once the key is
+/// revoked or expired, and for a bundle of another package or of its package
+/// reinstalled under another signer.
 #[test]
 fn an_upgrade_keys_upgrade_holds_only_while_its_maker_may_upgrade() {
-    use crate::types::caps::MANAGE_APPLICATION;
+    use crate::types::OrgRole;
     let (_key, signer) = publisher_key(9);
     let mut m = publishing(&signer, "owner");
     if let Some(o) = m.state.orgs.get_mut("cust") {
-        let _prev = o.capabilities.insert("dan".into(), MANAGE_APPLICATION);
+        let _prev = o.members.insert("dan".into(), OrgRole::Admin);
     }
     let secret = "cal_ci-secret";
     let record = |expires_at: u64| super::ApiKeyRecord {
@@ -1374,8 +1327,7 @@ fn an_upgrade_keys_upgrade_holds_only_while_its_maker_may_upgrade() {
     };
     let r = record(100);
     assert_eq!(
-        m.state
-            .upgrade_key_fits(&r, r.upgrades.as_ref().unwrap(), false),
+        m.state.upgrade_key_fits(&r, r.upgrades.as_ref().unwrap()),
         Ok(())
     );
     assert!(
@@ -1385,8 +1337,7 @@ fn an_upgrade_keys_upgrade_holds_only_while_its_maker_may_upgrade() {
                 &crate::types::UpgradeScope {
                     app: "rawapp".into(),
                     ..r.upgrades.clone().unwrap()
-                },
-                false
+                }
             )
             .is_err(),
         "an app that runs no release of the package"
@@ -1408,13 +1359,8 @@ fn an_upgrade_keys_upgrade_holds_only_while_its_maker_may_upgrade() {
             run: None,
             consent: json!(crate::proof::sign_key_upgrade(secret, "k1", statement)),
             release: None,
-            owner_in_org: true,
-            owner_in_team: true,
-            in_deployment: false,
-            owner_approves: false,
             class: None,
             auto: false,
-            members_stay: false,
             restore_point: None,
         }
     };
@@ -1439,12 +1385,12 @@ fn an_upgrade_keys_upgrade_holds_only_while_its_maker_may_upgrade() {
 
     // Its maker loses the right to upgrade: so does the key.
     if let Some(o) = m.state.orgs.get_mut("cust") {
-        let _prev = o.capabilities.insert("dan".into(), 0);
+        let _prev = o.members.insert("dan".into(), OrgRole::Member);
     }
-    assert!(!m.state.may_upgrade(&m.state.apps["inst"], "dan", false));
+    assert!(!m.state.may_upgrade(&m.state.apps["inst"], "dan"));
     assert!(m.run(upgrade("b1", 10, secret)).is_err(), "descoped");
     if let Some(o) = m.state.orgs.get_mut("cust") {
-        let _prev = o.capabilities.insert("dan".into(), MANAGE_APPLICATION);
+        let _prev = o.members.insert("dan".into(), OrgRole::Admin);
     }
     let _ok = m.run(upgrade("b1", 11, secret)).unwrap();
 
@@ -1528,27 +1474,13 @@ fn full_record(session: &str, expires_at: u64) -> crate::types::RefreshRecord {
     .unwrap()
 }
 
-/// A state on a cluster version that brings `IndexedSessions`.
-fn bounded() -> SystemState {
-    SystemState {
-        cluster_version: Some(
-            super::cluster_version::Feature::IndexedSessions
-                .since()
-                .to_owned(),
-        )
-        .into(),
-        ..SystemState::default()
-    }
-}
-
-/// Once the cluster version brings `IndexedSessions`, a session keeps only its latest
-/// `MAX_ROTATED_PER_SESSION` exchanged tokens, each holding only what reuse detection reads.
-/// Before, a session refreshed every hour kept a whole record per exchange for the tokens'
-/// 30 days: about 700 for one in steady use, on every replica of its group.
+/// A session keeps only its latest `MAX_ROTATED_PER_SESSION` exchanged tokens, each holding
+/// only what reuse detection reads: whole records per exchange for the tokens' 30 days would be
+/// about 700 for a session refreshed every hour, on every replica of its group.
 #[test]
 fn a_session_keeps_its_latest_exchanged_tokens_and_only_what_reuse_reads() {
     use super::MAX_ROTATED_PER_SESSION;
-    let mut s = bounded();
+    let mut s = SystemState::default();
     for i in 0..30_u64 {
         s.note_rotated(format!("h{i:02}"), full_record("s1", 1_000 + i));
     }
@@ -1610,7 +1542,7 @@ fn a_session_keeps_its_latest_exchanged_tokens_and_only_what_reuse_reads() {
 /// session index in step.
 #[test]
 fn a_prune_forgets_the_expired_exchanged_tokens_by_their_expiry() {
-    let mut s = bounded();
+    let mut s = SystemState::default();
     s.note_rotated("a".into(), full_record("s1", 100));
     s.note_rotated("b".into(), full_record("s1", 200));
     s.note_rotated("c".into(), full_record("s2", 150));
@@ -1637,58 +1569,12 @@ fn a_prune_forgets_the_expired_exchanged_tokens_by_their_expiry() {
     assert_eq!(expiries, [200]);
 }
 
-/// Tokens exchanged before the cluster version brought `IndexedSessions` are kept whole and
-/// unbounded, as before; past the mark a session's next exchange trims it to its latest
-/// `MAX_ROTATED_PER_SESSION`, oldest first, the same on every replica.
-#[test]
-fn tokens_exchanged_before_the_mark_are_trimmed_by_the_next_exchange_past_it() {
-    use super::MAX_ROTATED_PER_SESSION;
-    let mut s = SystemState::default();
-    for i in 0..12_u64 {
-        s.note_rotated(format!("h{i:02}"), full_record("s1", 1_000 + i));
-    }
-    assert_eq!(
-        s.sessions.rotated_refresh.len(),
-        12,
-        "unbounded below the mark"
-    );
-    assert_eq!(
-        s.sessions.rotated("h00").unwrap().passkey.as_deref(),
-        Some("pk")
-    );
-
-    *s.cluster_version = Some(
-        super::cluster_version::Feature::IndexedSessions
-            .since()
-            .to_owned(),
-    );
-    let mut other = s.clone();
-    s.note_rotated("h12".into(), full_record("s1", 1_012));
-    other.note_rotated("h12".into(), full_record("s1", 1_012));
-    assert_eq!(s.sessions.rotated_refresh.len(), MAX_ROTATED_PER_SESSION);
-    assert!(
-        s.sessions.rotated_refresh.contains_key("h12")
-            && !s.sessions.rotated_refresh.contains_key("h04")
-    );
-    assert_eq!(s.sessions.rotated("h12").unwrap().passkey, None);
-    assert_eq!(
-        s.to_rows().unwrap(),
-        other.to_rows().unwrap(),
-        "every replica ends with the same rows"
-    );
-}
-
 /// A reused token's session is still revoked from the trimmed record; one exchanged earlier than
 /// the latest `MAX_ROTATED_PER_SESSION` is refused as unknown and leaves the session alone.
 #[test]
 fn reuse_of_a_kept_token_revokes_and_an_older_one_is_unknown() {
     use super::MAX_ROTATED_PER_SESSION;
     let mut m = SystemMachine::default();
-    *m.state.cluster_version = Some(
-        super::cluster_version::Feature::IndexedSessions
-            .since()
-            .to_owned(),
-    );
     for i in 0..=MAX_ROTATED_PER_SESSION as u64 {
         m.state
             .note_rotated(format!("h{i:02}"), full_record("s1", 10_000 + i));
@@ -1712,7 +1598,7 @@ fn reuse_of_a_kept_token_revokes_and_an_older_one_is_unknown() {
 /// puts, removals and revocations, and revoking one session leaves every other session's tokens.
 #[test]
 fn the_session_index_follows_the_live_tokens_and_a_revocation_reads_only_its_own() {
-    let mut s = bounded();
+    let mut s = SystemState::default();
     for (hash, session) in [("a", "s1"), ("b", "s1"), ("c", "s2"), ("d", "s3")] {
         s.sessions.insert(hash.into(), full_record(session, 9_999));
     }

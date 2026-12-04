@@ -33,12 +33,8 @@ pub enum RejectionKind {
     SignUpRefused,
     /// `403 DEPLOY_NOT_GRANTED`: [`super::NOT_A_DEPLOYER`].
     DeployNotGranted,
-    /// `409 PERSONAL_ORG_EXISTS`: [`super::PERSONAL_ORG_EXISTS`].
-    PersonalOrgExists,
     /// `409 GUESTS_NOT_ALLOWED`: [`super::GUESTS_NOT_ALLOWED`].
     GuestsNotAllowed,
-    /// `409 PERSONAL_ORGS_ENDED`: [`super::NO_PERSONAL_ORGS`].
-    PersonalOrgsEnded,
     /// `403 CANNOT_GRANT_UNHELD`: [`super::CANNOT_GRANT_UNHELD`].
     CannotGrantUnheld,
     /// `400 UNKNOWN_CAPABILITIES`: [`super::UNKNOWN_CAPABILITIES`].
@@ -121,9 +117,7 @@ impl RejectionKind {
         Self::ReleaseDeadline,
         Self::SignUpRefused,
         Self::DeployNotGranted,
-        Self::PersonalOrgExists,
         Self::GuestsNotAllowed,
-        Self::PersonalOrgsEnded,
         Self::CannotGrantUnheld,
         Self::UnknownCapabilities,
         Self::TeamNotSeen,
@@ -171,9 +165,7 @@ impl RejectionKind {
             Self::ReleaseDeadline => super::codes::RELEASE_DEADLINE,
             Self::SignUpRefused => "SIGN_UP_REFUSED",
             Self::DeployNotGranted => super::codes::DEPLOY_NOT_GRANTED,
-            Self::PersonalOrgExists => super::codes::PERSONAL_ORG_EXISTS,
             Self::GuestsNotAllowed => "GUESTS_NOT_ALLOWED",
-            Self::PersonalOrgsEnded => "PERSONAL_ORGS_ENDED",
             Self::CannotGrantUnheld => super::codes::CANNOT_GRANT_UNHELD,
             Self::UnknownCapabilities => super::codes::UNKNOWN_CAPABILITIES,
             Self::TeamNotSeen => "TEAM_NOT_SEEN",
@@ -227,9 +219,7 @@ impl RejectionKind {
             Self::UndeclaredSecret | Self::NotFound | Self::NoTransfer => 404,
             Self::QuotaExceeded => 429,
             Self::ReleaseDeadline
-            | Self::PersonalOrgExists
             | Self::GuestsNotAllowed
-            | Self::PersonalOrgsEnded
             | Self::OutsideDeployment
             | Self::ModuleInUse
             | Self::EgressOff
@@ -451,11 +441,9 @@ mod tests {
     /// `node::rejected` answered for it when it matched the message.
     #[test]
     fn each_named_refusal_keeps_its_status_and_code() {
-        let named: [(&Rejection, u16, &str); 40] = [
+        let named: [(&Rejection, u16, &str); 38] = [
             (&system::NOT_A_DEPLOYER, 403, "DEPLOY_NOT_GRANTED"),
-            (&system::PERSONAL_ORG_EXISTS, 409, "PERSONAL_ORG_EXISTS"),
             (&system::GUESTS_NOT_ALLOWED, 409, "GUESTS_NOT_ALLOWED"),
-            (&system::NO_PERSONAL_ORGS, 409, "PERSONAL_ORGS_ENDED"),
             (&system::CANNOT_GRANT_UNHELD, 403, "CANNOT_GRANT_UNHELD"),
             (&system::UNKNOWN_CAPABILITIES, 400, "UNKNOWN_CAPABILITIES"),
             (&system::UNDECLARED_SECRET, 404, "UNDECLARED_SECRET"),

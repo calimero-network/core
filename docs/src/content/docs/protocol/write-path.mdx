@@ -297,8 +297,7 @@ synchronous xcalls replayed under their keys.
 
 ### Calls overlap their commits
 
-(`calimero_log::Group::propose_pipelined`, `Machine::fork`, `CallEntry::base_digest`,
-`Feature::PipelinedCalls`.)
+(`calimero_log::Group::propose_pipelined`, `Machine::fork`, `CallEntry::base_digest`.)
 
 Taking turns from the read step through the commit held one app to about one call per commit round
 (~2 ms on 3 nodes): the run, the leader's synced append, the round to a follower and the apply ran one
