@@ -1683,6 +1683,21 @@ fn a_group_runs_outputs_never_leave_when_its_group_record_is_gone() {
 }
 
 #[test]
+fn every_output_of_a_group_run_is_the_groups_final_or_not() {
+    let mut w = World::new();
+    call_with(
+        &mut w,
+        person(),
+        None,
+        vec![create_with_finals("g", vec!["out".into()])],
+    );
+    finish_one(&mut w, "mid", 0);
+    assert!(group_seal(&w, 1).grouped, "an intermediate");
+    finish_one(&mut w, "out", 0);
+    assert!(group_seal(&w, 1).grouped, "a final");
+}
+
+#[test]
 fn a_closed_final_labels_later_outputs_are_held_and_only_its_actors_close_it() {
     let mut w = World::new();
     call_with(

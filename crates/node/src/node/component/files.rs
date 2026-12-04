@@ -1518,6 +1518,7 @@ mod tests {
             log: false,
             held: false,
             final_refs: 0,
+            grouped: false,
             uploader: None,
             scope: None,
             sources: Vec::new(),
@@ -1627,6 +1628,25 @@ mod tests {
                 files.nameable(&id, caller),
                 named,
                 "{uploader} held={held} final={final_refs} {caller:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn app_code_reads_no_group_runs_output_final_or_not() {
+        for (grouped, held, final_refs, reads) in [
+            (true, true, 0, false),
+            (true, true, 1, false),
+            (false, true, 1, true),
+            (false, false, 0, true),
+        ] {
+            let (mut files, id) = files_with(held, final_refs);
+            let blobs = Arc::get_mut(&mut files.blobs).unwrap();
+            blobs.values_mut().next().unwrap().file.grouped = grouped;
+            assert_eq!(
+                files.info(&id).is_some(),
+                reads,
+                "grouped={grouped} held={held} final={final_refs}"
             );
         }
     }
