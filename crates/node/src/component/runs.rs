@@ -881,6 +881,7 @@ impl AppMachine {
             let blobs = &mut self.state.component.blobs;
             blobs.add_output(tx, output, entry.ts_ms, taint);
         }
+        self.place_group_outputs(tx, &record, &entry.outputs);
         if let (Some(log), Some(held)) = (log, &record.log) {
             let blobs = &mut self.state.component.blobs;
             blobs.add_log(tx, log, entry.ts_ms, taint);

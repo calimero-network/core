@@ -522,7 +522,9 @@ impl AppMachine {
         for change in changes {
             match change {
                 GroupChange::Create { .. } if created => {}
-                GroupChange::CloseLabel { .. } => {}
+                GroupChange::CloseLabel { group, label } => {
+                    self.close_label(acting, group, label);
+                }
                 GroupChange::Create { group, policy } => {
                     created = true;
                     let max = Self::create_budget(
@@ -542,7 +544,7 @@ impl AppMachine {
                             budget: Budget::new(max),
                             compute_bundle: self.state.component.head.compute_bundle.clone(),
                             inputs,
-                            final_labels: Vec::new(),
+                            final_labels: policy.final_labels.clone(),
                             closed_labels: Vec::new(),
                             next: BTreeMap::new(),
                             file_bytes: policy.max_file_bytes,
@@ -573,6 +575,8 @@ impl AppMachine {
         let fits = max.fuel > 0
             && max.wall_ms > 0
             && (1..=host::MAX_RUN_INPUT_BYTES).contains(&policy.max_file_bytes)
+            && policy.final_labels.len() <= host::MAX_FINAL_LABELS
+            && policy.final_labels.iter().all(|l| host::label_fits(l))
             && !matches!(acting.origin, Origin::ResultOf(_))
             && group_id_fits(group)
             && open.len() < host::MAX_OPEN_GROUPS
@@ -674,7 +678,38 @@ impl AppMachine {
         record: &RunRecord,
         outputs: &[crate::component::FileMark],
     ) {
-        let _ = (tx, record, outputs);
+        let Some(link) = &record.group else {
+            return;
+        };
+        let Some(group) = self.state.component.tables.run_groups().get(&link.group) else {
+            return;
+        };
+        let leaves =
+            group.final_labels.contains(&link.label) && !group.closed_labels.contains(&link.label);
+        let ids: Vec<String> = outputs.iter().map(|o| o.id.clone()).collect();
+        self.hold_files(tx, ids.iter());
+        if leaves {
+            for id in &ids {
+                let _held = self.count_final(tx, id, 1);
+            }
+        }
+    }
+
+    /// Closes a final label of `group` to its later outputs, for whoever may start runs in it; any
+    /// other label, or any other caller, changes nothing.
+    fn close_label(&self, acting: Acting<'_>, group: &str, label: &str) {
+        let mut groups = self.state.component.tables.run_groups();
+        let Some(mut record) = groups.get(group) else {
+            return;
+        };
+        let closes = record.state == GroupState::Open
+            && acting.may_act_on(&record)
+            && record.final_labels.iter().any(|l| l == label)
+            && !record.closed_labels.iter().any(|l| l == label);
+        if closes {
+            record.closed_labels.push(label.to_owned());
+            let _new = groups.insert(group.to_owned(), record);
+        }
     }
 
     /// A group run's item ended with its final: it keeps the run's outputs and a done run's
