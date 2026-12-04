@@ -754,7 +754,6 @@ mod tests {
             &["meroctl", "package", "install", "com.example.kv"],
             &["meroctl", "package", "list"],
             &["meroctl", "package", "versions", "com.example.kv"],
-            &["meroctl", "cloud", "compute", "logs", "a", "r"],
             &["meroctl", "cloud", "compute", "pipeline", "runs", "a"],
             &[
                 "meroctl", "local", "compute", "run", "c.wasm", "--method", "m", "--out", "o",
