@@ -315,6 +315,42 @@ pub(crate) fn received_limits_override(data_dir: &std::path::Path) -> Option<(us
         .map(|(_, l)| *l)
 }
 
+/// Data directories whose node pauses xcall deliveries, and those whose app code sees no file.
+static PAUSED_XCALLS: Mutex<Vec<std::path::PathBuf>> = Mutex::new(Vec::new());
+static HIDDEN_FILES: Mutex<Vec<std::path::PathBuf>> = Mutex::new(Vec::new());
+
+fn toggle(list: &Mutex<Vec<std::path::PathBuf>>, data_dir: &std::path::Path, on: bool) {
+    if let Ok(mut l) = list.lock() {
+        l.retain(|d| d != data_dir);
+        if on {
+            l.push(data_dir.to_owned());
+        }
+    }
+}
+
+fn is_on(list: &Mutex<Vec<std::path::PathBuf>>, data_dir: &std::path::Path) -> bool {
+    list.lock().is_ok_and(|l| l.iter().any(|d| d == data_dir))
+}
+
+/// Make the node whose data directory is `data_dir` leave queued xcalls undelivered.
+pub fn pause_xcalls(data_dir: &std::path::Path, on: bool) {
+    toggle(&PAUSED_XCALLS, data_dir, on);
+}
+
+pub(crate) fn xcalls_paused(data_dir: &std::path::Path) -> bool {
+    is_on(&PAUSED_XCALLS, data_dir)
+}
+
+/// Make the app code of the node whose data directory is `data_dir` see no file it holds, as it
+/// sees none held inside a pipeline run: a file it writes again is new.
+pub fn hide_files(data_dir: &std::path::Path, on: bool) {
+    toggle(&HIDDEN_FILES, data_dir, on);
+}
+
+pub(crate) fn files_hidden(data_dir: &std::path::Path) -> bool {
+    is_on(&HIDDEN_FILES, data_dir)
+}
+
 /// Backup directories whose file writes take long, each with its delay, and
 /// how many writes wait there now.
 static SLOW_BACKUP_FILES: Mutex<Vec<(std::path::PathBuf, Duration, usize)>> =

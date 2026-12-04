@@ -561,6 +561,10 @@ impl Files for NodeFiles {
     }
 
     fn info(&self, id: &str) -> Option<FileInfo> {
+        #[cfg(feature = "testing")]
+        if (self.node.upgrade()).is_some_and(|n| crate::testing::files_hidden(&n.config.data_dir)) {
+            return None;
+        }
         let (record, seal) = self.sealed(id)?;
         Some(FileInfo {
             size: record.size,
