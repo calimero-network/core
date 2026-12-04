@@ -1127,3 +1127,34 @@ fn the_host_sees_only_the_counts_of_the_expansion_apply_makes() {
             .unwrap();
     assert_eq!(missing, Err(host::INPUT_NOT_IN_GROUP));
 }
+
+/// A call by `caller` whose outcome cancels `run`.
+fn cancels_by(w: &mut World, caller: Caller, run: &str) {
+    let ComponentCmd::Call(mut c) =
+        crate::component::decode_entry(&super::call(w.last, None, Vec::new())).unwrap()
+    else {
+        unreachable!()
+    };
+    c.caller = caller;
+    c.outcome.compute_cancels = vec![run.to_owned()];
+    let a = w.push(&ComponentCmd::Call(c));
+    assert!(!a.conflict, "{a:?}");
+}
+
+#[test]
+fn a_group_runs_args_are_never_hashed_for_the_host_and_only_its_actors_cancel_it() {
+    use calimero_app_host::Runs as _;
+    let mut w = world_with_group(100);
+    starts_by(&mut w, person(), vec![start_in("g", "a", 0)]);
+    let active = w.r.machine.runs_provider(None).active().unwrap();
+    let listed = active.iter().find(|r| r.run == "g.a.0").unwrap();
+    assert!(listed.args_sha256.is_empty(), "{listed:?}");
+    assert_eq!(listed.group.as_deref(), Some("g"));
+    let bob = Caller::Account {
+        account: "bob".into(),
+    };
+    cancels_by(&mut w, bob, "g.a.0");
+    assert!(!w.record("g.a.0").cancel_requested, "not bob's group");
+    cancels_by(&mut w, person(), "g.a.0");
+    assert!(w.record("g.a.0").cancel_requested);
+}

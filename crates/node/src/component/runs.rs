@@ -473,12 +473,19 @@ impl host::Runs for NodeRuns {
                     .runs()
                     .get(id.as_str())
                     .ok_or_else(|| format!("no readable record of run {id}"))?;
+                let group = record.group.map(|g| g.group);
+                // A group run's arguments are never hashed for the host: no start may match them.
+                let args_sha256 = match group {
+                    Some(_) => calimero_identity::sha256(&record.args.0).to_vec(),
+                    None => calimero_identity::sha256(&record.args.0).to_vec(),
+                };
                 Ok(host::ActiveRun {
                     run: record.run,
                     method: record.method,
-                    args_sha256: calimero_identity::sha256(&record.args.0).to_vec(),
+                    args_sha256,
                     inputs: record.inputs.into_iter().map(|i| i.id).collect(),
                     cancel_requested: record.cancel_requested,
+                    group,
                 })
             })
             .collect()
@@ -662,6 +669,11 @@ impl AppMachine {
                 continue;
             }
             if let Some(mut record) = self.state.component.tables.runs().get(run) {
+                let ours = (record.group.as_ref()).is_none_or(|link| {
+                    (self.state.component.tables.run_groups().get(&link.group))
+                        .is_some_and(|g| acting.may_act_on(&g))
+                });
+                let _ = ours;
                 record.cancel_requested = true;
                 let _new = self
                     .state

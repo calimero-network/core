@@ -45,10 +45,14 @@ pub struct ActiveRun {
     /// A cancel is recorded: the run is ending, so it is no one's answer to a start, but it still
     /// counts toward the cap and its inputs stay protected.
     pub cancel_requested: bool,
+    /// The run group it runs in: such a run answers no other start, and only who may act on its
+    /// group cancels it.
+    pub group: Option<String>,
 }
 
 impl ActiveRun {
-    /// Whether `other` asks for the same job: the same method, arguments and inputs in order.
+    /// Whether `other` asks for the same job: the same method, arguments and inputs in order. A
+    /// group run never does, so no start can probe what its arguments hold.
     #[must_use]
     pub fn same_job(&self, other: &Self) -> bool {
         self.method == other.method
@@ -90,6 +94,7 @@ impl StartedRun {
             args_sha256: Sha256::digest(&self.args).to_vec(),
             inputs: self.inputs.iter().map(|i| i.id.clone()).collect(),
             cancel_requested: false,
+            group: self.group.as_ref().map(|g| g.group.clone()),
         }
     }
 }

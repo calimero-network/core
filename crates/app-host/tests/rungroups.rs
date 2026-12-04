@@ -16,11 +16,12 @@ use calimero_app_host::{
     INPUT_NOT_IN_GROUP, INPUT_NOT_NAMEABLE, MAX_GROUP_ID_BYTES, MAX_GROUP_INPUTS, MAX_GROUP_LABELS,
     MAX_GROUP_RUNS, MAX_GROUP_RUN_INPUTS, MAX_LABEL_BYTES, MAX_OPEN_GROUPS,
     MAX_OPEN_GROUPS_PER_CREATOR, MAX_RUN_INPUTS, MAX_STARTS_PER_RUN, MAX_USAGE_REQUIRED,
-    NOT_A_COMPUTE_METHOD, NOT_IN_RESULT_METHOD, NO_SUCH_GROUP, ONE_GROUP_PER_CALL,
+    NOT_A_COMPUTE_METHOD, NOT_IN_RESULT_METHOD, NO_ACTIVE_RUN, NO_SUCH_GROUP, ONE_GROUP_PER_CALL,
     RUN_TOO_MANY_INPUTS, SELECTOR_NOT_READY, TOO_MANY_GROUPS, TOO_MANY_GROUP_INPUTS,
     TOO_MANY_GROUP_RUNS, TOO_MANY_LABELS,
 };
 use serde_json::json;
+use sha2::{Digest, Sha256};
 
 struct NoDirectory;
 
@@ -55,11 +56,13 @@ struct Records {
     /// How many item rows a run's positional inputs read to expand, or why they do not; none
     /// reads no row.
     expansion: Option<Result<u32, &'static str>>,
+    /// The app's active runs.
+    active: Vec<ActiveRun>,
 }
 
 impl Runs for Records {
     fn active(&self) -> Result<Vec<ActiveRun>, String> {
-        Ok(Vec::new())
+        Ok(self.active.clone())
     }
 
     fn open_groups(&self, _creator: &Caller) -> Result<OpenGroups, String> {
@@ -798,4 +801,45 @@ fn the_host_judges_a_group_starts_inputs_without_their_sizes_and_charges_each_ro
         many.take_host_fuel() - few.take_host_fuel(),
         1_000 * FUEL_STATE_ACCESS
     );
+}
+
+/// An active run of group `g` doing `digest` over `{}`, as the node lists it.
+fn group_run() -> ActiveRun {
+    ActiveRun {
+        run: "g.a.0".to_owned(),
+        method: "digest".to_owned(),
+        // As a node that hashed a group run's args would list it.
+        args_sha256: Sha256::digest(b"{}").to_vec(),
+        inputs: Vec::new(),
+        cancel_requested: false,
+        group: Some("g".to_owned()),
+    }
+}
+
+#[test]
+fn a_group_run_answers_no_plain_start_whatever_its_args_hold() {
+    let records = Records {
+        active: vec![group_run()],
+        ..group_of(person(), None, BUDGET)
+    };
+    let mut h = host_with(InvocationKind::Call, person(), records);
+    let started = h.compute_start("digest", b"{}", &[]).unwrap().unwrap();
+    assert_ne!(started, "g.a.0", "a new run, never the group's");
+}
+
+#[test]
+fn only_who_may_act_on_a_group_cancels_its_runs() {
+    let with = || Records {
+        active: vec![group_run()],
+        ..group_of(person(), None, BUDGET)
+    };
+    let bob = Caller::Account("bob".to_owned());
+    let mut h = host_with(InvocationKind::Call, bob, with());
+    assert_eq!(
+        h.compute_cancel("g.a.0").unwrap().unwrap_err(),
+        NO_ACTIVE_RUN,
+        "another's group's run is not there for bob"
+    );
+    let mut h = host_with(InvocationKind::Call, person(), with());
+    h.compute_cancel("g.a.0").unwrap().unwrap();
 }

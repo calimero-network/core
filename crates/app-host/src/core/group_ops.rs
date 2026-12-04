@@ -159,7 +159,7 @@ impl HostCore {
 
     /// Whether this invocation may act on group `id`: its creator's own call or xcall delivery,
     /// the result method of one of its runs, or a timer of the app. `init` and a migration never.
-    fn may_act_on(&self, id: &str, group: &GroupInfo) -> bool {
+    pub(super) fn may_act_on(&self, id: &str, group: &GroupInfo) -> bool {
         match self.inv.kind {
             InvocationKind::Timer => true,
             InvocationKind::Call if self.inv.caller == Caller::System => {
