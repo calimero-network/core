@@ -43,22 +43,6 @@ fn runs(w: &World) -> u64 {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
-async fn a_non_member_with_no_starts_left_is_refused_before_its_call_runs() {
-    let mut w = open_with(true, |cfg| {
-        calimero_node::testing::egress_starts_per_minute(&cfg.data_dir, 1);
-    })
-    .await;
-    set(&mut w, true).await;
-    assert_eq!(read_call(&w, &w.carol[0]).await.unwrap(), read_ok());
-    let before = runs(&w);
-    let e = read_call(&w, &w.carol[0])
-        .await
-        .expect_err("past the starts");
-    assert_eq!(code(&e), (429, "RATE_LIMITED".to_owned()), "{e}");
-    assert_eq!(runs(&w), before, "the refused call ran");
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
 async fn a_call_that_conflicts_and_runs_again_is_charged_one_start() {
     let mut w = open_with(true, |cfg| {
         calimero_node::testing::egress_starts_per_minute(&cfg.data_dir, 1);

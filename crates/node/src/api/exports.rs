@@ -18,37 +18,7 @@ const TOO_MANY_EXPORTS: &str = "TOO_MANY_EXPORTS";
 #[derive(Default)]
 pub struct ExportLimits(Mutex<HashMap<String, (f64, Instant, f64)>>);
 
-/// `bucket`'s tokens at `now`, refilled evenly over a minute up to its rate.
-fn refilled((tokens, at, rate): &(f64, Instant, f64), now: Instant) -> f64 {
-    (tokens + now.duration_since(*at).as_secs_f64() * rate / 60.0).min(*rate)
-}
-
-/// Seconds until a bucket of `rate` per minute holding `tokens` holds `cost`.
-fn wait_secs(tokens: f64, cost: f64, rate: f64) -> u32 {
-    let wait = ((cost - tokens) * 60.0 / rate).ceil().max(1.0);
-    #[allow(
-        clippy::cast_possible_truncation,
-        clippy::cast_sign_loss,
-        reason = "a whole number of seconds, at least 1 and at most a minute per token"
-    )]
-    return wait as u32;
-}
-
 impl ExportLimits {
-    /// Taking none, whether `key`'s bucket holds a token now; else the seconds until it does.
-    pub(super) fn wait_for(&self, key: &str) -> Result<(), u32> {
-        let buckets = self
-            .0
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        match buckets.get(key) {
-            Some(b) if refilled(b, Instant::now()) < 1.0 => {
-                Err(wait_secs(refilled(b, Instant::now()), 1.0, b.2))
-            }
-            _ => Ok(()),
-        }
-    }
-
     /// Takes a token from `key`'s bucket of `per_minute`; false when it is empty or the node
     /// tracks too many buckets.
     pub(super) fn take(&self, key: &str, per_minute: f64) -> bool {
@@ -67,7 +37,9 @@ impl ExportLimits {
             .0
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let refill = |b: &(f64, Instant, f64)| refilled(b, now);
+        let refill = |(tokens, at, rate): &(f64, Instant, f64)| {
+            (tokens + now.duration_since(*at).as_secs_f64() * rate / 60.0).min(*rate)
+        };
         if buckets.len() >= MAX_TRACKED_ACCOUNTS && !buckets.contains_key(key) {
             buckets.retain(|_, b| refill(b) < b.2);
             if buckets.len() >= MAX_TRACKED_ACCOUNTS {
@@ -81,7 +53,13 @@ impl ExportLimits {
         if tokens < cost {
             bucket.0 = tokens;
             bucket.1 = now;
-            return Err(wait_secs(tokens, cost, bucket.2));
+            let wait = ((cost - tokens) * 60.0 / bucket.2).ceil().max(1.0);
+            #[allow(
+                clippy::cast_possible_truncation,
+                clippy::cast_sign_loss,
+                reason = "a whole number of seconds, at least 1 and at most a minute per token"
+            )]
+            return Err(wait as u32);
         }
         bucket.0 = tokens - cost;
         bucket.1 = now;
@@ -131,16 +109,6 @@ mod tests {
         assert_eq!(limits.take_or_wait("a", 2.0, 1.0), Err(30));
         assert_eq!(limits.take_or_wait("b", 120.0, 120.0), Ok(()));
         assert_eq!(limits.take_or_wait("b", 120.0, 1.0), Err(1));
-    }
-
-    #[test]
-    fn looking_for_a_token_takes_none() {
-        let limits = ExportLimits::default();
-        assert_eq!(limits.wait_for("a"), Ok(()));
-        assert!(limits.take("a", 1.0));
-        assert_eq!(limits.wait_for("a"), Err(60));
-        assert_eq!(limits.wait_for("b"), Ok(()));
-        assert!(!limits.take("a", 1.0));
     }
 
     #[test]
