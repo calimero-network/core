@@ -5,7 +5,7 @@
 - **Crate**: `calimero-control-plane` (`publish = false`)
 - **Entry**: `src/lib.rs`; `system.rs` (the state, shared rules and queries, both dispatchers,
   `SystemMachine`), `system/<area>.rs` (one per `Area`: `fleet`, `packages`, `apps`, `compute`,
-  `accounts`, `recovery`, `approvals`, `deployments`, `sign_up`, `orgs`, `updates`),
+  `accounts`, `sessions`, `recovery`, `approvals`, `deployments`, `sign_up`, `orgs`, `updates`),
   `system/rows.rs` (the store, its tables, maps, sets and cells; `rows/mem.rs`: `MemGroup`),
   `system/{cluster_version,effects,prejudge,rejection,codes,routing,shard,tenant_sync,state_caps}.rs`,
   `types.rs` (the records), `proof.rs` (consents and signed statements), `origins.rs`
@@ -38,6 +38,14 @@ metrics, and sends each applied entry's effect to the watching views. The node r
 - **Shared constants.** `limits::MAX_COMPUTE_FUEL` and `MAX_ACTIVE_RUNS` copy
   `calimero-app-host`'s; the node fails to compile when they differ.
 - The node's rules list ("Rules a change must not break") applies to every change here.
+
+## Areas own their tables
+
+An area that owns its tables holds them in a struct of its own, a field of `SystemState`
+(`sessions: sessions::Sessions` so far), and other areas reach them through its methods
+([design, section 3](https://github.com/calimero-network/core/blob/master/docs/design/control-plane-code.md#3-areas-own-their-tables)).
+The struct is `#[serde(flatten)]` and loads, flushes and writes each field under the name it had
+as `SystemState`'s own (`attach`, `flush`, `write`), so a move changes no row or JSON key.
 
 ## Determinism
 

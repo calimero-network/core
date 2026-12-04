@@ -37,6 +37,7 @@ mod recovery;
 mod rejection;
 mod routing;
 pub mod rows;
+mod sessions;
 /// The tenant-shard placement seam: see the module's own documentation.
 pub mod shard;
 mod sign_up;
@@ -44,7 +45,6 @@ mod state_caps;
 pub mod tenant_sync;
 mod updates;
 
-pub use accounts::SessionsRevoked;
 pub use approvals::{
     egress_args, ApprovedReleases, Deadlines, EgressSet, OutboundApproved, VersionDeadline,
 };
@@ -61,6 +61,10 @@ pub use orgs::{
 pub use packages::{PublisherBound, Uninstalled};
 pub use prejudge::{prejudge, refused_without_role};
 pub use recovery::{RecoveryFinished, RecoveryStarted};
+pub use sessions::{
+    RefreshRows, RevokedAtRows, Rotated, RotatedRows, Sessions, SessionsRevoked,
+    MAX_ROTATED_PER_SESSION, REVOKED_SESSION_KEEP_SECS,
+};
 
 /// What `ScopeApps` answers: the organization's mode after, and each package's app team.
 #[derive(Debug, Serialize, Deserialize)]
@@ -888,20 +892,6 @@ pub fn refound(s: &mut SystemState, founders: &[NodeRecord], replicas: usize) {
     }
 }
 
-/// What an exchanged token's record keeps from `IndexedSessions` on: the account, the
-/// session, its expiry and its holder key, which reuse detection reads; the rest (its passkey,
-/// package, origin, registration, signing key, opening time) is the live token's business and is
-/// dropped, so the record serializes small.
-fn rotated_only(mut record: RefreshRecord) -> RefreshRecord {
-    record.passkey = None;
-    record.app = None;
-    record.origin = None;
-    record.registration = String::new();
-    record.key = String::new();
-    record.opened_at = 0;
-    record
-}
-
 /// Fold a session group's sessions into root's state `root`, for a system
 /// backup or recovery file that holds the cluster's sessions whole: a cluster
 /// founded again from it starts with empty session groups, and each session
@@ -909,20 +899,7 @@ fn rotated_only(mut record: RefreshRecord) -> RefreshRecord {
 /// group holds replaces root's copy (root keeps the one a sign-up opened, whose
 /// token the group may have exchanged since), and one it revoked stays revoked.
 pub fn fold_sessions(root: &mut SystemState, group: &SystemState) {
-    let held: BTreeSet<String> = group
-        .refresh
-        .values()
-        .chain(group.rotated_refresh.values().map(|r| r.record))
-        .map(|r| r.session)
-        .chain(group.revoked_sessions.iter().cloned())
-        .collect();
-    root.refresh.retain(|_, r| !held.contains(&r.session));
-    root.refresh.extend(group.refresh.iter());
-    root.rotated_refresh.extend(group.rotated_refresh.iter());
-    *root.rotated_seq = (*root.rotated_seq).max(*group.rotated_seq);
-    root.revoked_sessions
-        .extend(group.revoked_sessions.iter().cloned());
-    root.revoked_at.extend(group.revoked_at.iter());
+    root.sessions.fold(&group.sessions);
     root.used_proofs.extend(group.used_proofs.iter());
 }
 
@@ -1008,9 +985,10 @@ pub struct SystemState {
     /// most one per account. Left out when empty, as `recovery_keys`.
     #[serde(default, skip_serializing_if = "rows::skip::empty_map")]
     pub account_recoveries: TrackedMap<AccountId, crate::types::PendingAccountRecovery>,
-    /// refresh token hash -> record
-    pub refresh: Rows<RefreshRows>,
-    pub revoked_sessions: TrackedSet<String>,
+    /// The sessions area's tables ([`Sessions`]): refresh tokens, exchanged ones,
+    /// revoked sessions. Flattened: the state reads and writes as it did when they were its own.
+    #[serde(flatten)]
+    pub sessions: sessions::Sessions,
     pub orgs: TrackedMap<OrgId, Org, OrgRows>,
     /// The organization whose tenant group holds this state; `None` on root and on a
     /// session group. Not replicated: each machine knows its own shard
@@ -1138,21 +1116,6 @@ pub struct SystemState {
     /// so state from before reads and writes as it did.
     #[serde(default, skip_serializing_if = "rows::skip::empty_map")]
     pub held_deleted_orgs: TrackedMap<OrgId, HeldDeletedOrg>,
-    /// When each session in `revoked_sessions` was revoked (Unix seconds), indexed by that
-    /// time, so a prune forgets the ones no token can still outlive by reading only them.
-    #[serde(default)]
-    pub revoked_at: Rows<RevokedAtRows>,
-    /// Refresh tokens already exchanged (hash -> whose session, until when), indexed by
-    /// session (in the order they were exchanged) and by expiry: a second use is a stolen
-    /// token, and revokes the session. From `IndexedSessions` on, each holds only what that
-    /// judgement reads (account, session, expiry, holder key: `SystemState::note_rotated`),
-    /// and a session keeps its latest [`MAX_ROTATED_PER_SESSION`].
-    #[serde(default)]
-    pub rotated_refresh: Rows<RotatedRows>,
-    /// The order of the last exchanged token noted in `rotated_refresh`: each one's `seq`,
-    /// which orders a session's exchanged tokens oldest first. Left out when 0.
-    #[serde(default, skip_serializing_if = "rows::skip::zero")]
-    pub rotated_seq: Tracked<u64>,
     /// The proofs decisions were logged with ([`crate::proof`]), each usable
     /// once: a node cannot log a decision again after its maker reversed it.
     #[serde(default)]
@@ -1324,64 +1287,6 @@ impl rows::Collection for CredentialRows {
     }
 }
 
-/// [`SystemState::refresh`]'s table: refresh token hash -> record, indexed by account and by
-/// session, so an account's or a session's tokens are a range of the index.
-pub struct RefreshRows;
-impl rows::Collection for RefreshRows {
-    const NAME: &'static str = "refresh";
-    type Key = String;
-    type Value = RefreshRecord;
-    const INDEXES: &'static [calimero_collections::table::FieldSet] =
-        &[("account", &["account"]), ("session", &["session"])];
-    fn field(value: &RefreshRecord, field: &str) -> KeyPart {
-        KeyPart::Str(if field == "account" {
-            value.account.clone()
-        } else {
-            value.session.clone()
-        })
-    }
-}
-
-/// An exchanged refresh token as [`SystemState::rotated_refresh`] keeps it: its record and
-/// the order it was exchanged in.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Rotated {
-    pub seq: u64,
-    pub record: RefreshRecord,
-}
-
-/// [`SystemState::rotated_refresh`]'s table: exchanged token hash -> record, indexed by
-/// session in the order they were exchanged (what bounds a session's) and by expiry (what a
-/// prune forgets).
-pub struct RotatedRows;
-impl rows::Collection for RotatedRows {
-    const NAME: &'static str = "rotatedRefresh";
-    type Key = String;
-    type Value = Rotated;
-    const INDEXES: &'static [calimero_collections::table::FieldSet] =
-        &[("session", &["session", "seq"]), ("expiry", &["expiry"])];
-    fn field(value: &Rotated, field: &str) -> KeyPart {
-        match field {
-            "session" => KeyPart::Str(value.record.session.clone()),
-            "seq" => KeyPart::Int(value.seq.into()),
-            _ => KeyPart::Int(value.record.expires_at.into()),
-        }
-    }
-}
-
-/// [`SystemState::revoked_at`]'s table: a revoked session -> when it was revoked (Unix seconds),
-/// indexed by that time, so the revocations old enough to forget are a range of the index.
-pub struct RevokedAtRows;
-impl rows::Collection for RevokedAtRows {
-    const NAME: &'static str = "revokedAt";
-    type Key = String;
-    type Value = u64;
-    const INDEXES: &'static [calimero_collections::table::FieldSet] = &[("at", &["at"])];
-    fn field(value: &u64, _field: &str) -> KeyPart {
-        KeyPart::Int((*value).into())
-    }
-}
-
 /// [`SystemState::used_proofs`]'s table: a proof spent -> when it is forgotten (Unix seconds;
 /// `None`: kept for good), indexed by that time, so the expired ones are a range of the index.
 pub struct UsedProofRows;
@@ -1510,7 +1415,6 @@ macro_rules! small_fields {
             quotas,
             governance,
             operator_releases,
-            rotated_seq,
             operator_key,
             session_proofs_from,
             attributes_by_release,
@@ -1571,22 +1475,14 @@ macro_rules! map_fields {
 /// Calls `$m!` with every set field of [`SystemState`] ([`rows::TrackedSet`]).
 macro_rules! set_fields {
     ($m:ident) => {
-        $m!(revoked_sessions, formed_groups)
+        $m!(formed_groups)
     };
 }
 
 /// Calls `$m!` with every table of [`SystemState`] ([`rows::Rows`]).
 macro_rules! table_fields {
     ($m:ident) => {
-        $m!(
-            accounts,
-            activity,
-            credentials,
-            refresh,
-            rotated_refresh,
-            used_proofs,
-            revoked_at
-        )
+        $m!(accounts, activity, credentials, used_proofs)
     };
 }
 
@@ -1626,6 +1522,7 @@ impl SystemState {
             ($($f:ident),*) => { $( self.$f.attach(store.clone()); )* };
         }
         table_fields!(attach);
+        self.sessions.attach(&store);
         self.store = rows::StoreSlot(Some(store));
     }
 
@@ -1645,6 +1542,7 @@ impl SystemState {
         small_fields!(flush);
         map_fields!(flush);
         set_fields!(flush);
+        self.sessions.flush(&mut store);
         if self.store.0.is_none() {
             return;
         }
@@ -1677,6 +1575,7 @@ impl SystemState {
             ($($f:ident),*) => { $( self.$f.copy_rows(&out); )* };
         }
         table_fields!(copy);
+        self.sessions.write(&mut out);
         out
     }
 
@@ -2691,18 +2590,6 @@ impl PublisherProof {
             .is_ok()
     }
 }
-
-/// How long a revoked session is remembered: past every token it could have
-/// minted (sessions live 15 minutes), with room for clock differences.
-pub const REVOKED_SESSION_KEEP_SECS: u64 = 60 * 60;
-
-/// The most exchanged refresh tokens a session keeps for reuse detection, once the cluster
-/// version brings `IndexedSessions`. A token exchanged earlier than the latest this many
-/// is refused as unknown when presented again, rather than revoking its session: refused either
-/// way, it only no longer ends the session. Without a bound, a session refreshed every hour keeps
-/// one record per exchange for the tokens' 30 days, about 700 for one in steady use, held by every
-/// replica of its group.
-pub const MAX_ROTATED_PER_SESSION: usize = 8;
 
 /// `addr` as the same node's other spellings share it: scheme and host
 /// lowercased, the default port dropped, trailing slashes trimmed.
@@ -5761,83 +5648,12 @@ impl SystemState {
         self.current_rules_from.is_some_and(|from| index >= from)
     }
 
-    /// Whether a refresh token was ever issued under `hash` and is still
-    /// remembered (live or exchanged).
-    fn refresh_known(&self, hash: &str) -> bool {
-        self.refresh.contains_key(hash) || self.rotated_refresh.contains_key(hash)
-    }
-
-    /// Revoke every session `account` has, and forget what no token can
-    /// outlive: answers how many it revoked.
-    fn revoke_account_sessions(&mut self, account: &str, now: u64) -> usize {
-        // Only sessions opened by `now`: a revocation retried later (a session group that did
-        // not take it at once, `Node::revoke_sessions_everywhere`) never ends a session the
-        // account opened after it.
-        // The account's tokens, read through the account index: which sessions, then every
-        // refresh token of theirs through the session index.
-        let sessions: BTreeSet<String> = self
-            .refresh
-            .find("account", &[KeyPart::Str(account.into())], None, None)
-            .into_iter()
-            .filter(|(_, r)| r.opened_at <= now)
-            .map(|(_, r)| r.session)
-            .collect();
-        let n = sessions.len();
-        for session in &sessions {
-            for (hash, _) in
-                self.refresh
-                    .find("session", &[KeyPart::Str(session.clone())], None, None)
-            {
-                let _gone = self.refresh.remove(&hash);
-            }
-        }
-        for session in sessions {
-            let _new = self.revoked_sessions.insert(session.clone());
-            let _prev = self.revoked_at.insert(session, now);
-        }
-        self.prune_sessions(now);
-        n
-    }
-
-    /// Forget revocations no token can outlive, and exchanged refresh tokens
-    /// past their expiry.
-    fn prune_sessions(&mut self, now: u64) {
-        // Revoked at or before `now - REVOKED_SESSION_KEEP_SECS`: a range of the time index, so
-        // a prune reads only the revocations it forgets.
-        if let Some(through) = now.checked_sub(REVOKED_SESSION_KEEP_SECS) {
-            let old = self.revoked_at.find(
-                "at",
-                &[],
-                None,
-                Some(vec![KeyPart::Int(i128::from(through) + 1)]),
-            );
-            for (s, _) in old {
-                let _gone = self.revoked_at.remove(&s);
-                let _gone = self.revoked_sessions.remove(&s);
-            }
-        }
-        self.forget_expired_rotated(now);
+    /// Forget revocations no token can outlive, exchanged refresh tokens past their expiry
+    /// ([`Sessions::prune`]) and, once proofs expire, the expired proofs.
+    pub(super) fn prune_sessions(&mut self, now: u64) {
+        self.sessions.prune(now);
         if *self.expires_proofs {
             self.forget_expired_proofs(now);
-        }
-    }
-
-    /// Exchanged refresh token `hash`'s record, if it is still remembered.
-    #[must_use]
-    pub fn rotated(&self, hash: &str) -> Option<RefreshRecord> {
-        self.rotated_refresh.get(hash).map(|r| r.record)
-    }
-
-    /// Forget the exchanged tokens that expired by `now`, by the expiry index: only those.
-    fn forget_expired_rotated(&mut self, now: u64) {
-        let expired = self.rotated_refresh.find(
-            "expiry",
-            &[],
-            None,
-            Some(vec![KeyPart::Int(i128::from(now) + 1)]),
-        );
-        for (hash, _) in expired {
-            let _gone = self.rotated_refresh.remove(&hash);
         }
     }
 
@@ -6136,6 +5952,7 @@ pub fn authorize(s: &SystemState, cmd: &SystemCmd) -> Result<Option<String>, Rej
         Area::Apps => apps::authorize(&proofs, cmd),
         Area::Compute => compute::authorize(&proofs, cmd),
         Area::Accounts => accounts::authorize(&proofs, cmd),
+        Area::Sessions => sessions::authorize(&proofs, cmd),
         Area::Recovery => recovery::authorize(&proofs, cmd),
         Area::Approvals => approvals::authorize(&proofs, cmd),
         Area::Deployments => deployments::authorize(&proofs, cmd),
@@ -6257,8 +6074,10 @@ pub enum Area {
     Apps,
     /// The compute queue and file-byte charges (`system/compute.rs`).
     Compute,
-    /// Accounts, passkeys, sessions and API keys (`system/accounts.rs`).
+    /// Accounts, passkeys and API keys (`system/accounts.rs`).
     Accounts,
+    /// Refresh tokens, their exchange and reuse, and revoked sessions (`system/sessions.rs`).
+    Sessions,
     /// Account and organization recovery (`system/recovery.rs`).
     Recovery,
     /// Release approvals, release deadlines and outbound approvals (`system/approvals.rs`).
@@ -6303,11 +6122,10 @@ impl SystemCmd {
             Self::CreateAccount { .. } => Area::Accounts,
             Self::AddPasskey { .. } => Area::Accounts,
             Self::RemovePasskey { .. } => Area::Accounts,
-            Self::RevokeAllSessions { .. } => Area::Accounts,
-            Self::RefreshReused { .. } => Area::Accounts,
-            Self::PutSession { .. }
-            | Self::RevokeShardSessions { .. }
-            | Self::NoteSignIn { .. } => Area::Accounts,
+            Self::RevokeAllSessions { .. } => Area::Sessions,
+            Self::RefreshReused { .. } => Area::Sessions,
+            Self::PutSession { .. } | Self::RevokeShardSessions { .. } => Area::Sessions,
+            Self::NoteSignIn { .. } => Area::Accounts,
             Self::SetSignCount { .. } => Area::Accounts,
             Self::CreateApiKey { .. } => Area::Accounts,
             Self::RevokeApiKey { .. } => Area::Accounts,
@@ -6318,9 +6136,9 @@ impl SystemCmd {
             Self::FinishAccountRecovery { .. } => Area::Recovery,
             Self::SetBackupKey { .. } => Area::Recovery,
             Self::ImportHolder { .. } => Area::Recovery,
-            Self::CreateRefresh { .. } => Area::Accounts,
-            Self::UseRefresh { .. } => Area::Accounts,
-            Self::RevokeSession { .. } => Area::Accounts,
+            Self::CreateRefresh { .. } => Area::Sessions,
+            Self::UseRefresh { .. } => Area::Sessions,
+            Self::RevokeSession { .. } => Area::Sessions,
             Self::SetQuotas { .. } => Area::Fleet,
             Self::SetOrgQuotas { .. } => Area::Fleet,
             Self::SetPools { .. } => Area::Fleet,
@@ -9394,7 +9212,7 @@ fn next_registries_epoch() -> u64 {
 const fn keeps_registries(cmd: &SystemCmd) -> bool {
     match cmd {
         SystemCmd::CreateAccount { invite, .. } => invite.is_none(),
-        _ => matches!(cmd.area(), Area::Accounts | Area::SignUp),
+        _ => matches!(cmd.area(), Area::Accounts | Area::Sessions | Area::SignUp),
     }
 }
 
@@ -9552,6 +9370,7 @@ impl SystemMachine {
             Area::Apps => apps::apply(m, cmd),
             Area::Compute => compute::apply(m, cmd),
             Area::Accounts => accounts::apply(m, cmd),
+            Area::Sessions => sessions::apply(m, cmd),
             Area::Recovery => recovery::apply(m, cmd),
             Area::Approvals => approvals::apply(m, cmd),
             Area::Deployments => deployments::apply(m, cmd),

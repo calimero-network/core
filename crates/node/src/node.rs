@@ -2591,10 +2591,10 @@ impl Node {
     #[cfg(feature = "testing")]
     #[must_use]
     pub fn refresh_record(&self, hash: &str) -> Option<crate::types::RefreshRecord> {
-        self.sys(|s| s.refresh.get(hash)).or_else(|| {
+        self.sys(|s| s.sessions.refresh.get(hash)).or_else(|| {
             self.hosted_sessions()
                 .iter()
-                .find_map(|g| g.read_local(|m, _| m.state.refresh.get(hash)))
+                .find_map(|g| g.read_local(|m, _| m.state.sessions.refresh.get(hash)))
         })
     }
 

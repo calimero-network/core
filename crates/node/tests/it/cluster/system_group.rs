@@ -89,7 +89,7 @@ async fn a_restarted_node_reads_its_system_state_from_its_rows_without_replaying
         let sessions: usize = states
             .iter()
             .filter(|(name, _)| name.starts_with("session:"))
-            .map(|(_, s)| s.refresh.len())
+            .map(|(_, s)| s.sessions.refresh.len())
             .sum();
         (
             root.accounts.contains_key(&alice_id),
