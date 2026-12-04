@@ -360,6 +360,39 @@ class CalimeroClientTest {
         }
 
     @Test
+    fun `sends a request about an app to the holder a relay named, and back when the holder refuses`() =
+        runBlocking {
+            val holderUp = java.util.concurrent.atomic.AtomicBoolean(true)
+            val relayed =
+                Answer(
+                    200,
+                    listOf("content-type" to "application/json", "x-calimero-holders" to "https://node1.example/, https://node2.example"),
+                    listOf("""{"index":1,"result":"relayed"}"""),
+                )
+            val cluster =
+                Cluster(
+                    { _, _ -> relayed },
+                    { _, _ -> if (holderUp.get()) json(200, """{"index":1,"result":"held"}""") else refused(421, "WRONG_NODE") },
+                )
+            val client = cluster.client()
+            assertEquals("relayed", client.view("app-1", "get").result.jsonPrimitive.content)
+            assertEquals("held", client.view("app-1", "get").result.jsonPrimitive.content)
+            assertEquals(1, cluster.nodes[0].requests.size)
+            assertEquals(1, cluster.nodes[1].requests.size)
+
+            // What the hint was about only: another app goes to the node in use first.
+            assertEquals("relayed", client.view("app-2", "get").result.jsonPrimitive.content)
+            assertEquals(2, cluster.nodes[0].requests.size)
+
+            // A holder that answers 421 is forgotten; the node in use answers, and the client stays on it.
+            holderUp.set(false)
+            assertEquals("relayed", client.view("app-1", "get").result.jsonPrimitive.content)
+            assertEquals(3, cluster.nodes[0].requests.size)
+            assertEquals(2, cluster.nodes[1].requests.size)
+            assertEquals(cluster.nodes[0].base, client.nodeUrl)
+        }
+
+    @Test
     fun `answers 412 CONFIRM_REQUIRED with the passkey, and a declined prompt as ConfirmCancelled`() =
         runBlocking {
             val passkey = SoftPasskey("localhost", "http://localhost:3000")

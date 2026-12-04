@@ -149,7 +149,7 @@ for it, without measuring: a relay only adds a hop
 Holders share the leaders' channels (attested, sharing the credential) and their cap; at most
 `MAX_HOLDER_HINTS` subjects are kept. A holder that cannot be reached or answers `421` is forgotten,
 and the request goes to the node connected to when `Request::safe_to_resend` (a read, or
-`resendable`). An app's calls still follow its leader first; there is no switch to turn it off. mero-js does the same.
+`resendable`). An app's calls still follow its leader first; there is no switch to turn it off. mero-js, mero-py (in `SealedClient.request`), mero-kotlin and mero-swift (`Holders`) do the same.
 Tests: `transport::tests::a_request_is_about_the_organization_or_app_its_route_or_body_names`,
 `a_client_following_holders_skips_the_relay_after_its_first_request`
 (`crates/node/tests/it/system_placement.rs`).

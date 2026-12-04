@@ -119,6 +119,9 @@ public actor CalimeroClient {
     /// The directory the node list came from, for a client made by ``connect(_:)``.
     private var source: DirectorySource?
     private var channels: [String: SealedTransport] = [:]
+    /// The node a relay named as holding each organization or app
+    /// (``holdersHeader``); its channel is one of `channels`.
+    private var holders = Holders()
     private let policy: CloudPolicy
     private let urlSession: URLSession
     private let retry: CloudRetryOptions
@@ -328,10 +331,11 @@ public actor CalimeroClient {
     /// One request to the node in use, with the credential held now; the
     /// response whatever its status.
     private func request(
-        _ method: String, _ path: String, body: Data?, contentType: String, headers: [String: String] = [:]
+        _ method: String, _ path: String, body: Data?, contentType: String, headers: [String: String] = [:],
+        at holder: String? = nil
     ) async throws -> SealedResponse {
         if let source, Date() >= source.due { reread() }
-        let url = nodeUrl
+        let url = holder ?? nodeUrl
         guard let target = URL(string: "\(url)/\(path)") else { throw AccountError.invalidInput("bad path \(path)") }
         var request = URLRequest(url: target)
         request.httpMethod = method
@@ -374,10 +378,21 @@ public actor CalimeroClient {
         var refreshed = false
         var moved = false
         var redirected = false
+        let json = Holders.jsonObject(body)
+        let subject = Self.ceremony(path) ? nil : Holders.subject(method: method, path: path, body: json)
         while true {
             let token = credential
             let from = nodeUrl
-            let response = try await request(method, path, body: body, contentType: contentType, headers: headers)
+            let response: SealedResponse
+            if let subject,
+                let held = try await atHolder(
+                    subject, json: json, method, path, body: body, contentType: contentType, headers: headers)
+            {
+                response = held
+            } else {
+                response = try await request(method, path, body: body, contentType: contentType, headers: headers)
+                if let subject { holders.learn(subject, header: response.headers[holdersHeader], inUse: from) }
+            }
             if (200..<300).contains(response.status) { return response }
             let error = errorFrom(
                 status: response.status, data: (try? await response.data()) ?? Data(),
@@ -399,6 +414,41 @@ public actor CalimeroClient {
             }
             throw error
         }
+    }
+
+    /// The answer of the node a relay named as holding `subject`, or `nil`
+    /// to send the request to the node in use: none is known, or it could not
+    /// answer the request (out of reach or `503` when sending it again is
+    /// safe; `421`; `401`). A request about an organization or app goes there
+    /// because a relay only adds a hop
+    /// ([Clients are sent to a holder](https://calimero-network.github.io/core/protocol/write-path/#clients-are-sent-to-a-holder)).
+    /// The holder is attested under the client's policy as any node is, and
+    /// takes the same credential. A `421` or `401` means it ran nothing, so
+    /// the node in use is sent the request then (and refreshes the session if
+    /// it must), unless it carries a passkey's single-use approval.
+    private func atHolder(
+        _ subject: String, json: [String: Any]?, _ method: String, _ path: String, body: Data?,
+        contentType: String, headers: [String: String]
+    ) async throws -> SealedResponse? {
+        guard let holder = holders.get(subject) else { return nil }
+        let safe = Holders.safeToResend(method: method, body: json)
+        let response: SealedResponse
+        do {
+            response = try await request(
+                method, path, body: body, contentType: contentType, headers: headers, at: holder)
+        } catch {
+            holders.forget(subject)
+            if safe { return nil }
+            throw error
+        }
+        let refused = response.status == 421 || (response.status == 401 && json?["confirm"] == nil)
+        if refused || (response.status == 503 && safe) {
+            holders.forget(subject)
+            return nil
+        }
+        if response.status == 401 { holders.forget(subject) }
+        holders.learn(subject, header: response.headers[holdersHeader], inUse: holder)
+        return response
     }
 
     /// ``send`` for the generated client's transport (``SealedClientTransport``):

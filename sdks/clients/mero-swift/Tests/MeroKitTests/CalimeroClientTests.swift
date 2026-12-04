@@ -247,6 +247,36 @@ final class CalimeroClientTests: XCTestCase {
         XCTAssertEqual(second.attests, 1, "the next node is attested before anything is sent to it")
     }
 
+    func testSendsARequestAboutAnAppToTheHolderARelayNamedAndBackWhenTheHolderRefuses() async throws {
+        var answer = FakeCloudAnswer.json(["index": 1, "result": "relayed"])
+        answer.headers.append(("x-calimero-holders", "https://n2.test/, https://n3.test"))
+        let relayed = answer
+        let entry = FakeCloudNode(baseURL: "https://n1.test") { _ in relayed }
+        let holder = FakeCloudNode(baseURL: "https://n2.test") { _ in .json(["index": 1, "result": "held"]) }
+        FakeCloudNode.install([entry, holder])
+        let cloud = client("https://n1.test", nodes: ["https://n2.test"])
+        let first = try await cloud.view("a1", "get")
+        XCTAssertEqual(first.result, "relayed")
+        let second = try await cloud.view("a1", "get")
+        XCTAssertEqual(second.result, "held")
+        XCTAssertEqual(entry.requests.count, 1)
+        XCTAssertEqual(holder.requests.count, 1)
+
+        // What the hint was about only: another app goes to the node in use first.
+        let other = try await cloud.view("a2", "get")
+        XCTAssertEqual(other.result, "relayed")
+        XCTAssertEqual(entry.requests.count, 2)
+
+        // A holder that answers 421 is forgotten; the node in use answers, and the client stays on it.
+        holder.setHandler { _ in .error(421, "WRONG_NODE") }
+        let back = try await cloud.view("a1", "get")
+        XCTAssertEqual(back.result, "relayed")
+        XCTAssertEqual(entry.requests.count, 3)
+        XCTAssertEqual(holder.requests.count, 2)
+        let now = await cloud.nodeUrl
+        XCTAssertEqual(now, "https://n1.test")
+    }
+
     func testAWrongNodeWithNoOtherNodeReachesTheCaller() async throws {
         FakeCloudNode { _ in .error(421, "WRONG_NODE") }.install()
         do {

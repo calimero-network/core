@@ -272,7 +272,7 @@ the others, as the addresses clients reach them at. A node that answers a reques
 nothing. A client may send its next requests about that organization or app (a route under
 `orgs/{org}` or `apps/{app}`, or a `POST apps` whose body names the `org`) to the first holder
 named: unlike the leader above, a holder is always the shorter way, since the relay only adds a
-hop, so nothing is measured. `calimero-client` (so `meroctl`) and mero-js always do so; neither has a switch to turn it off. The client attests the holder as it would any node,
+hop, so nothing is measured. `calimero-client` (so `meroctl`), mero-js, mero-py, mero-kotlin and mero-swift always do so; none has a switch to turn it off. The client attests the holder as it would any node,
 so the header only picks where to go; the session it holds verifies on any node. A holder that
 cannot be reached or answers `421` is forgotten, and the request goes to the node the client
 connected to when sending it twice is safe (a read, or a call with its idempotency key and no

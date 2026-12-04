@@ -170,6 +170,14 @@ The [method reference](/clients/mero-py/reference/methods/) marks each method th
 one. A decision that runs on a group's leader follows a `421 NOT_LEADER` to the
 leader the node names, attested under the same policy, and signs again there.
 
+A request about an organization or app (a route under `orgs/{org}` or
+`apps/{app}`, or `apps.create` naming its `org`) goes to the node that holds it
+once a node has relayed one and named the holders (`x-calimero-holders`): the
+relay only adds a hop. The holder is attested under the same policy and takes
+the client's credential. One that cannot be reached or answers `421` is
+forgotten, and the request goes to the node in use when sending it twice is safe
+([Clients are sent to a holder](/protocol/write-path/#clients-are-sent-to-a-holder)).
+
 ## Answers: models and `client.json`
 
 A method returns the **generated model** of the route's success answer: an
