@@ -177,6 +177,10 @@ pub trait Files: Send + Sync {
     fn may_send_ref(&self, _id: &str) -> Result<(), String> {
         Ok(())
     }
+    /// Whether file `id` goes with a pipeline run's scope, which only that run's steps read.
+    fn scoped(&self, _id: &str) -> bool {
+        false
+    }
 }
 
 /// The provider of a node that has no file store: nothing exists and nothing can be made.
