@@ -51,6 +51,15 @@ pub enum Status {
     Trap,
 }
 
+impl Status {
+    /// Whether an answer of this status carries what the app's code returned: a result, or an
+    /// error with the fields it chose.
+    #[must_use]
+    pub(crate) const fn carries_app_data(&self) -> bool {
+        matches!(self, Self::Ok | Self::AppError)
+    }
+}
+
 /// What `apply` answers for a call.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]

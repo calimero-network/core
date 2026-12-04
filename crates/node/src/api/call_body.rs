@@ -89,7 +89,7 @@ pub(super) async fn recorded(
     if saved.body_hash.as_deref() != Some(sent) {
         return Err(crate::node::key_body_mismatch());
     }
-    if saved.applied.status == crate::app::Status::Ok {
+    if saved.applied.status.carries_app_data() {
         let opened = crate::node::Opened {
             files: saved.opened,
             logged: saved.logged,

@@ -18,6 +18,7 @@ use crate::common::egress::*;
 use crate::common::{self, code, drain, signed_up, typed, wire};
 
 mod cuts;
+mod errors;
 mod lag;
 mod moves;
 mod page;
