@@ -41,6 +41,12 @@ pub const RELAYED_HEADER: &str = "x-calimero-relayed";
 /// ([`chosen_org`]); a client's own is never passed on.
 pub const CHOSEN_ORG_HEADER: &str = "x-calimero-relay-org";
 
+/// On an answer this node relayed, the nodes that hold what the request named, as the URLs
+/// clients reach them at, the one that answered first: where a client may send its next
+/// requests about that organization or app instead of paying this relay
+/// ([Clients are sent to a holder](https://calimero-network.github.io/core/protocol/write-path/#clients-are-sent-to-a-holder)).
+pub const HOLDERS_HEADER: &str = "x-calimero-holders";
+
 /// How long a relayed request may wait for the holder's answer to begin: a write a passkey
 /// approved, or an upload, takes longer than a forwarded call.
 pub const RELAY_TIMEOUT: Duration = Duration::from_secs(120);
@@ -59,6 +65,7 @@ const NOT_RELAYED: &[&str] = &[
     "x-cluster-auth",
     "x-calimero-node",
     CHOSEN_ORG_HEADER,
+    HOLDERS_HEADER,
 ];
 
 /// The route layer (`api::router`): relays a request for an organization this node holds no
@@ -216,7 +223,11 @@ async fn send(
         match sent {
             Ok(Ok(resp)) => {
                 node.note_relayed();
-                return Ok(answer(resp));
+                let mut out = answer(resp);
+                if let Some(v) = holders_hint(node, *id, holders) {
+                    let _prev = out.headers_mut().insert(HOLDERS_HEADER, v);
+                }
+                return Ok(out);
             }
             Ok(Err(e)) => last = Some(e.to_string()),
             Err(_) => last = Some(format!("no answer within {RELAY_TIMEOUT:?}")),
@@ -229,6 +240,22 @@ async fn send(
         "no node that holds the organization answered: {}",
         last.unwrap_or_else(|| "none is known".into())
     )))
+}
+
+/// [`HOLDERS_HEADER`]'s value: the address of `answered`, then of every other of `holders`,
+/// comma-separated; `None` when no address is known.
+fn holders_hint(node: &Node, answered: u64, holders: &[u64]) -> Option<axum::http::HeaderValue> {
+    let order = std::iter::once(answered).chain(holders.iter().copied().filter(|h| *h != answered));
+    let urls: Vec<String> = node.sys(|s| {
+        order
+            .filter_map(|id| s.nodes.get(&id).map(|n| n.addr.clone()))
+            .filter(|a| !a.contains(','))
+            .collect()
+    });
+    if urls.is_empty() {
+        return None;
+    }
+    axum::http::HeaderValue::from_str(&urls.join(",")).ok()
 }
 
 /// The client's headers a relay passes on, marked as relayed.

@@ -335,6 +335,12 @@ export interface CalimeroClientOptions {
    * Views always go to the node in use. Default `false`.
    */
   followLeaders?: boolean;
+  /**
+   * Send each request about an organization or app to a node that holds it once a relay named
+   * one (`x-calimero-holders`), sparing the relay; the holder is attested under `policy`
+   * first. Default `false`.
+   */
+  followHolders?: boolean;
 }
 
 /** How {@link CalimeroClient.connect} reaches a Calimero Cloud cluster by name. */
@@ -366,6 +372,8 @@ export interface CalimeroConnectOptions {
   holder?: SessionHolder;
   /** Send calls to the app's leader while that is faster ({@link CalimeroClientOptions.followLeaders}). */
   followLeaders?: boolean;
+  /** Send requests to a node holding what they name ({@link CalimeroClientOptions.followHolders}). */
+  followHolders?: boolean;
 }
 
 /**
@@ -401,6 +409,8 @@ export interface ConnectHereOptions {
   holder?: SessionHolder;
   /** Send calls to the app's leader while that is faster ({@link CalimeroClientOptions.followLeaders}). */
   followLeaders?: boolean;
+  /** Send requests to a node holding what they name ({@link CalimeroClientOptions.followHolders}). */
+  followHolders?: boolean;
 }
 
 /** The manifest of the frontend at `origin`, or `null` when that origin serves none (or answers anything else). */
@@ -528,7 +538,7 @@ export class CalimeroClient {
     const { retry } = options;
     if (manifest) {
       const [baseUrl, ...nodes] = manifest.api;
-      const client = new CalimeroClient({ baseUrl, nodes, policy: options.policy, fetch: options.fetch, retry, holder: options.holder, followLeaders: options.followLeaders }, challenges);
+      const client = new CalimeroClient({ baseUrl, nodes, policy: options.policy, fetch: options.fetch, retry, holder: options.holder, followLeaders: options.followLeaders, followHolders: options.followHolders }, challenges);
       client.placement = { cluster: manifest.cluster, deployment: fromPage ?? manifest.deployment ?? null };
       return client;
     }
@@ -543,12 +553,12 @@ export class CalimeroClient {
       );
     }
     if ('baseUrl' in fallback) {
-      const client = new CalimeroClient({ ...fallback, policy: options.policy, fetch: options.fetch, retry, holder: options.holder, followLeaders: options.followLeaders }, challenges);
+      const client = new CalimeroClient({ ...fallback, policy: options.policy, fetch: options.fetch, retry, holder: options.holder, followLeaders: options.followLeaders, followHolders: options.followHolders }, challenges);
       client.placement = { deployment: fromPage };
       return client;
     }
     const client = await CalimeroClient.connect(
-      { ...fallback, policy: options.policy, fetch: options.fetch, retry, random: options.random, holder: options.holder, followLeaders: options.followLeaders },
+      { ...fallback, policy: options.policy, fetch: options.fetch, retry, random: options.random, holder: options.holder, followLeaders: options.followLeaders, followHolders: options.followHolders },
       challenges,
     );
     client.placement = { cluster: fallback.cluster, deployment: fromPage };

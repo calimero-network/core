@@ -832,3 +832,39 @@ async fn a_relayed_read_goes_on_to_the_next_holder_when_one_is_down() {
     let seen = harness::wire(reader.orgs().get(&org, None, None, None).await.unwrap());
     assert_eq!(seen["orgId"], org.as_str(), "{seen}");
 }
+
+/// A client following holders (`Client::follow_holders`) sends its next requests about an
+/// organization to the node a relay named (`x-calimero-holders`), sparing the relay; when that
+/// node stops, a read goes through the relay again, to another holder. Before, every request
+/// through a node without a copy paid the relay.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_client_following_holders_skips_the_relay_after_its_first_request() {
+    let (mut c, alice, _alice_pk, org, outside) = without_a_copy().await;
+    let node = c.nodes[outside].as_ref().unwrap().node.clone();
+    let reader = c.client(outside);
+    reader.use_session(alice.session().await.unwrap()).await;
+    reader.follow_holders(true);
+    let before = node.relayed_requests();
+    for _ in 0..4 {
+        let seen = harness::wire(reader.orgs().get(&org, None, None, None).await.unwrap());
+        assert_eq!(seen["orgId"], org.as_str(), "{seen}");
+    }
+    assert_eq!(
+        node.relayed_requests(),
+        before + 1,
+        "only the first was relayed"
+    );
+    // No leader has answered this node for the group, so the first holder it asked answered.
+    let named = node.sys(|s| {
+        let group = s.tenant_groups.get(&org).copied().unwrap();
+        s.group_voters.get(&group).unwrap()[0]
+    });
+    c.stop((named - 1) as usize).await;
+    let seen = harness::wire(reader.orgs().get(&org, None, None, None).await.unwrap());
+    assert_eq!(seen["orgId"], org.as_str(), "{seen}");
+    assert_eq!(
+        node.relayed_requests(),
+        before + 2,
+        "relayed again once the holder stopped"
+    );
+}

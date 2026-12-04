@@ -141,6 +141,19 @@ same. Tests: `transport::tests` (`a_route_*`, `only_calls_follow_the_leader`),
 `a_client_following_leaders_sends_calls_to_the_leader_and_keeps_views`
 (`crates/node/tests/it/leader_hints.rs`).
 
+`Client::follow_holders(true)` (`Transport::follow_holders`, off by default) sends a request about
+an organization or app (`Request::subject`: a route under `orgs/{org}` or `apps/{app}`, a `POST apps`
+whose body names `org`) to the first node a relay named in `x-calimero-holders` (`HOLDERS_HEADER`)
+for it, without measuring: a relay only adds a hop
+([Clients are sent to a holder](https://calimero-network.github.io/core/protocol/write-path/#clients-are-sent-to-a-holder)).
+Holders share the leaders' channels (attested, sharing the credential) and their cap; at most
+`MAX_HOLDER_HINTS` subjects are kept. A holder that cannot be reached or answers `421` is forgotten,
+and the request goes to the node connected to when `Request::safe_to_resend` (a read, or
+`resendable`). An app's calls still follow its leader first. mero-js's `followHolders` does the same.
+Tests: `transport::tests::a_request_is_about_the_organization_or_app_its_route_or_body_names`,
+`a_client_following_holders_skips_the_relay_after_its_first_request`
+(`crates/node/tests/it/system_placement.rs`).
+
 Files are uploaded by `Client::upload_file(app, reader, size)` (`files.rs`, `meroctl file upload`):
 a file of at most one part (`FILE_PART_BYTES`, 16 MiB) is one `POST /apps/{app}/files`; a larger one
 begins a session (`POST .../files/uploads`) and sends each part with `PUT .../parts/{k}`, reading one

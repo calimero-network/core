@@ -16,6 +16,7 @@ import {
   NodeTransport,
   NotFound,
   UnavailableError,
+  HOLDERS_HEADER,
   LEADER_HEADER,
   LeaderRoute,
   PROBE_EVERY,
@@ -23,6 +24,8 @@ import {
   queryString,
   resendable,
   routePath,
+  safeToResend,
+  subjectOf,
   type PasskeyProvider,
   type Transport,
 } from './index.js';
@@ -734,6 +737,76 @@ describe('following the leader a node names', () => {
     node.answer = () => ({ status: 200, json: {}, headers: [[LEADER_HEADER, node.url]] });
     await t.json('POST', 'apps/a1/intents', { body: call });
     expect(t.leaderOf('a1')).toBeUndefined();
+  });
+});
+
+describe('following the holder a relay names', () => {
+  const holder = new StandInNode();
+  beforeAll(() => holder.start());
+  afterAll(() => holder.stop());
+  beforeEach(() => {
+    holder.requests.length = 0;
+    holder.answer = () => ({ status: 200, json: { result: 'from the holder' } });
+    node.answer = () => ({ status: 200, json: { result: 'relayed' }, headers: [[HOLDERS_HEADER, `${holder.url}/,https://other.example`]] });
+  });
+  const following = () =>
+    new NodeTransport({ baseUrl: node.url, policy: { allowMock: true }, retry: { baseDelayMs: 1 }, followHolders: true });
+
+  it('sends the next requests about an organization or app a relay named a holder for there', async () => {
+    const t = following();
+    expect(await t.json('GET', 'orgs/o1')).toEqual({ result: 'relayed' });
+    expect(t.holderOf('org:o1')).toBe(holder.url);
+    expect(await t.json('GET', 'orgs/o1/members')).toEqual({ result: 'from the holder' });
+    await t.json('POST', 'apps', { body: { org: 'o1', name: 'n' } });
+    await t.json('GET', 'orgs/o2');
+    await t.json('GET', 'auth/me');
+    expect(holder.requests.map((r) => r.head.path)).toEqual(['/orgs/o1/members', '/apps']);
+    expect(node.requests.map((r) => r.head.path)).toEqual(['/orgs/o1', '/orgs/o2', '/auth/me']);
+  });
+
+  it('is off by default', async () => {
+    const t = transport();
+    await t.json('GET', 'orgs/o1');
+    await t.json('GET', 'orgs/o1');
+    expect(holder.requests).toHaveLength(0);
+    expect(t.holderOf('org:o1')).toBeUndefined();
+  });
+
+  it('goes back to the node in use when the holder cannot be reached, sending a read again', async () => {
+    const t = following();
+    await t.json('GET', 'apps/a1');
+    holder.answer = () => ({ status: 0, drop: true });
+    node.answer = () => ({ status: 200, json: { result: 'relayed' } });
+    expect(await t.json('GET', 'apps/a1')).toEqual({ result: 'relayed' });
+    expect(t.holderOf('app:a1')).toBeUndefined();
+  });
+
+  it('does not send a write twice', async () => {
+    const t = following();
+    await t.json('GET', 'orgs/o1');
+    holder.answer = () => ({ status: 0, drop: true });
+    const before = node.requests.length;
+    expect(await failure(t.json('POST', 'orgs/o1/members', { body: { role: 'member' } }))).toBeInstanceOf(Error);
+    expect(node.requests.length).toBe(before);
+    expect(t.holderOf('org:o1')).toBeUndefined();
+  });
+});
+
+describe('what a request is about', () => {
+  it('names the organization or app of its route, or the org a POST apps body names', () => {
+    expect(subjectOf('GET', 'orgs/o1', undefined)).toBe('org:o1');
+    expect(subjectOf('GET', 'orgs/o1/members?x=1', undefined)).toBe('org:o1');
+    expect(subjectOf('POST', 'apps/a1/intents', {})).toBe('app:a1');
+    expect(subjectOf('POST', 'apps', { org: 'o1' })).toBe('org:o1');
+    expect(subjectOf('POST', 'apps', {})).toBeUndefined();
+    expect(subjectOf('GET', 'orgs', undefined)).toBeUndefined();
+    expect(subjectOf('GET', 'auth/me', undefined)).toBeUndefined();
+  });
+
+  it('sends a read again, and a write only as resendable says', () => {
+    expect(safeToResend('GET', undefined)).toBe(true);
+    expect(safeToResend('POST', {})).toBe(false);
+    expect(safeToResend('POST', { idempotencyKey: 'k' })).toBe(true);
   });
 });
 
