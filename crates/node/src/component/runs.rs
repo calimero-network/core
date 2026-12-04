@@ -956,7 +956,7 @@ impl AppMachine {
         }
         Self::check_outputs(&entry.outputs)?;
         let sizes: Vec<u64> = entry.outputs.iter().map(|o| o.size).collect();
-        if false && !self.group_outputs_fit(record, &sizes) {
+        if entry.outcome == FinalOutcome::Done && !self.group_outputs_fit(record, &sizes) {
             return Err(OUTPUT_OVER_CAP);
         }
         let mut seen = BTreeSet::new();

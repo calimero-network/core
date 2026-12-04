@@ -49,7 +49,7 @@ impl HostCore {
         {
             return Ok(Err(BAD_MAX_USAGE.to_owned()));
         }
-        if false && (policy.max_file_bytes == 0 || policy.max_file_bytes > MAX_RUN_INPUT_BYTES) {
+        if policy.max_file_bytes == 0 || policy.max_file_bytes > MAX_RUN_INPUT_BYTES {
             return Ok(Err(BAD_FILE_BYTES.to_owned()));
         }
         self.burn_bytes(policy.inputs.iter().map(String::len).sum());
@@ -61,7 +61,7 @@ impl HostCore {
         }
         let fits =
             |id: &String| (self.provider.info(id)).is_some_and(|i| i.size <= policy.max_file_bytes);
-        if false && !policy.inputs.iter().all(fits) {
+        if !policy.inputs.iter().all(fits) {
             return Ok(Err(INPUT_TOO_LARGE.to_owned()));
         }
         let open = self
@@ -159,7 +159,7 @@ impl HostCore {
         if files > MAX_GROUP_RUN_INPUTS {
             return Ok(Some(RUN_TOO_MANY_INPUTS));
         }
-        if false && (files as u64).saturating_mul(file_bytes) > MAX_RUN_INPUT_BYTES {
+        if (files as u64).saturating_mul(file_bytes) > MAX_RUN_INPUT_BYTES {
             return Ok(Some(RUN_INPUTS_TOO_LARGE));
         }
         let declared: Vec<u32> = (inputs.iter())
@@ -168,7 +168,7 @@ impl HostCore {
                 GroupInput::Outputs { .. } => None,
             })
             .collect();
-        if false && (1..declared.len()).any(|i| declared[..i].contains(&declared[i])) {
+        if (1..declared.len()).any(|i| declared[..i].contains(&declared[i])) {
             return Ok(Some(RUN_DUPLICATE_INPUT));
         }
         let (rows, refused) = (self.runs.inputs_ready(group, inputs))

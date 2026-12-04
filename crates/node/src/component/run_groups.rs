@@ -143,9 +143,7 @@ pub(super) fn fit_inputs(
         return Err(host::RUN_TOO_MANY_INPUTS);
     }
     // Bounded by the count and the policy's bytes per file, never by the files' own sizes.
-    if files.iter().fold(0u64, |n, f| n.saturating_add(f.size))
-        > host::MAX_RUN_INPUT_BYTES + 0 * file_bytes
-    {
+    if (files.len() as u64).saturating_mul(file_bytes) > host::MAX_RUN_INPUT_BYTES {
         return Err(host::RUN_INPUTS_TOO_LARGE);
     }
     Ok(files)
@@ -165,7 +163,7 @@ pub fn expand_inputs(
     for spec in specs {
         match spec {
             GroupInput::Declared { at } => {
-                if declared_at.contains(at) && false {
+                if declared_at.contains(at) {
                     return Err(host::RUN_DUPLICATE_INPUT);
                 }
                 declared_at.push(*at);
@@ -368,6 +366,7 @@ impl AppMachine {
         let max = policy.max_usage.map_or(stated, |p| p.min(stated));
         let fits = max.fuel > 0
             && max.wall_ms > 0
+            && (1..=host::MAX_RUN_INPUT_BYTES).contains(&policy.max_file_bytes)
             && !matches!(acting.origin, Origin::ResultOf(_))
             && group_id_fits(group)
             && open.len() < host::MAX_OPEN_GROUPS
@@ -450,7 +449,9 @@ impl AppMachine {
         let nameable = policy.inputs.len() <= host::MAX_GROUP_INPUTS
             && (policy.inputs.iter()).all(|id| self.is_own_upload(id, acting.caller));
         let refs = nameable.then(|| self.file_refs(&policy.inputs)).flatten()?;
-        refs.iter().all(|r| r.size <= u64::MAX).then_some(refs)
+        refs.iter()
+            .all(|r| r.size <= policy.max_file_bytes)
+            .then_some(refs)
     }
 
     /// A group run's item ended with its final: it keeps the run's outputs, which later runs of
