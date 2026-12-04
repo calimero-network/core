@@ -602,6 +602,20 @@ pub struct CallEntry {
     /// record keeps it, so a spent key answers only the body it was spent on.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub body_hash: Option<String>,
+    /// The files the call's run opened for a caller outside the organization, which `apply` logs
+    /// as one egress row with the entry.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub egressed: Option<Egressed>,
+}
+
+/// The files a call opened, as its egress row keeps them.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Egressed {
+    /// The first [`blobs::MAX_EGRESS_ROW_REFS`] distinct files, hex.
+    pub refs: Vec<String>,
+    pub ref_count: u64,
+    pub bytes: u64,
 }
 
 /// A timer tick as recorded in the log
@@ -1883,6 +1897,11 @@ impl AppMachine {
                     );
                     self.remember_component(tx, call.ts_ms, &call.caller, key, spent);
                 }
+                if let (Some(e), false) = (&call.egressed, a.conflict) {
+                    let by = crate::api::named(&call.caller);
+                    let row = (e.refs.clone(), by, e.bytes, call.ts_ms);
+                    let _logged = self.apply_stream_log(tx, index, false, e.ref_count, row);
+                }
                 // Whatever its status, a delivered xcall was answered: an app error or a trap
                 // is a final answer, never retried.
                 if let (Some(from), false) = (&call.xcall, a.conflict) {
@@ -2617,6 +2636,7 @@ mod tests {
                     body: None,
                     received: Vec::new(),
                     body_hash: None,
+                    egressed: None,
                     method: "addNote".into(),
                     args: serde_json::from_slice(args).expect("json"),
                     caller: caller.clone(),
@@ -2867,6 +2887,7 @@ mod tests {
                 body: None,
                 received: Vec::new(),
                 body_hash: None,
+                egressed: None,
                 method: "m".into(),
                 args: Value::Null,
                 caller: Caller::Account {
@@ -3108,6 +3129,7 @@ mod tests {
             body: None,
             received: Vec::new(),
             body_hash: None,
+            egressed: None,
             method: "m".into(),
             args: Value::Null,
             caller: Caller::Account {

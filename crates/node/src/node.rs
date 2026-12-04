@@ -449,6 +449,10 @@ pub struct CallRequest {
     /// Set only by the source's leader; peers pass it along on `internal/call`.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub refs: Vec<crate::component::CallBody>,
+    /// The caller's session was opened on the app's own page, so it is outside the organization
+    /// whoever signed in. Set only by the API.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub own_page: bool,
 }
 
 /// The node's own commands, run by [`Node::call`] only for a [`CallRequest::host`]
@@ -514,6 +518,7 @@ impl CallRequest {
             site: None,
             body: None,
             refs: Vec::new(),
+            own_page: false,
         }
     }
 

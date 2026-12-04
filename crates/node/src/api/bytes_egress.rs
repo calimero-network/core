@@ -30,7 +30,7 @@ use crate::app::Status;
 use crate::component::blobs::{
     EgressRow, EgressState, EgressSwitch, EgressTotals, MAX_EGRESS_ROW_REFS,
 };
-use crate::component::parse_hex32;
+use crate::component::{parse_hex32, Egressed};
 use crate::error::ApiError;
 use crate::node::{require_caught_up, CallRequest, Node};
 use crate::types::{AppRecord, Caller};
@@ -262,7 +262,7 @@ impl EgressWatch {
 }
 
 /// How a row names `caller`.
-fn named(caller: &Caller) -> String {
+pub(crate) fn named(caller: &Caller) -> String {
     match caller {
         Caller::Account { account } => format!("account:{account}"),
         Caller::ApiKey { key, .. } => format!("key:{key}"),
@@ -467,10 +467,44 @@ impl Node {
         self.egress_log(app, caller, refs, bytes, true).await
     }
 
-    /// Logs the files a run for `caller` opened (hex id and size) before its answer goes out, when
-    /// the caller is outside the organization or on the app's own page (`own_page`); any other
-    /// caller, and a run that opened nothing, passes. `limited` counts it among the caller's
-    /// starts of the minute: a call is not, since its entry is logged and a retry replays it.
+    /// The row a call's entry carries for the files its run opened (hex id and size), when the
+    /// caller is outside the organization or on the app's own page; none for any other caller
+    /// and for a run that opened nothing.
+    pub(crate) fn egressed_by_call(
+        &self,
+        app: &AppRecord,
+        req: &CallRequest,
+        opened: &[(String, u64)],
+    ) -> Option<Egressed> {
+        let client = matches!(
+            req.caller,
+            Caller::Account { .. }
+                | Caller::ApiKey { .. }
+                | Caller::Visitor { .. }
+                | Caller::Public
+        );
+        if opened.is_empty() || !client {
+            return None;
+        }
+        if !req.own_page && may_handle_files(self, app, req.caller.account()) {
+            return None;
+        }
+        let ref_count = opened.len() as u64;
+        let refs = (opened.iter().take(MAX_EGRESS_ROW_REFS))
+            .map(|(id, _)| id.clone())
+            .collect();
+        let bytes = (opened.iter()).fold(0, |sum: u64, (_, size)| sum.saturating_add(*size));
+        Some(Egressed {
+            refs,
+            ref_count,
+            bytes,
+        })
+    }
+
+    /// Logs the files a view's run for `caller` opened (hex id and size) before its answer goes
+    /// out, when the caller is outside the organization or on the app's own page (`own_page`);
+    /// any other caller, and a run that opened nothing, passes. `limited` counts it among the
+    /// caller's starts of the minute.
     pub(crate) async fn egress_reads(
         &self,
         app_id: &str,
@@ -532,6 +566,15 @@ impl Node {
                     )
                     .with_retry_after(secs)
                 })?;
+        }
+        #[cfg(feature = "testing")]
+        if crate::testing::EGRESS_LOG_FAILS.update(&self.config.data_dir, |n| {
+            let hit = *n > 0;
+            *n = n.saturating_sub(1);
+            hit
+        }) == Some(true)
+        {
+            return Err(ApiError::unavailable("the stream could not be logged"));
         }
         let a = self
             .call(&CallRequest::host(

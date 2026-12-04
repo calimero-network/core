@@ -19,5 +19,6 @@ mod cuts;
 mod lag;
 mod moves;
 mod reads;
+mod replays;
 mod streams;
 mod switch;

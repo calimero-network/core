@@ -188,9 +188,9 @@ An upgrade between two releases that both declare egress keeps the switch as it 
 
 Core logs every egress stream, and every run of a view or call that opened a file with `bytes.open` for a caller outside the owner and organization (or on the app's own page), as a row of the app's own state that the app cannot write or drop: `seq`, `refs` (the first 16 distinct files, hex), `refCount`, `by` (`account:<id>`, `key:<id>`, `visitor:<key>` or `public`, as core authenticated the caller), `bytes` (what the stream sends, or the sizes of the files the run opened), `atMs` and `count`.
 A stream that could not be logged is not sent (`503`), and a view that could not be logged is not answered.
-A call is logged after its entry committed and before its answer is returned: one whose read could not be logged answers `503` though it took effect, and a retry with the same idempotency key replays the recorded answer.
+A call's row is part of the call's own log entry, written when the entry applies on every replica, so a call that took effect has its row and a retry with the same idempotency key replays the recorded answer without writing a second one.
 A stream, read or export of the same caller and files that starts within a minute of the newest row's first folds into that row: `count` rises and `bytes` adds up, so a loop of identical requests does not push an earlier row out of the log.
-One caller starts at most 120 streams, reads and exports a minute on one app on one node (`429 RATE_LIMITED`); a call's read is logged but not counted, since its entry is already logged.
+One caller starts at most 120 streams, reads and exports a minute on one app on one node (`429 RATE_LIMITED`); a call's read is logged but not counted, since its row is part of its entry.
 The log keeps the last 1,000 rows, and `totals` (`rows` and `bytes`) count every stream ever logged, so trimming drops no evidence of how much left.
 `GET /apps/{app}/egress/bytes/log` reads it, for the owner and organization admins only.
 `GET /apps/{app}/egress` is unrelated: it names where the app's unit may send data over the network.
@@ -333,6 +333,7 @@ A call whose arguments pass `MAX_ARGS_BYTES` (512 KiB) is refused where it arriv
 
 `api/bytes_egress.rs` holds the three routes, `Node::egress_stream`, which `api/view_stream.rs` calls when a stream starts for a caller outside the owner and the organization's members (`may_handle_files` judges membership), or for a session bound to the app's own page (`view_stream::serve_session`), and `Node::egress_reads`, which the view and call routes call with the files the run opened (`NodeFiles` records them; `ViewAnswer::opened`, and `internal/call` answers them as `opened`).
 `Node::egress_open_for` decides whether a stream may start: the release's declaration alone for the owner or a member on the app's own page, `Node::egress_open_now` (declaration and switch) for anyone else, and `EgressWatch` asks it again while the stream runs.
+A call's leader puts the files its run opened in the call's entry (`CallEntry::egressed`) when the caller is outside the organization or on the app's own page, and `apply` writes the row.
 The limit is `ApiLimits::egress_start`, and `EgressRow::folds` decides the folding where `Blobs::log_egress` applies the entry.
 The switch (`EgressSwitch`) and the log (`EgressRow`, at most `MAX_EGRESS_LOG`) are hidden rows of the app's group in `rows::CBLOB`, set by the node's own `componentBytesEgress` and `componentEgressed` commands.
 Both are reserved host methods (`__bytes_egress`, `__egressed`), so no call, view or xcall reaches them.
