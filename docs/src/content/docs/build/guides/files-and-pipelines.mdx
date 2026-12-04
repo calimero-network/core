@@ -35,7 +35,7 @@ The Rust code builds for both components, and the pipeline passes
 | Uploaded with | `POST /apps/{app}/blobs` (`meroctl blob upload`) | `POST /apps/{app}/files`, or an upload session for a large one (`meroctl file upload`) |
 | Who may upload | a signed-in account the app's access admits | the app's owner and its organization's members |
 | Size | 47 MiB | 2 GiB per file, uploaded in 16 MiB parts |
-| App code reads the bytes | no (`BlobRef::info` only) | only inside a compute run (`files::open`) |
+| App code reads the bytes | no (`BlobRef::info` only) | in a call, view or timer once the release declares `bytes.egress` and the owner turned it on (`EGRESS_OFF` before), 1 MiB a read and 64 MiB a run, or in a compute run (`files::open`) |
 | Leaves the cluster | `GET .../blobs/{id}` with a session or a grant | only through an export, over the requester's attested sealed channel, or as a published compute output |
 
 For blobs, and `grant` links, see [Files and blobs](/build/guides/blobs/).
@@ -136,9 +136,9 @@ impl DocIndex {
   An uploaded file nothing refers to is forgotten an hour later
   (`BLOB_IDLE_MS`), and so is one whose last `BlobRef` the app removes.
   There is no delete call: drop the reference.
-- Outside a compute run `files::open` traps (`HostDenied`: "a sealed file is
-  readable only inside a compute run"), so no call or view can leak the bytes
-  into state, an event or a result.
+- `files::open` works in a compute run always, and in a call, a view and a timer only while egress is declared and on, else it fails with `EGRESS_OFF`.
+  A read is at most 1 MiB and a run reads at most 64 MiB outside a compute run, else the read answers the `Files` error `read too large` or `run read too much`.
+- `app::stream(&[StreamPart { file, range }])` answers a view with byte ranges of files the app holds, which the node sends to the caller as a stream ([Byte streams of views](/protocol/blobs/#byte-streams-of-views)).
 
 A call, timer or `init` may also write a file with `files::create()` (a
 `std::io::Write`; `finish()` answers the `BlobRef`), at most 64 MiB per run.
@@ -343,7 +343,7 @@ each pipeline's hash, worst-case fuel, pinned modules and canonical JSON.
 id1=$(meroctl file upload ./a.txt -i docs | jq -r .id)  # one id per file
 meroctl cloud compute pipeline estimate docs wordcount --input docs=<id1>,<id2>,<id3>
 meroctl cloud compute pipeline run docs wordcount --input docs=<id1>,<id2>,<id3> \
-  --param min-len=4 --max-cost 5000000 --wait
+  --param min-len=4 --max-fuel 50000000000 --max-wall-ms 600000 --wait
 meroctl cloud compute pipeline watch docs <run>                      # snapshot, run and step events, then end
 meroctl cloud compute pipeline receipt docs <run> --verify
 meroctl cloud compute pipeline download docs <run> --out ./counts    # every output as STEP-INDEX.bin
@@ -354,7 +354,8 @@ From mero-js the routes are generated methods of `client.apps`:
 ```ts
 const estimate = await client.apps.pipelinesEstimateRun({ app, name: 'wordcount', counts: { docs: 120 } });
 const { run } = await client.apps.pipelinesStart({
-  app, name: 'wordcount', inputs: { docs: ids }, params: { 'min-len': 4 }, maxCost: '5000000',
+  app, name: 'wordcount', inputs: { docs: ids }, params: { 'min-len': 4 },
+  maxUsage: { fuel: '50000000000', wallMs: '600000' },
 });
 const state = await client.apps.pipelinesGet({ app, run });   // each step's status, runs and reason
 const bytes = await client.exportFile(app, outputId);          // checked against its hashes before it answers
@@ -385,9 +386,10 @@ What happens to the run:
   successful run in the app is answered from the **step cache**, at no cost.
   `meroctl cloud compute pipeline retry docs <run> --limit count.fuel=80000000000` starts a
   new run where only the failed items run again.
-- `maxCost` caps what the run may owe under the operator's price table: no step
-  run starts that could take it past the cap, and the step that hits it fails
-  with `COST_CAP`.
+- `maxUsage { fuel, wallMs }` is a budget for all the run's jobs together: each job
+  starts with the fuel and wall time left of it (`wallMs` is the total of the jobs'
+  own wall time, not the clock's), so the run stops at the budget, and the step that
+  finds it spent fails with `BUDGET_EXHAUSTED`.
   Starts by an API key or another app must give it.
 - A start or retry with an `idempotencyKey` is the same run each time it is
   sent by the same caller: a repeat answers the first one's `{ run }`, ended
@@ -412,7 +414,7 @@ meroctl account api-key create --label ingest --instance docs --pipelines wordco
   --methods __blob --dev-passkey ./dev-passkey.json   # __blob: the key also uploads inputs
 ```
 
-Every start and retry with a key takes a `maxCost`, a ceiling the caller chooses and the node does not bound.
+Every start and retry with a key takes a `maxUsage`, a budget the caller chooses and the node does not bound.
 To upload inputs the key also names `methods: ["__blob"]`, the only method it may name; it then reads only the files its pipelines' runs took in or made, starts runs only over those or its own uploads, and uploads at most 1000 files and 1 GiB (`429 KEY_UPLOAD_LIMIT`).
 `meroctl` resolves no alias for a pipeline key, so name the instance by its id.
 
@@ -457,7 +459,10 @@ impl Intake {
         };
         let start = pipeline::Start {
             inputs: BTreeMap::from([("docs".to_owned(), vec![file.clone()])]),
-            max_cost: Some(5_000_000),
+            max_usage: Some(pipeline::Usage {
+                fuel: 50_000_000_000,
+                wall_ms: 600_000,
+            }),
             ..Default::default()
         };
         let started = pipeline::start(&jobs, "wordcount", &start).await?;
@@ -480,7 +485,7 @@ These calls are not typed by the pipeline: no client is generated from a pipelin
 
 - The files are the pipeline app's own (`meroctl file upload ... -i <pipeline app>`), named by id. An app cannot pass a file of its own to a pipeline.
 - The app reads and cancels only the runs it started, and sees their results.
-- Every start gives a `max_cost`: without one it is refused `MAX_COST_REQUIRED`.
+- Every start gives a `max_usage`: without one it is refused `MAX_USAGE_REQUIRED`.
 - Your code decides which of the app's users may start, read or cancel a run: check the caller before each call. Each run is paid by the pipeline app's payer.
 - A re-run of the calling method answers the run it already started. Set `idempotency_key` to make separate calls share one run.
 - Nothing tells the app that a run ended: read it again, from a timer or when a user asks.
@@ -497,9 +502,10 @@ In the test harness, `mock_app` plays the pipeline app: it is called with the me
 | `400 BAD_INPUTS` | an input that is not the pipeline's, unbound, past its `maxItems`, more than 1,024 files in all, or not a file id |
 | `410 INPUT_EXPIRED` | an input (or, on a retry, an original input) is not a file the app holds |
 | `400 BAD_PARAMS` | a param of the wrong type, outside `min`/`max`/`enum`, or undeclared |
-| `409 NO_PRICE_TABLE`, `400 BAD_MAX_COST` | `maxCost` given and the operator set no prices, or it is not a whole number of micro-units |
-| `400 MAX_COST_REQUIRED` | a start or retry by an API key or an app without `maxCost` |
-| `409 IDEMPOTENCY_KEY_REUSED` | an `idempotencyKey` that already started a run with another pipeline, inputs, params, limits or cost cap |
+| `400 BAD_MAX_USAGE` | `maxUsage` without both `fuel` and `wallMs`, or one that is not a whole number above zero (a decimal string) |
+| `400 MAX_USAGE_REQUIRED` | a start or retry by an API key or an app without `maxUsage` |
+| `409 FEATURE_NOT_ACTIVE` | `maxUsage` given before every node runs the release that carries it |
+| `409 IDEMPOTENCY_KEY_REUSED` | an `idempotencyKey` that already started a run with another pipeline, inputs, params, limits or usage budget |
 | `400 BAD_IDEMPOTENCY_KEY` | an `idempotencyKey` that is empty or longer than 256 bytes |
 | `429 TOO_MANY_PIPELINE_RUNS` | 8 runs already going in this app |
 | `403 FORBIDDEN` | the caller is not the app's owner or a member of its organization (start, cancel, retry, receipt), even where an `anyone` grant admits others; or a calling app is not linked to the pipeline app |

@@ -31,6 +31,10 @@ pub const MAX_EXPORT_GRANT_SECS: u32 = 600;
 pub const MAX_CONTENT_TYPE_BYTES: usize = 127;
 /// Public requests and makings private one logged run may record together.
 pub const MAX_PUBLIC_CHANGES_PER_RUN: usize = 16;
+/// Bytes one call, view or timer may read through `bytes.open`.
+pub const MAX_RUN_READ_BYTES: u64 = 64 * 1024 * 1024;
+/// Parts one streamed answer may name.
+pub const MAX_STREAM_PARTS: usize = 1_024;
 
 /// The soft errors of the `files` interface (the WIT `result<_, string>`), fixed so every
 /// engine and SDK returns and matches the same strings.
@@ -61,6 +65,16 @@ pub const PUBLIC_NOT_DECLARED: &str = "the release does not declare public files
 pub const PUBLIC_DISABLED: &str = "public files are not enabled";
 /// More than [`MAX_PUBLIC_CHANGES_PER_RUN`] public requests and makings private in one run.
 pub const PUBLIC_TOO_MANY: &str = "too many public changes";
+/// A read of more than [`MAX_READ_CHUNK`] bytes in a call, view or timer.
+pub const READ_TOO_LARGE: &str = "read too large";
+/// A read that would take a call, view or timer past [`MAX_RUN_READ_BYTES`].
+pub const RUN_READ_TOO_MUCH: &str = "run read too much";
+/// `bytes.open` where the app's bytes egress is not declared and switched on.
+pub const EGRESS_OFF: &str = "EGRESS_OFF";
+pub const STREAM_NO_PARTS: &str = "a stream needs at least one part";
+pub const STREAM_TOO_MANY_PARTS: &str = "too many stream parts";
+pub const STREAM_BAD_RANGE: &str = "a stream range is empty, inverted or past the file";
+pub const STREAM_TWICE: &str = "a view streams once";
 /// `files.create-typed` with an empty content type, one over [`MAX_CONTENT_TYPE_BYTES`], or
 /// one that is not printable ASCII.
 pub const BAD_CONTENT_TYPE: &str = "malformed content type";
@@ -72,6 +86,14 @@ pub fn is_content_type(content_type: &str) -> bool {
     !content_type.is_empty()
         && content_type.len() <= MAX_CONTENT_TYPE_BYTES
         && content_type.bytes().all(|b| (0x20..0x7f).contains(&b))
+}
+
+/// One part of a streamed answer: a file the app holds and, optionally, the byte range
+/// `start..end` of it to send.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct StreamPart {
+    pub id: String,
+    pub range: Option<(u64, u64)>,
 }
 
 /// A file's size, SHA-256 and content type, as the app's mark records them.
@@ -150,6 +172,10 @@ pub trait FileRead: Send {
     /// Up to `max` bytes (the host core truncates a longer answer); an empty vector is the
     /// end of the file, and only after the whole file proved authentic.
     fn read(&mut self, max: usize) -> Result<Vec<u8>, ReadError>;
+    /// Bytes of storage the next read loads, charged to the run before it does.
+    fn next_load(&self) -> u64 {
+        0
+    }
 }
 
 /// A file being written.
@@ -166,6 +192,15 @@ pub trait Files: Send + Sync {
     fn create(&self) -> Result<Box<dyn FileWrite>, FileError>;
     /// The account that uploaded the file `id`; none for a file a run made or an unknown id.
     fn uploader(&self, _id: &str) -> Option<String> {
+        None
+    }
+    /// Whether a call, view or timer may read file content through `bytes.open`; `Unavailable`
+    /// when that cannot be told now (a logged run is then aborted and retried).
+    fn bytes_readable(&self) -> Result<bool, FileError> {
+        Ok(true)
+    }
+    /// The ref of the byte body the call being run carried; none for any other run.
+    fn body(&self) -> Option<String> {
         None
     }
     /// The plaintext of `id` if it is an output of one of this app's done compute runs,

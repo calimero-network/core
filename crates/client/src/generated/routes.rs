@@ -191,6 +191,50 @@ impl Apps<'_> {
         route::json(self.client.transport(), req, None, None, false).await
     }
 
+    /// An app's bytes egress log.
+    ///
+    /// `GET /apps/{app}/egress/bytes/log` (`bytes_egress_log`). Who: an account holder (a passkey session not bound to an app's frontend).
+    pub async fn bytes_egress_log(self, app: &str) -> Result<BytesEgressLog> {
+        let req = Request::new(
+            Method::GET,
+            format!("apps/{}/egress/bytes/log", route::segment(app)),
+        );
+        route::json(self.client.transport(), req, None, None, false).await
+    }
+
+    /// An app's bytes egress switch.
+    ///
+    /// `GET /apps/{app}/egress/bytes` (`bytes_egress_read`). Who: an account holder (a passkey session not bound to an app's frontend).
+    pub async fn bytes_egress_read(self, app: &str) -> Result<BytesEgress> {
+        let req = Request::new(
+            Method::GET,
+            format!("apps/{}/egress/bytes", route::segment(app)),
+        );
+        route::json(self.client.transport(), req, None, None, false).await
+    }
+
+    /// Turn an app's bytes egress on or off.
+    ///
+    /// `POST /apps/{app}/egress/bytes` (`bytes_egress_set`). Who: an account holder (a passkey session not bound to an app's frontend).
+    ///
+    /// Step-up: answers `412 CONFIRM_REQUIRED` first; `passkey` answers it (user verification `required`), without one the refusal is returned.
+    pub async fn bytes_egress_set(
+        self,
+        app: &str,
+        on: bool,
+        passkey: Option<&mut dyn Passkey>,
+    ) -> Result<Logged> {
+        let mut fields = Map::new();
+        route::put(&mut fields, "on", &on)?;
+        let body = Value::Object(fields);
+        let req = Request::new(
+            Method::POST,
+            format!("apps/{}/egress/bytes", route::segment(app)),
+        )
+        .json(body);
+        route::json(self.client.transport(), req, passkey, None, false).await
+    }
+
     /// Call a method.
     ///
     /// `POST /apps/{app}/intents` (`intents`). Who: whoever the app's grants admit (`anyone`: any signed-in account).
@@ -744,13 +788,13 @@ impl Apps<'_> {
         app: &str,
         run: &str,
         limits: Option<BTreeMap<String, PipelinesRetryRequestLimitsValue>>,
-        max_cost: Option<&str>,
+        max_usage: Option<PipelinesRetryRequestMaxUsage>,
         idempotency_key: Option<&str>,
     ) -> Result<PipelineStarted> {
         let idempotency_key = Some(idempotency_key.map_or_else(route::new_key, str::to_owned));
         let mut fields = Map::new();
         route::put_some(&mut fields, "limits", limits)?;
-        route::put_some(&mut fields, "maxCost", max_cost)?;
+        route::put_some(&mut fields, "maxUsage", max_usage)?;
         route::put_some(&mut fields, "idempotencyKey", idempotency_key)?;
         let body = Value::Object(fields);
         let req = Request::new(
@@ -776,14 +820,14 @@ impl Apps<'_> {
         name: &str,
         inputs: Option<BTreeMap<String, Vec<String>>>,
         params: Option<Map<String, Value>>,
-        max_cost: Option<&str>,
+        max_usage: Option<PipelinesStartRequestMaxUsage>,
         idempotency_key: Option<&str>,
     ) -> Result<PipelineStarted> {
         let idempotency_key = Some(idempotency_key.map_or_else(route::new_key, str::to_owned));
         let mut fields = Map::new();
         route::put_some(&mut fields, "inputs", inputs)?;
         route::put_some(&mut fields, "params", params)?;
-        route::put_some(&mut fields, "maxCost", max_cost)?;
+        route::put_some(&mut fields, "maxUsage", max_usage)?;
         route::put_some(&mut fields, "idempotencyKey", idempotency_key)?;
         let body = Value::Object(fields);
         let req = Request::new(
@@ -2833,6 +2877,126 @@ impl Ops<'_> {
         )
         .json(body);
         route::json(self.client.transport(), req, None, operator, false).await
+    }
+
+    /// One of the operator's secrets.
+    ///
+    /// `GET /ops/secrets/{name}` (`ops_secret`). Who: the ops token.
+    pub async fn secret(self, name: &str) -> Result<OperatorSecretView> {
+        let req = Request::new(Method::GET, format!("ops/secrets/{}", route::segment(name)));
+        route::json(self.client.transport(), req, None, None, false).await
+    }
+
+    /// Remove an operator's secret.
+    ///
+    /// `DELETE /ops/secrets/{name}` (`ops_secret_clear`). Who: the ops token.
+    ///
+    /// Operator: answers `428 OPERATOR_SIGNATURE_REQUIRED` first where governance gives the decision to the operator; `operator` signs the statement it names, without it the refusal is returned.
+    pub async fn secret_clear(
+        self,
+        name: &str,
+        version: Option<u64>,
+        operator: Option<&OperatorSigner<'_>>,
+    ) -> Result<OperatorSecretCleared> {
+        let mut fields = Map::new();
+        route::put_some(&mut fields, "version", version)?;
+        let body = Value::Object(fields);
+        let req = Request::new(
+            Method::DELETE,
+            format!("ops/secrets/{}", route::segment(name)),
+        )
+        .json(body);
+        route::json(self.client.transport(), req, None, operator, false).await
+    }
+
+    /// Grant an operator's secret.
+    ///
+    /// `PUT /ops/secrets/{name}/grants/{grantee}` (`ops_secret_grant`). Who: the ops token.
+    ///
+    /// Operator: answers `428 OPERATOR_SIGNATURE_REQUIRED` first where governance gives the decision to the operator; `operator` signs the statement it names, without it the refusal is returned.
+    pub async fn secret_grant(
+        self,
+        name: &str,
+        grantee: &str,
+        version: Option<u64>,
+        operator: Option<&OperatorSigner<'_>>,
+    ) -> Result<OperatorSecretView> {
+        let mut fields = Map::new();
+        route::put_some(&mut fields, "version", version)?;
+        let body = Value::Object(fields);
+        let req = Request::new(
+            Method::PUT,
+            format!(
+                "ops/secrets/{}/grants/{}",
+                route::segment(name),
+                route::segment(grantee)
+            ),
+        )
+        .json(body);
+        route::json(self.client.transport(), req, None, operator, false).await
+    }
+
+    /// Whom an operator's secret is granted to.
+    ///
+    /// `GET /ops/secrets/{name}/grants` (`ops_secret_grants`). Who: the ops token.
+    pub async fn secret_grants(self, name: &str) -> Result<OperatorSecretGrants> {
+        let req = Request::new(
+            Method::GET,
+            format!("ops/secrets/{}/grants", route::segment(name)),
+        );
+        route::json(self.client.transport(), req, None, None, false).await
+    }
+
+    /// Revoke a grant of an operator's secret.
+    ///
+    /// `DELETE /ops/secrets/{name}/grants/{grantee}` (`ops_secret_revoke`). Who: the ops token.
+    ///
+    /// Operator: answers `428 OPERATOR_SIGNATURE_REQUIRED` first where governance gives the decision to the operator; `operator` signs the statement it names, without it the refusal is returned.
+    pub async fn secret_revoke(
+        self,
+        name: &str,
+        grantee: &str,
+        version: Option<u64>,
+        operator: Option<&OperatorSigner<'_>>,
+    ) -> Result<OperatorSecretView> {
+        let mut fields = Map::new();
+        route::put_some(&mut fields, "version", version)?;
+        let body = Value::Object(fields);
+        let req = Request::new(
+            Method::DELETE,
+            format!(
+                "ops/secrets/{}/grants/{}",
+                route::segment(name),
+                route::segment(grantee)
+            ),
+        )
+        .json(body);
+        route::json(self.client.transport(), req, None, operator, false).await
+    }
+
+    /// Set an operator's secret.
+    ///
+    /// `PUT /ops/secrets/{name}` (`ops_secret_set`). Who: the ops token.
+    ///
+    /// Operator: answers `428 OPERATOR_SIGNATURE_REQUIRED` first where governance gives the decision to the operator; `operator` signs the statement it names, without it the refusal is returned.
+    pub async fn secret_set(
+        self,
+        name: &str,
+        body: OpsSecretSetRequest,
+        operator: Option<&OperatorSigner<'_>>,
+    ) -> Result<OperatorSecretView> {
+        let body = route::value(&body)?;
+        let req =
+            Request::new(Method::PUT, format!("ops/secrets/{}", route::segment(name))).json(body);
+        route::json(self.client.transport(), req, None, operator, false).await
+    }
+
+    /// The operator's secrets.
+    ///
+    /// `GET /ops/secrets` (`ops_secrets`). Who: the ops token.
+    pub async fn secrets(self) -> Result<OperatorSecretList> {
+        let req = Request::new(Method::GET, "ops/secrets");
+        route::json(self.client.transport(), req, None, None, false).await
     }
 
     /// Custom domains to serve.

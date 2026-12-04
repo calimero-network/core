@@ -181,6 +181,86 @@ pub(crate) fn shared_http_timeout_override(data_dir: &std::path::Path) -> Option
         .map(|(_, t)| *t)
 }
 
+/// A value a test sets for the node whose data directory is `dir`.
+pub(crate) struct PerNode<V>(Mutex<Vec<(std::path::PathBuf, V)>>);
+
+impl<V> PerNode<V> {
+    const fn new() -> Self {
+        Self(Mutex::new(Vec::new()))
+    }
+
+    fn set(&self, dir: &std::path::Path, value: V) {
+        if let Ok(mut t) = self.0.lock() {
+            t.retain(|(d, _)| d != dir);
+            t.push((dir.to_owned(), value));
+        }
+    }
+
+    pub(crate) fn get(&self, dir: &std::path::Path) -> Option<V>
+    where
+        V: Clone,
+    {
+        self.update(dir, |v| v.clone())
+    }
+
+    pub(crate) fn update<R>(
+        &self,
+        dir: &std::path::Path,
+        f: impl FnOnce(&mut V) -> R,
+    ) -> Option<R> {
+        let mut t = self.0.lock().ok()?;
+        t.iter_mut().find(|(d, _)| d == dir).map(|(_, v)| f(v))
+    }
+}
+
+/// The `(idle, deadline)` of the view streams of nodes that cut them sooner.
+pub(crate) static VIEW_STREAM_LIMITS: PerNode<(Duration, Duration)> = PerNode::new();
+
+/// Make the node whose data directory is `data_dir` drop a view stream whose reader takes no
+/// bytes for `idle`, or that lasts longer than `deadline`. Set it in `Cluster::start_with`'s
+/// `configure`.
+pub fn view_stream_limits(data_dir: &std::path::Path, idle: Duration, deadline: Duration) {
+    VIEW_STREAM_LIMITS.set(data_dir, (idle, deadline));
+}
+
+/// The MiB of excess segment loads an app's streams may cost per minute.
+pub(crate) static VIEW_STREAM_LOAD_BUDGET: PerNode<u64> = PerNode::new();
+
+/// Make the node whose data directory is `data_dir` allow each app's view streams `mib` MiB a
+/// minute of loads beyond the bytes they send (at least 64, the most one stream may cost). Set it
+/// in `Cluster::start_with`'s `configure`.
+pub fn view_stream_load_budget(data_dir: &std::path::Path, mib: u64) {
+    VIEW_STREAM_LOAD_BUDGET.set(data_dir, mib);
+}
+
+/// The scope checks a node lets pass before every file of a view stream reads as scope-lost.
+pub(crate) static VIEW_STREAM_SCOPE: PerNode<usize> = PerNode::new();
+
+/// Make the files the view streams of the node whose data directory is `data_dir` read be
+/// run-scoped files whose scope is gone from the `checks`th check on. Set it in
+/// `Cluster::start_with`'s `configure`.
+pub fn view_stream_scope_lost_after(data_dir: &std::path::Path, checks: usize) {
+    VIEW_STREAM_SCOPE.set(data_dir, checks);
+}
+
+/// The grace before a non-member's stream is cut without a confirmation of bytes egress.
+pub(crate) static EGRESS_GRACE: PerNode<Duration> = PerNode::new();
+
+/// Make the node whose data directory is `data_dir` cut a non-member's stream after `grace`
+/// without a confirmation that bytes egress is on. Set it in `Cluster::start_with`'s `configure`.
+pub fn egress_grace(data_dir: &std::path::Path, grace: Duration) {
+    EGRESS_GRACE.set(data_dir, grace);
+}
+
+/// The egress starts a caller may make on one app per minute.
+pub(crate) static EGRESS_STARTS: PerNode<u32> = PerNode::new();
+
+/// Make the node whose data directory is `data_dir` allow each caller `per_minute` starts of
+/// bytes egress on an app. Set it in `Cluster::start_with`'s `configure`.
+pub fn egress_starts_per_minute(data_dir: &std::path::Path, per_minute: u32) {
+    EGRESS_STARTS.set(data_dir, per_minute);
+}
+
 /// Backup directories whose file writes take long, each with its delay, and
 /// how many writes wait there now.
 static SLOW_BACKUP_FILES: Mutex<Vec<(std::path::PathBuf, Duration, usize)>> =
@@ -401,6 +481,27 @@ pub(crate) fn raft_held(public_url: &str, group: u64) -> bool {
     HELD_RAFT
         .lock()
         .is_ok_and(|h| h.iter().any(|(u, g)| u == public_url && *g == group))
+}
+
+/// Nodes that bring no tenant's records to root's mirror, by their public URL.
+static HELD_MIRRORS: Mutex<Vec<String>> = Mutex::new(Vec::new());
+
+/// Make the node at `public_url` propose no mirror of a tenant to root, as a node that failed
+/// between the tenant's commit and the mirror's, until `hold` is `false`.
+pub fn hold_mirror(public_url: &str, hold: bool) {
+    if let Ok(mut h) = HELD_MIRRORS.lock() {
+        h.retain(|u| u != public_url);
+        if hold {
+            h.push(public_url.to_owned());
+        }
+    }
+}
+
+/// Whether [`hold_mirror`] holds the node at `public_url`.
+pub(crate) fn mirror_held(public_url: &str) -> bool {
+    HELD_MIRRORS
+        .lock()
+        .is_ok_and(|h| h.iter().any(|u| u == public_url))
 }
 
 /// Sign-ups held between their organization invite's redemption and their account, by the

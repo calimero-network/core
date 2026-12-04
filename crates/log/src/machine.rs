@@ -193,10 +193,11 @@ pub const CHECKPOINT_KEY: &[u8] = b"\0calimero.log.checkpoint";
 /// store format 6, where the node's system groups keep their state as rows (one per account,
 /// session, passkey, used proof and small field) instead of one checkpoint row, another hard
 /// cutover; format 5 carries the rows of store format 7, where those rows are the
-/// `calimero-collections` tables, maps, sets and cells, another. A change to the framing, or
-/// to the rows a snapshot carries, raises it.
+/// `calimero-collections` tables, maps, sets and cells, another; format 6 carries the rows of
+/// store format 8, where an app group's own records are such tables too, another. A change to
+/// the framing, or to the rows a snapshot carries, raises it.
 /// ([Format versions](https://calimero-network.github.io/core/protocol/storage/#format-versions))
-pub const SNAPSHOT_FORMAT: u32 = 5;
+pub const SNAPSHOT_FORMAT: u32 = 6;
 /// A row entry whose value length has this bit set is a piece of the row: the next entry,
 /// under the same key, continues it (a frame's values are far below 2 GiB).
 const PIECE: u32 = 1 << 31;
@@ -372,7 +373,7 @@ fn read_frames(
     if format < SNAPSHOT_FORMAT {
         eyre::bail!(
             "snapshot file format {format}, from before a hard cutover (format \
-             {SNAPSHOT_FORMAT}: the system state as tables); this release reads snapshot format \
+             {SNAPSHOT_FORMAT}: the system state and the app groups' records as tables); this release reads snapshot format \
              {SNAPSHOT_FORMAT} only"
         );
     }
@@ -1526,10 +1527,10 @@ mod snapshot_format {
         read_format(&mut &bytes[..])
     }
 
-    /// This release's files begin `CALIMERO-SNAPSHOT-5\n`, and the first line reads back.
+    /// This release's files begin `CALIMERO-SNAPSHOT-6\n`, and the first line reads back.
     #[test]
-    fn the_first_line_written_reads_as_format_5() {
-        assert_eq!(first_line(), b"CALIMERO-SNAPSHOT-5\n");
+    fn the_first_line_written_reads_as_format_6() {
+        assert_eq!(first_line(), b"CALIMERO-SNAPSHOT-6\n");
         assert_eq!(read_header(&first_line()).unwrap(), SNAPSHOT_FORMAT);
     }
 
@@ -1555,12 +1556,12 @@ mod snapshot_format {
     fn a_snapshot_from_a_later_release_is_refused_by_its_format() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("g1-x.snap");
-        std::fs::write(&path, b"CALIMERO-SNAPSHOT-6\n\x01\x00\x00\x00\x00").unwrap();
+        std::fs::write(&path, b"CALIMERO-SNAPSHOT-7\n\x01\x00\x00\x00\x00").unwrap();
         let e = read_snapshot_file(&[0; 32], 1, "x", &path, |_, _| Ok(()))
             .unwrap_err()
             .to_string();
         assert!(
-            e.contains("format 6") && e.contains("snapshot format 5"),
+            e.contains("format 7") && e.contains("snapshot format 6"),
             "{e}"
         );
     }

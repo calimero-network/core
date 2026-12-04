@@ -78,7 +78,7 @@ fn harness_runs_the_real_component() {
 }
 
 #[test]
-fn files_made_in_calls_are_kept_after_they_commit_and_a_view_cannot_read_them() {
+fn files_made_in_calls_are_kept_after_they_commit_and_a_view_reads_them() {
     let mut t = app();
     let id = t
         .as_("bob")
@@ -86,9 +86,8 @@ fn files_made_in_calls_are_kept_after_they_commit_and_a_view_cannot_read_them() 
         .unwrap();
     let id: BlobRef = serde_json::from_value(id).unwrap();
     assert_eq!(t.file(&id), Some(b"hello".to_vec()));
-    // Only a compute run opens a sealed file.
     let read = t.as_("bob").view("fileLen", json!({ "id": id }));
-    assert!(matches!(read, Err(Failure::Trap(_))), "{read:?}");
+    assert_eq!(read, Ok(json!("5")));
 
     let seeded = t.add_file(b"seeded bytes");
     assert_eq!(t.file(&seeded), Some(b"seeded bytes".to_vec()));
@@ -127,6 +126,41 @@ fn an_export_grant_needs_the_declaration_and_names_its_caller() {
         ask(&mut t),
         Ok(json!(format!("grant.account:bob.{}.60", file.id())))
     );
+}
+
+/// A call and a view sign alike, and verify accepts only the tag of the same data.
+#[test]
+fn sign_and_verify_work_in_a_call_and_a_view_and_refuse_a_tampered_tag_or_data() {
+    let mut t = app();
+    let args = json!({ "data": "ZGF0YQ" });
+    let by_call = t.as_("bob").call("macSign", args.clone()).unwrap();
+    let by_view = t.as_("ada").view("macSign", args).unwrap();
+    assert_eq!(by_call, by_view);
+    let tag = by_view.as_str().unwrap().to_owned();
+    assert_eq!(tag.len(), 43, "32 bytes, base64url");
+    let verify = |t: &mut TestApp, data: &str, tag: &str| {
+        t.as_("bob")
+            .call("macVerify", json!({ "data": data, "tag": tag }))
+            .unwrap()
+    };
+    assert_eq!(verify(&mut t, "ZGF0YQ", &tag), json!(true));
+    assert_eq!(verify(&mut t, "ZGF0Yg", &tag), json!(false));
+    let flipped = format!(
+        "{}{}",
+        if tag.starts_with('A') { 'B' } else { 'A' },
+        &tag[1..]
+    );
+    assert_eq!(verify(&mut t, "ZGF0YQ", &flipped), json!(false));
+    assert_eq!(verify(&mut t, "ZGF0YQ", ""), json!(false));
+}
+
+#[test]
+fn signing_data_over_the_cap_is_an_app_error() {
+    use base64::Engine as _;
+    let mut t = app();
+    let big = base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(vec![0_u8; 64 * 1024 + 1]);
+    let r = t.as_("bob").view("macSign", json!({ "data": big }));
+    assert_eq!(app_code(r), "Crypto");
 }
 
 #[test]

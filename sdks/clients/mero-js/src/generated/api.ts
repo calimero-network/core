@@ -324,6 +324,56 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/apps/{app}/egress/bytes": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * An app's bytes egress switch
+         * @description Whether the app's release declares `bytes.egress` and the owner's switch as last set (none while it never was: off); the app's owner or an admin of its organization.
+         *
+         *     **Who:** an account holder (a passkey session not bound to an app's frontend).
+         */
+        get: operations["bytes_egress_read"];
+        put?: never;
+        /**
+         * Turn an app's bytes egress on or off
+         * @description Whether a view's stream may go to a caller who is neither the app's owner nor a member of its organization: off on every new install, even when the release declares `bytes.egress`; while off or undeclared such a stream is `404`, and the owner's and members' streams are never affected. The app's owner or an admin of its organization, with a passkey over `{ on }` either way (`412` first; the retry's body adds `confirm`). Turning it on for a release that does not declare it is `409 BYTES_EGRESS_NOT_DECLARED`.
+         *
+         *     **Who:** an account holder (a passkey session not bound to an app's frontend). **Step-up:** answers `412 CONFIRM_REQUIRED` first; send the same request again with `confirm`, a passkey assertion over `details.challenge`.
+         */
+        post: operations["bytes_egress_set"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/apps/{app}/egress/bytes/log": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * An app's bytes egress log
+         * @description Every stream that started to a caller who is neither the app's owner nor a member of its organization, as core logged it (the app cannot write or drop a row), the last 1,000; the app's owner or an admin of its organization.
+         *
+         *     **Who:** an account holder (a passkey session not bound to an app's frontend).
+         */
+        get: operations["bytes_egress_log"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/apps/{app}/events": {
         parameters: {
             query?: never;
@@ -739,7 +789,7 @@ export interface paths {
         put?: never;
         /**
          * Call a method by its path
-         * @description The body of `/intents` or `/views` without `method`, which the path names, as the app's OpenAPI document lists it: a view the running bundle's ABI declares (without `confirm`) is answered as `/views`, anything else as `/intents`, with that route's gate, step-up and limits. Retry-safe as a view always, as a call with `idempotencyKey`. `args`, `result` and each event's `data` are the app's own JSON, free-form here: the app's ABI (`GET /apps/{app}/abi`, or its OpenAPI document) types them.
+         * @description The body of `/intents` or `/views` without `method`, which the path names, as the app's OpenAPI document lists it: a view the running bundle's ABI declares (without `confirm`) is answered as `/views`, anything else as `/intents`, with that route's gate, step-up and limits. Retry-safe as a view always, as a call with `idempotencyKey`. `args`, `result` and each event's `data` are the app's own JSON, free-form here: the app's ABI (`GET /apps/{app}/abi`, or its OpenAPI document) types them. A body of any media type but JSON is the call's byte body, up to 16 MiB: a method marked `acceptsBody` in the ABI takes it (any other is `400 NO_BODY_EXPECTED`, a view included), the node stores it as a file of the app, charged to the app's payer, on a majority of its replicas before the method runs, and `bytes.body` answers the file's id in that run. The args go in the `X-Calimero-Args` header (base64url JSON, at most 8 KiB; `400 BAD_ARGS_HEADER`) and the idempotency key in `Idempotency-Key`. A body no majority took is `503 BYTES_UNAVAILABLE` with `Retry-After`: nothing is logged and the key is not spent. A key already spent answers only the body it was spent on: another body, or none, is `409 KEY_BODY_MISMATCH`. A body the method does not store is collected as an unreferenced file is, and each such body counts as at least 16 MiB: an account whose bodies no call kept came to 256 MiB in the last day, per app, is refused another, as is any account once the app's came to 4 GiB: `429 TOO_MANY_UNUSED_BODIES`. A view that answers a stream is answered as `/views` does.
          *
          *     **Who:** whoever the app's grants admit (`anyone`: any signed-in account). **Step-up:** when the method is a `confirm` method of the app's ABI, answers `412 CONFIRM_REQUIRED` first; send the same request again with `confirm`, a passkey assertion over `details.challenge`.
          */
@@ -881,7 +931,7 @@ export interface paths {
         };
         /**
          * One pipeline run
-         * @description Its record: `state`, `version`, `hash`, `computeBundle`, `inputs`, `params`, per-step `status`, `runs`, `outputs`, `result`, `reason` and `cost` (`cost` and `costSoFar` for a run with a cap). Sizes, hashes and results only for callers who may list the app's files.
+         * @description Its record: `state`, `version`, `hash`, `computeBundle`, `inputs`, `params`, per-step `status`, `runs`, `outputs`, `result`, `reason` and `cost` (`usage` and `usageSoFar` for a run with a budget; `cost` and `costSoFar` for a run with a cost cap that started before usage budgets). Sizes, hashes and results only for callers who may list the app's files.
          *
          *     **Who:** whoever the app's grants admit (`anyone`: any signed-in account).
          */
@@ -993,7 +1043,7 @@ export interface paths {
         put?: never;
         /**
          * Retry a pipeline run
-         * @description The owner and the organization's members. A new run of an ended run's pipeline at the same release, hash and compute component, with the same inputs and params, the `limits` applied and `retryOf` set. `maxCost` and `idempotencyKey` as on a start.
+         * @description The owner and the organization's members. A new run of an ended run's pipeline at the same release, hash and compute component, with the same inputs and params, the `limits` applied and `retryOf` set. `maxUsage` and `idempotencyKey` as on a start.
          *
          *     **Who:** signed in (a session or an API key).
          */
@@ -1065,7 +1115,7 @@ export interface paths {
         put?: never;
         /**
          * Start a pipeline run
-         * @description The owner and the organization's members. Starts a run of a pipeline the app's release registers. `maxCost` (micro-units, a decimal string) caps the run, and `worstCase` answers it; an API key must give it (`400 MAX_COST_REQUIRED`). With an `idempotencyKey` a repeat by the same caller answers the run it started while the app keeps it, and the same key with another body is `409 IDEMPOTENCY_KEY_REUSED`; a key is 1 to 256 bytes (`400 BAD_IDEMPOTENCY_KEY`).
+         * @description The owner and the organization's members. Starts a run of a pipeline the app's release registers. `maxUsage` (`{ fuel, wallMs }`, each a decimal string above zero) is a budget for all the run's jobs together: each job is granted what is left of it, and `worstCase` answers what the pipeline could use at its caps. An API key or an app must give it (`400 MAX_USAGE_REQUIRED`), and it waits for the cluster version that carries it (`409 FEATURE_NOT_ACTIVE`). With an `idempotencyKey` a repeat by the same caller answers the run it started while the app keeps it, and the same key with another body is `409 IDEMPOTENCY_KEY_REUSED`; a key is 1 to 256 bytes (`400 BAD_IDEMPOTENCY_KEY`).
          *
          *     **Who:** signed in (a session or an API key).
          */
@@ -1249,7 +1299,7 @@ export interface paths {
         };
         /**
          * The secrets an app's release declares
-         * @description For each secret the release the instance runs declares (its signed manifest's `secrets`): its binding, the one `host`, the path prefixes there it is attached under (`paths`, on whole segments; `/` for every path) and the one place the node attaches it (`header` with its `format`, or `bodyField`), with `binding` saying it in one line ("sends OPENAI_API_KEY as the Authorization header (Bearer …) to api.openai.com under /v1/"), its description and whether it is required, and `source`: `app` when the instance has its own value (with its `fingerprint`, the first 16 hex digits of its SHA-256, `setBy` and `setAt`), else `deployment` when the deployment it was created from holds one (`deployment_secret_set`; nothing more of it), else `cluster` (the operator's, if it bound one). Never a value. The owner, or whoever manages the organization's apps.
+         * @description For each secret the release the instance runs declares (its signed manifest's `secrets`): its binding, the one `host`, the path prefixes there it is attached under (`paths`, on whole segments; `/` for every path) and the one place the node attaches it (`header` with its `format`, or `bodyField`), with `binding` saying it in one line ("sends OPENAI_API_KEY as the Authorization header (Bearer …) to api.openai.com under /v1/"), its description and whether it is required, and `source`: `app` when the instance has its own value (with its `fingerprint`, the first 16 hex digits of its SHA-256, `setBy` and `setAt`), else `deployment` when the deployment it was created from holds one (`deployment_secret_set`; nothing more of it), else `operator` when the cluster operator's value of it is granted to the instance or its organization and scoped to its package, signer and the binding's host (`ops_secret_set`, `ops_secret_grant`; nothing more of it), else `cluster` (a node's operator value, if it bound one). `managed: true` when a secret of the cluster operator's of that name is scoped to the release's package and signer: then no value of the instance's own or its deployment's is used, `source` is `operator` while the secret is granted to the instance and bound to the binding's host, else `cluster`. Never a value. The owner, or whoever manages the organization's apps.
          *
          *     **Who:** signed in (a session or an API key).
          */
@@ -1272,7 +1322,7 @@ export interface paths {
         get?: never;
         /**
          * Set an app's own value of a declared secret
-         * @description Attached by the node only where the secret's binding says (its host, header or body field), never shown again (`app_secrets` answers its fingerprint), kept in the app's log on its replicas, out of the app's own reach. The owner, or whoever manages the organization's apps, with a step-up over `{ name, fingerprint }`: the value is never in the consent. `404` for a name the release does not declare; 1 to 4,096 bytes (`400 BAD_SECRET`); `409 CLUSTER_NOT_UPGRADED` while a node runs an earlier release.
+         * @description Attached by the node only where the secret's binding says (its host, header or body field), never shown again (`app_secrets` answers its fingerprint), kept in the app's log on its replicas, out of the app's own reach. The owner, or whoever manages the organization's apps, with a step-up over `{ name, fingerprint }`: the value is never in the consent. `404` for a name the release does not declare; `403 SECRET_MANAGED`, before any step-up, for one a secret of the cluster operator's covers (`managed` in `app_secrets`); 1 to 4,096 bytes (`400 BAD_SECRET`); `409 CLUSTER_NOT_UPGRADED` while a node runs an earlier release.
          *
          *     **Who:** an account holder (a passkey session not bound to an app's frontend). **Step-up:** answers `412 CONFIRM_REQUIRED` first; send the same request again with `confirm`, a passkey assertion over `details.challenge`.
          */
@@ -1511,7 +1561,7 @@ export interface paths {
         put?: never;
         /**
          * Read with a view method
-         * @description Read linearizably (`consistency: "strong"`, the default; any value but `"stale"` reads as it): the replica answering waits until it applied the index the app's leader names once it confirmed it leads, and sends the view to the leader if it cannot catch up; or (`"stale"`) on the replica answering, as it stands; `minIndex` waits until the replica applied it (`503 NOT_CAUGHT_UP`). `args`, `result` and each event's `data` are the app's own JSON, free-form here: the app's ABI (`GET /apps/{app}/abi`, or its OpenAPI document) types them.
+         * @description Read linearizably (`consistency: "strong"`, the default; any value but `"stale"` reads as it): the replica answering waits until it applied the index the app's leader names once it confirmed it leads, and sends the view to the leader if it cannot catch up; or (`"stale"`) on the replica answering, as it stands; `minIndex` waits until the replica applied it (`503 NOT_CAUGHT_UP`). `args`, `result` and each event's `data` are the app's own JSON, free-form here: the app's ABI (`GET /apps/{app}/abi`, or its OpenAPI document) types them. A view that answers a stream of byte parts (`bytes.answer-stream`) is answered not with a `ViewResult` but with `Content-Type: application/vnd.calimero.stream`: a 4-byte big-endian length and that many bytes of JSON record (`{ size, pieces: [{ segment, segmentLen, offset, len }] }`: the total length and each piece's segment hash as stored), then the bytes of the pieces in order, then the 32-byte SHA-256 of those bytes. A client checks each whole segment against its stored hash as it arrives, and the trailer at the end, which alone confirms a ranged piece; a body that ends before the trailer is cut short. A node serves at most 16 streams at once, 4 to one account, 2 to the callers of one app that have no account and 8 to one app (`503 BUSY` past the first, `429 RATE_LIMITED` past a share), sends at most 256 KiB at a time, drops a reader that takes nothing for 30 seconds and cuts a stream that lasts longer than 60 seconds plus its size at 64 KiB a second; an answer whose distinct segments are longer than the bytes it sends plus 64 MiB is `422 STREAM_TOO_SPARSE`; the view's own value is dropped, and the stream goes to whoever the view answered.
          *
          *     **Who:** whoever the app's grants admit (`anyone`: any signed-in account).
          */
@@ -2482,7 +2532,7 @@ export interface paths {
         get?: never;
         /**
          * Set a deployment's value of a secret
-         * @description Every instance created from the deployment uses it unless the instance set its own (`app_secret_set`), and only where the secret's binding says (its host, header or body field), for an instance whose release declares the name; it wins over the operator's. Kept in the system group's state, sealed, never shown again (`deployment_secrets` answers its fingerprint) and out of every app's reach. A manager of the deployment, with a step-up over `deployment:{id} / __set_secret / { name, fingerprint }`: the value is never in the consent. `404 UNDECLARED_SECRET` unless a release the deployment offers declares the name, or a release one of those references in its signed `uses` (an installed release of the package inside the reference's range), whose value reaches the apps an instance creates with it; a name of A-Z, 0-9 and `_` and a value of 1 to 4,096 bytes (`400 BAD_SECRET`); at most 16 per deployment (`429 QUOTA_EXCEEDED`); `409 FEATURE_NOT_ACTIVE` below cluster version 1.0.0-rc.32.
+         * @description Every instance created from the deployment uses it unless the instance set its own (`app_secret_set`), and only where the secret's binding says (its host, header or body field), for an instance whose release declares the name; it wins over a node's operator value, and is not used for a release a secret of the cluster operator's of that name covers (`managed` in `app_secrets`). Kept in the system group's state, sealed, never shown again (`deployment_secrets` answers its fingerprint) and out of every app's reach. A manager of the deployment, with a step-up over `deployment:{id} / __set_secret / { name, fingerprint }`: the value is never in the consent. `404 UNDECLARED_SECRET` unless a release the deployment offers declares the name, or a release one of those references in its signed `uses` (an installed release of the package inside the reference's range), whose value reaches the apps an instance creates with it; a name of A-Z, 0-9 and `_` and a value of 1 to 4,096 bytes (`400 BAD_SECRET`); at most 16 per deployment (`429 QUOTA_EXCEEDED`); `409 FEATURE_NOT_ACTIVE` below cluster version 1.0.0-rc.32.
          *
          *     **Who:** an account holder (a passkey session not bound to an app's frontend). **Step-up:** answers `412 CONFIRM_REQUIRED` first; send the same request again with `confirm`, a passkey assertion over `details.challenge`.
          */
@@ -3331,6 +3381,112 @@ export interface paths {
          * @description **Who:** the ops token. **Operator signature:** answers `428 OPERATOR_SIGNATURE_REQUIRED` first; send it again with `operatorProof`, the operator key's signature over `details.message` and its `nonce`.
          */
         delete: operations["ops_release_deadline_lift"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/ops/secrets": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * The operator's secrets
+         * @description On fresh state: each secret's fingerprint, scope and grants; never a value.
+         *
+         *     **Who:** the ops token.
+         */
+        get: operations["ops_secrets"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/ops/secrets/{name}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * One of the operator's secrets
+         * @description Its fingerprint, scope and grants; never its value. `404` when the operator holds none of that name.
+         *
+         *     **Who:** the ops token.
+         */
+        get: operations["ops_secret"];
+        /**
+         * Set an operator's secret
+         * @description A value for every instance it grants whose release declares the name, runs a package in `packages` signed by one of `signers`, and binds it to one of `hosts`; an instance's own value and its deployment's come first. Setting it again keeps its grants. Signed over `cluster / __set_operator_secret / { name, fingerprint, digest, packages, signers, hosts, version }`, never the value; `version` is the operator's secrets' change count plus one, which the `428` names (`args.version`); the signed request sends it back as `version` beside `operatorProof` (`400` without it), and one another change outdated is refused `409 OPERATOR_SECRET_VERSION` before its signature is judged. `400 BAD_SECRET` for a name outside A-Z, 0-9 and `_` or a value outside 1 to 4,096 bytes; `400 REJECTED` for `packages`, `signers` (`did:key` of an Ed25519 key) or `hosts` (lowercase, no port, at most 253 bytes) not each 1 to 16; at most 16 secrets (`429 QUOTA_EXCEEDED`); `409 FEATURE_NOT_ACTIVE` below cluster version 1.0.0-rc.41.
+         *
+         *     **Who:** the ops token. **Operator signature:** answers `428 OPERATOR_SIGNATURE_REQUIRED` first; send it again with `operatorProof`, the operator key's signature over `details.message` and its `nonce`.
+         */
+        put: operations["ops_secret_set"];
+        post?: never;
+        /**
+         * Remove an operator's secret
+         * @description Its instances fall back to this node's operator values. Signed over `cluster / __clear_operator_secret / { name, version }`, the body carrying `version` beside `operatorProof` as for a set; `404` when the operator holds none of that name.
+         *
+         *     **Who:** the ops token. **Operator signature:** answers `428 OPERATOR_SIGNATURE_REQUIRED` first; send it again with `operatorProof`, the operator key's signature over `details.message` and its `nonce`.
+         */
+        delete: operations["ops_secret_clear"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/ops/secrets/{name}/grants": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Whom an operator's secret is granted to
+         * @description On fresh state; `404` when the operator holds none of that name.
+         *
+         *     **Who:** the ops token.
+         */
+        get: operations["ops_secret_grants"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/ops/secrets/{name}/grants/{grantee}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        /**
+         * Grant an operator's secret
+         * @description To one instance (`app:<id>`) or every instance of an organization (`org:<id>`), which need not exist yet; an organization's grant reaches an instance only while it is in that organization, and an instance deleted, moved or handed on loses its grant (on a sharded cluster once root's mirror of its organization takes the change), as does an organization deleted. Granting one it holds changes nothing. Signed over `cluster / __grant_operator_secret / { name, grantee, version }`, the body carrying `version` beside `operatorProof` as for a set; `400 REJECTED` for a grantee not shaped as the cluster mints ids, `404` when the operator holds none of that name, at most 4,096 grants per secret (`429 QUOTA_EXCEEDED`).
+         *
+         *     **Who:** the ops token. **Operator signature:** answers `428 OPERATOR_SIGNATURE_REQUIRED` first; send it again with `operatorProof`, the operator key's signature over `details.message` and its `nonce`.
+         */
+        put: operations["ops_secret_grant"];
+        post?: never;
+        /**
+         * Revoke a grant of an operator's secret
+         * @description Revoking one it does not hold changes nothing. Signed over `cluster / __revoke_operator_secret / { name, grantee, version }`, the body carrying `version` beside `operatorProof` as for a set; `400 REJECTED` for a malformed grantee, `404` when the operator holds none of that name.
+         *
+         *     **Who:** the ops token. **Operator signature:** answers `428 OPERATOR_SIGNATURE_REQUIRED` first; send it again with `operatorProof`, the operator key's signature over `details.message` and its `nonce`.
+         */
+        delete: operations["ops_secret_revoke"];
         options?: never;
         head?: never;
         patch?: never;
@@ -4981,11 +5137,12 @@ export interface components {
                     description: string;
                     required: boolean;
                     /** @enum {string} */
-                    source: "app" | "deployment" | "cluster";
+                    source: "app" | "deployment" | "operator" | "cluster";
                     fingerprint?: string;
                     setBy?: string;
                     /** Format: int64 */
                     setAt?: number;
+                    managed?: boolean;
                 };
             };
         };
@@ -5047,6 +5204,7 @@ export interface components {
             /** @description Free-form JSON: its shape is not this API's (see the description around it for whose it is). */
             abi: unknown;
             fileGrants?: ("export" | "public")[];
+            bytesEgress?: boolean;
             destinations: string[] | null;
             members: {
                 [key: string]: components["schemas"]["UnitMember"];
@@ -5222,6 +5380,31 @@ export interface components {
                 [key: string]: number;
             };
         };
+        /** @description `GET /ops/secrets`: the operator's secrets by name, never a value. */
+        OperatorSecretList: {
+            secrets: {
+                [key: string]: components["schemas"]["OperatorSecretView"];
+            };
+        };
+        /** @description An operator's secret, never its value: its fingerprint (the first 16 hex digits of the value's SHA-256), when it was set (Unix seconds), the packages, signers and hosts it is scoped to, and the instances it is granted to (`app:<id>`, `org:<id>`; none: no instance gets it). */
+        OperatorSecretView: {
+            name: string;
+            fingerprint: string;
+            /** Format: int64 */
+            setAt: number;
+            packages: string[];
+            signers: string[];
+            hosts: string[];
+            grants: string[];
+        };
+        /** @description `GET /ops/secrets/{name}/grants`: the instances and organizations it is granted to (`app:<id>`, `org:<id>`). */
+        OperatorSecretGrants: {
+            grants: string[];
+        };
+        /** @description What `ClearOperatorSecret` answers. */
+        OperatorSecretCleared: {
+            name: string;
+        };
         /** @description `GET /ops/status`: this node's view of the cluster: its system group, governance, the app groups it hosts, the registered nodes, counts, its rollback counter (`null`: unprotected), and its outbound HTTPS service (`[outbound]`): on or off, whether it allows any host an app declares (`*`), and how many hosts it names; never which hosts or any secret. */
         OpsStatus: {
             /** Format: int64 */
@@ -5284,7 +5467,17 @@ export interface components {
             link: string;
             key: string;
         };
-        /** @description The cost cap of a pipeline run and the price table it was admitted under; the figures that can pass 2^53 are decimal strings. */
+        /** @description An amount of fuel and wall time, both decimal strings; `wallMs` is the total of the jobs' own wall time, not the clock's. */
+        PipelineUsage: {
+            fuel: string;
+            wallMs: string;
+        };
+        /** @description The usage budget of a pipeline run: the most all its jobs may use together, and what the pipeline could use at its caps. */
+        PipelineRunBudget: {
+            maxUsage: components["schemas"]["PipelineUsage"];
+            worstCase: components["schemas"]["PipelineUsage"];
+        };
+        /** @description The cost cap of a pipeline run that started before usage budgets, and the price table it was admitted under; the figures that can pass 2^53 are decimal strings. */
         PipelineRunCost: {
             /** @description an unsigned 64-bit integer as a decimal string, exact past 2^53 */
             maxCost: string;
@@ -5316,7 +5509,7 @@ export interface components {
             size?: number;
             sha256?: string;
         };
-        /** @description One step of a pipeline run. `runs`, `outputs`, `result` and `results` come only with one run (`GET /apps/{app}/pipeline-runs/{run}`), not in the list; `result` and `results` are `null` to those who may not handle the app's files. `cost` is a decimal string, under a cost cap. */
+        /** @description One step of a pipeline run. `runs`, `outputs`, `result` and `results` come only with one run (`GET /apps/{app}/pipeline-runs/{run}`), not in the list; `result` and `results` are `null` to those who may not handle the app's files. `cost` is a decimal string, under a cost cap of a run that started before usage budgets. */
         PipelineRunStep: {
             /** @enum {string} */
             status: "pending" | "running" | "succeeded" | "failed" | "skipped" | "upstreamFailed" | "cancelled";
@@ -5355,7 +5548,7 @@ export interface components {
             result?: unknown;
             results?: unknown[] | null;
         };
-        /** @description A pipeline run as the app's leader shows it: its stored record (`PipelineRun`), keyed by `id`, reshaped for the reader (results and file hashes only to those who handle the app's files). A param named in `secretParams` is declared `secret`: `params` shows it as `{ hmacSha256 }`, never its value. `costSoFar` is a decimal string, under a cost cap. */
+        /** @description A pipeline run as the app's leader shows it: its stored record (`PipelineRun`), keyed by `id`, reshaped for the reader (results and file hashes only to those who handle the app's files). A param named in `secretParams` is declared `secret`: `params` shows it as `{ hmacSha256 }`, never its value. `costSoFar` is a decimal string, under a cost cap of a run that started before usage budgets. `usage` and `usageSoFar` are under a usage budget. */
         PipelineRunView: {
             id: string;
             pipeline: string;
@@ -5392,6 +5585,8 @@ export interface components {
             cost?: components["schemas"]["PipelineRunCost"];
             /** @description an unsigned 64-bit integer as a decimal string, exact past 2^53 */
             costSoFar?: string;
+            usage?: components["schemas"]["PipelineRunBudget"];
+            usageSoFar?: components["schemas"]["PipelineUsage"];
             retryOf?: string;
             limits?: {
                 [key: string]: {
@@ -5405,10 +5600,10 @@ export interface components {
             };
             secretParams?: string[];
         };
-        /** @description What a pipeline run's start (and retry) answers: its id, its worst-case cost under a cap, and the run it retries. */
+        /** @description What a pipeline run's start (and retry) answers: its id, its worst-case usage under a budget, and the run it retries. */
         PipelineStarted: {
             run: string;
-            worstCase?: string;
+            worstCase?: components["schemas"]["PipelineUsage"];
             retryOf?: string;
         };
         /** @description An app's group and replica nodes. */
@@ -5772,6 +5967,41 @@ export interface components {
                 /** Format: int64 */
                 approvedMs?: number | null;
             }[];
+        };
+        /** @description `GET /apps/{app}/egress/bytes`: whether the app's release declares `bytes.egress`, and the owner's switch as last set (absent while it never was: off). */
+        BytesEgress: {
+            declared: boolean;
+            switch: {
+                on: boolean;
+                by: string;
+                /** Format: int64 */
+                atMs: number;
+                /** Format: int64 */
+                epoch: number;
+            } | null;
+        };
+        /** @description `GET /apps/{app}/egress/bytes/log`: the last 1,000 rows of streams to callers outside the owner and the organization's members, oldest first: `refs` (the first 16 distinct files, hex), `refCount`, `by` (`account:<id>`, `key:<id>`, `visitor:<key>` or `public`), `bytes`, `atMs` and `count` (the identical streams of that caller within a minute of the first that the row folds, `bytes` their sum); `totals` count every stream ever logged, which the trimming of `rows` does not lower. */
+        BytesEgressLog: {
+            rows: {
+                /** Format: int64 */
+                seq: number;
+                refs: string[];
+                /** Format: int64 */
+                refCount: number;
+                by: string;
+                /** Format: int64 */
+                bytes: number;
+                /** Format: int64 */
+                atMs: number;
+                /** Format: int64 */
+                count: number;
+            }[];
+            totals: {
+                /** Format: int64 */
+                rows: number;
+                /** Format: int64 */
+                bytes: number;
+            };
         };
         /** @description A change logged on the app: the index of its entry. */
         Logged: {
@@ -6630,7 +6860,7 @@ export interface components {
             /** Format: int64 */
             next: number;
         };
-        /** @description `details` of a `503 TIMEOUT` or `503 FILES_UNAVAILABLE`: the seconds to wait before sending the same request (with the same idempotency key) again. */
+        /** @description `details` of a `503 TIMEOUT`, `503 FILES_UNAVAILABLE` or `503 BYTES_UNAVAILABLE`: the seconds to wait before sending the same request (with the same idempotency key) again. */
         RetryAfter: {
             /** Format: int64 */
             retryAfter: number;
@@ -6929,7 +7159,7 @@ export interface components {
             signer: string;
             destinations: string[];
         };
-        /** @description Why an update is red (`calimero_bundle::update::Reason`): `member` names a member by its path, `null` for the instance itself. `secretBindingChanged`: the release declares secret `name` it did not (`before` null) or binds it elsewhere (another host or place, or a path its earlier binding did not cover; fewer paths is not a change), each binding in one line. `unclassified`: the release a part runs or moves to (`package`, `version`) is no longer installed, so the update could not be classified and is taken as red. `pinsLineage`: the part, not pinned yet, moves into a release of `package` declaring `lineage: pinned`, so from then on it moves only to that package's newer releases by the same publisher. `grantsFileExports`: the part moves into a release of `package` declaring `files.grants = export` from one that does not, so its runs may let someone other than the owner and the organization's members export one of its files. */
+        /** @description Why an update is red (`calimero_bundle::update::Reason`): `member` names a member by its path, `null` for the instance itself. `secretBindingChanged`: the release declares secret `name` it did not (`before` null) or binds it elsewhere (another host or place, or a path its earlier binding did not cover; fewer paths is not a change), each binding in one line. `unclassified`: the release a part runs or moves to (`package`, `version`) is no longer installed, so the update could not be classified and is taken as red. `pinsLineage`: the part, not pinned yet, moves into a release of `package` declaring `lineage: pinned`, so from then on it moves only to that package's newer releases by the same publisher. `grantsFileExports`: the part moves into a release of `package` declaring `files.grants = export` from one that does not, so its runs may let someone other than the owner and the organization's members export one of its files. `bytesEgress`: the part moves into a release of `package` declaring `bytes.egress` from one that does not, so its views may stream bytes to callers outside the organization once the owner turns that on. */
         UpdateReason: {
             /** @enum {string} */
             code: "signerChanged";
@@ -6976,6 +7206,11 @@ export interface components {
         } | {
             /** @enum {string} */
             code: "pinsLineage";
+            member: string | null;
+            package: string;
+        } | {
+            /** @enum {string} */
+            code: "bytesEgress";
             member: string | null;
             package: string;
         } | {
@@ -7245,7 +7480,7 @@ export interface components {
                 };
             };
         };
-        /** @description An app instance as the directory records it. `executor` is absent for an SDK 0.12 app (wasmer), which this node lists but does not run; `release` is the package release it runs, absent for a record from before or a raw upload; `restore` is a restore from a backup under way; `restorePoint` the restore point of its last upgrade, which an owner or admin may undo for a week (`POST /apps/{app}/undo`); `egressOff`: the instance's own egress switch is off (`POST /apps/{app}/egress`), absent while on; `lineage`: the package and signer a release declaring `lineage: pinned` pinned it to, and `floor`, the newest version it has been judged at, absent while unpinned: it moves only to releases of that package, never one older than `floor`. */
+        /** @description An app instance as the directory records it. `executor` is absent for an SDK 0.12 app (wasmer), which this node lists but does not run; `release` is the package release it runs, absent for a record from before or a raw upload; `restore` is a restore from a backup under way; `restorePoint` the restore point of its last upgrade, which an owner or admin may undo for a week (`POST /apps/{app}/undo`); `egressEpoch` counts what ends the owner's bytes egress switch (a move, a release that does not declare it, an undo, a restore), absent at zero; `egressOff`: the instance's own egress switch is off (`POST /apps/{app}/egress`), absent while on; `lineage`: the package and signer a release declaring `lineage: pinned` pinned it to, and `floor`, the newest version it has been judged at, absent while unpinned: it moves only to releases of that package, never one older than `floor`. */
         App: {
             appId: string;
             name: string;
@@ -7290,6 +7525,8 @@ export interface components {
                 [key: string]: string;
             };
             restorePoint?: components["schemas"]["RestorePoint"];
+            /** Format: int64 */
+            egressEpoch?: number;
             egressOff?: boolean;
             lineage?: {
                 package: string;
@@ -7719,6 +7956,12 @@ export interface components {
         };
         /** @description What an operator decision that names nothing in its body may carry: none at first, the operator's proof after the `428`. */
         ProofOnly: {
+            operatorProof?: components["schemas"]["OperatorProof"];
+        };
+        /** @description A change of the operator's secrets that names nothing else: none at first, then the operator's proof and the `version` the `428` named (its `args.version`). */
+        OperatorSecretChange: {
+            /** Format: int64 */
+            version?: number;
             operatorProof?: components["schemas"]["OperatorProof"];
         };
         /** @description The body of a step-up that names nothing else: none (or `{}`) at first, the passkey assertion after the `412`. */
@@ -8921,6 +9164,214 @@ export interface operations {
             };
             /** @description `CONFIRM_REQUIRED`: a passkey assertion is needed; `details` carries the challenge. `details` of `CONFIRM_REQUIRED`: a `ConfirmRequired`. */
             412: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description `WRONG_NODE`: this node runs a release the account's owners have not approved, so it neither issues nor takes the account's sessions; send it to another node of the cluster (no `details`; nothing was spent) */
+            421: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+        };
+    };
+    bytes_egress_read: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                app: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BytesEgress"];
+                };
+            };
+            /** @description `UNAUTHENTICATED`: no, unknown, expired or revoked credential */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description `FORBIDDEN`: the credential may not do this (scope, role, governance, read-only) */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description `NOT_FOUND`: no such object, or one the caller may not see */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description `WRONG_NODE`: this node runs a release the account's owners have not approved, so it neither issues nor takes the account's sessions; send it to another node of the cluster (no `details`; nothing was spent) */
+            421: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+        };
+    };
+    bytes_egress_set: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                app: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": {
+                    on: boolean;
+                    confirm?: components["schemas"]["Confirm"];
+                };
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Logged"];
+                };
+            };
+            /** @description `EXPIRED_CHALLENGE`; `UNKNOWN_CHALLENGE` */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description `UNAUTHENTICATED`: no, unknown, expired or revoked credential */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description `ASSERTION_REFUSED`; `FORBIDDEN`: the credential may not do this (scope, role, governance, read-only); `SIGN_COUNT_REPLAYED` */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description `NOT_FOUND`: no such object, or one the caller may not see */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description `BYTES_EGRESS_NOT_DECLARED` */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description `CONFIRM_REQUIRED`: a passkey assertion is needed; `details` carries the challenge. `details` of `CONFIRM_REQUIRED`: a `ConfirmRequired`. */
+            412: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description `WRONG_NODE`: this node runs a release the account's owners have not approved, so it neither issues nor takes the account's sessions; send it to another node of the cluster (no `details`; nothing was spent) */
+            421: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+        };
+    };
+    bytes_egress_log: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                app: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BytesEgressLog"];
+                };
+            };
+            /** @description `UNAUTHENTICATED`: no, unknown, expired or revoked credential */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description `FORBIDDEN`: the credential may not do this (scope, role, governance, read-only) */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description `NOT_FOUND`: no such object, or one the caller may not see */
+            404: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -10578,7 +11029,7 @@ export interface operations {
                     "application/json": components["schemas"]["MethodResult"];
                 };
             };
-            /** @description `EXPIRED_CHALLENGE`; `RESERVED_IDEMPOTENCY_KEY`; `RESERVED_METHOD`; `UNKNOWN_CHALLENGE` */
+            /** @description `BAD_ARGS_HEADER`; `BAD_BODY`; `EXPIRED_CHALLENGE`; `NO_BODY_EXPECTED`; `RESERVED_IDEMPOTENCY_KEY`; `RESERVED_METHOD`; `UNKNOWN_CHALLENGE` */
             400: {
                 headers: {
                     [name: string]: unknown;
@@ -10614,7 +11065,7 @@ export interface operations {
                     "application/json": components["schemas"]["Error"];
                 };
             };
-            /** @description `RELEASE_DEADLINE`. `details` of `RELEASE_DEADLINE`: a `ReleaseDeadline`. */
+            /** @description `KEY_BODY_MISMATCH`; `RELEASE_DEADLINE`. `details` of `RELEASE_DEADLINE`: a `ReleaseDeadline`. */
             409: {
                 headers: {
                     [name: string]: unknown;
@@ -10632,7 +11083,7 @@ export interface operations {
                     "application/json": components["schemas"]["Error"];
                 };
             };
-            /** @description `ARGS_TOO_LARGE` */
+            /** @description `ARGS_TOO_LARGE`; `TOO_LARGE` */
             413: {
                 headers: {
                     [name: string]: unknown;
@@ -10650,7 +11101,7 @@ export interface operations {
                     "application/json": components["schemas"]["Error"];
                 };
             };
-            /** @description `APP_ERROR`; `TRAP`. `details` of `APP_ERROR`: a `AppError`, `TRAP`: a `Trap`. */
+            /** @description `APP_ERROR`; `STREAM_TOO_SPARSE`; `TRAP`. `details` of `APP_ERROR`: a `AppError`, `TRAP`: a `Trap`. */
             422: {
                 headers: {
                     [name: string]: unknown;
@@ -10659,7 +11110,7 @@ export interface operations {
                     "application/json": components["schemas"]["Error"];
                 };
             };
-            /** @description `QUOTA_EXCEEDED` */
+            /** @description `QUOTA_EXCEEDED`; `TOO_MANY_BODIES`; `TOO_MANY_UNUSED_BODIES` */
             429: {
                 headers: {
                     [name: string]: unknown;
@@ -10668,7 +11119,7 @@ export interface operations {
                     "application/json": components["schemas"]["Error"];
                 };
             };
-            /** @description `NOT_CAUGHT_UP`; `TIMEOUT`; `UNAVAILABLE`: the cluster cannot answer now. `details` of `TIMEOUT`: a `RetryAfter`. */
+            /** @description `BYTES_UNAVAILABLE`; `NOT_CAUGHT_UP`; `TIMEOUT`; `UNAVAILABLE`: the cluster cannot answer now. `details` of `BYTES_UNAVAILABLE`: a `RetryAfter`, `TIMEOUT`: a `RetryAfter`. */
             503: {
                 headers: {
                     [name: string]: unknown;
@@ -11556,7 +12007,10 @@ export interface operations {
                             wallSecs?: number;
                         };
                     };
-                    maxCost?: string;
+                    maxUsage?: {
+                        fuel: string;
+                        wallMs: string;
+                    };
                     idempotencyKey?: string;
                 };
             };
@@ -11571,7 +12025,7 @@ export interface operations {
                     "application/json": components["schemas"]["PipelineStarted"];
                 };
             };
-            /** @description `BAD_IDEMPOTENCY_KEY`; `BAD_LIMITS`; `BAD_MAX_COST`; `LIMIT_EXCEEDS_CAP`; `MAX_COST_REQUIRED` */
+            /** @description `BAD_IDEMPOTENCY_KEY`; `BAD_LIMITS`; `BAD_MAX_USAGE`; `LIMIT_EXCEEDS_CAP`; `MAX_USAGE_REQUIRED` */
             400: {
                 headers: {
                     [name: string]: unknown;
@@ -11607,7 +12061,7 @@ export interface operations {
                     "application/json": components["schemas"]["Error"];
                 };
             };
-            /** @description `CLUSTER_NOT_UPGRADED`; `IDEMPOTENCY_KEY_REUSED`; `NO_PRICE_TABLE`; `STILL_RUNNING` */
+            /** @description `CLUSTER_NOT_UPGRADED`; `FEATURE_NOT_ACTIVE`; `IDEMPOTENCY_KEY_REUSED`; `STILL_RUNNING`. `details` of `FEATURE_NOT_ACTIVE`: a `FeatureNotActive`. */
             409: {
                 headers: {
                     [name: string]: unknown;
@@ -11906,7 +12360,10 @@ export interface operations {
                     params?: {
                         [key: string]: unknown;
                     };
-                    maxCost?: string;
+                    maxUsage?: {
+                        fuel: string;
+                        wallMs: string;
+                    };
                     idempotencyKey?: string;
                 };
             };
@@ -11921,7 +12378,7 @@ export interface operations {
                     "application/json": components["schemas"]["PipelineStarted"];
                 };
             };
-            /** @description `BAD_IDEMPOTENCY_KEY`; `BAD_INPUTS`; `BAD_MAX_COST`; `BAD_PARAMS`; `MAX_COST_REQUIRED` */
+            /** @description `BAD_IDEMPOTENCY_KEY`; `BAD_INPUTS`; `BAD_MAX_USAGE`; `BAD_PARAMS`; `MAX_USAGE_REQUIRED` */
             400: {
                 headers: {
                     [name: string]: unknown;
@@ -11957,7 +12414,7 @@ export interface operations {
                     "application/json": components["schemas"]["Error"];
                 };
             };
-            /** @description `CLUSTER_NOT_UPGRADED`; `IDEMPOTENCY_KEY_REUSED`; `NO_PRICE_TABLE` */
+            /** @description `CLUSTER_NOT_UPGRADED`; `FEATURE_NOT_ACTIVE`; `IDEMPOTENCY_KEY_REUSED`. `details` of `FEATURE_NOT_ACTIVE`: a `FeatureNotActive`. */
             409: {
                 headers: {
                     [name: string]: unknown;
@@ -12669,7 +13126,7 @@ export interface operations {
                     "application/json": components["schemas"]["Error"];
                 };
             };
-            /** @description `ASSERTION_REFUSED`; `FORBIDDEN`: the credential may not do this (scope, role, governance, read-only); `SIGN_COUNT_REPLAYED` */
+            /** @description `ASSERTION_REFUSED`; `FORBIDDEN`: the credential may not do this (scope, role, governance, read-only); `SECRET_MANAGED`; `SIGN_COUNT_REPLAYED` */
             403: {
                 headers: {
                     [name: string]: unknown;
@@ -13646,7 +14103,7 @@ export interface operations {
                     "application/json": components["schemas"]["Error"];
                 };
             };
-            /** @description `APP_ERROR`; `TRAP`. `details` of `APP_ERROR`: a `AppError`, `TRAP`: a `Trap`. */
+            /** @description `APP_ERROR`; `STREAM_TOO_SPARSE`; `TRAP`. `details` of `APP_ERROR`: a `AppError`, `TRAP`: a `Trap`. */
             422: {
                 headers: {
                     [name: string]: unknown;
@@ -13655,7 +14112,16 @@ export interface operations {
                     "application/json": components["schemas"]["Error"];
                 };
             };
-            /** @description `NOT_CAUGHT_UP`; `TIMEOUT`. `details` of `TIMEOUT`: a `RetryAfter`. */
+            /** @description `RATE_LIMITED`: a node's limit on open streams, ceremonies or sign-ups (that one with `Retry-After`) */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description `BUSY`; `NOT_CAUGHT_UP`; `TIMEOUT`. `details` of `TIMEOUT`: a `RetryAfter`. */
             503: {
                 headers: {
                     [name: string]: unknown;
@@ -19808,6 +20274,484 @@ export interface operations {
             };
             /** @description `BAD_OPERATOR_SIGNATURE`; `FORBIDDEN`: the credential may not do this (scope, role, governance, read-only) */
             403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description `OPERATOR_SIGNATURE_REQUIRED`: the operator key must sign the decision; `details` names the statement. `details` of `OPERATOR_SIGNATURE_REQUIRED`: a `OperatorSignatureRequired`. */
+            428: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+        };
+    };
+    ops_secrets: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["OperatorSecretList"];
+                };
+            };
+            /** @description `UNAUTHENTICATED`: no, unknown, expired or revoked credential */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description `FORBIDDEN`: the credential may not do this (scope, role, governance, read-only) */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+        };
+    };
+    ops_secret: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                name: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["OperatorSecretView"];
+                };
+            };
+            /** @description `UNAUTHENTICATED`: no, unknown, expired or revoked credential */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description `FORBIDDEN`: the credential may not do this (scope, role, governance, read-only) */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description `NOT_FOUND`: no such object, or one the caller may not see */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+        };
+    };
+    ops_secret_set: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                name: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": {
+                    value: string;
+                    packages: string[];
+                    signers: string[];
+                    hosts: string[];
+                    /** Format: int64 */
+                    version?: number;
+                    operatorProof?: components["schemas"]["OperatorProof"];
+                };
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["OperatorSecretView"];
+                };
+            };
+            /** @description `BAD_REQUEST`: the request is malformed; `BAD_SECRET`; `REJECTED`: the system log refused the command when it applied; `message` says why */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description `UNAUTHENTICATED`: no, unknown, expired or revoked credential */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description `BAD_OPERATOR_SIGNATURE`; `FORBIDDEN`: the credential may not do this (scope, role, governance, read-only) */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description `FEATURE_NOT_ACTIVE`; `OPERATOR_SECRET_VERSION`. `details` of `FEATURE_NOT_ACTIVE`: a `FeatureNotActive`. */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description `OPERATOR_SIGNATURE_REQUIRED`: the operator key must sign the decision; `details` names the statement. `details` of `OPERATOR_SIGNATURE_REQUIRED`: a `OperatorSignatureRequired`. */
+            428: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description `QUOTA_EXCEEDED` */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+        };
+    };
+    ops_secret_clear: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                name: string;
+            };
+            cookie?: never;
+        };
+        /** @description May be absent. */
+        requestBody?: {
+            content: {
+                "application/json": components["schemas"]["OperatorSecretChange"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["OperatorSecretCleared"];
+                };
+            };
+            /** @description `BAD_REQUEST`: the request is malformed */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description `UNAUTHENTICATED`: no, unknown, expired or revoked credential */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description `BAD_OPERATOR_SIGNATURE`; `FORBIDDEN`: the credential may not do this (scope, role, governance, read-only) */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description `NOT_FOUND`: no such object, or one the caller may not see */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description `FEATURE_NOT_ACTIVE`; `OPERATOR_SECRET_VERSION`. `details` of `FEATURE_NOT_ACTIVE`: a `FeatureNotActive`. */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description `OPERATOR_SIGNATURE_REQUIRED`: the operator key must sign the decision; `details` names the statement. `details` of `OPERATOR_SIGNATURE_REQUIRED`: a `OperatorSignatureRequired`. */
+            428: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+        };
+    };
+    ops_secret_grants: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                name: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["OperatorSecretGrants"];
+                };
+            };
+            /** @description `UNAUTHENTICATED`: no, unknown, expired or revoked credential */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description `FORBIDDEN`: the credential may not do this (scope, role, governance, read-only) */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description `NOT_FOUND`: no such object, or one the caller may not see */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+        };
+    };
+    ops_secret_grant: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                name: string;
+                grantee: string;
+            };
+            cookie?: never;
+        };
+        /** @description May be absent. */
+        requestBody?: {
+            content: {
+                "application/json": components["schemas"]["OperatorSecretChange"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["OperatorSecretView"];
+                };
+            };
+            /** @description `BAD_REQUEST`: the request is malformed; `REJECTED`: the system log refused the command when it applied; `message` says why */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description `UNAUTHENTICATED`: no, unknown, expired or revoked credential */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description `BAD_OPERATOR_SIGNATURE`; `FORBIDDEN`: the credential may not do this (scope, role, governance, read-only) */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description `NOT_FOUND`: no such object, or one the caller may not see */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description `FEATURE_NOT_ACTIVE`; `OPERATOR_SECRET_VERSION`. `details` of `FEATURE_NOT_ACTIVE`: a `FeatureNotActive`. */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description `OPERATOR_SIGNATURE_REQUIRED`: the operator key must sign the decision; `details` names the statement. `details` of `OPERATOR_SIGNATURE_REQUIRED`: a `OperatorSignatureRequired`. */
+            428: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description `QUOTA_EXCEEDED` */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+        };
+    };
+    ops_secret_revoke: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                name: string;
+                grantee: string;
+            };
+            cookie?: never;
+        };
+        /** @description May be absent. */
+        requestBody?: {
+            content: {
+                "application/json": components["schemas"]["OperatorSecretChange"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["OperatorSecretView"];
+                };
+            };
+            /** @description `BAD_REQUEST`: the request is malformed; `REJECTED`: the system log refused the command when it applied; `message` says why */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description `UNAUTHENTICATED`: no, unknown, expired or revoked credential */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description `BAD_OPERATOR_SIGNATURE`; `FORBIDDEN`: the credential may not do this (scope, role, governance, read-only) */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description `NOT_FOUND`: no such object, or one the caller may not see */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description `FEATURE_NOT_ACTIVE`; `OPERATOR_SECRET_VERSION`. `details` of `FEATURE_NOT_ACTIVE`: a `FeatureNotActive`. */
+            409: {
                 headers: {
                     [name: string]: unknown;
                 };

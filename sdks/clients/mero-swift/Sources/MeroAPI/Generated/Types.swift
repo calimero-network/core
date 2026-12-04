@@ -184,6 +184,33 @@ public protocol APIProtocol: Sendable {
     /// - Remark: HTTP `POST /apps/{app}/egress`.
     /// - Remark: Generated from `#/paths//apps/{app}/egress/post(app_set_egress)`.
     func appSetEgress(_ input: Operations.AppSetEgress.Input) async throws -> Operations.AppSetEgress.Output
+    /// An app's bytes egress switch
+    ///
+    /// Whether the app's release declares `bytes.egress` and the owner's switch as last set (none while it never was: off); the app's owner or an admin of its organization.
+    ///
+    /// **Who:** an account holder (a passkey session not bound to an app's frontend).
+    ///
+    /// - Remark: HTTP `GET /apps/{app}/egress/bytes`.
+    /// - Remark: Generated from `#/paths//apps/{app}/egress/bytes/get(bytes_egress_read)`.
+    func bytesEgressRead(_ input: Operations.BytesEgressRead.Input) async throws -> Operations.BytesEgressRead.Output
+    /// Turn an app's bytes egress on or off
+    ///
+    /// Whether a view's stream may go to a caller who is neither the app's owner nor a member of its organization: off on every new install, even when the release declares `bytes.egress`; while off or undeclared such a stream is `404`, and the owner's and members' streams are never affected. The app's owner or an admin of its organization, with a passkey over `{ on }` either way (`412` first; the retry's body adds `confirm`). Turning it on for a release that does not declare it is `409 BYTES_EGRESS_NOT_DECLARED`.
+    ///
+    /// **Who:** an account holder (a passkey session not bound to an app's frontend). **Step-up:** answers `412 CONFIRM_REQUIRED` first; send the same request again with `confirm`, a passkey assertion over `details.challenge`.
+    ///
+    /// - Remark: HTTP `POST /apps/{app}/egress/bytes`.
+    /// - Remark: Generated from `#/paths//apps/{app}/egress/bytes/post(bytes_egress_set)`.
+    func bytesEgressSet(_ input: Operations.BytesEgressSet.Input) async throws -> Operations.BytesEgressSet.Output
+    /// An app's bytes egress log
+    ///
+    /// Every stream that started to a caller who is neither the app's owner nor a member of its organization, as core logged it (the app cannot write or drop a row), the last 1,000; the app's owner or an admin of its organization.
+    ///
+    /// **Who:** an account holder (a passkey session not bound to an app's frontend).
+    ///
+    /// - Remark: HTTP `GET /apps/{app}/egress/bytes/log`.
+    /// - Remark: Generated from `#/paths//apps/{app}/egress/bytes/log/get(bytes_egress_log)`.
+    func bytesEgressLog(_ input: Operations.BytesEgressLog.Input) async throws -> Operations.BytesEgressLog.Output
     /// An app's events as server-sent events
     ///
     /// Committed events from index `from`, then live ones, each to its audience. With `watch=true`, a watch stream instead: its first frame is `event: stream` with `{ stream }`, then `event: view-result` (`id: <index>:<seq>`, `{ sub, index, answer }`, or `{ sub, index, error }` for an app error) when a watched view's answer changed (the first change at once, then at most one per the watch's interval), `event: view-changed` (`{ sub, index }`) when the new answer is over 64 KiB (read it), and `event: watch-ended` (`{ sub, reason }`: `access-lost`, `view-refused` or `read-set-unbounded`) when a watch is dropped. `stream` with `last` (or `Last-Event-ID`) resumes a stream within 30 s: each watch touched after `last` is sent its current answer again; a stream that is gone comes back as a new one followed by `event: watch-reset` (`{}`), and its watches must be added again.
@@ -387,7 +414,7 @@ public protocol APIProtocol: Sendable {
     func appMetadata(_ input: Operations.AppMetadata.Input) async throws -> Operations.AppMetadata.Output
     /// Call a method by its path
     ///
-    /// The body of `/intents` or `/views` without `method`, which the path names, as the app's OpenAPI document lists it: a view the running bundle's ABI declares (without `confirm`) is answered as `/views`, anything else as `/intents`, with that route's gate, step-up and limits. Retry-safe as a view always, as a call with `idempotencyKey`. `args`, `result` and each event's `data` are the app's own JSON, free-form here: the app's ABI (`GET /apps/{app}/abi`, or its OpenAPI document) types them.
+    /// The body of `/intents` or `/views` without `method`, which the path names, as the app's OpenAPI document lists it: a view the running bundle's ABI declares (without `confirm`) is answered as `/views`, anything else as `/intents`, with that route's gate, step-up and limits. Retry-safe as a view always, as a call with `idempotencyKey`. `args`, `result` and each event's `data` are the app's own JSON, free-form here: the app's ABI (`GET /apps/{app}/abi`, or its OpenAPI document) types them. A body of any media type but JSON is the call's byte body, up to 16 MiB: a method marked `acceptsBody` in the ABI takes it (any other is `400 NO_BODY_EXPECTED`, a view included), the node stores it as a file of the app, charged to the app's payer, on a majority of its replicas before the method runs, and `bytes.body` answers the file's id in that run. The args go in the `X-Calimero-Args` header (base64url JSON, at most 8 KiB; `400 BAD_ARGS_HEADER`) and the idempotency key in `Idempotency-Key`. A body no majority took is `503 BYTES_UNAVAILABLE` with `Retry-After`: nothing is logged and the key is not spent. A key already spent answers only the body it was spent on: another body, or none, is `409 KEY_BODY_MISMATCH`. A body the method does not store is collected as an unreferenced file is, and each such body counts as at least 16 MiB: an account whose bodies no call kept came to 256 MiB in the last day, per app, is refused another, as is any account once the app's came to 4 GiB: `429 TOO_MANY_UNUSED_BODIES`. A view that answers a stream is answered as `/views` does.
     ///
     /// **Who:** whoever the app's grants admit (`anyone`: any signed-in account). **Step-up:** when the method is a `confirm` method of the app's ABI, answers `412 CONFIRM_REQUIRED` first; send the same request again with `confirm`, a passkey assertion over `details.challenge`.
     ///
@@ -459,7 +486,7 @@ public protocol APIProtocol: Sendable {
     func pipelinesList(_ input: Operations.PipelinesList.Input) async throws -> Operations.PipelinesList.Output
     /// One pipeline run
     ///
-    /// Its record: `state`, `version`, `hash`, `computeBundle`, `inputs`, `params`, per-step `status`, `runs`, `outputs`, `result`, `reason` and `cost` (`cost` and `costSoFar` for a run with a cap). Sizes, hashes and results only for callers who may list the app's files.
+    /// Its record: `state`, `version`, `hash`, `computeBundle`, `inputs`, `params`, per-step `status`, `runs`, `outputs`, `result`, `reason` and `cost` (`usage` and `usageSoFar` for a run with a budget; `cost` and `costSoFar` for a run with a cost cap that started before usage budgets). Sizes, hashes and results only for callers who may list the app's files.
     ///
     /// **Who:** whoever the app's grants admit (`anyone`: any signed-in account).
     ///
@@ -504,7 +531,7 @@ public protocol APIProtocol: Sendable {
     func pipelineReceiptReceipt(_ input: Operations.PipelineReceiptReceipt.Input) async throws -> Operations.PipelineReceiptReceipt.Output
     /// Retry a pipeline run
     ///
-    /// The owner and the organization's members. A new run of an ended run's pipeline at the same release, hash and compute component, with the same inputs and params, the `limits` applied and `retryOf` set. `maxCost` and `idempotencyKey` as on a start.
+    /// The owner and the organization's members. A new run of an ended run's pipeline at the same release, hash and compute component, with the same inputs and params, the `limits` applied and `retryOf` set. `maxUsage` and `idempotencyKey` as on a start.
     ///
     /// **Who:** signed in (a session or an API key).
     ///
@@ -540,7 +567,7 @@ public protocol APIProtocol: Sendable {
     func pipelinesEstimateRun(_ input: Operations.PipelinesEstimateRun.Input) async throws -> Operations.PipelinesEstimateRun.Output
     /// Start a pipeline run
     ///
-    /// The owner and the organization's members. Starts a run of a pipeline the app's release registers. `maxCost` (micro-units, a decimal string) caps the run, and `worstCase` answers it; an API key must give it (`400 MAX_COST_REQUIRED`). With an `idempotencyKey` a repeat by the same caller answers the run it started while the app keeps it, and the same key with another body is `409 IDEMPOTENCY_KEY_REUSED`; a key is 1 to 256 bytes (`400 BAD_IDEMPOTENCY_KEY`).
+    /// The owner and the organization's members. Starts a run of a pipeline the app's release registers. `maxUsage` (`{ fuel, wallMs }`, each a decimal string above zero) is a budget for all the run's jobs together: each job is granted what is left of it, and `worstCase` answers what the pipeline could use at its caps. An API key or an app must give it (`400 MAX_USAGE_REQUIRED`), and it waits for the cluster version that carries it (`409 FEATURE_NOT_ACTIVE`). With an `idempotencyKey` a repeat by the same caller answers the run it started while the app keeps it, and the same key with another body is `409 IDEMPOTENCY_KEY_REUSED`; a key is 1 to 256 bytes (`400 BAD_IDEMPOTENCY_KEY`).
     ///
     /// **Who:** signed in (a session or an API key).
     ///
@@ -628,7 +655,7 @@ public protocol APIProtocol: Sendable {
     func appRunLogs(_ input: Operations.AppRunLogs.Input) async throws -> Operations.AppRunLogs.Output
     /// The secrets an app's release declares
     ///
-    /// For each secret the release the instance runs declares (its signed manifest's `secrets`): its binding, the one `host`, the path prefixes there it is attached under (`paths`, on whole segments; `/` for every path) and the one place the node attaches it (`header` with its `format`, or `bodyField`), with `binding` saying it in one line ("sends OPENAI_API_KEY as the Authorization header (Bearer …) to api.openai.com under /v1/"), its description and whether it is required, and `source`: `app` when the instance has its own value (with its `fingerprint`, the first 16 hex digits of its SHA-256, `setBy` and `setAt`), else `deployment` when the deployment it was created from holds one (`deployment_secret_set`; nothing more of it), else `cluster` (the operator's, if it bound one). Never a value. The owner, or whoever manages the organization's apps.
+    /// For each secret the release the instance runs declares (its signed manifest's `secrets`): its binding, the one `host`, the path prefixes there it is attached under (`paths`, on whole segments; `/` for every path) and the one place the node attaches it (`header` with its `format`, or `bodyField`), with `binding` saying it in one line ("sends OPENAI_API_KEY as the Authorization header (Bearer …) to api.openai.com under /v1/"), its description and whether it is required, and `source`: `app` when the instance has its own value (with its `fingerprint`, the first 16 hex digits of its SHA-256, `setBy` and `setAt`), else `deployment` when the deployment it was created from holds one (`deployment_secret_set`; nothing more of it), else `operator` when the cluster operator's value of it is granted to the instance or its organization and scoped to its package, signer and the binding's host (`ops_secret_set`, `ops_secret_grant`; nothing more of it), else `cluster` (a node's operator value, if it bound one). `managed: true` when a secret of the cluster operator's of that name is scoped to the release's package and signer: then no value of the instance's own or its deployment's is used, `source` is `operator` while the secret is granted to the instance and bound to the binding's host, else `cluster`. Never a value. The owner, or whoever manages the organization's apps.
     ///
     /// **Who:** signed in (a session or an API key).
     ///
@@ -637,7 +664,7 @@ public protocol APIProtocol: Sendable {
     func appSecrets(_ input: Operations.AppSecrets.Input) async throws -> Operations.AppSecrets.Output
     /// Set an app's own value of a declared secret
     ///
-    /// Attached by the node only where the secret's binding says (its host, header or body field), never shown again (`app_secrets` answers its fingerprint), kept in the app's log on its replicas, out of the app's own reach. The owner, or whoever manages the organization's apps, with a step-up over `{ name, fingerprint }`: the value is never in the consent. `404` for a name the release does not declare; 1 to 4,096 bytes (`400 BAD_SECRET`); `409 CLUSTER_NOT_UPGRADED` while a node runs an earlier release.
+    /// Attached by the node only where the secret's binding says (its host, header or body field), never shown again (`app_secrets` answers its fingerprint), kept in the app's log on its replicas, out of the app's own reach. The owner, or whoever manages the organization's apps, with a step-up over `{ name, fingerprint }`: the value is never in the consent. `404` for a name the release does not declare; `403 SECRET_MANAGED`, before any step-up, for one a secret of the cluster operator's covers (`managed` in `app_secrets`); 1 to 4,096 bytes (`400 BAD_SECRET`); `409 CLUSTER_NOT_UPGRADED` while a node runs an earlier release.
     ///
     /// **Who:** an account holder (a passkey session not bound to an app's frontend). **Step-up:** answers `412 CONFIRM_REQUIRED` first; send the same request again with `confirm`, a passkey assertion over `details.challenge`.
     ///
@@ -754,7 +781,7 @@ public protocol APIProtocol: Sendable {
     func appUsage(_ input: Operations.AppUsage.Input) async throws -> Operations.AppUsage.Output
     /// Read with a view method
     ///
-    /// Read linearizably (`consistency: "strong"`, the default; any value but `"stale"` reads as it): the replica answering waits until it applied the index the app's leader names once it confirmed it leads, and sends the view to the leader if it cannot catch up; or (`"stale"`) on the replica answering, as it stands; `minIndex` waits until the replica applied it (`503 NOT_CAUGHT_UP`). `args`, `result` and each event's `data` are the app's own JSON, free-form here: the app's ABI (`GET /apps/{app}/abi`, or its OpenAPI document) types them.
+    /// Read linearizably (`consistency: "strong"`, the default; any value but `"stale"` reads as it): the replica answering waits until it applied the index the app's leader names once it confirmed it leads, and sends the view to the leader if it cannot catch up; or (`"stale"`) on the replica answering, as it stands; `minIndex` waits until the replica applied it (`503 NOT_CAUGHT_UP`). `args`, `result` and each event's `data` are the app's own JSON, free-form here: the app's ABI (`GET /apps/{app}/abi`, or its OpenAPI document) types them. A view that answers a stream of byte parts (`bytes.answer-stream`) is answered not with a `ViewResult` but with `Content-Type: application/vnd.calimero.stream`: a 4-byte big-endian length and that many bytes of JSON record (`{ size, pieces: [{ segment, segmentLen, offset, len }] }`: the total length and each piece's segment hash as stored), then the bytes of the pieces in order, then the 32-byte SHA-256 of those bytes. A client checks each whole segment against its stored hash as it arrives, and the trailer at the end, which alone confirms a ranged piece; a body that ends before the trailer is cut short. A node serves at most 16 streams at once, 4 to one account, 2 to the callers of one app that have no account and 8 to one app (`503 BUSY` past the first, `429 RATE_LIMITED` past a share), sends at most 256 KiB at a time, drops a reader that takes nothing for 30 seconds and cuts a stream that lasts longer than 60 seconds plus its size at 64 KiB a second; an answer whose distinct segments are longer than the bytes it sends plus 64 MiB is `422 STREAM_TOO_SPARSE`; the view's own value is dropped, and the stream goes to whoever the view answered.
     ///
     /// **Who:** whoever the app's grants admit (`anyone`: any signed-in account).
     ///
@@ -1194,7 +1221,7 @@ public protocol APIProtocol: Sendable {
     func deploymentSecrets(_ input: Operations.DeploymentSecrets.Input) async throws -> Operations.DeploymentSecrets.Output
     /// Set a deployment's value of a secret
     ///
-    /// Every instance created from the deployment uses it unless the instance set its own (`app_secret_set`), and only where the secret's binding says (its host, header or body field), for an instance whose release declares the name; it wins over the operator's. Kept in the system group's state, sealed, never shown again (`deployment_secrets` answers its fingerprint) and out of every app's reach. A manager of the deployment, with a step-up over `deployment:{id} / __set_secret / { name, fingerprint }`: the value is never in the consent. `404 UNDECLARED_SECRET` unless a release the deployment offers declares the name, or a release one of those references in its signed `uses` (an installed release of the package inside the reference's range), whose value reaches the apps an instance creates with it; a name of A-Z, 0-9 and `_` and a value of 1 to 4,096 bytes (`400 BAD_SECRET`); at most 16 per deployment (`429 QUOTA_EXCEEDED`); `409 FEATURE_NOT_ACTIVE` below cluster version 1.0.0-rc.32.
+    /// Every instance created from the deployment uses it unless the instance set its own (`app_secret_set`), and only where the secret's binding says (its host, header or body field), for an instance whose release declares the name; it wins over a node's operator value, and is not used for a release a secret of the cluster operator's of that name covers (`managed` in `app_secrets`). Kept in the system group's state, sealed, never shown again (`deployment_secrets` answers its fingerprint) and out of every app's reach. A manager of the deployment, with a step-up over `deployment:{id} / __set_secret / { name, fingerprint }`: the value is never in the consent. `404 UNDECLARED_SECRET` unless a release the deployment offers declares the name, or a release one of those references in its signed `uses` (an installed release of the package inside the reference's range), whose value reaches the apps an instance creates with it; a name of A-Z, 0-9 and `_` and a value of 1 to 4,096 bytes (`400 BAD_SECRET`); at most 16 per deployment (`429 QUOTA_EXCEEDED`); `409 FEATURE_NOT_ACTIVE` below cluster version 1.0.0-rc.32.
     ///
     /// **Who:** an account holder (a passkey session not bound to an app's frontend). **Step-up:** answers `412 CONFIRM_REQUIRED` first; send the same request again with `confirm`, a passkey assertion over `details.challenge`.
     ///
@@ -2206,6 +2233,59 @@ extension APIProtocol {
             body: body
         ))
     }
+    /// An app's bytes egress switch
+    ///
+    /// Whether the app's release declares `bytes.egress` and the owner's switch as last set (none while it never was: off); the app's owner or an admin of its organization.
+    ///
+    /// **Who:** an account holder (a passkey session not bound to an app's frontend).
+    ///
+    /// - Remark: HTTP `GET /apps/{app}/egress/bytes`.
+    /// - Remark: Generated from `#/paths//apps/{app}/egress/bytes/get(bytes_egress_read)`.
+    public func bytesEgressRead(
+        path: Operations.BytesEgressRead.Input.Path,
+        headers: Operations.BytesEgressRead.Input.Headers = .init()
+    ) async throws -> Operations.BytesEgressRead.Output {
+        try await bytesEgressRead(Operations.BytesEgressRead.Input(
+            path: path,
+            headers: headers
+        ))
+    }
+    /// Turn an app's bytes egress on or off
+    ///
+    /// Whether a view's stream may go to a caller who is neither the app's owner nor a member of its organization: off on every new install, even when the release declares `bytes.egress`; while off or undeclared such a stream is `404`, and the owner's and members' streams are never affected. The app's owner or an admin of its organization, with a passkey over `{ on }` either way (`412` first; the retry's body adds `confirm`). Turning it on for a release that does not declare it is `409 BYTES_EGRESS_NOT_DECLARED`.
+    ///
+    /// **Who:** an account holder (a passkey session not bound to an app's frontend). **Step-up:** answers `412 CONFIRM_REQUIRED` first; send the same request again with `confirm`, a passkey assertion over `details.challenge`.
+    ///
+    /// - Remark: HTTP `POST /apps/{app}/egress/bytes`.
+    /// - Remark: Generated from `#/paths//apps/{app}/egress/bytes/post(bytes_egress_set)`.
+    public func bytesEgressSet(
+        path: Operations.BytesEgressSet.Input.Path,
+        headers: Operations.BytesEgressSet.Input.Headers = .init(),
+        body: Operations.BytesEgressSet.Input.Body
+    ) async throws -> Operations.BytesEgressSet.Output {
+        try await bytesEgressSet(Operations.BytesEgressSet.Input(
+            path: path,
+            headers: headers,
+            body: body
+        ))
+    }
+    /// An app's bytes egress log
+    ///
+    /// Every stream that started to a caller who is neither the app's owner nor a member of its organization, as core logged it (the app cannot write or drop a row), the last 1,000; the app's owner or an admin of its organization.
+    ///
+    /// **Who:** an account holder (a passkey session not bound to an app's frontend).
+    ///
+    /// - Remark: HTTP `GET /apps/{app}/egress/bytes/log`.
+    /// - Remark: Generated from `#/paths//apps/{app}/egress/bytes/log/get(bytes_egress_log)`.
+    public func bytesEgressLog(
+        path: Operations.BytesEgressLog.Input.Path,
+        headers: Operations.BytesEgressLog.Input.Headers = .init()
+    ) async throws -> Operations.BytesEgressLog.Output {
+        try await bytesEgressLog(Operations.BytesEgressLog.Input(
+            path: path,
+            headers: headers
+        ))
+    }
     /// An app's events as server-sent events
     ///
     /// Committed events from index `from`, then live ones, each to its audience. With `watch=true`, a watch stream instead: its first frame is `event: stream` with `{ stream }`, then `event: view-result` (`id: <index>:<seq>`, `{ sub, index, answer }`, or `{ sub, index, error }` for an app error) when a watched view's answer changed (the first change at once, then at most one per the watch's interval), `event: view-changed` (`{ sub, index }`) when the new answer is over 64 KiB (read it), and `event: watch-ended` (`{ sub, reason }`: `access-lost`, `view-refused` or `read-set-unbounded`) when a watch is dropped. `stream` with `last` (or `Last-Event-ID`) resumes a stream within 30 s: each watch touched after `last` is sent its current answer again; a stream that is gone comes back as a new one followed by `event: watch-reset` (`{}`), and its watches must be added again.
@@ -2619,7 +2699,7 @@ extension APIProtocol {
     }
     /// Call a method by its path
     ///
-    /// The body of `/intents` or `/views` without `method`, which the path names, as the app's OpenAPI document lists it: a view the running bundle's ABI declares (without `confirm`) is answered as `/views`, anything else as `/intents`, with that route's gate, step-up and limits. Retry-safe as a view always, as a call with `idempotencyKey`. `args`, `result` and each event's `data` are the app's own JSON, free-form here: the app's ABI (`GET /apps/{app}/abi`, or its OpenAPI document) types them.
+    /// The body of `/intents` or `/views` without `method`, which the path names, as the app's OpenAPI document lists it: a view the running bundle's ABI declares (without `confirm`) is answered as `/views`, anything else as `/intents`, with that route's gate, step-up and limits. Retry-safe as a view always, as a call with `idempotencyKey`. `args`, `result` and each event's `data` are the app's own JSON, free-form here: the app's ABI (`GET /apps/{app}/abi`, or its OpenAPI document) types them. A body of any media type but JSON is the call's byte body, up to 16 MiB: a method marked `acceptsBody` in the ABI takes it (any other is `400 NO_BODY_EXPECTED`, a view included), the node stores it as a file of the app, charged to the app's payer, on a majority of its replicas before the method runs, and `bytes.body` answers the file's id in that run. The args go in the `X-Calimero-Args` header (base64url JSON, at most 8 KiB; `400 BAD_ARGS_HEADER`) and the idempotency key in `Idempotency-Key`. A body no majority took is `503 BYTES_UNAVAILABLE` with `Retry-After`: nothing is logged and the key is not spent. A key already spent answers only the body it was spent on: another body, or none, is `409 KEY_BODY_MISMATCH`. A body the method does not store is collected as an unreferenced file is, and each such body counts as at least 16 MiB: an account whose bodies no call kept came to 256 MiB in the last day, per app, is refused another, as is any account once the app's came to 4 GiB: `429 TOO_MANY_UNUSED_BODIES`. A view that answers a stream is answered as `/views` does.
     ///
     /// **Who:** whoever the app's grants admit (`anyone`: any signed-in account). **Step-up:** when the method is a `confirm` method of the app's ABI, answers `412 CONFIRM_REQUIRED` first; send the same request again with `confirm`, a passkey assertion over `details.challenge`.
     ///
@@ -2765,7 +2845,7 @@ extension APIProtocol {
     }
     /// One pipeline run
     ///
-    /// Its record: `state`, `version`, `hash`, `computeBundle`, `inputs`, `params`, per-step `status`, `runs`, `outputs`, `result`, `reason` and `cost` (`cost` and `costSoFar` for a run with a cap). Sizes, hashes and results only for callers who may list the app's files.
+    /// Its record: `state`, `version`, `hash`, `computeBundle`, `inputs`, `params`, per-step `status`, `runs`, `outputs`, `result`, `reason` and `cost` (`usage` and `usageSoFar` for a run with a budget; `cost` and `costSoFar` for a run with a cost cap that started before usage budgets). Sizes, hashes and results only for callers who may list the app's files.
     ///
     /// **Who:** whoever the app's grants admit (`anyone`: any signed-in account).
     ///
@@ -2852,7 +2932,7 @@ extension APIProtocol {
     }
     /// Retry a pipeline run
     ///
-    /// The owner and the organization's members. A new run of an ended run's pipeline at the same release, hash and compute component, with the same inputs and params, the `limits` applied and `retryOf` set. `maxCost` and `idempotencyKey` as on a start.
+    /// The owner and the organization's members. A new run of an ended run's pipeline at the same release, hash and compute component, with the same inputs and params, the `limits` applied and `retryOf` set. `maxUsage` and `idempotencyKey` as on a start.
     ///
     /// **Who:** signed in (a session or an API key).
     ///
@@ -2926,7 +3006,7 @@ extension APIProtocol {
     }
     /// Start a pipeline run
     ///
-    /// The owner and the organization's members. Starts a run of a pipeline the app's release registers. `maxCost` (micro-units, a decimal string) caps the run, and `worstCase` answers it; an API key must give it (`400 MAX_COST_REQUIRED`). With an `idempotencyKey` a repeat by the same caller answers the run it started while the app keeps it, and the same key with another body is `409 IDEMPOTENCY_KEY_REUSED`; a key is 1 to 256 bytes (`400 BAD_IDEMPOTENCY_KEY`).
+    /// The owner and the organization's members. Starts a run of a pipeline the app's release registers. `maxUsage` (`{ fuel, wallMs }`, each a decimal string above zero) is a budget for all the run's jobs together: each job is granted what is left of it, and `worstCase` answers what the pipeline could use at its caps. An API key or an app must give it (`400 MAX_USAGE_REQUIRED`), and it waits for the cluster version that carries it (`409 FEATURE_NOT_ACTIVE`). With an `idempotencyKey` a repeat by the same caller answers the run it started while the app keeps it, and the same key with another body is `409 IDEMPOTENCY_KEY_REUSED`; a key is 1 to 256 bytes (`400 BAD_IDEMPOTENCY_KEY`).
     ///
     /// **Who:** signed in (a session or an API key).
     ///
@@ -3104,7 +3184,7 @@ extension APIProtocol {
     }
     /// The secrets an app's release declares
     ///
-    /// For each secret the release the instance runs declares (its signed manifest's `secrets`): its binding, the one `host`, the path prefixes there it is attached under (`paths`, on whole segments; `/` for every path) and the one place the node attaches it (`header` with its `format`, or `bodyField`), with `binding` saying it in one line ("sends OPENAI_API_KEY as the Authorization header (Bearer …) to api.openai.com under /v1/"), its description and whether it is required, and `source`: `app` when the instance has its own value (with its `fingerprint`, the first 16 hex digits of its SHA-256, `setBy` and `setAt`), else `deployment` when the deployment it was created from holds one (`deployment_secret_set`; nothing more of it), else `cluster` (the operator's, if it bound one). Never a value. The owner, or whoever manages the organization's apps.
+    /// For each secret the release the instance runs declares (its signed manifest's `secrets`): its binding, the one `host`, the path prefixes there it is attached under (`paths`, on whole segments; `/` for every path) and the one place the node attaches it (`header` with its `format`, or `bodyField`), with `binding` saying it in one line ("sends OPENAI_API_KEY as the Authorization header (Bearer …) to api.openai.com under /v1/"), its description and whether it is required, and `source`: `app` when the instance has its own value (with its `fingerprint`, the first 16 hex digits of its SHA-256, `setBy` and `setAt`), else `deployment` when the deployment it was created from holds one (`deployment_secret_set`; nothing more of it), else `operator` when the cluster operator's value of it is granted to the instance or its organization and scoped to its package, signer and the binding's host (`ops_secret_set`, `ops_secret_grant`; nothing more of it), else `cluster` (a node's operator value, if it bound one). `managed: true` when a secret of the cluster operator's of that name is scoped to the release's package and signer: then no value of the instance's own or its deployment's is used, `source` is `operator` while the secret is granted to the instance and bound to the binding's host, else `cluster`. Never a value. The owner, or whoever manages the organization's apps.
     ///
     /// **Who:** signed in (a session or an API key).
     ///
@@ -3121,7 +3201,7 @@ extension APIProtocol {
     }
     /// Set an app's own value of a declared secret
     ///
-    /// Attached by the node only where the secret's binding says (its host, header or body field), never shown again (`app_secrets` answers its fingerprint), kept in the app's log on its replicas, out of the app's own reach. The owner, or whoever manages the organization's apps, with a step-up over `{ name, fingerprint }`: the value is never in the consent. `404` for a name the release does not declare; 1 to 4,096 bytes (`400 BAD_SECRET`); `409 CLUSTER_NOT_UPGRADED` while a node runs an earlier release.
+    /// Attached by the node only where the secret's binding says (its host, header or body field), never shown again (`app_secrets` answers its fingerprint), kept in the app's log on its replicas, out of the app's own reach. The owner, or whoever manages the organization's apps, with a step-up over `{ name, fingerprint }`: the value is never in the consent. `404` for a name the release does not declare; `403 SECRET_MANAGED`, before any step-up, for one a secret of the cluster operator's covers (`managed` in `app_secrets`); 1 to 4,096 bytes (`400 BAD_SECRET`); `409 CLUSTER_NOT_UPGRADED` while a node runs an earlier release.
     ///
     /// **Who:** an account holder (a passkey session not bound to an app's frontend). **Step-up:** answers `412 CONFIRM_REQUIRED` first; send the same request again with `confirm`, a passkey assertion over `details.challenge`.
     ///
@@ -3356,7 +3436,7 @@ extension APIProtocol {
     }
     /// Read with a view method
     ///
-    /// Read linearizably (`consistency: "strong"`, the default; any value but `"stale"` reads as it): the replica answering waits until it applied the index the app's leader names once it confirmed it leads, and sends the view to the leader if it cannot catch up; or (`"stale"`) on the replica answering, as it stands; `minIndex` waits until the replica applied it (`503 NOT_CAUGHT_UP`). `args`, `result` and each event's `data` are the app's own JSON, free-form here: the app's ABI (`GET /apps/{app}/abi`, or its OpenAPI document) types them.
+    /// Read linearizably (`consistency: "strong"`, the default; any value but `"stale"` reads as it): the replica answering waits until it applied the index the app's leader names once it confirmed it leads, and sends the view to the leader if it cannot catch up; or (`"stale"`) on the replica answering, as it stands; `minIndex` waits until the replica applied it (`503 NOT_CAUGHT_UP`). `args`, `result` and each event's `data` are the app's own JSON, free-form here: the app's ABI (`GET /apps/{app}/abi`, or its OpenAPI document) types them. A view that answers a stream of byte parts (`bytes.answer-stream`) is answered not with a `ViewResult` but with `Content-Type: application/vnd.calimero.stream`: a 4-byte big-endian length and that many bytes of JSON record (`{ size, pieces: [{ segment, segmentLen, offset, len }] }`: the total length and each piece's segment hash as stored), then the bytes of the pieces in order, then the 32-byte SHA-256 of those bytes. A client checks each whole segment against its stored hash as it arrives, and the trailer at the end, which alone confirms a ranged piece; a body that ends before the trailer is cut short. A node serves at most 16 streams at once, 4 to one account, 2 to the callers of one app that have no account and 8 to one app (`503 BUSY` past the first, `429 RATE_LIMITED` past a share), sends at most 256 KiB at a time, drops a reader that takes nothing for 30 seconds and cuts a stream that lasts longer than 60 seconds plus its size at 64 KiB a second; an answer whose distinct segments are longer than the bytes it sends plus 64 MiB is `422 STREAM_TOO_SPARSE`; the view's own value is dropped, and the stream goes to whoever the view answered.
     ///
     /// **Who:** whoever the app's grants admit (`anyone`: any signed-in account).
     ///
@@ -4166,7 +4246,7 @@ extension APIProtocol {
     }
     /// Set a deployment's value of a secret
     ///
-    /// Every instance created from the deployment uses it unless the instance set its own (`app_secret_set`), and only where the secret's binding says (its host, header or body field), for an instance whose release declares the name; it wins over the operator's. Kept in the system group's state, sealed, never shown again (`deployment_secrets` answers its fingerprint) and out of every app's reach. A manager of the deployment, with a step-up over `deployment:{id} / __set_secret / { name, fingerprint }`: the value is never in the consent. `404 UNDECLARED_SECRET` unless a release the deployment offers declares the name, or a release one of those references in its signed `uses` (an installed release of the package inside the reference's range), whose value reaches the apps an instance creates with it; a name of A-Z, 0-9 and `_` and a value of 1 to 4,096 bytes (`400 BAD_SECRET`); at most 16 per deployment (`429 QUOTA_EXCEEDED`); `409 FEATURE_NOT_ACTIVE` below cluster version 1.0.0-rc.32.
+    /// Every instance created from the deployment uses it unless the instance set its own (`app_secret_set`), and only where the secret's binding says (its host, header or body field), for an instance whose release declares the name; it wins over a node's operator value, and is not used for a release a secret of the cluster operator's of that name covers (`managed` in `app_secrets`). Kept in the system group's state, sealed, never shown again (`deployment_secrets` answers its fingerprint) and out of every app's reach. A manager of the deployment, with a step-up over `deployment:{id} / __set_secret / { name, fingerprint }`: the value is never in the consent. `404 UNDECLARED_SECRET` unless a release the deployment offers declares the name, or a release one of those references in its signed `uses` (an installed release of the package inside the reference's range), whose value reaches the apps an instance creates with it; a name of A-Z, 0-9 and `_` and a value of 1 to 4,096 bytes (`400 BAD_SECRET`); at most 16 per deployment (`429 QUOTA_EXCEEDED`); `409 FEATURE_NOT_ACTIVE` below cluster version 1.0.0-rc.32.
     ///
     /// **Who:** an account holder (a passkey session not bound to an app's frontend). **Step-up:** answers `412 CONFIRM_REQUIRED` first; send the same request again with `confirm`, a passkey assertion over `details.challenge`.
     ///
@@ -7408,6 +7488,7 @@ public enum Components {
                     @frozen public enum SourcePayload: String, Codable, Hashable, Sendable, CaseIterable {
                         case app = "app"
                         case deployment = "deployment"
+                        case _operator = "operator"
                         case cluster = "cluster"
                     }
                     /// - Remark: Generated from `#/components/schemas/AppSecrets/secrets/additionalProperties/source`.
@@ -7418,6 +7499,8 @@ public enum Components {
                     public var setBy: Swift.String?
                     /// - Remark: Generated from `#/components/schemas/AppSecrets/secrets/additionalProperties/setAt`.
                     public var setAt: Swift.Int64?
+                    /// - Remark: Generated from `#/components/schemas/AppSecrets/secrets/additionalProperties/managed`.
+                    public var managed: Swift.Bool?
                     /// Creates a new `AdditionalPropertiesPayload`.
                     ///
                     /// - Parameters:
@@ -7433,6 +7516,7 @@ public enum Components {
                     ///   - fingerprint:
                     ///   - setBy:
                     ///   - setAt:
+                    ///   - managed:
                     public init(
                         host: Swift.String,
                         paths: [Swift.String],
@@ -7445,7 +7529,8 @@ public enum Components {
                         source: Components.Schemas.AppSecrets.SecretsPayload.AdditionalPropertiesPayload.SourcePayload,
                         fingerprint: Swift.String? = nil,
                         setBy: Swift.String? = nil,
-                        setAt: Swift.Int64? = nil
+                        setAt: Swift.Int64? = nil,
+                        managed: Swift.Bool? = nil
                     ) {
                         self.host = host
                         self.paths = paths
@@ -7459,6 +7544,7 @@ public enum Components {
                         self.fingerprint = fingerprint
                         self.setBy = setBy
                         self.setAt = setAt
+                        self.managed = managed
                     }
                     public enum CodingKeys: String, CodingKey {
                         case host
@@ -7473,6 +7559,7 @@ public enum Components {
                         case fingerprint
                         case setBy
                         case setAt
+                        case managed
                     }
                 }
                 /// A container of undocumented properties.
@@ -7695,6 +7782,8 @@ public enum Components {
             public typealias FileGrantsPayload = [Components.Schemas.CapabilityCard.FileGrantsPayloadPayload]
             /// - Remark: Generated from `#/components/schemas/CapabilityCard/fileGrants`.
             public var fileGrants: Components.Schemas.CapabilityCard.FileGrantsPayload?
+            /// - Remark: Generated from `#/components/schemas/CapabilityCard/bytesEgress`.
+            public var bytesEgress: Swift.Bool?
             /// - Remark: Generated from `#/components/schemas/CapabilityCard/destinations`.
             public var destinations: [Swift.String]?
             /// - Remark: Generated from `#/components/schemas/CapabilityCard/members`.
@@ -7736,6 +7825,7 @@ public enum Components {
             ///   - uses: Free-form JSON: its shape is not this API's (see the description around it for whose it is).
             ///   - abi: Free-form JSON: its shape is not this API's (see the description around it for whose it is).
             ///   - fileGrants:
+            ///   - bytesEgress:
             ///   - destinations:
             ///   - members:
             public init(
@@ -7755,6 +7845,7 @@ public enum Components {
                 uses: OpenAPIRuntime.OpenAPIValueContainer,
                 abi: OpenAPIRuntime.OpenAPIValueContainer,
                 fileGrants: Components.Schemas.CapabilityCard.FileGrantsPayload? = nil,
+                bytesEgress: Swift.Bool? = nil,
                 destinations: [Swift.String]? = nil,
                 members: Components.Schemas.CapabilityCard.MembersPayload? = nil
             ) {
@@ -7774,6 +7865,7 @@ public enum Components {
                 self.uses = uses
                 self.abi = abi
                 self.fileGrants = fileGrants
+                self.bytesEgress = bytesEgress
                 self.destinations = destinations
                 self.members = members
             }
@@ -7794,6 +7886,7 @@ public enum Components {
                 case uses
                 case abi
                 case fileGrants
+                case bytesEgress
                 case destinations
                 case members
             }
@@ -8418,7 +8511,57 @@ public enum Components {
                 }
             }
         }
-        /// The cost cap of a pipeline run and the price table it was admitted under; the figures that can pass 2^53 are decimal strings.
+        /// An amount of fuel and wall time, both decimal strings; `wallMs` is the total of the jobs' own wall time, not the clock's.
+        ///
+        /// - Remark: Generated from `#/components/schemas/PipelineUsage`.
+        public struct PipelineUsage: Codable, Hashable, Sendable {
+            /// - Remark: Generated from `#/components/schemas/PipelineUsage/fuel`.
+            public var fuel: Swift.String
+            /// - Remark: Generated from `#/components/schemas/PipelineUsage/wallMs`.
+            public var wallMs: Swift.String
+            /// Creates a new `PipelineUsage`.
+            ///
+            /// - Parameters:
+            ///   - fuel:
+            ///   - wallMs:
+            public init(
+                fuel: Swift.String,
+                wallMs: Swift.String
+            ) {
+                self.fuel = fuel
+                self.wallMs = wallMs
+            }
+            public enum CodingKeys: String, CodingKey {
+                case fuel
+                case wallMs
+            }
+        }
+        /// The usage budget of a pipeline run: the most all its jobs may use together, and what the pipeline could use at its caps.
+        ///
+        /// - Remark: Generated from `#/components/schemas/PipelineRunBudget`.
+        public struct PipelineRunBudget: Codable, Hashable, Sendable {
+            /// - Remark: Generated from `#/components/schemas/PipelineRunBudget/maxUsage`.
+            public var maxUsage: Components.Schemas.PipelineUsage
+            /// - Remark: Generated from `#/components/schemas/PipelineRunBudget/worstCase`.
+            public var worstCase: Components.Schemas.PipelineUsage
+            /// Creates a new `PipelineRunBudget`.
+            ///
+            /// - Parameters:
+            ///   - maxUsage:
+            ///   - worstCase:
+            public init(
+                maxUsage: Components.Schemas.PipelineUsage,
+                worstCase: Components.Schemas.PipelineUsage
+            ) {
+                self.maxUsage = maxUsage
+                self.worstCase = worstCase
+            }
+            public enum CodingKeys: String, CodingKey {
+                case maxUsage
+                case worstCase
+            }
+        }
+        /// The cost cap of a pipeline run that started before usage budgets, and the price table it was admitted under; the figures that can pass 2^53 are decimal strings.
         ///
         /// - Remark: Generated from `#/components/schemas/PipelineRunCost`.
         public struct PipelineRunCost: Codable, Hashable, Sendable {
@@ -8543,7 +8686,7 @@ public enum Components {
                 case sha256
             }
         }
-        /// One step of a pipeline run. `runs`, `outputs`, `result` and `results` come only with one run (`GET /apps/{app}/pipeline-runs/{run}`), not in the list; `result` and `results` are `null` to those who may not handle the app's files. `cost` is a decimal string, under a cost cap.
+        /// One step of a pipeline run. `runs`, `outputs`, `result` and `results` come only with one run (`GET /apps/{app}/pipeline-runs/{run}`), not in the list; `result` and `results` are `null` to those who may not handle the app's files. `cost` is a decimal string, under a cost cap of a run that started before usage budgets.
         ///
         /// - Remark: Generated from `#/components/schemas/PipelineRunStep`.
         public struct PipelineRunStep: Codable, Hashable, Sendable {
@@ -8725,7 +8868,7 @@ public enum Components {
                 case results
             }
         }
-        /// A pipeline run as the app's leader shows it: its stored record (`PipelineRun`), keyed by `id`, reshaped for the reader (results and file hashes only to those who handle the app's files). A param named in `secretParams` is declared `secret`: `params` shows it as `{ hmacSha256 }`, never its value. `costSoFar` is a decimal string, under a cost cap.
+        /// A pipeline run as the app's leader shows it: its stored record (`PipelineRun`), keyed by `id`, reshaped for the reader (results and file hashes only to those who handle the app's files). A param named in `secretParams` is declared `secret`: `params` shows it as `{ hmacSha256 }`, never its value. `costSoFar` is a decimal string, under a cost cap of a run that started before usage budgets. `usage` and `usageSoFar` are under a usage budget.
         ///
         /// - Remark: Generated from `#/components/schemas/PipelineRunView`.
         public struct PipelineRunView: Codable, Hashable, Sendable {
@@ -8871,6 +9014,10 @@ public enum Components {
             ///
             /// - Remark: Generated from `#/components/schemas/PipelineRunView/costSoFar`.
             public var costSoFar: Swift.String?
+            /// - Remark: Generated from `#/components/schemas/PipelineRunView/usage`.
+            public var usage: Components.Schemas.PipelineRunBudget?
+            /// - Remark: Generated from `#/components/schemas/PipelineRunView/usageSoFar`.
+            public var usageSoFar: Components.Schemas.PipelineUsage?
             /// - Remark: Generated from `#/components/schemas/PipelineRunView/retryOf`.
             public var retryOf: Swift.String?
             /// - Remark: Generated from `#/components/schemas/PipelineRunView/limits`.
@@ -8948,6 +9095,8 @@ public enum Components {
             ///   - endTsMs:
             ///   - cost:
             ///   - costSoFar: an unsigned 64-bit integer as a decimal string, exact past 2^53
+            ///   - usage:
+            ///   - usageSoFar:
             ///   - retryOf:
             ///   - limits:
             ///   - secretParams:
@@ -8973,6 +9122,8 @@ public enum Components {
                 endTsMs: Swift.Int64? = nil,
                 cost: Components.Schemas.PipelineRunCost? = nil,
                 costSoFar: Swift.String? = nil,
+                usage: Components.Schemas.PipelineRunBudget? = nil,
+                usageSoFar: Components.Schemas.PipelineUsage? = nil,
                 retryOf: Swift.String? = nil,
                 limits: Components.Schemas.PipelineRunView.LimitsPayload? = nil,
                 secretParams: [Swift.String]? = nil
@@ -8998,6 +9149,8 @@ public enum Components {
                 self.endTsMs = endTsMs
                 self.cost = cost
                 self.costSoFar = costSoFar
+                self.usage = usage
+                self.usageSoFar = usageSoFar
                 self.retryOf = retryOf
                 self.limits = limits
                 self.secretParams = secretParams
@@ -9024,19 +9177,21 @@ public enum Components {
                 case endTsMs
                 case cost
                 case costSoFar
+                case usage
+                case usageSoFar
                 case retryOf
                 case limits
                 case secretParams
             }
         }
-        /// What a pipeline run's start (and retry) answers: its id, its worst-case cost under a cap, and the run it retries.
+        /// What a pipeline run's start (and retry) answers: its id, its worst-case usage under a budget, and the run it retries.
         ///
         /// - Remark: Generated from `#/components/schemas/PipelineStarted`.
         public struct PipelineStarted: Codable, Hashable, Sendable {
             /// - Remark: Generated from `#/components/schemas/PipelineStarted/run`.
             public var run: Swift.String
             /// - Remark: Generated from `#/components/schemas/PipelineStarted/worstCase`.
-            public var worstCase: Swift.String?
+            public var worstCase: Components.Schemas.PipelineUsage?
             /// - Remark: Generated from `#/components/schemas/PipelineStarted/retryOf`.
             public var retryOf: Swift.String?
             /// Creates a new `PipelineStarted`.
@@ -9047,7 +9202,7 @@ public enum Components {
             ///   - retryOf:
             public init(
                 run: Swift.String,
-                worstCase: Swift.String? = nil,
+                worstCase: Components.Schemas.PipelineUsage? = nil,
                 retryOf: Swift.String? = nil
             ) {
                 self.run = run
@@ -10388,6 +10543,169 @@ public enum Components {
             }
             public enum CodingKeys: String, CodingKey {
                 case files
+            }
+        }
+        /// `GET /apps/{app}/egress/bytes`: whether the app's release declares `bytes.egress`, and the owner's switch as last set (absent while it never was: off).
+        ///
+        /// - Remark: Generated from `#/components/schemas/BytesEgress`.
+        public struct BytesEgress: Codable, Hashable, Sendable {
+            /// - Remark: Generated from `#/components/schemas/BytesEgress/declared`.
+            public var declared: Swift.Bool
+            /// - Remark: Generated from `#/components/schemas/BytesEgress/switch`.
+            public struct SwitchPayload: Codable, Hashable, Sendable {
+                /// - Remark: Generated from `#/components/schemas/BytesEgress/switch/on`.
+                public var on: Swift.Bool
+                /// - Remark: Generated from `#/components/schemas/BytesEgress/switch/by`.
+                public var by: Swift.String
+                /// - Remark: Generated from `#/components/schemas/BytesEgress/switch/atMs`.
+                public var atMs: Swift.Int64
+                /// - Remark: Generated from `#/components/schemas/BytesEgress/switch/epoch`.
+                public var epoch: Swift.Int64
+                /// Creates a new `SwitchPayload`.
+                ///
+                /// - Parameters:
+                ///   - on:
+                ///   - by:
+                ///   - atMs:
+                ///   - epoch:
+                public init(
+                    on: Swift.Bool,
+                    by: Swift.String,
+                    atMs: Swift.Int64,
+                    epoch: Swift.Int64
+                ) {
+                    self.on = on
+                    self.by = by
+                    self.atMs = atMs
+                    self.epoch = epoch
+                }
+                public enum CodingKeys: String, CodingKey {
+                    case on
+                    case by
+                    case atMs
+                    case epoch
+                }
+            }
+            /// - Remark: Generated from `#/components/schemas/BytesEgress/switch`.
+            public var _switch: Components.Schemas.BytesEgress.SwitchPayload?
+            /// Creates a new `BytesEgress`.
+            ///
+            /// - Parameters:
+            ///   - declared:
+            ///   - _switch:
+            public init(
+                declared: Swift.Bool,
+                _switch: Components.Schemas.BytesEgress.SwitchPayload? = nil
+            ) {
+                self.declared = declared
+                self._switch = _switch
+            }
+            public enum CodingKeys: String, CodingKey {
+                case declared
+                case _switch = "switch"
+            }
+        }
+        /// `GET /apps/{app}/egress/bytes/log`: the last 1,000 rows of streams to callers outside the owner and the organization's members, oldest first: `refs` (the first 16 distinct files, hex), `refCount`, `by` (`account:<id>`, `key:<id>`, `visitor:<key>` or `public`), `bytes`, `atMs` and `count` (the identical streams of that caller within a minute of the first that the row folds, `bytes` their sum); `totals` count every stream ever logged, which the trimming of `rows` does not lower.
+        ///
+        /// - Remark: Generated from `#/components/schemas/BytesEgressLog`.
+        public struct BytesEgressLog: Codable, Hashable, Sendable {
+            /// - Remark: Generated from `#/components/schemas/BytesEgressLog/RowsPayload`.
+            public struct RowsPayloadPayload: Codable, Hashable, Sendable {
+                /// - Remark: Generated from `#/components/schemas/BytesEgressLog/RowsPayload/seq`.
+                public var seq: Swift.Int64
+                /// - Remark: Generated from `#/components/schemas/BytesEgressLog/RowsPayload/refs`.
+                public var refs: [Swift.String]
+                /// - Remark: Generated from `#/components/schemas/BytesEgressLog/RowsPayload/refCount`.
+                public var refCount: Swift.Int64
+                /// - Remark: Generated from `#/components/schemas/BytesEgressLog/RowsPayload/by`.
+                public var by: Swift.String
+                /// - Remark: Generated from `#/components/schemas/BytesEgressLog/RowsPayload/bytes`.
+                public var bytes: Swift.Int64
+                /// - Remark: Generated from `#/components/schemas/BytesEgressLog/RowsPayload/atMs`.
+                public var atMs: Swift.Int64
+                /// - Remark: Generated from `#/components/schemas/BytesEgressLog/RowsPayload/count`.
+                public var count: Swift.Int64
+                /// Creates a new `RowsPayloadPayload`.
+                ///
+                /// - Parameters:
+                ///   - seq:
+                ///   - refs:
+                ///   - refCount:
+                ///   - by:
+                ///   - bytes:
+                ///   - atMs:
+                ///   - count:
+                public init(
+                    seq: Swift.Int64,
+                    refs: [Swift.String],
+                    refCount: Swift.Int64,
+                    by: Swift.String,
+                    bytes: Swift.Int64,
+                    atMs: Swift.Int64,
+                    count: Swift.Int64
+                ) {
+                    self.seq = seq
+                    self.refs = refs
+                    self.refCount = refCount
+                    self.by = by
+                    self.bytes = bytes
+                    self.atMs = atMs
+                    self.count = count
+                }
+                public enum CodingKeys: String, CodingKey {
+                    case seq
+                    case refs
+                    case refCount
+                    case by
+                    case bytes
+                    case atMs
+                    case count
+                }
+            }
+            /// - Remark: Generated from `#/components/schemas/BytesEgressLog/rows`.
+            public typealias RowsPayload = [Components.Schemas.BytesEgressLog.RowsPayloadPayload]
+            /// - Remark: Generated from `#/components/schemas/BytesEgressLog/rows`.
+            public var rows: Components.Schemas.BytesEgressLog.RowsPayload
+            /// - Remark: Generated from `#/components/schemas/BytesEgressLog/totals`.
+            public struct TotalsPayload: Codable, Hashable, Sendable {
+                /// - Remark: Generated from `#/components/schemas/BytesEgressLog/totals/rows`.
+                public var rows: Swift.Int64
+                /// - Remark: Generated from `#/components/schemas/BytesEgressLog/totals/bytes`.
+                public var bytes: Swift.Int64
+                /// Creates a new `TotalsPayload`.
+                ///
+                /// - Parameters:
+                ///   - rows:
+                ///   - bytes:
+                public init(
+                    rows: Swift.Int64,
+                    bytes: Swift.Int64
+                ) {
+                    self.rows = rows
+                    self.bytes = bytes
+                }
+                public enum CodingKeys: String, CodingKey {
+                    case rows
+                    case bytes
+                }
+            }
+            /// - Remark: Generated from `#/components/schemas/BytesEgressLog/totals`.
+            public var totals: Components.Schemas.BytesEgressLog.TotalsPayload
+            /// Creates a new `BytesEgressLog`.
+            ///
+            /// - Parameters:
+            ///   - rows:
+            ///   - totals:
+            public init(
+                rows: Components.Schemas.BytesEgressLog.RowsPayload,
+                totals: Components.Schemas.BytesEgressLog.TotalsPayload
+            ) {
+                self.rows = rows
+                self.totals = totals
+            }
+            public enum CodingKeys: String, CodingKey {
+                case rows
+                case totals
             }
         }
         /// A change logged on the app: the index of its entry.
@@ -14884,7 +15202,7 @@ public enum Components {
                 case destinations
             }
         }
-        /// Why an update is red (`calimero_bundle::update::Reason`): `member` names a member by its path, `null` for the instance itself. `secretBindingChanged`: the release declares secret `name` it did not (`before` null) or binds it elsewhere (another host or place, or a path its earlier binding did not cover; fewer paths is not a change), each binding in one line. `unclassified`: the release a part runs or moves to (`package`, `version`) is no longer installed, so the update could not be classified and is taken as red. `pinsLineage`: the part, not pinned yet, moves into a release of `package` declaring `lineage: pinned`, so from then on it moves only to that package's newer releases by the same publisher. `grantsFileExports`: the part moves into a release of `package` declaring `files.grants = export` from one that does not, so its runs may let someone other than the owner and the organization's members export one of its files.
+        /// Why an update is red (`calimero_bundle::update::Reason`): `member` names a member by its path, `null` for the instance itself. `secretBindingChanged`: the release declares secret `name` it did not (`before` null) or binds it elsewhere (another host or place, or a path its earlier binding did not cover; fewer paths is not a change), each binding in one line. `unclassified`: the release a part runs or moves to (`package`, `version`) is no longer installed, so the update could not be classified and is taken as red. `pinsLineage`: the part, not pinned yet, moves into a release of `package` declaring `lineage: pinned`, so from then on it moves only to that package's newer releases by the same publisher. `grantsFileExports`: the part moves into a release of `package` declaring `files.grants = export` from one that does not, so its runs may let someone other than the owner and the organization's members export one of its files. `bytesEgress`: the part moves into a release of `package` declaring `bytes.egress` from one that does not, so its views may stream bytes to callers outside the organization once the owner turns that on.
         ///
         /// - Remark: Generated from `#/components/schemas/UpdateReason`.
         @frozen public enum UpdateReason: Codable, Hashable, Sendable {
@@ -15208,7 +15526,7 @@ public enum Components {
             public struct Case9Payload: Codable, Hashable, Sendable {
                 /// - Remark: Generated from `#/components/schemas/UpdateReason/case9/code`.
                 @frozen public enum CodePayload: String, Codable, Hashable, Sendable, CaseIterable {
-                    case unclassified = "unclassified"
+                    case bytesEgress = "bytesEgress"
                 }
                 /// - Remark: Generated from `#/components/schemas/UpdateReason/case9/code`.
                 public var code: Components.Schemas.UpdateReason.Case9Payload.CodePayload
@@ -15216,9 +15534,44 @@ public enum Components {
                 public var member: Swift.String?
                 /// - Remark: Generated from `#/components/schemas/UpdateReason/case9/package`.
                 public var package: Swift.String
-                /// - Remark: Generated from `#/components/schemas/UpdateReason/case9/version`.
-                public var version: Swift.String
                 /// Creates a new `Case9Payload`.
+                ///
+                /// - Parameters:
+                ///   - code:
+                ///   - member:
+                ///   - package:
+                public init(
+                    code: Components.Schemas.UpdateReason.Case9Payload.CodePayload,
+                    member: Swift.String? = nil,
+                    package: Swift.String
+                ) {
+                    self.code = code
+                    self.member = member
+                    self.package = package
+                }
+                public enum CodingKeys: String, CodingKey {
+                    case code
+                    case member
+                    case package
+                }
+            }
+            /// - Remark: Generated from `#/components/schemas/UpdateReason/case9`.
+            case case9(Components.Schemas.UpdateReason.Case9Payload)
+            /// - Remark: Generated from `#/components/schemas/UpdateReason/case10`.
+            public struct Case10Payload: Codable, Hashable, Sendable {
+                /// - Remark: Generated from `#/components/schemas/UpdateReason/case10/code`.
+                @frozen public enum CodePayload: String, Codable, Hashable, Sendable, CaseIterable {
+                    case unclassified = "unclassified"
+                }
+                /// - Remark: Generated from `#/components/schemas/UpdateReason/case10/code`.
+                public var code: Components.Schemas.UpdateReason.Case10Payload.CodePayload
+                /// - Remark: Generated from `#/components/schemas/UpdateReason/case10/member`.
+                public var member: Swift.String?
+                /// - Remark: Generated from `#/components/schemas/UpdateReason/case10/package`.
+                public var package: Swift.String
+                /// - Remark: Generated from `#/components/schemas/UpdateReason/case10/version`.
+                public var version: Swift.String
+                /// Creates a new `Case10Payload`.
                 ///
                 /// - Parameters:
                 ///   - code:
@@ -15226,7 +15579,7 @@ public enum Components {
                 ///   - package:
                 ///   - version:
                 public init(
-                    code: Components.Schemas.UpdateReason.Case9Payload.CodePayload,
+                    code: Components.Schemas.UpdateReason.Case10Payload.CodePayload,
                     member: Swift.String? = nil,
                     package: Swift.String,
                     version: Swift.String
@@ -15243,8 +15596,8 @@ public enum Components {
                     case version
                 }
             }
-            /// - Remark: Generated from `#/components/schemas/UpdateReason/case9`.
-            case case9(Components.Schemas.UpdateReason.Case9Payload)
+            /// - Remark: Generated from `#/components/schemas/UpdateReason/case10`.
+            case case10(Components.Schemas.UpdateReason.Case10Payload)
             public init(from decoder: any Decoder) throws {
                 var errors: [any Error] = []
                 do {
@@ -15301,6 +15654,12 @@ public enum Components {
                 } catch {
                     errors.append(error)
                 }
+                do {
+                    self = .case10(try .init(from: decoder))
+                    return
+                } catch {
+                    errors.append(error)
+                }
                 throw Swift.DecodingError.failedToDecodeOneOfSchema(
                     type: Self.self,
                     codingPath: decoder.codingPath,
@@ -15326,6 +15685,8 @@ public enum Components {
                 case let .case8(value):
                     try value.encode(to: encoder)
                 case let .case9(value):
+                    try value.encode(to: encoder)
+                case let .case10(value):
                     try value.encode(to: encoder)
                 }
             }
@@ -16598,7 +16959,7 @@ public enum Components {
                 case targets
             }
         }
-        /// An app instance as the directory records it. `executor` is absent for an SDK 0.12 app (wasmer), which this node lists but does not run; `release` is the package release it runs, absent for a record from before or a raw upload; `restore` is a restore from a backup under way; `restorePoint` the restore point of its last upgrade, which an owner or admin may undo for a week (`POST /apps/{app}/undo`); `egressOff`: the instance's own egress switch is off (`POST /apps/{app}/egress`), absent while on; `lineage`: the package and signer a release declaring `lineage: pinned` pinned it to, and `floor`, the newest version it has been judged at, absent while unpinned: it moves only to releases of that package, never one older than `floor`.
+        /// An app instance as the directory records it. `executor` is absent for an SDK 0.12 app (wasmer), which this node lists but does not run; `release` is the package release it runs, absent for a record from before or a raw upload; `restore` is a restore from a backup under way; `restorePoint` the restore point of its last upgrade, which an owner or admin may undo for a week (`POST /apps/{app}/undo`); `egressEpoch` counts what ends the owner's bytes egress switch (a move, a release that does not declare it, an undo, a restore), absent at zero; `egressOff`: the instance's own egress switch is off (`POST /apps/{app}/egress`), absent while on; `lineage`: the package and signer a release declaring `lineage: pinned` pinned it to, and `floor`, the newest version it has been judged at, absent while unpinned: it moves only to releases of that package, never one older than `floor`.
         ///
         /// - Remark: Generated from `#/components/schemas/App`.
         public struct App: Codable, Hashable, Sendable {
@@ -16749,6 +17110,8 @@ public enum Components {
             public var attached: Components.Schemas.App.AttachedPayload?
             /// - Remark: Generated from `#/components/schemas/App/restorePoint`.
             public var restorePoint: Components.Schemas.RestorePoint?
+            /// - Remark: Generated from `#/components/schemas/App/egressEpoch`.
+            public var egressEpoch: Swift.Int64?
             /// - Remark: Generated from `#/components/schemas/App/egressOff`.
             public var egressOff: Swift.Bool?
             /// - Remark: Generated from `#/components/schemas/App/lineage`.
@@ -16808,6 +17171,7 @@ public enum Components {
             ///   - links:
             ///   - attached:
             ///   - restorePoint:
+            ///   - egressEpoch:
             ///   - egressOff:
             ///   - lineage:
             public init(
@@ -16834,6 +17198,7 @@ public enum Components {
                 links: Components.Schemas.App.LinksPayload? = nil,
                 attached: Components.Schemas.App.AttachedPayload? = nil,
                 restorePoint: Components.Schemas.RestorePoint? = nil,
+                egressEpoch: Swift.Int64? = nil,
                 egressOff: Swift.Bool? = nil,
                 lineage: Components.Schemas.App.LineagePayload? = nil
             ) {
@@ -16860,6 +17225,7 @@ public enum Components {
                 self.links = links
                 self.attached = attached
                 self.restorePoint = restorePoint
+                self.egressEpoch = egressEpoch
                 self.egressOff = egressOff
                 self.lineage = lineage
             }
@@ -16887,6 +17253,7 @@ public enum Components {
                 case links
                 case attached
                 case restorePoint
+                case egressEpoch
                 case egressOff
                 case lineage
             }
@@ -24605,6 +24972,449 @@ public enum Operations {
             }
         }
     }
+    /// An app's bytes egress switch
+    ///
+    /// Whether the app's release declares `bytes.egress` and the owner's switch as last set (none while it never was: off); the app's owner or an admin of its organization.
+    ///
+    /// **Who:** an account holder (a passkey session not bound to an app's frontend).
+    ///
+    /// - Remark: HTTP `GET /apps/{app}/egress/bytes`.
+    /// - Remark: Generated from `#/paths//apps/{app}/egress/bytes/get(bytes_egress_read)`.
+    public enum BytesEgressRead {
+        public static let id: Swift.String = "bytes_egress_read"
+        public struct Input: Sendable, Hashable {
+            /// - Remark: Generated from `#/paths/apps/{app}/egress/bytes/GET/path`.
+            public struct Path: Sendable, Hashable {
+                /// - Remark: Generated from `#/paths/apps/{app}/egress/bytes/GET/path/app`.
+                public var app: Swift.String
+                /// Creates a new `Path`.
+                ///
+                /// - Parameters:
+                ///   - app:
+                public init(app: Swift.String) {
+                    self.app = app
+                }
+            }
+            public var path: Operations.BytesEgressRead.Input.Path
+            /// - Remark: Generated from `#/paths/apps/{app}/egress/bytes/GET/header`.
+            public struct Headers: Sendable, Hashable {
+                public var accept: [OpenAPIRuntime.AcceptHeaderContentType<Operations.BytesEgressRead.AcceptableContentType>]
+                /// Creates a new `Headers`.
+                ///
+                /// - Parameters:
+                ///   - accept:
+                public init(accept: [OpenAPIRuntime.AcceptHeaderContentType<Operations.BytesEgressRead.AcceptableContentType>] = .defaultValues()) {
+                    self.accept = accept
+                }
+            }
+            public var headers: Operations.BytesEgressRead.Input.Headers
+            /// Creates a new `Input`.
+            ///
+            /// - Parameters:
+            ///   - path:
+            ///   - headers:
+            public init(
+                path: Operations.BytesEgressRead.Input.Path,
+                headers: Operations.BytesEgressRead.Input.Headers = .init()
+            ) {
+                self.path = path
+                self.headers = headers
+            }
+        }
+        @frozen public enum Output: Sendable, Hashable {
+            public struct Ok: Sendable, Hashable {
+                /// - Remark: Generated from `#/paths/apps/{app}/egress/bytes/GET/responses/200/content`.
+                @frozen public enum Body: Sendable, Hashable {
+                    /// - Remark: Generated from `#/paths/apps/{app}/egress/bytes/GET/responses/200/content/application\/json`.
+                    case json(Components.Schemas.BytesEgress)
+                    /// The associated value of the enum case if `self` is `.json`.
+                    ///
+                    /// - Throws: An error if `self` is not `.json`.
+                    /// - SeeAlso: `.json`.
+                    public var json: Components.Schemas.BytesEgress {
+                        get throws {
+                            switch self {
+                            case let .json(body):
+                                return body
+                            }
+                        }
+                    }
+                }
+                /// Received HTTP response body
+                public var body: Operations.BytesEgressRead.Output.Ok.Body
+                /// Creates a new `Ok`.
+                ///
+                /// - Parameters:
+                ///   - body: Received HTTP response body
+                public init(body: Operations.BytesEgressRead.Output.Ok.Body) {
+                    self.body = body
+                }
+            }
+            /// OK
+            ///
+            /// - Remark: Generated from `#/paths//apps/{app}/egress/bytes/get(bytes_egress_read)/responses/200`.
+            ///
+            /// HTTP response code: `200 ok`.
+            case ok(Operations.BytesEgressRead.Output.Ok)
+            /// The associated value of the enum case if `self` is `.ok`.
+            ///
+            /// - Throws: An error if `self` is not `.ok`.
+            /// - SeeAlso: `.ok`.
+            public var ok: Operations.BytesEgressRead.Output.Ok {
+                get throws {
+                    switch self {
+                    case let .ok(response):
+                        return response
+                    default:
+                        try throwUnexpectedResponseStatus(
+                            expectedStatus: "ok",
+                            response: self
+                        )
+                    }
+                }
+            }
+            /// Undocumented response.
+            ///
+            /// A response with a code that is not documented in the OpenAPI document.
+            case undocumented(statusCode: Swift.Int, OpenAPIRuntime.UndocumentedPayload)
+        }
+        @frozen public enum AcceptableContentType: AcceptableProtocol {
+            case json
+            case other(Swift.String)
+            public init?(rawValue: Swift.String) {
+                switch rawValue.lowercased() {
+                case "application/json":
+                    self = .json
+                default:
+                    self = .other(rawValue)
+                }
+            }
+            public var rawValue: Swift.String {
+                switch self {
+                case let .other(string):
+                    return string
+                case .json:
+                    return "application/json"
+                }
+            }
+            public static var allCases: [Self] {
+                [
+                    .json
+                ]
+            }
+        }
+    }
+    /// Turn an app's bytes egress on or off
+    ///
+    /// Whether a view's stream may go to a caller who is neither the app's owner nor a member of its organization: off on every new install, even when the release declares `bytes.egress`; while off or undeclared such a stream is `404`, and the owner's and members' streams are never affected. The app's owner or an admin of its organization, with a passkey over `{ on }` either way (`412` first; the retry's body adds `confirm`). Turning it on for a release that does not declare it is `409 BYTES_EGRESS_NOT_DECLARED`.
+    ///
+    /// **Who:** an account holder (a passkey session not bound to an app's frontend). **Step-up:** answers `412 CONFIRM_REQUIRED` first; send the same request again with `confirm`, a passkey assertion over `details.challenge`.
+    ///
+    /// - Remark: HTTP `POST /apps/{app}/egress/bytes`.
+    /// - Remark: Generated from `#/paths//apps/{app}/egress/bytes/post(bytes_egress_set)`.
+    public enum BytesEgressSet {
+        public static let id: Swift.String = "bytes_egress_set"
+        public struct Input: Sendable, Hashable {
+            /// - Remark: Generated from `#/paths/apps/{app}/egress/bytes/POST/path`.
+            public struct Path: Sendable, Hashable {
+                /// - Remark: Generated from `#/paths/apps/{app}/egress/bytes/POST/path/app`.
+                public var app: Swift.String
+                /// Creates a new `Path`.
+                ///
+                /// - Parameters:
+                ///   - app:
+                public init(app: Swift.String) {
+                    self.app = app
+                }
+            }
+            public var path: Operations.BytesEgressSet.Input.Path
+            /// - Remark: Generated from `#/paths/apps/{app}/egress/bytes/POST/header`.
+            public struct Headers: Sendable, Hashable {
+                public var accept: [OpenAPIRuntime.AcceptHeaderContentType<Operations.BytesEgressSet.AcceptableContentType>]
+                /// Creates a new `Headers`.
+                ///
+                /// - Parameters:
+                ///   - accept:
+                public init(accept: [OpenAPIRuntime.AcceptHeaderContentType<Operations.BytesEgressSet.AcceptableContentType>] = .defaultValues()) {
+                    self.accept = accept
+                }
+            }
+            public var headers: Operations.BytesEgressSet.Input.Headers
+            /// - Remark: Generated from `#/paths/apps/{app}/egress/bytes/POST/requestBody`.
+            @frozen public enum Body: Sendable, Hashable {
+                /// - Remark: Generated from `#/paths/apps/{app}/egress/bytes/POST/requestBody/json`.
+                public struct JsonPayload: Codable, Hashable, Sendable {
+                    /// - Remark: Generated from `#/paths/apps/{app}/egress/bytes/POST/requestBody/json/on`.
+                    public var on: Swift.Bool
+                    /// - Remark: Generated from `#/paths/apps/{app}/egress/bytes/POST/requestBody/json/confirm`.
+                    public var confirm: Components.Schemas.Confirm?
+                    /// Creates a new `JsonPayload`.
+                    ///
+                    /// - Parameters:
+                    ///   - on:
+                    ///   - confirm:
+                    public init(
+                        on: Swift.Bool,
+                        confirm: Components.Schemas.Confirm? = nil
+                    ) {
+                        self.on = on
+                        self.confirm = confirm
+                    }
+                    public enum CodingKeys: String, CodingKey {
+                        case on
+                        case confirm
+                    }
+                    public init(from decoder: any Decoder) throws {
+                        let container = try decoder.container(keyedBy: CodingKeys.self)
+                        self.on = try container.decode(
+                            Swift.Bool.self,
+                            forKey: .on
+                        )
+                        self.confirm = try container.decodeIfPresent(
+                            Components.Schemas.Confirm.self,
+                            forKey: .confirm
+                        )
+                        try decoder.ensureNoAdditionalProperties(knownKeys: [
+                            "on",
+                            "confirm"
+                        ])
+                    }
+                }
+                /// - Remark: Generated from `#/paths/apps/{app}/egress/bytes/POST/requestBody/content/application\/json`.
+                case json(Operations.BytesEgressSet.Input.Body.JsonPayload)
+            }
+            public var body: Operations.BytesEgressSet.Input.Body
+            /// Creates a new `Input`.
+            ///
+            /// - Parameters:
+            ///   - path:
+            ///   - headers:
+            ///   - body:
+            public init(
+                path: Operations.BytesEgressSet.Input.Path,
+                headers: Operations.BytesEgressSet.Input.Headers = .init(),
+                body: Operations.BytesEgressSet.Input.Body
+            ) {
+                self.path = path
+                self.headers = headers
+                self.body = body
+            }
+        }
+        @frozen public enum Output: Sendable, Hashable {
+            public struct Ok: Sendable, Hashable {
+                /// - Remark: Generated from `#/paths/apps/{app}/egress/bytes/POST/responses/200/content`.
+                @frozen public enum Body: Sendable, Hashable {
+                    /// - Remark: Generated from `#/paths/apps/{app}/egress/bytes/POST/responses/200/content/application\/json`.
+                    case json(Components.Schemas.Logged)
+                    /// The associated value of the enum case if `self` is `.json`.
+                    ///
+                    /// - Throws: An error if `self` is not `.json`.
+                    /// - SeeAlso: `.json`.
+                    public var json: Components.Schemas.Logged {
+                        get throws {
+                            switch self {
+                            case let .json(body):
+                                return body
+                            }
+                        }
+                    }
+                }
+                /// Received HTTP response body
+                public var body: Operations.BytesEgressSet.Output.Ok.Body
+                /// Creates a new `Ok`.
+                ///
+                /// - Parameters:
+                ///   - body: Received HTTP response body
+                public init(body: Operations.BytesEgressSet.Output.Ok.Body) {
+                    self.body = body
+                }
+            }
+            /// OK
+            ///
+            /// - Remark: Generated from `#/paths//apps/{app}/egress/bytes/post(bytes_egress_set)/responses/200`.
+            ///
+            /// HTTP response code: `200 ok`.
+            case ok(Operations.BytesEgressSet.Output.Ok)
+            /// The associated value of the enum case if `self` is `.ok`.
+            ///
+            /// - Throws: An error if `self` is not `.ok`.
+            /// - SeeAlso: `.ok`.
+            public var ok: Operations.BytesEgressSet.Output.Ok {
+                get throws {
+                    switch self {
+                    case let .ok(response):
+                        return response
+                    default:
+                        try throwUnexpectedResponseStatus(
+                            expectedStatus: "ok",
+                            response: self
+                        )
+                    }
+                }
+            }
+            /// Undocumented response.
+            ///
+            /// A response with a code that is not documented in the OpenAPI document.
+            case undocumented(statusCode: Swift.Int, OpenAPIRuntime.UndocumentedPayload)
+        }
+        @frozen public enum AcceptableContentType: AcceptableProtocol {
+            case json
+            case other(Swift.String)
+            public init?(rawValue: Swift.String) {
+                switch rawValue.lowercased() {
+                case "application/json":
+                    self = .json
+                default:
+                    self = .other(rawValue)
+                }
+            }
+            public var rawValue: Swift.String {
+                switch self {
+                case let .other(string):
+                    return string
+                case .json:
+                    return "application/json"
+                }
+            }
+            public static var allCases: [Self] {
+                [
+                    .json
+                ]
+            }
+        }
+    }
+    /// An app's bytes egress log
+    ///
+    /// Every stream that started to a caller who is neither the app's owner nor a member of its organization, as core logged it (the app cannot write or drop a row), the last 1,000; the app's owner or an admin of its organization.
+    ///
+    /// **Who:** an account holder (a passkey session not bound to an app's frontend).
+    ///
+    /// - Remark: HTTP `GET /apps/{app}/egress/bytes/log`.
+    /// - Remark: Generated from `#/paths//apps/{app}/egress/bytes/log/get(bytes_egress_log)`.
+    public enum BytesEgressLog {
+        public static let id: Swift.String = "bytes_egress_log"
+        public struct Input: Sendable, Hashable {
+            /// - Remark: Generated from `#/paths/apps/{app}/egress/bytes/log/GET/path`.
+            public struct Path: Sendable, Hashable {
+                /// - Remark: Generated from `#/paths/apps/{app}/egress/bytes/log/GET/path/app`.
+                public var app: Swift.String
+                /// Creates a new `Path`.
+                ///
+                /// - Parameters:
+                ///   - app:
+                public init(app: Swift.String) {
+                    self.app = app
+                }
+            }
+            public var path: Operations.BytesEgressLog.Input.Path
+            /// - Remark: Generated from `#/paths/apps/{app}/egress/bytes/log/GET/header`.
+            public struct Headers: Sendable, Hashable {
+                public var accept: [OpenAPIRuntime.AcceptHeaderContentType<Operations.BytesEgressLog.AcceptableContentType>]
+                /// Creates a new `Headers`.
+                ///
+                /// - Parameters:
+                ///   - accept:
+                public init(accept: [OpenAPIRuntime.AcceptHeaderContentType<Operations.BytesEgressLog.AcceptableContentType>] = .defaultValues()) {
+                    self.accept = accept
+                }
+            }
+            public var headers: Operations.BytesEgressLog.Input.Headers
+            /// Creates a new `Input`.
+            ///
+            /// - Parameters:
+            ///   - path:
+            ///   - headers:
+            public init(
+                path: Operations.BytesEgressLog.Input.Path,
+                headers: Operations.BytesEgressLog.Input.Headers = .init()
+            ) {
+                self.path = path
+                self.headers = headers
+            }
+        }
+        @frozen public enum Output: Sendable, Hashable {
+            public struct Ok: Sendable, Hashable {
+                /// - Remark: Generated from `#/paths/apps/{app}/egress/bytes/log/GET/responses/200/content`.
+                @frozen public enum Body: Sendable, Hashable {
+                    /// - Remark: Generated from `#/paths/apps/{app}/egress/bytes/log/GET/responses/200/content/application\/json`.
+                    case json(Components.Schemas.BytesEgressLog)
+                    /// The associated value of the enum case if `self` is `.json`.
+                    ///
+                    /// - Throws: An error if `self` is not `.json`.
+                    /// - SeeAlso: `.json`.
+                    public var json: Components.Schemas.BytesEgressLog {
+                        get throws {
+                            switch self {
+                            case let .json(body):
+                                return body
+                            }
+                        }
+                    }
+                }
+                /// Received HTTP response body
+                public var body: Operations.BytesEgressLog.Output.Ok.Body
+                /// Creates a new `Ok`.
+                ///
+                /// - Parameters:
+                ///   - body: Received HTTP response body
+                public init(body: Operations.BytesEgressLog.Output.Ok.Body) {
+                    self.body = body
+                }
+            }
+            /// OK
+            ///
+            /// - Remark: Generated from `#/paths//apps/{app}/egress/bytes/log/get(bytes_egress_log)/responses/200`.
+            ///
+            /// HTTP response code: `200 ok`.
+            case ok(Operations.BytesEgressLog.Output.Ok)
+            /// The associated value of the enum case if `self` is `.ok`.
+            ///
+            /// - Throws: An error if `self` is not `.ok`.
+            /// - SeeAlso: `.ok`.
+            public var ok: Operations.BytesEgressLog.Output.Ok {
+                get throws {
+                    switch self {
+                    case let .ok(response):
+                        return response
+                    default:
+                        try throwUnexpectedResponseStatus(
+                            expectedStatus: "ok",
+                            response: self
+                        )
+                    }
+                }
+            }
+            /// Undocumented response.
+            ///
+            /// A response with a code that is not documented in the OpenAPI document.
+            case undocumented(statusCode: Swift.Int, OpenAPIRuntime.UndocumentedPayload)
+        }
+        @frozen public enum AcceptableContentType: AcceptableProtocol {
+            case json
+            case other(Swift.String)
+            public init?(rawValue: Swift.String) {
+                switch rawValue.lowercased() {
+                case "application/json":
+                    self = .json
+                default:
+                    self = .other(rawValue)
+                }
+            }
+            public var rawValue: Swift.String {
+                switch self {
+                case let .other(string):
+                    return string
+                case .json:
+                    return "application/json"
+                }
+            }
+            public static var allCases: [Self] {
+                [
+                    .json
+                ]
+            }
+        }
+    }
     /// An app's events as server-sent events
     ///
     /// Committed events from index `from`, then live ones, each to its audience. With `watch=true`, a watch stream instead: its first frame is `event: stream` with `{ stream }`, then `event: view-result` (`id: <index>:<seq>`, `{ sub, index, answer }`, or `{ sub, index, error }` for an app error) when a watched view's answer changed (the first change at once, then at most one per the watch's interval), `event: view-changed` (`{ sub, index }`) when the new answer is over 64 KiB (read it), and `event: watch-ended` (`{ sub, reason }`: `access-lost`, `view-refused` or `read-set-unbounded`) when a watch is dropped. `stream` with `last` (or `Last-Event-ID`) resumes a stream within 30 s: each watch touched after `last` is sent its current answer again; a stream that is gone comes back as a new one followed by `event: watch-reset` (`{}`), and its watches must be added again.
@@ -28093,7 +28903,7 @@ public enum Operations {
     }
     /// Call a method by its path
     ///
-    /// The body of `/intents` or `/views` without `method`, which the path names, as the app's OpenAPI document lists it: a view the running bundle's ABI declares (without `confirm`) is answered as `/views`, anything else as `/intents`, with that route's gate, step-up and limits. Retry-safe as a view always, as a call with `idempotencyKey`. `args`, `result` and each event's `data` are the app's own JSON, free-form here: the app's ABI (`GET /apps/{app}/abi`, or its OpenAPI document) types them.
+    /// The body of `/intents` or `/views` without `method`, which the path names, as the app's OpenAPI document lists it: a view the running bundle's ABI declares (without `confirm`) is answered as `/views`, anything else as `/intents`, with that route's gate, step-up and limits. Retry-safe as a view always, as a call with `idempotencyKey`. `args`, `result` and each event's `data` are the app's own JSON, free-form here: the app's ABI (`GET /apps/{app}/abi`, or its OpenAPI document) types them. A body of any media type but JSON is the call's byte body, up to 16 MiB: a method marked `acceptsBody` in the ABI takes it (any other is `400 NO_BODY_EXPECTED`, a view included), the node stores it as a file of the app, charged to the app's payer, on a majority of its replicas before the method runs, and `bytes.body` answers the file's id in that run. The args go in the `X-Calimero-Args` header (base64url JSON, at most 8 KiB; `400 BAD_ARGS_HEADER`) and the idempotency key in `Idempotency-Key`. A body no majority took is `503 BYTES_UNAVAILABLE` with `Retry-After`: nothing is logged and the key is not spent. A key already spent answers only the body it was spent on: another body, or none, is `409 KEY_BODY_MISMATCH`. A body the method does not store is collected as an unreferenced file is, and each such body counts as at least 16 MiB: an account whose bodies no call kept came to 256 MiB in the last day, per app, is refused another, as is any account once the app's came to 4 GiB: `429 TOO_MANY_UNUSED_BODIES`. A view that answers a stream is answered as `/views` does.
     ///
     /// **Who:** whoever the app's grants admit (`anyone`: any signed-in account). **Step-up:** when the method is a `confirm` method of the app's ABI, answers `412 CONFIRM_REQUIRED` first; send the same request again with `confirm`, a passkey assertion over `details.challenge`.
     ///
@@ -29422,7 +30232,7 @@ public enum Operations {
     }
     /// One pipeline run
     ///
-    /// Its record: `state`, `version`, `hash`, `computeBundle`, `inputs`, `params`, per-step `status`, `runs`, `outputs`, `result`, `reason` and `cost` (`cost` and `costSoFar` for a run with a cap). Sizes, hashes and results only for callers who may list the app's files.
+    /// Its record: `state`, `version`, `hash`, `computeBundle`, `inputs`, `params`, per-step `status`, `runs`, `outputs`, `result`, `reason` and `cost` (`usage` and `usageSoFar` for a run with a budget; `cost` and `costSoFar` for a run with a cost cap that started before usage budgets). Sizes, hashes and results only for callers who may list the app's files.
     ///
     /// **Who:** whoever the app's grants admit (`anyone`: any signed-in account).
     ///
@@ -30133,7 +30943,7 @@ public enum Operations {
     }
     /// Retry a pipeline run
     ///
-    /// The owner and the organization's members. A new run of an ended run's pipeline at the same release, hash and compute component, with the same inputs and params, the `limits` applied and `retryOf` set. `maxCost` and `idempotencyKey` as on a start.
+    /// The owner and the organization's members. A new run of an ended run's pipeline at the same release, hash and compute component, with the same inputs and params, the `limits` applied and `retryOf` set. `maxUsage` and `idempotencyKey` as on a start.
     ///
     /// **Who:** signed in (a session or an API key).
     ///
@@ -30227,28 +31037,51 @@ public enum Operations {
                     }
                     /// - Remark: Generated from `#/paths/apps/{app}/pipeline-runs/{run}/retry/POST/requestBody/json/limits`.
                     public var limits: Operations.PipelinesRetry.Input.Body.JsonPayload.LimitsPayload?
-                    /// - Remark: Generated from `#/paths/apps/{app}/pipeline-runs/{run}/retry/POST/requestBody/json/maxCost`.
-                    public var maxCost: Swift.String?
+                    /// - Remark: Generated from `#/paths/apps/{app}/pipeline-runs/{run}/retry/POST/requestBody/json/maxUsage`.
+                    public struct MaxUsagePayload: Codable, Hashable, Sendable {
+                        /// - Remark: Generated from `#/paths/apps/{app}/pipeline-runs/{run}/retry/POST/requestBody/json/maxUsage/fuel`.
+                        public var fuel: Swift.String
+                        /// - Remark: Generated from `#/paths/apps/{app}/pipeline-runs/{run}/retry/POST/requestBody/json/maxUsage/wallMs`.
+                        public var wallMs: Swift.String
+                        /// Creates a new `MaxUsagePayload`.
+                        ///
+                        /// - Parameters:
+                        ///   - fuel:
+                        ///   - wallMs:
+                        public init(
+                            fuel: Swift.String,
+                            wallMs: Swift.String
+                        ) {
+                            self.fuel = fuel
+                            self.wallMs = wallMs
+                        }
+                        public enum CodingKeys: String, CodingKey {
+                            case fuel
+                            case wallMs
+                        }
+                    }
+                    /// - Remark: Generated from `#/paths/apps/{app}/pipeline-runs/{run}/retry/POST/requestBody/json/maxUsage`.
+                    public var maxUsage: Operations.PipelinesRetry.Input.Body.JsonPayload.MaxUsagePayload?
                     /// - Remark: Generated from `#/paths/apps/{app}/pipeline-runs/{run}/retry/POST/requestBody/json/idempotencyKey`.
                     public var idempotencyKey: Swift.String?
                     /// Creates a new `JsonPayload`.
                     ///
                     /// - Parameters:
                     ///   - limits:
-                    ///   - maxCost:
+                    ///   - maxUsage:
                     ///   - idempotencyKey:
                     public init(
                         limits: Operations.PipelinesRetry.Input.Body.JsonPayload.LimitsPayload? = nil,
-                        maxCost: Swift.String? = nil,
+                        maxUsage: Operations.PipelinesRetry.Input.Body.JsonPayload.MaxUsagePayload? = nil,
                         idempotencyKey: Swift.String? = nil
                     ) {
                         self.limits = limits
-                        self.maxCost = maxCost
+                        self.maxUsage = maxUsage
                         self.idempotencyKey = idempotencyKey
                     }
                     public enum CodingKeys: String, CodingKey {
                         case limits
-                        case maxCost
+                        case maxUsage
                         case idempotencyKey
                     }
                     public init(from decoder: any Decoder) throws {
@@ -30257,9 +31090,9 @@ public enum Operations {
                             Operations.PipelinesRetry.Input.Body.JsonPayload.LimitsPayload.self,
                             forKey: .limits
                         )
-                        self.maxCost = try container.decodeIfPresent(
-                            Swift.String.self,
-                            forKey: .maxCost
+                        self.maxUsage = try container.decodeIfPresent(
+                            Operations.PipelinesRetry.Input.Body.JsonPayload.MaxUsagePayload.self,
+                            forKey: .maxUsage
                         )
                         self.idempotencyKey = try container.decodeIfPresent(
                             Swift.String.self,
@@ -30267,7 +31100,7 @@ public enum Operations {
                         )
                         try decoder.ensureNoAdditionalProperties(knownKeys: [
                             "limits",
-                            "maxCost",
+                            "maxUsage",
                             "idempotencyKey"
                         ])
                     }
@@ -30924,7 +31757,7 @@ public enum Operations {
     }
     /// Start a pipeline run
     ///
-    /// The owner and the organization's members. Starts a run of a pipeline the app's release registers. `maxCost` (micro-units, a decimal string) caps the run, and `worstCase` answers it; an API key must give it (`400 MAX_COST_REQUIRED`). With an `idempotencyKey` a repeat by the same caller answers the run it started while the app keeps it, and the same key with another body is `409 IDEMPOTENCY_KEY_REUSED`; a key is 1 to 256 bytes (`400 BAD_IDEMPOTENCY_KEY`).
+    /// The owner and the organization's members. Starts a run of a pipeline the app's release registers. `maxUsage` (`{ fuel, wallMs }`, each a decimal string above zero) is a budget for all the run's jobs together: each job is granted what is left of it, and `worstCase` answers what the pipeline could use at its caps. An API key or an app must give it (`400 MAX_USAGE_REQUIRED`), and it waits for the cluster version that carries it (`409 FEATURE_NOT_ACTIVE`). With an `idempotencyKey` a repeat by the same caller answers the run it started while the app keeps it, and the same key with another body is `409 IDEMPOTENCY_KEY_REUSED`; a key is 1 to 256 bytes (`400 BAD_IDEMPOTENCY_KEY`).
     ///
     /// **Who:** signed in (a session or an API key).
     ///
@@ -31009,8 +31842,31 @@ public enum Operations {
                     }
                     /// - Remark: Generated from `#/paths/apps/{app}/pipelines/{name}/runs/POST/requestBody/json/params`.
                     public var params: Operations.PipelinesStart.Input.Body.JsonPayload.ParamsPayload?
-                    /// - Remark: Generated from `#/paths/apps/{app}/pipelines/{name}/runs/POST/requestBody/json/maxCost`.
-                    public var maxCost: Swift.String?
+                    /// - Remark: Generated from `#/paths/apps/{app}/pipelines/{name}/runs/POST/requestBody/json/maxUsage`.
+                    public struct MaxUsagePayload: Codable, Hashable, Sendable {
+                        /// - Remark: Generated from `#/paths/apps/{app}/pipelines/{name}/runs/POST/requestBody/json/maxUsage/fuel`.
+                        public var fuel: Swift.String
+                        /// - Remark: Generated from `#/paths/apps/{app}/pipelines/{name}/runs/POST/requestBody/json/maxUsage/wallMs`.
+                        public var wallMs: Swift.String
+                        /// Creates a new `MaxUsagePayload`.
+                        ///
+                        /// - Parameters:
+                        ///   - fuel:
+                        ///   - wallMs:
+                        public init(
+                            fuel: Swift.String,
+                            wallMs: Swift.String
+                        ) {
+                            self.fuel = fuel
+                            self.wallMs = wallMs
+                        }
+                        public enum CodingKeys: String, CodingKey {
+                            case fuel
+                            case wallMs
+                        }
+                    }
+                    /// - Remark: Generated from `#/paths/apps/{app}/pipelines/{name}/runs/POST/requestBody/json/maxUsage`.
+                    public var maxUsage: Operations.PipelinesStart.Input.Body.JsonPayload.MaxUsagePayload?
                     /// - Remark: Generated from `#/paths/apps/{app}/pipelines/{name}/runs/POST/requestBody/json/idempotencyKey`.
                     public var idempotencyKey: Swift.String?
                     /// Creates a new `JsonPayload`.
@@ -31018,23 +31874,23 @@ public enum Operations {
                     /// - Parameters:
                     ///   - inputs:
                     ///   - params:
-                    ///   - maxCost:
+                    ///   - maxUsage:
                     ///   - idempotencyKey:
                     public init(
                         inputs: Operations.PipelinesStart.Input.Body.JsonPayload.InputsPayload? = nil,
                         params: Operations.PipelinesStart.Input.Body.JsonPayload.ParamsPayload? = nil,
-                        maxCost: Swift.String? = nil,
+                        maxUsage: Operations.PipelinesStart.Input.Body.JsonPayload.MaxUsagePayload? = nil,
                         idempotencyKey: Swift.String? = nil
                     ) {
                         self.inputs = inputs
                         self.params = params
-                        self.maxCost = maxCost
+                        self.maxUsage = maxUsage
                         self.idempotencyKey = idempotencyKey
                     }
                     public enum CodingKeys: String, CodingKey {
                         case inputs
                         case params
-                        case maxCost
+                        case maxUsage
                         case idempotencyKey
                     }
                     public init(from decoder: any Decoder) throws {
@@ -31047,9 +31903,9 @@ public enum Operations {
                             Operations.PipelinesStart.Input.Body.JsonPayload.ParamsPayload.self,
                             forKey: .params
                         )
-                        self.maxCost = try container.decodeIfPresent(
-                            Swift.String.self,
-                            forKey: .maxCost
+                        self.maxUsage = try container.decodeIfPresent(
+                            Operations.PipelinesStart.Input.Body.JsonPayload.MaxUsagePayload.self,
+                            forKey: .maxUsage
                         )
                         self.idempotencyKey = try container.decodeIfPresent(
                             Swift.String.self,
@@ -31058,7 +31914,7 @@ public enum Operations {
                         try decoder.ensureNoAdditionalProperties(knownKeys: [
                             "inputs",
                             "params",
-                            "maxCost",
+                            "maxUsage",
                             "idempotencyKey"
                         ])
                     }
@@ -32508,7 +33364,7 @@ public enum Operations {
     }
     /// The secrets an app's release declares
     ///
-    /// For each secret the release the instance runs declares (its signed manifest's `secrets`): its binding, the one `host`, the path prefixes there it is attached under (`paths`, on whole segments; `/` for every path) and the one place the node attaches it (`header` with its `format`, or `bodyField`), with `binding` saying it in one line ("sends OPENAI_API_KEY as the Authorization header (Bearer …) to api.openai.com under /v1/"), its description and whether it is required, and `source`: `app` when the instance has its own value (with its `fingerprint`, the first 16 hex digits of its SHA-256, `setBy` and `setAt`), else `deployment` when the deployment it was created from holds one (`deployment_secret_set`; nothing more of it), else `cluster` (the operator's, if it bound one). Never a value. The owner, or whoever manages the organization's apps.
+    /// For each secret the release the instance runs declares (its signed manifest's `secrets`): its binding, the one `host`, the path prefixes there it is attached under (`paths`, on whole segments; `/` for every path) and the one place the node attaches it (`header` with its `format`, or `bodyField`), with `binding` saying it in one line ("sends OPENAI_API_KEY as the Authorization header (Bearer …) to api.openai.com under /v1/"), its description and whether it is required, and `source`: `app` when the instance has its own value (with its `fingerprint`, the first 16 hex digits of its SHA-256, `setBy` and `setAt`), else `deployment` when the deployment it was created from holds one (`deployment_secret_set`; nothing more of it), else `operator` when the cluster operator's value of it is granted to the instance or its organization and scoped to its package, signer and the binding's host (`ops_secret_set`, `ops_secret_grant`; nothing more of it), else `cluster` (a node's operator value, if it bound one). `managed: true` when a secret of the cluster operator's of that name is scoped to the release's package and signer: then no value of the instance's own or its deployment's is used, `source` is `operator` while the secret is granted to the instance and bound to the binding's host, else `cluster`. Never a value. The owner, or whoever manages the organization's apps.
     ///
     /// **Who:** signed in (a session or an API key).
     ///
@@ -32640,7 +33496,7 @@ public enum Operations {
     }
     /// Set an app's own value of a declared secret
     ///
-    /// Attached by the node only where the secret's binding says (its host, header or body field), never shown again (`app_secrets` answers its fingerprint), kept in the app's log on its replicas, out of the app's own reach. The owner, or whoever manages the organization's apps, with a step-up over `{ name, fingerprint }`: the value is never in the consent. `404` for a name the release does not declare; 1 to 4,096 bytes (`400 BAD_SECRET`); `409 CLUSTER_NOT_UPGRADED` while a node runs an earlier release.
+    /// Attached by the node only where the secret's binding says (its host, header or body field), never shown again (`app_secrets` answers its fingerprint), kept in the app's log on its replicas, out of the app's own reach. The owner, or whoever manages the organization's apps, with a step-up over `{ name, fingerprint }`: the value is never in the consent. `404` for a name the release does not declare; `403 SECRET_MANAGED`, before any step-up, for one a secret of the cluster operator's covers (`managed` in `app_secrets`); 1 to 4,096 bytes (`400 BAD_SECRET`); `409 CLUSTER_NOT_UPGRADED` while a node runs an earlier release.
     ///
     /// **Who:** an account holder (a passkey session not bound to an app's frontend). **Step-up:** answers `412 CONFIRM_REQUIRED` first; send the same request again with `confirm`, a passkey assertion over `details.challenge`.
     ///
@@ -34576,7 +35432,7 @@ public enum Operations {
     }
     /// Read with a view method
     ///
-    /// Read linearizably (`consistency: "strong"`, the default; any value but `"stale"` reads as it): the replica answering waits until it applied the index the app's leader names once it confirmed it leads, and sends the view to the leader if it cannot catch up; or (`"stale"`) on the replica answering, as it stands; `minIndex` waits until the replica applied it (`503 NOT_CAUGHT_UP`). `args`, `result` and each event's `data` are the app's own JSON, free-form here: the app's ABI (`GET /apps/{app}/abi`, or its OpenAPI document) types them.
+    /// Read linearizably (`consistency: "strong"`, the default; any value but `"stale"` reads as it): the replica answering waits until it applied the index the app's leader names once it confirmed it leads, and sends the view to the leader if it cannot catch up; or (`"stale"`) on the replica answering, as it stands; `minIndex` waits until the replica applied it (`503 NOT_CAUGHT_UP`). `args`, `result` and each event's `data` are the app's own JSON, free-form here: the app's ABI (`GET /apps/{app}/abi`, or its OpenAPI document) types them. A view that answers a stream of byte parts (`bytes.answer-stream`) is answered not with a `ViewResult` but with `Content-Type: application/vnd.calimero.stream`: a 4-byte big-endian length and that many bytes of JSON record (`{ size, pieces: [{ segment, segmentLen, offset, len }] }`: the total length and each piece's segment hash as stored), then the bytes of the pieces in order, then the 32-byte SHA-256 of those bytes. A client checks each whole segment against its stored hash as it arrives, and the trailer at the end, which alone confirms a ranged piece; a body that ends before the trailer is cut short. A node serves at most 16 streams at once, 4 to one account, 2 to the callers of one app that have no account and 8 to one app (`503 BUSY` past the first, `429 RATE_LIMITED` past a share), sends at most 256 KiB at a time, drops a reader that takes nothing for 30 seconds and cuts a stream that lasts longer than 60 seconds plus its size at 64 KiB a second; an answer whose distinct segments are longer than the bytes it sends plus 64 MiB is `422 STREAM_TOO_SPARSE`; the view's own value is dropped, and the stream goes to whoever the view answered.
     ///
     /// **Who:** whoever the app's grants admit (`anyone`: any signed-in account).
     ///
@@ -42047,7 +42903,7 @@ public enum Operations {
     }
     /// Set a deployment's value of a secret
     ///
-    /// Every instance created from the deployment uses it unless the instance set its own (`app_secret_set`), and only where the secret's binding says (its host, header or body field), for an instance whose release declares the name; it wins over the operator's. Kept in the system group's state, sealed, never shown again (`deployment_secrets` answers its fingerprint) and out of every app's reach. A manager of the deployment, with a step-up over `deployment:{id} / __set_secret / { name, fingerprint }`: the value is never in the consent. `404 UNDECLARED_SECRET` unless a release the deployment offers declares the name, or a release one of those references in its signed `uses` (an installed release of the package inside the reference's range), whose value reaches the apps an instance creates with it; a name of A-Z, 0-9 and `_` and a value of 1 to 4,096 bytes (`400 BAD_SECRET`); at most 16 per deployment (`429 QUOTA_EXCEEDED`); `409 FEATURE_NOT_ACTIVE` below cluster version 1.0.0-rc.32.
+    /// Every instance created from the deployment uses it unless the instance set its own (`app_secret_set`), and only where the secret's binding says (its host, header or body field), for an instance whose release declares the name; it wins over a node's operator value, and is not used for a release a secret of the cluster operator's of that name covers (`managed` in `app_secrets`). Kept in the system group's state, sealed, never shown again (`deployment_secrets` answers its fingerprint) and out of every app's reach. A manager of the deployment, with a step-up over `deployment:{id} / __set_secret / { name, fingerprint }`: the value is never in the consent. `404 UNDECLARED_SECRET` unless a release the deployment offers declares the name, or a release one of those references in its signed `uses` (an installed release of the package inside the reference's range), whose value reaches the apps an instance creates with it; a name of A-Z, 0-9 and `_` and a value of 1 to 4,096 bytes (`400 BAD_SECRET`); at most 16 per deployment (`429 QUOTA_EXCEEDED`); `409 FEATURE_NOT_ACTIVE` below cluster version 1.0.0-rc.32.
     ///
     /// **Who:** an account holder (a passkey session not bound to an app's frontend). **Step-up:** answers `412 CONFIRM_REQUIRED` first; send the same request again with `confirm`, a passkey assertion over `details.challenge`.
     ///

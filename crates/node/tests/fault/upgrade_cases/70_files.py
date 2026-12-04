@@ -259,3 +259,16 @@ not_covered("Blobs and files", "A public file: a run's `runs.request-public` of 
             "(`Feature::PublicFiles`), so the release the upgrade path starts on cannot seed one, and it packs no "
             "release that declares it yet. `tests/it/public_files.rs`, `component::blobs`' record round trips and "
             "`system::cluster_version`'s per-feature entries cover it on one build")
+
+not_covered("Blobs and files", "A call that carries a byte body (`POST /apps/{app}/methods/{method}` with a non-JSON body, "
+            "`#[app::accepts_body]`, WIT `bytes.body`)",
+            "the call entry gains an optional `body` that only the new release writes, and the `bytes` import exists "
+            "only in the new release, so the release the upgrade path starts on has no such call to seed and "
+            "refuses an app built against the import. "
+            "`tests/it/component_files/bytes_bodies.rs` covers the call, its refusals and its retention on one build")
+
+not_covered("Blobs and files", "A view that answers a stream of byte parts (`bytes.answer-stream`, `Content-Type: "
+            "application/vnd.calimero.stream`) and a call, view or timer that reads a file with `bytes.open`",
+            "the `bytes.open` and `bytes.answer-stream` imports exist only in the new release, so the release the "
+            "upgrade path starts on has no component to seed one with, and the stream is an answer, never stored. "
+            "`tests/it/component_files/streamed_views.rs` covers the stream, its refusals, its cap and the read bounds on one build")

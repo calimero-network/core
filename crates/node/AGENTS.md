@@ -58,6 +58,22 @@ that implements it. A module's own detail is in its `//!` doc. Read
   replica restored from copied rows), `tests/it/cluster/system_group.rs`'s
   `a_restarted_node_reads_its_system_state_from_its_rows_without_replaying` and
   `a_lagging_system_replica_installs_a_snapshot_of_roots_rows`.
+- **An app group's own records are tables** (`component/tables.rs`; [storage](../../docs/src/content/docs/protocol/storage.mdx),
+  "An app group's tables"): actions, the xcall outbox and dead letters, compute runs, pipeline
+  runs and their keys, step items, step-run proofs, job reports and attestations and the step
+  cache are `calimero-collections` tables (`AppTables`, a `rows::Store` over the group's hidden
+  rows under `rows::TABLES`, `Store::hidden`), so the disk shows no id and no order. The store
+  holds the group's table keys in memory to read a range in order (`runs` by pipeline run and
+  step, so cancelling a step reads its runs only; a step's items as one key range; the step
+  cache's oldest entry as the first of its `age` index). An entry's writes stay pending until
+  the batch commits, as the system state's: `AppMachine::apply` hands them to the batch
+  (`AppTables::flush`, a read fault fails the entry), `committed` lets them go, `restore` opens
+  the tables again, and a fork (`AppMachine::fork`) shares the key set by copy. Each table
+  writes its layout's version row with its first write; a group whose table holds another
+  version than `tables::VERSIONS` names is refused as it opens, naming the table. Idempotency
+  records, blob records, run scopes and the app's own keys stay hidden rows of their own tags.
+  Regressions: `component/tests/pipelines.rs`'s `stopping_a_step_reads_none_of_another_steps_runs`,
+  `component/tests/runs.rs`'s `a_table_at_another_version_is_refused_as_the_group_opens`.
 - **The log decides authority.** System commands carry their `actor` and their proof; `apply`
   judges them on every node, so a node that only sees the log cannot forge a decision
   (`proof.rs`, `system::authorize`).
@@ -89,6 +105,12 @@ that implements it. A module's own detail is in its `//!` doc. Read
   heartbeating until it is written to (calimero-log's `quiet`); `internal/raft` takes a node's
   `Alive` notice on its sender alone, and `internal/raft/batch` carries `Quiet` and `Wake`
   notices judged as a heartbeat of their group. `calimero_raft_quiet_groups` counts them.
+- **An organization without a copy is asked of its leader.** Once the cluster version brings
+  `TenantsOnReplicas`, a node that holds no copy of an organization reads a governance
+  standing from its tenant group's leader (`internal/org-read`, `node/org_read.rs`), found
+  through root's `group_voters`; the answer is `Org::as_seen_by` the accounts asked about.
+  Every other route naming such an organization or one of its apps is relayed whole to a node
+  that holds it (`api/relay.rs`), which judges it; a relayed request is never relayed on.
 - **One request per leader.** A follower asks a leader about every group it leads in one
   `internal/read-index` (`Node::leader_index`, `node/read_index.rs`), and a leader shares one
   confirmation among the peers asking (`led_read_index`); each index is still from a round begun
@@ -160,13 +182,15 @@ All paths are under `src/`. Each file's `//!` says what it owns; this is the ind
   a tenant's replica of root's records and root's mirror of each tenant
   ([design note](../../docs/design/system-group-sharding.md)).
 - **App groups**: `app.rs` (`AppMachine`), `component.rs` (entries and apply),
-  `component/` (`action`, `blobs`, `runs`, `pipelines`, `proofs`, `step_cache`, `search`,
+  `component/` (`action`, `blobs`, `runs`, `pipelines`, `proofs`, `step_cache`, `search`, `tables`,
   `xcall`), `idempotency.rs`.
 - **Running components**: `node/component.rs` (calls, views, actions, xcalls), `node/engines.rs`
   (`Engines`: the app and compute wasmtime engines and the components prepared on them),
   `action_streams.rs` (an action's live answer, in memory),
   `node/component/{files,uploads,compute}.rs`, `node/component/compute/` (driving compute
   and pipeline runs), `compile.rs`.
+  A view that answers `bytes.answer-stream` is served by `api/view_stream.rs` (a record, the segments, a trailer;
+  at most `MAX_CONCURRENT_STREAMS` at once, a share each for an account, an app and callers without an account, sent in 256 KiB chunks, a stalled or too slow reader dropped); `Node::view` refuses such an answer, `Node::view_streamed` passes it on.
 - **HTTP API**: `api.rs` (router, `principal`, `gate`, shared helpers), `api/<area>.rs` (one per
   area, each with its `routes()`), `api/openapi.rs` (`docs/public/openapi.json`),
   `api/limits.rs` (`ApiLimits`: the node-local export, sign-up, visitor and unknown-API-key
@@ -216,6 +240,7 @@ All paths are under `src/`. Each file's `//!` says what it owns; this is the ind
 | Upgrades, cluster version, policies, undo | [upgrades](../../docs/src/content/docs/protocol/upgrades.mdx) | `system/updates.rs`, `node/auto_updates.rs` |
 | The consent page | [consent page](../../docs/src/content/docs/protocol/consent-page.mdx) | `consent_page.rs` |
 | Component runs, actions, outbound | [execution](../../docs/src/content/docs/protocol/execution.mdx) | `node/component.rs`, `component/action.rs`, `action_streams.rs` |
+| Secrets, the cluster operator's secrets and their grants | [secrets](../../docs/src/content/docs/protocol/secrets.mdx) | `system/deployments.rs`, `api/ops.rs`, `Node::outbound_for` |
 | Xcalls and delegation | [xcall](../../docs/src/content/docs/protocol/xcall.mdx) | `component/xcall.rs` |
 | Blobs and files | [blobs](../../docs/src/content/docs/protocol/blobs.mdx) | `component/blobs.rs`, `node/component/files.rs` |
 | Compute, job nodes, pipelines | [compute actions](../../docs/src/content/docs/protocol/compute-actions.mdx) | `component/runs.rs`, `job_node.rs` |

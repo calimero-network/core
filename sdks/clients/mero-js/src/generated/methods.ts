@@ -98,6 +98,31 @@ export function createRoutes(api: RouteClient) {
       blobUpload: (args: operations['blob_upload']['parameters']['path'] & NonNullable<operations['blob_upload']['parameters']['query']> & RawBody, options?: MethodOptions): Promise<operations['blob_upload']['responses'][200]['content']['application/json']> =>
         route(api, {"method":"POST","path":"/apps/{app}/blobs","pathParams":["app"],"query":["sealed"],"body":"raw","optionalBody":false,"media":"application/octet-stream","reply":"json"}, args as unknown as Record<string, unknown>, options) as Promise<operations['blob_upload']['responses'][200]['content']['application/json']>,
       /**
+       * An app's bytes egress log.
+       *
+       * `GET /apps/{app}/egress/bytes/log` (`bytes_egress_log`). **Who:** an account holder (a passkey session not bound to an app's frontend).
+       * A `421 WRONG_NODE` moves the client to the next node of the cluster.
+       */
+      bytesEgressLog: (args: operations['bytes_egress_log']['parameters']['path'], options?: MethodOptions): Promise<operations['bytes_egress_log']['responses'][200]['content']['application/json']> =>
+        route(api, {"method":"GET","path":"/apps/{app}/egress/bytes/log","pathParams":["app"],"query":[],"body":"none","optionalBody":false,"reply":"json"}, args as unknown as Record<string, unknown>, options) as Promise<operations['bytes_egress_log']['responses'][200]['content']['application/json']>,
+      /**
+       * An app's bytes egress switch.
+       *
+       * `GET /apps/{app}/egress/bytes` (`bytes_egress_read`). **Who:** an account holder (a passkey session not bound to an app's frontend).
+       * A `421 WRONG_NODE` moves the client to the next node of the cluster.
+       */
+      bytesEgressRead: (args: operations['bytes_egress_read']['parameters']['path'], options?: MethodOptions): Promise<operations['bytes_egress_read']['responses'][200]['content']['application/json']> =>
+        route(api, {"method":"GET","path":"/apps/{app}/egress/bytes","pathParams":["app"],"query":[],"body":"none","optionalBody":false,"reply":"json"}, args as unknown as Record<string, unknown>, options) as Promise<operations['bytes_egress_read']['responses'][200]['content']['application/json']>,
+      /**
+       * Turn an app's bytes egress on or off.
+       *
+       * `POST /apps/{app}/egress/bytes` (`bytes_egress_set`). **Who:** an account holder (a passkey session not bound to an app's frontend).
+       * Answers `412 CONFIRM_REQUIRED` first: give `confirm` (here or on the client); the passkey must verify the user `required`.
+       * A `421 WRONG_NODE` moves the client to the next node of the cluster.
+       */
+      bytesEgressSet: (args: operations['bytes_egress_set']['parameters']['path'] & operations['bytes_egress_set']['requestBody']['content']['application/json'], options?: MethodOptions): Promise<operations['bytes_egress_set']['responses'][200]['content']['application/json']> =>
+        route(api, {"method":"POST","path":"/apps/{app}/egress/bytes","pathParams":["app"],"query":[],"body":"fields","optionalBody":false,"reply":"json","stepUp":true,"userVerification":"required"}, args as unknown as Record<string, unknown>, options) as Promise<operations['bytes_egress_set']['responses'][200]['content']['application/json']>,
+      /**
        * Call a method.
        *
        * `POST /apps/{app}/intents` (`intents`). **Who:** whoever the app's grants admit (`anyone`: any signed-in account).
@@ -1459,6 +1484,59 @@ export function createRoutes(api: RouteClient) {
        */
       restore: (args: operations['ops_restore']['parameters']['path'] & operations['ops_restore']['requestBody']['content']['application/json'], options?: MethodOptions): Promise<operations['ops_restore']['responses'][200]['content']['application/json']> =>
         route(api, {"method":"POST","path":"/ops/apps/{app}/restore","pathParams":["app"],"query":[],"body":"fields","optionalBody":false,"reply":"json","operator":true}, args as unknown as Record<string, unknown>, options) as Promise<operations['ops_restore']['responses'][200]['content']['application/json']>,
+      /**
+       * One of the operator's secrets.
+       *
+       * `GET /ops/secrets/{name}` (`ops_secret`). **Who:** the ops token.
+       */
+      secret: (args: operations['ops_secret']['parameters']['path'], options?: MethodOptions): Promise<operations['ops_secret']['responses'][200]['content']['application/json']> =>
+        route(api, {"method":"GET","path":"/ops/secrets/{name}","pathParams":["name"],"query":[],"body":"none","optionalBody":false,"reply":"json"}, args as unknown as Record<string, unknown>, options) as Promise<operations['ops_secret']['responses'][200]['content']['application/json']>,
+      /**
+       * Remove an operator's secret.
+       *
+       * `DELETE /ops/secrets/{name}` (`ops_secret_clear`). **Who:** the ops token.
+       * Answers `428 OPERATOR_SIGNATURE_REQUIRED` first: give `operatorProof` (here or on the client).
+       */
+      secretClear: (args: operations['ops_secret_clear']['parameters']['path'] & Partial<NonNullable<operations['ops_secret_clear']['requestBody']>['content']['application/json']>, options?: MethodOptions): Promise<operations['ops_secret_clear']['responses'][200]['content']['application/json']> =>
+        route(api, {"method":"DELETE","path":"/ops/secrets/{name}","pathParams":["name"],"query":[],"body":"fields","optionalBody":true,"reply":"json","operator":true}, args as unknown as Record<string, unknown>, options) as Promise<operations['ops_secret_clear']['responses'][200]['content']['application/json']>,
+      /**
+       * Grant an operator's secret.
+       *
+       * `PUT /ops/secrets/{name}/grants/{grantee}` (`ops_secret_grant`). **Who:** the ops token.
+       * Answers `428 OPERATOR_SIGNATURE_REQUIRED` first: give `operatorProof` (here or on the client).
+       */
+      secretGrant: (args: operations['ops_secret_grant']['parameters']['path'] & Partial<NonNullable<operations['ops_secret_grant']['requestBody']>['content']['application/json']>, options?: MethodOptions): Promise<operations['ops_secret_grant']['responses'][200]['content']['application/json']> =>
+        route(api, {"method":"PUT","path":"/ops/secrets/{name}/grants/{grantee}","pathParams":["name","grantee"],"query":[],"body":"fields","optionalBody":true,"reply":"json","operator":true}, args as unknown as Record<string, unknown>, options) as Promise<operations['ops_secret_grant']['responses'][200]['content']['application/json']>,
+      /**
+       * Whom an operator's secret is granted to.
+       *
+       * `GET /ops/secrets/{name}/grants` (`ops_secret_grants`). **Who:** the ops token.
+       */
+      secretGrants: (args: operations['ops_secret_grants']['parameters']['path'], options?: MethodOptions): Promise<operations['ops_secret_grants']['responses'][200]['content']['application/json']> =>
+        route(api, {"method":"GET","path":"/ops/secrets/{name}/grants","pathParams":["name"],"query":[],"body":"none","optionalBody":false,"reply":"json"}, args as unknown as Record<string, unknown>, options) as Promise<operations['ops_secret_grants']['responses'][200]['content']['application/json']>,
+      /**
+       * Revoke a grant of an operator's secret.
+       *
+       * `DELETE /ops/secrets/{name}/grants/{grantee}` (`ops_secret_revoke`). **Who:** the ops token.
+       * Answers `428 OPERATOR_SIGNATURE_REQUIRED` first: give `operatorProof` (here or on the client).
+       */
+      secretRevoke: (args: operations['ops_secret_revoke']['parameters']['path'] & Partial<NonNullable<operations['ops_secret_revoke']['requestBody']>['content']['application/json']>, options?: MethodOptions): Promise<operations['ops_secret_revoke']['responses'][200]['content']['application/json']> =>
+        route(api, {"method":"DELETE","path":"/ops/secrets/{name}/grants/{grantee}","pathParams":["name","grantee"],"query":[],"body":"fields","optionalBody":true,"reply":"json","operator":true}, args as unknown as Record<string, unknown>, options) as Promise<operations['ops_secret_revoke']['responses'][200]['content']['application/json']>,
+      /**
+       * The operator's secrets.
+       *
+       * `GET /ops/secrets` (`ops_secrets`). **Who:** the ops token.
+       */
+      secrets: (args: Record<string, never> = {}, options?: MethodOptions): Promise<operations['ops_secrets']['responses'][200]['content']['application/json']> =>
+        route(api, {"method":"GET","path":"/ops/secrets","pathParams":[],"query":[],"body":"none","optionalBody":false,"reply":"json"}, args as unknown as Record<string, unknown>, options) as Promise<operations['ops_secrets']['responses'][200]['content']['application/json']>,
+      /**
+       * Set an operator's secret.
+       *
+       * `PUT /ops/secrets/{name}` (`ops_secret_set`). **Who:** the ops token.
+       * Answers `428 OPERATOR_SIGNATURE_REQUIRED` first: give `operatorProof` (here or on the client).
+       */
+      secretSet: (args: operations['ops_secret_set']['parameters']['path'] & operations['ops_secret_set']['requestBody']['content']['application/json'], options?: MethodOptions): Promise<operations['ops_secret_set']['responses'][200]['content']['application/json']> =>
+        route(api, {"method":"PUT","path":"/ops/secrets/{name}","pathParams":["name"],"query":[],"body":"fields","optionalBody":false,"reply":"json","operator":true}, args as unknown as Record<string, unknown>, options) as Promise<operations['ops_secret_set']['responses'][200]['content']['application/json']>,
       /**
        * Custom domains to serve.
        *

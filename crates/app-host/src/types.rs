@@ -236,6 +236,8 @@ pub struct Outcome {
     /// Files the run asked to make public or made private, in order; empty unless the status
     /// is `Ok`.
     pub public_changes: Vec<crate::files::PublicChange>,
+    /// The parts a view answered as a stream; empty unless the status is `Ok`.
+    pub stream: Vec<crate::files::StreamPart>,
     /// The runs the run started and the active ones it asked to cancel; empty unless the status
     /// is `Ok`.
     pub compute_starts: Vec<StartedRun>,
@@ -259,6 +261,7 @@ impl fmt::Debug for Outcome {
             .field("new_files", &self.new_files)
             .field("published", &self.published)
             .field("public_changes", &self.public_changes)
+            .field("stream", &self.stream)
             .field("compute_starts", &self.compute_starts)
             .field("compute_cancels", &self.compute_cancels)
             .field("usage", &self.usage)
@@ -344,34 +347,4 @@ pub enum InvalidInvocation {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn an_outcomes_debug_counts_its_log_lines_and_never_prints_them() {
-        let out = Outcome {
-            status: Status::Ok,
-            result: Vec::new(),
-            diff: Vec::new(),
-            events: Vec::new(),
-            xcalls: Vec::new(),
-            actions: Vec::new(),
-            logs: vec![
-                "user typed: my secret diagnosis".to_owned(),
-                "two".to_owned(),
-            ],
-            http: Vec::new(),
-            new_files: Vec::new(),
-            published: Vec::new(),
-            public_changes: Vec::new(),
-            compute_starts: Vec::new(),
-            compute_cancels: Vec::new(),
-            usage: Usage::default(),
-            read_set: None,
-        };
-        for printed in [format!("{out:?}"), format!("{out:#?}")] {
-            assert!(!printed.contains("secret diagnosis"), "{printed}");
-            assert!(printed.contains("logs: 2"), "{printed}");
-        }
-    }
-}
+mod tests;

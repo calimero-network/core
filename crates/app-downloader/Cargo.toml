@@ -9,7 +9,6 @@ license.workspace = true
 publish = true
 
 [dependencies]
-async-trait.workspace = true
 eyre.workspace = true
 reqwest.workspace = true
 serde = { workspace = true, features = ["derive"] }
@@ -21,7 +20,6 @@ calimero-primitives.workspace = true
 
 [dev-dependencies]
 tokio = { workspace = true, features = ["full"] }
-toml.workspace = true
 
 [lints]
 workspace = true

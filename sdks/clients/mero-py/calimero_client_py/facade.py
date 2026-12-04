@@ -99,6 +99,9 @@ from .openapi.api.apps import blob_info as _blob_info
 from .openapi.api.apps import blob_list as _blob_list
 from .openapi.api.apps import blob_revoke as _blob_revoke
 from .openapi.api.apps import blob_upload as _blob_upload
+from .openapi.api.apps import bytes_egress_log as _bytes_egress_log
+from .openapi.api.apps import bytes_egress_read as _bytes_egress_read
+from .openapi.api.apps import bytes_egress_set as _bytes_egress_set
 from .openapi.api.apps import exports_export as _exports_export
 from .openapi.api.apps import exports_export_run as _exports_export_run
 from .openapi.api.apps import exports_segment as _exports_segment
@@ -171,6 +174,13 @@ from .openapi.api.ops import ops_release_deadline as _ops_release_deadline
 from .openapi.api.ops import ops_release_deadline_lift as _ops_release_deadline_lift
 from .openapi.api.ops import ops_remove_node as _ops_remove_node
 from .openapi.api.ops import ops_restore as _ops_restore
+from .openapi.api.ops import ops_secret as _ops_secret
+from .openapi.api.ops import ops_secret_clear as _ops_secret_clear
+from .openapi.api.ops import ops_secret_grant as _ops_secret_grant
+from .openapi.api.ops import ops_secret_grants as _ops_secret_grants
+from .openapi.api.ops import ops_secret_revoke as _ops_secret_revoke
+from .openapi.api.ops import ops_secret_set as _ops_secret_set
+from .openapi.api.ops import ops_secrets as _ops_secrets
 from .openapi.api.ops import ops_served as _ops_served
 from .openapi.api.ops import ops_set_backup_key as _ops_set_backup_key
 from .openapi.api.ops import ops_set_replicas as _ops_set_replicas
@@ -320,6 +330,7 @@ from .openapi.models import AppUpgradeUnitBody
 from .openapi.models import AttestationForm
 from .openapi.models import AttestationPurpose
 from .openapi.models import BackupKeyBody
+from .openapi.models import BytesEgressSetBody
 from .openapi.models import CapabilitiesBody
 from .openapi.models import ConfirmOnly
 from .openapi.models import ConsentPageCreateBodyType0
@@ -356,6 +367,7 @@ from .openapi.models import LoginFinishBody
 from .openapi.models import MemberBody
 from .openapi.models import MetadataBody
 from .openapi.models import OfferBody
+from .openapi.models import OperatorSecretChange
 from .openapi.models import OpsClusterOwnerBody
 from .openapi.models import OpsOutboundBody
 from .openapi.models import OpsPackageInstallBody
@@ -366,6 +378,7 @@ from .openapi.models import OpsRegisterNodeBody
 from .openapi.models import OpsReleaseBody
 from .openapi.models import OpsReleaseDeadlineBody
 from .openapi.models import OpsRestoreBody
+from .openapi.models import OpsSecretSetBody
 from .openapi.models import OpsSetBackupKeyBody
 from .openapi.models import OpsSetReplicasBody
 from .openapi.models import OpsSignUpInviteCreateBody
@@ -476,6 +489,25 @@ _BLOB_UPLOAD = Operation(
     "blob_upload",
     body="bytes",
     answer="json",
+)
+_BYTES_EGRESS_LOG = Operation(
+    _bytes_egress_log,
+    "bytes_egress_log",
+    body="none",
+    answer="json",
+)
+_BYTES_EGRESS_READ = Operation(
+    _bytes_egress_read,
+    "bytes_egress_read",
+    body="none",
+    answer="json",
+)
+_BYTES_EGRESS_SET = Operation(
+    _bytes_egress_set,
+    "bytes_egress_set",
+    body=BytesEgressSetBody,
+    answer="json",
+    confirm=True,
 )
 _INTENTS = Operation(
     _intents,
@@ -1108,6 +1140,50 @@ class Apps(Group):
             _BLOB_UPLOAD, (app,), {"sealed": sealed}, body, content_type=content_type
         )
 
+    def bytes_egress_log(self, *, app):
+        """An app's bytes egress log (`GET /apps/{app}/egress/bytes/log`, `bytes_egress_log`).
+
+        Every stream that started to a caller who is neither the app's owner nor a member of its organization, as core logged it (the app cannot write or drop a row), the last 1,000; the app's owner or an admin of its organization.
+
+        **Who:** an account holder (a passkey session not bound to an app's frontend).
+
+        Args:
+            app: path
+
+        Returns: BytesEgressLog
+        """
+        return self._run(_BYTES_EGRESS_LOG, (app,), {}, None)
+
+    def bytes_egress_read(self, *, app):
+        """An app's bytes egress switch (`GET /apps/{app}/egress/bytes`, `bytes_egress_read`).
+
+        Whether the app's release declares `bytes.egress` and the owner's switch as last set (none while it never was: off); the app's owner or an admin of its organization.
+
+        **Who:** an account holder (a passkey session not bound to an app's frontend).
+
+        Args:
+            app: path
+
+        Returns: BytesEgress
+        """
+        return self._run(_BYTES_EGRESS_READ, (app,), {}, None)
+
+    def bytes_egress_set(self, *, app, on, confirm=None):
+        """Turn an app's bytes egress on or off (`POST /apps/{app}/egress/bytes`, `bytes_egress_set`).
+
+        Whether a view's stream may go to a caller who is neither the app's owner nor a member of its organization: off on every new install, even when the release declares `bytes.egress`; while off or undeclared such a stream is `404`, and the owner's and members' streams are never affected. The app's owner or an admin of its organization, with a passkey over `{ on }` either way (`412` first; the retry's body adds `confirm`). Turning it on for a release that does not declare it is `409 BYTES_EGRESS_NOT_DECLARED`.
+
+        **Who:** an account holder (a passkey session not bound to an app's frontend). **Step-up:** answers `412 CONFIRM_REQUIRED` first; send the same request again with `confirm`, a passkey assertion over `details.challenge`.
+
+        Args:
+            app: path
+            on: body `on`
+            confirm: a passkey for the step-up, a ready `confirm`, or False
+
+        Returns: Logged
+        """
+        return self._run(_BYTES_EGRESS_SET, (app,), {}, {"on": on}, confirm=confirm)
+
     def call(self, *, app, method, args=UNSET, idempotency_key=UNSET, confirm=None):
         """Call a method (`POST /apps/{app}/intents`, `intents`).
 
@@ -1539,7 +1615,7 @@ class Apps(Group):
     ):
         """Call a method by its path (`POST /apps/{app}/methods/{method}`, `app_method`).
 
-        The body of `/intents` or `/views` without `method`, which the path names, as the app's OpenAPI document lists it: a view the running bundle's ABI declares (without `confirm`) is answered as `/views`, anything else as `/intents`, with that route's gate, step-up and limits. Retry-safe as a view always, as a call with `idempotencyKey`. `args`, `result` and each event's `data` are the app's own JSON, free-form here: the app's ABI (`GET /apps/{app}/abi`, or its OpenAPI document) types them.
+        The body of `/intents` or `/views` without `method`, which the path names, as the app's OpenAPI document lists it: a view the running bundle's ABI declares (without `confirm`) is answered as `/views`, anything else as `/intents`, with that route's gate, step-up and limits. Retry-safe as a view always, as a call with `idempotencyKey`. `args`, `result` and each event's `data` are the app's own JSON, free-form here: the app's ABI (`GET /apps/{app}/abi`, or its OpenAPI document) types them. A body of any media type but JSON is the call's byte body, up to 16 MiB: a method marked `acceptsBody` in the ABI takes it (any other is `400 NO_BODY_EXPECTED`, a view included), the node stores it as a file of the app, charged to the app's payer, on a majority of its replicas before the method runs, and `bytes.body` answers the file's id in that run. The args go in the `X-Calimero-Args` header (base64url JSON, at most 8 KiB; `400 BAD_ARGS_HEADER`) and the idempotency key in `Idempotency-Key`. A body no majority took is `503 BYTES_UNAVAILABLE` with `Retry-After`: nothing is logged and the key is not spent. A key already spent answers only the body it was spent on: another body, or none, is `409 KEY_BODY_MISMATCH`. A body the method does not store is collected as an unreferenced file is, and each such body counts as at least 16 MiB: an account whose bodies no call kept came to 256 MiB in the last day, per app, is refused another, as is any account once the app's came to 4 GiB: `429 TOO_MANY_UNUSED_BODIES`. A view that answers a stream is answered as `/views` does.
 
         **Who:** whoever the app's grants admit (`anyone`: any signed-in account). **Step-up:** when the method is a `confirm` method of the app's ABI, answers `412 CONFIRM_REQUIRED` first; send the same request again with `confirm`, a passkey assertion over `details.challenge`.
 
@@ -1790,7 +1866,7 @@ class Apps(Group):
     def pipelines_get(self, *, app, run):
         """One pipeline run (`GET /apps/{app}/pipeline-runs/{run}`, `pipelines_get`).
 
-        Its record: `state`, `version`, `hash`, `computeBundle`, `inputs`, `params`, per-step `status`, `runs`, `outputs`, `result`, `reason` and `cost` (`cost` and `costSoFar` for a run with a cap). Sizes, hashes and results only for callers who may list the app's files.
+        Its record: `state`, `version`, `hash`, `computeBundle`, `inputs`, `params`, per-step `status`, `runs`, `outputs`, `result`, `reason` and `cost` (`usage` and `usageSoFar` for a run with a budget; `cost` and `costSoFar` for a run with a cost cap that started before usage budgets). Sizes, hashes and results only for callers who may list the app's files.
 
         **Who:** whoever the app's grants admit (`anyone`: any signed-in account).
 
@@ -1826,11 +1902,11 @@ class Apps(Group):
         return self._run(_PIPELINES_LIST, (app,), {"limit": limit}, None)
 
     def pipelines_retry(
-        self, *, app, run, limits=UNSET, max_cost=UNSET, idempotency_key=UNSET
+        self, *, app, run, limits=UNSET, max_usage=UNSET, idempotency_key=UNSET
     ):
         """Retry a pipeline run (`POST /apps/{app}/pipeline-runs/{run}/retry`, `pipelines_retry`).
 
-        The owner and the organization's members. A new run of an ended run's pipeline at the same release, hash and compute component, with the same inputs and params, the `limits` applied and `retryOf` set. `maxCost` and `idempotencyKey` as on a start.
+        The owner and the organization's members. A new run of an ended run's pipeline at the same release, hash and compute component, with the same inputs and params, the `limits` applied and `retryOf` set. `maxUsage` and `idempotencyKey` as on a start.
 
         **Who:** signed in (a session or an API key).
 
@@ -1838,7 +1914,7 @@ class Apps(Group):
             app: path
             run: path
             limits: body `limits`
-            max_cost: body `maxCost`
+            max_usage: body `maxUsage`
             idempotency_key: body `idempotencyKey`
 
         Returns: PipelineStarted
@@ -1850,7 +1926,11 @@ class Apps(Group):
                 run,
             ),
             {},
-            {"limits": limits, "maxCost": max_cost, "idempotencyKey": idempotency_key},
+            {
+                "limits": limits,
+                "maxUsage": max_usage,
+                "idempotencyKey": idempotency_key,
+            },
         )
 
     def pipelines_start(
@@ -1860,12 +1940,12 @@ class Apps(Group):
         name,
         inputs=UNSET,
         params=UNSET,
-        max_cost=UNSET,
+        max_usage=UNSET,
         idempotency_key=UNSET,
     ):
         """Start a pipeline run (`POST /apps/{app}/pipelines/{name}/runs`, `pipelines_start`).
 
-        The owner and the organization's members. Starts a run of a pipeline the app's release registers. `maxCost` (micro-units, a decimal string) caps the run, and `worstCase` answers it; an API key must give it (`400 MAX_COST_REQUIRED`). With an `idempotencyKey` a repeat by the same caller answers the run it started while the app keeps it, and the same key with another body is `409 IDEMPOTENCY_KEY_REUSED`; a key is 1 to 256 bytes (`400 BAD_IDEMPOTENCY_KEY`).
+        The owner and the organization's members. Starts a run of a pipeline the app's release registers. `maxUsage` (`{ fuel, wallMs }`, each a decimal string above zero) is a budget for all the run's jobs together: each job is granted what is left of it, and `worstCase` answers what the pipeline could use at its caps. An API key or an app must give it (`400 MAX_USAGE_REQUIRED`), and it waits for the cluster version that carries it (`409 FEATURE_NOT_ACTIVE`). With an `idempotencyKey` a repeat by the same caller answers the run it started while the app keeps it, and the same key with another body is `409 IDEMPOTENCY_KEY_REUSED`; a key is 1 to 256 bytes (`400 BAD_IDEMPOTENCY_KEY`).
 
         **Who:** signed in (a session or an API key).
 
@@ -1874,7 +1954,7 @@ class Apps(Group):
             name: path
             inputs: body `inputs`
             params: body `params`
-            max_cost: body `maxCost`
+            max_usage: body `maxUsage`
             idempotency_key: body `idempotencyKey`
 
         Returns: PipelineStarted
@@ -1889,7 +1969,7 @@ class Apps(Group):
             {
                 "inputs": inputs,
                 "params": params,
-                "maxCost": max_cost,
+                "maxUsage": max_usage,
                 "idempotencyKey": idempotency_key,
             },
         )
@@ -2217,7 +2297,7 @@ class Apps(Group):
     def secret_set(self, *, app, name, value, confirm=None):
         """Set an app's own value of a declared secret (`PUT /apps/{app}/secrets/{name}`, `app_secret_set`).
 
-        Attached by the node only where the secret's binding says (its host, header or body field), never shown again (`app_secrets` answers its fingerprint), kept in the app's log on its replicas, out of the app's own reach. The owner, or whoever manages the organization's apps, with a step-up over `{ name, fingerprint }`: the value is never in the consent. `404` for a name the release does not declare; 1 to 4,096 bytes (`400 BAD_SECRET`); `409 CLUSTER_NOT_UPGRADED` while a node runs an earlier release.
+        Attached by the node only where the secret's binding says (its host, header or body field), never shown again (`app_secrets` answers its fingerprint), kept in the app's log on its replicas, out of the app's own reach. The owner, or whoever manages the organization's apps, with a step-up over `{ name, fingerprint }`: the value is never in the consent. `404` for a name the release does not declare; `403 SECRET_MANAGED`, before any step-up, for one a secret of the cluster operator's covers (`managed` in `app_secrets`); 1 to 4,096 bytes (`400 BAD_SECRET`); `409 CLUSTER_NOT_UPGRADED` while a node runs an earlier release.
 
         **Who:** an account holder (a passkey session not bound to an app's frontend). **Step-up:** answers `412 CONFIRM_REQUIRED` first; send the same request again with `confirm`, a passkey assertion over `details.challenge`.
 
@@ -2243,7 +2323,7 @@ class Apps(Group):
     def secrets(self, *, app):
         """The secrets an app's release declares (`GET /apps/{app}/secrets`, `app_secrets`).
 
-        For each secret the release the instance runs declares (its signed manifest's `secrets`): its binding, the one `host`, the path prefixes there it is attached under (`paths`, on whole segments; `/` for every path) and the one place the node attaches it (`header` with its `format`, or `bodyField`), with `binding` saying it in one line ("sends OPENAI_API_KEY as the Authorization header (Bearer …) to api.openai.com under /v1/"), its description and whether it is required, and `source`: `app` when the instance has its own value (with its `fingerprint`, the first 16 hex digits of its SHA-256, `setBy` and `setAt`), else `deployment` when the deployment it was created from holds one (`deployment_secret_set`; nothing more of it), else `cluster` (the operator's, if it bound one). Never a value. The owner, or whoever manages the organization's apps.
+        For each secret the release the instance runs declares (its signed manifest's `secrets`): its binding, the one `host`, the path prefixes there it is attached under (`paths`, on whole segments; `/` for every path) and the one place the node attaches it (`header` with its `format`, or `bodyField`), with `binding` saying it in one line ("sends OPENAI_API_KEY as the Authorization header (Bearer …) to api.openai.com under /v1/"), its description and whether it is required, and `source`: `app` when the instance has its own value (with its `fingerprint`, the first 16 hex digits of its SHA-256, `setBy` and `setAt`), else `deployment` when the deployment it was created from holds one (`deployment_secret_set`; nothing more of it), else `operator` when the cluster operator's value of it is granted to the instance or its organization and scoped to its package, signer and the binding's host (`ops_secret_set`, `ops_secret_grant`; nothing more of it), else `cluster` (a node's operator value, if it bound one). `managed: true` when a secret of the cluster operator's of that name is scoped to the release's package and signer: then no value of the instance's own or its deployment's is used, `source` is `operator` while the secret is granted to the instance and bound to the binding's host, else `cluster`. Never a value. The owner, or whoever manages the organization's apps.
 
         **Who:** signed in (a session or an API key).
 
@@ -2579,7 +2659,7 @@ class Apps(Group):
     def view(self, *, app, method, args=UNSET, consistency=UNSET, min_index=UNSET):
         """Read with a view method (`POST /apps/{app}/views`, `views`).
 
-        Read linearizably (`consistency: "strong"`, the default; any value but `"stale"` reads as it): the replica answering waits until it applied the index the app's leader names once it confirmed it leads, and sends the view to the leader if it cannot catch up; or (`"stale"`) on the replica answering, as it stands; `minIndex` waits until the replica applied it (`503 NOT_CAUGHT_UP`). `args`, `result` and each event's `data` are the app's own JSON, free-form here: the app's ABI (`GET /apps/{app}/abi`, or its OpenAPI document) types them.
+        Read linearizably (`consistency: "strong"`, the default; any value but `"stale"` reads as it): the replica answering waits until it applied the index the app's leader names once it confirmed it leads, and sends the view to the leader if it cannot catch up; or (`"stale"`) on the replica answering, as it stands; `minIndex` waits until the replica applied it (`503 NOT_CAUGHT_UP`). `args`, `result` and each event's `data` are the app's own JSON, free-form here: the app's ABI (`GET /apps/{app}/abi`, or its OpenAPI document) types them. A view that answers a stream of byte parts (`bytes.answer-stream`) is answered not with a `ViewResult` but with `Content-Type: application/vnd.calimero.stream`: a 4-byte big-endian length and that many bytes of JSON record (`{ size, pieces: [{ segment, segmentLen, offset, len }] }`: the total length and each piece's segment hash as stored), then the bytes of the pieces in order, then the 32-byte SHA-256 of those bytes. A client checks each whole segment against its stored hash as it arrives, and the trailer at the end, which alone confirms a ranged piece; a body that ends before the trailer is cut short. A node serves at most 16 streams at once, 4 to one account, 2 to the callers of one app that have no account and 8 to one app (`503 BUSY` past the first, `429 RATE_LIMITED` past a share), sends at most 256 KiB at a time, drops a reader that takes nothing for 30 seconds and cuts a stream that lasts longer than 60 seconds plus its size at 64 KiB a second; an answer whose distinct segments are longer than the bytes it sends plus 64 MiB is `422 STREAM_TOO_SPARSE`; the view's own value is dropped, and the stream goes to whoever the view answered.
 
         **Who:** whoever the app's grants admit (`anyone`: any signed-in account).
 
@@ -3743,7 +3823,7 @@ class Deployments(Group):
     def secret_set(self, *, id, name, value, confirm=None):
         """Set a deployment's value of a secret (`PUT /deployments/{id}/secrets/{name}`, `deployment_secret_set`).
 
-        Every instance created from the deployment uses it unless the instance set its own (`app_secret_set`), and only where the secret's binding says (its host, header or body field), for an instance whose release declares the name; it wins over the operator's. Kept in the system group's state, sealed, never shown again (`deployment_secrets` answers its fingerprint) and out of every app's reach. A manager of the deployment, with a step-up over `deployment:{id} / __set_secret / { name, fingerprint }`: the value is never in the consent. `404 UNDECLARED_SECRET` unless a release the deployment offers declares the name, or a release one of those references in its signed `uses` (an installed release of the package inside the reference's range), whose value reaches the apps an instance creates with it; a name of A-Z, 0-9 and `_` and a value of 1 to 4,096 bytes (`400 BAD_SECRET`); at most 16 per deployment (`429 QUOTA_EXCEEDED`); `409 FEATURE_NOT_ACTIVE` below cluster version 1.0.0-rc.32.
+        Every instance created from the deployment uses it unless the instance set its own (`app_secret_set`), and only where the secret's binding says (its host, header or body field), for an instance whose release declares the name; it wins over a node's operator value, and is not used for a release a secret of the cluster operator's of that name covers (`managed` in `app_secrets`). Kept in the system group's state, sealed, never shown again (`deployment_secrets` answers its fingerprint) and out of every app's reach. A manager of the deployment, with a step-up over `deployment:{id} / __set_secret / { name, fingerprint }`: the value is never in the consent. `404 UNDECLARED_SECRET` unless a release the deployment offers declares the name, or a release one of those references in its signed `uses` (an installed release of the package inside the reference's range), whose value reaches the apps an instance creates with it; a name of A-Z, 0-9 and `_` and a value of 1 to 4,096 bytes (`400 BAD_SECRET`); at most 16 per deployment (`429 QUOTA_EXCEEDED`); `409 FEATURE_NOT_ACTIVE` below cluster version 1.0.0-rc.32.
 
         **Who:** an account holder (a passkey session not bound to an app's frontend). **Step-up:** answers `412 CONFIRM_REQUIRED` first; send the same request again with `confirm`, a passkey assertion over `details.challenge`.
 
@@ -4135,6 +4215,52 @@ _OPS_REMOVE_NODE = Operation(
 )
 _OPS_RESTORE = Operation(
     _ops_restore, "ops_restore", body=OpsRestoreBody, answer="json", operator=True
+)
+_OPS_SECRET = Operation(
+    _ops_secret,
+    "ops_secret",
+    body="none",
+    answer="json",
+)
+_OPS_SECRET_CLEAR = Operation(
+    _ops_secret_clear,
+    "ops_secret_clear",
+    body=OperatorSecretChange,
+    answer="json",
+    operator=True,
+)
+_OPS_SECRET_GRANT = Operation(
+    _ops_secret_grant,
+    "ops_secret_grant",
+    body=OperatorSecretChange,
+    answer="json",
+    operator=True,
+)
+_OPS_SECRET_GRANTS = Operation(
+    _ops_secret_grants,
+    "ops_secret_grants",
+    body="none",
+    answer="json",
+)
+_OPS_SECRET_REVOKE = Operation(
+    _ops_secret_revoke,
+    "ops_secret_revoke",
+    body=OperatorSecretChange,
+    answer="json",
+    operator=True,
+)
+_OPS_SECRET_SET = Operation(
+    _ops_secret_set,
+    "ops_secret_set",
+    body=OpsSecretSetBody,
+    answer="json",
+    operator=True,
+)
+_OPS_SECRETS = Operation(
+    _ops_secrets,
+    "ops_secrets",
+    body="none",
+    answer="json",
 )
 _OPS_SERVED = Operation(
     _ops_served,
@@ -4850,6 +4976,161 @@ class Ops(Group):
             {"backup": backup, "recovery": recovery},
             operator_proof=operator_proof,
         )
+
+    def secret(self, *, name):
+        """One of the operator's secrets (`GET /ops/secrets/{name}`, `ops_secret`).
+
+        Its fingerprint, scope and grants; never its value. `404` when the operator holds none of that name.
+
+        **Who:** the ops token.
+
+        Args:
+            name: path
+
+        Returns: OperatorSecretView
+        """
+        return self._run(_OPS_SECRET, (name,), {}, None)
+
+    def secret_clear(self, *, name, version=UNSET, operator_proof=None):
+        """Remove an operator's secret (`DELETE /ops/secrets/{name}`, `ops_secret_clear`).
+
+        Its instances fall back to this node's operator values. Signed over `cluster / __clear_operator_secret / { name, version }`, the body carrying `version` beside `operatorProof` as for a set; `404` when the operator holds none of that name.
+
+        **Who:** the ops token. **Operator signature:** answers `428 OPERATOR_SIGNATURE_REQUIRED` first; send it again with `operatorProof`, the operator key's signature over `details.message` and its `nonce`.
+
+        Args:
+            name: path
+            version: body `version`
+            operator_proof: an operator seed (hex), a signer, a ready `operatorProof`, or False
+
+        Returns: OperatorSecretCleared
+        """
+        return self._run(
+            _OPS_SECRET_CLEAR,
+            (name,),
+            {},
+            {"version": version},
+            operator_proof=operator_proof,
+        )
+
+    def secret_grant(self, *, name, grantee, version=UNSET, operator_proof=None):
+        """Grant an operator's secret (`PUT /ops/secrets/{name}/grants/{grantee}`, `ops_secret_grant`).
+
+        To one instance (`app:<id>`) or every instance of an organization (`org:<id>`), which need not exist yet; an organization's grant reaches an instance only while it is in that organization, and an instance deleted, moved or handed on loses its grant (on a sharded cluster once root's mirror of its organization takes the change), as does an organization deleted. Granting one it holds changes nothing. Signed over `cluster / __grant_operator_secret / { name, grantee, version }`, the body carrying `version` beside `operatorProof` as for a set; `400 REJECTED` for a grantee not shaped as the cluster mints ids, `404` when the operator holds none of that name, at most 4,096 grants per secret (`429 QUOTA_EXCEEDED`).
+
+        **Who:** the ops token. **Operator signature:** answers `428 OPERATOR_SIGNATURE_REQUIRED` first; send it again with `operatorProof`, the operator key's signature over `details.message` and its `nonce`.
+
+        Args:
+            name: path
+            grantee: path
+            version: body `version`
+            operator_proof: an operator seed (hex), a signer, a ready `operatorProof`, or False
+
+        Returns: OperatorSecretView
+        """
+        return self._run(
+            _OPS_SECRET_GRANT,
+            (
+                name,
+                grantee,
+            ),
+            {},
+            {"version": version},
+            operator_proof=operator_proof,
+        )
+
+    def secret_grants(self, *, name):
+        """Whom an operator's secret is granted to (`GET /ops/secrets/{name}/grants`, `ops_secret_grants`).
+
+        On fresh state; `404` when the operator holds none of that name.
+
+        **Who:** the ops token.
+
+        Args:
+            name: path
+
+        Returns: OperatorSecretGrants
+        """
+        return self._run(_OPS_SECRET_GRANTS, (name,), {}, None)
+
+    def secret_revoke(self, *, name, grantee, version=UNSET, operator_proof=None):
+        """Revoke a grant of an operator's secret (`DELETE /ops/secrets/{name}/grants/{grantee}`, `ops_secret_revoke`).
+
+        Revoking one it does not hold changes nothing. Signed over `cluster / __revoke_operator_secret / { name, grantee, version }`, the body carrying `version` beside `operatorProof` as for a set; `400 REJECTED` for a malformed grantee, `404` when the operator holds none of that name.
+
+        **Who:** the ops token. **Operator signature:** answers `428 OPERATOR_SIGNATURE_REQUIRED` first; send it again with `operatorProof`, the operator key's signature over `details.message` and its `nonce`.
+
+        Args:
+            name: path
+            grantee: path
+            version: body `version`
+            operator_proof: an operator seed (hex), a signer, a ready `operatorProof`, or False
+
+        Returns: OperatorSecretView
+        """
+        return self._run(
+            _OPS_SECRET_REVOKE,
+            (
+                name,
+                grantee,
+            ),
+            {},
+            {"version": version},
+            operator_proof=operator_proof,
+        )
+
+    def secret_set(
+        self,
+        *,
+        name,
+        value,
+        packages,
+        signers,
+        hosts,
+        version=UNSET,
+        operator_proof=None,
+    ):
+        """Set an operator's secret (`PUT /ops/secrets/{name}`, `ops_secret_set`).
+
+        A value for every instance it grants whose release declares the name, runs a package in `packages` signed by one of `signers`, and binds it to one of `hosts`; an instance's own value and its deployment's come first. Setting it again keeps its grants. Signed over `cluster / __set_operator_secret / { name, fingerprint, digest, packages, signers, hosts, version }`, never the value; `version` is the operator's secrets' change count plus one, which the `428` names (`args.version`); the signed request sends it back as `version` beside `operatorProof` (`400` without it), and one another change outdated is refused `409 OPERATOR_SECRET_VERSION` before its signature is judged. `400 BAD_SECRET` for a name outside A-Z, 0-9 and `_` or a value outside 1 to 4,096 bytes; `400 REJECTED` for `packages`, `signers` (`did:key` of an Ed25519 key) or `hosts` (lowercase, no port, at most 253 bytes) not each 1 to 16; at most 16 secrets (`429 QUOTA_EXCEEDED`); `409 FEATURE_NOT_ACTIVE` below cluster version 1.0.0-rc.41.
+
+        **Who:** the ops token. **Operator signature:** answers `428 OPERATOR_SIGNATURE_REQUIRED` first; send it again with `operatorProof`, the operator key's signature over `details.message` and its `nonce`.
+
+        Args:
+            name: path
+            value: body `value`
+            packages: body `packages`
+            signers: body `signers`
+            hosts: body `hosts`
+            version: body `version`
+            operator_proof: an operator seed (hex), a signer, a ready `operatorProof`, or False
+
+        Returns: OperatorSecretView
+        """
+        return self._run(
+            _OPS_SECRET_SET,
+            (name,),
+            {},
+            {
+                "value": value,
+                "packages": packages,
+                "signers": signers,
+                "hosts": hosts,
+                "version": version,
+            },
+            operator_proof=operator_proof,
+        )
+
+    def secrets(self):
+        """The operator's secrets (`GET /ops/secrets`, `ops_secrets`).
+
+        On fresh state: each secret's fingerprint, scope and grants; never a value.
+
+        **Who:** the ops token.
+
+        Returns: OperatorSecretList
+        """
+        return self._run(_OPS_SECRETS, (), {}, None)
 
     def served(self):
         """Custom domains to serve (`GET /ops/served-origins`, `ops_served`).

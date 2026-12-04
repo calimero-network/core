@@ -22,6 +22,7 @@ mod search;
 mod state;
 mod time;
 mod types;
+mod units;
 mod xcall;
 
 pub use abi::{
@@ -35,22 +36,33 @@ pub use action::{
     MAX_STARTED_ACTIONS,
 };
 pub use blobs::{blob_refs, parse_blob_id, BlobHost, NoBlobs, BLOB_REF_TAG, MAX_GRANT_TTL_SECS};
-pub use core::{
-    CursorId, HostCore, Progress, ReaderId, RunLimit, RunLimitKind, WriterId,
-    ACTION_RESERVED_METHOD, EMIT_BAD_AUDIENCE, EMIT_DATA_TOO_LARGE, EMIT_FOREIGN_ORG,
-    EMIT_NAME_TOO_LONG, EMIT_TOO_MANY, EMIT_TOO_MANY_ACCOUNTS, EMIT_UNKNOWN_TEAM, ENTRY_TOO_LARGE,
-    MAX_AUDIENCE_ACCOUNTS, MAX_COMPUTE_RESULT_BYTES, MAX_EVENTS, MAX_EVENT_DATA_BYTES,
-    MAX_EVENT_NAME_BYTES, MAX_KEY_BYTES, MAX_LOG_BYTES, MAX_OPEN_CURSORS, MAX_PROGRESS_STEP_BYTES,
-    MAX_RANGE_BATCH, MAX_RANGE_BATCH_BYTES, MAX_RUN_BYTES, MAX_WRITES, MAX_XCALLS,
-    MAX_XCALL_NAME_BYTES, TOO_MANY_WRITES, XCALL_BAD_TARGET, XCALL_TOO_MANY,
+pub use core::action_ops::ACTION_RESERVED_METHOD;
+pub use core::compute_ops::{MAX_COMPUTE_RESULT_BYTES, MAX_PROGRESS_STEP_BYTES};
+pub use core::context::MAX_LOG_BYTES;
+pub use core::crypto_ops::{CRYPTO_DATA_TOO_LARGE, MAX_CRYPTO_DATA_BYTES};
+pub use core::events::{
+    EMIT_BAD_AUDIENCE, EMIT_DATA_TOO_LARGE, EMIT_FOREIGN_ORG, EMIT_NAME_TOO_LONG, EMIT_TOO_MANY,
+    EMIT_TOO_MANY_ACCOUNTS, EMIT_UNKNOWN_TEAM, MAX_AUDIENCE_ACCOUNTS, MAX_EVENTS,
+    MAX_EVENT_DATA_BYTES, MAX_EVENT_NAME_BYTES,
 };
+pub use core::file_ops::{ReaderId, WriterId};
+pub use core::run_limit::{
+    RunLimit, RunLimitKind, ENTRY_TOO_LARGE, MAX_RUN_BYTES, MAX_WRITES, TOO_MANY_WRITES,
+};
+pub use core::storage::{
+    CursorId, MAX_KEY_BYTES, MAX_OPEN_CURSORS, MAX_RANGE_BATCH, MAX_RANGE_BATCH_BYTES,
+};
+pub use core::xcall_ops::{MAX_XCALLS, MAX_XCALL_NAME_BYTES, XCALL_BAD_TARGET, XCALL_TOO_MANY};
+pub use core::{HostCore, Progress};
 pub use engine::{Engine, PrepareError, Prepared};
 pub use entry::{entry_bytes, EntryIds, EntryOf, MAX_ENTRY_BYTES};
 #[cfg(feature = "testing")]
 pub use files::MemoryFiles;
 pub use files::{
-    is_content_type, PublicChange, BAD_CONTENT_TYPE, MAX_CONTENT_TYPE_BYTES,
-    MAX_PUBLIC_CHANGES_PER_RUN, PUBLIC_DISABLED, PUBLIC_NOT_DECLARED, PUBLIC_TOO_MANY,
+    is_content_type, PublicChange, StreamPart, BAD_CONTENT_TYPE, EGRESS_OFF,
+    MAX_CONTENT_TYPE_BYTES, MAX_PUBLIC_CHANGES_PER_RUN, MAX_RUN_READ_BYTES, MAX_STREAM_PARTS,
+    PUBLIC_DISABLED, PUBLIC_NOT_DECLARED, PUBLIC_TOO_MANY, READ_TOO_LARGE, RUN_READ_TOO_MUCH,
+    STREAM_BAD_RANGE, STREAM_NO_PARTS, STREAM_TOO_MANY_PARTS, STREAM_TWICE,
 };
 pub use files::{
     FileError, FileInfo, FileRead, FileWrite, Files, NewFile, NewSegment, NoFiles, PublishedFile,
@@ -86,6 +98,7 @@ pub use types::{
     InvalidInvocation, Invocation, InvocationKind, OrgRole, Outcome, Status, TimerCtx, TrapKind,
     Usage, Write, Xcall, CALL_WALL_CLOCK, DEFAULT_FUEL, DEFAULT_MEMORY_PAGES, WALL_CLOCK_EXCEEDED,
 };
+pub use units::{UnitMeter, USAGE_BAD_UNIT, USAGE_NOT_METERED, USAGE_TOO_MANY_UNITS};
 pub use xcall::{
     sync_xcall_key, SyncXcall, XcallHost, XcallKind, XcallRequest, MAX_SYNC_XCALLS,
     MAX_SYNC_XCALL_ARGS_BYTES, MAX_SYNC_XCALL_RESULT_BYTES, XCALL_SYNC_SELF, XCALL_SYNC_TOO_MANY,

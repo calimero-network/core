@@ -44,6 +44,12 @@ pub fn file_key(cluster_key: &[u8; 32], app_id: &str) -> [u8; 32] {
     tag(cluster_key, format!("calimero.files.v1|{app_id}"))
 }
 
+/// The key `crypto.sign` and `crypto.verify` use: the app's, so another app or cluster's tags fail.
+#[must_use]
+pub fn app_mac_key(cluster_key: &[u8; 32], app_id: &str) -> [u8; 32] {
+    tag(cluster_key, format!("calimero.app-mac.v1|{app_id}"))
+}
+
 /// The cluster's identity: an Ed25519 key only a node holding the cluster key can make, so its
 /// signature proves a node of this cluster signed. Its public half names the cluster to job nodes.
 #[must_use]
@@ -643,6 +649,17 @@ pub fn write(
 mod tests {
     use super::*;
 
+    #[test]
+    fn the_app_mac_key_is_fixed_and_differs_per_app_and_cluster() {
+        let key = app_mac_key(&[9; 32], "app-a");
+        assert_eq!(
+            hex::encode(key),
+            "f13458f8e3984d911a3fca52501c1e83c7fa9c3d36568ed2394de6ef83b579d3"
+        );
+        assert_ne!(key, app_mac_key(&[9; 32], "app-b"));
+        assert_ne!(key, app_mac_key(&[8; 32], "app-a"));
+    }
+
     fn manifest(app: &str, name: &str) -> Manifest {
         let stem = name.trim_end_matches(".snap");
         let parts: Vec<&str> = stem.splitn(3, '.').collect();
@@ -741,7 +758,7 @@ mod tests {
         let kept = vec![
             (b"h".to_vec(), b"head".to_vec()),
             hidden(rows::CBLOB, &[1; 32], b"{\"record\":1}"),
-            hidden(rows::CPIPE, b"run-1", b"{\"pipeline\":1}"),
+            hidden(rows::TABLES, b"run-1", b"{\"pipeline\":1}"),
         ];
         let mut all = kept.clone();
         all.push(hidden(
@@ -769,7 +786,7 @@ mod tests {
             "a run scope is in the backup"
         );
         assert_eq!(seen.len(), kept.len(), "{seen:?}");
-        assert!(tags.contains(&rows::CBLOB) && tags.contains(&rows::CPIPE));
+        assert!(tags.contains(&rows::CBLOB) && tags.contains(&rows::TABLES));
     }
 
     #[test]

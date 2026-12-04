@@ -696,6 +696,7 @@ fn finish_recovery(
     }
     for app in &reassigned {
         state.forget_app_origins(app);
+        state.forget_operator_grants(&Grantee::App(app.clone()));
     }
     Ok(json!(RecoveryFinished {
         org,

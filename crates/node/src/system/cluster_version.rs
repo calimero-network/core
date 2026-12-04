@@ -389,6 +389,34 @@ pub enum Feature {
     /// the quiet, wake and alive notices are Raft messages an earlier release cannot decode,
     /// so a node sends them only from this version (`Node::reconcile`). No entry names it.
     QuietGroups,
+    /// `NoteGroupVoters`: root records each formed tenant and session group's voters, so a node
+    /// that holds no copy of a group knows whom to ask; an earlier release cannot decode it
+    /// ([design](https://github.com/calimero-network/core/blob/master/docs/design/organizations-on-their-replicas.md)).
+    TenantsOnReplicas,
+    /// `usage` on a `pipelineStart` in an app's log: a pipeline run's jobs are held to a budget of
+    /// fuel and wall time, each granted what is left of it
+    /// ([Usage budget](https://calimero-network.github.io/core/protocol/compute-actions/#usage-budget)).
+    /// An earlier release ignores the field and would run the jobs unbudgeted. An app's entry, not
+    /// a system one: the leader writes it from the logged version.
+    PipelineUsageBudget,
+    /// `ownUploads` on a `pipelineStart`: a caller names a file it uploaded as an input even when
+    /// a run also made the same bytes as a held output (a file is named by its bytes). An earlier
+    /// release refuses such an input, so the app's leader sets the flag only from this version,
+    /// and apply judges an entry without it by the earlier rule
+    /// ([Compute actions](https://calimero-network.github.io/core/protocol/compute-actions/#events-receipts-and-exports)).
+    /// An app's entry, not a system one.
+    OwnUploadsAsInputs,
+    /// `SetOperatorSecret` and `ClearOperatorSecret`, the cluster operator's secrets kept in
+    /// `SetOperatorSecret`, `ClearOperatorSecret`, `GrantOperatorSecret` and
+    /// `RevokeOperatorSecret`, the cluster operator's secrets kept in
+    /// the system state (`SystemState::operator_secrets`): an earlier release cannot decode
+    /// them, so an instance led from it would send no cluster value where another leader does.
+    OperatorSecrets,
+    /// An action's `action.usage` counted in `calimero_app_units_total`
+    /// ([Usage an app reports](https://calimero-network.github.io/core/operate/observability/#usage-an-app-reports)):
+    /// below it an action's report is the soft error, so no leader on an earlier release drops one
+    /// another counts. No entry names it.
+    ReportedUsage,
 }
 
 /// Every feature, oldest first.
@@ -476,6 +504,11 @@ pub const FEATURES: &[Feature] = &[
     Feature::MeteredRuns,
     Feature::IndexedSessions,
     Feature::QuietGroups,
+    Feature::TenantsOnReplicas,
+    Feature::PipelineUsageBudget,
+    Feature::OwnUploadsAsInputs,
+    Feature::OperatorSecrets,
+    Feature::ReportedUsage,
 ];
 
 impl Feature {
@@ -566,15 +599,21 @@ impl Feature {
             Self::MeteredRuns => "meteredRuns",
             Self::IndexedSessions => "indexedSessions",
             Self::QuietGroups => "quietGroups",
+            Self::TenantsOnReplicas => "tenantsOnReplicas",
+            Self::PipelineUsageBudget => "pipelineUsageBudget",
+            Self::OwnUploadsAsInputs => "ownUploadsAsInputs",
+            Self::OperatorSecrets => "operatorSecrets",
+            Self::ReportedUsage => "reportedUsage",
         }
     }
 
     /// Whether a system entry carries it ([`SystemCmd::features`] names it). `HeldTeamGrants`,
     /// `InviteCreatorStanding`, `BackupKeyApprovers` and `StateCaps` are rules apply reads from
     /// the logged version, and `MeteredBlobs`, `XcallBudget`, `XcallKeepsQueue`,
-    /// `PipelinedCalls`, `PipelineAppCaller`, `FinalOutputsOnly`, `FileRetention`, `RunScopedFiles` and
-    /// `MeteredRuns` shape an app's entry (and `IndexedSessions` is a rule apply reads, `QuietGroups` a
-    /// Raft message a node sends by the logged version), which the node writes by the logged version:
+    /// `PipelinedCalls`, `PipelineAppCaller`, `FinalOutputsOnly`, `FileRetention`, `RunScopedFiles`,
+    /// `MeteredRuns`, `PipelineUsageBudget` and `OwnUploadsAsInputs` shape an app's entry (and `IndexedSessions` is a rule apply reads, `QuietGroups` a
+    /// Raft message a node sends by the logged version, `ReportedUsage` a run's host the leader builds by it),
+    /// which the node writes by the logged version:
     /// no system entry names them.
     #[must_use]
     pub const fn names_an_entry(self) -> bool {
@@ -596,6 +635,9 @@ impl Feature {
                 | Self::MeteredRuns
                 | Self::IndexedSessions
                 | Self::QuietGroups
+                | Self::PipelineUsageBudget
+                | Self::OwnUploadsAsInputs
+                | Self::ReportedUsage
         )
     }
 
@@ -683,9 +725,14 @@ impl Feature {
             | Self::PlacedSystemGroups
             | Self::MeteredRuns
             | Self::IndexedSessions
+            | Self::PipelineUsageBudget
             | Self::FileGrants
             | Self::PublicFiles
-            | Self::QuietGroups => "1.0.0-rc.41",
+            | Self::QuietGroups
+            | Self::TenantsOnReplicas
+            | Self::OwnUploadsAsInputs
+            | Self::OperatorSecrets
+            | Self::ReportedUsage => "1.0.0-rc.41",
         }
     }
 }
@@ -973,6 +1020,7 @@ impl SystemCmd {
         match self {
             Self::SetClusterVersion { .. } => vec![Feature::ClusterVersion],
             Self::DrainNode { .. } => vec![Feature::PlacedSystemGroups],
+            Self::NoteGroupVoters { .. } => vec![Feature::TenantsOnReplicas],
             Self::StartUpgradeRun {
                 by_release,
                 run,
@@ -1134,6 +1182,10 @@ impl SystemCmd {
             Self::SetDeploymentSecret { .. } | Self::ClearDeploymentSecret { .. } => {
                 vec![Feature::DeploymentSecrets]
             }
+            Self::SetOperatorSecret { .. }
+            | Self::ClearOperatorSecret { .. }
+            | Self::GrantOperatorSecret { .. }
+            | Self::RevokeOperatorSecret { .. } => vec![Feature::OperatorSecrets],
             Self::SetPools { .. } => vec![Feature::ComputePools],
             Self::CreateDeployment {
                 deployment_needs_recovery: true,
@@ -1779,6 +1831,10 @@ mod tests {
                 id: 2,
                 proof: Value::Null,
             },
+            Feature::TenantsOnReplicas => SystemCmd::NoteGroupVoters {
+                group: 7,
+                voters: vec![1, 2, 3],
+            },
             Feature::TeamCloseDropsBelow => SystemCmd::UpdateTeam {
                 org: "org".into(),
                 team: "team".into(),
@@ -1908,6 +1964,9 @@ mod tests {
                 "secrets": { "API_KEY": { "host": "api.example.com", "paths": ["/"],
                     "header": "x-api-key", "stream": { "text": "/t" } } },
             })),
+            Feature::OperatorSecrets => entry(json!({ "op": "setOperatorSecret", "args": {
+                "name": "API_KEY", "value": "v", "packages": ["p"], "signers": ["did:key:z"],
+                "hosts": ["api.example.com"], "at": 1, "version": 1 } })),
             Feature::HeldTeamGrants
             | Feature::InviteCreatorStanding
             | Feature::BackupKeyApprovers
@@ -1923,7 +1982,10 @@ mod tests {
             | Feature::RunScopedFiles
             | Feature::MeteredRuns
             | Feature::IndexedSessions
-            | Feature::QuietGroups => unreachable!("no system entry names {feature:?}"),
+            | Feature::QuietGroups
+            | Feature::PipelineUsageBudget
+            | Feature::OwnUploadsAsInputs
+            | Feature::ReportedUsage => unreachable!("no system entry names {feature:?}"),
             Feature::NamedPool => entry(json!({
                 "op": "acquireRun", "args": { "app": "app", "run": "r", "payer": "p", "fuel": 1,
                 "memory_mib": 1, "pool": "big" }
@@ -2667,15 +2729,18 @@ mod tests {
         // rc.41's wait past rc.40: an rc.40 node drops `DeleteOrg`'s time (a deleted
         // organization held against its owner's quota), and its group leaders would move a
         // placed tenant or session group back onto the system voters and cannot decode
-        // `DrainNode`, and it drops a release's `fileGrants`, so it cannot check the grants
-        // its runs make, nor serve the public files it asks for.
+        // `DrainNode`, it drops a release's `fileGrants`, so it cannot check the grants
+        // its runs make, nor serve the public files it asks for, and it cannot decode the
+        // operator's secrets.
         assert_eq!(
             rc41,
             [
                 Feature::FileGrants,
                 Feature::PublicFiles,
                 Feature::HeldDeletedOrgs,
-                Feature::PlacedSystemGroups
+                Feature::PlacedSystemGroups,
+                Feature::TenantsOnReplicas,
+                Feature::OperatorSecrets
             ]
         );
         for &feature in &rc41 {

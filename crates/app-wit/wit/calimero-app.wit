@@ -1,4 +1,4 @@
-package calimero:app@0.5.9;
+package calimero:app@0.5.13;
 
 interface types {
   type account-id = string;
@@ -111,6 +111,29 @@ interface blobs {
   grant: func(id: blob-id, ttl-seconds: u32) -> string;
 }
 
+// 0.5.10: HMAC-SHA256 under a key derived from the cluster key and the app's id, never shown to
+// the guest. `data` is at most 64 KiB; allowed in every run but a migration and a compute run.
+interface crypto {
+  sign: func(data: list<u8>) -> result<list<u8>, string>;
+  verify: func(data: list<u8>, tag: list<u8>) -> result<bool, string>;
+}
+
+// 0.5.11: the byte body of the call being run, as the ref of a file the app holds: `some` in a
+// call that carried a body, `none` in every other run. Never in the compute world.
+interface bytes {
+  use types.{blob-id};
+  use files.{reader};
+  record byte-range { start: u64, end: u64 }   // start..end, end exclusive
+  record stream-part { id: blob-id, range: option<byte-range> }
+  body: func() -> option<blob-id>;
+  // 0.5.12: files.open in a call, a view or a timer, of a file the app holds. A read is at most
+  // 1 MiB and a run reads at most 64 MiB; past either the read answers an error.
+  open: func(id: blob-id) -> result<reader, string>;
+  // 0.5.12: answers a view with these byte ranges of files the app holds, sent to the caller
+  // instead of the view's value. Views only, once; at most 1,024 non-empty ranges inside their files.
+  answer-stream: func(parts: list<stream-part>) -> result<_, string>;
+}
+
 // Full-text search over a table's declared fields: the host keeps the index from the app's
 // state and answers views only.
 interface search {
@@ -191,6 +214,9 @@ interface action {
   key: func() -> string;                                                    // this action run's idempotency key
   view: func(method: string, args: list<u8>) -> result<list<u8>, string>;
   call: func(method: string, args: list<u8>) -> result<list<u8>, string>;   // one log entry, key derived from key()
+  // 0.5.13: adds `amount` to the app's usage counter of `unit` ([a-z0-9_:./-], 1 to 128 bytes);
+  // at most 32 units per app, a further one is the error.
+  usage: func(unit: string, amount: u64) -> result<_, string>;
 }
 
 world app {
@@ -200,6 +226,8 @@ world app {
   import events;
   import blobs;
   import search;
+  import crypto;
+  import bytes;
   import files;
   import xcall;
   import action;

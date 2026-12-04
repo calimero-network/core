@@ -1,7 +1,7 @@
 //! The `app` attributes of `calimero-sdk`, re-exported there as `calimero_sdk::app` (and
 //! `Record` from the prelude). Generated code names only SDK paths, through the name the app
-//! depends on the SDK by (`calimero-sdk`, or the old `calimero-app-sdk`; see `sdk`), so
-//! an app depends on the SDK alone.
+//! depends on the SDK by (`calimero-sdk`, or a name it renamed it to; see `sdk`), so an app
+//! depends on the SDK alone.
 //!
 //! Spec: [SDK macros](https://calimero-network.github.io/core/build/sdk-macros/).
 //! Crate guide: [`crates/sdk-macros/AGENTS.md`](https://github.com/calimero-network/core/blob/master/crates/sdk-macros/AGENTS.md).
@@ -98,6 +98,7 @@ method_attribute!(
     init,
     view,
     confirm,
+    accepts_body,
     public,
     every,
     allow,

@@ -139,7 +139,7 @@ To diagnose a production app, reproduce the call on a development node.
 
 ## The world underneath
 
-An app is a component of the world `calimero:app@0.5.9`
+An app is a component of the world `calimero:app@0.5.13`
 (`crates/app-wit/wit/calimero-app.wit`). It exports one function,
 `handle(kind, method, args) -> result<list<u8>, app-error>`, which
 `#[app::logic]` generates, and imports the interfaces below. The node refuses at
@@ -154,13 +154,19 @@ system, a socket or the network except through these.
 | `events` | `env::emit`, `env::emit_raw` |
 | `blobs` | `BlobRef::info`, `BlobRef::grant` (`env::blob_info`, `env::blob_grant`) |
 | `search` | `Table::search` (`env::search_query`), views only |
-| `files` | `files::create`, `files::open`, `files::info` |
+| `crypto` (0.5.10) | `env::sign`, `env::verify`: an HMAC-SHA256 tag of up to 64 KiB of data, valid on every node of the cluster and for this app only, in every run but a migration and a compute run |
+| `bytes` (0.5.11) | `files::body`: the ref of the byte body of the call being run, in a method marked `#[app::accepts_body]`; `files::open` (0.5.12), in a call, a view or a timer while the release declares `bytes.egress` and the owner has it on (else the error `EGRESS_OFF`), 1 MiB a read and 64 MiB a run; `app::stream` (0.5.12), a view answered with byte ranges of files the app holds, which the node sends to the caller |
+| `files` | `files::create`, `files::open` (a compute run), `files::info` |
 | `xcall` (`send`, `batch`; `call` and `view` for components built before 0.5.4) | `env::xcall`; `env::xcall_call`, `env::xcall_view` and typed clients, awaited, through `batch` |
-| `action` | `ActionCtx::key`, `view`, `call` inside an `#[app::action]` |
+| `action` | `ActionCtx::key`, `view`, `call` inside an `#[app::action]`; `env::usage` (0.5.13): add to the app's counter of a unit it names, for the node's [usage metrics](/operate/observability/#usage-an-app-reports), actions only |
 | `runs` | `compute::start`, `cancel`, `publish`, `files::uploader`, `files::grant_export` (0.5.8), `files::request_public` and `files::make_private` (0.5.9) |
 | `wasi:clocks`, `wasi:random` | `env::time_now`, `env::random_bytes` (and `std`'s clock and `HashMap` seed), served by the host so a logged run is deterministic |
 | `wasi:cli/stdout`, `stderr` | `env::log` |
 | `wasi:http` | `env::fetch`, `ActionCtx::fetch` |
+
+A tag proves only that this app signed the data: sign only data the app's own logic built, never caller-chosen bytes in a view or a public method, or any caller can mint tags.
+A tag has no purpose, expiry or revocation and the key never rotates: put a purpose label and an expiry in the signed data, and keep a revocation counter in state if a tag must be withdrawn.
+A tag stays valid when the deployment is transferred, as the app id and the cluster key do not change, and stops verifying in another cluster, whose cluster key differs.
 
 The `compute` world, which the compute component of an app is built against,
 imports only `types`, `files`, `job` (`compute::run_id`, `inputs`, `progress`)

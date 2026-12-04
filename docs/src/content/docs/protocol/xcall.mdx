@@ -270,7 +270,7 @@ A run another app called offers no one onward.
 (D13, D25, D29, `component/xcall.rs`.)
 
 An `Ok` entry's `Outcome::xcalls` go to the source's outbox (`XcallHead` in `ComponentHead`, rows
-`rows::COUT ‖ seq`, at most `MAX_OUTBOX`).
+the `outbox` table by `seq`, at most `MAX_OUTBOX`; [the app group's tables](/protocol/storage/#an-app-groups-tables)).
 The source leader's timer poll (`Node::deliver_xcalls`, at most `DELIVER_BATCH` a round) delivers
 the head through `call_component` with `CallRequest::xcall = XcallFrom { source, seq }`,
 `Caller::App`, a `node:xcall-…` key; the target checks the boundary again (`same_boundary`: one
@@ -280,7 +280,7 @@ whose apply moves the watermark whatever the status.
 The source then logs `componentXcallDone { seq, dead }`.
 Timeouts and `5xx` are retried (`xcall_retry`, in memory, `backoff_ms`) until `XCALL_WINDOW_MS` from
 the send; a missing target, another org's, a wasmer app, or the window passing dead-letters it
-(`rows::CDEAD`, newest `MAX_DEAD_LETTERS`) and runs the source's `onXcallFailed` if its ABI allows
+(the `deadLetters` table, newest `MAX_DEAD_LETTERS`) and runs the source's `onXcallFailed` if its ABI allows
 the system.
 `GET /apps/{app}/xcalls` (owner or org admin; a node without a replica asks one, `internal/xcalls`,
 `Node::app_xcalls`).

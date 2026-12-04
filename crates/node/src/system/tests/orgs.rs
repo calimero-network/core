@@ -3306,6 +3306,96 @@ fn a_mirror_committed_after_its_organizations_deletion_brings_nothing_back() {
     assert!(!root.state.mirrored.contains_key("acme"));
 }
 
+/// Root drops an instance's grant of an operator secret when its organization's mirror
+/// hands the instance on or moves it out, and an organization's grant when root deletes it.
+#[test]
+fn root_drops_operator_grants_as_mirrors_and_deletions_say() {
+    use crate::system::Grantee;
+    let (mut root, mut tenant) = root_and_acme_tenant();
+    let mirror = |root: &mut SystemMachine, tenant: &SystemState, base: u64| {
+        let records = super::tenant_sync::mirror_diff("acme", &root.state, tenant);
+        let _ok = root
+            .run_unproven(SystemCmd::MirrorTenant {
+                org: "acme".into(),
+                base,
+                through: base + 1,
+                records,
+            })
+            .unwrap();
+    };
+    mirror(&mut root, &tenant, 0);
+    let notes = || Grantee::App("notes".into());
+    let acme = Grantee::Org("acme".into());
+    grant_operator(&mut root, &[notes(), acme.clone()]);
+    tenant.apps.get_mut("notes").unwrap().owner = "bob".into();
+    mirror(&mut root, &tenant, 1);
+    assert_eq!(
+        root.state.operator_secrets["API_KEY"].grants,
+        [acme.clone()].into(),
+        "handed on"
+    );
+    assert_eq!(
+        *root.state.operator_secrets_version, 1,
+        "the hand-on's drop"
+    );
+
+    let other = root.state.orgs["acme"].clone();
+    let _prev = root.state.orgs.insert("other".into(), other);
+    root.state.orgs.get_mut("other").unwrap().org_id = "other".into();
+    super::orgs::bind_tenant_group(&mut root.state, "other");
+    grant_operator(&mut root, &[notes(), acme.clone()]);
+    let _gone = tenant.apps.remove("notes");
+    let _prev = tenant.moved_out.insert("notes".into(), "other".into());
+    mirror(&mut root, &tenant, 2);
+    assert_eq!(root.state.apps["notes"].org, "other");
+    assert_eq!(
+        root.state.operator_secrets["API_KEY"].grants,
+        [acme].into(),
+        "moved out"
+    );
+    assert_eq!(*root.state.operator_secrets_version, 2, "the move's drop");
+
+    let _deleted = root
+        .run_unproven(SystemCmd::DeleteOrg {
+            org: "acme".into(),
+            actor: "alice".into(),
+            consent: Value::Null,
+            at: 0,
+        })
+        .unwrap();
+    assert!(root.state.operator_secrets["API_KEY"].grants.is_empty());
+    assert_eq!(
+        *root.state.operator_secrets_version, 3,
+        "the deletion's drop"
+    );
+}
+
+/// Deleting an organization that holds no grant moves no version, and with no operator
+/// secret the state writes as before them, so an older log replays as it did.
+#[test]
+fn deleting_an_organization_without_an_operator_grant_leaves_the_version_as_it_was() {
+    for held in [false, true] {
+        let (mut root, _tenant) = root_and_acme_tenant();
+        if held {
+            grant_operator(&mut root, &[crate::system::Grantee::Org("other".into())]);
+        }
+        let _deleted = root
+            .run_unproven(SystemCmd::DeleteOrg {
+                org: "acme".into(),
+                actor: "alice".into(),
+                consent: Value::Null,
+                at: 0,
+            })
+            .unwrap();
+        assert_eq!(
+            *root.state.operator_secrets_version, 0,
+            "held elsewhere: {held}"
+        );
+        let written = serde_json::to_value(&root.state).unwrap();
+        assert_eq!(written.get("operatorSecretsVersion"), None, "{held}");
+    }
+}
+
 /// An app its organization hands to one that root has since deleted is
 /// removed on root, as the deletion would have removed it had the move come
 /// first: root holds no app of an organization that is gone.
@@ -3402,4 +3492,55 @@ fn a_deleted_organization_counts_against_its_owner_while_its_group_is_dropped() 
     // An earlier release's deletion, with no time, holds nothing.
     let _ok = m.run_unproven(delete("loop2", 0)).unwrap();
     let _ok = m.run_unproven(create("loop3", 0)).unwrap();
+}
+
+/// Root records a formed tenant or session group's voters (`NoteGroupVoters`), sorted and each
+/// once, and refuses a group it does not know as formed, an empty or oversized list, and a
+/// write to a tenant group; an organization's deletion drops its group's record, and a note
+/// computed before the deletion never puts it back
+/// ([design](https://github.com/calimero-network/core/blob/master/docs/design/organizations-on-their-replicas.md)).
+#[test]
+fn root_records_a_formed_groups_voters_until_its_organization_goes() {
+    use super::shard::SESSION_GROUP_BASE;
+    let (mut root, _tenant) = root_and_acme_tenant();
+    let group = root.state.tenant_groups["acme"];
+    let note = |group: u64, voters: Vec<u64>| SystemCmd::NoteGroupVoters { group, voters };
+
+    // Not formed yet: nobody knows it as a group that votes.
+    assert!(root.run_unproven(note(group, vec![1, 2, 3])).is_err());
+    let _new = root.state.formed_groups.insert(group);
+    let _new = root.state.formed_groups.insert(SESSION_GROUP_BASE);
+    let _ok = root.run_unproven(note(group, vec![3, 1, 2, 1])).unwrap();
+    assert_eq!(root.state.group_voters.get(&group), Some(&vec![1, 2, 3]));
+    let _ok = root
+        .run_unproven(note(SESSION_GROUP_BASE, vec![4]))
+        .unwrap();
+    assert_eq!(
+        root.state.group_voters.get(&SESSION_GROUP_BASE),
+        Some(&vec![4])
+    );
+
+    assert!(root.run_unproven(note(group, Vec::new())).is_err());
+    let many: Vec<u64> = (1..=super::super::MAX_GROUP_VOTERS as u64 + 1).collect();
+    assert!(root.run_unproven(note(group, many)).is_err());
+    // An app group, formed or not, is no family group.
+    let _new = root.state.formed_groups.insert(5);
+    assert!(root.run_unproven(note(5, vec![1])).is_err());
+    assert_eq!(root.state.group_voters.get(&group), Some(&vec![1, 2, 3]));
+
+    let mut tenant =
+        SystemMachine::new(String::new(), super::shard::ShardId::Tenant("acme".into()));
+    assert!(tenant.run_unproven(note(group, vec![1])).is_err());
+
+    let _deleted = root
+        .run_unproven(SystemCmd::DeleteOrg {
+            org: "acme".into(),
+            actor: "alice".into(),
+            consent: Value::Null,
+            at: 0,
+        })
+        .unwrap();
+    assert!(root.state.group_voters.get(&group).is_none());
+    assert!(root.run_unproven(note(group, vec![1, 2, 3])).is_err());
+    assert!(root.state.group_voters.get(&group).is_none());
 }

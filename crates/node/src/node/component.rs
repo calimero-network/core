@@ -33,9 +33,10 @@ pub(crate) use self::compute::{RunFileView, RunList, RunView};
 pub(super) use self::files::Probes;
 pub(crate) use self::files::{key_uploader, valid_uploader, Uploaded};
 pub(super) use self::files::{MAX_OPEN_FILE_BYTES, MAX_PENDING_FILE_BYTES, MAX_PUSH_BYTES};
+pub use self::uploads::BodyHold;
+pub(crate) use self::uploads::{bytes_unavailable, UploadOp, Uploads};
 #[cfg(test)]
 pub(crate) use self::uploads::{PartTaken, UploadStatus, UploadView};
-pub(crate) use self::uploads::{UploadOp, Uploads};
 #[cfg(test)]
 pub(crate) use self::{files::files_unavailable, uploads::refusal as upload_refusal};
 
@@ -62,8 +63,8 @@ use crate::component::xcall::{
     backoff_ms, share_budget, Outgoing, XcallFrom, DELIVER_BATCH, XCALL_WINDOW_MS,
 };
 use crate::component::{
-    utc_day, Applied, CallEntry, ComponentCmd, DayUsage, Outcome, RunUsage, SysDirectory,
-    TickEntry, UsageBook, SWEEP_EVERY_MS,
+    parse_hex32, utc_day, Applied, CallEntry, ComponentCmd, DayUsage, FileMark, Outcome, RunUsage,
+    SysDirectory, TickEntry, UsageBook, SWEEP_EVERY_MS,
 };
 use crate::error::ApiError;
 use crate::metrics::CallPhase;
@@ -321,6 +322,44 @@ fn abi_check(
     }
 }
 
+/// Why the leader refuses a forwarded byte body: its method takes none in the release it runs,
+/// or the mark is not a file's.
+fn body_refusal(
+    prepared: &Prepared,
+    method: &str,
+    body: &crate::component::CallBody,
+) -> Option<ApiError> {
+    let takes = prepared
+        .abi
+        .methods
+        .get(method)
+        .is_some_and(|m| m.accepts_body);
+    if !takes {
+        return Some(ApiError::bad_request(
+            "NO_BODY_EXPECTED",
+            "this method takes no request body",
+        ));
+    }
+    body.mark
+        .segment_hashes()
+        .is_none()
+        .then(|| ApiError::bad_request("BAD_BODY", "the body's mark is not a file's"))
+}
+
+/// The hash of the byte body `req` carries, hex.
+pub(crate) fn body_hash(req: &CallRequest) -> Option<String> {
+    req.body.as_ref().map(|b| hex::encode(&b.mark.sha256.0))
+}
+
+/// `409 KEY_BODY_MISMATCH`: an idempotency key that was spent on another body, or on none.
+pub(crate) fn key_body_mismatch() -> ApiError {
+    ApiError::new(
+        409,
+        "KEY_BODY_MISMATCH",
+        "this idempotency key was used with another body: send a new key",
+    )
+}
+
 /// The code of a final entry that is over the log's cap even without its result method's outcome.
 pub const FINAL_TOO_LARGE: &str = "FINAL_TOO_LARGE";
 
@@ -344,7 +383,10 @@ fn entry_bytes(cmd: &mut ComponentCmd) -> (Vec<u8>, bool) {
     }
     const DENIED: &str = "entry too large";
     match cmd {
-        ComponentCmd::Call(entry) => entry.outcome = entry.outcome.denied(DENIED),
+        ComponentCmd::Call(entry) => {
+            entry.outcome = entry.outcome.denied(DENIED);
+            entry.body = None;
+        }
         ComponentCmd::Tick(entry) => entry.outcome = entry.outcome.denied(DENIED),
         ComponentCmd::Init { outcome, .. } => **outcome = outcome.denied(DENIED),
         ComponentCmd::ComputeFinal(entry) => entry.result = entry.result.denied(DENIED),
@@ -363,6 +405,8 @@ fn entry_bytes(cmd: &mut ComponentCmd) -> (Vec<u8>, bool) {
         | ComponentCmd::Sweep { .. }
         | ComponentCmd::File { .. }
         | ComponentCmd::FilePublic { .. }
+        | ComponentCmd::BytesEgress { .. }
+        | ComponentCmd::Egressed { .. }
         | ComponentCmd::Barrier
         | ComponentCmd::Restored { .. }
         | ComponentCmd::XcallDone { .. }
@@ -386,6 +430,14 @@ fn stored_outcome(cmd: &ComponentCmd) -> Option<&Outcome> {
         ComponentCmd::Call(entry) => Some(&entry.outcome),
         ComponentCmd::Tick(entry) => Some(&entry.outcome),
         ComponentCmd::Init { outcome, .. } => Some(outcome),
+        _ => None,
+    }
+}
+
+/// The byte body `cmd` records: stored before the entry, so it is charged with it.
+fn entry_body(cmd: &ComponentCmd) -> Option<&FileMark> {
+    match cmd {
+        ComponentCmd::Call(entry) => entry.body.as_ref().map(|b| &b.mark),
         _ => None,
     }
 }
@@ -429,7 +481,14 @@ fn new_file_bytes(cmd: &ComponentCmd, blobs: &[Blob]) -> Option<u64> {
         .iter()
         .filter(|p| blobs.iter().any(|b| !b.segment && b.id == p.id) && charged.insert(&p.id))
         .map(|p| p.size);
-    (outcome.files.iter().map(|f| f.size).chain(published)).try_fold(0u64, u64::checked_add)
+    let body = entry_body(cmd).map(|m| m.size);
+    (outcome
+        .files
+        .iter()
+        .map(|f| f.size)
+        .chain(published)
+        .chain(body))
+    .try_fold(0u64, u64::checked_add)
 }
 
 /// The blobs of `blobs` that `cmd` marks: a replaced entry marks fewer than the run made.
@@ -467,6 +526,30 @@ fn moves_runs(outcome: &Outcome) -> bool {
     !outcome.compute_starts.is_empty() || !outcome.compute_cancels.is_empty()
 }
 
+/// The files a run opened with `bytes.open` (hex id and size), each once.
+pub(crate) type Opened = Vec<(String, u64)>;
+
+/// What `internal/call` answers: the applied call, and under `opened` the files its run opened.
+pub(super) fn applied_json(a: &Applied, opened: &Opened) -> Result<Value, ApiError> {
+    let mut v = serde_json::to_value(a).map_err(|e| ApiError::internal(&e.to_string()))?;
+    if let (Some(map), false) = (v.as_object_mut(), opened.is_empty()) {
+        let _prev = map.insert("opened".to_owned(), json!(opened));
+    }
+    Ok(v)
+}
+
+/// [`applied_json`] read back.
+fn applied_with_opened(mut v: Value) -> Result<(Applied, Opened), ApiError> {
+    let opened = v
+        .as_object_mut()
+        .and_then(|map| map.remove("opened"))
+        .map(serde_json::from_value)
+        .transpose()
+        .map_err(|e| ApiError::internal(&e.to_string()))?;
+    let applied = serde_json::from_value(v).map_err(|e| ApiError::internal(&e.to_string()))?;
+    Ok((applied, opened.unwrap_or_default()))
+}
+
 /// A finished run: its outcome, and the ciphertext of the files it made, which stays
 /// out of the outcome (the log carries marks only).
 struct Ran {
@@ -476,6 +559,7 @@ struct Ran {
     _pending: Option<Arc<PendingBytes>>,
     /// What a view read, when its run recorded it (`RunExtras::read_set`).
     read_set: Option<calimero_app_host::ReadSet>,
+    opened: Opened,
 }
 
 /// A view run on this replica ([`Node::view_component`]).
@@ -553,6 +637,13 @@ impl Node {
         self.probes.file_pushes.load(Ordering::Relaxed)
     }
 
+    /// How many segments this node read off its disk and hashed. Tests only.
+    #[cfg(feature = "testing")]
+    #[must_use]
+    pub fn segment_reads(&self) -> u64 {
+        self.probes.segment_reads.load(Ordering::Relaxed)
+    }
+
     /// Fails the next upload's mark commit on this node: `1` before it is proposed, `2` after
     /// it applied. Tests only.
     #[cfg(feature = "testing")]
@@ -606,6 +697,19 @@ impl Node {
     pub fn set_upload_complete_wait(&self, wait: Duration) {
         *(self.probes.upload_complete_wait.lock())
             .unwrap_or_else(std::sync::PoisonError::into_inner) = wait;
+    }
+
+    /// Sets the bytes of unkept bodies an account may send in a day (default 256 MiB). Tests only.
+    #[cfg(feature = "testing")]
+    pub fn set_unused_body_cap(&self, cap: u64) {
+        self.probes.unused_body_cap.store(cap, Ordering::Relaxed);
+    }
+
+    /// Makes an upload request here retry on `503` for `wait` (default 25 s). Tests only.
+    #[cfg(feature = "testing")]
+    pub fn set_upload_op_wait(&self, wait: Duration) {
+        *(self.probes.upload_op_wait.lock()).unwrap_or_else(std::sync::PoisonError::into_inner) =
+            wait;
     }
 
     /// Makes creating an app here wait `wait` for its `init` (default 30 s). Tests only.
@@ -1051,8 +1155,13 @@ impl Node {
         let this = self.this.lock().map(|w| w.clone()).unwrap_or_default();
         let directory = Arc::new(SysDirectory::new(this, app_id.to_owned()));
         let held = Arc::clone(&blobs);
+        // Open on a system state not known to be caught up is not told: a read then fails
+        // `Unavailable` (a logged run is retried) instead of resting on a stale "on".
+        let open = self.egress_open(app_id, &prepared.hash, extras.egress_epoch);
         let files = NodeFiles::new(self, app_id, Arc::clone(&blobs), invocation.kind)
-            .running(&prepared.hash);
+            .running(&prepared.hash)
+            .with_body(extras.body.clone())
+            .reading((!open || extras.egress_fenced).then_some(open));
         let pending = files.pending();
         let files = Arc::new(files);
         let blobs = Arc::new(RunBlobs {
@@ -1072,6 +1181,7 @@ impl Node {
                 let host = host
                     .with_deadline(deadline)
                     .with_blobs(blobs)
+                    .with_mac_key(crate::backup::app_mac_key(&self.cluster_key, app_id))
                     .with_files(files.clone())
                     .with_logs(self.config.app_logs);
                 let host = match extras.runs {
@@ -1099,6 +1209,7 @@ impl Node {
                 };
                 let mut out = self.engines.app().invoke(prepared, host, self.budget());
                 let read_set = out.read_set.take();
+                let opened = files.opened();
                 print_app_logs(app_id, kind, &method, &out.logs);
                 let mut blobs: Vec<Blob> = out.new_files.iter_mut().flat_map(blobs_of).collect();
                 // A blob the app already holds (or that another publish of this run made) is
@@ -1134,6 +1245,7 @@ impl Node {
                     blobs,
                     _pending: Some(pending),
                     read_set,
+                    opened,
                 }
             }
             Err(e) => Ran {
@@ -1141,6 +1253,7 @@ impl Node {
                 blobs: Vec::new(),
                 _pending: None,
                 read_set: None,
+                opened: Vec::new(),
             },
         }
     }
@@ -1254,10 +1367,13 @@ impl Node {
             .filter(|b| b.segment)
             .map(|b| b.id.clone())
             .collect();
+        // A body's segments stay out of the sweep, but are not undone with the entry: a call
+        // that conflicts runs again on them.
+        let body = entry_body(&cmd).map_or_else(Vec::new, |m| m.segments.clone());
         let stored = Stored {
             charged,
             pin: Some(pin),
-            _pin: Some(self.pin_segments(&segments)),
+            _pin: Some(self.pin_segments(&[segments.clone(), body].concat())),
             ..stored_of_blobs(blobs)
         };
         Ok((bytes, stored))
@@ -1400,6 +1516,7 @@ impl Node {
                                 blobs: Vec::new(),
                                 _pending: None,
                                 read_set: None,
+                                opened: Vec::new(),
                             },
                         };
                         let outcome = ran.outcome;
@@ -1449,6 +1566,7 @@ impl Node {
                     runs: m.runs_provider(None),
                     compute_component: m.state.component.head.compute_bundle.is_some(),
                     secrets: m.instance_secrets(),
+                    egress_epoch: m.state.component.blobs.egress_epoch(),
                 })
             })
             .await
@@ -1654,6 +1772,7 @@ impl Node {
         // What each run that timed out used, a rebuild's included: a rebuild burns fuel again
         // and does not give back what the run before it burned.
         let mut timed_out = Vec::new();
+        let egress_fenced = self.egress_fenced(app_id, &prepared.hash).await;
         let proposed = g
             .propose_led_staged(|stage, leadership| {
                 let (m, applied) = match stage {
@@ -1669,6 +1788,7 @@ impl Node {
                             runs,
                             compute_component,
                             secrets,
+                            egress_epoch,
                             ..
                         } = run;
                         let ran = self.run_logged(
@@ -1701,9 +1821,12 @@ impl Node {
                                 read_only: false,
                                 via: None,
                                 secrets,
+                                egress_epoch,
+                                egress_fenced,
                                 searches: None,
                                 xcall_budget: None,
                                 read_set: false,
+                                body: None,
                             },
                         );
                         let outcome = ran.outcome;
@@ -1757,6 +1880,7 @@ impl Node {
                     runs: m.runs_provider(None),
                     compute_component: m.state.component.head.compute_bundle.is_some(),
                     secrets: m.instance_secrets(),
+                    egress_epoch: m.state.component.blobs.egress_epoch(),
                 }, previous_ms))
             })
             .await;
@@ -1779,12 +1903,13 @@ impl Node {
         Ok(())
     }
 
-    /// Run a component's call on this node, which must be the app group's leader.
+    /// Run a component's call on this node, which must be the app group's leader; with the files
+    /// its run opened, which a call that did not run (a replay, a refusal) has none of.
     async fn call_local_component(
         &self,
         g: &Group<AppMachine>,
         req: &CallRequest,
-    ) -> Result<Applied, LocalError> {
+    ) -> Result<(Applied, Opened), LocalError> {
         let bundle = g
             .read_local(|m, _| m.component_bundle())
             .ok_or_else(|| WriteError::Unavailable("the app is not initialized yet".into()))?;
@@ -1805,6 +1930,15 @@ impl Node {
             None => self.sys_fresh_index().await.0,
         };
         let app = self.sys(|s| s.apps.get(&req.app_id).cloned());
+        let held = req
+            .body
+            .as_ref()
+            .filter(|b| body_refusal(&prepared, &req.method, b).is_none());
+        if let (Some(app), Some(body)) = (&app, held) {
+            self.hold_body(app, &req.caller, body)
+                .await
+                .map_err(LocalError::Refused)?;
+        }
         // A visitor's link is judged again here, on the state the round covers: revoked,
         // expired or turned off since the gate, it admits nobody.
         let visitor_out = match &req.caller {
@@ -1828,14 +1962,15 @@ impl Node {
             _ => true,
         };
         if visitor_out || !reached {
-            return Ok(Applied::unlogged(
+            let unreached = Applied::unlogged(
                 g.applied(),
                 Outcome {
                     status: Status::AppError,
                     error: Value::String(NOT_REACHED.into()),
                     ..Outcome::default()
                 },
-            ));
+            );
+            return Ok((unreached, Opened::new()));
         }
         // A read-only member's call runs, but one that would write keys or emit
         // events is refused (v1 discarded such writes; a client is told).
@@ -1874,6 +2009,7 @@ impl Node {
         let meter = self.meter(&req.app_id, &bundle);
         let mut answered = false;
         let mut persisted = Stored::default();
+        let mut opened = Opened::new();
         // The run that built the entry, and when the entry was proposed: a logged
         // call's two phases (`calimero_call_phase_duration_seconds`).
         let mut ran_for = None;
@@ -1887,6 +2023,7 @@ impl Node {
         // Built before the calls ahead of it commit, once every replica refuses such a call on
         // a state it did not run on (`CallEntry::base_digest`).
         let pipelined = self.pipelines_calls();
+        let egress_fenced = self.egress_fenced(&req.app_id, &bundle).await;
         let mut build = |stage: Stage<'_, AppMachine, LoggedRun>, basis: Basis| {
             let leadership = basis.leadership;
             let (m, applied) = match stage {
@@ -1902,12 +2039,18 @@ impl Node {
                         runs,
                         compute_component,
                         secrets,
+                        egress_epoch,
                     } = run;
                     let starts_action = prepared
                         .abi
                         .methods
                         .get(&req.method)
                         .is_some_and(|m| matches!(m.kind, MethodKind::Action { .. }));
+                    // A body the app holds already is charged already: its entry carries none.
+                    let body_held = req.body.as_ref().is_some_and(|b| {
+                        parse_hex32(&b.mark.id)
+                            .is_some_and(|id| state.1.get(&id).is_some_and(|r| r.file.is_some()))
+                    });
                     let ran = if starts_action {
                         // Started, not run here: logged as started, run by the action runner.
                         let id = format!("a.{id_term}.{id_seq}.0");
@@ -1925,6 +2068,7 @@ impl Node {
                             blobs: Vec::new(),
                             _pending: None,
                             read_set: None,
+                            opened: Vec::new(),
                         }
                     } else {
                         let started = Instant::now();
@@ -1969,6 +2113,8 @@ impl Node {
                                 compute_component,
                                 via: req.via.clone(),
                                 secrets,
+                                egress_epoch,
+                                egress_fenced,
                                 searches: None,
                                 xcall_budget: req
                                     .xcall
@@ -1976,6 +2122,7 @@ impl Node {
                                     .and_then(|x| x.budget)
                                     .or(req.chain_budget),
                                 read_set: false,
+                                body: req.body.clone(),
                             },
                         );
                         ran_for = Some(started.elapsed());
@@ -1987,6 +2134,7 @@ impl Node {
                         }
                         ran
                     };
+                    opened.clone_from(&ran.opened);
                     let outcome = ran.outcome;
                     // A retryable run (wall clock or node unavailable) is not logged and does not spend the
                     // key.
@@ -2011,6 +2159,10 @@ impl Node {
                             &read_only_refusal(applied),
                         )));
                     }
+                    let body = req
+                        .body
+                        .clone()
+                        .filter(|_| outcome.status == Status::Ok && !body_held && !starts_action);
                     let cmd = ComponentCmd::Call(Box::new(CallEntry {
                         method: req.method.clone(),
                         args: req.args.clone(),
@@ -2024,6 +2176,8 @@ impl Node {
                         outcome,
                         xcall: req.xcall.clone(),
                         base_digest: pipelined.then(|| hex::encode(basis.digest)),
+                        body,
+                        body_hash: body_hash(req),
                     }));
                     // The files are on a majority of the replicas before the entry that marks
                     // them is proposed; if not, nothing is logged and the key is not spent.
@@ -2049,7 +2203,11 @@ impl Node {
             // A retry of a call that committed is its recorded answer, whatever
             // the bundle runs now: the replay comes before the ABI check.
             if let Some(key) = &req.idempotency_key {
-                if let Some(prev) = m.component_replay(&req.caller, key) {
+                if let Some((prev, spent_on)) = m.component_record(&req.caller, key) {
+                    if spent_on != body_hash(req) {
+                        refused = Some(key_body_mismatch());
+                        return Staged::Done(Proposal::Reply(Vec::new()));
+                    }
                     return Staged::Done(Proposal::Reply(crate::app::applied_bytes(
                         prev.index, &prev,
                     )));
@@ -2098,6 +2256,15 @@ impl Node {
                 refused = Some(e);
                 return Staged::Done(Proposal::Reply(Vec::new()));
             }
+            // The body the API node forwarded is judged again against the bundle this leader runs.
+            if let Some(e) = req
+                .body
+                .as_ref()
+                .and_then(|b| body_refusal(&prepared, &req.method, b))
+            {
+                refused = Some(e);
+                return Staged::Done(Proposal::Reply(Vec::new()));
+            }
             // A read-only member reaches views only: any other method is refused
             // before it runs, so no run burns the developer's fuel uncounted.
             let view = prepared
@@ -2123,6 +2290,7 @@ impl Node {
                 runs: m.runs_provider(None),
                 compute_component: m.state.component.head.compute_bundle.is_some(),
                 secrets: m.instance_secrets(),
+                egress_epoch: m.state.component.blobs.egress_epoch(),
             })
         };
         let proposed = if pipelined {
@@ -2172,7 +2340,11 @@ impl Node {
         if answered && !a.conflict {
             self.usage.called(&meter, RunKind::Mutation);
         }
-        Ok(a)
+        // Only a run whose entry was logged answers with what it opened.
+        if !(p.appended && answered) || a.conflict {
+            opened.clear();
+        }
+        Ok((a, opened))
     }
 
     /// `app`'s usage book (what it used per UTC day), read at the app group's read
@@ -2441,6 +2613,14 @@ impl Node {
 
     /// Run a component app's call wherever the app's leader is.
     pub async fn call_component(&self, req: &CallRequest) -> Result<Applied, ApiError> {
+        Ok(self.call_component_reading(req).await?.0)
+    }
+
+    /// [`Self::call_component`], and the files the call's run opened with `bytes.open`.
+    pub async fn call_component_reading(
+        &self,
+        req: &CallRequest,
+    ) -> Result<(Applied, Opened), ApiError> {
         // The loop below retries forwards that timed out and calls that raced a
         // leader change; a call that did commit must replay, not run again.
         // A call that came with a key may be a retry of one that committed, which
@@ -2484,8 +2664,8 @@ impl Node {
             // applied nothing and recorded no idempotency key: run it again.
             let target = if let Some(g) = self.replica_group(&app) {
                 match self.call_local_component(&g, req).await {
-                    Ok(a) if a.conflict => None,
-                    Ok(a) => return Ok(a),
+                    Ok((a, _)) if a.conflict => None,
+                    Ok(ran) => return Ok(ran),
                     Err(LocalError::Refused(e)) => return Err(e),
                     Err(LocalError::Write(e @ WriteError::TooLarge { .. })) => {
                         return Err(entry_refused(&e))
@@ -2504,10 +2684,9 @@ impl Node {
             if let Some(addr) = target {
                 match self.peer_forward(&addr, "internal/call", &body).await {
                     Ok(v) => {
-                        let a: Applied = serde_json::from_value(v)
-                            .map_err(|e| ApiError::internal(&e.to_string()))?;
-                        if !a.conflict {
-                            return Ok(a);
+                        let ran = applied_with_opened(v)?;
+                        if !ran.0.conflict {
+                            return Ok(ran);
                         }
                     }
                     Err(e) => match e.downcast::<ApiError>() {
@@ -2521,13 +2700,53 @@ impl Node {
         Err(ApiError::unavailable("the app has no leader"))
     }
 
+    /// The body's segment on this node, fetched from a replica when missing, checked against the
+    /// mark and the caller's uploader name: `400 BAD_BODY` on a mismatch, `503` if no replica has it.
+    async fn hold_body(
+        &self,
+        app: &AppRecord,
+        caller: &Caller,
+        body: &crate::component::CallBody,
+    ) -> Result<(), ApiError> {
+        let bad = || ApiError::bad_request("BAD_BODY", "the body's mark is not the call's body");
+        let mark = &body.mark;
+        let [hash] = mark.segments.as_slice() else {
+            return Err(bad());
+        };
+        let bytes = self
+            .segment_from(hash, &self.other_replicas(app))
+            .await
+            .map_err(|_| bytes_unavailable())?;
+        let uploader = match caller {
+            Caller::Account { account } => Some(account.clone()),
+            Caller::ApiKey { key, account } => self
+                .sys(|s| {
+                    (s.api_keys.values())
+                        .find(|r| r.key_id == *key && r.account == *account)
+                        .map(|r| r.pipelines.is_some())
+                })
+                .map(|pipeline| {
+                    if pipeline {
+                        key_uploader(account, key)
+                    } else {
+                        account.clone()
+                    }
+                }),
+            _ => None,
+        };
+        let sound = mark.size == bytes.len() as u64
+            && hex::encode(&mark.sha256.0) == *hash
+            && uploader.as_deref() == Some(body.uploader.as_str());
+        sound.then_some(()).ok_or_else(bad)
+    }
+
     /// Answer an internal call of a component app (from a peer): run it here,
     /// without forwarding further.
     pub(super) async fn call_here_component(
         &self,
         app: &AppRecord,
         req: &CallRequest,
-    ) -> Result<Applied, ApiError> {
+    ) -> Result<(Applied, Opened), ApiError> {
         if args_bytes(&req.args).len() > MAX_ARGS_BYTES {
             return Err(args_too_large());
         }
@@ -2536,7 +2755,7 @@ impl Node {
             .app_group(app.group)
             .ok_or_else(|| ApiError::unavailable("app not hosted here"))?;
         match self.call_local_component(&g, req).await {
-            Ok(a) => Ok(a),
+            Ok(ran) => Ok(ran),
             Err(LocalError::Refused(e)) => Err(e),
             Err(LocalError::Write(WriteError::NotLeader {
                 leader: Some((id, addr)),
@@ -2550,7 +2769,7 @@ impl Node {
                         e.downcast::<ApiError>()
                             .unwrap_or_else(|e| ApiError::unavailable(&e.to_string()))
                     })?;
-                serde_json::from_value(v).map_err(|e| ApiError::internal(&e.to_string()))
+                applied_with_opened(v)
             }
             Err(LocalError::Write(e @ WriteError::TooLarge { .. })) => Err(entry_refused(&e)),
             Err(LocalError::Write(e)) => Err(status_of(&e)),
@@ -2581,6 +2800,8 @@ impl Node {
                 result: json!({ "resultDays": days }),
                 error: Value::Null,
                 timeout: false,
+                stream: Vec::new(),
+                opened: Vec::new(),
             });
         }
         if req.method == crate::node::SECRETS_VIEW {
@@ -2600,6 +2821,8 @@ impl Node {
                 result: Value::Object(result),
                 error: Value::Null,
                 timeout: false,
+                stream: Vec::new(),
+                opened: Vec::new(),
             });
         }
         Ok(self.view_component(g, req, searches, false).await?.answer)
@@ -2648,17 +2871,19 @@ impl Node {
         let setup = Instant::now();
         // The state, its blobs and the search index as of one applied index; an upgrade
         // applied since the bundle was read runs on its own bundle next time.
-        let (bundle_now, state, applied, ts_ms, search, last_entry) = g.read_local(|m, applied| {
-            (
-                m.component_bundle(),
-                (m.view(), m.blob_view()),
-                applied,
-                m.state.component.head.last_ts_ms,
-                self.component_search
-                    .for_view(&prepared.abi.search, m, applied),
-                m.state.last_index,
-            )
-        });
+        let (bundle_now, state, applied, ts_ms, search, last_entry, egress_epoch) =
+            g.read_local(|m, applied| {
+                (
+                    m.component_bundle(),
+                    (m.view(), m.blob_view()),
+                    applied,
+                    m.state.component.head.last_ts_ms,
+                    self.component_search
+                        .for_view(&prepared.abi.search, m, applied),
+                    m.state.last_index,
+                    m.state.component.blobs.egress_epoch(),
+                )
+            });
         if bundle_now.as_deref() != Some(bundle.as_str()) {
             return Err(ApiError::unavailable("the app was upgraded; retry"));
         }
@@ -2668,6 +2893,20 @@ impl Node {
             .ok()
             .and_then(|w| w.upgrade())
             .ok_or_else(|| ApiError::unavailable("the node is shutting down"))?;
+        // A replica behind may still hold the switch on: the leader confirms it, and a view that
+        // cannot be confirmed is `503`, not answered as off; its own code, as a view retries
+        // `UNAVAILABLE` 30 times, each waiting `read_wait` for this very check.
+        let egress_epoch = match egress_epoch {
+            Some(epoch) => {
+                let app = node.app(&req.app_id).await?;
+                let open = node
+                    .egress_open_now(&app)
+                    .await
+                    .map_err(|e| ApiError::new(503, crate::api::EGRESS_UNCONFIRMED, &e.message))?;
+                open.then_some(epoch)
+            }
+            None => None,
+        };
         let (app_id, invocation) = (
             req.app_id.clone(),
             Invocation {
@@ -2708,15 +2947,19 @@ impl Node {
                         read_only: false,
                         via,
                         secrets: crate::component::InstanceSecrets::new(),
+                        egress_epoch,
+                        egress_fenced: true,
                         searches,
                         xcall_budget: None,
                         read_set: record,
+                        body: None,
                     },
                     search,
                 )
             })
         });
-        let (out, read_set) = (out.outcome, out.read_set);
+        let (opened, read_set) = (out.opened, out.read_set);
+        let out = out.outcome;
         self.usage.ran(&meter, run, out.peak_memory);
         crate::metrics::wasm_run(InvocationKind::View, run.wall);
         if !out.is_retryable() {
@@ -2729,15 +2972,16 @@ impl Node {
                 status: out.status,
                 result: out.result,
                 error: out.error,
+                stream: out.stream,
+                opened,
             },
             read_set,
             last_entry,
         })
     }
 
-    /// A component's blob command on its leader: `__blob { id, size, mime, metered }` (an upload),
-    /// `__blob_forget` or `__blob_revoke` (`{ id }`, the owner's), `__file_public` (`{ id, by }`)
-    /// or `__file_private` (`{ id }`), built by the API after judging who may.
+    /// A component's blob, file or bytes egress command on its leader (`__blob`, `__blob_forget`,
+    /// `__file_public`, `__bytes_egress`, `__egressed`, ...), built by the API after judging who may.
     pub(super) async fn component_blob_cmd(
         &self,
         g: &Group<AppMachine>,
@@ -2763,6 +3007,18 @@ impl Node {
                     "__file_private" => ComponentCmd::FilePublic {
                         id: id.clone(),
                         by: None,
+                        ts_ms: self.stamp(m),
+                    },
+                    "__bytes_egress" => ComponentCmd::BytesEgress {
+                        on: req.args["on"].as_bool().unwrap_or(false),
+                        by: req.args["by"].as_str().unwrap_or_default().to_owned(),
+                        epoch: req.args["epoch"].as_u64().unwrap_or_default(),
+                        ts_ms: self.stamp(m),
+                    },
+                    "__egressed" => ComponentCmd::Egressed {
+                        refs: serde_json::from_value(req.args["refs"].clone()).unwrap_or_default(),
+                        by: req.args["by"].as_str().unwrap_or_default().to_owned(),
+                        bytes: req.args["bytes"].as_u64().unwrap_or_default(),
                         ts_ms: self.stamp(m),
                     },
                     _ => ComponentCmd::BlobForget { id: id.clone() },
@@ -3008,6 +3264,9 @@ impl Node {
             ahead: None,
         });
         let meter = self.meter(app_id, &prepared.hash);
+        let units = self
+            .sys(|s| s.cluster_brings(crate::system::cluster_version::Feature::ReportedUsage))
+            .then(|| self.usage.units(&meter.app, &meter.billed));
         // An action runs outside the machine's lock: the instance's own secrets as applied here.
         let own_secrets = self
             .hosted(app_id)
@@ -3042,6 +3301,7 @@ impl Node {
             compute: None,
         };
         let (wasm, prepared, app) = (self.engines.app_arc(), prepared.clone(), app_id.to_owned());
+        let cluster_key = self.cluster_key;
         let (keep_logs, method) = (self.config.app_logs, record.method.clone());
         let ran = tokio::task::spawn_blocking(move || {
             crate::usage::measure(|| {
@@ -3053,9 +3313,14 @@ impl Node {
                     directory,
                 ) {
                     Ok(host) => {
+                        let host = match units {
+                            Some(units) => host.with_units(units),
+                            None => host,
+                        };
                         let out = wasm.invoke(
                             &prepared,
                             host.with_deadline(deadline)
+                                .with_mac_key(crate::backup::app_mac_key(&cluster_key, &app))
                                 .with_action(runner)
                                 .with_http(http)
                                 .with_xcall_host(xcalls)
@@ -3609,6 +3874,19 @@ impl Node {
         })
     }
 
+    /// Whether a pipeline run's caller may name its own upload a run also made as an output
+    /// (`PipelineStartEntry::own_uploads`): from the logged cluster version that brings
+    /// `Feature::OwnUploadsAsInputs` on.
+    pub(crate) fn names_own_uploads(&self) -> bool {
+        self.sys(|s| {
+            crate::system::cluster_version::check(
+                s.cluster_version.as_deref(),
+                &[crate::system::cluster_version::Feature::OwnUploadsAsInputs],
+            )
+            .is_ok()
+        })
+    }
+
     /// Whether the leader logs `componentSweep` and a pipeline run follows the file retention
     /// rules: from the logged cluster version that brings `Feature::FileRetention` on.
     pub(super) fn retains_files(&self) -> bool {
@@ -3699,6 +3977,19 @@ impl Node {
         })
     }
 
+    /// Whether a pipeline run may start under a usage budget (`PipelineStartEntry::usage`): from
+    /// the logged cluster version that brings `Feature::PipelineUsageBudget` on, so every replica
+    /// enforces it alike.
+    pub(crate) fn meters_usage(&self) -> bool {
+        self.sys(|s| {
+            crate::system::cluster_version::check(
+                s.cluster_version.as_deref(),
+                &[crate::system::cluster_version::Feature::PipelineUsageBudget],
+            )
+            .is_ok()
+        })
+    }
+
     /// Whom `source`'s call of `method` on `target` runs as: `person` (and `via` = `source`)
     /// where they granted `source` that method of `target` (`SystemState::delegates`) and
     /// still reach `target`; else `source` itself, with no person named. A grant exists only
@@ -3761,6 +4052,7 @@ struct LoggedRun {
     runs: Arc<dyn Runs>,
     compute_component: bool,
     secrets: crate::component::InstanceSecrets,
+    egress_epoch: Option<u64>,
 }
 
 /// What a component run reaches besides its own state, by the kind of run.
@@ -3798,6 +4090,14 @@ struct RunExtras {
     ahead: Option<Arc<AtomicBool>>,
     /// Record what the run reads (a watched view's read set).
     read_set: bool,
+    /// The `egress_epoch` the owner's bytes egress switch is on under, as applied where the run
+    /// reads its state; none while it is off.
+    egress_epoch: Option<u64>,
+    /// Whether that and the release's declaration rest on a caught-up system state
+    /// ([`Node::egress_fenced`]).
+    egress_fenced: bool,
+    /// A call's byte body (`CallRequest::body`): `bytes.body` here.
+    body: Option<crate::component::CallBody>,
 }
 
 /// How long a call, timer or delivery waits for one outbound response: within the
@@ -4330,6 +4630,8 @@ mod tests {
         };
         let cmd = ComponentCmd::Call(Box::new(crate::component::CallEntry {
             base_digest: None,
+            body: None,
+            body_hash: None,
             outcome: Outcome {
                 published: vec![
                     publish("aa", "s1"),

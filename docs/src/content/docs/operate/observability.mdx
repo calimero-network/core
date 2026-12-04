@@ -48,7 +48,8 @@ A few series keep conventional names (`http_requests_total`,
 | `calimero_bundle_bytes` | | Bytes of uploaded bundles. |
 | `calimero_hosted_groups` | | App groups this node holds a replica of. |
 | `calimero_leading_groups` | | App groups this node leads. |
-| `calimero_event_streams` | | Event and presence streams open on this node (the limit is 4096). |
+| `calimero_segments_missing` | | File segments the apps this node hosts list that it did not store at its last completed repair pass (not updated when a pass ends early), counted after that pass's fetches. It stays above zero while no other replica can supply a segment ([Who repairs segments](/protocol/blobs/#who-repairs-segments)). |
+| `calimero_event_streams` | | Event, presence and watch streams open on this node (the limit is 4096). |
 | `calimero_system_applied` | | The system group's applied index here. |
 | `calimero_system_leader` | | `1` when this node leads the system group. |
 | `calimero_system_voters` | | System group voters. |
@@ -56,6 +57,7 @@ A few series keep conventional names (`http_requests_total`,
 | `calimero_build_conflicts_total` | | Counter: entries this node appended as leader that applied as conflicts (built on state that changed first) and ran again. |
 | `calimero_system_read_rounds_total` | | Counter: read-index rounds this node began on the system group. A client's call or view makes one, wherever it enters and wherever the app's leader is; requests waiting together share one. |
 | `calimero_replica_strong_views_total` | | Counter: strong views this replica answered itself after a read index from the app's leader. A follower whose count stays flat while it takes strong views is forwarding them to the leader (it could not catch up within `read_wait`, or the leader runs an earlier release). |
+| `calimero_live_view_runs_total` | `outcome` | Counter: what happened to watched views due a run ([Live views](/protocol/reads/#live-views)). `rerun`: the view ran. `shared`: another watch of the same view, arguments and caller answered it from the same state. `unchanged`: the answer was the one the client holds, so no frame went out. `deferred`: the node's budget of 2,000 runs a second put it off, and the watch waits a longer interval. |
 | `calimero_raft_misaddressed_total` | `reason` | Counter: Raft messages from peers whose addressee did not check out. `not_addressee`: addressed to another node, refused (`421 NOT_ADDRESSEE`; peers only); a steady rate means a peer reaches this node at an address the cluster has for another one. `no_target`: no addressee, from a peer on an earlier release; accepted this release (with a warning at most once a minute) and refused from the next, so it should fall to zero once every node runs this release. |
 | `calimero_log_undecodable_entries_total` | `log` | Counter: log entries this node could not decode (`system` or `app` log). The group stops on each (its batch fails, nothing after it applies on this node) rather than skip it and diverge. Every new command and field is gated on the [cluster version](/protocol/upgrades/#the-cluster-version), so anything above zero is a node on an older release than the log: alert on it. |
 | `calimero_system_state_bytes` | | The **root** system group's state size in bytes: its latest snapshot here, which carries every row of its state ([The system group's tables](/protocol/storage/#the-system-groups-tables)); `0` before its first. A snapshot streams the rows outside the lock applies wait on; the size sets how long a snapshot takes to build and a lagging replica to install. Sign-in proofs are forgotten once their sessions expire ([`ExpireProofs`](/protocol/upgrades/#the-cluster-version)); what is left grows with accounts, organizations and apps. Tenant and session groups count in `calimero_system_family_state_bytes` (from 1.0.0-rc.41; before it, their checkpoints overwrote this gauge). |
@@ -143,6 +145,7 @@ group's read index, so a read made right after a call counts it on any node
 | `calimero_app_outbound_requests_total` | counter | `app`, `org`, `developer` | Outbound HTTPS requests the app's runs on this node sent. A request the gate refused, or a malformed one, never left the node and is not counted; one that failed on the network is. |
 | `calimero_app_egress_bytes_total` | counter | `app`, `org`, `developer`, `via`, `status` | Body bytes this node sent on the app's behalf ([Egress](#egress)). `via` is `api`, `events`, `blobs`, `frontend` or `outbound`; `status` is the answer's class (`2xx`, `3xx`, `4xx`, `5xx`): error answers count too. |
 | `calimero_app_outbound_bytes_total` | counter | `app`, `org`, `developer`, `direction` | Body bytes of the app's outbound HTTPS requests on this node: `sent` (as handed to the network, credentials attached) and `received` (before redaction). Headers are not counted. |
+| `calimero_app_units_total` | counter | `app`, `org`, `developer`, `unit` | What the app's actions on this node reported they used, by the unit the app named ([Usage an app reports](#usage-an-app-reports)). |
 | `calimero_app_state_bytes` | gauge | `app`, `org`, `developer` | Key and value bytes of the app's state on this replica (blob marks excluded), sampled every 5 minutes. Logical bytes: the store's sealing and indexes are not counted. |
 | `calimero_app_blob_bytes` | gauge | `app`, `org`, `developer` | Bytes of the blobs the app holds, on this replica, sampled with the state. |
 
@@ -155,14 +158,15 @@ usage on a shared cluster: for an instance a customer made from a deployment
 organization's id, or `account:{id}`); for an app made from a release
 directly, the same value as `org`. A transfer to another payer starts a new
 series from zero. Beside `kind`, `via`, `status` and `direction`, each a
-short fixed list, no other label exists (a page's bytes may also be counted
+short fixed list, and `unit`, at most 32 names per app, no other label exists (a page's bytes may also be counted
 under a deployment or a package: [Egress](#egress)).
 
 **Cardinality.** `org` and `developer` each have one value per app at a time,
-so they add no series: a node exports at most 36 `calimero_app_*` series per
-app it runs or hosts (below), whatever the number of developers: 14 for its runs
+so they add no series: a node exports at most 68 `calimero_app_*` series per
+app it runs or hosts (below), whatever the number of developers: 46 for its runs
 and stored bytes (5 call kinds with `action`, CPU, memory, 4 compute (CPU,
-GiB-seconds, fuel, unaccounted attempts), outbound requests, state, blobs) and
+GiB-seconds, fuel, unaccounted attempts), outbound requests, state, blobs, and
+32 units its actions reported) and
 22 for its egress (20 `calimero_app_egress_bytes_total`, 2
 `calimero_app_outbound_bytes_total`); a node that only answers the app's
 clients exports its 22 egress series at most.
@@ -189,10 +193,22 @@ mutations and views costs 5 series on each node that runs or hosts it
 (`mutation`, `view`, CPU, memory, state bytes), and one more
 (`calimero_app_egress_bytes_total{via="api",status="2xx"}`) on each node its
 clients call; up to 14 of the first kind with blobs, follow-ups, actions,
-outbound requests and compute runs, and up to 22 egress series. An app's run and
+outbound requests and compute runs, 32 more for the units its actions report,
+and up to 22 egress series. An app's run and
 stored-bytes series leave the node's output once it is deleted or its replica
 moves off the node; its egress series once the cluster forgets it
 ([Egress](#egress)).
+
+### Usage an app reports
+
+An action can count what it used of something only the app sees, such as a model's tokens or a provider's credits, with `env::usage(unit, amount)` ([The world underneath](/build/host-functions/#the-world-underneath)).
+The node adds `amount` to `calimero_app_units_total{unit}` under the app's labels, on the leader that ran the action, at once: the amount is spent even if the attempt later fails or is retried, so each attempt that reports counts.
+The app can only add to its own series.
+A unit name is a label every scraper of the node sees: name what was used (`tokens_in:<model>`), never a person or anything the app keeps private.
+`unit` is 1 to 128 of `[a-z0-9_:./-]`, so it never needs escaping, and an app has at most 32 units on a node: a 33rd is refused to the action as an error (`Usage`), never dropped unseen.
+The counters are the node's memory, as every counter here is: they start at zero when the process starts, and an app's go once it leaves the node; a report an action makes while its app changes payer or leaves the node is lost with them.
+Below the cluster version that brings `reportedUsage` an action's report is refused (`Usage`), so no node counts what another drops while a rollout is under way.
+The NEAR AI connector reports `tokens_in:<model>` and `tokens_out:<model>` for each answer.
 
 ### Egress
 
@@ -261,6 +277,9 @@ sum by (developer, app) (increase(calimero_app_wasm_memory_byte_seconds_total[1h
 # Outbound requests
 sum by (developer, app) (increase(calimero_app_outbound_requests_total[1h]))
 
+# What apps' actions reported, by unit, over the last hour
+sum by (developer, app, unit) (increase(calimero_app_units_total[1h]))
+
 # Egress GB, by where it went, over the last hour
 sum by (developer, app, via) (increase(calimero_app_egress_bytes_total[1h])) / 1e9
 
@@ -309,6 +328,7 @@ prints the text, or mdma's `OpsClient` (`mdma_common.cloud_v2`).
 | `calimero_cluster_nodes` vs `voters + learners` | equal once registered nodes joined | a registered node that never joined |
 | `calimero_build_conflicts_total` rate | near zero | a steady rise: leaders keep losing their builds to leader changes or to concurrent writes |
 | `calimero_event_streams` | well under 4096 | near the limit: new streams answer `429` |
+| `calimero_live_view_runs_total{outcome="deferred"}` rate | zero | a steady rate: watched views re-run faster than the node's budget, so their answers arrive later than their interval; look for an app whose views read whole tables or the clock |
 | `calimero_build_info{release}` | the release you deployed, on every node | a node on a release you did not expect |
 | `calimero_log_undecodable_entries_total` | `0` | anything above zero: a node met an entry its release cannot decode and stopped that group; run it on the cluster's release |
 | `calimero_system_state_bytes` | growing with accounts, organizations and apps | rising steadily with sign-ins alone: check that the cluster version logged `expireProofs` |

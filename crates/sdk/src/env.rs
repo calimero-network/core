@@ -11,6 +11,8 @@ use serde::de::DeserializeOwned;
 use serde::Serialize;
 use serde_json::json;
 
+pub use calimero_app_wit::{MAX_USAGE_UNITS, MAX_USAGE_UNIT_BYTES};
+
 use crate::app::AppEvent;
 use crate::error::{AppError, Result};
 
@@ -345,6 +347,12 @@ pub fn start_action<T: Serialize + ?Sized>(method: &str, args: &T) -> Result<Str
         .map_err(|message| AppError::host_soft("StartAction", message))
 }
 
+/// Adds `amount` to this app's counter of `unit` (1 to [`MAX_USAGE_UNIT_BYTES`] of `[a-z0-9_:./-]`, [`MAX_USAGE_UNITS`]
+/// per app) in the node's metrics, which operators read: name what was used, never a person. Actions only; else `Usage`.
+pub fn usage(unit: &str, amount: u64) -> Result<()> {
+    backend::action_usage(unit, amount).map_err(|message| AppError::host_soft("Usage", message))
+}
+
 pub(crate) fn backend_action_key() -> String {
     backend::action_key()
 }
@@ -390,6 +398,18 @@ pub fn search_query(
     limit: u32,
 ) -> std::result::Result<crate::search::RawPage, String> {
     backend::search_query(table, text, mode, cursor, limit)
+}
+
+/// HMAC-SHA256 tag of `data` under this app's key, valid cluster-wide for this app only; `Crypto` over 64 KiB.
+/// Tags never expire: sign a purpose label and expiry, and keep a revocation counter in state to withdraw one.
+pub fn sign(data: &[u8]) -> Result<Vec<u8>> {
+    backend::crypto_sign(data).map_err(|message| AppError::host_soft("Crypto", message))
+}
+
+/// Whether `tag` is [`sign`]'s tag of `data`, checked in constant time. `Crypto` for data
+/// over 64 KiB.
+pub fn verify(data: &[u8], tag: &[u8]) -> Result<bool> {
+    backend::crypto_verify(data, tag).map_err(|message| AppError::host_soft("Crypto", message))
 }
 
 /// The tick this timer method runs for; none in any other invocation.

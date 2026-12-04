@@ -5,15 +5,16 @@ use std::collections::HashMap;
 use std::io::SeekFrom;
 use std::time::Duration;
 
-use calimero_sealed::file::{file_id, SegmentReader, SEGMENT_BYTES};
+use calimero_sealed::file::{file_id, SegmentReader, ARGS_HEADER, KEY_HEADER, SEGMENT_BYTES};
 use eyre::WrapErr;
+use reqwest::header::{HeaderName, HeaderValue};
 use reqwest::Method;
 use serde_json::Value;
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncSeek, AsyncSeekExt, AsyncWrite, AsyncWriteExt};
 
 use super::{retry_unavailable, route, Client, Error, Result};
 use crate::transport::Request;
-use crate::types::{FileExport, FileStored};
+use crate::types::{FileExport, FileStored, MethodResult};
 
 /// The largest file sent as one request, and the part size a session is asked for.
 pub const FILE_PART_BYTES: u64 = 16 * 1024 * 1024;
@@ -28,6 +29,10 @@ const COMPLETE_RETRIES: u32 = 8;
 /// The wait before the first resend, doubling up to `BACKOFF_MAX`.
 const BACKOFF_FIRST: Duration = Duration::from_millis(200);
 const BACKOFF_MAX: Duration = Duration::from_secs(5);
+
+fn header_value(text: &str) -> Result<HeaderValue> {
+    HeaderValue::from_str(text).map_err(|e| Error::Transport(e.into()))
+}
 
 fn backoff(failures: u32) -> Duration {
     (BACKOFF_FIRST * 2u32.saturating_pow(failures.saturating_sub(1))).min(BACKOFF_MAX)
@@ -139,7 +144,10 @@ fn names_requested_file(requested: &str, named: &[u8; 32], segments: &[[u8; 32]]
     !segments.is_empty() && file_id(segments) == *named && hex::encode(named) == requested
 }
 
-async fn write_plaintext<W: AsyncWrite + Unpin>(out: &mut W, bytes: &[u8]) -> Result<()> {
+pub(crate) async fn write_plaintext<W: AsyncWrite + Unpin>(
+    out: &mut W,
+    bytes: &[u8],
+) -> Result<()> {
     out.write_all(bytes)
         .await
         .map_err(|e| eyre::Report::new(e).wrap_err("writing the exported file"))?;
@@ -326,6 +334,37 @@ impl Client {
         route::value(&done)
     }
 
+    /// Calls `method` of app `app` with `bytes` as the request's byte body (at most
+    /// `FILE_PART_BYTES`); the node holds them as a file and the method reads its ref.
+    /// `args` travel in the `X-Calimero-Args` header, base64url JSON.
+    ///
+    /// # Errors
+    /// The node's refusal (`400 NO_BODY_EXPECTED`, `413`, `503 BYTES_UNAVAILABLE`, ...); a `503` is
+    /// sent again with the same key.
+    pub async fn call_with_body(
+        &self,
+        app: &str,
+        method: &str,
+        args: &Value,
+        idempotency_key: Option<&str>,
+        bytes: Vec<u8>,
+    ) -> Result<MethodResult> {
+        let key = idempotency_key.map_or_else(route::new_key, str::to_owned);
+        let args = calimero_identity::b64url(args.to_string().as_bytes());
+        let req = Request::new(
+            Method::POST,
+            format!(
+                "apps/{}/methods/{}",
+                route::segment(app),
+                route::segment(method)
+            ),
+        )
+        .bytes("application/octet-stream", bytes)
+        .header(HeaderName::from_static(ARGS_HEADER), header_value(&args)?)
+        .header(HeaderName::from_static(KEY_HEADER), header_value(&key)?);
+        route::json(self.transport(), req, None, None, true).await
+    }
+
     /// The single request: the node mints a new key for each, so one that may have reached it is
     /// never sent again; only a failed connect is.
     async fn upload_once(&self, app: &str, body: Vec<u8>) -> Result<Value> {
@@ -464,7 +503,7 @@ mod tests {
     use axum::response::{IntoResponse, Response};
     use axum::routing::any;
     use axum::{Json, Router};
-    use calimero_sealed::file::{file_id, SegmentWriter, SEGMENT_BYTES};
+    use calimero_sealed::file::{file_id, stream_wire, SegmentWriter, SEGMENT_BYTES};
     use calimero_sealed::{intercept, SealedOptions, SealedTransport as Server};
     use serde_json::{json, Value};
     use sha2::{Digest, Sha256};
@@ -497,6 +536,7 @@ mod tests {
     enum Outcome {
         Say(u16, Value),
         Bytes(Vec<u8>),
+        Stream(Vec<u8>),
         Cut,
     }
 
@@ -514,6 +554,8 @@ mod tests {
         /// Where a new session starts: a node already ahead of the client.
         begin_next: u64,
         file: Option<Stored>,
+        /// What `views` answers: a streamed view, as bytes.
+        stream: Vec<u8>,
     }
 
     /// A file cut by the real writer, as the node would hold and answer it.
@@ -596,6 +638,7 @@ mod tests {
                         "index": 1,
                     }),
                 ),
+                ("POST", ["views"]) => Outcome::Stream(self.stream.clone()),
                 ("POST", [_, "export"]) => Outcome::Say(200, self.file.as_ref().unwrap().export()),
                 // The run `r` made the one file the node holds.
                 ("POST", ["pipeline-runs", "r", "export"]) => {
@@ -723,6 +766,14 @@ mod tests {
                 (StatusCode::from_u16(status).unwrap(), Json(v)).into_response()
             }
             Outcome::Bytes(bytes) => bytes.into_response(),
+            Outcome::Stream(bytes) => (
+                [(
+                    axum::http::header::CONTENT_TYPE,
+                    calimero_sealed::file::STREAM_CONTENT_TYPE,
+                )],
+                bytes,
+            )
+                .into_response(),
             Outcome::Cut => {
                 mock.cut.notify_waiters();
                 std::future::pending().await
@@ -1310,5 +1361,93 @@ mod tests {
             "an id not asked for"
         );
         assert!(!names_requested_file(&requested, &id, &[]), "no segments");
+    }
+
+    async fn view_stream(
+        mock: &Mock,
+        client: &Client,
+        wire: Vec<u8>,
+    ) -> (crate::Result<crate::StreamedView>, Vec<u8>) {
+        mock.node.lock().unwrap().stream = wire;
+        let mut out = Vec::new();
+        let got = client
+            .view_stream_to("app", "m", &json!({}), None, &mut out)
+            .await;
+        (got, out)
+    }
+
+    #[tokio::test]
+    async fn a_streamed_view_is_written_checked_and_proven() {
+        let (client, mock) = rig().await;
+        let bytes = data(5000);
+        let (got, out) = view_stream(
+            &mock,
+            &client,
+            stream_wire(&[(&bytes, 0, bytes.len() as u64)]),
+        )
+        .await;
+        let done = got.unwrap();
+        assert_eq!((out, done.size), (bytes.clone(), 5000));
+        assert_eq!(done.sha256.as_slice(), Sha256::digest(&bytes).as_slice());
+    }
+
+    #[tokio::test]
+    async fn a_corrupted_segment_and_a_truncated_stream_are_detected_and_nothing_unchecked_is_written(
+    ) {
+        let (client, mock) = rig().await;
+        let wire = stream_wire(&[(&data(5000), 0, 5000)]);
+        let mut corrupt = wire.clone();
+        let at = wire.len() - 32 - 100;
+        corrupt[at] ^= 1;
+        let (got, out) = view_stream(&mock, &client, corrupt).await;
+        assert!(got
+            .unwrap_err()
+            .to_string()
+            .contains("not the one the stream lists"));
+        assert!(out.is_empty());
+        for cut in [10, wire.len() - 33, wire.len() - 1] {
+            let (got, out) = view_stream(&mock, &client, wire[..cut].to_vec()).await;
+            assert!(
+                got.unwrap_err().to_string().contains("before its trailer"),
+                "{cut}"
+            );
+            // A piece is written once checked, so a cut in the trailer leaves the authentic
+            // bytes, with the error that says they may not be all.
+            let checked = if cut == wire.len() - 1 { 5000 } else { 0 };
+            assert_eq!(out.len(), checked, "{cut}");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_corrupted_ranged_piece_is_an_error_not_an_ok() {
+        let (client, mock) = rig().await;
+        let bytes = data(5000);
+        let wire = stream_wire(&[(&bytes, 100, 100)]);
+        let (got, out) = view_stream(&mock, &client, wire.clone()).await;
+        assert_eq!((got.unwrap().size, out), (100, bytes[100..200].to_vec()));
+        let mut corrupt = wire.clone();
+        let at = wire.len() - 32 - 50;
+        corrupt[at] ^= 1;
+        let (got, _out) = view_stream(&mock, &client, corrupt).await;
+        assert!(got.unwrap_err().to_string().contains("trailer"));
+    }
+
+    #[tokio::test]
+    async fn a_view_that_answers_a_value_or_is_refused_is_not_a_stream() {
+        let (client, mock) = rig().await;
+        let mut out = Vec::new();
+        for (status, want) in [(200, "a value, not a stream"), (403, "FORBIDDEN")] {
+            mock.fault(
+                "POST",
+                "views",
+                Reply::Say(status, json!({ "error": "FORBIDDEN", "message": "no" })),
+            );
+            let e = client
+                .view_stream_to("app", "m", &json!({}), None, &mut out)
+                .await
+                .unwrap_err();
+            assert!(format!("{e:?}").contains(want), "{e:?}");
+        }
+        assert!(out.is_empty());
     }
 }

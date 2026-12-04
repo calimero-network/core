@@ -115,6 +115,20 @@ async fn refuse_sealed_file(
     }
 }
 
+/// The app's file `raw` as its leader holds it when `keep` accepts its record, else 404.
+pub(super) async fn sealed_file(
+    node: &Node,
+    app: &crate::types::AppRecord,
+    raw: &[u8; 32],
+    keep: impl Fn(&crate::component::blobs::FileSeal) -> bool,
+) -> Result<(u64, crate::component::blobs::FileSeal), ApiError> {
+    match node.file_record_strong(app, raw).await {
+        Some(Some((size, seal))) if keep(&seal) => Ok((size, seal)),
+        Some(_) => Err(ApiError::not_found("no such file in this app")),
+        None => Err(ApiError::unavailable("the app's leader did not answer")),
+    }
+}
+
 #[derive(Deserialize)]
 pub(super) struct BlobUploadQuery {
     /// Files have their own route; an old client's `?sealed=` is refused, not ignored.
@@ -198,7 +212,7 @@ async fn blob_upload(
 
 /// A component holds a bounded number of blobs and files (`MAX_COMPONENT_BLOBS`), and plain
 /// blobs of at most `MAX_APP_BLOB_BYTES` in all, `size` more included.
-async fn refuse_full_app(
+pub(super) async fn refuse_full_app(
     node: &Node,
     app: &crate::types::AppRecord,
     size: u64,
@@ -387,14 +401,8 @@ pub(super) async fn files_gate_p(
     let Some(account) = p.caller.account().map(str::to_owned) else {
         return Err(ApiError::unauthenticated("sign in to use files"));
     };
-    if app.executor != crate::types::Executor::Component {
-        return Err(ApiError::new(
-            409,
-            "NOT_SUPPORTED",
-            "only a component app holds files",
-        ));
-    }
-    if !node.sys(|s| may_handle_files(s, &app, Some(&account))) {
+    app.require_files_app()?;
+    if !may_handle_files(node, &app, Some(&account)) {
         return Err(ApiError::forbidden(
             "only the app's owner and its organization's members use its files",
         ));

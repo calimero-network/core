@@ -14,7 +14,7 @@
 //! The records are host-owned: hidden rows of the group (`rows::CBLOB`) and, in
 //! memory, an ordered map shared with runs as their view of the app's blobs.
 
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
 use std::sync::Arc;
 
 use calimero_app_host::{BlobHost, BlobInfo};
@@ -50,6 +50,99 @@ pub const LOST_IN_RESTORE: &str = "the file is lost: it went with its pipeline r
 
 /// Key of the app's epoch floor in `rows::CBLOB`; a blob id is 32 bytes, so it never collides.
 pub(crate) const FLOOR_KEY: &[u8] = b"floor";
+/// Key of the owner's switch of the app's bytes egress in `rows::CBLOB` ([`EgressSwitch`]).
+pub(crate) const EGRESS_KEY: &[u8] = b"egress";
+/// Key of the egress log's running totals in `rows::CBLOB` ([`EgressTotals`]).
+pub(crate) const EGRESS_TOTALS_KEY: &[u8] = b"egrsum";
+/// Prefix of an egress log row's key in `rows::CBLOB`, before its sequence number (8 bytes,
+/// big-endian): 14 bytes, never a blob id.
+pub(crate) const EGRESS_LOG_KEY: &[u8] = b"egrlog";
+/// How long a stream of the same caller and files folds into the newest row of the log.
+pub const EGRESS_FOLD_MS: u64 = 60_000;
+/// Rows of an app's egress log; a row past it drops the oldest.
+pub const MAX_EGRESS_LOG: usize = 1_000;
+/// Bytes of who took the bytes out, as a row names it (`account:<id>`, `key:<id>`, `public`).
+pub const MAX_EGRESS_BY_BYTES: usize = 160;
+/// Distinct refs a log row names; a stream of more still counts them all in `ref_count`.
+pub const MAX_EGRESS_ROW_REFS: usize = 16;
+
+/// The owner's switch of the app's bytes egress: while it is not `on`, a stream to a caller
+/// outside the owner and the organization's members answers `404`. Never set means off.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct EgressSwitch {
+    pub on: bool,
+    /// `account:<id>` of the person who set it, with a passkey.
+    pub by: String,
+    /// When they set it (the entry's time).
+    pub at_ms: u64,
+    /// The app's `egress_epoch` then: a switch set under another one is off.
+    #[serde(default)]
+    pub epoch: u64,
+}
+
+/// The app's bytes egress as its leader holds it: the switch, and the log when asked for.
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+pub struct EgressState {
+    pub switch: Option<EgressSwitch>,
+    pub rows: Vec<EgressRow>,
+    pub totals: EgressTotals,
+}
+
+impl EgressState {
+    /// The `egress_epoch` the switch is on under, while it is on.
+    #[must_use]
+    pub fn on_under(&self) -> Option<u64> {
+        self.switch.as_ref().filter(|s| s.on).map(|s| s.epoch)
+    }
+}
+
+/// What every stream of the app took out since its first, which the log's trimming keeps.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct EgressTotals {
+    /// Streams logged, ever.
+    pub rows: u64,
+    /// Bytes those streams send, ever.
+    pub bytes: u64,
+}
+
+/// One row of an app's egress log: a stream that started to a caller outside the owner and the
+/// organization's members.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct EgressRow {
+    /// Its place in the app's log, from 1.
+    pub seq: u64,
+    /// The files the stream names (hex), the first [`MAX_EGRESS_ROW_REFS`] distinct ones.
+    pub refs: Vec<String>,
+    /// How many distinct files the stream names.
+    pub ref_count: u64,
+    /// The caller as the node authenticated it: `account:<id>` or `key:<id>`.
+    pub by: String,
+    /// The bytes the stream sends; the sum of the streams a row folds.
+    pub bytes: u64,
+    /// When the stream started (the entry's time); the first of the streams a row folds.
+    pub at_ms: u64,
+    /// How many streams of the same caller and files the row holds: one starting within
+    /// [`EGRESS_FOLD_MS`] of the row's first folds into it.
+    #[serde(default = "one")]
+    pub count: u64,
+}
+
+fn one() -> u64 {
+    1
+}
+
+impl EgressRow {
+    /// Whether `next` is one more stream of this row's caller and files, started in its window.
+    fn folds(&self, next: &Self) -> bool {
+        self.by == next.by
+            && self.refs == next.refs
+            && self.ref_count == next.ref_count
+            && next.at_ms.saturating_sub(self.at_ms) < EGRESS_FOLD_MS
+    }
+}
 
 /// What the host records of one of a component app's blobs.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -191,10 +284,15 @@ impl FileSeal {
     /// an input of a new run: any file that may leave, or a held upload of its own. Another run's
     /// held output, and another caller's held upload, are never an input, so no pipeline passes
     /// them on as a final output.
+    ///
+    /// `own_outputs`: a file is named by its bytes, so a run's output can be a file the caller
+    /// uploaded (a step that writes its input back out); with it set, that upload stays the
+    /// caller's to name, as it has the bytes already. Without it (a `pipelineStart` logged
+    /// before `Feature::OwnUploadsAsInputs`) any run output is refused, as it was.
     #[must_use]
-    pub fn named_by(&self, uploaders: &[&str]) -> bool {
+    pub fn named_by(&self, uploaders: &[&str], own_outputs: bool) -> bool {
         self.leaves()
-            || (!self.output
+            || ((own_outputs || !self.output)
                 && self
                     .uploader
                     .as_deref()
@@ -231,9 +329,65 @@ pub struct BlobTable {
     /// its size, type or hash changed; not its reference count): live views that read a
     /// blob's metadata run again when it moves.
     pub visible_changes: u64,
+    /// The owner's switch of the app's bytes egress; none until first set (off).
+    pub egress: Option<EgressSwitch>,
+    /// The app's egress log, oldest first, at most [`MAX_EGRESS_LOG`] rows.
+    pub egress_log: VecDeque<EgressRow>,
+    pub egress_totals: EgressTotals,
 }
 
 impl BlobTable {
+    /// The hashes of the segments the files list.
+    pub fn listed_segments(&self) -> impl Iterator<Item = &String> {
+        self.segments.keys()
+    }
+
+    /// The `egress_epoch` the owner turned the app's bytes egress on under, while it is on.
+    #[must_use]
+    pub fn egress_epoch(&self) -> Option<u64> {
+        self.egress.as_ref().filter(|e| e.on).map(|e| e.epoch)
+    }
+
+    /// A person set the app's bytes egress on or off.
+    pub fn set_egress(&mut self, tx: &mut StateTx<'_>, switch: EgressSwitch) {
+        match crate::stored::row(&switch) {
+            Ok(v) => tx.put_hidden(rows::CBLOB, EGRESS_KEY, &v),
+            Err(e) => tx.fail(e),
+        }
+        self.egress = Some(switch);
+    }
+
+    /// Log a stream (its `seq` is set here): into the newest row when that is the same caller and
+    /// files (`EgressRow::folds`), else as a new row, dropping the oldest past [`MAX_EGRESS_LOG`].
+    pub fn log_egress(&mut self, tx: &mut StateTx<'_>, mut row: EgressRow) {
+        self.egress_totals.rows += 1;
+        self.egress_totals.bytes = self.egress_totals.bytes.saturating_add(row.bytes);
+        match crate::stored::row(&self.egress_totals) {
+            Ok(v) => tx.put_hidden(rows::CBLOB, EGRESS_TOTALS_KEY, &v),
+            Err(e) => tx.fail(e),
+        }
+        if let Some(last) = self.egress_log.back_mut().filter(|l| l.folds(&row)) {
+            last.count += row.count;
+            last.bytes = last.bytes.saturating_add(row.bytes);
+            match crate::stored::row(last) {
+                Ok(v) => tx.put_hidden(rows::CBLOB, &egress_log_key(last.seq), &v),
+                Err(e) => tx.fail(e),
+            }
+            return;
+        }
+        row.seq = self.egress_log.back().map_or(1, |r| r.seq + 1);
+        match crate::stored::row(&row) {
+            Ok(v) => tx.put_hidden(rows::CBLOB, &egress_log_key(row.seq), &v),
+            Err(e) => tx.fail(e),
+        }
+        self.egress_log.push_back(row);
+        while self.egress_log.len() > MAX_EGRESS_LOG {
+            if let Some(old) = self.egress_log.pop_front() {
+                tx.delete_hidden(rows::CBLOB, &egress_log_key(old.seq));
+            }
+        }
+    }
+
     /// Whether `id` is a file that goes with a pipeline run.
     #[must_use]
     pub fn is_scoped(&self, id: &[u8; 32]) -> bool {
@@ -281,10 +435,28 @@ impl BlobTable {
     pub fn load(&mut self, state: &GroupState) -> eyre::Result<()> {
         let mut records = BTreeMap::new();
         let mut floor = 0;
+        let mut egress = None;
+        let mut log = BTreeMap::new();
+        let mut totals = EgressTotals::default();
         state.scan_hidden(rows::CBLOB, |k, v| {
             if k == FLOOR_KEY {
                 floor = crate::stored::read(v)
                     .map_err(|e| eyre::eyre!("the blob epoch floor is unreadable: {e}"))?;
+            }
+            if k == EGRESS_KEY {
+                egress = Some(
+                    crate::stored::read(v)
+                        .map_err(|e| eyre::eyre!("the bytes egress switch is unreadable: {e}"))?,
+                );
+            }
+            if k == EGRESS_TOTALS_KEY {
+                totals = crate::stored::read(v)
+                    .map_err(|e| eyre::eyre!("the egress totals are unreadable: {e}"))?;
+            }
+            if k.len() == EGRESS_LOG_KEY.len() + 8 && k.starts_with(EGRESS_LOG_KEY) {
+                let row = crate::stored::read::<EgressRow>(v)
+                    .map_err(|e| eyre::eyre!("an egress log row is unreadable: {e}"))?;
+                let _prev = log.insert(row.seq, row);
             }
             if let Ok(id) = <[u8; 32]>::try_from(k) {
                 let r = crate::stored::read::<BlobRecord>(v)
@@ -307,6 +479,9 @@ impl BlobTable {
         }
         self.records = Arc::new(records);
         self.floor = floor;
+        self.egress = egress;
+        self.egress_log = log.into_values().collect();
+        self.egress_totals = totals;
         Ok(())
     }
 
@@ -695,6 +870,13 @@ impl BlobTable {
         self.index_segments(&record);
         let _prev = Arc::make_mut(&mut self.records).insert(id, record);
     }
+}
+
+/// The key of egress log row `seq` in `rows::CBLOB`.
+fn egress_log_key(seq: u64) -> Vec<u8> {
+    let mut key = EGRESS_LOG_KEY.to_vec();
+    key.extend_from_slice(&seq.to_be_bytes());
+    key
 }
 
 /// The reference-count changes of replacing `old` with `new` in one stored value.

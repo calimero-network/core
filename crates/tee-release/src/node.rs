@@ -1,21 +1,40 @@
 //! A node-image release's signed measurements (`published-mrtds.json`).
+//!
+//! The `Release mero-tee` workflow publishes, for every image profile of a
+//! release (`locked-read-only`, `debug`, ...), the TDX registers a node booted
+//! from that image reports. A verifier fetches the file for the release a node
+//! names, then admits the node's quote only if its registers match a profile
+//! it allows.
+//!
+//! Spec: [What the verifier checks](https://calimero-network.github.io/core/protocol/tee-attestation/#what-the-verifier-checks).
 
 use std::collections::{BTreeMap, HashMap};
 use std::sync::{Arc, OnceLock};
 
-use eyre::{bail, Result as EyreResult};
+use eyre::{bail, eyre, Result as EyreResult};
 use serde::Deserialize;
 use tokio::sync::Mutex;
+use tracing::warn;
 
 use crate::fetch::fetch_verified_asset;
 use crate::sigstore_verify::NODE_RELEASE_IDENTITY;
 use crate::version::normalize_release_version;
+
+#[cfg(test)]
+mod tests;
 
 /// The asset a node release publishes its measurements in.
 pub const PUBLISHED_MRTDS_ASSET: &str = "published-mrtds.json";
 
 /// A node release tag is `mero-tee-v<version>`.
 pub const NODE_RELEASE_TAG_PREFIX: &str = "mero-tee-v";
+
+/// Verified releases kept per process. Bounded, because the version comes from
+/// the node being checked.
+const CACHE_CAPACITY: usize = 32;
+
+/// A TDX measurement register is 48 bytes: 96 hex characters.
+const MEASUREMENT_HEX_LEN: usize = 96;
 
 /// The measurements one image profile of a release is admitted on.
 ///
@@ -24,10 +43,39 @@ pub const NODE_RELEASE_TAG_PREFIX: &str = "mero-tee-v";
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct ProfileMeasurements {
     pub allowed_mrtd: Vec<String>,
+    /// Empty when the profile does not pin RTMR0, which varies with the VM's
+    /// shape rather than the image.
     pub allowed_rtmr0: Vec<String>,
     pub allowed_rtmr1: Vec<String>,
     pub allowed_rtmr2: Vec<String>,
     pub allowed_rtmr3: Vec<String>,
+}
+
+impl ProfileMeasurements {
+    /// Whether the profile pins the image: MRTD (the firmware), RTMR1 and
+    /// RTMR2 (kernel and initrd) and RTMR3 (the image). RTMR3 alone names
+    /// nothing unless what booted before it is pinned too.
+    fn pins_image(&self) -> bool {
+        [
+            &self.allowed_mrtd,
+            &self.allowed_rtmr1,
+            &self.allowed_rtmr2,
+            &self.allowed_rtmr3,
+        ]
+        .iter()
+        .all(|list| !list.is_empty())
+    }
+
+    /// Whether a quote with these registers matches. RTMR0 is checked only
+    /// when the profile pins it.
+    fn matches(&self, mrtd: &str, rtmr0: &str, rtmr1: &str, rtmr2: &str, rtmr3: &str) -> bool {
+        let has = |list: &[String], value: &str| list.iter().any(|v| v == value);
+        has(&self.allowed_mrtd, mrtd)
+            && (self.allowed_rtmr0.is_empty() || has(&self.allowed_rtmr0, rtmr0))
+            && has(&self.allowed_rtmr1, rtmr1)
+            && has(&self.allowed_rtmr2, rtmr2)
+            && has(&self.allowed_rtmr3, rtmr3)
+    }
 }
 
 /// A node release's verified measurements, by profile name.
@@ -37,78 +85,29 @@ pub struct NodeRelease {
     pub profiles: BTreeMap<String, ProfileMeasurements>,
 }
 
-#[derive(Deserialize)]
-struct PublishedMrtds {
-    tag: String,
-    profiles: BTreeMap<String, PublishedProfile>,
-}
-
-#[derive(Deserialize)]
-struct PublishedProfile {
-    #[serde(default)]
-    mrtd: Option<String>,
-    #[serde(default)]
-    rtmr0: Option<String>,
-    #[serde(default)]
-    rtmr1: Option<String>,
-    #[serde(default)]
-    rtmr2: Option<String>,
-    #[serde(default)]
-    rtmr3: Option<String>,
-    #[serde(default)]
-    allowed_mrtd: Vec<String>,
-    #[serde(default)]
-    allowed_rtmr0: Vec<String>,
-    #[serde(default)]
-    allowed_rtmr1: Vec<String>,
-    #[serde(default)]
-    allowed_rtmr2: Vec<String>,
-    #[serde(default)]
-    allowed_rtmr3: Vec<String>,
-}
-
 impl NodeRelease {
     /// Parse a `published-mrtds.json` that claims to be release `version`.
     ///
     /// The file's own `tag` must name `version`: the signature proves who
-    /// published the bytes, and this proves they are the bytes for the
-    /// release the TEE says it runs, not another release's served under this
-    /// tag. A profile that pins no MRTD, RTMR1, RTMR2 or RTMR3 is dropped
-    /// rather than admitted on fewer registers, for the reason core refuses
-    /// such a list policy: RTMR3 only names the image when the kernel and
-    /// initrd before it are pinned too.
+    /// published the bytes, and this proves they are the bytes for the release
+    /// the TEE says it runs, not another release's served under this tag.
+    ///
+    /// A profile that does not pin the image (see `pins_image`) is dropped
+    /// with a warning rather than admitted on fewer registers.
     pub fn from_published_mrtds(json: &str, version: &str) -> EyreResult<Self> {
-        let parsed: PublishedMrtds = serde_json::from_str(json)
-            .map_err(|e| eyre::eyre!("published-mrtds.json does not parse: {e}"))?;
-        let tag = parsed.tag.trim();
+        let file: PublishedMrtds = serde_json::from_str(json)
+            .map_err(|e| eyre!("{PUBLISHED_MRTDS_ASSET} does not parse: {e}"))?;
+        let tag = file.tag.trim();
         let tag = tag.strip_prefix(NODE_RELEASE_TAG_PREFIX).unwrap_or(tag);
         if tag != version {
-            bail!("published-mrtds.json is for release '{tag}', not '{version}'");
+            bail!("{PUBLISHED_MRTDS_ASSET} is for release '{tag}', not '{version}'");
         }
 
         let mut profiles = BTreeMap::new();
-        for (name, profile) in parsed.profiles {
-            let pick = |list: Vec<String>, single: Option<String>| -> EyreResult<Vec<String>> {
-                let raw = if list.is_empty() {
-                    single.into_iter().collect()
-                } else {
-                    list
-                };
-                raw.iter().map(|v| normalize_measurement(v)).collect()
-            };
-            let measurements = ProfileMeasurements {
-                allowed_mrtd: pick(profile.allowed_mrtd, profile.mrtd)?,
-                allowed_rtmr0: pick(profile.allowed_rtmr0, profile.rtmr0)?,
-                allowed_rtmr1: pick(profile.allowed_rtmr1, profile.rtmr1)?,
-                allowed_rtmr2: pick(profile.allowed_rtmr2, profile.rtmr2)?,
-                allowed_rtmr3: pick(profile.allowed_rtmr3, profile.rtmr3)?,
-            };
-            if measurements.allowed_mrtd.is_empty()
-                || measurements.allowed_rtmr1.is_empty()
-                || measurements.allowed_rtmr2.is_empty()
-                || measurements.allowed_rtmr3.is_empty()
-            {
-                tracing::warn!(
+        for (name, published) in file.profiles {
+            let measurements = published.into_measurements()?;
+            if !measurements.pins_image() {
+                warn!(
                     release = version,
                     profile = %name,
                     "release profile pins no MRTD, RTMR1, RTMR2 or RTMR3; not admitting on it"
@@ -117,15 +116,15 @@ impl NodeRelease {
             }
             let _ = profiles.insert(name, measurements);
         }
+
         Ok(Self {
             version: version.to_owned(),
             profiles,
         })
     }
 
-    /// The profile of `allowed_profiles` whose measurements the quote's
-    /// registers match, if any. RTMR0 is checked only when the profile pins
-    /// it: it varies with the VM's shape, not the image.
+    /// The first of `allowed_profiles` whose measurements the quote's
+    /// registers match, if any.
     pub fn matching_profile<'a>(
         &self,
         allowed_profiles: &'a [String],
@@ -135,43 +134,19 @@ impl NodeRelease {
         rtmr2: &str,
         rtmr3: &str,
     ) -> Option<&'a str> {
-        let has = |list: &[String], value: &str| list.iter().any(|v| v == value);
         allowed_profiles.iter().map(String::as_str).find(|name| {
-            self.profiles.get(*name).is_some_and(|p| {
-                has(&p.allowed_mrtd, mrtd)
-                    && (p.allowed_rtmr0.is_empty() || has(&p.allowed_rtmr0, rtmr0))
-                    && has(&p.allowed_rtmr1, rtmr1)
-                    && has(&p.allowed_rtmr2, rtmr2)
-                    && has(&p.allowed_rtmr3, rtmr3)
-            })
+            self.profiles
+                .get(*name)
+                .is_some_and(|p| p.matches(mrtd, rtmr0, rtmr1, rtmr2, rtmr3))
         })
     }
 }
 
-fn normalize_measurement(value: &str) -> EyreResult<String> {
-    let v = value.trim().to_ascii_lowercase();
-    let v = v.strip_prefix("0x").unwrap_or(&v).to_owned();
-    if v.len() != 96 || !v.chars().all(|c| c.is_ascii_hexdigit()) {
-        bail!("measurement '{value}' is not 48 bytes of hex");
-    }
-    Ok(v)
-}
-
-/// Releases never change once published, so a verified one is kept for the
-/// life of the process. Bounded, because the version comes from the node being
-/// checked.
-const CACHE_CAPACITY: usize = 32;
-
-fn cache() -> &'static Mutex<HashMap<String, Arc<NodeRelease>>> {
-    static CACHE: OnceLock<Mutex<HashMap<String, Arc<NodeRelease>>>> = OnceLock::new();
-    CACHE.get_or_init(|| Mutex::new(HashMap::new()))
-}
-
 /// Fetch and verify release `version`'s `published-mrtds.json`.
 ///
-/// Only a verified release is cached: a failed fetch is tried again on the
-/// next admission rather than remembered, since GitHub being unreachable for a
-/// moment is not a property of the release.
+/// Releases never change once published, so a verified one is cached for the
+/// life of the process. A failure is not cached: GitHub being unreachable for
+/// a moment is not a property of the release.
 pub async fn fetch_node_release(version: &str) -> EyreResult<Arc<NodeRelease>> {
     let version = normalize_release_version(version, NODE_RELEASE_TAG_PREFIX)?;
     if let Some(hit) = cache().lock().await.get(&version) {
@@ -190,93 +165,68 @@ pub async fn fetch_node_release(version: &str) -> EyreResult<Arc<NodeRelease>> {
     Ok(release)
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
+fn cache() -> &'static Mutex<HashMap<String, Arc<NodeRelease>>> {
+    static CACHE: OnceLock<Mutex<HashMap<String, Arc<NodeRelease>>>> = OnceLock::new();
+    CACHE.get_or_init(|| Mutex::new(HashMap::new()))
+}
 
-    fn hex(c: char) -> String {
-        std::iter::repeat_n(c, 96).collect()
-    }
+/// `published-mrtds.json` as mero-tee writes it.
+#[derive(Deserialize)]
+struct PublishedMrtds {
+    tag: String,
+    profiles: BTreeMap<String, PublishedProfile>,
+}
 
-    fn published(tag: &str) -> String {
-        serde_json::json!({
-            "role": "node",
-            "tag": tag,
-            "profiles": {
-                "locked-read-only": {
-                    "mrtd": hex('a'), "rtmr0": hex('0'), "rtmr1": hex('1'), "rtmr2": hex('2'), "rtmr3": hex('3'),
-                    "allowed_mrtd": [hex('a').to_uppercase()], "allowed_rtmr0": [], "allowed_rtmr1": [hex('1')],
-                    "allowed_rtmr2": [hex('2')], "allowed_rtmr3": [format!("0x{}", hex('3'))]
-                },
-                "debug": {
-                    "mrtd": hex('a'), "rtmr1": hex('1'), "rtmr2": hex('2'), "rtmr3": hex('d')
-                },
-                "no-rtmr3": { "mrtd": hex('a'), "rtmr1": hex('1'), "rtmr2": hex('2') }
-            }
+/// One profile as published. Each register comes as a single value
+/// (`mrtd`), a list (`allowed_mrtd`), or both; the list wins when non-empty.
+#[derive(Deserialize)]
+struct PublishedProfile {
+    mrtd: Option<String>,
+    rtmr0: Option<String>,
+    rtmr1: Option<String>,
+    rtmr2: Option<String>,
+    rtmr3: Option<String>,
+    #[serde(default)]
+    allowed_mrtd: Vec<String>,
+    #[serde(default)]
+    allowed_rtmr0: Vec<String>,
+    #[serde(default)]
+    allowed_rtmr1: Vec<String>,
+    #[serde(default)]
+    allowed_rtmr2: Vec<String>,
+    #[serde(default)]
+    allowed_rtmr3: Vec<String>,
+}
+
+impl PublishedProfile {
+    fn into_measurements(self) -> EyreResult<ProfileMeasurements> {
+        Ok(ProfileMeasurements {
+            allowed_mrtd: allowed(self.allowed_mrtd, self.mrtd)?,
+            allowed_rtmr0: allowed(self.allowed_rtmr0, self.rtmr0)?,
+            allowed_rtmr1: allowed(self.allowed_rtmr1, self.rtmr1)?,
+            allowed_rtmr2: allowed(self.allowed_rtmr2, self.rtmr2)?,
+            allowed_rtmr3: allowed(self.allowed_rtmr3, self.rtmr3)?,
         })
-        .to_string()
     }
+}
 
-    #[test]
-    fn profiles_parse_to_normalised_lists_and_unpinned_ones_are_dropped() {
-        let release = NodeRelease::from_published_mrtds(&published("2.3.72"), "2.3.72").unwrap();
-        let locked = &release.profiles["locked-read-only"];
-        assert_eq!(locked.allowed_mrtd, vec![hex('a')], "uppercase is lowered");
-        assert_eq!(locked.allowed_rtmr3, vec![hex('3')], "0x is stripped");
-        assert_eq!(
-            locked.allowed_rtmr0,
-            vec![hex('0')],
-            "an empty list falls back to the single value"
-        );
-        assert_eq!(release.profiles["debug"].allowed_rtmr3, vec![hex('d')]);
-        assert!(
-            !release.profiles.contains_key("no-rtmr3"),
-            "a profile without RTMR3 is not admitted on"
-        );
-    }
+/// One register's allowed values: `list` if non-empty, else `single`,
+/// normalised.
+fn allowed(list: Vec<String>, single: Option<String>) -> EyreResult<Vec<String>> {
+    let values = if list.is_empty() {
+        single.into_iter().collect()
+    } else {
+        list
+    };
+    values.iter().map(|v| normalize_measurement(v)).collect()
+}
 
-    #[test]
-    fn a_file_for_another_release_is_refused() {
-        let err = NodeRelease::from_published_mrtds(&published("2.3.71"), "2.3.72").unwrap_err();
-        assert!(err.to_string().contains("2.3.71"), "{err}");
-        assert!(
-            NodeRelease::from_published_mrtds(&published("mero-tee-v2.3.72"), "2.3.72").is_ok()
-        );
+/// Lowercase, without `0x`, and exactly 48 bytes of hex.
+fn normalize_measurement(value: &str) -> EyreResult<String> {
+    let lower = value.trim().to_ascii_lowercase();
+    let hex = lower.strip_prefix("0x").unwrap_or(&lower);
+    if hex.len() != MEASUREMENT_HEX_LEN || !hex.chars().all(|c| c.is_ascii_hexdigit()) {
+        bail!("measurement '{value}' is not 48 bytes of hex");
     }
-
-    #[test]
-    fn a_quote_matches_only_an_allowed_profile() {
-        let release = NodeRelease::from_published_mrtds(&published("2.3.72"), "2.3.72").unwrap();
-        let locked = vec!["locked-read-only".to_owned()];
-        let (a, z, one, two, three) = (hex('a'), hex('0'), hex('1'), hex('2'), hex('3'));
-        assert_eq!(
-            release.matching_profile(&locked, &a, &z, &one, &two, &three),
-            Some("locked-read-only")
-        );
-        // The debug image's RTMR3 matches the release, but debug is not allowed.
-        assert_eq!(
-            release.matching_profile(&locked, &a, &z, &one, &two, &hex('d')),
-            None
-        );
-        let both = vec!["locked-read-only".to_owned(), "debug".to_owned()];
-        assert_eq!(
-            release.matching_profile(&both, &a, &z, &one, &two, &hex('d')),
-            Some("debug")
-        );
-        // A different kernel (RTMR1) fails even with the right RTMR3.
-        assert_eq!(
-            release.matching_profile(&locked, &a, &z, &hex('9'), &two, &three),
-            None
-        );
-    }
-
-    #[test]
-    fn a_measurement_that_is_not_48_bytes_fails_the_parse() {
-        let json = serde_json::json!({
-            "tag": "2.3.72",
-            "profiles": { "locked-read-only": { "mrtd": "abcd", "rtmr1": hex('1'), "rtmr2": hex('2'), "rtmr3": hex('3') } }
-        })
-        .to_string();
-        assert!(NodeRelease::from_published_mrtds(&json, "2.3.72").is_err());
-    }
+    Ok(hex.to_owned())
 }

@@ -1,0 +1,199 @@
+//! Host calls pay fuel for the work they do (guest `tests/guests/host_work`): reads per byte,
+//! refused arguments, stdout past a full log, and a cap on searches per run.
+
+use std::collections::BTreeMap;
+use std::sync::Arc;
+use std::time::Duration;
+
+use calimero_app_host::{
+    stored_key, Budget, Engine, HostCore, InvocationKind, Outcome, SearchHit, SearchHost,
+    SearchPage, SearchQuery, Status, TrapKind, FUEL_HOST_CALL, FUEL_PER_BYTE, FUEL_STATE_ACCESS,
+    GENERATION, MAX_SEARCHES_PER_RUN,
+};
+
+use crate::common::{assert_ok, assert_trap, host_over, invocation, trap_kind, u64_at};
+use crate::fixture::{heavy, Fixture};
+
+/// A 64 KiB value under `big`, as the node's state holds it.
+const BIG_VALUE_BYTES: usize = 64 << 10;
+
+/// A run of the `host_work` guest's `method`, told to do its work `n` times, on an app
+/// whose state holds the 64 KiB value `big`.
+fn host_work(kind: InvocationKind, method: &str, n: u32) -> HostCore {
+    let state = BTreeMap::from([(stored_key(GENERATION, b"big"), vec![1; BIG_VALUE_BYTES])]);
+    host_over(invocation(kind, method, &n.to_le_bytes()), state)
+}
+
+/// A call's budget with the wall clock out of the way, so a run is judged on fuel alone: a
+/// debug build on a loaded runner can take longer than a call's 2 s.
+fn fuel_only(fuel: u64) -> Budget {
+    Budget {
+        fuel,
+        wall_clock: Duration::from_secs(60),
+        ..Budget::call()
+    }
+}
+
+/// The count at the start of the guest's result, or zero if the run did not end `Ok`.
+fn count(out: &Outcome) -> u64 {
+    if out.status == Status::Ok {
+        u64_at(&out.result, 0)
+    } else {
+        0
+    }
+}
+
+/// Every query answers a full page: 100 hits out of 10,000 matches.
+struct FullPages;
+
+impl SearchHost for FullPages {
+    fn query(&self, query: &SearchQuery) -> Result<SearchPage, String> {
+        let hits = (0..query.limit)
+            .map(|i| SearchHit {
+                key: i.to_be_bytes().to_vec(),
+                score: 1.0,
+                snippet: "s".repeat(64),
+            })
+            .collect();
+        Ok(SearchPage {
+            hits,
+            next: Some(query.limit),
+            total: 10_000,
+        })
+    }
+}
+
+/// A view that reads 64 MiB of state through `storage.get` pays for the host's work, so a
+/// small budget runs out of fuel instead of finishing.
+#[test]
+fn reading_megabytes_of_state_costs_fuel() {
+    let fx = Fixture::new();
+    let app = fx.prepare("host_work");
+    let budget = fuel_only(10_000_000);
+    let reads = 1_000;
+    let out = fx.engine.invoke(
+        &app,
+        host_work(InvocationKind::View, "reads", reads),
+        budget,
+    );
+    assert_eq!(
+        trap_kind(&out),
+        Some(TrapKind::OutOfFuel),
+        "{reads} reads of {BIG_VALUE_BYTES} bytes: status {:?}, the host handed over {} \
+         bytes for {} fuel",
+        out.status,
+        count(&out),
+        out.usage.fuel
+    );
+    assert_eq!(out.usage.fuel, budget.fuel);
+}
+
+/// A view's searches are capped per run, however much fuel it has.
+#[test]
+fn a_view_makes_at_most_max_searches_per_run() {
+    let fx = Fixture::new();
+    let app = fx.prepare("host_work");
+    let host = host_work(InvocationKind::View, "searches", 1_000).with_search(Arc::new(FullPages));
+    let out = fx.engine.invoke(&app, host, heavy());
+    assert_ok(&out);
+    let (answered, hits) = (u64_at(&out.result, 0), u64_at(&out.result, 8));
+    assert_eq!(
+        answered,
+        u64::from(MAX_SEARCHES_PER_RUN),
+        "1000 searches asked: {answered} answered with {hits} hits for {} fuel",
+        out.usage.fuel
+    );
+}
+
+/// One more read costs what the table says: the engine's base, a state access and a fuel
+/// per byte of the key and the value, plus the guest's own loop step (well under 10,000).
+#[test]
+fn a_read_costs_what_the_fuel_table_says() {
+    let fx = Fixture::new();
+    let app = fx.prepare("host_work");
+    let run = |reads: u32| {
+        let host = host_work(InvocationKind::View, "reads", reads);
+        let out = fx.engine.invoke(&app, host, Budget::call());
+        assert_ok(&out);
+        out.usage.fuel
+    };
+    let one_more = run(2) - run(1);
+    let host = FUEL_HOST_CALL
+        + FUEL_STATE_ACCESS
+        + (b"big".len() + BIG_VALUE_BYTES) as u64 * FUEL_PER_BYTE;
+    assert!(
+        (host..host + 10_000).contains(&one_more),
+        "one more read cost {one_more}; the table says {host} for the host"
+    );
+}
+
+/// Fuel the host already charged is not spent again by the guest.
+/// A view whose reads owe about nine tenths of its budget may then run only the last tenth
+/// of guest code, not a whole budget more.
+#[test]
+fn a_guest_cannot_spend_fuel_its_host_calls_already_owe() {
+    let fx = Fixture::new();
+    let app = fx.prepare("host_work");
+    // The last count `spin` printed before its run ended.
+    let spun = |reads: u32| {
+        let host = host_work(InvocationKind::View, "spin", reads).with_logs(true);
+        let out = fx.engine.invoke(&app, host, fuel_only(50_000_000));
+        assert_trap(&out, TrapKind::OutOfFuel);
+        out.logs
+            .iter()
+            .rev()
+            .find_map(|l| l.trim().parse::<u64>().ok())
+            .unwrap_or(0)
+    };
+    let alone = spun(0);
+    // About 67,500 fuel a read: 650 of them owe about 44M of the 50M, leaving the guest
+    // about a tenth of the steps, never a whole budget's worth.
+    let after_debt = spun(650);
+    assert!(
+        after_debt * 5 < alone,
+        "the guest spun {after_debt} steps after owing ~44M of 50M fuel; {alone} alone"
+    );
+}
+
+/// A host call pays for the bytes it is handed before it checks
+/// them, so refused 32 MiB xcall arguments cost fuel.
+#[test]
+fn refused_xcall_arguments_cost_fuel() {
+    let fx = Fixture::new();
+    let app = fx.prepare("host_work");
+    let out = fx.engine.invoke(
+        &app,
+        host_work(InvocationKind::Call, "refused", 100),
+        fuel_only(Budget::call().fuel),
+    );
+    assert_eq!(
+        trap_kind(&out),
+        Some(TrapKind::OutOfFuel),
+        "{:?}: {} xcalls of 32 MiB refused for {} fuel",
+        out.status,
+        count(&out),
+        out.usage.fuel
+    );
+}
+
+/// Stdout costs fuel per byte, also once the log is full and the
+/// bytes are dropped.
+#[test]
+fn stdout_costs_fuel_after_the_log_is_full() {
+    let fx = Fixture::new();
+    let app = fx.prepare("host_work");
+    // 16,384 writes of 64 KiB: 1 GiB.
+    let out = fx.engine.invoke(
+        &app,
+        host_work(InvocationKind::Call, "shout", 16_384),
+        fuel_only(Budget::call().fuel),
+    );
+    assert_eq!(
+        trap_kind(&out),
+        Some(TrapKind::OutOfFuel),
+        "{:?}: {} bytes written to stdout for {} fuel",
+        out.status,
+        count(&out),
+        out.usage.fuel
+    );
+}

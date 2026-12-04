@@ -14,14 +14,18 @@
 //! the collateral is judged at. It must fall inside that collateral's validity
 //! window, and it fixes the TCB status as of that moment, not as of today.
 
-use dcap_qvl::QuoteCollateralV3;
+//!
+//! Spec: [What the verifier checks](https://calimero-network.github.io/core/protocol/tee-attestation/#what-the-verifier-checks).
 
-use crate::quote::Quote;
+use dcap_qvl::QuoteCollateralV3;
 
 use crate::error::AttestationError;
 #[cfg(feature = "mock-attestation")]
-use crate::generate::{create_mock_quote, is_mock_quote, MOCK_QUOTE_HEADER};
-use crate::verify::{is_debug_td, parse_tdx_quote};
+use crate::mock::{is_mock_quote, mock_report_data};
+use crate::quote::{is_debug_td, parse_tdx_quote, to_quote, Quote};
+
+#[cfg(test)]
+mod tests;
 
 /// What an offline check of attestation evidence established.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -86,9 +90,7 @@ pub fn verify_evidence(
 
     check_binding(&tdx_quote.report_input_data()[32..64], bound_key_hash)?;
 
-    let quote = Quote::try_from(tdx_quote)
-        .map_err(|err| AttestationError::QuoteConversionFailed(err.to_string()))?;
-    Ok(verdict(quote, report.status, false))
+    Ok(verdict(to_quote(tdx_quote)?, report.status, false))
 }
 
 /// The 64 report data bytes a quote carries, read without verifying anything.
@@ -103,31 +105,23 @@ pub fn verify_evidence(
 pub fn quote_report_data(quote_bytes: &[u8]) -> Result<[u8; 64], AttestationError> {
     #[cfg(feature = "mock-attestation")]
     if is_mock_quote(quote_bytes) {
-        let header_len = MOCK_QUOTE_HEADER.len();
-        return quote_bytes
-            .get(header_len..header_len + 64)
-            .and_then(|slice| slice.try_into().ok())
-            .ok_or_else(|| {
-                AttestationError::QuoteParsingFailed(
-                    "mock quote too short for report data".to_owned(),
-                )
-            });
+        return mock_report_data(quote_bytes);
     }
-    let tdx_quote = parse_tdx_quote(quote_bytes)?;
-    Ok(tdx_quote.report_input_data())
+    Ok(parse_tdx_quote(quote_bytes)?.report_input_data())
 }
 
+/// Refuse a quote whose report data bytes `32..64` are not `expected`.
 fn check_binding(actual: &[u8], expected: &[u8; 32]) -> Result<(), AttestationError> {
-    if actual == expected {
-        Ok(())
-    } else {
-        Err(AttestationError::ApplicationHashMismatch {
+    if actual != expected {
+        return Err(AttestationError::ApplicationHashMismatch {
             expected: hex::encode(expected),
             actual: hex::encode(actual),
-        })
+        });
     }
+    Ok(())
 }
 
+/// The verdict on `quote`: its status and measurement registers.
 fn verdict(quote: Quote, tcb_status: String, is_mock: bool) -> EvidenceVerdict {
     EvidenceVerdict {
         is_mock,
@@ -145,162 +139,11 @@ fn verify_mock_evidence(
     quote_bytes: &[u8],
     bound_key_hash: &[u8; 32],
 ) -> Result<EvidenceVerdict, AttestationError> {
-    let header_len = MOCK_QUOTE_HEADER.len();
-    let report_data: [u8; 64] = quote_bytes
-        .get(header_len..header_len + 64)
-        .and_then(|slice| slice.try_into().ok())
-        .ok_or_else(|| {
-            AttestationError::QuoteParsingFailed("mock quote too short for report data".to_owned())
-        })?;
+    let report_data = mock_report_data(quote_bytes)?;
     check_binding(&report_data[32..64], bound_key_hash)?;
     Ok(verdict(
-        create_mock_quote(&report_data),
-        "Mock".to_owned(),
+        Quote::placeholder(&report_data),
+        crate::policy::TCB_STATUS_MOCK.to_owned(),
         true,
     ))
-}
-
-#[cfg(test)]
-mod tests {
-    use dcap_qvl::QuoteCollateralV3;
-
-    use super::{quote_report_data, verify_evidence};
-    use crate::error::AttestationError;
-
-    // A real TDX quote and the Intel-signed collateral for it, from dcap-qvl's
-    // own test samples (MIT, Phala Network).
-    const QUOTE: &[u8] = include_bytes!("../tests/fixtures/tdx_quote");
-    const COLLATERAL: &[u8] = include_bytes!("../tests/fixtures/tdx_quote_collateral.json");
-    // A moment inside that collateral's validity window.
-    const ATTESTED_AT: u64 = 1_751_000_000; // 2025-06-27
-
-    fn collateral() -> QuoteCollateralV3 {
-        serde_json::from_slice(COLLATERAL).unwrap()
-    }
-
-    fn bound_hash() -> [u8; 32] {
-        let quote = tdx_quote::Quote::from_bytes(QUOTE).unwrap();
-        quote.report_input_data()[32..64].try_into().unwrap()
-    }
-
-    #[test]
-    fn genuine_evidence_verifies_and_reports_its_measurements() {
-        let verdict = verify_evidence(QUOTE, Some(&collateral()), ATTESTED_AT, &bound_hash())
-            .expect("the sample quote verifies against its own collateral");
-        assert!(!verdict.is_mock);
-        assert_eq!(verdict.tcb_status, "UpToDate");
-        assert_eq!(verdict.mrtd.len(), 96, "MRTD is 48 bytes, hex-encoded");
-    }
-
-    #[test]
-    fn evidence_bound_to_another_key_is_refused() {
-        let result = verify_evidence(QUOTE, Some(&collateral()), ATTESTED_AT, &[0x42; 32]);
-        assert!(matches!(
-            result,
-            Err(AttestationError::ApplicationHashMismatch { .. })
-        ));
-    }
-
-    #[test]
-    fn a_tampered_quote_is_refused() {
-        let mut tampered = QUOTE.to_vec();
-        // A byte inside the signed TD report body.
-        tampered[200] ^= 0x01;
-        let result = verify_evidence(&tampered, Some(&collateral()), ATTESTED_AT, &bound_hash());
-        assert!(
-            result.is_err(),
-            "an edited quote must not verify, got {result:?}"
-        );
-    }
-
-    #[test]
-    fn a_real_quote_without_collateral_is_refused() {
-        let result = verify_evidence(QUOTE, None, ATTESTED_AT, &bound_hash());
-        assert!(matches!(
-            result,
-            Err(AttestationError::CollateralFetchFailed(_))
-        ));
-    }
-
-    #[test]
-    fn evidence_judged_outside_the_collateral_window_is_refused() {
-        let result = verify_evidence(QUOTE, Some(&collateral()), 1, &bound_hash());
-        assert!(matches!(
-            result,
-            Err(AttestationError::QuoteVerificationFailed(_))
-        ));
-    }
-
-    #[test]
-    fn the_report_data_of_a_real_quote_is_what_the_quote_carries() {
-        let expected = tdx_quote::Quote::from_bytes(QUOTE)
-            .unwrap()
-            .report_input_data();
-        assert_eq!(quote_report_data(QUOTE).unwrap(), expected);
-    }
-
-    #[test]
-    fn bytes_that_are_not_a_quote_have_no_report_data() {
-        assert!(matches!(
-            quote_report_data(&[0x42; 32]),
-            Err(AttestationError::QuoteParsingFailed(_))
-        ));
-    }
-
-    /// The parser indexes past a short input once the header parses, so a
-    /// header-only "quote" must be refused, not crash the caller.
-    #[test]
-    fn a_truncated_quote_is_refused_rather_than_crashing() {
-        let mut header = vec![4u8, 0, 2, 0, 0x81, 0, 0, 0];
-        header.resize(48, 0);
-        for len in [0, 1, 8, 48, 100, 631] {
-            let mut bytes = header.clone();
-            bytes.resize(len, 0);
-            assert!(
-                matches!(
-                    quote_report_data(&bytes),
-                    Err(AttestationError::QuoteParsingFailed(_))
-                ),
-                "{len} bytes"
-            );
-        }
-        let mut v5 = header;
-        v5[0] = 5;
-        v5.resize(640, 0);
-        assert!(quote_report_data(&v5).is_err());
-    }
-
-    /// `nonce || binding`, the 64 bytes a quote's report data holds.
-    #[cfg(feature = "mock-attestation")]
-    fn report_data(nonce: &[u8; 32], binding: &[u8; 32]) -> [u8; 64] {
-        let mut report_data = [0u8; 64];
-        report_data[..32].copy_from_slice(nonce);
-        report_data[32..].copy_from_slice(binding);
-        report_data
-    }
-
-    #[cfg(feature = "mock-attestation")]
-    #[test]
-    fn the_report_data_of_a_mock_quote_is_what_it_was_built_with() {
-        let report_data = report_data(&[0x01; 32], &[0x02; 32]);
-        let quote = crate::generate_mock_attestation(report_data).quote_bytes;
-        assert_eq!(quote_report_data(&quote).unwrap(), report_data);
-        assert!(quote_report_data(&quote[..40]).is_err());
-    }
-
-    #[cfg(feature = "mock-attestation")]
-    #[test]
-    fn mock_evidence_verifies_only_for_the_key_it_binds() {
-        let key_hash = [0x5A; 32];
-        let report_data = report_data(&[0x01; 32], &key_hash);
-        let quote = crate::generate_mock_attestation(report_data).quote_bytes;
-
-        let verdict = verify_evidence(&quote, None, ATTESTED_AT, &key_hash).unwrap();
-        assert!(verdict.is_mock);
-        assert_eq!(verdict.tcb_status, "Mock");
-        assert!(matches!(
-            verify_evidence(&quote, None, ATTESTED_AT, &[0x5B; 32]),
-            Err(AttestationError::ApplicationHashMismatch { .. })
-        ));
-    }
 }

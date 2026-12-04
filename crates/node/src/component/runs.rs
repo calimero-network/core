@@ -5,7 +5,7 @@
 //! replica or on none. Each entry below is checked against the record alone, so all replicas
 //! reach the same state: the first final entry of a run wins, a job outcome must carry a report
 //! signed by the job key the run's latest attempt recorded, and anything else changes nothing.
-//! Records are hidden rows ([`rows::CRUN`]), never keys the app sees; the head keeps the active
+//! Records are a table of the app group's (`super::tables::Runs`), never keys the app sees; the head keeps the active
 //! ids and the last [`FINISHED_RUNS_KEPT`] finished ones, whose records are then deleted.
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -13,12 +13,13 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use calimero_app_host as host;
-use calimero_log::{Bytes, GroupState, StateTx};
+use calimero_log::{Bytes, StateTx};
 use serde::{Deserialize, Serialize};
 
 use super::blobs::{BlobRecord, Blobs};
-use super::{get_row, host_answer, parse_hex32, put_row, Applied, FileMark, Outcome};
-use crate::app::{rows, AppMachine};
+use super::tables::AppTables;
+use super::{host_answer, parse_hex32, Applied, FileMark, Outcome};
+use crate::app::AppMachine;
 use crate::attest::AttestationDoc;
 use crate::job_wire::{
     hash_bytes, verify_report, FailReason, OutputRef, Report, ReportStatus, ReportUsage,
@@ -404,7 +405,8 @@ fn names(r: &OutputRef, mark: &FileMark) -> bool {
 
 /// The app's active runs as the host core asks for them, read from the group's rows when asked.
 struct NodeRuns {
-    state: GroupState,
+    /// A copy of the app's tables: a fault met here is not an entry's.
+    tables: AppTables,
     ids: Vec<String>,
 }
 
@@ -413,12 +415,11 @@ impl host::Runs for NodeRuns {
         self.ids
             .iter()
             .map(|id| {
-                let raw = self
-                    .state
-                    .get_hidden(rows::CRUN, id.as_bytes())
-                    .ok_or_else(|| format!("no record of run {id}"))?;
-                let record: RunRecord =
-                    crate::stored::read(&raw).map_err(|e| format!("run {id}: {e}"))?;
+                let record = self
+                    .tables
+                    .runs()
+                    .get(id.as_str())
+                    .ok_or_else(|| format!("no readable record of run {id}"))?;
                 Ok(host::ActiveRun {
                     run: record.run,
                     method: record.method,
@@ -444,12 +445,7 @@ impl AppMachine {
     /// The record of `run`, active or among the last finished.
     #[must_use]
     pub fn run_record(&self, run: &str) -> Option<RunRecord> {
-        let raw = self
-            .state
-            .kv
-            .group()?
-            .get_hidden(rows::CRUN, run.as_bytes())?;
-        crate::stored::read(&raw).ok()
+        self.state.component.tables.runs().get(run)
     }
 
     /// The result methods the active runs will call when they end, by ABI name.
@@ -506,8 +502,8 @@ impl AppMachine {
     #[must_use]
     pub fn runs_provider(&self, ending: Option<&str>) -> Arc<dyn host::Runs> {
         match self.state.kv.group() {
-            Some(state) => Arc::new(NodeRuns {
-                state: state.clone(),
+            Some(_) => Arc::new(NodeRuns {
+                tables: self.state.component.tables.clone(),
                 ids: self
                     .active_runs()
                     .into_iter()
@@ -530,7 +526,7 @@ impl AppMachine {
         for start in &outcome.compute_starts {
             let head = &mut self.state.component.head;
             let known = head.active_runs.contains(&start.run)
-                || get_row::<RunRecord>(tx, rows::CRUN, &start.run).is_some();
+                || self.state.component.tables.runs().contains_key(&start.run);
             if known || head.active_runs.len() >= host::MAX_ACTIVE_RUNS {
                 continue;
             }
@@ -562,7 +558,12 @@ impl AppMachine {
                 pool: None,
                 log: None,
             };
-            put_row(tx, rows::CRUN, &record.run, &record);
+            let _new = self
+                .state
+                .component
+                .tables
+                .runs()
+                .insert(record.run.clone(), record);
             let _new = self
                 .state
                 .component
@@ -575,22 +576,22 @@ impl AppMachine {
             if !self.state.component.head.active_runs.contains(run) {
                 continue;
             }
-            if let Some(mut record) = get_row::<RunRecord>(tx, rows::CRUN, run) {
+            if let Some(mut record) = self.state.component.tables.runs().get(run) {
                 record.cancel_requested = true;
-                put_row(tx, rows::CRUN, &record.run, &record);
+                let _new = self
+                    .state
+                    .component
+                    .tables
+                    .runs()
+                    .insert(record.run.clone(), record);
             }
         }
     }
 
     /// `computeAttempt`: the next attempt of an active run that was not cancelled.
-    pub(super) fn apply_compute_attempt(
-        &mut self,
-        tx: &mut StateTx<'_>,
-        index: u64,
-        entry: &AttemptEntry,
-    ) -> Applied {
+    pub(super) fn apply_compute_attempt(&mut self, index: u64, entry: &AttemptEntry) -> Applied {
         let no_op = |reason| host_answer(index, false, reason);
-        let Some(mut record) = get_row::<RunRecord>(tx, rows::CRUN, &entry.run) else {
+        let Some(mut record) = self.state.component.tables.runs().get(&entry.run) else {
             return no_op(NOT_ACTIVE);
         };
         if !record.state.is_active() {
@@ -608,6 +609,11 @@ impl AppMachine {
         if hash_bytes(&entry.job_key).is_err() || hash_bytes(&entry.assignment_digest).is_err() {
             return no_op(BAD_ATTEMPT_KEYS);
         }
+        if entry.attempt > 1 {
+            if let Err(why) = self.hold_retry(&record) {
+                return no_op(why);
+            }
+        }
         record.state = RunState::Running;
         record.attempts.push(Attempt {
             attempt: entry.attempt,
@@ -617,7 +623,12 @@ impl AppMachine {
             ts_ms: entry.ts_ms,
             job_attestation: entry.job_attestation.clone(),
         });
-        put_row(tx, rows::CRUN, &record.run, &record);
+        let _new = self
+            .state
+            .component
+            .tables
+            .runs()
+            .insert(record.run.clone(), record);
         host_answer(index, true, "")
     }
 
@@ -629,7 +640,7 @@ impl AppMachine {
         index: u64,
         entry: &FinalEntry,
     ) -> Applied {
-        let Some(mut record) = get_row::<RunRecord>(tx, rows::CRUN, &entry.run) else {
+        let Some(mut record) = self.state.component.tables.runs().get(&entry.run) else {
             return host_answer(index, false, NOT_ACTIVE);
         };
         if let Err(reason) = self.check_final(&record, entry) {
@@ -659,7 +670,12 @@ impl AppMachine {
                 .map(|r| r.message.clone())
                 .unwrap_or_default(),
         });
-        put_row(tx, rows::CRUN, &record.run, &record);
+        let _new = self
+            .state
+            .component
+            .tables
+            .runs()
+            .insert(record.run.clone(), record.clone());
         self.finish_run(tx, &entry.run, entry.ts_ms);
         self.pin_inputs(tx, &record.inputs, -1, entry.ts_ms);
         // Registered before the result method's diff, so a `BlobRef` it stores is counted.
@@ -675,7 +691,7 @@ impl AppMachine {
             self.pin_inputs(tx, std::slice::from_ref(held), 1, entry.ts_ms);
         }
         let result = entry.report.as_ref().map_or(&[][..], |r| &r.result[..]);
-        Self::write_step_proof(tx, &record, entry);
+        Self::write_step_proof(&self.state.component.tables, &record, entry);
         self.settle_step_run(tx, &record, &entry.outputs, result, entry.ts_ms);
         self.apply_component_outcome(
             tx,
@@ -683,7 +699,7 @@ impl AppMachine {
             entry.base_index,
             entry.ts_ms,
             &entry.result,
-            &Caller::System,
+            (&Caller::System, None),
         )
     }
 
@@ -734,11 +750,10 @@ impl AppMachine {
             }
         }
         for old in dropped {
-            if let Some(record) = get_row::<RunRecord>(tx, rows::CRUN, &old) {
+            if let Some(record) = self.state.component.tables.runs().remove(&old) {
                 let logs: Vec<RunInputRef> = record.log.into_iter().collect();
                 self.pin_inputs(tx, &logs, -1, ts_ms);
             }
-            tx.delete_hidden(rows::CRUN, old.as_bytes());
         }
     }
 

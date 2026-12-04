@@ -192,6 +192,7 @@ release gate on what a node sends:
 | `internal/blob/delete` | Any node of the cluster, and no app hosted here may still mark the blob |
 | `internal/raft`, `raft-batch` | The node the RPC names as its sender (leader or candidate); for an app group also on an approved release and a replica or member of the group. The message's `target` must be this node (`421 NOT_ADDRESSEE`). A batch carries only heartbeats, and each item is judged alone |
 | `internal/digests` | Any node of the cluster; answered only for the app groups it is a voter or learner of |
+| `internal/org-read` | Any identified node of the cluster (each holds every organization below `TenantsOnReplicas`); answered only by the organization's tenant group's leader, for at most 16 accounts, the organization as those accounts see it ([Reads](/protocol/reads/)) |
 | `internal/system`, `system/index`, `blob`, `PUT internal/segment/{hash}`, `challenge/take`, `runtime`, `usage`, `usage/today` | A registered node that is not removed (or a node still in the system group's membership while its removal commits); what it proposes is judged where it applies ([system group](/protocol/system-group/)), and a blob or segment it stores must hash to its name |
 
 An anonymous peer session (Noise NK) is refused on every internal route but

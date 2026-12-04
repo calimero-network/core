@@ -16,6 +16,8 @@ pub mod error;
 pub mod search;
 pub mod store;
 pub mod table;
+#[cfg(test)]
+mod test_support;
 
 pub use collections::{
     CborSha256, Cell, ContentHash, Counter, Frozen, KeyPath, MapValue, Nestable, Set, StateField,

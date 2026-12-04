@@ -5,11 +5,10 @@ from __future__ import annotations
 import hashlib
 import json
 import random
-import tarfile
 
 from rv2 import CliError
-from upgrade_deep import (DeepCase, Failed, check, decision, eq, kv_wasm, new_org, ops, pack, person, refused, release_key,
-                          scratch, signed_ops, until)
+from upgrade_deep import (DeepCase, Failed, check, decision, eq, kv_since, new_org, pack, person, refused,
+                          release_key, scratch, until)
 from upgrade_deep import not_covered
 from upgrade_path import OLD_JOB, case
 
@@ -19,9 +18,7 @@ CALLER = "com.calimero.upgrade.pipeline-caller"
 SIZES = (300_000, 120_000, 70_000)
 LIVE_SIZES = (50_000, 40_000, 30_000)  # new content, so the step cache cannot answer the in-flight run
 REFUSED = ("FORBIDDEN", "NOT_FOUND")
-AMPLE_COST = "1000000000"  # a cap no run here reaches: an app and an API key must give one
-PRICES = {"version": 1, "fuelPerVcpuSecond": 1_000_000_000, "vcpuSecond": 100, "gibSecond": 10, "connectorGib": 0,
-          "storageGibMonth": 0, "egressGib": 0}
+AMPLE_USAGE = {"fuel": "1000000000000000", "wallMs": "1000000000000"}  # a budget no run here reaches: an app and an API key must give one
 RECIPIENT = "09" + "00" * 31  # a usable X25519 public key (the base point); the answer is only listed
 # The first release that logs each job's evidence (its report) with a run (#5077): a run seeded on an older
 # release has none, and this tree's meroctl will not call its receipt verified.
@@ -36,12 +33,6 @@ def _ended(view):
     if view["state"] == "running":
         raise Failed("the run is still going")
     return view
-
-
-def _price(w):
-    """The operator's price table, which a capped start needs."""
-    if "version" not in ops(w, "GET", "ops/prices"):
-        signed_ops(w, "POST", "ops/prices", {"table": PRICES})
 
 
 def _summary(view):
@@ -225,17 +216,6 @@ class Pipelines(DeepCase):
         eq(pax.get(url), {"resultDays": 30}, "the set result retention")
 
 
-def _calling_kv(w, since):
-    """The kv component whose `pipelineStart` and `pipelineGet` make the calls: the old release's own once it
-    has them, else this tree's (the case is then seeded on the rolled cluster)."""
-    if release_key(w.fixtures["from_version"]) >= release_key(since):
-        return kv_wasm(w).read_bytes()
-    w.this_tree()
-    with tarfile.open(w.fixtures["kv_next"]) as tar:
-        member = next(m for m in tar.getmembers() if m.name.lstrip("./") == "app.wasm")
-        return tar.extractfile(member).read()
-
-
 @case
 class AppPipelineRuns(DeepCase):
     name = "app-pipeline-runs"
@@ -253,7 +233,7 @@ class AppPipelineRuns(DeepCase):
         calum = person(w, "calum")
         package, version = w.registry.publish(w.fixtures["pipelines"])
         calum.raw("post", "packages/install", {"package": package, "version": version})
-        wasm = _calling_kv(w, self.since)
+        wasm = kv_since(w, self.since)
         mpk = pack(calum, w, CALLER, "1.0.0", wasm,
                    {"uses": {"jobs": {"package": PACKAGE, "range": "^1", "version": "1.0.0", "mode": "attach"}}})
         w.registry.publish(mpk)
@@ -266,14 +246,13 @@ class AppPipelineRuns(DeepCase):
         s = {"pipes": create("caller-pipes", PACKAGE, version), "app": create("caller", CALLER, "1.0.0"),
              "unlinked": create("caller-unlinked", CALLER, "1.0.0"), "runs": []}
         calum.raw("put", f"apps/{s['app']}/links/jobs", {"app": s["pipes"]})
-        _price(w)
         s["files"] = [calum.a.upload_file(s["pipes"], _data(30 + i, size))["id"] for i, size in enumerate(SIZES)]
         self._start(calum, s, "upgrade-1")
         return s
 
     def _call(self, p, s, app, key):
         args = {"app": s["pipes"], "pipeline": PIPELINE, "inputs": {"docs": s["files"]}, "key": key,
-                "maxCost": AMPLE_COST}
+                "maxUsage": AMPLE_USAGE}
         return p.call(app, "pipelineStart", args)["result"]
 
     def _start(self, p, s, key):
@@ -325,7 +304,6 @@ class PipelineKeys(DeepCase):
                         for n in ("keyed-pipes", "unkeyed-pipes"))
         made = kira.raw("post", "auth/apikeys", {"label": "ingest", "apps": [pipes], "pipelines": [PIPELINE],
                                                  "methods": ["__blob"], "readOnly": False, "allowConfirm": False})
-        _price(w)
         files = [kira.a.upload_file(pipes, _data(40 + i, size), key=made["key"])["id"] for i, size in enumerate(SIZES)]
         s = {"pipes": pipes, "other": other, "key": made["key"], "files": files, "runs": []}
         self._start(kira, s)
@@ -336,7 +314,7 @@ class PipelineKeys(DeepCase):
         return p.http("POST", f"apps/{app}/pipelines/{PIPELINE}/runs", body, key=s["key"])
 
     def _start(self, p, s):
-        run = self._begin(p, s, s["pipes"], maxCost=AMPLE_COST)["run"]
+        run = self._begin(p, s, s["pipes"], maxUsage=AMPLE_USAGE)["run"]
         view = until("the key's pipeline run ends", lambda: _ended(
             p.http("GET", f"apps/{s['pipes']}/pipeline-runs/{run}", key=s["key"])), 180)
         eq(view["state"], "succeeded", f"the key's pipeline run {run}")
@@ -348,10 +326,10 @@ class PipelineKeys(DeepCase):
             view = kira.http("GET", f"apps/{s['pipes']}/pipeline-runs/{r['id']}", key=s["key"])
             eq(_summary(view), r["summary"], f"pipeline run {r['id']}")
             eq(view["caller"]["kind"], "apiKey", f"the caller of run {r['id']}")
-        refused("FORBIDDEN", lambda: self._begin(kira, s, s["other"], maxCost=AMPLE_COST), "another instance")
+        refused("FORBIDDEN", lambda: self._begin(kira, s, s["other"], maxUsage=AMPLE_USAGE), "another instance")
         refused("PIPELINE_KEY_ONLY", lambda: kira.http("GET", "auth/me", key=s["key"]), "the account")
-        if w.phase != "mixed":  # a node still on the old release takes a start without a cap
-            refused("MAX_COST_REQUIRED", lambda: self._begin(kira, s, s["pipes"]), "a start without a cap")
+        if w.phase != "mixed":  # a node still on the old release takes a start without a budget
+            refused("MAX_USAGE_REQUIRED", lambda: self._begin(kira, s, s["pipes"]), "a start without a budget")
 
     def exercise(self, w, s):
         self._start(person(w, "kira"), s)

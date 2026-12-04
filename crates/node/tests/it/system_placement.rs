@@ -51,6 +51,36 @@ async fn voters_of(c: &Cluster, org: &str, count: usize) -> Vec<u64> {
     .await
 }
 
+/// Wait until every node's root records `org`'s tenant group as voting on `voters`
+/// (`NoteGroupVoters`, written by the group's leader), all but `removed`, which left the
+/// cluster and no longer applies root's log.
+async fn recorded_on_root(c: &Cluster, org: &str, voters: &[u64], removed: u64) {
+    harness::poll::eventually(FOUNDED, "root records the group's voters", || {
+        let seen: Vec<Option<Vec<u64>>> = c
+            .nodes
+            .iter()
+            .flatten()
+            .filter(|r| r.node.config.node_id != removed)
+            .map(|r| {
+                r.node.sys(|s| {
+                    s.tenant_groups
+                        .get(org)
+                        .and_then(|g| s.group_voters.get(g).cloned())
+                })
+            })
+            .collect();
+        let all = seen.iter().all(|v| v.as_deref() == Some(voters));
+        std::future::ready(if all {
+            Ok(())
+        } else {
+            Err(format!(
+                "{org}: want {voters:?}, each node records {seen:?}"
+            ))
+        })
+    })
+    .await;
+}
+
 /// `ORGS` organizations made by `owner`, with their ids.
 async fn orgs(owner: &Client) -> Vec<String> {
     let mut made = Vec::new();
@@ -240,6 +270,9 @@ async fn a_node_is_drained_of_its_votes_before_it_is_removed() {
                 seen.join("\n")
             );
         }
+        // Root's record of where the group votes follows the move, so a node that holds no
+        // copy asks a voter that still holds it.
+        recorded_on_root(&c, org, &voters, gone).await;
     }
 }
 
@@ -262,4 +295,204 @@ async fn below_the_feature_groups_stay_on_the_system_voters() {
     for org in &made {
         assert_eq!(voters_of(&c, org, system.len()).await, system, "{org}");
     }
+    // Nor does any leader record its voters on root: an rc.40 node cannot decode the entry.
+    assert!(c
+        .nodes
+        .iter()
+        .flatten()
+        .all(|r| r.node.sys(|s| s.group_voters.is_empty())));
+}
+
+/// A node that holds no copy of an organization (here one told to read it as such a node does,
+/// `Node::read_org_remotely`) reads the standing a governance command carries (`Node::standing`:
+/// deployments and outbound approvals judge one across several organizations) from the
+/// organization's tenant group's leader (`internal/org-read`): an admin added through another
+/// node is an admin at once, and once demoted a member at once. Before, such a node read the
+/// standing from its own copy, or from root's mirror without one.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_node_without_a_copy_reads_standing_from_the_organizations_leader() {
+    use calimero_client::types::OrgRole;
+    use calimero_node::types::OrgRole as Role;
+
+    let c = Cluster::start(5).await;
+    placement_on(&c).await;
+    let (alice, mut alice_pk) = signed_up(&c, 0, "alice").await;
+    let org = alice
+        .orgs()
+        .create("Acme", None, None)
+        .await
+        .unwrap()
+        .org_id;
+    let voters = voters_of(&c, &org, 3).await;
+    let outside = (0..5).find(|i| !voters.contains(&(*i as u64 + 1))).unwrap();
+    // Root records where the group votes, so the node knows whom to ask.
+    harness::poll::until(FOUNDED, "root records the group's voters", || {
+        c.nodes[outside].as_ref().unwrap().node.sys(|s| {
+            s.tenant_groups
+                .get(&org)
+                .is_some_and(|g| s.group_voters.contains_key(g))
+        })
+    })
+    .await;
+    let node = &c.nodes[outside].as_ref().unwrap().node;
+    node.read_org_remotely(&org, true);
+
+    let (bob, _bob_pk) = signed_up(&c, outside, "bob").await;
+    let bob_id = harness::wire(bob.auth().me().await.unwrap())["accountId"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let role = |o: Option<calimero_node::types::Org>| o.and_then(|o| o.role(&bob_id));
+    for (set, want) in [
+        (OrgRole::Admin, Role::Admin),
+        (OrgRole::Member, Role::Member),
+    ] {
+        let _ = alice
+            .orgs()
+            .set_member(&org, &bob_id, set, Some(&mut alice_pk))
+            .await
+            .unwrap();
+        let asked = node.remote_org_reads();
+        // The leader answers as of a round begun after the question: the change holds at once.
+        assert_eq!(
+            role(node.standing_for_test(&org, &[&bob_id]).await),
+            Some(want)
+        );
+        assert_eq!(
+            node.remote_org_reads(),
+            asked + 1,
+            "the standing came from the organization's leader"
+        );
+    }
+}
+
+/// A request naming an organization reaches a node that holds no copy of it (here one told to
+/// read it as such a node does): the node passes it whole to one that holds it
+/// (`api/relay.rs`), which judges the caller and answers. An admin writes the organization's
+/// metadata, reads it back and adds a member with their passkey (the challenge begun on the
+/// holder, the approval sent through the same node), all through that node, and another node
+/// reads the result. Before, such a node answered from root's mirror of the organization.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_request_for_an_organization_a_node_holds_no_copy_of_is_relayed_to_one_that_does() {
+    use calimero_client::types::OrgRole;
+
+    let c = Cluster::start(5).await;
+    placement_on(&c).await;
+    let (alice, mut alice_pk) = signed_up(&c, 0, "alice").await;
+    let org = alice
+        .orgs()
+        .create("Acme", None, None)
+        .await
+        .unwrap()
+        .org_id;
+    let voters = voters_of(&c, &org, 3).await;
+    let outside = (0..5).find(|i| !voters.contains(&(*i as u64 + 1))).unwrap();
+    harness::poll::until(FOUNDED, "root records the group's voters", || {
+        c.nodes[outside].as_ref().unwrap().node.sys(|s| {
+            s.tenant_groups
+                .get(&org)
+                .is_some_and(|g| s.group_voters.contains_key(g))
+        })
+    })
+    .await;
+    let node = &c.nodes[outside].as_ref().unwrap().node;
+    node.read_org_remotely(&org, true);
+    let id_of = |v: serde_json::Value| v["accountId"].as_str().unwrap().to_owned();
+    let (bob, mut bob_pk) = signed_up(&c, outside, "bob").await;
+    let bob_id = id_of(harness::wire(bob.auth().me().await.unwrap()));
+    let (carol, _carol_pk) = signed_up(&c, 1, "carol").await;
+    let carol_id = id_of(harness::wire(carol.auth().me().await.unwrap()));
+    let _ = alice
+        .orgs()
+        .set_member(&org, &bob_id, OrgRole::Admin, Some(&mut alice_pk))
+        .await
+        .unwrap();
+
+    let before = node.relayed_requests();
+    let _ = bob
+        .orgs()
+        .metadata(&org, json!({ "via": "relay" }))
+        .await
+        .unwrap();
+    let got = harness::wire(bob.orgs().get(&org, None, None, None).await.unwrap());
+    assert_eq!(got["metadata"], json!({ "via": "relay" }), "{got}");
+    let _ = bob
+        .orgs()
+        .set_member(&org, &carol_id, OrgRole::Member, Some(&mut bob_pk))
+        .await
+        .unwrap();
+    assert!(
+        node.relayed_requests() >= before + 4,
+        "each request went to a holder: {} relayed",
+        node.relayed_requests() - before
+    );
+    let seen = harness::wire(alice.orgs().get(&org, None, None, None).await.unwrap());
+    assert!(
+        seen.to_string().contains(&carol_id),
+        "the member added through the relay: {seen}"
+    );
+
+    // A node that holds no copy either answers a relayed request `503`, never relays it on.
+    for r in c.nodes.iter().flatten() {
+        r.node.read_org_remotely(&org, true);
+    }
+    let loop_refused = bob.orgs().get(&org, None, None, None).await.unwrap_err();
+    assert_eq!(loop_refused.code(), Some("UNAVAILABLE"), "{loop_refused}");
+}
+
+/// An app's request reaching a node that holds no copy of the app's organization goes whole to
+/// one of the app's replicas, each of which holds it: a call and a strong view through that
+/// node answer as through any other.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn an_apps_request_through_a_node_without_its_organization_reaches_a_replica() {
+    let c = Cluster::start(5).await;
+    placement_on(&c).await;
+    let (alice, _pk) = signed_up(&c, 0, "alice").await;
+    let bundle = alice
+        .packages()
+        .bundle_put(harness::kv_wasm())
+        .await
+        .map(|b| b.hash)
+        .unwrap();
+    let app = alice
+        .apps()
+        .create(harness::typed(json!({ "name": "kv", "bundle": &bundle })))
+        .await
+        .map(|a| a.app_id)
+        .unwrap();
+    let node = &c.nodes[0].as_ref().unwrap().node;
+    let org = node
+        .sys(|s| s.apps.get(&app).map(|a| a.org.clone()))
+        .unwrap();
+    node.read_org_remotely(&org, true);
+
+    let before = node.relayed_requests();
+    let _ = alice
+        .apps()
+        .call(
+            &app,
+            "set",
+            Some(json!({ "key": "a", "value": "1" })),
+            None,
+            None,
+        )
+        .await
+        .unwrap();
+    let v = alice
+        .apps()
+        .view(
+            &app,
+            "get",
+            Some(json!({ "key": "a" })),
+            Some(calimero_client::types::ViewsRequestConsistency::Strong),
+            None,
+        )
+        .await
+        .unwrap();
+    assert_eq!(v.result, json!("1"));
+    assert!(
+        node.relayed_requests() >= before + 2,
+        "the call and the view went to a replica: {} relayed",
+        node.relayed_requests() - before
+    );
 }

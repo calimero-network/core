@@ -1,5 +1,8 @@
 //! The API's routes for calls, views, events, compute runs and presence.
 
+use super::call_body::{
+    body_call, body_content_type, is_byte_body, recorded, refused_body, store_body,
+};
 #[allow(
     clippy::wildcard_imports,
     reason = "the handlers moved here from `api.rs` read its items"
@@ -8,6 +11,7 @@ use super::files::{files_gate_p, refuse_pipeline_key};
 use super::*;
 use crate::event_streams::Full;
 use crate::event_streams::StreamSlot;
+use axum::extract::FromRequest;
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -19,6 +23,11 @@ pub(super) struct IntentBody {
     idempotency_key: Option<String>,
     #[serde(default)]
     confirm: Option<ConfirmBody>,
+    #[serde(skip)]
+    body: Option<Body>,
+    /// The body's `Content-Type`, when it is one a file may carry.
+    #[serde(skip)]
+    body_type: Option<String>,
 }
 
 /// The 422/503 of a component's run that did not end `Ok`: `422` for an app error or a
@@ -69,7 +78,7 @@ fn applied_refusal(a: &crate::component::Applied) -> Option<ApiError> {
 
 /// A component call's answer. Its events are the ones the caller is in the
 /// audience of (a team or org audience is resolved at delivery).
-fn component_answer(
+pub(super) fn component_answer(
     node: &Node,
     app_id: &str,
     p: &Principal,
@@ -115,7 +124,7 @@ async fn component_intents(
     node: &Node,
     app: &crate::types::AppRecord,
     p: Principal,
-    body: IntentBody,
+    mut body: IntentBody,
 ) -> Result<Response, ApiError> {
     app.require_app_component()?;
     let app_id = app.app_id.clone();
@@ -126,6 +135,12 @@ async fn component_intents(
         .methods
         .get(&body.method)
         .cloned();
+    if body.body.is_some() && !method.as_ref().is_some_and(|m| m.accepts_body) {
+        return Err(ApiError::bad_request(
+            "NO_BODY_EXPECTED",
+            "this method takes no request body",
+        ));
+    }
     // A declared view runs as one, whichever way it is invoked: it
     // reads the latest state and writes nothing.
     if method
@@ -143,6 +158,8 @@ async fn component_intents(
                 via: None,
                 action: None,
             })
+            .await?;
+        node.egress_reads(&app_id, &p.caller, p.bound_app().is_some(), &a.opened, true)
             .await?;
         return Ok(component_answer(
             node,
@@ -167,12 +184,25 @@ async fn component_intents(
     };
     let unconfirmed = consent_value.is_none();
     let (method_name, args) = (body.method.clone(), body.args.clone());
-    let applied = match node
-        .call_component(&CallRequest {
+    let (call_body, _hold) = match body.body.take() {
+        Some(bytes) => {
+            let sent = hex::encode(calimero_identity::sha256(&bytes));
+            let key = body.idempotency_key.as_deref();
+            if let Some(done) = recorded(node, &app_id, &p, key, &sent).await? {
+                return Ok(done);
+            }
+            let (call_body, hold) = store_body(node, app, &p, bytes, body.body_type.take()).await?;
+            (Some(call_body), Some(hold))
+        }
+        None => (None, None),
+    };
+    let (applied, opened) = match node
+        .call_component_reading(&CallRequest {
             idempotency_key: body.idempotency_key,
             consent: consent_value,
             sys_index: p.sys_index,
             site: p.site(),
+            body: call_body,
             ..CallRequest::new(app_id.clone(), body.method, body.args, p.caller.clone())
         })
         .await
@@ -188,6 +218,8 @@ async fn component_intents(
         }
         other => other?,
     };
+    node.egress_reads(&app_id, &p.caller, p.bound_app().is_some(), &opened, false)
+        .await?;
     // A call (never a view, which a replica answers itself) names the app's leader.
     Ok(with_leader_hint(
         node,
@@ -205,8 +237,8 @@ pub(super) async fn call_consented(
     idempotency_key: String,
     consent: Value,
 ) -> Result<(u64, Value), ApiError> {
-    let a = node
-        .call_component(&CallRequest {
+    let (a, opened) = node
+        .call_component_reading(&CallRequest {
             idempotency_key: Some(idempotency_key),
             consent: Some(consent),
             sys_index: p.sys_index,
@@ -219,6 +251,14 @@ pub(super) async fn call_consented(
             )
         })
         .await?;
+    node.egress_reads(
+        &follow_up.app,
+        &p.caller,
+        p.bound_app().is_some(),
+        &opened,
+        false,
+    )
+    .await?;
     applied_refusal(&a).map_or(Ok((a.index, a.result)), Err)
 }
 
@@ -284,20 +324,25 @@ async fn views(
     let app = node.app(&app_id).await?;
     let p = gate(&node, &headers, &app, &body.method, false).await?;
     let a = node
-        .view(&ViewRequest {
+        .view_streamed(&ViewRequest {
             app_id: app_id.clone(),
             method: body.method,
             args: body.args,
-            caller: p.caller,
+            caller: p.caller.clone(),
             strong: body.consistency.as_deref() != Some("stale"),
             min_index: body.min_index,
             via: None,
             action: None,
         })
         .await?;
+    node.egress_reads(&app_id, &p.caller, p.bound_app().is_some(), &a.opened, true)
+        .await?;
     Ok(
         match component_failure(a.index, &a.status, &a.error, a.timeout) {
             Some(e) => e.into_response(),
+            None if !a.stream.is_empty() => {
+                return super::view_stream::serve_session(&node, &app, &p, &a.stream).await;
+            }
             None => {
                 let receipt = node.receipt(&app_id, a.index, &a.result);
                 Json(ViewResult {
@@ -533,31 +578,42 @@ async fn presence_stream(
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(super) struct MethodBody {
     #[serde(default)]
-    args: Value,
+    pub(super) args: Value,
     #[serde(default)]
-    idempotency_key: Option<String>,
+    pub(super) idempotency_key: Option<String>,
     #[serde(default)]
-    confirm: Option<ConfirmBody>,
+    pub(super) confirm: Option<ConfirmBody>,
     #[serde(default)]
-    consistency: Option<String>,
+    pub(super) consistency: Option<String>,
     #[serde(default)]
-    min_index: u64,
+    pub(super) min_index: u64,
 }
 
-/// One route per method, as the app's OpenAPI document lists them: a view (one the ABI of
-/// the running bundle declares a view, without `confirm`) is answered by [`views`], anything
-/// else by [`intents`], each with its own gate, step-up and limits, so the two spellings of a
-/// call behave the same. A method the ABI does not declare, or an ABI this node cannot read
-/// yet, goes to `intents`, which refuses it as it would.
+/// One route per method: a view goes to [`views`], anything else to [`intents`], so both
+/// spellings of a call behave the same. A body that is not JSON is the call's byte body, with
+/// its args and key in headers, and goes to `intents`.
 async fn app_method(
     State(node): State<Arc<Node>>,
     headers: HeaderMap,
     Path((app_id, method)): Path<(String, String)>,
-    Json(body): Json<MethodBody>,
+    req: axum::extract::Request,
 ) -> Result<Response, ApiError> {
+    let body_type = body_content_type(&headers);
+    let (body, bytes) = if is_byte_body(&headers) {
+        match Body::from_request(req, &()).await {
+            Ok(bytes) => (body_call(&headers)?, Some(bytes)),
+            Err(rejection) => return refused_body(rejection.status(), rejection),
+        }
+    } else {
+        match Json::<MethodBody>::from_request(req, &()).await {
+            Ok(Json(body)) => (body, None),
+            Err(rejection) => return refused_body(rejection.status(), rejection),
+        }
+    };
     not_reserved(&method)?;
     let app = node.app(&node.canonical_app_id(&app_id)).await?;
-    let view = app.executor == crate::types::Executor::Component
+    let view = bytes.is_none()
+        && app.executor == crate::types::Executor::Component
         && node
             .prepared_for(&node.running_bundle(&app))
             .await
@@ -581,6 +637,8 @@ async fn app_method(
         args: body.args,
         idempotency_key: body.idempotency_key,
         confirm: body.confirm,
+        body: bytes,
+        body_type,
     };
     intents(State(node), headers, Path(app_id), Json(body)).await
 }
@@ -598,7 +656,7 @@ async fn app_run(
         return Err(ApiError::not_found("no such run"));
     }
     let p = gate(&node, &headers, &app, "*", false).await?;
-    let files = node.sys(|s| may_handle_files(s, &app, p.caller.account()));
+    let files = may_handle_files(&node, &app, p.caller.account());
     let answer = node
         .view(&ViewRequest {
             app_id,
@@ -668,7 +726,7 @@ async fn app_runs(
         return Err(ApiError::not_found("no such run"));
     }
     let p = gate(&node, &headers, &app, "*", false).await?;
-    let files = node.sys(|s| may_handle_files(s, &app, p.caller.account()));
+    let files = may_handle_files(&node, &app, p.caller.account());
     let limit = match q.limit {
         None => Value::Null,
         Some(l) => json!(l
@@ -693,7 +751,12 @@ async fn app_runs(
 /// This area's routes, merged into [`super::router`].
 pub(super) fn routes() -> Router<Arc<Node>> {
     Router::new()
-        .route("/apps/{app}/methods/{method}", post(app_method))
+        .route(
+            "/apps/{app}/methods/{method}",
+            post(app_method).layer(axum::extract::DefaultBodyLimit::max(
+                crate::files::PART_BYTES,
+            )),
+        )
         .route("/apps/{app}/runs", get(app_runs))
         .route("/apps/{app}/runs/{run}", get(app_run))
         .route("/apps/{app}/runs/{run}/logs", get(app_run_logs))

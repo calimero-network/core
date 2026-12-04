@@ -72,17 +72,13 @@ crates/node/src/node/component.rs | target: "app_log" | an app's own lines, prin
 # --- merod and the attestation crates: no user is involved ---------------------
 crates/merod/src/main.rs | "not reporting the data disk's KMS: {e:#}" | reading the node's own disk-key evidence file at startup
 crates/tee-attestation/src/generate.rs | "Failed to generate TDX quote" | the TDX quote driver's own error
-crates/tee-attestation/src/generate.rs | "Failed to parse generated TDX quote" | dcap-qvl's parse error of the node's own quote
-crates/tee-attestation/src/generate.rs | "Failed to convert TDX quote to serializable format" | the node's own quote
-crates/tee-attestation/src/verify.rs | "Collateral endpoint is not usable" | Intel PCS/PCCS collateral endpoint; a URL the operator configured
-crates/tee-attestation/src/verify.rs | "Failed to fetch collateral" | Intel PCS/PCCS collateral fetch error
-crates/tee-attestation/src/verify.rs | "Could not read tcbEvaluationDataNumber from collateral" | Intel collateral parse error
+crates/tee-attestation/src/generate.rs | "The TDX module answered with no usable quote" | the parse or conversion error of the node's own quote
+crates/tee-attestation/src/collateral.rs | "Collateral endpoint is not usable" | Intel PCS/PCCS collateral endpoint; a URL the operator configured
+crates/tee-attestation/src/collateral.rs | "Failed to fetch collateral" | Intel PCS/PCCS collateral fetch error
+crates/tee-attestation/src/collateral.rs | "Could not read tcbEvaluationDataNumber from collateral" | Intel collateral parse error
 crates/tee-attestation/src/verify.rs | "Failed to parse TDX quote" | dcap-qvl's parse error of a node's quote
-crates/tee-attestation/src/verify.rs | "Failed to get current time" | SystemTime error
 crates/tee-attestation/src/verify.rs | "Quote cryptographic verification: FAILED" | dcap-qvl's verification error
-crates/tee-attestation/src/verify.rs | "Failed to convert TDX quote to serializable format" | a node's quote
 crates/tee-release/src/fetch.rs | "transient release asset fetch failure, retrying" | GitHub release asset fetch status; no user input
 crates/tee-release/src/sigstore_verify.rs | "Skipping unsupported Rekor key from Sigstore trust root" | Sigstore's public trust root
 crates/bundle/src/archive.rs | "Failed to read tar archive entries (possible corruption): {}" | TODO(F6): a tar error of a signed bundle being unpacked; io/format only, but the bundle is an app developer's
 crates/bundle/src/archive.rs | "Failed to read tar entry {}: {}" | TODO(F6): as above
-crates/app-downloader/src/downloader.rs | "failed to release a rejected blob" | blob store io error; the blob is named by its hash

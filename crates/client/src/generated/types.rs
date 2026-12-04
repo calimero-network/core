@@ -624,6 +624,8 @@ pub enum AppSecretsSecretsValueSource {
     App,
     /// `deployment`.
     Deployment,
+    /// `operator`.
+    Operator,
     /// `cluster`.
     Cluster,
     /// A value this client does not know yet.
@@ -637,6 +639,7 @@ impl AppSecretsSecretsValueSource {
         match self {
             Self::App => "app",
             Self::Deployment => "deployment",
+            Self::Operator => "operator",
             Self::Cluster => "cluster",
             Self::Other(s) => s,
         }
@@ -654,6 +657,7 @@ impl<'de> Deserialize<'de> for AppSecretsSecretsValueSource {
         Ok(match String::deserialize(d)?.as_str() {
             "app" => Self::App,
             "deployment" => Self::Deployment,
+            "operator" => Self::Operator,
             "cluster" => Self::Cluster,
             other => Self::Other(other.to_owned()),
         })
@@ -683,6 +687,8 @@ pub struct AppSecretsSecretsValue {
     #[serde(rename = "setAt")]
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub set_at: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub managed: Option<bool>,
     /// The fields this client does not name, as the node sent them.
     #[serde(flatten)]
     pub extra: Map<String, Value>,
@@ -822,6 +828,9 @@ pub struct CapabilityCard {
     #[serde(rename = "fileGrants")]
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub file_grants: Option<Vec<CapabilityCardFileGrantsItem>>,
+    #[serde(rename = "bytesEgress")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bytes_egress: Option<bool>,
     pub destinations: Option<Vec<String>>,
     pub members: Option<BTreeMap<String, UnitMember>>,
     /// The fields this client does not name, as the node sent them.
@@ -1241,6 +1250,49 @@ pub struct OpsPools {
     pub extra: Map<String, Value>,
 }
 
+/// `GET /ops/secrets`: the operator's secrets by name, never a value.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct OperatorSecretList {
+    pub secrets: BTreeMap<String, OperatorSecretView>,
+    /// The fields this client does not name, as the node sent them.
+    #[serde(flatten)]
+    pub extra: Map<String, Value>,
+}
+
+/// An operator's secret, never its value: its fingerprint (the first 16 hex digits of the value's SHA-256), when it was set (Unix seconds), the packages, signers and hosts it is scoped to, and the instances it is granted to (`app:<id>`, `org:<id>`; none: no instance gets it).
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct OperatorSecretView {
+    pub name: String,
+    pub fingerprint: String,
+    #[serde(rename = "setAt")]
+    pub set_at: u64,
+    pub packages: Vec<String>,
+    pub signers: Vec<String>,
+    pub hosts: Vec<String>,
+    pub grants: Vec<String>,
+    /// The fields this client does not name, as the node sent them.
+    #[serde(flatten)]
+    pub extra: Map<String, Value>,
+}
+
+/// `GET /ops/secrets/{name}/grants`: the instances and organizations it is granted to (`app:<id>`, `org:<id>`).
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct OperatorSecretGrants {
+    pub grants: Vec<String>,
+    /// The fields this client does not name, as the node sent them.
+    #[serde(flatten)]
+    pub extra: Map<String, Value>,
+}
+
+/// What `ClearOperatorSecret` answers.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct OperatorSecretCleared {
+    pub name: String,
+    /// The fields this client does not name, as the node sent them.
+    #[serde(flatten)]
+    pub extra: Map<String, Value>,
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct OpsStatusGroupsItem {
     pub app: String,
@@ -1326,6 +1378,29 @@ pub enum PipelineCaller {
     Visitor { key: String, link: String },
 }
 
+/// An amount of fuel and wall time, both decimal strings; `wallMs` is the total of the jobs' own wall time, not the clock's.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct PipelineUsage {
+    pub fuel: String,
+    #[serde(rename = "wallMs")]
+    pub wall_ms: String,
+    /// The fields this client does not name, as the node sent them.
+    #[serde(flatten)]
+    pub extra: Map<String, Value>,
+}
+
+/// The usage budget of a pipeline run: the most all its jobs may use together, and what the pipeline could use at its caps.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct PipelineRunBudget {
+    #[serde(rename = "maxUsage")]
+    pub max_usage: PipelineUsage,
+    #[serde(rename = "worstCase")]
+    pub worst_case: PipelineUsage,
+    /// The fields this client does not name, as the node sent them.
+    #[serde(flatten)]
+    pub extra: Map<String, Value>,
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct PipelineRunCostTable {
     pub version: u64,
@@ -1346,7 +1421,7 @@ pub struct PipelineRunCostTable {
     pub extra: Map<String, Value>,
 }
 
-/// The cost cap of a pipeline run and the price table it was admitted under; the figures that can pass 2^53 are decimal strings.
+/// The cost cap of a pipeline run that started before usage budgets, and the price table it was admitted under; the figures that can pass 2^53 are decimal strings.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct PipelineRunCost {
     /// an unsigned 64-bit integer as a decimal string, exact past 2^53
@@ -1445,7 +1520,7 @@ pub struct PipelineRunStepFan {
     pub extra: Map<String, Value>,
 }
 
-/// One step of a pipeline run. `runs`, `outputs`, `result` and `results` come only with one run (`GET /apps/{app}/pipeline-runs/{run}`), not in the list; `result` and `results` are `null` to those who may not handle the app's files. `cost` is a decimal string, under a cost cap.
+/// One step of a pipeline run. `runs`, `outputs`, `result` and `results` come only with one run (`GET /apps/{app}/pipeline-runs/{run}`), not in the list; `result` and `results` are `null` to those who may not handle the app's files. `cost` is a decimal string, under a cost cap of a run that started before usage budgets.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct PipelineRunStep {
     pub status: PipelineRunStepStatus,
@@ -1557,7 +1632,7 @@ pub struct PipelineRunViewLimitsValue {
     pub extra: Map<String, Value>,
 }
 
-/// A pipeline run as the app's leader shows it: its stored record (`PipelineRun`), keyed by `id`, reshaped for the reader (results and file hashes only to those who handle the app's files). A param named in `secretParams` is declared `secret`: `params` shows it as `{ hmacSha256 }`, never its value. `costSoFar` is a decimal string, under a cost cap.
+/// A pipeline run as the app's leader shows it: its stored record (`PipelineRun`), keyed by `id`, reshaped for the reader (results and file hashes only to those who handle the app's files). A param named in `secretParams` is declared `secret`: `params` shows it as `{ hmacSha256 }`, never its value. `costSoFar` is a decimal string, under a cost cap of a run that started before usage budgets. `usage` and `usageSoFar` are under a usage budget.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct PipelineRunView {
     pub id: String,
@@ -1593,6 +1668,11 @@ pub struct PipelineRunView {
     #[serde(rename = "costSoFar")]
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cost_so_far: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub usage: Option<PipelineRunBudget>,
+    #[serde(rename = "usageSoFar")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub usage_so_far: Option<PipelineUsage>,
     #[serde(rename = "retryOf")]
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub retry_of: Option<String>,
@@ -1606,13 +1686,13 @@ pub struct PipelineRunView {
     pub extra: Map<String, Value>,
 }
 
-/// What a pipeline run's start (and retry) answers: its id, its worst-case cost under a cap, and the run it retries.
+/// What a pipeline run's start (and retry) answers: its id, its worst-case usage under a budget, and the run it retries.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct PipelineStarted {
     pub run: String,
     #[serde(rename = "worstCase")]
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub worst_case: Option<String>,
+    pub worst_case: Option<PipelineUsage>,
     #[serde(rename = "retryOf")]
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub retry_of: Option<String>,
@@ -2510,6 +2590,63 @@ pub struct PublicFilesFilesItem {
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct PublicFiles {
     pub files: Vec<PublicFilesFilesItem>,
+    /// The fields this client does not name, as the node sent them.
+    #[serde(flatten)]
+    pub extra: Map<String, Value>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct BytesEgressSwitch {
+    pub on: bool,
+    pub by: String,
+    #[serde(rename = "atMs")]
+    pub at_ms: u64,
+    pub epoch: u64,
+    /// The fields this client does not name, as the node sent them.
+    #[serde(flatten)]
+    pub extra: Map<String, Value>,
+}
+
+/// `GET /apps/{app}/egress/bytes`: whether the app's release declares `bytes.egress`, and the owner's switch as last set (absent while it never was: off).
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct BytesEgress {
+    pub declared: bool,
+    pub switch: Option<BytesEgressSwitch>,
+    /// The fields this client does not name, as the node sent them.
+    #[serde(flatten)]
+    pub extra: Map<String, Value>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct BytesEgressLogRowsItem {
+    pub seq: u64,
+    pub refs: Vec<String>,
+    #[serde(rename = "refCount")]
+    pub ref_count: u64,
+    pub by: String,
+    pub bytes: u64,
+    #[serde(rename = "atMs")]
+    pub at_ms: u64,
+    pub count: u64,
+    /// The fields this client does not name, as the node sent them.
+    #[serde(flatten)]
+    pub extra: Map<String, Value>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct BytesEgressLogTotals {
+    pub rows: u64,
+    pub bytes: u64,
+    /// The fields this client does not name, as the node sent them.
+    #[serde(flatten)]
+    pub extra: Map<String, Value>,
+}
+
+/// `GET /apps/{app}/egress/bytes/log`: the last 1,000 rows of streams to callers outside the owner and the organization's members, oldest first: `refs` (the first 16 distinct files, hex), `refCount`, `by` (`account:<id>`, `key:<id>`, `visitor:<key>` or `public`), `bytes`, `atMs` and `count` (the identical streams of that caller within a minute of the first that the row folds, `bytes` their sum); `totals` count every stream ever logged, which the trimming of `rows` does not lower.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct BytesEgressLog {
+    pub rows: Vec<BytesEgressLogRowsItem>,
+    pub totals: BytesEgressLogTotals,
     /// The fields this client does not name, as the node sent them.
     #[serde(flatten)]
     pub extra: Map<String, Value>,
@@ -4555,7 +4692,7 @@ pub struct UploadPosition {
     pub next: u64,
 }
 
-/// `details` of a `503 TIMEOUT` or `503 FILES_UNAVAILABLE`: the seconds to wait before sending the same request (with the same idempotency key) again.
+/// `details` of a `503 TIMEOUT`, `503 FILES_UNAVAILABLE` or `503 BYTES_UNAVAILABLE`: the seconds to wait before sending the same request (with the same idempotency key) again.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct RetryAfter {
     #[serde(rename = "retryAfter")]
@@ -5220,7 +5357,7 @@ pub struct UnitMember {
     pub extra: Map<String, Value>,
 }
 
-/// Why an update is red (`calimero_bundle::update::Reason`): `member` names a member by its path, `null` for the instance itself. `secretBindingChanged`: the release declares secret `name` it did not (`before` null) or binds it elsewhere (another host or place, or a path its earlier binding did not cover; fewer paths is not a change), each binding in one line. `unclassified`: the release a part runs or moves to (`package`, `version`) is no longer installed, so the update could not be classified and is taken as red. `pinsLineage`: the part, not pinned yet, moves into a release of `package` declaring `lineage: pinned`, so from then on it moves only to that package's newer releases by the same publisher. `grantsFileExports`: the part moves into a release of `package` declaring `files.grants = export` from one that does not, so its runs may let someone other than the owner and the organization's members export one of its files.
+/// Why an update is red (`calimero_bundle::update::Reason`): `member` names a member by its path, `null` for the instance itself. `secretBindingChanged`: the release declares secret `name` it did not (`before` null) or binds it elsewhere (another host or place, or a path its earlier binding did not cover; fewer paths is not a change), each binding in one line. `unclassified`: the release a part runs or moves to (`package`, `version`) is no longer installed, so the update could not be classified and is taken as red. `pinsLineage`: the part, not pinned yet, moves into a release of `package` declaring `lineage: pinned`, so from then on it moves only to that package's newer releases by the same publisher. `grantsFileExports`: the part moves into a release of `package` declaring `files.grants = export` from one that does not, so its runs may let someone other than the owner and the organization's members export one of its files. `bytesEgress`: the part moves into a release of `package` declaring `bytes.egress` from one that does not, so its views may stream bytes to callers outside the organization once the owner turns that on.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "code")]
 pub enum UpdateReason {
@@ -5265,6 +5402,11 @@ pub enum UpdateReason {
     },
     #[serde(rename = "pinsLineage")]
     PinsLineage {
+        package: String,
+        member: Option<String>,
+    },
+    #[serde(rename = "bytesEgress")]
+    BytesEgress {
         package: String,
         member: Option<String>,
     },
@@ -6091,7 +6233,7 @@ pub struct AppLineage {
     pub extra: Map<String, Value>,
 }
 
-/// An app instance as the directory records it. `executor` is absent for an SDK 0.12 app (wasmer), which this node lists but does not run; `release` is the package release it runs, absent for a record from before or a raw upload; `restore` is a restore from a backup under way; `restorePoint` the restore point of its last upgrade, which an owner or admin may undo for a week (`POST /apps/{app}/undo`); `egressOff`: the instance's own egress switch is off (`POST /apps/{app}/egress`), absent while on; `lineage`: the package and signer a release declaring `lineage: pinned` pinned it to, and `floor`, the newest version it has been judged at, absent while unpinned: it moves only to releases of that package, never one older than `floor`.
+/// An app instance as the directory records it. `executor` is absent for an SDK 0.12 app (wasmer), which this node lists but does not run; `release` is the package release it runs, absent for a record from before or a raw upload; `restore` is a restore from a backup under way; `restorePoint` the restore point of its last upgrade, which an owner or admin may undo for a week (`POST /apps/{app}/undo`); `egressEpoch` counts what ends the owner's bytes egress switch (a move, a release that does not declare it, an undo, a restore), absent at zero; `egressOff`: the instance's own egress switch is off (`POST /apps/{app}/egress`), absent while on; `lineage`: the package and signer a release declaring `lineage: pinned` pinned it to, and `floor`, the newest version it has been judged at, absent while unpinned: it moves only to releases of that package, never one older than `floor`.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct App {
     #[serde(rename = "appId")]
@@ -6138,6 +6280,9 @@ pub struct App {
     #[serde(rename = "restorePoint")]
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub restore_point: Option<RestorePoint>,
+    #[serde(rename = "egressEpoch")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub egress_epoch: Option<u64>,
     #[serde(rename = "egressOff")]
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub egress_off: Option<bool>,
@@ -7412,6 +7557,17 @@ pub struct ProofOnly {
     pub operator_proof: Option<OperatorProof>,
 }
 
+/// A change of the operator's secrets that names nothing else: none at first, then the operator's proof and the `version` the `428` named (its `args.version`).
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct OperatorSecretChange {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub version: Option<u64>,
+    #[serde(rename = "operatorProof")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub operator_proof: Option<OperatorProof>,
+}
+
 /// The body of a step-up that names nothing else: none (or `{}`) at first, the passkey assertion after the `412`.
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub struct ConfirmOnly {
@@ -7613,6 +7769,20 @@ pub struct PipelinesRetryRequestLimitsValue {
     #[serde(rename = "wallSecs")]
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub wall_secs: Option<u64>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct PipelinesRetryRequestMaxUsage {
+    pub fuel: String,
+    #[serde(rename = "wallMs")]
+    pub wall_ms: String,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct PipelinesStartRequestMaxUsage {
+    pub fuel: String,
+    #[serde(rename = "wallMs")]
+    pub wall_ms: String,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -8517,6 +8687,17 @@ pub struct OpsRecoverRequestSystem {
 pub struct OpsRecoverRequestCodeItem {
     pub file: String,
     pub key: String,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct OpsSecretSetRequest {
+    pub value: String,
+    pub packages: Vec<String>,
+    pub signers: Vec<String>,
+    pub hosts: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub version: Option<u64>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]

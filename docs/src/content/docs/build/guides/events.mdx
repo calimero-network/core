@@ -54,14 +54,18 @@ nothing. `env::emit_raw(name, &data, audience)` emits any serde value by name.
 | `Audience` | Receives it |
 | --- | --- |
 | `All` | Everyone subscribed to the app. |
-| `Caller` | The caller of the run. |
-| `Accounts(vec![..])` | These accounts. |
-| `Team(id)` | The members of a team. |
-| `Org` | The members of the app's org. |
-| `OrgAdmins` | The admins of the app's org. |
+| `Caller` | The account whose run emitted it. |
+| `Accounts(vec![..])` | These accounts (at most 1,000). |
+| `Team(id)` | The members of that team of the app's org. |
+| `Org` | The members, admins and owner of the app's org, not its guests. |
+| `OrgAdmins` | The admins and owner of the app's org. |
 
 The node resolves the audience when it delivers, against the org at that
-moment.
+moment: a member removed from a team stops getting that team's events at once.
+A subscriber must still reach the app, and one who is not signed in gets only
+`All` events. On the wire the audiences are `all`, `caller`, `accounts`,
+`team`, `org-members` and `org-admins`
+([Events](/protocol/reads/#events)).
 
 ## Read them
 
@@ -97,6 +101,8 @@ meroctl instance watch my-kv --from 0      # --limit N to stop after N events
 
 A client that renders state from a view and then follows the stream passes
 `from` = the view's `index + 1`, so it misses nothing and sees nothing twice.
+To keep a view's answer on screen current, [watch the view](/build/guides/live-views/)
+instead of reading it again on each event.
 
 <Aside type="note">
   To make another app react, send it a [cross-app call](/build/guides/cross-context/)

@@ -127,6 +127,12 @@ from .blob_stored import BlobStored
 from .blob_view import BlobView
 from .bundle_release import BundleRelease
 from .bundle_stored import BundleStored
+from .bytes_egress import BytesEgress
+from .bytes_egress_log import BytesEgressLog
+from .bytes_egress_log_rows_item import BytesEgressLogRowsItem
+from .bytes_egress_log_totals import BytesEgressLogTotals
+from .bytes_egress_set_body import BytesEgressSetBody
+from .bytes_egress_switch_type_0 import BytesEgressSwitchType0
 from .capabilities_body import CapabilitiesBody
 from .capability_card import CapabilityCard
 from .capability_card_file_grants_item import CapabilityCardFileGrantsItem
@@ -381,6 +387,12 @@ from .not_leader import NotLeader
 from .offer import Offer
 from .offer_body import OfferBody
 from .operator_proof import OperatorProof
+from .operator_secret_change import OperatorSecretChange
+from .operator_secret_cleared import OperatorSecretCleared
+from .operator_secret_grants import OperatorSecretGrants
+from .operator_secret_list import OperatorSecretList
+from .operator_secret_list_secrets import OperatorSecretListSecrets
+from .operator_secret_view import OperatorSecretView
 from .operator_signature_required import OperatorSignatureRequired
 from .ops_apps import OpsApps
 from .ops_cluster_owner_body import OpsClusterOwnerBody
@@ -414,6 +426,7 @@ from .ops_release_body import OpsReleaseBody
 from .ops_release_deadline_body import OpsReleaseDeadlineBody
 from .ops_restore_body import OpsRestoreBody
 from .ops_restore_body_recovery import OpsRestoreBodyRecovery
+from .ops_secret_set_body import OpsSecretSetBody
 from .ops_set_backup_key_body import OpsSetBackupKeyBody
 from .ops_set_replicas_body import OpsSetReplicasBody
 from .ops_sign_up_invite_create_body import OpsSignUpInviteCreateBody
@@ -522,6 +535,7 @@ from .pipeline_caller_type_5 import PipelineCallerType5
 from .pipeline_caller_type_5_kind import PipelineCallerType5Kind
 from .pipeline_cancelled import PipelineCancelled
 from .pipeline_error import PipelineError
+from .pipeline_run_budget import PipelineRunBudget
 from .pipeline_run_cost import PipelineRunCost
 from .pipeline_run_cost_table import PipelineRunCostTable
 from .pipeline_run_export import PipelineRunExport
@@ -545,6 +559,7 @@ from .pipeline_run_view_steps import PipelineRunViewSteps
 from .pipeline_settings import PipelineSettings
 from .pipeline_settings_set import PipelineSettingsSet
 from .pipeline_started import PipelineStarted
+from .pipeline_usage import PipelineUsage
 from .pipeline_validation import PipelineValidation
 from .pipelines_estimate_run_body import PipelinesEstimateRunBody
 from .pipelines_estimate_run_body_counts import PipelinesEstimateRunBodyCounts
@@ -555,8 +570,10 @@ from .pipelines_retry_body_limits import PipelinesRetryBodyLimits
 from .pipelines_retry_body_limits_additional_property import (
     PipelinesRetryBodyLimitsAdditionalProperty,
 )
+from .pipelines_retry_body_max_usage import PipelinesRetryBodyMaxUsage
 from .pipelines_start_body import PipelinesStartBody
 from .pipelines_start_body_inputs import PipelinesStartBodyInputs
+from .pipelines_start_body_max_usage import PipelinesStartBodyMaxUsage
 from .pipelines_start_body_params import PipelinesStartBodyParams
 from .pipelines_validate_body import PipelinesValidateBody
 from .placed_app import PlacedApp
@@ -756,6 +773,8 @@ from .update_reason_type_7 import UpdateReasonType7
 from .update_reason_type_7_code import UpdateReasonType7Code
 from .update_reason_type_8 import UpdateReasonType8
 from .update_reason_type_8_code import UpdateReasonType8Code
+from .update_reason_type_9 import UpdateReasonType9
+from .update_reason_type_9_code import UpdateReasonType9Code
 from .update_view import UpdateView
 from .update_view_approvers import UpdateViewApprovers
 from .update_view_available_type_0 import UpdateViewAvailableType0
@@ -927,6 +946,12 @@ __all__ = (
     "BlobView",
     "BundleRelease",
     "BundleStored",
+    "BytesEgress",
+    "BytesEgressLog",
+    "BytesEgressLogRowsItem",
+    "BytesEgressLogTotals",
+    "BytesEgressSetBody",
+    "BytesEgressSwitchType0",
     "CapabilitiesBody",
     "CapabilityCard",
     "CapabilityCardFileGrantsItem",
@@ -1155,6 +1180,12 @@ __all__ = (
     "Offer",
     "OfferBody",
     "OperatorProof",
+    "OperatorSecretChange",
+    "OperatorSecretCleared",
+    "OperatorSecretGrants",
+    "OperatorSecretList",
+    "OperatorSecretListSecrets",
+    "OperatorSecretView",
     "OperatorSignatureRequired",
     "OpsApps",
     "OpsClusterOwnerBody",
@@ -1186,6 +1217,7 @@ __all__ = (
     "OpsReleaseDeadlineBody",
     "OpsRestoreBody",
     "OpsRestoreBodyRecovery",
+    "OpsSecretSetBody",
     "OpsSetBackupKeyBody",
     "OpsSetReplicasBody",
     "OpsSignUpInviteCreateBody",
@@ -1282,6 +1314,7 @@ __all__ = (
     "PipelineCallerType5Kind",
     "PipelineCancelled",
     "PipelineError",
+    "PipelineRunBudget",
     "PipelineRunCost",
     "PipelineRunCostTable",
     "PipelineRunExport",
@@ -1309,11 +1342,14 @@ __all__ = (
     "PipelinesRetryBody",
     "PipelinesRetryBodyLimits",
     "PipelinesRetryBodyLimitsAdditionalProperty",
+    "PipelinesRetryBodyMaxUsage",
     "PipelinesStartBody",
     "PipelinesStartBodyInputs",
+    "PipelinesStartBodyMaxUsage",
     "PipelinesStartBodyParams",
     "PipelineStarted",
     "PipelinesValidateBody",
+    "PipelineUsage",
     "PipelineValidation",
     "PlacedApp",
     "PlacedNode",
@@ -1506,6 +1542,8 @@ __all__ = (
     "UpdateReasonType7Code",
     "UpdateReasonType8",
     "UpdateReasonType8Code",
+    "UpdateReasonType9",
+    "UpdateReasonType9Code",
     "UpdateView",
     "UpdateViewApprovers",
     "UpdateViewAvailableType0",

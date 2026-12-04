@@ -1,11 +1,12 @@
 ---
 title: Reads, views & events
-description: How an app is read — strong and stale views, reading your own write, search, the event stream, and what a read may and may not see.
+description: How an app is read — strong and stale views, reading your own write, search, live views, the event stream, and what a read may and may not see.
 sidebar:
   order: 7
 ---
 
-Reading an app never changes it. There are three ways to read: run a **view**,
+Reading an app never changes it. There are four ways to read: run a **view**,
+**watch** a view so its new answer is pushed when what it read changes,
 subscribe to the app's **events**, and call the **inspection** routes that
 describe the app without running it.
 
@@ -103,6 +104,159 @@ memory, built from the table's records and the ABI's `state.search`
 - Only views search. A call cannot, so node-local derived data never steers a
   write.
 
+## Live views
+
+A client that shows a view's answer would otherwise read it again on every
+event, or on a timer. A **live view** turns that around: the client watches the
+view, and the node pushes the new answer when something the view read changes.
+
+An app marks the views it allows to be watched. In Rust it is
+`#[app::view(subscribable)]`, which writes `"subscribable": true` in the ABI;
+`#[app::view(subscribable(interval = "500ms"))]` also sets `watchIntervalMs`,
+the most often a watch of that view gets a new answer (250 ms to 10 s, 1 s when
+unset). Only a view may be subscribable: the node refuses a bundle whose ABI
+marks anything else, or sets `watchIntervalMs` on a view that is not
+subscribable. How to write one is in [Live views](/build/guides/live-views/).
+
+### Streams and watches
+
+| Route | Does |
+| --- | --- |
+| `GET /apps/{app}/events?watch=true` | Opens a **watch stream** (server-sent events). Its first frame is `event: stream`, `data: {"stream": "<id>"}`. It carries no app events. |
+| `POST /apps/{app}/watches { stream, view, args, intervalMs? }` | Runs the view as the caller, records what it read, and keeps it on the stream. Answers `{ sub, index, answer }`: the watch's id, the app's last entry in the state the view read, and the answer. |
+| `DELETE /apps/{app}/watches/{sub}` | Forgets the watch. |
+
+One stream carries every watch a client holds on the app. A replica of the app
+holds the stream; a node that hosts none proxies it to one. The stream's id
+names the node that holds it, so a `POST` or `DELETE` that reaches another node
+is passed on to that one.
+
+Adding a watch goes through the same gate as `POST /views`: the caller must
+reach the app, and an API key must be scoped to the app and the view. It is
+refused when:
+
+| Status and code | Why |
+| --- | --- |
+| `404` | The app's ABI has no such method |
+| `400 NOT_A_VIEW` | The method is not a view |
+| `400 NOT_SUBSCRIBABLE` | The view is not marked subscribable |
+| `404 UNKNOWN_STREAM` | No such stream, or it belongs to another app or caller |
+| `413 ARGS_TOO_LARGE` | `args` is over 4 KiB of JSON |
+| `422 READ_SET_UNBOUNDED` | What the view read cannot be watched (below) |
+| `422 APP_ERROR`, `422 TRAP`, `503 TIMEOUT` | The view's first run failed, as a `POST /views` would |
+| `429 TOO_MANY_WATCHES` | The stream holds 64 watches, the caller 512 on this node, or the node 2,048 |
+| `429 RATE_LIMITED` (opening a stream) | The caller holds 64 watch streams on this node |
+
+### What a view read
+
+The view runs with a recorder, the **read set** (`calimero-app-host`'s
+`ReadSet`). It keeps:
+
+- every key the view got;
+- every range it scanned, cut after the last key the scan returned (the whole
+  range once a batch came back empty), so a write past where the view stopped
+  reading does not count;
+- for a search, the searched table's whole record range, since any record may
+  now match;
+- the facts of the system log it read through the host: the app's own record
+  (its organization, owner, links and unit), an account's role in the
+  organization, the organizations an account is in, whether an account is in a
+  team, and an account's grant scope;
+- whether it read a blob's metadata, the clock, or who called it.
+
+A read set holds at most 4,096 keys, 64 ranges (after merging overlapping and
+adjacent ones), 256 KiB of keys and range bounds, and 64 system facts (past
+those it stands for "anything in the system"). A view that reads past the key,
+range or byte caps cannot be watched: the node refuses to keep a cut-down set
+that would miss changes. So does a view that calls another app's view, since
+what that app read is not in this app's keys.
+
+### When it runs again
+
+Every replica applies every entry's diff, so the node that holds the stream
+sees each change. A watch is marked when:
+
+- an entry of the app writes a key or a range in its read set;
+- the view read the clock: any entry of the app (a view sees the clock as the
+  timestamp of the entry it read at);
+- the view read a blob's metadata: an entry that changes the app's blobs;
+- the view read the system log: a system entry that may change one of the
+  facts it read. Each system command is classified by what it may change; a
+  command not yet classified counts as changing everything.
+
+A marked watch runs its view again as the stream's caller, on this replica's
+applied state:
+
+- **The first change runs at once.** After that the view runs at most once per
+  the watch's interval, and the changes in between coalesce into one run.
+- **The app sets the interval** (`watchIntervalMs`, 1 s when unset). A
+  client's `intervalMs` can only make it longer, up to 10 s; a shorter one is
+  ignored.
+- **Only a new answer is sent.** The node keeps a hash of the answer the client
+  holds (the one `POST /watches` gave, then the last one sent) and sends nothing
+  when the new answer is the same.
+- **The read set is taken again** on every run, so a watch follows what the view
+  reads now. A run that now reads past the caps ends the watch.
+- **A trap or a timeout** sends nothing; the watch tries again after its
+  interval.
+
+### Frames
+
+| Event | Data | When |
+| --- | --- | --- |
+| `view-result` | `{ sub, index, answer }`, or `{ sub, index, error }` for an app error | The answer changed. `id` is `<index>:<seq>`. |
+| `view-changed` | `{ sub, index }` | The answer changed but its JSON is over 64 KiB: the client reads the view itself, with `minIndex` = `index`. |
+| `watch-ended` | `{ sub, reason }` | The node dropped the watch; nothing follows for it. |
+| `watch-reset` | `{}` | The stream asked to resume is gone; this new stream holds no watches. |
+
+A watch ends with one of these reasons:
+
+| `reason` | Why |
+| --- | --- |
+| `access-lost` | The caller may no longer reach the app or call the view |
+| `view-refused` | The view's run is refused (`401`, `403` or `404`), as when an upgrade removed it |
+| `read-set-unbounded` | The view now reads more than a read set holds |
+
+### Resume
+
+The stream's watches outlive its connection by 30 seconds. A client that
+reconnects within that time passes `stream=<id>` and the index of the last
+frame it saw (`last=<index>`, or the `Last-Event-ID` header). The node sends
+each watch that changed after that index its current answer, then carries on.
+Changes made while no client was connected wait for one. After 30 seconds the
+node forgets the stream: a resume gets a new stream (its first frame names
+another id) followed by `watch-reset`, and the client adds its watches again.
+
+Only the credential that opened a stream may resume it, add watches to it or
+remove them: the same account and session (a refreshed token keeps its session),
+or the same API key. Anyone else is answered as for a stream or watch that does
+not exist.
+
+### Access
+
+The stream's caller is judged as an event stream's is. On every applied system
+entry that may end someone's access (anything but a token refresh, a sign count
+and the like), the node checks the caller again on its own system state; one it
+no longer admits loses every watch at once with `access-lost`. Before each
+batch of frames, the caller and each view's gate are judged again on fresh
+state. A session that ends, a key that is revoked, or a member who leaves stops
+getting answers at once.
+
+### What protects the node
+
+- Watches of the same view, arguments and caller share one run per state. When
+  the view did not read who called it, every caller's watch shares the run.
+- At most 16 runs at once (fewer on a machine with fewer cores) and 2,000 runs
+  a second, over every stream. Past the per-second budget a due watch waits one
+  more interval for each run put off in a row, and its changes coalesce: a burst
+  makes watches update less often, never makes the node run more.
+- A node serves at most 4,096 event, presence and watch streams together; past
+  that it answers `429 RATE_LIMITED`.
+- `calimero_live_view_runs_total{outcome}` counts what happened to each due
+  watch ([Observability](/operate/observability/#metrics)).
+
+Every limit is in [Limits](/protocol/limits/#node-limits).
+
 ## Events
 
 A run may emit events (`env::emit(event, audience)`). They are part of the
@@ -121,7 +275,8 @@ frame like any other response.
 - A subscriber receives an event only while it reaches the app and is in the
   event's **audience** (`SystemState::receives`), judged on the system state as
   it stands when the event goes out, so a member removed from a team stops
-  receiving that team's events at once:
+  receiving that team's events at once. Every audience but `all` needs an
+  account, so a subscriber who is not signed in receives only `all` events:
 
   | Audience | Who receives |
   | --- | --- |
@@ -129,11 +284,12 @@ frame like any other response.
   | `caller` | The account whose run emitted it |
   | `accounts([..])` | The listed accounts (at most 1000) |
   | `team(id)` | The members of that team of the app's organization |
-  | `org-members(org)`, `org-admins(org)` | The app's organization's members (`member` and up), or its admins and owner |
+  | `org-members(org)` | The members, admins and owner of the app's organization (not its guests) |
+  | `org-admins(org)` | The admins and owner of the app's organization |
 
   A call's answer carries the events its caller is in the audience of, under
   the same rule.
-- A node serves at most 4096 event and presence streams at once
+- A node serves at most 4096 event, presence and watch streams at once
   (`MAX_EVENT_STREAMS`), at most 64 of them for one account, through its
   sessions and API keys together (`MAX_EVENT_STREAMS_PER_ACCOUNT`), and at most
   1024 for one app (`MAX_EVENT_STREAMS_PER_APP`), so one account or app cannot
@@ -180,7 +336,7 @@ One round per request: `principal` (or `gate`, anonymous) keeps the index its ro
 (`CallRequest::sys_index`, carried on `internal/call`) wait to apply it (`Node::sys_fresh_from`,
 whose doc is the argument that this is as fresh as a round of their own) instead of running another.
 Counted in `calimero_system_read_rounds_total` (`Node::sys_rounds`).
-A credential that cannot be valid costs no round (`api::credential`, D4): an API key not of
+A credential that cannot be valid costs no round (`api::credential`): an API key not of
 `new_api_key`'s shape, or one a caught-up read found missing in the last `UNKNOWN_API_KEY_TTL`
 (`UnknownApiKeys`, `MAX_UNKNOWN_API_KEYS`), a visitor credential whose signature fails, a session
 token its issuer did not sign; a missing key waits (`sys_until`) only when the round did not catch
@@ -285,7 +441,7 @@ Regressions (`crates/log/tests/lease.rs`): `a_cut_off_leader_serves_strong_reads
 
 ### Access is judged fresh
 
-Every request carrying a credential, every gated request, an anonymous `GET /apps/{app}` (#4723) and
+Every request carrying a credential, every gated request, an anonymous `GET /apps/{app}` and
 every client call's leader read the system state through `sys_fresh` (a read index), so a removal
 committed elsewhere holds before the next request; an event stream judges each event the same way
 ([events](/protocol/execution/)).
@@ -313,6 +469,29 @@ The owner, admin and read-only checks made after `gate` (`manages_app`, `may_han
 `read_only_in`) read the app's record again from that state (`api::fresh_record`), never the one the
 handler read before the round, so a transfer or move committed elsewhere holds too.
 
+### An organization a node holds no copy of
+
+Once the cluster version brings `tenantsOnReplicas`, a node that holds no copy of an
+organization's tenant group reads the standing a governance command carries (`Node::standing`)
+from the group's leader: `internal/org-read` names the organization and at most
+`org_read::MAX_ORG_READ_ACCOUNTS` (16) accounts, and the leader answers the organization as those
+accounts see it (`Org::as_seen_by`, every roster cut to them) once it confirmed it leads, from a
+round begun after the request arrived (`Node::tenant_read_index`), so the answer is as fresh as
+`org_fresh` is on a node with a copy. The asking node finds the leader without a round trip:
+root names the group and its voters (`group_voters`), and the node keeps the leader that last
+answered (`node/org_read.rs`); a voter that does not lead answers `421 NOT_LEADER` naming the
+leader it knows. No answer judges as no organization, never from root's mirror. It costs the one
+round trip a follower's access check already pays
+([design](https://github.com/calimero-network/core/blob/master/docs/design/organizations-on-their-replicas.md)).
+Any other request naming such an organization (`{org}`) or one of its apps (`{app}`) is
+passed whole to a node that holds it (`api/relay.rs`): the organization's leader or voters, or
+the app's replicas. That node judges the caller and the request, and its answer streams back; a
+read tries the next holder when one does not answer, a write is sent once, and a relayed request
+that reaches another node without a copy is answered `503`. Regressions:
+`a_node_without_a_copy_reads_standing_from_the_organizations_leader`,
+`a_request_for_an_organization_a_node_holds_no_copy_of_is_relayed_to_one_that_does` and
+`an_apps_request_through_a_node_without_its_organization_reaches_a_replica`.
+
 ### Read-your-writes across nodes
 
 Lookups of system objects (`Node::sys_until`) wait up to `Config::read_wait` (2 s) for the local
@@ -332,6 +511,26 @@ leader, else the leader's index (`app_read_index`, `internal/app/index`) applied
 first applied state it has. `GET /orgs/{org}/usage` and `GET /auth/usage` sum
 `Node::developer_usage_today`, which reads each app this way, all at once.
 
+### Live views
+
+`watch.rs` keeps the registry: `Watches` holds the streams (`WatchStream`), each watch (`Watch`:
+view, arguments, `ReadSet`, interval, the hash of the answer the client holds) and the shared runs
+(`Runs`).
+`api/watches.rs` serves the routes: `local_stream` opens or resumes a stream, `add_local` runs the
+view with the read-set recorder (`Node::view_component(.., true)`) and keeps it, and `drive` is the
+stream's task.
+`drive` listens to the app's applied diffs (`AppMachine::changes_tx`, `Changed`) and to the system
+machine's effects (`system/effects.rs`, `effect_of`: `Quiet`, `Access`, `Touches` or `All`), marks
+the watches they touch (`WatchStream::mark`, `mark_system`), and `flush` runs what is due
+(`take_due`) after judging the holder (`holder_access`) and each view's gate (`view_access`).
+`refresh` takes a shared run of the same view, arguments and caller when one answered this state
+(`Runs::caller_free`, `Runs::slot`), else runs the view within `MAX_CONCURRENT_RERUNS` and
+`MAX_RERUNS_PER_SEC` (`Runs::take`; a refused run is `WatchStream::defer`).
+`interval_of` turns the ABI's `watchIntervalMs` (`MethodAbi::watch_interval`) and the client's
+`intervalMs` into the watch's interval.
+The read set is `calimero-app-host`'s `read_set.rs`, filled by `HostCore::with_read_set`; an xcall
+view gives it up (`give_up_read_set`).
+
 ### Declared views
 
 A call (`/intents`) of a method the ABI declares `#[app::view]` runs as a strong view: it writes
@@ -339,7 +538,7 @@ nothing and may search.
 
 ### Search in views
 
-(Spec section 7, `component/search.rs`, `Node::component_search`.)
+(`component/search.rs`, `Node::component_search`.)
 
 The ABI's `state.search` names each searchable table's text fields; every record (`generation ‖
 (table, "r", key..)`, `record_table`) is a `calimero-search` document (id = SHA-256 of the stored
@@ -355,7 +554,7 @@ view on an older state than the indexes hold) each index is compared with the st
 (`TableIndex::reconcile`: every record's document digest, `calimero_search::index::doc_digest`,
 against the one the index holds) and only what differs is indexed again.
 A view that never searches indexes nothing.
-A view searches the state it reads and no other (C4): once the indexes reach its state it keeps a
+A view searches the state it reads and no other: once the indexes reach its state it keeps a
 point-in-time snapshot of them (a tantivy `Searcher` and the document keys per table,
 `AppIndexes::snapshot`) for all its searches, and the views queued on earlier states
 (`AppEntry::waiting`, weak) are brought up first, in order (`AppEntry::due`), so the shared indexes

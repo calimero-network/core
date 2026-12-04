@@ -29,7 +29,7 @@ Everything a node does is in `calimero-node` (`crates/node`).
 
 Each band depends only on the bands below it (read from each crate's
 `[dependencies]`). The node links everything from the engine down; the SDK
-crates (`calimero-sdk`, `calimero-sdk-macros`, `calimero-app-sdk`) are built into
+crates (`calimero-sdk`, `calimero-sdk-macros`) are built into
 an app's component for `wasm32-wasip2` and never linked by `merod`; the app and
 the node meet only at the `calimero:app` WIT world (`calimero-app-wit`). The
 [crate guide](/contribute/crate-guide/) says what each one is.

@@ -1,93 +1,114 @@
-//! The `calimero:app` WIT world and the allow-list of imports an app may use.
+//! The `calimero:app` WIT worlds and the allow-lists of what an app component may import.
+//!
+//! The WIT files in `crates/app-wit/wit/` are the contract between an app and the node; this
+//! crate points at them and lists, for each world, the interfaces a component may import.
+//! The engine refuses at install any import in neither its world's list nor [`stubbed_imports`].
 //!
 //! Spec: [App execution](https://calimero-network.github.io/core/protocol/execution/),
 //! [The env API](https://calimero-network.github.io/core/build/host-functions/).
 //! Crate guide: [`crates/app-wit/AGENTS.md`](https://github.com/calimero-network/core/blob/master/crates/app-wit/AGENTS.md).
 
-/// Absolute path of the `wit/` directory holding the world and its WASI deps.
+/// The `calimero:app` package version, as in `package calimero:app@…;` of the WIT.
+macro_rules! app_version {
+    () => {
+        "0.5.13"
+    };
+}
+
+/// The WASI version the worlds import, the one wasmtime and componentize-js ship.
+macro_rules! wasi_version {
+    () => {
+        "0.2.12"
+    };
+}
+
+/// `app!("storage")` is `"calimero:app/storage@<app version>"`.
+macro_rules! app {
+    ($interface:literal) => {
+        concat!("calimero:app/", $interface, "@", app_version!())
+    };
+}
+
+/// `wasi!("io/poll")` is `"wasi:io/poll@<wasi version>"`.
+macro_rules! wasi {
+    ($interface:literal) => {
+        concat!("wasi:", $interface, "@", wasi_version!())
+    };
+}
+
+/// A list of the given interfaces followed by the WASI set both worlds import, which is what
+/// a Rust guest's std needs: streams, clocks, randomness, stdout/stderr and the environment.
+macro_rules! with_guest_wasi {
+    ($($interface:expr),* $(,)?) => {
+        &[
+            $($interface,)*
+            wasi!("io/error"),
+            wasi!("io/poll"),
+            wasi!("io/streams"),
+            wasi!("clocks/wall-clock"),
+            wasi!("clocks/monotonic-clock"),
+            wasi!("random/random"),
+            wasi!("random/insecure-seed"),
+            wasi!("cli/stdout"),
+            wasi!("cli/stderr"),
+            wasi!("cli/environment"),
+        ]
+    };
+}
+
+/// Absolute path of the `wit/` directory holding the worlds and their vendored WASI deps.
 pub const WIT_DIR: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/wit");
 
-/// The fully qualified world every app component targets.
-pub const WORLD: &str = "calimero:app/app@0.5.9";
+/// The `calimero:app` package version both worlds carry.
+pub const VERSION: &str = app_version!();
 
-/// The fully qualified world of a component holding only an app's compute methods.
-pub const COMPUTE_WORLD: &str = "calimero:app/compute@0.5.9";
+/// The world every app component targets.
+pub const WORLD: &str = app!("app");
 
-/// Whether an ABI's `world` names the compute world: [`COMPUTE_WORLD`], or the same world at
-/// an older `0.5` patch, which a compute component built before the newest patch names (an
-/// older patch is a subset of this one, so it still runs).
-#[must_use]
-pub fn names_compute_world(world: &str) -> bool {
-    let patch = |w: &str| -> Option<(String, u32)> {
-        let (name, version) = w.split_once('@')?;
-        Some((name.to_owned(), version.strip_prefix("0.5.")?.parse().ok()?))
-    };
-    match (patch(world), patch(COMPUTE_WORLD)) {
-        (Some((name, patch)), Some((newest_name, newest))) => {
-            name == newest_name && patch <= newest
-        }
-        _ => false,
-    }
-}
+/// The world of a component holding only an app's compute methods, run on job nodes.
+pub const COMPUTE_WORLD: &str = app!("compute");
 
 /// Most bytes one `wasi:random` call returns; the host refuses more and the SDK asks in pieces.
 pub const MAX_RANDOM_BYTES_PER_CALL: usize = 1024 * 1024;
+/// Most distinct units one app reports through `action.usage`; the host refuses another.
+pub const MAX_USAGE_UNITS: usize = 32;
+/// Longest unit name `action.usage` takes.
+pub const MAX_USAGE_UNIT_BYTES: usize = 128;
 
-const ALLOWED_IMPORTS: &[&str] = &[
-    "calimero:app/types@0.5.9",
-    "calimero:app/storage@0.5.9",
-    "calimero:app/context@0.5.9",
-    "calimero:app/events@0.5.9",
-    "calimero:app/blobs@0.5.9",
-    "calimero:app/search@0.5.9",
-    "calimero:app/files@0.5.9",
-    "calimero:app/xcall@0.5.9",
-    "calimero:app/action@0.5.9",
-    "calimero:app/runs@0.5.9",
-    "calimero:app/rebuild@0.5.9",
-    "wasi:io/error@0.2.12",
-    "wasi:io/poll@0.2.12",
-    "wasi:io/streams@0.2.12",
-    "wasi:clocks/wall-clock@0.2.12",
-    "wasi:clocks/monotonic-clock@0.2.12",
-    "wasi:random/random@0.2.12",
-    "wasi:random/insecure-seed@0.2.12",
-    "wasi:cli/stdout@0.2.12",
-    "wasi:cli/stderr@0.2.12",
-    "wasi:cli/environment@0.2.12",
-    "wasi:http/types@0.2.12",
-    "wasi:http/outgoing-handler@0.2.12",
+const ALLOWED_IMPORTS: &[&str] = with_guest_wasi![
+    app!("types"),
+    app!("storage"),
+    app!("context"),
+    app!("events"),
+    app!("blobs"),
+    app!("search"),
+    app!("crypto"),
+    app!("bytes"),
+    app!("files"),
+    app!("xcall"),
+    app!("action"),
+    app!("runs"),
+    app!("rebuild"),
+    wasi!("http/types"),
+    wasi!("http/outgoing-handler"),
 ];
 
-const COMPUTE_ALLOWED_IMPORTS: &[&str] = &[
-    "calimero:app/types@0.5.9",
-    "calimero:app/files@0.5.9",
-    "calimero:app/job@0.5.9",
-    "wasi:io/error@0.2.12",
-    "wasi:io/poll@0.2.12",
-    "wasi:io/streams@0.2.12",
-    "wasi:clocks/wall-clock@0.2.12",
-    "wasi:clocks/monotonic-clock@0.2.12",
-    "wasi:random/random@0.2.12",
-    "wasi:random/insecure-seed@0.2.12",
-    "wasi:cli/stdout@0.2.12",
-    "wasi:cli/stderr@0.2.12",
-    "wasi:cli/environment@0.2.12",
-];
+const COMPUTE_ALLOWED_IMPORTS: &[&str] =
+    with_guest_wasi![app!("types"), app!("files"), app!("job")];
 
 const STUBBED_IMPORTS: &[&str] = &[
-    "wasi:cli/stdin@0.2.12",
-    "wasi:cli/exit@0.2.12",
-    "wasi:cli/terminal-input@0.2.12",
-    "wasi:cli/terminal-output@0.2.12",
-    "wasi:cli/terminal-stdin@0.2.12",
-    "wasi:cli/terminal-stdout@0.2.12",
-    "wasi:cli/terminal-stderr@0.2.12",
-    "wasi:filesystem/types@0.2.12",
-    "wasi:filesystem/preopens@0.2.12",
+    wasi!("cli/stdin"),
+    wasi!("cli/exit"),
+    wasi!("cli/terminal-input"),
+    wasi!("cli/terminal-output"),
+    wasi!("cli/terminal-stdin"),
+    wasi!("cli/terminal-stdout"),
+    wasi!("cli/terminal-stderr"),
+    wasi!("filesystem/types"),
+    wasi!("filesystem/preopens"),
 ];
 
-/// Interfaces the world imports; the host implements all of them.
+/// Interfaces the app world imports; the host implements all of them.
 #[must_use]
 pub fn allowed_imports() -> &'static [&'static str] {
     ALLOWED_IMPORTS
@@ -99,9 +120,27 @@ pub fn compute_allowed_imports() -> &'static [&'static str] {
     COMPUTE_ALLOWED_IMPORTS
 }
 
-/// Interfaces accepted at install but stubbed by the host; not part of the world.
-/// Any import in neither list is refused.
+/// WASI interfaces Rust's std imports that are no part of either world: accepted at install
+/// and served by stubs that refuse every call.
 #[must_use]
 pub fn stubbed_imports() -> &'static [&'static str] {
     STUBBED_IMPORTS
+}
+
+/// Whether an ABI's `world` names the compute world at this crate's patch or an older one.
+///
+/// A patch only adds to the world, so a compute component built against an older `0.5` patch
+/// (`calimero:app/compute@0.5.1`) still runs; a newer patch or another minor does not.
+#[must_use]
+pub fn names_compute_world(world: &str) -> bool {
+    let (minor, newest) = COMPUTE_WORLD
+        .rsplit_once('.')
+        .expect("COMPUTE_WORLD ends in a patch number");
+    let patch = |p: &str| p.parse::<u32>().ok();
+    world
+        .strip_prefix(minor)
+        .and_then(|rest| rest.strip_prefix('.'))
+        .and_then(patch)
+        .zip(patch(newest))
+        .is_some_and(|(patch, newest)| patch <= newest)
 }

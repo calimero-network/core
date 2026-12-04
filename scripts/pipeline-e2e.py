@@ -12,7 +12,7 @@ and verified too.
 Each step prints PASS or FAIL; the exit code is 1 if any failed.
 
 Credentials are meroctl's: CALIMERO_API_KEY in the environment (never an argument), or the session
-saved under `--home` by `meroctl login`. With an API key give `--max-cost`. Binaries come from RV2_BIN_DIR (default target/release; build
+saved under `--home` by `meroctl login`. With an API key give `--max-fuel` and `--max-wall-ms`. Binaries come from RV2_BIN_DIR (default target/release; build
 them with `cargo build --release -p merod -p meroctl`); that meroctl builds, signs and packs the
 fixture. The cluster needs a job node, and a publisher key it trusts for `--key`.
 """
@@ -75,7 +75,7 @@ class Meroctl:
     def __call__(self, *args, timeout=180):
         out = subprocess.run(self.base + list(args), capture_output=True, text=True, timeout=timeout)
         if out.returncode != 0:
-            raise RuntimeError(f"meroctl {' '.join(args[:3])}: {out.stderr.strip()[-400:]}")
+            raise RuntimeError(f"meroctl {' '.join(args[:3])}: {out.stderr.strip()[:400]}")
         return json.loads(out.stdout) if out.stdout.strip() else None
 
 
@@ -104,7 +104,7 @@ def data(i):
 
 
 def run_pipeline(ctl, app, ids, args, pipeline=PIPELINE):
-    cap = ["--max-cost", args.max_cost] if args.max_cost else []
+    cap = ["--max-fuel", args.max_fuel, "--max-wall-ms", args.max_wall_ms] if args.max_fuel and args.max_wall_ms else []
     started = ctl("cloud", "compute", "pipeline", "run", app, pipeline, "--input", "docs=" + ",".join(ids), *cap)
     deadline = time.time() + args.timeout
     while time.time() < deadline:
@@ -218,7 +218,8 @@ def main():
     ap.add_argument("--key", help="the publisher key file to sign with (default: a generated one)")
     ap.add_argument("--package-file", help="a built package to install instead of building one")
     ap.add_argument("--timeout", type=int, default=300, help="seconds a run may take")
-    ap.add_argument("--max-cost", help="each run's cap in micro-units; an API key must give one")
+    ap.add_argument("--max-fuel", help="each run's fuel budget; an API key must give it with --max-wall-ms")
+    ap.add_argument("--max-wall-ms", help="each run's wall-time budget in milliseconds, summed over its jobs")
     ap.add_argument("--keep", action="store_true", help="leave the app and the work directory in place")
     ap.add_argument("--tamper", action="store_true", help="expect a wrong size, to see the check fail")
     args = ap.parse_args()

@@ -47,6 +47,19 @@ fn aad(last: bool) -> Aad<[u8; AAD_PREFIX.len() + 1]> {
     Aad::from(bytes)
 }
 
+/// The content type of a view answered as a stream.
+pub const STREAM_CONTENT_TYPE: &str = "application/vnd.calimero.stream";
+/// The header that carries a byte-body call's args (base64url JSON).
+pub const ARGS_HEADER: &str = "x-calimero-args";
+/// The header that carries a byte-body call's idempotency key.
+pub const KEY_HEADER: &str = "idempotency-key";
+
+mod stream;
+
+#[cfg(any(test, feature = "testing"))]
+pub use stream::stream_wire;
+pub use stream::{StreamPiece, StreamReader, StreamRecord};
+
 /// What a finished file adds up to.
 pub struct Sealed {
     /// The ciphertext after what `write` returned.

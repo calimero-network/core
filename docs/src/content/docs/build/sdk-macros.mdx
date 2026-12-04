@@ -24,9 +24,11 @@ use calimero_sdk::prelude::*;
 | `#[app::logic]` | `impl` of the state | Every `pub fn` becomes a method; generates the `handle` export and the ABI. |
 | `#[app::init]` | method | The constructor, run once when the app is created (as the owner). |
 | `#[app::view]` | `&self` method | A read: runs as a view, never as a write. |
+| `#[app::view(subscribable)]` / `subscribable(interval = "500ms")` | `&self` method | A view clients may watch: the node pushes its new answer when what it read changes, at most once per the interval. |
 | `#[app::confirm]` | method | The caller confirms with a fresh passkey assertion. |
 | `#[app::public]` / `#[app::public(rate = "10/min")]` | method | Callable without signing in, where the instance admits a caller without an account (no access grant does), optionally rate-limited. |
 | `#[app::every("1m")]` | method | A timer the node runs on that interval (`<n>s`, `<n>m` or `<n>h`). |
+| `#[app::accepts_body]` | call method | The call may carry a byte body of up to 16 MiB, read with `files::body()`; not on a `confirm` method. |
 | `#[app::allow(system)]` | method | The node itself may call it (implied by `every`). |
 | `#[app::allow(app = "<id>")]` / `allow(app = "*")` | method | Another app may call it with a cross-app call. |
 | `#[app::action]` | method | An action: may fetch over HTTP and read and call the app, outside the log. `#[app::action(wall_secs = N)]` gives it N seconds (1 to 300) instead of 10. |
@@ -194,6 +196,14 @@ The generated `handle`:
 - `#[app::init]` runs once, as the owner, with the app's `initArgs`, and takes
   no other attribute.
 - `#[app::view]` makes the method a read.
+- `#[app::view(subscribable)]` lets clients watch the view: the ABI says
+  `"subscribable": true`, and the node runs the view again when an entry
+  changes what it read, pushing the answer when it differs.
+  `subscribable(interval = "<n>ms|<n>s")` sets the most often one watch gets a
+  new answer (`"watchIntervalMs"`), 250 ms to 10 s; without it, 1 s. Any other
+  interval, or another key than `interval`, does not compile. A view that calls
+  another app's view, or reads more than 4,096 keys, 64 ranges or 256 KiB of
+  keys, cannot be watched. See [Keep a view live](/build/guides/live-views/).
 - `#[app::confirm]` asks the node to require a fresh passkey assertion for the
   call.
 - `#[app::public]` lets a caller who is not signed in reach the method where the
@@ -333,10 +343,11 @@ itself does); describe one of them by hand (`impl AbiType`) or not at all.
 
 ## The SDK's name
 
-The crate is `calimero-sdk`. Its old name, `calimero-app-sdk`, still works while
-apps move over: it re-exports `calimero-sdk`, and the attributes expand to paths
-through whichever name the app's `Cargo.toml` lists (or the name a renamed
-dependency gives it).
+The crate is `calimero-sdk`. The attributes expand to paths through the name the
+app's `Cargo.toml` lists it under, so a renamed dependency
+(`sdk = { package = "calimero-sdk", .. }`) works too. Its old name,
+`calimero-app-sdk`, is gone: an app that still depends on it moves to
+`calimero-sdk` and changes `calimero_app_sdk::` to `calimero_sdk::`.
 
 <Aside type="note">
   Not in this version: migrations between state versions (`#[app::migrate]`),

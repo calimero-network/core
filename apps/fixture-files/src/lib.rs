@@ -1,5 +1,5 @@
 //! The cluster tests' files fixture: writes deterministic files, keeps them by `BlobRef` and
-//! tries to stream them back, which only a compute run may do. Method names and arguments are the ABI's camelCase ones; the content of
+//! reads them back and answers views with streams of them. Method names and arguments are the ABI's camelCase ones; the content of
 //! `putFile(len, seed)` is [`stream`], which the tests recompute.
 
 use std::io::{Read, Write};
@@ -18,6 +18,12 @@ pub struct PutOut {
 }
 
 #[derive(serde::Serialize, AbiType)]
+pub struct BodyOwner {
+    pub caller: String,
+    pub uploader: Option<String>,
+}
+
+#[derive(serde::Serialize, AbiType)]
 pub struct ReadOut {
     /// The size in bytes, as a decimal string.
     pub size: String,
@@ -29,6 +35,16 @@ pub struct InfoOut {
     pub size: String,
     pub sha256: String,
     pub mime: String,
+}
+
+/// One part of `streamParts`: a kept file and, with both ends, the byte range `start..end` of it.
+#[derive(serde::Deserialize, AbiType)]
+pub struct PartArg {
+    pub id: BlobRef,
+    #[serde(default, with = "calimero_sdk::json::opt_u64_str")]
+    pub start: Option<u64>,
+    #[serde(default, with = "calimero_sdk::json::opt_u64_str")]
+    pub end: Option<u64>,
 }
 
 #[app::state(version = 1)]
@@ -74,6 +90,16 @@ fn hex(bytes: &[u8]) -> String {
 
 fn read_all(id: &BlobRef) -> app::Result<ReadOut> {
     read_reader(calimero_sdk::files::open(id)?)
+}
+
+fn read_rounds(id: &BlobRef, max: u64, rounds: u64) -> app::Result<u64> {
+    let mut reader = calimero_sdk::files::open(id)?;
+    let mut buf = vec![0u8; usize::try_from(max).unwrap_or(usize::MAX)];
+    let mut total = 0u64;
+    for _ in 0..rounds {
+        total += reader.read(&mut buf)? as u64;
+    }
+    Ok(total)
 }
 
 fn read_reader(mut reader: calimero_sdk::files::Reader) -> app::Result<ReadOut> {
@@ -124,6 +150,56 @@ impl Files {
         Ok(out)
     }
 
+    /// Keeps the byte body of the call and answers its id; none when the call carried no body.
+    #[app::accepts_body]
+    pub fn put_body(&mut self) -> app::Result<Option<String>> {
+        self.puts.add(1)?;
+        let Some(id) = calimero_sdk::files::body() else {
+            return Ok(None);
+        };
+        self.kept.insert(&id.to_string(), &id)?;
+        Ok(Some(id.to_string()))
+    }
+
+    /// Answers the id of the byte body and keeps nothing: nothing retains it.
+    #[app::accepts_body]
+    pub fn drop_body(&mut self) -> app::Result<Option<String>> {
+        self.puts.add(1)?;
+        Ok(calimero_sdk::files::body().map(|id| id.to_string()))
+    }
+
+    /// A body a public link's visitor may send: the node refuses it, as a visitor has no account.
+    #[app::public]
+    #[app::accepts_body]
+    pub fn public_body(&mut self) -> app::Result<Option<String>> {
+        self.puts.add(1)?;
+        Ok(calimero_sdk::files::body().map(|id| id.to_string()))
+    }
+
+    /// Reads the byte body, then fails: the body must not outlive the call.
+    #[app::accepts_body]
+    pub fn fail_body(&mut self) -> app::Result<()> {
+        self.puts.add(1)?;
+        let _body = calimero_sdk::files::body();
+        app::bail!(Error::Failed)
+    }
+
+    /// Keeps the body and answers the call's caller beside the body's recorded uploader.
+    #[app::accepts_body]
+    pub fn body_owner(&mut self) -> app::Result<BodyOwner> {
+        self.puts.add(1)?;
+        let id = calimero_sdk::files::body().ok_or(Error::Failed)?;
+        self.kept.insert(&id.to_string(), &id)?;
+        let caller = match calimero_sdk::env::caller() {
+            calimero_sdk::env::Caller::Account(account) => account,
+            _ => String::new(),
+        };
+        Ok(BodyOwner {
+            caller,
+            uploader: calimero_sdk::files::uploader(&id),
+        })
+    }
+
     /// Writes a file and keeps no reference to it: nothing retains it.
     pub fn put_unkept(&mut self, len: u64, seed: u64) -> app::Result<PutOut> {
         self.puts.add(1)?;
@@ -135,19 +211,68 @@ impl Files {
         Ok(self.kept.remove(&id)?.is_some())
     }
 
-    /// Writes a file, then fails: the file must not outlive the call.
+    /// Writes the same file twice, then fails: the file must not outlive the call.
     pub fn put_and_fail(&mut self, len: u64) -> app::Result<()> {
         let _put = write_file(len, 1)?;
+        let _again = write_file(len, 1)?;
         app::bail!(Error::Failed)
     }
 
-    /// Tries to stream the file back in a view; a sealed file opens only inside a compute run.
+    /// Reads the file back in a view, in 64 KiB reads.
     #[app::view]
     pub fn read_file(&self, id: BlobRef) -> app::Result<ReadOut> {
         read_all(&id)
     }
 
-    /// `readFile` as a call, which is logged: refused the same way.
+    /// `readFile`, which a client may watch.
+    #[app::view(subscribable)]
+    pub fn watch_file(&self, id: BlobRef) -> app::Result<ReadOut> {
+        let _clock = env::time_now(); // every entry re-runs a view that reads the clock
+        read_all(&id)
+    }
+
+    /// Answers the view with these parts as a stream; what it would return is dropped.
+    #[app::view]
+    pub fn stream_parts(&self, parts: Vec<PartArg>) -> app::Result<()> {
+        let parts: Vec<_> = (parts.into_iter())
+            .map(|p| calimero_sdk::files::StreamPart {
+                file: p.id,
+                range: p.start.zip(p.end).map(|(start, end)| start..end),
+            })
+            .collect();
+        app::stream(&parts)
+    }
+
+    /// `streamParts` for a public link's visitor, who has no account.
+    #[app::public]
+    #[app::view]
+    pub fn public_stream_parts(&self, parts: Vec<PartArg>) -> app::Result<()> {
+        self.stream_parts(parts)
+    }
+
+    /// Reads `rounds` times `max` bytes of the file in a view, answering how many came back.
+    #[app::view]
+    pub fn read_sum(&self, id: BlobRef, max: u64, rounds: u64) -> app::Result<u64> {
+        read_rounds(&id, max, rounds)
+    }
+
+    /// Opens the file, reads one byte and closes it, `times` times.
+    #[app::view]
+    pub fn reopen_sum(&self, id: BlobRef, times: u64) -> app::Result<u64> {
+        let mut total = 0;
+        for _ in 0..times {
+            total += read_rounds(&id, 1, 1)?;
+        }
+        Ok(total)
+    }
+
+    /// `readSum` as a call.
+    pub fn touch_sum(&mut self, id: BlobRef, max: u64, rounds: u64) -> app::Result<u64> {
+        self.puts.add(1)?;
+        read_rounds(&id, max, rounds)
+    }
+
+    /// `readFile` as a call, which is logged.
     pub fn touch_file(&mut self, id: BlobRef) -> app::Result<ReadOut> {
         self.puts.add(1)?;
         read_all(&id)
@@ -161,6 +286,12 @@ impl Files {
             sha256: hex(&i.sha256),
             mime: i.mime,
         }))
+    }
+
+    /// The content type the file `id` was made or sent with; empty when it has none.
+    #[app::view]
+    pub fn type_of(&self, id: BlobRef) -> app::Result<Option<String>> {
+        Ok(calimero_sdk::files::info(&id).map(|i| i.content_type))
     }
 
     /// Who uploaded the file `id`.

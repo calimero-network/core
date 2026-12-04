@@ -11,6 +11,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use calimero_app_host as host;
+use calimero_collections::encoding::key::KeyPart;
 use calimero_log::{Bytes, StateTx};
 use calimero_pipeline::{priced_cost, run_cost, Caps, Limits, PriceTable};
 use serde::{Deserialize, Serialize};
@@ -21,8 +22,9 @@ use super::runs::{
     FailedReason, FinalOutcome, PipelineLink, RunCaps, RunInputRef, RunRecord, RunState,
 };
 use super::step_cache::{CacheEntry, CachedRun, MAX_CACHED_PER_DECISION};
-use super::{get_row, host_answer, parse_hex32, put_row, Applied, FileMark};
-use crate::app::{rows, AppMachine};
+use super::tables::AppTables;
+use super::{host_answer, parse_hex32, Applied, FileMark};
+use crate::app::AppMachine;
 use crate::types::Caller;
 
 /// Pipeline runs per app that are running at once.
@@ -53,6 +55,8 @@ pub const TOO_MANY_PIPELINE_RUNS: &str = "TOO_MANY_PIPELINE_RUNS";
 pub const TOO_MANY_FAILURES: &str = "TOO_MANY_FAILURES";
 pub const NO_ROOM: &str = "NO_ROOM";
 pub const COST_CAP: &str = "COST_CAP";
+pub const BUDGET_EXHAUSTED: &str = "BUDGET_EXHAUSTED";
+pub const BUDGET_NOT_ACTIVE: &str = "a usage budget needs the cluster version that carries it";
 pub(super) const KNOWN: &str = "the pipeline run exists";
 pub const KEY_TAKEN: &str = "the idempotency key started another pipeline run";
 pub(super) const BAD_START: &str = "the pipeline run is not well formed";
@@ -282,21 +286,15 @@ impl StepState {
     /// Reads the step's runs, outputs, results and cached keys back from its item rows. Every run
     /// that finished has a row, so it stops once it found `finished` of them and flags the step
     /// when a row is unreadable or fewer exist.
-    fn fill(&mut self, run: &str, name: &str, read: impl Fn(&str) -> Option<Vec<u8>>) {
+    fn fill(&mut self, run: &str, name: &str, items: impl IntoIterator<Item = (u32, ItemRow)>) {
         self.runs = (0..self.started as usize)
             .map(|i| run_id(run, name, i))
             .collect();
         let mut found = self.legacy_items;
-        for index in 0..self.started {
-            if found == self.finished {
-                break;
-            }
-            let Some(raw) = read(&item_key(run, name, index)) else {
+        for (index, item) in items {
+            if index >= self.started {
                 continue;
-            };
-            let Ok(item) = crate::stored::read::<ItemRow>(&raw) else {
-                break;
-            };
+            }
             found += 1;
             if let Some(key) = item.cached_key {
                 let _prev = self.cached_keys.insert(index, key);
@@ -350,10 +348,11 @@ impl FanOut {
     }
 }
 
-/// What a step keeps of one run that made something, a row of `rows::CITEM`.
-#[derive(Default, Serialize, Deserialize)]
+/// What a step keeps of one run that made something, a row of the app table `stepItems`
+/// (`super::tables::StepItems`).
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
-struct ItemRow {
+pub struct ItemRow {
     /// The step cache key the run was answered under; none for a run that ran.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     cached_key: Option<String>,
@@ -363,8 +362,88 @@ struct ItemRow {
     result: Option<Bytes>,
 }
 
-/// The cost cap of a run: what the caller allows, and the price table the run was admitted under,
-/// copied so apply never reads system state.
+/// Fuel and wall time, the units a run's budget is counted in. Wall time is the total of the
+/// jobs' own (a job's cap is whole seconds), not the clock's.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Units {
+    pub fuel: u64,
+    pub wall_ms: u64,
+}
+
+impl Units {
+    /// What a job with `caps` may use at most.
+    #[must_use]
+    pub fn of(caps: RunCaps) -> Self {
+        Self {
+            fuel: caps.fuel,
+            wall_ms: u64::from(caps.wall_secs) * 1000,
+        }
+    }
+
+    #[must_use]
+    pub fn plus(self, o: Self) -> Self {
+        Self {
+            fuel: self.fuel.saturating_add(o.fuel),
+            wall_ms: self.wall_ms.saturating_add(o.wall_ms),
+        }
+    }
+
+    #[must_use]
+    pub fn minus(self, o: Self) -> Self {
+        Self {
+            fuel: self.fuel.saturating_sub(o.fuel),
+            wall_ms: self.wall_ms.saturating_sub(o.wall_ms),
+        }
+    }
+
+    #[must_use]
+    pub fn times(self, n: u32) -> Self {
+        Self {
+            fuel: self.fuel.saturating_mul(u64::from(n)),
+            wall_ms: self.wall_ms.saturating_mul(u64::from(n)),
+        }
+    }
+
+    /// Whether `self` has at least as much of both as `need`.
+    #[must_use]
+    pub fn covers(self, need: Self) -> bool {
+        self.fuel >= need.fuel && self.wall_ms >= need.wall_ms
+    }
+
+    fn is_zero(&self) -> bool {
+        *self == Self::default()
+    }
+
+    /// As the run view shows it: decimal strings.
+    #[must_use]
+    pub fn view(self) -> Value {
+        serde_json::json!({ "fuel": self.fuel.to_string(), "wallMs": self.wall_ms.to_string() })
+    }
+
+    /// What `view` wrote.
+    #[must_use]
+    pub fn from_view(v: &Value) -> Option<Self> {
+        let n = |k: &str| v[k].as_str()?.parse().ok();
+        Some(Self {
+            fuel: n("fuel")?,
+            wall_ms: n("wallMs")?,
+        })
+    }
+}
+
+/// The usage budget of a run: the most its jobs may use in all, and what the pipeline could use
+/// at its caps, saturated; the budget does not refuse a run whose worst case is above it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UsageCap {
+    pub max_usage: Units,
+    pub worst_case: Units,
+}
+
+/// The cost cap of a run started before `Feature::PipelineUsageBudget`: what the caller allowed,
+/// and the price table the run was admitted under, copied so apply never reads system state. Read
+/// only: a run starts under a [`UsageCap`] now.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct CostCap {
@@ -441,19 +520,28 @@ pub struct PipelineRun {
     pub stopping: bool,
     pub steps: BTreeMap<String, StepState>,
     pub end_ts_ms: Option<u64>,
-    /// The cost cap the run started with, if it has one.
+    /// The cost cap a run that started before `Feature::PipelineUsageBudget` has, if it has one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cost: Option<CostCap>,
     /// What the finished runs of all steps used, priced.
     #[serde(default, skip_serializing_if = "is_zero")]
     pub cost_so_far: u64,
+    /// The usage budget the run started with, if it has one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub usage: Option<UsageCap>,
+    /// What the jobs that ended charged against the budget.
+    #[serde(default, skip_serializing_if = "Units::is_zero")]
+    pub usage_so_far: Units,
+    /// What the jobs still running were granted, which they give back as they end.
+    #[serde(default, skip_serializing_if = "Units::is_zero")]
+    pub usage_held: Units,
     /// The run this one retries, if it does.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub retry_of: Option<String>,
     /// Per-step limits a retry raised; each replaces the same field of the pipeline's own.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub limits: BTreeMap<String, Limits>,
-    /// The hash of the idempotency key that started it (`rows::CPKEY`).
+    /// The hash of the idempotency key that started it (the app table `pipelineKeys`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub key: Option<String>,
     /// The params the pipeline declares `secret`, shown only as a keyed hash.
@@ -503,6 +591,48 @@ impl PipelineRun {
         self.committed_cost() + new > u128::from(cap.max_cost)
     }
 
+    /// What the budget still has to grant: less what ended jobs used and running jobs hold.
+    #[must_use]
+    pub fn usage_left(&self) -> Option<Units> {
+        let cap = self.usage?;
+        Some(
+            cap.max_usage
+                .minus(self.usage_so_far)
+                .minus(self.usage_held),
+        )
+    }
+
+    /// Whether `runs`, with the caps the leader granted them, would take more than the budget
+    /// has left, or hold a job that could not run.
+    #[must_use]
+    pub fn over_usage(&self, runs: &[StepRun]) -> bool {
+        let Some(left) = self.usage_left() else {
+            return false;
+        };
+        let granted = runs
+            .iter()
+            .fold(Units::default(), |sum, r| sum.plus(Units::of(r.caps)));
+        runs.iter()
+            .any(|r| r.caps.fuel == 0 || r.caps.wall_secs == 0)
+            || !left.covers(granted)
+    }
+
+    /// Takes the caps of `runs`, once started, out of what the budget has left.
+    fn hold(&mut self, runs: &[StepRun]) {
+        if self.usage.is_some() {
+            let granted = runs
+                .iter()
+                .fold(Units::default(), |sum, r| sum.plus(Units::of(r.caps)));
+            self.usage_held = self.usage_held.plus(granted);
+        }
+    }
+
+    /// A job that was granted `granted` ended having used `charged` of it.
+    fn release(&mut self, granted: Units, charged: Units) {
+        self.usage_held = self.usage_held.minus(granted);
+        self.usage_so_far = self.usage_so_far.plus(charged);
+    }
+
     /// Holds back the worst case of `step`'s runs, once started.
     fn reserve(&mut self, step: &str, runs: &[StepRun]) {
         let Some(cap) = self.cost else { return };
@@ -534,6 +664,10 @@ pub struct PipelineStartEntry {
     pub fail_fast: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cost: Option<CostCap>,
+    /// The run's usage budget; the leader writes it only once `Feature::PipelineUsageBudget` is
+    /// logged and refuses a start that names one before.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub usage: Option<UsageCap>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub retry_of: Option<String>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
@@ -555,6 +689,11 @@ pub struct PipelineStartEntry {
     /// brings `Feature::RunScopedFiles`; only with `retention`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub run_scope: Option<RunScopeGrant>,
+    /// The caller may name its own upload as an input even when a run also made the same bytes
+    /// ([`crate::component::blobs::FileSeal::named_by`]), set by the leader once the cluster
+    /// brings `Feature::OwnUploadsAsInputs`; an entry without it is judged by the earlier rule.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub own_uploads: bool,
     pub ts_ms: u64,
 }
 
@@ -628,6 +767,54 @@ fn name_fits(name: &str) -> bool {
     !name.is_empty() && name.len() <= MAX_NAME_BYTES && !name.contains(['.', '/'])
 }
 
+/// How many grants a job holds: one for its first attempt and one more for each retry.
+fn grants_held(record: &RunRecord) -> u32 {
+    u32::try_from(record.attempts.len())
+        .unwrap_or(u32::MAX)
+        .max(1)
+}
+
+/// What a job that ended charges against its run's budget, attempt by attempt, each cut to its
+/// grant. An attempt's wall time is the time the logged entries put between its start and its
+/// end (the first starts at the grant, so it counts the wait for a job node): `ReportUsage` has
+/// no wall figure, and the CPU time it does have is not what a waiting job holds. An attempt
+/// that ended in a retry is charged its granted fuel, as is the last when it left no report
+/// (lost, out of time, or stopped by the leader's cancel); otherwise the last is charged the fuel it reported.
+fn charged_usage(record: &RunRecord) -> Units {
+    let granted = Units::of(record.caps);
+    let Some(done) = &record.final_ else {
+        return granted.times(grants_held(record));
+    };
+    let unreported = matches!(
+        done.outcome,
+        FinalOutcome::Cancelled
+            | FinalOutcome::Failed {
+                reason: FailedReason::Lost | FailedReason::Timeout
+            }
+    );
+    let last = record.attempts.len().saturating_sub(1);
+    let mut charged = Units::default();
+    for (i, attempt) in record.attempts.iter().enumerate() {
+        let from = if i == 0 {
+            record.start_ts_ms.min(attempt.ts_ms)
+        } else {
+            attempt.ts_ms
+        };
+        let until = record
+            .attempts
+            .get(i + 1)
+            .map_or(done.ts_ms, |next| next.ts_ms);
+        let fuel = if i < last || unreported {
+            granted.fuel
+        } else {
+            done.usage.fuel.min(granted.fuel)
+        };
+        let wall_ms = until.saturating_sub(from).min(granted.wall_ms);
+        charged = charged.plus(Units { fuel, wall_ms });
+    }
+    charged
+}
+
 /// The reason a run that did not finish done gives its step.
 fn failure_of(record: &RunRecord) -> Option<String> {
     let outcome = record.final_.as_ref().map(|f| f.outcome);
@@ -670,34 +857,20 @@ impl AppMachine {
     /// The run a keyed start's key hash names while the app keeps the run.
     #[must_use]
     pub fn keyed_pipeline(&self, key: &str) -> Option<String> {
-        let raw = self
-            .state
-            .kv
-            .group()?
-            .get_hidden(rows::CPKEY, key.as_bytes())?;
-        crate::stored::read(&raw).ok()
+        self.state.component.tables.pipeline_keys().get(key)
     }
 
     /// The record without its steps' runs, outputs and results: counters and flags only.
     #[must_use]
     pub fn pipeline_head(&self, run: &str) -> Option<PipelineRun> {
-        let raw = self
-            .state
-            .kv
-            .group()?
-            .get_hidden(rows::CPIPE, run.as_bytes())?;
-        crate::stored::read(&raw).ok()
+        self.state.component.tables.pipelines().get(run)
     }
 
     /// Reads the item rows of the steps of `record` that `wanted` names into it.
     pub fn fill_steps(&self, record: &mut PipelineRun, wanted: impl Fn(&str) -> bool) {
-        let Some(group) = self.state.kv.group() else {
-            return;
-        };
+        let tables = &self.state.component.tables;
         for (name, step) in record.steps.iter_mut().filter(|(n, _)| wanted(n)) {
-            step.fill(&record.id, name, |key| {
-                group.get_hidden(rows::CITEM, key.as_bytes())
-            });
+            step.fill(&record.id, name, step_items(tables, &record.id, name));
             if step.items_unreadable {
                 tracing::warn!(run = %record.id, step = %name, "a step's item rows are missing or unreadable");
             }
@@ -731,23 +904,23 @@ impl AppMachine {
         all
     }
 
-    fn write_item(tx: &mut StateTx<'_>, run: &str, step: &str, index: u32, item: &ItemRow) {
-        put_row(tx, rows::CITEM, &item_key(run, step, index), item);
+    fn write_item(tables: &AppTables, run: &str, step: &str, index: u32, item: ItemRow) {
+        let key = (run.to_owned(), step.to_owned(), index);
+        let _new = tables.step_items().insert(key, item);
     }
 
     /// Deletes the item rows of `pipeline` and answers the files they pinned.
-    fn drop_step_items(tx: &mut StateTx<'_>, pipeline: &PipelineRun) -> Vec<String> {
+    fn drop_step_items(tables: &AppTables, pipeline: &PipelineRun) -> Vec<String> {
         let mut files = Vec::new();
         for (name, step) in &pipeline.steps {
             // Runs recorded in the earlier shape pinned their outputs from the record itself.
             files.extend(step.outputs().map(|o| o.id.clone()));
             let mut found = step.legacy_items;
-            for index in 0..step.started {
-                let key = item_key(&pipeline.id, name, index);
-                let item = get_row::<ItemRow>(tx, rows::CITEM, &key);
-                found += u32::from(item.is_some());
-                files.extend(item.into_iter().flat_map(|i| i.outputs).map(|o| o.id));
-                tx.delete_hidden(rows::CITEM, key.as_bytes());
+            for (index, item) in step_items(tables, &pipeline.id, name) {
+                found += 1;
+                files.extend(item.outputs.into_iter().map(|o| o.id));
+                let key = (pipeline.id.clone(), name.clone(), index);
+                let _gone = tables.step_items().remove(&key);
             }
             if found != step.finished {
                 tracing::warn!(run = %pipeline.id, step = %name, "a dropped step's item rows were missing or unreadable");
@@ -809,7 +982,7 @@ impl AppMachine {
         if !well_formed {
             return no_op(BAD_START);
         }
-        if let Some(known) = get_row::<PipelineRun>(tx, rows::CPIPE, &entry.id) {
+        if let Some(known) = self.state.component.tables.pipelines().get(&entry.id) {
             // A start the leader re-proposed after losing its answer is the same run: say so.
             return if same_start(&known, entry) {
                 host_answer(index, true, "")
@@ -823,7 +996,7 @@ impl AppMachine {
         if entry
             .key
             .as_ref()
-            .is_some_and(|k| get_row::<String>(tx, rows::CPKEY, k).is_some())
+            .is_some_and(|k| self.state.component.tables.pipeline_keys().contains_key(k))
         {
             return no_op(KEY_TAKEN);
         }
@@ -831,7 +1004,7 @@ impl AppMachine {
             return no_op(TOO_MANY_PIPELINE_RUNS);
         }
         let files: BTreeSet<&String> = entry.inputs.values().flatten().collect();
-        if !files.iter().all(|f| self.may_name_input(f, &entry.caller)) {
+        if !(files.iter()).all(|f| self.may_name_input(f, &entry.caller, entry.own_uploads)) {
             return no_op(INPUT_NOT_HELD);
         }
         let Some(held) = self.file_refs(files.iter().copied()) else {
@@ -874,6 +1047,9 @@ impl AppMachine {
             end_ts_ms: None,
             cost: entry.cost,
             cost_so_far: 0,
+            usage: entry.usage,
+            usage_so_far: Units::default(),
+            usage_held: Units::default(),
             retry_of: entry.retry_of.clone(),
             limits: entry.limits.clone(),
             key: entry.key.clone(),
@@ -892,9 +1068,19 @@ impl AppMachine {
         if record.final_steps.is_some() {
             self.hold_files(tx, record.input_files.keys());
         }
-        put_row(tx, rows::CPIPE, &record.id, &record);
+        let _new = self
+            .state
+            .component
+            .tables
+            .pipelines()
+            .insert(record.id.clone(), record.clone());
         if let Some(key) = &record.key {
-            put_row(tx, rows::CPKEY, key, &record.id);
+            let _new = self
+                .state
+                .component
+                .tables
+                .pipeline_keys()
+                .insert(key.clone(), record.id.clone());
         }
         let _new = self
             .state
@@ -918,7 +1104,7 @@ impl AppMachine {
         entry: &StepDecisionEntry,
     ) -> Applied {
         let no_op = |why| host_answer(index, false, why);
-        let Some(mut pipeline) = get_row::<PipelineRun>(tx, rows::CPIPE, &entry.run) else {
+        let Some(mut pipeline) = self.state.component.tables.pipelines().get(&entry.run) else {
             return no_op(NOT_RUNNING);
         };
         if pipeline.state != PipelineState::Running {
@@ -949,6 +1135,9 @@ impl AppMachine {
                 if pipeline.over_cap(runs) {
                     return no_op(COST_CAP);
                 }
+                if pipeline.over_usage(runs) {
+                    return no_op(BUDGET_EXHAUSTED);
+                }
                 let started =
                     if fan.well_formed() && runs.len() + cached.len() <= fan.total as usize {
                         self.start_wave(
@@ -971,6 +1160,7 @@ impl AppMachine {
                         }
                         hit_any = !wave.hits.is_empty();
                         pipeline.reserve(&entry.step, runs);
+                        pipeline.hold(&wave.fresh);
                         self.record_hits(tx, &mut pipeline, &entry.step, wave.hits, ts_ms);
                         (StepStatus::Running, None)
                     }
@@ -986,6 +1176,9 @@ impl AppMachine {
                 if pipeline.over_cap(runs) {
                     return no_op(COST_CAP);
                 }
+                if pipeline.over_usage(runs) {
+                    return no_op(BUDGET_EXHAUSTED);
+                }
                 match self.start_more_runs(tx, &pipeline, &entry.step, (runs, cached), ts_ms) {
                     Ok(wave) => {
                         if let Some(step) = pipeline.steps.get_mut(&entry.step) {
@@ -993,6 +1186,7 @@ impl AppMachine {
                         }
                         hit_any = !wave.hits.is_empty();
                         pipeline.reserve(&entry.step, runs);
+                        pipeline.hold(&wave.fresh);
                         self.record_hits(tx, &mut pipeline, &entry.step, wave.hits, ts_ms);
                         (StepStatus::Running, None)
                     }
@@ -1003,7 +1197,7 @@ impl AppMachine {
                         return no_op(STEP_STOPPING)
                     }
                     Err(Refusal::Failed(code)) => {
-                        self.stop_step_runs(tx, &pipeline, &entry.step);
+                        self.stop_step_runs(&pipeline, &entry.step);
                         (StepStatus::Failed, Some(code.to_owned()))
                     }
                 }
@@ -1011,13 +1205,15 @@ impl AppMachine {
             StepVerdict::Skipped => (StepStatus::Skipped, None),
             StepVerdict::UpstreamFailed => (StepStatus::UpstreamFailed, None),
             StepVerdict::Cancelled => (StepStatus::Cancelled, None),
-            StepVerdict::Failed { reason } if running && reason == COST_CAP => {
+            StepVerdict::Failed { reason }
+                if running && (reason == COST_CAP || reason == BUDGET_EXHAUSTED) =>
+            {
                 // The runs already going finish and are paid for; only new ones are refused.
                 capped = true;
-                (StepStatus::Running, Some(COST_CAP.to_owned()))
+                (StepStatus::Running, Some(reason.clone()))
             }
             StepVerdict::Failed { reason } => {
-                self.stop_step_runs(tx, &pipeline, &entry.step);
+                self.stop_step_runs(&pipeline, &entry.step);
                 (
                     StepStatus::Failed,
                     Some(reason.chars().take(MAX_NAME_BYTES).collect()),
@@ -1036,10 +1232,15 @@ impl AppMachine {
             }
         }
         if hit_any || capped {
-            self.settle_step(tx, &mut pipeline, &entry.step);
+            self.settle_step(&mut pipeline, &entry.step);
         }
         self.settle_after_change(tx, &mut pipeline, ts_ms);
-        put_row(tx, rows::CPIPE, &pipeline.id, &pipeline);
+        let _new = self
+            .state
+            .component
+            .tables
+            .pipelines()
+            .insert(pipeline.id.clone(), pipeline.clone());
         host_answer(index, true, "")
     }
 
@@ -1087,7 +1288,12 @@ impl AppMachine {
         let mut kept = slots.len();
         for (n, slot) in slots.iter().enumerate() {
             let Slot::Hit(index, c) = slot else { continue };
-            let held = get_row::<CacheEntry>(tx, rows::CCACHE, &c.key)
+            let held = self
+                .state
+                .component
+                .tables
+                .step_cache()
+                .get(&c.key)
                 .filter(|e| self.file_refs(e.outputs.iter().map(|o| &o.id)).is_some());
             let Some(entry) = held else {
                 kept = n;
@@ -1111,7 +1317,12 @@ impl AppMachine {
             .collect();
         self.start_runs_from(tx, pipeline, step, &fresh, ts_ms)?;
         let started = u32::try_from(kept).unwrap_or(u32::MAX);
-        Ok(Wave { started, hits })
+        let fresh = fresh.iter().map(|(_, r)| (*r).clone()).collect();
+        Ok(Wave {
+            started,
+            hits,
+            fresh,
+        })
     }
 
     /// Takes the cache hits of a wave into the step as finished runs.
@@ -1135,9 +1346,15 @@ impl AppMachine {
                     outputs: entry.outputs.clone(),
                     result: entry.result.as_ref().and_then(|r| keep_result(state, &r.0)),
                 };
-                Self::write_item(tx, &pipeline.id, step, index, &item);
+                Self::write_item(
+                    &self.state.component.tables,
+                    &pipeline.id,
+                    step,
+                    index,
+                    item,
+                );
             }
-            self.touch_cache(tx, &key, entry, ts_ms);
+            self.touch_cache(&key, entry, ts_ms);
         }
     }
 
@@ -1175,7 +1392,7 @@ impl AppMachine {
         }
         if runs.iter().any(|(_, r)| {
             head.active_runs.contains(&r.run)
-                || get_row::<RunRecord>(tx, rows::CRUN, &r.run).is_some()
+                || self.state.component.tables.runs().contains_key(&r.run)
         }) {
             return Err(Refusal::Failed("RUN_EXISTS"));
         }
@@ -1222,7 +1439,12 @@ impl AppMachine {
                 pool: r.pool.clone(),
                 log: None,
             };
-            put_row(tx, rows::CRUN, &record.run, &record);
+            let _new = self
+                .state
+                .component
+                .tables
+                .runs()
+                .insert(record.run.clone(), record);
             let _new = self.state.component.head.active_runs.insert(r.run.clone());
             self.pin_inputs(tx, &inputs, 1, ts_ms);
         }
@@ -1230,26 +1452,26 @@ impl AppMachine {
     }
 
     /// Tells the active runs of pipeline run `pipeline` (of its `step`, or of every step) to stop.
-    fn flag_cancel(&self, tx: &mut StateTx<'_>, pipeline: &str, step: Option<&str>) {
+    ///
+    /// Reads the run records of that pipeline run (or step) alone: a range of the runs table's
+    /// `pipeline` index.
+    fn flag_cancel(&self, pipeline: &str, step: Option<&str>) {
         let prefix = format!("{pipeline}.");
-        let active = self.state.component.head.active_runs.iter();
-        for run in active.filter(|r| r.starts_with(&prefix)) {
-            let Some(mut record) = get_row::<RunRecord>(tx, rows::CRUN, run) else {
+        let mut linked = vec![KeyPart::Str(pipeline.to_owned())];
+        linked.extend(step.map(|s| KeyPart::Str(s.to_owned())));
+        let mut runs = self.state.component.tables.runs();
+        let active = &self.state.component.head.active_runs;
+        for (run, mut record) in runs.find("pipeline", &linked, None, None) {
+            if !run.starts_with(&prefix) || !active.contains(&run) || record.cancel_requested {
                 continue;
-            };
-            let linked = record
-                .pipeline
-                .as_ref()
-                .is_some_and(|l| l.run == pipeline && step.is_none_or(|s| l.step == s));
-            if linked && !record.cancel_requested {
-                record.cancel_requested = true;
-                put_row(tx, rows::CRUN, &record.run, &record);
             }
+            record.cancel_requested = true;
+            let _new = runs.insert(run, record);
         }
     }
 
-    fn stop_step_runs(&self, tx: &mut StateTx<'_>, pipeline: &PipelineRun, step: &str) {
-        self.flag_cancel(tx, &pipeline.id, Some(step));
+    fn stop_step_runs(&self, pipeline: &PipelineRun, step: &str) {
+        self.flag_cancel(&pipeline.id, Some(step));
     }
 
     /// `pipelineCancel`: the run stops starting steps, and its running steps' runs are told to
@@ -1260,7 +1482,7 @@ impl AppMachine {
         index: u64,
         entry: &PipelineCancelEntry,
     ) -> Applied {
-        let Some(mut pipeline) = get_row::<PipelineRun>(tx, rows::CPIPE, &entry.run) else {
+        let Some(mut pipeline) = self.state.component.tables.pipelines().get(&entry.run) else {
             return host_answer(index, false, NOT_RUNNING);
         };
         if pipeline.cancel_requested {
@@ -1272,10 +1494,15 @@ impl AppMachine {
         let c = &mut self.state.component;
         c.head.last_ts_ms = c.head.last_ts_ms.max(entry.ts_ms);
         pipeline.cancel_requested = true;
-        self.flag_cancel(tx, &pipeline.id, None);
-        self.settle_running_steps(tx, &mut pipeline);
+        self.flag_cancel(&pipeline.id, None);
+        self.settle_running_steps(&mut pipeline);
         self.settle_pipeline(tx, &mut pipeline, entry.ts_ms);
-        put_row(tx, rows::CPIPE, &pipeline.id, &pipeline);
+        let _new = self
+            .state
+            .component
+            .tables
+            .pipelines()
+            .insert(pipeline.id.clone(), pipeline.clone());
         host_answer(index, true, "")
     }
 
@@ -1299,7 +1526,7 @@ impl AppMachine {
     /// ([`crate::component::blobs::FileSeal::named_by`]). A key's uploads carry its name and,
     /// for a key that acts as the person, the account's; apply cannot tell the two apart, so the
     /// API (which can) holds a pipeline key to its own.
-    fn may_name_input(&self, id: &str, caller: &Caller) -> bool {
+    fn may_name_input(&self, id: &str, caller: &Caller, own_outputs: bool) -> bool {
         let keyed = match caller {
             Caller::ApiKey { key, account } => Some(crate::node::key_uploader(account, key)),
             _ => None,
@@ -1313,7 +1540,7 @@ impl AppMachine {
         parse_hex32(id)
             .and_then(|id| blobs.get(&id))
             .and_then(|r| r.file.as_ref())
-            .is_some_and(|f| f.named_by(&names))
+            .is_some_and(|f| f.named_by(&names, own_outputs))
     }
 
     /// Settles the visibility of the files `step` of `pipeline` made: a final step's are counted
@@ -1347,6 +1574,32 @@ impl AppMachine {
         self.state.component.blobs.count_final(tx, &id, delta)
     }
 
+    /// A job of a budgeted pipeline run starts another attempt: it holds one more grant, or the
+    /// attempt is refused when the budget has no more to hold. Any other run holds nothing.
+    pub(super) fn hold_retry(&mut self, record: &RunRecord) -> Result<(), &'static str> {
+        let Some(link) = &record.pipeline else {
+            return Ok(());
+        };
+        let Some(mut pipeline) = self.state.component.tables.pipelines().get(&link.run) else {
+            return Ok(());
+        };
+        let Some(left) = pipeline.usage_left() else {
+            return Ok(());
+        };
+        let grant = Units::of(record.caps);
+        if !left.covers(grant) {
+            return Err(BUDGET_EXHAUSTED);
+        }
+        pipeline.usage_held = pipeline.usage_held.plus(grant);
+        let _new = self
+            .state
+            .component
+            .tables
+            .pipelines()
+            .insert(pipeline.id.clone(), pipeline);
+        Ok(())
+    }
+
     /// A compute run that belongs to a step has ended: keep its outputs and result by its index,
     /// count its items as failed if it did not finish done, and settle the step once every run it
     /// will have is final. `record` is the run as it now stands.
@@ -1376,11 +1629,12 @@ impl AppMachine {
                     result: (!result.is_empty()).then(|| Bytes(result.to_vec())),
                     ts_ms,
                     source_run: record.run.clone(),
+                    seq: 0,
                 };
                 self.cache_put(tx, key, entry, ts_ms);
             }
         }
-        let Some(mut pipeline) = get_row::<PipelineRun>(tx, rows::CPIPE, &link.run) else {
+        let Some(mut pipeline) = self.state.component.tables.pipelines().get(&link.run) else {
             // A run whose record is gone cannot say which files it hands out: none leave.
             self.hold_files(tx, made.iter().map(|o| &o.id));
             return;
@@ -1402,6 +1656,10 @@ impl AppMachine {
             u64::try_from(cost).unwrap_or(u64::MAX)
         });
         pipeline.cost_so_far = pipeline.cost_so_far.saturating_add(spent);
+        if pipeline.usage.is_some() {
+            let held = Units::of(record.caps).times(grants_held(record));
+            pipeline.release(held, charged_usage(record));
+        }
         let Some(step) = pipeline.steps.get_mut(&link.step) else {
             self.hold_files(tx, made.iter().map(|o| &o.id));
             return;
@@ -1412,8 +1670,13 @@ impl AppMachine {
             if pipeline.final_steps.is_some() {
                 self.hold_files(tx, made.iter().map(|o| &o.id));
             }
-            if pipeline.cost.is_some() {
-                put_row(tx, rows::CPIPE, &pipeline.id, &pipeline);
+            if pipeline.cost.is_some() || pipeline.usage.is_some() {
+                let _new = self
+                    .state
+                    .component
+                    .tables
+                    .pipelines()
+                    .insert(pipeline.id.clone(), pipeline.clone());
             }
             return;
         }
@@ -1423,7 +1686,13 @@ impl AppMachine {
                 step.failed_items += step.items_of(link.index);
                 step.reason.get_or_insert(code);
                 let none = ItemRow::default();
-                Self::write_item(tx, &pipeline.id, &link.step, link.index, &none);
+                Self::write_item(
+                    &self.state.component.tables,
+                    &pipeline.id,
+                    &link.step,
+                    link.index,
+                    none,
+                );
             }
             None => {
                 self.pin_files(tx, made.iter().map(|o| &o.id), 1, ts_ms);
@@ -1435,13 +1704,24 @@ impl AppMachine {
                         outputs: made,
                         result,
                     };
-                    Self::write_item(tx, &pipeline.id, &link.step, link.index, &item);
+                    Self::write_item(
+                        &self.state.component.tables,
+                        &pipeline.id,
+                        &link.step,
+                        link.index,
+                        item,
+                    );
                 }
             }
         }
-        self.settle_step(tx, &mut pipeline, &link.step);
+        self.settle_step(&mut pipeline, &link.step);
         self.settle_after_change(tx, &mut pipeline, ts_ms);
-        put_row(tx, rows::CPIPE, &pipeline.id, &pipeline);
+        let _new = self
+            .state
+            .component
+            .tables
+            .pipelines()
+            .insert(pipeline.id.clone(), pipeline.clone());
     }
 
     /// How many items of `step` may fail: none once the run is being stopped.
@@ -1456,7 +1736,7 @@ impl AppMachine {
     /// Ends a running step whose runs are all final and either all started or no longer going to
     /// be: it succeeds only if every run was started and the failures stay within its allowance.
     /// Past the allowance it cancels the runs still going.
-    fn settle_step(&mut self, tx: &mut StateTx<'_>, pipeline: &mut PipelineRun, name: &str) {
+    fn settle_step(&mut self, pipeline: &mut PipelineRun, name: &str) {
         let Some(step) = pipeline.steps.get(name) else {
             return;
         };
@@ -1467,7 +1747,7 @@ impl AppMachine {
         let over = step.failed_items > allowed;
         let stopped = over || step.capped || pipeline.cancel_requested || pipeline.stopping;
         if over {
-            self.flag_cancel(tx, &pipeline.id, Some(name));
+            self.flag_cancel(&pipeline.id, Some(name));
         }
         let started = step.started;
         let all_final = step.finished == started;
@@ -1495,7 +1775,7 @@ impl AppMachine {
 
     /// [`Self::settle_step`] for every running step: a step between waves has no run left to
     /// settle it when the run is cancelled.
-    fn settle_running_steps(&mut self, tx: &mut StateTx<'_>, pipeline: &mut PipelineRun) {
+    fn settle_running_steps(&mut self, pipeline: &mut PipelineRun) {
         let running: Vec<String> = pipeline
             .steps
             .iter()
@@ -1503,7 +1783,7 @@ impl AppMachine {
             .map(|(n, _)| n.clone())
             .collect();
         for name in running {
-            self.settle_step(tx, pipeline, &name);
+            self.settle_step(pipeline, &name);
         }
     }
 
@@ -1526,8 +1806,8 @@ impl AppMachine {
                     step.status = StepStatus::Cancelled;
                 }
             }
-            self.flag_cancel(tx, &pipeline.id, None);
-            self.settle_running_steps(tx, pipeline);
+            self.flag_cancel(&pipeline.id, None);
+            self.settle_running_steps(pipeline);
         }
         self.settle_pipeline(tx, pipeline, ts_ms);
     }
@@ -1551,12 +1831,15 @@ impl AppMachine {
             PipelineState::Failed
         };
         pipeline.end_ts_ms = Some(ts_ms);
+        pipeline.usage_held = Units::default();
         if pipeline
             .retention
             .as_ref()
             .is_some_and(|r| !r.intermediates_released)
         {
-            let files = Self::step_files(tx, pipeline, |s| !pipeline.is_final(s));
+            let files = Self::step_files(&self.state.component.tables, pipeline, |s| {
+                !pipeline.is_final(s)
+            });
             self.pin_files(tx, &files, -1, ts_ms);
             pipeline
                 .retention
@@ -1570,10 +1853,11 @@ impl AppMachine {
             let Some(old) = self.state.component.head.finished_pipelines.pop_front() else {
                 break;
             };
-            if let Some(dropped) = get_row::<PipelineRun>(tx, rows::CPIPE, &old) {
-                Self::drop_step_proofs(tx, &dropped);
-                let held = Self::unreleased_outputs(tx, &dropped);
-                let outputs = Self::drop_step_items(tx, &dropped);
+            if let Some(dropped) = self.state.component.tables.pipelines().get(&old) {
+                let tables = &self.state.component.tables;
+                Self::drop_step_proofs(tables, &dropped);
+                let held = Self::unreleased_outputs(tables, &dropped);
+                let outputs = Self::drop_step_items(tables, &dropped);
                 self.pin_files(tx, held.as_ref().unwrap_or(&outputs), -1, ts_ms);
                 for (id, n) in &dropped.final_files {
                     let _held = self.count_final(tx, id, -i64::from(*n));
@@ -1588,10 +1872,10 @@ impl AppMachine {
                 }
                 Self::release_run_scopes(tx, &dropped);
                 if let Some(key) = &dropped.key {
-                    tx.delete_hidden(rows::CPKEY, key.as_bytes());
+                    let _gone = self.state.component.tables.pipeline_keys().remove(key);
                 }
             }
-            tx.delete_hidden(rows::CPIPE, old.as_bytes());
+            let _gone = self.state.component.tables.pipelines().remove(&old);
         }
     }
 }
@@ -1599,32 +1883,30 @@ impl AppMachine {
 impl AppMachine {
     /// The files the item rows of the steps `keep` names pin, one per pin.
     fn step_files(
-        tx: &StateTx<'_>,
+        tables: &AppTables,
         pipeline: &PipelineRun,
         keep: impl Fn(&str) -> bool,
     ) -> Vec<String> {
         let mut files = Vec::new();
         for (name, step) in pipeline.steps.iter().filter(|(n, _)| keep(n)) {
             files.extend(step.outputs().map(|o| o.id.clone()));
-            for index in 0..step.started {
-                let key = item_key(&pipeline.id, name, index);
-                let item = get_row::<ItemRow>(tx, rows::CITEM, &key);
-                files.extend(item.into_iter().flat_map(|i| i.outputs).map(|o| o.id));
+            for (_, item) in step_items(tables, &pipeline.id, name) {
+                files.extend(item.outputs.into_iter().map(|o| o.id));
             }
         }
         files
     }
 
     /// The output holds a run under the retention rules still has; none for a run without them.
-    fn unreleased_outputs(tx: &StateTx<'_>, run: &PipelineRun) -> Option<Vec<String>> {
+    fn unreleased_outputs(tables: &AppTables, run: &PipelineRun) -> Option<Vec<String>> {
         let r = run.retention.as_ref()?;
         let is_final = |s: &str| run.is_final(s);
         let mut files = Vec::new();
         if !r.intermediates_released {
-            files.extend(Self::step_files(tx, run, |s| !is_final(s)));
+            files.extend(Self::step_files(tables, run, |s| !is_final(s)));
         }
         if !r.finals_released {
-            files.extend(Self::step_files(tx, run, is_final));
+            files.extend(Self::step_files(tables, run, is_final));
         }
         Some(files)
     }
@@ -1638,12 +1920,9 @@ impl AppMachine {
             return false;
         }
         let final_ms = u64::from(self.result_days()) * DAY_MS;
-        let cache_due = c
-            .head
-            .step_cache
-            .front()
-            .and_then(|key| self.cache_entry(key))
-            .is_some_and(|e| e.ts_ms.saturating_add(super::step_cache::CACHE_TTL_MS) <= now_ms);
+        let cache_due = self.oldest_cache_entry().is_some_and(|(_, e)| {
+            e.ts_ms.saturating_add(super::step_cache::CACHE_TTL_MS) <= now_ms
+        });
         cache_due
             || c.blobs.idle_due(now_ms)
             || c.head.finished_pipelines.iter().any(|id| {
@@ -1672,7 +1951,7 @@ impl AppMachine {
             .cloned()
             .collect();
         for id in finished {
-            let Some(mut run) = get_row::<PipelineRun>(tx, rows::CPIPE, &id) else {
+            let Some(mut run) = self.state.component.tables.pipelines().get(&id) else {
                 continue;
             };
             let (Some(end), Some(r)) = (run.end_ts_ms, run.retention.clone()) else {
@@ -1689,7 +1968,8 @@ impl AppMachine {
                 });
             }
             if !r.finals_released && due(final_ms) {
-                let files = Self::step_files(tx, &run, |s| run.is_final(s));
+                let files =
+                    Self::step_files(&self.state.component.tables, &run, |s| run.is_final(s));
                 self.pin_files(tx, &files, -1, now_ms);
                 for (id, n) in std::mem::take(&mut run.final_files) {
                     let _held = self.count_final(tx, &id, -i64::from(n));
@@ -1699,7 +1979,12 @@ impl AppMachine {
                     .for_each(|r| r.finals_released = true);
             }
             if run.retention != Some(r) {
-                put_row(tx, rows::CPIPE, &id, &run);
+                let _new = self
+                    .state
+                    .component
+                    .tables
+                    .pipelines()
+                    .insert(id.clone(), run.clone());
             }
         }
     }
@@ -1730,9 +2015,19 @@ fn keep_result(step: &mut StepState, result: &[u8]) -> Option<Bytes> {
     Some(Bytes(result.to_vec()))
 }
 
-/// The key of run `index` of `step` in `rows::CITEM`; the index is padded so keys sort by it.
-pub(super) fn item_key(pipeline: &str, step: &str, index: u32) -> String {
-    format!("{pipeline}/{step}/{index:08}")
+/// The item rows of `step` of pipeline run `pipeline`, by index: one key range of the
+/// `stepItems` table, nothing read for a run that has no row.
+pub(super) fn step_items(tables: &AppTables, pipeline: &str, step: &str) -> Vec<(u32, ItemRow)> {
+    let prefix = [
+        KeyPart::Str(pipeline.to_owned()),
+        KeyPart::Str(step.to_owned()),
+    ];
+    tables
+        .step_items()
+        .under(&prefix)
+        .into_iter()
+        .map(|((_, _, index), item)| (index, item))
+        .collect()
 }
 
 /// The id of run `index` of `step`, fixed by the pipeline run so a repeated start is no new run.
@@ -1755,6 +2050,8 @@ enum Refusal {
 struct Wave {
     started: u32,
     hits: Vec<(u32, String, CacheEntry)>,
+    /// The runs the wave made records of: fewer than the decision's when a hit was gone.
+    fresh: Vec<StepRun>,
 }
 
 /// One index of a wave: a run to start or a cache hit.
@@ -1804,6 +2101,7 @@ fn same_start(known: &PipelineRun, entry: &PipelineStartEntry) -> bool {
         && known.caller == entry.caller
         && known.fail_fast == entry.fail_fast
         && known.cost == entry.cost
+        && known.usage == entry.usage
         && known.retry_of == entry.retry_of
         && known.limits == entry.limits
         && known.key == entry.key
@@ -1877,7 +2175,7 @@ mod earlier_shape_tests {
         assert_eq!(step.results_bytes, 2);
         assert_eq!(step.legacy_items, 3);
         // No item rows exist for it; its finished runs' data is the record's own.
-        step.fill("p", "a", |_| None);
+        step.fill("p", "a", []);
         assert!(!step.items_unreadable, "{step:?}");
         assert_eq!(step.runs, ["p.a.0", "p.a.1", "p.a.2"]);
         assert_eq!(
@@ -1899,14 +2197,12 @@ mod earlier_shape_tests {
         step.finished += 1;
         let stored = serde_json::to_value(&step).unwrap();
         let mut step: StepState = serde_json::from_value(stored).unwrap();
-        let row = crate::stored::row(&ItemRow {
+        let row = ItemRow {
             cached_key: None,
             outputs: vec![],
             result: None,
-        })
-        .unwrap();
-        let key3 = item_key("p", "a", 3);
-        step.fill("p", "a", |k| (k == key3).then(|| row.clone()));
+        };
+        step.fill("p", "a", [(3, row)]);
         assert!(!step.items_unreadable, "{step:?}");
         assert_eq!(step.started, 4);
         assert_eq!(step.outputs().count(), 2);

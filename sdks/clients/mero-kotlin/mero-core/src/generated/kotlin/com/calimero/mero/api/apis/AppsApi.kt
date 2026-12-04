@@ -63,6 +63,9 @@ import com.calimero.mero.api.models.ApprovalLogged
 import com.calimero.mero.api.models.BlobList
 import com.calimero.mero.api.models.BlobStored
 import com.calimero.mero.api.models.BlobView
+import com.calimero.mero.api.models.BytesEgress
+import com.calimero.mero.api.models.BytesEgressLog
+import com.calimero.mero.api.models.BytesEgressSetRequest
 import com.calimero.mero.api.models.ConfirmOnly
 import com.calimero.mero.api.models.DelegationMade
 import com.calimero.mero.api.models.Delegations
@@ -1527,7 +1530,7 @@ open class AppsApi(basePath: kotlin.String = defaultBasePath, client: Call.Facto
     /**
      * POST /apps/{app}/methods/{method}
      * Call a method by its path
-     * The body of &#x60;/intents&#x60; or &#x60;/views&#x60; without &#x60;method&#x60;, which the path names, as the app&#39;s OpenAPI document lists it: a view the running bundle&#39;s ABI declares (without &#x60;confirm&#x60;) is answered as &#x60;/views&#x60;, anything else as &#x60;/intents&#x60;, with that route&#39;s gate, step-up and limits. Retry-safe as a view always, as a call with &#x60;idempotencyKey&#x60;. &#x60;args&#x60;, &#x60;result&#x60; and each event&#39;s &#x60;data&#x60; are the app&#39;s own JSON, free-form here: the app&#39;s ABI (&#x60;GET /apps/{app}/abi&#x60;, or its OpenAPI document) types them.  **Who:** whoever the app&#39;s grants admit (&#x60;anyone&#x60;: any signed-in account). **Step-up:** when the method is a &#x60;confirm&#x60; method of the app&#39;s ABI, answers &#x60;412 CONFIRM_REQUIRED&#x60; first; send the same request again with &#x60;confirm&#x60;, a passkey assertion over &#x60;details.challenge&#x60;.
+     * The body of &#x60;/intents&#x60; or &#x60;/views&#x60; without &#x60;method&#x60;, which the path names, as the app&#39;s OpenAPI document lists it: a view the running bundle&#39;s ABI declares (without &#x60;confirm&#x60;) is answered as &#x60;/views&#x60;, anything else as &#x60;/intents&#x60;, with that route&#39;s gate, step-up and limits. Retry-safe as a view always, as a call with &#x60;idempotencyKey&#x60;. &#x60;args&#x60;, &#x60;result&#x60; and each event&#39;s &#x60;data&#x60; are the app&#39;s own JSON, free-form here: the app&#39;s ABI (&#x60;GET /apps/{app}/abi&#x60;, or its OpenAPI document) types them. A body of any media type but JSON is the call&#39;s byte body, up to 16 MiB: a method marked &#x60;acceptsBody&#x60; in the ABI takes it (any other is &#x60;400 NO_BODY_EXPECTED&#x60;, a view included), the node stores it as a file of the app, charged to the app&#39;s payer, on a majority of its replicas before the method runs, and &#x60;bytes.body&#x60; answers the file&#39;s id in that run. The args go in the &#x60;X-Calimero-Args&#x60; header (base64url JSON, at most 8 KiB; &#x60;400 BAD_ARGS_HEADER&#x60;) and the idempotency key in &#x60;Idempotency-Key&#x60;. A body no majority took is &#x60;503 BYTES_UNAVAILABLE&#x60; with &#x60;Retry-After&#x60;: nothing is logged and the key is not spent. A key already spent answers only the body it was spent on: another body, or none, is &#x60;409 KEY_BODY_MISMATCH&#x60;. A body the method does not store is collected as an unreferenced file is, and each such body counts as at least 16 MiB: an account whose bodies no call kept came to 256 MiB in the last day, per app, is refused another, as is any account once the app&#39;s came to 4 GiB: &#x60;429 TOO_MANY_UNUSED_BODIES&#x60;. A view that answers a stream is answered as &#x60;/views&#x60; does.  **Who:** whoever the app&#39;s grants admit (&#x60;anyone&#x60;: any signed-in account). **Step-up:** when the method is a &#x60;confirm&#x60; method of the app&#39;s ABI, answers &#x60;412 CONFIRM_REQUIRED&#x60; first; send the same request again with &#x60;confirm&#x60;, a passkey assertion over &#x60;details.challenge&#x60;.
      * @param app 
      * @param method 
      * @param appMethodRequest 
@@ -1561,7 +1564,7 @@ open class AppsApi(basePath: kotlin.String = defaultBasePath, client: Call.Facto
     /**
      * POST /apps/{app}/methods/{method}
      * Call a method by its path
-     * The body of &#x60;/intents&#x60; or &#x60;/views&#x60; without &#x60;method&#x60;, which the path names, as the app&#39;s OpenAPI document lists it: a view the running bundle&#39;s ABI declares (without &#x60;confirm&#x60;) is answered as &#x60;/views&#x60;, anything else as &#x60;/intents&#x60;, with that route&#39;s gate, step-up and limits. Retry-safe as a view always, as a call with &#x60;idempotencyKey&#x60;. &#x60;args&#x60;, &#x60;result&#x60; and each event&#39;s &#x60;data&#x60; are the app&#39;s own JSON, free-form here: the app&#39;s ABI (&#x60;GET /apps/{app}/abi&#x60;, or its OpenAPI document) types them.  **Who:** whoever the app&#39;s grants admit (&#x60;anyone&#x60;: any signed-in account). **Step-up:** when the method is a &#x60;confirm&#x60; method of the app&#39;s ABI, answers &#x60;412 CONFIRM_REQUIRED&#x60; first; send the same request again with &#x60;confirm&#x60;, a passkey assertion over &#x60;details.challenge&#x60;.
+     * The body of &#x60;/intents&#x60; or &#x60;/views&#x60; without &#x60;method&#x60;, which the path names, as the app&#39;s OpenAPI document lists it: a view the running bundle&#39;s ABI declares (without &#x60;confirm&#x60;) is answered as &#x60;/views&#x60;, anything else as &#x60;/intents&#x60;, with that route&#39;s gate, step-up and limits. Retry-safe as a view always, as a call with &#x60;idempotencyKey&#x60;. &#x60;args&#x60;, &#x60;result&#x60; and each event&#39;s &#x60;data&#x60; are the app&#39;s own JSON, free-form here: the app&#39;s ABI (&#x60;GET /apps/{app}/abi&#x60;, or its OpenAPI document) types them. A body of any media type but JSON is the call&#39;s byte body, up to 16 MiB: a method marked &#x60;acceptsBody&#x60; in the ABI takes it (any other is &#x60;400 NO_BODY_EXPECTED&#x60;, a view included), the node stores it as a file of the app, charged to the app&#39;s payer, on a majority of its replicas before the method runs, and &#x60;bytes.body&#x60; answers the file&#39;s id in that run. The args go in the &#x60;X-Calimero-Args&#x60; header (base64url JSON, at most 8 KiB; &#x60;400 BAD_ARGS_HEADER&#x60;) and the idempotency key in &#x60;Idempotency-Key&#x60;. A body no majority took is &#x60;503 BYTES_UNAVAILABLE&#x60; with &#x60;Retry-After&#x60;: nothing is logged and the key is not spent. A key already spent answers only the body it was spent on: another body, or none, is &#x60;409 KEY_BODY_MISMATCH&#x60;. A body the method does not store is collected as an unreferenced file is, and each such body counts as at least 16 MiB: an account whose bodies no call kept came to 256 MiB in the last day, per app, is refused another, as is any account once the app&#39;s came to 4 GiB: &#x60;429 TOO_MANY_UNUSED_BODIES&#x60;. A view that answers a stream is answered as &#x60;/views&#x60; does.  **Who:** whoever the app&#39;s grants admit (&#x60;anyone&#x60;: any signed-in account). **Step-up:** when the method is a &#x60;confirm&#x60; method of the app&#39;s ABI, answers &#x60;412 CONFIRM_REQUIRED&#x60; first; send the same request again with &#x60;confirm&#x60;, a passkey assertion over &#x60;details.challenge&#x60;.
      * @param app 
      * @param method 
      * @param appMethodRequest 
@@ -2676,7 +2679,7 @@ open class AppsApi(basePath: kotlin.String = defaultBasePath, client: Call.Facto
     /**
      * PUT /apps/{app}/secrets/{name}
      * Set an app&#39;s own value of a declared secret
-     * Attached by the node only where the secret&#39;s binding says (its host, header or body field), never shown again (&#x60;app_secrets&#x60; answers its fingerprint), kept in the app&#39;s log on its replicas, out of the app&#39;s own reach. The owner, or whoever manages the organization&#39;s apps, with a step-up over &#x60;{ name, fingerprint }&#x60;: the value is never in the consent. &#x60;404&#x60; for a name the release does not declare; 1 to 4,096 bytes (&#x60;400 BAD_SECRET&#x60;); &#x60;409 CLUSTER_NOT_UPGRADED&#x60; while a node runs an earlier release.  **Who:** an account holder (a passkey session not bound to an app&#39;s frontend). **Step-up:** answers &#x60;412 CONFIRM_REQUIRED&#x60; first; send the same request again with &#x60;confirm&#x60;, a passkey assertion over &#x60;details.challenge&#x60;.
+     * Attached by the node only where the secret&#39;s binding says (its host, header or body field), never shown again (&#x60;app_secrets&#x60; answers its fingerprint), kept in the app&#39;s log on its replicas, out of the app&#39;s own reach. The owner, or whoever manages the organization&#39;s apps, with a step-up over &#x60;{ name, fingerprint }&#x60;: the value is never in the consent. &#x60;404&#x60; for a name the release does not declare; &#x60;403 SECRET_MANAGED&#x60;, before any step-up, for one a secret of the cluster operator&#39;s covers (&#x60;managed&#x60; in &#x60;app_secrets&#x60;); 1 to 4,096 bytes (&#x60;400 BAD_SECRET&#x60;); &#x60;409 CLUSTER_NOT_UPGRADED&#x60; while a node runs an earlier release.  **Who:** an account holder (a passkey session not bound to an app&#39;s frontend). **Step-up:** answers &#x60;412 CONFIRM_REQUIRED&#x60; first; send the same request again with &#x60;confirm&#x60;, a passkey assertion over &#x60;details.challenge&#x60;.
      * @param app 
      * @param name 
      * @param appSecretSetRequest 
@@ -2710,7 +2713,7 @@ open class AppsApi(basePath: kotlin.String = defaultBasePath, client: Call.Facto
     /**
      * PUT /apps/{app}/secrets/{name}
      * Set an app&#39;s own value of a declared secret
-     * Attached by the node only where the secret&#39;s binding says (its host, header or body field), never shown again (&#x60;app_secrets&#x60; answers its fingerprint), kept in the app&#39;s log on its replicas, out of the app&#39;s own reach. The owner, or whoever manages the organization&#39;s apps, with a step-up over &#x60;{ name, fingerprint }&#x60;: the value is never in the consent. &#x60;404&#x60; for a name the release does not declare; 1 to 4,096 bytes (&#x60;400 BAD_SECRET&#x60;); &#x60;409 CLUSTER_NOT_UPGRADED&#x60; while a node runs an earlier release.  **Who:** an account holder (a passkey session not bound to an app&#39;s frontend). **Step-up:** answers &#x60;412 CONFIRM_REQUIRED&#x60; first; send the same request again with &#x60;confirm&#x60;, a passkey assertion over &#x60;details.challenge&#x60;.
+     * Attached by the node only where the secret&#39;s binding says (its host, header or body field), never shown again (&#x60;app_secrets&#x60; answers its fingerprint), kept in the app&#39;s log on its replicas, out of the app&#39;s own reach. The owner, or whoever manages the organization&#39;s apps, with a step-up over &#x60;{ name, fingerprint }&#x60;: the value is never in the consent. &#x60;404&#x60; for a name the release does not declare; &#x60;403 SECRET_MANAGED&#x60;, before any step-up, for one a secret of the cluster operator&#39;s covers (&#x60;managed&#x60; in &#x60;app_secrets&#x60;); 1 to 4,096 bytes (&#x60;400 BAD_SECRET&#x60;); &#x60;409 CLUSTER_NOT_UPGRADED&#x60; while a node runs an earlier release.  **Who:** an account holder (a passkey session not bound to an app&#39;s frontend). **Step-up:** answers &#x60;412 CONFIRM_REQUIRED&#x60; first; send the same request again with &#x60;confirm&#x60;, a passkey assertion over &#x60;details.challenge&#x60;.
      * @param app 
      * @param name 
      * @param appSecretSetRequest 
@@ -2756,7 +2759,7 @@ open class AppsApi(basePath: kotlin.String = defaultBasePath, client: Call.Facto
     /**
      * GET /apps/{app}/secrets
      * The secrets an app&#39;s release declares
-     * For each secret the release the instance runs declares (its signed manifest&#39;s &#x60;secrets&#x60;): its binding, the one &#x60;host&#x60;, the path prefixes there it is attached under (&#x60;paths&#x60;, on whole segments; &#x60;/&#x60; for every path) and the one place the node attaches it (&#x60;header&#x60; with its &#x60;format&#x60;, or &#x60;bodyField&#x60;), with &#x60;binding&#x60; saying it in one line (\&quot;sends OPENAI_API_KEY as the Authorization header (Bearer …) to api.openai.com under /v1/\&quot;), its description and whether it is required, and &#x60;source&#x60;: &#x60;app&#x60; when the instance has its own value (with its &#x60;fingerprint&#x60;, the first 16 hex digits of its SHA-256, &#x60;setBy&#x60; and &#x60;setAt&#x60;), else &#x60;deployment&#x60; when the deployment it was created from holds one (&#x60;deployment_secret_set&#x60;; nothing more of it), else &#x60;cluster&#x60; (the operator&#39;s, if it bound one). Never a value. The owner, or whoever manages the organization&#39;s apps.  **Who:** signed in (a session or an API key).
+     * For each secret the release the instance runs declares (its signed manifest&#39;s &#x60;secrets&#x60;): its binding, the one &#x60;host&#x60;, the path prefixes there it is attached under (&#x60;paths&#x60;, on whole segments; &#x60;/&#x60; for every path) and the one place the node attaches it (&#x60;header&#x60; with its &#x60;format&#x60;, or &#x60;bodyField&#x60;), with &#x60;binding&#x60; saying it in one line (\&quot;sends OPENAI_API_KEY as the Authorization header (Bearer …) to api.openai.com under /v1/\&quot;), its description and whether it is required, and &#x60;source&#x60;: &#x60;app&#x60; when the instance has its own value (with its &#x60;fingerprint&#x60;, the first 16 hex digits of its SHA-256, &#x60;setBy&#x60; and &#x60;setAt&#x60;), else &#x60;deployment&#x60; when the deployment it was created from holds one (&#x60;deployment_secret_set&#x60;; nothing more of it), else &#x60;operator&#x60; when the cluster operator&#39;s value of it is granted to the instance or its organization and scoped to its package, signer and the binding&#39;s host (&#x60;ops_secret_set&#x60;, &#x60;ops_secret_grant&#x60;; nothing more of it), else &#x60;cluster&#x60; (a node&#39;s operator value, if it bound one). &#x60;managed: true&#x60; when a secret of the cluster operator&#39;s of that name is scoped to the release&#39;s package and signer: then no value of the instance&#39;s own or its deployment&#39;s is used, &#x60;source&#x60; is &#x60;operator&#x60; while the secret is granted to the instance and bound to the binding&#39;s host, else &#x60;cluster&#x60;. Never a value. The owner, or whoever manages the organization&#39;s apps.  **Who:** signed in (a session or an API key).
      * @param app 
      * @return AppSecrets
      * @throws IllegalStateException If the request is not correctly configured
@@ -2788,7 +2791,7 @@ open class AppsApi(basePath: kotlin.String = defaultBasePath, client: Call.Facto
     /**
      * GET /apps/{app}/secrets
      * The secrets an app&#39;s release declares
-     * For each secret the release the instance runs declares (its signed manifest&#39;s &#x60;secrets&#x60;): its binding, the one &#x60;host&#x60;, the path prefixes there it is attached under (&#x60;paths&#x60;, on whole segments; &#x60;/&#x60; for every path) and the one place the node attaches it (&#x60;header&#x60; with its &#x60;format&#x60;, or &#x60;bodyField&#x60;), with &#x60;binding&#x60; saying it in one line (\&quot;sends OPENAI_API_KEY as the Authorization header (Bearer …) to api.openai.com under /v1/\&quot;), its description and whether it is required, and &#x60;source&#x60;: &#x60;app&#x60; when the instance has its own value (with its &#x60;fingerprint&#x60;, the first 16 hex digits of its SHA-256, &#x60;setBy&#x60; and &#x60;setAt&#x60;), else &#x60;deployment&#x60; when the deployment it was created from holds one (&#x60;deployment_secret_set&#x60;; nothing more of it), else &#x60;cluster&#x60; (the operator&#39;s, if it bound one). Never a value. The owner, or whoever manages the organization&#39;s apps.  **Who:** signed in (a session or an API key).
+     * For each secret the release the instance runs declares (its signed manifest&#39;s &#x60;secrets&#x60;): its binding, the one &#x60;host&#x60;, the path prefixes there it is attached under (&#x60;paths&#x60;, on whole segments; &#x60;/&#x60; for every path) and the one place the node attaches it (&#x60;header&#x60; with its &#x60;format&#x60;, or &#x60;bodyField&#x60;), with &#x60;binding&#x60; saying it in one line (\&quot;sends OPENAI_API_KEY as the Authorization header (Bearer …) to api.openai.com under /v1/\&quot;), its description and whether it is required, and &#x60;source&#x60;: &#x60;app&#x60; when the instance has its own value (with its &#x60;fingerprint&#x60;, the first 16 hex digits of its SHA-256, &#x60;setBy&#x60; and &#x60;setAt&#x60;), else &#x60;deployment&#x60; when the deployment it was created from holds one (&#x60;deployment_secret_set&#x60;; nothing more of it), else &#x60;operator&#x60; when the cluster operator&#39;s value of it is granted to the instance or its organization and scoped to its package, signer and the binding&#39;s host (&#x60;ops_secret_set&#x60;, &#x60;ops_secret_grant&#x60;; nothing more of it), else &#x60;cluster&#x60; (a node&#39;s operator value, if it bound one). &#x60;managed: true&#x60; when a secret of the cluster operator&#39;s of that name is scoped to the release&#39;s package and signer: then no value of the instance&#39;s own or its deployment&#39;s is used, &#x60;source&#x60; is &#x60;operator&#x60; while the secret is granted to the instance and bound to the binding&#39;s host, else &#x60;cluster&#x60;. Never a value. The owner, or whoever manages the organization&#39;s apps.  **Who:** signed in (a session or an API key).
      * @param app 
      * @return ApiResponse<AppSecrets?>
      * @throws IllegalStateException If the request is not correctly configured
@@ -4201,6 +4204,229 @@ open class AppsApi(basePath: kotlin.String = defaultBasePath, client: Call.Facto
     }
 
     /**
+     * GET /apps/{app}/egress/bytes/log
+     * An app&#39;s bytes egress log
+     * Every stream that started to a caller who is neither the app&#39;s owner nor a member of its organization, as core logged it (the app cannot write or drop a row), the last 1,000; the app&#39;s owner or an admin of its organization.  **Who:** an account holder (a passkey session not bound to an app&#39;s frontend).
+     * @param app 
+     * @return BytesEgressLog
+     * @throws IllegalStateException If the request is not correctly configured
+     * @throws IOException Rethrows the OkHttp execute method exception
+     * @throws UnsupportedOperationException If the API returns an informational or redirection response
+     * @throws ClientException If the API returns a client error response
+     * @throws ServerException If the API returns a server error response
+     */
+    @Suppress("UNCHECKED_CAST")
+    @Throws(IllegalStateException::class, IOException::class, UnsupportedOperationException::class, ClientException::class, ServerException::class)
+    suspend fun bytesEgressLog(app: kotlin.String) : BytesEgressLog = withContext(Dispatchers.IO) {
+        val localVarResponse = bytesEgressLogWithHttpInfo(app = app)
+
+        return@withContext when (localVarResponse.responseType) {
+            ResponseType.Success -> (localVarResponse as Success<*>).data as BytesEgressLog
+            ResponseType.Informational -> throw UnsupportedOperationException("Client does not support Informational responses.")
+            ResponseType.Redirection -> throw UnsupportedOperationException("Client does not support Redirection responses.")
+            ResponseType.ClientError -> {
+                val localVarError = localVarResponse as ClientError<*>
+                throw ClientException("Client error : ${localVarError.statusCode} ${localVarError.message.orEmpty()}", localVarError.statusCode, localVarResponse)
+            }
+            ResponseType.ServerError -> {
+                val localVarError = localVarResponse as ServerError<*>
+                throw ServerException("Server error : ${localVarError.statusCode} ${localVarError.message.orEmpty()} ${localVarError.body}", localVarError.statusCode, localVarResponse)
+            }
+        }
+    }
+
+    /**
+     * GET /apps/{app}/egress/bytes/log
+     * An app&#39;s bytes egress log
+     * Every stream that started to a caller who is neither the app&#39;s owner nor a member of its organization, as core logged it (the app cannot write or drop a row), the last 1,000; the app&#39;s owner or an admin of its organization.  **Who:** an account holder (a passkey session not bound to an app&#39;s frontend).
+     * @param app 
+     * @return ApiResponse<BytesEgressLog?>
+     * @throws IllegalStateException If the request is not correctly configured
+     * @throws IOException Rethrows the OkHttp execute method exception
+     */
+    @Suppress("UNCHECKED_CAST")
+    @Throws(IllegalStateException::class, IOException::class)
+    suspend fun bytesEgressLogWithHttpInfo(app: kotlin.String) : ApiResponse<BytesEgressLog?> = withContext(Dispatchers.IO) {
+        val localVariableConfig = bytesEgressLogRequestConfig(app = app)
+
+        return@withContext request<Unit, BytesEgressLog>(
+            localVariableConfig
+        )
+    }
+
+    /**
+     * To obtain the request config of the operation bytesEgressLog
+     *
+     * @param app 
+     * @return RequestConfig
+     */
+    fun bytesEgressLogRequestConfig(app: kotlin.String) : RequestConfig<Unit> {
+        val localVariableBody = null
+        val localVariableQuery: MultiValueMap = mutableMapOf()
+        val localVariableHeaders: MutableMap<String, String> = mutableMapOf()
+        localVariableHeaders["Accept"] = "application/json"
+
+        return RequestConfig(
+            method = RequestMethod.GET,
+            path = "/apps/{app}/egress/bytes/log".replace("{"+"app"+"}", encodeURIComponent(app.toString())),
+            query = localVariableQuery,
+            headers = localVariableHeaders,
+            requiresAuthentication = true,
+            body = localVariableBody
+        )
+    }
+
+    /**
+     * GET /apps/{app}/egress/bytes
+     * An app&#39;s bytes egress switch
+     * Whether the app&#39;s release declares &#x60;bytes.egress&#x60; and the owner&#39;s switch as last set (none while it never was: off); the app&#39;s owner or an admin of its organization.  **Who:** an account holder (a passkey session not bound to an app&#39;s frontend).
+     * @param app 
+     * @return BytesEgress
+     * @throws IllegalStateException If the request is not correctly configured
+     * @throws IOException Rethrows the OkHttp execute method exception
+     * @throws UnsupportedOperationException If the API returns an informational or redirection response
+     * @throws ClientException If the API returns a client error response
+     * @throws ServerException If the API returns a server error response
+     */
+    @Suppress("UNCHECKED_CAST")
+    @Throws(IllegalStateException::class, IOException::class, UnsupportedOperationException::class, ClientException::class, ServerException::class)
+    suspend fun bytesEgressRead(app: kotlin.String) : BytesEgress = withContext(Dispatchers.IO) {
+        val localVarResponse = bytesEgressReadWithHttpInfo(app = app)
+
+        return@withContext when (localVarResponse.responseType) {
+            ResponseType.Success -> (localVarResponse as Success<*>).data as BytesEgress
+            ResponseType.Informational -> throw UnsupportedOperationException("Client does not support Informational responses.")
+            ResponseType.Redirection -> throw UnsupportedOperationException("Client does not support Redirection responses.")
+            ResponseType.ClientError -> {
+                val localVarError = localVarResponse as ClientError<*>
+                throw ClientException("Client error : ${localVarError.statusCode} ${localVarError.message.orEmpty()}", localVarError.statusCode, localVarResponse)
+            }
+            ResponseType.ServerError -> {
+                val localVarError = localVarResponse as ServerError<*>
+                throw ServerException("Server error : ${localVarError.statusCode} ${localVarError.message.orEmpty()} ${localVarError.body}", localVarError.statusCode, localVarResponse)
+            }
+        }
+    }
+
+    /**
+     * GET /apps/{app}/egress/bytes
+     * An app&#39;s bytes egress switch
+     * Whether the app&#39;s release declares &#x60;bytes.egress&#x60; and the owner&#39;s switch as last set (none while it never was: off); the app&#39;s owner or an admin of its organization.  **Who:** an account holder (a passkey session not bound to an app&#39;s frontend).
+     * @param app 
+     * @return ApiResponse<BytesEgress?>
+     * @throws IllegalStateException If the request is not correctly configured
+     * @throws IOException Rethrows the OkHttp execute method exception
+     */
+    @Suppress("UNCHECKED_CAST")
+    @Throws(IllegalStateException::class, IOException::class)
+    suspend fun bytesEgressReadWithHttpInfo(app: kotlin.String) : ApiResponse<BytesEgress?> = withContext(Dispatchers.IO) {
+        val localVariableConfig = bytesEgressReadRequestConfig(app = app)
+
+        return@withContext request<Unit, BytesEgress>(
+            localVariableConfig
+        )
+    }
+
+    /**
+     * To obtain the request config of the operation bytesEgressRead
+     *
+     * @param app 
+     * @return RequestConfig
+     */
+    fun bytesEgressReadRequestConfig(app: kotlin.String) : RequestConfig<Unit> {
+        val localVariableBody = null
+        val localVariableQuery: MultiValueMap = mutableMapOf()
+        val localVariableHeaders: MutableMap<String, String> = mutableMapOf()
+        localVariableHeaders["Accept"] = "application/json"
+
+        return RequestConfig(
+            method = RequestMethod.GET,
+            path = "/apps/{app}/egress/bytes".replace("{"+"app"+"}", encodeURIComponent(app.toString())),
+            query = localVariableQuery,
+            headers = localVariableHeaders,
+            requiresAuthentication = true,
+            body = localVariableBody
+        )
+    }
+
+    /**
+     * POST /apps/{app}/egress/bytes
+     * Turn an app&#39;s bytes egress on or off
+     * Whether a view&#39;s stream may go to a caller who is neither the app&#39;s owner nor a member of its organization: off on every new install, even when the release declares &#x60;bytes.egress&#x60;; while off or undeclared such a stream is &#x60;404&#x60;, and the owner&#39;s and members&#39; streams are never affected. The app&#39;s owner or an admin of its organization, with a passkey over &#x60;{ on }&#x60; either way (&#x60;412&#x60; first; the retry&#39;s body adds &#x60;confirm&#x60;). Turning it on for a release that does not declare it is &#x60;409 BYTES_EGRESS_NOT_DECLARED&#x60;.  **Who:** an account holder (a passkey session not bound to an app&#39;s frontend). **Step-up:** answers &#x60;412 CONFIRM_REQUIRED&#x60; first; send the same request again with &#x60;confirm&#x60;, a passkey assertion over &#x60;details.challenge&#x60;.
+     * @param app 
+     * @param bytesEgressSetRequest 
+     * @return Logged
+     * @throws IllegalStateException If the request is not correctly configured
+     * @throws IOException Rethrows the OkHttp execute method exception
+     * @throws UnsupportedOperationException If the API returns an informational or redirection response
+     * @throws ClientException If the API returns a client error response
+     * @throws ServerException If the API returns a server error response
+     */
+    @Suppress("UNCHECKED_CAST")
+    @Throws(IllegalStateException::class, IOException::class, UnsupportedOperationException::class, ClientException::class, ServerException::class)
+    suspend fun bytesEgressSet(app: kotlin.String, bytesEgressSetRequest: BytesEgressSetRequest) : Logged = withContext(Dispatchers.IO) {
+        val localVarResponse = bytesEgressSetWithHttpInfo(app = app, bytesEgressSetRequest = bytesEgressSetRequest)
+
+        return@withContext when (localVarResponse.responseType) {
+            ResponseType.Success -> (localVarResponse as Success<*>).data as Logged
+            ResponseType.Informational -> throw UnsupportedOperationException("Client does not support Informational responses.")
+            ResponseType.Redirection -> throw UnsupportedOperationException("Client does not support Redirection responses.")
+            ResponseType.ClientError -> {
+                val localVarError = localVarResponse as ClientError<*>
+                throw ClientException("Client error : ${localVarError.statusCode} ${localVarError.message.orEmpty()}", localVarError.statusCode, localVarResponse)
+            }
+            ResponseType.ServerError -> {
+                val localVarError = localVarResponse as ServerError<*>
+                throw ServerException("Server error : ${localVarError.statusCode} ${localVarError.message.orEmpty()} ${localVarError.body}", localVarError.statusCode, localVarResponse)
+            }
+        }
+    }
+
+    /**
+     * POST /apps/{app}/egress/bytes
+     * Turn an app&#39;s bytes egress on or off
+     * Whether a view&#39;s stream may go to a caller who is neither the app&#39;s owner nor a member of its organization: off on every new install, even when the release declares &#x60;bytes.egress&#x60;; while off or undeclared such a stream is &#x60;404&#x60;, and the owner&#39;s and members&#39; streams are never affected. The app&#39;s owner or an admin of its organization, with a passkey over &#x60;{ on }&#x60; either way (&#x60;412&#x60; first; the retry&#39;s body adds &#x60;confirm&#x60;). Turning it on for a release that does not declare it is &#x60;409 BYTES_EGRESS_NOT_DECLARED&#x60;.  **Who:** an account holder (a passkey session not bound to an app&#39;s frontend). **Step-up:** answers &#x60;412 CONFIRM_REQUIRED&#x60; first; send the same request again with &#x60;confirm&#x60;, a passkey assertion over &#x60;details.challenge&#x60;.
+     * @param app 
+     * @param bytesEgressSetRequest 
+     * @return ApiResponse<Logged?>
+     * @throws IllegalStateException If the request is not correctly configured
+     * @throws IOException Rethrows the OkHttp execute method exception
+     */
+    @Suppress("UNCHECKED_CAST")
+    @Throws(IllegalStateException::class, IOException::class)
+    suspend fun bytesEgressSetWithHttpInfo(app: kotlin.String, bytesEgressSetRequest: BytesEgressSetRequest) : ApiResponse<Logged?> = withContext(Dispatchers.IO) {
+        val localVariableConfig = bytesEgressSetRequestConfig(app = app, bytesEgressSetRequest = bytesEgressSetRequest)
+
+        return@withContext request<BytesEgressSetRequest, Logged>(
+            localVariableConfig
+        )
+    }
+
+    /**
+     * To obtain the request config of the operation bytesEgressSet
+     *
+     * @param app 
+     * @param bytesEgressSetRequest 
+     * @return RequestConfig
+     */
+    fun bytesEgressSetRequestConfig(app: kotlin.String, bytesEgressSetRequest: BytesEgressSetRequest) : RequestConfig<BytesEgressSetRequest> {
+        val localVariableBody = bytesEgressSetRequest
+        val localVariableQuery: MultiValueMap = mutableMapOf()
+        val localVariableHeaders: MutableMap<String, String> = mutableMapOf()
+        localVariableHeaders["Content-Type"] = "application/json"
+        localVariableHeaders["Accept"] = "application/json"
+
+        return RequestConfig(
+            method = RequestMethod.POST,
+            path = "/apps/{app}/egress/bytes".replace("{"+"app"+"}", encodeURIComponent(app.toString())),
+            query = localVariableQuery,
+            headers = localVariableHeaders,
+            requiresAuthentication = true,
+            body = localVariableBody
+        )
+    }
+
+    /**
      * GET /apps/{app}/events
      * An app&#39;s events as server-sent events
      * Committed events from index &#x60;from&#x60;, then live ones, each to its audience. With &#x60;watch&#x3D;true&#x60;, a watch stream instead: its first frame is &#x60;event: stream&#x60; with &#x60;{ stream }&#x60;, then &#x60;event: view-result&#x60; (&#x60;id: &lt;index&gt;:&lt;seq&gt;&#x60;, &#x60;{ sub, index, answer }&#x60;, or &#x60;{ sub, index, error }&#x60; for an app error) when a watched view&#39;s answer changed (the first change at once, then at most one per the watch&#39;s interval), &#x60;event: view-changed&#x60; (&#x60;{ sub, index }&#x60;) when the new answer is over 64 KiB (read it), and &#x60;event: watch-ended&#x60; (&#x60;{ sub, reason }&#x60;: &#x60;access-lost&#x60;, &#x60;view-refused&#x60; or &#x60;read-set-unbounded&#x60;) when a watch is dropped. &#x60;stream&#x60; with &#x60;last&#x60; (or &#x60;Last-Event-ID&#x60;) resumes a stream within 30 s: each watch touched after &#x60;last&#x60; is sent its current answer again; a stream that is gone comes back as a new one followed by &#x60;event: watch-reset&#x60; (&#x60;{}&#x60;), and its watches must be added again.  **Who:** whoever the app&#39;s grants admit (&#x60;anyone&#x60;: any signed-in account).
@@ -5168,7 +5394,7 @@ open class AppsApi(basePath: kotlin.String = defaultBasePath, client: Call.Facto
     /**
      * GET /apps/{app}/pipeline-runs/{run}
      * One pipeline run
-     * Its record: &#x60;state&#x60;, &#x60;version&#x60;, &#x60;hash&#x60;, &#x60;computeBundle&#x60;, &#x60;inputs&#x60;, &#x60;params&#x60;, per-step &#x60;status&#x60;, &#x60;runs&#x60;, &#x60;outputs&#x60;, &#x60;result&#x60;, &#x60;reason&#x60; and &#x60;cost&#x60; (&#x60;cost&#x60; and &#x60;costSoFar&#x60; for a run with a cap). Sizes, hashes and results only for callers who may list the app&#39;s files.  **Who:** whoever the app&#39;s grants admit (&#x60;anyone&#x60;: any signed-in account).
+     * Its record: &#x60;state&#x60;, &#x60;version&#x60;, &#x60;hash&#x60;, &#x60;computeBundle&#x60;, &#x60;inputs&#x60;, &#x60;params&#x60;, per-step &#x60;status&#x60;, &#x60;runs&#x60;, &#x60;outputs&#x60;, &#x60;result&#x60;, &#x60;reason&#x60; and &#x60;cost&#x60; (&#x60;usage&#x60; and &#x60;usageSoFar&#x60; for a run with a budget; &#x60;cost&#x60; and &#x60;costSoFar&#x60; for a run with a cost cap that started before usage budgets). Sizes, hashes and results only for callers who may list the app&#39;s files.  **Who:** whoever the app&#39;s grants admit (&#x60;anyone&#x60;: any signed-in account).
      * @param app 
      * @param run 
      * @return PipelineRunView
@@ -5201,7 +5427,7 @@ open class AppsApi(basePath: kotlin.String = defaultBasePath, client: Call.Facto
     /**
      * GET /apps/{app}/pipeline-runs/{run}
      * One pipeline run
-     * Its record: &#x60;state&#x60;, &#x60;version&#x60;, &#x60;hash&#x60;, &#x60;computeBundle&#x60;, &#x60;inputs&#x60;, &#x60;params&#x60;, per-step &#x60;status&#x60;, &#x60;runs&#x60;, &#x60;outputs&#x60;, &#x60;result&#x60;, &#x60;reason&#x60; and &#x60;cost&#x60; (&#x60;cost&#x60; and &#x60;costSoFar&#x60; for a run with a cap). Sizes, hashes and results only for callers who may list the app&#39;s files.  **Who:** whoever the app&#39;s grants admit (&#x60;anyone&#x60;: any signed-in account).
+     * Its record: &#x60;state&#x60;, &#x60;version&#x60;, &#x60;hash&#x60;, &#x60;computeBundle&#x60;, &#x60;inputs&#x60;, &#x60;params&#x60;, per-step &#x60;status&#x60;, &#x60;runs&#x60;, &#x60;outputs&#x60;, &#x60;result&#x60;, &#x60;reason&#x60; and &#x60;cost&#x60; (&#x60;usage&#x60; and &#x60;usageSoFar&#x60; for a run with a budget; &#x60;cost&#x60; and &#x60;costSoFar&#x60; for a run with a cost cap that started before usage budgets). Sizes, hashes and results only for callers who may list the app&#39;s files.  **Who:** whoever the app&#39;s grants admit (&#x60;anyone&#x60;: any signed-in account).
      * @param app 
      * @param run 
      * @return ApiResponse<PipelineRunView?>
@@ -5325,7 +5551,7 @@ open class AppsApi(basePath: kotlin.String = defaultBasePath, client: Call.Facto
     /**
      * POST /apps/{app}/pipeline-runs/{run}/retry
      * Retry a pipeline run
-     * The owner and the organization&#39;s members. A new run of an ended run&#39;s pipeline at the same release, hash and compute component, with the same inputs and params, the &#x60;limits&#x60; applied and &#x60;retryOf&#x60; set. &#x60;maxCost&#x60; and &#x60;idempotencyKey&#x60; as on a start.  **Who:** signed in (a session or an API key).
+     * The owner and the organization&#39;s members. A new run of an ended run&#39;s pipeline at the same release, hash and compute component, with the same inputs and params, the &#x60;limits&#x60; applied and &#x60;retryOf&#x60; set. &#x60;maxUsage&#x60; and &#x60;idempotencyKey&#x60; as on a start.  **Who:** signed in (a session or an API key).
      * @param app 
      * @param run 
      * @param pipelinesRetryRequest 
@@ -5359,7 +5585,7 @@ open class AppsApi(basePath: kotlin.String = defaultBasePath, client: Call.Facto
     /**
      * POST /apps/{app}/pipeline-runs/{run}/retry
      * Retry a pipeline run
-     * The owner and the organization&#39;s members. A new run of an ended run&#39;s pipeline at the same release, hash and compute component, with the same inputs and params, the &#x60;limits&#x60; applied and &#x60;retryOf&#x60; set. &#x60;maxCost&#x60; and &#x60;idempotencyKey&#x60; as on a start.  **Who:** signed in (a session or an API key).
+     * The owner and the organization&#39;s members. A new run of an ended run&#39;s pipeline at the same release, hash and compute component, with the same inputs and params, the &#x60;limits&#x60; applied and &#x60;retryOf&#x60; set. &#x60;maxUsage&#x60; and &#x60;idempotencyKey&#x60; as on a start.  **Who:** signed in (a session or an API key).
      * @param app 
      * @param run 
      * @param pipelinesRetryRequest 
@@ -5405,7 +5631,7 @@ open class AppsApi(basePath: kotlin.String = defaultBasePath, client: Call.Facto
     /**
      * POST /apps/{app}/pipelines/{name}/runs
      * Start a pipeline run
-     * The owner and the organization&#39;s members. Starts a run of a pipeline the app&#39;s release registers. &#x60;maxCost&#x60; (micro-units, a decimal string) caps the run, and &#x60;worstCase&#x60; answers it; an API key must give it (&#x60;400 MAX_COST_REQUIRED&#x60;). With an &#x60;idempotencyKey&#x60; a repeat by the same caller answers the run it started while the app keeps it, and the same key with another body is &#x60;409 IDEMPOTENCY_KEY_REUSED&#x60;; a key is 1 to 256 bytes (&#x60;400 BAD_IDEMPOTENCY_KEY&#x60;).  **Who:** signed in (a session or an API key).
+     * The owner and the organization&#39;s members. Starts a run of a pipeline the app&#39;s release registers. &#x60;maxUsage&#x60; (&#x60;{ fuel, wallMs }&#x60;, each a decimal string above zero) is a budget for all the run&#39;s jobs together: each job is granted what is left of it, and &#x60;worstCase&#x60; answers what the pipeline could use at its caps. An API key or an app must give it (&#x60;400 MAX_USAGE_REQUIRED&#x60;), and it waits for the cluster version that carries it (&#x60;409 FEATURE_NOT_ACTIVE&#x60;). With an &#x60;idempotencyKey&#x60; a repeat by the same caller answers the run it started while the app keeps it, and the same key with another body is &#x60;409 IDEMPOTENCY_KEY_REUSED&#x60;; a key is 1 to 256 bytes (&#x60;400 BAD_IDEMPOTENCY_KEY&#x60;).  **Who:** signed in (a session or an API key).
      * @param app 
      * @param name 
      * @param pipelinesStartRequest 
@@ -5439,7 +5665,7 @@ open class AppsApi(basePath: kotlin.String = defaultBasePath, client: Call.Facto
     /**
      * POST /apps/{app}/pipelines/{name}/runs
      * Start a pipeline run
-     * The owner and the organization&#39;s members. Starts a run of a pipeline the app&#39;s release registers. &#x60;maxCost&#x60; (micro-units, a decimal string) caps the run, and &#x60;worstCase&#x60; answers it; an API key must give it (&#x60;400 MAX_COST_REQUIRED&#x60;). With an &#x60;idempotencyKey&#x60; a repeat by the same caller answers the run it started while the app keeps it, and the same key with another body is &#x60;409 IDEMPOTENCY_KEY_REUSED&#x60;; a key is 1 to 256 bytes (&#x60;400 BAD_IDEMPOTENCY_KEY&#x60;).  **Who:** signed in (a session or an API key).
+     * The owner and the organization&#39;s members. Starts a run of a pipeline the app&#39;s release registers. &#x60;maxUsage&#x60; (&#x60;{ fuel, wallMs }&#x60;, each a decimal string above zero) is a budget for all the run&#39;s jobs together: each job is granted what is left of it, and &#x60;worstCase&#x60; answers what the pipeline could use at its caps. An API key or an app must give it (&#x60;400 MAX_USAGE_REQUIRED&#x60;), and it waits for the cluster version that carries it (&#x60;409 FEATURE_NOT_ACTIVE&#x60;). With an &#x60;idempotencyKey&#x60; a repeat by the same caller answers the run it started while the app keeps it, and the same key with another body is &#x60;409 IDEMPOTENCY_KEY_REUSED&#x60;; a key is 1 to 256 bytes (&#x60;400 BAD_IDEMPOTENCY_KEY&#x60;).  **Who:** signed in (a session or an API key).
      * @param app 
      * @param name 
      * @param pipelinesStartRequest 
@@ -6705,7 +6931,7 @@ open class AppsApi(basePath: kotlin.String = defaultBasePath, client: Call.Facto
     /**
      * POST /apps/{app}/views
      * Read with a view method
-     * Read linearizably (&#x60;consistency: \&quot;strong\&quot;&#x60;, the default; any value but &#x60;\&quot;stale\&quot;&#x60; reads as it): the replica answering waits until it applied the index the app&#39;s leader names once it confirmed it leads, and sends the view to the leader if it cannot catch up; or (&#x60;\&quot;stale\&quot;&#x60;) on the replica answering, as it stands; &#x60;minIndex&#x60; waits until the replica applied it (&#x60;503 NOT_CAUGHT_UP&#x60;). &#x60;args&#x60;, &#x60;result&#x60; and each event&#39;s &#x60;data&#x60; are the app&#39;s own JSON, free-form here: the app&#39;s ABI (&#x60;GET /apps/{app}/abi&#x60;, or its OpenAPI document) types them.  **Who:** whoever the app&#39;s grants admit (&#x60;anyone&#x60;: any signed-in account).
+     * Read linearizably (&#x60;consistency: \&quot;strong\&quot;&#x60;, the default; any value but &#x60;\&quot;stale\&quot;&#x60; reads as it): the replica answering waits until it applied the index the app&#39;s leader names once it confirmed it leads, and sends the view to the leader if it cannot catch up; or (&#x60;\&quot;stale\&quot;&#x60;) on the replica answering, as it stands; &#x60;minIndex&#x60; waits until the replica applied it (&#x60;503 NOT_CAUGHT_UP&#x60;). &#x60;args&#x60;, &#x60;result&#x60; and each event&#39;s &#x60;data&#x60; are the app&#39;s own JSON, free-form here: the app&#39;s ABI (&#x60;GET /apps/{app}/abi&#x60;, or its OpenAPI document) types them. A view that answers a stream of byte parts (&#x60;bytes.answer-stream&#x60;) is answered not with a &#x60;ViewResult&#x60; but with &#x60;Content-Type: application/vnd.calimero.stream&#x60;: a 4-byte big-endian length and that many bytes of JSON record (&#x60;{ size, pieces: [{ segment, segmentLen, offset, len }] }&#x60;: the total length and each piece&#39;s segment hash as stored), then the bytes of the pieces in order, then the 32-byte SHA-256 of those bytes. A client checks each whole segment against its stored hash as it arrives, and the trailer at the end, which alone confirms a ranged piece; a body that ends before the trailer is cut short. A node serves at most 16 streams at once, 4 to one account, 2 to the callers of one app that have no account and 8 to one app (&#x60;503 BUSY&#x60; past the first, &#x60;429 RATE_LIMITED&#x60; past a share), sends at most 256 KiB at a time, drops a reader that takes nothing for 30 seconds and cuts a stream that lasts longer than 60 seconds plus its size at 64 KiB a second; an answer whose distinct segments are longer than the bytes it sends plus 64 MiB is &#x60;422 STREAM_TOO_SPARSE&#x60;; the view&#39;s own value is dropped, and the stream goes to whoever the view answered.  **Who:** whoever the app&#39;s grants admit (&#x60;anyone&#x60;: any signed-in account).
      * @param app 
      * @param viewsRequest 
      * @return ViewResult
@@ -6738,7 +6964,7 @@ open class AppsApi(basePath: kotlin.String = defaultBasePath, client: Call.Facto
     /**
      * POST /apps/{app}/views
      * Read with a view method
-     * Read linearizably (&#x60;consistency: \&quot;strong\&quot;&#x60;, the default; any value but &#x60;\&quot;stale\&quot;&#x60; reads as it): the replica answering waits until it applied the index the app&#39;s leader names once it confirmed it leads, and sends the view to the leader if it cannot catch up; or (&#x60;\&quot;stale\&quot;&#x60;) on the replica answering, as it stands; &#x60;minIndex&#x60; waits until the replica applied it (&#x60;503 NOT_CAUGHT_UP&#x60;). &#x60;args&#x60;, &#x60;result&#x60; and each event&#39;s &#x60;data&#x60; are the app&#39;s own JSON, free-form here: the app&#39;s ABI (&#x60;GET /apps/{app}/abi&#x60;, or its OpenAPI document) types them.  **Who:** whoever the app&#39;s grants admit (&#x60;anyone&#x60;: any signed-in account).
+     * Read linearizably (&#x60;consistency: \&quot;strong\&quot;&#x60;, the default; any value but &#x60;\&quot;stale\&quot;&#x60; reads as it): the replica answering waits until it applied the index the app&#39;s leader names once it confirmed it leads, and sends the view to the leader if it cannot catch up; or (&#x60;\&quot;stale\&quot;&#x60;) on the replica answering, as it stands; &#x60;minIndex&#x60; waits until the replica applied it (&#x60;503 NOT_CAUGHT_UP&#x60;). &#x60;args&#x60;, &#x60;result&#x60; and each event&#39;s &#x60;data&#x60; are the app&#39;s own JSON, free-form here: the app&#39;s ABI (&#x60;GET /apps/{app}/abi&#x60;, or its OpenAPI document) types them. A view that answers a stream of byte parts (&#x60;bytes.answer-stream&#x60;) is answered not with a &#x60;ViewResult&#x60; but with &#x60;Content-Type: application/vnd.calimero.stream&#x60;: a 4-byte big-endian length and that many bytes of JSON record (&#x60;{ size, pieces: [{ segment, segmentLen, offset, len }] }&#x60;: the total length and each piece&#39;s segment hash as stored), then the bytes of the pieces in order, then the 32-byte SHA-256 of those bytes. A client checks each whole segment against its stored hash as it arrives, and the trailer at the end, which alone confirms a ranged piece; a body that ends before the trailer is cut short. A node serves at most 16 streams at once, 4 to one account, 2 to the callers of one app that have no account and 8 to one app (&#x60;503 BUSY&#x60; past the first, &#x60;429 RATE_LIMITED&#x60; past a share), sends at most 256 KiB at a time, drops a reader that takes nothing for 30 seconds and cuts a stream that lasts longer than 60 seconds plus its size at 64 KiB a second; an answer whose distinct segments are longer than the bytes it sends plus 64 MiB is &#x60;422 STREAM_TOO_SPARSE&#x60;; the view&#39;s own value is dropped, and the stream goes to whoever the view answered.  **Who:** whoever the app&#39;s grants admit (&#x60;anyone&#x60;: any signed-in account).
      * @param app 
      * @param viewsRequest 
      * @return ApiResponse<ViewResult?>
