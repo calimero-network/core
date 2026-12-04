@@ -173,6 +173,19 @@ fn a_call_that_starts_or_cancels_a_run_is_a_write() {
 }
 
 #[test]
+fn a_call_that_submits_a_job_is_a_write() {
+    let submit = Outcome {
+        job_changes: vec![crate::component::jobs::JobChange::Submit {
+            job: "j1".into(),
+            submission: crate::component::jobs::Submission::default(),
+        }],
+        ..Outcome::default()
+    };
+    assert!(writes(&submit), "a read-only member spends no budget");
+    assert!(moves_runs(&submit));
+}
+
+#[test]
 fn a_call_that_sends_an_xcall_or_starts_an_action_is_a_write() {
     let xcall = Outcome {
         xcalls: vec![crate::component::xcall::XcallOut {
