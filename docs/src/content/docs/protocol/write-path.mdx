@@ -131,8 +131,8 @@ call with that key, the stored answer is replayed and nothing is appended.
 - A call without a key gets a node key (`node:…`) before routing, remembered
   10 minutes (the newest 1 000 always), so a retried forward of a call that
   did commit replays instead of running twice.
-- A call whose run opened files keeps their ids in its record, with whether its entry carried an
-  egress row, and a replay is judged on them as a first answer is
+- A call whose run opened files keeps the apps they came from in its record, with whether its entry
+  carried an egress row, and a replay is judged on them as a first answer is
   ([Bytes egress](/protocol/blobs/#bytes-egress)).
 - A key starting `node:apikey:` (an API key's follow-ups) or `page:` (a page session's keys, which
   the node prefixes to its client's) is the node's own: a client's is `400 RESERVED_IDEMPOTENCY_KEY`.

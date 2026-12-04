@@ -6049,7 +6049,8 @@ impl Node {
             .await
     }
 
-    /// The record kept for `key` of `caller`, read at the app's read index; none when this node cannot tell, which the app's leader then judges.
+    /// The record kept for `key` of `caller`, read at the app's read index; none when this node
+    /// cannot tell, which the app's leader then judges.
     pub(crate) async fn recorded_call(
         &self,
         app_id: &str,
