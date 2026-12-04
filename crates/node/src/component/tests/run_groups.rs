@@ -1493,3 +1493,65 @@ fn a_group_runs_final_keeps_its_result_and_a_later_start_reads_it_spliced() {
         Some(host::BAD_SPLICE)
     );
 }
+
+#[test]
+fn a_group_runs_result_past_its_cap_ends_it_too_large() {
+    let mut w = world_with_group(100);
+    starts_by(&mut w, person(), vec![start_in("g", "a", 0)]);
+    let k = job_key(1);
+    let _a = w.assign("g.a.0", &k);
+    let mut done = w.done("g.a.0", &k);
+    let big = format!("\"{}\"", "x".repeat(host::MAX_GROUP_RESULT_BYTES));
+    done.report.as_mut().unwrap().result = big.into_bytes();
+    let refused = w.finish(done);
+    assert_eq!(
+        refused.error,
+        Value::String(crate::component::runs::OUTPUT_OVER_CAP.into()),
+        "refused for its result's size, before anything else"
+    );
+    let too_large = FinalOutcome::Failed {
+        reason: FailedReason::TooLarge,
+    };
+    let a = w.finish(leader_final(&w, "g.a.0", too_large));
+    assert_eq!(a.status, Status::Ok, "{a:?}");
+}
+
+#[test]
+fn a_kept_result_is_its_json_written_again_or_null() {
+    assert_eq!(run_groups::kept_result(b" [1, 2] "), b"[1,2]");
+    assert_eq!(run_groups::kept_result(b""), b"null");
+    assert_eq!(run_groups::kept_result(b"{not json"), b"null");
+}
+
+#[test]
+fn a_starts_outcome_is_the_same_whatever_its_spliced_results_hold() {
+    let near_cap = format!("\"{}\"", "x".repeat(host::MAX_GROUP_RESULT_BYTES - 2));
+    let outcomes: Vec<_> = [
+        b"true".to_vec(),
+        b"false".to_vec(),
+        Vec::new(),
+        b"{not json".to_vec(),
+        near_cap.into_bytes(),
+    ]
+    .into_iter()
+    .map(|result| {
+        let mut w = world_with_group(100);
+        // As written, even bytes no final keeps: apply never refuses on what they hold.
+        let done = with_result("a", 0, &result);
+        let _new = (w.r.machine.state.component.tables.group_items()).insert("g.a.0".into(), done);
+        let mut groups = w.r.machine.state.component.tables.run_groups();
+        let mut g = groups.get("g").unwrap();
+        let _next = g.next.insert("a".into(), 1);
+        let _new = groups.insert("g".into(), g);
+        let mut start = start_in("g", "b", 0);
+        start.args = calimero_log::Bytes(br#"{"x":0}"#.to_vec());
+        start.splices = vec![results(0, 1, false, "/x")];
+        starts_by(&mut w, person(), vec![start]);
+        (
+            w.r.machine.run_record("g.b.0").is_some(),
+            item(&w, "g.b.0").unwrap().dropped,
+        )
+    })
+    .collect();
+    assert!(outcomes.iter().all(|o| *o == (true, None)), "{outcomes:?}");
+}

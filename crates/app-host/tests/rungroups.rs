@@ -18,9 +18,8 @@ use calimero_app_host::{
     MAX_GROUP_RUN_INPUTS, MAX_LABEL_BYTES, MAX_OPEN_GROUPS, MAX_OPEN_GROUPS_PER_CREATOR,
     MAX_RUN_INPUTS, MAX_RUN_INPUT_BYTES, MAX_SPLICES, MAX_STARTS_PER_RUN, MAX_USAGE_REQUIRED,
     NOT_A_COMPUTE_METHOD, NOT_IN_RESULT_METHOD, NO_ACTIVE_RUN, NO_SUCH_GROUP, ONE_GROUP_PER_CALL,
-    RESULTS_TOO_LARGE, RUN_DUPLICATE_INPUT, RUN_INPUTS_TOO_LARGE, RUN_TOO_MANY_INPUTS,
-    SELECTOR_NOT_READY, TOO_MANY_GROUPS, TOO_MANY_GROUP_INPUTS, TOO_MANY_GROUP_RUNS,
-    TOO_MANY_LABELS,
+    RUN_DUPLICATE_INPUT, RUN_INPUTS_TOO_LARGE, RUN_TOO_MANY_INPUTS, SELECTOR_NOT_READY,
+    TOO_MANY_GROUPS, TOO_MANY_GROUP_INPUTS, TOO_MANY_GROUP_RUNS, TOO_MANY_LABELS,
 };
 use serde_json::json;
 use sha2::{Digest, Sha256};
@@ -963,5 +962,36 @@ fn a_group_start_takes_at_most_its_splice_limit_and_the_node_judges_each_splice(
     assert_eq!(
         out.compute_starts[0].args, b"{}",
         "the args the driver wrote, unspliced"
+    );
+}
+
+#[test]
+fn a_group_starts_inputs_and_splices_share_one_charged_row_count() {
+    let with = |inputs: u32, splices: (u32, Option<&'static str>)| Records {
+        expansion: Some((inputs, None)),
+        splice_ready: Some(splices),
+        ..group_of(person(), None, BUDGET)
+    };
+    let starting = |records: Records| {
+        let mut h = host_with(InvocationKind::Call, person(), records);
+        let r = h
+            .compute_start_in(link("a", 0), "digest", b"{}", &[], &[splice(0)], None)
+            .unwrap();
+        (h.take_host_fuel(), r)
+    };
+    let (none, _) = starting(with(0, (0, None)));
+    let (both, ok) = starting(with(300, (200, None)));
+    ok.unwrap();
+    assert_eq!(
+        both - none,
+        500 * FUEL_STATE_ACCESS,
+        "inputs and splices, once"
+    );
+    let (refused, r) = starting(with(300, (200, Some(SELECTOR_NOT_READY))));
+    assert_eq!(r.unwrap_err(), SELECTOR_NOT_READY);
+    assert_eq!(
+        refused - none,
+        500 * FUEL_STATE_ACCESS,
+        "a refusal is charged too"
     );
 }
