@@ -581,6 +581,70 @@ async fn a_member_removed_from_the_org_does_not_reach_its_app_on_a_follower_behi
     );
 }
 
+/// An account proof naming an organization is judged as of a round begun after the request: an
+/// admin demoted through the leader is refused by a follower that had not applied the demotion,
+/// before any passkey is asked for.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_demoted_admin_gets_no_org_proof_from_a_follower_behind() {
+    use calimero_client::types::OrgRole;
+    use calimero_node::types::OrgRole as Role;
+
+    let c = ProxiedCluster::start().await;
+    let leader = c.system_leader();
+    let (alice, mut a) = signed_up(&c, leader, "alice").await;
+    let (bob, mut b) = signed_up(&c, leader, "bob").await;
+    let bob_id = bob.auth().me().await.map(wire).unwrap()["accountId"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let org = shared_org(&alice, &mut a, &bob).await;
+    let _ok = alice
+        .orgs()
+        .set_member(&org, &bob_id, OrgRole::Admin, Some(&mut a))
+        .await
+        .unwrap();
+    let follower = c.follower_of(&org).await;
+    let bob = c.client(follower);
+    let _s = bob.sign_in(&mut b).await.unwrap();
+    let follower_node = &c.nodes[follower].node;
+    let admin =
+        |n: &calimero_node::Node| n.org_of(&org).and_then(|o| o.role(&bob_id)) == Some(Role::Admin);
+    crate::harness::poll::until(
+        crate::harness::poll::EVENTUALLY,
+        "the follower holds Bob as an admin",
+        || admin(follower_node),
+    )
+    .await;
+
+    let dir = follower_node.config.data_dir.clone();
+    let tenant = follower_node.sys(|s| s.tenant_groups[&org]);
+    calimero_log::testing::hold_apply(&dir, tenant);
+    let _ok = alice
+        .orgs()
+        .set_member(&org, &bob_id, OrgRole::Member, Some(&mut a))
+        .await
+        .unwrap();
+    assert!(
+        admin(follower_node),
+        "the follower must still hold Bob as an admin"
+    );
+    let call = tokio::spawn({
+        let org = org.clone();
+        async move {
+            bob.auth()
+                .account_proof_prove("4f2b9c0d1e3a5b7c9d0e1f2a3b4c5d6e", "mdma", Some(&org), None)
+                .await
+        }
+    });
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    calimero_log::testing::release_apply(&dir, tenant);
+    let e = call.await.unwrap().unwrap_err();
+    assert!(
+        matches!(e, calimero_client::Error::Api { status: 403, .. }),
+        "a demotion committed before the request must hold: {e}"
+    );
+}
+
 /// The owner and admin checks a route makes after `gate` (`manages_app`,
 /// `may_handle_files`, `read_only_in`) judge the app record as of `gate`'s read-index
 /// round, not a copy the handler read before it, so a follower behind never judges by the
