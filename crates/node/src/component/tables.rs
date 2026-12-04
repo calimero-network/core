@@ -1,7 +1,6 @@
 //! The node's own records in a component app's group, as `calimero-collections` tables over the
 //! group's hidden rows: actions, the xcall outbox and dead letters, compute runs, pipeline runs
-//! with their keys, step items, proofs, reports and job attestations, the step cache, and run
-//! groups.
+//! with their keys, step items, proofs, reports and job attestations, the step cache, and jobs.
 //!
 //! Spec: [An app group's tables](https://calimero-network.github.io/core/protocol/storage/#an-app-groups-tables)
 //!
@@ -21,8 +20,8 @@ use calimero_collections::table::FieldSet;
 use calimero_log::{GroupState, StateTx};
 
 use super::action::ActionRecord;
+use super::jobs::Job;
 use super::pipelines::{ItemRow, PipelineRun};
-use super::run_groups::RunGroup;
 use super::runs::RunRecord;
 use super::step_cache::CacheEntry;
 use super::xcall::{DeadLetter, Outgoing};
@@ -78,8 +77,8 @@ table!(
     JobReports, "jobReports", String, JobEvidence
 );
 table!(
-    /// Run groups, open or ended, by group id.
-    RunGroups, "runGroups", String, RunGroup
+    /// Jobs, open or ended, by job id.
+    Jobs, "jobs", String, Job
 );
 table!(
     /// The attestation of each job node a pipeline run's steps ran on, by `(pipeline run, job key)`.
@@ -142,7 +141,7 @@ pub const VERSIONS: &[(&str, u32)] = &[
     (JobReports::NAME, JobReports::VERSION),
     (JobAttestations::NAME, JobAttestations::VERSION),
     (StepCache::NAME, StepCache::VERSION),
-    (RunGroups::NAME, RunGroups::VERSION),
+    (Jobs::NAME, Jobs::VERSION),
 ];
 
 /// An app group's tables over its store. With no group (a state not yet opened) the store holds
@@ -238,13 +237,18 @@ impl AppTables {
         Rows::over(self.store.clone())
     }
 
-    pub fn run_groups(&self) -> Rows<RunGroups> {
+    pub fn jobs(&self) -> Rows<Jobs> {
         Rows::over(self.store.clone())
     }
 
     /// Forget a fault a reader outside the log met: it is not the next entry's.
     pub(crate) fn forget_fault(&self) {
-        let _before = self.store.take_fault();
+        let _before = self.take_fault();
+    }
+
+    /// The fault a reader outside the log met, taken: a row it could not read.
+    pub(crate) fn take_fault(&self) -> Option<String> {
+        self.store.take_fault()
     }
 
     /// Hand the rows the entry wrote to its batch; a row it could not read or write fails it.

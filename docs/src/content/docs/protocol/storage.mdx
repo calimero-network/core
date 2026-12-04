@@ -114,7 +114,7 @@ holds a record type by its key, with the indexes it reads by:
 | `stepProofs`, `jobReports` | step run id | |
 | `jobAttestations` | (pipeline run, job key) | |
 | `stepCache` | cache key | `age` (a counter in the head, raised with each write or use): the oldest entry is the index's first |
-| `runGroups` | run group id | |
+| `jobs` | job id | |
 
 Since hidden keys have no order on disk, the group's table keys are held in memory (read
 when the group opens, a set shared by copy with the forks a pipelined call builds on), and a

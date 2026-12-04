@@ -4,7 +4,7 @@
 use sha2::{Digest, Sha256};
 
 use crate::abi::ComputeCaps;
-use crate::groups::OpenGroups;
+use crate::jobs::{JobStatus, OpenJobs};
 use crate::types::Caller;
 
 /// Input files one run may name.
@@ -96,8 +96,11 @@ pub trait Runs: Send + Sync {
     /// be read is an error, never a run left out.
     fn active(&self) -> Result<Vec<ActiveRun>, String>;
 
-    /// How many run groups are open: all, and those opened for `creator`'s account.
-    fn open_groups(&self, creator: &Caller) -> Result<OpenGroups, String>;
+    /// How many jobs are open: all, and those `caller`'s account submitted.
+    fn open_jobs(&self, caller: &Caller) -> Result<OpenJobs, String>;
+
+    /// Job `id`'s status; none when the app has no such job.
+    fn job(&self, id: &str) -> Result<Option<JobStatus>, String>;
 }
 
 /// The provider of an app with no run records.
@@ -108,7 +111,11 @@ impl Runs for NoRuns {
         Ok(Vec::new())
     }
 
-    fn open_groups(&self, _creator: &Caller) -> Result<OpenGroups, String> {
-        Ok(OpenGroups::default())
+    fn open_jobs(&self, _caller: &Caller) -> Result<OpenJobs, String> {
+        Ok(OpenJobs::default())
+    }
+
+    fn job(&self, _id: &str) -> Result<Option<JobStatus>, String> {
+        Ok(None)
     }
 }

@@ -77,7 +77,7 @@ fn a_crate_with_compute_methods_builds_a_second_component_that_cannot_reach_stat
     assert!(app
         .imports
         .iter()
-        .all(|i| !i.starts_with("calimero:app/job")));
+        .all(|i| !i.starts_with("calimero:app/job@")));
     assert_eq!(app.abi.expect("an app ABI")["world"], APP_WORLD);
 }
 

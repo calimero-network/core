@@ -254,11 +254,31 @@ impl Compute {
         compute::start(&method, &(), &[])
     }
 
-    /// Creates a run group, its fuel lowered to `fuel` when given; answers its id, or
-    /// `refused:<code>`.
-    pub fn open_group(&mut self, fuel: Option<u64>) -> app::Result<String> {
-        let lowered = fuel.map(|f| (f, u64::MAX));
-        Ok(compute::create_group(lowered).unwrap_or_else(|code| format!("refused:{code}")))
+    /// Submits a job of `runner` over `yaml` and `inputs`, its fuel lowered to `fuel` when given;
+    /// answers its id, or `refused:<code>`.
+    pub fn submit_job(
+        &mut self,
+        runner: String,
+        yaml: BlobRef,
+        inputs: Vec<BlobRef>,
+        fuel: Option<u64>,
+    ) -> app::Result<String> {
+        let job = compute::JobSubmit {
+            runner: &runner,
+            yaml: &yaml,
+            inputs: &inputs,
+            max_usage: fuel.map(|f| (f, u64::MAX)),
+        };
+        Ok(compute::submit_job(job).unwrap_or_else(|code| format!("refused:{code}")))
+    }
+
+    /// Job `job`'s state in lowercase, or `refused:<code>`.
+    #[app::view]
+    pub fn job_state(&self, job: String) -> app::Result<String> {
+        Ok(compute::job_status(&job).map_or_else(
+            |code| format!("refused:{code}"),
+            |s| format!("{:?}", s.state).to_lowercase(),
+        ))
     }
 
     /// Asks for the active run `run` to end.

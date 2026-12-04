@@ -251,8 +251,8 @@ pub struct Outcome {
     /// is `Ok`.
     pub compute_starts: Vec<StartedRun>,
     pub compute_cancels: Vec<String>,
-    /// The run groups the run created; empty unless the status is `Ok`.
-    pub group_changes: Vec<crate::groups::GroupChange>,
+    /// The jobs the run submitted; empty unless the status is `Ok`.
+    pub job_changes: Vec<crate::jobs::JobChange>,
     pub usage: Usage,
     /// What the run read, when it was asked to record it (`HostCore::with_read_set`).
     pub read_set: Option<crate::read_set::ReadSet>,
@@ -273,7 +273,7 @@ impl fmt::Debug for Outcome {
             .field("stream", &self.stream)
             .field("compute_starts", &self.compute_starts)
             .field("compute_cancels", &self.compute_cancels)
-            .field("group_changes", &self.group_changes)
+            .field("job_changes", &self.job_changes)
             .field("usage", &self.usage)
             .finish()
     }

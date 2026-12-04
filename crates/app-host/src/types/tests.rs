@@ -20,7 +20,7 @@ fn an_outcomes_debug_counts_its_log_lines_and_never_prints_them() {
         stream: Vec::new(),
         compute_starts: Vec::new(),
         compute_cancels: Vec::new(),
-        group_changes: Vec::new(),
+        job_changes: Vec::new(),
         usage: Usage::default(),
         read_set: None,
     };

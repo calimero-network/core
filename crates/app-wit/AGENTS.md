@@ -127,7 +127,7 @@ Each patch only adds; nothing existing changes.
 | --- | --- |
 | 1.0.0 | The worlds as core 1.0.0 ships them. The numbering started again at 1.0.0: a component built on any `0.y.z` world (core's release candidates) is refused at install and must be rebuilt with this release's SDK. From here a patch only adds, and an older patch of the same minor keeps linking |
 | 1.0.1 | `search.query-any`: the records holding at least `min-match` of the text's words, ranked by BM25 (`calimero-search`'s `MAX_ANY_WORDS` distinct words count); a view only, as `query` |
-| 1.0.2 | `rungroups.create`: a logged run opens a run group under the budget its caller stated ([Run groups](https://calimero-network.github.io/core/protocol/compute-actions/#run-groups)) |
+| 1.0.2 | `jobs.submit` and `jobs.status`: a logged run submits a job a runner method drives, under the budget its caller stated ([Jobs](https://calimero-network.github.io/core/protocol/compute-actions/#jobs)) |
 
 `context.linked`, `unit-of` and `grant-scope` are answered by the host's `Directory`
 (`crates/app-host/src/types.rs`), which answers none by default.

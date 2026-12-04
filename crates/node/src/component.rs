@@ -32,9 +32,9 @@ pub mod action;
 pub mod blobs;
 pub mod budget;
 mod holds;
+pub mod jobs;
 mod pipelines;
 mod proofs;
-pub mod run_groups;
 pub mod run_scope;
 mod runs;
 pub mod search;
@@ -133,9 +133,9 @@ pub struct Outcome {
     /// The active runs the run asked to cancel; empty unless `Ok`.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub compute_cancels: Vec<String>,
-    /// The run groups the run created; empty unless `Ok`.
+    /// The jobs the run submitted; empty unless `Ok`.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub group_changes: Vec<run_groups::GroupChange>,
+    pub job_changes: Vec<jobs::JobChange>,
     /// Whether an xcall past a full outbox goes to the dead letters alone, the messages
     /// queued before it staying queued; the leader sets it for a run that sent any. An entry
     /// without it skips every queued message
@@ -392,7 +392,7 @@ impl Outcome {
         let files = out.new_files;
         let stream = out.stream;
         let (starts, cancels) = (out.compute_starts, out.compute_cancels);
-        let group_changes = out.group_changes;
+        let job_changes = out.job_changes;
         let mut outcome = match out.status {
             host::Status::Ok => Self::ok(out.result, out.diff, out.events, out.xcalls, out.actions),
             host::Status::AppError { code, message } => Self {
@@ -410,7 +410,7 @@ impl Outcome {
             outcome.files = files.into_iter().map(FileMark::from).collect();
             outcome.compute_starts = starts.into_iter().map(ComputeStart::from).collect();
             outcome.compute_cancels = cancels;
-            outcome.group_changes = group_changes.into_iter().map(Into::into).collect();
+            outcome.job_changes = job_changes.into_iter().map(Into::into).collect();
             outcome.stream = stream.into_iter().map(|p| (p.id, p.range)).collect();
         }
         outcome.usage = RunUsage {
@@ -527,7 +527,7 @@ impl Outcome {
             stream: Vec::new(),
             compute_starts: Vec::new(),
             compute_cancels: Vec::new(),
-            group_changes: Vec::new(),
+            job_changes: Vec::new(),
             keep_queue: false,
             peak_memory: None,
         }
@@ -1185,9 +1185,9 @@ pub struct ComponentHead {
     /// The last finished runs, oldest first; their records are kept until they leave it.
     #[serde(default)]
     pub finished_runs: VecDeque<String>,
-    /// The ids of the run groups that are open (at most `MAX_OPEN_GROUPS`).
+    /// The ids of the jobs that are open (at most `MAX_OPEN_JOBS`).
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
-    pub open_groups: BTreeSet<String>,
+    pub open_jobs: BTreeSet<String>,
     /// The ids of the pipeline runs that are running (at most `MAX_ACTIVE_PIPELINE_RUNS`).
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
     pub active_pipelines: BTreeSet<String>,
@@ -1502,7 +1502,7 @@ impl AppMachine {
         ts_ms: u64,
         outcome: &Outcome,
         (acting, body, received, taint): (
-            run_groups::Acting<'_>,
+            jobs::Acting<'_>,
             Option<&CallBody>,
             &[CallBody],
             &[String],
@@ -1565,7 +1565,7 @@ impl AppMachine {
                 }
             }
             self.apply_run_changes(tx, ts_ms, starter, outcome);
-            self.apply_group_changes(ts_ms, acting, &outcome.group_changes);
+            self.apply_job_changes(tx, ts_ms, acting, &outcome.job_changes);
             self.note_touched(index, touched);
             if !outcome.xcalls.is_empty() {
                 let c = &mut self.state.component;
@@ -1693,7 +1693,7 @@ impl AppMachine {
             tick.base_index,
             tick.ts_ms,
             &tick.outcome,
-            (run_groups::Acting::SYSTEM, None, &[], &[]),
+            (jobs::Acting::SYSTEM, None, &[], &[]),
         );
         if !a.conflict {
             self.state
@@ -1898,7 +1898,7 @@ impl AppMachine {
                         base_index,
                         ts_ms,
                         &outcome,
-                        (run_groups::Acting::SYSTEM, None, &[], &[]),
+                        (jobs::Acting::SYSTEM, None, &[], &[]),
                     );
                     if a.conflict {
                         self.state.bundle = before;
@@ -1930,7 +1930,7 @@ impl AppMachine {
                     base_index,
                     0,
                     &Outcome::default(),
-                    (run_groups::Acting::SYSTEM, None, &[], &[]),
+                    (jobs::Acting::SYSTEM, None, &[], &[]),
                 );
                 if !a.conflict {
                     // Taken before `init` applied: the entry names the executor.
@@ -1955,11 +1955,11 @@ impl AppMachine {
                         call.ts_ms,
                         &call.outcome,
                         (
-                            run_groups::Acting {
+                            jobs::Acting {
                                 caller: &call.caller,
                                 via: call.via.as_deref(),
                                 // An xcall, delivered (`xcall`) or synchronous (`via`, or an
-                                // app caller), never funds a group from a recorded budget.
+                                // app caller), never funds a job from a recorded budget.
                                 max_usage: call
                                     .max_usage
                                     .filter(|_| call.xcall.is_none() && call.via.is_none()),
@@ -2575,8 +2575,8 @@ mod tests {
         crate::stored::read(&entry[1..]).unwrap()
     }
 
+    mod jobs;
     mod pipelines;
-    mod run_groups;
     mod runs;
     mod xcall_refs;
     use crate::component::blobs::BLOB_IDLE_MS;
@@ -2660,7 +2660,7 @@ mod tests {
             new_files: Vec::new(),
             compute_starts: Vec::new(),
             compute_cancels: Vec::new(),
-            group_changes: Vec::new(),
+            job_changes: Vec::new(),
             usage: host::Usage {
                 fuel: 123_456,
                 cpu: std::time::Duration::from_millis(17),
@@ -2901,7 +2901,7 @@ mod tests {
             new_files: Vec::new(),
             compute_starts: Vec::new(),
             compute_cancels: Vec::new(),
-            group_changes: Vec::new(),
+            job_changes: Vec::new(),
             usage: host::Usage::default(),
             read_set: None,
         });
@@ -2931,7 +2931,7 @@ mod tests {
             http: Vec::new(),
             compute_starts: Vec::new(),
             compute_cancels: Vec::new(),
-            group_changes: Vec::new(),
+            job_changes: Vec::new(),
             new_files: vec![host::NewFile {
                 content_type: None,
                 id: fid(1),
@@ -2975,7 +2975,7 @@ mod tests {
             new_files: Vec::new(),
             compute_starts: Vec::new(),
             compute_cancels: Vec::new(),
-            group_changes: Vec::new(),
+            job_changes: Vec::new(),
             usage: host::Usage::default(),
             read_set: None,
         };
