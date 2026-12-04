@@ -1418,9 +1418,11 @@ impl<M: Machine> Group<M> {
         if !status.voters.contains(&target) {
             return Err(WriteError::Unavailable("target is not a voter".into()));
         }
-        // Not implemented: openraft's transfer needs the network's
-        // `transfer_leader` RPC, which this transport does not carry. We trigger
-        // nothing and report the current leader; callers retry.
+        // Not implemented: the transport carries openraft's transfer (a leader voted out
+        // hands leadership on, `Engine::set_transfer_leader`), but triggering one on demand
+        // would make the node's session-group spread (`Node::tend_session_group`) move
+        // leaders on every reconcile, which wants its own change. We trigger nothing and
+        // report the current leader; callers retry.
         if status.leader == Some(target) {
             return Ok(());
         }
@@ -1565,6 +1567,10 @@ impl<M: Machine> RpcTarget for Group<M> {
                         .await
                         .unwrap_or_else(|e| RpcResponse::Error(e.to_string()))
                 }
+                RpcRequest::TransferLeader(r) => match raft.handle_transfer_leader(r).await {
+                    Ok(r) => RpcResponse::TransferLeader(r),
+                    Err(e) => RpcResponse::Error(e.to_string()),
+                },
                 // The engine answers these itself (`Engine::handle_rpc`).
                 RpcRequest::Quiet(_) | RpcRequest::Wake(_) | RpcRequest::Alive(_) => {
                     RpcResponse::Error("a quiet-group notice reached a group".to_owned())
@@ -2351,6 +2357,16 @@ impl Engine {
     /// decodes the quiet-group notices (the node turns it on with its cluster version).
     pub fn set_quiet(&self, on: bool) {
         self.quiet.set_enabled(on);
+    }
+
+    /// Let a leader that is removed from its group hand leadership to the most caught-up
+    /// voter, rather than leave the group to an election timeout: only once every node of
+    /// the cluster decodes [`RpcRequest::TransferLeader`] (the node turns it on with its
+    /// cluster version).
+    pub fn set_transfer_leader(&self, on: bool) {
+        self.batcher
+            .transfer
+            .store(on, std::sync::atomic::Ordering::Relaxed);
     }
 
     /// The groups quiet here: as their leader, and as a follower.
