@@ -234,6 +234,7 @@ impl BlobRecord {
                 log: false,
                 held: false,
                 final_refs: 0,
+                grouped: false,
                 uploader: None,
                 content_type: mark.content_type.clone(),
                 scope: mark.scope.clone(),
@@ -269,6 +270,10 @@ pub struct FileSeal {
     /// file may still leave: a run's final output is not hidden by another run's use of it.
     #[serde(default, skip_serializing_if = "is_zero_u32")]
     pub final_refs: u32,
+    /// Set once the file is an output of a run in a run group: the app's code never reads it, a
+    /// final one included; the group's runs and its readers do.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub grouped: bool,
     /// The account whose call body the file is, as the call's route authenticated it; none for
     /// a file a run made.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -568,6 +573,18 @@ impl BlobTable {
             return;
         }
         record.file.held = true;
+        self.put(tx, *id, record);
+    }
+
+    /// Holds the sealed file `id` as an output of a group run: the app's code never reads it.
+    pub fn hold_for_group(&mut self, tx: &mut StateTx<'_>, id: &[u8; 32]) {
+        let Some(mut record) = self.records.get(id).cloned() else {
+            return;
+        };
+        if record.file.held && record.file.grouped {
+            return;
+        }
+        (record.file.held, record.file.grouped) = (true, true);
         self.put(tx, *id, record);
     }
 

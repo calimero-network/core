@@ -568,16 +568,19 @@ fn run_path(app: &str, run: &str, attempt: u32) -> String {
 }
 
 /// The record of a run as the API shows it: no arguments, no keys, and the plaintext sizes and
-/// hashes of its files, its progress, queue state and failure text only when `files`.
+/// hashes of its files, its progress, queue state and failure text only when `files`. A group
+/// run names no file: its group's code must never learn one, so no caller is handed one here.
 fn run_json(
     rec: &RunRecord,
     progress: Option<(u8, String)>,
     queue: Option<Value>,
     files: bool,
 ) -> RunView {
+    let grouped = rec.group.is_some();
     let marks = |outputs: &[FileMark]| -> Vec<RunFileView> {
         outputs
             .iter()
+            .filter(|_| !grouped)
             .map(|o| RunFileView {
                 id: o.id.clone(),
                 size: files.then_some(o.size),
@@ -595,6 +598,7 @@ fn run_json(
         inputs: rec
             .inputs
             .iter()
+            .filter(|_| !grouped)
             .map(|i| RunFileView {
                 id: i.id.clone(),
                 size: files.then_some(i.size),
@@ -2247,6 +2251,32 @@ mod tests {
                     serde_json::to_string(&before).unwrap()
                 );
             }
+        }
+    }
+
+    #[test]
+    fn the_run_view_names_no_file_of_a_group_run_to_anyone() {
+        let mut rec = ended((1, 1));
+        rec.inputs = vec![crate::component::RunInputRef {
+            id: "aa".into(),
+            size: 1,
+            sha256: "00".into(),
+        }];
+        if let Some(f) = rec.final_.as_mut() {
+            f.outputs = vec![FileMark::fixture(1, 1)];
+        }
+        let plain = json!(run_json(&rec, None, None, true));
+        assert_eq!(plain["inputs"].as_array().unwrap().len(), 1);
+        assert_eq!(plain["final"]["outputs"].as_array().unwrap().len(), 1);
+        rec.group = Some(crate::component::run_groups::GroupLink {
+            group: "g".into(),
+            label: "a".into(),
+            index: 0,
+        });
+        for files in [true, false] {
+            let seen = json!(run_json(&rec, None, None, files));
+            assert_eq!(seen["inputs"], json!([]), "{seen}");
+            assert_eq!(seen["final"]["outputs"], json!([]), "{seen}");
         }
     }
 

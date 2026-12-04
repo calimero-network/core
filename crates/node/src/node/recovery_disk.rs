@@ -500,6 +500,7 @@ mod segment_tests {
                 log: false,
                 held: false,
                 final_refs: 0,
+                grouped: false,
                 uploader: None,
                 scope: scope.map(str::to_owned),
                 content_type: None,

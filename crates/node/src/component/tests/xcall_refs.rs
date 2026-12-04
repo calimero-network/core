@@ -256,6 +256,23 @@ fn a_file_may_name_only_so_many_origins() {
 }
 
 #[test]
+fn a_group_runs_output_is_dead_lettered_final_or_not() {
+    for final_refs in [0, 1] {
+        let rig = Rig::new();
+        let state = rig.engine.group_state(5);
+        let mut tx = StateTx::new(&state);
+        let mut table = BlobTable::default();
+        table.add_file(&mut tx, &mark(1), 1, &[]);
+        table.hold_for_group(&mut tx, &FileMark::fixture_id(1));
+        let _held = table.count_final(&mut tx, &FileMark::fixture_id(1), final_refs);
+        let mut head = XcallHead::default();
+        let tables = &rig.machine.state.component.tables;
+        head.send(&mut tx, tables, &sends(&[fid(1)]), true, 5, &mut table);
+        assert_eq!((head.next, head.dead_next), (0, 1), "final {final_refs}");
+    }
+}
+
+#[test]
 fn a_log_or_held_file_is_dead_lettered_not_queued() {
     for (log, held) in [(true, false), (false, true)] {
         let rig = Rig::new();

@@ -465,14 +465,17 @@ impl NodeFiles {
         Some((run, permit))
     }
 
-    /// The record of `id` and its seal, if it is one of the app's sealed files; a run's log and a
-    /// file held inside a pipeline run are not ones the app's code sees. A compute run reads its
-    /// files through the job node's provider, never this one.
+    /// The record of `id` and its seal, if it is one of the app's sealed files; a run's log, a
+    /// file held inside a pipeline run and a group run's output are not ones the app's code sees.
+    /// A compute run reads its files through the job node's provider, never this one.
     fn sealed(&self, id: &str) -> Option<(&BlobRecord, &FileSeal)> {
         let raw = parse_blob_id(id)?;
         let pending = (self.body.iter().chain(&self.received)).find(|(b, _)| *b == raw);
         let record = self.blobs.get(&raw).or(pending.map(|(_, r)| r))?;
-        Some((record, Some(&record.file).filter(|f| !f.log && f.leaves())?))
+        Some((
+            record,
+            Some(&record.file).filter(|f| !f.log && !f.grouped && f.leaves())?,
+        ))
     }
 
     /// Records that the run opens file `id`; a run past [`MAX_OPENED_FILES`] distinct ones opens no more.
@@ -1518,6 +1521,7 @@ mod tests {
             log: false,
             held: false,
             final_refs: 0,
+            grouped: false,
             uploader: None,
             scope: None,
             sources: Vec::new(),
@@ -1627,6 +1631,25 @@ mod tests {
                 files.nameable(&id, caller),
                 named,
                 "{uploader} held={held} final={final_refs} {caller:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn app_code_reads_no_group_runs_output_final_or_not() {
+        for (grouped, held, final_refs, reads) in [
+            (true, true, 0, false),
+            (true, true, 1, false),
+            (false, true, 1, true),
+            (false, false, 0, true),
+        ] {
+            let (mut files, id) = files_with(held, final_refs);
+            let blobs = Arc::get_mut(&mut files.blobs).unwrap();
+            blobs.values_mut().next().unwrap().file.grouped = grouped;
+            assert_eq!(
+                files.info(&id).is_some(),
+                reads,
+                "grouped={grouped} held={held} final={final_refs}"
             );
         }
     }
