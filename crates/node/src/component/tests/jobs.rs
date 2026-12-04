@@ -576,3 +576,16 @@ fn an_unreadable_job_record_makes_the_status_read_fail_closed() {
     tx.commit().unwrap();
     assert!(w.r.machine.runs_provider(None).job("j1").is_err());
 }
+
+#[test]
+fn a_file_named_as_the_yaml_and_an_input_is_one_copy_pinned_once() {
+    let mut w = world();
+    let s = Submission {
+        inputs: vec![fid(INPUT), fid(2)],
+        ..submission()
+    };
+    call_with(&mut w, person(), None, vec![submit_of("j1", s)]);
+    let job = w.r.machine.job("j1").unwrap();
+    assert_eq!(job.yaml.id, job.inputs[0].id);
+    assert_eq!(seal_of(&w, &job.yaml.id), (true, 1));
+}
