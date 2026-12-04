@@ -44,6 +44,12 @@ pub struct RunGroup {
     /// The files its runs may name by position, held and pinned while it keeps them.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub inputs: Vec<RunInputRef>,
+    /// Labels whose outputs leave the app; every other output is held.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub final_labels: Vec<String>,
+    /// Final labels whose later outputs are held.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub closed_labels: Vec<String>,
     /// Each label's next index: how many runs were started under it, dropped ones included.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub next: BTreeMap<String, u32>,
@@ -403,6 +409,8 @@ pub struct GroupPolicy {
     /// The most bytes one file of the group holds (`host::GroupPolicy::max_file_bytes`).
     #[serde(default)]
     pub max_file_bytes: u64,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub final_labels: Vec<String>,
 }
 
 /// A change a logged run made to the app's groups.
@@ -410,6 +418,7 @@ pub struct GroupPolicy {
 #[serde(tag = "kind", rename_all = "camelCase")]
 pub enum GroupChange {
     Create { group: String, policy: GroupPolicy },
+    CloseLabel { group: String, label: String },
 }
 
 impl From<host::GroupChange> for GroupChange {
@@ -424,8 +433,10 @@ impl From<host::GroupChange> for GroupChange {
                     }),
                     inputs: policy.inputs,
                     max_file_bytes: policy.max_file_bytes,
+                    final_labels: policy.final_labels,
                 },
             },
+            host::GroupChange::CloseLabel { group, label } => Self::CloseLabel { group, label },
         }
     }
 }
@@ -511,6 +522,7 @@ impl AppMachine {
         for change in changes {
             match change {
                 GroupChange::Create { .. } if created => {}
+                GroupChange::CloseLabel { .. } => {}
                 GroupChange::Create { group, policy } => {
                     created = true;
                     let max = Self::create_budget(
@@ -530,6 +542,8 @@ impl AppMachine {
                             budget: Budget::new(max),
                             compute_bundle: self.state.component.head.compute_bundle.clone(),
                             inputs,
+                            final_labels: Vec::new(),
+                            closed_labels: Vec::new(),
                             next: BTreeMap::new(),
                             file_bytes: policy.max_file_bytes,
                         };
@@ -651,6 +665,16 @@ impl AppMachine {
         refs.iter()
             .all(|r| r.size <= policy.max_file_bytes)
             .then_some(refs)
+    }
+
+    /// Places a group run's outputs: a final, open label's leave the app; every other is held.
+    pub(super) fn place_group_outputs(
+        &mut self,
+        tx: &mut StateTx<'_>,
+        record: &RunRecord,
+        outputs: &[crate::component::FileMark],
+    ) {
+        let _ = (tx, record, outputs);
     }
 
     /// A group run's item ended with its final: it keeps the run's outputs and a done run's

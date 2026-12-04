@@ -29,6 +29,8 @@ pub const MAX_SPLICES: usize = 16;
 /// Bytes of one group run's result as kept to splice (normalized JSON): what bounds a start's
 /// spliced arguments by its counts alone.
 pub const MAX_GROUP_RESULT_BYTES: usize = 4096;
+/// Final labels a group names.
+pub const MAX_FINAL_LABELS: usize = 64;
 
 /// The soft errors of `rungroups.create`, fixed so every engine and SDK matches the same strings.
 pub const MAX_USAGE_REQUIRED: &str = "MAX_USAGE_REQUIRED";
@@ -54,6 +56,7 @@ pub const INPUT_NOT_IN_GROUP: &str = "INPUT_NOT_IN_GROUP";
 pub const SELECTOR_NOT_READY: &str = "SELECTOR_NOT_READY";
 pub const EXPANSION_TOO_LARGE: &str = "EXPANSION_TOO_LARGE";
 pub const BAD_SPLICE: &str = "BAD_SPLICE";
+pub const TOO_MANY_FINAL_LABELS: &str = "TOO_MANY_FINAL_LABELS";
 pub const NO_RESULT: &str = "NO_RESULT";
 pub const BAD_RESULT: &str = "BAD_RESULT";
 pub const RESULTS_TOO_LARGE: &str = "RESULTS_TOO_LARGE";
@@ -77,6 +80,8 @@ pub struct GroupPolicy {
     /// The most bytes one file of the group holds: each declared input and each output of its
     /// runs, so what a run reads is bounded by its count of files, never by their sizes.
     pub max_file_bytes: u64,
+    /// Labels whose outputs leave the app; every other output is held.
+    pub final_labels: Vec<String>,
 }
 
 /// What a splice puts into a run's args.
@@ -118,7 +123,15 @@ pub enum GroupInput {
 /// `Ok`.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum GroupChange {
-    Create { group: String, policy: GroupPolicy },
+    Create {
+        group: String,
+        policy: GroupPolicy,
+    },
+    /// Later outputs of `label` are held.
+    CloseLabel {
+        group: String,
+        label: String,
+    },
 }
 
 /// The app's open groups: all of them, and those the creator asking opened.

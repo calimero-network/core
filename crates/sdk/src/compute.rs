@@ -102,6 +102,7 @@ mod backend {
             max_usage,
             inputs: Vec::new(),
             max_file_bytes,
+            final_labels: Vec::new(),
         })
     }
 }

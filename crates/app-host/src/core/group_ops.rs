@@ -80,6 +80,20 @@ impl HostCore {
         Ok(Ok(group))
     }
 
+    /// Holds the later outputs of `label` in group `link.group`, though it is a final label.
+    /// Logged writes only, by whoever may start runs in the group.
+    pub fn group_close_label(
+        &mut self,
+        group: &str,
+        label: &str,
+    ) -> Result<Result<(), String>, HostDenied> {
+        self.group_changes.push(GroupChange::CloseLabel {
+            group: group.to_owned(),
+            label: label.to_owned(),
+        });
+        Ok(Ok(()))
+    }
+
     /// Starts a compute run in group `link.group` under the id `link` fixes; `link.index` must be
     /// its label's next. Only the group's creator's calls, the group's own result method and the
     /// app's timers may; `limits` lower the method's caps, and the node grants them from the

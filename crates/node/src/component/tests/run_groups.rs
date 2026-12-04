@@ -25,6 +25,7 @@ fn create(group: &str, max_usage: Option<Units>) -> GroupChange {
             max_usage,
             inputs: Vec::new(),
             max_file_bytes: 1 << 20,
+            final_labels: Vec::new(),
         },
     }
 }
@@ -865,6 +866,7 @@ fn create_with_inputs(group: &str, inputs: Vec<String>) -> GroupChange {
             max_usage: None,
             inputs,
             max_file_bytes: 1 << 20,
+            final_labels: Vec::new(),
         },
     }
 }
@@ -1258,6 +1260,7 @@ fn a_create_names_a_bytes_per_file_its_declared_inputs_fit() {
             max_usage: None,
             inputs: vec![super::fid(4)],
             max_file_bytes: cap,
+            final_labels: Vec::new(),
         },
     };
     // File 4 holds 14 bytes.
@@ -1554,4 +1557,110 @@ fn a_starts_outcome_is_the_same_whatever_its_spliced_results_hold() {
     })
     .collect();
     assert!(outcomes.iter().all(|o| *o == (true, None)), "{outcomes:?}");
+}
+
+fn create_with_finals(group: &str, final_labels: Vec<String>) -> GroupChange {
+    GroupChange::Create {
+        group: group.into(),
+        policy: GroupPolicy {
+            max_usage: None,
+            inputs: Vec::new(),
+            max_file_bytes: 1 << 20,
+            final_labels,
+        },
+    }
+}
+
+/// The seal of the file `n` this app holds.
+fn seal(w: &World, n: u8) -> crate::component::blobs::FileSeal {
+    let record = &w.r.machine.state.component.blobs.records[&FileMark::fixture_id(n)];
+    record.file.clone()
+}
+
+/// Runs `label`'s next run in `g` to a done final whose one output is file 1, or `n`.
+fn finish_one(w: &mut World, label: &str, index: u32) {
+    starts_by(w, person(), vec![start_in("g", label, index)]);
+    let run = format!("g.{label}.{index}");
+    let k = job_key(1);
+    let _a = w.assign(&run, &k);
+    let a = w.finish(w.done(&run, &k));
+    assert!(!a.conflict, "{a:?}");
+}
+
+#[test]
+fn a_group_keeps_its_final_labels_and_one_past_their_limit_drops_the_create() {
+    let mut w = World::new();
+    call_with(
+        &mut w,
+        person(),
+        None,
+        vec![create_with_finals("g", vec!["out".into()])],
+    );
+    assert_eq!(w.r.machine.run_group("g").unwrap().final_labels, ["out"]);
+    let many = (0..=host::MAX_FINAL_LABELS)
+        .map(|i| format!("l{i}"))
+        .collect();
+    call_with(&mut w, person(), None, vec![create_with_finals("g2", many)]);
+    assert!(w.r.machine.run_group("g2").is_none());
+    call_with(
+        &mut w,
+        person(),
+        None,
+        vec![create_with_finals("g3", vec!["a.b".into()])],
+    );
+    assert!(w.r.machine.run_group("g3").is_none());
+}
+
+#[test]
+fn a_final_labels_outputs_leave_and_every_other_labels_are_held() {
+    let mut w = World::new();
+    call_with(
+        &mut w,
+        person(),
+        None,
+        vec![create_with_finals("g", vec!["out".into()])],
+    );
+    finish_one(&mut w, "mid", 0);
+    let mid = seal(&w, 1);
+    assert!(
+        mid.held && !mid.leaves(),
+        "an intermediate is held: {mid:?}"
+    );
+    finish_one(&mut w, "out", 0);
+    let out = seal(&w, 1);
+    assert!(
+        out.held && out.leaves() && out.final_refs == 1,
+        "a final leaves: {out:?}"
+    );
+}
+
+#[test]
+fn a_closed_final_labels_later_outputs_are_held_and_only_its_actors_close_it() {
+    let mut w = World::new();
+    call_with(
+        &mut w,
+        person(),
+        None,
+        vec![create_with_finals("g", vec!["out".into()])],
+    );
+    let close = |label: &str| GroupChange::CloseLabel {
+        group: "g".into(),
+        label: label.into(),
+    };
+    let bob = Caller::Account {
+        account: "bob".into(),
+    };
+    call_with(&mut w, bob, None, vec![close("out")]);
+    assert!(
+        w.r.machine.run_group("g").unwrap().closed_labels.is_empty(),
+        "not bob's group"
+    );
+    call_with(&mut w, person(), None, vec![close("out")]);
+    assert_eq!(w.r.machine.run_group("g").unwrap().closed_labels, ["out"]);
+    finish_one(&mut w, "out", 0);
+    let out = seal(&w, 1);
+    assert!(
+        out.held && !out.leaves(),
+        "a closed label's output is held: {out:?}"
+    );
 }

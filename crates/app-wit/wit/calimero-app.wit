@@ -198,11 +198,16 @@ interface rungroups {
   // Fuel and the jobs' own wall time, in milliseconds.
   record units { fuel: u64, wall-ms: u64 }
   // The group's budget is what the caller stated for this call; `max-usage` only lowers it.
-  // `inputs` (0.9.0) are the byte refs the group's runs may name by position, each one the caller
+  // `inputs` (0.8.0) are the byte refs the group's runs may name by position, each one the caller
   // may name: one that may leave the app, or a held one whose bytes it put there.
   // `max-file-bytes` (0.8.0) bounds each declared input and each output of the group's runs.
-  record policy { max-usage: option<units>, inputs: list<blob-id>, max-file-bytes: u64 }
+  // `final-labels` (0.10.0) name the labels whose outputs leave the app; every other output is held.
+  record policy {
+    max-usage: option<units>, inputs: list<blob-id>, max-file-bytes: u64, final-labels: list<string>,
+  }
   create: func(p: policy) -> result<string, string>;
+  // Later outputs of `label` are held, though it is a final label. Logged writes only.
+  close-label: func(group: string, label: string) -> result<_, string>;
 }
 
 // What a compute component sees of its run; the app world does not import it.
