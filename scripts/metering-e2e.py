@@ -21,8 +21,8 @@ over every node, before and after one action, and compares the delta with what t
     clock, so this proves the fuel-limit path; the TIMEOUT branch runs only on a node that slow;
  4. compute wall cap: a `spin` step ends the run timed out after exactly one attempt, the compute
     counters are charged it (one compute call, nothing unaccounted, CPU within the cap, fuel at
-    least a loop's), and the compute CPU delta equals the `cpuMicros` the run's signed receipt
-    states, to the microsecond;
+    least a loop's), and its compute CPU, GiB-second and fuel deltas equal the usage the run's
+    signed receipt states (its job's signed `timeout` report), to the unit;
  5. compute exactness: a fan-out run's compute CPU, GiB-second and fuel deltas equal the sums of its
     signed receipt's step usages, and its compute calls the steps that ran;
  6-8. egress: a view answering ~50 KB, a 300 KB blob download and a request with a bad credential add
@@ -408,8 +408,13 @@ def check_compute(src, ctl, px, app, args, wd):
         need(view["state"] == "failed", f"state {view['state']}")
         need(len(ran) == 1 and ran[0]["outcome"] == "failed:timeout", f"proofs {ran}")
         need(ran[0]["attempt"] == 1, f"ended on attempt {ran[0]['attempt']}: a wall cap is not retried")
+        # The usage it states is the job's own: its signed `timeout` report verifies.
+        need(ran[0].get("signature"), f"the timeout's proof carries no signed report: {ran[0]}")
+        verified = ctl("cloud", "compute", "pipeline", "receipt", app, run, "--verify")
+        need(verified["verified"] is True, f"receipt: {verified}")
 
-    step("4 compute wall cap: the spin step ends failed:timeout on its only attempt (exact)", wall_cap)
+    step("4 compute wall cap: the spin step ends failed:timeout on its only attempt, its job's report signed (exact)",
+         wall_cap)
     if "got" in capped:
         def charged():
             got = capped["got"]
@@ -430,11 +435,12 @@ def check_compute(src, ctl, px, app, args, wd):
 
         def matches_receipt():
             got, used = capped["got"], capped["used"]
-            need(got["cpuMicros"] == used["cpuMicros"],
-                 f"counter charged {got['cpuMicros']} us, the receipt states {used['cpuMicros']} us "
-                 f"(gib {got['gibMicros']} vs {used['gibMicros']}, fuel {got['fuel']} vs {used['fuel']})")
+            need(got["cpuMicros"] == used["cpuMicros"] and got["gibMicros"] == used["gibMicros"]
+                 and got["fuel"] == used["fuel"],
+                 f"counter charged {got['cpuMicros']} us, {got['gibMicros']} GiB-us, {got['fuel']} fuel; the receipt "
+                 f"states {used['cpuMicros']} us, {used['gibMicros']} GiB-us, {used['fuel']} fuel")
 
-        step("4 compute wall cap: compute CPU delta == the receipt's cpuMicros (exact)", matches_receipt)
+        step("4 compute wall cap: compute CPU, GiB-s and fuel deltas == the receipt's usage (exact)", matches_receipt)
 
     # 5: a normal run
     def normal():
