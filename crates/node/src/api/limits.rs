@@ -46,6 +46,12 @@ impl ApiLimits {
         &self.exports
     }
 
+    /// Whether `by` has a start of bytes egress on `app` left, taking none; else the seconds
+    /// until one is free.
+    pub(crate) fn egress_start_left(&self, app: &str, by: &str) -> Result<(), u32> {
+        self.exports.wait_for(&format!("egress:{app}:{by}"))
+    }
+
     /// Takes one start of bytes egress by `by` on `app` from its budget of `per_minute`;
     /// refused, the seconds until the next start is free.
     pub(crate) fn egress_start(&self, app: &str, by: &str, per_minute: u32) -> Result<(), u32> {

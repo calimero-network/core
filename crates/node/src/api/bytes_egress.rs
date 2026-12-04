@@ -401,6 +401,19 @@ impl Node {
             .await
     }
 
+    /// Whether a call by `req`'s caller is one whose opened files are logged: a client outside
+    /// the organization or on the app's own page.
+    pub(crate) fn call_is_logged(&self, app: &AppRecord, req: &CallRequest) -> bool {
+        let client = matches!(
+            req.caller,
+            Caller::Account { .. }
+                | Caller::ApiKey { .. }
+                | Caller::Visitor { .. }
+                | Caller::Public
+        );
+        client && (req.own_page || !may_handle_files(self, app, req.caller.account()))
+    }
+
     /// The row a call's entry carries for the files its run opened (hex id and size), when the
     /// caller is outside the organization or on the app's own page; none for any other caller
     /// and for a run that opened nothing.
@@ -410,17 +423,7 @@ impl Node {
         req: &CallRequest,
         opened: &[(String, u64)],
     ) -> Option<Egressed> {
-        let client = matches!(
-            req.caller,
-            Caller::Account { .. }
-                | Caller::ApiKey { .. }
-                | Caller::Visitor { .. }
-                | Caller::Public
-        );
-        if opened.is_empty() || !client {
-            return None;
-        }
-        if !req.own_page && may_handle_files(self, app, req.caller.account()) {
+        if opened.is_empty() || !self.call_is_logged(app, req) {
             return None;
         }
         let ref_count = opened.len() as u64;
@@ -531,6 +534,13 @@ impl Node {
         Ok(Some(app))
     }
 
+    /// `429` when `caller` has no start of the minute left on `app_id`, taking none.
+    pub(crate) fn check_egress_start(&self, app_id: &str, caller: &Caller) -> Result<(), ApiError> {
+        self.api_limits
+            .egress_start_left(app_id, &named(caller))
+            .map_err(too_many_starts)
+    }
+
     /// Counts a start by `caller` among its starts of the minute on `app_id`; `429` past them.
     pub(crate) fn charge_egress_start(
         &self,
@@ -544,14 +554,7 @@ impl Node {
         );
         self.api_limits
             .egress_start(app_id, &named(caller), per_minute)
-            .map_err(|secs| {
-                ApiError::new(
-                    429,
-                    "RATE_LIMITED",
-                    "this caller has started too many streams of this app's files; try again later",
-                )
-                .with_retry_after(secs)
-            })
+            .map_err(too_many_starts)
     }
 
     async fn egress_release(
@@ -591,6 +594,15 @@ impl Node {
         }
         Ok(())
     }
+}
+
+fn too_many_starts(retry_after: u32) -> ApiError {
+    ApiError::new(
+        429,
+        "RATE_LIMITED",
+        "this caller has started too many streams of this app's files; try again later",
+    )
+    .with_retry_after(retry_after)
 }
 
 #[cfg(test)]
