@@ -292,6 +292,39 @@ pub fn export_probe_deadline(data_dir: &std::path::Path, deadline: Duration) {
     EXPORT_PROBE.set(data_dir, deadline);
 }
 
+/// The rechecks a node lets pass before the file an export has in flight reads as run-scoped.
+pub(crate) static EXPORT_SCOPE: PerNode<usize> = PerNode::new();
+
+/// Make the node whose data directory is `data_dir` read the file an export has in flight as
+/// run-scoped from the `rechecks`th recheck on. Set it in `Cluster::start_with`'s `configure`.
+pub fn export_scope_after(data_dir: &std::path::Path, rechecks: usize) {
+    EXPORT_SCOPE.set(data_dir, rechecks);
+}
+
+/// The most exports a node streams at once, for nodes that allow fewer.
+pub(crate) static EXPORT_STREAM_CAP: PerNode<usize> = PerNode::new();
+
+/// Make the node whose data directory is `data_dir` stream at most `cap` exports at once. Set it
+/// in `Cluster::start_with`'s `configure`.
+pub fn export_stream_cap(data_dir: &std::path::Path, cap: usize) {
+    EXPORT_STREAM_CAP.set(data_dir, cap);
+}
+
+/// The `(files, state bytes, time)` a whole-app export of nodes that allow less is built within.
+pub(crate) static EXPORT_BUILD: PerNode<(usize, u64, Duration)> = PerNode::new();
+
+/// Make the node whose data directory is `data_dir` refuse a whole-app export of more than
+/// `files` files or `state_bytes` bytes of state, or that takes `time` to build. Set it in
+/// `Cluster::start_with`'s `configure`.
+pub fn export_build_limits(
+    data_dir: &std::path::Path,
+    files: usize,
+    state_bytes: u64,
+    time: Duration,
+) {
+    EXPORT_BUILD.set(data_dir, (files, state_bytes, time));
+}
+
 /// The `(blobs, backlog)` limits of nodes that take refs from an xcall sooner, by data directory.
 static RECEIVED_LIMITS: Mutex<Vec<(std::path::PathBuf, (usize, usize))>> = Mutex::new(Vec::new());
 

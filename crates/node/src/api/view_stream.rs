@@ -37,6 +37,7 @@ const LOAD_SLACK: u64 = 64 << 20; // what an answer may load beyond the bytes it
 const RECORD_READS: usize = 16; // file records asked of the leader at once
 const LOAD_BUDGET_MIB: u64 = 4096; // MiB an app's streams may load a minute beyond what they send
 const MIB: u64 = 1 << 20; // the unit loads are charged in
+const MAX_EXPORT_STREAMS: usize = 32; // exports one node streams at once, each asking the leader four times a second
 const EGRESS_RECHECK: Duration = Duration::from_millis(250); // how often a member's export asks if the holder's right still holds
 
 /// A part of the answer as the view named it: a file's id and its byte range, if any.
@@ -300,7 +301,8 @@ async fn next(mut s: Sending) -> Option<(Result<Bytes, io::Error>, Sending)> {
     if let Some((holder, checked)) = s.holder.as_mut() {
         if checked.elapsed() >= EGRESS_RECHECK {
             *checked = Instant::now();
-            if !holder.holds(&s.node).await {
+            let in_flight = s.last.as_ref().map(|(hash, _)| hash.as_str());
+            if !holder.holds(&s.node, in_flight).await {
                 s.done = true;
                 return Some((Err(io::Error::other("the right to export was lost")), s));
             }
@@ -396,7 +398,7 @@ pub(crate) fn slot(node: &Node, account: Option<&str>, app: &str) -> Result<Stre
     slot_of(&node.view_streams, shares, account, app)
 }
 
-/// A slot for one export by `account`, or `429` past its share.
+/// A slot for one export by `account`, or `429` past its share or the node's cap.
 pub(super) fn export_slot(node: &Node, account: &str, app: &str) -> Result<StreamSlot, ApiError> {
     let shares = node.export_streams.shares();
     slot_of(&node.export_streams, shares, Some(account), app)
