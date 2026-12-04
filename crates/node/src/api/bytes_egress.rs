@@ -583,6 +583,29 @@ impl Node {
         Ok(Some((app, refs, bytes)))
     }
 
+    /// Counts a start by `caller` among its starts of the minute on `app_id`; `429` past them.
+    pub(crate) fn charge_egress_start(
+        &self,
+        app_id: &str,
+        caller: &Caller,
+    ) -> Result<(), ApiError> {
+        let per_minute = tuned!(
+            self,
+            EGRESS_STARTS,
+            self.sys(|s| s.fleet.quotas.max_egress_starts_per_minute)
+        );
+        self.api_limits
+            .egress_start(app_id, &named(caller), per_minute)
+            .map_err(|secs| {
+                ApiError::new(
+                    429,
+                    "RATE_LIMITED",
+                    "this caller has started too many streams of this app's files; try again later",
+                )
+                .with_retry_after(secs)
+            })
+    }
+
     /// Counts a release of `refs` and `bytes` to `caller` among its starts of the minute when
     /// `limited` (`429` past them) and has the app's leader log it (`503` when it was not).
     async fn egress_log(
@@ -593,24 +616,10 @@ impl Node {
         bytes: u64,
         limited: bool,
     ) -> Result<(), ApiError> {
-        let by = named(caller);
-        let per_minute = tuned!(
-            self,
-            EGRESS_STARTS,
-            self.sys(|s| s.fleet.quotas.max_egress_starts_per_minute)
-        );
         if limited {
-            self.api_limits
-                .egress_start(&app.app_id, &by, per_minute)
-                .map_err(|secs| {
-                    ApiError::new(
-                        429,
-                        "RATE_LIMITED",
-                        "this caller has started too many streams of this app's files; try again later",
-                    )
-                    .with_retry_after(secs)
-                })?;
+            self.charge_egress_start(&app.app_id, caller)?;
         }
+        let by = named(caller);
         #[cfg(feature = "testing")]
         if crate::testing::EGRESS_LOG_FAILS.update(&self.config.data_dir, |n| {
             let hit = *n > 0;
