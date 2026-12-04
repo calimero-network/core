@@ -23,3 +23,4 @@ mod reads;
 mod replays;
 mod streams;
 mod switch;
+mod watches;
