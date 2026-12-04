@@ -165,7 +165,7 @@ flowchart TD
 | `src/encoding/key.rs` | `KeyPart`, `encode`, `encode_prefix`, `decode`, `ToKey`/`FromKey` for scalars, options and tuples up to 4 |
 | `src/encoding/value.rs` | Deterministic CBOR: `to_vec`, `from_slice`, the integer forms `add` keeps |
 | `src/store.rs`, `src/store/mem.rs` | `Store`, `RangeCursor`, the host's limits, `check_key`; `MemStore` with cost counters |
-| `src/commons.rs` | `KeyPath`, `collection_key`, `read_value`, `read_count`, `add_count`, `read_page`, `iter_entries`, `scan`/`Entries`, `clear_prefix`, `delete_some`, `key_after` |
+| `src/commons.rs` | `KeyPath`, `collection_key`, `read_value`, `read_count`, `add_count`, `read_page`, `iter_entries`, `scan`/`Entries`, `until_failure`, `clear_prefix`, `delete_some`, `key_after` |
 | `src/table.rs` | `Table`: records, indexes, unique constraints, counts, the stored length, search |
 | `src/collections.rs` | `StateField` (the ABI's field kind) and `Nestable` (build at a `KeyPath`) |
 | `src/collections/{cell,counter,frozen,map,set,vector}.rs` | One collection each |
@@ -175,7 +175,7 @@ flowchart TD
 | `src/error.rs` | `StorageError`, `TableError`, `RunLimit` |
 | `src/search.rs` | Full-text search options and results; the host keeps the index |
 
-Each module's tests live beside it in `src/<module>/tests.rs` (`#[cfg(test)] mod tests;`), so the module file holds only the code; `src/test_support.rs` builds a collection on a fresh `MemStore`.
+Each module's tests live beside it in `src/<module>/tests.rs` (`#[cfg(test)] mod tests;`), so the module file holds only the code; `src/test_support.rs` builds a collection on a fresh `MemStore`, and `Refusing` is a `MemStore` that refuses one chosen write as the host refuses one past a run's limits.
 
 ## Rules
 
@@ -190,6 +190,6 @@ Each module's tests live beside it in `src/<module>/tests.rs` (`#[cfg(test)] mod
 - **A cursor reads the state as of its first batch**, so writes a loop makes are not met again: that is what lets `retain` delete as it reads.
 - **`Text` ids are stable, indices are not.** An editor anchors an edit to the id of the character it follows (`insert_after`, `delete_ids`); an index edit from a stale view lands somewhere else.
 - **Unique constraints follow SQL `NULL`**: an entry with a `None` part is neither written nor checked.
-- **A failed bulk write keeps what it wrote.** `extend` and `retain` move the count for what they wrote even when a later value fails to encode or decode; an app that answers `Ok` after a `StorageError` keeps the run's earlier writes, so pass it on with `?`.
+- **A failed bulk write keeps what it wrote, and counts it.** `extend` (map, set, vector), `retain` (map, set), `clear_some` (map, set, vector) and vector `truncate` stop at the first value that fails to encode or decode, or the first write the host refuses (`RunLimit`: nothing written for it, the run goes on), move the count or length by what they did (`commons::until_failure`), and return the error. Vector `truncate` deletes last first, so the positions stay dense. Vector `insert`, `remove` and `retain` shift elements and cannot be left consistent halfway; an app that answers `Ok` after a `StorageError` keeps the run's earlier writes, so pass it on with `?`.
 
 Part of [crates/](../AGENTS.md).
