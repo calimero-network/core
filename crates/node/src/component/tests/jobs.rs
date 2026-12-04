@@ -497,6 +497,38 @@ fn a_submit_whose_files_break_a_rule_is_dropped_at_apply() {
 }
 
 #[test]
+fn a_file_that_goes_with_a_pipeline_runs_scope_is_neither_a_jobs_yaml_nor_an_input_at_apply() {
+    let mut w = world();
+    let with = |yaml, inputs| Submission {
+        yaml,
+        inputs,
+        ..submission()
+    };
+    call_with(
+        &mut w,
+        person(),
+        None,
+        vec![submit_of("jok", with(fid(INPUT), vec![fid(2)]))],
+    );
+    assert!(w.r.machine.job("jok").is_some());
+    let raw = FileMark::fixture_id(2);
+    let blobs = std::sync::Arc::make_mut(&mut w.r.machine.state.component.blobs.records);
+    blobs.get_mut(&raw).unwrap().file.scope = Some("run-1".into());
+    for (j, yaml, inputs) in [
+        ("jyaml", fid(2), vec![]),
+        ("jinput", fid(INPUT), vec![fid(2)]),
+    ] {
+        call_with(
+            &mut w,
+            person(),
+            None,
+            vec![submit_of(j, with(yaml, inputs))],
+        );
+        assert!(w.r.machine.job(j).is_none(), "{j}");
+    }
+}
+
+#[test]
 fn a_runner_that_names_no_method_of_the_app_is_dropped_at_apply() {
     let mut w = world();
     let long = "r".repeat(calimero_app_host::MAX_RUNNER_BYTES + 1);

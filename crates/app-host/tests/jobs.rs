@@ -11,8 +11,8 @@ use std::sync::Arc;
 use calimero_app_host::{
     Abi, ActiveRun, Caller, Directory, HostCore, Invocation, InvocationKind, JobChange, JobState,
     JobStatus, MemoryFiles, OpenJobs, OrgRole, Runs, Status, Submission, TimerCtx, Units, Usage,
-    BAD_MAX_USAGE, BAD_RUNNER, FUEL_STATE_ACCESS, JOB_FILE_MISSING, JOB_INPUT_TWICE,
-    JOB_SUBMITTER_UNKNOWN, MAX_JOB_ID_BYTES, MAX_JOB_INPUTS, MAX_OPEN_JOBS,
+    BAD_MAX_USAGE, BAD_RUNNER, FUEL_STATE_ACCESS, JOB_FILE_MISSING, JOB_FILE_SCOPED,
+    JOB_INPUT_TWICE, JOB_SUBMITTER_UNKNOWN, MAX_JOB_ID_BYTES, MAX_JOB_INPUTS, MAX_OPEN_JOBS,
     MAX_OPEN_JOBS_PER_ACCOUNT, MAX_RUNNER_BYTES, MAX_USAGE_REQUIRED, NOT_A_COMPUTE_METHOD,
     NOT_IN_RESULT_METHOD, NO_COMPUTE_COMPONENT, NO_SUCH_JOB, ONE_JOB_PER_CALL, TOO_MANY_JOBS,
     TOO_MANY_JOB_INPUTS,
@@ -397,6 +397,23 @@ fn the_yaml_and_inputs_are_files_the_app_holds_each_input_named_once() {
     }
     submit_files(&mut call(), &yaml, &[]).unwrap();
     submit_files(&mut call(), &yaml, &[yaml.clone(), a]).unwrap();
+}
+
+#[test]
+fn a_file_that_goes_with_a_pipeline_runs_scope_is_neither_a_jobs_yaml_nor_an_input() {
+    let files = MemoryFiles::default();
+    let (yaml, a) = (files.insert(b"yaml"), files.insert(b"a"));
+    let call = || host(InvocationKind::Call, person(), Ok(0)).with_files(Arc::new(files.clone()));
+    submit_files(&mut call(), &yaml, std::slice::from_ref(&a)).unwrap();
+    files.set_scoped(&a);
+    assert_eq!(
+        submit_files(&mut call(), &yaml, std::slice::from_ref(&a)).unwrap_err(),
+        JOB_FILE_SCOPED
+    );
+    assert_eq!(
+        submit_files(&mut call(), &a, &[]).unwrap_err(),
+        JOB_FILE_SCOPED
+    );
 }
 
 #[test]

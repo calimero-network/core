@@ -19,6 +19,7 @@ pub const JOB_SUBMITTER_UNKNOWN: &str = "JOB_SUBMITTER_UNKNOWN";
 pub const BAD_RUNNER: &str = "BAD_RUNNER";
 pub const TOO_MANY_JOB_INPUTS: &str = "TOO_MANY_JOB_INPUTS";
 pub const JOB_FILE_MISSING: &str = "JOB_FILE_MISSING";
+pub const JOB_FILE_SCOPED: &str = "JOB_FILE_SCOPED";
 pub const JOB_INPUT_TWICE: &str = "JOB_INPUT_TWICE";
 pub const NO_SUCH_JOB: &str = "NO_SUCH_JOB";
 pub const JOB_RECORDS_UNREADABLE: &str = "job records are unreadable";
