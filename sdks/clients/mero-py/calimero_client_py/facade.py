@@ -331,6 +331,8 @@ from .openapi.models import ConsentPageCreateBodyType19
 from .openapi.models import ConsentPageCreateBodyType2
 from .openapi.models import ConsentPageCreateBodyType20
 from .openapi.models import ConsentPageCreateBodyType21
+from .openapi.models import ConsentPageCreateBodyType22
+from .openapi.models import ConsentPageCreateBodyType23
 from .openapi.models import ConsentPageCreateBodyType3
 from .openapi.models import ConsentPageCreateBodyType4
 from .openapi.models import ConsentPageCreateBodyType5
@@ -2989,6 +2991,8 @@ _CONSENT_PAGE_CREATE = Operation(
         ConsentPageCreateBodyType2,
         ConsentPageCreateBodyType20,
         ConsentPageCreateBodyType21,
+        ConsentPageCreateBodyType22,
+        ConsentPageCreateBodyType23,
         ConsentPageCreateBodyType3,
         ConsentPageCreateBodyType4,
         ConsentPageCreateBodyType5,
@@ -3018,7 +3022,7 @@ class Consent(Group):
         **Who:** a passkey session (an API key is refused).
 
         Args:
-            body: the body, one of ConsentPageCreateBodyType0, ConsentPageCreateBodyType1, ConsentPageCreateBodyType10, ConsentPageCreateBodyType11, ConsentPageCreateBodyType12, ConsentPageCreateBodyType13, ConsentPageCreateBodyType14, ConsentPageCreateBodyType15, ConsentPageCreateBodyType16, ConsentPageCreateBodyType17, ConsentPageCreateBodyType18, ConsentPageCreateBodyType19, ConsentPageCreateBodyType2, ConsentPageCreateBodyType20, ConsentPageCreateBodyType21, ConsentPageCreateBodyType3, ConsentPageCreateBodyType4, ConsentPageCreateBodyType5, ConsentPageCreateBodyType6, ConsentPageCreateBodyType7, ConsentPageCreateBodyType8, ConsentPageCreateBodyType9
+            body: the body, one of ConsentPageCreateBodyType0, ConsentPageCreateBodyType1, ConsentPageCreateBodyType10, ConsentPageCreateBodyType11, ConsentPageCreateBodyType12, ConsentPageCreateBodyType13, ConsentPageCreateBodyType14, ConsentPageCreateBodyType15, ConsentPageCreateBodyType16, ConsentPageCreateBodyType17, ConsentPageCreateBodyType18, ConsentPageCreateBodyType19, ConsentPageCreateBodyType2, ConsentPageCreateBodyType20, ConsentPageCreateBodyType21, ConsentPageCreateBodyType22, ConsentPageCreateBodyType23, ConsentPageCreateBodyType3, ConsentPageCreateBodyType4, ConsentPageCreateBodyType5, ConsentPageCreateBodyType6, ConsentPageCreateBodyType7, ConsentPageCreateBodyType8, ConsentPageCreateBodyType9
 
         Returns: ConsentRequestMade
         """

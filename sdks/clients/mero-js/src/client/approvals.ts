@@ -299,6 +299,10 @@ export interface ConsentOutcomes {
   updatePolicy: never;
   updates: never;
   setEgress: never;
+  /** The new link's key and, this once, its `token` (a credential: keep it out of logs). */
+  createPublicLink: Required<Pick<GeneratedOutcome, 'link' | 'token'>>;
+  /** The instance and the link revoked. */
+  revokePublicLink: Required<Pick<GeneratedOutcome, 'app' | 'link'>>;
 }
 
 /** The route's generated answer, whose one `outcome` has every kind's fields optional. */
@@ -533,6 +537,30 @@ export function createOrgConsent(
 /** The consent request that creates an invite to `subject.org`; its outcome carries the invite's `token`. */
 export function createInviteConsent(subject: InviteConsentSubject, returnTo: string): ConsentRequest & { kind: 'createInvite' } {
   return { kind: 'createInvite', subject, returnTo };
+}
+
+/** What a `createPublicLink` request asks for: a public link of one instance. */
+export type PublicLinkConsentSubject = ConsentRequestOf<'createPublicLink'>['subject'];
+
+/**
+ * The consent request that makes a public link of `subject.app`; its outcome carries the
+ * link's key and `token`. A session opened on an app's frontend makes links here, since
+ * `POST /apps/{app}/public-links` refuses it.
+ */
+export function createPublicLinkConsent(
+  subject: PublicLinkConsentSubject,
+  returnTo: string,
+): ConsentRequest & { kind: 'createPublicLink' } {
+  return { kind: 'createPublicLink', subject, returnTo };
+}
+
+/** The consent request that revokes the public link `link` of `app`. */
+export function revokePublicLinkConsent(
+  app: string,
+  link: string,
+  returnTo: string,
+): ConsentRequest & { kind: 'revokePublicLink' } {
+  return { kind: 'revokePublicLink', subject: { app, link }, returnTo };
 }
 
 /** The consent request that joins the organization `token` invites to; its outcome names the `org`. */

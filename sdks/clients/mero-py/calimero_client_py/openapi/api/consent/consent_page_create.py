@@ -22,6 +22,8 @@ from ...models.consent_page_create_body_type_19 import ConsentPageCreateBodyType
 from ...models.consent_page_create_body_type_2 import ConsentPageCreateBodyType2
 from ...models.consent_page_create_body_type_20 import ConsentPageCreateBodyType20
 from ...models.consent_page_create_body_type_21 import ConsentPageCreateBodyType21
+from ...models.consent_page_create_body_type_22 import ConsentPageCreateBodyType22
+from ...models.consent_page_create_body_type_23 import ConsentPageCreateBodyType23
 from ...models.consent_page_create_body_type_3 import ConsentPageCreateBodyType3
 from ...models.consent_page_create_body_type_4 import ConsentPageCreateBodyType4
 from ...models.consent_page_create_body_type_5 import ConsentPageCreateBodyType5
@@ -53,6 +55,8 @@ def _get_kwargs(
         "ConsentPageCreateBodyType2",
         "ConsentPageCreateBodyType20",
         "ConsentPageCreateBodyType21",
+        "ConsentPageCreateBodyType22",
+        "ConsentPageCreateBodyType23",
         "ConsentPageCreateBodyType3",
         "ConsentPageCreateBodyType4",
         "ConsentPageCreateBodyType5",
@@ -111,6 +115,10 @@ def _get_kwargs(
     elif isinstance(body, ConsentPageCreateBodyType19):
         _kwargs["json"] = body.to_dict()
     elif isinstance(body, ConsentPageCreateBodyType20):
+        _kwargs["json"] = body.to_dict()
+    elif isinstance(body, ConsentPageCreateBodyType21):
+        _kwargs["json"] = body.to_dict()
+    elif isinstance(body, ConsentPageCreateBodyType22):
         _kwargs["json"] = body.to_dict()
     else:
         _kwargs["json"] = body.to_dict()
@@ -195,6 +203,8 @@ def sync_detailed(
         "ConsentPageCreateBodyType2",
         "ConsentPageCreateBodyType20",
         "ConsentPageCreateBodyType21",
+        "ConsentPageCreateBodyType22",
+        "ConsentPageCreateBodyType23",
         "ConsentPageCreateBodyType3",
         "ConsentPageCreateBodyType4",
         "ConsentPageCreateBodyType5",
@@ -228,7 +238,8 @@ def sync_detailed(
             'ConsentPageCreateBodyType16', 'ConsentPageCreateBodyType17',
             'ConsentPageCreateBodyType18', 'ConsentPageCreateBodyType19',
             'ConsentPageCreateBodyType2', 'ConsentPageCreateBodyType20',
-            'ConsentPageCreateBodyType21', 'ConsentPageCreateBodyType3', 'ConsentPageCreateBodyType4',
+            'ConsentPageCreateBodyType21', 'ConsentPageCreateBodyType22',
+            'ConsentPageCreateBodyType23', 'ConsentPageCreateBodyType3', 'ConsentPageCreateBodyType4',
             'ConsentPageCreateBodyType5', 'ConsentPageCreateBodyType6', 'ConsentPageCreateBodyType7',
             'ConsentPageCreateBodyType8', 'ConsentPageCreateBodyType9']):
 
@@ -270,6 +281,8 @@ def sync(
         "ConsentPageCreateBodyType2",
         "ConsentPageCreateBodyType20",
         "ConsentPageCreateBodyType21",
+        "ConsentPageCreateBodyType22",
+        "ConsentPageCreateBodyType23",
         "ConsentPageCreateBodyType3",
         "ConsentPageCreateBodyType4",
         "ConsentPageCreateBodyType5",
@@ -303,7 +316,8 @@ def sync(
             'ConsentPageCreateBodyType16', 'ConsentPageCreateBodyType17',
             'ConsentPageCreateBodyType18', 'ConsentPageCreateBodyType19',
             'ConsentPageCreateBodyType2', 'ConsentPageCreateBodyType20',
-            'ConsentPageCreateBodyType21', 'ConsentPageCreateBodyType3', 'ConsentPageCreateBodyType4',
+            'ConsentPageCreateBodyType21', 'ConsentPageCreateBodyType22',
+            'ConsentPageCreateBodyType23', 'ConsentPageCreateBodyType3', 'ConsentPageCreateBodyType4',
             'ConsentPageCreateBodyType5', 'ConsentPageCreateBodyType6', 'ConsentPageCreateBodyType7',
             'ConsentPageCreateBodyType8', 'ConsentPageCreateBodyType9']):
 
@@ -340,6 +354,8 @@ async def asyncio_detailed(
         "ConsentPageCreateBodyType2",
         "ConsentPageCreateBodyType20",
         "ConsentPageCreateBodyType21",
+        "ConsentPageCreateBodyType22",
+        "ConsentPageCreateBodyType23",
         "ConsentPageCreateBodyType3",
         "ConsentPageCreateBodyType4",
         "ConsentPageCreateBodyType5",
@@ -373,7 +389,8 @@ async def asyncio_detailed(
             'ConsentPageCreateBodyType16', 'ConsentPageCreateBodyType17',
             'ConsentPageCreateBodyType18', 'ConsentPageCreateBodyType19',
             'ConsentPageCreateBodyType2', 'ConsentPageCreateBodyType20',
-            'ConsentPageCreateBodyType21', 'ConsentPageCreateBodyType3', 'ConsentPageCreateBodyType4',
+            'ConsentPageCreateBodyType21', 'ConsentPageCreateBodyType22',
+            'ConsentPageCreateBodyType23', 'ConsentPageCreateBodyType3', 'ConsentPageCreateBodyType4',
             'ConsentPageCreateBodyType5', 'ConsentPageCreateBodyType6', 'ConsentPageCreateBodyType7',
             'ConsentPageCreateBodyType8', 'ConsentPageCreateBodyType9']):
 
@@ -413,6 +430,8 @@ async def asyncio(
         "ConsentPageCreateBodyType2",
         "ConsentPageCreateBodyType20",
         "ConsentPageCreateBodyType21",
+        "ConsentPageCreateBodyType22",
+        "ConsentPageCreateBodyType23",
         "ConsentPageCreateBodyType3",
         "ConsentPageCreateBodyType4",
         "ConsentPageCreateBodyType5",
@@ -446,7 +465,8 @@ async def asyncio(
             'ConsentPageCreateBodyType16', 'ConsentPageCreateBodyType17',
             'ConsentPageCreateBodyType18', 'ConsentPageCreateBodyType19',
             'ConsentPageCreateBodyType2', 'ConsentPageCreateBodyType20',
-            'ConsentPageCreateBodyType21', 'ConsentPageCreateBodyType3', 'ConsentPageCreateBodyType4',
+            'ConsentPageCreateBodyType21', 'ConsentPageCreateBodyType22',
+            'ConsentPageCreateBodyType23', 'ConsentPageCreateBodyType3', 'ConsentPageCreateBodyType4',
             'ConsentPageCreateBodyType5', 'ConsentPageCreateBodyType6', 'ConsentPageCreateBodyType7',
             'ConsentPageCreateBodyType8', 'ConsentPageCreateBodyType9']):
 

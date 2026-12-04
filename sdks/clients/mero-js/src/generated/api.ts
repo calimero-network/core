@@ -5692,7 +5692,7 @@ export interface components {
         ConsentResult: {
             requestId: string;
             /** @enum {string} */
-            kind: "release" | "upgrade" | "upgradeUnit" | "delegate" | "outbound" | "createOrg" | "createInvite" | "acceptInvite" | "leaveOrg" | "removeMember" | "setMemberRole" | "setMemberTeams" | "removeMemberTeams" | "revokeInvite" | "renameOrg" | "deleteOrg" | "setCapabilities" | "setAllApps" | "setEgress" | "install" | "updatePolicy" | "updates";
+            kind: "release" | "upgrade" | "upgradeUnit" | "delegate" | "outbound" | "createOrg" | "createInvite" | "acceptInvite" | "leaveOrg" | "removeMember" | "setMemberRole" | "setMemberTeams" | "removeMemberTeams" | "revokeInvite" | "renameOrg" | "deleteOrg" | "setCapabilities" | "setAllApps" | "setEgress" | "install" | "updatePolicy" | "updates" | "createPublicLink" | "revokePublicLink";
             /** @enum {string} */
             status: "pending" | "approved" | "declined";
             /** Format: int64 */
@@ -5708,6 +5708,8 @@ export interface components {
                 links?: {
                     [key: string]: string;
                 };
+                app?: string;
+                link?: string;
             };
         };
         /** @description `GET /health`, in the clear: the node, the system group's leader (`null`: none known), its release, the newest cluster version it supports and the cluster's rollback epoch (`null`: a node without a rollback counter). */
@@ -15312,6 +15314,26 @@ export interface operations {
                     kind: "updates";
                     subject?: {
                         org?: string;
+                    };
+                    returnTo: string;
+                } | {
+                    /** @enum {string} */
+                    kind: "createPublicLink";
+                    subject: {
+                        app: string;
+                        label?: string;
+                        /** Format: int64 */
+                        expiresAt?: number;
+                        /** Format: int64 */
+                        ratePerMinute?: number;
+                    };
+                    returnTo: string;
+                } | {
+                    /** @enum {string} */
+                    kind: "revokePublicLink";
+                    subject: {
+                        app: string;
+                        link: string;
                     };
                     returnTo: string;
                 };
