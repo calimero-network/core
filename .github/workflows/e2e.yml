@@ -892,6 +892,13 @@ jobs:
               || { echo "::error::run python3 scripts/sdks.py generate mero-js: mero-js's $name differ from crates/client's"; exit 1; }
           done
 
+      # mero-py keeps a copy of core's stream vectors (its `generate` refreshes it).
+      - name: mero-py stream vectors are the ones core produces
+        if: matrix.client == 'mero-py'
+        run: |
+          cmp crates/client/tests/fixtures/stream-vectors.json sdks/clients/mero-py/tests/fixtures/stream-vectors.json \
+            || { echo "::error::run python3 scripts/sdks.py generate mero-py: mero-py's stream-vectors differ from crates/client's"; exit 1; }
+
       # MERO_JS_REQUIRE_COMPUTE makes the pipeline test fail, not skip, so this job cannot pass vacuously.
       - name: mero-js cluster tests
         if: matrix.client == 'mero-js'

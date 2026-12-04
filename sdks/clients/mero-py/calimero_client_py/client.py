@@ -23,6 +23,7 @@ from typing import Any, Callable, Dict, List, Optional, Tuple, Union
 from . import _native, facade
 from ._facade import Group
 from ._native import CloudError
+from .byte_calls import ViewStream, call_with_body, view_stream
 from .openapi import AuthenticatedClient
 from .sealed import error_from, sealed_client
 
@@ -613,6 +614,31 @@ class Client:
         change; up to `limit` of them, or as many as arrive within `timeout`
         seconds."""
         return self._native.presence_stream(app, limit, timeout)
+
+    # ------------------------------------------------------------ byte bodies
+
+    def call_with_body(
+        self,
+        app: str,
+        method: str,
+        args: Any,
+        data: bytes,
+        idempotency_key: Optional[str] = None,
+    ) -> Any:
+        """Call `method` of `app` with `data` (at most 16 MiB) as the request's
+        byte body: the node holds it as a file and the method reads its ref.
+        `args` travel in a header. A `503` (`BYTES_UNAVAILABLE`) and a `429`
+        that carries `Retry-After` are sent again under one idempotency key,
+        yours or one made here. Answers the method's result."""
+        return call_with_body(self, app, method, args, data, idempotency_key)
+
+    def view_stream(
+        self, app: str, method: str, args: Any, min_index: Optional[int] = None
+    ) -> ViewStream:
+        """Call a view that answers byte parts and iterate them as each one
+        verifies; `size` and `sha256` of the result are set once the iteration
+        ends. Raises `StreamError` for an answer that fails a check."""
+        return view_stream(self, app, method, args, min_index)
 
     # ------------------------------------------------------------ any path
 

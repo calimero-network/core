@@ -8,7 +8,7 @@
 //! there. What stays in Rust is what a generated client cannot be made of:
 //! the attestation and the sealed channel ([`sealed`]), the recovery that
 //! moves between nodes and refreshes a session ([`recover`], [`directory`]),
-//! the event streams ([`streams`]), and the keys the client signs with
+//! the event streams ([`streams`]), streamed views ([`view_stream`]), and the keys the client signs with
 //! ([`account`], [`account_recovery`], [`org_recovery`], the operator key).
 //! Every method blocks with the GIL released.
 //!
@@ -23,10 +23,12 @@ mod recover;
 mod sealed;
 mod streams;
 mod tls;
+mod view_stream;
 
 use std::collections::HashMap;
 
 pub(crate) use directory::DirectoryError;
+pub use view_stream::PyVerifiedStream;
 
 use crate::error::directory_err;
 use crate::visitor::PyVisitor;

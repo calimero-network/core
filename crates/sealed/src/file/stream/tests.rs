@@ -204,3 +204,26 @@ fn an_empty_file_reads_back_empty_and_only_as_its_empty_segment() {
     let e = read_in(&lying, 100).unwrap_err().to_string();
     assert!(e.contains("not the one the stream lists"), "{e}");
 }
+
+#[test]
+fn a_refusal_says_whether_the_record_or_the_bytes_failed() {
+    let a = plaintext(1000);
+    let wire = stream_wire(&[(&a, 0, 1000)]);
+    let fault = |wire: &[u8]| {
+        read_in(wire, 100)
+            .unwrap_err()
+            .downcast::<StreamFault>()
+            .unwrap()
+    };
+    let head = wire.len() - 1000 - 32;
+    let mut corrupt = wire.clone();
+    corrupt[head + 5] ^= 1;
+    assert!(matches!(fault(&corrupt), StreamFault::Tampered(_)));
+    assert!(matches!(
+        fault(&wire[..wire.len() - 1]),
+        StreamFault::Tampered(_)
+    ));
+    let mut not_a_record = wire;
+    not_a_record[4] = b'x';
+    assert!(matches!(fault(&not_a_record), StreamFault::BadAnswer(_)));
+}
