@@ -1,4 +1,4 @@
-package calimero:app@0.7.2;
+package calimero:app@0.8.0;
 
 interface types {
   type account-id = string;
@@ -174,7 +174,8 @@ interface runs {
   // `count` outputs of `label` from position `from`, counted over its done runs in index order,
   // all of whose earlier runs have ended.
   record outputs { label: string, %from: u32, count: u32 }
-  // A file a group run reads, named by position: never by id, which group code does not see.
+  // 0.8.0: a byte ref a group run reads, named by position: never by id, which group code does not
+  // see.
   variant input { declared(u32), outputs(outputs) }
   record group-start {
     label: string, index: u32, method: string, args: list<u8>, inputs: list<input>,
@@ -191,7 +192,8 @@ interface rungroups {
   // Fuel and the jobs' own wall time, in milliseconds.
   record units { fuel: u64, wall-ms: u64 }
   // The group's budget is what the caller stated for this call; `max-usage` only lowers it.
-  // `inputs` are the files the group's runs may name by position; each one the caller may name.
+  // `inputs` (0.8.0) are the byte refs the group's runs may name by position, each one the caller
+  // may name: one that may leave the app, or a held one whose bytes it put there.
   record policy { max-usage: option<units>, inputs: list<blob-id> }
   create: func(p: policy) -> result<string, string>;
 }
