@@ -28,7 +28,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use super::blobs::{BlobTable, MAX_REF_SOURCES};
+use super::blobs::{sources_overflow, BlobRecord, BlobTable};
 use super::parse_hex32;
 use super::tables::AppTables;
 use super::FileMark;
@@ -175,7 +175,7 @@ impl XcallHead {
         self.next - self.first
     }
 
-    /// Append an `Ok` entry's xcalls sent at `ts_ms`; one past [`MAX_OUTBOX`], or one with
+    /// Append an `Ok` entry's xcalls sent by app `source` at `ts_ms`; one past [`MAX_OUTBOX`], or one with
     /// no budget left, is dead-lettered at once. With `keep_queue` (the entry's
     /// `Outcome::keep_queue`) one past a full outbox goes alone; without it, as an earlier
     /// release applied it, the outbox also skips every message queued before it.
@@ -185,7 +185,7 @@ impl XcallHead {
         tables: &AppTables,
         xcalls: &[XcallOut],
         keep_queue: bool,
-        ts_ms: u64,
+        (ts_ms, source): (u64, &str),
         blobs: &mut BlobTable,
     ) {
         for x in xcalls {
@@ -213,9 +213,9 @@ impl XcallHead {
                 );
                 continue;
             }
-            if out_refs(&x.refs, blobs).is_none() {
+            if let Some(why) = undeliverable(&x.refs, blobs, source) {
                 // Never queued, so it takes no sequence number: the message goes whole or not.
-                self.dead(tables, self.next, &x.app, &x.method, UNRESOLVED_REF, ts_ms);
+                self.dead(tables, self.next, &x.app, &x.method, why, ts_ms);
                 continue;
             }
             let seq = self.next;
@@ -331,27 +331,39 @@ pub fn delivery_refs(
     blobs: &BlobTable,
     source: &str,
 ) -> Result<Vec<OutRef>, &'static str> {
-    let refs = out_refs(ids, blobs).ok_or(UNRESOLVED_REF)?;
-    if refs.iter().any(|r| r.via(source).len() > MAX_REF_SOURCES) {
-        return Err(TOO_MANY_ORIGINS);
-    }
-    Ok(refs)
-}
-
-/// The refs `ids` name as the app's records hold them, none unless each is a file the app may
-/// send: not a run's log, nor held in a pipeline run, nor run-scoped.
-fn out_refs(ids: &[String], blobs: &BlobTable) -> Option<Vec<OutRef>> {
     ids.iter()
         .map(|id| {
-            let raw = parse_hex32(id)?;
-            let record = blobs.records.get(&raw)?;
-            let seal = Some(&record.file).filter(|f| !f.log && f.leaves() && f.scope.is_none())?;
-            Some(OutRef {
-                mark: record.mark(&raw)?,
-                sources: seal.sources.clone(),
+            let (raw, record) = sendable(id, blobs, source)?;
+            let mark = record.mark(&raw).ok_or(UNRESOLVED_REF)?;
+            Ok(OutRef {
+                mark,
+                sources: record.file.sources.clone(),
             })
         })
         .collect()
+}
+
+/// Why a message of `ids` from `source` could never be delivered, as the records hold them now.
+pub fn undeliverable(ids: &[String], blobs: &BlobTable, source: &str) -> Option<&'static str> {
+    ids.iter().find_map(|id| sendable(id, blobs, source).err())
+}
+
+/// The record of `id` when it is a file the app may send, and naming `source` too keeps it
+/// within [`MAX_REF_SOURCES`] origins: not a run's log, nor held in a pipeline run, nor
+/// run-scoped.
+fn sendable<'a>(
+    id: &str,
+    blobs: &'a BlobTable,
+    source: &str,
+) -> Result<([u8; 32], &'a BlobRecord), &'static str> {
+    let raw = parse_hex32(id).ok_or(UNRESOLVED_REF)?;
+    let record = (blobs.records.get(&raw))
+        .filter(|r| !r.file.log && r.file.leaves() && r.file.scope.is_none())
+        .ok_or(UNRESOLVED_REF)?;
+    if sources_overflow(&blobs.records, &raw, &[source.to_owned()]) {
+        return Err(TOO_MANY_ORIGINS);
+    }
+    Ok((raw, record))
 }
 
 /// Give each of a run's `xcalls` its budget. A run no xcall delivered (`incoming` is

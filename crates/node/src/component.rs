@@ -1485,7 +1485,7 @@ impl AppMachine {
                     &c.tables,
                     &outcome.xcalls,
                     outcome.keep_queue,
-                    ts_ms,
+                    (ts_ms, &self.app_id),
                     &mut c.blobs,
                 );
             }

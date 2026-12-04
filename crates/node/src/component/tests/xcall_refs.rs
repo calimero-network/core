@@ -180,7 +180,7 @@ fn a_send_naming_a_ref_it_cannot_resolve_is_dead_lettered_whole_and_takes_no_num
     let mut head = XcallHead::default();
     for unresolved in [fid(9), "not hex".to_owned()] {
         let refs = [fid(1), unresolved];
-        head.send(&mut tx, tables, &sends(&refs), true, 5, &mut table);
+        head.send(&mut tx, tables, &sends(&refs), true, (5, "s"), &mut table);
     }
     assert_eq!((head.first, head.next, head.dead_next), (0, 0, 2));
     let letter = tables.dead_letters().get(&0).unwrap();
@@ -203,8 +203,49 @@ fn a_send_of_a_run_scoped_file_is_dead_lettered() {
     assert!(table.is_scoped(&FileMark::fixture_id(1)));
     let tables = &rig.machine.state.component.tables;
     let mut head = XcallHead::default();
-    head.send(&mut tx, tables, &sends(&[fid(1)]), true, 5, &mut table);
+    head.send(
+        &mut tx,
+        tables,
+        &sends(&[fid(1)]),
+        true,
+        (5, "s"),
+        &mut table,
+    );
     assert_eq!((head.next, head.dead_next), (0, 1));
+}
+
+#[test]
+fn a_send_that_would_name_too_many_origins_is_dead_lettered_whole_and_takes_no_number() {
+    let rig = Rig::new();
+    let state = rig.engine.group_state(5);
+    let mut tx = StateTx::new(&state);
+    let mut table = BlobTable::default();
+    let many: Vec<String> = (0..MAX_REF_SOURCES).map(|n| format!("app{n:03}")).collect();
+    table.add_received(&mut tx, &mark(1), 1, "app:a".into(), &many);
+    let tables = &rig.machine.state.component.tables;
+    let mut head = XcallHead::default();
+    head.send(
+        &mut tx,
+        tables,
+        &sends(&[fid(1)]),
+        true,
+        (5, "zzz"),
+        &mut table,
+    );
+    assert_eq!((head.first, head.next, head.dead_next), (0, 0, 1));
+    assert_eq!(
+        tables.dead_letters().get(&0).unwrap().reason,
+        TOO_MANY_ORIGINS
+    );
+    head.send(
+        &mut tx,
+        tables,
+        &sends(&[fid(1)]),
+        true,
+        (5, "app000"),
+        &mut table,
+    );
+    assert_eq!((head.first, head.next), (0, 1), "an origin already named");
 }
 
 #[test]
@@ -218,7 +259,7 @@ fn a_send_queues_only_the_ids_of_its_refs() {
     let tables = &rig.machine.state.component.tables;
     let mut head = XcallHead::default();
     let ids = [fid(1), fid(2)];
-    head.send(&mut tx, tables, &sends(&ids), true, 5, &mut table);
+    head.send(&mut tx, tables, &sends(&ids), true, (5, "s"), &mut table);
     assert_eq!(tables.outbox().get(&0).unwrap().refs, ids);
 }
 
@@ -325,7 +366,14 @@ fn a_log_or_held_file_is_dead_lettered_not_queued() {
         }
         let mut head = XcallHead::default();
         let tables = &rig.machine.state.component.tables;
-        head.send(&mut tx, tables, &sends(&[fid(1)]), true, 5, &mut table);
+        head.send(
+            &mut tx,
+            tables,
+            &sends(&[fid(1)]),
+            true,
+            (5, "s"),
+            &mut table,
+        );
         assert_eq!((head.next, head.dead_next), (0, 1), "log {log} held {held}");
     }
 }
