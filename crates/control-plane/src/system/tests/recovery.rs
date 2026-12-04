@@ -486,11 +486,11 @@ fn an_import_refuses_a_release_that_does_not_ship_its_bundle_here() {
             .since()
             .into(),
     );
-    let mut theirs = old.state.packages["q"].clone();
+    let mut theirs = old.state.packages.records["q"].clone();
     theirs.signer_id = "did:key:other".into();
     let v = theirs.versions.get_mut("1.0.0").unwrap();
     let _prev = v.services.insert(String::new(), "b-other".into());
-    let _prev = m.state.packages.insert("q".into(), theirs);
+    let _prev = m.state.packages.records.insert("q".into(), theirs);
     let import = SystemCmd::ImportHolder {
         holder: holder.clone(),
         slice: Box::new(slice),
@@ -532,7 +532,7 @@ fn an_import_refuses_a_release_that_does_not_ship_its_bundle_here() {
     }
     let refused = m.run_unproven(bare).unwrap_err();
     assert!(refused.message().contains("ship"), "{refused}");
-    assert!(!m.state.apps.contains_key("plain"));
+    assert!(!m.state.apps.records.contains_key("plain"));
 }
 
 /// A release-less record is judged by this cluster's own record of its bundle where it has one,
@@ -577,20 +577,20 @@ fn an_import_judges_a_release_less_record_by_its_bundles_attribution() {
     let refused = |m: &mut SystemMachine, slice: &super::HolderSlice, why: &str| {
         let e = m.run_unproven(import(slice)).unwrap_err();
         assert!(e.message().contains("ship"), "{why}: {e}");
-        assert!(!m.state.apps.contains_key("plain"), "{why}");
+        assert!(!m.state.apps.records.contains_key("plain"), "{why}");
     };
     let _ok = fresh().run_unproven(import(&slice)).unwrap();
 
     // Here the bundle is recorded from another release than the slice says.
     let mut m = fresh();
-    let mut ours = old.state.bundles["b-q"].clone();
+    let mut ours = old.state.packages.bundles["b-q"].clone();
     ours.package = Some(PackageRef {
         package: "x".into(),
         version: "9.0.0".into(),
         service: None,
         compute: false,
     });
-    let _prev = m.state.bundles.insert("b-q".into(), ours);
+    let _prev = m.state.packages.bundles.insert("b-q".into(), ours);
     refused(&mut m, &slice, "another attribution here");
 
     let mut no_bundle = slice.clone();
@@ -598,17 +598,18 @@ fn an_import_judges_a_release_less_record_by_its_bundles_attribution() {
     let mut m = fresh();
     let _prev = m
         .state
+        .packages
         .bundles
-        .insert("b-q".into(), old.state.bundles["b-q"].clone());
+        .insert("b-q".into(), old.state.packages.bundles["b-q"].clone());
     refused(&mut m, &no_bundle, "no bundle entry in the slice");
 
     // The package held here under another signer, the slice carrying none to compare.
     let mut no_package = slice.clone();
     let _gone = no_package.packages.remove("q");
     let mut m = fresh();
-    let mut theirs = old.state.packages["q"].clone();
+    let mut theirs = old.state.packages.records["q"].clone();
     theirs.signer_id = "did:key:other".into();
-    let _prev = m.state.packages.insert("q".into(), theirs);
+    let _prev = m.state.packages.records.insert("q".into(), theirs);
     refused(&mut m, &no_package, "no package entry in the slice");
 
     let mut compute = slice.clone();
@@ -628,7 +629,12 @@ fn an_import_judges_a_release_less_record_by_its_bundles_attribution() {
 #[test]
 fn recovery_needs_the_owners_passkey_the_seed_and_the_delay() {
     let (mut m, mut alice, mut bob, mut carol) = proven_cluster();
-    let _ = m.state.apps.get_mut("app").map(|a| a.org = "org".into());
+    let _ = m
+        .state
+        .apps
+        .records
+        .get_mut("app")
+        .map(|a| a.org = "org".into());
     let key = Some(public(&SEED));
     let args = json!({ "publicKey": key });
 
@@ -734,7 +740,7 @@ fn recovery_needs_the_owners_passkey_the_seed_and_the_delay() {
     );
     let by_alice_for_carol = consent(&mut alice, "org:org", "__finish_recovery", &args);
     assert!(m.run(finish("carol", ready, by_alice_for_carol)).is_err());
-    let _prev = m.state.package_origins.insert(
+    let _prev = m.state.packages.package_origins.insert(
         NOTES.into(),
         crate::origins::PackageOrigin {
             package: "p".into(),
@@ -756,17 +762,22 @@ fn recovery_needs_the_owners_passkey_the_seed_and_the_delay() {
         .unwrap();
     assert_eq!(done["previousOwners"], json!(["alice"]));
     assert!(
-        m.state.operator_secrets["API_KEY"].grants.is_empty(),
+        m.state.deployments.operator_secrets["API_KEY"]
+            .grants
+            .is_empty(),
         "an operator secret granted to the previous owner's instance"
     );
-    assert_eq!(*m.state.operator_secrets_version, 1, "the drop moved it");
+    assert_eq!(
+        *m.state.deployments.operator_secrets_version, 1,
+        "the drop moved it"
+    );
     let o = &m.state.orgs.records["org"];
     assert_eq!(o.role("carol"), Some(OrgRole::Owner));
     assert_eq!(o.role("alice"), None, "the previous owner left");
     assert_eq!(o.role("bob"), Some(OrgRole::Member));
     assert!(o.recovery.as_ref().unwrap().pending.is_none());
     assert_eq!(
-        m.state.apps["app"].owner, "carol",
+        m.state.apps.records["app"].owner, "carol",
         "the org's apps moved with it"
     );
     assert_eq!(m.state.origins_of_app("app").count(), 0);
@@ -890,17 +901,17 @@ fn set_backup_key(holder: BackupHolder, public_key: &str, actor: &str, proof: Va
 #[test]
 fn backup_keys_are_set_by_whoever_upgrades_the_apps() {
     let (mut m, mut alice, mut bob, _carol) = proven_cluster();
-    let mut org_app = m.state.apps["app"].clone();
+    let mut org_app = m.state.apps.records["app"].clone();
     org_app.app_id = "oa".into();
     org_app.org = "org".into();
-    let _prev = m.state.apps.insert("oa".into(), org_app);
+    let _prev = m.state.apps.records.insert("oa".into(), org_app);
     // Alice's app made without an organization is in her personal one.
     assert_eq!(
-        m.state.backup_holder(&m.state.apps["app"]),
+        m.state.backup_holder(&m.state.apps.records["app"]),
         BackupHolder::Org(p("alice"))
     );
     assert_eq!(
-        m.state.backup_holder(&m.state.apps["oa"]),
+        m.state.backup_holder(&m.state.apps.records["oa"]),
         BackupHolder::Org("org".into())
     );
     let key = "ab".repeat(32);
@@ -1031,11 +1042,11 @@ fn an_organizations_slice_is_imported_once_with_the_operators_signature() {
     use super::{import_holder_args, ImportedApp, ALREADY_HERE};
     use crate::types::RestoreSource;
     let (mut old, _alice, _bob, _carol) = proven_cluster();
-    let mut org_app = old.state.apps["app"].clone();
+    let mut org_app = old.state.apps.records["app"].clone();
     org_app.app_id = "oa".into();
     org_app.org = "org".into();
-    let _prev = old.state.apps.insert("oa".into(), org_app);
-    let _prev = old.state.bundles.insert(
+    let _prev = old.state.apps.records.insert("oa".into(), org_app);
+    let _prev = old.state.packages.bundles.insert(
         "b1".into(),
         super::BundleRecord {
             hash: "b1".into(),
@@ -1095,7 +1106,7 @@ fn an_organizations_slice_is_imported_once_with_the_operators_signature() {
         &json!({ "holder": "org:other" }),
         import,
     );
-    let app = &m.state.apps["oa"];
+    let app = &m.state.apps.records["oa"];
     assert_eq!(app.replicas, [2, 1, 3]);
     let restore = app.restore.as_ref().unwrap();
     assert_eq!(restore.seed, Some(2));
@@ -1300,7 +1311,11 @@ fn an_import_carries_its_passkeys_sites() {
                 .to_owned(),
         );
         if origins {
-            let _prev = m.state.package_origins.insert(NOTES.into(), site.clone());
+            let _prev = m
+                .state
+                .packages
+                .package_origins
+                .insert(NOTES.into(), site.clone());
         }
         let done = m.run_unproven(import(slice)).unwrap();
         let kept = m

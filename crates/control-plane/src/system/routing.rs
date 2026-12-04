@@ -42,7 +42,7 @@ struct Index {
 impl Index {
     fn build(s: &SystemState) -> Self {
         let mut ix = Self::default();
-        for (id, app) in &*s.apps {
+        for (id, app) in &*s.apps.records {
             let _first = ix.by_group.entry(app.group).or_insert_with(|| id.clone());
             for node in &app.replicas {
                 ix.by_replica.entry(*node).or_default().push(id.clone());
@@ -65,7 +65,7 @@ impl Routing {
 
     /// The app group `group` replicates.
     pub(super) fn app_of_group<'s>(&self, s: &'s SystemState, group: u64) -> Option<&'s AppRecord> {
-        s.apps.get(self.index(s).by_group.get(&group)?)
+        s.apps.records.get(self.index(s).by_group.get(&group)?)
     }
 
     /// The apps that name `node` a replica, by app id.
@@ -79,7 +79,7 @@ impl Routing {
             .get(&node)
             .into_iter()
             .flatten()
-            .filter_map(|id| s.apps.get(id))
+            .filter_map(|id| s.apps.records.get(id))
     }
 
     /// Whether a node on `release` may hold the data of the app `group`
@@ -139,7 +139,7 @@ mod tests {
         let mut state = SystemState::default();
         for i in 0..n {
             let a = app(i);
-            let _prev = state.apps.insert(a.app_id.clone(), a);
+            let _prev = state.apps.records.insert(a.app_id.clone(), a);
         }
         let mut m = SystemMachine {
             state,
@@ -206,7 +206,7 @@ mod tests {
         assert_eq!(m.group_may_hold(99, None), None);
 
         // What an entry does to the directory, then the entry applied.
-        let moved = m.state.apps.get_mut("app-000000").unwrap();
+        let moved = m.state.apps.records.get_mut("app-000000").unwrap();
         moved.group = 99;
         moved.replicas = vec![7];
         let mut tx = crate::system::rows::MemGroup::new(1).tx();

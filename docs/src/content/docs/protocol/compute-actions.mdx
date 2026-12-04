@@ -763,7 +763,7 @@ The export answers it `404`, and `GET /apps/{app}/runs/{run}/logs` answers `{ lo
 
 #### The queue in the system group
 
-`SystemState::compute` (`RunSlot`) holds the queue; `AcquireRun` and `ReleaseRun` run the grant pass (`grant_runs`).
+`Compute::runs` (`RunSlot`) holds the queue; `AcquireRun` and `ReleaseRun` run the grant pass (`grant_runs`).
 
 - `AcquireRun` is idempotent, needs the app's payer and fuel at most `MAX_COMPUTE_FUEL`, and answers `{ state: granted | queued | refused, code, retryable }`.
 - Retryable codes: `NOT_PAYER`, `APP_QUEUE_FULL`.
@@ -774,7 +774,7 @@ The export answers it `404`, and `GET /apps/{app}/runs/{run}/logs` answers `{ lo
 - `RegisterNode`, `RemoveNode`, `SetQuotas`, `SetPools`, `TransferApp` and `remove_app` re-run the pass; a granted run is never taken back.
 - Reachability and approved releases are the leader's attested view, not replicated state, so apply cannot count them and the leader bounds a run's wait instead.
 
-**Pools.** `SystemState::pools` is set by `POST /ops/pools` (operator-signed `cluster / __set_pools / { pools }`), each with `runsPerNode` and `maxMemoryMib`.
+**Pools.** `Fleet::pools` is set by `POST /ops/pools` (operator-signed `cluster / __set_pools / { pools }`), each with `runsPerNode` and `maxMemoryMib`.
 A job node's `NodeRecord::pool` places it (empty is `DEFAULT_POOL`, `"standard"`), and a pool's capacity is its nodes times `runsPerNode` (`pool_capacity`).
 A node in a pool the cluster does not define adds no capacity.
 A run goes to the smallest pool that fits its memory (`pool_for`), or to the pool a pipeline step names (`AcquireRun { pool }`) when that pool fits its memory cap.
@@ -782,9 +782,9 @@ A run goes to the smallest pool that fits its memory (`pool_for`), or to the poo
 `SetPools` refuses to remove a pool with job nodes or runs (`409 POOL_IN_USE`).
 With no pools defined, capacity is the registered job nodes times `RUNS_PER_JOB_NODE`.
 
-**Prices and quotas.** `SystemState::price_table` (`GET`/`POST /ops/prices`, `cluster / __set_price_table / { table }`) holds a `calimero_pipeline::PriceTable`.
+**Prices and quotas.** `Fleet::price_table` (`GET`/`POST /ops/prices`, `cluster / __set_price_table / { table }`) holds a `calimero_pipeline::PriceTable`.
 `SetPriceTable` takes only `version` = current + 1 (`409 PRICE_VERSION`) and a nonzero fuel rate (`400 BAD_PRICES`).
-A payer's limits (`SystemState::payer_quotas`) are its override in `SystemState::org_quotas`, else the cluster's.
+A payer's limits (`SystemState::payer_quotas`) are its override in `Fleet::org_quotas`, else the cluster's.
 `POST /ops/quotas` with `org` sets an override (`cluster / __set_org_quotas / { payer, quotas }`); a field set to `null` clears it.
 Lowering an override never revokes a granted run.
 These three operator routes answer `409 UPGRADE_PENDING` while a node is behind (`Node::require_current_release`).

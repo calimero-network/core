@@ -70,12 +70,12 @@ pub fn mirror_effect(root: &SystemState, org: &OrgId, records: &[TenantRecord]) 
                 changed |= json(old) != json(new);
             }
             TenantRecord::App { id, record, .. } => {
-                if root.apps.get(id).map(json) != record.as_deref().map(json) {
+                if root.apps.records.get(id).map(json) != record.as_deref().map(json) {
                     return SysEffect::All;
                 }
             }
             TenantRecord::AppInvite { key, record } => {
-                changed |= root.app_invites.get(key) != record.as_ref();
+                changed |= root.apps.app_invites.get(key) != record.as_ref();
             }
         }
     }

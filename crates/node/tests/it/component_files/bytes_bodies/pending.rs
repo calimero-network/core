@@ -113,7 +113,7 @@ async fn bodies_whose_calls_are_still_running_take_none_of_the_pending_budget() 
     let f = start().await;
     let leader = f.leader();
     let node = f.node(leader);
-    let app = node.sys(|s| s.apps[&f.app].clone());
+    let app = node.sys(|s| s.apps.records[&f.app].clone());
     let before = node.pending_file_bytes_left();
     // As many as the app may have in flight: seven empty and one of a whole segment.
     let mut held = Vec::new();
@@ -164,7 +164,7 @@ async fn a_body_stays_counted_until_its_call_is_over_and_a_dropped_request_gives
         f.node(i).set_peer_blobs(PeerBlobs::Refuse);
     }
     let account = f.account().await;
-    let app = node.sys(|s| s.apps[&f.app].clone());
+    let app = node.sys(|s| s.apps.records[&f.app].clone());
     let body = axum::body::Bytes::from(stream(10_000, 121));
     let dropped = tokio::time::timeout(
         Duration::from_millis(600),

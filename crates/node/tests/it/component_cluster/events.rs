@@ -187,6 +187,7 @@ async fn an_event_after_a_removal_never_reaches_the_removed_member_on_a_lagging_
     assert!(
         held.sys(|s| s
             .apps
+            .records
             .get(&app)
             .is_some_and(|r| s.may_reach_self(r, Some(&bob_id)))),
         "the held replica must still hold Bob's membership"

@@ -746,10 +746,10 @@ pub(super) fn apply(m: &mut super::Apply<'_>, cmd: SystemCmd) -> Result<Value, R
         } => {
             // The tenant's app groups count up from its own block; a re-seed
             // never moves the counter back.
-            *state.next_group = state.next_group.max(app_groups_from);
+            *state.apps.next_group = state.apps.next_group.max(app_groups_from);
             if !state.orgs.records.contains_key(&org.org_id) {
                 for app in apps.into_iter().filter(|a| a.org == org.org_id) {
-                    let _kept = state.apps.entry(app.app_id.clone()).or_insert(app);
+                    let _kept = state.apps.records.entry(app.app_id.clone()).or_insert(app);
                 }
             }
             seed_tenant(state, *org, members)
@@ -975,7 +975,7 @@ fn create_org(state: &mut SystemState, cmd: SystemCmd) -> Result<Value, Rejectio
     check_known_account(state, &actor)?;
     if app_team
         .as_ref()
-        .is_some_and(|package| !state.packages.contains_key(package))
+        .is_some_and(|package| !state.packages.records.contains_key(package))
     {
         return Err(NO_SUCH_PACKAGE);
     }
@@ -1206,7 +1206,7 @@ fn check_org_allowance(
             held.owner == actor && held.at.saturating_add(super::DELETED_ORG_HOLD_SECS) > at
         })
         .count();
-    if owned + held >= state.quotas.max_orgs_per_account as usize {
+    if owned + held >= state.fleet.quotas.max_orgs_per_account as usize {
         return Err(Rejection::quota("organizations"));
     }
     Ok(())
@@ -1273,7 +1273,7 @@ fn delete_org(
         return Err(ONLY_OWNER_DELETES_ORG);
     }
     let owner = Deployer::Org(org.to_owned());
-    if state.deployments.values().any(|d| d.owner == owner) {
+    if state.deployments.records.values().any(|d| d.owner == owner) {
         return Err(OWNS_A_DEPLOYMENT);
     }
     // Counted against its owner while its tenant group is being dropped, as
@@ -1309,6 +1309,7 @@ fn delete_org(
     unbind_publishers(state, org);
     let apps: Vec<String> = state
         .apps
+        .records
         .values()
         .filter(|app| app.org == org)
         .map(|app| app.app_id.clone())
@@ -1325,14 +1326,15 @@ fn delete_org(
 /// publisher, and the signatures that bound them stay spent.
 fn unbind_publishers(state: &mut SystemState, org: &str) {
     let unbound: Vec<(String, u64)> = state
+        .packages
         .publishers
         .iter()
         .filter(|(_, binding)| binding.org == org)
         .map(|(signer, binding)| (signer.clone(), binding.generation))
         .collect();
     for (signer, generation) in unbound {
-        let _gone = state.publishers.remove(&signer);
-        let _prev = state.unbound_publishers.insert(signer, generation);
+        let _gone = state.packages.publishers.remove(&signer);
+        let _prev = state.packages.unbound_publishers.insert(signer, generation);
     }
 }
 
@@ -1889,7 +1891,7 @@ fn delete_team(
     }
     // An instance that keeps another way in, or is kept (`keep_apps`), loses only these
     // teams' grants: with none left, the owner alone reaches it.
-    for app in state.apps.values_mut().filter(|app| app.org == org) {
+    for app in state.apps.records.values_mut().filter(|app| app.org == org) {
         app.access = app.access.without_teams(&gone);
     }
     if keep_apps {
@@ -2215,6 +2217,7 @@ impl SystemState {
             Some(specs) => specs,
             None => self
                 .apps
+                .records
                 .values()
                 .filter(in_org)
                 .filter(|a| a.access.org_wide())
@@ -2260,7 +2263,11 @@ impl SystemState {
             if plans.iter().any(|p| p.package == spec.package) {
                 return Err("a package is named twice".into());
             }
-            let record = self.packages.get(&spec.package).ok_or("no such package")?;
+            let record = self
+                .packages
+                .records
+                .get(&spec.package)
+                .ok_or("no such package")?;
             let newest = record.latest_where(|v| !gated || self.sees_release(v, actor));
             if named && newest.is_none() {
                 return Err("no such package".into());
@@ -2301,7 +2308,7 @@ impl SystemState {
                     }
                     let ids: BTreeSet<AppId> = ids.into_iter().collect();
                     for id in &ids {
-                        let a = self.apps.get(id).ok_or("no such app")?;
+                        let a = self.apps.records.get(id).ok_or("no such app")?;
                         if a.org != org || !of_package(a) {
                             return Err(
                                 "an instance named is not of that package in this organization"
@@ -2313,6 +2320,7 @@ impl SystemState {
                 }
                 None => self
                     .apps
+                    .records
                     .values()
                     .filter(in_org)
                     .filter(|a| a.access.org_wide() && of_package(a))
@@ -2321,7 +2329,7 @@ impl SystemState {
             };
             let reach = instances
                 .iter()
-                .filter_map(|id| self.apps.get(id))
+                .filter_map(|id| self.apps.records.get(id))
                 .flat_map(|a| {
                     o.members
                         .keys()
@@ -2498,7 +2506,7 @@ impl SystemState {
                 dropped,
             });
             for id in &plan.instances {
-                if let Some(a) = self.apps.get_mut(id) {
+                if let Some(a) = self.apps.records.get_mut(id) {
                     a.access = a.access.onto_team(team_id.clone());
                 }
             }

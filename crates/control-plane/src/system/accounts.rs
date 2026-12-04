@@ -400,7 +400,7 @@ fn create_account(
     // Once organizations are ordinary a sign-up makes none, whatever the entry
     // carries (one proposed below that version, applied after it).
     let personal_org = personal_org.filter(|_| !state.ordinary_orgs());
-    if state.accounts.records.len() >= state.quotas.max_accounts as usize {
+    if state.accounts.records.len() >= state.fleet.quotas.max_accounts as usize {
         return Err(Rejection::quota("accounts"));
     }
     check_new_sign_up(state, &account, refresh.as_ref(), personal_org.as_ref())?;

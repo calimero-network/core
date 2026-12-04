@@ -348,7 +348,7 @@ pub(crate) async fn set_egress(
             o.is_some_and(|o| o.role(&account).is_some()),
             s.is_org_admin(o, &account),
             app.as_ref()
-                .is_none_or(|id| s.apps.get(id).is_some_and(|a| a.org == org)),
+                .is_none_or(|id| s.apps.records.get(id).is_some_and(|a| a.org == org)),
         )
     });
     if !member {
@@ -416,11 +416,12 @@ pub(super) async fn app_set_egress(
     crate::node::require_caught_up(node.sys_fresh_from(p.sys_index).await)?;
     let app_id = node.canonical_app_id(&app_id);
     let org_rec = node
-        .sys(|s| s.apps.get(&app_id).map(|a| a.org.clone()))
+        .sys(|s| s.apps.records.get(&app_id).map(|a| a.org.clone()))
         .and_then(|o| node.org_of(&o));
     let org = node
         .sys(|s| {
             s.apps
+                .records
                 .get(&app_id)
                 .filter(|a| s.may_reach(a, Some(&account), org_rec.as_ref()))
                 .map(|a| a.org.clone())

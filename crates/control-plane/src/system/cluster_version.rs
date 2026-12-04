@@ -112,7 +112,7 @@ pub enum Feature {
     /// earlier release drops them, so its replicas would list the instance without its unit.
     AppLinks,
     /// `SetDelegation`, a person letting an app call another as them
-    /// (`SystemState::delegations`): an earlier release cannot decode it, so its replicas
+    /// (`Apps::delegations`): an earlier release cannot decode it, so its replicas
     /// would hold no grant and deliver the same call as the app on one leader and as the
     /// person on another.
     Delegation,
@@ -126,7 +126,7 @@ pub enum Feature {
     ExpireProofs,
     /// `SetDeploymentSecret` and `ClearDeploymentSecret`, a deployment's managers
     /// setting a secret's value for every instance created from it
-    /// (`SystemState::deployment_secrets`): an earlier release cannot decode them, so
+    /// (`DeploymentTables::deployment_secrets`): an earlier release cannot decode them, so
     /// an instance whose leader is on it would send the operator's value, or none, where
     /// another leader sends the deployment's.
     DeploymentSecrets,
@@ -393,7 +393,7 @@ pub enum Feature {
     /// `SetOperatorSecret` and `ClearOperatorSecret`, the cluster operator's secrets kept in
     /// `SetOperatorSecret`, `ClearOperatorSecret`, `GrantOperatorSecret` and
     /// `RevokeOperatorSecret`, the cluster operator's secrets kept in
-    /// the system state (`SystemState::operator_secrets`): an earlier release cannot decode
+    /// the system state (`DeploymentTables::operator_secrets`): an earlier release cannot decode
     /// them, so an instance led from it would send no cluster value where another leader does.
     OperatorSecrets,
     /// An action's `action.usage` counted in `calimero_app_units_total`
@@ -923,7 +923,7 @@ pub(super) fn apply(
     let registered: Vec<u64> = state
         .replica_nodes()
         .map(|node| node.id)
-        .filter(|id| !state.removed_nodes.contains(id))
+        .filter(|id| !state.fleet.removed_nodes.contains(id))
         .collect();
     if registered.is_empty() || !nodes.keys().copied().eq(registered.iter().copied()) {
         return Err(NOT_EVERY_NODE.into());
@@ -2220,7 +2220,7 @@ mod tests {
             );
         }
         assert!(same_state(&nodes));
-        assert!(nodes[0].machine.state.org_quotas.contains_key("org"));
+        assert!(nodes[0].machine.state.fleet.org_quotas.contains_key("org"));
 
         for n in &mut nodes {
             n.release = RC19;

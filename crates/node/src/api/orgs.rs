@@ -336,7 +336,8 @@ async fn org_get(
     let (approvers, publishes, stall) = node.sys_with_org(&org, |s, o| {
         (
             s.release_approvers_at(o),
-            s.publishers
+            s.packages
+                .publishers
                 .iter()
                 .filter(|(_, b)| b.org == org)
                 .map(|(k, _)| k.clone())
@@ -935,6 +936,7 @@ pub(super) fn team_view(
         .collect();
     let apps = s
         .apps
+        .records
         .values()
         .filter(|a| a.org == o.org_id && a.access.teams().iter().any(|t| t.as_str() == team))
         .map(|a| TeamAppView {
@@ -1491,7 +1493,7 @@ pub(crate) async fn redeem_invite(node: &Node, account: String, token: &str) -> 
     let now = now_secs();
     // An instance invite makes the account a guest of that instance, never a member.
     let key = crate::proof::invite_key(token);
-    if node.sys(|s| s.app_invites.contains_key(&key)) {
+    if node.sys(|s| s.apps.app_invites.contains_key(&key)) {
         let v = node
             .sys_write(&SystemCmd::RedeemAppInvite {
                 signature: crate::proof::sign_invite_redeem(token, &account, now),
@@ -1782,10 +1784,11 @@ async fn org_usage(
         (
             o.and_then(|o| o.role(&account)),
             s.apps
+                .records
                 .values()
                 .filter(|a| crate::usage::Billed::of(s, a).developer == org)
                 .count(),
-            s.quotas.clone(),
+            s.fleet.quotas.clone(),
         )
     });
     match role {

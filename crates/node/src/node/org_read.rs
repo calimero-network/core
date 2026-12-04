@@ -419,7 +419,7 @@ impl Node {
                 continue;
             }
             asked.push(id);
-            let Some(addr) = self.sys(|s| s.nodes.get(&id).map(|n| n.addr.clone())) else {
+            let Some(addr) = self.sys(|s| s.fleet.nodes.get(&id).map(|n| n.addr.clone())) else {
                 continue;
             };
             let answer = tokio::time::timeout(

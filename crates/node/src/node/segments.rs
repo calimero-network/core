@@ -111,7 +111,7 @@ impl Node {
                 return;
             }
         };
-        let apps: Vec<_> = self.sys(|s| s.apps.values().cloned().collect());
+        let apps: Vec<_> = self.sys(|s| s.apps.records.values().cloned().collect());
         // Peers by hash: the map's order is fresh each pass, so an unobtainable segment does not
         // hold the limit's places for good.
         let mut wanted: HashMap<String, Vec<String>> = HashMap::new();

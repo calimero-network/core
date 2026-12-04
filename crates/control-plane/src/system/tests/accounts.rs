@@ -342,7 +342,7 @@ const SIGN_IN_PREFIX: &str = "https://api.example.com/v1/"; // what package `p` 
 /// `proven_cluster` with a package `p` whose release declares [`SIGN_IN_PREFIX`].
 fn cluster_with_outbound_package() -> (SystemMachine, Soft, Soft) {
     let (mut m, alice, bob, _carol) = proven_cluster();
-    let _prev = m.state.packages.insert(
+    let _prev = m.state.packages.records.insert(
         "p".into(),
         serde_json::from_value(json!({
             "name": "p", "signerId": "did:key:zP", "owner": "alice",
@@ -1426,9 +1426,9 @@ fn an_upgrade_keys_upgrade_holds_only_while_its_maker_may_upgrade() {
     assert!(e.message().contains("expired"), "{e}");
     let once = upgrade("b2", 10, secret);
     let _ok = m.run(once.clone()).unwrap();
-    assert_eq!(m.state.apps["inst"].bundle, "b2");
+    assert_eq!(m.state.apps.records["inst"].bundle, "b2");
     assert_eq!(
-        m.state.apps["inst"]
+        m.state.apps.records["inst"]
             .last_upgrade
             .as_ref()
             .and_then(|u| u.api_key.as_deref()),
@@ -1441,7 +1441,9 @@ fn an_upgrade_keys_upgrade_holds_only_while_its_maker_may_upgrade() {
     if let Some(o) = m.state.orgs.records.get_mut("cust") {
         let _prev = o.capabilities.insert("dan".into(), 0);
     }
-    assert!(!m.state.may_upgrade(&m.state.apps["inst"], "dan", false));
+    assert!(!m
+        .state
+        .may_upgrade(&m.state.apps.records["inst"], "dan", false));
     assert!(m.run(upgrade("b1", 10, secret)).is_err(), "descoped");
     if let Some(o) = m.state.orgs.records.get_mut("cust") {
         let _prev = o.capabilities.insert("dan".into(), MANAGE_APPLICATION);
@@ -1450,12 +1452,12 @@ fn an_upgrade_keys_upgrade_holds_only_while_its_maker_may_upgrade() {
 
     // The package under another signer, then the key revoked.
     let (_other, other_signer) = publisher_key(10);
-    if let Some(p) = m.state.packages.get_mut("p") {
+    if let Some(p) = m.state.packages.records.get_mut("p") {
         p.signer_id = other_signer;
     }
     let e = m.run(upgrade("b2", 12, secret)).unwrap_err();
     assert!(e.message().contains("signer it names"), "{e}");
-    if let Some(p) = m.state.packages.get_mut("p") {
+    if let Some(p) = m.state.packages.records.get_mut("p") {
         p.signer_id = signer.clone();
     }
     let _ok = m

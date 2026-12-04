@@ -131,13 +131,14 @@ fn holders_for(node: &Node, org: Option<&str>, app: Option<&str>) -> Option<Vec<
             .filter(|h| !h.is_empty());
     }
     let app = app?;
-    let org = node.sys(|s| s.apps.get(app).map(|a| a.org.clone()))?;
+    let org = node.sys(|s| s.apps.records.get(app).map(|a| a.org.clone()))?;
     if !node.reads_org_remotely(&org) {
         return None;
     }
     let me = node.config.node_id;
     let replicas: Vec<u64> = node.sys(|s| {
         s.apps
+            .records
             .get(app)
             .map(|a| a.replicas.iter().copied().filter(|r| *r != me).collect())
             .unwrap_or_default()
@@ -253,7 +254,7 @@ async fn send(
         .map_err(|e| ApiError::bad_request("BAD_REQUEST", &e.to_string()))?;
     let mut last = None;
     for id in holders {
-        let Some(addr) = node.sys(|s| s.nodes.get(id).map(|n| n.addr.clone())) else {
+        let Some(addr) = node.sys(|s| s.fleet.nodes.get(id).map(|n| n.addr.clone())) else {
             continue;
         };
         let sent = tokio::time::timeout(

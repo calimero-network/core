@@ -209,7 +209,7 @@ async fn an_instance_goes_where_its_release_says() {
             .unwrap();
     }
     let recorded = c.nodes[0].as_ref().unwrap().node.sys(|s| {
-        [STANDALONE, IN_ORG, EITHER].map(|p| s.packages[p].versions["1.0.0"].instance_org)
+        [STANDALONE, IN_ORG, EITHER].map(|p| s.packages.records[p].versions["1.0.0"].instance_org)
     });
     assert_eq!(
         recorded,

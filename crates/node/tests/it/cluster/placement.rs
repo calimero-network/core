@@ -28,10 +28,12 @@ async fn put_in_zones(c: &Cluster, zones: &[&str]) {
         "node 1 applied the zones",
         || {
             node.sys(|s| {
-                zones
-                    .iter()
-                    .enumerate()
-                    .all(|(i, z)| s.nodes.get(&(i as u64 + 1)).is_some_and(|n| n.zone == *z))
+                zones.iter().enumerate().all(|(i, z)| {
+                    s.fleet
+                        .nodes
+                        .get(&(i as u64 + 1))
+                        .is_some_and(|n| n.zone == *z)
+                })
             })
         },
     )

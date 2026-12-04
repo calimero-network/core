@@ -25,18 +25,19 @@ pub struct Candidate<'a> {
 
 /// Picks `count` replicas among `allowed` (the registered nodes on a release
 /// the app's owner approved), from the zones and loads `state` records. A node being drained
-/// for its removal (`SystemState::draining_nodes`) is never picked.
+/// for its removal (`Fleet::draining_nodes`) is never picked.
 #[must_use]
 pub fn replicas(state: &SystemState, allowed: &[NodeId], count: usize) -> Vec<NodeId> {
     let candidates: Vec<Candidate<'_>> = allowed
         .iter()
-        .filter(|id| !state.draining_nodes.contains(id))
+        .filter(|id| !state.fleet.draining_nodes.contains(id))
         .filter_map(|id| {
             Some(Candidate {
                 id: *id,
                 zone: &state.replica_node(id)?.zone,
                 load: state
                     .apps
+                    .records
                     .values()
                     .filter(|a| a.replicas.contains(id))
                     .count(),
@@ -103,7 +104,7 @@ pub fn family_voters(
     group: u64,
 ) -> Vec<NodeId> {
     let eligible =
-        |id: &NodeId| state.replica_node(id).is_some() && !state.draining_nodes.contains(id);
+        |id: &NodeId| state.replica_node(id).is_some() && !state.fleet.draining_nodes.contains(id);
     let zone = |id: &NodeId| state.replica_node(id).map_or("", |n| n.zone.as_str());
     let covered: BTreeSet<&str> = keeping.iter().map(zone).collect();
     let candidates: Vec<Candidate<'_>> = members
@@ -203,7 +204,7 @@ mod family_tests {
     fn state(nodes: &[(u64, &str, NodeRole)]) -> SystemState {
         let mut s = SystemState::default();
         for &(id, zone, role) in nodes {
-            let _prev = s.nodes.insert(
+            let _prev = s.fleet.nodes.insert(
                 id,
                 NodeRecord {
                     id,
@@ -244,7 +245,7 @@ mod family_tests {
             (4, "", R),
             (5, "", R),
         ]);
-        let _new = s.draining_nodes.insert(3);
+        let _new = s.fleet.draining_nodes.insert(3);
         let mut picked = family_voters(&s, &[1, 2, 3, 4], &[], &BTreeMap::new(), 3, 0);
         picked.sort_unstable();
         // 2 is a job node, 3 drains, 5 is no member of the system group.
@@ -344,7 +345,7 @@ mod set_tests {
             (2, NodeRole::Job),
             (3, NodeRole::Replica),
         ] {
-            let _prev = state.nodes.insert(
+            let _prev = state.fleet.nodes.insert(
                 id,
                 NodeRecord {
                     id,
@@ -357,7 +358,7 @@ mod set_tests {
         }
         assert_eq!(replicas(&state, &[1, 2, 3], 3), vec![1, 3]);
         // Nor a node being drained for its removal.
-        let _new = state.draining_nodes.insert(3);
+        let _new = state.fleet.draining_nodes.insert(3);
         assert_eq!(replicas(&state, &[1, 2, 3], 3), vec![1]);
     }
 }

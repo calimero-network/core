@@ -452,7 +452,7 @@ impl Node {
         let per_minute = tuned!(
             self,
             EGRESS_STARTS,
-            self.sys(|s| s.quotas.max_egress_starts_per_minute)
+            self.sys(|s| s.fleet.quotas.max_egress_starts_per_minute)
         );
         if limited {
             self.api_limits

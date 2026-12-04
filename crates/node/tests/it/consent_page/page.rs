@@ -580,7 +580,7 @@ async fn a_sign_in_from_a_frontend_installed_a_moment_ago_reaches_a_node_behind(
     let (v1, _) = release("1.0.0", &kv_wasm(), &publisher, &Declares::default());
     let _ = alice.packages().upload(v1, None).await.unwrap();
     assert!(
-        behind_node.sys(|s| !s.packages.contains_key(PACKAGE)),
+        behind_node.sys(|s| !s.packages.records.contains_key(PACKAGE)),
         "the node must not have applied the install yet"
     );
 

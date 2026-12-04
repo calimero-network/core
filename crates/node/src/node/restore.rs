@@ -69,7 +69,12 @@ impl Node {
             return Ok(());
         }
         let _caught_up = self.sys_fresh().await;
-        if self.sys(|s| s.apps.get(&app.app_id).is_none_or(|a| a.restore.is_none())) {
+        if self.sys(|s| {
+            s.apps
+                .records
+                .get(&app.app_id)
+                .is_none_or(|a| a.restore.is_none())
+        }) {
             return Ok(());
         }
         Err(ApiError::new(
@@ -258,11 +263,11 @@ impl Node {
             );
         }
         let operator = self.operator_key().map(|k| k.key);
-        if state.operator_key.as_ref().map(|k| &k.key) != operator.as_ref() {
+        if state.fleet.operator_key.as_ref().map(|k| &k.key) != operator.as_ref() {
             eyre::bail!(
                 "the backed-up cluster's operator key is {:?}; start the founder with that \
                  --operator-key",
-                state.operator_key.as_ref().map(|k| &k.key)
+                state.fleet.operator_key.as_ref().map(|k| &k.key)
             );
         }
         Ok(())
@@ -286,7 +291,7 @@ impl Node {
             })
             .collect();
         crate::system::refound(&mut state, &founders, self.config.replicas);
-        let counts = (state.apps.len(), state.accounts.records.len());
+        let counts = (state.apps.records.len(), state.accounts.records.len());
         let rows = state.to_rows()?;
         let _written = super::off_workers(|| {
             self.system.replace_state_rows(|put| {
@@ -550,7 +555,13 @@ impl Node {
     ) -> Result<AppRestored, ApiError> {
         let _caught_up = self.sys_fresh().await;
         let app = self
-            .sys_until(|s| s.apps.get(app_id).filter(|a| a.group == group).cloned())
+            .sys_until(|s| {
+                s.apps
+                    .records
+                    .get(app_id)
+                    .filter(|a| a.group == group)
+                    .cloned()
+            })
             .await
             .ok_or_else(|| ApiError::unavailable("the restore is not in the directory yet"))?;
         let g = self
@@ -604,7 +615,7 @@ impl Node {
             app.replicas
                 .iter()
                 .skip(1)
-                .filter_map(|id| s.nodes.get(id).map(|n| (*id, n.addr.clone())))
+                .filter_map(|id| s.fleet.nodes.get(id).map(|n| (*id, n.addr.clone())))
                 .collect()
         });
         let _held = self

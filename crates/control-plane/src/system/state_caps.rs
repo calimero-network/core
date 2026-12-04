@@ -74,7 +74,7 @@ impl SystemState {
         let Some(organization) = self.orgs.records.get(org) else {
             return Ok(());
         };
-        if organization.teams.len() >= self.quotas.max_teams_per_org as usize {
+        if organization.teams.len() >= self.fleet.quotas.max_teams_per_org as usize {
             return Err(Rejection::quota("teams in this organization"));
         }
         Ok(())
@@ -102,7 +102,7 @@ impl SystemState {
         }
         let grows = new - old;
         let in_org = org_metadata_bytes(organization);
-        if in_org.saturating_add(grows) > self.quotas.max_metadata_bytes_per_org {
+        if in_org.saturating_add(grows) > self.fleet.quotas.max_metadata_bytes_per_org {
             return Err(Rejection::quota("metadata bytes in this organization"));
         }
         let Some(owner) = owner_of(organization) else {
@@ -115,7 +115,7 @@ impl SystemState {
             .filter(|o| o.role(owner) == Some(OrgRole::Owner))
             .map(org_metadata_bytes)
             .sum();
-        if owned.saturating_add(grows) > self.quotas.max_metadata_bytes_per_account {
+        if owned.saturating_add(grows) > self.fleet.quotas.max_metadata_bytes_per_account {
             return Err(Rejection::quota(
                 "metadata bytes in the organizations its owner owns",
             ));
@@ -196,9 +196,9 @@ mod tests {
             let o = new_org(org.into(), org.into(), "alice".into(), None, false);
             let _prev = m.state.orgs.records.insert(org.into(), o);
         }
-        m.state.quotas.max_teams_per_org = 2;
-        m.state.quotas.max_metadata_bytes_per_org = 100;
-        m.state.quotas.max_metadata_bytes_per_account = 150;
+        m.state.fleet.quotas.max_teams_per_org = 2;
+        m.state.fleet.quotas.max_metadata_bytes_per_org = 100;
+        m.state.fleet.quotas.max_metadata_bytes_per_account = 150;
         m
     }
 
@@ -270,7 +270,7 @@ mod tests {
         m.run_authorized(org_metadata("org2", 90)).unwrap();
 
         // Under a lowered bound, a write that does not grow the total still passes.
-        m.state.quotas.max_metadata_bytes_per_org = 10;
+        m.state.fleet.quotas.max_metadata_bytes_per_org = 10;
         m.run_authorized(org_metadata("org", 60)).unwrap();
         m.run_authorized(org_metadata("org", 20)).unwrap();
         refused_as_quota(&mut m, org_metadata("org", 30));

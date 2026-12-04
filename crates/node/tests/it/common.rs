@@ -248,7 +248,7 @@ impl Cluster {
             c.nodes
                 .iter()
                 .flatten()
-                .all(|r| r.node.sys(|s| s.nodes.len() == n as usize))
+                .all(|r| r.node.sys(|s| s.fleet.nodes.len() == n as usize))
         })
         .await;
         c

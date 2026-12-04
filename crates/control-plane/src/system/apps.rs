@@ -5,12 +5,82 @@
 //! is one call to a function of its own, in the order of the arms, and each
 //! refusal of this area's own rules is a named [`Rejection`] below.
 //! The `SystemState` queries only this area calls are in its `impl SystemState` block.
+//!
+//! This area owns its tables ([`Apps`]): apps, their invites and delegations, the apps moved out and the file bytes counted per app and payer.
+//!
+//! Design: [Areas own their tables](https://github.com/calimero-network/core/blob/master/docs/design/control-plane-code.md#3-areas-own-their-tables)
 
 #[allow(
     clippy::wildcard_imports,
     reason = "the arms moved here from `system.rs` read its items"
 )]
 use super::*;
+
+/// The apps area's tables. [`SystemState`] holds them flattened (`apps`), so the state's rows
+/// and its JSON are what they were when these were its own fields: each keeps its row name.
+#[derive(Debug, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Apps {
+    #[serde(rename = "apps")]
+    pub records: TrackedMap<AppId, AppRecord>,
+    pub next_group: Tracked<u64>,
+    /// What each person lets an app do as them (`SetDelegation`): account -> source app ->
+    /// target app -> the target's methods the source's runs for that person call as them.
+    /// Left out when empty, so state from before reads and writes as it did.
+    #[serde(default, skip_serializing_if = "rows::skip::empty_map")]
+    pub delegations: TrackedMap<AccountId, BTreeMap<AppId, BTreeMap<AppId, Vec<String>>>>,
+    /// Tenant-owned: apps this tenant let go to another organization
+    /// (`ReleaseApp`), with that organization, so root's mirror re-homes them
+    /// rather than deleting them (`tenant_sync`). Kept until the next one.
+    #[serde(default, skip_serializing_if = "rows::skip::empty_map")]
+    pub moved_out: TrackedMap<AppId, OrgId>,
+    /// Instance invites ([`crate::types::AppInvite`]), by the token's Ed25519 public key:
+    /// whoever redeems one becomes a guest of its instance. Left out when empty, so a
+    /// state from before reads and writes as it did.
+    #[serde(default, skip_serializing_if = "rows::skip::empty_map")]
+    pub app_invites: TrackedMap<String, crate::types::AppInvite>,
+    /// Plaintext bytes of the files each app holds (`ChargeFileBytes`).
+    #[serde(default)]
+    pub app_file_bytes: TrackedMap<AppId, u64>,
+    /// `app_file_bytes` summed per payer, kept in step by `set_app_file_bytes`.
+    #[serde(default)]
+    pub payer_file_bytes: TrackedMap<String, u64>,
+}
+
+impl Apps {
+    /// Read `store`: each field as it holds it ([`SystemState::attach`]).
+    pub(super) fn attach(&mut self, store: &rows::Store) {
+        self.records = TrackedMap::load(store, "apps");
+        self.next_group = Tracked::load(store, "next_group");
+        self.delegations = TrackedMap::load(store, "delegations");
+        self.moved_out = TrackedMap::load(store, "moved_out");
+        self.app_invites = TrackedMap::load(store, "app_invites");
+        self.app_file_bytes = TrackedMap::load(store, "app_file_bytes");
+        self.payer_file_bytes = TrackedMap::load(store, "payer_file_bytes");
+    }
+
+    /// Hand what changed to `store` ([`SystemState::flush`]).
+    pub(super) fn flush(&mut self, store: &mut rows::Store) {
+        self.records.flush("apps", store);
+        self.next_group.flush("next_group", store);
+        self.delegations.flush("delegations", store);
+        self.moved_out.flush("moved_out", store);
+        self.app_invites.flush("app_invites", store);
+        self.app_file_bytes.flush("app_file_bytes", store);
+        self.payer_file_bytes.flush("payer_file_bytes", store);
+    }
+
+    /// Every row of these fields, into `out` ([`SystemState::to_rows`]).
+    pub(super) fn write(&self, out: &mut rows::Store) {
+        self.records.write_all("apps", out);
+        self.next_group.write("next_group", out);
+        self.delegations.write_all("delegations", out);
+        self.moved_out.write_all("moved_out", out);
+        self.app_invites.write_all("app_invites", out);
+        self.app_file_bytes.write_all("app_file_bytes", out);
+        self.payer_file_bytes.write_all("payer_file_bytes", out);
+    }
+}
 
 // This area's refusals. Each is `400 REJECTED`, the kind the bare message it
 // names was answered with; the message is what a client reads. Those another
@@ -451,6 +521,7 @@ fn authorize_run_upgrade(
     let (package, version) = upgrade_run.target_of(app_id);
     let release = state
         .packages
+        .records
         .get(package)
         .and_then(|p| p.versions.get(version));
     if upgrade_run.by != by
@@ -534,7 +605,7 @@ fn authorize_invite_redemption(
     signature: &str,
 ) -> Result<Option<String>, Rejection> {
     let state = proofs.s;
-    if !state.app_invites.contains_key(invite_key) {
+    if !state.apps.app_invites.contains_key(invite_key) {
         return Err(super::APP_INVITE_GONE.into());
     }
     let used = crate::proof::verify_invite_redeem(invite_key, account, now, signature)?;
@@ -572,7 +643,13 @@ fn authorize_replicas(
     if wanted == target {
         return Ok(Some(used));
     }
-    let current = state.apps.get(app_id).ok_or(NO_SUCH_APP)?.replicas.iter();
+    let current = state
+        .apps
+        .records
+        .get(app_id)
+        .ok_or(NO_SUCH_APP)?
+        .replicas
+        .iter();
     let union: BTreeSet<u64> = current.copied().chain(target).collect();
     if wanted == union {
         return Ok(None);
@@ -594,9 +671,9 @@ fn moved_in(
     if app.app_id != app_id || app.org != source.org_id {
         return None;
     }
-    let app_loaded = !state.apps.contains_key(app_id);
+    let app_loaded = !state.apps.records.contains_key(app_id);
     if app_loaded {
-        let _prev = state.apps.insert(app_id.to_owned(), *app);
+        let _prev = state.apps.records.insert(app_id.to_owned(), *app);
     }
     let source_loaded = (!state.orgs.records.contains_key(&source.org_id)).then(|| {
         let id = source.org_id.clone();
@@ -714,9 +791,9 @@ pub(super) fn apply(m: &mut super::Apply<'_>, cmd: SystemCmd) -> Result<Value, R
             let held = payer.map(|p| {
                 let p = *p;
                 (
-                    state.app_file_bytes.replace(p.app_file_bytes),
-                    state.payer_file_bytes.replace(p.payer_file_bytes),
-                    state.compute.replace(p.compute),
+                    state.apps.app_file_bytes.replace(p.app_file_bytes),
+                    state.apps.payer_file_bytes.replace(p.payer_file_bytes),
+                    state.compute.runs.replace(p.compute),
                 )
             });
             let rows = MoveRows {
@@ -735,13 +812,13 @@ pub(super) fn apply(m: &mut super::Apply<'_>, cmd: SystemCmd) -> Result<Value, R
                     let _gone = state.orgs.records.remove(&org);
                 }
                 if app_loaded && moved.is_err() {
-                    let _gone = state.apps.remove(&app_id);
+                    let _gone = state.apps.records.remove(&app_id);
                 }
             }
             if let Some((files, payers, compute)) = held {
-                let _loaded = state.app_file_bytes.replace(files);
-                let _loaded = state.payer_file_bytes.replace(payers);
-                let _loaded = state.compute.replace(compute);
+                let _loaded = state.apps.app_file_bytes.replace(files);
+                let _loaded = state.apps.payer_file_bytes.replace(payers);
+                let _loaded = state.compute.runs.replace(compute);
             }
             moved
         }
@@ -761,7 +838,7 @@ pub(super) fn apply(m: &mut super::Apply<'_>, cmd: SystemCmd) -> Result<Value, R
         SystemCmd::SetReplicas {
             app_id, replicas, ..
         } => {
-            let app = state.apps.get_mut(&app_id).ok_or(NO_SUCH_APP)?;
+            let app = state.apps.records.get_mut(&app_id).ok_or(NO_SUCH_APP)?;
             app.replicas = replicas;
             Ok(Value::Null)
         }
@@ -889,12 +966,12 @@ fn create_app(
     check_new_package_installer(state, org, &app)?;
     state.check_grants(&app.org, org, app.access.grants())?;
     check_team_writes(org, &app)?;
-    *state.next_group = state.next_group.max(1) + 1;
-    app.group = *state.next_group;
+    *state.apps.next_group = state.apps.next_group.max(1) + 1;
+    app.group = *state.apps.next_group;
     app.restore = None;
     app.lineage = state.lineage_of(app.release.as_ref(), &app.bundle, app.created_at);
     let out = json!({ "appId": app.app_id, "group": app.group, "replicas": app.replicas });
-    let _prev = state.apps.insert(app.app_id.clone(), app);
+    let _prev = state.apps.records.insert(app.app_id.clone(), app);
     Ok(out)
 }
 
@@ -906,7 +983,7 @@ fn check_bundle(
     compute_bundle: Option<&str>,
     components: Components,
 ) -> Result<(), Rejection> {
-    if !state.bundles.contains_key(bundle) {
+    if !state.packages.bundles.contains_key(bundle) {
         return Err(UNKNOWN_BUNDLE);
     }
     if components.is_app() && state.is_compute_bundle(bundle) {
@@ -940,8 +1017,13 @@ fn check_components_are_releases(state: &SystemState, app: &AppRecord) -> Result
 
 /// The owner holds fewer apps than the per-account quota allows.
 fn check_quota(state: &SystemState, app: &AppRecord) -> Result<(), Rejection> {
-    let owned = state.apps.values().filter(|a| a.owner == app.owner).count();
-    if owned >= state.quotas.max_apps_per_account as usize {
+    let owned = state
+        .apps
+        .records
+        .values()
+        .filter(|a| a.owner == app.owner)
+        .count();
+    if owned >= state.fleet.quotas.max_apps_per_account as usize {
         return Err(Rejection::quota("apps"));
     }
     Ok(())
@@ -949,7 +1031,7 @@ fn check_quota(state: &SystemState, app: &AppRecord) -> Result<(), Rejection> {
 
 /// No app has the new app's id.
 fn check_new_app_id(state: &SystemState, app: &AppRecord) -> Result<(), Rejection> {
-    if state.apps.contains_key(&app.app_id) {
+    if state.apps.records.contains_key(&app.app_id) {
         return Err(APP_EXISTS);
     }
     Ok(())
@@ -965,7 +1047,11 @@ fn check_deployment_offer(
     let Some(id) = &app.deployment else {
         return Ok(());
     };
-    let deployment = state.deployments.get(id).ok_or(NO_SUCH_DEPLOYMENT)?;
+    let deployment = state
+        .deployments
+        .records
+        .get(id)
+        .ok_or(NO_SUCH_DEPLOYMENT)?;
     let offered = |r: &PackageRef| {
         deployment
             .apps
@@ -1087,6 +1173,7 @@ fn upgrade_app(state: &mut SystemState, index: u64, cmd: SystemCmd) -> Result<Va
     check_release_ships(state, release.as_ref(), &bundle)?;
     if state
         .apps
+        .records
         .get(&app_id)
         .is_some_and(|app| app.components != components)
     {
@@ -1096,7 +1183,7 @@ fn upgrade_app(state: &mut SystemState, index: u64, cmd: SystemCmd) -> Result<Va
     let owner_approves = state.owner_approves(owner_approves);
     // An update on its own is its app's policy's, judged from the log alone.
     if auto {
-        let app = state.apps.get(&app_id).ok_or(NO_SUCH_APP)?;
+        let app = state.apps.records.get(&app_id).ok_or(NO_SUCH_APP)?;
         state.auto_update_gate(
             app,
             release.as_ref(),
@@ -1108,11 +1195,11 @@ fn upgrade_app(state: &mut SystemState, index: u64, cmd: SystemCmd) -> Result<Va
         )?;
     }
     let allowed = if by_operator {
-        state.apps.contains_key(&app_id)
+        state.apps.records.contains_key(&app_id)
     } else if auto {
         true
     } else {
-        state.apps.get(&app_id).is_some_and(|app| {
+        state.apps.records.get(&app_id).is_some_and(|app| {
             state.may_upgrade_as_logged(
                 app,
                 &actor,
@@ -1134,18 +1221,18 @@ fn upgrade_app(state: &mut SystemState, index: u64, cmd: SystemCmd) -> Result<Va
     // from the flag, or a cluster version that brings the rule to
     // every node, so an earlier release's entry replays as it applied.
     if in_deployment || state.cluster_brings(cluster_version::Feature::UpgradeInDeployment) {
-        if let Some(app) = state.apps.get(&app_id) {
+        if let Some(app) = state.apps.records.get(&app_id) {
             state.within_deployment(app, release.as_ref(), run.as_deref())?;
         }
     }
     // A pinned instance stays on its lineage, whoever moves it.
-    if let Some(app) = state.apps.get(&app_id) {
+    if let Some(app) = state.apps.records.get(&app_id) {
         state.within_lineage(app, release.as_ref())?;
     }
     // An instance from no deployment enters another package only as its upgrader
     // could create one there; read from the logged version alone.
     if !by_operator && state.cluster_brings(cluster_version::Feature::OffersOnly) {
-        if let Some(app) = state.apps.get(&app_id) {
+        if let Some(app) = state.apps.records.get(&app_id) {
             if !state.upgrades_outside_offers(app, &actor, release.as_ref(), &bundle, at) {
                 return Err(NOT_A_DEPLOYER);
             }
@@ -1161,13 +1248,13 @@ fn upgrade_app(state: &mut SystemState, index: u64, cmd: SystemCmd) -> Result<Va
             .values()
             .find_map(|o| o.upgrade_runs.get(run_id))
             .ok_or(NO_SUCH_UPGRADE_RUN)?;
-        let app = state.apps.get(&app_id).ok_or(NO_SUCH_APP)?;
+        let app = state.apps.records.get(&app_id).ok_or(NO_SUCH_APP)?;
         state.run_may_move(upgrade_run, app)?;
     }
     // A run moves an app only to a release its owner may use; entries logged below the
     // version that brings private releases replay as they applied.
     if run.is_some() && state.cluster_brings(cluster_version::Feature::PrivateReleases) {
-        if let (Some(app), Some(to)) = (state.apps.get(&app_id), release.as_ref()) {
+        if let (Some(app), Some(to)) = (state.apps.records.get(&app_id), release.as_ref()) {
             let usable = state.release_offered_to(app, to, run.as_deref()).is_some()
                 || state
                     .release_used(&to.package, &to.version, &app.owner)
@@ -1187,7 +1274,7 @@ fn upgrade_app(state: &mut SystemState, index: u64, cmd: SystemCmd) -> Result<Va
     // (`SystemState::update_gate`); a unit's run is judged once, under its
     // instance's policy (`SystemState::run_update_gate`). An entry without a class
     // from before the policies replays as it applied: no policy existed yet.
-    let approved_by = match state.apps.get(&app_id) {
+    let approved_by = match state.apps.records.get(&app_id) {
         Some(app) if !by_operator => state.run_update_gate(
             app,
             release.as_ref(),
@@ -1203,7 +1290,7 @@ fn upgrade_app(state: &mut SystemState, index: u64, cmd: SystemCmd) -> Result<Va
     } else {
         actor
     };
-    let org = state.apps.get(&app_id).map(|app| app.org.clone());
+    let org = state.apps.records.get(&app_id).map(|app| app.org.clone());
     let pins = state.lineage_of(release.as_ref(), &bundle, at);
     // A person who upgraded it themselves saw who runs its deployment now; an update
     // on its own, a key's, a run's or the operator's did not.
@@ -1211,10 +1298,11 @@ fn upgrade_app(state: &mut SystemState, index: u64, cmd: SystemCmd) -> Result<Va
         !auto && !by_operator && run.is_none() && crate::proof::key_proof_id(&consent).is_none();
     let handed_over = state
         .apps
+        .records
         .get(&app_id)
         .and_then(|app| state.transferred_at(app));
     let declares_egress = state.declares_bytes_egress(release.as_ref());
-    if let Some(app) = state.apps.get_mut(&app_id) {
+    if let Some(app) = state.apps.records.get_mut(&app_id) {
         if person_saw && handed_over.is_some() {
             app.owner_seen_at = Some(at);
         }
@@ -1283,6 +1371,7 @@ fn check_upgrade_authority(
     let to = state.governing(release, bundle, at);
     let keeps = state
         .apps
+        .records
         .get(app_id)
         .is_none_or(|app| state.upgrade_keeps_authority(state.governing_release(app), to));
     if !by_operator && !keeps {
@@ -1325,7 +1414,7 @@ fn upgrade_failed(state: &mut SystemState, cmd: SystemCmd) -> Result<Value, Reje
     // by), so an app without `release` is judged alike. An entry without
     // `from_release` (logged before the field) is judged on its target alone.
     if by == super::AUTO_UPDATE {
-        let app = state.apps.get(&app_id).ok_or(NO_SUCH_APP)?;
+        let app = state.apps.records.get(&app_id).ok_or(NO_SUCH_APP)?;
         let runs = state.running(app);
         let done = app.bundle == bundle || (release.is_some() && runs == release.as_ref());
         let moved = from_release.as_ref().is_some_and(|f| runs != Some(f));
@@ -1333,7 +1422,7 @@ fn upgrade_failed(state: &mut SystemState, cmd: SystemCmd) -> Result<Value, Reje
             return Ok(json!({ "stale": true }));
         }
     }
-    let app = state.apps.get_mut(&app_id).ok_or(NO_SUCH_APP)?;
+    let app = state.apps.records.get_mut(&app_id).ok_or(NO_SUCH_APP)?;
     app.last_upgrade = Some(crate::types::UpgradeRecord {
         from_release: app.release.clone(),
         to_release: release,
@@ -1474,7 +1563,13 @@ fn transfer_app(
     if !state.accounts.records.contains_key(&to) {
         return Err(UNKNOWN_ACCOUNT);
     }
-    let org = state.apps.get(&app_id).ok_or(NO_SUCH_APP)?.org.clone();
+    let org = state
+        .apps
+        .records
+        .get(&app_id)
+        .ok_or(NO_SUCH_APP)?
+        .org
+        .clone();
     // The app's organization comes from its own shard (its tenant group), baked
     // at propose; `apply` cannot read it from root once org membership moved off
     // root (<https://github.com/calimero-network/core/blob/master/docs/design/system-group-sharding.md>).
@@ -1496,7 +1591,7 @@ fn transfer_app(
             _ => return Err(super::NEW_OWNER_NOT_A_MEMBER.into()),
         }
     }
-    let app = state.apps.get(&app_id).ok_or(NO_SUCH_APP)?;
+    let app = state.apps.records.get(&app_id).ok_or(NO_SUCH_APP)?;
     if !owner_in_org && app.owner != actor {
         return Err(ONLY_OWNER_TRANSFERS);
     }
@@ -1512,14 +1607,14 @@ fn transfer_app(
     }
     // An app going to its new owner's personal organization takes its
     // files to that organization's quota.
-    let held = state.app_file_bytes.get(&app_id).copied().unwrap_or(0);
+    let held = state.apps.app_file_bytes.get(&app_id).copied().unwrap_or(0);
     if let Some(new_payer) = &to_org {
         if state.file_bytes(new_payer).saturating_add(held) > state.payer_quotas(new_payer).2 {
             return Err(Rejection::quota("file bytes"));
         }
     }
     state.set_app_file_bytes(&app_id, 0);
-    if let Some(app) = state.apps.get_mut(&app_id) {
+    if let Some(app) = state.apps.records.get_mut(&app_id) {
         app.owner = to;
         if let Some(org) = to_org {
             app.org = org;
@@ -1530,8 +1625,8 @@ fn transfer_app(
     state.set_app_file_bytes(&app_id, held);
     state.forget_app_origins(&app_id);
     state.forget_operator_grants(&Grantee::App(app_id.clone()));
-    let payer = state.apps.get(&app_id).map(crate::usage::payer);
-    if let (Some(payer), Some(runs)) = (payer, state.compute.get_mut(&app_id)) {
+    let payer = state.apps.records.get(&app_id).map(crate::usage::payer);
+    if let (Some(payer), Some(runs)) = (payer, state.compute.runs.get_mut(&app_id)) {
         for slot in runs.values_mut() {
             slot.payer.clone_from(&payer);
         }
@@ -1572,7 +1667,7 @@ fn check_delete(
         let org = state.orgs.records.get(&app.org);
         state.owner_acts_as_logged(app, actor, rule, org) || state.is_org_admin(org, actor)
     };
-    let app = state.apps.get(app_id).ok_or(NO_SUCH_APP)?;
+    let app = state.apps.records.get(app_id).ok_or(NO_SUCH_APP)?;
     if !may_delete(app) {
         return Err(ONLY_OWNER_OR_ADMIN_DELETES);
     }
@@ -1590,7 +1685,7 @@ fn check_delete(
     }
     if unit
         .iter()
-        .filter_map(|m| state.apps.get(m))
+        .filter_map(|m| state.apps.records.get(m))
         .any(|m| !may_delete(m))
     {
         return Err(UNIT_DELETE_NEEDS_EACH);
@@ -1606,7 +1701,7 @@ fn restore_app(
     (bundle, compute_bundle): (String, Option<String>),
     source: crate::types::RestoreSource,
 ) -> Result<Value, Rejection> {
-    if !state.bundles.contains_key(&bundle) {
+    if !state.packages.bundles.contains_key(&bundle) {
         return Err(RESTORE_BUNDLE_GONE.into());
     }
     if !state.ships_compute(&bundle, compute_bundle.as_deref()) {
@@ -1621,7 +1716,7 @@ fn restore_app(
     {
         return Err(RESTORE_REPLICAS_DISTINCT);
     }
-    let app = state.apps.get(&app_id).ok_or(NO_SUCH_APP)?;
+    let app = state.apps.records.get(&app_id).ok_or(NO_SUCH_APP)?;
     state.ships_on_lineage(app, &bundle, compute_bundle.as_deref())?;
     // A pinned store is not rolled back, whoever signs it: an undo is the owner's way back.
     if state.restores_older(app, &bundle, compute_bundle.as_deref()) {
@@ -1631,9 +1726,9 @@ fn restore_app(
         .lineage
         .as_ref()
         .and_then(|l| state.lineage_shipping(l, &bundle, compute_bundle.as_deref()));
-    let group = state.next_group.max(1) + 1;
-    *state.next_group = group;
-    let app = state.apps.get_mut(&app_id).ok_or(NO_SUCH_APP)?;
+    let group = state.apps.next_group.max(1) + 1;
+    *state.apps.next_group = group;
+    let app = state.apps.records.get_mut(&app_id).ok_or(NO_SUCH_APP)?;
     if let (Some(l), Some(r)) = (app.lineage.as_mut(), restored) {
         l.raise_floor(&r);
     }
@@ -1658,7 +1753,7 @@ fn restore_app(
 
 /// End an app's restore into `group`, spending an undo's restore point.
 fn finish_restore(state: &mut SystemState, app_id: AppId, group: u64) -> Result<Value, Rejection> {
-    let app = state.apps.get_mut(&app_id).ok_or(NO_SUCH_APP)?;
+    let app = state.apps.records.get_mut(&app_id).ok_or(NO_SUCH_APP)?;
     if app.group != group || app.restore.is_none() {
         return Err(NO_RESTORE_UNDER_WAY);
     }
@@ -1686,7 +1781,7 @@ fn set_access(
 ) -> Result<Value, Rejection> {
     let rule = OwnerRule::logged(owner_in_org, owner_in_team);
     let access = check_access(state, &app_id, access, &actor, rule, baked.as_ref())?;
-    let app = state.apps.get_mut(&app_id).ok_or(NO_SUCH_APP)?;
+    let app = state.apps.records.get_mut(&app_id).ok_or(NO_SUCH_APP)?;
     app.access = access;
     Ok(Value::Null)
 }
@@ -1703,7 +1798,7 @@ fn check_access(
     rule: OwnerRule,
     baked: Option<&Org>,
 ) -> Result<Access, Rejection> {
-    let app = state.apps.get(app_id).ok_or(NO_SUCH_APP)?;
+    let app = state.apps.records.get(app_id).ok_or(NO_SUCH_APP)?;
     let org = baked.or_else(|| state.orgs.records.get(&app.org));
     if !state.owner_acts_as_logged(app, actor, rule, org)
         && !state.may_set_access(app, &access, actor, org)
@@ -1729,7 +1824,7 @@ fn set_delegation(
     methods: Option<Vec<String>>,
 ) -> Result<Value, Rejection> {
     let Some(methods) = methods else {
-        if let Some(sources) = state.delegations.get_mut(&account) {
+        if let Some(sources) = state.apps.delegations.get_mut(&account) {
             if let Some(targets) = sources.get_mut(&source) {
                 let _was = targets.remove(&target);
                 if targets.is_empty() {
@@ -1737,13 +1832,17 @@ fn set_delegation(
                 }
             }
             if sources.is_empty() {
-                let _gone = state.delegations.remove(&account);
+                let _gone = state.apps.delegations.remove(&account);
             }
         }
         return Ok(Value::Null);
     };
-    let from = state.apps.get(&source).ok_or(NO_SUCH_APP)?;
-    let to = state.apps.get(&target).ok_or(NO_DELEGATION_TARGET)?;
+    let from = state.apps.records.get(&source).ok_or(NO_SUCH_APP)?;
+    let to = state
+        .apps
+        .records
+        .get(&target)
+        .ok_or(NO_DELEGATION_TARGET)?;
     if source == target {
         return Err(SELF_DELEGATION);
     }
@@ -1761,6 +1860,7 @@ fn set_delegation(
         return Err(BAD_DELEGATED_METHODS);
     }
     let _was = state
+        .apps
         .delegations
         .entry(account)
         .or_default()
@@ -1777,7 +1877,7 @@ fn create_app_invite(
     invite: crate::types::AppInvite,
     actor: AccountId,
 ) -> Result<Value, Rejection> {
-    let app = state.apps.get(&invite.app).ok_or(NO_SUCH_APP)?;
+    let app = state.apps.records.get(&invite.app).ok_or(NO_SUCH_APP)?;
     if !state.manages_grants_self(app, &actor) {
         return Err(ONLY_MANAGERS_INVITE);
     }
@@ -1800,16 +1900,19 @@ fn create_app_invite(
     {
         return Err(INVITE_TOO_LONG);
     }
-    if state.app_invites.contains_key(&invite_key) || state.orgs.invites.contains_key(&invite_key) {
+    if state.apps.app_invites.contains_key(&invite_key)
+        || state.orgs.invites.contains_key(&invite_key)
+    {
         return Err(INVITE_EXISTS);
     }
     if state
+        .apps
         .app_invites
         .values()
         .filter(|i| i.app == invite.app)
         .count()
         >= super::MAX_APP_INVITES_PER_APP
-        || state.app_invites.len() >= super::MAX_APP_INVITES
+        || state.apps.app_invites.len() >= super::MAX_APP_INVITES
     {
         return Err(Rejection::quota("instance invites"));
     }
@@ -1817,7 +1920,7 @@ fn create_app_invite(
         created_by: actor,
         ..invite
     };
-    let _prev = state.app_invites.insert(invite_key, invite);
+    let _prev = state.apps.app_invites.insert(invite_key, invite);
     Ok(Value::Null)
 }
 
@@ -1828,7 +1931,7 @@ fn create_public_link(
     link: crate::types::PublicLink,
     actor: AccountId,
 ) -> Result<Value, Rejection> {
-    let app = state.apps.get(&link.app).ok_or(NO_SUCH_APP)?;
+    let app = state.apps.records.get(&link.app).ok_or(NO_SUCH_APP)?;
     if !state.manages_grants_self(app, &actor) {
         return Err(ONLY_MANAGERS_MAKE_LINKS);
     }
@@ -1865,7 +1968,7 @@ fn create_public_link(
             ..link
         },
     );
-    if let Some(app) = state.apps.get_mut(&app_id) {
+    if let Some(app) = state.apps.records.get_mut(&app_id) {
         app.access = app.access.with_link(grant);
     }
     Ok(Value::Null)
@@ -1878,13 +1981,17 @@ fn revoke_public_link(
     link_key: String,
     actor: AccountId,
 ) -> Result<Value, Rejection> {
-    let app = state.apps.get(&app_id).ok_or(super::PUBLIC_LINK_GONE)?;
+    let app = state
+        .apps
+        .records
+        .get(&app_id)
+        .ok_or(super::PUBLIC_LINK_GONE)?;
     let link = app.access.link(&link_key).ok_or(super::PUBLIC_LINK_GONE)?;
     if link.created_by != actor && !state.manages_grants_self(app, &actor) {
         return Err(ONLY_CREATOR_OR_MANAGERS_REVOKE_LINK);
     }
     let access = app.access.without_link(&link_key);
-    if let Some(app) = state.apps.get_mut(&app_id) {
+    if let Some(app) = state.apps.records.get_mut(&app_id) {
         app.access = access;
     }
     Ok(Value::Null)
@@ -1898,15 +2005,16 @@ fn revoke_app_invite(
     actor: AccountId,
 ) -> Result<Value, Rejection> {
     let invite = state
+        .apps
         .app_invites
         .get(&invite_key)
         .filter(|i| i.app == app_id)
         .ok_or(super::APP_INVITE_GONE)?;
-    let app = state.apps.get(&app_id).ok_or(NO_SUCH_APP)?;
+    let app = state.apps.records.get(&app_id).ok_or(NO_SUCH_APP)?;
     if invite.created_by != actor && !state.manages_grants_self(app, &actor) {
         return Err(ONLY_CREATOR_OR_MANAGERS_REVOKE_INVITE);
     }
-    let _gone = state.app_invites.remove(&invite_key);
+    let _gone = state.apps.app_invites.remove(&invite_key);
     Ok(Value::Null)
 }
 
@@ -1922,13 +2030,18 @@ fn redeem_app_invite(
         return Err(UNKNOWN_ACCOUNT);
     }
     let invite = state
+        .apps
         .app_invites
         .get(&invite_key)
         .ok_or(super::APP_INVITE_GONE)?;
     if invite.expires_at <= now || invite.uses_left == 0 {
         return Err(INVITE_EXPIRED.into());
     }
-    let app = state.apps.get(&invite.app).ok_or(super::APP_INVITE_GONE)?;
+    let app = state
+        .apps
+        .records
+        .get(&invite.app)
+        .ok_or(super::APP_INVITE_GONE)?;
     // From the logged version that brings it, an instance invite gives only what its creator
     // could still give, as an organization invite: one whose creator no longer manages the
     // instance's grants (removed, demoted, out of its team, or unknown) names nobody, so a
@@ -1964,14 +2077,15 @@ fn redeem_app_invite(
     let access = app.access.naming(&account, invite.scope.clone());
     let app_id = invite.app.clone();
     let invite = state
+        .apps
         .app_invites
         .get_mut(&invite_key)
         .ok_or(super::APP_INVITE_GONE)?;
     invite.uses_left -= 1;
     if invite.uses_left == 0 {
-        let _gone = state.app_invites.remove(&invite_key);
+        let _gone = state.apps.app_invites.remove(&invite_key);
     }
-    if let Some(app) = state.apps.get_mut(&app_id) {
+    if let Some(app) = state.apps.records.get_mut(&app_id) {
         app.access = access;
     }
     Ok(answer)
@@ -1985,7 +2099,7 @@ fn link_app(
     target: Option<AppId>,
     actor: AccountId,
 ) -> Result<Value, Rejection> {
-    let app = state.apps.get(&app_id).ok_or(NO_SUCH_APP)?;
+    let app = state.apps.records.get(&app_id).ok_or(NO_SUCH_APP)?;
     if !state.manages_app_self(app, &actor) {
         return Err(ONLY_MANAGERS_LINK.into());
     }
@@ -1996,7 +2110,7 @@ fn link_app(
         return Err(UNIT_MEMBER_LINKED);
     }
     if let Some(target_id) = &target {
-        let attached = state.apps.get(target_id).ok_or(NO_ATTACH_TARGET)?;
+        let attached = state.apps.records.get(target_id).ok_or(NO_ATTACH_TARGET)?;
         if *target_id == app_id || attached.org != app.org {
             return Err(ATTACH_SAME_ORG);
         }
@@ -2007,7 +2121,7 @@ fn link_app(
             return Err(TOO_MANY_ATTACHED);
         }
     }
-    let app = state.apps.get_mut(&app_id).ok_or(NO_SUCH_APP)?;
+    let app = state.apps.records.get_mut(&app_id).ok_or(NO_SUCH_APP)?;
     match target {
         Some(target_id) => {
             let _was = app.attached.insert(name, target_id);
@@ -2031,7 +2145,7 @@ fn set_app_metadata(
 ) -> Result<Value, Rejection> {
     let rule = OwnerRule::logged(owner_in_org, owner_in_team);
     check_app_metadata(state, &app_id, &metadata, &actor, rule, baked.as_ref())?;
-    if let Some(app) = state.apps.get_mut(&app_id) {
+    if let Some(app) = state.apps.records.get_mut(&app_id) {
         app.metadata = metadata;
     }
     Ok(Value::Null)
@@ -2049,7 +2163,7 @@ fn check_app_metadata(
     baked: Option<&Org>,
 ) -> Result<(), Rejection> {
     metadata_fits(metadata)?;
-    let app = state.apps.get(app_id).ok_or(NO_SUCH_APP)?;
+    let app = state.apps.records.get(app_id).ok_or(NO_SUCH_APP)?;
     let org = baked.or_else(|| state.orgs.records.get(&app.org));
     if !state.owner_acts_as_logged(app, actor, rule, org) && !state.is_org_admin(org, actor) {
         return Err(ONLY_OWNER_OR_ADMIN_SETS_METADATA);
@@ -2078,7 +2192,7 @@ pub(super) fn named_nowhere(s: &SystemState, cmd: &SystemCmd) -> bool {
         | SystemCmd::DeleteApp { app_id, actor, .. } => (app_id, actor),
         _ => return false,
     };
-    let Some(app) = s.apps.get(app_id) else {
+    let Some(app) = s.apps.records.get(app_id) else {
         return false;
     };
     s.orgs
@@ -2134,7 +2248,7 @@ pub(super) fn prejudge(s: &SystemState, cmd: &SystemCmd) -> Result<(), Rejection
         }
         _ => return Ok(()),
     };
-    judged.map_err(|why| match s.apps.get(app_id) {
+    judged.map_err(|why| match s.apps.records.get(app_id) {
         Some(app) if s.may_reach(app, Some(actor), s.orgs.records.get(&app.org)) => why,
         _ => APP_NOT_FOUND,
     })
@@ -2150,6 +2264,7 @@ impl SystemState {
             return true;
         };
         self.packages
+            .records
             .values()
             .flat_map(|p| p.versions.values())
             .any(|v| {
@@ -2208,7 +2323,7 @@ impl SystemState {
         at: u64,
     ) -> Option<AppLineage> {
         let r = release.or_else(|| self.governing(None, bundle, at))?;
-        let record = self.packages.get(&r.package)?;
+        let record = self.packages.records.get(&r.package)?;
         let _pinned = record
             .versions
             .get(&r.version)
@@ -2223,7 +2338,11 @@ impl SystemState {
     /// Public links the cluster holds ([`MAX_PUBLIC_LINKS`]).
     #[must_use]
     pub fn public_link_count(&self) -> usize {
-        self.apps.values().map(|a| a.access.links().len()).sum()
+        self.apps
+            .records
+            .values()
+            .map(|a| a.access.links().len())
+            .sum()
     }
 
     /// [`Self::manages_grants`] reading the app's org from this state.
@@ -2290,7 +2409,7 @@ impl SystemState {
             org_quotas,
         } = rows;
 
-        let app = self.apps.get(app_id).ok_or("no such app")?;
+        let app = self.apps.records.get(app_id).ok_or("no such app")?;
         let from = app.org.clone();
         if from == to_org {
             return Err("the app is in that organization already".into());
@@ -2377,12 +2496,12 @@ impl SystemState {
             self.payer_quotas(to_org)
         } else {
             (
-                self.quotas.max_concurrent_runs_per_org,
-                self.quotas.compute_fuel_per_org,
-                self.quotas.max_file_bytes_per_org,
+                self.fleet.quotas.max_concurrent_runs_per_org,
+                self.fleet.quotas.compute_fuel_per_org,
+                self.fleet.quotas.max_file_bytes_per_org,
             )
         };
-        let held = self.app_file_bytes.get(app_id).copied().unwrap_or(0);
+        let held = self.apps.app_file_bytes.get(app_id).copied().unwrap_or(0);
         if self.file_bytes(to_org).saturating_add(held) > max_bytes {
             return Err(Rejection::quota("file bytes"));
         }
@@ -2395,11 +2514,13 @@ impl SystemState {
         };
         let (runs, fuel) = self
             .compute
+            .runs
             .get(app_id)
             .map_or((0, 0), |r| granted(&mut r.values()));
         let (target_runs, target_fuel) = granted(
             &mut self
                 .compute
+                .runs
                 .values()
                 .flat_map(BTreeMap::values)
                 .filter(|slot| slot.payer == to_org),
@@ -2422,6 +2543,7 @@ impl SystemState {
         let team_name = package.as_deref().map(|p| {
             let name = self
                 .packages
+                .records
                 .get(p)
                 .and_then(|r| r.latest_where(|v| !gated || self.sees_release(v, actor)))
                 .and_then(|v| v.metadata.get("name"))
@@ -2530,7 +2652,7 @@ impl SystemState {
             }
         }
         self.set_app_file_bytes(app_id, 0);
-        if let Some(a) = self.apps.get_mut(app_id) {
+        if let Some(a) = self.apps.records.get_mut(app_id) {
             a.org = to_org.to_owned();
             a.access = access.clone();
             a.egress_epoch += 1;
@@ -2544,7 +2666,7 @@ impl SystemState {
             let _approval = o.pending_upgrades.remove(app_id);
         }
         self.set_app_file_bytes(app_id, held);
-        if let Some(slots) = self.compute.get_mut(app_id) {
+        if let Some(slots) = self.compute.runs.get_mut(app_id) {
             for slot in slots.values_mut() {
                 to_org.clone_into(&mut slot.payer);
             }
@@ -2555,6 +2677,7 @@ impl SystemState {
             let from = from.as_str();
             let still = self
                 .apps
+                .records
                 .values()
                 .any(|a| a.org == from && a.access.teams().iter().any(|t| t.as_str() == team));
             if !still {
@@ -2588,7 +2711,7 @@ impl SystemState {
         to_org: &str,
         actor: &str,
     ) -> Result<Value, Rejection> {
-        let app = self.apps.get(app_id).ok_or("no such app")?;
+        let app = self.apps.records.get(app_id).ok_or("no such app")?;
         if app.org == to_org {
             return Err("the app is in that organization already".into());
         }
@@ -2608,8 +2731,8 @@ impl SystemState {
                     .and_then(|p| self.orgs.records.get(&from)?.app_team(p))
                     .map(|t| t.team_id.clone())
             });
-        let _gone = self.apps.remove(app_id);
-        self.app_invites.retain(|_, i| i.app != app_id);
+        let _gone = self.apps.records.remove(app_id);
+        self.apps.app_invites.retain(|_, i| i.app != app_id);
         if let Some(o) = self.orgs.records.get_mut(&from) {
             let _policy = o.app_upgrade_policies.remove(app_id);
             let _approval = o.pending_upgrades.remove(app_id);
@@ -2618,6 +2741,7 @@ impl SystemState {
         if let Some(team) = left_team {
             let still = self
                 .apps
+                .records
                 .values()
                 .any(|a| a.org == from && a.access.teams().iter().any(|t| t.as_str() == team));
             if !still {
@@ -2628,10 +2752,13 @@ impl SystemState {
         }
         let revoked = before_invites - self.orgs.invites.len();
         // A handful at most wait for root's mirror at once: keep the newest.
-        while self.moved_out.len() >= 64 {
-            let _oldest = self.moved_out.pop_first();
+        while self.apps.moved_out.len() >= 64 {
+            let _oldest = self.apps.moved_out.pop_first();
         }
-        let _prev = self.moved_out.insert(app_id.to_owned(), to_org.to_owned());
+        let _prev = self
+            .apps
+            .moved_out
+            .insert(app_id.to_owned(), to_org.to_owned());
         Ok(
             json!({ "appId": app_id, "from": from, "org": to_org, "revokedInvites": revoked as u64 }),
         )

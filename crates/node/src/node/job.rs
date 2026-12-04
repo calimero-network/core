@@ -332,7 +332,7 @@ impl Node {
         let (url, epoch) = self
             .sys(|s| {
                 let url = s.job_nodes().find(|n| n.id == id)?.addr.clone();
-                Some((url, s.node_epoch.get(&id).copied().unwrap_or(0)))
+                Some((url, s.fleet.node_epoch.get(&id).copied().unwrap_or(0)))
             })
             .ok_or(JobAttestError::NotRegistered(id))?;
         if let Some(p) = self.jobs.remembered(id, epoch, &url)? {

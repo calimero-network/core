@@ -1578,16 +1578,21 @@ impl Node {
         use crate::system::Deployer;
         let (orgs, offerer) = self.sys(|s| {
             let mut owners: Vec<Deployer> = also.iter().map(|d| (*d).clone()).collect();
-            owners.extend(s.cluster_owner.clone());
+            owners.extend(s.deployments.cluster_owner.clone());
             let mut offerer = None;
-            if let Some(d) = deployment.and_then(|id| s.deployments.get(id)) {
+            if let Some(d) = deployment.and_then(|id| s.deployments.records.get(id)) {
                 owners.push(d.owner.clone());
                 if let Some(t) = &d.transfer {
                     owners.push(t.to.clone());
                     offerer = Some(t.offered_by.clone());
                 }
             }
-            owners.extend(s.deployers.keys().filter_map(|k| Deployer::from_key(k)));
+            owners.extend(
+                s.deployments
+                    .deployers
+                    .keys()
+                    .filter_map(|k| Deployer::from_key(k)),
+            );
             let orgs: std::collections::BTreeSet<crate::types::OrgId> = owners
                 .into_iter()
                 .filter_map(|d| match d {
@@ -1640,7 +1645,7 @@ impl Node {
         id: &str,
     ) -> BTreeMap<crate::types::OrgId, crate::types::Org> {
         let orgs: std::collections::BTreeSet<crate::types::OrgId> = self.sys(|s| {
-            let Some(d) = s.deployments.get(id) else {
+            let Some(d) = s.deployments.records.get(id) else {
                 return std::collections::BTreeSet::new();
             };
             let mut set = std::collections::BTreeSet::new();
@@ -1678,6 +1683,7 @@ impl Node {
         let extra = self.release_org_view(package);
         self.sys(|s| {
             s.packages
+                .records
                 .get(package)
                 .and_then(|p| p.versions.get(version))
                 .is_some_and(|v| s.sees_release_with(v, who, &extra))
@@ -2483,7 +2489,7 @@ impl Node {
         let voters: BTreeMap<NodeId, String> = self.sys(|s| {
             members
                 .iter()
-                .filter_map(|id| s.nodes.get(id).map(|n| (*id, n.addr.clone())))
+                .filter_map(|id| s.fleet.nodes.get(id).map(|n| (*id, n.addr.clone())))
                 .collect()
         });
         if voters.len() != members.len() {
@@ -2656,7 +2662,7 @@ impl Node {
     #[must_use]
     pub fn tenant_app_org(&self, org: &str, app: &str) -> Option<String> {
         self.hosted_tenant(org)?
-            .read_local(|m, _| m.state.apps.get(app).map(|a| a.org.clone()))
+            .read_local(|m, _| m.state.apps.records.get(app).map(|a| a.org.clone()))
     }
 
     /// Test hook: whatever bytes a test forges (a raw system command, never
@@ -3162,7 +3168,7 @@ impl Node {
             app.replicas
                 .iter()
                 .filter(|r| **r != self.config.node_id)
-                .find_map(|r| s.nodes.get(r).map(|n| n.addr.clone()))
+                .find_map(|r| s.fleet.nodes.get(r).map(|n| n.addr.clone()))
         })
     }
 
@@ -3283,9 +3289,10 @@ impl Node {
     pub async fn nodes_behind_release(&self) -> Vec<(NodeId, Option<String>)> {
         let own = self.own_release();
         let ids: Vec<NodeId> = self.sys(|s| {
-            s.nodes
+            s.fleet
+                .nodes
                 .keys()
-                .filter(|id| !s.removed_nodes.contains(id))
+                .filter(|id| !s.fleet.removed_nodes.contains(id))
                 .copied()
                 .collect()
         });
@@ -3324,7 +3331,7 @@ impl Node {
         if self.sys(|s| s.job_nodes().any(|n| n.id == id)) {
             return self.job_attestation(id).await.ok().map(|p| p.release);
         }
-        let addr = self.sys(|s| s.nodes.get(&id).map(|n| n.addr.clone()))?;
+        let addr = self.sys(|s| s.fleet.nodes.get(&id).map(|n| n.addr.clone()))?;
         if self.peers.release_at(&addr).is_none() {
             // Any sealed request attests it.
             let _ = self
@@ -3481,6 +3488,7 @@ impl Node {
         let wanted = id.to_ascii_lowercase();
         self.sys(|s| {
             s.apps
+                .records
                 .keys()
                 .find(|a| hex::encode(calimero_identity::sha256(a.as_bytes())) == wanted)
                 .cloned()
@@ -3499,7 +3507,7 @@ impl Node {
         if let Some(app) = self.tenant_app(app_id) {
             return Ok(app);
         }
-        let find = |s: &SystemState| s.apps.get(app_id).cloned();
+        let find = |s: &SystemState| s.apps.records.get(app_id).cloned();
         let found = match self.sys(find) {
             Some(app) => Some(app),
             None => match self.sys_fresh_index().await {
@@ -3529,7 +3537,7 @@ impl Node {
     }
 
     async fn start_app_group_if_replica(&self, group: GroupId) -> bool {
-        let app = self.sys(|s| s.apps.values().find(|a| a.group == group).cloned());
+        let app = self.sys(|s| s.apps.records.values().find(|a| a.group == group).cloned());
         match app {
             Some(app)
                 if app.replicas.contains(&self.config.node_id)
@@ -3573,7 +3581,7 @@ impl Node {
             let voters: BTreeMap<NodeId, String> = self.sys(|s| {
                 members
                     .iter()
-                    .filter_map(|id| s.nodes.get(id).map(|n| (*id, n.addr.clone())))
+                    .filter_map(|id| s.fleet.nodes.get(id).map(|n| (*id, n.addr.clone())))
                     .collect()
             });
             g.initialize(voters).await?;
@@ -3777,12 +3785,18 @@ impl Node {
             .map(|(peer, log)| (*peer, log.map_or(0, |l| l.index)))
             .collect();
         let (voter_zones, candidates) = self.sys(|s| {
-            let zone = |id: &NodeId| s.nodes.get(id).map(|n| n.zone.clone()).unwrap_or_default();
+            let zone = |id: &NodeId| {
+                s.fleet
+                    .nodes
+                    .get(id)
+                    .map(|n| n.zone.clone())
+                    .unwrap_or_default()
+            };
             let voter_zones: Vec<String> = status.voters.iter().map(zone).collect();
             let candidates: Vec<(NodeId, String)> = status
                 .learners
                 .iter()
-                .filter(|l| s.replica_node(l).is_some() && !s.removed_nodes.contains(l))
+                .filter(|l| s.replica_node(l).is_some() && !s.fleet.removed_nodes.contains(l))
                 .filter(|l| {
                     matched
                         .get(l)
@@ -3847,7 +3861,7 @@ impl Node {
             return false;
         }
         let me = self.config.node_id;
-        let nodes: Vec<NodeId> = self.sys(|s| s.nodes.keys().copied().collect());
+        let nodes: Vec<NodeId> = self.sys(|s| s.fleet.nodes.keys().copied().collect());
         let known = self
             .clock_sources
             .lock()
@@ -3874,7 +3888,8 @@ impl Node {
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             self.sys(|s| {
-                s.nodes
+                s.fleet
+                    .nodes
                     .iter()
                     .filter(|(id, _)| **id != me)
                     .filter(|(id, _)| {
@@ -4078,7 +4093,8 @@ impl Node {
                 let app_id = stopped
                     .as_ref()
                     .map(|g| g.read_local(|m, _| m.app_id.clone()));
-                let deleted = app_id.is_some_and(|id| self.sys(|s| !s.apps.contains_key(&id)));
+                let deleted =
+                    app_id.is_some_and(|id| self.sys(|s| !s.apps.records.contains_key(&id)));
                 if let Some(g) = stopped.filter(|_| deleted) {
                     self.drop_deleted_files(&g);
                 }
@@ -4362,8 +4378,14 @@ impl Node {
                     (o.clone(), members)
                 })
             }) {
-                let apps: Vec<crate::types::AppRecord> =
-                    self.sys(|s| s.apps.values().filter(|a| a.org == org).cloned().collect());
+                let apps: Vec<crate::types::AppRecord> = self.sys(|s| {
+                    s.apps
+                        .records
+                        .values()
+                        .filter(|a| a.org == org)
+                        .cloned()
+                        .collect()
+                });
                 let cmd = SystemCmd::SeedTenant {
                     org: Box::new(record),
                     members,
@@ -4628,7 +4650,7 @@ impl Node {
     /// root's only where this node holds no record of the organization the mirror names.
     pub(crate) fn authoritative_app(&self, app_id: &str) -> Option<AppRecord> {
         self.tenant_app(app_id).or_else(|| {
-            let app = self.sys(|s| s.apps.get(app_id).cloned())?;
+            let app = self.sys(|s| s.apps.records.get(app_id).cloned())?;
             (!self.tenant_holds(&app.org)).then_some(app)
         })
     }
@@ -4638,10 +4660,10 @@ impl Node {
     /// mirror names it, else any hosted tenant holding it (an app made a moment
     /// ago, not mirrored yet).
     pub(crate) fn tenant_app(&self, app_id: &str) -> Option<AppRecord> {
-        let named = self.sys(|s| s.apps.get(app_id).map(|a| a.org.clone()));
+        let named = self.sys(|s| s.apps.records.get(app_id).map(|a| a.org.clone()));
         if let Some(app) = named
             .and_then(|org| self.hosted_tenant(&org))
-            .and_then(|g| g.read_local(|m, _| m.state.apps.get(app_id).cloned()))
+            .and_then(|g| g.read_local(|m, _| m.state.apps.records.get(app_id).cloned()))
         {
             return Some(app);
         }
@@ -4671,7 +4693,7 @@ impl Node {
             .filter(|g| meant.contains(&g.id()))
             .collect();
         live.iter()
-            .find_map(|g| g.read_local(|m, _| m.state.apps.get(app_id).cloned()))
+            .find_map(|g| g.read_local(|m, _| m.state.apps.records.get(app_id).cloned()))
     }
 
     /// Whether tenant and session groups are placed across the fleet: the logged cluster version
@@ -4909,7 +4931,7 @@ impl Node {
             st.voters
                 .iter()
                 .copied()
-                .filter(|v| s.replica_node(v).is_some() && !s.draining_nodes.contains(v))
+                .filter(|v| s.replica_node(v).is_some() && !s.fleet.draining_nodes.contains(v))
                 .collect()
         });
         let load = self.family_load();
@@ -4938,7 +4960,7 @@ impl Node {
         let joining: Vec<(NodeId, String)> = added
             .iter()
             .filter(|id| !st.learners.contains(id))
-            .filter_map(|id| self.sys(|s| s.nodes.get(id).map(|n| (*id, n.addr.clone()))))
+            .filter_map(|id| self.sys(|s| s.fleet.nodes.get(id).map(|n| (*id, n.addr.clone()))))
             .collect();
         // Once tenant groups live only where used, the new voters hold the group only once root
         // names them (`Node::meant_to_hold`): name the old and new voters together first.
@@ -4989,7 +5011,7 @@ impl Node {
         let joining: Vec<(NodeId, String)> = want
             .difference(&have)
             .filter(|id| !st.learners.contains(id))
-            .filter_map(|id| self.sys(|s| s.nodes.get(id).map(|n| (*id, n.addr.clone()))))
+            .filter_map(|id| self.sys(|s| s.fleet.nodes.get(id).map(|n| (*id, n.addr.clone()))))
             .collect();
         let added = futures_util::future::join_all(
             joining
@@ -5052,7 +5074,7 @@ impl Node {
             .system_members()
             .into_iter()
             .filter(|id| !st.voters.contains(id) && !st.learners.contains(id))
-            .filter_map(|id| self.sys(|s| s.nodes.get(&id).map(|n| (id, n.addr.clone()))))
+            .filter_map(|id| self.sys(|s| s.fleet.nodes.get(&id).map(|n| (id, n.addr.clone()))))
             .collect();
         for (id, addr) in joining {
             if let Err(e) = g.add_learner(id, addr).await {
@@ -5211,7 +5233,7 @@ impl Node {
         {
             return Ok(w);
         }
-        if !self.sys(|s| s.bundles.contains_key(hash)) {
+        if !self.sys(|s| s.packages.bundles.contains_key(hash)) {
             return Err(ApiError::not_found("bundle not replicated here yet"));
         }
         // A package release is fetched from where it lives and verified again.
@@ -5268,7 +5290,7 @@ impl Node {
         // The release the app runs, when its record names one for this bundle: releases may
         // share a WASM, and each declares its own prefixes and secrets. Else (a record from
         // before, or a run on a bundle the record has moved past) the bundle's release.
-        let record = self.sys(|s| s.apps.get(app_id).cloned());
+        let record = self.sys(|s| s.apps.records.get(app_id).cloned());
         let release = record
             .filter(|a| a.bundle == bundle)
             .and_then(|a| self.release_of_app(&a))
@@ -5276,8 +5298,13 @@ impl Node {
             .ok_or(NoOutbound::NoSignedRelease)?;
         let (identity, approval) = self
             .sys(|s| {
-                let signer = s.packages.get(&release.at.package)?.signer_id.clone();
-                let approval = s.apps.get(app_id).and_then(|app| {
+                let signer = s
+                    .packages
+                    .records
+                    .get(&release.at.package)?
+                    .signer_id
+                    .clone();
+                let approval = s.apps.records.get(app_id).and_then(|app| {
                     s.outbound_approval(app, &signer)
                         .map(|a| calimero_outbound::Approval {
                             prefixes: a.prefixes.clone(),
@@ -5331,7 +5358,12 @@ impl Node {
         // An app this node's state does not know has no payer: its bytes are not metered,
         // rather than starting its series over under an empty one.
         let bytes = self
-            .sys(|s| s.apps.get(app_id).map(|a| crate::usage::Billed::of(s, a)))
+            .sys(|s| {
+                s.apps
+                    .records
+                    .get(app_id)
+                    .map(|a| crate::usage::Billed::of(s, a))
+            })
             .map_or_else(Arc::default, |billed| {
                 self.usage.outbound_bytes(app_id, &billed)
             });
@@ -5358,6 +5390,7 @@ impl Node {
                 system.read_local(|m, _| {
                     let s = &m.state;
                     s.apps
+                        .records
                         .get(&app)
                         .and_then(|a| s.egress_off(a))
                         .map(crate::system::EgressOff::who)
@@ -5430,7 +5463,7 @@ impl Node {
     /// holds it.
     async fn spread_blob(&self, id: &str, bytes: &[u8], app: Option<&str>) -> Result<(), ApiError> {
         let peers = self.other_nodes();
-        let group = app.and_then(|a| self.sys(|s| s.apps.get(a).map(|r| r.group)));
+        let group = app.and_then(|a| self.sys(|s| s.apps.records.get(a).map(|r| r.group)));
         let mut eligible = Vec::with_capacity(peers.len());
         for addr in peers {
             if group.is_none() || self.may_send(&addr, group.unwrap_or(SYSTEM_GROUP)).await {
@@ -5489,8 +5522,9 @@ impl Node {
     /// never deleted as a blob.
     pub(crate) fn is_code_blob(&self, hash: &str) -> bool {
         self.sys(|s| {
-            s.bundles.contains_key(hash)
+            s.packages.bundles.contains_key(hash)
                 || s.packages
+                    .records
                     .values()
                     .any(|p| p.versions.values().any(|v| v.mpk == hash))
         })
@@ -5833,7 +5867,7 @@ impl Node {
     /// a mark committed a moment ago). Unknown counts as
     /// in use: never delete what an app may need. Every deletion of bytes asks this.
     pub(crate) async fn blob_in_use(&self, id: &[u8; 32]) -> bool {
-        let apps: Vec<AppRecord> = self.sys(|s| s.apps.values().cloned().collect());
+        let apps: Vec<AppRecord> = self.sys(|s| s.apps.records.values().cloned().collect());
         for app in &apps {
             if self.blob_held_strong(app, id).await.unwrap_or(true) {
                 return true;
@@ -5980,7 +6014,12 @@ impl Node {
         Meter {
             app: app_id.to_owned(),
             billed: self
-                .sys(|s| s.apps.get(app_id).map(|a| crate::usage::Billed::of(s, a)))
+                .sys(|s| {
+                    s.apps
+                        .records
+                        .get(app_id)
+                        .map(|a| crate::usage::Billed::of(s, a))
+                })
                 .unwrap_or_default(),
             bundle: bundle.to_owned(),
         }
@@ -6009,6 +6048,7 @@ impl Node {
     pub fn sample_usage(&self) {
         let hosted: Vec<(String, crate::usage::Billed)> = self.sys(|s| {
             s.apps
+                .records
                 .values()
                 .map(|a| (a.app_id.clone(), crate::usage::Billed::of(s, a)))
                 .collect()
@@ -6046,7 +6086,7 @@ impl Node {
         });
         let node = Arc::clone(self);
         let body = serde_json::to_value(&u).unwrap_or_default();
-        let group = self.sys(|s| s.apps.get(&u.app).map(|a| a.group));
+        let group = self.sys(|s| s.apps.records.get(&u.app).map(|a| a.group));
         drop(tokio::spawn(async move {
             // Only to nodes whose release may hold the app's data.
             let mut eligible = Vec::with_capacity(peers.len());
@@ -6150,7 +6190,7 @@ impl Node {
         // applied (none named yet), the one the replicated app record names
         // (decided once, at creation); and from the target's WASM.
         let recorded = self
-            .sys(|s| s.apps.get(&req.app_id).map(|a| a.executor))
+            .sys(|s| s.apps.records.get(&req.app_id).map(|a| a.executor))
             .unwrap_or(Kind::Wasmer);
         let from = g.read_local(|m, _| m.state.executor()).unwrap_or(recorded);
         let to = self
@@ -6588,7 +6628,7 @@ impl Node {
     /// A hosted app group, for event streaming.
     #[must_use]
     pub fn hosted(&self, app_id: &str) -> Option<Arc<Group<AppMachine>>> {
-        let group = self.sys(|s| s.apps.get(app_id).map(|a| a.group))?;
+        let group = self.sys(|s| s.apps.records.get(app_id).map(|a| a.group))?;
         self.app_group(group)
     }
 
@@ -6773,11 +6813,13 @@ impl Node {
     /// every bundle and package, by hash ([`crate::backup::keep_code`]).
     fn keep_code(&self, dir: &std::path::Path) -> eyre::Result<()> {
         let hashes: BTreeSet<String> = self.sys(|s| {
-            s.bundles
+            s.packages
+                .bundles
                 .keys()
                 .cloned()
                 .chain(
                     s.packages
+                        .records
                         .values()
                         .flat_map(|p| p.versions.values().map(|v| v.mpk.clone())),
                 )

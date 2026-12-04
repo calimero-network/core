@@ -414,7 +414,7 @@ async fn ops_restore_recovery(
         .unwrap_or_default()
         .to_owned();
     let compute_bundle = meta.record["computeBundle"].as_str().map(str::to_owned);
-    if node.sys(|s| !s.bundles.contains_key(&bundle)) {
+    if node.sys(|s| !s.packages.bundles.contains_key(&bundle)) {
         return Err(ApiError::new(
             409,
             "BUNDLE_GONE",
@@ -573,7 +573,7 @@ pub(super) async fn ops_restore(
     }
     let (bundle, compute_bundle) =
         off_workers(|| backup_code(&key, &found)).map_err(|e| refused(&e))?;
-    if node.sys(|s| !s.bundles.contains_key(&bundle)) {
+    if node.sys(|s| !s.packages.bundles.contains_key(&bundle)) {
         return Err(ApiError::new(
             409,
             "BUNDLE_GONE",

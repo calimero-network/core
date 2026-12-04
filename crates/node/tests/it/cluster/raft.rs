@@ -21,7 +21,7 @@ async fn idle_groups_go_quiet_and_a_write_still_commits() {
     set_through(&alice, &app, "a", "1").await.unwrap();
     let node = |i: usize| &c.nodes[i].as_ref().unwrap().node;
     let tenant = node(0).sys(|s| s.tenant_groups[&org]);
-    let app_group = node(0).sys(|s| s.apps[&app].group);
+    let app_group = node(0).sys(|s| s.apps.records[&app].group);
     let quiet = |g: u64| (0..3).all(|i| node(i).engine.is_quiet(g));
     harness::poll::until(
         Duration::from_secs(30),

@@ -33,13 +33,13 @@ fn check(g: &Governance) {
         let _new = o.approved_releases.insert("2.0.0".into());
     }
     for hash in ["b1", "b2"] {
-        let _prev = m.state.bundles.insert(
+        let _prev = m.state.packages.bundles.insert(
             hash.into(),
             serde_json::from_value(json!({ "hash": hash, "size": 1, "uploadedBy": "alice" }))
                 .unwrap(),
         );
     }
-    let _prev = m.state.apps.insert(
+    let _prev = m.state.apps.records.insert(
         "app".into(),
         serde_json::from_value(json!({
             "appId": "app", "name": "app", "group": 2, "bundle": "b1",
@@ -47,7 +47,7 @@ fn check(g: &Governance) {
         }))
         .unwrap(),
     );
-    let _prev = m.state.packages.insert(
+    let _prev = m.state.packages.records.insert(
         "p".into(),
         serde_json::from_value(json!({
             "name": "p", "signerId": "did:key:zP", "owner": "alice",
@@ -113,7 +113,7 @@ fn check(g: &Governance) {
         !op(g.releases),
         "{g:?}: owner release"
     );
-    let app = m.state.apps["app"].clone();
+    let app = m.state.apps.records["app"].clone();
     assert!(m.state.release_may_hold(&app, Some("2.0.0")), "{g:?}");
     assert!(m.state.release_may_hold(&app, Some("2.1.0")), "{g:?}");
     assert!(!m.state.release_may_hold(&app, Some("9.9.9")), "{g:?}");

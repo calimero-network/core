@@ -769,7 +769,7 @@ fn finish_recovery(
     // The previous owner's apps in the organization reach their owner
     // whatever the membership: they move with it.
     let mut reassigned = Vec::new();
-    for (id, app) in state.apps.iter_mut() {
+    for (id, app) in state.apps.records.iter_mut() {
         if app.org == org && previous.contains(&app.owner) {
             app.owner.clone_from(&actor);
             reassigned.push(id.clone());
@@ -826,7 +826,7 @@ fn import_holder(
     let mut pins = BTreeMap::new();
     for app in &apps {
         let record = &slice.apps[&app.app_id];
-        if !state.bundles.contains_key(&record.bundle)
+        if !state.packages.bundles.contains_key(&record.bundle)
             && !slice.bundles.contains_key(&record.bundle)
         {
             return Err(RESTORE_BUNDLE_GONE.into());
@@ -841,13 +841,13 @@ fn import_holder(
     }
     // Checked: from here nothing is refused.
     for (hash, bundle) in &slice.bundles {
-        if !state.bundles.contains_key(hash) {
-            let _prev = state.bundles.insert(hash.clone(), bundle.clone());
+        if !state.packages.bundles.contains_key(hash) {
+            let _prev = state.packages.bundles.insert(hash.clone(), bundle.clone());
         }
     }
     add_imported_accounts(state, &incoming);
     for (name, package) in slice.packages {
-        let _kept = state.packages.entry(name).or_insert(package);
+        let _kept = state.packages.records.entry(name).or_insert(package);
     }
     if let Some(org) = slice.org {
         let org_id = org.org_id.clone();
@@ -858,8 +858,8 @@ fn import_holder(
     for app in apps {
         let mut record = slice.apps[&app.app_id].clone();
         record.lineage = pins.remove(&app.app_id).flatten();
-        let group = state.next_group.max(1) + 1;
-        *state.next_group = group;
+        let group = state.apps.next_group.max(1) + 1;
+        *state.apps.next_group = group;
         record.group = group;
         record.replicas = app.replicas;
         record.restore = Some(crate::types::PendingRestore {
@@ -867,7 +867,7 @@ fn import_holder(
             source: Some(app.source),
         });
         groups.push(json!({ "app": app.app_id, "group": group }));
-        let _prev = state.apps.insert(app.app_id, record);
+        let _prev = state.apps.records.insert(app.app_id, record);
     }
     let key = BackupKey {
         holder: holder.clone(),
@@ -913,7 +913,7 @@ fn locked_passkeys(state: &SystemState, incoming: &[&SliceAccount]) -> Vec<Value
 fn imported_release_ships(state: &SystemState, slice: &HolderSlice, record: &AppRecord) -> bool {
     let attributed = |hash: &str| {
         let theirs = slice.bundles.get(hash)?;
-        let ours = state.bundles.get(hash).unwrap_or(theirs);
+        let ours = state.packages.bundles.get(hash).unwrap_or(theirs);
         (ours.package == theirs.package).then_some(theirs.package.clone())
     };
     let r = match &record.release {
@@ -935,6 +935,7 @@ fn imported_release_ships(state: &SystemState, slice: &HolderSlice, record: &App
         slice.packages.get(&r.package),
         state
             .packages
+            .records
             .get(&r.package)
             .or(slice.packages.get(&r.package)),
     ) else {
@@ -968,7 +969,7 @@ fn imported_lineage(
     let pinning = |r: &PackageRef| {
         [
             slice.packages.get(&r.package),
-            state.packages.get(&r.package),
+            state.packages.records.get(&r.package),
         ]
         .into_iter()
         .flatten()
@@ -991,6 +992,7 @@ fn imported_lineage(
     }
     let held = state
         .packages
+        .records
         .get(&pin.package)
         .or(slice.packages.get(&pin.package));
     let theirs = slice.packages.get(&pin.package);
@@ -1070,7 +1072,7 @@ fn check_imported_apps(
     let mut seen = BTreeSet::new();
     for app in apps {
         let fits = slice.apps.contains_key(&app.app_id)
-            && !state.apps.contains_key(&app.app_id)
+            && !state.apps.records.contains_key(&app.app_id)
             && seen.insert(app.app_id.clone())
             && app.replicas.first() == Some(&seed)
             && app.replicas.iter().collect::<BTreeSet<_>>().len() == app.replicas.len()

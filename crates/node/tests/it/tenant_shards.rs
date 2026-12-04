@@ -89,7 +89,7 @@ fn shards(c: &Cluster, org: &str, app: &str) -> (Vec<Option<String>>, Option<Str
         .as_ref()
         .unwrap()
         .node
-        .sys(|s| s.apps.get(app).map(|a| a.org.clone()));
+        .sys(|s| s.apps.records.get(app).map(|a| a.org.clone()));
     (tenants, mirror)
 }
 
@@ -110,7 +110,13 @@ async fn each_organizations_apps_live_on_its_tenant_and_move_with_their_data() {
     holds(&alice, &a, "alpha").await;
     holds(&bob, &b, "beta").await;
 
-    let group = |app: &str| c.nodes[0].as_ref().unwrap().node.sys(|s| s.apps[app].group);
+    let group = |app: &str| {
+        c.nodes[0]
+            .as_ref()
+            .unwrap()
+            .node
+            .sys(|s| s.apps.records[app].group)
+    };
     {
         // Each tenant allocates its apps' groups from its own block.
         let (ga, gb) = (group(&a), group(&b));

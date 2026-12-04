@@ -26,7 +26,7 @@ fn an_outbound_approval_takes_the_newest_release_its_approver_reads() {
             "outbound": [prefix]
         })
     };
-    let _prev = m.state.packages.insert(
+    let _prev = m.state.packages.records.insert(
         "p".into(),
         serde_json::from_value(json!({
             "name": "p", "signerId": "did:key:z", "owner": "bob", "versions": {
@@ -67,6 +67,7 @@ fn an_outbound_approval_takes_the_newest_release_its_approver_reads() {
     let v1 = m
         .state
         .packages
+        .records
         .get_mut("p")
         .unwrap()
         .versions
@@ -163,7 +164,7 @@ fn a_release_deadline_stops_new_work_until_the_release_is_approved() {
     let _prev = m.state.orgs.records.insert("a".into(), a);
     let _prev = m.state.orgs.records.insert("b".into(), b);
     for hash in ["b1", "b2"] {
-        let _prev = m.state.bundles.insert(
+        let _prev = m.state.packages.bundles.insert(
             hash.into(),
             serde_json::from_value(json!({ "hash": hash, "size": 1, "uploadedBy": "alice" }))
                 .unwrap(),
@@ -243,7 +244,7 @@ fn a_release_deadline_stops_new_work_until_the_release_is_approved() {
     refused(m.run_unproven(app("late", "a", "alice", T)));
     refused(m.run_unproven(upgrade("old", "alice", T)));
     refused(m.run_unproven(install("alice", "1.1.0", T)));
-    assert!(m.state.apps.contains_key("old"), "its apps stay");
+    assert!(m.state.apps.records.contains_key("old"), "its apps stay");
     assert_eq!(m.state.stalled_for("a", T).unwrap().release, "2.1.0");
     assert!(m.state.retired("2.0.0", T) && !m.state.retired("2.1.0", T));
 

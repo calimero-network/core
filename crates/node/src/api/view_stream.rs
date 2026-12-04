@@ -392,7 +392,7 @@ pub(crate) fn export_streams() -> EventStreams {
 /// A slot for one stream of `account` on `app` under the cluster's current caps, or the share it
 /// would go past.
 pub(crate) fn slot(node: &Node, account: Option<&str>, app: &str) -> Result<StreamSlot, ApiError> {
-    let shares = shares_of(&node.sys(|s| s.quotas.byte_caps()));
+    let shares = shares_of(&node.sys(|s| s.fleet.quotas.byte_caps()));
     slot_of(&node.view_streams, shares, account, app)
 }
 

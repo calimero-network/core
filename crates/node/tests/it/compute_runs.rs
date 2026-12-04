@@ -220,7 +220,7 @@ impl Rig {
     /// How many runs the job node holds, asked as the leader asks.
     async fn job_running(&self, id: u64) -> usize {
         let leader = self.leader();
-        let app = leader.sys(|s| s.apps[&self.app].clone());
+        let app = leader.sys(|s| s.apps.records[&self.app].clone());
         let peer = leader.attest_job(id, &app).await.unwrap();
         leader.job_load(&peer).await.unwrap().0
     }
@@ -351,7 +351,7 @@ impl Rig {
     /// The system queue holds no slot for the app: every run was released.
     fn slots(&self) -> usize {
         let node = &self.c.nodes[0].as_ref().unwrap().node;
-        node.sys(|s| s.compute.get(&self.app).map_or(0, |r| r.len()))
+        node.sys(|s| s.compute.runs.get(&self.app).map_or(0, |r| r.len()))
     }
 }
 
@@ -864,7 +864,7 @@ async fn runs_that_meet_on_a_job_node_all_complete_without_a_lost_attempt() {
 async fn a_slot_whose_run_is_not_active_is_released() {
     let rig = Rig::start(&[JOB_A]).await;
     let leader = rig.leader();
-    let payer = leader.sys(|s| calimero_node::usage::payer(&s.apps[&rig.app]));
+    let payer = leader.sys(|s| calimero_node::usage::payer(&s.apps.records[&rig.app]));
     let _ok = leader
         .sys_write(&calimero_node::system::SystemCmd::AcquireRun {
             app: rig.app.clone(),
@@ -916,7 +916,7 @@ async fn a_staged_output_is_committed_when_its_job_node_vanishes_after_reporting
         .as_ref()
         .unwrap()
         .node
-        .sys(|s| s.app_file_bytes.get(&rig.app).copied().unwrap_or(0));
+        .sys(|s| s.apps.app_file_bytes.get(&rig.app).copied().unwrap_or(0));
     assert_eq!(counted, 2 * INPUT_LEN as u64, "the output is charged once");
 }
 

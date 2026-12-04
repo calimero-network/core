@@ -262,7 +262,7 @@ Code: `system::Quotas`, set with `POST /ops/quotas`.
 Live in the system state and are checked at apply, so every node enforces the same limits; refusals
 are `429 QUOTA_EXCEEDED`.
 `maxFileBytesPerOrg` counts the plaintext bytes of a component's files.
-`SystemState::app_file_bytes` holds them per app, and `payer_file_bytes` is its sum per payer
+`Apps::app_file_bytes` holds them per app, and `payer_file_bytes` is its sum per payer
 (`usage::payer`), kept in step by `set_app_file_bytes`.
 `SystemCmd::ChargeFileBytes { app_id, delta }` refuses a charge past the quota and floors a release
 at 0.

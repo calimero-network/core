@@ -109,36 +109,45 @@ pub struct ClusterRecords {
 impl ClusterRecords {
     fn of(s: &SystemState) -> Self {
         Self {
-            quotas: s.quotas.clone(),
-            org_quotas: s.org_quotas.clone().into_inner(),
-            pools: s.pools.clone(),
-            price_table: *s.price_table,
-            removed_nodes: s.removed_nodes.clone(),
+            quotas: s.fleet.quotas.clone(),
+            org_quotas: s.fleet.org_quotas.clone().into_inner(),
+            pools: s.fleet.pools.clone(),
+            price_table: *s.fleet.price_table,
+            removed_nodes: s.fleet.removed_nodes.clone(),
             governance: s.governance.clone(),
-            operator_key: s.operator_key.clone(),
-            operator_releases: s.operator_releases.clone(),
-            operator_outbound: s.operator_outbound.clone().into_inner(),
-            release_deadlines: s.release_deadlines.clone().into_inner(),
-            unbound_publishers: s.unbound_publishers.clone().into_inner(),
-            deployers: s.deployers.clone().into_inner(),
-            cluster_owner: s.cluster_owner.clone(),
+            operator_key: s.fleet.operator_key.clone(),
+            operator_releases: s.approvals.operator_releases.clone(),
+            operator_outbound: s.approvals.operator_outbound.clone().into_inner(),
+            release_deadlines: s.approvals.release_deadlines.clone().into_inner(),
+            unbound_publishers: s.packages.unbound_publishers.clone().into_inner(),
+            deployers: s.deployments.deployers.clone().into_inner(),
+            cluster_owner: s.deployments.cluster_owner.clone(),
         }
     }
 
     fn put(self, s: &mut SystemState) {
-        *s.quotas = self.quotas;
-        let _old = s.org_quotas.replace(self.org_quotas);
-        *s.pools = self.pools;
-        *s.price_table = self.price_table;
-        *s.removed_nodes = self.removed_nodes;
+        *s.fleet.quotas = self.quotas;
+        let _old = s.fleet.org_quotas.replace(self.org_quotas);
+        *s.fleet.pools = self.pools;
+        *s.fleet.price_table = self.price_table;
+        *s.fleet.removed_nodes = self.removed_nodes;
         *s.governance = self.governance;
-        *s.operator_key = self.operator_key;
-        *s.operator_releases = self.operator_releases;
-        let _old = s.operator_outbound.replace(self.operator_outbound);
-        let _old = s.release_deadlines.replace(self.release_deadlines);
-        let _old = s.unbound_publishers.replace(self.unbound_publishers);
-        let _old = s.deployers.replace(self.deployers);
-        *s.cluster_owner = self.cluster_owner;
+        *s.fleet.operator_key = self.operator_key;
+        *s.approvals.operator_releases = self.operator_releases;
+        let _old = s
+            .approvals
+            .operator_outbound
+            .replace(self.operator_outbound);
+        let _old = s
+            .approvals
+            .release_deadlines
+            .replace(self.release_deadlines);
+        let _old = s
+            .packages
+            .unbound_publishers
+            .replace(self.unbound_publishers);
+        let _old = s.deployments.deployers.replace(self.deployers);
+        *s.deployments.cluster_owner = self.cluster_owner;
     }
 }
 
@@ -256,6 +265,7 @@ fn registries_diff(tenant: &SystemState, root: &SystemState, own: &str, out: &mu
     // its own.
     let named: BTreeSet<&OrgId> = root
         .deployments
+        .records
         .values()
         .filter_map(|d| match &d.owner {
             Deployer::Org(o) => Some(o),
@@ -263,6 +273,7 @@ fn registries_diff(tenant: &SystemState, root: &SystemState, own: &str, out: &mu
         })
         .chain(
             root.packages
+                .records
                 .values()
                 .flat_map(|p| p.versions.values())
                 .flat_map(|v| v.orgs.iter()),
@@ -289,34 +300,37 @@ fn registries_diff(tenant: &SystemState, root: &SystemState, own: &str, out: &mu
             }),
     );
     out.extend(
-        diff_map(&tenant.packages, &root.packages)
+        diff_map(&tenant.packages.records, &root.packages.records)
             .into_iter()
             .map(|(name, record)| RootRecord::Package { name, record }),
     );
     out.extend(
-        diff_map(&tenant.bundles, &root.bundles)
+        diff_map(&tenant.packages.bundles, &root.packages.bundles)
             .into_iter()
             .map(|(hash, record)| RootRecord::Bundle { hash, record }),
     );
     out.extend(
-        diff_map(&tenant.nodes, &root.nodes)
+        diff_map(&tenant.fleet.nodes, &root.fleet.nodes)
             .into_iter()
             .map(|(id, record)| RootRecord::Node { id, record }),
     );
     out.extend(
-        diff_map(&tenant.deployments, &root.deployments)
+        diff_map(&tenant.deployments.records, &root.deployments.records)
             .into_iter()
             .map(|(id, record)| RootRecord::Deployment { id, record }),
     );
     out.extend(
-        diff_map(&tenant.publishers, &root.publishers)
+        diff_map(&tenant.packages.publishers, &root.packages.publishers)
             .into_iter()
             .map(|(signer, record)| RootRecord::Publisher { signer, record }),
     );
     out.extend(
-        diff_map(&tenant.package_origins, &root.package_origins)
-            .into_iter()
-            .map(|(package, record)| RootRecord::PackageOrigin { package, record }),
+        diff_map(
+            &tenant.packages.package_origins,
+            &root.packages.package_origins,
+        )
+        .into_iter()
+        .map(|(package, record)| RootRecord::PackageOrigin { package, record }),
     );
     let cluster = ClusterRecords::of(root);
     if !same(&ClusterRecords::of(tenant), &cluster) {
@@ -379,13 +393,15 @@ pub fn apply_sync(
     }
     for record in records {
         match record {
-            RootRecord::Package { name, record } => put(&mut s.packages, name, record),
-            RootRecord::Bundle { hash, record } => put(&mut s.bundles, hash, record),
-            RootRecord::Node { id, record } => put(&mut *s.nodes, id, record),
-            RootRecord::Deployment { id, record } => put(&mut s.deployments, id, record),
-            RootRecord::Publisher { signer, record } => put(&mut s.publishers, signer, record),
+            RootRecord::Package { name, record } => put(&mut s.packages.records, name, record),
+            RootRecord::Bundle { hash, record } => put(&mut s.packages.bundles, hash, record),
+            RootRecord::Node { id, record } => put(&mut *s.fleet.nodes, id, record),
+            RootRecord::Deployment { id, record } => put(&mut s.deployments.records, id, record),
+            RootRecord::Publisher { signer, record } => {
+                put(&mut s.packages.publishers, signer, record)
+            }
             RootRecord::PackageOrigin { package, record } => {
-                put(&mut s.package_origins, package, record);
+                put(&mut s.packages.package_origins, package, record);
             }
             RootRecord::Org { id, record } => {
                 // Never the tenant's own record, which this tenant writes.
@@ -486,6 +502,7 @@ pub fn mirror_diff(org: &str, root: &SystemState, tenant: &SystemState) -> Vec<T
     }
     let of_org = |s: &SystemState| -> BTreeMap<AppId, AppRecord> {
         s.apps
+            .records
             .iter()
             .filter(|(_, a)| a.org == org)
             .map(|(id, a)| (id.clone(), a.clone()))
@@ -497,7 +514,7 @@ pub fn mirror_diff(org: &str, root: &SystemState, tenant: &SystemState) -> Vec<T
             .map(|(id, record)| TenantRecord::App {
                 moved_to: record
                     .is_none()
-                    .then(|| tenant.moved_out.get(&id).cloned())
+                    .then(|| tenant.apps.moved_out.get(&id).cloned())
                     .flatten(),
                 id,
                 record: record.map(Box::new),
@@ -505,13 +522,15 @@ pub fn mirror_diff(org: &str, root: &SystemState, tenant: &SystemState) -> Vec<T
     );
     let org_apps: BTreeSet<&AppId> = tenant
         .apps
+        .records
         .values()
-        .chain(root.apps.values())
+        .chain(root.apps.records.values())
         .filter(|a| a.org == org)
         .map(|a| &a.app_id)
         .collect();
     let invites_of = |s: &SystemState| -> BTreeMap<String, AppInvite> {
-        s.app_invites
+        s.apps
+            .app_invites
             .iter()
             .filter(|(_, i)| org_apps.contains(&i.app))
             .map(|(k, i)| (k.clone(), i.clone()))
@@ -567,20 +586,20 @@ pub fn apply_mirror(
                 // target as payer, and its origins, its managers' until now, go.
                 // A target root has deleted since holds no app: the app goes,
                 // as its `DeleteOrg` would have removed it.
-                if !s.apps.get(&id).is_some_and(|a| a.org == *org) {
+                if !s.apps.records.get(&id).is_some_and(|a| a.org == *org) {
                     continue;
                 }
                 if !s.tenant_groups.contains_key(&to) {
                     s.remove_app(&id);
                     continue;
                 }
-                let held = s.app_file_bytes.get(&id).copied().unwrap_or(0);
+                let held = s.apps.app_file_bytes.get(&id).copied().unwrap_or(0);
                 s.set_app_file_bytes(&id, 0);
-                if let Some(a) = s.apps.get_mut(&id) {
+                if let Some(a) = s.apps.records.get_mut(&id) {
                     a.org.clone_from(&to);
                 }
                 s.set_app_file_bytes(&id, held);
-                if let Some(slots) = s.compute.get_mut(&id) {
+                if let Some(slots) = s.compute.runs.get_mut(&id) {
                     for slot in slots.values_mut() {
                         slot.payer.clone_from(&to);
                     }
@@ -595,13 +614,13 @@ pub fn apply_mirror(
                 moved_to: None,
             } => {
                 // Deleted on its tenant: root's own records of it go too.
-                if s.apps.get(&id).is_some_and(|a| a.org == *org) {
+                if s.apps.records.get(&id).is_some_and(|a| a.org == *org) {
                     s.remove_app(&id);
                 }
             }
             TenantRecord::App { id, record, .. } => {
                 // Only this organization's apps: a mirror never writes another's.
-                let held = s.apps.get(&id);
+                let held = s.apps.records.get(&id);
                 let theirs = held.is_some_and(|a| a.org != *org);
                 if theirs || record.as_ref().is_some_and(|a| a.org != *org) {
                     continue;
@@ -615,7 +634,7 @@ pub fn apply_mirror(
                     (_, None) => true,
                     (None, Some(_)) => false,
                 };
-                put(&mut s.apps, id.clone(), record.map(|a| *a));
+                put(&mut s.apps.records, id.clone(), record.map(|a| *a));
                 if handed_on {
                     s.forget_app_origins(&id);
                     s.forget_operator_grants(&Grantee::App(id.clone()));
@@ -623,7 +642,7 @@ pub fn apply_mirror(
                     s.forget_moved_app_origins(&id);
                 }
             }
-            TenantRecord::AppInvite { key, record } => put(&mut s.app_invites, key, record),
+            TenantRecord::AppInvite { key, record } => put(&mut s.apps.app_invites, key, record),
         }
     }
     let _prev = s.mirrored.insert(org.clone(), through.max(base));
@@ -715,17 +734,19 @@ mod tests {
     #[test]
     fn a_replica_takes_roots_records_and_refuses_a_stale_sync() {
         let mut root = SystemState::default();
-        root.release_deadlines.insert("1.0.0".into(), 5);
-        root.unbound_publishers.insert("did:key:x".into(), 1);
+        root.approvals.release_deadlines.insert("1.0.0".into(), 5);
+        root.packages
+            .unbound_publishers
+            .insert("did:key:x".into(), 1);
         let mut tenant = SystemState::default();
         let diff = root_diff(&tenant, &root, "acme", &BTreeSet::new(), true);
         assert!(!diff.is_empty());
         apply_sync(&mut tenant, "acme", 0, 9, diff).unwrap();
         assert_eq!(tenant.root_through, 9);
-        assert_eq!(tenant.release_deadlines.get("1.0.0"), Some(&5));
+        assert_eq!(tenant.approvals.release_deadlines.get("1.0.0"), Some(&5));
         assert!(root_diff(&tenant, &root, "acme", &BTreeSet::new(), true).is_empty());
         // Computed against the replica before that sync: refused.
-        root.unbound_publishers.clear();
+        root.packages.unbound_publishers.clear();
         let stale = root_diff(
             &SystemState::default(),
             &root,
@@ -736,7 +757,7 @@ mod tests {
         assert!(apply_sync(&mut tenant, "acme", 0, 12, stale).is_err());
         let fresh = root_diff(&tenant, &root, "acme", &BTreeSet::new(), true);
         apply_sync(&mut tenant, "acme", 9, 12, fresh).unwrap();
-        assert!(tenant.unbound_publishers.is_empty());
+        assert!(tenant.packages.unbound_publishers.is_empty());
     }
 
     /// Without the registries (the replica matched them at root's index), a
@@ -744,7 +765,7 @@ mod tests {
     #[test]
     fn a_diff_without_the_registries_still_brings_the_named_accounts() {
         let mut root = SystemState::default();
-        root.release_deadlines.insert("1.0.0".into(), 5);
+        root.approvals.release_deadlines.insert("1.0.0".into(), 5);
         root.accounts.records.insert(
             "bob".into(),
             serde_json::from_value(serde_json::json!({

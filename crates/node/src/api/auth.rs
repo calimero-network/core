@@ -1516,7 +1516,7 @@ async fn me(State(node): State<Arc<Node>>, headers: HeaderMap) -> ApiResult<Json
         let acc = s.accounts.records.get(&account);
         let site = p
             .site_instance(s)
-            .map(|app| s.apps.get(&app).map(|a| a.org.clone()));
+            .map(|app| s.apps.records.get(&app).map(|a| a.org.clone()));
         let recovery = (
             site.is_none() && s.recovery.codes.values().any(|a| *a == account),
             s.recovery
@@ -2350,8 +2350,14 @@ async fn usage(State(node): State<Arc<Node>>, headers: HeaderMap) -> ApiResult<J
         .developer_usage_today(&crate::usage::account_payer(&account))
         .await;
     let out = node.sys(|s| AccountUsage {
-        apps: s.apps.values().filter(|a| a.owner == account).count(),
+        apps: s
+            .apps
+            .records
+            .values()
+            .filter(|a| a.owner == account)
+            .count(),
         bundle_bytes: s
+            .packages
             .bundles
             .values()
             .filter(|b| b.uploaded_by == account)
@@ -2382,7 +2388,7 @@ async fn usage(State(node): State<Arc<Node>>, headers: HeaderMap) -> ApiResult<J
                 (payer, bytes)
             })
             .collect(),
-        quotas: s.quotas.clone(),
+        quotas: s.fleet.quotas.clone(),
         developer_fuel_today: today.fuel.to_string(),
         developer_writes_today: today.writes.to_string(),
     });

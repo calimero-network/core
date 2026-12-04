@@ -331,7 +331,7 @@ impl Rig {
     }
 
     async fn attest(&self, id: u64, url: &str) -> JobClient {
-        let record = self.leader().sys(|s| s.apps[&self.app].clone());
+        let record = self.leader().sys(|s| s.apps.records[&self.app].clone());
         let peer = self.leader().attest_job(id, &record).await.unwrap();
         let base: Url = url.parse().unwrap();
         JobClient {
@@ -1143,7 +1143,7 @@ fn disk_record() -> calimero_tee_attestation::KmsEvidence {
 async fn a_leader_sends_no_work_to_a_job_node_whose_files_are_on_a_plain_disk() {
     let rig = Rig::start().await;
     rig.leader().require_protected_job_scratch();
-    let record = rig.leader().sys(|s| s.apps[&rig.app].clone());
+    let record = rig.leader().sys(|s| s.apps.records[&rig.app].clone());
 
     // Not under /tmp, which may be tmpfs: this job node's data directory is on a plain disk.
     let plain_dir = tempfile::tempdir_in(env!("CARGO_TARGET_TMPDIR")).unwrap();
@@ -1227,7 +1227,7 @@ async fn a_restarted_job_node_knows_no_runs_and_holds_no_old_files() {
     job.running.stop().await;
     let _restarted = run_job(config).await.unwrap();
     // Its channel is new: the leader's cached attestation fails once, then attests again.
-    let record = rig.leader().sys(|s| s.apps[&rig.app].clone());
+    let record = rig.leader().sys(|s| s.apps.records[&rig.app].clone());
     let stale = rig.leader().attest_job(JOB_A, &record).await.unwrap();
     assert!(rig.leader().job_load(&stale).await.is_err());
     let client = rig.attest(JOB_A, &job.url).await;

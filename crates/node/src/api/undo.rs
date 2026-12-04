@@ -188,7 +188,7 @@ async fn plan(
         let set = s.undo_set(&app.app_id)?;
         set.iter()
             .map(|id| {
-                let a = s.apps.get(id).ok_or("no such app")?;
+                let a = s.apps.records.get(id).ok_or("no such app")?;
                 let p = a
                     .restore_point
                     .as_ref()
@@ -352,7 +352,7 @@ async fn app_undo(
         let _caught_up = node.sys_fresh().await;
         let done = node.sys(|s| {
             apps.keys()
-                .all(|id| s.apps.get(id).is_none_or(|a| a.restore.is_none()))
+                .all(|id| s.apps.records.get(id).is_none_or(|a| a.restore.is_none()))
         });
         if done || tokio::time::Instant::now() >= deadline {
             break done;

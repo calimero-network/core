@@ -48,7 +48,7 @@ fn re_registering_a_node_never_changes_its_role() {
         proof: serde_json::Value::Null,
     })
     .unwrap();
-    assert_eq!(m.state.nodes[&2].addr, "v");
+    assert_eq!(m.state.fleet.nodes[&2].addr, "v");
     m.run_authorized(SystemCmd::RemoveNode {
         id: 2,
         proof: serde_json::Value::Null,
@@ -114,7 +114,7 @@ fn a_node_cannot_take_an_address_another_node_holds() {
 #[test]
 fn a_nodes_epoch_moves_with_every_registration_and_removal() {
     let mut m = SystemMachine::default();
-    let epoch = |m: &SystemMachine| m.state.node_epoch.get(&2).copied().unwrap_or(0);
+    let epoch = |m: &SystemMachine| m.state.fleet.node_epoch.get(&2).copied().unwrap_or(0);
     register(&mut m, 2, "job");
     let first = epoch(&m);
     register(&mut m, 2, "job");
@@ -168,7 +168,7 @@ fn governance_is_fixed_at_genesis() {
 #[test]
 fn the_fleet_and_quotas_need_the_operators_signature() {
     let (mut m, ..) = proven_cluster();
-    assert_eq!(m.state.nodes.len(), 4, "genesis registers the peers");
+    assert_eq!(m.state.fleet.nodes.len(), 4, "genesis registers the peers");
     let node = crate::types::NodeRecord {
         id: 9,
         addr: "http://n9/".into(),
@@ -186,7 +186,7 @@ fn the_fleet_and_quotas_need_the_operators_signature() {
             proof,
         },
     );
-    assert!(m.state.nodes.contains_key(&9));
+    assert!(m.state.fleet.nodes.contains_key(&9));
     // A job node's role is part of what the operator signs.
     let job = crate::types::NodeRecord {
         id: 10,
@@ -205,7 +205,7 @@ fn the_fleet_and_quotas_need_the_operators_signature() {
             proof,
         },
     );
-    assert_eq!(m.state.nodes[&10].role, crate::types::NodeRole::Job);
+    assert_eq!(m.state.fleet.nodes[&10].role, crate::types::NodeRole::Job);
     needs_signature(
         &mut m,
         ("cluster", "__remove_node"),
@@ -213,8 +213,8 @@ fn the_fleet_and_quotas_need_the_operators_signature() {
         &json!({ "id": 4 }),
         |proof| SystemCmd::RemoveNode { id: 9, proof },
     );
-    assert!(!m.state.nodes.contains_key(&9));
-    let mut quotas = m.state.quotas.clone();
+    assert!(!m.state.fleet.nodes.contains_key(&9));
+    let mut quotas = m.state.fleet.quotas.clone();
     quotas.max_accounts = 7;
     let mut other = quotas.clone();
     other.max_accounts = 7000;
@@ -228,7 +228,7 @@ fn the_fleet_and_quotas_need_the_operators_signature() {
             proof,
         },
     );
-    assert_eq!(m.state.quotas.max_accounts, 7);
+    assert_eq!(m.state.fleet.quotas.max_accounts, 7);
 }
 
 /// A removal is signed once: `DrainNode` applies with the removal's own signature and leaves
@@ -244,11 +244,11 @@ fn a_drain_takes_the_removals_signature_without_spending_it() {
     assert!(m.run(drain(&serde_json::Value::Null)).is_err());
     let other = signed("cluster", "__remove_node", &json!({ "id": 3 }));
     assert!(m.run(drain(&other)).is_err());
-    assert!(m.state.draining_nodes.is_empty());
+    assert!(m.state.fleet.draining_nodes.is_empty());
 
     let proof = signed("cluster", "__remove_node", &json!({ "id": 4 }));
     m.run(drain(&proof)).unwrap();
-    assert!(m.state.draining_nodes.contains(&4));
+    assert!(m.state.fleet.draining_nodes.contains(&4));
     // Unspent: the drain can be written again, and the removal still takes the signature.
     m.run(drain(&proof)).unwrap();
     m.run(SystemCmd::RemoveNode {
@@ -257,7 +257,7 @@ fn a_drain_takes_the_removals_signature_without_spending_it() {
     })
     .unwrap();
     assert!(
-        m.state.draining_nodes.is_empty(),
+        m.state.fleet.draining_nodes.is_empty(),
         "a removed node drains no more"
     );
     assert!(
@@ -283,9 +283,9 @@ fn registering_a_draining_node_again_ends_the_drain() {
         proof: serde_json::Value::Null,
     })
     .unwrap();
-    assert!(m.state.draining_nodes.contains(&1));
+    assert!(m.state.fleet.draining_nodes.contains(&1));
     register(&mut m, 1, "replica");
-    assert!(m.state.draining_nodes.is_empty());
+    assert!(m.state.fleet.draining_nodes.is_empty());
 }
 
 /// A node an app keeps a replica on is not drained, as it would not be removed.
@@ -295,7 +295,7 @@ fn a_node_an_app_keeps_a_replica_on_is_not_drained() {
     let proof = signed("cluster", "__remove_node", &json!({ "id": 1 }));
     let refused = m.run(SystemCmd::DrainNode { id: 1, proof }).unwrap_err();
     assert!(refused.message().contains("replica"), "{refused:?}");
-    assert!(m.state.draining_nodes.is_empty());
+    assert!(m.state.fleet.draining_nodes.is_empty());
 }
 
 /// A cluster founded again keeps who is who and what is installed, takes
@@ -316,12 +316,12 @@ fn a_cluster_founded_again_keeps_its_people_and_waits_for_its_apps() {
     };
     let mut s = before.clone();
     super::refound(&mut s, &[node(1), node(5)], 3);
-    let ids: Vec<u64> = s.nodes.keys().copied().collect();
+    let ids: Vec<u64> = s.fleet.nodes.keys().copied().collect();
     assert_eq!(ids, [1, 5, 9]);
-    assert_eq!(s.nodes[&1].addr, "http://new1/");
-    assert!(s.removed_nodes.contains(&2) && s.removed_nodes.contains(&4));
-    assert!(s.node_epoch[&1] > before.node_epoch.get(&1).copied().unwrap_or(0));
-    let app = &s.apps["app"];
+    assert_eq!(s.fleet.nodes[&1].addr, "http://new1/");
+    assert!(s.fleet.removed_nodes.contains(&2) && s.fleet.removed_nodes.contains(&4));
+    assert!(s.fleet.node_epoch[&1] > before.fleet.node_epoch.get(&1).copied().unwrap_or(0));
+    let app = &s.apps.records["app"];
     assert_eq!(
         app.replicas,
         [1, 5],
@@ -333,7 +333,7 @@ fn a_cluster_founded_again_keeps_its_people_and_waits_for_its_apps() {
     );
     assert!(app.restore.as_ref().unwrap().awaits_backup());
     assert_eq!(s.accounts.records.len(), before.accounts.records.len());
-    assert_eq!(s.operator_key, before.operator_key);
+    assert_eq!(s.fleet.operator_key, before.fleet.operator_key);
     assert_eq!(s.orgs.records.len(), before.orgs.records.len());
-    assert_eq!(s.next_group, before.next_group);
+    assert_eq!(s.apps.next_group, before.apps.next_group);
 }

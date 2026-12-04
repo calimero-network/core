@@ -89,11 +89,12 @@ pub(super) fn component_answer(
     }
     let account = p.caller.account();
     let org = node
-        .sys(|s| s.apps.get(app_id).map(|a| a.org.clone()))
+        .sys(|s| s.apps.records.get(app_id).map(|a| a.org.clone()))
         .and_then(|o| node.org_of(&o));
     let events: Vec<AppEvent> = node.sys(|s| {
         let Some(app) = s
             .apps
+            .records
             .get(app_id)
             .filter(|app| p.reaches(s, app, org.as_ref()))
         else {
@@ -425,7 +426,7 @@ async fn events(
         .sys(|s| {
             app.replicas
                 .iter()
-                .find_map(|r| s.nodes.get(r).map(|n| n.addr.clone()))
+                .find_map(|r| s.fleet.nodes.get(r).map(|n| n.addr.clone()))
         })
         .ok_or_else(|| ApiError::unavailable("no replica known"))?;
     let resp = node

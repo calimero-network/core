@@ -411,7 +411,7 @@ async fn a_failing_call_stores_no_bytes_and_no_mark() {
 async fn a_failing_call_keeps_a_segment_another_writer_stored_first() {
     let f = start().await;
     let node = f.node(f.leader());
-    let app = node.sys(|s| s.apps[&f.app].clone());
+    let app = node.sys(|s| s.apps.records[&f.app].clone());
     let before = f.blob_counts();
     // Empty, small and exactly one segment.
     for len in [0, 100_000, calimero_node::files::PART_BYTES] {
@@ -1042,7 +1042,7 @@ async fn a_call_through_a_node_that_hosts_no_replica_keeps_the_leaders_answer() 
         .as_ref()
         .unwrap()
         .node
-        .sys(|s| s.apps[&f.app].clone());
+        .sys(|s| s.apps.records[&f.app].clone());
     let outsider = (1..=4).find(|n| !app.replicas.contains(n)).unwrap() as usize - 1;
     // The outsider reaches the app through the first replica: make that one a follower.
     let first = app.replicas[0] as usize - 1;
@@ -1103,7 +1103,7 @@ async fn a_replica_move_hands_the_files_to_the_joining_node() {
         .as_ref()
         .unwrap()
         .node
-        .sys(|s| s.apps[&f.app].clone());
+        .sys(|s| s.apps.records[&f.app].clone());
     let spare = (1..=4).find(|n| !app.replicas.contains(n)).unwrap();
     let leader = f.leader() as u64 + 1;
     let target: Vec<u64> = app
@@ -1367,7 +1367,7 @@ impl Fixture {
 async fn an_upload_through_a_node_that_hosts_no_replica_is_stored_on_the_replicas() {
     let c = Cluster::start_with(4, more_fuel).await;
     let f = start_with(c).await;
-    let app = f.node(0).sys(|s| s.apps[&f.app].clone());
+    let app = f.node(0).sys(|s| s.apps.records[&f.app].clone());
     let outsider = (1..=4).find(|n| !app.replicas.contains(n)).unwrap() as usize - 1;
     assert!(f.node(outsider).hosted(&f.app).is_none());
     // The outsider asks the first replica: make that one a follower, which names the leader.
@@ -1703,7 +1703,7 @@ async fn a_segment_no_replica_can_supply_stays_missing_and_is_counted_without_st
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_node_that_hosts_no_replica_fetches_nothing() {
     let f = start_with(Cluster::start_with(4, more_fuel).await).await;
-    let app = f.node(0).sys(|s| s.apps[&f.app].clone());
+    let app = f.node(0).sys(|s| s.apps.records[&f.app].clone());
     let outsider = (1..=4).find(|n| !app.replicas.contains(n)).unwrap() as usize - 1;
     let (_id, _sha, index) = f.put(500_000, 9).await;
     applied_on(&f, f.leader(), index).await;
@@ -1819,7 +1819,7 @@ async fn a_collected_file_a_lagging_peer_still_serves_is_not_fetched_back() {
     f.read_on(r, &id, index).await.unwrap();
     f.read_on(lagging, &id, index).await.unwrap();
     let url = f.node(lagging).config.public_url.clone();
-    let group = f.node(leader).sys(|s| s.apps[&f.app].group);
+    let group = f.node(leader).sys(|s| s.apps.records[&f.app].group);
     calimero_node::testing::hold_raft(&url, group, true);
     f.collect(r, &[&id]).await;
     assert!(f.mark(lagging, &id).is_some(), "the peer already collected");

@@ -522,7 +522,8 @@ async fn sign_up_invite_list(
         let account = p.account()?;
         let _caught_up = node.sys_fresh().await;
         let owner = node.sys(|s| {
-            s.cluster_owner
+            s.deployments
+                .cluster_owner
                 .as_ref()
                 .is_some_and(|o| s.acts_for(o, &account))
         });

@@ -113,7 +113,7 @@ async fn a_visitor_without_an_account_cannot_send_a_body() {
 async fn a_leader_change_between_storing_the_body_and_the_call_still_records_it_once() {
     let mut f = start().await;
     let (old, account) = (f.leader(), f.account().await);
-    let app = f.node(old).sys(|s| s.apps[&f.app].clone());
+    let app = f.node(old).sys(|s| s.apps.records[&f.app].clone());
     let bytes = stream(30_000, 60);
     let (mark, hold) = f
         .node(old)
@@ -165,7 +165,7 @@ async fn a_call_the_leader_refuses_leaves_no_charge_and_no_record() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_node_that_hosts_no_replica_forwards_a_body_the_leader_records() {
     let f = start_with(Cluster::start_with(4, more_fuel).await).await;
-    let app = f.node(0).sys(|s| s.apps[&f.app].clone());
+    let app = f.node(0).sys(|s| s.apps.records[&f.app].clone());
     let outsider = (1..=4).find(|n| !app.replicas.contains(n)).unwrap() as usize - 1;
     let account = f.account().await;
     let (mark, hold) = f

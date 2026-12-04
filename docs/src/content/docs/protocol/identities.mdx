@@ -372,7 +372,7 @@ The consent is logged with the command (`AddPackageOrigin`,
 `RemovePackageOrigin`) and checked where it applies, on every node: a
 command without the manager's own consent over exactly that change is
 refused there, whichever node proposed it. The registrations live in the
-system state (`SystemState::package_origins`, `crate::origins`).
+system state (`Packages::package_origins`, `crate::origins`).
 
 **Relying party.** WebAuthn binds a passkey to a relying-party id, which must
 be the page's host or a parent domain of it. The cluster's `--rp-id` cannot be

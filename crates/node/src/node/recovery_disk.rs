@@ -220,7 +220,7 @@ impl Node {
         for g in groups {
             let app_id = g.read_local(|m, _| m.app_id.clone());
             let found = self.sys(|s| {
-                let app = s.apps.get(&app_id)?.clone();
+                let app = s.apps.records.get(&app_id)?.clone();
                 let holder = s.backup_holder(&app);
                 Some((app, holder))
             });

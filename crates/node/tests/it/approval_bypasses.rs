@@ -179,7 +179,7 @@ async fn a_node_on_an_unapproved_release_reaches_no_app_through_internal_routes(
         "appId": app, "method": "set", "args": { "key": "k", "value": "x" },
         "caller": serde_json::to_value(&caller).unwrap(),
     });
-    let group = running(&c, 0).node.sys(|s| s.apps[&app].group);
+    let group = running(&c, 0).node.sys(|s| s.apps.records[&app].group);
 
     // Node 2 runs an approved release: it is answered.
     let approved = as_node(&c, 1, 0);
@@ -346,10 +346,10 @@ async fn settled(c: &Cluster, app: &str) -> Vec<(Value, String)> {
         .flatten()
         .map(|r| {
             r.node.sys(|s| {
-                let mine = &s.apps[app].org;
+                let mine = &s.apps.records[app].org;
                 (
                     json!(s.orgs.records[mine].approved_releases),
-                    s.apps[app].owner.clone(),
+                    s.apps.records[app].owner.clone(),
                 )
             })
         })
@@ -377,7 +377,7 @@ async fn forged_decisions_are_refused_where_they_apply_on_every_node() {
         .as_ref()
         .unwrap()
         .node
-        .sys(|s| s.apps[&app].org.clone());
+        .sys(|s| s.apps.records[&app].org.clone());
     let approve = |consent: Value| {
         json!({
             "op": "setReleaseApproval", "args": { "scope": { "kind": "org", "org": mine },
@@ -860,7 +860,9 @@ async fn forged_bindings_deadlines_and_publisher_runs_are_refused() {
         assert!(!e.is_empty(), "{what}");
     }
     assert!(
-        running(&c, 0).node.sys(|s| s.publishers.is_empty()),
+        running(&c, 0)
+            .node
+            .sys(|s| s.packages.publishers.is_empty()),
         "nothing bound"
     );
     let real = bind(consent(&mut alice_pk, &subject, "__bind_publisher", &args));
@@ -896,7 +898,9 @@ async fn forged_bindings_deadlines_and_publisher_runs_are_refused() {
     assert!(append(&c, &deadline(Some(1), signed(Some(2))))
         .await
         .is_err());
-    assert!(running(&c, 0).node.sys(|s| s.release_deadlines.is_empty()));
+    assert!(running(&c, 0)
+        .node
+        .sys(|s| s.approvals.release_deadlines.is_empty()));
     // Through the Ops API: the token alone gets the bytes to sign.
     let ops = c.client(0);
     ops.use_api_key("ops-secret").await;
@@ -960,7 +964,10 @@ async fn operator_decisions_need_the_operator_signature() {
         cfg.operator_key = Some(public.clone());
     })
     .await;
-    let recorded = running(&c, 0).node.sys(|s| s.operator_key.clone()).unwrap();
+    let recorded = running(&c, 0)
+        .node
+        .sys(|s| s.fleet.operator_key.clone())
+        .unwrap();
     assert_eq!(recorded.key, public);
     let ops = c.client(0);
     ops.use_api_key("ops-secret").await;
@@ -1009,7 +1016,7 @@ async fn operator_decisions_need_the_operator_signature() {
     assert!(append(&c, &forged(wrong)).await.is_err());
     assert!(running(&c, 0)
         .node
-        .sys(|s| !s.operator_releases.contains("2.0.0")));
+        .sys(|s| !s.approvals.operator_releases.contains("2.0.0")));
 
     // Signed by the operator: applied, once.
     let proof = json!({ "nonce": d["nonce"], "signature": hex::encode(operator.sign(&message).to_bytes()) });
@@ -1038,7 +1045,10 @@ async fn operator_decisions_need_the_operator_signature() {
                 .nodes
                 .iter()
                 .flatten()
-                .map(|r| r.node.sys(|s| s.operator_releases.contains("2.0.0")))
+                .map(|r| {
+                    r.node
+                        .sys(|s| s.approvals.operator_releases.contains("2.0.0"))
+                })
                 .collect();
             if applied.iter().all(|a| *a) {
                 Ok(())
@@ -1274,7 +1284,11 @@ async fn create_through_a_lagging_node(held: Held) {
     tokio::time::sleep(Duration::from_secs(1)).await;
     for i in (0..3).filter(|i| *i != lagging) {
         let placed: Vec<_> = running(&c, i).node.sys_org(&org, |s| {
-            s.apps.values().map(|a| a.replicas.clone()).collect()
+            s.apps
+                .records
+                .values()
+                .map(|a| a.replicas.clone())
+                .collect()
         });
         assert!(
             placed.is_empty(),

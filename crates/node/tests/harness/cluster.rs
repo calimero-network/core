@@ -245,7 +245,7 @@ impl Cluster {
                 .nodes
                 .iter()
                 .flatten()
-                .all(|r| r.node.sys(|s| s.nodes.len() == n as usize));
+                .all(|r| r.node.sys(|s| s.fleet.nodes.len() == n as usize));
             if ready {
                 return c;
             }
@@ -255,7 +255,7 @@ impl Cluster {
             .nodes
             .iter()
             .flatten()
-            .map(|r| r.node.sys(|s| format!("nodes {}", s.nodes.len())))
+            .map(|r| r.node.sys(|s| format!("nodes {}", s.fleet.nodes.len())))
             .collect();
         panic!("cluster did not form: {seen:?}");
     }

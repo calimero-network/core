@@ -326,19 +326,19 @@ fn a_map_and_a_set_field_read_back_in_it_and_after() {
 #[test]
 fn a_small_field_is_rewritten_only_when_it_changes() {
     let (group, mut state) = attached();
-    *state.next_group = 5;
+    *state.apps.next_group = 5;
     commit(&group, &mut state);
     let key = Tracked::<u64>::key("next_group");
     assert_eq!(
         group.get(&key),
         Some(calimero_collections::encoding::value::to_vec(&5_u64).unwrap())
     );
-    assert_eq!(*reopened(&group).next_group, 5);
+    assert_eq!(*reopened(&group).apps.next_group, 5);
 
     // Read only: no write. Taken mutably with the same value: no write either.
     let mut tx = group.tx();
-    let _read = *state.next_group;
-    *state.next_group = 5;
+    let _read = *state.apps.next_group;
+    *state.apps.next_group = 5;
     state.flush(&mut tx);
     assert_eq!(tx.written(), 0, "nothing written");
 }
@@ -671,4 +671,123 @@ fn the_orgs_rows_are_the_bytes_they_were_before_the_area_owned_them() {
             "86422e0e5d6aaed20c1b7d368b8939be47ef07c80f9477a1e9758e6c50c424b1".to_owned()
         )
     );
+}
+
+/// One entry in each map, and each small field set, of the fleet, packages, apps, compute,
+/// approvals and deployments areas.
+fn fill_remaining_areas(s: &mut SystemState) {
+    fn any<T: serde::de::DeserializeOwned>(v: serde_json::Value) -> T {
+        serde_json::from_value(v).unwrap()
+    }
+    use serde_json::json;
+    let _new = s.fleet.org_quotas.insert("p".into(), Default::default());
+    let _new = s.fleet.pools.insert(
+        "big".into(),
+        any(json!({"runsPerNode": 1, "maxMemoryMib": 64})),
+    );
+    let _new = s
+        .fleet
+        .nodes
+        .insert(7, any(json!({"id": 7, "addr": "n7:1"})));
+    let _new = s.fleet.removed_nodes.insert(8);
+    let _new = s.fleet.draining_nodes.insert(9);
+    let _new = s.fleet.node_epoch.insert(7, 2);
+    let _new = s.packages.records.insert(
+        "pkg".into(),
+        any(json!({"name": "pkg", "signerId": "s", "owner": "alice", "versions": {}})),
+    );
+    let _new = s.packages.bundles.insert(
+        "b1".into(),
+        any(json!({"hash": "b1", "size": 3, "uploadedBy": "alice"})),
+    );
+    let _new = s
+        .packages
+        .publishers
+        .insert("pub".into(), Default::default());
+    let _new = s.packages.unbound_publishers.insert("pub2".into(), 4);
+    let _new = s.packages.package_origins.insert(
+        "pkg".into(),
+        any(json!({"package": "pkg", "rpId": "x.com", "addedBy": "alice", "addedAt": 1})),
+    );
+    let _new = s.apps.records.insert("app".into(), any(json!({"appId": "app", "name": "a", "group": 3, "bundle": "b1", "owner": "alice", "org": "o1", "replicas": [1], "createdAt": 1})));
+    *s.apps.next_group = 11;
+    let _new = s.apps.delegations.insert("alice".into(), BTreeMap::new());
+    let _new = s.apps.moved_out.insert("app2".into(), "o1".into());
+    let _new = s.apps.app_invites.insert(
+        "inv".into(),
+        any(json!({"app": "app", "expiresAt": 9, "usesLeft": 1})),
+    );
+    let _new = s.apps.app_file_bytes.insert("app".into(), 5);
+    let _new = s.apps.payer_file_bytes.insert("p".into(), 6);
+    let _new = s.compute.runs.insert("app".into(), BTreeMap::new());
+    *s.compute.next_run_seq = 12;
+    let _new = s.compute.run_served.insert("r".into(), 3);
+    *s.compute.run_grants = 13;
+    let _new = s
+        .compute
+        .released_runs
+        .insert("app".into(), VecDeque::from(["r0".to_owned()]));
+    let _new = s
+        .approvals
+        .operator_outbound
+        .insert("signer".into(), Default::default());
+    let _new = s.approvals.release_deadlines.insert("1.0.0".into(), 99);
+    let _new = s.approvals.operator_releases.insert("1.0.0".into());
+    let _new = s.deployments.deployers.insert(
+        "alice".into(),
+        any(json!({"grantedAt": 1, "grantedBy": "op"})),
+    );
+    let _new = s.deployments.records.insert("d1".into(), any(json!({"id": "d1", "name": "d", "owner": super::Deployer::Account("alice".into()), "apps": {}, "createdBy": "alice", "createdAt": 1})));
+    let _new = s
+        .deployments
+        .deployment_secrets
+        .insert("d1".into(), Default::default());
+    let _new = s.deployments.operator_secrets.insert("k".into(), any(json!({"value": "v", "fingerprint": "f", "setAt": 1, "packages": [], "signers": [], "hosts": []})));
+    *s.deployments.operator_secrets_version = 14;
+    *s.deployments.cluster_owner = Some(super::Deployer::Account("op".into()));
+    *s.fleet.price_table = Some(any(
+        json!({"version": 1, "fuelPerVcpuSecond": 2, "vcpuSecond": 3, "gibSecond": 4, "connectorGib": 5, "storageGibMonth": 6, "egressGib": 7}),
+    ));
+    s.fleet.quotas.max_apps_per_account = 21;
+    *s.fleet.operator_key = Some(crate::proof::OperatorKey {
+        key: "k".into(),
+        cluster: "c".into(),
+    });
+}
+
+/// The fleet, packages, apps, compute, approvals and deployments areas' fields are stored
+/// under the names they had as `SystemState`'s own: one entry in each map, and each small
+/// field set, are the same bytes as before the areas owned them, so a store or snapshot
+/// written before reads back as it was. The digest was taken on the code before the move.
+#[test]
+fn the_remaining_areas_rows_are_the_bytes_they_were_before_the_areas_owned_them() {
+    let rows = added_rows(fill_remaining_areas);
+    let mut digest = ring::digest::Context::new(&ring::digest::SHA256);
+    for (k, v) in &rows {
+        digest.update(&(k.len() as u64).to_le_bytes());
+        digest.update(k);
+        digest.update(&(v.len() as u64).to_le_bytes());
+        digest.update(v);
+    }
+    assert_eq!(
+        (rows.len(), hex::encode(digest.finish())),
+        (
+            56,
+            "77817423d7f536cc9903c101d7ae5b2f5f3c1524550991249fd53b584c87e6ab".to_owned()
+        )
+    );
+}
+
+/// The same fields read back from the state's JSON as they were written: the areas'
+/// structs are `#[serde(flatten)]`, which hands JSON's map keys to each field as strings, so
+/// a map keyed by number (`Fleet::nodes`) reads only with its own key reader.
+#[test]
+fn the_remaining_areas_read_back_from_json() {
+    let mut s = SystemState::default();
+    fill_remaining_areas(&mut s);
+    let before = serde_json::to_value(&s).unwrap();
+    let restored: SystemState = serde_json::from_value(before.clone()).unwrap();
+    assert_eq!(serde_json::to_value(&restored).unwrap(), before);
+    assert_eq!(restored.fleet.nodes.len(), 1);
+    assert_eq!(restored.fleet.node_epoch.get(&7), Some(&2));
 }

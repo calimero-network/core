@@ -60,6 +60,7 @@ async fn release_at(node: &Node, at: &PackageRef) -> Result<Release, ApiError> {
     let version = node
         .sys(|s| {
             s.packages
+                .records
                 .get(&at.package)?
                 .versions
                 .get(&at.version)
@@ -151,7 +152,7 @@ async fn placed(
             continue;
         }
         for (name, id) in &rec.links {
-            let Some(member) = node.sys(|s| s.apps.get(id).cloned()) else {
+            let Some(member) = node.sys(|s| s.apps.records.get(id).cloned()) else {
                 continue;
             };
             let Some(runs) = node.release_of_app(&member) else {
@@ -183,7 +184,7 @@ async fn placed(
                 .map(|(path, id)| {
                     (
                         path.clone(),
-                        s.apps.get(id).is_some_and(|a| a.lineage.is_some()),
+                        s.apps.records.get(id).is_some_and(|a| a.lineage.is_some()),
                     )
                 })
                 .collect()

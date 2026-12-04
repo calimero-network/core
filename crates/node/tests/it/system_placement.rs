@@ -471,7 +471,7 @@ async fn an_apps_request_through_a_node_without_its_organization_reaches_a_repli
         .unwrap();
     let node = &c.nodes[0].as_ref().unwrap().node;
     let org = node
-        .sys(|s| s.apps.get(&app).map(|a| a.org.clone()))
+        .sys(|s| s.apps.records.get(&app).map(|a| a.org.clone()))
         .unwrap();
     node.read_org_remotely(&org, true);
 

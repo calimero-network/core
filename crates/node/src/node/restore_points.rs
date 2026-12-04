@@ -122,6 +122,7 @@ impl Node {
     fn keep_newest_restore_points(&self, app_id: &str, taken: &str) {
         let named = self.sys(|s| {
             s.apps
+                .records
                 .get(app_id)
                 .and_then(|a| a.restore_point.as_ref())
                 .and_then(|p| p.file.as_ref())
@@ -241,6 +242,7 @@ impl Node {
         let file = self
             .sys(|s| {
                 s.apps
+                    .records
                     .get(app_id)
                     .filter(|a| a.group == group)
                     .filter(|a| {
@@ -314,6 +316,7 @@ impl Node {
             let app_id = app_dir.file_name().to_string_lossy().into_owned();
             let named = self.sys(|s| {
                 s.apps
+                    .records
                     .get(&app_id)
                     .and_then(|a| a.restore_point.as_ref())
                     .and_then(|p| p.file.as_ref())

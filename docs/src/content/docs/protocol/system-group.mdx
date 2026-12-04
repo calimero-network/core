@@ -412,7 +412,7 @@ Consent is logged as `{ subject, method, args, nonce, assertion }` (`api::consen
 in `Pending::Confirm`); `apply` rebuilds `confirm_challenge`, verifies it under a passkey of the
 actor (`calimero_identity::verify_consent`), checks the statement says what the command does, and
 spends it (`used_proofs`).
-Operator decisions carry an Ed25519 signature under `SystemState::operator_key` (`--operator-key`,
+Operator decisions carry an Ed25519 signature under `Fleet::operator_key` (`--operator-key`,
 recorded at genesis); ops routes answer `428 OPERATOR_SIGNATURE_REQUIRED` with the bytes to sign
 (`api::operator_proof`).
 An org run is consented once (`StartUpgradeRun { consent }`: `__upgrade_org`, its retry, or a

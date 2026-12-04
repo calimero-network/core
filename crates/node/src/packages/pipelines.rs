@@ -223,7 +223,8 @@ impl Node {
     /// The cluster's pools: name to maximum memory in MiB.
     pub fn pool_ceilings(&self) -> BTreeMap<String, u32> {
         self.sys(|s| {
-            s.pools
+            s.fleet
+                .pools
                 .iter()
                 .map(|(name, p)| (name.clone(), p.max_memory_mib))
                 .collect()
@@ -296,7 +297,7 @@ impl Node {
         }
         answer.worst_case_fuel = Some(worst_case_fuel(&pipeline, &env).to_string());
         let _caught_up = self.sys_fresh().await;
-        if let Some(table) = self.sys(|s| *s.price_table) {
+        if let Some(table) = self.sys(|s| *s.fleet.price_table) {
             answer.worst_case_cost = Some(worst_case_cost(&pipeline, &env, &table).to_string());
         }
         Ok(answer)
@@ -351,7 +352,7 @@ impl Node {
             None => (reference, None),
         };
         let (version, compute) = self.sys(|s| {
-            let record = s.packages.get(package)?;
+            let record = s.packages.records.get(package)?;
             let usable = |r: &PackageVersion| s.may_pin(record, r, actor, signer, private_for);
             let release = match pinned.or(wanted) {
                 Some(v) => record.versions.get(v).filter(|r| usable(r)),
@@ -382,7 +383,7 @@ impl Node {
         }
         let release = self
             .sys(|s| {
-                s.packages.iter().find_map(|(package, p)| {
+                s.packages.records.iter().find_map(|(package, p)| {
                     let v = p
                         .versions
                         .values()
