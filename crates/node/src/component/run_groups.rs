@@ -681,11 +681,10 @@ impl AppMachine {
         let Some(link) = &record.group else {
             return;
         };
-        let Some(group) = self.state.component.tables.run_groups().get(&link.group) else {
-            return;
-        };
-        let leaves =
-            group.final_labels.contains(&link.label) && !group.closed_labels.contains(&link.label);
+        // No group record holds every output: a missing record never lets one leave.
+        let leaves = (self.state.component.tables.run_groups().get(&link.group)).is_some_and(|g| {
+            g.final_labels.contains(&link.label) && !g.closed_labels.contains(&link.label)
+        });
         let ids: Vec<String> = outputs.iter().map(|o| o.id.clone()).collect();
         self.hold_files(tx, ids.iter());
         if leaves {
