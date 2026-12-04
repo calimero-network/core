@@ -9,9 +9,7 @@ from ..types import UNSET, Unset
 from ..models.consent_page_create_body_type_21_kind import (
     ConsentPageCreateBodyType21Kind,
 )
-from ..types import UNSET, Unset
 from typing import cast
-from typing import Union
 
 if TYPE_CHECKING:
     from ..models.consent_page_create_body_type_21_subject import (
@@ -27,13 +25,13 @@ class ConsentPageCreateBodyType21:
     """
     Attributes:
         kind (ConsentPageCreateBodyType21Kind):
+        subject (ConsentPageCreateBodyType21Subject):
         return_to (str):
-        subject (Union[Unset, ConsentPageCreateBodyType21Subject]):
     """
 
     kind: ConsentPageCreateBodyType21Kind
+    subject: "ConsentPageCreateBodyType21Subject"
     return_to: str
-    subject: Union[Unset, "ConsentPageCreateBodyType21Subject"] = UNSET
 
     def to_dict(self) -> dict[str, Any]:
         from ..models.consent_page_create_body_type_21_subject import (
@@ -42,22 +40,19 @@ class ConsentPageCreateBodyType21:
 
         kind = self.kind.value
 
-        return_to = self.return_to
+        subject = self.subject.to_dict()
 
-        subject: Union[Unset, dict[str, Any]] = UNSET
-        if not isinstance(self.subject, Unset):
-            subject = self.subject.to_dict()
+        return_to = self.return_to
 
         field_dict: dict[str, Any] = {}
 
         field_dict.update(
             {
                 "kind": kind,
+                "subject": subject,
                 "returnTo": return_to,
             }
         )
-        if subject is not UNSET:
-            field_dict["subject"] = subject
 
         return field_dict
 
@@ -70,19 +65,14 @@ class ConsentPageCreateBodyType21:
         d = dict(src_dict)
         kind = ConsentPageCreateBodyType21Kind(d.pop("kind"))
 
-        return_to = d.pop("returnTo")
+        subject = ConsentPageCreateBodyType21Subject.from_dict(d.pop("subject"))
 
-        _subject = d.pop("subject", UNSET)
-        subject: Union[Unset, ConsentPageCreateBodyType21Subject]
-        if isinstance(_subject, Unset):
-            subject = UNSET
-        else:
-            subject = ConsentPageCreateBodyType21Subject.from_dict(_subject)
+        return_to = d.pop("returnTo")
 
         consent_page_create_body_type_21 = cls(
             kind=kind,
-            return_to=return_to,
             subject=subject,
+            return_to=return_to,
         )
 
         return consent_page_create_body_type_21

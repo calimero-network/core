@@ -1,7 +1,7 @@
 from enum import Enum
 
 
-class ConsentPageCreateBodyType20SubjectPolicyType0AutoApply(str, Enum):
+class ConsentPageCreateBodyType22SubjectPolicyType0AutoApply(str, Enum):
     NEVER = "never"
     NODESTINATIONS = "noDestinations"
 
