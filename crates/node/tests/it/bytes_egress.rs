@@ -18,6 +18,7 @@ use crate::common::{self, code, drain, signed_up, typed, wire};
 mod cuts;
 mod lag;
 mod moves;
+mod page;
 mod reads;
 mod replays;
 mod streams;
