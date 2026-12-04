@@ -50,8 +50,7 @@ No grant is the owner alone. The owner reaches their app too, except that an
 instance whose only member grants are teams is reached by its owner only while
 they are in one of them (or named). A list with a grant twice, an unknown team or
 account, `org` beside a team, or a scope over 256 bytes is refused where it
-applies. Grants are written from cluster version 1.0.0-rc.33
-(`Feature::AccessGrants`; `409 FEATURE_NOT_ACTIVE` before). `GET /apps/{app}`
+applies. `GET /apps/{app}`
 answers them as `grants`.
 
 <AccessGrants />
@@ -113,8 +112,7 @@ before it starts.
 `POST /orgs { name, capabilities? }` creates an organization with its creator as **owner**.
 `capabilities` (bits) sets what members can do unless set for them
 (`defaultCapabilities`), in the same `CreateOrg` entry, so an app need not
-follow with a second call (`409 FEATURE_NOT_ACTIVE` below cluster version
-1.0.0-rc.29); absent, a new organization's default stands.
+follow with a second call; absent, a new organization's default stands.
 Its name is one line of 1 to 64 characters with no space at either end
 (`400` otherwise). The owner or an admin renames it, with a passkey: `POST
 /orgs/{org}/name { name }` (`412 CONFIRM_REQUIRED` first; the consent is
@@ -129,8 +127,7 @@ organization keeps the name it has until renamed.
 ### Where an instance goes
 
 Every app is in an organization. An organization is an organization: a person's
-own is just one with a single member, its owner. From cluster version
-1.0.0-rc.32 (`Feature::OrdinaryOrgs`) a sign-up makes none; an account's
+own is just one with a single member, its owner. A sign-up makes none; an account's
 organizations are those it creates (`POST /orgs`, or with an instance below) or
 is invited to.
 
@@ -159,21 +156,10 @@ organization. A release recorded before the node kept the mode is read from its
 
 #### Personal organizations
 
-Before 1.0.0-rc.32 (below that cluster version) a
-sign-up made the account's **personal organization** in the same entry
-(`CreateAccount { personalOrg }`, named `Personal`) and an instance naming no
-organization went there. Such an organization keeps its `personal: true` flag
-(in `GET /orgs/{org}`, the `orgs` of `/auth/me`), and entries logged before the
-version replay as they applied. From the version on it is an organization like
-any other: no new one is made (`CreateOrg { personal }` is refused, `409
-PERSONAL_ORGS_ENDED`, and a sign-up's seed is dropped), it counts against
-`maxOrgsPerAccount` (an account above the limit keeps its organizations; only
-creating one more is refused), an app there is transferred only to a member
-(as everywhere: `400 REJECTED`), a deployment's report names it, and a consent
-request with no scope (`"scope": "account"`) stands for the account's only
-organization. One thing stays: an instance there still reaches the accounts it
-names without making them members, whatever its package's manifest says about
-[guests](#guests).
+Release candidates before 1.0.0-rc.32 made an account's **personal
+organization** with its sign-up. 1.0.0 founds every cluster afresh, so a 1.0
+cluster has none: an account's own apps are in an ordinary organization it
+owns, which counts against `maxOrgsPerAccount` like any other.
 
 Apps outside any organization were removed in a hard cutover (1.0.0-rc.20):
 data holding one is not read.
@@ -305,9 +291,7 @@ it (`member_child_teams`).
   `keepApps` in its details, and the consent (`__delete_team { team, apps }`)
   names exactly those, so an app added since is not deleted on an old approval.
 - **Keeping the apps** (`DELETE /orgs/{org}/teams/{team} { keepApps: true }`,
-  `meroctl team delete --keep-apps`, `DeleteTeam { keep_apps }`,
-  `Feature::KeepTeamApps`, cluster version 1.0.0-rc.33, else `409
-  FEATURE_NOT_ACTIVE`): those instances stay. Each loses the deleted teams'
+  `meroctl team delete --keep-apps`, `DeleteTeam { keep_apps }`): those instances stay. Each loses the deleted teams'
   grants and keeps its others (named members, guests, `anyone`, public links);
   one with no grant left has an empty grant list, which only its owner reaches
   (a `team` instance included). The consent states it
@@ -491,8 +475,8 @@ organization value). Admins and team leads hold them all where they manage.
 | `1 << 0` | `CREATE_APP` | Creating an app in the organization (on its team, or org-wide) |
 | `1 << 1` | `INVITE_MEMBERS` | Minting an invite (org-wide, or on each team it names, where a team's default capabilities count) |
 | `1 << 2` | `JOIN_OPEN_TEAMS` | Inheritance into open teams (granted by default) |
-| `1 << 3` | `MANAGE_MEMBERS` | Adding non-lead rows and setting capabilities in a team: below admin, only a team the holder sees, and only capabilities the holder has organization-wide (from cluster version 1.0.0-rc.38, `heldTeamGrants`) |
-| `1 << 4` | `MANAGE_APPLICATION` | Approving the organization's outbound hosts (org-wide only). Upgrading its apps and its upgrade runs are its owner's and admins' alone from 1.0.0-rc.33 ([App upgrades](/protocol/governance/#app-upgrades)); before, this capability gave them too (on the app's team, or org-wide) |
+| `1 << 3` | `MANAGE_MEMBERS` | Adding non-lead rows and setting capabilities in a team: below admin, only a team the holder sees, and only capabilities the holder has organization-wide |
+| `1 << 4` | `MANAGE_APPLICATION` | Approving the organization's outbound hosts (org-wide only). Upgrading its apps and its upgrade runs are its owner's and admins' alone ([App upgrades](/protocol/governance/#app-upgrades)) |
 | `1 << 5` | `CREATE_TEAM` | Creating a top-level team (or moving one to the top) without being an admin |
 | `1 << 6` | `DELETE_TEAM` | Deleting a team one does not manage |
 | `1 << 7` | `MANAGE_VISIBILITY` | Switching a team between open and restricted |
@@ -553,8 +537,7 @@ restricted team they are not in.
 default; a member already in keeps theirs. An inviter below admin may give
 only bits they hold organization-wide (`403 CANNOT_GRANT_UNHELD`, judged by the
 log too, so every node agrees; bits no capability has are `400 UNKNOWN_CAPABILITIES`); the owner and admins hold every bit. The consent's arguments
-then name `capabilities`, and the invite's earlier shape (none) is unchanged
-(`409 FEATURE_NOT_ACTIVE` below cluster version 1.0.0-rc.29).
+then name `capabilities`, and the invite's earlier shape (none) is unchanged.
 `POST /invites/{token}/redeem`, by a signed-in person (no passkey prompt): the
 node signs the redemption with the token's key, which every node checks
 where it applies, so a node that saw only the log cannot redeem an invite. It adds them at the invite's
@@ -583,7 +566,7 @@ below, the passkey for apps); the API marks new ones (`teams_seen`, `subtree`,
 
 A **guest** of an instance is an account invited to that one instance (and the
 apps its unit created for it) without joining its organization: an `account`
-grant naming someone who is not a member. From cluster version 1.0.0-rc.33 (`Feature::Guests`) a
+grant naming someone who is not a member. A
 guest reaches the instance when both switches allow guests, the stricter
 winning:
 
@@ -596,10 +579,7 @@ A named account that is a member is a named member, with the member semantics
 above (its app team included). Access is judged fresh on every request, so
 taking a guest's grant away (`POST /apps/{app}/access`, by whoever may change
 the instance's access), turning the organization's switch off, or an upgrade to
-a release that forbids guests holds from the guest's next request. An instance
-in an organization made as a personal one before 1.0.0-rc.32 keeps its named
-accounts' reach whatever the switches say ([Personal
-organizations](#personal-organizations)).
+a release that forbids guests holds from the guest's next request.
 
 What a guest may do: what any account that reaches the instance may (call its
 methods and views, receive its events, read and upload its blobs, as a named
@@ -621,7 +601,7 @@ link, like an organization invite but for one instance, on any instance: `POST
 /apps/{app}/invites { ttlSecs?, uses?, scope? }` returns a token `inv_…` once
 (`412 CONFIRM_REQUIRED` first; the consent is `<app> / __create_app_invite /
 { inviteKey, expiresAt, uses, scope? }`; only the token's Ed25519 public key is
-logged, `SystemCmd::CreateAppInvite`, which needs `Feature::AccessGrants` too).
+logged, `SystemCmd::CreateAppInvite`).
 It is made whatever the guest switches say now: whether a guest may come in is
 judged when someone redeems it. `POST
 /invites/{token}/redeem` (the same route as an organization invite; the node
@@ -632,7 +612,7 @@ member of the organization (`member` or above) is always named; anyone else is
 admitted as a guest only while the instance's release says `guests: allowed`
 and the organization's `allowGuests` is on, judged on the state the redemption
 applies to, so a switch turned off after the invite was made holds (`409
-GUESTS_NOT_ALLOWED`; the invite and its uses stay). From cluster version 1.0.0-rc.38 (`inviteCreatorStanding`) an instance invite names nobody once its creator no longer manages the instance's grants, removed, demoted or out of its team (`403 INVITE_CREATOR_LACKS`; no use spent), as an organization invite gives nothing once its creator could no longer make it. `GET
+GUESTS_NOT_ALLOWED`; the invite and its uses stay). An instance invite names nobody once its creator no longer manages the instance's grants, removed, demoted or out of its team (`403 INVITE_CREATOR_LACKS`; no use spent), as an organization invite gives nothing once its creator could no longer make it. `GET
 /apps/{app}/invites` lists the pending ones (key, uses left, expiry, creator,
 scope; never a token) and `DELETE /apps/{app}/invites/{inviteKey}` revokes one
 with a passkey (`__revoke_app_invite { inviteKey }`). Deleting the instance
@@ -662,8 +642,7 @@ cannot read a scope, so it admits the person to all of it.
 
 A **public link** lets anyone holding its token call one instance's
 `#[app::public]` methods as an anonymous **visitor**, without an account and
-whatever the instance's other grants (from cluster version 1.0.0-rc.33,
-`Feature::PublicLinks`). It is the third kind of grant beside member and named
+whatever the instance's other grants. It is the third kind of grant beside member and named
 grants: a `link` grant in the instance's list (`Grant::Link`: its key, label,
 expiry, rate, creator), which admits no account, only its visitors. It is made
 and revoked only on its own routes, each with a passkey; `POST
@@ -794,7 +773,7 @@ like any other app. No node ever holds a private half.
 
 | Holder | Read | Set |
 | --- | --- | --- |
-| An organization | `GET /orgs/{org}/backup-key` (any member) | `POST /orgs/{org}/backup-key { publicKey }` by its owner or an admin (an org-wide `MANAGE_APPLICATION` holder below cluster version 1.0.0-rc.38, `backupKeyApprovers`), with a passkey (`org:<org> / __set_backup_key / { publicKey }`, `412` first) |
+| An organization | `GET /orgs/{org}/backup-key` (any member) | `POST /orgs/{org}/backup-key { publicKey }` by its owner or an admin with a passkey (`org:<org> / __set_backup_key / { publicKey }`, `412` first) |
 | The operator | `GET /ops/backup-key` | `POST /ops/backup-key { publicKey }`, signed with the operator key (`operator / __set_backup_key / { publicKey }`; [The operator](/protocol/operator/#the-recovery-disk)) |
 
 `publicKey` is 64 lowercase hex characters (`400 BAD_BACKUP_KEY` otherwise).
@@ -822,21 +801,13 @@ The design and its reasons are above; a module's own detail is in its `//!` doc,
 
 Code: `AppRecord::org`, required; a record or entry without one is not read.
 
-#### Ordinary organizations
+#### Instance placement
 
-`Feature::OrdinaryOrgs`; `SystemState::ordinary_orgs`, over `cluster_brings`.
-
-- `register/finish` sends no `CreateAccount { personal_org }`, and apply drops one an entry carries.
-- `PackageVersion::instance_org` (`calimero_bundle::InstanceOrg`) is recorded by `InstallPackage` only under the feature and filled in by a reinstall; otherwise `api::apps::instance_org_of` reads the `.mpk`.
+- `register/finish` makes no organization.
+- `PackageVersion::instance_org` (`calimero_bundle::InstanceOrg`) is recorded by `InstallPackage` and filled in by a reinstall of a release recorded without it; otherwise `api::apps::instance_org_of` reads the `.mpk`.
 - `api::apps::instance_org` places the instance: the org named, the creator's only one (`SystemState::orgs_of`), or a new one written first (`CreateOrg`, named by `standalone_org_name` when `newOrg.name` is absent).
 - The mode is judged by the API only: apply sees an ordinary `CreateOrg` and `CreateApp`.
-
-#### Personal organizations
-
-- Below the version, a sign-up made one in the same entry (`CreateAccount { personal_org: PersonalOrgSeed }`, `orgs::new_org`, named `PERSONAL_ORG_NAME`), and `api::apps::personal_org` placed instances there.
-- From it, `SystemState::acts_personal` is false for all of them: `CreateOrg { personal }` is refused (`NO_PERSONAL_ORGS`) and `personal_org_of` answers none.
-- `TransferApp` then needs a member (`NEW_OWNER_NOT_A_MEMBER`), checked by `app_transfer` before the passkey; `deployment_orgs` names such an org.
-- `may_reach` still lets an instance in an org flagged `personal` reach the accounts it names.
+- `TransferApp` needs a member (`NEW_OWNER_NOT_A_MEMBER`), checked by `app_transfer` before the passkey.
 - There are no account approvals (`ReleaseScope` is `Org` or `Cluster`); `release_may_serve_account` reads the account's organizations.
 
 ### Access grants
@@ -844,7 +815,7 @@ Code: `AppRecord::org`, required; a record or entry without one is not read.
 Code: `types::Access` (a list of `types::Grant`, serialized as `grants`); `SystemState::grants_reach`, `check_grants`, `manages_access`, `manages_grants`.
 
 - `may_reach` judges each grant through `grants_reach`; bounds are `MAX_TEAM_GRANTS`, `MAX_ACCOUNT_GRANTS` and `MAX_GRANT_SCOPE_BYTES`.
-- `SetAccess`, and `CreateApp` with any grant, need `Feature::AccessGrants` (`SystemCmd::features`) and apply only a list `check_grants` accepts.
+- `SetAccess`, and `CreateApp` with any grant, apply only a list `check_grants` accepts.
 - A request naming the old `access` field is `400 ACCESS_REMOVED`, never read as no grants.
 - No earlier access shape is read: a hard cutover (#5194, `hard-cutover:` in `.github/upgrade-from`).
 
@@ -859,14 +830,14 @@ Every site that reads access goes through an `Access` helper:
 | `anyone` | Listings, `member_apps` |
 
 `DeleteTeam` takes the instances whose every team grant goes (`team_apps`) and strips the team from the rest (`without_teams`).
-With `keep_apps` (`Feature::KeepTeamApps`, stated in `delete_team_args`) it keeps them too, answered as `keptApps`.
+With `keep_apps` (stated in `delete_team_args`) it keeps them too, answered as `keptApps`.
 
 ### Guests
 
-Code: `Feature::Guests`; `SystemState::guest_reaches`, `guests_on`, `guests_allowed`, `guest_holder`, `is_guest`.
+Code: `SystemState::guest_reaches`, `guests_allowed`, `guest_holder`, `is_guest`.
 
 - `guest_holder` walks `unit_parent` up at most `MAX_UNIT_LINKS_UP` to the instance whose grants decide.
-- `calimero_bundle::GuestPolicy` is kept on `PackageVersion::guests`, recorded only under the feature and filled in by a reinstall.
+- `calimero_bundle::GuestPolicy` is kept on `PackageVersion::guests`, recorded at install.
 - `Org::allow_guests` is set by `SetOrgSettings { settings: OrgSettings }`.
 - `may_reach` judges guests before the membership check, so every gated route and `receives` follow it.
 - `GET /apps/{app}` shows a guest only their own grant (`Access::only`).
@@ -881,7 +852,7 @@ Code: `Feature::Guests`; `SystemState::guest_reaches`, `guests_on`, `guests_allo
 
 ### Public links and visitors
 
-Code: `Feature::PublicLinks`; `api/public_links.rs`, `types::Grant::Link`, `types::LinkGrant`, `SystemState::public_link`, `public_link_admits`, `public_link_count`.
+Code: `api/public_links.rs`, `types::Grant::Link`, `types::LinkGrant`, `SystemState::public_link`, `public_link_admits`, `public_link_count`.
 
 - A link is added with `Access::with_link`; `SystemState::public_link` finds it by key, called only for a visitor's request and when making one.
 - `SetAccess` keeps links with `Access::keeping_links`, and `check_grants` refuses a link in a list.
@@ -938,7 +909,7 @@ Code: `Team::app_package` (`metadata.app.package` on a top-level team); `Org::ap
 
 - `POST /apps/{app}/transfer { to }` is judged by `SystemState::manages_app`.
 - `POST /apps/{app}/move` is `SystemCmd::MoveApp`, applied by `SystemState::move_app`.
-- The target's limits come from `payer_quotas`, with `MoveApp { org_quotas }` (`Feature::MoveOrgQuotas`); an entry without it is judged by the cluster's limits.
+- The target's limits come from `payer_quotas`, with `MoveApp { org_quotas }`; an entry without it is judged by the cluster's limits.
 - Refusals `MOVE_NEEDS_APP_TEAM`, `MOVE_OWNER_NOT_IN_TARGET` and `MOVE_RELEASES_DISJOINT` reach clients as `400 REJECTED`, the reason in the message.
 
 ### Metadata and org lifecycle

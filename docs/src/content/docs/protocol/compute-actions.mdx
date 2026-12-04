@@ -947,7 +947,7 @@ The only caches are of immutable data: `Node::pipeline_by_hash` and `caps_of_com
 
 #### Usage budget
 
-`PipelineRun::usage` is a `UsageCap { maxUsage, worstCase }` (each a `Units { fuel, wallMs }`), written by the start route once `Feature::PipelineUsageBudget` is logged; the leader refuses a start entry that names one before.
+`PipelineRun::usage` is a `UsageCap { maxUsage, worstCase }` (each a `Units { fuel, wallMs }`), written by the start route.
 `PipelineRun::usage_so_far` sums what ended jobs charged (`charged_usage`, added in `settle_step_run`; `Final::carries_report` decides whether the last attempt is charged its report or its grant) and `usage_held` what running jobs hold: a grant when apply starts a wave, one more for each retry (`hold_retry`, refused with `BUDGET_EXHAUSTED` when the budget has none), all released in `settle_step_run` and zeroed when the run ends (`settle_pipeline`).
 `plan` cuts each wave with `Budget::afford`, then `Budget::spend` cuts each run's caps to what is left, and `Failed{BUDGET_EXHAUSTED}` is added for the step only when nothing is left and nothing is held.
 Apply refuses a `Start` or `More` whose granted caps pass what is left and takes `Failed{BUDGET_EXHAUSTED}` on a running step as `StepState::capped`.

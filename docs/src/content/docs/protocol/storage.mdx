@@ -409,7 +409,7 @@ by the receipt key, its `purpose=receipts` attestation in the header
 (`recovery_disk::attestation_nonce`).
 The holder is whoever upgrades the app (`SystemState::backup_holder`: the operator, else the app's
 org or owner account; a publisher-upgraded package's too).
-`SetBackupKey` (`Feature::BackupKeys`; `SystemState::may_set_backup_key`, `backup_keys`):
+`SetBackupKey` (`SystemState::may_set_backup_key`, `backup_keys`):
 `/ops/backup-key` (operator-signed `operator / __set_backup_key / { publicKey }`),
 `/orgs/{org}/backup-key` and `/auth/backup-key` (passkey, `org:<org>` / `account:<a>`).
 A subject unchanged since its last file is not written again; `KEEP` (3) per subject.
