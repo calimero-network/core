@@ -585,6 +585,10 @@ fn proofs_from_before_the_expiry_mark_read_and_write_as_they_did() {
 /// for it, made near the entry's time; an unbound one revokes it as before. So a copy of an old
 /// token taken off the device cannot sign its owner out, through any node.
 #[test]
+#[allow(
+    clippy::disallowed_methods,
+    reason = "a test device's key, made outside any apply"
+)]
 fn a_reused_holder_bound_token_revokes_only_with_its_holders_proof() {
     use ring::rand::SystemRandom;
     use ring::signature::{EcdsaKeyPair, KeyPair, ECDSA_P256_SHA256_FIXED_SIGNING};

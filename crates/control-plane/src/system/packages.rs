@@ -190,9 +190,9 @@ fn package_consent(
 
 /// Apply a command of this area by its own rules, its proof already
 /// judged ([`SystemMachine::run_authorized`]).
-pub(super) fn apply(m: &mut SystemMachine, cmd: SystemCmd) -> Result<Value, Rejection> {
-    let here = m.cluster.as_str();
-    let state = &mut m.state;
+pub(super) fn apply(m: &mut super::Apply<'_>, cmd: SystemCmd) -> Result<Value, Rejection> {
+    let here = m.cluster;
+    let state = &mut *m.state;
     match cmd {
         SystemCmd::PutBundle {
             hash,

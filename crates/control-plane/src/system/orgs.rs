@@ -591,11 +591,11 @@ pub(super) fn prejudge(s: &SystemState, cmd: &SystemCmd) -> Result<(), Rejection
 /// A command with more fields than a function takes arguments (`CreateOrg`,
 /// `CreateTeam`, `SetTeamMember`, `UpdateTeam`) goes whole to its function,
 /// which takes its fields by name.
-pub(super) fn apply(m: &mut SystemMachine, cmd: SystemCmd) -> Result<Value, Rejection> {
+pub(super) fn apply(m: &mut super::Apply<'_>, cmd: SystemCmd) -> Result<Value, Rejection> {
     match cmd {
         SystemCmd::SyncTenantMarks { .. } => return sync_tenant_marks(m, cmd),
         SystemCmd::MarkGroupsFormed { groups } => {
-            if m.role != crate::system::shard::ShardId::Root {
+            if *m.role != crate::system::shard::ShardId::Root {
                 return Err("formed groups are recorded only on root".into());
             }
             for g in &groups {
@@ -605,7 +605,7 @@ pub(super) fn apply(m: &mut SystemMachine, cmd: SystemCmd) -> Result<Value, Reje
             return Ok(Value::Null);
         }
         SystemCmd::FoundGroup { group, voters } => {
-            if m.role != crate::system::shard::ShardId::Root {
+            if *m.role != crate::system::shard::ShardId::Root {
                 return Err("founding voters are recorded only on root".into());
             }
             if !m.state.formed_groups.contains(&group) && !voters.is_empty() {
@@ -631,7 +631,7 @@ pub(super) fn apply(m: &mut SystemMachine, cmd: SystemCmd) -> Result<Value, Reje
                     return Err("root's registries are synced only into a tenant group".into());
                 }
             };
-            super::tenant_sync::apply_sync(&mut m.state, &own, base, through, records)?;
+            super::tenant_sync::apply_sync(&mut *m.state, &own, base, through, records)?;
             return Ok(Value::Null);
         }
         SystemCmd::MirrorTenant {
@@ -640,15 +640,15 @@ pub(super) fn apply(m: &mut SystemMachine, cmd: SystemCmd) -> Result<Value, Reje
             through,
             records,
         } => {
-            if m.role != crate::system::shard::ShardId::Root {
+            if *m.role != crate::system::shard::ShardId::Root {
                 return Err("a tenant's records are mirrored only on root".into());
             }
-            super::tenant_sync::apply_mirror(&mut m.state, &org, base, through, records)?;
+            super::tenant_sync::apply_mirror(&mut *m.state, &org, base, through, records)?;
             return Ok(Value::Null);
         }
         _ => {}
     }
-    let state = &mut m.state;
+    let state = &mut *m.state;
     match cmd {
         cmd @ SystemCmd::CreateOrg { .. } => create_org(state, cmd),
         SystemCmd::DeleteOrg { org, actor, at, .. } => delete_org(state, &org, &actor, at),
@@ -657,7 +657,7 @@ pub(super) fn apply(m: &mut SystemMachine, cmd: SystemCmd) -> Result<Value, Reje
             invites,
             used_proofs,
         } => {
-            if m.role == crate::system::shard::ShardId::Root {
+            if *m.role == crate::system::shard::ShardId::Root {
                 return Err("a tenant's records are restored only on its tenant group".into());
             }
             for (key, invite) in invites.into_iter().filter(|(_, i)| i.org == org) {
@@ -954,12 +954,12 @@ fn create_org(state: &mut SystemState, cmd: SystemCmd) -> Result<Value, Rejectio
 /// know as formed, or a tenant group whose organization is gone, is refused, so a note
 /// computed before a deletion never puts the record back.
 fn note_group_voters(
-    m: &mut SystemMachine,
+    m: &mut super::Apply<'_>,
     group: u64,
     mut voters: Vec<u64>,
 ) -> Result<(), Rejection> {
     use crate::system::shard;
-    if m.role != shard::ShardId::Root {
+    if *m.role != shard::ShardId::Root {
         return Err("group voters are recorded only on root".into());
     }
     voters.sort_unstable();
@@ -967,7 +967,7 @@ fn note_group_voters(
     if voters.is_empty() || voters.len() > super::MAX_GROUP_VOTERS {
         return Err(format!("a group's voters number 1 to {}", super::MAX_GROUP_VOTERS).into());
     }
-    let s = &mut m.state;
+    let s = &mut *m.state;
     let known = s.formed_groups.contains(&group)
         && (shard::is_session_group(group)
             || (shard::is_tenant_group(group) && s.tenant_groups.values().any(|g| *g == group)));
@@ -998,7 +998,7 @@ fn seed_tenant(
 /// Raise a tenant machine's cluster-wide marks to those `SyncTenantMarks`
 /// carries ([`SystemCmd::SyncTenantMarks`]): the cluster version only ever
 /// rises, and an index mark not yet set starts at this entry.
-fn sync_tenant_marks(m: &mut SystemMachine, cmd: SystemCmd) -> Result<Value, Rejection> {
+fn sync_tenant_marks(m: &mut super::Apply<'_>, cmd: SystemCmd) -> Result<Value, Rejection> {
     let SystemCmd::SyncTenantMarks {
         cluster_version,
         current_rules,
@@ -1011,11 +1011,11 @@ fn sync_tenant_marks(m: &mut SystemMachine, cmd: SystemCmd) -> Result<Value, Rej
         // SAFETY: `apply` sends only a `SyncTenantMarks` here.
         unreachable!("sync_tenant_marks applies a SyncTenantMarks")
     };
-    if m.role == crate::system::shard::ShardId::Root {
+    if *m.role == crate::system::shard::ShardId::Root {
         return Err("a tenant's marks are synced only on its tenant group".into());
     }
     let index = m.index;
-    let state = &mut m.state;
+    let state = &mut *m.state;
     if let Some(v) = cluster_version {
         let newer = state
             .cluster_version

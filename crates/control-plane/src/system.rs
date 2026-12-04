@@ -9540,20 +9540,43 @@ impl SystemMachine {
         if !keeps_registries(&cmd) {
             self.registries_epoch = next_registries_epoch();
         }
+        let m = &mut Apply {
+            state: &mut self.state,
+            index: self.index,
+            role: &self.role,
+            cluster: &self.cluster,
+        };
         match cmd.area() {
-            Area::Fleet => fleet::apply(self, cmd),
-            Area::Packages => packages::apply(self, cmd),
-            Area::Apps => apps::apply(self, cmd),
-            Area::Compute => compute::apply(self, cmd),
-            Area::Accounts => accounts::apply(self, cmd),
-            Area::Recovery => recovery::apply(self, cmd),
-            Area::Approvals => approvals::apply(self, cmd),
-            Area::Deployments => deployments::apply(self, cmd),
-            Area::SignUp => sign_up::apply(self, cmd),
-            Area::Orgs => orgs::apply(self, cmd),
-            Area::Updates => updates::apply(self, cmd),
+            Area::Fleet => fleet::apply(m, cmd),
+            Area::Packages => packages::apply(m, cmd),
+            Area::Apps => apps::apply(m, cmd),
+            Area::Compute => compute::apply(m, cmd),
+            Area::Accounts => accounts::apply(m, cmd),
+            Area::Recovery => recovery::apply(m, cmd),
+            Area::Approvals => approvals::apply(m, cmd),
+            Area::Deployments => deployments::apply(m, cmd),
+            Area::SignUp => sign_up::apply(m, cmd),
+            Area::Orgs => orgs::apply(m, cmd),
+            Area::Updates => updates::apply(m, cmd),
         }
     }
+}
+
+/// What an area's `apply` sees while it applies an entry: the state it changes, the entry's
+/// log index, the shard this machine is and the cluster's name. Nothing else of the machine
+/// (its routing cache, its registries epoch) and nothing outside it: the crate reaches no
+/// clock, peer or log, and an area reaches only what every replica holds alike at this entry,
+/// so it decides the same on each.
+///
+/// Spec: [The system group's tables](https://calimero-network.github.io/core/protocol/storage/#the-system-groups-tables)
+pub(crate) struct Apply<'m> {
+    pub(crate) state: &'m mut SystemState,
+    /// The log index of the entry being applied (0 outside the log, in tests).
+    pub(crate) index: u64,
+    /// Which shard applies it ([`SystemCmd::shard_in`]).
+    pub(crate) role: &'m shard::ShardId,
+    /// This cluster's name (`--cluster`), fixed for the cluster's life.
+    pub(crate) cluster: &'m str,
 }
 
 /// A refusal: no account recovery code is (still) known under that key.

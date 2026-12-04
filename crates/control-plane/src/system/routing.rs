@@ -8,6 +8,10 @@
 //! heartbeat asks it (`Node::may_send` going out, `internal_raft` coming in),
 //! so a lookup is a hash probe and clones no record; the system state changes
 //! far less often, and one rebuild (O(apps)) serves every message until then.
+#![allow(
+    clippy::disallowed_types,
+    reason = "a cache of point lookups, never iterated into state or an answer: no replica's order shows"
+)]
 
 use std::collections::HashMap;
 use std::sync::{Mutex, OnceLock, PoisonError};
@@ -147,6 +151,10 @@ mod tests {
 
     /// `rounds` passes over every group, as `may_send` and `internal_raft`
     /// ask: the app and the decision for a peer's release.
+    #[allow(
+        clippy::disallowed_methods,
+        reason = "times the lookups; applies nothing"
+    )]
     fn route_all(m: &SystemMachine, n: u64, rounds: u64) -> Duration {
         let start = Instant::now();
         for _ in 0..rounds {

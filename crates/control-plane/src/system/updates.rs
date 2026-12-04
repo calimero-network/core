@@ -124,8 +124,8 @@ fn passkey_consent(
 ///
 /// `ApproveUpgrade` has more fields than a function takes arguments, so it
 /// goes whole to its function, which takes its fields by name.
-pub(super) fn apply(m: &mut SystemMachine, cmd: SystemCmd) -> Result<Value, Rejection> {
-    let state = &mut m.state;
+pub(super) fn apply(m: &mut super::Apply<'_>, cmd: SystemCmd) -> Result<Value, Rejection> {
+    let state = &mut *m.state;
     match cmd {
         SystemCmd::SetUpgradePolicy {
             org,
