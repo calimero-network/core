@@ -70,6 +70,8 @@ struct Attrs {
     accepts_body: bool,
     /// `public_view`: the view is served to anyone at `GET /apps/{app}/public/{method}`.
     public_view: bool,
+    /// `answers_stream`: the view answers with `files::stream`, not a value.
+    answers_stream: bool,
 }
 
 struct Method {
@@ -277,6 +279,7 @@ fn parse_attrs(f: &mut ImplItemFn) -> syn::Result<Attrs> {
             "confirm" => attrs.confirm = true,
             "accepts_body" => attrs.accepts_body = true,
             "public_view" => attrs.public_view = true,
+            "answers_stream" => attrs.answers_stream = true,
             "public" => {
                 attrs.public = true;
                 if matches!(attr.meta, syn::Meta::List(_)) {
@@ -354,6 +357,7 @@ fn method(f: &mut ImplItemFn) -> syn::Result<Option<Method>> {
             || attrs.action_only
             || attrs.accepts_body
             || attrs.public_view
+            || attrs.answers_stream
             || attrs.compute.is_some();
         if any || attrs.allow_system || !attrs.allow_apps.is_empty() {
             return Err(syn::Error::new_spanned(
@@ -439,6 +443,9 @@ fn method(f: &mut ImplItemFn) -> syn::Result<Option<Method>> {
     if attrs.public_view && (kind != Kind::View || attrs.confirm) {
         return fail("`public_view` goes on a view");
     }
+    if attrs.answers_stream && (kind != Kind::View || attrs.confirm) {
+        return fail("`answers_stream` goes on a view");
+    }
     if attrs.compute_result && attrs.public {
         return fail("a `compute_result` method is not public: only the node runs it");
     }
@@ -483,6 +490,10 @@ fn method(f: &mut ImplItemFn) -> syn::Result<Option<Method>> {
             None => ((**ty).clone(), false),
         },
     };
+
+    if attrs.answers_stream && !is_unit(&ok) {
+        return fail("`answers_stream` goes on a view that returns `()`: the stream is its answer");
+    }
 
     if kind != Kind::Init {
         check_wire(&ok).map_err(|e| syn::Error::new(e.span(), format!("result: {e}")))?;
@@ -551,6 +562,9 @@ fn abi_entry(m: &Method) -> Value {
     }
     if m.attrs.public_view {
         let _ = entry.insert("publicView".into(), true.into());
+    }
+    if m.attrs.answers_stream {
+        let _ = entry.insert("answersStream".into(), true.into());
     }
     if let Some(wall_secs) = m.attrs.action_wall_secs {
         let _ = entry.insert("action".into(), json!({ "wallSecs": wall_secs }));
@@ -878,6 +892,9 @@ fn dispatch(state: &Type, methods: &[&Method]) -> TokenStream {
         }
     }
 }
+
+#[cfg(test)]
+mod answers_stream;
 
 #[cfg(test)]
 mod tests {

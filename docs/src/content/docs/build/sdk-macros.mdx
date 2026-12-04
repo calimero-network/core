@@ -30,6 +30,7 @@ use calimero_sdk::prelude::*;
 | `#[app::public_view]` | `&self` view | Served to anyone, with no credentials, at `GET /apps/{app}/public/{method}`, once the release declares `bytes.egress` and the owner turned it on ([Public views](/protocol/blobs/#public-views)); on a view only, and not the same as `#[app::public]`. |
 | `#[app::every("1m")]` | method | A timer the node runs on that interval (`<n>s`, `<n>m` or `<n>h`). |
 | `#[app::accepts_body]` | call method | The call may carry a byte body of up to 16 MiB, read with `files::body()`; not on a `confirm` method. |
+| `#[app::answers_stream]` | `&self` view returning `()` | The view answers with `app::stream`, not a value; the ABI says so (`"answersStream": true`), so a typed client reads the answer as a stream. Goes beside `#[app::public_view]` on a public stream. |
 | `#[app::allow(system)]` | method | The node itself may call it (implied by `every`). |
 | `#[app::allow(app = "<id>")]` / `allow(app = "*")` | method | Another app may call it with a cross-app call. |
 | `#[app::action]` | method | An action: may fetch over HTTP and read and call the app, outside the log. `#[app::action(wall_secs = N)]` gives it N seconds (1 to 300) instead of 10. |

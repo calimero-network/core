@@ -35,6 +35,25 @@ fn node_only_methods_are_not_client_methods() {
 }
 
 #[test]
+fn the_byte_body_and_stream_flags_are_read() {
+    let abi = AppAbi::from_json(&json!({
+        "abiVersion": 1,
+        "methods": {
+            "put": { "kind": "call", "params": [], "acceptsBody": true },
+            "get": { "kind": "view", "params": [], "answersStream": true },
+            "shown": { "kind": "view", "params": [], "answersStream": true, "publicView": true },
+            "plain": { "kind": "view", "params": [] },
+        },
+    }))
+    .unwrap();
+    let m = &abi.methods;
+    assert!(m["put"].accepts_body && !m["put"].answers_stream);
+    assert!(m["get"].answers_stream && !m["get"].public_view);
+    assert!(m["shown"].answers_stream && m["shown"].public_view);
+    assert!(!m["plain"].accepts_body && !m["plain"].answers_stream && !m["plain"].public_view);
+}
+
+#[test]
 fn types_are_read_and_an_unreadable_entry_is_left_out() {
     let abi = AppAbi::from_json(&json!({
         "abiVersion": 1,

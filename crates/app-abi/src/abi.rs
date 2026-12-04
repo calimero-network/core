@@ -76,6 +76,9 @@ pub struct Method {
     pub compute_result: bool,
     /// A view clients may watch for its answer to change.
     pub subscribable: bool,
+    pub accepts_body: bool,   // a call that takes the request's byte body
+    pub public_view: bool,    // a view served to anyone at `GET /apps/{app}/public/{method}`
+    pub answers_stream: bool, // a view whose answer is a stream of file bytes, not a value
     /// The most often a watch of it is sent a new answer, in milliseconds (set by the app).
     pub watch_interval_ms: Option<u64>,
     /// A public method's rate limit (`"<n>/s"`, `"<n>/min"`, `"<n>/h"`).
@@ -438,6 +441,9 @@ fn method(name: &str, json: &Value) -> EyreResult<Method> {
         allow_action: flag(fields, "allowAction", name)?,
         compute_result: flag(fields, "computeResult", name)?,
         subscribable: flag(fields, "subscribable", name)?,
+        accepts_body: flag(fields, "acceptsBody", name)?,
+        public_view: flag(fields, "publicView", name)?,
+        answers_stream: flag(fields, "answersStream", name)?,
         watch_interval_ms: fields.get("watchIntervalMs").and_then(Value::as_u64),
         rate: text("rate"),
         every: text("every"),
