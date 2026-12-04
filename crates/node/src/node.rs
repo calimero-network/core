@@ -2325,7 +2325,7 @@ impl Node {
     #[cfg(feature = "testing")]
     #[must_use]
     pub fn hosts_tenant(&self, org: &str) -> bool {
-        self.hosted_tenant(org).is_some()
+        self.hosted_tenant_copy(org).is_some()
     }
 
     /// Test hook: the group ids of the session groups (`shard::SESSION_SHARDS` of them).
@@ -4596,6 +4596,16 @@ impl Node {
                 .filter(|g| s.tenant_groups.values().any(|id| *id == g.id()))
                 .collect()
         });
+        // Only a copy this node is meant to hold is current.
+        let meant: std::collections::BTreeSet<GroupId> = self
+            .tenants_meant_here()
+            .into_iter()
+            .filter_map(|(_, g, meant)| meant.then_some(g))
+            .collect();
+        let live: Vec<Arc<Group<SystemMachine>>> = live
+            .into_iter()
+            .filter(|g| meant.contains(&g.id()))
+            .collect();
         live.iter()
             .find_map(|g| g.read_local(|m, _| m.state.apps.get(app_id).cloned()))
     }
@@ -5053,8 +5063,16 @@ impl Node {
             .is_some_and(|g| g.status().is_leader)
     }
 
-    /// The tenant group of organization `org`, when this node hosts it.
+    /// The tenant group of organization `org`, when this node hosts it and is meant to
+    /// ([`Node::meant_to_hold`]): a copy kept through `TENANT_DROP_GRACE`, which its leader may
+    /// have stopped updating, answers nothing.
     fn hosted_tenant(&self, org: &str) -> Option<Arc<Group<SystemMachine>>> {
+        self.hosted_tenant_copy(org)
+            .filter(|_| self.meant_to_hold(org))
+    }
+
+    /// The tenant group of organization `org` when this node hosts a copy, current or not.
+    pub(crate) fn hosted_tenant_copy(&self, org: &str) -> Option<Arc<Group<SystemMachine>>> {
         self.tenants
             .read()
             .unwrap_or_else(std::sync::PoisonError::into_inner)

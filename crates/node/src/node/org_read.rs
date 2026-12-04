@@ -286,7 +286,7 @@ impl Node {
         });
         named
             || self
-                .hosted_tenant(org)
+                .hosted_tenant_copy(org)
                 .is_some_and(|g| g.status().voters.contains(&me))
     }
 
