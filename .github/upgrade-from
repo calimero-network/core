@@ -11,4 +11,4 @@
 # cutover: replace the version line with `hard-cutover: <PR> <why>` in that PR, title
 # it with `!`, and add it to mdma's release_compat CUTOVERS. The job then
 # reports the cutover instead of running, until the next release puts a version back.
-1.0.0-rc.42
+hard-cutover: 5884 a call entry carries an optional egress row (the files the call opened for a non-member) and the apps those files came from, and the call's idempotency record keeps them, all of which an earlier node ignores: it applies such a call without logging the row and replays it without judging the files; and an idempotency key under the `page:` prefix gets the retention class of the key it wraps (`class_of` feeds `expires_ms`, which is replicated), so a mixed cluster computes different TTLs; the cluster rolls fully onto this release before any non-member's call opens a file or any page session sends a key
