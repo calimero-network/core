@@ -525,6 +525,11 @@ export class NodeTransport implements Transport {
     if (!follow) this.holders.clear();
   }
 
+  /** Whether requests go to the holder a relay names ({@link NodeTransportOptions.followHolders}). */
+  get followsHolders(): boolean {
+    return this.followHolders;
+  }
+
   /** The node holding `subject` (`org:{org}`, `app:{app}`), if a relay named one. */
   holderOf(subject: string): string | undefined {
     return this.holders.get(subject);

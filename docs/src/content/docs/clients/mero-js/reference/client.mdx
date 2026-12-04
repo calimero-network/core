@@ -18,7 +18,7 @@ await CalimeroClient.connect({
   retry?: { retries?: number; baseDelayMs?: number; maxDelayMs?: number },
   random?: () => number,   // for the weighted order; default Math.random
   followLeaders?: boolean, // send calls to the app's leader while that is faster; default false
-  followHolders?: boolean, // send requests to a node holding their org or app once a relay named one; default false
+  followHolders?: boolean, // send requests to a node holding their org or app once a relay named one; default true
 }) // throws DirectoryError (reason 'unreachable' | 'not-found' | 'bad-response' | 'empty')
 
 // The cluster that serves the page: its /.well-known/calimero.json names the
@@ -28,7 +28,7 @@ await CalimeroClient.connectHere({
   fallback?: { cluster, environment?, directory?, zone? } | { baseUrl, nodes? },
   origin?: string,         // default location.origin
   href?: string,           // default location.href, for ?deployment=
-  fetch?, retry?, random?, followLeaders?, followHolders?,
+  fetch?, retry?, random?, followLeaders?, followHolders?, // followHolders default true
 }) // throws when no manifest and no fallback, or on a Calimero Cloud app host whose manifest cannot be read
 
 cloudEnvironment(hostname?) // 'production' | 'staging' | null, from the hostname alone (default location.hostname)
@@ -59,7 +59,8 @@ of names the nodes that hold it (`x-calimero-holders`), and the client sends its
 it (`orgs/{org}/…`, `apps/{app}/…`, a `POST apps` naming its `org`) to the first one, attested under
 the same `policy`, sparing the relay
 ([Clients are sent to a holder](/protocol/write-path/#clients-are-sent-to-a-holder)). A relay
-only adds a hop, so nothing is measured. A holder that cannot be reached or answers `421` is
+only adds a hop, so nothing is measured, and `connect` and `connectHere` turn it on unless told
+`followHolders: false` (`new CalimeroClient` leaves it off). A holder that cannot be reached or answers `421` is
 forgotten, and a read, or a call with its idempotency key, goes to the node in use.
 `client.transport.holderOf('org:<id>')` (or `'app:<id>'`) is the holder now.
 

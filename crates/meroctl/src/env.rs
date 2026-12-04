@@ -196,6 +196,9 @@ impl Env {
         ops_token: Option<String>,
     ) -> eyre::Result<Self> {
         let client = Client::connect(&url, trust.policy())?;
+        // A node that relays a request about an organization or app names the nodes that hold
+        // it; the next requests about it go there, sparing the relay.
+        client.follow_holders(true);
         Ok(Self {
             home,
             url,
@@ -227,7 +230,9 @@ impl Env {
 
     /// A client for another node of the same cluster, with the same trust.
     pub fn at(&self, url: &str) -> eyre::Result<Client> {
-        Client::connect(url, self.trust.policy())
+        let client = Client::connect(url, self.trust.policy())?;
+        client.follow_holders(true);
+        Ok(client)
     }
 
     /// The app instance an argument names: an alias of this account, or
