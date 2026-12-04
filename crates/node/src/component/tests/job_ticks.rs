@@ -170,6 +170,15 @@ fn a_job_run_is_outside_the_apps_active_cap_and_app_code_neither_lists_nor_cance
 }
 
 #[test]
+fn the_apps_runs_page_leaves_out_a_jobs_runs() {
+    let mut w = submitted(None);
+    w.start("r1");
+    let (page, next) = w.r.machine.runs_page(1, None);
+    let runs: Vec<&str> = page.iter().map(|r| r.run.as_str()).collect();
+    assert_eq!((runs, next), (vec!["r1"], None));
+}
+
+#[test]
 fn a_finish_ends_the_job_and_settles_its_budget() {
     let mut w = submitted(None);
     end_tick(
