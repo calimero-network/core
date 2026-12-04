@@ -2,26 +2,12 @@
 
 use super::*;
 
-const BIG_LEN: usize = 8 << 20; // a file that cannot sit in the socket buffers
-const BIG_PARTS: usize = 6; // times the stream names it
-
 /// Opens a stream of the big file `BIG_PARTS` times on `client` without reading its body.
 async fn open_big(w: &World, client: &Client, file: &str) -> reqwest::Response {
     let parts = vec![json!({ "id": file }); BIG_PARTS];
     let req = Request::new(Method::POST, format!("apps/{}/views", w.app))
         .json(json!({ "method": "streamParts", "args": { "parts": parts } }));
     client.transport().send(req).await.unwrap()
-}
-
-async fn big_file(w: &World) -> String {
-    let body: Vec<u8> = (0..BIG_LEN).map(|n| (n % 253) as u8).collect();
-    let put = w
-        .alice
-        .call_with_body(&w.app, "putBody", &json!({}), None, body)
-        .await
-        .unwrap();
-    applied_everywhere(&w.c, &w.app, put.index).await;
-    s(&put.result)
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]

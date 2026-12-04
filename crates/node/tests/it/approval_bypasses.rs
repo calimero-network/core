@@ -166,14 +166,13 @@ async fn a_node_on_an_unapproved_release_reaches_no_app_through_internal_routes(
         account: account.clone(),
     };
     let view = serde_json::to_value(ViewRequest {
-        app_id: app.clone(),
-        method: "get".into(),
-        args: json!({ "key": "k" }),
-        caller: caller.clone(),
         strong: false,
-        min_index: 0,
-        via: None,
-        action: None,
+        ..ViewRequest::new(
+            app.clone(),
+            "get".into(),
+            json!({ "key": "k" }),
+            caller.clone(),
+        )
     })
     .unwrap();
     let call = json!({

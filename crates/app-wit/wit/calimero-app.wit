@@ -1,4 +1,4 @@
-package calimero:app@0.5.13;
+package calimero:app@0.6.0;
 
 interface types {
   type account-id = string;
@@ -177,13 +177,6 @@ interface runs {
   // release whose manifest declares files.grants export, and only for a caller who is a person or
   // an API key; never in an action or a compute run.
   grant-export: func(id: blob-id, ttl-seconds: u32) -> result<string, string>;
-  // 0.5.9: asks that one of the app's files be readable by anyone. The file stays private until
-  // the instance's owner or an admin of its organization approves it with a passkey. Logged
-  // writes only, and only a release whose manifest declares files.grants public.
-  request-public: func(id: blob-id) -> result<_, string>;
-  // 0.5.9: makes one of the app's files private again, and drops a pending request; needs no
-  // approval. Logged writes only.
-  make-private: func(id: blob-id) -> result<_, string>;
 }
 
 // What a compute component sees of its run; the app world does not import it.

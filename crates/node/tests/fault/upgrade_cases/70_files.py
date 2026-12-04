@@ -253,12 +253,11 @@ not_covered("Blobs and files", "An export grant (`runs.grant-export`) of a relea
             "`tests/it/file_grants.rs`, `system::cluster_version`'s per-feature entries and "
             "`calimero_bundle::update`'s `moving_into_a_release_that_grants_exports_is_red` cover it on one build")
 
-not_covered("Blobs and files", "A public file: a run's `runs.request-public` of a release declaring `files.grants` `public`, "
-            "the owner's passkey approval (`POST /apps/{app}/files/{id}/public`) and anyone's read of it",
-            "the request and approval are stored on the file's record, but only from cluster version 1.0.0-rc.41 "
-            "(`Feature::PublicFiles`), so the release the upgrade path starts on cannot seed one, and it packs no "
-            "release that declares it yet. `tests/it/public_files.rs`, `component::blobs`' record round trips and "
-            "`system::cluster_version`'s per-feature entries cover it on one build")
+not_covered("Blobs and files", "A public view (`#[app::public_view]`, `GET /apps/{app}/public/{method}`) of a release "
+            "declaring `bytes.egress`",
+            "the `publicView` ABI flag and the route exist only in the new release, so the release the upgrade path "
+            "starts on has no component to seed one with, and a public view's answer is never stored. "
+            "`tests/it/public_views.rs` covers the route, its refusals and its limits on one build")
 
 not_covered("Blobs and files", "A call that carries a byte body (`POST /apps/{app}/methods/{method}` with a non-JSON body, "
             "`#[app::accepts_body]`, WIT `bytes.body`)",

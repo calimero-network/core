@@ -1,6 +1,6 @@
 ---
 title: Blobs
-description: Large content kept outside the logs — the cluster's sealed blob store, the host records that make a blob an app's, typed references and retention, uploads, grants, downloads, deletion, files and published compute outputs.
+description: Large content kept outside the logs — the cluster's sealed blob store, the host records that make a blob an app's, typed references and retention, uploads, grants, downloads, deletion, files, public views and published compute outputs.
 sidebar:
   order: 21
 ---
@@ -288,7 +288,7 @@ Setting, reading or logging the switch is `503` on a node that cannot establish 
 Only `bytes.open`, egress streams and the export routes from the app's own page read the switch.
 `POST /apps/{app}/files/{id}/export` (also with an export grant), `GET /apps/{app}/files/{id}/segments/{k}` and `POST /apps/{app}/pipeline-runs/{run}/export` answer a session opened on the app's own page as an egress stream is answered: `404` unless the release declares egress and it is on, and each release is logged before it goes.
 Members and the owner outside the app's own page export as before, with no log.
-These other ways bytes leave do not read it: a compute run's `runs.publish` and per-file public approval.
+A compute run's `runs.publish` does not read it.
 A compute result up to its size cap is returned to app code and can be stored in state, so the switch does not cover it.
 An upgrade between two releases that both declare egress keeps the switch as it is.
 
@@ -376,32 +376,49 @@ The app decides who, in its own terms, and the node keeps custody: the bytes lea
 - **Rate.** Exports with grants count per app per node, 300 a minute, instead of the 30 a minute per account of an owner's or member's own exports, so one app's many callers share its budget and cannot starve another app's.
 - **Rollout.** Releases declaring `files.grants` install, and grants hold, only from the cluster version that brings the `fileGrants` feature (1.0.0-rc.41); below it the routes answer `409 FEATURE_NOT_ACTIVE`.
 
-## Public files
+## Public views
 
-Some files are meant for everyone: a product image, a published report, an avatar.
-The app may ask for that, but code alone never decides it: a person approves each file.
-The app's code is the developer's, and the data is the customer's, so a release cannot make a file public on its own, whatever it does.
+Some answers are meant for everyone: a product image, a published report, an avatar.
+A view the app's release marks `#[app::public_view]` (`publicView` in the ABI) is served to anyone, with no credentials, at `GET /apps/{app}/public/{method}`.
+Only a view takes the mark: it is a compile error on any other method, and the host refuses an ABI that puts it on one.
+It is not `#[app::public]`, which marks the methods a public link's visitor may call, and neither implies the other.
+The consent page lists a release's public views (`publicViews` on its capability card, and the `publicView` flag of each added or changed method in an upgrade's sheet).
 
-- **Declared by the release.** A run may ask only if its release's signed manifest names `public` in `files.grants` (`"files": { "grants": ["export", "public"] }`; one word or a list).
-  The consent page shows it at install, and an update that adds it is red (`grantsPublicFiles`).
-- **Asked by a run.** `runs.request-public(id)` (`files::request_public` in the Rust SDK) records a pending request for a file the app holds.
-  Logged writes only (a call, timer, `init` or xcall delivery), so the log records which run asked; a view, an action or a compute run is refused.
-  A request for a file already pending or public changes nothing, and a run makes at most 16 such changes (`too many public changes`).
-- **Approved by a person.** The app's owner or an admin of its organization lists the requests with `GET /apps/{app}/files/public` (`{ files: [{ id, size, contentType, uploader, requestedMs, approvedBy, approvedMs }] }`) and approves one with `POST /apps/{app}/files/{id}/public`.
-  The approval is a passkey step-up over `{ id, size, contentType }` (`412 CONFIRM_REQUIRED` first), so the person sees what they make public; it is logged as a command of the node's own, naming the account that approved.
-  A file with no pending request is `404`, and a release that does not declare `public` is `409 PUBLIC_NOT_DECLARED`.
-- **Read by anyone.** `GET /apps/{app}/files/{id}/public` answers an approved file's bytes, with its content type, to anyone, signed in or not.
-  It is also served in the clear, outside the sealed channel and with `Access-Control-Allow-Origin: *`, so a browser's `<img>` can load it.
-  The answer carries `Content-Security-Policy: sandbox; default-src 'none'` and `X-Content-Type-Options: nosniff`, so the bytes never run as a page on the node's origin, and may be cached for 60 seconds.
-  Every other file, a pending one, and every file of an app whose release no longer declares `public`, answers `404`, which never says whether the app or the file exists.
-  A node serves at most 600 public reads a minute per app and 6,000 in all (`429 TOO_MANY_READS`).
-- **Private again.** `runs.make-private(id)` (`files::make_private`) or `DELETE /apps/{app}/files/{id}/public` (the owner or an admin, no passkey: it only narrows who reads) drops the approval or the pending request; readers stop within the 60 seconds a cache may keep the file.
-- **Rollout.** Releases declaring `public` install, and the routes answer, only from the cluster version that brings the `publicFiles` feature (1.0.0-rc.41); below it they answer `409 FEATURE_NOT_ACTIVE`.
+- **Egress.** Every public view answer, a value or a stream, is egress: it is served only while the release declares `bytes.egress` and the owner has the switch on, with the same epoch rule as [Bytes egress](#bytes-egress).
+  Otherwise the answer is `404`, the same one a method that is not a public view gets, so it never says whether the method exists.
+  Anything short of an app that declares `bytes.egress`, a method its release marks and the switch on is that same `404` (same body, same headers), before `args` is read and before a read token is taken.
+  The switch is first read from the node's own copy of the app, so a switch that is off never costs a leader read; a copy that lags the owner's change answers by its own state for a short window.
+  A node that holds no copy asks a replica instead, at most 6,000 such reads a minute per app, and answers the `404` when it cannot tell, so a switched-on app is `404` there while its replicas are unreachable.
+  A node-reserved name (`__secrets`, `__run`) is never a public view, and a release that declares one is refused at upload.
+  When the node's own copy says the switch is on and the app's leader cannot confirm it, the answer is `503`, never a guess.
+- **The caller.** The view runs as the anonymous `public` caller of the WIT, with no account and no sealed channel.
+  Only a request to this route reaches a public view as that caller; the node refuses an anonymous call of it anywhere else.
+  With egress on, a public view may read bytes with `bytes.open` as any view may.
+- **The query.** `args` is the view's arguments as URL-encoded JSON and `minIndex` an entry the view waits for, as the `minIndex` of `POST /apps/{app}/views` (`503 NOT_CAUGHT_UP`).
+  The whole query is at most 16 KiB, and anything but JSON `args`, `minIndex` or a repeated name is `400 BAD_QUERY`.
+- **The answer.** A value is its JSON, at most 64 KiB (`413 TOO_LARGE` over it, with the headers below).
+  A stream is its bytes alone, with no record and no trailer, the first file's stored content type (`application/octet-stream` for none) and its length, so a browser's `<img>` or a download link works.
+  `Range` is not supported: the whole answer is sent.
+  Only `GET` and `HEAD` are served; any other method is `405`.
+  A `HEAD` of a stream answers the same headers from the stream's plan, with no body, no stream slot and no log row.
+  An app id or a method with a percent escape is `404` with the headers below.
+- **Where it is served.** In the clear, outside the sealed channel and with `Access-Control-Allow-Origin: *`, and also over the sealed channel.
+  Every answer, an error too, carries `Content-Security-Policy: sandbox; default-src 'none'` and `X-Content-Type-Options: nosniff`, so a stored content type never makes the node's origin run the bytes as a page.
+  A success may be cached for 60 seconds, so turning egress off reaches readers within that; an error is `no-store`.
+  No credentials are sent or taken.
+- **Logged and cut.** A stream is logged in the egress log as `public`, like the stream of any caller outside the organization, and ends without its remaining bytes once the owner turns egress off.
+  The JSON value answers of public views are not logged or counted.
+- **Rate.** A node serves at most 600 public reads a minute per app and 6,000 in all (`429 TOO_MANY_READS`); only a read that reached a declaring app, a marked method and the switch on, as this node holds it, takes from them.
+  The caps are per app per node and per node.
+  Each default read is served through the app's leader, so the leader carries the sum over the nodes.
+  A value answer is not logged or counted, so with the switch on up to about 37.5 MiB a minute per app per node (600 values of 64 KiB) can leave unlogged; streams are logged.
+  The node limits public reads per app and per node only: behind the TLS front every client has the front's address and the node trusts no forwarding header, so it cannot tell clients apart.
+  The operator must rate-limit `/apps/*/public/*` per client at the front.
+  An app takes at most 2 anonymous streams at once on a node and all apps together at most 8, as for any caller without an account.
 
 A file's content type comes from its upload: the `Content-Type` of a single upload (other than `application/octet-stream`) or the `contentType` of `POST /apps/{app}/files/uploads`, printable ASCII of at most 127 bytes (else `400 BAD_CONTENT_TYPE`).
 A run names it with `files.create-typed`.
 A file is named by its bytes, so the first record of them keeps its type.
-The owner and the organization's members always export a file, public or not.
 
 ## Limits
 
