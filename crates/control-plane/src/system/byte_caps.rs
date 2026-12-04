@@ -12,10 +12,13 @@ pub const DEFAULT_VIEW_STREAMS_PER_ACCOUNT: u32 = 4; // one account's share of t
 pub const DEFAULT_VIEW_STREAMS_PER_APP: u32 = 8; // one app's share of them
 pub const DEFAULT_ANONYMOUS_VIEW_STREAMS_PER_APP: u32 = 2; // callers without an account, per app
 pub const DEFAULT_ANONYMOUS_VIEW_STREAMS_PER_NODE: u32 = 8; // those callers across every app
+pub const DEFAULT_EXPORT_STREAMS_PER_NODE: u32 = 32; // exports one node streams at once, whole-app ones included
+pub const DEFAULT_REF_EXPORT_STREAMS_PER_NODE: u32 = 24; // of them, the single-file ones: the rest stay open for a whole-app export
 pub const DEFAULT_EGRESS_STARTS_PER_MINUTE: u32 = 120; // starts of bytes egress one caller makes on one app
 
 pub const MAX_BODIES_PER_ACCOUNT: u32 = 64; // the most an operator may allow
 pub const MAX_VIEW_STREAMS_PER_NODE: u32 = 4096; // the most an operator may allow
+pub const MAX_EXPORT_STREAMS_PER_NODE: u32 = 1024; // the most an operator may allow
 pub const MAX_EGRESS_STARTS_PER_MINUTE: u32 = 6000; // the most an operator may allow
 
 /// The caps a node judges a body, a stream or an egress start by, as of one read of the quotas.
@@ -28,6 +31,8 @@ pub struct ByteCaps {
     pub anonymous_view_streams_per_app: u32,
     pub anonymous_view_streams_per_node: u32,
     pub egress_starts_per_minute: u32,
+    pub export_streams_per_node: u32,
+    pub ref_export_streams_per_node: u32,
 }
 
 impl Quotas {
@@ -42,6 +47,8 @@ impl Quotas {
             anonymous_view_streams_per_app: self.max_anonymous_view_streams_per_app,
             anonymous_view_streams_per_node: self.max_anonymous_view_streams_per_node,
             egress_starts_per_minute: self.max_egress_starts_per_minute,
+            export_streams_per_node: self.max_export_streams_per_node,
+            ref_export_streams_per_node: self.max_ref_export_streams_per_node,
         }
     }
 
@@ -78,6 +85,16 @@ impl Quotas {
                 "maxEgressStartsPerMinute",
                 c.egress_starts_per_minute,
                 MAX_EGRESS_STARTS_PER_MINUTE,
+            ),
+            (
+                "maxExportStreamsPerNode",
+                c.export_streams_per_node,
+                MAX_EXPORT_STREAMS_PER_NODE,
+            ),
+            (
+                "maxRefExportStreamsPerNode",
+                c.ref_export_streams_per_node,
+                c.export_streams_per_node,
             ),
         ];
         for (name, value, most) in caps {

@@ -119,6 +119,10 @@ pub struct EgressRow {
     pub refs: Vec<String>,
     /// How many distinct files the stream names.
     pub ref_count: u64,
+    /// Set for an export of the whole app (its state and files), which trimming keeps over a
+    /// single file's.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub whole: bool,
     /// The caller as the node authenticated it: `account:<id>` or `key:<id>`.
     pub by: String,
     /// The bytes the stream sends; the sum of the streams a row folds.
@@ -769,8 +773,7 @@ pub struct StreamLog {
 
 impl StreamLog {
     /// Appends `row` (its `seq` is set here), dropping the oldest past [`MAX_EGRESS_LOG`] (a
-    /// single-file one first, where the log asks); into
-    /// the newest row instead when the log folds and `row` is the same caller and files.
+    /// single-file one first where the log asks); into the newest row when it folds and `row` matches.
     fn push(&mut self, tx: &mut StateTx<'_>, keys: &LogKeys, mut row: EgressRow) {
         self.totals.rows += 1;
         self.totals.bytes = self.totals.bytes.saturating_add(row.bytes);
@@ -794,7 +797,8 @@ impl StreamLog {
         }
         self.rows.push_back(row);
         while self.rows.len() > MAX_EGRESS_LOG {
-            let single = self.rows.iter().position(|r| r.ref_count == 1);
+            let older = self.rows.len() - 1; // the row just pushed is never the one to drop
+            let single = (self.rows.iter().take(older)).position(|r| !r.whole);
             let old = match single.filter(|_| keys.single_first) {
                 Some(at) => self.rows.remove(at),
                 None => self.rows.pop_front(),

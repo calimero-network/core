@@ -164,6 +164,10 @@ pub struct Quotas {
     pub max_anonymous_view_streams_per_node: u32,
     /// Starts of bytes egress one caller may make on one app per minute.
     pub max_egress_starts_per_minute: u32,
+    /// Exports one node streams at once, whole-app ones included (`byte_caps`).
+    pub max_export_streams_per_node: u32,
+    /// Of them, the single-file exports; the rest stay open for a whole-app export.
+    pub max_ref_export_streams_per_node: u32,
 }
 
 /// A `u64` as a decimal string in JSON: digits only, no sign, no leading zero.
@@ -334,6 +338,8 @@ impl Default for Quotas {
             max_anonymous_view_streams_per_app: byte_caps::DEFAULT_ANONYMOUS_VIEW_STREAMS_PER_APP,
             max_anonymous_view_streams_per_node: byte_caps::DEFAULT_ANONYMOUS_VIEW_STREAMS_PER_NODE,
             max_egress_starts_per_minute: byte_caps::DEFAULT_EGRESS_STARTS_PER_MINUTE,
+            max_export_streams_per_node: byte_caps::DEFAULT_EXPORT_STREAMS_PER_NODE,
+            max_ref_export_streams_per_node: byte_caps::DEFAULT_REF_EXPORT_STREAMS_PER_NODE,
         }
     }
 }

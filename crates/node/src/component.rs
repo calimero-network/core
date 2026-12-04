@@ -768,6 +768,9 @@ pub enum ComponentCmd {
         /// How many files left, of which `refs` names the first.
         #[serde(default)]
         ref_count: u64,
+        /// Set for the whole app's export, which names its state first.
+        #[serde(default)]
+        whole: bool,
         by: String,
         bytes: u64,
         ts_ms: u64,
@@ -1651,7 +1654,7 @@ impl AppMachine {
         tx: &mut StateTx<'_>,
         index: u64,
         exported: bool,
-        counted: u64,
+        (counted, whole): (u64, bool),
         (refs, by, bytes, ts_ms): (Vec<String>, String, u64, u64),
     ) -> Applied {
         let c = &mut self.state.component;
@@ -1667,6 +1670,7 @@ impl AppMachine {
                 seq: 0,
                 refs: refs.into_iter().take(blobs::MAX_EGRESS_ROW_REFS).collect(),
                 ref_count,
+                whole,
                 by,
                 bytes,
                 at_ms: ts_ms,
@@ -1932,14 +1936,21 @@ impl AppMachine {
                 by,
                 bytes,
                 ts_ms,
-            }) => self.apply_stream_log(tx, index, false, 0, (refs, by, bytes, ts_ms)),
+            }) => self.apply_stream_log(tx, index, false, (0, false), (refs, by, bytes, ts_ms)),
             Ok(ComponentCmd::Exported {
                 refs,
                 ref_count,
+                whole,
                 by,
                 bytes,
                 ts_ms,
-            }) => self.apply_stream_log(tx, index, true, ref_count, (refs, by, bytes, ts_ms)),
+            }) => self.apply_stream_log(
+                tx,
+                index,
+                true,
+                (ref_count, whole),
+                (refs, by, bytes, ts_ms),
+            ),
             Ok(ComponentCmd::Barrier) => host_answer(index, true, ""),
             Ok(ComponentCmd::Restored { .. }) => {
                 let head = &mut self.state.component.head;

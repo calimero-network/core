@@ -23,7 +23,7 @@ A blob's id is `hex(SHA-256(bytes))`; the API also accepts the base58 form.
   every other node (`internal/blob`); the write succeeds once a majority of the
   cluster's nodes hold it.
 - **A node that missed one fetches it.** A node asked for a blob it does not
-  hold — it was down when the blob was stored — fetches it from a peer
+  hold (it was down when the blob was stored) fetches it from a peer
   (`internal/blob/get`), checks the hash, and keeps it.
 
 A blob larger than `MAX_BLOB_BYTES` (47 MiB, what still reaches every node
@@ -253,16 +253,16 @@ Neither runs app code, and neither depends on the egress declaration or the swit
   A run's log, a file a pipeline run holds and a run-scoped file are left out with their records, as a backup leaves the run-scoped ones out; one file's export refuses them too.
   The egress log and the export log are rows of the state, so they are in the export, as in a backup.
 - **Limits.** An export takes one of the 30 a minute of the account, after it has one of the account's 4 export slots, so a refused slot costs no budget.
-  An export is not held to the node's or the app's share of view streams, so other tenants' slow readers do not keep it waiting; a node streams at most 32 exports at once, and a further one is `429 RATE_LIMITED` before it spends a token.
+  An export is not held to the node's or the app's share of view streams, so other tenants' slow readers do not keep it waiting; a node streams at most 32 exports at once, of which at most 24 are single-file ones so a whole-app export keeps a slot, and a further one is `429 RATE_LIMITED` before it spends a token.
   A whole-app export of more than 200,000 files, 8 GiB of state or a state that takes over ten minutes to read is refused `413 TOO_LARGE` before any byte or log row.
   One whole-app export of an app runs at a time on a node (`503 BUSY`).
-  The passkey approval is consumed last: a whole-app export refused for the budget or by a node that does not host the app leaves it unused.
+  The passkey approval is consumed last: a whole-app export refused for the budget or by a node that does not host the app leaves it unused, and an approval that does not verify takes no token.
   It streams: the state is cut into segments on disk under the node's data directory while it is read, and nothing is buffered whole.
   Those segments are raw, as the store's own rows are: the data directory is on the disk the TD encrypts, and a node removes whatever a crash left under `exports/` when it starts.
   The stream's deadline is a stream's: 60 seconds plus the size at 64 KiB a second, at most 6 hours.
 - **Logged.** Each export made through `POST /apps/{app}/export` or `POST /apps/{app}/export/{ref}` is a row of the app's export log before any byte leaves, apart from the egress log.
   So these exports neither push non-members' rows out of the egress log nor count in its totals.
-  `GET /apps/{app}/export/log` answers the last 1,000 rows (a single-file row is dropped before a whole-export row) and the totals, to the owner and admins: `by` is `account:<id>`, `bytes` what the stream sends, and `refs` the file's id, or for a whole export the state's SHA-256 followed by the first files.
+  `GET /apps/{app}/export/log` answers the last 1,000 rows (a single-file row is dropped before a whole-export row, the row's `whole` flag telling them apart, and a new row is never the one dropped) and the totals, to the owner and admins: `by` is `account:<id>`, `bytes` what the stream sends, and `refs` the file's id, or for a whole export the state's SHA-256 followed by the first files.
 
 ## Public views
 
@@ -407,8 +407,8 @@ At the start the leader names each input nothing refers to yet, and apply moves 
 Code: `api/app_export.rs`, with `api/view_stream.rs` sending.
 
 - `exporter` (one file) is `gate` for `__blob`, a caught-up organization read (`require_caught_up`), then `may_handle_files`; a non-member and a session bound to the app's own page are `404`. `export_ref` then applies `files::reach_file` as the files routes do, takes an export slot, a token (`spend_export`) and the file's record on the leader (`record_of`, refusing what `exportable` refuses), and sends it with `view_stream::serve_export`.
-- `export_app` takes the egress switch's `manager` (owner or admin, `403` or `404` for the rest), refuses any API key, takes the app's place among `AppExports` (dropped when the stream ends), an export slot and the hosted group, a token (`spend_export`, once the request carries its `confirm`), the passkey step-up (`consent` over `{}` for method `__export` of this app), and `Node::fresh_snapshot` of the hosted group, read once off the async workers (`collect`): each row goes through `recovery_disk::write_row` into a `SegmentWriter` whose segments are written to a temporary directory under `exports/`, each `BlobRecord` that `classify` keeps as a file goes into the manifest. `reachable` then asks for every file segment the store lacks, within `PROBE_DEADLINE`, and lists the files it cannot complete in that time as `missing`.
-- `view_stream::serve_export` sends the record with the manifest, the state's pieces from the temporary directory, and the files' from the store or a replica (`segment_from`); the directory is removed when the stream ends, and `Holder::holds` asks again every `EGRESS_RECHECK` whether the caller still may export and whether the leader still lists the file in flight as one that may leave (a run-scoped one does not).
+- `export_app` takes the egress switch's `manager` (owner or admin, `403` or `404` for the rest), refuses any API key, takes the app's place among `AppExports` (dropped when the stream ends), an export slot and the hosted group, a look at the account's budget once the request carries its `confirm` (`require_export_budget`), the passkey step-up (`consent` over `{}` for method `__export` of this app), the token (`spend_export`, taken once `consent` succeeded), and `Node::fresh_snapshot` of the hosted group, read once off the async workers (`collect`): each row goes through `recovery_disk::write_row` into a `SegmentWriter` whose segments are written to a temporary directory under `exports/`, each `BlobRecord` that `classify` keeps as a file goes into the manifest. `reachable` then asks for every file segment the store lacks, within `PROBE_DEADLINE`, and lists the files it cannot complete in that time as `missing`.
+- `view_stream::serve_export` sends the record with the manifest, the state's pieces from the temporary directory, and the files' from the store or a replica (`segment_from`); the directory is removed when the stream ends, and `Holder::keeps` asks again every `EXPORT_RECHECK`, and whenever the segment in flight belongs to other files than the last asked about, whether the caller still may export and whether the leader still lists those files as ones that may leave (a run-scoped one does not); a segment the stream does not send is never kept, and a leader that answers nothing cuts the stream at the third check in a row (`MAX_SILENT_CHECKS` is the two it lives through).
 - Both log through `Node::log_export`, which proposes `__exported` with the caller named `account:<id>`; `Node::start` removes `exports/` first.
 - `calimero_client::Client::export_app` and `export_ref` check that the manifest names the app asked for, and the manifest against the pieces (each id is the hash of its segment list), each segment against its hash, each file against its SHA-256 and the stream against its trailer; `export_app` answers the step-up with a passkey, refuses a directory that is not empty and writes `manifest.json` last, through a temporary file renamed into place.
 

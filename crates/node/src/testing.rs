@@ -340,22 +340,33 @@ pub fn export_probe_deadline(data_dir: &std::path::Path, deadline: Duration) {
     EXPORT_PROBE.set(data_dir, deadline);
 }
 
-/// The rechecks a node lets pass before the file an export has in flight reads as run-scoped.
+/// The leader lookups an export lets pass before it answers a file with a run scope.
 pub(crate) static EXPORT_SCOPE: PerNode<usize> = PerNode::new();
 
-/// Make the node whose data directory is `data_dir` read the file an export has in flight as
-/// run-scoped from the `rechecks`th recheck on. Set it in `Cluster::start_with`'s `configure`.
-pub fn export_scope_after(data_dir: &std::path::Path, rechecks: usize) {
-    EXPORT_SCOPE.set(data_dir, rechecks);
+/// Make the node whose data directory is `data_dir` answer the files an export looks up as
+/// run-scoped from the `lookups`th lookup on. Set it in `Cluster::start_with`'s `configure`.
+pub fn export_scope_after(data_dir: &std::path::Path, lookups: usize) {
+    EXPORT_SCOPE.set(data_dir, lookups);
 }
 
-/// The most exports a node streams at once, for nodes that allow fewer.
-pub(crate) static EXPORT_STREAM_CAP: PerNode<usize> = PerNode::new();
-
-/// Make the node whose data directory is `data_dir` stream at most `cap` exports at once. Set it
-/// in `Cluster::start_with`'s `configure`.
-pub fn export_stream_cap(data_dir: &std::path::Path, cap: usize) {
-    EXPORT_STREAM_CAP.set(data_dir, cap);
+/// The leader's `record` of a file an export asks about, with a run scope set from the lookup
+/// [`export_scope_after`] names on.
+pub(crate) fn scope_export_record(
+    data_dir: &std::path::Path,
+    record: Option<Option<(u64, crate::component::blobs::FileSeal)>>,
+) -> Option<Option<(u64, crate::component::blobs::FileSeal)>> {
+    let scoped = EXPORT_SCOPE.update(data_dir, |left| {
+        let scoped = *left == 0;
+        *left = left.saturating_sub(1);
+        scoped
+    });
+    match record {
+        Some(Some((size, mut seal))) if scoped == Some(true) => {
+            seal.scope = Some("run".to_owned());
+            Some(Some((size, seal)))
+        }
+        other => other,
+    }
 }
 
 /// The `(files, state bytes, time)` a whole-app export of nodes that allow less is built within.

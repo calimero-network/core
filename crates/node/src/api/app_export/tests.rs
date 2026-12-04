@@ -1,4 +1,4 @@
-//! Tests of how an export classifies the rows of an app's state.
+//! Tests of how an export classifies the rows of an app's state and judges its files as it goes.
 
 use serde_json::json;
 
@@ -80,4 +80,93 @@ fn a_blob_record_that_does_not_read_fails_the_export() {
         value: b"not a record".to_vec(),
     };
     assert!(classify(&row).is_err());
+}
+
+fn app() -> AppRecord {
+    serde_json::from_value(json!({
+        "appId": "a", "name": "n", "group": 2, "bundle": "b", "owner": "alice",
+        "org": "o", "replicas": [1], "createdAt": 0,
+    }))
+    .unwrap()
+}
+
+fn seal(extra: serde_json::Value) -> FileSeal {
+    let mut seal = json!({ "sha256": "", "segments": ["aa"] });
+    seal.as_object_mut()
+        .unwrap()
+        .extend(extra.as_object().unwrap().clone());
+    serde_json::from_value(seal).unwrap()
+}
+
+#[test]
+fn the_leaders_record_decides_whether_a_file_still_leaves() {
+    let held = |extra| judge(Some(Some((5, seal(extra)))));
+    assert_eq!(held(json!({})), Leader::Yes);
+    assert_eq!(held(json!({ "held": true, "finalRefs": 1 })), Leader::Yes);
+    assert_eq!(held(json!({ "scope": "run" })), Leader::No);
+    assert_eq!(held(json!({ "log": true })), Leader::No);
+    assert_eq!(held(json!({ "held": true })), Leader::No);
+    assert_eq!(
+        judge(Some(None)),
+        Leader::No,
+        "a file the app no longer holds"
+    );
+    assert_eq!(judge(None), Leader::Silent, "no replica answered as leader");
+}
+
+#[test]
+fn an_export_lives_through_two_silent_checks_in_a_row_and_no_refusal() {
+    let mut silent = 0;
+    assert!(tolerate(&mut silent, Leader::Silent));
+    assert!(tolerate(&mut silent, Leader::Silent));
+    assert!(
+        tolerate(&mut silent, Leader::Yes),
+        "an answer resets the count"
+    );
+    assert!(tolerate(&mut silent, Leader::Silent));
+    assert!(tolerate(&mut silent, Leader::Silent));
+    assert!(
+        !tolerate(&mut silent, Leader::Silent),
+        "a third in a row cuts"
+    );
+    let mut silent = 1;
+    assert!(!tolerate(&mut silent, Leader::No), "a refusal cuts at once");
+}
+
+#[test]
+fn a_holder_maps_every_segment_the_stream_sends_to_its_files() {
+    let (a, b) = (hex::encode([1; 32]), hex::encode([2; 32]));
+    let state = vec!["s1".to_owned()];
+    let (fa, fb) = (
+        vec!["x".to_owned(), "shared".to_owned()],
+        vec!["shared".to_owned()],
+    );
+    let files = [(a.as_str(), &fa[..]), (b.as_str(), &fb[..])];
+    let holder = Holder::new(&app(), "alice".into(), true, &state, files.into_iter()).unwrap();
+    assert_eq!(
+        &holder.owners["s1"][..],
+        &[] as &[[u8; 32]],
+        "the state has no file"
+    );
+    assert_eq!(&holder.owners["x"][..], &[[1; 32]]);
+    assert_eq!(
+        &holder.owners["shared"][..],
+        &[[1; 32], [2; 32]],
+        "a segment two files share is judged for both"
+    );
+    assert!(holder.owner_of(Some("unknown")).is_none(), "fails closed");
+    assert!(holder.owner_of(None).is_none(), "fails closed");
+    assert!(holder.owner_of(Some("x")).is_some());
+}
+
+#[test]
+fn a_holder_refuses_a_file_id_it_cannot_map() {
+    let segments = ["x".to_owned()];
+    for id in ["zz", "abcd", ""] {
+        let files = std::iter::once((id, &segments[..]));
+        assert!(
+            Holder::new(&app(), "alice".into(), true, &[], files).is_err(),
+            "{id:?}"
+        );
+    }
 }
