@@ -1,7 +1,7 @@
 use super::*;
 use crate::encoding::key::KeyPart;
 use crate::store::MemStore;
-use crate::test_support::fresh;
+use crate::test_support::{fresh, Refusing};
 
 fn vector() -> (Vector<String, MemStore>, MemStore) {
     fresh("v")
@@ -55,4 +55,55 @@ fn the_length_is_kept_with_add_and_clear_resets_it() {
     assert_eq!(v.len().unwrap(), 0);
     assert!(store.is_empty());
     assert_eq!(v.push(&"again".into()).unwrap(), 0);
+}
+
+/// The vector's length against the elements it holds, after a write the store refused.
+fn len_and_elements(v: &Vector<String, Refusing>) -> (u64, u64) {
+    (
+        v.len().unwrap(),
+        v.iter_with(FindOpts::default()).count() as u64,
+    )
+}
+
+fn refused(result: Result<u64, StorageError>) {
+    assert!(
+        matches!(result, Err(StorageError::RunLimit { .. })),
+        "{result:?}"
+    );
+}
+
+fn five(store: &Refusing) -> Vector<String, Refusing> {
+    let mut v: Vector<String, Refusing> = store.field("v");
+    for i in 0..5 {
+        let _ = v.push(&format!("e{i}")).unwrap();
+    }
+    v
+}
+
+#[test]
+fn an_extend_cut_short_by_a_refused_write_counts_what_it_wrote() {
+    let (store, _) = Refusing::new();
+    let mut v: Vector<String, Refusing> = store.field("v");
+    let values: Vec<String> = (0..4).map(|i| format!("e{i}")).collect();
+    store.refuse_after(2);
+    refused(v.extend(&values));
+    assert_eq!(len_and_elements(&v), (2, 2));
+}
+
+#[test]
+fn a_truncate_cut_short_by_a_refused_write_counts_what_it_removed() {
+    let (store, _) = Refusing::new();
+    let mut v = five(&store);
+    store.refuse_after(2);
+    refused(v.truncate(1));
+    assert_eq!(len_and_elements(&v), (3, 3));
+}
+
+#[test]
+fn a_clear_some_cut_short_by_a_refused_write_counts_what_it_removed() {
+    let (store, _) = Refusing::new();
+    let mut v = five(&store);
+    store.refuse_after(2);
+    refused(v.clear_some(10).map(|p| p.removed));
+    assert_eq!(len_and_elements(&v), (3, 3));
 }
