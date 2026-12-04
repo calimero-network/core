@@ -6,7 +6,9 @@
 //! caller; and only the operator reads the keys.
 
 use calimero_client::attest::AccountProof;
+use calimero_client::types::OrgRole;
 use calimero_client::{Client, Error, Request};
+use calimero_identity::testing::SoftAuthenticator;
 use serde_json::{json, Value};
 
 use crate::harness;
@@ -40,7 +42,7 @@ async fn a_nodes_account_proof_verifies_under_the_receipt_key_the_operator_reads
 
     let answer = alice
         .auth()
-        .account_proof_prove(NONCE, "mdma")
+        .account_proof_prove(NONCE, "mdma", None, None)
         .await
         .map(wire)
         .unwrap();
@@ -122,7 +124,7 @@ async fn a_nodes_account_proof_verifies_under_the_receipt_key_the_operator_reads
     let anonymous = c.client(0);
     let e = anonymous
         .auth()
-        .account_proof_prove(NONCE, "mdma")
+        .account_proof_prove(NONCE, "mdma", None, None)
         .await
         .unwrap_err();
     assert_eq!(status(&e), 401, "{e}");
@@ -136,7 +138,7 @@ async fn a_nodes_account_proof_verifies_under_the_receipt_key_the_operator_reads
     keyed.use_api_key(&api_key).await;
     let e = keyed
         .auth()
-        .account_proof_prove(NONCE, "mdma")
+        .account_proof_prove(NONCE, "mdma", None, None)
         .await
         .unwrap_err();
     assert_eq!(status(&e), 403, "an API key is not the person: {e}");
@@ -154,4 +156,121 @@ async fn a_nodes_account_proof_verifies_under_the_receipt_key_the_operator_reads
         .map(wire)
         .unwrap();
     assert_eq!(own["node"], json!(1));
+}
+
+async fn prove_for(
+    c: &Client,
+    pk: Option<&mut SoftAuthenticator>,
+    org: &str,
+) -> Result<Value, Box<Error>> {
+    c.auth()
+        .account_proof_prove(NONCE, "mdma", Some(org), pk.map(|p| p as _))
+        .await
+        .map(wire)
+        .map_err(Box::new)
+}
+
+async fn account_of(c: &Client) -> String {
+    c.auth().me().await.map(wire).unwrap()["accountId"]
+        .as_str()
+        .unwrap()
+        .to_owned()
+}
+
+async fn join(by: &Client, pk: &mut SoftAuthenticator, who: &Client, org: &str, role: &str) {
+    let token = by
+        .orgs()
+        .invite_create(org, typed(json!({ "role": role })), Some(&mut *pk))
+        .await
+        .map(wire)
+        .unwrap()["token"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let _r = who.orgs().invite_redeem(&token).await.unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn only_an_orgs_owner_or_admin_gets_it_signed_with_a_fresh_passkey() {
+    let c = Cluster::start(3).await;
+    let (alice, mut a) = signed_up(&c, 0, "alice").await;
+    let (bob, mut b) = signed_up(&c, 1, "bob").await;
+    let (carol, mut cp) = signed_up(&c, 2, "carol").await;
+    let (dave, mut d) = signed_up(&c, 0, "dave").await;
+    let org = alice
+        .orgs()
+        .create("Acme", None, None)
+        .await
+        .map(wire)
+        .unwrap()["orgId"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    join(&alice, &mut a, &bob, &org, "admin").await;
+    join(&alice, &mut a, &carol, &org, "member").await;
+    let ops = ops(&c, 0).await;
+
+    for (owner_or_admin, pk) in [(&alice, &mut a), (&bob, &mut b)] {
+        let e = prove_for(owner_or_admin, None, &org).await.unwrap_err();
+        assert_eq!(
+            e.code(),
+            Some("CONFIRM_REQUIRED"),
+            "a standing session is not enough: {e}"
+        );
+        let proof: AccountProof =
+            serde_json::from_value(prove_for(owner_or_admin, Some(pk), &org).await.unwrap())
+                .unwrap();
+        assert_eq!(proof.statement.org.as_deref(), Some(org.as_str()));
+        let key = ops
+            .ops()
+            .receipt_key(&proof.statement.node.to_string())
+            .await
+            .map(wire)
+            .unwrap();
+        let key: [u8; 32] = hex::decode(key["key"].as_str().unwrap())
+            .unwrap()
+            .try_into()
+            .unwrap();
+        assert!(proof.verify(&key));
+        let mut moved = proof.clone();
+        moved.statement.org = Some("another-org".into());
+        assert!(!moved.verify(&key), "another org's name breaks it");
+    }
+    let e = prove_for(&carol, Some(&mut cp), &org).await.unwrap_err();
+    assert_eq!(status(&e), 403, "a member is not an admin: {e}");
+    // Demoted on node 1, then removed: bob's node judges each on fresh state.
+    let bob_id = account_of(&bob).await;
+    let _ok = alice
+        .orgs()
+        .set_member(&org, &bob_id, OrgRole::Member, Some(&mut a))
+        .await
+        .unwrap();
+    let e = prove_for(&bob, Some(&mut b), &org).await.unwrap_err();
+    assert_eq!(status(&e), 403, "a demoted admin: {e}");
+    let _ok = alice
+        .orgs()
+        .remove_member(&org, &bob_id, Some(&mut a))
+        .await
+        .unwrap();
+    let e = prove_for(&bob, Some(&mut b), &org).await.unwrap_err();
+    assert_eq!(status(&e), 404, "a removed member: {e}");
+    let e = prove_for(&dave, Some(&mut d), &org).await.unwrap_err();
+    assert_eq!(status(&e), 404, "an outsider learns nothing of it: {e}");
+    let e = prove_for(&dave, Some(&mut d), "no-such-org")
+        .await
+        .unwrap_err();
+    assert_eq!(status(&e), 404, "{e}");
+    for bad in ["", "a b", &"o".repeat(129)] {
+        let e = prove_for(&alice, Some(&mut a), bad).await.unwrap_err();
+        assert_eq!(e.code(), Some("BAD_ORG"), "{e}");
+    }
+
+    // Without `org` the statement is the account's alone, as before.
+    let plain = alice
+        .auth()
+        .account_proof_prove(NONCE, "mdma", None, None)
+        .await
+        .map(wire)
+        .unwrap();
+    assert!(plain["statement"].get("org").is_none(), "{plain}");
 }

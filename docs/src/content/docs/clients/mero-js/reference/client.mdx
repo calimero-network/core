@@ -164,7 +164,7 @@ Every generated method, by group (`?` marks an optional argument):
 | Method | Route |
 | --- | --- |
 | `accountApps({ after?, limit? })` | `GET auth/apps` |
-| `accountProofProve({ nonce, audience })` | `POST auth/account-proof` |
+| `accountProofProve({ nonce, audience, org? })` | `POST auth/account-proof` |
 | `accountRecoveryBegin({ code })` | `POST auth/recovery/begin` |
 | `accountRecoveryCancel()` (step-up) | `POST auth/recovery/cancel` |
 | `accountRecoveryFinish({ accountId? })` (step-up) | `POST auth/recovery/finish` |

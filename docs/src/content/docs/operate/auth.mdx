@@ -324,10 +324,12 @@ links to an independent verifier of the node's attestation. See
 
 ## Account proofs
 
-`POST /auth/account-proof { nonce, audience }` (a passkey session, not an
+`POST /auth/account-proof { nonce, audience, org? }` (a passkey session, not an
 API key or a package-bound session) answers a statement, signed with the
 node's receipt key and valid 5 minutes, that this account asked to bind
-`nonce` for `audience`. A third party checks it against the node's receipt
+`nonce` for `audience`. With `org`, the statement also names that
+organization, and only its owner or an admin gets one, after a fresh passkey
+assertion (`412 CONFIRM_REQUIRED` first). A third party checks it against the node's receipt
 key (`GET /ops/nodes/{id}/receipt-key` for the operator, or the node's
 `purpose=receipts` attestation).
 

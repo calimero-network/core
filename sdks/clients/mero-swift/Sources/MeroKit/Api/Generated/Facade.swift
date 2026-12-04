@@ -1015,13 +1015,13 @@ extension CalimeroClient {
 
         /// Prove the account to another party: `POST /auth/account-proof` (`account_proof_prove`).
         ///
-        /// A statement signed with this node's receipt key that the caller's passkey session asked to bind `nonce` for `audience`.
+        /// A statement signed with this node's receipt key that the caller's passkey session asked to bind `nonce` for `audience`. With `org`, the statement also names that organization, signed only for its owner or an admin (a member gets `403`, anyone else `404`) after a fresh passkey assertion (`412` first); without it the statement has no `org`.
         ///
-        /// **Who:** a passkey session (an API key is refused).
+        /// **Who:** a passkey session (an API key is refused). **Step-up:** when the body names `org`, answers `412 CONFIRM_REQUIRED` first; send the same request again with `confirm`, a passkey assertion over `details.challenge`.
         @discardableResult
-        public func proofProve(nonce: Swift.String, audience: Swift.String) async throws -> Components.Schemas.AccountProof {
-            let input = Operations.AccountProofProve.Input(body: .json(.init(nonce: nonce, audience: audience)))
-            return try await client.perform { api in
+        public func proofProve(nonce: Swift.String, audience: Swift.String, org: Swift.String? = nil, passkey: (any PasskeyProvider)? = nil) async throws -> Components.Schemas.AccountProof {
+            let input = Operations.AccountProofProve.Input(body: .json(.init(nonce: nonce, audience: audience, org: org)))
+            return try await client.perform(passkey: passkey) { api in
                 try await api.accountProofProve(input).ok.body.json
             }
         }
