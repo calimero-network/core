@@ -14,7 +14,7 @@ use calimero_log::types::LogId;
 use calimero_log::{
     BoxFuture, Comparison, Config, Digests, Engine, Group, GroupId, GroupState, Machine, NodeId,
     PortableRow, Proposal, RpcRequest, RpcResponse, Stage, Staged, StateDigest, StateTx, Transport,
-    WriteError,
+    WatchReceiver as _, WriteError,
 };
 
 /// A key-value machine: command `key=value` sets, output is the previous value.
@@ -2045,4 +2045,42 @@ async fn a_removed_leader_sends_no_transfer_while_it_is_off() {
     let (elected, sent) = removed_leader_hands_off(false).await;
     assert_eq!(sent, 0);
     assert_eq!(elected, None);
+}
+
+/// A voter change whose caller gives up mid-way (its future dropped) still reaches a uniform
+/// membership: the joint entry's commit does not wait on the caller to propose the next step.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_dropped_voter_change_still_leaves_a_uniform_membership() {
+    let mut c = cluster(3).await;
+    let dir = tempfile::tempdir().unwrap();
+    let (_e, g4) = start_node(&c.net, 4, &dir).await;
+    let lid = leader(&c).await;
+    let g = Arc::clone(&c.groups[&lid]);
+    g.add_learner(4, "node-4".into()).await.unwrap();
+    let _ = c.groups.insert(4, g4);
+    c.dirs.push(dir);
+
+    {
+        let change = g.change_voters([2, 3, 4].into_iter().collect());
+        tokio::pin!(change);
+        tokio::select! {
+            biased;
+            _ = &mut change => panic!("the change finished before it was dropped"),
+            () = tokio::task::yield_now() => {}
+        }
+    }
+
+    let uniform = || {
+        let m = g.raft().metrics().borrow_watched().clone();
+        let membership = m.membership_config.membership();
+        membership.get_joint_config().len() == 1
+            && membership.voter_ids().collect::<BTreeSet<_>>() == [2, 3, 4].into_iter().collect()
+    };
+    for _ in 0..50 {
+        if uniform() {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    panic!("the group's membership stayed joint");
 }

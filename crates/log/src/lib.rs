@@ -1388,10 +1388,17 @@ impl<M: Machine> Group<M> {
         }
     }
 
-    /// Add `id` as a learner and wait until it has caught up.
+    /// Add `id` as a learner and wait until it has caught up. Runs to its end if the caller
+    /// is dropped.
     pub async fn add_learner(&self, id: NodeId, addr: String) -> Result<(), WriteError> {
         self.renew_quorum_if_lapsed().await?;
-        match self.raft().add_learner(id, BasicNode { addr }, true).await {
+        let raft = self.raft();
+        let change =
+            tokio::spawn(async move { raft.add_learner(id, BasicNode { addr }, true).await });
+        match change
+            .await
+            .map_err(|e| WriteError::Unavailable(e.to_string()))?
+        {
             Ok(_) => Ok(()),
             Err(RaftError::APIError(ClientWriteError::ForwardToLeader(f))) => {
                 forward(f.leader_id, f.leader_node)
@@ -1400,10 +1407,17 @@ impl<M: Machine> Group<M> {
         }
     }
 
-    /// Replace the voter set (joint consensus under the hood).
+    /// Replace the voter set (joint consensus under the hood). Runs to its end if the caller
+    /// is dropped: openraft takes its second step from the caller's future, so a drop between
+    /// the two would leave the group joint.
     pub async fn change_voters(&self, voters: BTreeSet<NodeId>) -> Result<(), WriteError> {
         self.renew_quorum_if_lapsed().await?;
-        match self.raft().change_membership(voters, false).await {
+        let raft = self.raft();
+        let change = tokio::spawn(async move { raft.change_membership(voters, false).await });
+        match change
+            .await
+            .map_err(|e| WriteError::Unavailable(e.to_string()))?
+        {
             Ok(_) => Ok(()),
             Err(RaftError::APIError(ClientWriteError::ForwardToLeader(f))) => {
                 forward(f.leader_id, f.leader_node)
