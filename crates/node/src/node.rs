@@ -2,6 +2,7 @@
 //! group's leader, and talks to peers over attested sealed channels.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::future::Future;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, RwLock, Weak};
 use std::time::Duration;
@@ -854,7 +855,7 @@ impl ReadRounds {
     /// with `read`. A failed round (`None`) is never leased; it is tried again.
     async fn round<F>(&self, lease: Duration, read: F) -> Option<u64>
     where
-        F: std::future::Future<Output = Option<u64>>,
+        F: Future<Output = Option<u64>>,
     {
         use std::sync::atomic::Ordering;
         let arrived = self.begun.load(Ordering::SeqCst);
@@ -1077,6 +1078,12 @@ pub const REVOKE_RETRY_FOR: Duration = Duration::from_secs(300);
 /// reaches the other nodes base64-encoded inside one sealed request
 /// (`calimero_sealed::server::MAX_SEALED_BYTES`), with 1 MiB left for the rest.
 pub const MAX_BLOB_BYTES: usize = (calimero_sealed::server::MAX_SEALED_BYTES - (1 << 20)) / 4 * 3;
+
+/// Whether an entry is in `g`'s log, uncommitted: a write of this leader's still in flight.
+fn write_in_flight(g: &Group<SystemMachine>) -> bool {
+    let st = g.status();
+    st.last_log.is_some_and(|last| last > st.applied)
+}
 
 /// New work refused past a release deadline: `409 RELEASE_DEADLINE`, naming
 /// the release to approve and its deadline in `details`.
@@ -4130,6 +4137,11 @@ impl Node {
                 .remove(&org);
             if let Some(g) = removed {
                 let group = g.id();
+                let _restore = self
+                    .tenant_restores
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .remove(&org);
                 let _gone = self
                     .tenant_reads
                     .lock()
@@ -4143,6 +4155,52 @@ impl Node {
                 );
             }
         }
+    }
+
+    /// Resolves once root has deleted organization `org`: its tenant group never commits again.
+    async fn org_deleted(&self, org: &str) {
+        while self.sys(|s| s.tenant_groups.contains_key(org)) {
+            tokio::time::sleep(SYS_FRESH_RETRY).await;
+        }
+    }
+
+    /// Run `fut` until it ends, `SYSTEM_WRITE_TIMEOUT` passes or root deletes `org`; `None` if
+    /// cut short. Only for steps that stay safe dropped and are redone from state next reconcile.
+    async fn while_org_lives<F: Future>(&self, org: &str, fut: F) -> Option<F::Output> {
+        tokio::select! {
+            out = tokio::time::timeout(SYSTEM_WRITE_TIMEOUT, fut) => out.ok(),
+            () = self.org_deleted(org) => None,
+        }
+    }
+
+    /// What a tenant's leader keeps in step each reconcile. Each step is bounded on its own, so
+    /// a slow one does not starve the later ones, and is redone from the groups' state.
+    async fn lead_tenant(&self, g: &Group<SystemMachine>, org: &crate::types::OrgId) {
+        let lag = g.read_local(|m, _| {
+            self.sys(|root| crate::system::tenant_marks_lag(org, &m.state, root))
+        });
+        // A write of ours still in the log (a cut one) is not proposed again.
+        if let Some(cmd) = lag.filter(|_| !write_in_flight(g)) {
+            let _cut = self
+                .while_org_lives(org, self.write_tenant(g, org, &cmd))
+                .await;
+        }
+        // Backstop of the write path: the replica of root's
+        // registries and root's mirror of the tenant, each brought
+        // level when a write did not (a node that failed between).
+        let _cut = self.while_org_lives(org, self.tend_family_voters(g)).await;
+        let _cut = self.while_org_lives(org, self.record_group_voters(g)).await;
+        let _cut = self.while_org_lives(org, self.add_system_learners(g)).await;
+        let soon = tokio::time::Instant::now() + Duration::from_secs(1);
+        let _cut = self
+            .while_org_lives(
+                org,
+                self.sync_tenant(org, soon, &std::collections::BTreeSet::new(), false),
+            )
+            .await;
+        let _cut = self
+            .while_org_lives(org, self.mirror_tenant(org, g.applied()))
+            .await;
     }
 
     /// One tenant group's share of the reconcile: host it, seed it once, and on
@@ -4174,25 +4232,9 @@ impl Node {
         // rule marks), which its `apply` judges by: without them a
         // tenant applies under the earliest rules.
         if seeded && g.status().is_leader {
-            let lag = g.read_local(|m, _| {
-                self.sys(|root| crate::system::tenant_marks_lag(&org, &m.state, root))
-            });
-            if let Some(cmd) = lag {
-                self.write_tenant(&g, &org, &cmd).await;
-            }
-            // Backstop of the write path: the replica of root's
-            // registries and root's mirror of the tenant, each brought
-            // level when a write did not (a node that failed between).
-            self.tend_family_voters(&g).await;
-            self.record_group_voters(&g).await;
-            self.add_system_learners(&g).await;
-            let soon = tokio::time::Instant::now() + Duration::from_secs(1);
-            let _through = self
-                .sync_tenant(&org, soon, &std::collections::BTreeSet::new(), false)
-                .await;
-            self.mirror_tenant(&org, g.applied()).await;
+            self.lead_tenant(&g, &org).await;
         }
-        if !seeded && g.status().is_leader {
+        if !seeded && g.status().is_leader && !write_in_flight(&g) {
             if let Some((record, members)) = self.sys(|s| {
                 s.orgs.records.get(&org).map(|o| {
                     let members: Vec<crate::types::Account> = o
@@ -4218,11 +4260,13 @@ impl Node {
                     apps,
                 };
                 match crate::system::encode_cmd(&cmd) {
-                    Ok(bytes) => {
-                        if let Err(e) = g.write(bytes).await {
+                    Ok(bytes) => match self.while_org_lives(&org, g.write(bytes)).await {
+                        Some(Err(e)) => {
                             debug!(org = %org, group, error = %e, "tenant seed not yet written");
                         }
-                    }
+                        Some(Ok(_)) => {}
+                        None => debug!(org = %org, group, "tenant seed cut short"),
+                    },
                     Err(e) => {
                         let error_kind = crate::log_safe::cbor(&e);
                         warn!(org = %org, error_kind = %error_kind, "a tenant seed does not serialize");
@@ -4794,7 +4838,12 @@ impl Node {
             invites: invites.clone(),
             used_proofs: used_proofs.clone(),
         };
-        if let Err(e) = Box::pin(self.sys_write(&cmd)).await {
+        // Cut only for a deleted org (its restore is dropped); the write itself has a deadline.
+        let written = tokio::select! {
+            w = Box::pin(self.sys_write(&cmd)) => w,
+            () = self.org_deleted(org) => return,
+        };
+        if let Err(e) = written {
             debug!(org = %org, error = %e.message, "tenant restore not yet written");
             let _prev = self
                 .tenant_restores
@@ -6551,7 +6600,7 @@ pub(crate) async fn retry_within<T, E, F, Fut>(
 ) -> Result<T, E>
 where
     F: FnMut() -> Fut,
-    Fut: std::future::Future<Output = Result<T, E>>,
+    Fut: Future<Output = Result<T, E>>,
 {
     let deadline = tokio::time::Instant::now() + within;
     loop {
