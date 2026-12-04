@@ -654,7 +654,6 @@ pub(super) fn apply(m: &mut super::Apply<'_>, cmd: SystemCmd) -> Result<Value, R
             value,
             actor,
             at,
-            used,
             standings,
             ..
         } => set_deployment_secret(
@@ -662,7 +661,6 @@ pub(super) fn apply(m: &mut super::Apply<'_>, cmd: SystemCmd) -> Result<Value, R
             (deployment, name, value),
             &actor,
             at,
-            used,
             &SystemState::judged_orgs(standings),
         ),
         SystemCmd::ClearDeploymentSecret {
@@ -765,7 +763,6 @@ fn create_deployment(state: &mut SystemState, cmd: SystemCmd) -> Result<Value, R
         owner,
         actor,
         at,
-        deployment_needs_recovery,
         standings,
         ..
     } = cmd
@@ -788,7 +785,7 @@ fn create_deployment(state: &mut SystemState, cmd: SystemCmd) -> Result<Value, R
     if !state.may_deploy_with(&actor, at, &extra) {
         return Err(NOT_A_DEPLOYER);
     }
-    if !state.keeps_recoverable(&owner, deployment_needs_recovery) {
+    if !state.keeps_recoverable(&owner) {
         return Err(RECOVERY_KEY_REQUIRED);
     }
     if state.deployments.contains_key(&id) {
@@ -998,7 +995,7 @@ fn accept_deployment(state: &mut SystemState, cmd: SystemCmd) -> Result<Value, R
     if !state.granted(&to, at) {
         return Err(NOT_A_DEPLOYER);
     }
-    if !state.keeps_recoverable(&to, true) {
+    if !state.keeps_recoverable(&to) {
         return Err(RECOVERY_KEY_REQUIRED);
     }
     if state
@@ -1090,15 +1087,14 @@ fn delete_deployment(
     Ok(json!(DeploymentDeleted { deployment }))
 }
 
-/// Set a deployment's secret: a well-formed name a release it offers (or,
-/// with `used`, one an offered release uses) declares, a value that fits,
+/// Set a deployment's secret: a well-formed name a release it offers, or one
+/// an offered release uses, declares, a value that fits,
 /// within the bounds per deployment and in all. The answer never holds the value.
 fn set_deployment_secret(
     state: &mut SystemState,
     (deployment, name, value): (String, String, crate::secrets::SecretValue),
     actor: &str,
     at: u64,
-    used: bool,
     extra: &BTreeMap<OrgId, Org>,
 ) -> Result<Value, Rejection> {
     let record = managed_deployment(state, &deployment, actor, extra)?;
@@ -1108,9 +1104,8 @@ fn set_deployment_secret(
     if !value.fits() {
         return Err(crate::secrets::SECRET_VALUE_SIZE.into());
     }
-    // An entry from before `used` is judged by the offered releases alone, as it was.
-    let declared = state.deployment_declares(record, &name)
-        || (used && state.deployment_uses_declare(record, &name));
+    let declared =
+        state.deployment_declares(record, &name) || state.deployment_uses_declare(record, &name);
     if !declared {
         return Err(UNDECLARED_SECRET);
     }

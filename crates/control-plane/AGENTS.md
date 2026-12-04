@@ -52,8 +52,7 @@ as `SystemState`'s own (`attach`, `flush`, `write`), so a move changes no row or
 Every replica applies the same entries and must reach the same state and answer, so what an
 entry does depends on the entry and the state only:
 
-- **An area sees `Apply`, not the machine.** `system::Apply` holds the state, the entry's log
-  index, the shard (`role`) and the cluster's name; an area's `apply(m: &mut Apply, cmd)`
+- **An area sees `Apply`, not the machine.** `system::Apply` holds the state, the shard (`role`) and the cluster's name; an area's `apply(m: &mut Apply, cmd)`
   reaches nothing else of `SystemMachine` (its routing cache, its registries epoch), so a change
   that would read them does not compile.
 - **No clock, environment or randomness.** `clippy.toml` disallows `SystemTime::now`,

@@ -384,23 +384,14 @@ pub(super) fn apply(m: &mut super::Apply<'_>, cmd: SystemCmd) -> Result<Value, R
             at,
             refresh,
             consent,
-            revoke_api_keys,
-        } => finish_account_recovery(state, account, at, refresh, consent, revoke_api_keys),
+        } => finish_account_recovery(state, account, at, refresh, consent),
         SystemCmd::SetRecoveryKey {
             org,
             public_key,
             at,
             actor,
-            deployment_needs_recovery,
             ..
-        } => set_recovery_key(
-            state,
-            &org,
-            public_key,
-            at,
-            &actor,
-            deployment_needs_recovery,
-        ),
+        } => set_recovery_key(state, &org, public_key, at, &actor),
         SystemCmd::StartRecovery {
             org, account, at, ..
         } => start_recovery(state, &org, account, at),
@@ -501,14 +492,13 @@ fn start_account_recovery(
 
 /// Finish an account recovery once it is ready: the new passkey joins the
 /// account and opens the session, and whoever holds the lost devices keeps no
-/// session (nor, when asked, an API key).
+/// session nor API key.
 fn finish_account_recovery(
     state: &mut SystemState,
     account: AccountId,
     at: u64,
     refresh: RefreshGrant,
     consent: Value,
-    revoke_api_keys: bool,
 ) -> Result<Value, Rejection> {
     let pending = state
         .account_recoveries
@@ -564,12 +554,10 @@ fn finish_account_recovery(
     let _done = state.account_recoveries.remove(&account);
     let revoked = state.revoke_account_sessions(&account, at);
     let keys_before = state.accounts.api_keys.len();
-    if revoke_api_keys {
-        state
-            .accounts
-            .api_keys
-            .retain(|_, key| key.account != account);
-    }
+    state
+        .accounts
+        .api_keys
+        .retain(|_, key| key.account != account);
     let revoked_keys = keys_before - state.accounts.api_keys.len();
     if let Some(entry) = sign_in_of(&refresh.record) {
         state.record_activity(&account, entry);
@@ -592,10 +580,8 @@ fn set_recovery_key(
     public_key: Option<String>,
     at: u64,
     actor: &str,
-    deployment_needs_recovery: bool,
 ) -> Result<Value, Rejection> {
-    let keeps_key =
-        public_key.is_none() && !state.may_remove_recovery(org, deployment_needs_recovery);
+    let keeps_key = public_key.is_none() && !state.may_remove_recovery(org);
     let recovery = public_key.map(|key| recovery_key_of(key, at)).transpose()?;
     let organization = state.orgs.get_mut(org).ok_or(NO_SUCH_ORG)?;
     if organization.role(actor) != Some(OrgRole::Owner) {
@@ -765,10 +751,7 @@ fn import_holder(
             return Err(RESTORE_BUNDLE_GONE.into());
         }
         let _prev = pins.insert(app.app_id.clone(), imported_lineage(state, &slice, record)?);
-        // Judged from the version that brings lineages, so an earlier entry replays as it did.
-        if state.cluster_brings(cluster_version::Feature::PinnedLineage)
-            && !imported_release_ships(state, &slice, record)
-        {
+        if !imported_release_ships(state, &slice, record) {
             return Err(RELEASE_NOT_SHIPPED_HERE);
         }
     }

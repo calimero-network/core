@@ -313,10 +313,8 @@ fn install_package(
         return Err(NOT_AN_ORG_MEMBER.into());
     }
     // A pinned module never reaches more than may run it, judged on the release as this
-    // install leaves it; entries logged below private releases apply as they did.
-    if state.cluster_brings(cluster_version::Feature::PrivateReleases)
-        && !pins_reach_no_further(state, &package, &signer_id, &release, &actor)
-    {
+    // install leaves it.
+    if !pins_reach_no_further(state, &package, &signer_id, &release, &actor) {
         return Err(MODULE_GONE);
     }
     if let Some(record) = state.packages.get(&package) {
@@ -327,8 +325,7 @@ fn install_package(
             return reinstall(state, package, actor, release);
         }
     }
-    if *state.attributes_by_release && state.ships_in_other_package(&package, &signer_id, &release)
-    {
+    if state.ships_in_other_package(&package, &signer_id, &release) {
         return Err(SHIPS_IN_OTHER_PACKAGE.into());
     }
     if state
@@ -394,8 +391,7 @@ fn new_part_bytes(state: &SystemState, package: &str, release: &PackageVersion) 
 /// A release installed again: other bytes under its version are a different,
 /// conflicting release. The same release again changes nothing but who
 /// installed it (it is theirs too), and what the record had not kept yet:
-/// its `uses` (`Feature::DeploymentUsedSecrets`), its instance mode
-/// (`Feature::OrdinaryOrgs`) and whether it takes guests (`Feature::Guests`).
+/// its `uses`, its instance mode and whether it takes guests.
 fn reinstall(
     state: &mut SystemState,
     package: String,
@@ -475,10 +471,8 @@ fn uninstall_package(
     actor: &str,
 ) -> Result<Value, Rejection> {
     let record = state.packages.get(package).ok_or(NO_SUCH_PACKAGE)?;
-    // A release the actor may not use answers as a missing one; entries logged below the
-    // version that brings private releases replay as they applied.
-    let gated = state.cluster_brings(cluster_version::Feature::PrivateReleases);
-    let usable = |release: &PackageVersion| !gated || state.sees_release(release, actor);
+    // A release the actor may not use answers as a missing one.
+    let usable = |release: &PackageVersion| state.sees_release(release, actor);
     if !record.versions.values().any(usable) {
         return Err(NO_SUCH_PACKAGE);
     }

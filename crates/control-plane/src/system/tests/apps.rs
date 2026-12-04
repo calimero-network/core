@@ -21,13 +21,8 @@ fn an_upgrade_names_its_consent_or_its_run() {
         run: run.map(str::to_owned),
         consent,
         release: None,
-        owner_in_org: true,
-        owner_in_team: true,
-        in_deployment: false,
-        owner_approves: false,
         class: None,
         auto: false,
-        members_stay: false,
         restore_point: None,
     };
     assert!(super::authorize(&m.state, &upgrade(serde_json::Value::Null, None)).is_err());
@@ -99,11 +94,9 @@ fn org_with_package_apps() -> (SystemMachine, Soft) {
     (m, alice)
 }
 
-/// From the `RequireCurrentRules` mark on, an organization's upgrade run
-/// covers what the state says its consent covers, whatever apps or
-/// progress the entry lists, and moves each app once, along its package
-/// and never to an older release. Before the mark a run applies as it
-/// was logged.
+/// An organization's upgrade run covers what the state says its consent
+/// covers, whatever apps or progress the entry lists, and moves each app
+/// once, along its package and never to an older release.
 #[test]
 fn an_upgrade_run_covers_what_its_consent_covers_and_moves_each_app_once() {
     use super::{NOT_IN_RUN, RUN_MOVED_APP, RUN_OLDER_RELEASE};
@@ -128,8 +121,6 @@ fn an_upgrade_run_covers_what_its_consent_covers_and_moves_each_app_once() {
             org: "org".into(),
             run: Box::new(run),
             consent: c,
-            by_release: false,
-            owner_approves: false,
             published: None,
         }
     };
@@ -148,23 +139,11 @@ fn an_upgrade_run_covers_what_its_consent_covers_and_moves_each_app_once() {
             service: None,
             compute: false,
         }),
-        owner_in_org: true,
-        owner_in_team: true,
-        in_deployment: false,
-        owner_approves: false,
         class: None,
         auto: false,
-        members_stay: false,
         restore_point: None,
     };
 
-    // Logged before the mark: kept as the entry says, as it was.
-    m.index = 5;
-    let _ok = m.run(start(&mut alice, "r0")).unwrap();
-    assert_eq!(m.state.orgs["org"].upgrade_runs["r0"].apps.len(), 4);
-
-    m.index = 10;
-    let _ok = m.run(SystemCmd::RequireCurrentRules).unwrap();
     m.index = 11;
     let _ok = m.run(start(&mut alice, "r1")).unwrap();
     let r = &m.state.orgs["org"].upgrade_runs["r1"];
@@ -196,16 +175,12 @@ fn an_upgrade_run_covers_what_its_consent_covers_and_moves_each_app_once() {
     );
 }
 
-/// From the logged version that brings private releases, an app's move in a run applies only
-/// to a release its owner may use, whoever started the run; an entry logged below it applies
-/// as it did.
+/// An app's move in a run applies only to a release its owner may use, whoever started the
+/// run.
 #[test]
 fn a_run_moves_an_app_only_to_a_release_its_owner_may_use() {
     use super::apps::RELEASE_NOT_USABLE;
-    use super::cluster_version::Feature;
     let (mut m, mut alice) = org_with_package_apps();
-    m.index = 10;
-    let _ok = m.run(SystemCmd::RequireCurrentRules).unwrap();
     let c = consent(
         &mut alice,
         "org:org",
@@ -226,8 +201,6 @@ fn a_run_moves_an_app_only_to_a_release_its_owner_may_use() {
             org: "org".into(),
             run: Box::new(run),
             consent: c,
-            by_release: false,
-            owner_approves: false,
             published: None,
         })
         .unwrap();
@@ -247,22 +220,15 @@ fn a_run_moves_an_app_only_to_a_release_its_owner_may_use() {
         cmd
     };
 
-    *m.state.cluster_version = Some(Feature::PrivateReleases.since().to_owned());
     m.index = 12;
     assert_eq!(m.run(upgrade()).unwrap_err(), RELEASE_NOT_USABLE);
     assert_eq!(m.state.apps["p1"].bundle, "b-1.0.0");
-
-    *m.state.cluster_version = None;
-    let _ok = m.run(upgrade()).unwrap();
-    assert_eq!(m.state.apps["p1"].bundle, "b-2.0.0");
 }
 
 /// A publisher's run covers the instances that run a release of its package
 /// (`SystemState::app_release`), as an organization's run and each app's
 /// `UpgradeApp { run }` judge it: not the instances whose WASM another
-/// package's release shipped first. An entry logged before `by_release`
-/// (absent) replays judging each app by the package its bundle was first
-/// recorded from, as it did then.
+/// package's release shipped first.
 #[test]
 fn a_publishers_run_covers_the_instances_that_run_its_package() {
     let (mut m, mut alice) = org_with_package_apps();
@@ -302,8 +268,7 @@ fn a_publishers_run_covers_the_instances_that_run_its_package() {
         );
     }
     m.index = 10;
-    let _ok = m.run(SystemCmd::RequireCurrentRules).unwrap();
-    let mut start = |run_id: &str, by_release: bool| {
+    let mut start = |run_id: &str| {
         let c = consent(
             &mut alice,
             "org:org",
@@ -321,8 +286,6 @@ fn a_publishers_run_covers_the_instances_that_run_its_package() {
                 org: "org".into(),
                 run: Box::new(run),
                 consent: c,
-                by_release,
-                owner_approves: false,
                 published: None,
             })
             .unwrap();
@@ -330,24 +293,18 @@ fn a_publishers_run_covers_the_instances_that_run_its_package() {
         apps.sort();
         apps
     };
-    assert_eq!(start("now", true), ["p1", "p3", "pb"]);
-    assert_eq!(
-        start("before", false),
-        ["p1", "p3", "xa"],
-        "an entry from before replays by the bundle's first release"
-    );
+    assert_eq!(start("now"), ["p1", "p3", "pb"]);
 }
 
-/// Guests (`Feature::Guests`): an account named on an instance (an `account` grant)
+/// Guests: an account named on an instance (an `account` grant)
 /// that is not a member of its organization reaches it, and the apps its unit created for
-/// it, only from the logged version on and only while both the release it runs (`guests:
+/// it, only while both the release it runs (`guests:
 /// allowed`) and its organization (`allowGuests`, its owner's or an admin's with a passkey)
 /// allow. Instance invites, on any instance, name the redeemer on it with the token's key (the
 /// instance's access becoming grants); a manager of the instance's access mints and revokes
 /// them; deleting the instance drops them.
 #[test]
 fn a_guest_reaches_one_instance_while_its_release_and_its_organization_allow() {
-    use super::cluster_version::Feature;
     use super::{OrgSettings, APP_INVITE_GONE, GUESTS_NOT_ALLOWED};
     use crate::types::AppInvite;
     let (mut m, mut alice, _bob, _carol) = proven_cluster();
@@ -388,16 +345,6 @@ fn a_guest_reaches_one_instance_while_its_release_and_its_organization_allow() {
         m.state.may_reach_self(&m.state.apps[id], Some(who))
     };
 
-    // Before the version, a listed outsider reaches nothing, as before.
-    assert!(!reaches(&m, "open", "carol"));
-    let rc33 = "1.0.0-rc.33";
-    let _ok = m
-        .run_unproven(SystemCmd::SetClusterVersion {
-            version: rc33.into(),
-            nodes: (1..=4).map(|id| (id, rc33.to_owned())).collect(),
-        })
-        .unwrap();
-    assert!(m.state.guests_on());
     // The release allows guests: carol reaches it and its unit's member, not the rest.
     assert!(reaches(&m, "open", "carol"));
     assert!(m.state.is_guest_self(&m.state.apps["open"], "carol"));
@@ -422,10 +369,6 @@ fn a_guest_reaches_one_instance_while_its_release_and_its_organization_allow() {
         actor: actor.into(),
         consent,
     };
-    assert_eq!(
-        settings(false, "alice", Value::Null).features(),
-        [Feature::Guests]
-    );
     assert!(m.run_unproven(settings(false, "bob", Value::Null)).is_err());
     needs_consent(
         &mut m,
@@ -460,10 +403,6 @@ fn a_guest_reaches_one_instance_while_its_release_and_its_organization_allow() {
         actor: actor.into(),
         consent,
     };
-    assert_eq!(
-        create(&key, "open", "alice", Value::Null).features(),
-        [Feature::Guests, Feature::AccessGrants]
-    );
     assert!(m
         .run_unproven(create(&key, "open", "bob", Value::Null))
         .is_err());
@@ -586,13 +525,12 @@ fn a_guest_reaches_one_instance_while_its_release_and_its_organization_allow() {
     assert!(st.get("appInvites").is_none());
 }
 
-/// Public links (`Feature::PublicLinks`): whoever may change an instance's access makes one
+/// Public links: whoever may change an instance's access makes one
 /// with their passkey over its terms, while the organization allows public links; a link
-/// admits visitors only from the logged version on, until it expires, is revoked, its
+/// admits visitors until it expires, is revoked, its
 /// organization turns links off, or its instance goes. Only the token's key is logged.
 #[test]
 fn a_public_link_admits_visitors_while_it_and_its_organization_allow() {
-    use super::cluster_version::Feature;
     use super::{OrgSettings, PUBLIC_LINKS_OFF, PUBLIC_LINK_GONE};
     use crate::types::PublicLink;
     let (mut m, mut alice, _bob, _carol) = proven_cluster();
@@ -621,10 +559,6 @@ fn a_public_link_admits_visitors_while_it_and_its_organization_allow() {
             consent,
         }
     };
-    assert_eq!(
-        create(&key, "alice", Value::Null, None).features(),
-        [Feature::AccessGrants, Feature::PublicLinks]
-    );
     // A member who may not change the instance's access makes none.
     assert!(m
         .run_unproven(create(&key, "bob", Value::Null, None))
@@ -650,8 +584,6 @@ fn a_public_link_admits_visitors_while_it_and_its_organization_allow() {
         app_id: "forms".into(),
         access: serde_json::from_value(access).unwrap(),
         actor: "alice".into(),
-        owner_in_org: true,
-        owner_in_team: true,
         org: None,
     };
     let _ok = m.run_unproven(set(json!([]))).unwrap();
@@ -668,15 +600,6 @@ fn a_public_link_admits_visitors_while_it_and_its_organization_allow() {
     );
     let _ok = m.run_unproven(set(json!([{ "kind": "org" }]))).unwrap();
     assert_eq!(m.state.apps["forms"].access.links().len(), 1);
-    // Below the version it admits nobody (no visitor is ever written below it).
-    assert!(m.state.public_link_admits(&key, 20).is_none());
-    let rc33 = "1.0.0-rc.33";
-    let _ok = m
-        .run_unproven(SystemCmd::SetClusterVersion {
-            version: rc33.into(),
-            nodes: (1..=4).map(|id| (id, rc33.to_owned())).collect(),
-        })
-        .unwrap();
     assert!(m.state.public_link_admits(&key, 20).is_some());
 
     // The organization turns links off: no new one, and the existing one admits nobody.
@@ -689,7 +612,6 @@ fn a_public_link_admits_visitors_while_it_and_its_organization_allow() {
         actor: "alice".into(),
         consent: Value::Null,
     };
-    assert_eq!(settings(false).features(), [Feature::PublicLinks]);
     let _ok = m.run_unproven(settings(false)).unwrap();
     assert!(m.state.public_link_admits(&key, 20).is_none());
     assert_eq!(
@@ -774,7 +696,6 @@ fn a_visitors_proof_names_its_link_key_and_time() {
 /// Deleting a team takes the instances only it admitted and its grant from the rest.
 #[test]
 fn an_instances_access_is_a_list_of_grants() {
-    use super::cluster_version::Feature;
     use crate::types::{Access, AppInvite, Grant};
     let (mut m, _alice, _bob, _carol) = proven_cluster();
     for who in ["dan", "erin"] {
@@ -789,13 +710,6 @@ fn an_instances_access_is_a_list_of_grants() {
             package: "g".into(),
             signer_id: "did:key:g".into(),
             release: serde_json::from_value(release).unwrap(),
-        })
-        .unwrap();
-    let rc33 = "1.0.0-rc.33";
-    let _ok = m
-        .run_unproven(SystemCmd::SetClusterVersion {
-            version: rc33.into(),
-            nodes: (1..=4).map(|id| (id, rc33.to_owned())).collect(),
         })
         .unwrap();
     {
@@ -829,8 +743,6 @@ fn an_instances_access_is_a_list_of_grants() {
         app_id: app.into(),
         access: serde_json::from_value(grants).unwrap(),
         actor: "alice".into(),
-        owner_in_org: true,
-        owner_in_team: true,
         org: None,
     };
     let partners = json!({ "channel": "partners" });
@@ -840,7 +752,6 @@ fn an_instances_access_is_a_list_of_grants() {
             { "kind": "account", "account": "carol", "scope": partners },
             { "kind": "account", "account": "dan" }]),
     );
-    assert_eq!(x.features(), [Feature::AccessGrants]);
     let _ok = m.run_unproven(x).unwrap();
     let reaches = |m: &SystemMachine, id: &str, who: Option<&str>| {
         m.state.may_reach_self(&m.state.apps[id], who)
@@ -916,8 +827,6 @@ fn an_instances_access_is_a_list_of_grants() {
             app_id: "y".into(),
             access: Access::team("t".into()),
             actor: "alice".into(),
-            owner_in_org: true,
-            owner_in_team: true,
             org: None,
         })
         .unwrap();
@@ -987,7 +896,6 @@ fn an_instances_access_is_a_list_of_grants() {
             team: "u".into(),
             actor: "alice".into(),
             consent: Value::Null,
-            apps_need_consent: false,
             keep_apps: false,
         })
         .unwrap();
@@ -1020,8 +928,6 @@ fn set_access(app: &str, actor: &str) -> SystemCmd {
         app_id: app.into(),
         access: Access::new(vec![crate::types::Grant::Anyone]),
         actor: actor.into(),
-        owner_in_org: true,
-        owner_in_team: true,
         org: None,
     }
 }
@@ -1031,8 +937,6 @@ fn set_app_metadata(app: &str, actor: &str) -> SystemCmd {
         app_id: app.into(),
         metadata: json!({ "pinned": true }),
         actor: actor.into(),
-        owner_in_org: true,
-        owner_in_team: true,
         org: None,
     }
 }
@@ -1043,8 +947,6 @@ fn transfer_app(pk: &mut Soft, app: &str, actor: &str, to: &str) -> SystemCmd {
         to: to.into(),
         actor: actor.into(),
         consent: consent(pk, app, "__transfer", &json!({ "to": to })),
-        owner_in_org: true,
-        owner_in_team: true,
         org: None,
     }
 }
@@ -1281,25 +1183,20 @@ fn a_move_past_the_targets_quota_is_refused() {
 
 /// A move judges the target's quotas as every other charge does: its own
 /// override where the operator set one (`SetOrgQuotas`), else the cluster's.
-/// An entry logged before the target's override counted (`org_quotas`
-/// absent) replays judging the cluster's limits, as it did then.
 #[test]
 fn a_move_is_judged_by_the_targets_own_quota() {
-    let setup = |org_quotas: bool| {
+    let setup = || {
         let (mut m, _alice, _bob) = moving();
         m.state.quotas.max_file_bytes_per_org = 150;
         m.state.quotas.max_concurrent_runs_per_org = 1;
         m.state.set_app_file_bytes("oa", 100);
         let _prev = m.state.compute.insert("oa".into(), granted_run("org"));
-        let mut cmd = move_app("oa", "new", "alice", true, Value::Null);
-        if let SystemCmd::MoveApp { org_quotas: f, .. } = &mut cmd {
-            *f = org_quotas;
-        }
+        let cmd = move_app("oa", "new", "alice", true, Value::Null);
         (m, cmd)
     };
 
     // The target may hold more than the cluster's default: the move fits.
-    let (mut m, cmd) = setup(true);
+    let (mut m, cmd) = setup();
     let _prev = m.state.org_quotas.insert(
         "new".into(),
         super::OrgQuotas {
@@ -1315,7 +1212,7 @@ fn a_move_is_judged_by_the_targets_own_quota() {
     assert_eq!(m.state.file_bytes("new"), 100);
 
     // The target may hold less: the move that fits the default is refused.
-    let (mut m, cmd) = setup(true);
+    let (mut m, cmd) = setup();
     let _prev = m.state.compute.remove("oa");
     let _prev = m.state.org_quotas.insert(
         "new".into(),
@@ -1328,20 +1225,6 @@ fn a_move_is_judged_by_the_targets_own_quota() {
     let e = m.run_unproven(cmd).unwrap_err();
     assert!(e.is_quota(), "{e}");
     assert_eq!(m.state.apps["oa"].org.as_str(), "org");
-
-    // An entry from before the flag replays judging the cluster's limits.
-    let (mut m, cmd) = setup(false);
-    let _prev = m.state.compute.remove("oa");
-    let _prev = m.state.org_quotas.insert(
-        "new".into(),
-        super::OrgQuotas {
-            max_concurrent_runs: None,
-            compute_fuel: None,
-            max_file_bytes: Some(50),
-        },
-    );
-    let _ok = m.run_unproven(cmd).unwrap();
-    assert_eq!(m.state.apps["oa"].org.as_str(), "new");
 }
 
 /// An app on a team other than its package's app team (a team below it,
@@ -1524,41 +1407,6 @@ fn a_moved_dm_brings_its_people_into_the_targets_closed_app_team() {
     }
     assert!(s.owner_acts_self(&s.apps["dm"], "bob"));
 
-    // The same move as an earlier release logged it (no
-    // `accounts_in_app_team`) gives no such rows, as that release did,
-    // and the flag is left out of an entry when false.
-    let (mut m, _alice, _bob) = moving();
-    let s = &mut m.state;
-    let _prev = s.apps.insert("dm".into(), dm.clone());
-    let _prev = s
-        .orgs
-        .get_mut("new")
-        .unwrap()
-        .teams
-        .insert("np".into(), np.clone());
-    let mut cmd = move_app("dm", "new", "alice", true, Value::Null);
-    if let SystemCmd::MoveApp {
-        accounts_in_app_team,
-        ..
-    } = &mut cmd
-    {
-        *accounts_in_app_team = false;
-    }
-    let logged = serde_json::to_value(&cmd).unwrap();
-    assert!(
-        logged["args"].get("accounts_in_app_team").is_none(),
-        "{logged}"
-    );
-    let _ok = m
-        .run_unproven(serde_json::from_value(logged).unwrap())
-        .unwrap();
-    let s = &m.state;
-    assert_eq!(
-        s.orgs["new"].teams["np"].members.keys().collect::<Vec<_>>(),
-        ["alice"]
-    );
-    assert!(!s.may_reach_self(&s.apps["dm"], Some("bob")));
-
     // An open app team in the target: its members reach the DM already,
     // and nothing is added.
     let (mut m, _alice, _bob) = moving();
@@ -1666,13 +1514,13 @@ fn a_move_entry_without_its_optional_fields_reads_as_a_plain_move() {
 
 /// An organization's app is managed by its owner only while they are a
 /// member of the organization (`member` or above); once removed, or made
-/// a guest, they change its access, metadata or owner, delete it and
-/// upgrade it no more.
+/// a guest, they change its access, metadata or owner, delete it no more.
+/// Its upgrades are the organization's owner's and admins' either way.
 #[test]
 fn an_org_apps_owner_manages_it_only_while_a_member() {
     let (mut m, _alice, mut bob) = org_app_of_bob();
     assert!(m.state.owner_acts_self(&m.state.apps["oa"], "bob"));
-    assert!(m.state.may_upgrade(&m.state.apps["oa"], "bob", false));
+    assert!(!m.state.may_upgrade(&m.state.apps["oa"], "bob"));
     let _ok = m.run(set_app_metadata("oa", "bob")).unwrap();
 
     for demoted in [Some(OrgRole::Guest), None] {
@@ -1688,7 +1536,7 @@ fn an_org_apps_owner_manages_it_only_while_a_member() {
         let app = &m.state.apps["oa"];
         assert!(!m.state.owner_acts_self(app, "bob"), "{demoted:?}");
         assert!(!m.state.manages_app_self(app, "bob"), "{demoted:?}");
-        assert!(!m.state.may_upgrade(app, "bob", false), "{demoted:?}");
+        assert!(!m.state.may_upgrade(app, "bob"), "{demoted:?}");
         assert!(m.run(set_access("oa", "bob")).is_err(), "{demoted:?}");
         assert!(m.run(set_app_metadata("oa", "bob")).is_err(), "{demoted:?}");
         assert!(m.run(delete_app("oa", "bob")).is_err(), "{demoted:?}");
@@ -1749,23 +1597,12 @@ fn an_apps_owner_reaches_and_manages_an_app_on_a_team_only_while_in_it() {
         assert!(!m.state.may_reach_self(app, Some("bob")));
         assert!(!m.state.owner_acts_self(app, "bob"));
         assert!(!m.state.manages_app_self(app, "bob"));
-        assert!(!m.state.may_upgrade(app, "bob", false));
+        assert!(!m.state.may_upgrade(app, "bob"));
         assert!(m.run(set_access("oa", "bob")).is_err());
         assert!(m.run(set_app_metadata("oa", "bob")).is_err());
         assert!(m.run(delete_app("oa", "bob")).is_err());
         assert!(m.run(transfer_app(&mut bob, "oa", "bob", "carol")).is_err());
     }
-    // An entry an earlier release logged replays as it judged it.
-    let old = |cmd: SystemCmd| {
-        let mut v = serde_json::to_value(cmd).unwrap();
-        assert_eq!(v["args"]["owner_in_team"], json!(true), "{v}");
-        let _flag = v["args"].as_object_mut().unwrap().remove("owner_in_team");
-        serde_json::from_value::<SystemCmd>(v).unwrap()
-    };
-    assert!(m
-        .state
-        .may_upgrade_as_logged(&m.state.apps["oa"], "bob", OwnerRule::InOrg, false));
-    let _ok = m.run(old(set_app_metadata("oa", "bob"))).unwrap();
     // Open to the organization again: Bob, a member, is in it.
     set(&mut m, team(&[], TeamJoin::Everyone));
     assert!(m.state.may_reach_self(&m.state.apps["oa"], Some("bob")));
@@ -1805,105 +1642,26 @@ fn an_org_admin_transfers_or_deletes_an_app_whose_owner_left() {
     assert!(!m.state.apps.contains_key("ob"));
 }
 
-/// A member owner of an organization's app, and the owner of a personal
-/// app, manage it as before.
+/// A member owner of an organization's app, and the owner of an app in an
+/// organization of their own, manage it.
 #[test]
-fn a_member_owner_and_a_personal_owner_manage_their_apps() {
+fn a_member_owner_and_a_sole_owner_manage_their_apps() {
     let (mut m, mut alice, mut bob) = org_app_of_bob();
     let _ok = m.run(set_access("oa", "bob")).unwrap();
     let _ok = m.run(set_app_metadata("oa", "bob")).unwrap();
     let _ok = m.run(transfer_app(&mut bob, "oa", "bob", "carol")).unwrap();
     assert_eq!(m.state.apps["oa"].owner, "carol");
 
-    // `app` is alice's own, outside any organization.
+    // `app` is alice's, in an organization she alone is in: it is handed only to a member.
     assert!(m.state.owner_acts_self(&m.state.apps["app"], "alice"));
     assert!(!m.state.manages_app_self(&m.state.apps["app"], "bob"));
     let _ok = m.run(set_access("app", "alice")).unwrap();
     let _ok = m.run(set_app_metadata("app", "alice")).unwrap();
-    let _ok = m
+    assert!(m
         .run(transfer_app(&mut alice, "app", "alice", "bob"))
-        .unwrap();
-    let _ok = m.run(delete_app("app", "bob")).unwrap();
-    assert!(!m.state.apps.contains_key("app"));
-}
-
-/// App commands an earlier release logged, without `owner_in_org`,
-/// replay as that release judged them: ownership alone, so an owner who
-/// had left still changed the app then, and an admin who did not own it
-/// did not transfer it. The entries this release logs carry the flag.
-#[test]
-fn app_commands_logged_before_the_membership_rule_replay_as_they_did() {
-    let (mut m, mut alice, mut bob) = org_app_of_bob();
-    let _gone = m.state.orgs.get_mut("org").unwrap().members.remove("bob");
-    let old = |cmd: SystemCmd| {
-        let mut v = serde_json::to_value(cmd).unwrap();
-        assert_eq!(v["args"]["owner_in_org"], json!(true), "{v}");
-        let _flag = v["args"].as_object_mut().unwrap().remove("owner_in_org");
-        let _flag = v["args"].as_object_mut().unwrap().remove("owner_in_team");
-        serde_json::from_value::<SystemCmd>(v).unwrap()
-    };
-    assert!(!m.state.may_upgrade(&m.state.apps["oa"], "bob", false));
-    assert!(m
-        .state
-        .may_upgrade_as_logged(&m.state.apps["oa"], "bob", OwnerRule::Ownership, false));
-    let refused = m
-        .run(old(transfer_app(&mut alice, "oa", "alice", "carol")))
-        .unwrap_err();
-    assert_eq!(refused, "only the owner may transfer");
-    let _ok = m.run(old(set_app_metadata("oa", "bob"))).unwrap();
-    let _ok = m.run(old(set_access("oa", "bob"))).unwrap();
-    assert_eq!(
-        m.state.apps["oa"].access,
-        Access::new(vec![crate::types::Grant::Anyone])
-    );
-    let _ok = m
-        .run(old(transfer_app(&mut bob, "oa", "bob", "carol")))
-        .unwrap();
-    assert_eq!(m.state.apps["oa"].owner, "carol");
-    let _gone = m.state.orgs.get_mut("org").unwrap().members.remove("carol");
-    let _ok = m.run(old(delete_app("oa", "carol"))).unwrap();
-    assert!(!m.state.apps.contains_key("oa"));
-}
-
-/// From the `RequireCurrentRules` mark on, an entry's flags naming an
-/// earlier rule are read as set, whoever proposed it: an owner who left
-/// the organization does not change, transfer or delete its app by
-/// leaving `owner_in_org` out. An entry before the mark, replayed after a
-/// restart, still applies as it did.
-#[test]
-fn app_commands_after_the_current_rules_mark_apply_under_them() {
-    let (mut m, _alice, mut bob) = org_app_of_bob();
-    let _gone = m.state.orgs.get_mut("org").unwrap().members.remove("bob");
-    let old = |cmd: SystemCmd| {
-        let mut v = serde_json::to_value(cmd).unwrap();
-        let _flag = v["args"].as_object_mut().unwrap().remove("owner_in_org");
-        let _flag = v["args"].as_object_mut().unwrap().remove("owner_in_team");
-        serde_json::from_value::<SystemCmd>(v).unwrap()
-    };
-    m.index = 10;
-    let _ok = m.run(SystemCmd::RequireCurrentRules).unwrap();
-    assert_eq!(m.state.current_rules_from, Some(10));
-    assert!(m.run(SystemCmd::RequireCurrentRules).is_err(), "once");
-    m.index = 11;
-    assert!(m.run(old(set_app_metadata("oa", "bob"))).is_err());
-    assert!(m.run(old(set_access("oa", "bob"))).is_err());
-    assert!(m
-        .run(old(transfer_app(&mut bob, "oa", "bob", "carol")))
         .is_err());
-    assert!(m.run(old(delete_app("oa", "bob"))).is_err());
-    assert_eq!(m.state.apps["oa"].owner, "bob");
-    assert_eq!(m.state.apps["oa"].access, Access::default());
-
-    // A restart from a snapshot before the mark replays what came before it.
-    m.index = 4;
-    let _ok = m.run(old(set_access("oa", "bob"))).unwrap();
-    assert_eq!(
-        m.state.apps["oa"].access,
-        Access::new(vec![crate::types::Grant::Anyone])
-    );
-    // State from before reads without the mark and writes as it did.
-    let before = serde_json::to_value(SystemState::default()).unwrap();
-    assert!(before.get("currentRulesFrom").is_none());
+    let _ok = m.run(delete_app("app", "alice")).unwrap();
+    assert!(!m.state.apps.contains_key("app"));
 }
 
 /// A move is signed once, over its target: the union step applies with
@@ -2038,8 +1796,7 @@ fn a_restore_is_signed_over_its_backup_and_ends_in_its_own_group() {
 /// upgrade of its own: an instance running it is upgraded as that
 /// release says, not as the first release with that WASM did. An
 /// `owner` release is its owners' even when a `publisher` one shipped
-/// the same WASM first. Entries logged before `AttributeByRelease`
-/// replay judging the bundle's first release, as they applied.
+/// the same WASM first.
 #[test]
 fn an_instance_is_upgraded_as_the_release_it_runs_says() {
     use crate::types::caps::MANAGE_APPLICATION;
@@ -2051,11 +1808,6 @@ fn an_instance_is_upgraded_as_the_release_it_runs_says() {
     let _ok = m
         .run_unproven(bind(&key, &signer, ("pub", "pub"), 0, "pam"))
         .unwrap();
-    let _ok = m.run_unproven(SystemCmd::AttributeByRelease).unwrap();
-    assert!(
-        m.run_unproven(SystemCmd::AttributeByRelease).is_err(),
-        "once"
-    );
     // 2.0.0 gives upgrades to owners and ships 1.0.0's WASM.
     let _ok = m
         .run_unproven(SystemCmd::InstallPackage {
@@ -2075,22 +1827,21 @@ fn an_instance_is_upgraded_as_the_release_it_runs_says() {
         "b1",
         json!({ "package": "p", "version": "2.0.0" }),
     );
-    let may = |m: &SystemMachine, app: &str, who: &str| {
-        m.state.may_upgrade(&m.state.apps[app], who, false)
-    };
+    let may =
+        |m: &SystemMachine, app: &str, who: &str| m.state.may_upgrade(&m.state.apps[app], who);
     assert!(may(&m, "own", "cora"), "the owner upgrades it");
     assert!(
         !may(&m, "own", "pam") && !may(&m, "own", "bob"),
         "the publisher does not"
     );
     assert!(!m.state.upgrades_unbound(&m.state.apps["own"]));
-    // An instance that names no release is judged by its bundle's.
-    assert!(may(&m, "inst", "bob") && !may(&m, "inst", "cora"));
+    // Whatever its release says, the organization's owner approves an instance's upgrades.
+    assert!(may(&m, "inst", "cora") && !may(&m, "inst", "bob"));
 
     let e = m
         .run_unproven(upgrade_to("own", "pam", "b1", Some(("p", "2.0.0"))))
         .unwrap_err();
-    assert!(e.message().contains("needs its owner"), "{e}");
+    assert_eq!(e, NOT_AN_UPGRADE_APPROVER, "{e}");
     let e = m
         .run_unproven(upgrade_to("own", "cora", "b2", Some(("p", "1.1.0"))))
         .unwrap_err();
@@ -2098,27 +1849,16 @@ fn an_instance_is_upgraded_as_the_release_it_runs_says() {
         e.message().contains("not moved"),
         "never to a publisher release: {e}"
     );
-
-    // Replayed before the mark, the bundle's first release judged it.
-    let mut old = SystemMachine {
-        state: m.state.clone(),
-        ..Default::default()
-    };
-    *old.state.attributes_by_release = false;
-    assert!(may(&old, "own", "pam") && !may(&old, "own", "cora"));
 }
 
-/// From `Feature::OwnerApprovedUpgrades` on, only an owner or admin of an app's
+/// Only an owner or admin of an app's
 /// organization approves its upgrades, whatever its package declares: not the app's
 /// creator as a member, a team's lead or a member holding `MANAGE_APPLICATION`, nor
 /// the publisher's organization for an instance elsewhere; a `publisher` package's
-/// instance is its organization's to upgrade, its key bound or not. Judged at apply
-/// for an entry that says so (`owner_approves`) or once the logged cluster version
-/// brings the rule; an entry logged before replays as it applied. Runs and upgrade
-/// keys follow the same rule.
+/// instance is its organization's to upgrade, its key bound or not. Judged at apply.
+/// Runs and upgrade keys follow the same rule.
 #[test]
 fn only_an_organizations_owner_and_admins_approve_its_upgrades() {
-    use super::cluster_version::Feature;
     use super::NOT_AN_UPGRADE_APPROVER;
     use crate::types::caps::MANAGE_APPLICATION;
     let (key, signer) = publisher_key(14);
@@ -2158,14 +1898,10 @@ fn only_an_organizations_owner_and_admins_approve_its_upgrades() {
             .unwrap(),
         );
     }
-    let may = |m: &SystemMachine, app: &str, who: &str, rule: bool| {
-        m.state.may_upgrade(&m.state.apps[app], who, rule)
-    };
-    // As before: the creator while a member, the team's lead, a holder of the capability.
-    assert!(may(&m, "mine", "dan", false));
-    assert!(may(&m, "onteam", "lee", false));
-    assert!(may(&m, "mine", "mia", false));
-    // Under the rule: the owner and admins only.
+    let may =
+        |m: &SystemMachine, app: &str, who: &str| m.state.may_upgrade(&m.state.apps[app], who);
+    // The owner and admins only: not the creator as a member, the team's lead or a holder
+    // of the capability.
     for app in ["mine", "onteam"] {
         for (who, expected) in [
             ("cora", true),
@@ -2175,69 +1911,33 @@ fn only_an_organizations_owner_and_admins_approve_its_upgrades() {
             ("mia", false),
             ("pam", false),
         ] {
-            assert_eq!(may(&m, app, who, true), expected, "{app} {who}");
+            assert_eq!(may(&m, app, who), expected, "{app} {who}");
         }
     }
-    let flagged = |app: &str, who: &str| {
-        let mut cmd = upgrade_to(app, who, "b2", Some(("p", "1.1.0")));
-        if let SystemCmd::UpgradeApp { owner_approves, .. } = &mut cmd {
-            *owner_approves = true;
-        }
-        cmd
-    };
-    assert_eq!(
-        flagged("mine", "dan").features(),
-        [Feature::OwnerApprovedUpgrades]
-    );
+    let up = |app: &str, who: &str| upgrade_to(app, who, "b2", Some(("p", "1.1.0")));
     assert!(upgrade_to("mine", "dan", "b2", None).features().is_empty());
     for (app, who) in [("mine", "dan"), ("onteam", "lee"), ("mine", "mia")] {
         assert_eq!(
-            m.run_unproven(flagged(app, who)),
+            m.run_unproven(up(app, who)),
             Err(NOT_AN_UPGRADE_APPROVER.into()),
             "{app} {who}"
         );
     }
-    // An entry logged before the rule replays as it applied.
-    let mut old = SystemMachine {
-        state: m.state.clone(),
-        ..Default::default()
-    };
-    let _ok = old
-        .run_unproven(upgrade_to("mine", "dan", "b2", Some(("p", "1.1.0"))))
-        .unwrap();
-    assert_eq!(old.state.apps["mine"].bundle, "b2");
-    // Once the logged cluster version brings it, an entry without the flag is judged by it.
-    let mut new = SystemMachine {
-        state: m.state.clone(),
-        ..Default::default()
-    };
-    *new.state.cluster_version = Some(Feature::OwnerApprovedUpgrades.since().into());
-    assert_eq!(
-        new.run_unproven(upgrade_to("mine", "dan", "b2", Some(("p", "1.1.0")))),
-        Err(NOT_AN_UPGRADE_APPROVER.into())
-    );
-    let _ok = m.run_unproven(flagged("onteam", "eve")).unwrap();
-    let _ok = m.run_unproven(flagged("mine", "cora")).unwrap();
+    let _ok = m.run_unproven(up("onteam", "eve")).unwrap();
+    let _ok = m.run_unproven(up("mine", "cora")).unwrap();
     assert_eq!(m.state.apps["mine"].bundle, "b2");
-
     // A run: only the organization's owner or an admin starts one.
-    let run = |by: &str, id: &str, flag: bool| -> SystemCmd {
+    let run = |by: &str, id: &str| -> SystemCmd {
         serde_json::from_value(json!({ "op": "startUpgradeRun", "args": { "org": "cust",
             "run": { "runId": id, "package": "p", "version": "1.1.0", "by": by,
-                "startedAt": 1, "apps": [], "done": [], "failed": {}, "finished": false },
-            "owner_approves": flag } }))
+                "startedAt": 1, "apps": [], "done": [], "failed": {}, "finished": false } } }))
         .unwrap()
     };
     assert_eq!(
-        run("mia", "r1", true).features(),
-        [Feature::OwnerApprovedUpgrades]
-    );
-    assert_eq!(
-        m.run_unproven(run("mia", "r1", true)),
+        m.run_unproven(run("mia", "r1")),
         Err(NOT_AN_UPGRADE_APPROVER.into())
     );
-    let _ok = m.run_unproven(run("mia", "r0", false)).unwrap();
-    let _ok = m.run_unproven(run("eve", "r2", true)).unwrap();
+    let _ok = m.run_unproven(run("eve", "r2")).unwrap();
 
     // An upgrade key: made only for an account the rule lets upgrade the app.
     let record = |account: &str| super::ApiKeyRecord {
@@ -2257,14 +1957,12 @@ fn only_an_organizations_owner_and_admins_approve_its_upgrades() {
             proof_key: String::new(),
         }),
     };
-    let fits = |account: &str, rule: bool| {
+    let fits = |account: &str| {
         let r = record(account);
-        m.state
-            .upgrade_key_fits(&r, r.upgrades.as_ref().unwrap(), rule)
+        m.state.upgrade_key_fits(&r, r.upgrades.as_ref().unwrap())
     };
-    assert_eq!(fits("mia", false), Ok(()));
-    assert_eq!(fits("mia", true), Err(NOT_AN_UPGRADE_APPROVER));
-    assert_eq!(fits("eve", true), Ok(()));
+    assert_eq!(fits("mia"), Err(NOT_AN_UPGRADE_APPROVER));
+    assert_eq!(fits("eve"), Ok(()));
 
     // A package its publisher upgrades: the customer's owner and admins approve, the
     // publisher's admins do not, bound or not; a publisher's run covers only the
@@ -2277,22 +1975,18 @@ fn only_an_organizations_owner_and_admins_approve_its_upgrades() {
     if let Some(o) = sealed.state.orgs.get_mut("pub") {
         let _prev = o.members.insert("bob".into(), crate::types::OrgRole::Admin);
     }
-    let inst = |m: &SystemMachine, who: &str, rule: bool| {
-        m.state.may_upgrade(&m.state.apps["inst"], who, rule)
-    };
-    assert!(!inst(&sealed, "cora", false), "unbound: nobody, as before");
-    assert!(inst(&sealed, "cora", true) && inst(&sealed, "eve", true));
+    let inst = |m: &SystemMachine, who: &str| m.state.may_upgrade(&m.state.apps["inst"], who);
+    assert!(inst(&sealed, "cora") && inst(&sealed, "eve"));
     let _ok = sealed
         .run_unproven(bind(&key, &signer, ("pub", "pub"), 0, "pam"))
         .unwrap();
-    assert!(inst(&sealed, "bob", false), "as before: the publisher's");
     for (who, expected) in [
         ("cora", true),
         ("eve", true),
         ("pam", false),
         ("bob", false),
     ] {
-        assert_eq!(inst(&sealed, who, true), expected, "{who}");
+        assert_eq!(inst(&sealed, who), expected, "{who}");
     }
     let _prev = sealed.state.apps.insert(
         "own".into(),
@@ -2303,21 +1997,8 @@ fn only_an_organizations_owner_and_admins_approve_its_upgrades() {
         }))
         .unwrap(),
     );
-    let _ok = sealed.run_unproven(SystemCmd::AttributeByRelease).unwrap();
-    let mut before = sealed.state.published_run_apps("p", "bob", true, false);
-    before.sort();
-    assert_eq!(before, ["inst", "own"], "as before: every instance");
-    assert_eq!(
-        sealed.state.published_run_apps("p", "bob", true, true),
-        ["own"]
-    );
-    let sealed_up = |who: &str| {
-        let mut cmd = upgrade_to("inst", who, "b2", Some(("p", "1.1.0")));
-        if let SystemCmd::UpgradeApp { owner_approves, .. } = &mut cmd {
-            *owner_approves = true;
-        }
-        cmd
-    };
+    assert_eq!(sealed.state.published_run_apps("p", "bob"), ["own"]);
+    let sealed_up = |who: &str| upgrade_to("inst", who, "b2", Some(("p", "1.1.0")));
     assert_eq!(
         sealed.run_unproven(sealed_up("bob")),
         Err(NOT_AN_UPGRADE_APPROVER.into())
@@ -2827,7 +2508,6 @@ fn a_pinned_instances_restore_is_signed_over_what_it_runs() {
 /// `kv` upgraded to 2.0.0 and then 3.0.0 (taking restore points at 10 and 11), and a replica.
 fn late_releases() -> SystemMachine {
     let mut m = lineage_fixture();
-    *m.state.attributes_by_release = true;
     for version in ["2.0.0", "3.0.0", "4.0.0"] {
         let mut cmd = install_pinned("alice", version);
         if let SystemCmd::InstallPackage { release, .. } = &mut cmd {
@@ -3012,12 +2692,7 @@ fn an_import_keeps_a_pinned_instance_on_its_lineage() {
     let kv = low.apps.get_mut("kv").unwrap();
     kv.release = None;
     kv.lineage.as_mut().unwrap().floor = "1.0.0".into();
-    let _gone = low.bundles.remove("b-1.1.0");
     let mut m = fresh(None);
-    let _prev = m
-        .state
-        .bundles
-        .insert("b-1.1.0".into(), old.state.bundles["b-1.1.0"].clone());
     let _ok = m.run_unproven(import(&low)).unwrap();
     assert_eq!(
         m.state.apps["kv"].lineage, pinned,
@@ -3080,7 +2755,6 @@ fn an_import_keeps_a_pinned_instance_on_its_lineage() {
     kv.release = None;
     kv.created_at = 1;
     let mut m = fresh(None);
-    *m.state.attributes_by_release = true;
     let _ok = m.run_unproven(import(&bare)).unwrap();
     assert_eq!(m.state.apps["kv"].release, None, "governance as imported");
     m.state.apps.get_mut("kv").unwrap().restore = None;
@@ -3302,11 +2976,10 @@ fn an_app_is_attached_with_its_managers_consent_and_detached_with_it() {
 
 /// A deployment's offer moves an instance only while it serves: once the release it names is
 /// one nobody who acts for the deployment's owner may use, an upgrade to it is refused
-/// `OUTSIDE_DEPLOYMENT` from the logged version that brings private releases; an entry
-/// logged below it replays as it applied.
+/// `OUTSIDE_DEPLOYMENT`.
 #[test]
-fn an_offer_that_no_longer_serves_moves_no_instance_from_the_version_that_brings_the_rule() {
-    use super::{cluster_version::Feature, Deployer, Deployments, OUTSIDE_DEPLOYMENT};
+fn an_offer_that_no_longer_serves_moves_no_instance() {
+    use super::{Deployer, Deployments, OUTSIDE_DEPLOYMENT};
     let mut m = deploying(Deployments::Open);
     let _ok = m.run_unproven(install_declaring("alice", "1.0.0")).unwrap();
     let _ok = m.run_unproven(install_declaring("alice", "2.0.0")).unwrap();
@@ -3342,20 +3015,7 @@ fn an_offer_that_no_longer_serves_moves_no_instance_from_the_version_that_brings
         v.visibility = Some(super::Visibility::Private);
         v.orgs = std::collections::BTreeSet::from(["elsewhere".to_owned()]);
     }
-    let mut up = upgrade_to("i1", "bob", "b-2.0.0", Some(("p", "2.0.0")));
-    if let SystemCmd::UpgradeApp { in_deployment, .. } = &mut up {
-        *in_deployment = true;
-    }
-    let mut old = SystemMachine {
-        state: m.state.clone(),
-        ..Default::default()
-    };
-    *old.state.cluster_version = Some(Feature::UpgradeInDeployment.since().to_owned());
-    assert!(
-        old.run_unproven(up.clone()).is_ok(),
-        "replayed as it applied"
-    );
-    *m.state.cluster_version = Some(Feature::PrivateReleases.since().to_owned());
+    let up = upgrade_to("i1", "bob", "b-2.0.0", Some(("p", "2.0.0")));
     assert_eq!(m.run_unproven(up).unwrap_err(), OUTSIDE_DEPLOYMENT);
     assert_eq!(
         m.state.apps["i1"].release.as_ref().unwrap().version,
@@ -3368,7 +3028,6 @@ fn an_offer_that_no_longer_serves_moves_no_instance_from_the_version_that_brings
 /// is refused from then on, and a later release that declares nothing keeps the pin.
 #[test]
 fn an_upgrade_into_a_pinning_release_pins_the_instance() {
-    use super::cluster_version::Feature;
     use super::{LINEAGE_OLDER_RELEASE, UPGRADE_CLASS_MISMATCH};
     let mut m = classified();
     m.state
@@ -3393,7 +3052,6 @@ fn an_upgrade_into_a_pinning_release_pins_the_instance() {
     );
     assert_eq!(m.state.apps["inst"].lineage, None);
     let up = classified_upgrade("cora", "1.0.1", Some(pins), 10);
-    assert!(up.features().contains(&Feature::PinnedLineage));
     let _ok = m.run_unproven(up).unwrap();
     let signer = m.state.packages["p"].signer_id.clone();
     let pinned = |floor: &str| {
@@ -3481,7 +3139,6 @@ fn only_a_units_run_keeps_member_targets() {
         );
     }
     m.index = 10;
-    let _ok = m.run(SystemCmd::RequireCurrentRules).unwrap();
     m.index = 11;
     // An organization's run whose entry adds targets its consent never stated.
     let c = consent(
@@ -3504,8 +3161,6 @@ fn only_a_units_run_keeps_member_targets() {
             org: "org".into(),
             run: Box::new(run),
             consent: c,
-            by_release: false,
-            owner_approves: false,
             published: None,
         })
         .unwrap();
@@ -3532,17 +3187,14 @@ fn only_a_units_run_keeps_member_targets() {
 
 /// Security review, the instance-invite side of `inviteCreatorStanding`: an instance invite
 /// was judged only by its token, so a manager who lost the instance (demoted, removed) still
-/// named people on it through an invite made before. From the logged version that brings the
-/// rule, an instance invite names nobody once its creator no longer manages the instance's
-/// grants; an entry logged before replays as it applied.
+/// named people on it through an invite made before. An instance invite names nobody once
+/// its creator no longer manages the instance's grants.
 #[test]
 fn an_instance_invite_gives_nothing_once_its_creator_no_longer_manages_the_instance() {
-    use super::cluster_version::Feature;
-
     // Bob, an admin of `org`, mints an invite to Alice's instance `oa` of it; Carol is a
     // member, so redeeming names her on it.
-    let made_by_bob = |version: Option<&str>| {
-        let (mut m, ..) = cluster_at(version);
+    let made_by_bob = || {
+        let (mut m, ..) = proven_cluster();
         let mut oa = m.state.apps["app"].clone();
         oa.app_id = "oa".into();
         oa.org = "org".into();
@@ -3585,13 +3237,8 @@ fn an_instance_invite_gives_nothing_once_its_creator_no_longer_manages_the_insta
         signature: crate::proof::sign_invite_redeem(token, who, 20),
     };
 
-    // Before the version, his invite still names Carol, as an earlier release applied it.
-    let mut m = made_by_bob(None);
-    let _ok = m.run(redeem("inv_bob", "carol")).unwrap();
-    assert!(m.state.apps["oa"].access.names("carol"));
-
-    // From it, his invite names nobody and spends no use; the owner's still works.
-    let mut m = made_by_bob(Some(Feature::InviteCreatorStanding.since()));
+    // His invite names nobody and spends no use; the owner's still works.
+    let mut m = made_by_bob();
     assert_eq!(
         m.run(redeem("inv_bob", "carol")).unwrap_err(),
         INVITE_CREATOR_LACKS

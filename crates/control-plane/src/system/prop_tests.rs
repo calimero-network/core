@@ -104,8 +104,6 @@ enum Op {
     RevokeAllSessions {
         actor: usize,
     },
-    RequireCurrentRules,
-    ExpireProofs,
     /// An entry logged earlier, logged again (`back` from the end).
     Replay {
         back: usize,
@@ -145,8 +143,6 @@ fn op() -> impl Strategy<Value = Op> {
         1 => (who(), 0..3_usize, proof())
             .prop_map(|(actor, key, proof)| Op::RevokeApiKey { actor, key, proof }),
         1 => who().prop_map(|actor| Op::RevokeAllSessions { actor }),
-        1 => Just(Op::RequireCurrentRules),
-        1 => Just(Op::ExpireProofs),
         2 => any::<usize>().prop_map(|back| Op::Replay { back }),
     ]
 }
@@ -166,7 +162,6 @@ impl Log {
             entries: Vec::new(),
         };
         log.push(&SystemCmd::Genesis {
-            session_proofs: true,
             governance: all(Authority::Owner),
             release: Some("2.0.0".into()),
             operator_key: Some(operator_signer().1),
@@ -232,8 +227,6 @@ impl Log {
                 release: Some("2.0.0".into()),
                 recovery_key: None,
                 at,
-                name_fits: true,
-                personal: false,
                 app_team: None,
                 capabilities: None,
             },
@@ -324,7 +317,6 @@ impl Log {
                     TeamJoin::Invite
                 },
                 actor: PEOPLE[actor].into(),
-                member_child_teams: true,
             },
             Op::SetTeamMember {
                 actor,
@@ -390,9 +382,6 @@ impl Log {
                     hash,
                     record,
                     consent,
-                    owner_in_org: true,
-                    owner_in_team: true,
-                    owner_approves: false,
                     then: Vec::new(),
                 }
             }
@@ -416,8 +405,6 @@ impl Log {
                 actor: PEOPLE[actor].into(),
                 now: at,
             },
-            Op::RequireCurrentRules => SystemCmd::RequireCurrentRules,
-            Op::ExpireProofs => SystemCmd::ExpireProofs,
         };
         self.push(&cmd);
     }
@@ -641,8 +628,6 @@ fn every_kind_of_generated_entry_applies_when_proven() {
             proof: own,
         },
         Op::RevokeAllSessions { actor: 1 },
-        Op::RequireCurrentRules,
-        Op::ExpireProofs,
     ];
     let mut log = Log::new();
     for op in &ops {

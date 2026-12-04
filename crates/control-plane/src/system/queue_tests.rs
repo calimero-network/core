@@ -394,9 +394,7 @@ fn deleting_an_app_releases_its_runs_and_grants_the_next() {
     m.run(SystemCmd::DeleteApp {
         app_id: "a1".into(),
         actor: "alice".into(),
-        owner_in_org: true,
-        owner_in_team: true,
-        members: None,
+        members: Vec::new(),
     })
     .unwrap();
     assert_eq!(granted(&m), pairs(&[("b1", "r3")]));
@@ -426,56 +424,6 @@ fn deleting_an_org_releases_the_runs_of_all_its_apps() {
     .unwrap();
     assert_eq!(m.state.compute.keys().collect::<Vec<_>>(), ["b1"]);
     assert_eq!(granted(&m), pairs(&[("b1", "r3")]));
-}
-
-#[test]
-fn a_transferred_personal_apps_runs_are_billed_to_the_new_owner() {
-    let mut m = machine();
-    let _prev = m.state.orgs.insert(
-        "p-alice".into(),
-        serde_json::from_value(json!({
-            "orgId": "p-alice", "name": "Personal", "members": { "alice": "owner" },
-            "teams": {}, "personal": true,
-        }))
-        .unwrap(),
-    );
-    m.run(SystemCmd::Genesis {
-        governance: calimero_primitives::governance::Governance::default(),
-        release: Some("2.0.0".into()),
-        operator_key: None,
-        nodes: Vec::new(),
-        session_proofs: false,
-    })
-    .unwrap();
-    m.run(SystemCmd::CreateAccount {
-        at: 0,
-        account: serde_json::from_value(
-            json!({ "accountId": "bob", "name": "bob", "createdAt": 0, "passkeys": [] }),
-        )
-        .unwrap(),
-        invite: None,
-        refresh: None,
-        consent: serde_json::Value::Null,
-        personal_org: Some(crate::system::PersonalOrgSeed {
-            org_id: "p-bob".into(),
-            release: None,
-        }),
-    })
-    .unwrap();
-    m.run(acquire("p", "r1", 1)).unwrap();
-    m.run_unproven(SystemCmd::TransferApp {
-        app_id: "p".into(),
-        to: "bob".into(),
-        actor: "alice".into(),
-        consent: serde_json::Value::Null,
-        owner_in_org: true,
-        owner_in_team: true,
-        org: None,
-    })
-    .unwrap();
-    // It went to bob's personal organization, which pays its runs now.
-    assert_eq!(m.state.apps["p"].org, "p-bob");
-    assert_eq!(m.state.run_slot("p", "r1").unwrap().payer, "p-bob");
 }
 
 #[test]
@@ -533,9 +481,7 @@ fn deleting_an_app_forgets_its_released_ids() {
     m.run(SystemCmd::DeleteApp {
         app_id: "a1".into(),
         actor: "alice".into(),
-        owner_in_org: true,
-        owner_in_team: true,
-        members: None,
+        members: Vec::new(),
     })
     .unwrap();
     assert!(m.state.released_runs.is_empty());

@@ -24,8 +24,6 @@ fn a_refusals_status_comes_from_its_kind_not_its_wording() {
         release: None,
         recovery_key: None,
         at: 0,
-        name_fits: true,
-        personal: false,
         app_team: None,
         capabilities: None,
     };
@@ -78,7 +76,6 @@ fn a_create_apps_refusals_keep_their_wording_and_code() {
             app: Box::new(serde_json::from_value(app).unwrap()),
             org: None,
             unit_offer,
-            offers_only: false,
         }
     };
     let offer = PackageRef {
@@ -137,8 +134,6 @@ fn an_org_commands_refusals_keep_their_wording_and_code() {
         parent,
         metadata: None,
         actor: "alice".into(),
-        all_apps_rows: true,
-        close_drops_below: true,
     };
     let cases = [
         (
@@ -158,8 +153,6 @@ fn an_org_commands_refusals_keep_their_wording_and_code() {
                 release: None,
                 recovery_key: None,
                 at: 0,
-                name_fits: true,
-                personal: false,
                 app_team: None,
                 capabilities: None,
             },
@@ -193,7 +186,6 @@ fn an_org_commands_refusals_keep_their_wording_and_code() {
                 parent: None,
                 join: crate::types::TeamJoin::Invite,
                 actor: "alice".into(),
-                member_child_teams: true,
             },
             "team exists",
         ),
@@ -279,10 +271,6 @@ fn fleet_refusals_keep_their_wording_and_code() {
             (
                 json!({ "op": "setOrgQuotas", "args": { "payer": "", "quotas": {} } }),
                 "a payer is named, in at most 128 bytes",
-            ),
-            (
-                json!({ "op": "requireSessionProofs" }),
-                "session proofs are required already",
             ),
         ],
     );

@@ -535,14 +535,10 @@ impl Sessions {
         n
     }
 
-    /// Note exchanged token `hash`, whole or (`bounded`) as [`rotated_only`] keeps it, and
-    /// drop its session's oldest past [`MAX_ROTATED_PER_SESSION`] when `bounded`.
-    fn note_rotated(&mut self, hash: String, record: RefreshRecord, bounded: bool) {
-        let record = if bounded {
-            rotated_only(record)
-        } else {
-            record
-        };
+    /// Note exchanged token `hash` as [`rotated_only`] keeps it, and drop its session's
+    /// oldest past [`MAX_ROTATED_PER_SESSION`].
+    fn note_rotated(&mut self, hash: String, record: RefreshRecord) {
+        let record = rotated_only(record);
         *self.rotated_seq += 1;
         let session = record.session.clone();
         let _new = self.rotated_refresh.insert(
@@ -552,9 +548,6 @@ impl Sessions {
                 record,
             },
         );
-        if !bounded {
-            return;
-        }
         let held = self
             .rotated_refresh
             .find("session", &[KeyPart::Str(session)], None, None);
@@ -622,12 +615,11 @@ impl SystemState {
         n
     }
 
-    /// Note refresh token `hash` exchanged: before `IndexedSessions`, its whole record; from
-    /// it on, only what a second use is judged by (`sessions::authorize_reuse` reads the holder
-    /// key, `RefreshReused` the session), and the session's oldest exchanged tokens dropped past
-    /// [`MAX_ROTATED_PER_SESSION`], read through the session index.
+    /// Note refresh token `hash` exchanged: only what a second use is judged by
+    /// (`sessions::authorize_reuse` reads the holder key, `RefreshReused` the session), and the
+    /// session's oldest exchanged tokens dropped past [`MAX_ROTATED_PER_SESSION`], read through
+    /// the session index.
     pub fn note_rotated(&mut self, hash: String, record: RefreshRecord) {
-        let bounded = self.cluster_brings(cluster_version::Feature::IndexedSessions);
-        self.sessions.note_rotated(hash, record, bounded);
+        self.sessions.note_rotated(hash, record);
     }
 }

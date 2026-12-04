@@ -90,6 +90,7 @@ fn a_private_release_is_used_only_in_the_organizations_it_was_installed_for() {
     let _ok = m.run_authorized(genesis(all(Authority::Owner))).unwrap();
     for who in ["alice", "bob", "carol", "dave"] {
         let _ok = m.run_authorized(account(who)).unwrap();
+        own_org(&mut m, who);
     }
     // A (alice's) holds carol and dave as a guest; B (bob's) holds alice.
     let join = |m: &mut SystemMachine, org: &str, who: &str, role: OrgRole| {
@@ -182,6 +183,7 @@ fn reaching_an_instance_never_reads_another_packages_release_of_its_wasm() {
     let _ok = m.run_authorized(genesis(all(Authority::Owner))).unwrap();
     for who in ["alice", "bob"] {
         let _ok = m.run_authorized(account(who)).unwrap();
+        own_org(&mut m, who);
     }
     for (package, by, visibility) in [("secret", "alice", "private"), ("notes", "bob", "public")] {
         let _ok = m
@@ -238,6 +240,7 @@ fn a_private_release_for_no_organization_is_its_installers_alone() {
     let _ok = m.run_authorized(install("bob", &[])).unwrap();
     assert!(seen(&m, "bob") && !seen(&m, "carol"));
 
+    own_org(&mut m, "carol");
     let _ok = m.run_authorized(install("carol", &[p("carol")])).unwrap();
     assert!(seen(&m, "carol"));
     assert!(
@@ -247,15 +250,14 @@ fn a_private_release_for_no_organization_is_its_installers_alone() {
 }
 
 /// A package's first installer uninstalls (and manages the origins of) only the releases it
-/// may use, from the logged version that brings private releases; an entry logged below it
-/// replays as it applied.
+/// may use.
 #[test]
 fn an_uninstall_takes_only_the_releases_its_actor_may_use() {
-    use super::cluster_version::Feature;
     let mut m = SystemMachine::default();
     let _ok = m.run_authorized(genesis(all(Authority::Owner))).unwrap();
     for who in ["alice", "bob"] {
         let _ok = m.run_authorized(account(who)).unwrap();
+        own_org(&mut m, who);
     }
     let install =
         |by: &str, version: &str, visibility: &str, orgs: &[String]| SystemCmd::InstallPackage {
@@ -280,14 +282,6 @@ fn an_uninstall_takes_only_the_releases_its_actor_may_use() {
         actor: "bob".into(),
     };
 
-    let mut old = SystemMachine {
-        state: m.state.clone(),
-        ..Default::default()
-    };
-    let gone = old.run_authorized(uninstall(Some("2.0.0"))).unwrap();
-    assert_eq!(gone["removed"], json!(["2.0.0"]), "replayed as it applied");
-
-    *m.state.cluster_version = Some(Feature::PrivateReleases.since().to_owned());
     assert_eq!(
         m.run_authorized(uninstall(Some("2.0.0"))),
         m.run_authorized(uninstall(Some("9.9.9")))
@@ -301,18 +295,13 @@ fn an_uninstall_takes_only_the_releases_its_actor_may_use() {
     );
     // Nor does the first installer manage the origins of releases it may not use.
     assert!(!m.state.manages_package("p", "bob"));
-    let mut before = m.state.clone();
-    *before.cluster_version = None;
-    assert!(before.manages_package("p", "bob"), "as it applied before");
 }
 
 /// An app team is named, and a package named outright is found, only from the releases its
-/// actor may use, from the logged version that brings private releases: a package with
-/// none answers as a missing one, and a team (by a scope or a move) is named after the
-/// newest release the actor may use. Entries logged below it apply as they did.
+/// actor may use: a package with none answers as a missing one, and a team (by a scope or a
+/// move) is named after the newest release the actor may use.
 #[test]
 fn an_app_team_reads_only_the_releases_its_actor_may_use() {
-    use super::cluster_version::Feature;
     let mut m = SystemMachine::default();
     let _ok = m.run_authorized(genesis(all(Authority::Owner))).unwrap();
     let _ok = m.run_authorized(account("alice")).unwrap();
@@ -380,9 +369,6 @@ fn an_app_team_reads_only_the_releases_its_actor_may_use() {
         nonce: package.into(),
         actor: "alice".into(),
         consent: Value::Null,
-        member_child_teams: true,
-        all_apps_rows: true,
-        by_release: true,
     };
     let scope = |package: &str| scope_in("org", package);
     // A target with an app team gives a moved app one of its own.
@@ -391,27 +377,6 @@ fn an_app_team_reads_only_the_releases_its_actor_may_use() {
         m.state.orgs[org].app_team(package).map(|t| t.name.clone())
     };
 
-    let mut old = SystemMachine {
-        state: m.state.clone(),
-        ..Default::default()
-    };
-    let _ok = old.run_unproven(scope("p")).unwrap();
-    let _ok = old.run_unproven(scope("q")).unwrap();
-    assert_eq!(
-        team_name(&old, "org", "p").as_deref(),
-        Some("Secret"),
-        "as it applied"
-    );
-    let _ok = old
-        .run_unproven(move_app("a", "dst", "alice", false, Value::Null))
-        .unwrap();
-    assert_eq!(
-        team_name(&old, "dst", "p").as_deref(),
-        Some("Secret"),
-        "as it applied"
-    );
-
-    *m.state.cluster_version = Some(Feature::PrivateReleases.since().to_owned());
     assert_eq!(m.run_unproven(scope("q")), m.run_unproven(scope("missing")));
     assert_eq!(team_name(&m, "org", "q"), None);
     let _ok = m.run_unproven(scope("p")).unwrap();
@@ -424,11 +389,9 @@ fn an_app_team_reads_only_the_releases_its_actor_may_use() {
 
 /// A release of another signer's package pins a private module only while it is private to
 /// the module's own organizations, judged at apply on the release as the install leaves it
-/// (an install again for another organization included), from the logged version that
-/// brings private releases; an entry logged below it applies as it did.
+/// (an install again for another organization included).
 #[test]
 fn a_private_module_is_pinned_only_into_a_release_private_to_its_organizations() {
-    use super::cluster_version::Feature;
     let mut m = SystemMachine::default();
     let _ok = m.run_authorized(genesis(all(Authority::Owner))).unwrap();
     for who in ["vic", "mia"] {
@@ -481,13 +444,6 @@ fn a_private_module_is_pinned_only_into_a_release_private_to_its_organizations()
         )
     };
 
-    let mut old = SystemMachine {
-        state: m.state.clone(),
-        ..Default::default()
-    };
-    let _ok = old.run_authorized(q("a")).expect("replayed as it applied");
-
-    *m.state.cluster_version = Some(Feature::PrivateReleases.since().to_owned());
     assert_eq!(
         m.run_authorized(q("a")),
         Err("a module the pipelines use is no longer installed".into())
@@ -529,6 +485,7 @@ fn a_release_recorded_before_visibility_keeps_the_rule_from_before() {
     let _ok = m.run_authorized(genesis(all(Authority::Owner))).unwrap();
     for who in ["alice", "bob", "carol"] {
         let _ok = m.run_authorized(account(who)).unwrap();
+        own_org(&mut m, who);
     }
     let _prev = m
         .state
@@ -593,6 +550,7 @@ fn a_compute_component_is_recorded_beside_its_service_and_never_run_as_an_app() 
     let mut m = SystemMachine::default();
     let _ok = m.run_authorized(genesis(all(Authority::Owner))).unwrap();
     let _ok = m.run_authorized(account("alice")).unwrap();
+    own_org(&mut m, "alice");
     let release = |version: &str, main: &str, job: Option<&str>| SystemCmd::InstallPackage {
         package: "p".into(),
         signer_id: "did:key:z".into(),
@@ -653,7 +611,6 @@ fn a_compute_component_is_recorded_beside_its_service_and_never_run_as_an_app() 
         ),
         org: None,
         unit_offer: None,
-        offers_only: false,
     }
     };
     let e = m.run_unproven(with_compute("bad", "j2")).unwrap_err();
@@ -671,13 +628,8 @@ fn a_compute_component_is_recorded_beside_its_service_and_never_run_as_an_app() 
         run: None,
         consent: Value::Null,
         release: None,
-        owner_in_org: true,
-        owner_in_team: true,
-        in_deployment: false,
-        owner_approves: false,
         class: None,
         auto: false,
-        members_stay: false,
         restore_point: None,
     };
     let e = m.run_unproven(upgrade("j1", None)).unwrap_err();
@@ -708,6 +660,7 @@ fn a_compute_release_is_charged_each_parts_own_size() {
     let mut m = SystemMachine::default();
     let _ok = m.run_authorized(genesis(all(Authority::Owner))).unwrap();
     let _ok = m.run_authorized(account("alice")).unwrap();
+    own_org(&mut m, "alice");
     m.state.quotas.max_bundle_bytes_per_account = 37;
     let release = |version: &str, main: &str, job: &str| SystemCmd::InstallPackage {
         package: "p".into(),
@@ -758,6 +711,7 @@ fn a_release_whose_compute_component_an_app_still_uses_is_not_uninstalled() {
     let mut m = SystemMachine::default();
     let _ok = m.run_authorized(genesis(all(Authority::Owner))).unwrap();
     let _ok = m.run_authorized(account("alice")).unwrap();
+    own_org(&mut m, "alice");
     let install = |version: &str, main: &str, job: &str| SystemCmd::InstallPackage {
         package: "p".into(),
         signer_id: "did:key:z".into(),
@@ -802,7 +756,6 @@ fn a_release_whose_compute_component_an_app_still_uses_is_not_uninstalled() {
         ),
         org: None,
         unit_offer: None,
-        offers_only: false,
     };
     let _ok = m.run_unproven(app).unwrap();
     let uninstall = |version: &str| SystemCmd::UninstallPackage {
@@ -922,7 +875,6 @@ fn a_publisher_approves_the_releases_of_every_instance_of_its_packages() {
         ),
         org: None,
         unit_offer: None,
-        offers_only: false,
     };
     let e = m.run_unproven(create("second", "b1")).unwrap_err();
     assert!(e.is_deadline(), "{e}");
@@ -969,40 +921,31 @@ fn a_binding_signed_for_another_cluster_binds_nothing_here() {
     );
 }
 
-/// A package's manifest says who upgrades its instances. `publisher`:
-/// the publisher's `MANAGE_APPLICATION` holders, for every instance, and
-/// not the customer; until its key is bound, nobody. The
+/// A package's manifest says `publisher` or `owner` upgrades its
+/// instances; either way an instance's upgrades are its organization's
+/// owner's and admins', the customer's, never the publisher's. The
 /// declaration only loosens toward owners, at install and at upgrade.
 #[test]
-fn a_package_says_whether_its_publisher_or_each_owner_upgrades_it() {
+fn a_packages_instances_are_upgraded_by_their_organization_whatever_it_declares() {
     use super::PackageVersion;
-    use crate::types::caps::MANAGE_APPLICATION;
     let (key, signer) = publisher_key(9);
     let mut m = publishing(&signer, "publisher");
-    if let Some(o) = m.state.orgs.get_mut("pub") {
-        let _prev = o.capabilities.insert("bob".into(), MANAGE_APPLICATION);
-    }
-    if let Some(o) = m.state.orgs.get_mut("cust") {
-        let _prev = o.capabilities.insert("dan".into(), MANAGE_APPLICATION);
-    }
     let inst = |m: &SystemMachine| m.state.apps["inst"].clone();
-    let may = |m: &SystemMachine, who: &str| m.state.may_upgrade(&inst(m), who, false);
-
-    // Unbound: nobody upgrades a `publisher` package's instances yet.
-    for who in ["pam", "bob", "cora", "dan"] {
-        assert!(!may(&m, who), "{who}");
+    let may = |m: &SystemMachine, who: &str| m.state.may_upgrade(&inst(m), who);
+    let expected = [
+        ("pam", false),
+        ("bob", false),
+        ("cora", true),
+        ("dan", false),
+    ];
+    for (who, may_it) in expected {
+        assert_eq!(may(&m, who), may_it, "{who}");
     }
-
     let _ok = m
         .run_unproven(bind(&key, &signer, ("pub", "pub"), 0, "pam"))
         .unwrap();
-    for (who, expected) in [
-        ("pam", true),
-        ("bob", true),
-        ("cora", false),
-        ("dan", false),
-    ] {
-        assert_eq!(may(&m, who), expected, "{who}");
+    for (who, may_it) in expected {
+        assert_eq!(may(&m, who), may_it, "{who}, its key bound");
     }
     let upgrade = |actor: &str, bundle: &str| SystemCmd::UpgradeApp {
         compute_bundle: None,
@@ -1014,20 +957,15 @@ fn a_package_says_whether_its_publisher_or_each_owner_upgrades_it() {
         run: None,
         consent: serde_json::Value::Null,
         release: None,
-        owner_in_org: true,
-        owner_in_team: true,
-        in_deployment: false,
-        owner_approves: false,
         class: None,
         auto: false,
-        members_stay: false,
         restore_point: None,
     };
     assert!(
-        m.run_unproven(upgrade("cora", "b2")).is_err(),
-        "the customer may not"
+        m.run_unproven(upgrade("pam", "b2")).is_err(),
+        "the publisher may not"
     );
-    let _ok = m.run_unproven(upgrade("bob", "b2")).unwrap();
+    let _ok = m.run_unproven(upgrade("cora", "b2")).unwrap();
 
     // Releases: publisher first, then owner, never back.
     let install = |version: &str, upgrades: &str| SystemCmd::InstallPackage {
@@ -1055,8 +993,7 @@ fn a_package_says_whether_its_publisher_or_each_owner_upgrades_it() {
     );
     let _ok = m.run_unproven(install("0.8.0", "publisher")).unwrap();
 
-    // The instance moves to the owner release, by its publisher; then it
-    // is its owner's, and never goes back.
+    // The instance moves to the owner release; it never goes back.
     let _prev = m.state.bundles.insert(
         "h1.2.0".into(),
         serde_json::from_value(json!({
@@ -1065,21 +1002,19 @@ fn a_package_says_whether_its_publisher_or_each_owner_upgrades_it() {
         }))
         .unwrap(),
     );
-    let _ok = m.run_unproven(upgrade("pam", "h1.2.0")).unwrap();
+    let _ok = m.run_unproven(upgrade("cora", "h1.2.0")).unwrap();
     assert!(may(&m, "cora") && !may(&m, "pam"));
     assert!(
         m.run_unproven(upgrade("cora", "b1")).is_err(),
         "never back to the publisher"
     );
-    let _ok = m.run_unproven(upgrade("cora", "h1.2.0")).unwrap();
 }
 
 /// A WASM belongs to one signer: a release of another signer's package
 /// that ships it is refused, so that signer never gains
 /// the upgrades or the release approvals of the instances that run it.
-/// Where a cluster holds such a release from before, an instance is
-/// judged by the release it runs, and a release installed after an
-/// instance took a raw upload of the same WASM does not take it over.
+/// A release installed after an instance took a raw upload of the same
+/// WASM does not take it over.
 #[test]
 fn a_wasm_of_one_package_gives_another_no_authority() {
     use crate::types::caps::MANAGE_APPLICATION;
@@ -1100,7 +1035,6 @@ fn a_wasm_of_one_package_gives_another_no_authority() {
     let _ok = m
         .run_unproven(bind(&evil_key, &evil_signer, ("evil", "evil"), 0, "eve"))
         .unwrap();
-    let _ok = m.run_unproven(SystemCmd::AttributeByRelease).unwrap();
     instance_of(
         &mut m,
         "victim",
@@ -1120,36 +1054,7 @@ fn a_wasm_of_one_package_gives_another_no_authority() {
     let e = m.run_unproven(q("1.0.0", "b1", 0)).unwrap_err();
     assert_eq!(e, SHIPS_IN_OTHER_PACKAGE);
     assert!(!m.state.packages.contains_key("q"));
-
-    // A cluster that installed one before: the bundle is recorded under
-    // `q`, and the instance is still judged by the release it runs.
-    let mut legacy = SystemMachine {
-        state: m.state.clone(),
-        ..Default::default()
-    };
-    *legacy.state.attributes_by_release = false;
-    let _ok = legacy.run_unproven(q("1.0.0", "b1", 0)).unwrap();
-    if let Some(b) = legacy.state.bundles.get_mut("b1") {
-        b.package = Some(PackageRef {
-            package: "q".into(),
-            version: "1.0.0".into(),
-            service: None,
-            compute: false,
-        });
-    }
     let victim = |m: &SystemMachine| m.state.apps["victim"].clone();
-    assert!(
-        legacy.state.may_upgrade(&victim(&legacy), "eve", false),
-        "as replayed"
-    );
-    *legacy.state.attributes_by_release = true;
-    assert!(!legacy.state.may_upgrade(&victim(&legacy), "eve", false));
-    assert!(legacy.state.may_upgrade(&victim(&legacy), "cora", false));
-    assert_eq!(
-        legacy.state.approved_releases(&victim(&legacy)),
-        m.state.orgs.get("pub").map(|o| &o.approved_releases),
-        "the victim's publisher approves its releases"
-    );
 
     // A raw upload's instance: a release installed later that ships the
     // same WASM takes nothing from its owner.
@@ -1162,15 +1067,15 @@ fn a_wasm_of_one_package_gives_another_no_authority() {
             .map(|r| r.package.as_str()),
         Some("q")
     );
-    assert!(!m.state.may_upgrade(&rawapp, "eve", false));
-    assert!(m.state.may_upgrade(&rawapp, "cora", false));
+    assert!(!m.state.may_upgrade(&rawapp, "eve"));
+    assert!(m.state.may_upgrade(&rawapp, "cora"));
     assert_eq!(
         m.state.approved_releases(&rawapp),
         m.state.orgs.get("cust").map(|o| &o.approved_releases)
     );
 
     // The same signer may ship the WASM in another package of its own:
-    // each instance is governed by the release it runs.
+    // each instance's upgrades are still its organization's.
     let _ok = m
         .run_unproven(SystemCmd::InstallPackage {
             package: "p2".into(),
@@ -1190,13 +1095,10 @@ fn a_wasm_of_one_package_gives_another_no_authority() {
         json!({ "package": "p2", "version": "1.0.0" }),
     );
     let twin = m.state.apps["twin"].clone();
-    assert!(m.state.may_upgrade(&victim(&m), "cora", false));
-    assert!(!m.state.may_upgrade(&victim(&m), "pam", false));
-    assert!(
-        m.state.may_upgrade(&twin, "pam", false),
-        "p2 says publisher"
-    );
-    assert!(!m.state.may_upgrade(&twin, "cora", false));
+    assert!(m.state.may_upgrade(&victim(&m), "cora"));
+    assert!(!m.state.may_upgrade(&victim(&m), "pam"));
+    assert!(m.state.may_upgrade(&twin, "cora"), "p2 says publisher");
+    assert!(!m.state.may_upgrade(&twin, "pam"));
 }
 
 /// A pinning release names a semver version, so its instances can move forward; a release
@@ -1214,10 +1116,8 @@ fn a_pinning_release_names_a_semver_version() {
 /// A release's instance mode (`PackageVersion::instance_org`, the manifest's `instanceOrg`)
 /// is kept on its record, and left out of a record without it, which reads and writes as it
 /// did; installing the same release again with it fills it in and changes nothing else.
-/// The entry that carries it is `Feature::OrdinaryOrgs`.
 #[test]
 fn a_releases_instance_mode_is_kept_and_filled_in_on_a_record_from_before() {
-    use super::cluster_version::Feature;
     use super::Deployments;
     let mut m = deploying(Deployments::Open);
     let plain = install_release("notes", "1.0.0", &[], Value::Null);
@@ -1237,7 +1137,6 @@ fn a_releases_instance_mode_is_kept_and_filled_in_on_a_record_from_before() {
     if let SystemCmd::InstallPackage { release, .. } = &mut again {
         release.instance_org = Some(calimero_bundle::InstanceOrg::Standalone);
     }
-    assert_eq!(again.features(), [Feature::OrdinaryOrgs]);
     let _ok = m.run_unproven(again).unwrap();
     let mut after = serde_json::to_value(&m.state).unwrap();
     assert_eq!(
@@ -1257,7 +1156,7 @@ fn add_origin(actor: &str, package: &str, origin: &str, rp_id: &str, consent: Va
         origin: origin.into(),
         rp_id: rp_id.into(),
         served: false,
-        registration: String::new(),
+        registration: "r".into(),
         actor: actor.into(),
         at: 1,
         consent,
@@ -1270,7 +1169,7 @@ fn add_served(actor: &str, origin: &str, rp_id: &str, consent: Value) -> SystemC
         origin: origin.into(),
         rp_id: rp_id.into(),
         served: true,
-        registration: String::new(),
+        registration: "r".into(),
         actor: actor.into(),
         at: 1,
         consent,
@@ -1388,8 +1287,6 @@ fn a_bound_publisher_manages_its_packages_origins() {
             release: None,
             recovery_key: None,
             at: 0,
-            name_fits: true,
-            personal: false,
             app_team: None,
             capabilities: None,
         })
@@ -1637,6 +1534,7 @@ fn an_uploader_keeps_a_raw_bundle_a_private_release_later_ships() {
     let _ok = m.run_authorized(genesis(all(Authority::Owner))).unwrap();
     for who in ["alice", "bob"] {
         let _ok = m.run_authorized(account(who)).unwrap();
+        own_org(&mut m, who);
     }
     let _prev = m.state.bundles.insert(
         "b9".into(),
@@ -1720,8 +1618,9 @@ fn a_packages_manager_takes_back_its_instances_origin() {
         .unwrap_err();
     assert!(unbound.message().contains("publisher"), "{unbound}");
     assert_eq!(m.state.origins_of_app("a").count(), 1);
+    // `q` ships under `p`'s signer, whose publisher is bound now.
     let _prev = m.state.publishers.insert(
-        "did:key:q".into(),
+        "did:key:z".into(),
         super::PublisherBinding {
             org: "acme".into(),
             generation: 1,
@@ -1790,7 +1689,6 @@ fn an_undo_or_restore_into_another_package_forgets_the_instances_origins() {
             actor: "alice".into(),
             at: 20,
             consent: Value::Null,
-            release_installed: true,
             standing: None,
         })
         .unwrap();
@@ -1851,10 +1749,10 @@ fn instance_origins_filling_their_cap_leave_packages_room() {
     assert!(refused.is_quota(), "{refused}");
 }
 
-/// A registration a session names is never empty, where it applies: an
-/// instance's always, and a package's once the cluster brings instances' origins.
+/// A registration a session names is never empty: an instance's or a
+/// package's.
 #[test]
-fn an_origin_without_a_registration_is_refused_once_registrations_exist() {
+fn an_origin_without_a_registration_is_refused() {
     let mut m = instance_of_a_shared_bundle();
     let mut unnamed = add_app_origin();
     if let SystemCmd::AddAppOrigin { registration, .. } = &mut unnamed {
@@ -1862,14 +1760,10 @@ fn an_origin_without_a_registration_is_refused_once_registrations_exist() {
     }
     let refused = m.run_unproven(unnamed).unwrap_err();
     assert!(refused.message().contains("registration"), "{refused}");
-    let package = add_origin("alice", "q", NOTES, "notes.example.com", Value::Null);
-    let _ok = m.run_unproven(package.clone()).unwrap();
-    let _gone = m.state.package_origins.remove(NOTES);
-    *m.state.cluster_version = Some(
-        super::cluster_version::Feature::AppOrigins
-            .since()
-            .to_owned(),
-    );
+    let mut package = add_origin("alice", "q", NOTES, "notes.example.com", Value::Null);
+    if let SystemCmd::AddPackageOrigin { registration, .. } = &mut package {
+        registration.clear();
+    }
     let refused = m.run_unproven(package).unwrap_err();
     assert!(refused.message().contains("registration"), "{refused}");
 }

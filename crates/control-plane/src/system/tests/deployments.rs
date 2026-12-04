@@ -88,26 +88,19 @@ fn on_a_granted_cluster_only_deployers_install() {
 }
 
 /// Where deployments are granted, an instance from no deployment is a deployer's, or of a
-/// release the operator installed; judged at apply when the entry says so or the logged
-/// cluster version brings the rule, so an entry from before replays as it applied.
+/// release the operator installed; judged at apply.
 #[test]
 fn on_a_granted_cluster_an_instance_outside_every_deployment_is_a_deployers() {
-    use super::{cluster_version::Feature, Deployments, PackageRef, NOT_A_DEPLOYER, OPERATOR};
-    let outside = |id: &str, owner: &str, version: &str, offers_only: bool| {
+    use super::{Deployments, PackageRef, NOT_A_DEPLOYER, OPERATOR};
+    let outside = |id: &str, owner: &str, version: &str| {
         let mut cmd = instance(id, owner, &format!("b-{version}"), None);
-        if let SystemCmd::CreateApp {
-            app,
-            offers_only: flag,
-            ..
-        } = &mut cmd
-        {
+        if let SystemCmd::CreateApp { app, .. } = &mut cmd {
             app.release = Some(PackageRef {
                 package: "p".into(),
                 version: version.into(),
                 service: None,
                 compute: false,
             });
-            *flag = offers_only;
         }
         cmd
     };
@@ -119,22 +112,14 @@ fn on_a_granted_cluster_an_instance_outside_every_deployment_is_a_deployers() {
     let _ok = m.run_unproven(install_at(OPERATOR, "0.9.0", 5)).unwrap();
 
     assert_eq!(
-        m.run_unproven(outside("b1", "bob", "1.0.0", true))
-            .unwrap_err(),
+        m.run_unproven(outside("b1", "bob", "1.0.0")).unwrap_err(),
         NOT_A_DEPLOYER
     );
-    let _ok = m
-        .run_unproven(outside("a1", "alice", "1.0.0", true))
-        .unwrap();
-    let _ok = m.run_unproven(outside("b2", "bob", "0.9.0", true)).unwrap();
-    let _ok = m
-        .run_unproven(outside("b3", "bob", "1.0.0", false))
-        .unwrap();
+    let _ok = m.run_unproven(outside("a1", "alice", "1.0.0")).unwrap();
+    let _ok = m.run_unproven(outside("b2", "bob", "0.9.0")).unwrap();
 
-    *m.state.cluster_version = Some(Feature::OffersOnly.since().into());
     assert_eq!(
-        m.run_unproven(outside("b4", "bob", "1.0.0", false))
-            .unwrap_err(),
+        m.run_unproven(outside("b4", "bob", "1.0.0")).unwrap_err(),
         NOT_A_DEPLOYER,
         "bob shares org with alice, the installer, and still needs an offer"
     );
@@ -149,25 +134,22 @@ fn on_a_granted_cluster_an_instance_outside_every_deployment_is_a_deployers() {
         })
         .unwrap();
     assert_eq!(
-        m.run_unproven(outside("a2", "alice", "1.0.0", false))
-            .unwrap_err(),
+        m.run_unproven(outside("a2", "alice", "1.0.0")).unwrap_err(),
         NOT_A_DEPLOYER,
         "a revoked deployer, though it installed the release"
     );
 
     let mut open = deploying(Deployments::Open);
     let _ok = open.run_unproven(install_at("alice", "1.0.0", 5)).unwrap();
-    let _ok = open
-        .run_unproven(outside("b1", "bob", "1.0.0", true))
-        .unwrap();
+    let _ok = open.run_unproven(outside("b1", "bob", "1.0.0")).unwrap();
 }
 
 /// Where deployments are granted, an instance from no deployment moves into another
-/// package only as its upgrader could create one there, from the logged version that
-/// brings the rule; within its package, and before that version, it moves as it did.
+/// package only as its upgrader could create one there; within its package it moves as
+/// it did.
 #[test]
 fn on_a_granted_cluster_an_instance_outside_every_deployment_keeps_out_of_a_deployers_package() {
-    use super::{cluster_version::Feature, Deployments, NOT_A_DEPLOYER, OPERATOR};
+    use super::{Deployments, NOT_A_DEPLOYER, OPERATOR};
     let mut m = deploying(Deployments::Granted);
     let _ok = m
         .run_unproven(grant(account_deployer("alice"), None, OPERATOR))
@@ -197,24 +179,15 @@ fn on_a_granted_cluster_an_instance_outside_every_deployment_keeps_out_of_a_depl
             }
             m.run_unproven(cmd).unwrap();
         };
-    create(&mut m, "early", "bob", "b-q", ("q", "1.0.0"));
     create(&mut m, "late", "bob", "b-q", ("q", "1.0.0"));
     create(&mut m, "own", "alice", "b-1.0.0", ("p", "1.0.0"));
     create(&mut m, "alice-q", "alice", "b-q", ("q", "1.0.0"));
 
-    let _ok = m
-        .run_unproven(upgrade_to("early", "bob", "b-1.0.0", Some(("p", "1.0.0"))))
-        .unwrap();
-
-    *m.state.cluster_version = Some(Feature::OffersOnly.since().into());
     assert_eq!(
         m.run_unproven(upgrade_to("late", "bob", "b-1.0.0", Some(("p", "1.0.0"))))
             .unwrap_err(),
         NOT_A_DEPLOYER
     );
-    let _ok = m
-        .run_unproven(upgrade_to("early", "bob", "b-1.1.0", Some(("p", "1.1.0"))))
-        .unwrap();
     let _ok = m
         .run_unproven(upgrade_to("own", "alice", "b-1.1.0", Some(("p", "1.1.0"))))
         .unwrap();
@@ -290,7 +263,6 @@ fn deployer_grants_carry_the_operators_signature_then_the_owners_passkey() {
     let mut m = SystemMachine::default();
     let _ok = m
         .run(SystemCmd::Genesis {
-            session_proofs: true,
             governance: Governance {
                 deployments: Deployments::Granted,
                 deployers: Deployers::Owner,
@@ -488,6 +460,10 @@ fn delete_deployment(deployment: &str, actor: &str) -> SystemCmd {
 fn deployments_are_their_managers_and_keep_what_they_offer() {
     use super::{Deployer, Deployments, MAX_DEPLOYMENTS_PER_OWNER};
     let mut m = deploying(Deployments::Open);
+    // An organization's deployment needs its recovery key.
+    let _ok = m
+        .run_unproven(set_key(Some(public(&SEED)), "alice", Value::Null))
+        .unwrap();
     let alice = || Deployer::Account("alice".into());
     let org = || Deployer::Org("org".into());
     // alice, alone, for herself; carol (MANAGE_APPLICATION) for the org.
@@ -515,7 +491,6 @@ fn deployments_are_their_managers_and_keep_what_they_offer() {
         actor: "alice".into(),
         at: 10,
         consent: serde_json::Value::Null,
-        deployment_needs_recovery: false,
         standings: Vec::new(),
     };
     assert!(m.run_unproven(bad_name).is_err());
@@ -662,9 +637,7 @@ fn delete_unit(app: &str, actor: &str, members: &[&str]) -> SystemCmd {
     SystemCmd::DeleteApp {
         app_id: app.into(),
         actor: actor.into(),
-        owner_in_org: true,
-        owner_in_team: true,
-        members: Some(members.iter().map(|m| (*m).to_owned()).collect()),
+        members: members.iter().map(|m| (*m).to_owned()).collect(),
     }
 }
 
@@ -672,10 +645,9 @@ fn delete_unit(app: &str, actor: &str, members: &[&str]) -> SystemCmd {
 /// offers only the instance's release (`unit_offer` names that offer, checked at apply as
 /// an instance's own release is); deleting the instance deletes every member, the members'
 /// own included, when the entry names exactly those, by a manager of each; a member is
-/// never deleted alone while its instance stands. Both shapes are `Feature::WholeUnits`.
+/// never deleted alone while its instance stands.
 #[test]
 fn a_units_members_carry_its_deployment_and_go_with_it() {
-    use super::cluster_version::Feature;
     use super::{Deployer, Deployments, UNIT_MEMBER};
     let mut m = deploying(Deployments::Open);
     let _ok = m
@@ -706,7 +678,6 @@ fn a_units_members_carry_its_deployment_and_go_with_it() {
         .is_err());
     // A unit two deep: d1 created d2, the instance created d1.
     let deep = kv_member("d2", Some("a"), json!({}), Some("1.0.0"));
-    assert_eq!(deep.features(), vec![Feature::WholeUnits]);
     let _ok = m.run_unproven(deep).unwrap();
     let _ok = m
         .run_unproven(kv_member(
@@ -755,69 +726,10 @@ fn a_units_members_carry_its_deployment_and_go_with_it() {
     assert_eq!(m.state.apps.len(), 3);
 
     let whole = delete_unit("i1", "bob", &["d2", "d1"]);
-    assert_eq!(whole.features(), vec![Feature::WholeUnits]);
     let _ok = m.run_unproven(whole).unwrap();
     assert!(m.state.apps.is_empty(), "{:?}", m.state.apps.keys());
     // With its instances gone, the deployment withdraws its offer.
     let _ok = m.run_unproven(withdraw_app("a", "notes", "alice")).unwrap();
-}
-
-/// Entries an earlier release logged replay as it applied them: a member made without the
-/// instance's deployment, and a `DeleteApp` without `members` that deletes a member alone
-/// or an instance without its unit. The entries this release logs without the rule read
-/// the same (`unit_offer` and `members` are left out when absent).
-#[test]
-fn unit_entries_logged_before_whole_units_replay_as_they_did() {
-    use super::{Deployer, Deployments};
-    let mut m = deploying(Deployments::Open);
-    let _ok = m
-        .run_unproven(create_deployment(
-            "a",
-            Deployer::Account("alice".into()),
-            "alice",
-        ))
-        .unwrap();
-    let _ok = m.run_unproven(install_at("alice", "1.0.0", 5)).unwrap();
-    let _ok = m.run_unproven(install_member_release("alice")).unwrap();
-    let _ok = m
-        .run_unproven(offer_app("a", "notes", "1.0.0", "alice"))
-        .unwrap();
-    let old_member = kv_member("k1", None, json!({}), None);
-    assert!(old_member.features().is_empty());
-    let v = serde_json::to_value(&old_member).unwrap();
-    assert!(v.get("unit_offer").is_none(), "{v}");
-    let _ok = m.run_unproven(old_member).unwrap();
-    let _ok = m
-        .run_unproven(kv_member("k2", None, json!({}), None))
-        .unwrap();
-    let _ok = m
-        .run_unproven(notes_instance(
-            "i1",
-            Some("a"),
-            json!({ "a": "k1", "b": "k2" }),
-        ))
-        .unwrap();
-    assert_eq!(m.state.apps["k1"].deployment, None);
-
-    let old_delete = delete_app("k1", "bob");
-    assert!(old_delete.features().is_empty());
-    let v = serde_json::to_value(&old_delete).unwrap();
-    assert!(v.get("members").is_none(), "{v}");
-    let _ok = m.run_unproven(old_delete).unwrap();
-    assert!(!m.state.apps.contains_key("k1"));
-    assert_eq!(
-        m.state.apps["i1"].links["a"], "k1",
-        "the link stays as the record"
-    );
-    let _ok = m.run_unproven(delete_app("i1", "bob")).unwrap();
-    assert!(!m.state.apps.contains_key("i1"));
-    assert!(
-        m.state.apps.contains_key("k2"),
-        "an old delete keeps the members"
-    );
-    // An orphan, its instance gone, is deleted alone under the new rule too.
-    let _ok = m.run_unproven(delete_unit("k2", "bob", &[])).unwrap();
-    assert!(m.state.apps.is_empty());
 }
 
 /// Where deployments are granted, creating one and offering need a live
@@ -880,7 +792,6 @@ fn deployment_changes_carry_their_managers_consent() {
             actor: actor.into(),
             at: 10,
             consent,
-            deployment_needs_recovery: false,
             standings: Vec::new(),
         };
     assert!(m
@@ -1057,33 +968,6 @@ fn set_secret(deployment: &str, name: &str, value: &str, actor: &str) -> SystemC
         actor: actor.into(),
         at: 20,
         consent: serde_json::Value::Null,
-        used: false,
-        standings: Vec::new(),
-    }
-}
-
-/// [`set_secret`] judged by the releases the offered ones reference too (`used`).
-fn set_used_secret(deployment: &str, name: &str, value: &str, actor: &str) -> SystemCmd {
-    let SystemCmd::SetDeploymentSecret {
-        deployment,
-        name,
-        value,
-        actor,
-        at,
-        consent,
-        ..
-    } = set_secret(deployment, name, value, actor)
-    else {
-        unreachable!("set_secret makes a SetDeploymentSecret")
-    };
-    SystemCmd::SetDeploymentSecret {
-        deployment,
-        name,
-        value,
-        actor,
-        at,
-        consent,
-        used: true,
         standings: Vec::new(),
     }
 }
@@ -1109,6 +993,9 @@ fn a_deployments_managers_set_secrets_its_offers_declare() {
         Deployer, Deployments, MAX_SECRETS_PER_DEPLOYMENT, NO_DEPLOYMENT_SECRET, UNDECLARED_SECRET,
     };
     let mut m = deploying(Deployments::Open);
+    let _ok = m
+        .run_unproven(set_key(Some(public(&SEED)), "alice", Value::Null))
+        .unwrap();
     let _ok = m.run_unproven(install_declaring("alice", "1.0.0")).unwrap();
     let _ok = m.run_unproven(install_at("alice", "2.0.0", 5)).unwrap();
     let _ok = m
@@ -1293,7 +1180,6 @@ fn deployment_secrets_carry_their_managers_consent() {
             actor: actor.into(),
             at: 20,
             consent,
-            used: false,
             standings: Vec::new(),
         };
     let fp = |v: &str| crate::secrets::SecretValue(v.into()).fingerprint();
@@ -1404,9 +1290,8 @@ fn state_from_before_deployment_secrets_reads_with_none_and_writes_as_before() {
 }
 
 /// A deployment offering `notes`, whose release references (`uses`) the package `pi`, holds
-/// a value of a secret a release of `pi` in the reference's range declares, by an entry that
-/// says it was judged so (`used`); not of a name nothing it reaches declares, nor of one a
-/// release outside the range declares. The app it creates, carrying the deployment, reads the
+/// a value of a secret a release of `pi` in the reference's range declares; not of a name
+/// nothing it reaches declares, nor of one a release outside the range declares. The app it creates, carrying the deployment, reads the
 /// value for a name its own release declares, and `notes` itself does not.
 #[test]
 fn a_deployment_holds_secrets_the_releases_its_offers_use_declare() {
@@ -1457,16 +1342,10 @@ fn a_deployment_holds_secrets_the_releases_its_offers_use_declare() {
     assert!(!m.state.deployment_declares(&d, "NEAR_AI_API_KEY"));
     assert!(m.state.deployment_uses_declare(&d, "NEAR_AI_API_KEY"));
 
-    // An entry judged by the offered releases alone (every one from before) refuses it.
-    assert_eq!(
-        m.run_unproven(set_secret("a", "NEAR_AI_API_KEY", "k", "alice"))
-            .unwrap_err(),
-        UNDECLARED_SECRET
-    );
     // Nothing it reaches declares OTHER; pi 2.0.0 is outside `^1`.
     for name in ["OTHER", "V2_KEY"] {
         assert_eq!(
-            m.run_unproven(set_used_secret("a", name, "k", "alice"))
+            m.run_unproven(set_secret("a", name, "k", "alice"))
                 .unwrap_err(),
             UNDECLARED_SECRET,
             "{name}"
@@ -1474,11 +1353,11 @@ fn a_deployment_holds_secrets_the_releases_its_offers_use_declare() {
     }
     // Only a manager.
     assert!(m
-        .run_unproven(set_used_secret("a", "NEAR_AI_API_KEY", "k", "bob"))
+        .run_unproven(set_secret("a", "NEAR_AI_API_KEY", "k", "bob"))
         .is_err());
     assert!(m.state.deployment_secrets.is_empty());
     let out = m
-        .run_unproven(set_used_secret("a", "NEAR_AI_API_KEY", "devs-key", "alice"))
+        .run_unproven(set_secret("a", "NEAR_AI_API_KEY", "devs-key", "alice"))
         .unwrap();
     assert!(!out.to_string().contains("devs-key"), "{out}");
 
@@ -1487,7 +1366,7 @@ fn a_deployment_holds_secrets_the_releases_its_offers_use_declare() {
         .run_unproven(install_release("pi", "1.1.0", &["NEW_KEY"], Value::Null))
         .unwrap();
     let _ok = m
-        .run_unproven(set_used_secret("a", "NEW_KEY", "new", "alice"))
+        .run_unproven(set_secret("a", "NEW_KEY", "new", "alice"))
         .unwrap();
     let declarers = m.state.deployment_declarers(&m.state.deployments["a"]);
     assert_eq!(
@@ -1535,9 +1414,8 @@ fn a_deployment_holds_secrets_the_releases_its_offers_use_declare() {
 /// deployment's owner may use that release.
 #[test]
 fn a_member_of_its_offers_signer_reads_the_deployments_secret() {
-    use super::{cluster_version::Feature, Deployer, Deployments, Visibility};
+    use super::{Deployer, Deployments, Visibility};
     let mut m = deploying(Deployments::Open);
-    *m.state.cluster_version = Some(Feature::PrivateReleases.since().to_owned());
     let uses = json!({ "inference": { "package": "pi", "range": "*" } });
     for cmd in [
         install_release("pi", "1.0.0", &["PI_KEY"], Value::Null),
@@ -1581,10 +1459,10 @@ fn a_member_of_its_offers_signer_reads_the_deployments_secret() {
 }
 
 /// A deployment holds no secret a used release declares that no one acting for its owner
-/// may use, from the logged version that brings private releases; below it, as it applied.
+/// may use.
 #[test]
 fn a_used_release_its_owner_may_not_use_declares_no_deployment_secret() {
-    use super::{cluster_version::Feature, Deployer, Deployments, Visibility, UNDECLARED_SECRET};
+    use super::{Deployer, Deployments, Visibility, UNDECLARED_SECRET};
     let mut m = deploying(Deployments::Open);
     let _ok = m
         .run_unproven(install_release("pi", "1.0.0", &["PI_KEY"], Value::Null))
@@ -1621,16 +1499,8 @@ fn a_used_release_its_owner_may_not_use_declares_no_deployment_secret() {
             v.orgs = std::collections::BTreeSet::from(["elsewhere".to_owned()]);
         }
     }
-    let mut old = SystemMachine {
-        state: m.state.clone(),
-        ..Default::default()
-    };
-    assert!(old
-        .run_unproven(set_used_secret("a", "PI_KEY", "k", "alice"))
-        .is_ok());
-    *m.state.cluster_version = Some(Feature::PrivateReleases.since().to_owned());
     assert_eq!(
-        m.run_unproven(set_used_secret("a", "PI_KEY", "k", "alice"))
+        m.run_unproven(set_secret("a", "PI_KEY", "k", "alice"))
             .unwrap_err(),
         UNDECLARED_SECRET
     );
@@ -1642,7 +1512,6 @@ fn a_used_release_its_owner_may_not_use_declares_no_deployment_secret() {
 
 /// A release recorded before its `uses` were kept reads with none and writes as it did; an
 /// install of the same `.mpk` again fills them in, and nothing else of the record changes.
-/// An entry from before `used` reads as `false` and writes as it was.
 #[test]
 fn releases_and_entries_from_before_used_secrets_replay_unchanged() {
     use super::Deployments;
@@ -1675,29 +1544,23 @@ fn releases_and_entries_from_before_used_secrets_replay_unchanged() {
     let entry = json!({ "op": "setDeploymentSecret", "args": { "deployment": "d", "name": "API_KEY",
         "value": "v", "actor": "a", "at": 1 } });
     let cmd: SystemCmd = serde_json::from_value(entry.clone()).unwrap();
-    assert!(matches!(
-        cmd,
-        SystemCmd::SetDeploymentSecret { used: false, .. }
-    ));
+    assert!(matches!(cmd, SystemCmd::SetDeploymentSecret { .. }));
     let written = serde_json::to_value(&cmd).unwrap();
-    assert!(written["args"].get("used").is_none(), "{written}");
     let mut entry = entry;
     entry["args"]["consent"] = Value::Null;
     assert_eq!(written, entry);
 }
 
 /// Only a deployment's managers decide which release its instances run: an
-/// `UpgradeApp` that says so (`in_deployment`), or any once the logged
-/// cluster version brings the rule, moves an instance from a deployment only
-/// to the release the deployment offers for its package; another package, a
-/// raw bundle and a version not offered are refused `OUTSIDE_DEPLOYMENT`, and
-/// once the managers offer a newer release the owner moves to it. An earlier
-/// release's entry, without the flag below that version, replays as it
-/// applied; a record it moved onto another package gets none of the
-/// deployment's secrets ([`super::SystemState::deployment_secrets_of`]).
+/// `UpgradeApp` moves an instance from a deployment only to the release the
+/// deployment offers for its package; another package, a raw bundle and a
+/// version not offered are refused `OUTSIDE_DEPLOYMENT`, and once the managers
+/// offer a newer release the owner moves to it. A record on another package
+/// gets none of the deployment's secrets
+/// ([`super::SystemState::deployment_secrets_of`]).
 #[test]
 fn an_instance_from_a_deployment_moves_only_to_what_it_offers() {
-    use super::{cluster_version::Feature, Deployer, Deployments, OUTSIDE_DEPLOYMENT};
+    use super::{Deployer, Deployments, OUTSIDE_DEPLOYMENT};
     let mut m = deploying(Deployments::Open);
     let _ok = m.run_unproven(install_declaring("alice", "1.0.0")).unwrap();
     let _ok = m.run_unproven(install_declaring("alice", "2.0.0")).unwrap();
@@ -1742,33 +1605,19 @@ fn an_instance_from_a_deployment_moves_only_to_what_it_offers() {
             compute: false,
         });
     }
-    let up = |app: &str, bundle: &str, release: Option<(&str, &str)>, flag: bool| {
-        let mut cmd = upgrade_to(app, "bob", bundle, release);
-        if let SystemCmd::UpgradeApp { in_deployment, .. } = &mut cmd {
-            *in_deployment = flag;
-        }
-        cmd
+    let up = |app: &str, bundle: &str, release: Option<(&str, &str)>, _flag: bool| {
+        upgrade_to(app, "bob", bundle, release)
     };
-    assert_eq!(
-        up("i1", "b-q", Some(("q", "1.0.0")), true).features(),
-        vec![Feature::UpgradeInDeployment]
-    );
-    assert!(up("i1", "b-q", Some(("q", "1.0.0")), false)
-        .features()
-        .is_empty());
 
-    // An earlier release's entry (no flag, no cluster version that brings the
-    // rule) replays as it applied: i2 moves onto bob's package. Its record now
-    // names code the deployment does not offer, and gets none of its values.
-    let _ok = m
-        .run_unproven(up("i2", "b-q", Some(("q", "1.0.0")), false))
-        .unwrap();
-    assert_eq!(m.state.apps["i2"].release.as_ref().unwrap().package, "q");
+    // A record that names code the deployment does not offer gets none of its values.
+    if let Some(r) = m.state.apps.get_mut("i2").unwrap().release.as_mut() {
+        r.package = "q".into();
+    }
     assert!(m.state.deployment_secrets_of("i2", "q").is_none());
     assert!(m.state.deployment_secrets_of("i1", "p").is_some());
     assert!(m.state.deployment_secrets_of("i1", "q").is_none());
 
-    // Flagged: another package, a raw bundle, a version not offered.
+    // Another package, a raw bundle, a version not offered.
     for (bundle, release) in [
         ("b-q", Some(("q", "1.0.0"))),
         ("b-2.0.0", None),
@@ -1780,8 +1629,6 @@ fn an_instance_from_a_deployment_moves_only_to_what_it_offers() {
             "{bundle}"
         );
     }
-    // Once the cluster version brings the rule, an entry without the flag too.
-    *m.state.cluster_version = Some(Feature::UpgradeInDeployment.since().to_owned());
     assert_eq!(
         m.run_unproven(up("i3", "b-q", Some(("q", "1.0.0")), false))
             .unwrap_err(),
@@ -1910,13 +1757,7 @@ fn a_deployment_instances_hold_runs_from_its_offer() {
         a.deployment = Some("d".into());
     }
     let day = 24 * 3600;
-    let up = |at: u64| {
-        let mut cmd = auto_upgrade("1.0.1", "b3", Some(green()), at, Some(taken_on(1, 4)));
-        if let SystemCmd::UpgradeApp { in_deployment, .. } = &mut cmd {
-            *in_deployment = true;
-        }
-        cmd
-    };
+    let up = |at: u64| auto_upgrade("1.0.1", "b3", Some(green()), at, Some(taken_on(1, 4)));
     // A day after the install, but not after the offer: it waits.
     assert!(m.state.auto_update_candidates(1000 + day).is_empty());
     assert_eq!(m.run(up(1000 + day)), Err(HOLD_NOT_OVER));
@@ -1933,10 +1774,10 @@ fn a_deployment_instances_hold_runs_from_its_offer() {
 
 /// An instance of a deployment updates on its own only from an offer that still serves: once
 /// nobody who acts for the deployment's owner may use the offered release, the leader finds
-/// nothing to apply, from the logged version that brings private releases.
+/// nothing to apply.
 #[test]
 fn a_deployment_instance_updates_on_its_own_only_from_an_offer_that_serves() {
-    use super::{cluster_version::Feature, Deployer};
+    use super::Deployer;
     let mut m = auto_fixture();
     automatic(&mut m, 24);
     let _ok = m
@@ -1962,67 +1803,17 @@ fn a_deployment_instance_updates_on_its_own_only_from_an_offer_that_serves() {
         v.orgs = std::collections::BTreeSet::from(["elsewhere".to_owned()]);
     }
     let later = 10 * 24 * 3600;
-    assert_eq!(m.state.auto_update_candidates(later).len(), 1, "as before");
-    *m.state.cluster_version = Some(Feature::PrivateReleases.since().to_owned());
     assert!(m.state.auto_update_candidates(later).is_empty());
 }
 
-/// From the cluster version that brings `Feature::DeploymentNeedsRecovery`, or an entry
-/// judged by it, an organization owns a deployment only with a recovery key: it creates
-/// one only holding a key, and cannot remove the key while it owns one, though it may
-/// rotate it. An account's deployment needs none, and an entry logged before applies as it did.
+/// An organization owns a deployment only with a recovery key: it creates one only holding
+/// a key, and cannot remove the key while it owns one, though it may rotate it. An account's
+/// deployment needs none.
 #[test]
 fn an_organization_owns_a_deployment_only_with_a_recovery_key() {
     use super::{Deployer, Deployments, RECOVERY_KEY_REQUIRED};
     let mut m = deploying(Deployments::Open);
     let org = || Deployer::Org("org".into());
-    let needing = |mut cmd: SystemCmd| {
-        if let SystemCmd::CreateDeployment {
-            deployment_needs_recovery,
-            ..
-        }
-        | SystemCmd::SetRecoveryKey {
-            deployment_needs_recovery,
-            ..
-        } = &mut cmd
-        {
-            *deployment_needs_recovery = true;
-        }
-        cmd
-    };
-
-    // Logged before the rule: an organization without a key creates one, and removes a key.
-    let _ok = m
-        .run_unproven(create_deployment("before", org(), "carol"))
-        .unwrap();
-    let _ok = m
-        .run_unproven(set_key(Some(public(&SEED)), "alice", Value::Null))
-        .unwrap();
-    let _ok = m.run_unproven(set_key(None, "alice", Value::Null)).unwrap();
-    // An entry judged by the rule is refused below the version too.
-    assert_eq!(
-        m.run_unproven(needing(create_deployment("flagged", org(), "carol")))
-            .unwrap_err(),
-        RECOVERY_KEY_REQUIRED
-    );
-    let _ok = m
-        .run_unproven(set_key(Some(public(&SEED)), "alice", Value::Null))
-        .unwrap();
-    assert_eq!(
-        m.run_unproven(needing(set_key(None, "alice", Value::Null)))
-            .unwrap_err(),
-        RECOVERY_KEY_REQUIRED
-    );
-    let _ok = m.run_unproven(set_key(None, "alice", Value::Null)).unwrap();
-
-    let rc38 = "1.0.0-rc.38";
-    register(&mut m, 1, "replica");
-    let _ok = m
-        .run_unproven(SystemCmd::SetClusterVersion {
-            version: rc38.into(),
-            nodes: [(1, rc38.to_owned())].into(),
-        })
-        .unwrap();
     assert_eq!(
         m.run_unproven(create_deployment("after", org(), "carol"))
             .unwrap_err(),
@@ -2116,14 +1907,6 @@ fn a_deployment_changes_hands_when_its_receiver_accepts() {
         TRANSFER_TTL_SECS,
     };
     let mut m = deploying(Deployments::Granted);
-    // Transfers are proposed only once every node runs the release that brings them.
-    register(&mut m, 1, "replica");
-    let _ok = m
-        .run_unproven(SystemCmd::SetClusterVersion {
-            version: "1.0.0-rc.38".into(),
-            nodes: [(1, "1.0.0-rc.38".to_owned())].into(),
-        })
-        .unwrap();
     for who in ["dave", "erin"] {
         let _ok = m.run_unproven(account(who)).unwrap();
     }
@@ -2446,6 +2229,7 @@ fn an_org_deployment_serves_a_private_release_of_its_own_org_alone() {
     let _ok = m.run_authorized(genesis(all(Authority::Owner))).unwrap();
     for who in ["alice", "bob"] {
         let _ok = m.run_authorized(account(who)).unwrap();
+        own_org(&mut m, who);
     }
     // alice owns A and bob owns B; alice is also a member of B, where she manages nothing.
     let _prev = m
@@ -2919,6 +2703,18 @@ fn state_from_before_operator_secrets_reads_with_none_and_writes_as_before() {
     assert_eq!(serde_json::to_value(&restored).unwrap(), before);
 }
 
+/// `who` joins `p-alice`, the organization of `machine_with_apps`' apps with no other,
+/// as a member, so an app of it may be handed on to them.
+fn join_alices(m: &mut SystemMachine, who: &str) {
+    let _prev = m
+        .state
+        .orgs
+        .get_mut("p-alice")
+        .unwrap()
+        .members
+        .insert(who.into(), OrgRole::Member);
+}
+
 /// Deleting, handing on or moving an instance drops its own grant of an operator secret,
 /// so an instance that takes its id later inherits nothing, and a grant signed before the
 /// drop is stale; an organization's grant stays, but reaches a moved instance no more.
@@ -2929,6 +2725,7 @@ fn an_instance_deleted_handed_on_or_moved_loses_its_operator_grant() {
     let mut m = machine_with_apps(1_000, &[("a", Some("org")), ("c", None)]);
     let _ok = m.run_unproven(genesis(all(Authority::Owner))).unwrap();
     let _ok = m.run_unproven(account("bob")).unwrap();
+    join_alices(&mut m, "bob");
     let org = Grantee::Org("org".into());
     grant_operator(&mut m, &[app("a"), app("c"), org.clone()]);
     let _ok = m
@@ -2937,8 +2734,6 @@ fn an_instance_deleted_handed_on_or_moved_loses_its_operator_grant() {
             to: "bob".into(),
             actor: "alice".into(),
             consent: Value::Null,
-            owner_in_org: true,
-            owner_in_team: true,
             org: None,
         })
         .unwrap();
@@ -2950,9 +2745,7 @@ fn an_instance_deleted_handed_on_or_moved_loses_its_operator_grant() {
         .run_unproven(SystemCmd::DeleteApp {
             app_id: "a".into(),
             actor: "alice".into(),
-            owner_in_org: true,
-            owner_in_team: true,
-            members: None,
+            members: Vec::new(),
         })
         .unwrap();
     assert_eq!(
@@ -3003,6 +2796,7 @@ fn an_instance_without_an_operator_grant_leaves_the_version_as_it_was() {
         let mut m = machine_with_apps(1_000, &[("a", Some("org")), ("c", None)]);
         let _ok = m.run_unproven(genesis(all(Authority::Owner))).unwrap();
         let _ok = m.run_unproven(account("bob")).unwrap();
+        join_alices(&mut m, "bob");
         if held {
             grant_operator(&mut m, &[Grantee::App("elsewhere".into())]);
         }
@@ -3012,8 +2806,6 @@ fn an_instance_without_an_operator_grant_leaves_the_version_as_it_was() {
                 to: "bob".into(),
                 actor: "alice".into(),
                 consent: Value::Null,
-                owner_in_org: true,
-                owner_in_team: true,
                 org: None,
             })
             .unwrap();
@@ -3021,9 +2813,7 @@ fn an_instance_without_an_operator_grant_leaves_the_version_as_it_was() {
             .run_unproven(SystemCmd::DeleteApp {
                 app_id: "a".into(),
                 actor: "alice".into(),
-                owner_in_org: true,
-                owner_in_team: true,
-                members: None,
+                members: Vec::new(),
             })
             .unwrap();
         assert_eq!(

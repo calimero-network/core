@@ -16,8 +16,6 @@ pub const QUOTA_EXCEEDED: &str = "QUOTA_EXCEEDED";
 /// The code of a system command that `apply` refused: it changed nothing.
 pub const REJECTED: &str = "REJECTED";
 
-/// The code of [`super::PERSONAL_ORG_EXISTS`].
-pub const PERSONAL_ORG_EXISTS: &str = "PERSONAL_ORG_EXISTS";
 /// `403`: an invite grants no capability its creator does not hold.
 pub const CANNOT_GRANT_UNHELD: &str = "CANNOT_GRANT_UNHELD";
 /// `400`: capability bits that no capability has.
