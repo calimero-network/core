@@ -92,9 +92,9 @@ async fn a_restarted_node_reads_its_system_state_from_its_rows_without_replaying
             .map(|(_, s)| s.sessions.refresh.len())
             .sum();
         (
-            root.accounts.contains_key(&alice_id),
-            root.accounts.keys().collect(),
-            root.credentials.len(),
+            root.accounts.records.contains_key(&alice_id),
+            root.accounts.records.keys().collect(),
+            root.accounts.credentials.len(),
             root.used_proofs.len(),
             sessions,
         )
@@ -210,7 +210,7 @@ async fn a_lagging_system_replica_installs_a_snapshot_of_roots_rows() {
     );
     for id in &ids {
         assert!(
-            node.sys(|s| s.accounts.contains_key(id)),
+            node.sys(|s| s.accounts.records.contains_key(id)),
             "the installed rows hold {id}"
         );
     }
@@ -278,7 +278,7 @@ async fn a_node_whose_system_group_stopped_on_a_disk_error_rejoins_on_its_own() 
     let leader = system_leader(&c).await;
     let follower = (leader + 1) % 3;
     let node = |i: usize| std::sync::Arc::clone(&c.nodes[i].as_ref().unwrap().node);
-    let accounts = |i: usize| node(i).sys(|s| s.accounts.len());
+    let accounts = |i: usize| node(i).sys(|s| s.accounts.records.len());
     let before = accounts(leader);
     calimero_log::testing::fail_applies(
         c._dirs[follower].path(),

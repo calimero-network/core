@@ -773,7 +773,7 @@ fn create_deployment(state: &mut SystemState, cmd: SystemCmd) -> Result<Value, R
         // SAFETY: `apply` sends only a `CreateDeployment` here.
         unreachable!("create_deployment applies a CreateDeployment")
     };
-    if !state.accounts.contains_key(&actor) {
+    if !state.accounts.records.contains_key(&actor) {
         return Err(UNKNOWN_ACCOUNT);
     }
     deployment_segment_fits(&id)?;

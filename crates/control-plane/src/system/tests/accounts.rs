@@ -41,7 +41,16 @@ fn credentials_need_the_accounts_own_passkey() {
         &other,
         add,
     );
-    assert_eq!(m.state.accounts.get("alice").unwrap().passkeys.len(), 2);
+    assert_eq!(
+        m.state
+            .accounts
+            .records
+            .get("alice")
+            .unwrap()
+            .passkeys
+            .len(),
+        2
+    );
 
     let remove = |consent| SystemCmd::RemovePasskey {
         account: "alice".into(),
@@ -57,7 +66,16 @@ fn credentials_need_the_accounts_own_passkey() {
         &json!({ "credentialId": "another" }),
         remove,
     );
-    assert_eq!(m.state.accounts.get("alice").unwrap().passkeys.len(), 1);
+    assert_eq!(
+        m.state
+            .accounts
+            .records
+            .get("alice")
+            .unwrap()
+            .passkeys
+            .len(),
+        1
+    );
 
     let record: crate::types::ApiKeyRecord = serde_json::from_value(json!({
         "keyId": "k1", "account": "alice", "label": "ci", "apps": ["app"],
@@ -97,7 +115,7 @@ fn credentials_need_the_accounts_own_passkey() {
         &wider,
         create,
     );
-    assert!(m.state.api_keys.contains_key("h1"));
+    assert!(m.state.accounts.api_keys.contains_key("h1"));
 
     // A key made with follow-up calls: its consent states them, and the entry
     // must carry the same ones.
@@ -135,7 +153,7 @@ fn credentials_need_the_accounts_own_passkey() {
         &other,
         with(then),
     );
-    assert!(m.state.api_keys.contains_key("h2"));
+    assert!(m.state.accounts.api_keys.contains_key("h2"));
 }
 
 /// A key's consent, and so the system log every node holds, states each
@@ -872,6 +890,7 @@ fn passkey_and_session_times_come_from_their_entries() {
     assert!(m
         .state
         .accounts
+        .records
         .get("alice")
         .unwrap()
         .passkey_times
@@ -902,6 +921,7 @@ fn passkey_and_session_times_come_from_their_entries() {
     assert!(
         m.state
             .accounts
+            .records
             .get("alice")
             .unwrap()
             .passkey_times
@@ -912,7 +932,7 @@ fn passkey_and_session_times_come_from_their_entries() {
     let _later = sign_in(&mut m, "s2", 50);
     let _earlier = sign_in(&mut m, "s3", 45);
     assert_eq!(
-        m.state.accounts.get("alice").unwrap().passkey_times[&cred],
+        m.state.accounts.records.get("alice").unwrap().passkey_times[&cred],
         crate::types::PasskeyTimes {
             added_at: None,
             last_sign_in_at: Some(50),
@@ -949,7 +969,7 @@ fn passkey_and_session_times_come_from_their_entries() {
         40
     );
     assert_eq!(
-        m.state.accounts.get("alice").unwrap().passkey_times[&cred].last_sign_in_at,
+        m.state.accounts.records.get("alice").unwrap().passkey_times[&cred].last_sign_in_at,
         Some(50),
         "a refresh is no sign-in"
     );
@@ -977,7 +997,7 @@ fn passkey_and_session_times_come_from_their_entries() {
         })
         .unwrap();
     assert_eq!(
-        m.state.accounts.get("dave").unwrap().passkey_times[&dave.credential_id()],
+        m.state.accounts.records.get("dave").unwrap().passkey_times[&dave.credential_id()],
         crate::types::PasskeyTimes {
             added_at: Some(70),
             last_sign_in_at: Some(70),
@@ -1028,7 +1048,13 @@ fn activity_records_sign_ins_and_step_ups_from_their_times() {
     use crate::types::{Activity, ActivityEntry, ACTIVITY_KEPT};
     let (mut m, mut alice, _bob, _carol) = proven_cluster();
     let cred = alice.credential_id();
-    assert!(m.state.activity.get("alice").unwrap_or_default().is_empty());
+    assert!(m
+        .state
+        .accounts
+        .activity
+        .get("alice")
+        .unwrap_or_default()
+        .is_empty());
     let mut session = 0;
     let mut sign_in =
         |m: &mut SystemMachine, alice: &mut Soft, opened_at: u64, app: Option<&str>| {
@@ -1071,13 +1097,18 @@ fn activity_records_sign_ins_and_step_ups_from_their_times() {
 
     sign_in(&mut m, &mut alice, 0, None);
     assert!(
-        m.state.activity.get("alice").unwrap_or_default().is_empty(),
+        m.state
+            .accounts
+            .activity
+            .get("alice")
+            .unwrap_or_default()
+            .is_empty(),
         "an earlier release's sign-in adds nothing"
     );
     sign_in(&mut m, &mut alice, 40, Some("com.notes"));
     sign_in(&mut m, &mut alice, 45, Some("com.notes"));
     assert_eq!(
-        m.state.activity.get("alice").unwrap_or_default(),
+        m.state.accounts.activity.get("alice").unwrap_or_default(),
         [signed_in(45, Some("com.notes"))],
         "a repeated sign-in moves the newest entry's time"
     );
@@ -1103,7 +1134,7 @@ fn activity_records_sign_ins_and_step_ups_from_their_times() {
         },
     };
     assert_eq!(
-        m.state.activity.get("alice").unwrap_or_default(),
+        m.state.accounts.activity.get("alice").unwrap_or_default(),
         [signed_in(45, Some("com.notes")), approved.clone()],
         "a refused command adds nothing"
     );
@@ -1119,7 +1150,15 @@ fn activity_records_sign_ins_and_step_ups_from_their_times() {
             standing: None,
         })
         .unwrap();
-    assert_eq!(m.state.activity.get("alice").unwrap_or_default().len(), 2);
+    assert_eq!(
+        m.state
+            .accounts
+            .activity
+            .get("alice")
+            .unwrap_or_default()
+            .len(),
+        2
+    );
     // Stored as the route lists it, and left out when empty.
     assert_eq!(
         serde_json::to_value(&approved).unwrap(),
@@ -1136,12 +1175,12 @@ fn activity_records_sign_ins_and_step_ups_from_their_times() {
         let app = if i % 2 == 0 { "com.a" } else { "com.b" };
         sign_in(&mut m, &mut alice, 100 + i as u64, Some(app));
     }
-    let kept = &m.state.activity.get("alice").unwrap_or_default();
+    let kept = &m.state.accounts.activity.get("alice").unwrap_or_default();
     assert_eq!(kept.len(), ACTIVITY_KEPT);
     assert!(!kept.contains(&approved), "the oldest went first");
     assert_eq!(kept.back().unwrap().at, 100 + ACTIVITY_KEPT as u64 - 1);
-    assert!(!m.state.activity.contains_key("bob"));
-    assert!(!m.state.activity.contains_key("carol"));
+    assert!(!m.state.accounts.activity.contains_key("bob"));
+    assert!(!m.state.accounts.activity.contains_key("carol"));
 }
 
 /// An account is created only by its own new passkey, over the whole
@@ -1211,10 +1250,10 @@ fn an_account_is_created_by_its_own_passkey() {
     ] {
         assert!(m.run(cmd).is_err(), "{why}");
     }
-    assert!(!m.state.accounts.contains_key("dave"));
+    assert!(!m.state.accounts.records.contains_key("dave"));
     let real = consent(&mut dave, "account:dave", "__create_account", &args);
     let _ok = m.run(create(Some(grant.clone()), real)).unwrap();
-    assert!(m.state.accounts.contains_key("dave"));
+    assert!(m.state.accounts.records.contains_key("dave"));
     // The session lives in its session group, where the node puts it.
     assert!(
         !m.state.sessions.refresh.contains_key(&grant.hash),
@@ -1232,8 +1271,12 @@ fn an_api_key_is_revoked_with_its_accounts_passkey() {
         "methods": null, "readOnly": false, "allowConfirm": false, "expiresAt": 99,
     }))
     .unwrap();
-    let _prev = m.state.api_keys.insert("h1".into(), record.clone());
-    let _prev = m.state.api_keys.insert(
+    let _prev = m
+        .state
+        .accounts
+        .api_keys
+        .insert("h1".into(), record.clone());
+    let _prev = m.state.accounts.api_keys.insert(
         "h2".into(),
         crate::types::ApiKeyRecord {
             key_id: "k2".into(),
@@ -1256,8 +1299,8 @@ fn an_api_key_is_revoked_with_its_accounts_passkey() {
         &json!({ "keyId": "k2" }),
         revoke,
     );
-    assert!(!m.state.api_keys.contains_key("h1"));
-    assert!(m.state.api_keys.contains_key("h2"));
+    assert!(!m.state.accounts.api_keys.contains_key("h1"));
+    assert!(m.state.accounts.api_keys.contains_key("h2"));
 }
 
 /// A passkey's counter moves only to what an assertion of that passkey
@@ -1292,7 +1335,7 @@ fn a_counter_moves_with_the_assertion_that_moved_it() {
     assert!(m.run(set(carried, &theirs)).is_err(), "bob's signature");
     let _ok = m.run(set(carried, &a)).unwrap();
     assert_eq!(
-        m.state.accounts.get("alice").unwrap().passkeys[0].sign_count,
+        m.state.accounts.records.get("alice").unwrap().passkeys[0].sign_count,
         carried
     );
     assert!(m.run(set(carried, &a)).is_err(), "replayed");
@@ -1348,7 +1391,7 @@ fn an_upgrade_keys_upgrade_holds_only_while_its_maker_may_upgrade() {
             .is_err(),
         "an app that runs no release of the package"
     );
-    let _prev = m.state.api_keys.insert("h1".into(), r);
+    let _prev = m.state.accounts.api_keys.insert("h1".into(), r);
     let upgrade = |bundle: &str, at: u64, secret: &str| {
         let statement = crate::proof::Statement::new(
             "inst",
@@ -1445,11 +1488,15 @@ fn a_removed_passkey_forgets_its_site() {
         );
     }
     for c in &creds {
-        let mut alice = m.state.accounts.get_mut("alice").unwrap();
+        let mut alice = m.state.accounts.records.get_mut("alice").unwrap();
         alice.passkeys.push(c.clone());
         let _prev = alice.passkey_sites.insert(c.id.clone(), NOTES.into());
         drop(alice);
-        let _prev = m.state.credentials.insert(c.id.clone(), "alice".into());
+        let _prev = m
+            .state
+            .accounts
+            .credentials
+            .insert(c.id.clone(), "alice".into());
     }
     let _ok = m
         .run_unproven(SystemCmd::RemovePasskey {
@@ -1462,6 +1509,7 @@ fn a_removed_passkey_forgets_its_site() {
     let left: Vec<String> = m
         .state
         .accounts
+        .records
         .get("alice")
         .unwrap()
         .passkey_sites

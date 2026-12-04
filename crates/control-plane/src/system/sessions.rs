@@ -196,6 +196,7 @@ fn authorize_sign_in(
     let passkey: Vec<Credential> = proofs
         .s
         .accounts
+        .records
         .get(&record.account)
         .ok_or(UNKNOWN_ACCOUNT)?
         .passkeys

@@ -325,7 +325,7 @@ fn genesis(
     nodes: Vec<NodeRecord>,
     session_proofs: bool,
 ) -> Result<Value, Rejection> {
-    if state.governance.is_some() || !state.accounts.is_empty() {
+    if state.governance.is_some() || !state.accounts.records.is_empty() {
         return Err(GOVERNANCE_FIXED);
     }
     if let Some(key) = &operator_key {

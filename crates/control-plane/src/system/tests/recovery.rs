@@ -181,7 +181,13 @@ fn an_account_recovery_starts_only_with_the_codes_signature_and_the_account_canc
     );
     assert!(m.state.recovery_keys.is_empty(), "the code is spent");
     assert_eq!(
-        m.state.accounts.get("alice").unwrap().passkeys.len(),
+        m.state
+            .accounts
+            .records
+            .get("alice")
+            .unwrap()
+            .passkeys
+            .len(),
         1,
         "no passkey yet"
     );
@@ -320,7 +326,7 @@ fn an_account_recovery_finishes_after_the_delay_with_the_new_passkey() {
     let finish = finish_with(&mut device, "alice", ready, (&hash, &record));
     let out = m.run(finish.clone()).unwrap();
     assert_eq!(out["revoked"], json!(1));
-    let a = &m.state.accounts.get("alice").unwrap();
+    let a = &m.state.accounts.records.get("alice").unwrap();
     assert_eq!(a.passkeys.len(), 2);
     assert!(
         a.passkeys
@@ -328,7 +334,7 @@ fn an_account_recovery_finishes_after_the_delay_with_the_new_passkey() {
             .any(|c| c.id == cred.id && c.sign_count > 0),
         "the finish's counter is kept"
     );
-    assert_eq!(m.state.credentials.get(&cred.id).unwrap(), "alice");
+    assert_eq!(m.state.accounts.credentials.get(&cred.id).unwrap(), "alice");
     assert!(m.state.account_recoveries.is_empty());
     assert!(
         !m.state.sessions.refresh.contains_key(&old_hash),
@@ -367,7 +373,7 @@ fn api_key(m: &mut SystemMachine, hash: &str, account: &str) {
         "methods": null, "readOnly": false, "allowConfirm": false, "expiresAt": 99,
     }))
     .unwrap();
-    let _prev = m.state.api_keys.insert(hash.into(), record);
+    let _prev = m.state.accounts.api_keys.insert(hash.into(), record);
 }
 
 /// Start alice's recovery with a new device's passkey: the finish that
@@ -397,7 +403,7 @@ fn an_account_recovery_revokes_the_accounts_api_keys() {
     let out = m.run(finish).unwrap();
     assert_eq!(out["revokedApiKeys"], json!(2), "{out}");
     assert_eq!(
-        m.state.api_keys.keys().collect::<Vec<_>>(),
+        m.state.accounts.api_keys.keys().collect::<Vec<_>>(),
         ["b1"],
         "alice's keys are gone, bob's stays"
     );
@@ -422,7 +428,7 @@ fn a_finish_logged_before_key_revocation_replays_as_it_did() {
     let old: SystemCmd = serde_json::from_value(logged).unwrap();
     let out = m.run(old).unwrap();
     assert_eq!(out["revokedApiKeys"], json!(0), "{out}");
-    assert!(m.state.api_keys.contains_key("a1"));
+    assert!(m.state.accounts.api_keys.contains_key("a1"));
     assert!(m.state.account_recoveries.is_empty(), "it still finished");
 }
 
@@ -762,7 +768,7 @@ fn recovery_needs_the_owners_passkey_the_seed_and_the_delay() {
         "the previous owner's sessions there end"
     );
     // Alice's passkeys and account are her own still.
-    assert!(m.state.accounts.contains_key("alice"));
+    assert!(m.state.accounts.records.contains_key("alice"));
 }
 
 /// Rotating the key cancels a pending recovery and retires the old seed;
@@ -1082,7 +1088,7 @@ fn an_organizations_slice_is_imported_once_with_the_operators_signature() {
     assert_eq!(restore.seed, Some(2));
     assert_eq!(restore.source.as_ref().unwrap().index, 9);
     assert!(m.state.orgs.contains_key("org"));
-    let alice_key = &old.state.accounts.get("alice").unwrap().passkeys[0].id;
+    let alice_key = &old.state.accounts.records.get("alice").unwrap().passkeys[0].id;
     assert_eq!(
         m.state
             .account_of_credential(alice_key)
@@ -1274,6 +1280,7 @@ fn an_import_carries_its_passkeys_sites() {
         let kept = m
             .state
             .accounts
+            .records
             .get(&id)
             .unwrap()
             .passkey_sites

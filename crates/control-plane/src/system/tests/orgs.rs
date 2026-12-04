@@ -471,7 +471,7 @@ fn once_organizations_are_ordinary_a_personal_one_is_like_any_other() {
     // A sign-up proposed below the version (it carries a seed) and applied after it:
     // the account, and no organization.
     let _ok = m.run_unproven(account("erin")).unwrap();
-    assert!(m.state.accounts.contains_key("erin"));
+    assert!(m.state.accounts.records.contains_key("erin"));
     assert!(!m.state.orgs.contains_key(&p("erin")));
     assert!(m.state.orgs_of("erin").is_empty());
 
@@ -3235,7 +3235,7 @@ fn a_carried_standing_is_ignored_on_the_organizations_own_tenant() {
 /// a member added, an app and its invite.
 fn root_and_acme_tenant() -> (SystemMachine, SystemState) {
     let mut root = SystemMachine::root(String::new());
-    let _prev = root.state.accounts.insert(
+    let _prev = root.state.accounts.records.insert(
         "alice".into(),
         serde_json::from_value(json!({
             "accountId": "alice", "name": "alice", "createdAt": 1, "passkeys": [],

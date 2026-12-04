@@ -489,7 +489,7 @@ pub fn recipient_addr(
     match state.nodes.get(&id) {
         Some(n) if n.role == NodeRole::Job => None,
         Some(n) => Some(n.addr.clone()),
-        None if state.governance.is_none() && state.accounts.is_empty() => {
+        None if state.governance.is_none() && state.accounts.records.is_empty() => {
             member.or_else(|| peers.get(&id).cloned())
         }
         None => member,

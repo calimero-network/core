@@ -2669,6 +2669,7 @@ impl Node {
                         m.state.orgs.contains_key(org),
                         m.state
                             .accounts
+                            .records
                             .get(account)
                             .is_some_and(|a| !a.passkeys.is_empty()),
                     )
@@ -3855,7 +3856,7 @@ impl Node {
         // the operator's signed `/ops/nodes` (`RegisterNode` carries the
         // operator's signature, checked where it applies).
         if self.system.status().is_leader {
-            let empty = self.sys(|s| s.governance.is_none() && s.accounts.is_empty());
+            let empty = self.sys(|s| s.governance.is_none() && s.accounts.records.is_empty());
             if empty && self.config.restore_from.is_some() {
                 if let Err(e) = self.refound().await {
                     warn!(error = %format!("{e:#}"), "the cluster was not founded again from its backups");
@@ -3889,7 +3890,7 @@ impl Node {
             // on; what it logged before applies as it did (`RequireSessionProofs`).
             if self.sys(|s| {
                 s.session_proofs_from.is_none()
-                    && (s.governance.is_some() || !s.accounts.is_empty())
+                    && (s.governance.is_some() || !s.accounts.records.is_empty())
             }) {
                 let _r = self.sys_write(&SystemCmd::RequireSessionProofs).await;
             }
@@ -3901,7 +3902,7 @@ impl Node {
             // `sys_write` would refuse it each pass.
             if self.sys(|s| {
                 !*s.attributes_by_release
-                    && (s.governance.is_some() || !s.accounts.is_empty())
+                    && (s.governance.is_some() || !s.accounts.records.is_empty())
                     && cv::check(s.cluster_version.as_deref(), &[Feature::AttributeByRelease])
                         .is_ok()
             }) {
@@ -3914,7 +3915,7 @@ impl Node {
             // `sys_write` would refuse it each pass.
             if self.sys(|s| {
                 s.current_rules_from.is_none()
-                    && (s.governance.is_some() || !s.accounts.is_empty())
+                    && (s.governance.is_some() || !s.accounts.records.is_empty())
                     && cv::check(s.cluster_version.as_deref(), &[Feature::CurrentRules]).is_ok()
             }) {
                 let _r = self.sys_write(&SystemCmd::RequireCurrentRules).await;
@@ -3923,7 +3924,7 @@ impl Node {
             // (`ExpireProofs`), once the logged cluster version brings it.
             if self.sys(|s| {
                 !*s.expires_proofs
-                    && (s.governance.is_some() || !s.accounts.is_empty())
+                    && (s.governance.is_some() || !s.accounts.records.is_empty())
                     && cv::check(s.cluster_version.as_deref(), &[Feature::ExpireProofs]).is_ok()
             }) {
                 let _r = self.sys_write(&SystemCmd::ExpireProofs).await;
@@ -4168,8 +4169,11 @@ impl Node {
         if !seeded && g.status().is_leader {
             if let Some((record, members)) = self.sys(|s| {
                 s.orgs.get(&org).map(|o| {
-                    let members: Vec<crate::types::Account> =
-                        o.members.keys().filter_map(|a| s.accounts.get(a)).collect();
+                    let members: Vec<crate::types::Account> = o
+                        .members
+                        .keys()
+                        .filter_map(|a| s.accounts.records.get(a))
+                        .collect();
                     (o.clone(), members)
                 })
             }) {
@@ -4343,7 +4347,7 @@ impl Node {
             return;
         };
         let _caught_up = self.sys_fresh().await;
-        if !self.sys(|s| admitted.iter().all(|a| s.accounts.contains_key(a))) {
+        if !self.sys(|s| admitted.iter().all(|a| s.accounts.records.contains_key(a))) {
             return;
         }
         let _unbound = self

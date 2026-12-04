@@ -602,7 +602,7 @@ mod tests {
         };
         let mut s = SystemState::default();
         for who in ["alice", "bob"] {
-            let _prev = s.accounts.insert(
+            let _prev = s.accounts.records.insert(
                 who.into(),
                 serde_json::from_value(
                     json!({ "accountId": who, "name": who, "createdAt": 0, "passkeys": [] }),

@@ -286,6 +286,7 @@ fn person(s: &SystemState, o: &Org, viewer: &str, who: &str) -> String {
                 .map(str::to_owned)
                 .or_else(|| {
                     s.accounts
+                        .records
                         .get(who)
                         .map(|a| a.name.clone())
                         .filter(|n| !n.trim().is_empty())

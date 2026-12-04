@@ -401,6 +401,7 @@ fn authorize_upgrade(
     // holds it now: revoked or expired, it proves nothing.
     if let (false, Some(key_id)) = (by_operator, crate::proof::key_proof_id(consent)) {
         let key = state
+            .accounts
             .api_keys
             .values()
             .find(|k| k.key_id == key_id && k.account == actor)
@@ -604,6 +605,7 @@ fn moved_in(
     for account in accounts {
         let _kept = state
             .accounts
+            .records
             .entry(account.account_id.clone())
             .or_insert(account);
     }
@@ -1435,7 +1437,11 @@ fn set_alias(
     if alias.is_empty() || alias.chars().count() > MAX_LABEL_CHARS {
         return Err(BAD_ALIAS);
     }
-    let mut record = state.accounts.get_mut(&account).ok_or(UNKNOWN_ACCOUNT)?;
+    let mut record = state
+        .accounts
+        .records
+        .get_mut(&account)
+        .ok_or(UNKNOWN_ACCOUNT)?;
     match app {
         Some(app) => {
             if record.aliases.len() >= MAX_ALIASES && !record.aliases.contains_key(&alias) {
@@ -1461,7 +1467,7 @@ fn transfer_app(
     owner_in_team: bool,
     baked: Option<Org>,
 ) -> Result<Value, Rejection> {
-    if !state.accounts.contains_key(&to) {
+    if !state.accounts.records.contains_key(&to) {
         return Err(UNKNOWN_ACCOUNT);
     }
     let org = state.apps.get(&app_id).ok_or(NO_SUCH_APP)?.org.clone();
@@ -1907,7 +1913,7 @@ fn redeem_app_invite(
     account: AccountId,
     now: u64,
 ) -> Result<Value, Rejection> {
-    if !state.accounts.contains_key(&account) {
+    if !state.accounts.records.contains_key(&account) {
         return Err(UNKNOWN_ACCOUNT);
     }
     let invite = state
@@ -2643,7 +2649,7 @@ impl SystemState {
                     teams.insert(team)
                 }
                 Grant::Account { account, scope } => {
-                    if !self.accounts.contains_key(account) {
+                    if !self.accounts.records.contains_key(account) {
                         return Err("unknown account".into());
                     }
                     if scope.as_ref().is_some_and(|v| !crate::types::scope_fits(v)) {

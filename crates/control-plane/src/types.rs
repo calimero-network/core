@@ -867,7 +867,7 @@ pub struct Account {
     pub passkey_sites: std::collections::BTreeMap<String, String>,
 }
 
-/// How many activity entries (`system::SystemState::activity`) an account keeps: the oldest goes
+/// How many activity entries (`system::Accounts::activity`) an account keeps: the oldest goes
 /// first.
 pub const ACTIVITY_KEPT: usize = 100;
 
