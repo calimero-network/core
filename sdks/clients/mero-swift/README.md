@@ -131,9 +131,6 @@ sign-in ceremonies, the event streams and the escape hatches (`post`,
 - **Sign-up policy.** `signUpPolicy()` says whether the cluster is `open`,
   `invite` or `closed` before any prompt; `signUp(_:name:invite:)` takes an
   organization or sign-up invite.
-- **Sealed files.** `uploadFile` and `exportFile` (each segment checked against
-  its hash, and the whole against the file's id, size and SHA-256, byte for byte
-  with core's `calimero-sealed`).
 - **Receipts.** `verifyPipelineReceipt` checks a pipeline run's receipt as
   core's client does: attested receipt keys, the signature, each job report
   and its job node's attestation.

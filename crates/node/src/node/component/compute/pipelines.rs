@@ -1245,14 +1245,13 @@ impl Node {
                 else {
                     return false;
                 };
-                record.file.as_ref().is_some_and(|seal| {
-                    record.refs == 0
-                        && seal.scope.is_none()
-                        && !seal.log
-                        && !seal.output
-                        && !seal.held
-                        && seal.final_refs == 0
-                })
+                let seal = &record.file;
+                record.refs == 0
+                    && seal.scope.is_none()
+                    && !seal.log
+                    && !seal.output
+                    && !seal.held
+                    && seal.final_refs == 0
             })
             .cloned()
             .collect();

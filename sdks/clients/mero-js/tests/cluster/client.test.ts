@@ -155,19 +155,6 @@ describe('Calimero 1.0 cluster', () => {
     await expect(bob.apps.call({ app, method: 'set', args: { key: 'x', value: 'y' } })).rejects.toMatchObject({ code: 'NOT_FOUND' });
   });
 
-  it('stores an app\'s blobs and serves them only to that app', async () => {
-    const [alice] = await person(0, 'alice-blobs');
-    const bundle = await (await alice.packages.bundlePut({ body: new Uint8Array(readFileSync(KV_STORE_WASM)), contentType: 'application/wasm' })).hash;
-    const app = await (await alice.apps.create({ name: 'files', bundle })).appId;
-    const other = await (await alice.apps.create({ name: 'other', bundle })).appId;
-    const data = new TextEncoder().encode('%PDF-1.7 '.repeat(500));
-    const up = await alice.apps.blobUpload({ app, body: data });
-    expect(up.size).toBe(data.length);
-    expect(await alice.downloadBlob(app, up.blobId)).toEqual(data);
-    expect(await alice.downloadBlob(app, up.id)).toEqual(data);
-    await expect(alice.downloadBlob(other, up.blobId)).rejects.toMatchObject({ code: 'NOT_FOUND' });
-  });
-
   it('installs signed packages, refuses unsigned ones, upgrades by version, uninstalls and deletes', async () => {
     const [alice, alicePk] = await person(0, 'alice-packages');
     const kv = new Uint8Array(readFileSync(KV_STORE_WASM));
@@ -496,12 +483,6 @@ describe('Calimero 1.0 cluster', () => {
     await alice.apps.call({ app, method: 'set', args: { key: 'a', value: '1' } });
     expect(await alice.apps.storage({ app })).toHaveProperty('keys');
     expect(await alice.apps.abi({ app })).toHaveProperty('bundle');
-
-    const up = await alice.apps.blobUpload({ app, body: new TextEncoder().encode('hello blob') });
-    expect((await (await alice.apps.blobList({ app })).blobs).map((b) => b.id)).toContain(up.id);
-    expect(await alice.apps.blobInfo({ app, id: up.blobId })).toMatchObject({ id: up.id, size: 10 });
-    await alice.apps.blobDelete({ app, id: up.blobId });
-    await expect(alice.apps.blobInfo({ app, id: up.blobId })).rejects.toMatchObject({ status: 404 });
 
     await alice.apps.presencePublish({ app, seq: 1, state: presenceState(new Uint8Array([1, 2, 3])) });
     expect(await (await alice.apps.presenceGet({ app })).present).toContainEqual(expect.objectContaining({ state: '010203' }));

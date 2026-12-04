@@ -90,9 +90,7 @@ pub struct ExportManifest {
     pub refs: Vec<ExportRef>,
     /// Files (hex ids) the app holds whose segments the node could not fetch; none are in `refs`.
     pub missing: Vec<String>,
-    /// Plain blobs (hex ids) whose records are in the state but whose bytes are not exported.
-    pub plain_blobs: Vec<String>,
-    /// Whether `missing` and `plain_blobs` are both empty.
+    /// Whether `missing` is empty.
     pub complete: bool,
 }
 

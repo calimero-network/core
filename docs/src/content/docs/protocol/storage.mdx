@@ -37,7 +37,7 @@ The `blobs` column keeps values of 64 KiB and up in RocksDB blob files, uncompre
 | `log` | `group (u64 BE) ‖ index (u64 BE)` | A Raft entry, CBOR (its command as a byte string) |
 | `meta` | `group ‖ name` | `vote`, `committed`, `purged`, `applied` (last applied log id and membership), `generation`, `snapshot` (the current snapshot's metadata and file); and, under the node's own group (`u64::MAX`, `NODE_ROWS`), `format` (the [store format](#format-versions)) and `rollback` (`{ node, entry: { generation, mark }, epoch }`, [the rollback counter](/protocol/encryption/#rollback-protection)) |
 | `state` | `group ‖ generation (u32 BE) ‖ machine key` | The state machine's rows |
-| `blobs` | `name` | Bundles, uploaded releases and app blobs, by `hex(SHA-256)`; app files' segments as they are, by `seg.` and the segment's hex SHA-256 |
+| `blobs` | `name` | Bundles and uploaded releases, by `hex(SHA-256)`; app files' segments as they are, by `seg.` and the segment's hex SHA-256 |
 
 ## Sealing
 
@@ -137,7 +137,7 @@ Every system group (root, a tenant group, a session group) keeps its state
 (`SystemState`) as the tables, maps, sets and cells of `calimero-collections`, the
 crate apps' tables and collections come from, over the group's rows: written through
 the batch of the entry that changes them, in the same write as the applied index, as an
-app group's are (`crates/node/src/system/rows.rs`). Every key is the collections' tuple
+app group's are (`crates/control-plane/src/system/rows.rs`). Every key is the collections' tuple
 encoding ([the SDK's encoding contract](https://github.com/calimero-network/core/blob/master/crates/sdk/AGENTS.md#encoding-contract-the-typescript-sdk-must-match)),
 led by the field's name. None is hidden:
 

@@ -5,7 +5,7 @@ is declared in one WIT file, and this crate tells the engine which of those inte
 component may import.
 
 - **Crate**: `calimero-app-wit` (`publish = false`)
-- **WIT**: `wit/calimero-app.wit` (package `calimero:app@0.6.1`); vendored WASI 0.2.12 in `wit/deps/`
+- **WIT**: `wit/calimero-app.wit` (package `calimero:app@0.7.0`); vendored WASI 0.2.12 in `wit/deps/`
 - **Rust**: `src/lib.rs`, the version constants and the import allow-lists
 - **Spec**: [What the host offers a cloud run](https://calimero-network.github.io/core/protocol/execution/#what-the-host-offers-a-cloud-run), [Kinds of run](https://calimero-network.github.io/core/protocol/execution/#kinds-of-run); the WIT is the authority, the docs explain it
 
@@ -38,7 +38,7 @@ flowchart TB
     subgraph app["world app · export handle(kind, method, args)"]
         direction LR
         A1["storage · rebuild<br/>context · events"]
-        A2["blobs · files · search"]
+        A2["files · search"]
         A3["xcall · action · runs"]
         A4["wasi:http<br/>(outbound HTTPS)"]
     end
@@ -61,12 +61,11 @@ flowchart TB
 | `rebuild` | ✓ | | A migration's new key space; migrations are refused, so no run gets it |
 | `context` | ✓ | | Who is calling and through what, the app, its org and teams, unique ids, `start-action` |
 | `events` | ✓ | | Emit an event to an audience |
-| `blobs` | ✓ | | Plain blobs: `info`, `grant` |
 | `files` | ✓ | ✓ | Sealed files: create (optionally typed), open (compute runs only), info |
 | `search` | ✓ | | Full-text queries over the app's own indexes, views only |
 | `xcall` | ✓ | | Other apps: `send` (outbox), synchronous `call`/`view`, `batch` |
 | `action` | ✓ | | Inside an action: its key, views and calls of the app, `usage` |
-| `runs` | ✓ | | Start/cancel compute runs, `uploader`, `publish`, `grant-export` |
+| `runs` | ✓ | | Start/cancel compute runs |
 | `job` | | ✓ | What a compute run sees of itself: `run-id`, `inputs`, `progress` |
 | `wasi:http/*` | ✓ | | Outbound HTTPS from calls, timers, deliveries and actions |
 
@@ -75,24 +74,17 @@ host's rule, not the WIT's: see [Kinds of run](https://calimero-network.github.i
 
 ### Why some functions live in `runs`
 
-The compute world imports `files` whole. Anything a compute run must not do, or must not
-see, about a file is therefore declared in `runs`, which the compute world does not import:
-
-- `runs.uploader` (who uploaded a sealed file), rather than a field of `blob-info`;
-- `runs.publish` (a done run's output as a plain blob); the engine test
-  `a_compute_component_that_imports_the_publish_call_is_refused_at_prepare` pins the refusal;
-- `runs.grant-export` ([Export grants](https://calimero-network.github.io/core/protocol/blobs/#export-grants)).
-
-Nor can a run start runs: `start` and `cancel` are in `runs` too.
+The compute world imports `files` whole, so anything a compute run must not do is declared in `runs`, which the compute world does not import.
+A run cannot start runs: `start` and `cancel` are in `runs`.
 
 ## How the allow-lists are enforced
 
 `src/lib.rs` exports three lists, spelled the way a component names its imports
-(`calimero:app/storage@0.6.1`, `wasi:io/poll@0.2.12`):
+(`calimero:app/storage@0.7.0`, `wasi:io/poll@0.2.12`):
 
 | Function | Holds |
 | --- | --- |
-| `allowed_imports()` | The 25 interfaces the app world imports |
+| `allowed_imports()` | The 24 interfaces the app world imports |
 | `compute_allowed_imports()` | The 13 interfaces the compute world imports |
 | `stubbed_imports()` | The 9 WASI interfaces Rust's std imports whatever the app does; in neither world |
 
@@ -100,7 +92,7 @@ Nor can a run start runs: `start` and `cancel` are in `runs` too.
 flowchart TD
     I["a component import<br/>name@version"] --> Q{"in its world's list<br/>or stubbed_imports()?"}
     Q -- "yes, same version" --> OK["linked"]
-    Q -- "yes, older patch<br/>(0.6.z / 0.2.z, z ≤ current)" --> OK
+    Q -- "yes, older patch<br/>(0.7.z / 0.2.z, z ≤ current)" --> OK
     Q -- "no (wasi:sockets, unknown,<br/>newer patch, other minor)" --> NO["refused at install<br/>400 BAD_BUNDLE"]
     OK --> R{"stubbed?"}
     R -- "no" --> H["served by the host"]
@@ -109,7 +101,7 @@ flowchart TD
 
 The engine (`import_allowed` in `crates/app-engine-wasmtime/src/lib.rs`) does the check;
 this crate only supplies the lists. A component's ABI names its world, and
-`names_compute_world` takes the compute world at the current patch or any older `0.6`
+`names_compute_world` takes the compute world at the current patch or any older `0.7`
 patch, so a compute component built before a patch bump still prepares on a job node; one of the earlier minor does not.
 
 ## How `src/lib.rs` is built
@@ -120,7 +112,7 @@ is built from them, so a version bump touches one line:
 ```rust
 const COMPUTE_ALLOWED_IMPORTS: &[&str] =
     with_guest_wasi![app!("types"), app!("files"), app!("job")];
-// = ["calimero:app/types@0.6.1", …, "wasi:io/error@0.2.12", …]
+// = ["calimero:app/types@0.7.0", …, "wasi:io/error@0.2.12", …]
 ```
 
 `with_guest_wasi!` appends the WASI set both worlds share, so the two lists cannot drift
@@ -149,6 +141,7 @@ Each patch only adds; nothing existing changes.
 | 0.5.13 | `action.usage`: an action adds to its app's counter of a unit it names (`MAX_USAGE_UNITS`, `MAX_USAGE_UNIT_BYTES` in `src/lib.rs`, which the host and SDK read) |
 | 0.6.0 | A minor bump: `runs.request-public` and `runs.make-private` removed, as public views replaced public files ([Public views](https://calimero-network.github.io/core/protocol/blobs/#public-views)); the `0.5.z` worlds are refused at install and a component must be rebuilt with this release's SDK |
 | 0.6.1 | `xcall.send-with-bytes` and `bytes.received`: an app sends byte refs it holds with an xcall, which the target receives as its own ([Bytes in xcalls](https://calimero-network.github.io/core/protocol/xcall/#bytes-in-xcalls)) |
+| 0.7.0 | A minor bump: the `blobs` interface (`info`, `grant`) and `runs.uploader`, `runs.publish`, `runs.grant-export` removed, with plain blobs, blob and export grants and published compute outputs; the `0.6.z` worlds are refused at install and a component must be rebuilt with this release's SDK |
 
 `context.linked`, `unit-of` and `grant-scope` are answered by the host's `Directory`
 (`crates/app-host/src/types.rs`), which answers none by default.
@@ -156,7 +149,7 @@ Each patch only adds; nothing existing changes.
 ## Changing the WIT
 
 - **A patch bump is additive only.** Add interfaces or functions; never change an existing
-  type or function, so a component built against an older 0.6.z still links. **Removing or changing a function is a minor bump** and a hard cutover: components of the earlier minor are refused.
+  type or function, so a component built against an older 0.7.z still links. **Removing or changing a function is a minor bump** and a hard cutover: components of the earlier minor are refused.
 - **Bump the version** in `package calimero:app@…;` and in `app_version!` (`src/lib.rs`).
   CI's `Compatibility` job fails a WIT change without it (`scripts/check-api-compat.py`).
 - **A new interface** goes in its world's list in `src/lib.rs`; the `wit` tests fail until

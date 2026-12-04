@@ -22,8 +22,8 @@ Gradle (Kotlin DSL), `rootProject.name = "mero-kotlin"` (`settings.gradle.kts`):
 | `mero-testkit/` | `:mero-testkit` | `mero-kotlin-testkit` |
 | `examples/sample-app/` | `:sample-app` | not published (the Mero Chat sample) |
 
-- `mero-core/`: `CalimeroClient`, attestation, sealed transport, passkeys, sealed files
-  (`Files.kt`, `tee/SealedFile.kt`), pipeline receipts (`Receipts.kt`, `crypto/Jcs.kt`), the app layer.
+- `mero-core/`: `CalimeroClient`, attestation, sealed transport, passkeys,
+  pipeline receipts (`Receipts.kt`, `crypto/Jcs.kt`), the app layer.
   `tee/SealedTransport.kt` opens only the hybrid handshake (version 4, Noise NK with ML-KEM-1024,
   `tee/Hybrid.kt`) and has no classic fallback: a refusal of it (`400 post_quantum_required`,
   `malformed` from a release before it) is a `SealedTransportException`

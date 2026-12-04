@@ -1,4 +1,4 @@
-package calimero:app@0.6.1;
+package calimero:app@0.7.0;
 
 interface types {
   type account-id = string;
@@ -105,12 +105,6 @@ interface events {
   emit: func(e: event) -> result<_, string>;
 }
 
-interface blobs {
-  use types.{blob-id, blob-info};
-  info: func(id: blob-id) -> option<blob-info>;
-  grant: func(id: blob-id, ttl-seconds: u32) -> string;
-}
-
 // 0.5.10: HMAC-SHA256 under a key derived from the cluster key and the app's id, never shown to
 // the guest. `data` is at most 64 KiB; allowed in every run but a migration and a compute run.
 interface crypto {
@@ -146,10 +140,9 @@ interface search {
   query: func(table: string, text: string, mode: search-mode, cursor: u32, limit: u32) -> result<search-page, string>;
 }
 
-// Encrypted files kept by the node: sealed blobs, sharing the blob-id namespace. `finish` returns
-// the id to store as a BlobRef; a file no state refers to is collected. Writes are logged-write
-// kinds only; `open` works only inside a compute run, `info` in every kind. blobs.info answers
-// for a file; blobs.grant refuses it.
+// Files kept by the node. `finish` returns the id to store as a BlobRef; a file no state refers
+// to is collected. Writes are logged-write kinds only; `open` works only inside a compute run,
+// `info` in every kind.
 interface files {
   use types.{blob-id, blob-info};
   resource writer {
@@ -167,19 +160,12 @@ interface files {
   create-typed: func(content-type: string) -> result<writer, string>;
 }
 
-// Starting and cancelling compute runs, and publishing a done run's output: logged writes only (call, timer, init, xcall delivery).
-// The compute world does not import it: a run cannot start runs. `uploader` is a read, for every kind but a migration.
+// Starting and cancelling compute runs: logged writes only (call, timer, init, xcall delivery).
+// The compute world does not import it: a run cannot start runs.
 interface runs {
   use types.{blob-id, action-id};
   start: func(method: string, args: list<u8>, inputs: list<blob-id>) -> result<action-id, string>; // an active run with the same method, args and inputs answers its id
   cancel: func(run: action-id) -> result<_, string>;   // an active run only; recorded with the run's outcome, applied with its entry
-  uploader: func(id: blob-id) -> option<string>;       // the account that uploaded the sealed file, fixed at its upload; none for a file a call or a run made, and for an unknown id
-  publish: func(id: blob-id) -> result<blob-id, string>; // a done run's output as a plain blob, readable by whoever holds a blobs.grant of it: its id is the SHA-256 of the plaintext; an id that is no output of this app's done runs answers NOT_A_RUN_OUTPUT
-  // 0.5.8: a grant for the run's caller (a person or an API key) to export one of the app's
-  // files for ttl-seconds (1 to 600), as the owner would, over the caller's sealed channel. Only a
-  // release whose manifest declares files.grants export, and only for a caller who is a person or
-  // an API key; never in an action or a compute run.
-  grant-export: func(id: blob-id, ttl-seconds: u32) -> result<string, string>;
 }
 
 // What a compute component sees of its run; the app world does not import it.
@@ -224,7 +210,6 @@ world app {
   import rebuild;
   import context;
   import events;
-  import blobs;
   import search;
   import crypto;
   import bytes;

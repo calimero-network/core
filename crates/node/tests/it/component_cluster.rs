@@ -370,7 +370,7 @@ pub(crate) fn mpk_bound(
     uses: Value,
     (bytes, files): (
         Option<calimero_bundle::BundleBytes>,
-        Option<calimero_bundle::BundleFiles>,
+        Option<serde_json::Value>,
     ),
 ) -> Vec<u8> {
     use sha2::Digest;

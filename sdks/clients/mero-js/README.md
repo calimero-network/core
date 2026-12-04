@@ -22,7 +22,6 @@ What you can do with it:
 - Sign up and sign in with passkeys, use API keys, and ask for passkey consent on sensitive calls.
 - Install packages, create app instances, and call and view their methods.
 - Follow an app's events and presence as streams.
-- Upload and download sealed files and blobs.
 - Manage organizations, teams, invites, deployments and every other route of the node, through methods generated from core's OpenAPI document.
 - Build and sign a compute-only pipeline package (`.mpk`), always with the hybrid `ed25519+ml-dsa-65` signature a node requires.
 
@@ -185,8 +184,6 @@ flows and streams a single route cannot be:
 - **Credentials**: `signUp(passkey, name, { invite?, origin?, signal? })`, `signIn(passkey, { origin?, signal? })`, `refresh`, `signOut`, `signOutEverywhere`, `useSession`, `useApiKey`, `addPasskey(newPasskey, approver)`.
 - **Account recovery**: signed out, `startAccountRecovery(code, passkey)` and, 72 hours later, `finishAccountRecovery(passkey, accountId?)`. The code itself is `client.auth.recoveryCreate({}, { confirm })`.
 - **Organization recovery**: `startRecovery(org, seed)` (the seed signs a hybrid `ed25519+ml-dsa-65` statement here and never leaves the process); `newRecoverySeed`, `recoveryHybridPublicKey` (the key an organization stores; a node refuses an Ed25519 one).
-- **Files**: `uploadFile(app, data)` (a large file goes up in parts), `exportFile(app, id)` and `exportFileTo(app, id, sink)` (its content, each segment checked against its hash and the whole against its id, size and SHA-256).
-- **Blobs**: `downloadBlob(app, id)`, `downloadBlobGranted(app, id, grant)` (bytes; `client.apps.blobDownload` answers a `Blob` with its type).
 - **Streams**: `events(app, from?, signal?)`, `presenceStream(app, signal?)`.
 - **Updates** (`client.updates`): `get(app)` (the update available, green or red, with a one-line `summary` for a banner), `openSheet(app)` (the node's update sheet in a pop-up opened as the call starts), `approve(app, { version?, unit? })` (the first of two approvals of a red update, for an unbound session), `manage()` (the node's updates page across the apps the person approves), `install(subject)` (the install sheet) and `policy.get(target)` / `policy.set(target, policy)` (the change on the node's page). `updateBanner(view)`, `updateSheetConsent`, `updatePolicyConsent`, `updatesPageConsent` and `installConsent` build the same requests. See core's [Show updates in your app](https://calimero-network.github.io/core/build/guides/updates/).
 - **Approvals from an app**: `pendingApprovals(org?)`, `appsReportAll(org)`, then `openConsentPage(request, …)` to send the user to the node's consent page, and `waitForConsent(requestId)`; back on `returnTo`, `resumeConsent()` reads the decision on the request this page started from the node (never from the URL) and refuses a return for another request, one still pending, or one a newer request replaced (`CONSENT_REPLACED`: an account has one undecided request per node). Besides releases, upgrades and outbound hosts, `createOrgConsent`, `createInviteConsent` and `acceptInviteConsent` ask for a new organization, an invite or joining with one, and `leaveOrgConsent`, `removeMemberConsent`, `setMemberRoleConsent`, `setMemberTeamsConsent`, `removeMemberTeamsConsent`, `revokeInviteConsent`, `renameOrgConsent`, `deleteOrgConsent`, `setCapabilitiesConsent` and `setAllAppsConsent` for managing one; the result's `outcome` (`{ orgId }`, `{ token }`, `{ org }`, a rename's `{ orgId, name }`, a deletion's `{ apps }`) is typed by `kind`. Show the answer's `code` to the user before sending them to `url` (`openConsentPage`'s `confirm` hook); they should see the same code on the page (`confirmationCode(requestId)` checks it). See [Ask your users to approve node images and app upgrades](https://calimero-network.github.io/core/clients/mero-js/guides/user-approvals/).
@@ -228,7 +225,6 @@ const { token } = await client.orgs.inviteCreate(               // a step-up (41
   { org: orgId, role: 'member' },
   { confirm: passkeyConfirm(passkey) },
 );
-await client.apps.blobUpload({ app, body: bytes, contentType: 'image/png' });
 ```
 
 - **Groups**: `client.apps`, `client.auth`, `client.orgs`, `client.packages`,
@@ -319,11 +315,6 @@ callable (`(await client.packages.list()).packages`).
 | `revokeApiKey(keyId, passkey)` | `client.auth.apikeyRevoke({ key: keyId }, { confirm: passkeyConfirm(passkey) })` |
 | `createApiKey(options, passkey)` | `client.auth.apikeyCreate({ ...options }, { confirm: passkeyConfirm(passkey) })` |
 | `uploadBundle(wasm)` | `(await client.packages.bundlePut({ body: wasm, contentType: 'application/wasm' })).hash` |
-| `uploadBlob(app, data, contentType)` | `client.apps.blobUpload({ app, body: data, contentType })` |
-| `blobContent(app, id, options)` | `client.apps.blobDownload({ app, id, grant })` (a `Blob`: `arrayBuffer()` and `type`) |
-| `listBlobs(app)` | `(await client.apps.blobList({ app })).blobs` |
-| `blobInfo(app, id)` | `client.apps.blobInfo({ app, id })` |
-| `deleteBlob(app, id)` | `client.apps.blobDelete({ app, id })` |
 | `uploadPackage(mpk)` | `client.packages.upload({ body: mpk, contentType: 'application/octet-stream' })` |
 | `installPackage(pkg, version)` | `client.packages.install({ package: pkg, version })` |
 | `packages()` | `(await client.packages.list()).packages` |

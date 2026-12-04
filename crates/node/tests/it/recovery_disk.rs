@@ -23,6 +23,7 @@ use calimero_node::recovery_disk::{self as disk, Kind};
 use calimero_node::system::{Authority, BackupHolder};
 use serde_json::{json, Value};
 
+use crate::common::ExportFile;
 use crate::harness;
 
 use harness::{home_org, kv_wasm, operator_sign, signed_up, typed, wire, Cluster};
@@ -330,10 +331,10 @@ async fn an_accounts_apps_come_back_with_its_own_key_on_a_new_cluster() {
     // each sealed under a key of the app's.
     let plain: Vec<u8> = (0..5_000_u32).map(|i| (i % 251) as u8).collect();
     let uploaded = alice
-        .upload_file(&kv, std::io::Cursor::new(plain.clone()), plain.len() as u64)
+        .call_with_body(&kv, "putBody", &json!({}), None, plain.clone())
         .await
         .unwrap();
-    let file_id = uploaded["id"].as_str().unwrap().to_owned();
+    let file_id = uploaded.result.as_str().unwrap().to_owned();
 
     // An X-Wing key: its files are format 3.
     let (secret, public) = disk::new_keypair();
@@ -440,8 +441,13 @@ async fn an_accounts_apps_come_back_with_its_own_key_on_a_new_cluster() {
 
     let cl = new.client(1);
     let _session = cl.sign_in(&mut pk).await.unwrap();
-    let info = cl.apps().file_info(&kv, &file_id).await.map(wire).unwrap();
-    assert_eq!(info["size"], json!(5_000));
+    let info = cl
+        .apps()
+        .view(&kv, "file", Some(json!({ "name": file_id })), None, None)
+        .await
+        .map(|v| v.result)
+        .unwrap();
+    assert_eq!(info["size"], json!("5000"));
     // Its segment came back off the disk, opened under the old cluster's key.
     assert!(cl.export_file(&kv, &file_id).await.unwrap() == plain);
     assert_eq!(

@@ -30,6 +30,7 @@ members = [
     "./crates/bundle",
     "./crates/cbor",
     "./crates/collections",
+    "./crates/control-plane",
     "./crates/git-hooks",
     "./crates/primitives",
     "./crates/search",
@@ -178,6 +179,7 @@ calimero-build-utils = { path = "./crates/build-utils" }
 calimero-bundle = { path = "./crates/bundle" }
 calimero-cbor = { path = "./crates/cbor" }
 calimero-collections = { path = "./crates/collections" }
+calimero-control-plane = { path = "./crates/control-plane" }
 calimero-outbound = { path = "./crates/outbound" }
 calimero-pipeline = { path = "./crates/pipeline" }
 calimero-primitives = { path = "./crates/primitives" }

@@ -715,7 +715,7 @@ fn uses_of(
 /// (and `cargo mero` before it) read: `metadata` (`name`, `description`,
 /// `author`, `icon`, `tags`, `license`, `category`, `guide`), `handlers.slug`
 /// (default: the package), `links` (`frontend`, `github`, `docs`),
-/// `frontendAliases`, `outbound`, `upgrades`, `instanceOrg` (`instance-org`), `guests`, `lineage` and `files` (`[package.metadata.calimero.files]`'s `grants`), and `buildInfo` (the
+/// `frontendAliases`, `outbound`, `upgrades`, `instanceOrg` (`instance-org`), `guests`, `lineage` and `buildInfo` (the
 /// `calimero-sdk` git source and tag). A flag wins over the table.
 fn manifest_extras(
     a: &PackArgs,
@@ -1257,9 +1257,7 @@ pub fn pack(a: &PackArgs) -> eyre::Result<Value> {
     if let Some(l) = lineage_of(&meta.table)? {
         let _ = manifest.insert("lineage".into(), json!(l));
     }
-    if let Some(grants) = file_grants_of(&meta.table)? {
-        let _ = manifest.insert("files".into(), json!({ "grants": grants }));
-    }
+    refuse_file_grants(&meta.table)?;
     if bytes_egress_of(&meta.table)? {
         let _ = manifest.insert("bytes".into(), json!({ "egress": true }));
     }
@@ -1440,21 +1438,13 @@ fn lineage_of(t: &toml::Table) -> eyre::Result<Option<&str>> {
     Ok(Some(l))
 }
 
-/// The crate's `files.grants` (`[package.metadata.calimero.files]`): `export`, the only way a
-/// release may let others export its instances' files.
-fn file_grants_of(t: &toml::Table) -> eyre::Result<Option<&str>> {
-    let Some(files) = t.get("files") else {
-        return Ok(None);
-    };
-    let grants = files
-        .as_table()
-        .filter(|f| f.keys().all(|k| k == "grants"))
-        .and_then(|f| f.get("grants"))
-        .and_then(toml::Value::as_str);
-    match grants {
-        Some("export") => Ok(Some("export")),
-        _ => bail!("[package.metadata.calimero.files] takes only grants = \"export\""),
+/// Refuses the removed `files.grants` (`[package.metadata.calimero.files]`): a node refuses a
+/// release that declares it.
+fn refuse_file_grants(t: &toml::Table) -> eyre::Result<()> {
+    if t.contains_key("files") {
+        bail!("[package.metadata.calimero.files] is removed: files leave through the owner's and members' export, or `bytes.egress`");
     }
+    Ok(())
 }
 
 /// Whether the crate declares `bytes.egress` (`[package.metadata.calimero.bytes]`, `egress = true`).
@@ -1504,19 +1494,13 @@ mod lineage_tests {
         }
     }
 
-    /// `files.grants` is copied when it is `export`; anything else under `files` is refused.
+    /// The removed `files.grants` is refused at build, whatever it holds.
     #[test]
-    fn file_grants_are_export_only() {
+    fn file_grants_are_refused() {
         let table = |s: &str| -> toml::Table { s.parse().unwrap() };
-        assert_eq!(super::file_grants_of(&table("")).unwrap(), None);
-        let export = table("[files]\ngrants = \"export\"");
-        assert_eq!(super::file_grants_of(&export).unwrap(), Some("export"));
-        for bad in [
-            "[files]\ngrants = \"plain\"",
-            "[files]\ngrants = \"export\"\nmore = 1",
-            "files = 1",
-        ] {
-            assert!(super::file_grants_of(&table(bad)).is_err(), "{bad}");
+        assert!(super::refuse_file_grants(&table("")).is_ok());
+        for bad in ["[files]\ngrants = \"export\"", "files = 1"] {
+            assert!(super::refuse_file_grants(&table(bad)).is_err(), "{bad}");
         }
     }
 }

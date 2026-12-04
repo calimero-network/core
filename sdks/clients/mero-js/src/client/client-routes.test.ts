@@ -896,17 +896,14 @@ describe('the rest of the node API', () => {
     ]);
   });
 
-  it("covers an app's metadata, storage, ABI, transfer and blobs", async () => {
+  it("covers an app's metadata, storage, ABI, and transfer", async () => {
     const c = client();
-    const blob = { blobId: '3yZe7d', id: 'ab'.repeat(32), size: 3 };
     node.answer = (head, body) => {
       if (head.path.endsWith('/transfer')) {
         return body.confirm
           ? { status: 200, json: {} }
           : { status: 412, json: { error: 'CONFIRM_REQUIRED', message: '', details: CHALLENGE } };
       }
-      if (head.path === '/apps/a-1/blobs') return { status: 200, json: { blobs: [blob] } };
-      if (head.path.endsWith('/info')) return { status: 200, json: blob };
       return { status: 200, json: { keys: 1 } };
     };
     await c.apps.metadata({ app: 'a-1', metadata: { colour: 'teal' } });
@@ -915,18 +912,12 @@ describe('the rest of the node API', () => {
     await c.apps.abi({ app: 'a-1' });
     await c.apps.transfer({ app: 'a-1', to: 'acc-2' }, { confirm: passkeyConfirm(passkey) });
     expect(last().body).toMatchObject({ to: 'acc-2', confirm: { challengeId: 'c-1' } });
-    expect(await (await c.apps.blobList({ app: 'a-1' })).blobs).toEqual([blob]);
-    expect(await c.apps.blobInfo({ app: 'a-1', id: blob.blobId })).toEqual(blob);
-    await c.apps.blobDelete({ app: 'a-1', id: blob.blobId });
     expect(sent()).toEqual([
       ['POST', '/apps/a-1/metadata'],
       ['GET', '/apps/a-1/storage'],
       ['GET', '/apps/a-1/abi'],
       ['POST', '/apps/a-1/transfer'],
       ['POST', '/apps/a-1/transfer'],
-      ['GET', '/apps/a-1/blobs'],
-      ['GET', '/apps/a-1/blobs/3yZe7d/info'],
-      ['DELETE', '/apps/a-1/blobs/3yZe7d'],
     ]);
   });
 
@@ -977,40 +968,33 @@ describe('core 1.0.0-rc.7+ routes', () => {
   const header = (i: number, name: string) =>
     node.requests[i].head.headers.find(([k]) => k.toLowerCase() === name)?.[1];
 
-  it('uploads a blob with its content type, octet-stream by default', async () => {
+  it('uploads a bundle with its content type, wasm by default', async () => {
     const c = client();
-    node.answer = () => ({ status: 200, json: { blobId: 'b', id: 'ab', size: 3 } });
-    await c.apps.blobUpload({ app: 'a-1', body: new TextEncoder().encode('abc'), contentType: 'image/png' });
-    await c.apps.blobUpload({ app: 'a-1', body: new TextEncoder().encode('abc'), contentType: 'text/plain; charset=utf-8' });
-    await c.apps.blobUpload({ app: 'a-1', body: new TextEncoder().encode('abc') });
+    node.answer = () => ({ status: 200, json: { hash: 'ab' } });
+    await c.packages.bundlePut({ body: new TextEncoder().encode('abc'), contentType: 'image/png' });
+    await c.packages.bundlePut({ body: new TextEncoder().encode('abc'), contentType: 'text/plain; charset=utf-8' });
+    await c.packages.bundlePut({ body: new TextEncoder().encode('abc') });
     expect(sent()).toEqual([
-      ['POST', '/apps/a-1/blobs'],
-      ['POST', '/apps/a-1/blobs'],
-      ['POST', '/apps/a-1/blobs'],
+      ['POST', '/bundles'],
+      ['POST', '/bundles'],
+      ['POST', '/bundles'],
     ]);
     expect([0, 1, 2].map((i) => header(i, 'content-type'))).toEqual([
       'image/png',
       'text/plain; charset=utf-8',
-      'application/octet-stream',
+      'application/wasm',
     ]);
     expect(node.requests[0].body).toEqual({ raw: 'abc' });
   });
 
-  it('downloads with the served content type, and with a grant and no session', async () => {
+  it('downloads an export with the served content type', async () => {
     const c = client();
     node.answer = () => ({ status: 200, bytes: new Uint8Array([1, 2, 3]), contentType: 'image/png' });
-    const blob = await c.apps.blobDownload({ app: 'a-1', id: '3yZe7d' });
+    const blob = await c.apps.exportRef({ app: 'a-1', reference: 'r-1' });
     expect([new Uint8Array(await blob.arrayBuffer()), blob.type]).toEqual([new Uint8Array([1, 2, 3]), 'image/png']);
-    expect(await c.downloadBlob('a-1', '3yZe7d')).toEqual(new Uint8Array([1, 2, 3]));
-    expect(await c.downloadBlobGranted('a-1', '3yZe7d', 'g+1/x')).toEqual(new Uint8Array([1, 2, 3]));
-    expect(sent()).toEqual([
-      ['GET', '/apps/a-1/blobs/3yZe7d'],
-      ['GET', '/apps/a-1/blobs/3yZe7d'],
-      ['GET', '/apps/a-1/blobs/3yZe7d?grant=g%2B1%2Fx'],
-    ]);
-    expect(header(2, 'authorization')).toBeUndefined();
-    node.answer = () => ({ status: 404, json: { error: 'NOT_FOUND', message: 'no such blob in this app' } });
-    await expect(c.downloadBlobGranted('a-1', '3yZe7d', 'expired')).rejects.toBeInstanceOf(NotFound);
+    expect(sent()).toEqual([['POST', '/apps/a-1/export/r-1']]);
+    node.answer = () => ({ status: 404, json: { error: 'NOT_FOUND', message: 'no such file' } });
+    await expect(c.apps.exportRef({ app: 'a-1', reference: 'r-2' })).rejects.toBeInstanceOf(NotFound);
   });
 
   it("reads a component app's xcalls", async () => {

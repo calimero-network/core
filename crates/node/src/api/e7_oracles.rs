@@ -138,7 +138,7 @@ fn app_answers_answer_as_before() {
     }] }));
     for at in [Value::Null, json!(12)] {
         writes_as_before::<super::apps::AppStorage>(&json!({
-            "keys": 1, "bytes": 2, "blobs": 0, "blobBytes": 0, "lastWriteAt": at,
+            "keys": 1, "bytes": 2, "blobBytes": 0, "lastWriteAt": at,
         }));
     }
     writes_as_before::<super::apps::AppAbi>(&json!({ "bundle": "b", "abi": null }));
@@ -237,9 +237,6 @@ fn pipeline_and_file_answers_answer_as_before() {
     writes_as_before::<crate::node::SignedPipelineReceipt>(
         &json!({ "receipt": { "v": 1 }, "node": 1, "signature": "ab", "hybridSignature": "cd" }),
     );
-    writes_as_before::<super::exports::FileExport>(&json!({
-        "app": "a1", "id": "f", "size": 3, "sha256": "ab", "segments": ["cd"],
-    }));
     writes_as_before::<crate::packages::pipelines::ReleasePipelines>(&json!({
         "p": { "hash": "h", "worstCaseFuel": "9", "modules": {}, "pipeline": { "steps": {} } },
     }));

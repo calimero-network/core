@@ -422,7 +422,7 @@ impl Rig {
             .unwrap()
             .read_local(|m, _| m.state.component.blobs.records.get(&raw).cloned())
             .unwrap();
-        let seal = record.file.expect("a sealed file");
+        let seal = record.file;
         let plain = stream(len, seed);
         assert_eq!(hex::encode(&seal.sha256.0), sha256_hex(&plain));
         Input {

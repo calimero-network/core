@@ -152,20 +152,6 @@ data class UpgradeRun(
     val finished: Boolean = false,
 )
 
-/**
- * One of an app's blobs: [blobId] base58 (what apps print), [id] hex. A component app's sealed file
- * ([CalimeroClient.uploadFile]) has [sealed] set and [sha256], the plaintext's SHA-256 (hex): shown
- * only to the app's owner and its organization's members.
- */
-@Serializable
-data class BlobInfo(
-    val blobId: String,
-    val id: String = "",
-    val size: Long = 0,
-    val sealed: Boolean = false,
-    val sha256: String? = null,
-)
-
 /** One device present in an app (`publishPresence`); [state] hex, null once retracted. */
 @Serializable
 data class PresenceEntry(

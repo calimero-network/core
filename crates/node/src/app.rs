@@ -265,7 +265,7 @@ pub struct Changed {
     /// The entry (`AppState::last_index` once it applied).
     pub index: u64,
     pub keys: Option<Vec<Vec<u8>>>,
-    /// The entry changed what `blobs_info` answers for one of the app's blobs.
+    /// The entry changed what `files.info` answers for one of the app's files.
     pub blobs: bool,
 }
 
@@ -413,35 +413,6 @@ impl AppMachine {
             .collect()
     }
 
-    /// How many sealed files `uploader` uploaded, and their plaintext bytes.
-    #[must_use]
-    pub fn uploaded_by(&self, uploader: &str) -> (usize, u64) {
-        let mine = (self.state.component.blobs.records.values()).filter(|r| {
-            r.file
-                .as_ref()
-                .is_some_and(|f| f.uploader.as_deref() == Some(uploader))
-        });
-        mine.fold((0, 0), |(n, bytes), r| {
-            (n + 1, bytes.saturating_add(r.size))
-        })
-    }
-
-    /// The account that uploaded the sealed file `id`; none for a file a call or a run made.
-    #[must_use]
-    pub fn file_uploader(&self, id: &[u8; 32]) -> Option<String> {
-        let record = self.state.component.blobs.records.get(id)?;
-        record.file.as_ref()?.uploader.clone()
-    }
-
-    /// A component app's blob `id` as a download judges it: whether it is a published
-    /// output (served only through a grant) and its revocation count; `None` if not held.
-    #[must_use]
-    pub fn blob_standing(&self, id: &[u8; 32]) -> Option<(bool, u32)> {
-        let record = self.state.component.blobs.records.get(id)?;
-        self.is_component()
-            .then_some((record.charged, record.epoch))
-    }
-
     fn is_component(&self) -> bool {
         self.state.executor() == Some(crate::types::Executor::Component)
     }
@@ -449,12 +420,7 @@ impl AppMachine {
     /// Whether `id` is one of a component app's sealed files, which only its code reads.
     #[must_use]
     pub fn is_sealed_file(&self, id: &[u8; 32]) -> bool {
-        self.state
-            .component
-            .blobs
-            .records
-            .get(id)
-            .is_some_and(|r| r.file.is_some())
+        self.state.component.blobs.records.contains_key(id)
     }
 
     /// The app's bytes egress switch and, with `log`, its egress log, oldest first.
@@ -482,7 +448,7 @@ impl AppMachine {
     #[must_use]
     pub fn file_record(&self, id: &[u8; 32]) -> Option<(u64, crate::component::blobs::FileSeal)> {
         let record = self.state.component.blobs.records.get(id)?;
-        Some((record.size, record.file.clone()?))
+        Some((record.size, record.file.clone()))
     }
 
     /// The app's blobs and what its storage holds besides. A component's storage
@@ -498,15 +464,10 @@ impl AppMachine {
         StorageStats {
             keys: kv.len() as u64,
             bytes: kv.iter().map(|(k, v)| (k.len() + v.len()) as u64).sum(),
-            blobs: blobs
-                .iter()
-                .filter(|(_, r)| r.file.is_none())
-                .map(|(id, r)| (*id, r.size))
-                .collect(),
             files: blobs
                 .iter()
                 .filter_map(|(id, r)| {
-                    let seal = r.file.as_ref().filter(|f| !f.log && f.leaves())?;
+                    let seal = Some(&r.file).filter(|f| !f.log && f.leaves())?;
                     let sha256 = <[u8; 32]>::try_from(seal.sha256.0.as_slice());
                     Some((*id, r.size, sha256.ok()?))
                 })
@@ -514,13 +475,13 @@ impl AppMachine {
             content_types: blobs
                 .iter()
                 .filter_map(|(id, r)| {
-                    let t = r.file.as_ref()?.content_type.clone()?;
+                    let t = r.file.content_type.clone()?;
                     Some((hex::encode(id), t))
                 })
                 .collect(),
             hidden_files: blobs
                 .values()
-                .filter(|r| r.file.as_ref().is_some_and(|f| !f.log && !f.leaves()))
+                .filter(|r| !r.file.log && !r.file.leaves())
                 .count() as u64,
             blob_bytes: blobs.values().map(|r| r.size).sum(),
         }
@@ -703,8 +664,6 @@ pub struct StorageStats {
     pub keys: u64,
     /// Their keys' and values' bytes, as the app sees them (before sealing).
     pub bytes: u64,
-    #[serde(skip)]
-    pub blobs: Vec<([u8; 32], u64)>,
     /// A component's sealed files that may leave: id, plaintext size and plaintext SHA-256. A run's
     /// log and a pipeline run's held files are not among them.
     #[serde(skip)]

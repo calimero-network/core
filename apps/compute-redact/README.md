@@ -8,13 +8,11 @@ To write a compute app like this one, see the [compute actions guide](../../docs
 ## Roles
 
 - The organization's admin or owner sets the policy once with `setPolicy {policy}`.
-- A member uploads a CSV as a sealed file and calls `submit {file, rowsPerPart?}`; only the account that uploaded the file (`files::uploader`, which the node records from the authenticated upload) and admins can submit it (a file a pipeline key uploaded is recorded as `account#keyId`, so only an admin submits it), and the job copies the policy, so a later `setPolicy` does not change it.
+- A member calls `submit {rowsPerPart?}` with the CSV as the call's byte body, and the job copies the policy, so a later `setPolicy` does not change it.
 - `job {id}` shows a job to its submitter and to admins; the view holds the SHA-256 of the policy's column rules, never the salt, and the hash does not change with the salt.
 - `jobs {after?}` lists the jobs the caller may see, without their preview rows, from one page of 50 jobs; call it again with `next` as `after` until `next` is null.
 - A sealed file is read only inside compute runs, so a call or a view never opens the CSV; the app sees only its size and hash.
-- `share {job}` publishes a done job's outputs as plain blobs, for the submitter or an admin; the parts of `job {id}` then name them in `published`.
-- A published blob downloads only through a grant, for everyone: `link {job, part, ttlSecs}` is a call (the log records who shared it) that answers a grant (1 to 86,400 seconds) for `GET /apps/{app}/blobs/{blob}?grant=<grant>`, which needs no session, for example for an outside auditor.
-- The app's owner or an org admin ends a grant early with `meroctl blob revoke` (every grant made so far stops working), or takes the blob down with `meroctl blob delete`.
+- A done job's parts name their outputs in `job {id}` (`output`): files of the app, which its owner and its organization's members export with `meroctl app export`.
 
 ## Policy
 
@@ -39,7 +37,7 @@ Columns the policy does not name pass through.
 3. Each part is one `redact` run writing one output file, header first; `on_run` stores its `BlobRef`, which keeps the file.
 4. At most 4 runs are active in the app; the rest wait, oldest job first.
 5. A part's progress (`N of M rows, K cells redacted`) is reported with `compute::progress`.
-6. `share` publishes each part's output, 16 parts a call; a part past 47 MiB cannot be published, so size `rowsPerPart` below that.
+6. Export each part's output with `meroctl app export`.
 
 The output is the same bytes for the same input and policy, so a retried run gives the same file.
 Every part reads the file from its start and skips to its rows.
@@ -52,7 +50,7 @@ meroctl app build apps/compute-redact --out app.wasm --compute-out compute.wasm
 ```
 
 `tests/harness.rs` runs the real component for the roles.
-The harness runs no compute, so the queue and the runs' outcomes are tested in `src/lib.rs` with a fake starter and publisher, and the rules in `src/rules.rs`.
+The harness runs no compute, so the queue and the runs' outcomes are tested in `src/lib.rs` with a fake starter, and the rules in `src/rules.rs`.
 
 ## Test the compute component alone
 

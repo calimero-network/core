@@ -8,6 +8,7 @@
 #![allow(clippy::disallowed_methods)]
 
 use crate::common;
+use crate::common::code;
 use crate::harness::poll::{settles, EVENTUALLY};
 
 use std::collections::BTreeMap;
@@ -1028,6 +1029,65 @@ async fn reading_a_compute_components_caps_compiles_nothing() {
         assert_eq!(checked["worstCaseFuel"], "20001000000", "{checked}");
     }
     assert_eq!(compiles(), [1, 0, 0], "no compile to read the caps");
+}
+
+/// No route takes a file into an app any more but a call's body, so a pipeline start over a file
+/// the app does not hold is a typed refusal, and one that binds no file for an input that needs
+/// one is a bad request; neither starts a run.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_pipeline_start_with_no_file_the_app_holds_is_a_typed_refusal() {
+    let (_c, owner, _pk) = compute_cluster().await;
+    install_with_pipelines(&owner, &[("pipelines/p1.yaml", PIPELINE)])
+        .await
+        .unwrap();
+    let app = owner
+        .apps()
+        .create(typed(
+            json!({ "name": "jobs", "package": "com.test.job", "version": "1.0.0" }),
+        ))
+        .await
+        .map(wire)
+        .unwrap()["appId"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let unknown = "ab".repeat(32);
+    let e = owner
+        .start_pipeline_run(&app, "p1", json!({ "docs": [unknown] }), json!({}))
+        .await
+        .unwrap_err();
+    assert_eq!(code(&e), (410, "INPUT_EXPIRED".to_owned()), "{e}");
+    let e = owner
+        .start_pipeline_run(&app, "p1", json!({}), json!({}))
+        .await
+        .unwrap_err();
+    assert_eq!(code(&e), (400, "BAD_INPUTS".to_owned()), "{e}");
+}
+
+/// A release whose component imports a function the world no longer has is refused at upload
+/// as a bad bundle that names the import.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_release_importing_a_removed_function_is_refused_at_upload_naming_it() {
+    let (_c, owner, _pk) = compute_cluster().await;
+    let key = ed25519_dalek::SigningKey::from_bytes(&PUBLISHER);
+    let wasm = common::guest("crates/app-engine-wasmtime/tests/guests/removed_publish");
+    let e = owner
+        .packages()
+        .upload(
+            mpk_parts(
+                "com.test.removed",
+                "1.0.0",
+                Some(&wasm),
+                None,
+                "0.1.0",
+                &key,
+            ),
+            Some(&home_org(&owner).await),
+        )
+        .await
+        .unwrap_err();
+    assert_eq!(code(&e), (400, "BAD_BUNDLE".to_owned()), "{e}");
+    assert!(e.to_string().contains("calimero:app/runs@0.7.0"), "{e}");
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]

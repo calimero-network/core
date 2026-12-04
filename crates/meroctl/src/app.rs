@@ -68,8 +68,7 @@ pub enum AppCmd {
     /// admin, with a passkey, the state and every file into the empty directory `--out`; or with
     /// `--ref`, as the owner or a member, one file into the file `--out`. Everything is checked
     /// as it arrives; the directory has a `manifest.json` once all of it is. Exits 1 when the
-    /// export is not complete (plain blobs whose bytes are not exported, files that could not be
-    /// fetched) unless `--allow-incomplete`.
+    /// export is not complete (files that could not be fetched) unless `--allow-incomplete`.
     Export {
         /// The app instance (alias or id).
         app: String,
@@ -81,7 +80,7 @@ pub enum AppCmd {
         /// The passkey file that approves a whole-app export.
         #[arg(long)]
         dev_passkey: Option<PathBuf>,
-        /// Accept an export that leaves out plain blobs or files that could not be fetched.
+        /// Accept an export that leaves out files that could not be fetched.
         #[arg(long)]
         allow_incomplete: bool,
     },
@@ -332,9 +331,8 @@ async fn export(
         let manifest = done?;
         if !manifest.complete && !whole.allow_incomplete {
             eyre::bail!(
-                "the export in {} is not complete: {} plain blobs whose bytes are not exported and {} files the node could not fetch (see manifest.json); pass --allow-incomplete to accept it",
+                "the export in {} is not complete: {} files the node could not fetch (see manifest.json); pass --allow-incomplete to accept it",
                 out.display(),
-                manifest.plain_blobs.len(),
                 manifest.missing.len(),
             );
         }
@@ -346,7 +344,6 @@ async fn export(
             "dir": out.display().to_string(),
             "complete": manifest.complete,
             "missing": manifest.missing,
-            "plainBlobs": manifest.plain_blobs,
         }));
     };
     crate::file::download(env, &app, reference, out).await

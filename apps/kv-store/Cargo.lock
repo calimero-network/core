@@ -284,6 +284,7 @@ dependencies = [
  "aws-lc-rs",
  "base64",
  "bs58",
+ "calimero-primitives",
  "ed25519-dalek",
  "eyre",
  "flate2",

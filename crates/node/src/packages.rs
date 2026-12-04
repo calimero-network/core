@@ -440,6 +440,9 @@ impl Node {
             }
         }
         manifest
+            .check_removed()
+            .map_err(|e| ApiError::bad_request(e.code(), &e.to_string()))?;
+        manifest
             .check_secrets()
             .map_err(|e| ApiError::bad_request(e.code(), &e.to_string()))?;
         manifest
@@ -518,7 +521,7 @@ impl Node {
             // Refuse what no app could run before anything is recorded: a core
             // module (an SDK 0.12 service) is `400 UNSUPPORTED_BUNDLE`, a component
             // must pass the engine's prepare.
-            if crate::types::Executor::of(&bytes) != crate::types::Executor::Component {
+            if crate::types::executor_of(&bytes) != crate::types::Executor::Component {
                 return Err(of_service(ApiError::unsupported_bundle(), &service, false));
             }
             let (main, bytes) = self
@@ -655,9 +658,6 @@ impl Node {
                     .frontend
                     .as_ref()
                     .map(|f| f.connect.clone())
-                    .unwrap_or_default(),
-                file_grants: (manifest.files.as_ref())
-                    .map(|f| f.grants.clone())
                     .unwrap_or_default(),
                 bytes_egress: manifest.bytes.is_some_and(|b| b.egress),
                 components: if only_compute {

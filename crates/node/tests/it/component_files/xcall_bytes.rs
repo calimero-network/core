@@ -42,12 +42,6 @@ struct World {
     job: Option<common::JobNode>,
 }
 
-fn exports() -> calimero_bundle::BundleFiles {
-    calimero_bundle::BundleFiles {
-        grants: vec![calimero_bundle::FileGrants::Export],
-    }
-}
-
 fn declares(egress: bool) -> Option<calimero_bundle::BundleBytes> {
     egress.then_some(calimero_bundle::BundleBytes { egress: true })
 }
@@ -80,7 +74,7 @@ fn release_of(
         &[],
         None,
         uses,
-        (declares(egress), Some(exports())),
+        (declares(egress), None),
     )
 }
 
@@ -217,7 +211,7 @@ impl World {
     }
 
     fn holds(&self, i: usize, app: &str, id: &str) -> bool {
-        self.record(i, app, id).is_some_and(|r| r.file.is_some())
+        self.record(i, app, id).is_some()
     }
 
     /// Waits until every node holds `id` as `app`'s.
@@ -387,10 +381,7 @@ async fn an_app_sends_a_ref_to_an_app_it_uses_and_the_receiver_holds_it_as_its_o
 
     // The receiver names the sending app, and every node stores the bytes once.
     let record = w.record(0, &w.peer, &w.id).unwrap();
-    assert_eq!(
-        record.file.unwrap().uploader,
-        Some(format!("app:{}", w.sender))
-    );
+    assert_eq!(record.file.uploader, Some(format!("app:{}", w.sender)));
     // Each holder is counted: the receiver is charged its own copy once.
     assert_eq!(w.charged().await, 2 * LEN as u64);
 
@@ -998,7 +989,7 @@ async fn collecting_the_senders_file_keeps_the_segments_the_receiver_holds() {
         .unwrap();
     let alone = id_of(&put.result);
     w.until_held(&sender, &alone).await;
-    let segments = |file: &str| w.record(0, &sender, file).unwrap().file.unwrap().segments;
+    let segments = |file: &str| w.record(0, &sender, file).unwrap().file.segments;
     let (shared, own) = (segments(&id), segments(&alone));
     for file in [&id, &alone] {
         let forgot = json!({ "id": file });
@@ -1073,7 +1064,7 @@ impl World {
     /// The apps the peer's file `id` was received from, on the app's leader.
     fn origins(&self, app: &str, id: &str) -> Vec<String> {
         let leader = self.c.app_leader(app).unwrap();
-        self.record(leader, app, id).unwrap().file.unwrap().sources
+        self.record(leader, app, id).unwrap().file.sources
     }
 
     /// What `who` receives streaming the whole of `id` of `app` through `streamOne`.
@@ -1323,67 +1314,4 @@ impl World {
             .map(wire);
         assert!(moved.is_ok(), "{moved:?}");
     }
-}
-
-/// An export grant never hands a received file to a non-member: the app cannot mint one, and one
-/// minted anyway does not download. The receiver's own file is granted as before.
-#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
-async fn an_export_grant_never_hands_a_received_file_to_a_non_member() {
-    let w = world(true, true).await;
-    let (peer, id) = (w.peer.clone(), w.id.clone());
-    w.hand_over(&peer, &id).await;
-    let put = (w.alice)
-        .call_with_body(&peer, "putBody", &json!({}), None, stream(LEN, 3))
-        .await
-        .unwrap();
-    let own = id_of(&put.result);
-    w.until_held(&peer, &own).await;
-    let mint = |file: &str| {
-        let args = json!({ "id": file, "ttl": 60 });
-        let strong = Some(ViewsRequestConsistency::Strong);
-        w.carol
-            .apps()
-            .view(&peer, "grantExport", Some(args), strong, None)
-    };
-
-    let token = id_of(&mint(&own).await.unwrap().result);
-    let got = w.carol.export_granted_file(&peer, &own, &token).await;
-    assert_eq!(got.unwrap(), stream(LEN, 3), "the receiver's own file");
-    let e = mint(&id).await.expect_err("a received file has no grant");
-    assert!(format!("{:?}", e.details()).contains("received"), "{e}");
-
-    let carol = w.carol.auth().me().await.map(wire).unwrap();
-    let holder = format!("account:{}", id_of(&carol["accountId"]));
-    let leader = w.node(w.c.app_leader(&peer).unwrap());
-    let raw = <[u8; 32]>::try_from(hex::decode(&id).unwrap()).unwrap();
-    let expires = leader.app_clock().now_ms() + 60_000;
-    let forged = calimero_node::files::export_grant(
-        &leader.export_grant_key(),
-        &peer,
-        &raw,
-        &holder,
-        expires,
-    );
-    let e = w.carol.export_granted_file(&peer, &id, &forged).await;
-    assert_eq!(e.unwrap_err().code(), Some("NOT_FOUND"));
-}
-
-/// A file a compute run made from received bytes is never published: the plain blob a publish
-/// makes has no origins to follow, whatever the origin's switch says.
-#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
-async fn an_output_that_carries_origins_is_not_published() {
-    let w = compute_world().await;
-    let (sender, peer, id) = (w.sender.clone(), w.peer.clone(), w.id.clone());
-    w.hand_over(&peer, &id).await;
-    let out = w.run("startAppend", std::slice::from_ref(&id)).await;
-    let made = id_of(&out["output"]);
-    let publish = || {
-        let args = json!({ "output": made });
-        (w.alice.apps()).call(&peer, "publish", Some(args), None, None)
-    };
-    let e = publish().await.expect_err("the output carries origins");
-    let seen = format!("{:?}", e.details());
-    assert!(seen.contains(calimero_app_host::NOT_A_RUN_OUTPUT), "{e}");
-    w.egress(&sender, true).await;
-    assert!(publish().await.is_err());
 }

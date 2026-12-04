@@ -30,33 +30,7 @@ mod hpke_base;
 #[cfg(test)]
 mod tests;
 
-/// Who holds the key that opens an app's recovery-disk backups: the party
-/// that upgrades it (the node's `SystemState::backup_holder`).
-#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
-#[serde(tag = "kind", content = "id", rename_all = "camelCase")]
-pub enum BackupHolder {
-    /// The operator, where governance gives it app upgrades: every app and
-    /// the whole system group.
-    Operator,
-    /// An organization: its apps and its slice of the system state, the key
-    /// set by its org-wide `MANAGE_APPLICATION` holders.
-    Org(String),
-    /// An account: its personal apps.
-    Account(String),
-}
-
-impl BackupHolder {
-    /// Its key in the node's `backup_keys`, and the subject its consent
-    /// names: `operator`, `org:<id>`, `account:<id>`.
-    #[must_use]
-    pub fn key(&self) -> String {
-        match self {
-            Self::Operator => "operator".to_owned(),
-            Self::Org(org) => format!("org:{org}"),
-            Self::Account(account) => format!("account:{account}"),
-        }
-    }
-}
+pub use calimero_primitives::governance::BackupHolder;
 
 /// The first line of a format-1 recovery file (sealed to an X25519 key),
 /// recognised only to refuse it by name.

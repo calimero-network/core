@@ -1,5 +1,4 @@
-//! `files.*`, `writer.*`, `reader.*` and the `runs` calls on files (`publish`, `uploader`,
-//! `grant-export`): handles, limits and the run's new files.
+//! `files.*`, `writer.*` and `reader.*`: handles, limits and the run's new files.
 //!
 //! A logged run creates sealed files and finishes them; only a compute run opens one and
 //! reads its bytes. A provider's failure is the guest's soft error in a logged run, but
@@ -11,18 +10,16 @@ use std::collections::BTreeMap;
 
 use super::HostCore;
 use crate::files::{
-    is_content_type, FileError, FileInfo, FileRead, FileWrite, NewFile, PublishedFile, ReadError,
-    StreamPart, BAD_CONTENT_TYPE, EGRESS_OFF, FILE_CORRUPT, FILE_FAILED, FILE_FINISHED,
-    FILE_TOO_LARGE, FILE_TOO_MANY_NEW, FILE_TOO_MANY_OPEN, FILE_UNAVAILABLE, GRANT_NO_HOLDER,
-    GRANT_TTL, MAX_COMPUTE_FILE_BYTES, MAX_EXPORT_GRANT_SECS, MAX_FILE_BYTES, MAX_NEW_FILES,
-    MAX_OPEN_FILES, MAX_PUBLISHED_BYTES, MAX_PUBLISHED_PER_RUN, MAX_READ_CHUNK, MAX_RUN_FILE_BYTES,
-    MAX_RUN_READ_BYTES, MAX_STREAM_PARTS, NO_SUCH_FILE, READ_TOO_LARGE, RUN_PUBLISHED_TOO_MUCH,
-    RUN_READ_TOO_MUCH, RUN_WROTE_TOO_MUCH, STREAM_BAD_RANGE, STREAM_NO_PARTS,
-    STREAM_TOO_MANY_PARTS, STREAM_TWICE,
+    is_content_type, FileError, FileInfo, FileRead, FileWrite, NewFile, ReadError, StreamPart,
+    BAD_CONTENT_TYPE, EGRESS_OFF, FILE_CORRUPT, FILE_FAILED, FILE_FINISHED, FILE_TOO_LARGE,
+    FILE_TOO_MANY_NEW, FILE_TOO_MANY_OPEN, FILE_UNAVAILABLE, MAX_COMPUTE_FILE_BYTES,
+    MAX_FILE_BYTES, MAX_NEW_FILES, MAX_OPEN_FILES, MAX_READ_CHUNK, MAX_RUN_FILE_BYTES,
+    MAX_RUN_READ_BYTES, MAX_STREAM_PARTS, NO_SUCH_FILE, READ_TOO_LARGE, RUN_READ_TOO_MUCH,
+    RUN_WROTE_TOO_MUCH, STREAM_BAD_RANGE, STREAM_NO_PARTS, STREAM_TOO_MANY_PARTS, STREAM_TWICE,
 };
 use crate::fuel::FUEL_HOST_CALL;
 use crate::read_set::ReadSet;
-use crate::types::{Caller, HostDenied, InvocationKind};
+use crate::types::{HostDenied, InvocationKind};
 
 /// A file writer handed to the guest; the WIT `writer` resource maps onto it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -68,7 +65,6 @@ pub(crate) struct FileTable {
     next: u32,
     written: u64,
     created: Vec<NewFile>,
-    published: Vec<PublishedFile>,
     /// What `bytes.open` readers returned so far.
     read: u64,
     /// The parts the view streams; none until it does.
@@ -86,13 +82,8 @@ impl FileTable {
         self.stream.take().unwrap_or_default()
     }
 
-    pub(crate) fn into_outputs(self) -> (Vec<NewFile>, Vec<PublishedFile>) {
-        (self.created, self.published)
-    }
-
-    /// Whether this run published the blob `id` (hex).
-    pub(super) fn published(&self, id: &str) -> bool {
-        self.published.iter().any(|p| p.id == id)
+    pub(crate) fn into_outputs(self) -> Vec<NewFile> {
+        self.created
     }
 
     fn open_count(&self) -> usize {
@@ -241,35 +232,6 @@ impl HostCore {
                 }
                 self.file_error(error).map(Err)
             }
-        }
-    }
-
-    /// Turns a done compute run's output into a plain blob; the file reaches the outcome only
-    /// if the run ends `Ok`. Logged writes only.
-    pub fn compute_publish(&mut self, id: &str) -> Result<Result<String, String>, HostDenied> {
-        self.burn_bytes(id.len());
-        if !self.is_logged_write() {
-            return Err(self.denied("runs.publish"));
-        }
-        if let Some(done) = self.files.published.iter().find(|p| p.source == id) {
-            return Ok(Ok(done.id.clone()));
-        }
-        if self.files.published.len() >= MAX_PUBLISHED_PER_RUN {
-            return Ok(Err(FILE_TOO_MANY_NEW.to_owned()));
-        }
-        let held: u64 = self.files.published.iter().map(|p| p.size).sum();
-        let size = self.provider.info(id).map_or(0, |f| f.size);
-        if held.saturating_add(size) > MAX_PUBLISHED_BYTES {
-            return Ok(Err(RUN_PUBLISHED_TOO_MUCH.to_owned()));
-        }
-        match self.provider.publish(id) {
-            Ok(file) => {
-                self.burn_bytes(usize::try_from(file.size).unwrap_or(usize::MAX));
-                let blob = file.id.clone();
-                self.files.published.push(file);
-                Ok(Ok(blob))
-            }
-            Err(error) => self.file_error(error).map(Err),
         }
     }
 
@@ -475,17 +437,6 @@ impl HostCore {
         Ok(self.file_info(id))
     }
 
-    /// Who uploaded the sealed file `id`: none for a file a run made or one the app does not
-    /// hold. App world only: a compute run does not see it.
-    pub fn files_uploader(&self, id: &str) -> Result<Option<String>, HostDenied> {
-        self.note(ReadSet::blobs);
-        if self.is_compute() {
-            return Err(self.denied("runs.uploader"));
-        }
-        self.may_read_files("runs.uploader", None)?;
-        Ok(self.provider.uploader(id))
-    }
-
     /// The ref of the byte body of the call being run; none in every other kind of run.
     pub fn bytes_body(&self) -> Option<String> {
         (self.inv.kind == InvocationKind::Call)
@@ -500,39 +451,6 @@ impl HostCore {
         } else {
             Vec::new()
         }
-    }
-
-    /// A grant for the run's caller to export the sealed file `id` (one the app holds, not one
-    /// this run made) for `ttl_secs`, bound to that caller: `account:<id>` for a person,
-    /// `key:<id>` for an API key. Calls, views, timers, `init` and deliveries; a timer, `init` or
-    /// another app's call has no such caller and gets the soft [`GRANT_NO_HOLDER`]. An action,
-    /// a compute run and a migration are denied.
-    pub fn files_grant_export(
-        &self,
-        id: &str,
-        ttl_secs: u32,
-    ) -> Result<Result<String, String>, HostDenied> {
-        self.burn_bytes(id.len());
-        if matches!(
-            self.inv.kind,
-            InvocationKind::Action | InvocationKind::Migrate
-        ) {
-            return Err(self.denied("runs.grant-export"));
-        }
-        if !(1..=MAX_EXPORT_GRANT_SECS).contains(&ttl_secs) {
-            return Ok(Err(GRANT_TTL.to_owned()));
-        }
-        let holder = match &self.inv.caller {
-            Caller::Account(account) => format!("account:{account}"),
-            Caller::ApiKey { key_id, .. } => format!("key:{key_id}"),
-            Caller::Public | Caller::System | Caller::App(_) | Caller::Visitor { .. } => {
-                return Ok(Err(GRANT_NO_HOLDER.to_owned()));
-            }
-        };
-        if self.provider.info(id).is_none() {
-            return Ok(Err(NO_SUCH_FILE.to_owned()));
-        }
-        Ok(self.provider.grant_export(id, &holder, ttl_secs))
     }
 
     /// A file's metadata: one the provider holds or this run finished.

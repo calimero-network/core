@@ -58,7 +58,7 @@ impl Fixture {
         let mut on_nodes = Vec::new();
         for i in 0..3 {
             applied_on(self, i, index).await;
-            on_nodes.push(self.mark(i, id).unwrap().file.unwrap().content_type);
+            on_nodes.push(self.mark(i, id).unwrap().file.content_type);
         }
         (in_app, on_nodes)
     }

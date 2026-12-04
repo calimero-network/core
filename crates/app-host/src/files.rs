@@ -21,13 +21,7 @@ pub const MAX_COMPUTE_FILE_BYTES: u64 = 2 * 1024 * 1024 * 1024;
 pub const MAX_READ_CHUNK: u32 = 1024 * 1024;
 /// Files one run may finish.
 pub const MAX_NEW_FILES: usize = 1_000;
-/// Compute outputs one logged run may publish; the node holds their plaintext in memory.
-pub const MAX_PUBLISHED_PER_RUN: usize = 16;
-/// Plaintext bytes one logged run may publish across all its outputs (held in memory like new files).
-pub const MAX_PUBLISHED_BYTES: u64 = 64 * 1024 * 1024;
-/// The longest export grant a run may hand out, in seconds (ten minutes).
-pub const MAX_EXPORT_GRANT_SECS: u32 = 600;
-/// The longest content type a file carries, as a plain blob's (printable ASCII).
+/// The longest content type a file carries (printable ASCII).
 pub const MAX_CONTENT_TYPE_BYTES: usize = 127;
 /// Bytes one call, view or timer may read through `bytes.open`.
 pub const MAX_RUN_READ_BYTES: u64 = 64 * 1024 * 1024;
@@ -41,12 +35,9 @@ pub const FILES_DISABLED: &str = "files are not enabled";
 pub const FILE_TOO_MANY_OPEN: &str = "too many open files";
 pub const FILE_TOO_LARGE: &str = "file too large";
 pub const RUN_WROTE_TOO_MUCH: &str = "run wrote too much";
-pub const RUN_PUBLISHED_TOO_MUCH: &str = "run published too much";
 pub const FILE_FINISHED: &str = "file already finished";
 pub const FILE_FAILED: &str = "file write failed";
 pub const FILE_TOO_MANY_NEW: &str = "too many new files";
-/// `runs.publish` of an id that is no output of one of this app's done runs.
-pub const NOT_A_RUN_OUTPUT: &str = "NOT_A_RUN_OUTPUT";
 /// `xcall.send-with-bytes` to a target the provider does not let the app's bytes reach.
 pub const XCALL_BYTES_REFUSED: &str = "these bytes cannot be sent to that app";
 /// `xcall.send-with-bytes` of a file that goes with a pipeline run, which no other app may hold.
@@ -55,12 +46,6 @@ pub const XCALL_REF_SCOPED: &str = "a run-scoped file cannot be sent";
 pub const FILE_UNAVAILABLE: &str = "file bytes are not available";
 /// The reason of the trap a corrupt or truncated file ends the run with; never a soft error.
 pub const FILE_CORRUPT: &str = "file failed its integrity check";
-/// `runs.grant-export` with a TTL outside 1 to [`MAX_EXPORT_GRANT_SECS`].
-pub const GRANT_TTL: &str = "an export grant lasts 1 to 600 seconds";
-/// `runs.grant-export` in a run whose caller is no person or API key (a timer, `init`, another app).
-pub const GRANT_NO_HOLDER: &str = "an export grant is for a person or an API key";
-/// `runs.grant-export` by a release whose manifest does not declare `files.grants = export`.
-pub const GRANTS_NOT_DECLARED: &str = "the release does not declare files.grants";
 /// A read of more than [`MAX_READ_CHUNK`] bytes in a call, view or timer.
 pub const READ_TOO_LARGE: &str = "read too large";
 /// A read that would take a call, view or timer past [`MAX_RUN_READ_BYTES`].
@@ -125,17 +110,6 @@ pub struct NewFile {
     pub content_type: Option<String>,
 }
 
-/// A compute output a logged run published: the plaintext, to be stored as a plain blob.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct PublishedFile {
-    /// The sealed output it comes from.
-    pub source: String,
-    /// The plain blob's id: the hex SHA-256 of the plaintext.
-    pub id: String,
-    pub size: u64,
-    pub bytes: Vec<u8>,
-}
-
 /// Why a file could not be opened or created.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum FileError {
@@ -181,10 +155,6 @@ pub trait Files: Send + Sync {
     fn open(&self, id: &str) -> Result<Box<dyn FileRead>, FileError>;
     fn info(&self, id: &str) -> Option<FileInfo>;
     fn create(&self) -> Result<Box<dyn FileWrite>, FileError>;
-    /// The account that uploaded the file `id`; none for a file a run made or an unknown id.
-    fn uploader(&self, _id: &str) -> Option<String> {
-        None
-    }
     /// Whether a call, view or timer may read the content of file `id` through `bytes.open`;
     /// `Unavailable` when that cannot be told now (a logged run is then aborted and retried).
     fn bytes_readable(&self, _id: &str) -> Result<bool, FileError> {
@@ -206,16 +176,6 @@ pub trait Files: Send + Sync {
     /// Whether the app may send the file `id` with an xcall: a soft error when it may not.
     fn may_send_ref(&self, _id: &str) -> Result<(), String> {
         Ok(())
-    }
-    /// The plaintext of `id` if it is an output of one of this app's done compute runs,
-    /// else `NOT_A_RUN_OUTPUT`.
-    fn publish(&self, _id: &str) -> Result<PublishedFile, FileError> {
-        Err(FileError::Failed(NOT_A_RUN_OUTPUT.to_owned()))
-    }
-    /// A grant for `holder` (`account:<id>` or `key:<id>`) to export the file `id`, which
-    /// the provider holds, for `ttl_secs`; a soft error when the release grants no exports.
-    fn grant_export(&self, _id: &str, _holder: &str, _ttl_secs: u32) -> Result<String, String> {
-        Err(GRANTS_NOT_DECLARED.to_owned())
     }
 }
 

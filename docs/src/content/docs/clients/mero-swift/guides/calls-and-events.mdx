@@ -1,6 +1,6 @@
 ---
 title: Calls, events and orgs
-description: Calling an app instance, reading it, following its events; orgs, teams and invites; updates and public links; blobs and presence.
+description: Calling an app instance, reading it, following its events; orgs, teams and invites; updates and public links; presence.
 sidebar:
   order: 1
 ---
@@ -145,41 +145,14 @@ and only the app's `#[app::public]` methods answer it; `useApiKey` or
 `forget()` drops it without a request; `signOut()` does too, but first tries the revoke, which the node
 refuses with `403 VISITOR_ONLY` (a visitor has no session), and throws that after the credential is gone.
 
-## Blobs and presence
+## Presence
 
-`apps.blobUpload(app:body:contentType:)` (the node stores the blob with the
-`contentType` you name and answers downloads with it; leave it out and it is
-sent as `application/octet-stream`), `apps.blobDownload(app:id:grant:)`
-(`grant`: no session, a grant one of the app's runs handed out),
-`blobContent(app, id, grant:)` (bytes and content type), `listBlobs`,
-`blobInfo`, `apps.blobDelete(app:id:)` on
-`/apps/{app}/blobs`; `appXcalls(app)` for a component app's outbox and dead
-letters; `publishPresence`, `presence`,
-`presenceStream` on `/apps/{app}/presence`.
-
-```swift
-let png = try Data(contentsOf: imageURL)
-let blob = try await client.apps.blobUpload(app: app, body: png, contentType: "image/png")
-let content = try await client.blobContent(app, blob.blobId)   // content.contentType == "image/png"
-```
+`appXcalls(app)` for a component app's outbox and dead letters; `publishPresence`, `presence` and `presenceStream` on `/apps/{app}/presence`.
 
 ## Files
 
-A component app's file is read only by the app's compute runs and by an
-export; its owner and its organization's members upload and export it. `uploadFile(app, data)` sends it to `/apps/{app}/files` (a file
-past 16 MiB as an upload session of parts) and answers its `id`, the
-plaintext's `size` and `sha256`. `exportFile(app, id)` downloads it over the attested
-sealed channel: the node answers the file's segment hashes, then its segments,
-and the segment list, every segment, the size and the SHA-256 are checked
-before it is believed (`ExportError` when they are not).
-`exportFile(app, id, to:)` hands the plaintext to a closure in chunks of at
-most 64 KiB instead; when it throws, discard what the closure received.
-
-```swift
-let file = try await client.uploadFile(app, report)
-let back = try await client.exportFile(app, file.id)            // == report
-try await client.exportFile(app, file.id, to: { handle.write($0) })
-```
+A file reaches an app as the byte body of a call and leaves it only through an export or a streamed or public view under bytes egress.
+The client has no upload or download helper of its own; `apps.exportRef(app:reference:)` and `apps.exportApp(app:)` take bytes out.
 
 ## Pipeline receipts
 

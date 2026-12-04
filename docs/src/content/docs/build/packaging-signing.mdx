@@ -128,13 +128,6 @@ detail.
    development releases (`--allow-unsigned-bundles`) installs one, so such a pin
    is for local testing only.
 
-   `files.grants`, from `[package.metadata.calimero.files]` only (`grants =
-   "export"`, the one value), lets the release's runs grant a caller the export
-   of one file ([Export grants](/protocol/blobs/#export-grants)). Absent,
-   only the owner and the organization's members export a file. A node installs
-   such a release only from cluster version 1.0.0-rc.41, and an update that adds
-   it is red.
-
    One more comes only from the crate's `[package.metadata.calimero]`:
 
    - `uses`: the other apps the release calls, by the name its code knows each by.
@@ -326,7 +319,8 @@ detail.
    Before it logs the install, the node checks the publisher's signature and
    every artifact's digest, `minRuntimeVersion`, the package's pinned signer
    (the first release's), and that each component prepares and imports only
-   what the `calimero:app` world offers. Installing is what *produces* an
+   what the `calimero:app` world offers. A manifest that declares
+   `files.grants` is refused with `400 REMOVED_DECLARATION`. Installing is what *produces* an
    installed package: the manifest's `package` and `signerId` fix its identity.
    A WASM that a release of another signer's package already ships is refused
    (`409`).

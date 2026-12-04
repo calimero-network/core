@@ -125,7 +125,7 @@ async fn exporter(
     let Some(account) = p.caller.account().map(str::to_owned) else {
         return Err(ApiError::unauthenticated("sign in to export"));
     };
-    app.require_files_app()?;
+    crate::types::require_files_app(&app)?;
     require_caught_up(node.org_fresh(&app.org).await)?;
     if p.bound_app().is_some() || !may_handle_files(node, &app, Some(&account)) {
         return Err(ApiError::not_found("no such app"));
@@ -252,9 +252,8 @@ async fn build_manifest(
         at_ms: now_ms(),
         state: collected.state,
         refs,
-        complete: missing.is_empty() && collected.plain_blobs.is_empty(),
+        complete: missing.is_empty(),
         missing,
-        plain_blobs: collected.plain_blobs,
     };
     let record = export_record(manifest)
         .map_err(|e| ApiError::internal(&format!("the app's state was not read: {e:#}")))?;
@@ -332,18 +331,16 @@ struct Snapshot<'a> {
 }
 
 /// The state's segments, in the directory `collect` was given, as a file; the files the
-/// snapshot lists; the plain blobs it holds records of.
+/// snapshot lists.
 struct Collected {
     state: ExportRef,
     files: Vec<ExportRef>,
-    plain_blobs: Vec<String>,
 }
 
 /// What an export does with a row of the app's state.
 enum Row {
     Skip,
     State,
-    PlainBlob(String),
     File(ExportRef),
 }
 
@@ -354,7 +351,7 @@ pub(super) fn exportable(f: &FileSeal) -> bool {
 }
 
 /// Secrets and run scopes never leave; a file that may not leave, with its record, is not
-/// exported; a plain blob keeps its record in the state and its bytes stay behind.
+/// exported.
 fn classify(row: &PortableRow) -> eyre::Result<Row> {
     let PortableRow::Hidden { tag, key, value } = row else {
         return Ok(Row::State);
@@ -368,9 +365,8 @@ fn classify(row: &PortableRow) -> eyre::Result<Row> {
     let record = stored::read::<BlobRecord>(value)
         .map_err(|e| eyre::eyre!("blob record {} does not read: {e}", hex::encode(key)))?;
     Ok(match record.file {
-        None => Row::PlainBlob(hex::encode(key)),
-        Some(f) if !exportable(&f) => Row::Skip,
-        Some(f) => Row::File(ExportRef {
+        f if !exportable(&f) => Row::Skip,
+        f => Row::File(ExportRef {
             id: hex::encode(key),
             size: record.size,
             sha256: hex::encode(&f.sha256.0),
@@ -380,13 +376,11 @@ fn classify(row: &PortableRow) -> eyre::Result<Row> {
     })
 }
 
-/// Reads the snapshot once: its state rows go to segment files in `dir`, its files and plain
-/// blobs are listed.
+/// Reads the snapshot once: its state rows go to segment files in `dir`, its files are listed.
 fn collect(snapshot: &Snapshot<'_>, dir: &FsPath) -> eyre::Result<Collected> {
     let store = |s: &Segment| std::fs::write(dir.join(hex::encode(s.hash)), &s.bytes);
     let mut writer = SegmentWriter::new();
     let mut files = BTreeMap::new();
-    let mut plain_blobs = Vec::new();
     calimero_log::read_snapshot_rows(
         snapshot.key,
         snapshot.group,
@@ -396,7 +390,6 @@ fn collect(snapshot: &Snapshot<'_>, dir: &FsPath) -> eyre::Result<Collected> {
             match classify(&row)? {
                 Row::Skip => return Ok(()),
                 Row::State => {}
-                Row::PlainBlob(id) => plain_blobs.push(id),
                 Row::File(f) => {
                     let _old = files.insert(f.id.clone(), f);
                 }
@@ -422,7 +415,6 @@ fn collect(snapshot: &Snapshot<'_>, dir: &FsPath) -> eyre::Result<Collected> {
     Ok(Collected {
         state,
         files: files.into_values().collect(),
-        plain_blobs,
     })
 }
 

@@ -4,20 +4,8 @@ import Foundation
 import FoundationNetworking
 #endif
 
-// Blob content, xcalls, deployments and deployers (core rc.7+). Port of the
+// Xcalls, deployments and deployers (core rc.7+). Port of the
 // types mero-js `cloud-v2/client.ts` added for them.
-
-/// A blob's bytes with the content type the node serves them as. (== mero-js `BlobContent`.)
-public struct BlobContent: Sendable, Equatable {
-    public var data: Data
-    /// What the uploader gave (component apps); `application/octet-stream` otherwise.
-    public var contentType: String
-
-    public init(data: Data, contentType: String) {
-        self.data = data
-        self.contentType = contentType
-    }
-}
 
 /// One xcall that was never delivered (core's `DeadLetter`). (== mero-js `DeadLetter`.)
 public struct DeadLetter: Codable, Sendable, Equatable {

@@ -308,18 +308,6 @@ impl Rooms {
         Ok(writer.finish()?)
     }
 
-    /// Who uploaded the file `id`.
-    #[app::view]
-    pub fn uploader_of(&self, id: BlobRef) -> app::Result<Option<String>> {
-        Ok(files::uploader(&id))
-    }
-
-    /// An export grant of the file `id` for the caller, for `ttl` seconds.
-    #[app::view]
-    pub fn grant_export(&self, id: BlobRef, ttl: u32) -> app::Result<String> {
-        files::grant_export(&id, ttl)
-    }
-
     /// The app's tag of `data`.
     #[app::view]
     pub fn mac_sign(&self, data: Vec<u8>) -> app::Result<Vec<u8>> {
@@ -330,11 +318,6 @@ impl Rooms {
     #[app::view]
     pub fn mac_verify(&self, data: Vec<u8>, tag: Vec<u8>) -> app::Result<bool> {
         env::verify(&data, &tag)
-    }
-
-    /// Publishes the compute output `id` as a plain blob.
-    pub fn publish_output(&mut self, id: BlobRef) -> app::Result<BlobRef> {
-        compute::publish(&id)
     }
 
     /// Bytes in the file `id`, read to the end.

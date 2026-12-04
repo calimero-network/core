@@ -54,7 +54,6 @@ viewModelScope.launch { session.handle(url) }
 | `createInvitation(org)` / `joinNamespace(org, invitation)` | `POST /orgs/{org}/invites` / `POST /invites/{token}/redeem` (`OrgInvitation`) |
 | `events(app)` | `GET /apps/{app}/events` (sealed SSE) |
 | `contract.query` / `contract.execute` | views / intents |
-| `uploadBlob` / `getBlob` | `/apps/{app}/blobs` |
 | `listMembers`, `setMemberRole`, `removeMember`, `setMemberName` | org members (or a team's), member metadata |
 | `leaveNamespace`, `leaveSubgroup`, `deleteSubgroup`, `removeContext` | remove yourself, delete a team, delete an app |
 | `hasRelay`, `canSubscribe` | always `true` while signed in (there are no relays) |

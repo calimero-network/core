@@ -331,7 +331,7 @@ export function newIdempotencyKey(): string {
 }
 
 /**
- * `template` (`apps/{app}/blobs/{id}`) with each `{name}` replaced by
+ * `template` (`apps/{app}/export/{ref}`) with each `{name}` replaced by
  * `params[name]`, encoded as one path segment so an id cannot reach another
  * route. A name `params` lacks throws.
  */

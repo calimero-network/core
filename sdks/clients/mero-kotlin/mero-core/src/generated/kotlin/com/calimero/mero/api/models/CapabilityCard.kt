@@ -30,7 +30,7 @@ import kotlinx.serialization.SerialName
 import kotlinx.serialization.Contextual
 
 /**
- * `GET /packages/{package}/{version}/capabilities`: a release's capability card (the release, its signer, outbound prefixes, the origins its page may connect to (`connect`), secrets, `uses`, `fileGrants` (`export` when its runs may grant a caller the export of a file), `publicViews` (the views it serves to anyone) and ABI, as the consent page shows each side of an upgrade), and where an instance of it could send data (`null`: a member release is not installed here).
+ * `GET /packages/{package}/{version}/capabilities`: a release's capability card (the release, its signer, outbound prefixes, the origins its page may connect to (`connect`), secrets, `uses`, `publicViews` (the views it serves to anyone) and ABI, as the consent page shows each side of an upgrade), and where an instance of it could send data (`null`: a member release is not installed here).
  *
  * @param `package` 
  * @param version 
@@ -49,7 +49,6 @@ import kotlinx.serialization.Contextual
  * @param destinations 
  * @param members 
  * @param connect 
- * @param fileGrants 
  * @param bytesEgress 
  * @param publicViews 
  */
@@ -111,9 +110,6 @@ data class CapabilityCard (
     @SerialName(value = "connect")
     val connect: kotlin.collections.List<kotlin.String>? = null,
 
-    @SerialName(value = "fileGrants")
-    val fileGrants: kotlin.collections.List<CapabilityCard.FileGrants>? = null,
-
     @SerialName(value = "bytesEgress")
     val bytesEgress: kotlin.Boolean? = null,
 
@@ -122,15 +118,6 @@ data class CapabilityCard (
 
 ) {
 
-    /**
-     * 
-     *
-     * Values: EXPORT
-     */
-    @Serializable
-    enum class FileGrants(val value: kotlin.String) {
-        @SerialName(value = "export") EXPORT("export");
-    }
 
 }
 

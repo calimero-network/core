@@ -66,7 +66,7 @@ fn abi_of_reads_a_compute_components_abi_without_compiling_it() {
     assert_eq!(engine.compiles(), 1);
     assert_eq!(abi, prepared.abi);
 
-    let err = engine.abi_of(&guest("compute_publish")).unwrap_err();
+    let err = engine.abi_of(&guest("compute_runs")).unwrap_err();
     assert!(matches!(err, PrepareError::ForbiddenImport(_)), "{err:?}");
     let err = engine.abi_of(&guest("global_counter")).unwrap_err();
     assert!(
@@ -80,9 +80,9 @@ fn abi_of_reads_a_compute_components_abi_without_compiling_it() {
 }
 
 #[test]
-fn a_compute_component_that_imports_the_publish_call_is_refused_at_prepare() {
+fn a_compute_component_that_imports_the_runs_interface_is_refused_at_prepare() {
     assert_forbidden(
-        compute_engine().prepare("publisher-hash", &guest("compute_publish")),
+        compute_engine().prepare("starter-hash", &guest("compute_runs")),
         "calimero:app/runs",
     );
 }
@@ -123,6 +123,14 @@ fn a_compute_abi_naming_the_earlier_minor_is_refused() {
     });
     let job = calimero_app_build::with_abi(&guest("compute_probe"), &older).expect("patch");
     assert_bad_abi(compute_engine().prepare("older-job-hash", &job));
+
+    let previous = json!({
+        "abiVersion": 1,
+        "world": "calimero:app/compute@0.6.1",
+        "methods": {},
+    });
+    let job = calimero_app_build::with_abi(&guest("compute_probe"), &previous).expect("patch");
+    assert_bad_abi(compute_engine().prepare("previous-job-hash", &job));
 }
 
 #[test]
@@ -133,7 +141,7 @@ fn each_engine_refuses_an_abi_of_the_other_world() {
     });
     let compute_abi = json!({
         "abiVersion": 1,
-        "world": "calimero:app/compute@0.6.0",
+        "world": "calimero:app/compute@0.7.0",
         "methods": {},
     });
     let job = calimero_app_build::with_abi(&guest("compute_probe"), &plain).expect("patch");

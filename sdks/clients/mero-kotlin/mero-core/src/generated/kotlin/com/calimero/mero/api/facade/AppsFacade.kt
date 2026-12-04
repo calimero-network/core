@@ -683,7 +683,7 @@ class AppsFacade internal constructor(
     /**
      * What an app stores
      *
-     * Keys, bytes and blobs held, and `lastWriteAt` (Unix seconds of its last committed write, `null` before one).
+     * Keys, bytes and the bytes of files held, and `lastWriteAt` (Unix seconds of its last committed write, `null` before one).
      *
      * **Who:** whoever the app's grants admit (`anyone`: any signed-in account).
      *
@@ -881,107 +881,6 @@ class AppsFacade internal constructor(
         api(null, null, emptySet()).apps.appXcalls(app = app)
 
     /**
-     * Forget a blob
-     *
-     * The owner or an organization admin.
-     *
-     * **Who:** whoever the app's grants admit (`anyone`: any signed-in account).
-     *
-     * `DELETE /apps/{app}/blobs/{id}` (`blob_delete`).
-     *
-     * @throws com.calimero.mero.CalimeroError the node's refusal, typed by [com.calimero.mero.errorFrom].
-     */
-    suspend fun blobDelete(
-        app: kotlin.String,
-        id: kotlin.String,
-    ): Logged =
-        api(null, null, emptySet()).apps.blobDelete(app = app, id = id)
-
-    /**
-     * Download a blob
-     *
-     * `{id}` is base58 or hex; `grant` is a link the app made (`BlobRef::grant`).
-     *
-     * **Who:** whoever the app's grants admit (`anyone`: any signed-in account).
-     *
-     * `GET /apps/{app}/blobs/{id}` (`blob_download`).
-     *
-     * @throws com.calimero.mero.CalimeroError the node's refusal, typed by [com.calimero.mero.errorFrom].
-     */
-    suspend fun blobDownload(
-        app: kotlin.String,
-        id: kotlin.String,
-        grant: kotlin.String? = null,
-    ): kotlin.ByteArray =
-        api(null, null, emptySet()).apps.blobDownload(app = app, id = id, grant = grant)
-
-    /**
-     * A blob's size
-     *
-     * **Who:** whoever the app's grants admit (`anyone`: any signed-in account).
-     *
-     * `GET /apps/{app}/blobs/{id}/info` (`blob_info`).
-     *
-     * @throws com.calimero.mero.CalimeroError the node's refusal, typed by [com.calimero.mero.errorFrom].
-     */
-    suspend fun blobInfo(
-        app: kotlin.String,
-        id: kotlin.String,
-    ): BlobView =
-        api(null, null, emptySet()).apps.blobInfo(app = app, id = id)
-
-    /**
-     * List an app's blobs
-     *
-     * Plain blobs only.
-     *
-     * **Who:** whoever the app's grants admit (`anyone`: any signed-in account).
-     *
-     * `GET /apps/{app}/blobs` (`blob_list`).
-     *
-     * @throws com.calimero.mero.CalimeroError the node's refusal, typed by [com.calimero.mero.errorFrom].
-     */
-    suspend fun blobList(
-        app: kotlin.String,
-    ): BlobList =
-        api(null, null, emptySet()).apps.blobList(app = app)
-
-    /**
-     * Invalidate a blob's grants
-     *
-     * The grants made so far for a published blob; the owner or an organization admin.
-     *
-     * **Who:** whoever the app's grants admit (`anyone`: any signed-in account).
-     *
-     * `POST /apps/{app}/blobs/{id}/revoke` (`blob_revoke`).
-     *
-     * @throws com.calimero.mero.CalimeroError the node's refusal, typed by [com.calimero.mero.errorFrom].
-     */
-    suspend fun blobRevoke(
-        app: kotlin.String,
-        id: kotlin.String,
-    ): Logged =
-        api(null, null, emptySet()).apps.blobRevoke(app = app, id = id)
-
-    /**
-     * Upload a blob
-     *
-     * A plain blob, stored with the request's `Content-Type`, which a component app's download answers with: any media type (printable ASCII, 127 bytes at most; another is `400 BAD_REQUEST`), `application/octet-stream` when the request names none. Send the blob's own type, not `*&#47;*`, which would be stored as its type. Any `sealed` parameter, `true` or `false`, is refused `400 USE_FILES_API`: files go through `/files`.
-     *
-     * **Who:** whoever the app's grants admit (`anyone`: any signed-in account).
-     *
-     * `POST /apps/{app}/blobs` (`blob_upload`).
-     *
-     * @throws com.calimero.mero.CalimeroError the node's refusal, typed by [com.calimero.mero.errorFrom].
-     */
-    suspend fun blobUpload(
-        app: kotlin.String,
-        body: kotlin.ByteArray,
-        sealed: kotlin.Boolean? = null,
-    ): BlobStored =
-        api(null, null, emptySet()).apps.blobUpload(app = app, body = body, sealed = sealed)
-
-    /**
      * An app's bytes egress log
      *
      * Every stream that started to a caller who is neither the app's owner nor a member of its organization, as core logged it (the app cannot write or drop a row), the last 1,000; the app's owner or an admin of its organization.
@@ -1056,7 +955,7 @@ class AppsFacade internal constructor(
     /**
      * Export the whole app
      *
-     * The app's owner or an admin of its organization, with a passkey over this export (`412` first; the retry's body adds `confirm`), and never an API key (`403`, whatever its scope). Anyone else is refused as `GET /apps/{app}/egress/bytes/log` refuses them. 30 a minute per account, one at a time per app (`503 BUSY`). No app code runs, and the egress switch does not apply. Answers `Content-Type: application/vnd.calimero.stream` as a streamed view does (its record, the bytes, the SHA-256 trailer), and the record also carries `manifest`: `{ app, index, atMs, state, refs, missing, plainBlobs, complete }`, the log index the export is taken at, the app's state as a file of rows (`state`: id, size, SHA-256, segments), each file the app holds that may leave and whose segments could be had (`refs`: id, size, SHA-256, `contentType`, segments), the files whose segments could not be had (`missing`), the plain blobs whose records are in the state and whose bytes are not exported (`plainBlobs`), and `complete`: both lists are empty. The bytes are the state, then each ref in the manifest's order; a segment that cannot be had after the manifest was sent ends the body with an error, so a cut stream never looks whole. Never in the export: secrets, run scopes, run-scoped files, a run's logs and files a pipeline run holds. A node that does not host the app answers `503`; so does one that cannot show the caller still manages the app, and a stream already going stops when they no longer do.
+     * The app's owner or an admin of its organization, with a passkey over this export (`412` first; the retry's body adds `confirm`), and never an API key (`403`, whatever its scope). Anyone else is refused as `GET /apps/{app}/egress/bytes/log` refuses them. 30 a minute per account, one at a time per app (`503 BUSY`). No app code runs, and the egress switch does not apply. Answers `Content-Type: application/vnd.calimero.stream` as a streamed view does (its record, the bytes, the SHA-256 trailer), and the record also carries `manifest`: `{ app, index, atMs, state, refs, missing, complete }`, the log index the export is taken at, the app's state as a file of rows (`state`: id, size, SHA-256, segments), each file the app holds that may leave and whose segments could be had (`refs`: id, size, SHA-256, `contentType`, segments), the files whose segments could not be had (`missing`), and `complete`: `missing` is empty. The bytes are the state, then each ref in the manifest's order; a segment that cannot be had after the manifest was sent ends the body with an error, so a cut stream never looks whole. Never in the export: secrets, run scopes, run-scoped files, a run's logs and files a pipeline run holds. A node that does not host the app answers `503`; so does one that cannot show the caller still manages the app, and a stream already going stops when they no longer do.
      *
      * **Who:** an account holder (a passkey session not bound to an app's frontend). **Step-up:** answers `412 CONFIRM_REQUIRED` first; send the same request again with `confirm`, a passkey assertion over `details.challenge`.
      *
@@ -1104,108 +1003,6 @@ class AppsFacade internal constructor(
         reference: kotlin.String,
     ): kotlin.ByteArray =
         api(null, null, emptySet()).apps.exportRef(app = app, reference = reference)
-
-    /**
-     * A file's record, to export it
-     *
-     * The owner and the organization's members, 30 a minute per account; or, with `grant`, an export grant one of the app's runs made (`runs.grant-export`, a release declaring `files.grants = export`) for the caller, a person or API key who reaches the app, until it expires (at most 10 minutes), 300 a minute per app; a grant that does not hold is `404`, and below cluster version 1.0.0-rc.41 `409 FEATURE_NOT_ACTIVE`. Answers the file's size, SHA-256 and `segments` (each one's hash, hex); the client then fetches each segment from `segments/{k}` and checks it against its hash, and the whole against the size and SHA-256. A file is not encrypted on its own: it moves only over the sealed channel.
-     *
-     * **Who:** signed in (a session or an API key).
-     *
-     * `POST /apps/{app}/files/{id}/export` (`exports_export`).
-     *
-     * @throws com.calimero.mero.CalimeroError the node's refusal, typed by [com.calimero.mero.errorFrom].
-     */
-    suspend fun exportsExport(
-        app: kotlin.String,
-        id: kotlin.String,
-        grant: kotlin.String? = null,
-    ): FileExport =
-        api(null, null, emptySet()).apps.exportsExport(app = app, id = id, grant = grant)
-
-    /**
-     * Export a pipeline run's outputs
-     *
-     * The owner and the organization's members. For an ended run: the record of every file its steps made, cached ones included, as a file export answers it; the client fetches and checks each file's segments as for a file export. However many files, one export of the account's 30 a minute.
-     *
-     * **Who:** signed in (a session or an API key).
-     *
-     * `POST /apps/{app}/pipeline-runs/{run}/export` (`exports_export_run`).
-     *
-     * @throws com.calimero.mero.CalimeroError the node's refusal, typed by [com.calimero.mero.errorFrom].
-     */
-    suspend fun exportsExportRun(
-        app: kotlin.String,
-        run: kotlin.String,
-    ): PipelineRunExport =
-        api(null, null, emptySet()).apps.exportsExportRun(app = app, run = run)
-
-    /**
-     * One segment of a file
-     *
-     * Segment `k` (from 0) of the file, raw; the owner and the organization's members, or the holder of an export `grant` for the file (as `export`).
-     *
-     * **Who:** signed in (a session or an API key).
-     *
-     * `GET /apps/{app}/files/{id}/segments/{k}` (`exports_segment`).
-     *
-     * @throws com.calimero.mero.CalimeroError the node's refusal, typed by [com.calimero.mero.errorFrom].
-     */
-    suspend fun exportsSegment(
-        app: kotlin.String,
-        id: kotlin.String,
-        k: kotlin.String,
-        grant: kotlin.String? = null,
-    ): kotlin.ByteArray =
-        api(null, null, emptySet()).apps.exportsSegment(app = app, id = id, k = k, grant = grant)
-
-    /**
-     * One file
-     *
-     * Its plaintext size and SHA-256, never its key.
-     *
-     * **Who:** signed in (a session or an API key).
-     *
-     * `GET /apps/{app}/files/{id}` (`file_info`).
-     *
-     * @throws com.calimero.mero.CalimeroError the node's refusal, typed by [com.calimero.mero.errorFrom].
-     */
-    suspend fun fileInfo(
-        app: kotlin.String,
-        id: kotlin.String,
-    ): FileView =
-        api(null, null, emptySet()).apps.fileInfo(app = app, id = id)
-
-    /**
-     * List an app's files
-     *
-     * **Who:** signed in (a session or an API key).
-     *
-     * `GET /apps/{app}/files` (`files_list`).
-     *
-     * @throws com.calimero.mero.CalimeroError the node's refusal, typed by [com.calimero.mero.errorFrom].
-     */
-    suspend fun filesList(
-        app: kotlin.String,
-    ): FileList =
-        api(null, null, emptySet()).apps.filesList(app = app)
-
-    /**
-     * Upload a file
-     *
-     * Up to 16 MiB in one request; the owner and the organization's members. A `Content-Type` other than `application/octet-stream` (printable ASCII, at most 127 bytes, else `400 BAD_CONTENT_TYPE`) is the file's; bytes the app holds already keep theirs. A client names a file's type when it begins an upload session (`contentType`).
-     *
-     * **Who:** signed in (a session or an API key).
-     *
-     * `POST /apps/{app}/files` (`files_upload`).
-     *
-     * @throws com.calimero.mero.CalimeroError the node's refusal, typed by [com.calimero.mero.errorFrom].
-     */
-    suspend fun filesUpload(
-        app: kotlin.String,
-        body: kotlin.ByteArray,
-    ): FileStored =
-        api(null, null, emptySet()).apps.filesUpload(app = app, body = body)
 
     /**
      * Call a method
@@ -1518,90 +1315,6 @@ class AppsFacade internal constructor(
         minIndex: kotlin.Long? = null,
     ): kotlin.ByteArray =
         api(null, null, emptySet()).apps.publicViewRead(app = app, method = method, args = args, minIndex = minIndex)
-
-    /**
-     * Abort an upload
-     *
-     * **Who:** signed in (a session or an API key).
-     *
-     * `DELETE /apps/{app}/files/uploads/{upload}` (`upload_abort`).
-     *
-     * @throws com.calimero.mero.CalimeroError the node's refusal, typed by [com.calimero.mero.errorFrom].
-     */
-    suspend fun uploadAbort(
-        app: kotlin.String,
-        upload: kotlin.String,
-    ): kotlinx.serialization.json.JsonObject =
-        api(null, null, emptySet()).apps.uploadAbort(app = app, upload = upload)
-
-    /**
-     * Begin a file upload
-     *
-     * A session for a file of `size` bytes, sent in parts of `partBytes`; `contentType` (printable ASCII, at most 127 bytes) is the file's.
-     *
-     * **Who:** signed in (a session or an API key).
-     *
-     * `POST /apps/{app}/files/uploads` (`upload_begin`).
-     *
-     * @throws com.calimero.mero.CalimeroError the node's refusal, typed by [com.calimero.mero.errorFrom].
-     */
-    suspend fun uploadBegin(
-        app: kotlin.String,
-        propertySize: kotlin.Long,
-        contentType: kotlin.String? = null,
-    ): UploadView =
-        api(null, null, emptySet()).apps.uploadBegin(app = app, uploadBeginRequest = UploadBeginRequest(propertySize = propertySize, contentType = contentType))
-
-    /**
-     * Commit an upload
-     *
-     * Charges and commits the file; a retry answers the same file. `409 UPLOAD_INCOMPLETE` names the part still missing.
-     *
-     * **Who:** signed in (a session or an API key).
-     *
-     * `POST /apps/{app}/files/uploads/{upload}/complete` (`upload_complete`).
-     *
-     * @throws com.calimero.mero.CalimeroError the node's refusal, typed by [com.calimero.mero.errorFrom].
-     */
-    suspend fun uploadComplete(
-        app: kotlin.String,
-        upload: kotlin.String,
-    ): FileStored =
-        api(null, null, emptySet()).apps.uploadComplete(app = app, upload = upload)
-
-    /**
-     * Send one part
-     *
-     * Part `k` (from 0), raw bytes; a part out of order (`409 PART_OUT_OF_ORDER`), or one that differs from the part sent before as `k` (`409 PART_CONFLICT`), answers the next one expected in `details.next`.
-     *
-     * **Who:** signed in (a session or an API key).
-     *
-     * `PUT /apps/{app}/files/uploads/{upload}/parts/{k}` (`upload_part`).
-     *
-     * @throws com.calimero.mero.CalimeroError the node's refusal, typed by [com.calimero.mero.errorFrom].
-     */
-    suspend fun uploadPart(
-        app: kotlin.String,
-        upload: kotlin.String,
-        k: kotlin.String,
-        body: kotlin.ByteArray,
-    ): PartTaken =
-        api(null, null, emptySet()).apps.uploadPart(app = app, upload = upload, k = k, body = body)
-
-    /**
-     * Where an upload is
-     *
-     * **Who:** signed in (a session or an API key).
-     *
-     * `GET /apps/{app}/files/uploads/{upload}` (`upload_status`).
-     *
-     * @throws com.calimero.mero.CalimeroError the node's refusal, typed by [com.calimero.mero.errorFrom].
-     */
-    suspend fun uploadStatus(
-        app: kotlin.String,
-        upload: kotlin.String,
-    ): UploadStatus =
-        api(null, null, emptySet()).apps.uploadStatus(app = app, upload = upload)
 
     /**
      * Read with a view method

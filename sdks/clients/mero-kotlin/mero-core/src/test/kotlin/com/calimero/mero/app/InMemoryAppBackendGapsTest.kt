@@ -7,7 +7,6 @@ import kotlinx.coroutines.flow.emptyFlow
 import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
-import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -15,7 +14,7 @@ import org.junit.Assert.assertTrue
 import org.junit.Assert.fail
 import org.junit.Test
 
-/** Names, blobs, leaving and members on the in-memory backend. (Swift `InMemoryAppBackendGapsTests`.) */
+/** Names, leaving and members on the in-memory backend. (Swift `InMemoryAppBackendGapsTests`.) */
 class InMemoryAppBackendGapsTest {
     private class Seeded(
         val backend: InMemoryAppBackend,
@@ -58,21 +57,6 @@ class InMemoryAppBackendGapsTest {
             assertEquals("planning", backend.listSubgroups(s.namespace).first().name)
             assertEquals("Crew", backend.listNamespaces().first().name)
             assertThrows<IllegalArgumentException> { runBlocking { backend.setGroupName("nope", "x") } }
-        }
-
-    @Test
-    fun `a blob reads back only through its context`() =
-        runBlocking {
-            val s = seeded()
-            val backend = s.backend
-            val blob = backend.uploadBlob(s.context, "hello".toByteArray())
-            assertEquals(5L, blob.size)
-            assertArrayEquals("hello".toByteArray(), backend.getBlob(blob.blobId, s.context))
-            assertArrayEquals("hello".toByteArray(), backend.blobs[blob.blobId])
-            assertThrows<IllegalArgumentException> { runBlocking { backend.getBlob(blob.blobId, "other") } }
-
-            backend.hasRelay = false
-            assertThrows<SignedOutException> { runBlocking { backend.uploadBlob(s.context, ByteArray(0)) } }
         }
 
     @Test
@@ -150,7 +134,7 @@ class InMemoryAppBackendGapsTest {
     }
 }
 
-/** A backend written before the names, blobs and members calls: the defaults keep it compiling. */
+/** A backend written before the names and members calls: the defaults keep it compiling. */
 private class MinimalBackend : MeroAppBackend {
     override val account = ""
     override val contract: ContextContract = SignedOutContextContract

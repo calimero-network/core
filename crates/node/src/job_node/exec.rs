@@ -366,7 +366,7 @@ fn execute(job: &JobNode, run: &Arc<Run>) -> eyre::Result<Phase> {
             owner: a.owner.clone(),
             method: a.method.clone(),
             args: a.args.clone(),
-            caller: a.caller.to_host(),
+            caller: crate::types::host_caller(&a.caller),
             start_ts_ms: a.start_ts_ms,
             seed: *seed,
             inputs: a.inputs.iter().map(|i| i.id.clone()).collect(),

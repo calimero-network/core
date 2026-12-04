@@ -176,8 +176,7 @@ impl Drive<'_> {
             (report.outputs.iter())
                 .filter(|o| {
                     !crate::component::parse_hex32(&o.id)
-                        .and_then(|id| records.get(&id))
-                        .is_some_and(|r| r.file.is_some())
+                        .is_some_and(|id| records.contains_key(&id))
                 })
                 .map(|o| o.size)
                 .sum()
@@ -283,7 +282,6 @@ impl Drive<'_> {
             let blob = Blob {
                 id: out.segments[k].clone(),
                 bytes: Some(bytes.into()),
-                segment: true,
             };
             self.node
                 .push_files(&self.app.app_id, &[blob], true)

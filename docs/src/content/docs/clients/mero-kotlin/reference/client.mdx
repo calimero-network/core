@@ -24,7 +24,6 @@ What `CalimeroClient` keeps besides:
 | Session | `connect`, `useApiKey`, `useSession`, `useVisitor`, `session`, `nodeUrl`, `nodes`, `onSessionChange`, `forget`, `passkey`, `operator` |
 | Identity | `signUp(passkey, name, SignUpOptions(origin, invite))`, `signIn(passkey, SignInOptions(origin))`, `refresh`, `signOut`, `signOutEverywhere`, `addPasskey(passkey, approver)`, `attestation` |
 | Streams | `events`, `presenceStream` |
-| Blobs | `uploadBlob(app, data, contentType)`, `blobContent` (bytes and content type) |
 | Organizations | `startRecovery(org, seed)` (the seed signs here) |
 | Approvals | `appsReportAll`, `pendingApprovals`, `requestConsent`, `openConsentPage` (with `OpenConsentOptions(navigate, confirm)`; a code that is not `confirmationCode(requestId)` throws `CONSENT_CODE_MISMATCH`, `checkConsentCode`), `consentResult` (typed `ConsentOutcome` once approved), `resumeConsent(href, requestId)` (`CONSENT_NOT_STARTED`, `CONSENT_REQUEST_MISMATCH`, `CONSENT_NOT_DECIDED`, `CONSENT_REPLACED`), `waitForConsent` (until `expiresAt`, or a `timeout`) |
 

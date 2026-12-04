@@ -26,9 +26,10 @@ that implements it. A module's own detail is in its `//!` doc. Read
   an existing wasmer app is listed and deletable, every other route answers
   `410 UNSUPPORTED_ENGINE`, and its log entries apply as no-ops (`AppMachine::unsupported`).
   `Executor::Wasmer` stays only so records written before still read (no executor = wasmer).
-- **The system group** (`system.rs`, group 1) holds the fleet, app directory, bundles and
+- **The system group** (group 1; its state and rules are `calimero-control-plane`'s, re-exported as
+  `system`, which `system.rs` here runs in the log) holds the fleet, app directory, bundles and
   releases, accounts and credentials, organizations, teams, invites and used proofs.
-- **The system state is tables** (`system/rows.rs`; [storage](../../docs/src/content/docs/protocol/storage.mdx),
+- **The system state is tables** (`crates/control-plane/src/system/rows.rs`; [storage](../../docs/src/content/docs/protocol/storage.mdx),
   "The system group's tables"): `calimero-collections`' tables, maps, sets and cells over the
   group's rows (`rows::Store`, the collections' `Store`), the layout an app's state has.
   `SystemState` is a disk machine's state like `AppMachine`'s: the collections that grow with
@@ -46,14 +47,16 @@ that implements it. A module's own detail is in its `//!` doc. Read
   (`system::OrgRows`), so a membership change writes the member's row; fixed-size settings are
   `Tracked`, one `Cell` row each, rewritten when an entry took it through `DerefMut` and its
   bytes changed (so assign through `*`: `*s.next_group += 1`). An entry's writes stay in the
-  store's `pending` rows until the batch commits (`Machine::committed`): the entry and the
+  store's `pending` rows until the batch commits (`Machine::committed`, the control plane's
+  `SystemMachine::committed`): the entry and the
   later entries of its batch read them there; `apply` writes the maps and fields into the
-  store and hands every changed row to the `StateTx` as it ends (`SystemState::flush`), and a
+  store and hands every changed row to the `StateTx` as it ends (`SystemState::flush`, through the
+  node's `LogTx`), and a
   read fault (`rows::Store::take_fault`) fails the entry. A state with no group
   (`SystemState::default()`, a unit test's, a backup read whole) keeps every row in its store's
   `pending`: one code path. `Clone`, `to_rows` and `from_rows` copy every row. Snapshots stream
-  the rows, installs work, digests are compared like an app group's. Regressions:
-  `system/rows_tests.rs` (each shape round-trips; a membership change writes two rows; revoking
+  the rows, installs work, digests are compared like an app group's. Regressions
+  (under `crates/control-plane/src/`): `system/rows_tests.rs` (each shape round-trips; a membership change writes two rows; revoking
   an account's sessions reads only theirs), `system/prop_tests.rs` (batches committed, a
   replica restored from copied rows), `tests/it/cluster/system_group.rs`'s
   `a_restarted_node_reads_its_system_state_from_its_rows_without_replaying` and
@@ -76,7 +79,7 @@ that implements it. A module's own detail is in its `//!` doc. Read
   `component/tests/runs.rs`'s `a_table_at_another_version_is_refused_as_the_group_opens`.
 - **The log decides authority.** System commands carry their `actor` and their proof; `apply`
   judges them on every node, so a node that only sees the log cannot forge a decision
-  (`proof.rs`, `system::authorize`).
+  (the control plane's `proof.rs` and `system::authorize`).
 - **`Area` dispatch.** Each `SystemCmd` belongs to one `system::Area` (`SystemCmd::area`,
   exhaustive). Its proof is judged in `system/<area>.rs`'s `authorize` and it applies in that
   module's `apply`, and the `SystemState` queries only that area calls are in an
@@ -123,7 +126,7 @@ that implements it. A module's own detail is in its `//!` doc. Read
   release cannot decode, or of another format, stops the group on that replica
   (`StateTx::fail`), never a partial or skipped apply. A release that raises the format writes
   it only once every replica of the group reads it, or declares a cutover.
-- **Everything stored is CBOR** (`stored.rs`, through `calimero-cbor`): `stored::row` for a row
+- **Everything stored is CBOR** (`calimero_control_plane::stored`, re-exported as `stored`, through `calimero-cbor`): `stored::row` for a row
   a replica writes on its own (an app's head and events, idempotency, blob, run, proof and
   pipeline records, the system state's rows), deterministic so replicas hold the same
   bytes; `stored::entry` for a log entry (app and system: `system::encode_cmd`,
@@ -131,7 +134,7 @@ that implements it. A module's own detail is in its `//!` doc. Read
   JSON. A decode error is logged by kind (`log_safe::cbor`), never its words.
 - **Stored formats** are `calimero-log`'s (`STORE_FORMAT`, `SNAPSHOT_FORMAT`); a change raises
   the version and keeps a reader for the old one.
-- **Feature gates** (`system/cluster_version.rs`). An entry shape an older release cannot apply
+- **Feature gates** (the control plane's `system/cluster_version.rs`). An entry shape an older release cannot apply
   alike is a `Feature` with the release it ships in; `Node::sys_write` refuses it
   `409 FEATURE_NOT_ACTIVE` below the logged cluster version, which the system leader raises once
   every node supports it.
@@ -166,19 +169,25 @@ All paths are under `src/`. Each file's `//!` says what it owns; this is the ind
 - **Process and wiring**: `lib.rs` (`run`, `Config`, background loops), `node.rs` (`Node`: groups,
   routing, peers, forwarding), `local.rs` (`merod local`), `inspect.rs` (`merod inspect`),
   `testing.rs` (test hooks, feature `testing`).
-- **System group**: `system.rs` (state, shared rules and queries, dispatch), `system/<area>.rs`
-  (one per `Area`: `fleet`, `packages`, `apps`, `compute`, `accounts`, `recovery`,
-  `approvals`, `deployments`, `sign_up`, `orgs`, `updates`; each holds its commands and the
-  queries only it calls; each area's unit tests in `system/tests/<area>.rs`, beside
-  `refusals.rs` and `shared.rs`, their helpers in `system/tests.rs`), `system/cluster_version.rs`,
-  `system/routing.rs` (derived indexes for Raft admission), `proof.rs`, `membership.rs`,
-  `placement.rs`. `system/shard.rs` is the sharding routing layer — `ShardId`, `Scope`,
+- **System group**: its state and rules are the
+  [`calimero-control-plane`](../control-plane/AGENTS.md) crate (`crates/control-plane/src/`:
+  `system.rs` (state, shared rules and queries, dispatch), `system/<area>.rs` (one per `Area`:
+  `fleet`, `packages`, `apps`, `compute`, `accounts`, `recovery`, `approvals`, `deployments`,
+  `sign_up`, `orgs`, `updates`; each holds its commands and the queries only it calls; each
+  area's unit tests in `system/tests/<area>.rs`, beside `refusals.rs` and `shared.rs`, their
+  helpers in `system/tests.rs`), `system/cluster_version.rs`, `system/routing.rs` (derived
+  indexes for Raft admission), `system/effects.rs`, `proof.rs`, `types.rs`, `stored.rs`,
+  `origins.rs`, `secrets.rs`, `limits.rs`), re-exported here under the same paths. Here:
+  `system.rs` (the control plane's `SystemMachine` as a `calimero_log::Machine`, `LogRows` and
+  `LogTx` over the group's rows, the effects channel), `types.rs` (the clock, the app host's
+  caller and audience, `require_app_component`), `membership.rs`, `placement.rs`.
+  `system/shard.rs` (control plane) is the sharding routing layer — `ShardId`, `Scope`,
   `SystemCmd::scope()`, `shard_for`, `flipped` and the tenant and session group id ranges:
   the system group is a root group, one tenant group per organization and
   `SESSION_SHARDS` session groups, each on three voters placed across the fleet once the
   cluster version brings `PlacedSystemGroups` (`placement::family_voters`,
   `Node::tend_placed_voters`; below it, on the system voters), every other system member a
-  learner; a node is drained (`DrainNode`) before it is removed; `system/tenant_sync.rs` keeps
+  learner; a node is drained (`DrainNode`) before it is removed; `system/tenant_sync.rs` (control plane) keeps
   a tenant's replica of root's records and root's mirror of each tenant
   ([design note](../../docs/design/system-group-sharding.md)).
 - **App groups**: `app.rs` (`AppMachine`), `component.rs` (entries and apply),
@@ -198,10 +207,10 @@ All paths are under `src/`. Each file's `//!` says what it owns; this is the ind
   `api/limits.rs` (`ApiLimits`: the node-local export, sign-up, visitor and unknown-API-key
   limiters),
   `error.rs`, `metrics.rs`, `consent_page.rs` and `consent_page/`, `app_host.rs` (frontends),
-  `origins.rs`, `presence.rs`, `watch.rs` with `api/watches.rs` (live views: watch streams
+  `origins.rs` (new registrations; the rest is the control plane's), `presence.rs`, `watch.rs` with `api/watches.rs` (live views: watch streams
   on `/apps/{app}/events?watch=true`, each watch's read set checked against every applied
   diff through `AppMachine::changes_tx`, and a view that read the directory
-  re-run only on an applied system entry that may change a fact it read (`system/effects.rs` classifies each command; an unclassified one touches every such view), a clock reader on every app entry and a blob reader on a blob change; watches of the same view, arguments and caller share one run per state, at most `MAX_CONCURRENT_RERUNS` at once and `MAX_RERUNS_PER_SEC` a second, past which a watch waits a longer interval; the holder is judged on each system entry that is not a token refresh and
+  re-run only on an applied system entry that may change a fact it read (the control plane's `system/effects.rs` classifies each command; an unclassified one touches every such view), a clock reader on every app entry and a blob reader on a blob change; watches of the same view, arguments and caller share one run per state, at most `MAX_CONCURRENT_RERUNS` at once and `MAX_RERUNS_PER_SEC` a second, past which a watch waits a longer interval; the holder is judged on each system entry that is not a token refresh and
   before each frame; the new answer is pushed as `view-result` (first change at once, then
   at most once per the watch's interval (the view's `watchIntervalMs`, default 1 s; a
   client's `intervalMs` can only lengthen it, `watch::interval_of`), skipped when its hash
@@ -251,13 +260,13 @@ All paths are under `src/`. Each file's `//!` says what it owns; this is the ind
 | Fresh reads, strong views, search | [reads](../../docs/src/content/docs/protocol/reads.mdx) | `node.rs`, `component/search.rs` |
 | Placement, membership, replica moves | [replication](../../docs/src/content/docs/protocol/replication.mdx) | `placement.rs`, `membership.rs` |
 | Peer channels, the gate, Raft addressee | [networking](../../docs/src/content/docs/protocol/networking.mdx) | `api/internal.rs`, `system/routing.rs` |
-| System commands and proofs | [system group](../../docs/src/content/docs/protocol/system-group.mdx) | `system.rs`, `proof.rs` |
+| System commands and proofs | [system group](../../docs/src/content/docs/protocol/system-group.mdx) | `crates/control-plane/src/system.rs`, `proof.rs` |
 | Sessions, ceremonies, refresh | [sessions and authority](../../docs/src/content/docs/protocol/sessions-and-authority.mdx) | `api.rs`, `api/auth.rs` |
 | Passkeys, recovery, origins | [identities](../../docs/src/content/docs/protocol/identities.mdx) | `api/passkeys.rs`, `origins.rs` |
-| Governance, approvals, deployers | [governance](../../docs/src/content/docs/protocol/governance.mdx) | `system/approvals.rs`, `system/deployments.rs` |
-| Orgs, teams, grants, guests, links | [organizations](../../docs/src/content/docs/protocol/organizations.mdx) | `system/orgs.rs`, `api/public_links.rs` |
+| Governance, approvals, deployers | [governance](../../docs/src/content/docs/protocol/governance.mdx) | control plane's `system/approvals.rs`, `system/deployments.rs` |
+| Orgs, teams, grants, guests, links | [organizations](../../docs/src/content/docs/protocol/organizations.mdx) | control plane's `system/orgs.rs`, `api/public_links.rs` |
 | Packages, instances, deployments, units | [applications](../../docs/src/content/docs/protocol/applications.mdx) | `packages.rs`, `api/apps.rs` |
-| Upgrades, cluster version, policies, undo | [upgrades](../../docs/src/content/docs/protocol/upgrades.mdx) | `system/updates.rs`, `node/auto_updates.rs` |
+| Upgrades, cluster version, policies, undo | [upgrades](../../docs/src/content/docs/protocol/upgrades.mdx) | control plane's `system/updates.rs`, `node/auto_updates.rs` |
 | The consent page | [consent page](../../docs/src/content/docs/protocol/consent-page.mdx) | `consent_page.rs` |
 | Component runs, actions, outbound | [execution](../../docs/src/content/docs/protocol/execution.mdx) | `node/component.rs`, `component/action.rs`, `action_streams.rs` |
 | Secrets, the cluster operator's secrets and their grants | [secrets](../../docs/src/content/docs/protocol/secrets.mdx) | `system/deployments.rs`, `api/ops.rs`, `Node::outbound_for` |
@@ -267,7 +276,7 @@ All paths are under `src/`. Each file's `//!` says what it owns; this is the ind
 | Quotes, receipts, peer trust | [TEE attestation](../../docs/src/content/docs/protocol/tee-attestation.mdx) | `attest.rs`, `signing_key.rs` |
 | K_r and K_c | [encryption](../../docs/src/content/docs/protocol/encryption.mdx) | `kms.rs`, `cluster_key.rs` |
 | State on disk, backups, recovery | [storage](../../docs/src/content/docs/protocol/storage.mdx) | `backup.rs`, `recovery_disk.rs` |
-| Quotas and limits | [limits](../../docs/src/content/docs/protocol/limits.mdx) | `system.rs` (`Quotas`) |
+| Quotas and limits | [limits](../../docs/src/content/docs/protocol/limits.mdx) | control plane's `system.rs` (`Quotas`) |
 | Presence | [presence](../../docs/src/content/docs/protocol/presence.mdx) | `presence.rs` |
 | Metrics, usage, operator logs | [observability](../../docs/src/content/docs/operate/observability.mdx) | `metrics.rs`, `usage.rs` |
 | Ops reports and placement read | [admin API](../../docs/src/content/docs/operate/admin-api.mdx) | `report.rs`, `api/ops.rs` |
