@@ -93,9 +93,9 @@ Each of the four boxes is a `RunPhase`; `observe_phases` is told how long each t
 ### Imports and the ABI
 
 - A component may import exactly `allowed_imports()` (app world) or `compute_allowed_imports()` (compute world), plus `stubbed_imports()`, from `calimero-app-wit`.
-- An older patch of a listed interface is accepted too: any `wasi:*` at `0.2.z` (z ≤ 12; Rust std imports the stubs at 0.2.9) and any `calimero:app/*` at `0.8.z` (z ≤ the current patch), so an app built before a patch keeps installing and running; wasmtime links by semver within the minor. A component of the earlier minor (`0.6.z`) is refused.
+- An older patch of a listed interface is accepted too: any `wasi:*` at `0.2.z` (z ≤ 12; Rust std imports the stubs at 0.2.9) and any `calimero:app/*` at `0.9.z` (z ≤ the current patch), so an app built before a patch keeps installing and running; wasmtime links by semver within the minor. A component of the earlier minor (`0.6.z`) is refused.
 - `wasi:sockets/*`, `wasi:random/insecure` and everything else: `ForbiddenImport`. Then `NoAbi` or `BadAbi`.
-- The ABI's `world` must name the engine's world. `calimero_app_wit::names_compute_world` takes the compute world at any 0.8 patch up to this one, so a compute component built before a patch bump still prepares on a job node after the upgrade; one that names the earlier minor (`calimero:app/compute@0.7.2`) is refused.
+- The ABI's `world` must name the engine's world. `calimero_app_wit::names_compute_world` takes the compute world at any 0.9 patch up to this one, so a compute component built before a patch bump still prepares on a job node after the upgrade; one that names the earlier minor (`calimero:app/compute@0.7.2`) is refused.
 - More than `MAX_MEMORIES` defined memories: `Compile`, before anything is compiled.
 - `abi_of(component)` makes every one of these checks and returns the ABI **without compiling**: the node reads a compute component's methods and caps with it (`caps_of_component`; test `compute::abi_of_reads_a_compute_components_abi_without_compiling_it`).
 

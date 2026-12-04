@@ -1,4 +1,4 @@
-package calimero:app@0.8.0;
+package calimero:app@0.9.0;
 
 interface types {
   type account-id = string;
@@ -177,8 +177,9 @@ interface runs {
   // 0.8.0: a byte ref a group run reads, named by position: never by id, which group code does not
   // see.
   variant input { declared(u32), outputs(outputs) }
-  // What the node puts at a JSON pointer of a run's args without group code reading it: results
-  // of a label's done runs, counted like outputs, or ids of this run's own inputs, by position.
+  // 0.9.0: what the node puts at a JSON pointer of a run's args without group code reading
+  // it: results of a label's done runs, counted like outputs, or ids of this run's own inputs,
+  // by position.
   record positions { %from: u32, count: u32 }
   variant source { results(outputs), inputs(positions) }
   record splice { pointer: string, source: source, %list: bool }
@@ -197,7 +198,7 @@ interface rungroups {
   // Fuel and the jobs' own wall time, in milliseconds.
   record units { fuel: u64, wall-ms: u64 }
   // The group's budget is what the caller stated for this call; `max-usage` only lowers it.
-  // `inputs` (0.8.0) are the byte refs the group's runs may name by position, each one the caller
+  // `inputs` (0.9.0) are the byte refs the group's runs may name by position, each one the caller
   // may name: one that may leave the app, or a held one whose bytes it put there.
   // `max-file-bytes` (0.8.0) bounds each declared input and each output of the group's runs.
   record policy { max-usage: option<units>, inputs: list<blob-id>, max-file-bytes: u64 }
