@@ -93,6 +93,7 @@ import org.junit.Test
 import java.security.KeyFactory
 import java.security.Signature
 import java.security.spec.X509EncodedKeySpec
+import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 import kotlin.time.Duration.Companion.milliseconds
 import kotlin.time.Duration.Companion.seconds
@@ -362,7 +363,7 @@ class CalimeroClientTest {
     @Test
     fun `sends a request about an app to the holder a relay named, and back when the holder refuses`() =
         runBlocking {
-            val holderUp = java.util.concurrent.atomic.AtomicBoolean(true)
+            val holderUp = AtomicBoolean(true)
             val relayed =
                 Answer(
                     200,
@@ -375,18 +376,23 @@ class CalimeroClientTest {
                     { _, _ -> if (holderUp.get()) json(200, """{"index":1,"result":"held"}""") else refused(421, "WRONG_NODE") },
                 )
             val client = cluster.client()
-            assertEquals("relayed", client.view("app-1", "get").result.jsonPrimitive.content)
-            assertEquals("held", client.view("app-1", "get").result.jsonPrimitive.content)
+            val result: suspend (String) -> String = { app ->
+                client
+                    .view(app, "get")
+                    .result.jsonPrimitive.content
+            }
+            assertEquals("relayed", result("app-1"))
+            assertEquals("held", result("app-1"))
             assertEquals(1, cluster.nodes[0].requests.size)
             assertEquals(1, cluster.nodes[1].requests.size)
 
             // What the hint was about only: another app goes to the node in use first.
-            assertEquals("relayed", client.view("app-2", "get").result.jsonPrimitive.content)
+            assertEquals("relayed", result("app-2"))
             assertEquals(2, cluster.nodes[0].requests.size)
 
             // A holder that answers 421 is forgotten; the node in use answers, and the client stays on it.
             holderUp.set(false)
-            assertEquals("relayed", client.view("app-1", "get").result.jsonPrimitive.content)
+            assertEquals("relayed", result("app-1"))
             assertEquals(3, cluster.nodes[0].requests.size)
             assertEquals(2, cluster.nodes[1].requests.size)
             assertEquals(cluster.nodes[0].base, client.nodeUrl)
