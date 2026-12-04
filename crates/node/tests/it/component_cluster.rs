@@ -575,7 +575,7 @@ async fn fuel_limit_everywhere(c: &Cluster, limit: u64) {
         || {
             c.nodes.iter().flatten().all(|r| {
                 r.node.sys(|s| {
-                    serde_json::to_value(&s.quotas).unwrap()["maxFuelPerDeveloperPerDay"]
+                    serde_json::to_value(&s.fleet.quotas).unwrap()["maxFuelPerDeveloperPerDay"]
                         == json!(limit.to_string())
                 })
             })

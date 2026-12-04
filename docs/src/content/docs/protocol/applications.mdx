@@ -531,7 +531,7 @@ An org run writes such an `UpgradeApp` without running anything on the app's gro
 
 ### Deployments
 
-Code: `SystemState::deployments`, `system::Deployment`, `Offer`, `api/deployments.rs`.
+Code: `DeploymentTables::records`, `system::Deployment`, `Offer`, `api/deployments.rs`.
 
 - Managers are whoever `acts_for` the owner (a `Deployer`); create and offer also need `may_deploy` where deployments are granted.
 - `CreateDeployment`'s id is `system::deployment_id` of the consent's nonce.
@@ -551,7 +551,7 @@ Code: `SystemState::deployments`, `system::Deployment`, `Offer`, `api/deployment
 
 ### Deployment secrets
 
-Code: `SystemState::deployment_secrets` (deployment id → name → `component::InstanceSecret`); `api/deployments.rs`: `deployment_secrets`, `deployment_secret_set`, `deployment_secret_clear`.
+Code: `DeploymentTables::deployment_secrets` (deployment id → name → `component::InstanceSecret`); `api/deployments.rs`: `deployment_secrets`, `deployment_secret_set`, `deployment_secret_clear`.
 
 - `SetDeploymentSecret` and `ClearDeploymentSecret`; `authorize` recomputes the fingerprint from the value the entry carries, so no node swaps it.
 - Refused: `system::UNDECLARED_SECRET`.

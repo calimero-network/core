@@ -687,7 +687,7 @@ extension CalimeroClient {
         public func exportApp(app: Swift.String, passkey: (any PasskeyProvider)? = nil) async throws -> Data {
             let input = Operations.ExportApp.Input(path: .init(app: app), body: .json(.init()))
             return try await client.perform(passkey: passkey) { api in
-                try await Data(collecting: api.exportApp(input).ok.body.any, upTo: .max)
+                try await Data(collecting: api.exportApp(input).ok.body.applicationVnd_calimero_stream, upTo: .max)
             }
         }
 
@@ -713,7 +713,7 @@ extension CalimeroClient {
         public func exportRef(app: Swift.String, reference: Swift.String) async throws -> Data {
             let input = Operations.ExportRef.Input(path: .init(app: app, reference: reference))
             return try await client.perform { api in
-                try await Data(collecting: api.exportRef(input).ok.body.any, upTo: .max)
+                try await Data(collecting: api.exportRef(input).ok.body.applicationVnd_calimero_stream, upTo: .max)
             }
         }
 

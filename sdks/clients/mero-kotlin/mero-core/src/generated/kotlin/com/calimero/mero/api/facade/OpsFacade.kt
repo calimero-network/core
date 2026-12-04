@@ -468,12 +468,19 @@ class OpsFacade internal constructor(
         maxTeamsPerOrg: kotlin.Long? = null,
         maxMetadataBytesPerOrg: kotlin.Long? = null,
         maxMetadataBytesPerAccount: kotlin.Long? = null,
+        maxBodiesPerAccount: kotlin.Long? = null,
+        maxViewStreamsPerNode: kotlin.Long? = null,
+        maxViewStreamsPerAccount: kotlin.Long? = null,
+        maxViewStreamsPerApp: kotlin.Long? = null,
+        maxAnonymousViewStreamsPerApp: kotlin.Long? = null,
+        maxAnonymousViewStreamsPerNode: kotlin.Long? = null,
+        maxEgressStartsPerMinute: kotlin.Long? = null,
         maxConcurrentRuns: com.calimero.mero.Explicit<kotlin.Long>? = null,
         computeFuel: com.calimero.mero.Explicit<kotlin.String>? = null,
         maxFileBytes: com.calimero.mero.Explicit<kotlin.Long>? = null,
         operator: DeviceSigner? = null,
     ): kotlinx.serialization.json.JsonObject =
-        api(null, operator, setOfNotNull("maxConcurrentRuns".takeIf { maxConcurrentRuns != null && maxConcurrentRuns.value == null }, "computeFuel".takeIf { computeFuel != null && computeFuel.value == null }, "maxFileBytes".takeIf { maxFileBytes != null && maxFileBytes.value == null })).ops.opsQuotasSet(quotaChanges = QuotaChanges(org = org, orgs = orgs, maxAppsPerAccount = maxAppsPerAccount, maxBundleBytesPerAccount = maxBundleBytesPerAccount, maxApiKeysPerAccount = maxApiKeysPerAccount, maxOrgsPerAccount = maxOrgsPerAccount, maxAccounts = maxAccounts, maxFileBytesPerOrg = maxFileBytesPerOrg, maxConcurrentRunsPerOrg = maxConcurrentRunsPerOrg, computeFuelPerOrg = computeFuelPerOrg, maxFuelPerDeveloperPerDay = maxFuelPerDeveloperPerDay, maxTeamsPerOrg = maxTeamsPerOrg, maxMetadataBytesPerOrg = maxMetadataBytesPerOrg, maxMetadataBytesPerAccount = maxMetadataBytesPerAccount, maxConcurrentRuns = maxConcurrentRuns?.value, computeFuel = computeFuel?.value, maxFileBytes = maxFileBytes?.value))
+        api(null, operator, setOfNotNull("maxConcurrentRuns".takeIf { maxConcurrentRuns != null && maxConcurrentRuns.value == null }, "computeFuel".takeIf { computeFuel != null && computeFuel.value == null }, "maxFileBytes".takeIf { maxFileBytes != null && maxFileBytes.value == null })).ops.opsQuotasSet(quotaChanges = QuotaChanges(org = org, orgs = orgs, maxAppsPerAccount = maxAppsPerAccount, maxBundleBytesPerAccount = maxBundleBytesPerAccount, maxApiKeysPerAccount = maxApiKeysPerAccount, maxOrgsPerAccount = maxOrgsPerAccount, maxAccounts = maxAccounts, maxFileBytesPerOrg = maxFileBytesPerOrg, maxConcurrentRunsPerOrg = maxConcurrentRunsPerOrg, computeFuelPerOrg = computeFuelPerOrg, maxFuelPerDeveloperPerDay = maxFuelPerDeveloperPerDay, maxTeamsPerOrg = maxTeamsPerOrg, maxMetadataBytesPerOrg = maxMetadataBytesPerOrg, maxMetadataBytesPerAccount = maxMetadataBytesPerAccount, maxBodiesPerAccount = maxBodiesPerAccount, maxViewStreamsPerNode = maxViewStreamsPerNode, maxViewStreamsPerAccount = maxViewStreamsPerAccount, maxViewStreamsPerApp = maxViewStreamsPerApp, maxAnonymousViewStreamsPerApp = maxAnonymousViewStreamsPerApp, maxAnonymousViewStreamsPerNode = maxAnonymousViewStreamsPerNode, maxEgressStartsPerMinute = maxEgressStartsPerMinute, maxConcurrentRuns = maxConcurrentRuns?.value, computeFuel = computeFuel?.value, maxFileBytes = maxFileBytes?.value))
 
     /**
      * A node's receipt key

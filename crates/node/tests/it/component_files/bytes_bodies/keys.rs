@@ -116,7 +116,7 @@ async fn the_keys_of_one_account_share_one_body_budget() {
     let f = start().await;
     let leader = f.leader();
     let account = f.account().await;
-    let app = f.node(leader).sys(|s| s.apps[&f.app].clone());
+    let app = f.node(leader).sys(|s| s.apps.records[&f.app].clone());
     let mut held = Vec::new();
     for (key, seed) in [("k1", 110), ("k2", 111)] {
         let who = format!("{account}#{key}");

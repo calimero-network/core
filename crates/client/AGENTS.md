@@ -143,6 +143,19 @@ same. Tests: `transport::tests` (`a_route_*`, `only_calls_follow_the_leader`),
 `a_client_following_leaders_sends_calls_to_the_leader_and_keeps_views`
 (`crates/node/tests/it/leader_hints.rs`).
 
+A client always sends a request about
+an organization or app (`Request::subject`: a route under `orgs/{org}` or `apps/{app}`, a `POST apps`
+whose body names `org`) to the first node a relay named in `x-calimero-holders` (`HOLDERS_HEADER`)
+for it, without measuring: a relay only adds a hop
+([Clients are sent to a holder](https://calimero-network.github.io/core/protocol/write-path/#clients-are-sent-to-a-holder)).
+Holders share the leaders' channels (attested, sharing the credential) and their cap; at most
+`MAX_HOLDER_HINTS` subjects are kept. A holder that cannot be reached or answers `421` is forgotten,
+and the request goes to the node connected to when `Request::safe_to_resend` (a read, or
+`resendable`). An app's calls still follow its leader first; there is no switch to turn it off. mero-js, mero-py (in `SealedClient.request`), mero-kotlin and mero-swift (`Holders`) do the same.
+Tests: `transport::tests::a_request_is_about_the_organization_or_app_its_route_or_body_names`,
+`a_client_following_holders_skips_the_relay_after_its_first_request`
+(`crates/node/tests/it/system_placement.rs`).
+
 `Client::export_app(app, dir, passkey)` (an empty `dir`, else `DirNotEmpty`; the passkey answers the node's step-up) and `Client::export_ref(app, ref, out)` (`app_export.rs`, `meroctl app export`) take the app's data out through `POST /apps/{app}/export` and `/export/{ref}`, which stream as a view does.
 `export_ref` checks the pieces' segment list against the ref and returns `ExportedFile`.
 `export_app` checks the stream's manifest against its pieces (each id is the hash of its segment list), cuts the bytes into `state.rows` and `refs/<id>` checking each file's SHA-256, and writes `manifest.json` last, so a directory with one has every file its manifest lists; its `complete` says whether the manifest also lists nothing left out (`missing`).
@@ -157,6 +170,7 @@ Each job key is then held to `jobAttestations[key]`: the job node's `purpose=job
 What a job signed is proven this way; the rest (the run's and steps' states, cached runs, and the node and key a leader-ended run names) is the signing replica's word, and a job quote is judged under today's policy, so a platform whose TCB has since fallen out of date fails it.
 A receipt of version 1 (the default answer, and every answer of a node before this) or a proof written before job evidence existed is refused, never passed. mero-js `src/client/receipts.ts` implements the same checks; change both or neither.
 Core owns the vectors mero-js tests that against: `tests/receipt_vectors.rs` builds `tests/fixtures/receipt-vectors.json` from these functions and fails while the file differs; `UPDATE_RECEIPT_VECTORS=1 cargo test -p calimero-client --test receipt_vectors` rewrites it.
+The same holds for streamed views: `tests/stream_vectors.rs` builds `tests/fixtures/stream-vectors.json` (valid, bad segment hash, bad trailer, truncated, ...) and `UPDATE_STREAM_VECTORS=1 cargo test -p calimero-client --test stream_vectors` rewrites it; mero-js's `viewStream` reads the same file.
 CI's `clients` job copies it over mero-js's and fails on any difference, so refresh mero-js's copy in the paired PR.
 
 `pipeline_events.rs` holds the typed, metadata-only events of `GET /apps/{app}/pipeline-runs/{run}/events` (`RunEvent`, `StepEvent`, `Snapshot`, `PipelineEvent`) and `RunProgress`, which reads the run view's JSON into only those fields and diffs two views; the node sends them and `Client::pipeline_run_events` (`meroctl cloud compute pipeline watch`) reads them. A key set test pins each event's fields, so a new record field never reaches a stream.

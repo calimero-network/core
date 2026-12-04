@@ -23,15 +23,11 @@ use super::files::sealed_file;
 use super::{may_handle_files, parse_blob_id, Principal};
 use crate::component::blobs::FileSeal;
 use crate::error::ApiError;
-use crate::event_streams::{EventStreams, Full, StreamSlot};
+use crate::event_streams::{EventStreams, Full, Shares, StreamSlot};
 use crate::node::{require_caught_up, Node, FORWARD_TIMEOUT};
+use crate::system::{ByteCaps, Quotas};
 use crate::types::{AppRecord, Caller};
 
-pub(crate) const MAX_CONCURRENT_STREAMS: usize = 16; // streams one node serves at once
-const MAX_STREAMS_PER_ACCOUNT: usize = 4; // one account's share of them
-const MAX_STREAMS_PER_APP: usize = 8; // one app's share of them
-const MAX_STREAMS_ANONYMOUS: usize = 2; // the share of callers without an account, per app
-const MAX_STREAMS_ANONYMOUS_NODE: usize = 8; // their share of the node's, across every app
 const SEND_IDLE: Duration = Duration::from_secs(30); // a reader that takes nothing this long is dropped
 const SUB_CHUNK: usize = 256 << 10; // the most bytes one chunk of a stream carries
 const DEADLINE_FLOOR: Duration = Duration::from_secs(60); // a stream's time before its size counts
@@ -195,15 +191,20 @@ async fn plan(
     ))
 }
 
-/// The streams a node serves, with its shares for one account and one app.
-pub(crate) fn streams() -> EventStreams {
-    EventStreams::with_limits(
-        MAX_CONCURRENT_STREAMS,
-        MAX_STREAMS_PER_ACCOUNT,
-        MAX_STREAMS_PER_APP,
-        MAX_STREAMS_ANONYMOUS,
-        MAX_STREAMS_ANONYMOUS_NODE,
+/// The shares of streams `caps` allow.
+fn shares_of(caps: &ByteCaps) -> Shares {
+    (
+        caps.view_streams_per_node as usize,
+        caps.view_streams_per_account as usize,
+        caps.view_streams_per_app as usize,
+        caps.anonymous_view_streams_per_app as usize,
+        caps.anonymous_view_streams_per_node as usize,
     )
+}
+
+/// The streams a node serves; each is admitted under the cluster's current shares ([`slot`]).
+pub(crate) fn streams() -> EventStreams {
+    EventStreams::with_shares(shares_of(&Quotas::default().byte_caps()))
 }
 
 /// What a stream still has to send; the slot frees when it drops, whether the stream ended, the
@@ -384,35 +385,42 @@ fn deadline_for(size: u64) -> Duration {
 /// The exports a node serves, held to one account's share only: no other app's or account's
 /// streams keep an organization from taking its data out.
 pub(crate) fn export_streams() -> EventStreams {
-    EventStreams::with_limits(usize::MAX, MAX_STREAMS_PER_ACCOUNT, usize::MAX, 0, 0)
+    let account = shares_of(&Quotas::default().byte_caps()).1;
+    EventStreams::with_limits(usize::MAX, account, usize::MAX, 0, 0)
 }
 
-/// A slot for one stream of `account` on `app`, or the share it would go past.
+/// A slot for one stream of `account` on `app` under the cluster's current caps, or the share it
+/// would go past.
 pub(crate) fn slot(node: &Node, account: Option<&str>, app: &str) -> Result<StreamSlot, ApiError> {
-    slot_of(&node.view_streams, account, app)
+    let shares = shares_of(&node.sys(|s| s.fleet.quotas.byte_caps()));
+    slot_of(&node.view_streams, shares, account, app)
 }
 
 /// A slot for one export by `account`, or `429` past its share.
 pub(super) fn export_slot(node: &Node, account: &str, app: &str) -> Result<StreamSlot, ApiError> {
-    slot_of(&node.export_streams, Some(account), app)
+    let shares = node.export_streams.shares();
+    slot_of(&node.export_streams, shares, Some(account), app)
 }
 
 fn slot_of(
     streams: &Arc<EventStreams>,
+    shares: Shares,
     account: Option<&str>,
     app: &str,
 ) -> Result<StreamSlot, ApiError> {
-    streams.take(account, app).map_err(|full| match full {
-        Full::Node => ApiError::busy("this node serves as many streams as it can; try again"),
-        Full::Account => ApiError::at_cap(
-            "RATE_LIMITED",
-            "this caller has reached its share of streams on this node; close one or try later",
-        ),
-        Full::App => ApiError::at_cap(
-            "RATE_LIMITED",
-            "this app has reached its share of streams on this node; try another node or later",
-        ),
-    })
+    streams
+        .take_within(shares, account, app)
+        .map_err(|full| match full {
+            Full::Node => ApiError::busy("this node serves as many streams as it can; try again"),
+            Full::Account => ApiError::at_cap(
+                "RATE_LIMITED",
+                "this caller has reached its share of streams on this node; close one or try later",
+            ),
+            Full::App => ApiError::at_cap(
+                "RATE_LIMITED",
+                "this app has reached its share of streams on this node; try another node or later",
+            ),
+        })
 }
 
 /// The files `parts` name, each once, as hex.

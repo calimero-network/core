@@ -69,7 +69,12 @@ impl Node {
             return Ok(());
         }
         let _caught_up = self.sys_fresh().await;
-        if self.sys(|s| s.apps.get(&app.app_id).is_none_or(|a| a.restore.is_none())) {
+        if self.sys(|s| {
+            s.apps
+                .records
+                .get(&app.app_id)
+                .is_none_or(|a| a.restore.is_none())
+        }) {
             return Ok(());
         }
         Err(ApiError::new(
@@ -147,6 +152,7 @@ fn state_of_group(cluster_key: &[u8; 32], found: &Found, group: u64) -> eyre::Re
 fn refuse_unsharded(state: &SystemState) -> eyre::Result<()> {
     let unsharded = state
         .orgs
+        .records
         .keys()
         .filter(|o| !state.tenant_groups.contains_key(*o))
         .count();
@@ -214,6 +220,7 @@ impl Node {
                 continue;
             };
             let invites: Vec<(String, crate::types::Invite)> = tenant
+                .orgs
                 .invites
                 .into_inner()
                 .into_iter()
@@ -256,11 +263,11 @@ impl Node {
             );
         }
         let operator = self.operator_key().map(|k| k.key);
-        if state.operator_key.as_ref().map(|k| &k.key) != operator.as_ref() {
+        if state.fleet.operator_key.as_ref().map(|k| &k.key) != operator.as_ref() {
             eyre::bail!(
                 "the backed-up cluster's operator key is {:?}; start the founder with that \
                  --operator-key",
-                state.operator_key.as_ref().map(|k| &k.key)
+                state.fleet.operator_key.as_ref().map(|k| &k.key)
             );
         }
         Ok(())
@@ -284,7 +291,7 @@ impl Node {
             })
             .collect();
         crate::system::refound(&mut state, &founders, self.config.replicas);
-        let counts = (state.apps.len(), state.accounts.records.len());
+        let counts = (state.apps.records.len(), state.accounts.records.len());
         let rows = state.to_rows()?;
         let _written = super::off_workers(|| {
             self.system.replace_state_rows(|put| {
@@ -548,7 +555,13 @@ impl Node {
     ) -> Result<AppRestored, ApiError> {
         let _caught_up = self.sys_fresh().await;
         let app = self
-            .sys_until(|s| s.apps.get(app_id).filter(|a| a.group == group).cloned())
+            .sys_until(|s| {
+                s.apps
+                    .records
+                    .get(app_id)
+                    .filter(|a| a.group == group)
+                    .cloned()
+            })
             .await
             .ok_or_else(|| ApiError::unavailable("the restore is not in the directory yet"))?;
         let g = self
@@ -602,7 +615,7 @@ impl Node {
             app.replicas
                 .iter()
                 .skip(1)
-                .filter_map(|id| s.nodes.get(id).map(|n| (*id, n.addr.clone())))
+                .filter_map(|id| s.fleet.nodes.get(id).map(|n| (*id, n.addr.clone())))
                 .collect()
         });
         let _held = self
@@ -674,7 +687,7 @@ mod unsharded_tests {
             "orgId": "acme", "name": "Acme", "members": {}, "teams": {},
         }))
         .unwrap();
-        let _prev = state.orgs.insert("acme".into(), org);
+        let _prev = state.orgs.records.insert("acme".into(), org);
         let e = refuse_unsharded(&state).unwrap_err();
         assert!(e.to_string().contains("1.0.0-rc.40"), "{e}");
         let _prev = state.tenant_groups.insert("acme".into(), 1 << 32);

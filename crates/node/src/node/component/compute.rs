@@ -754,7 +754,7 @@ impl Node {
 
     async fn drive_app_runs(self: &Arc<Self>, g: &Arc<Group<AppMachine>>) {
         let app_id = g.read_local(|m, _| m.app_id.clone());
-        let Some(app) = self.sys(|s| s.apps.get(&app_id).cloned()) else {
+        let Some(app) = self.sys(|s| s.apps.records.get(&app_id).cloned()) else {
             return;
         };
         let status = g.status();
@@ -781,6 +781,7 @@ impl Node {
     async fn release_strays(&self, g: &Group<AppMachine>, app_id: &str) {
         let slots: Vec<String> = self.sys(|s| {
             s.compute
+                .runs
                 .get(app_id)
                 .map(|runs| runs.keys().cloned().collect())
                 .unwrap_or_default()
@@ -1026,7 +1027,7 @@ impl Drive<'_> {
         let Some(hash) = &self.rec.compute_bundle else {
             return false;
         };
-        let known = |node: &Node| node.sys(|s| s.bundles.contains_key(hash));
+        let known = |node: &Node| node.sys(|s| s.packages.bundles.contains_key(hash));
         if known(self.node) {
             return false;
         }
@@ -1050,7 +1051,7 @@ impl Drive<'_> {
         let _fresh = self.node.sys_fresh().await;
         let Some(payer) = self
             .node
-            .sys(|s| s.apps.get(app_id).map(crate::usage::payer))
+            .sys(|s| s.apps.records.get(app_id).map(crate::usage::payer))
         else {
             return Acquired::Waiting;
         };
@@ -1109,8 +1110,12 @@ impl Drive<'_> {
                         .unwrap_or_default()
                 });
                 let in_pool = |id: NodeId| {
-                    self.node
-                        .sys(|s| s.nodes.get(&id).is_some_and(|n| s.node_in_pool(n, &pool)))
+                    self.node.sys(|s| {
+                        s.fleet
+                            .nodes
+                            .get(&id)
+                            .is_some_and(|n| s.node_in_pool(n, &pool))
+                    })
                 };
                 let Some(peer) = job_io::pick_job(surveyed, avoid, &reserved, &in_pool) else {
                     return false;

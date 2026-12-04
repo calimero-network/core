@@ -119,10 +119,9 @@ async fn nodes_on_the_next_release_keep_the_data_of_the_ones_before() {
     let backups = old.config.backup_dir.clone().unwrap();
 
     // The next release: its own KMS, so another K_r.
-    let mut next = Vec::new();
-    for _ in 0..3 {
-        next.push(c.join_with(|config| config.storage_key = [43; 32]).await);
-    }
+    let next = c
+        .join_many_with(3, |config| config.storage_key = [43; 32])
+        .await;
     let next_ids: Vec<u64> = next.iter().map(|i| *i as u64 + 1).collect();
     let sys_leader = |c: &Cluster| {
         c.nodes.iter().enumerate().find_map(|(i, r)| {
@@ -140,7 +139,7 @@ async fn nodes_on_the_next_release_keep_the_data_of_the_ones_before() {
                     .as_ref()
                     .unwrap()
                     .node
-                    .sys(|s| s.apps.contains_key(&kv))
+                    .sys(|s| s.apps.records.contains_key(&kv))
             })
         },
     )
@@ -170,30 +169,45 @@ async fn nodes_on_the_next_release_keep_the_data_of_the_ones_before() {
         assert!(moved.is_some(), "{app} never moved to the next release");
     }
 
-    // The founders leave.
-    for gone in 0..3_usize {
-        let mut removed = false;
-        for _ in 0..100 {
-            if let Some(leader) = sys_leader(&c) {
-                match ops_at(&c, leader)
-                    .await
-                    .ops()
-                    .remove_node(&(gone + 1).to_string(), Some(&harness::operator_sign))
-                    .await
-                    .map(wire)
-                {
-                    Ok(_) => {
-                        removed = true;
-                        break;
-                    }
-                    Err(e) => eprintln!("remove node {}: {e}", gone + 1),
-                }
-            }
-            tokio::time::sleep(Duration::from_millis(100)).await;
+    // The founders leave. Each is asked to go every round, so they drain together: their
+    // tenant and session groups move off all three at once rather than once per founder, as
+    // an operator retiring a release's nodes may ask for them all.
+    let mut left: Vec<usize> = (0..3).collect();
+    for _ in 0..200 {
+        if left.is_empty() {
+            break;
         }
-        assert!(removed, "node {} was never removed", gone + 1);
-        c.stop(gone).await;
+        // At most one removal a round: the removed node stops before the next ask, which then
+        // goes to the leader elected without it (the removed one may have led).
+        let mut removed = None;
+        if let Some(leader) = sys_leader(&c) {
+            let ops = ops_at(&c, leader).await;
+            let mut still = Vec::new();
+            for gone in left {
+                if removed.is_none() {
+                    match ops
+                        .ops()
+                        .remove_node(&(gone + 1).to_string(), Some(&harness::operator_sign))
+                        .await
+                        .map(wire)
+                    {
+                        Ok(_) => {
+                            removed = Some(gone);
+                            continue;
+                        }
+                        Err(e) => eprintln!("remove node {}: {e}", gone + 1),
+                    }
+                }
+                still.push(gone);
+            }
+            left = still;
+        }
+        if let Some(gone) = removed {
+            c.stop(gone).await;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
     }
+    assert!(left.is_empty(), "nodes {left:?} were never removed");
 
     // Only the next release's nodes are left, and they hold everything.
     let cl = c.client(next[0]);

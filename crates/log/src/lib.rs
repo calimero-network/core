@@ -1388,10 +1388,17 @@ impl<M: Machine> Group<M> {
         }
     }
 
-    /// Add `id` as a learner and wait until it has caught up.
+    /// Add `id` as a learner and wait until it has caught up. Runs to its end if the caller
+    /// is dropped.
     pub async fn add_learner(&self, id: NodeId, addr: String) -> Result<(), WriteError> {
         self.renew_quorum_if_lapsed().await?;
-        match self.raft().add_learner(id, BasicNode { addr }, true).await {
+        let raft = self.raft();
+        let change =
+            tokio::spawn(async move { raft.add_learner(id, BasicNode { addr }, true).await });
+        match change
+            .await
+            .map_err(|e| WriteError::Unavailable(e.to_string()))?
+        {
             Ok(_) => Ok(()),
             Err(RaftError::APIError(ClientWriteError::ForwardToLeader(f))) => {
                 forward(f.leader_id, f.leader_node)
@@ -1400,10 +1407,37 @@ impl<M: Machine> Group<M> {
         }
     }
 
-    /// Replace the voter set (joint consensus under the hood).
+    /// Replace the voter set (joint consensus under the hood). Runs to its end if the caller
+    /// is dropped: openraft takes its second step from the caller's future, so a drop between
+    /// the two would leave the group joint.
     pub async fn change_voters(&self, voters: BTreeSet<NodeId>) -> Result<(), WriteError> {
         self.renew_quorum_if_lapsed().await?;
-        match self.raft().change_membership(voters, false).await {
+        let raft = self.raft();
+        let change = tokio::spawn(async move { raft.change_membership(voters, false).await });
+        match change
+            .await
+            .map_err(|e| WriteError::Unavailable(e.to_string()))?
+        {
+            Ok(_) => Ok(()),
+            Err(RaftError::APIError(ClientWriteError::ForwardToLeader(f))) => {
+                forward(f.leader_id, f.leader_node)
+            }
+            Err(e) => Err(WriteError::Unavailable(e.to_string())),
+        }
+    }
+
+    /// Remove learners `ids` from the group (a voter among them is refused, and the group is
+    /// left as it was). A removed node is sent nothing more; its copy is its own to drop.
+    pub async fn remove_learners(&self, ids: BTreeSet<NodeId>) -> Result<(), WriteError> {
+        if ids.is_empty() {
+            return Ok(());
+        }
+        self.renew_quorum_if_lapsed().await?;
+        match self
+            .raft()
+            .change_membership(openraft::ChangeMembers::RemoveNodes(ids), false)
+            .await
+        {
             Ok(_) => Ok(()),
             Err(RaftError::APIError(ClientWriteError::ForwardToLeader(f))) => {
                 forward(f.leader_id, f.leader_node)
@@ -1418,9 +1452,11 @@ impl<M: Machine> Group<M> {
         if !status.voters.contains(&target) {
             return Err(WriteError::Unavailable("target is not a voter".into()));
         }
-        // Not implemented: openraft's transfer needs the network's
-        // `transfer_leader` RPC, which this transport does not carry. We trigger
-        // nothing and report the current leader; callers retry.
+        // Not implemented: the transport carries openraft's transfer (a leader voted out
+        // hands leadership on, `Engine::set_transfer_leader`), but triggering one on demand
+        // would make the node's session-group spread (`Node::tend_session_group`) move
+        // leaders on every reconcile, which wants its own change. We trigger nothing and
+        // report the current leader; callers retry.
         if status.leader == Some(target) {
             return Ok(());
         }
@@ -1565,6 +1601,10 @@ impl<M: Machine> RpcTarget for Group<M> {
                         .await
                         .unwrap_or_else(|e| RpcResponse::Error(e.to_string()))
                 }
+                RpcRequest::TransferLeader(r) => match raft.handle_transfer_leader(r).await {
+                    Ok(r) => RpcResponse::TransferLeader(r),
+                    Err(e) => RpcResponse::Error(e.to_string()),
+                },
                 // The engine answers these itself (`Engine::handle_rpc`).
                 RpcRequest::Quiet(_) | RpcRequest::Wake(_) | RpcRequest::Alive(_) => {
                     RpcResponse::Error("a quiet-group notice reached a group".to_owned())
@@ -2351,6 +2391,16 @@ impl Engine {
     /// decodes the quiet-group notices (the node turns it on with its cluster version).
     pub fn set_quiet(&self, on: bool) {
         self.quiet.set_enabled(on);
+    }
+
+    /// Let a leader that is removed from its group hand leadership to the most caught-up
+    /// voter, rather than leave the group to an election timeout: only once every node of
+    /// the cluster decodes [`RpcRequest::TransferLeader`] (the node turns it on with its
+    /// cluster version).
+    pub fn set_transfer_leader(&self, on: bool) {
+        self.batcher
+            .transfer
+            .store(on, std::sync::atomic::Ordering::Relaxed);
     }
 
     /// The groups quiet here: as their leader, and as a follower.

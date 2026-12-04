@@ -122,7 +122,7 @@ fn action_node(node: &Node, app: &AppRecord) -> Result<String, ApiError> {
     match g.status().leader {
         Some(l) if l == node.config.node_id => Err(ApiError::not_found(NO_SUCH_ACTION)),
         Some(l) => node
-            .sys(|s| s.nodes.get(&l).map(|n| n.addr.clone()))
+            .sys(|s| s.fleet.nodes.get(&l).map(|n| n.addr.clone()))
             .ok_or_else(|| ApiError::unavailable("the app's leader is not known yet; retry")),
         None => Err(ApiError::unavailable("the app has no leader yet; retry")),
     }

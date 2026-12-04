@@ -7,9 +7,11 @@ client's retries. u64 and i64 are decimal strings and bytes base64url, as on the
 
 from __future__ import annotations
 
+import json
 from typing import Any, Dict, List, Literal, Optional, TypedDict, Union, cast
 
 from calimero import Client, SoftPasskey
+from calimero_client_py.byte_calls import ViewStream
 
 Adjacent = Union["Adjacent_Text", "Adjacent_Empty", "Adjacent_Pair", "Adjacent_Labeled"]
 """The app type `Adjacent`."""
@@ -184,6 +186,27 @@ class KitchenSinkClient:
         answer = self._client.json.apps.view(app=self._app, method=method, args=args, **fields)
         return answer["result"]
 
+    def _call_body(
+        self,
+        method: str,
+        args: Dict[str, Any],
+        data: bytes,
+        idempotency_key: Optional[str],
+    ) -> Any:
+        return self._client.call_with_body(self._app, method, args, data, idempotency_key).result
+
+    def _public_read(self, method: str, args: Dict[str, Any], min_index: Optional[int]) -> bytes:
+        fields: Dict[str, Any] = {}
+        if min_index is not None:
+            fields["min_index"] = min_index
+        text = json.dumps(args, separators=(",", ":"))
+        return cast(bytes, self._client.json.apps.public_view_read(app=self._app, method=method, args=text, **fields))
+
+    def avatar(self, *, min_index: Optional[int] = None) -> ViewStream:
+        """view `avatar`; answers a stream, verified as it arrives."""
+        args: Dict[str, Any] = {}
+        return self._client.view_stream(self._app, "avatar", args, min_index)
+
     def blob_of(self, key: str, *, consistency: Optional[Literal["strong", "stale"]] = None, min_index: Optional[int] = None) -> Optional[str]:
         """view `blobOf`."""
         args: Dict[str, Any] = {"key": key}
@@ -193,6 +216,16 @@ class KitchenSinkClient:
         """view `count`."""
         args: Dict[str, Any] = {"stale": stale}
         return cast(str, self._view("count", args, consistency, min_index))
+
+    def download(self, id: str, *, min_index: Optional[int] = None) -> ViewStream:
+        """view `download`; answers a stream, verified as it arrives."""
+        args: Dict[str, Any] = {"id": id}
+        return self._client.view_stream(self._app, "download", args, min_index)
+
+    def download_public(self, id: str, *, min_index: Optional[int] = None) -> bytes:
+        """view `downloadPublic`; answers a stream read from the public route, whole and unverified."""
+        args: Dict[str, Any] = {"id": id}
+        return self._public_read("downloadPublic", args, min_index)
 
     def events(self, in_: str, default: Optional[str] = None, when: Optional[str] = None, *, idempotency_key: Optional[str] = None) -> List[Any]:
         """call `events`."""
@@ -238,6 +271,11 @@ class KitchenSinkClient:
         """view `shapes`."""
         args: Dict[str, Any] = {"status": status, "tagged": tagged, "adjacent": adjacent, "either": either, "id": id, "point": point, "marker": marker, "tree": tree, "expr": expr, "choice": choice, "json": json}
         return cast(Tree, self._view("shapes", args, consistency, min_index))
+
+    def upload(self, name: str, data: bytes, *, idempotency_key: Optional[str] = None) -> str:
+        """call `upload`; the bytes are the request's body."""
+        args: Dict[str, Any] = {"name": name}
+        return cast(str, self._call_body("upload", args, data, idempotency_key))
 
     def wipe(self, reason: Optional[str] = None, *, passkey: Optional[SoftPasskey] = None, idempotency_key: Optional[str] = None) -> None:
         """call `wipe`; `passkey` approves it (confirm), else the client's own."""

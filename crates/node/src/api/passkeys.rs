@@ -79,6 +79,7 @@ pub(super) fn app_name(node: &Node, package: &str) -> String {
 
 fn open_name(s: &crate::system::SystemState, package: &str) -> Option<String> {
     s.packages
+        .records
         .get(package)?
         .latest_where(|v| {
             v.installed_by_any(crate::system::OPERATOR)
@@ -160,7 +161,7 @@ mod tests {
                 "name": "p", "signerId": "did:key:z", "owner": "alice", "versions": versions
             }))
             .unwrap();
-            let _prev = s.packages.insert("p".into(), record);
+            let _prev = s.packages.records.insert("p".into(), record);
             s
         };
         let old = state(json!({ "1.0.0": release("1.0.0", None, "Notes") }));

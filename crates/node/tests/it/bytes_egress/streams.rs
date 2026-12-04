@@ -273,6 +273,31 @@ async fn a_caller_that_starts_egress_too_often_is_refused_and_others_are_not() {
     }
 }
 
+/// The starts a minute are the cluster's `maxEgressStartsPerMinute`, read at each start.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn the_egress_starts_a_minute_follow_the_cluster_s_quota() {
+    let mut w = open(true).await;
+    set(&mut w, true).await;
+    let ops = w.c.client(1);
+    ops.use_api_key("ops-secret").await;
+    let _ok = ops
+        .ops()
+        .quotas_set(
+            typed(json!({ "maxEgressStartsPerMinute": 1 })),
+            Some(&crate::harness::operator_sign),
+        )
+        .await
+        .unwrap();
+    for _ in 0..50 {
+        if stream(&w, &w.carol[0]).await.is_err() {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    }
+    let e = stream(&w, &w.carol[0]).await.unwrap_err();
+    assert_eq!(code(&e), (429, "RATE_LIMITED".to_owned()), "{e}");
+}
+
 /// Identical streams of one caller fold into the newest row, so a loop of them does not push an
 /// earlier release out of the log.
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]

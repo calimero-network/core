@@ -266,8 +266,8 @@ fn check_sign_up_invite(
 ) -> Result<(), Rejection> {
     // An organization invite on its tenant group is named by root's routing directory,
     // and admits the account only once the tenant spent a use of it for this account.
-    if !state.invites.contains_key(&redemption.invite_key)
-        && !state.sign_up_invites.contains_key(&redemption.invite_key)
+    if !state.orgs.invites.contains_key(&redemption.invite_key)
+        && !state.sign_up.invites.contains_key(&redemption.invite_key)
     {
         let _org = reserved_org(state, &redemption.invite_key, &account.account_id)?;
     }
@@ -381,7 +381,7 @@ fn create_account(
     }
     // Judged before anything changes: a refusal leaves no trace.
     let admission = state.admits(invite.as_ref())?;
-    if state.accounts.records.len() >= state.quotas.max_accounts as usize {
+    if state.accounts.records.len() >= state.fleet.quotas.max_accounts as usize {
         return Err(Rejection::quota("accounts"));
     }
     check_new_sign_up(state, &account, refresh.as_ref())?;
@@ -460,12 +460,13 @@ fn reserved_org(
     invite_key: &str,
     account_id: &str,
 ) -> Result<OrgId, Rejection> {
-    let org = state
-        .invite_org
-        .get(invite_key)
-        .ok_or_else(|| Rejection::sign_up("this invite was used up, revoked or never existed"))?;
+    let org =
+        state.orgs.invite_org.get(invite_key).ok_or_else(|| {
+            Rejection::sign_up("this invite was used up, revoked or never existed")
+        })?;
     if !state
         .orgs
+        .records
         .get(org)
         .is_some_and(|o| o.members.contains_key(account_id))
     {
@@ -496,7 +497,7 @@ fn redeem_sign_up_invite(
         // An invite root holds only in its routing directory lives on its
         // organization's tenant group, which redeems it for the new account.
         (Admission::OrgInvite, Some(redemption))
-            if !state.invites.contains_key(&redemption.invite_key) =>
+            if !state.orgs.invites.contains_key(&redemption.invite_key) =>
         {
             Ok(Some(reserved_org(
                 state,
@@ -711,12 +712,12 @@ impl SystemState {
 
     /// Spend one use of a cluster sign-up invite; the last use removes it.
     fn spend_sign_up_invite(&mut self, invite_key: &str) {
-        let Some(i) = self.sign_up_invites.get_mut(invite_key) else {
+        let Some(i) = self.sign_up.invites.get_mut(invite_key) else {
             return;
         };
         i.uses_left = i.uses_left.saturating_sub(1);
         if i.uses_left == 0 {
-            let _gone = self.sign_up_invites.remove(invite_key);
+            let _gone = self.sign_up.invites.remove(invite_key);
         }
     }
 }

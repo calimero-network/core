@@ -59,7 +59,7 @@ async fn an_account_whose_bodies_no_call_kept_reach_the_budget_is_refused_until_
         "nothing was stored"
     );
 
-    let app = node.sys(|s| s.apps[&f.app].clone());
+    let app = node.sys(|s| s.apps.records[&f.app].clone());
     let body = axum::body::Bytes::from(stream(10_000, 152));
     let _other = node
         .store_body(&app, body, "another-account", None)
@@ -94,7 +94,7 @@ async fn bodies_in_flight_count_toward_the_unused_cap() {
         .await;
     }
     // Fifteen unused bodies leave room for one more, not for two at once.
-    let app = node.sys(|s| s.apps[&f.app].clone());
+    let app = node.sys(|s| s.apps.records[&f.app].clone());
     let body = || axum::body::Bytes::from(stream(WASTED_BODY, 330));
     let _first = node.store_body(&app, body(), &account, None).await.unwrap();
     let e = node
@@ -136,7 +136,7 @@ async fn the_unused_bodies_of_many_accounts_reach_the_apps_ceiling() {
     let node = f.node(f.leader());
     // One body per account; the app takes sixteen accounts' worth.
     node.set_unused_body_cap(COUNTED);
-    let app = node.sys(|s| s.apps[&f.app].clone());
+    let app = node.sys(|s| s.apps.records[&f.app].clone());
     let body = |seed| axum::body::Bytes::from(stream(1, seed));
     for i in 0..15 {
         let account = format!("account-{i}");

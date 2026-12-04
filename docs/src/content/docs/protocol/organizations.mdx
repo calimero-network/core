@@ -846,7 +846,7 @@ Code: `SystemState::guest_reaches`, `guests_allowed`, `guest_holder`, `is_guest`
 
 #### Instance invites
 
-- `SystemState::app_invites` holds `types::AppInvite`s under each token's Ed25519 key; `remove_app` drops them.
+- `Apps::app_invites` holds `types::AppInvite`s under each token's Ed25519 key; `remove_app` drops them.
 - `CreateAppInvite`'s consent args are `app_invite_args`, stating `scope` only when set.
 - `RedeemAppInvite` is signed with the token key (`sign_invite_redeem`) and adds the grant with `Access::naming`.
 - `api::orgs::redeem_invite` tells instance and organization invites apart.

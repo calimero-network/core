@@ -265,12 +265,21 @@ async fn a_release_with_both_components_records_both_and_its_app_runs_calls() {
     let (main_hash, job_hash) = (sha256_hex(&both.app), sha256_hex(&job));
     let node = &c.nodes[0].as_ref().unwrap().node;
     node.sys(|s| {
-        let release = &s.packages["com.test.compute"].versions["1.0.0"];
+        let release = &s.packages.records["com.test.compute"].versions["1.0.0"];
         assert_eq!(release.services[""], main_hash);
         assert_eq!(release.compute[""], job_hash);
-        let at = s.bundles[&job_hash].package.as_ref().expect("a release");
+        let at = s.packages.bundles[&job_hash]
+            .package
+            .as_ref()
+            .expect("a release");
         assert!(at.compute, "{at:?}");
-        assert!(!s.bundles[&main_hash].package.as_ref().unwrap().compute);
+        assert!(
+            !s.packages.bundles[&main_hash]
+                .package
+                .as_ref()
+                .unwrap()
+                .compute
+        );
     });
     assert!(node.engine.get_blob(&job_hash).unwrap().is_some());
 
@@ -347,7 +356,7 @@ async fn a_release_without_a_compute_artifact_installs_and_its_app_runs_calls() 
     install(&owner, "1.0.0", &both.app, None).await;
     let node = &c.nodes[0].as_ref().unwrap().node;
     assert!(
-        node.sys(|s| s.packages["com.test.compute"].versions["1.0.0"]
+        node.sys(|s| s.packages.records["com.test.compute"].versions["1.0.0"]
             .compute
             .is_empty())
     );
@@ -642,11 +651,17 @@ async fn a_compute_only_package_installs() {
     let job_hash = sha256_hex(&job);
     let node = &c.nodes[0].as_ref().unwrap().node;
     node.sys(|s| {
-        let release = &s.packages["com.test.job"].versions["1.0.0"];
+        let release = &s.packages.records["com.test.job"].versions["1.0.0"];
         assert_eq!(release.components, Components::ComputeOnly);
         assert!(release.services.is_empty(), "{:?}", release.services);
         assert_eq!(release.compute[""], job_hash);
-        assert!(s.bundles[&job_hash].package.as_ref().unwrap().compute);
+        assert!(
+            s.packages.bundles[&job_hash]
+                .package
+                .as_ref()
+                .unwrap()
+                .compute
+        );
     });
 
     let app = create_compute_only(&owner, "1.0.0").await;
@@ -747,7 +762,7 @@ async fn a_compute_only_package_waits_until_every_node_runs_this_release() {
         .unwrap_err();
     assert_eq!(e.code(), Some("CLUSTER_NOT_UPGRADED"), "{e}");
     let node = &c.nodes[0].as_ref().unwrap().node;
-    assert!(node.sys(|s| !s.packages.contains_key("com.test.job")));
+    assert!(node.sys(|s| !s.packages.records.contains_key("com.test.job")));
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
@@ -817,7 +832,7 @@ async fn an_app_package_installs_exactly_as_before() {
     install(&owner, "1.0.0", &both.app, both.compute.as_deref()).await;
     let node = &c.nodes[0].as_ref().unwrap().node;
     node.sys(|s| {
-        let release = &s.packages["com.test.compute"].versions["1.0.0"];
+        let release = &s.packages.records["com.test.compute"].versions["1.0.0"];
         assert_eq!(release.components, Components::App);
         assert_eq!(release.services[""], sha256_hex(&both.app));
         // A record of an app release reads and writes as before: no new field.
@@ -1009,6 +1024,7 @@ async fn reading_a_compute_components_caps_compiles_nothing() {
             crate::harness::poll::found(Duration::from_secs(30), "the release replicated", || {
                 n.node.sys(|s| {
                     s.packages
+                        .records
                         .get("com.test.job")
                         .and_then(|p| p.versions.get("1.0.0"))
                         .cloned()
@@ -1320,7 +1336,7 @@ async fn a_pipeline_step_names_a_module_from_another_installed_package() {
     );
     let node = &c.nodes[0].as_ref().unwrap().node;
     node.sys(|s| {
-        let p1 = &s.packages["com.test.job"].versions["1.0.0"].pipelines["p1"];
+        let p1 = &s.packages.records["com.test.job"].versions["1.0.0"].pipelines["p1"];
         assert_eq!(p1.modules[&reference].compute, hash);
     });
 }
@@ -1446,7 +1462,7 @@ async fn a_pipelines_only_release_is_recorded_with_no_component_and_its_app_has_
         .unwrap();
     let node = &c.nodes[0].as_ref().unwrap().node;
     node.sys(|s| {
-        let release = &s.packages["com.test.recipes"].versions["1.0.0"];
+        let release = &s.packages.records["com.test.recipes"].versions["1.0.0"];
         assert!(release.pipelines_only());
         assert_eq!(release.components, Components::ComputeOnly);
         assert_eq!(release.own_compute(), None);
@@ -1756,7 +1772,11 @@ async fn recipes_are_read_from_what_install_kept_not_from_the_package() {
         .unwrap();
     let mpk = {
         let node = &c.nodes[0].as_ref().unwrap().node;
-        node.sys(|s| s.packages["com.test.recipes"].versions["1.0.0"].mpk.clone())
+        node.sys(|s| {
+            s.packages.records["com.test.recipes"].versions["1.0.0"]
+                .mpk
+                .clone()
+        })
     };
     for n in c.nodes.iter().flatten() {
         let _ = n.node.engine.delete_blob(&mpk);
@@ -1888,7 +1908,11 @@ async fn a_private_module_is_pinned_only_into_a_release_private_to_its_organizat
     let e = mia.packages().upload(q, Some(&acme)).await.unwrap_err();
     unknown(&e);
     let node = &c.nodes[0].as_ref().unwrap().node;
-    let orgs = node.sys(|s| s.packages["com.test.job"].versions["1.0.0"].orgs.clone());
+    let orgs = node.sys(|s| {
+        s.packages.records["com.test.job"].versions["1.0.0"]
+            .orgs
+            .clone()
+    });
     assert_eq!(orgs, std::collections::BTreeSet::from([victim]));
 }
 

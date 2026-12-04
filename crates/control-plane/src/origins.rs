@@ -10,7 +10,7 @@
 //! rp-id is never one (its passkeys stay on the cluster's origins and the
 //! frontends it serves), so a person has a passkey per developer site.
 //!
-//! The registrations live in the system state ([`SystemState::package_origins`]);
+//! The registrations live in the system state ([`Packages::package_origins`](crate::system::Packages::package_origins));
 //! adding and removing one carries the manager's passkey consent
 //! (`package:{package} / __add_origin / { origin, rpId }`,
 //! `__remove_origin / { origin }`), checked where it applies.
@@ -280,11 +280,11 @@ impl SystemState {
     /// deployment's, each named by what no later unit reusing its name reproduces.
     #[must_use]
     pub fn served_site(&self, site: &Site) -> Option<String> {
-        let signer = &self.packages.get(&site.package)?.signer_id;
+        let signer = &self.packages.records.get(&site.package)?.signer_id;
         Some(match &site.deployment {
             None => format!("package:{}:{signer}", site.package),
             Some(id) => {
-                let created = self.deployments.get(id)?.created_at;
+                let created = self.deployments.records.get(id)?.created_at;
                 format!("deployment:{id}:{created}:{}:{signer}", site.package)
             }
         })
@@ -295,9 +295,10 @@ impl SystemState {
     pub fn live_sites(&self) -> std::collections::BTreeSet<String> {
         let served = self
             .packages
+            .records
             .keys()
             .map(|p| (p.clone(), None))
-            .chain(self.deployments.values().filter_map(|d| {
+            .chain(self.deployments.records.values().filter_map(|d| {
                 let package = deployment_package(d)?;
                 Some((package.to_owned(), Some(d.id.clone())))
             }))
@@ -307,7 +308,8 @@ impl SystemState {
                     deployment,
                 })
             });
-        self.package_origins
+        self.packages
+            .package_origins
             .iter()
             .map(|(origin, held)| origin_site(origin, &held.registration))
             .chain(served)
@@ -323,7 +325,7 @@ impl SystemState {
         if account == OPERATOR {
             return false;
         }
-        let Some(p) = self.packages.get(package) else {
+        let Some(p) = self.packages.records.get(package) else {
             return false;
         };
         match self.publisher_of_signer(&p.signer_id) {
@@ -340,6 +342,7 @@ impl SystemState {
     #[must_use]
     pub fn reclaims_instance_origins(&self, package: &str) -> bool {
         self.packages
+            .records
             .get(package)
             .is_some_and(|p| self.publisher_of_signer(&p.signer_id).is_some())
     }
@@ -349,7 +352,8 @@ impl SystemState {
         &'a self,
         package: &'a str,
     ) -> impl Iterator<Item = (&'a String, &'a PackageOrigin)> + 'a {
-        self.package_origins
+        self.packages
+            .package_origins
             .iter()
             .filter(move |(_, o)| o.package == package && o.app.is_none())
     }
@@ -361,7 +365,8 @@ impl SystemState {
         } else {
             MAX_PACKAGE_ORIGINS
         };
-        self.package_origins
+        self.packages
+            .package_origins
             .values()
             .filter(|o| o.app.is_some() == instance)
             .count()
@@ -370,10 +375,16 @@ impl SystemState {
 
     /// Whether the instances of `org` hold as many origins as one organization's take.
     pub fn org_origins_full(&self, org: &str) -> bool {
-        self.package_origins
+        self.packages
+            .package_origins
             .values()
             .filter_map(|o| o.app.as_ref())
-            .filter(|app| self.apps.get(app.as_str()).is_some_and(|r| r.org == org))
+            .filter(|app| {
+                self.apps
+                    .records
+                    .get(app.as_str())
+                    .is_some_and(|r| r.org == org)
+            })
             .count()
             >= MAX_APP_ORIGINS_PER_ORG
     }
@@ -383,7 +394,8 @@ impl SystemState {
         &'a self,
         app: &'a str,
     ) -> impl Iterator<Item = (&'a String, &'a PackageOrigin)> + 'a {
-        self.package_origins
+        self.packages
+            .package_origins
             .iter()
             .filter(move |(_, o)| o.app.as_deref() == Some(app))
     }
@@ -392,7 +404,10 @@ impl SystemState {
     /// frontend on, for an origin (`scheme://host[:port]`).
     #[must_use]
     pub fn served_origin(&self, origin: &str) -> Option<&PackageOrigin> {
-        self.package_origins.get(origin).filter(|o| o.served)
+        self.packages
+            .package_origins
+            .get(origin)
+            .filter(|o| o.served)
     }
 
     /// `AddPackageOrigin`: by the package's manager, an origin no package
@@ -419,13 +434,14 @@ impl SystemState {
         if served {
             let _host = served_host(&origin).map_err(Refusal::message)?;
         }
-        if self.package_origins.get(&origin).is_some_and(|o| {
+        if self.packages.package_origins.get(&origin).is_some_and(|o| {
             o.app.is_some() && o.package == package && !self.reclaims_instance_origins(&package)
         }) {
             return Err(INSTANCE_HOLDS_ORIGIN.into());
         }
         // One an instance of the package holds, a bound publisher's manager takes back.
         if let Some(held) = self
+            .packages
             .package_origins
             .get(&origin)
             .filter(|o| o.package != package || o.app.is_none())
@@ -453,7 +469,13 @@ impl SystemState {
             return Err(Rejection::quota("served origins per package"));
         }
         if served
-            && self.package_origins.values().filter(|o| o.served).count() >= MAX_SERVED_ORIGINS
+            && self
+                .packages
+                .package_origins
+                .values()
+                .filter(|o| o.served)
+                .count()
+                >= MAX_SERVED_ORIGINS
         {
             return Err(Rejection::quota("served origins"));
         }
@@ -470,7 +492,7 @@ impl SystemState {
             registration,
         };
         let out = json!(origin_json(&origin, &record));
-        let _prev = self.package_origins.insert(origin, record);
+        let _prev = self.packages.package_origins.insert(origin, record);
         Ok(out)
     }
 
@@ -485,13 +507,14 @@ impl SystemState {
             return Err("only the package's manager removes its origins".into());
         }
         if self
+            .packages
             .package_origins
             .get(origin)
             .is_none_or(|o| o.package != package || o.app.is_some())
         {
             return Err("that origin is not registered for this package".into());
         }
-        let _gone = self.package_origins.remove(origin);
+        let _gone = self.packages.package_origins.remove(origin);
         Ok(json!(OriginRemoved {
             package: package.to_owned(),
             origin: origin.to_owned(),
@@ -511,8 +534,8 @@ impl SystemState {
         actor: AccountId,
         at: u64,
     ) -> Result<Value, Rejection> {
-        let record = self.apps.get(&app).ok_or("no such app")?;
-        if !self.manages_app(record, &actor, self.orgs.get(&record.org)) {
+        let record = self.apps.records.get(&app).ok_or("no such app")?;
+        if !self.manages_app(record, &actor, self.orgs.records.get(&record.org)) {
             return Err("only whoever manages the instance registers its origins".into());
         }
         if registration.is_empty() {
@@ -524,13 +547,14 @@ impl SystemState {
             .running_release(record)
             .filter(|r| {
                 self.packages
+                    .records
                     .get(&r.package)
                     .is_some_and(|p| p.versions.contains_key(&r.version))
             })
             .ok_or("the instance runs no installed release")?
             .package;
         let resolved = resolve_rp_id(&origin, Some(rp_id)).map_err(Refusal::message)?;
-        if let Some(held) = self.package_origins.get(&origin) {
+        if let Some(held) = self.packages.package_origins.get(&origin) {
             if held.app.as_deref() != Some(app.as_str()) {
                 return Err("another app or package registered that origin".into());
             }
@@ -544,6 +568,7 @@ impl SystemState {
         }
         if self
             .apps
+            .records
             .get(&app)
             .is_some_and(|r| self.org_origins_full(&r.org))
         {
@@ -562,7 +587,7 @@ impl SystemState {
             registration,
         };
         let out = json!(origin_json(&origin, &record));
-        let _prev = self.package_origins.insert(origin, record);
+        let _prev = self.packages.package_origins.insert(origin, record);
         Ok(out)
     }
 
@@ -573,11 +598,12 @@ impl SystemState {
         origin: &str,
         actor: &str,
     ) -> Result<Value, Rejection> {
-        let record = self.apps.get(app).ok_or("no such app")?;
-        if !self.manages_app(record, actor, self.orgs.get(&record.org)) {
+        let record = self.apps.records.get(app).ok_or("no such app")?;
+        if !self.manages_app(record, actor, self.orgs.records.get(&record.org)) {
             return Err("only whoever manages the instance removes its origins".into());
         }
         let Some(held) = self
+            .packages
             .package_origins
             .get(origin)
             .filter(|o| o.app.as_deref() == Some(app))
@@ -585,7 +611,7 @@ impl SystemState {
             return Err("that origin is not registered for this app".into());
         };
         let package = held.package.clone();
-        let _gone = self.package_origins.remove(origin);
+        let _gone = self.packages.package_origins.remove(origin);
         Ok(json!(OriginRemoved {
             package,
             origin: origin.to_owned(),
@@ -601,7 +627,8 @@ impl SystemState {
         package: Option<&str>,
         registration: &str,
     ) -> Option<&PackageOrigin> {
-        self.package_origins
+        self.packages
+            .package_origins
             .get(origin)
             .filter(|o| Some(o.package.as_str()) == package && o.registration == registration)
     }
@@ -619,7 +646,9 @@ impl SystemState {
     /// Forget the origins of a package no longer installed, so whoever
     /// installs a package of that name again does not inherit them.
     pub fn forget_origins(&mut self, package: &str) {
-        self.package_origins.retain(|_, o| o.package != package);
+        self.packages
+            .package_origins
+            .retain(|_, o| o.package != package);
     }
 
     /// Forget instance `app`'s origins added under a package it no longer runs:
@@ -627,17 +656,20 @@ impl SystemState {
     pub fn forget_moved_app_origins(&mut self, app: &str) {
         let package = self
             .apps
+            .records
             .get(app)
             .and_then(|r| self.running_release(r))
             .map(|r| r.package);
-        self.package_origins
+        self.packages
+            .package_origins
             .retain(|_, o| o.app.as_deref() != Some(app) || package.as_ref() == Some(&o.package));
     }
 
     /// Forget instance `app`'s origins, which were its managers' until it was
     /// deleted, moved or handed on, and with them the sessions opened there.
     pub fn forget_app_origins(&mut self, app: &str) {
-        self.package_origins
+        self.packages
+            .package_origins
             .retain(|_, o| o.app.as_deref() != Some(app));
     }
 }

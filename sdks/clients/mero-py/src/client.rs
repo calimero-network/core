@@ -8,7 +8,7 @@
 //! there. What stays in Rust is what a generated client cannot be made of:
 //! the attestation and the sealed channel ([`sealed`]), the recovery that
 //! moves between nodes and refreshes a session ([`recover`], [`directory`]),
-//! the event streams ([`streams`]), and the keys the client signs with
+//! the event streams ([`streams`]), streamed views ([`view_stream`]), and the keys the client signs with
 //! ([`account`], [`account_recovery`], [`org_recovery`], the operator key).
 //! Every method blocks with the GIL released.
 //!
@@ -17,16 +17,19 @@
 mod account;
 mod account_recovery;
 mod directory;
+mod holders;
 mod org_recovery;
 mod prelude;
 mod recover;
 mod sealed;
 mod streams;
 mod tls;
+mod view_stream;
 
 use std::collections::HashMap;
 
 pub(crate) use directory::DirectoryError;
+pub use view_stream::PyVerifiedStream;
 
 use crate::error::directory_err;
 use crate::visitor::PyVisitor;
@@ -56,6 +59,9 @@ pub struct PyCloudClient {
     /// Leaders a `421 NOT_LEADER` named (`request_at`), attested under
     /// `policy` once and kept.
     leaders: std::sync::Mutex<HashMap<String, Arc<SealedNode>>>,
+    /// The node a relay named as holding each organization or app
+    /// (`x-calimero-holders`); its channel is a `leaders` one.
+    holders: Arc<holders::Holders>,
 }
 
 /// The operator's signing key, as the node's `--operator-key` names its
@@ -350,6 +356,7 @@ impl PyCloudClient {
             roots: roots.clone(),
             operator_key: Arc::new(std::sync::Mutex::new(None)),
             leaders: std::sync::Mutex::new(HashMap::new()),
+            holders: Arc::default(),
         })
     }
 
@@ -411,6 +418,7 @@ impl PyCloudClient {
             roots: roots.clone(),
             operator_key: Arc::new(std::sync::Mutex::new(None)),
             leaders: std::sync::Mutex::new(HashMap::new()),
+            holders: Arc::default(),
         })
     }
 
@@ -449,19 +457,62 @@ impl PyCloudClient {
             body,
         };
         let repeatable = mode == Mode::Repeatable;
+        let subject = holders::subject(&req);
+        let holder = subject.as_deref().and_then(|s| {
+            let url = self.holders.get(s)?;
+            self.leader(&url)
+                .inspect_err(|_| self.holders.forget(s))
+                .ok()
+        });
         let nodes = Arc::clone(&self.nodes);
         let op = async |node: Arc<SealedNode>| {
             let token = credential(nodes.credential(), &node).await;
             attempt(&node, &req, token.as_deref(), repeatable, retry_unavailable).await
         };
         let (rt, n) = (Arc::clone(&self.runtime), Arc::clone(&self.nodes));
+        let known = Arc::clone(&self.holders);
+        let req = &req;
         let answer = py.detach(move || {
             rt.block_on(async {
+                // A request about an organization or app goes to the node a
+                // relay named as holding it: a relay is one hop more.
+                if let (Some(s), Some(holder)) = (subject.as_deref(), holder) {
+                    let token = credential(n.credential(), &n.current().1).await;
+                    match attempt(
+                        &holder,
+                        req,
+                        token.as_deref(),
+                        repeatable,
+                        retry_unavailable,
+                    )
+                    .await
+                    {
+                        Ok(resp) if resp.status != 421 => {
+                            known.learn(s, &resp, &n.url());
+                            return Ok(resp);
+                        }
+                        Ok(resp) => {
+                            known.forget(s);
+                            if !holders::safe_to_resend(req) {
+                                return Ok(resp);
+                            }
+                        }
+                        Err(e) => {
+                            known.forget(s);
+                            if !holders::resend_after(req, &e) {
+                                return as_response(e);
+                            }
+                        }
+                    }
+                }
                 let sent = match mode {
                     Mode::Run => n.run(op).await,
                     Mode::Repeatable => n.run_repeatable(op).await,
                     Mode::Once => n.run_once(op).await,
                 };
+                if let (Some(s), Ok(resp)) = (subject.as_deref(), &sent) {
+                    known.learn(s, resp, &n.url());
+                }
                 sent.or_else(as_response)
             })
         });

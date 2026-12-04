@@ -32,6 +32,13 @@ class QuotaSettings:
         max_teams_per_org (int):
         max_metadata_bytes_per_org (int):
         max_metadata_bytes_per_account (int):
+        max_bodies_per_account (int):
+        max_view_streams_per_node (int):
+        max_view_streams_per_account (int):
+        max_view_streams_per_app (int):
+        max_anonymous_view_streams_per_app (int):
+        max_anonymous_view_streams_per_node (int):
+        max_egress_starts_per_minute (int):
         orgs (QuotaSettingsOrgs):
     """
 
@@ -47,6 +54,13 @@ class QuotaSettings:
     max_teams_per_org: int
     max_metadata_bytes_per_org: int
     max_metadata_bytes_per_account: int
+    max_bodies_per_account: int
+    max_view_streams_per_node: int
+    max_view_streams_per_account: int
+    max_view_streams_per_app: int
+    max_anonymous_view_streams_per_app: int
+    max_anonymous_view_streams_per_node: int
+    max_egress_starts_per_minute: int
     orgs: "QuotaSettingsOrgs"
     additional_properties: dict[str, Any] = _attrs_field(init=False, factory=dict)
 
@@ -77,6 +91,20 @@ class QuotaSettings:
 
         max_metadata_bytes_per_account = self.max_metadata_bytes_per_account
 
+        max_bodies_per_account = self.max_bodies_per_account
+
+        max_view_streams_per_node = self.max_view_streams_per_node
+
+        max_view_streams_per_account = self.max_view_streams_per_account
+
+        max_view_streams_per_app = self.max_view_streams_per_app
+
+        max_anonymous_view_streams_per_app = self.max_anonymous_view_streams_per_app
+
+        max_anonymous_view_streams_per_node = self.max_anonymous_view_streams_per_node
+
+        max_egress_starts_per_minute = self.max_egress_starts_per_minute
+
         orgs = self.orgs.to_dict()
 
         field_dict: dict[str, Any] = {}
@@ -95,6 +123,13 @@ class QuotaSettings:
                 "maxTeamsPerOrg": max_teams_per_org,
                 "maxMetadataBytesPerOrg": max_metadata_bytes_per_org,
                 "maxMetadataBytesPerAccount": max_metadata_bytes_per_account,
+                "maxBodiesPerAccount": max_bodies_per_account,
+                "maxViewStreamsPerNode": max_view_streams_per_node,
+                "maxViewStreamsPerAccount": max_view_streams_per_account,
+                "maxViewStreamsPerApp": max_view_streams_per_app,
+                "maxAnonymousViewStreamsPerApp": max_anonymous_view_streams_per_app,
+                "maxAnonymousViewStreamsPerNode": max_anonymous_view_streams_per_node,
+                "maxEgressStartsPerMinute": max_egress_starts_per_minute,
                 "orgs": orgs,
             }
         )
@@ -130,6 +165,20 @@ class QuotaSettings:
 
         max_metadata_bytes_per_account = d.pop("maxMetadataBytesPerAccount")
 
+        max_bodies_per_account = d.pop("maxBodiesPerAccount")
+
+        max_view_streams_per_node = d.pop("maxViewStreamsPerNode")
+
+        max_view_streams_per_account = d.pop("maxViewStreamsPerAccount")
+
+        max_view_streams_per_app = d.pop("maxViewStreamsPerApp")
+
+        max_anonymous_view_streams_per_app = d.pop("maxAnonymousViewStreamsPerApp")
+
+        max_anonymous_view_streams_per_node = d.pop("maxAnonymousViewStreamsPerNode")
+
+        max_egress_starts_per_minute = d.pop("maxEgressStartsPerMinute")
+
         orgs = QuotaSettingsOrgs.from_dict(d.pop("orgs"))
 
         quota_settings = cls(
@@ -145,6 +194,13 @@ class QuotaSettings:
             max_teams_per_org=max_teams_per_org,
             max_metadata_bytes_per_org=max_metadata_bytes_per_org,
             max_metadata_bytes_per_account=max_metadata_bytes_per_account,
+            max_bodies_per_account=max_bodies_per_account,
+            max_view_streams_per_node=max_view_streams_per_node,
+            max_view_streams_per_account=max_view_streams_per_account,
+            max_view_streams_per_app=max_view_streams_per_app,
+            max_anonymous_view_streams_per_app=max_anonymous_view_streams_per_app,
+            max_anonymous_view_streams_per_node=max_anonymous_view_streams_per_node,
+            max_egress_starts_per_minute=max_egress_starts_per_minute,
             orgs=orgs,
         )
 

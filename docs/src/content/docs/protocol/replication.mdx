@@ -307,7 +307,8 @@ rest, deleting their data from that node.
   each later app moves one node along. It is ordered on the leader, before the
   entry, so every node applies the same order and apply never recomputes it; the
   order spreads the initial leadership only, since core moves leadership no
-  further (`Group::transfer_leader` is not implemented), and ongoing balance is the
+  further (`Group::transfer_leader` is not implemented; a leader voted out of its
+  group hands leadership on, as [Removing nodes](#removing-nodes) says), and ongoing balance is the
   cluster manager's. The first replica stays one that holds the group: a
   move keeps the current replicas first in every list it records, and the
   nodes it adds after them, so a node that has not joined yet never forms a
@@ -437,7 +438,7 @@ nodes; the first app a cluster creates is unchanged (its lowest-id replica still
 later app moves one along. The leader orders the set before it records it in the entry, so apply
 never recomputes it and no node disagrees across a mixed-version rollout. It changes the order only,
 never the set, and never a group that already exists: core does not move a live group's leadership
-(`Group::transfer_leader` is not implemented), so evening out leadership after failovers, or as the fleet
+(`Group::transfer_leader` is not implemented; only a leader voted out of its group hands it on), so evening out leadership after failovers, or as the fleet
 grows, is the cluster manager's through replica moves.
 
 ### Joining nodes
@@ -456,7 +457,7 @@ two learners, then goes from 1 to 3; never past 3 on its own (5 would be a later
 
 `DELETE /ops/nodes/{id}` (system leader; `421 NOT_LEADER` elsewhere) writes `RemoveNode` (refused
 while an app keeps a replica there) and changes the system group's voters, promoting a registered
-learner while fewer than 3 are left; `SystemState::removed_nodes` records it; only the operator's
+learner while fewer than 3 are left; `Fleet::removed_nodes` records it; only the operator's
 signed `/ops/nodes` registers it again.
 
 Tenant and session groups are placed across the fleet once the cluster version brings
@@ -471,8 +472,17 @@ Tenant and session groups are placed across the fleet once the cluster version b
   replaced (a learner first, then the voter change), a group with fewer than three is topped up as
   nodes join, one with more keeps three (the session groups, founded with the cluster on a larger
   system group). A voter that is down stays, as an app replica does. A leader that voted itself
-  out changes nothing more. Every other system member is the group's learner.
-- **Recorded on root.** Once the cluster version brings `tenantsOnReplicas`, each group's leader
+  out changes nothing more.
+- **Held where used.** A tenant group is held by its voters and the
+  replicas of its organization's apps only (`Node::meant_to_hold`): its leader adds the replicas
+  as learners and removes every other learner (`Node::tend_tenant_learners`), and a node no
+  longer meant to hold it drops its copy after `TENANT_DROP_GRACE` (10 s). A move of its voters
+  names the old and new voters on root together first, so the new ones hold it before they
+  join. A node that holds no copy relays requests about the organization to one that does, and
+  writes its commands through one (`internal/system/write`)
+  ([Access is judged fresh](/protocol/reads/#access-is-judged-fresh)). Session groups stay on
+  every system member.
+- **Recorded on root.** Each group's leader
   records its voters on root when root's record differs (`NoteGroupVoters`,
   `SystemState::group_voters`, `Node::record_group_voters`), so a node that holds no copy of a
   group knows whom to ask. Root refuses a group it does not know as formed, and drops a tenant
@@ -484,6 +494,12 @@ Tenant and session groups are placed across the fleet once the cluster version b
   groups. Each group's leader moves its vote; the same request then removes the node. Placement
   never picks a draining node, for these groups or for an app. Registering it again ends the
   drain.
+- **A leader voted out hands leadership on.** When a group's leader removes its own vote, it
+  waits 150 ms (openraft's `removed_leader_step_down`) and then sends `RpcRequest::TransferLeader` to
+  the group's voters: the most caught-up one starts an election at once, and the others let go of
+  the old leader's lease so they can vote for it. Without it the group has no leader until an
+  election timeout. A node turns it on as it reconciles (`Engine::set_transfer_leader`, from
+  `Node::reconcile`).
 
 Tests: `system_placement::new_groups_vote_on_nodes_across_the_fleet`,
 `system_placement::a_node_is_drained_of_its_votes_before_it_is_removed`,

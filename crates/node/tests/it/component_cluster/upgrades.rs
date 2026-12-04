@@ -394,6 +394,7 @@ async fn an_app_whose_init_has_not_applied_is_upgraded_by_its_recorded_executor(
             || {
                 c.nodes[0].as_ref().unwrap().node.sys(|s| {
                     s.apps
+                        .records
                         .values()
                         .find(|a| a.name == "stuck")
                         .map(|a| a.app_id.clone())

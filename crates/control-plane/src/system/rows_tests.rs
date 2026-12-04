@@ -267,17 +267,21 @@ fn expired_proofs_are_a_range_of_their_index() {
 fn an_organization_and_its_members_read_back_in_it_and_after() {
     round_trip(
         |s| {
-            let _new = s.orgs.insert("o1".into(), org("o1", &["alice", "bob"]));
-            let o = s.orgs.get_mut("o1").unwrap();
+            let _new = s
+                .orgs
+                .records
+                .insert("o1".into(), org("o1", &["alice", "bob"]));
+            let o = s.orgs.records.get_mut("o1").unwrap();
             let _gone = o.members.remove("bob");
             let _new = o.capabilities.insert("alice".into(), 7);
-            let _new = s.orgs.insert("o2".into(), org("o2", &["carol"]));
-            let _gone = s.orgs.remove("o2");
+            let _new = s.orgs.records.insert("o2".into(), org("o2", &["carol"]));
+            let _gone = s.orgs.records.remove("o2");
         },
         |s| {
             (
-                s.orgs.keys().cloned().collect::<Vec<_>>(),
+                s.orgs.records.keys().cloned().collect::<Vec<_>>(),
                 s.orgs
+                    .records
                     .get("o1")
                     .map(|o| (o.members.clone(), o.capabilities.clone())),
             )
@@ -322,19 +326,19 @@ fn a_map_and_a_set_field_read_back_in_it_and_after() {
 #[test]
 fn a_small_field_is_rewritten_only_when_it_changes() {
     let (group, mut state) = attached();
-    *state.next_group = 5;
+    *state.apps.next_group = 5;
     commit(&group, &mut state);
     let key = Tracked::<u64>::key("next_group");
     assert_eq!(
         group.get(&key),
         Some(calimero_collections::encoding::value::to_vec(&5_u64).unwrap())
     );
-    assert_eq!(*reopened(&group).next_group, 5);
+    assert_eq!(*reopened(&group).apps.next_group, 5);
 
     // Read only: no write. Taken mutably with the same value: no write either.
     let mut tx = group.tx();
-    let _read = *state.next_group;
-    *state.next_group = 5;
+    let _read = *state.apps.next_group;
+    *state.apps.next_group = 5;
     state.flush(&mut tx);
     assert_eq!(tx.written(), 0, "nothing written");
 }
@@ -346,14 +350,15 @@ fn a_membership_change_writes_a_few_rows_however_large_the_organization() {
     let (group, mut state) = attached();
     let members: Vec<String> = (0..1000).map(|i| format!("m{i:04}")).collect();
     let names: Vec<&str> = members.iter().map(String::as_str).collect();
-    let _new = state.orgs.insert("o1".into(), org("o1", &names));
+    let _new = state.orgs.records.insert("o1".into(), org("o1", &names));
     commit(&group, &mut state);
-    assert_eq!(reopened(&group).orgs["o1"].members.len(), 1000);
+    assert_eq!(reopened(&group).orgs.records["o1"].members.len(), 1000);
 
     let store = state.store().unwrap().clone();
     let before = store.handed();
     let _new = state
         .orgs
+        .records
         .get_mut("o1")
         .unwrap()
         .members
@@ -363,13 +368,19 @@ fn a_membership_change_writes_a_few_rows_however_large_the_organization() {
     assert_eq!(store.handed() - before, 2);
 
     let before = store.handed();
-    let _gone = state.orgs.get_mut("o1").unwrap().members.remove("m0500");
+    let _gone = state
+        .orgs
+        .records
+        .get_mut("o1")
+        .unwrap()
+        .members
+        .remove("m0500");
     commit(&group, &mut state);
     assert_eq!(store.handed() - before, 2);
     let back = reopened(&group);
-    assert!(back.orgs["o1"].members.contains_key("newcomer"));
-    assert!(!back.orgs["o1"].members.contains_key("m0500"));
-    assert_eq!(back.orgs["o1"].members.len(), 1000);
+    assert!(back.orgs.records["o1"].members.contains_key("newcomer"));
+    assert!(!back.orgs.records["o1"].members.contains_key("m0500"));
+    assert_eq!(back.orgs.records["o1"].members.len(), 1000);
 }
 
 /// Revoking an account's sessions reads that account's sessions through the indexes, not
@@ -540,4 +551,243 @@ fn the_accounts_rows_are_the_bytes_they_were_before_the_area_owned_them() {
             "5197a4c7f53b61ec7d0a41e0977de5bedb8982e4b68da4ad7796d6aa792838b5".to_owned()
         )
     );
+}
+
+/// The recovery area's maps are stored under the names they had as `SystemState`'s own fields:
+/// a recovery code, an account recovery under way and a backup key are the same bytes as before
+/// the area owned them, so a store or snapshot written before reads back as it was. The digest
+/// was taken on the release before the move.
+#[test]
+fn the_recovery_rows_are_the_bytes_they_were_before_the_area_owned_them() {
+    let rows = added_rows(|s| {
+        let _new = s.recovery.codes.insert("c0de".into(), "alice".into());
+        let _new = s.recovery.pending.insert(
+            "alice".into(),
+            crate::types::PendingAccountRecovery {
+                credential: calimero_identity::Credential {
+                    id: "pk2".into(),
+                    public_key: calimero_identity::PublicKey::EdDsa("AAAA".into()),
+                    sign_count: 0,
+                },
+                started_at: 5,
+                ready_at: 9,
+            },
+        );
+        let holder = super::BackupHolder::Org("o1".into());
+        let _new = s.recovery.backup_keys.insert(
+            holder.key(),
+            super::BackupKey {
+                holder,
+                public_key: "x25519".into(),
+                set_at: 4,
+                set_by: "alice".into(),
+            },
+        );
+    });
+    let mut digest = ring::digest::Context::new(&ring::digest::SHA256);
+    for (k, v) in &rows {
+        digest.update(&(k.len() as u64).to_le_bytes());
+        digest.update(k);
+        digest.update(&(v.len() as u64).to_le_bytes());
+        digest.update(v);
+    }
+    assert_eq!(
+        (rows.len(), hex::encode(digest.finish())),
+        (
+            6,
+            "d3db0c15b3c239b9f567877561bbdf70d5a2fa50d33630994d66e13e2fe7e312".to_owned()
+        )
+    );
+}
+
+/// The sign-up area's invites are stored under the name they had as `SystemState`'s own field:
+/// an invite is the same bytes as before the area owned it, so a store or snapshot written
+/// before reads back as it was. The digest was taken on the release before the move.
+#[test]
+fn the_sign_up_rows_are_the_bytes_they_were_before_the_area_owned_them() {
+    let rows = added_rows(|s| {
+        let _new = s.sign_up.invites.insert(
+            "1d".repeat(32),
+            serde_json::from_value(serde_json::json!({
+                "createdBy": "alice", "createdAt": 2, "expiresAt": 9, "usesLeft": 3,
+            }))
+            .unwrap(),
+        );
+    });
+    let mut digest = ring::digest::Context::new(&ring::digest::SHA256);
+    for (k, v) in &rows {
+        digest.update(&(k.len() as u64).to_le_bytes());
+        digest.update(k);
+        digest.update(&(v.len() as u64).to_le_bytes());
+        digest.update(v);
+    }
+    assert_eq!(
+        (rows.len(), hex::encode(digest.finish())),
+        (
+            2,
+            "117d9d50dfa99468fa1ecea1d36faad572724863c58c53d2a05dc63624d932ef".to_owned()
+        )
+    );
+}
+
+/// The orgs area's maps are stored under the names they had as `SystemState`'s own fields: an
+/// organization with its members, an invite, the invite's directory entry and an organization
+/// deleted lately are the same bytes as before the area owned them, so a store or snapshot
+/// written before reads back as it was. The digest was taken on the release before the move.
+#[test]
+fn the_orgs_rows_are_the_bytes_they_were_before_the_area_owned_them() {
+    let rows = added_rows(|s| {
+        let _new = s
+            .orgs
+            .records
+            .insert("o1".into(), org("o1", &["alice", "bob"]));
+        let _new = s.orgs.invites.insert(
+            "1e".repeat(32),
+            serde_json::from_value(serde_json::json!({
+                "org": "o1", "role": OrgRole::Member, "expiresAt": 9, "usesLeft": 2,
+            }))
+            .unwrap(),
+        );
+        let _new = s.orgs.invite_org.insert("1e".repeat(32), "o1".into());
+        let _new = s.orgs.held_deleted.insert(
+            "o0".into(),
+            super::HeldDeletedOrg {
+                owner: "alice".into(),
+                at: 3,
+            },
+        );
+    });
+    let mut digest = ring::digest::Context::new(&ring::digest::SHA256);
+    for (k, v) in &rows {
+        digest.update(&(k.len() as u64).to_le_bytes());
+        digest.update(k);
+        digest.update(&(v.len() as u64).to_le_bytes());
+        digest.update(v);
+    }
+    assert_eq!(
+        (rows.len(), hex::encode(digest.finish())),
+        (
+            11,
+            "86422e0e5d6aaed20c1b7d368b8939be47ef07c80f9477a1e9758e6c50c424b1".to_owned()
+        )
+    );
+}
+
+/// One entry in each map, and each small field set, of the fleet, packages, apps, compute,
+/// approvals and deployments areas.
+fn fill_remaining_areas(s: &mut SystemState) {
+    fn any<T: serde::de::DeserializeOwned>(v: serde_json::Value) -> T {
+        serde_json::from_value(v).unwrap()
+    }
+    use serde_json::json;
+    let _new = s.fleet.org_quotas.insert("p".into(), Default::default());
+    let _new = s.fleet.pools.insert(
+        "big".into(),
+        any(json!({"runsPerNode": 1, "maxMemoryMib": 64})),
+    );
+    let _new = s
+        .fleet
+        .nodes
+        .insert(7, any(json!({"id": 7, "addr": "n7:1"})));
+    let _new = s.fleet.removed_nodes.insert(8);
+    let _new = s.fleet.draining_nodes.insert(9);
+    let _new = s.fleet.node_epoch.insert(7, 2);
+    let _new = s.packages.records.insert(
+        "pkg".into(),
+        any(json!({"name": "pkg", "signerId": "s", "owner": "alice", "versions": {}})),
+    );
+    let _new = s.packages.bundles.insert(
+        "b1".into(),
+        any(json!({"hash": "b1", "size": 3, "uploadedBy": "alice"})),
+    );
+    let _new = s
+        .packages
+        .publishers
+        .insert("pub".into(), Default::default());
+    let _new = s.packages.unbound_publishers.insert("pub2".into(), 4);
+    let _new = s.packages.package_origins.insert(
+        "pkg".into(),
+        any(json!({"package": "pkg", "rpId": "x.com", "addedBy": "alice", "addedAt": 1})),
+    );
+    let _new = s.apps.records.insert("app".into(), any(json!({"appId": "app", "name": "a", "group": 3, "bundle": "b1", "owner": "alice", "org": "o1", "replicas": [1], "createdAt": 1})));
+    *s.apps.next_group = 11;
+    let _new = s.apps.delegations.insert("alice".into(), BTreeMap::new());
+    let _new = s.apps.moved_out.insert("app2".into(), "o1".into());
+    let _new = s.apps.app_invites.insert(
+        "inv".into(),
+        any(json!({"app": "app", "expiresAt": 9, "usesLeft": 1})),
+    );
+    let _new = s.apps.app_file_bytes.insert("app".into(), 5);
+    let _new = s.apps.payer_file_bytes.insert("p".into(), 6);
+    let _new = s.compute.runs.insert("app".into(), BTreeMap::new());
+    *s.compute.next_run_seq = 12;
+    let _new = s.compute.run_served.insert("r".into(), 3);
+    *s.compute.run_grants = 13;
+    let _new = s
+        .compute
+        .released_runs
+        .insert("app".into(), VecDeque::from(["r0".to_owned()]));
+    let _new = s
+        .approvals
+        .operator_outbound
+        .insert("signer".into(), Default::default());
+    let _new = s.approvals.release_deadlines.insert("1.0.0".into(), 99);
+    let _new = s.approvals.operator_releases.insert("1.0.0".into());
+    let _new = s.deployments.deployers.insert(
+        "alice".into(),
+        any(json!({"grantedAt": 1, "grantedBy": "op"})),
+    );
+    let _new = s.deployments.records.insert("d1".into(), any(json!({"id": "d1", "name": "d", "owner": super::Deployer::Account("alice".into()), "apps": {}, "createdBy": "alice", "createdAt": 1})));
+    let _new = s
+        .deployments
+        .deployment_secrets
+        .insert("d1".into(), Default::default());
+    let _new = s.deployments.operator_secrets.insert("k".into(), any(json!({"value": "v", "fingerprint": "f", "setAt": 1, "packages": [], "signers": [], "hosts": []})));
+    *s.deployments.operator_secrets_version = 14;
+    *s.deployments.cluster_owner = Some(super::Deployer::Account("op".into()));
+    *s.fleet.price_table = Some(any(
+        json!({"version": 1, "fuelPerVcpuSecond": 2, "vcpuSecond": 3, "gibSecond": 4, "connectorGib": 5, "storageGibMonth": 6, "egressGib": 7}),
+    ));
+    s.fleet.quotas.max_apps_per_account = 21;
+    *s.fleet.operator_key = Some(crate::proof::OperatorKey {
+        key: "k".into(),
+        cluster: "c".into(),
+    });
+}
+
+/// The fleet, packages, apps, compute, approvals and deployments areas' fields are stored
+/// under the names they had as `SystemState`'s own: one entry in each map, and each small
+/// field set, are the same bytes as before the areas owned them, so a store or snapshot
+/// written before reads back as it was. The digest was taken on the code before the move.
+#[test]
+fn the_remaining_areas_rows_are_the_bytes_they_were_before_the_areas_owned_them() {
+    let rows = added_rows(fill_remaining_areas);
+    let mut digest = ring::digest::Context::new(&ring::digest::SHA256);
+    for (k, v) in &rows {
+        digest.update(&(k.len() as u64).to_le_bytes());
+        digest.update(k);
+        digest.update(&(v.len() as u64).to_le_bytes());
+        digest.update(v);
+    }
+    assert_eq!(
+        (rows.len(), hex::encode(digest.finish())),
+        (
+            56,
+            "77817423d7f536cc9903c101d7ae5b2f5f3c1524550991249fd53b584c87e6ab".to_owned()
+        )
+    );
+}
+
+/// The same fields read back from the state's JSON as they were written: the areas'
+/// structs are `#[serde(flatten)]`, which hands JSON's map keys to each field as strings, so
+/// a map keyed by number (`Fleet::nodes`) reads only with its own key reader.
+#[test]
+fn the_remaining_areas_read_back_from_json() {
+    let mut s = SystemState::default();
+    fill_remaining_areas(&mut s);
+    let before = serde_json::to_value(&s).unwrap();
+    let restored: SystemState = serde_json::from_value(before.clone()).unwrap();
+    assert_eq!(serde_json::to_value(&restored).unwrap(), before);
+    assert_eq!(restored.fleet.nodes.len(), 1);
+    assert_eq!(restored.fleet.node_epoch.get(&7), Some(&2));
 }

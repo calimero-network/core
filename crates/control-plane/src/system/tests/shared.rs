@@ -30,17 +30,17 @@ fn check(g: &Governance) {
     let _ok = m.run_authorized(genesis(g.clone())).unwrap();
     let _ok = m.run_authorized(account("alice")).unwrap();
     own_org(&mut m, "alice");
-    if let Some(o) = m.state.orgs.get_mut(&p("alice")) {
+    if let Some(o) = m.state.orgs.records.get_mut(&p("alice")) {
         let _new = o.approved_releases.insert("2.0.0".into());
     }
     for hash in ["b1", "b2"] {
-        let _prev = m.state.bundles.insert(
+        let _prev = m.state.packages.bundles.insert(
             hash.into(),
             serde_json::from_value(json!({ "hash": hash, "size": 1, "uploadedBy": "alice" }))
                 .unwrap(),
         );
     }
-    let _prev = m.state.apps.insert(
+    let _prev = m.state.apps.records.insert(
         "app".into(),
         serde_json::from_value(json!({
             "appId": "app", "name": "app", "group": 2, "bundle": "b1",
@@ -48,7 +48,7 @@ fn check(g: &Governance) {
         }))
         .unwrap(),
     );
-    let _prev = m.state.packages.insert(
+    let _prev = m.state.packages.records.insert(
         "p".into(),
         serde_json::from_value(json!({
             "name": "p", "signerId": "did:key:zP", "owner": "alice",
@@ -109,7 +109,7 @@ fn check(g: &Governance) {
         !op(g.releases),
         "{g:?}: owner release"
     );
-    let app = m.state.apps["app"].clone();
+    let app = m.state.apps.records["app"].clone();
     assert!(m.state.release_may_hold(&app, Some("2.0.0")), "{g:?}");
     assert!(m.state.release_may_hold(&app, Some("2.1.0")), "{g:?}");
     assert!(!m.state.release_may_hold(&app, Some("9.9.9")), "{g:?}");
@@ -152,7 +152,7 @@ fn check(g: &Governance) {
 fn each_audience_reaches_only_who_it_names() {
     let (mut m, _alice, _bob, _carol) = proven_cluster();
     {
-        let org = m.state.orgs.get_mut("org").unwrap();
+        let org = m.state.orgs.records.get_mut("org").unwrap();
         let _prev = org.members.insert("carol".into(), OrgRole::Admin);
         let _prev = org.members.insert("dave".into(), OrgRole::Member);
         let _prev = org
@@ -201,7 +201,7 @@ fn each_audience_reaches_only_who_it_names() {
 
     // Membership is read at delivery, not when the event was sent.
     {
-        let org = m.state.orgs.get_mut("org").unwrap();
+        let org = m.state.orgs.records.get_mut("org").unwrap();
         let _gone = org.members.remove("bob");
         let _prev = org.members.insert("carol".into(), OrgRole::Member);
     }

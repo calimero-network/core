@@ -88,7 +88,7 @@ fn wrong_recovery_code() -> ApiError {
 }
 
 fn recovery_pending(node: &Node, account: &str) -> Option<crate::types::PendingAccountRecovery> {
-    node.sys(|s| s.account_recoveries.get(account).cloned())
+    node.sys(|s| s.recovery.pending.get(account).cloned())
 }
 
 fn account_recovery_pending() -> ApiError {
@@ -121,7 +121,7 @@ async fn account_recovery_begin(
     let key = recovery_key_of(&body.code).ok_or_else(wrong_recovery_code)?;
     crate::node::require_caught_up(node.sys_fresh().await)?;
     let account = node
-        .sys(|s| s.recovery_keys.get(&key).cloned())
+        .sys(|s| s.recovery.codes.get(&key).cloned())
         .ok_or_else(wrong_recovery_code)?;
     if !serves(&node, &account) {
         return Err(wrong_node());
@@ -354,7 +354,8 @@ async fn account_recovery_finish(
     let credential_id = &confirm.assertion.credential_id;
     let (account, pending) = node
         .sys(|s| {
-            s.account_recoveries
+            s.recovery
+                .pending
                 .iter()
                 .find(|(a, p)| {
                     p.credential.id == *credential_id && named.as_ref().is_none_or(|n| n == *a)
@@ -490,6 +491,7 @@ async fn recovery_start(
     crate::node::require_caught_up(node.sys_fresh().await)?;
     let key = node.sys(|s| {
         s.orgs
+            .records
             .get(&org)
             .and_then(|o| o.recovery.as_ref())
             .map(|r| r.public_key.clone())
@@ -567,6 +569,7 @@ async fn recovery_finish(
     crate::node::require_caught_up(node.sys_fresh().await)?;
     let pending = node.sys(|s| {
         s.orgs
+            .records
             .get(&org)
             .and_then(|o| o.recovery.as_ref())
             .and_then(|r| r.pending.clone())

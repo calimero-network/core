@@ -52,6 +52,15 @@ ways per app (`LeaderRoute`), so a page far from the leader keeps its nearby nod
 the node in use. A leader that cannot be reached or answers `421` is forgotten, and a call with its
 idempotency key goes to the node in use. `client.transport.leaderOf(app)` is the app's route now.
 
+Every client follows holders: a node that relayed a request about an organization or app it holds no copy
+of names the nodes that hold it (`x-calimero-holders`), and the client sends its next requests about
+it (`orgs/{org}/…`, `apps/{app}/…`, a `POST apps` naming its `org`) to the first one, attested under
+the same `policy`, sparing the relay
+([Clients are sent to a holder](/protocol/write-path/#clients-are-sent-to-a-holder)). A relay
+only adds a hop, so nothing is measured, and there is no option to turn it off. A holder that cannot be reached or answers `421` is
+forgotten, and a read, or a call with its idempotency key, goes to the node in use.
+`client.transport.holderOf('org:<id>')` (or `'app:<id>'`) is the holder now.
+
 `client.nodeUrl` is the node in use and `client.nodes` every node the client
 may move to.
 `client.cluster` is the cluster's name when `connect` was given it or a served
@@ -97,6 +106,8 @@ The hand-written methods: each is more than one route, or a stream.
 | `addPasskey(newPasskey, approver)` → credential id | `POST auth/passkeys/add/begin`, `…/finish` |
 | `startAccountRecovery(code, passkey)`, `finishAccountRecovery(passkey, accountId?)` | `POST auth/recovery/begin`, `…/start`, `…/finish` |
 | `startRecovery(org, seed)` (the seed signs here) | `GET auth/me`, `POST orgs/{org}/recovery/start` |
+| `callWithBody(app, method, args, data, { idempotencyKey?, signal? })` → the method's answer (`data` a `Blob`, `Uint8Array` or `ArrayBuffer` of up to 16 MiB; `args` in the `X-Calimero-Args` header, the key in `Idempotency-Key`; a `503` is sent again with the same key) | `POST apps/{app}/methods/{method}` |
+| `viewStream(app, method, args, { minIndex?, signal? })` → async generator of byte chunks, returning `{ size, sha256 }` (each part is yielded once it checks out; whole segments against their stored hash, ranged bytes only by the closing hash, so discard what was yielded when it rejects with `StreamError`; `minIndex` reads on a node that applied that log index, else `503 NOT_CAUGHT_UP`) | `POST apps/{app}/views` |
 | `events(app, from?, signal?)`, `presenceStream(app, signal?)` → server-sent events | `GET apps/{app}/events`, `apps/{app}/presence/stream` |
 | `watchView(app, view, args, { onAnswer, onEnded?, onError?, intervalMs?, signal? })` → `{ close() }`: a [live view](/clients/mero-js/guides/apps/#live-views); every watch of an app shares one stream, which resumes after a drop and adds its watches again when the node lost it. `watches.state(app)` and `watches.onState(listener)` say how the stream stands (`idle`, `connecting`, `open`, `reconnecting`) | `GET apps/{app}/events?watch=true`, `POST apps/{app}/watches`, `DELETE apps/{app}/watches/{sub}`, and `POST apps/{app}/views` for an answer too large to push |
 | `appsReportAll(org)`, `pendingApprovals(org?)` | `GET orgs/{org}/apps` or `auth/apps` (every page), `GET releases` |
@@ -355,7 +366,7 @@ It attests every replica of the app under the client's policy, checks the answer
 receipt is for that app and run, then proves each job's report: the job key signed what the proof says, and a job node's
 quote binds that key to its node, the cluster and the cluster identity.
 A version 1 receipt is refused.
-The test vectors come from core (`pnpm refresh:receipt-vectors`).
+The test vectors come from core (`pnpm refresh:vectors`).
 
 ## Not covered
 

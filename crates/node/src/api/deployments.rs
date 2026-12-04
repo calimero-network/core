@@ -195,7 +195,7 @@ async fn ops_cluster_owner(
                 "this cluster was deployed with its deployers granted by its operator",
             ));
         }
-        if s.cluster_owner.is_some() {
+        if s.deployments.cluster_owner.is_some() {
             return Err(ApiError::conflict("this cluster's owner is named already"));
         }
         Ok(())
@@ -299,7 +299,8 @@ async fn deployer_list(
         let _caught_up = node.sys_fresh_from(p.sys_index).await;
         let judged = judged(&node, &account, None, &[]).await;
         let owner = node.sys(|s| {
-            s.cluster_owner
+            s.deployments
+                .cluster_owner
                 .as_ref()
                 .is_some_and(|o| s.acts_for_with(o, &account, &judged))
         });
@@ -314,6 +315,7 @@ async fn deployer_list(
     Ok(Json(node.sys(|s| {
         let g = s.governance();
         let grants = s
+            .deployments
             .deployers
             .iter()
             .map(|(key, grant)| DeployerGrantView {
@@ -328,7 +330,7 @@ async fn deployer_list(
         DeployerList {
             deployments: g.deployments,
             deployers: g.deployers,
-            owner: s.cluster_owner.clone(),
+            owner: s.deployments.cluster_owner.clone(),
             grants,
         }
     })))
@@ -375,7 +377,7 @@ async fn managed_deployment(node: &Node, p: &Principal, id: &str) -> Result<Depl
     node.sys(|s| {
         let d = s
             .deployments
-            .get(id)
+            .records.get(id)
             .ok_or_else(|| ApiError::not_found("no such deployment"))?;
         if !s.acts_for_with(&d.owner, account, &judged) {
             return Err(ApiError::forbidden(
@@ -878,7 +880,7 @@ async fn deployment_transfer_accept(
     let offered_at = node.sys(|s| {
         let d = s
             .deployments
-            .get(&id)
+            .records.get(&id)
             .ok_or_else(|| ApiError::not_found("no such deployment"))?;
         if !s.acts_for_with(&body.to, &account, &judged) {
             return Err(ApiError::forbidden(
@@ -902,7 +904,7 @@ async fn deployment_transfer_accept(
         if !s.keeps_recoverable(&body.to) {
             return Err(crate::node::rejected(crate::system::RECOVERY_KEY_REQUIRED));
         }
-        if s.deployments.values().filter(|d| d.owner == body.to).count()
+        if s.deployments.records.values().filter(|d| d.owner == body.to).count()
             >= crate::system::MAX_DEPLOYMENTS_PER_OWNER
         {
             return Err(crate::node::rejected("quota exceeded: deployments per owner"));
@@ -949,7 +951,7 @@ async fn deployment_transfer_cancel(
     node.sys(|s| {
         let d = s
             .deployments
-            .get(&id)
+            .records.get(&id)
             .ok_or_else(|| ApiError::not_found("no such deployment"))?;
         let receiver = d
             .transfer
@@ -1001,6 +1003,7 @@ async fn deployment_list(
     // Every owner a deployment names, and every owner one is offered to.
     let owners: Vec<Deployer> = node.sys(|s| {
         s.deployments
+            .records
             .values()
             .flat_map(|d| {
                 std::iter::once(d.owner.clone()).chain(d.transfer.as_ref().map(|t| t.to.clone()))
@@ -1014,12 +1017,14 @@ async fn deployment_list(
     let (deployments, offered) = node.sys(|s| {
         let managed = s
             .deployments
+            .records
             .values()
             .filter(|d| s.acts_for_with(&d.owner, &account, &judged))
             .map(|d| deployment_json(&node, d))
             .collect();
         let offered = s
             .deployments
+            .records
             .values()
             .filter_map(|d| {
                 let t = d.transfer.as_ref()?;
@@ -1048,7 +1053,7 @@ async fn deployment_get(
 ) -> ApiResult<Json<PublicDeployment>> {
     let _caught_up = node.sys_fresh().await;
     node.sys(|s| {
-        let d = s.deployments.get(&id)?;
+        let d = s.deployments.records.get(&id)?;
         let (kind, name) = s.deployer_named(&d.owner);
         Some(PublicDeployment {
             id: d.id.clone(),
@@ -1089,7 +1094,7 @@ pub(super) struct DeploymentSecretBody {
 /// the releases that declare it (`declaredBy`), and, when it holds a value,
 /// its fingerprint, who set it and when. Never a value.
 fn deployment_secrets_json(s: &crate::system::SystemState, d: &Deployment) -> DeploymentSecrets {
-    let held = s.deployment_secrets.get(&d.id);
+    let held = s.deployments.deployment_secrets.get(&d.id);
     let mut rows: BTreeMap<String, DeploymentSecretView> = s
         .deployment_declarers(d)
         .into_iter()
@@ -1191,7 +1196,8 @@ async fn deployment_secret_clear(
     let account = p.account()?;
     let _d = managed_deployment(&node, &p, &id).await?;
     let held = node.sys(|s| {
-        s.deployment_secrets
+        s.deployments
+            .deployment_secrets
             .get(&id)
             .is_some_and(|h| h.contains_key(&name))
     });
@@ -1251,6 +1257,7 @@ async fn deployment_orgs(
         let mut orgs: BTreeMap<&str, Customer<'_>> = BTreeMap::new();
         for a in s
             .apps
+            .records
             .values()
             .filter(|a| a.deployment.as_deref() == Some(id.as_str()))
         {
@@ -1275,7 +1282,7 @@ async fn deployment_orgs(
             .map(|(org, c)| {
                 // Counts only: how many people, and how many were active in
                 // the last 30 days; never who.
-                let members = s.orgs.get(org).map(|o| o.members.keys());
+                let members = s.orgs.records.get(org).map(|o| o.members.keys());
                 let (count, active) = members.into_iter().flatten().fold((0, 0), |(n, a), m| {
                     let recent =
                         last_active(s, m, &used).is_some_and(|t| t + ACTIVE_WINDOW_SECS > now);
@@ -1283,7 +1290,7 @@ async fn deployment_orgs(
                 });
                 DeploymentCustomer {
                     org_id: org.to_owned(),
-                    name: s.orgs.get(org).map(|o| o.name.clone()),
+                    name: s.orgs.records.get(org).map(|o| o.name.clone()),
                     member_count: count,
                     active_members_30d: active,
                     instances: c.instances,

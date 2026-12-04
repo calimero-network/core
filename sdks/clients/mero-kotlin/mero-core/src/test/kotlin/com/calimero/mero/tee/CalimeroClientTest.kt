@@ -3,12 +3,10 @@ package com.calimero.mero.tee
 import com.calimero.mero.AppError
 import com.calimero.mero.BadOrigin
 import com.calimero.mero.CalimeroClient
-import com.calimero.mero.CalimeroClientOptions
 import com.calimero.mero.CalimeroConnectOptions
 import com.calimero.mero.CalimeroSession
 import com.calimero.mero.CloudPolicy
 import com.calimero.mero.CloudReleasePolicy
-import com.calimero.mero.CloudRetryOptions
 import com.calimero.mero.Committed
 import com.calimero.mero.ConfirmCancelled
 import com.calimero.mero.ConfirmRequired
@@ -82,8 +80,6 @@ import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.put
-import okhttp3.Request
-import okhttp3.Response
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -93,6 +89,7 @@ import org.junit.Test
 import java.security.KeyFactory
 import java.security.Signature
 import java.security.spec.X509EncodedKeySpec
+import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 import kotlin.time.Duration.Companion.milliseconds
 import kotlin.time.Duration.Companion.seconds
@@ -128,49 +125,6 @@ class CalimeroClientTest {
             ?.content
 
     private fun path(head: JsonObject) = head["path"]!!.jsonPrimitive.content
-
-    /** A cluster of stand-in nodes on one fake network; each attests with a mock quote. */
-    private class Cluster(
-        vararg answers: (JsonObject, String) -> Answer,
-        /** Hosts other than the nodes (a node directory, say). */
-        val extra: (Request) -> Response? = { null },
-    ) {
-        val nodes = answers.mapIndexed { i, answer -> StandInNode("https://node$i.example", answer) }
-        val net =
-            FakeNet { request, body ->
-                nodes.firstOrNull { request.url.toString().startsWith(it.base) }?.let { node ->
-                    if (request.url.encodedPath == "/attestation") attest(node, request) else node.handle(request, body)
-                } ?: extra(request)
-            }
-
-        private fun attest(
-            node: StandInNode,
-            request: Request,
-        ): Response {
-            val nonce = Hex.decode(request.url.queryParameter("nonce")!!, "nonce", 32)
-            val binding = transportKeyBinding(ByteArray(32), node.transportKey)
-            val quote = concat(MOCK_QUOTE_HEADER.encodeToByteArray(), nonce, binding)
-            return FakeNet.respond(
-                request,
-                200,
-                """{"quote":"${base64(quote)}","transportKey":"${Hex.encode(node.transportKey)}","mock":true,"release":{"version":"0.0.0","profile":"dev"}}""",
-            )
-        }
-
-        fun client(
-            allowMock: Boolean = true,
-            onSession: ((CalimeroSession?) -> Unit)? = null,
-        ) = CalimeroClient(
-            CalimeroClientOptions(
-                baseUrl = nodes[0].base,
-                nodes = nodes.drop(1).map { it.base },
-                policy = CloudPolicy(allowMock = allowMock),
-                httpClient = net.client,
-                retry = CloudRetryOptions(baseDelayMs = 1),
-                onSession = onSession,
-            ),
-        )
-    }
 
     @Test
     fun `refuses a mock quote unless the client allowed mock attestation`() =
@@ -357,6 +311,44 @@ class CalimeroClientTest {
                 assertEquals("https://leader.example", e.leaderUrl)
             }
             assertEquals(0, follower.nodes[1].requests.size)
+        }
+
+    @Test
+    fun `sends a request about an app to the holder a relay named, and back when the holder refuses`() =
+        runBlocking {
+            val holderUp = AtomicBoolean(true)
+            val relayed =
+                Answer(
+                    200,
+                    listOf("content-type" to "application/json", "x-calimero-holders" to "https://node1.example/, https://node2.example"),
+                    listOf("""{"index":1,"result":"relayed"}"""),
+                )
+            val cluster =
+                Cluster(
+                    { _, _ -> relayed },
+                    { _, _ -> if (holderUp.get()) json(200, """{"index":1,"result":"held"}""") else refused(421, "WRONG_NODE") },
+                )
+            val client = cluster.client()
+            val result: suspend (String) -> String = { app ->
+                client
+                    .view(app, "get")
+                    .result.jsonPrimitive.content
+            }
+            assertEquals("relayed", result("app-1"))
+            assertEquals("held", result("app-1"))
+            assertEquals(1, cluster.nodes[0].requests.size)
+            assertEquals(1, cluster.nodes[1].requests.size)
+
+            // What the hint was about only: another app goes to the node in use first.
+            assertEquals("relayed", result("app-2"))
+            assertEquals(2, cluster.nodes[0].requests.size)
+
+            // A holder that answers 421 is forgotten; the node in use answers, and the client stays on it.
+            holderUp.set(false)
+            assertEquals("relayed", result("app-1"))
+            assertEquals(3, cluster.nodes[0].requests.size)
+            assertEquals(2, cluster.nodes[1].requests.size)
+            assertEquals(cluster.nodes[0].base, client.nodeUrl)
         }
 
     @Test

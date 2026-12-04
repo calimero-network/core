@@ -7,7 +7,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write;
 
-use crate::abi::{AppAbi, EnumRepr, Field, Fields, Shape, VariantData};
+use crate::abi::{AppAbi, EnumRepr, Field, Fields, Shape, VariantData, Wire};
 use crate::names::{error_name, event_name, Names};
 use crate::ty::Type;
 
@@ -20,7 +20,14 @@ const KEYWORDS: &[&str] = &[
 ];
 
 /// The class's own attributes, kept from the app's method names.
-const OWN_ATTRS: &[&str] = &["_app", "_call", "_client", "_view"];
+const OWN_ATTRS: &[&str] = &[
+    "_app",
+    "_call",
+    "_call_body",
+    "_client",
+    "_public_read",
+    "_view",
+];
 
 /// The constructor and the two senders every method goes through: the facade's methods
 /// answering JSON (`client.json.apps`), an option not given left out rather than sent as
@@ -56,6 +63,26 @@ const CLASS_HEAD: &str = r#"    def __init__(self, client: Client, app: str) -> 
             fields["min_index"] = min_index
         answer = self._client.json.apps.view(app=self._app, method=method, args=args, **fields)
         return answer["result"]
+"#;
+
+/// The senders of a byte-body call and a public read, after the JSON ones: `call_with_body`
+/// answers the method's result whole, a public read answers the bytes as they are.
+const BYTES_HEAD: &str = r#"
+    def _call_body(
+        self,
+        method: str,
+        args: Dict[str, Any],
+        data: bytes,
+        idempotency_key: Optional[str],
+    ) -> Any:
+        return self._client.call_with_body(self._app, method, args, data, idempotency_key).result
+
+    def _public_read(self, method: str, args: Dict[str, Any], min_index: Optional[int]) -> bytes:
+        fields: Dict[str, Any] = {}
+        if min_index is not None:
+            fields["min_index"] = min_index
+        text = json.dumps(args, separators=(",", ":"))
+        return cast(bytes, self._client.json.apps.public_view_read(app=self._app, method=method, args=text, **fields))
 "#;
 
 /// The generator's state while it writes one Python module.
@@ -356,15 +383,28 @@ pub(super) fn module(abi: &AppAbi, class: &str) -> String {
         "    \"\"\"The app's methods, over a signed-in `calimero.Client`.\"\"\"\n"
     );
     body.push_str(CLASS_HEAD);
+    let has = |wire: Wire| abi.client_methods().any(|(_, m)| m.wire() == wire);
+    if has(Wire::CallBody) || has(Wire::PublicRead) {
+        body.push_str(BYTES_HEAD);
+    }
     let mut used: BTreeSet<String> = OWN_ATTRS.iter().map(|a| (*a).to_owned()).collect();
     for (name, m) in abi.client_methods() {
         let mut method = snake(name);
         while !used.insert(method.clone()) {
             method.push('_');
         }
-        let ret = py.ty(&m.returns);
+        let wire = m.wire();
+        let ret = match wire {
+            Wire::ViewStream => "ViewStream".to_owned(),
+            Wire::PublicRead => "bytes".to_owned(),
+            _ => py.ty(&m.returns),
+        };
         let view = m.runs_as_view();
-        let reserved: &[&str] = if view {
+        let reserved: &[&str] = if matches!(wire, Wire::ViewStream | Wire::PublicRead) {
+            &["min_index"]
+        } else if wire == Wire::CallBody {
+            &["data", "idempotency_key"]
+        } else if view {
             &["consistency", "min_index"]
         } else if m.confirm {
             &["passkey", "idempotency_key"]
@@ -376,6 +416,7 @@ pub(super) fn module(abi: &AppAbi, class: &str) -> String {
         params.sort_by_key(|(_, t)| t.is_optional());
         let mut taken: BTreeSet<String> = reserved.iter().map(|r| (*r).to_owned()).collect();
         let mut sig = vec!["self".to_owned()];
+        let mut required = 0;
         let mut dict = Vec::new();
         let mut unset = Vec::new();
         for (p, t) in params {
@@ -393,11 +434,17 @@ pub(super) fn module(abi: &AppAbi, class: &str) -> String {
                 ));
             } else {
                 sig.push(format!("{arg}: {ty}"));
+                required += 1;
                 dict.push(format!("{}: {arg}", literal(p)));
             }
         }
+        if wire == Wire::CallBody {
+            sig.insert(1 + required, "data: bytes".into());
+        }
         sig.push("*".into());
-        if view {
+        if matches!(wire, Wire::ViewStream | Wire::PublicRead) {
+            sig.push("min_index: Optional[int] = None".into());
+        } else if view {
             sig.push("consistency: Optional[Literal[\"strong\", \"stale\"]] = None".into());
             sig.push("min_index: Optional[int] = None".into());
         } else {
@@ -414,20 +461,34 @@ pub(super) fn module(abi: &AppAbi, class: &str) -> String {
         if m.public {
             doc.push_str("; public");
         }
-        let send = if view {
+        if let Some(note) = wire.note() {
+            let _ = write!(doc, "; {note}");
+        }
+        let send = if wire == Wire::CallBody {
+            format!("self._call_body({lit}, args, data, idempotency_key)")
+        } else if wire == Wire::ViewStream {
+            format!("self._client.view_stream(self._app, {lit}, args, min_index)")
+        } else if wire == Wire::PublicRead {
+            format!("self._public_read({lit}, args, min_index)")
+        } else if view {
             format!("self._view({lit}, args, consistency, min_index)")
         } else if m.confirm {
             format!("self._call({lit}, args, idempotency_key, passkey)")
         } else {
             format!("self._call({lit}, args, idempotency_key)")
         };
+        // A stream and a public read are typed by their senders: a cast would be redundant.
+        let answer = if matches!(wire, Wire::ViewStream | Wire::PublicRead) {
+            send
+        } else {
+            format!("cast({ret}, {send})")
+        };
         let _ = writeln!(
             body,
-            "\n    def {method}({}) -> {ret}:\n        \"\"\"{doc}.\"\"\"\n        args: Dict[str, Any] = {{{}}}{}\n        return cast({}, {send})",
+            "\n    def {method}({}) -> {ret}:\n        \"\"\"{doc}.\"\"\"\n        args: Dict[str, Any] = {{{}}}{}\n        return {answer}",
             sig.join(", "),
             dict.join(", "),
             unset.concat(),
-            ret,
         );
     }
     let stream = if used.contains("events") {
@@ -447,11 +508,18 @@ pub(super) fn module(abi: &AppAbi, class: &str) -> String {
         "\nA thin typed layer over calimero-client-py: each method sends `client.apps.call`\n(through the app's log) or `client.apps.view`, so it travels the sealed channel with the\nclient's retries. u64 and i64 are decimal strings and bytes base64url, as on the wire.\n\"\"\"\n"
     );
     let _ = writeln!(out, "from __future__ import annotations\n");
+    if has(Wire::PublicRead) {
+        let _ = writeln!(out, "import json");
+    }
     let _ = writeln!(
         out,
         "from typing import Any, Dict, List, Literal, Optional, TypedDict, Union, cast\n"
     );
-    let _ = writeln!(out, "from calimero import Client, SoftPasskey\n");
+    let _ = writeln!(out, "from calimero import Client, SoftPasskey");
+    if has(Wire::ViewStream) {
+        let _ = writeln!(out, "from calimero_client_py.byte_calls import ViewStream");
+    }
+    out.push('\n');
     // The described types, and the ones their shapes name, until none is new.
     let mut declared: BTreeMap<String, String> = BTreeMap::new();
     loop {
@@ -483,5 +551,7 @@ pub(super) fn module(abi: &AppAbi, class: &str) -> String {
     out
 }
 
+#[cfg(test)]
+mod bytes_tests;
 #[cfg(test)]
 mod tests;

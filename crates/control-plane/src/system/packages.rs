@@ -5,12 +5,78 @@
 //! is one call to a function of its own, in the order of the arms, and each
 //! refusal of this area's own rules is a named [`Rejection`] below.
 //! The `SystemState` queries only this area calls are in its `impl SystemState` block.
+//!
+//! This area owns its tables ([`Packages`]): packages, bundles, publishers and package origins.
+//!
+//! Design: [Areas own their tables](https://github.com/calimero-network/core/blob/master/docs/design/control-plane-code.md#3-areas-own-their-tables)
 
 #[allow(
     clippy::wildcard_imports,
     reason = "the arms moved here from `system.rs` read its items"
 )]
 use super::*;
+
+/// The packages area's tables. [`SystemState`] holds them flattened (`packages`), so the state's rows
+/// and its JSON are what they were when these were its own fields: each keeps its row name.
+#[derive(Debug, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Packages {
+    /// Installed packages by name.
+    #[serde(default)]
+    #[serde(rename = "packages")]
+    pub records: TrackedMap<String, PackageRecord>,
+    pub bundles: TrackedMap<String, BundleRecord>,
+    /// Publishers (`BindPublisher`): a package signing key (`did:key`) -> the
+    /// organization it is bound to, and how many bindings it has had. Where
+    /// owners hold release approvals, that organization's approved releases govern every instance
+    /// of every package the key signs, whoever owns the instance
+    /// ([`SystemState::approved_for_release`]); where a package declares
+    /// `upgrades: publisher`, its `MANAGE_APPLICATION` holders upgrade them
+    /// ([`SystemState::may_upgrade`]).
+    #[serde(default, skip_serializing_if = "rows::skip::empty_map")]
+    pub publishers: TrackedMap<String, PublisherBinding>,
+    /// Package signing keys whose organization was deleted (`DeleteOrg`), and
+    /// how many bindings each has had: the generation its next binding signs,
+    /// so a signature that bound it once never binds it again. Left out when
+    /// empty, so state from before reads and writes as it did.
+    #[serde(default, skip_serializing_if = "rows::skip::empty_map")]
+    pub unbound_publishers: TrackedMap<String, u64>,
+    /// Web origins packages' managers registered for their frontends
+    /// (`AddPackageOrigin`), by origin: a passkey ceremony there opens a
+    /// session bound to the package ([`crate::origins`]). Left out when
+    /// empty, so state from before reads and writes as it did.
+    #[serde(default, skip_serializing_if = "rows::skip::empty_map")]
+    pub package_origins: TrackedMap<String, crate::origins::PackageOrigin>,
+}
+
+impl Packages {
+    /// Read `store`: each field as it holds it ([`SystemState::attach`]).
+    pub(super) fn attach(&mut self, store: &rows::Store) {
+        self.records = TrackedMap::load(store, "packages");
+        self.bundles = TrackedMap::load(store, "bundles");
+        self.publishers = TrackedMap::load(store, "publishers");
+        self.unbound_publishers = TrackedMap::load(store, "unbound_publishers");
+        self.package_origins = TrackedMap::load(store, "package_origins");
+    }
+
+    /// Hand what changed to `store` ([`SystemState::flush`]).
+    pub(super) fn flush(&mut self, store: &mut rows::Store) {
+        self.records.flush("packages", store);
+        self.bundles.flush("bundles", store);
+        self.publishers.flush("publishers", store);
+        self.unbound_publishers.flush("unbound_publishers", store);
+        self.package_origins.flush("package_origins", store);
+    }
+
+    /// Every row of these fields, into `out` ([`SystemState::to_rows`]).
+    pub(super) fn write(&self, out: &mut rows::Store) {
+        self.records.write_all("packages", out);
+        self.bundles.write_all("bundles", out);
+        self.publishers.write_all("publishers", out);
+        self.unbound_publishers.write_all("unbound_publishers", out);
+        self.package_origins.write_all("package_origins", out);
+    }
+}
 
 /// What `BindPublisher` answers: the key's binding generation now.
 #[derive(Debug, Serialize, Deserialize)]
@@ -263,23 +329,28 @@ fn put_bundle(
     if !state.may_deploy(&actor, at) {
         return Err(NOT_A_DEPLOYER);
     }
-    if !state.bundles.contains_key(&hash)
-        && bundle_bytes_of(state, &actor) + size > state.quotas.max_bundle_bytes_per_account
+    if !state.packages.bundles.contains_key(&hash)
+        && bundle_bytes_of(state, &actor) + size > state.fleet.quotas.max_bundle_bytes_per_account
     {
         return Err(Rejection::quota("bundle storage"));
     }
-    let _prev = state.bundles.entry(hash.clone()).or_insert(BundleRecord {
-        hash: hash.clone(),
-        size,
-        uploaded_by: actor,
-        package: None,
-    });
+    let _prev = state
+        .packages
+        .bundles
+        .entry(hash.clone())
+        .or_insert(BundleRecord {
+            hash: hash.clone(),
+            size,
+            uploaded_by: actor,
+            package: None,
+        });
     Ok(json!({ "hash": hash }))
 }
 
 /// The bundle bytes an account uploaded.
 fn bundle_bytes_of(state: &SystemState, account: &str) -> u64 {
     state
+        .packages
         .bundles
         .values()
         .filter(|bundle| bundle.uploaded_by == account)
@@ -317,7 +388,7 @@ fn install_package(
     if !pins_reach_no_further(state, &package, &signer_id, &release, &actor) {
         return Err(MODULE_GONE);
     }
-    if let Some(record) = state.packages.get(&package) {
+    if let Some(record) = state.packages.records.get(&package) {
         if record.signer_id != signer_id {
             return Err(OTHER_PUBLISHER_KEY);
         }
@@ -330,6 +401,7 @@ fn install_package(
     }
     if state
         .packages
+        .records
         .get(&package)
         .is_some_and(|record| !record.upgrades_in_order(&release.version, release.upgrades))
     {
@@ -341,12 +413,13 @@ fn install_package(
     // The operator's installs count against no account's quota.
     if !by_operator
         && bundle_bytes_of(state, &actor) + new_part_bytes(state, &package, &release)
-            > state.quotas.max_bundle_bytes_per_account
+            > state.fleet.quotas.max_bundle_bytes_per_account
     {
         return Err(Rejection::quota("bundle storage"));
     }
     for (hash, at) in release.parts(&package) {
         let bundle = state
+            .packages
             .bundles
             .entry(hash.to_owned())
             .or_insert(BundleRecord {
@@ -363,6 +436,7 @@ fn install_package(
     let version = release.version.clone();
     let _prev = state
         .packages
+        .records
         .entry(package.clone())
         .or_insert_with(|| PackageRecord {
             name: package.clone(),
@@ -383,7 +457,7 @@ fn new_part_bytes(state: &SystemState, package: &str, release: &PackageVersion) 
     }
     release
         .parts(package)
-        .filter(|(hash, _)| !state.bundles.contains_key(*hash))
+        .filter(|(hash, _)| !state.packages.bundles.contains_key(*hash))
         .map(|(hash, _)| release.part_size(hash))
         .sum()
 }
@@ -400,6 +474,7 @@ fn reinstall(
 ) -> Result<Value, Rejection> {
     let Some(recorded) = state
         .packages
+        .records
         .get_mut(&package)
         .and_then(|record| record.versions.get_mut(&release.version))
     else {
@@ -443,6 +518,7 @@ fn pins_reach_no_further(
 ) -> bool {
     let kept = state
         .packages
+        .records
         .get(package)
         .and_then(|record| record.versions.get(&release.version));
     let (pins, visibility, orgs) = match kept {
@@ -470,7 +546,7 @@ fn uninstall_package(
     version: Option<&str>,
     actor: &str,
 ) -> Result<Value, Rejection> {
-    let record = state.packages.get(package).ok_or(NO_SUCH_PACKAGE)?;
+    let record = state.packages.records.get(package).ok_or(NO_SUCH_PACKAGE)?;
     // A release the actor may not use answers as a missing one.
     let usable = |release: &PackageVersion| state.sees_release(release, actor);
     if !record.versions.values().any(usable) {
@@ -516,6 +592,7 @@ fn uninstall_package(
     let in_use = |hash: &String| hashes.contains(hash) && !keep.contains_key(hash);
     if state
         .apps
+        .records
         .values()
         .any(|app| in_use(&app.bundle) || app.compute_bundle.as_ref().is_some_and(in_use))
     {
@@ -524,21 +601,25 @@ fn uninstall_package(
     for hash in &hashes {
         match keep.remove(hash) {
             Some(provider) => {
-                if let Some(bundle) = state.bundles.get_mut(hash) {
+                if let Some(bundle) = state.packages.bundles.get_mut(hash) {
                     bundle.package = Some(provider);
                 }
             }
             None => {
-                let _prev = state.bundles.remove(hash);
+                let _prev = state.packages.bundles.remove(hash);
             }
         }
     }
-    let record = state.packages.get_mut(package).ok_or(NO_SUCH_PACKAGE)?;
+    let record = state
+        .packages
+        .records
+        .get_mut(package)
+        .ok_or(NO_SUCH_PACKAGE)?;
     for version in &gone {
         let _prev = record.versions.remove(version);
     }
     if record.versions.is_empty() {
-        let _prev = state.packages.remove(package);
+        let _prev = state.packages.records.remove(package);
         state.forget_origins(package);
     }
     Ok(json!(Uninstalled { removed: gone }))
@@ -552,7 +633,7 @@ fn other_provider(
     gone: &[String],
     hash: &str,
 ) -> Option<PackageRef> {
-    state.packages.iter().find_map(|(name, record)| {
+    state.packages.records.iter().find_map(|(name, record)| {
         record.versions.iter().find_map(|(version, release)| {
             let gone_here = *name == package && gone.contains(version);
             (!gone_here)
@@ -595,8 +676,8 @@ fn bind_publisher(state: &mut SystemState, here: &str, cmd: SystemCmd) -> Result
     if !proof.proves(&signer_id, &message) {
         return Err(BAD_BINDING_PROOF);
     }
-    let _was = state.unbound_publishers.remove(&signer_id);
-    let _prev = state.publishers.insert(
+    let _was = state.packages.unbound_publishers.remove(&signer_id);
+    let _prev = state.packages.publishers.insert(
         signer_id,
         PublisherBinding {
             org,
@@ -623,6 +704,7 @@ impl SystemState {
     ) -> bool {
         release.parts(package).any(|(hash, _)| {
             self.packages
+                .records
                 .iter()
                 .filter(|(name, p)| name.as_str() != package && p.signer_id != signer_id)
                 .any(|(name, p)| {
@@ -647,7 +729,7 @@ impl SystemState {
             .values()
             .flat_map(|r| r.modules.values())
             .all(|pin| {
-                self.packages.get(&pin.package).is_some_and(|p| {
+                self.packages.records.get(&pin.package).is_some_and(|p| {
                     p.versions
                         .get(&pin.version)
                         .is_some_and(|m| self.may_pin(p, m, actor, signer, private_for))
@@ -659,6 +741,7 @@ impl SystemState {
     #[must_use]
     pub fn module_pinned(&self, package: &str, version: &str) -> bool {
         self.packages
+            .records
             .iter()
             .filter(|(name, _)| name.as_str() != package)
             .flat_map(|(_, p)| p.versions.values())
@@ -676,6 +759,7 @@ impl SystemState {
             .flat_map(|r| r.modules.values())
             .all(|m| {
                 self.packages
+                    .records
                     .get(&m.package)
                     .and_then(|p| p.versions.get(&m.version))
                     .is_some_and(|v| v.compute.get("") == Some(&m.compute))
@@ -686,6 +770,7 @@ impl SystemState {
     #[must_use]
     pub fn offered(&self, package: &str, version: &str) -> bool {
         self.deployments
+            .records
             .values()
             .flat_map(|d| d.apps.values())
             .any(|o| o.package == package && o.version == version)

@@ -16,10 +16,6 @@ use crate::node::component::files::{files_unavailable, owner_of, FILES_UNAVAILAB
 use crate::node::Node;
 use crate::types::AppRecord;
 
-/// Request bodies one account may have in flight on an app's leader, its keys together.
-const MAX_CALLER_BODIES: usize = 2;
-/// Plaintext bytes of the bodies one account may have in flight on an app's leader.
-const MAX_CALLER_BODY_BYTES: u64 = 2 * PART_BYTES as u64;
 /// Bytes of one account's bodies, per app, that no file kept in the window: beyond it, no body begins.
 pub(in crate::node::component) const MAX_UNUSED_BODY_BYTES: u64 = 256 << 20;
 /// An app's ceiling over all accounts, in account caps: sign-ups do not multiply it past this.
@@ -80,10 +76,12 @@ fn unused_room(cap: u64, unused: u64, in_flight: u64, size: u64) -> Result<(), A
     Ok(())
 }
 
-fn body_room(bodies: usize, bytes: u64, size: u64) -> Result<(), ApiError> {
+/// `429` when `bodies` in flight (their `bytes`) and this `size` pass `max_bodies` or the whole
+/// parts they may hold.
+fn body_room(bodies: usize, bytes: u64, size: u64, max_bodies: usize) -> Result<(), ApiError> {
     room(
         (bodies, bytes, size),
-        (MAX_CALLER_BODIES, MAX_CALLER_BODY_BYTES),
+        (max_bodies, max_bodies as u64 * PART_BYTES as u64),
         (
             "TOO_MANY_BODIES",
             "this caller has as many request bodies in flight as it may",
@@ -239,7 +237,8 @@ impl Node {
         let bodies = || open.values().filter(|s| s.app_id == app.app_id);
         let mine = || bodies().filter(|s| owner_of(&s.account) == owner);
         let (count, bytes) = mine().fold((0, 0), |(n, b), s| (n + 1, b + s.size));
-        body_room(count, bytes, size)?;
+        let max_bodies = self.sys(|s| s.fleet.quotas.max_bodies_per_account) as usize;
+        body_room(count, bytes, size, max_bodies)?;
         let cost = unused_cost(size);
         let in_flight = |held: &mut dyn Iterator<Item = &Arc<Session>>| -> u64 {
             held.map(|s| unused_cost(s.size)).sum()

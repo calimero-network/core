@@ -313,7 +313,7 @@ const SIGN_IN_PREFIX: &str = "https://api.example.com/v1/"; // what package `p` 
 /// `proven_cluster` with a package `p` whose release declares [`SIGN_IN_PREFIX`].
 fn cluster_with_outbound_package() -> (SystemMachine, Soft, Soft) {
     let (mut m, alice, bob, _carol) = proven_cluster();
-    let _prev = m.state.packages.insert(
+    let _prev = m.state.packages.records.insert(
         "p".into(),
         serde_json::from_value(json!({
             "name": "p", "signerId": "did:key:zP", "owner": "alice",
@@ -485,7 +485,7 @@ fn a_sign_in_follow_up_needs_manage_application_as_the_route_does() {
         m.run(outbound_at_sign_in(&[SIGN_IN_PREFIX], "bob", c, 0)),
         Err("approving outbound hosts needs MANAGE_APPLICATION in the organization".into())
     );
-    assert!(m.state.orgs["org"].outbound_approvals.is_empty());
+    assert!(m.state.orgs.records["org"].outbound_approvals.is_empty());
 }
 
 /// Every sign-in's proof stayed in `used_proofs` for good, so the system state
@@ -1304,7 +1304,7 @@ fn an_upgrade_keys_upgrade_holds_only_while_its_maker_may_upgrade() {
     use crate::types::OrgRole;
     let (_key, signer) = publisher_key(9);
     let mut m = publishing(&signer, "owner");
-    if let Some(o) = m.state.orgs.get_mut("cust") {
+    if let Some(o) = m.state.orgs.records.get_mut("cust") {
         let _prev = o.members.insert("dan".into(), OrgRole::Admin);
     }
     let secret = "cal_ci-secret";
@@ -1372,9 +1372,9 @@ fn an_upgrade_keys_upgrade_holds_only_while_its_maker_may_upgrade() {
     assert!(e.message().contains("expired"), "{e}");
     let once = upgrade("b2", 10, secret);
     let _ok = m.run(once.clone()).unwrap();
-    assert_eq!(m.state.apps["inst"].bundle, "b2");
+    assert_eq!(m.state.apps.records["inst"].bundle, "b2");
     assert_eq!(
-        m.state.apps["inst"]
+        m.state.apps.records["inst"]
             .last_upgrade
             .as_ref()
             .and_then(|u| u.api_key.as_deref()),
@@ -1384,24 +1384,24 @@ fn an_upgrade_keys_upgrade_holds_only_while_its_maker_may_upgrade() {
     assert!(e.message().contains("used already"), "{e}");
 
     // Its maker loses the right to upgrade: so does the key.
-    if let Some(o) = m.state.orgs.get_mut("cust") {
+    if let Some(o) = m.state.orgs.records.get_mut("cust") {
         let _prev = o.members.insert("dan".into(), OrgRole::Member);
     }
-    assert!(!m.state.may_upgrade(&m.state.apps["inst"], "dan"));
+    assert!(!m.state.may_upgrade(&m.state.apps.records["inst"], "dan"));
     assert!(m.run(upgrade("b1", 10, secret)).is_err(), "descoped");
-    if let Some(o) = m.state.orgs.get_mut("cust") {
+    if let Some(o) = m.state.orgs.records.get_mut("cust") {
         let _prev = o.members.insert("dan".into(), OrgRole::Admin);
     }
     let _ok = m.run(upgrade("b1", 11, secret)).unwrap();
 
     // The package under another signer, then the key revoked.
     let (_other, other_signer) = publisher_key(10);
-    if let Some(p) = m.state.packages.get_mut("p") {
+    if let Some(p) = m.state.packages.records.get_mut("p") {
         p.signer_id = other_signer;
     }
     let e = m.run(upgrade("b2", 12, secret)).unwrap_err();
     assert!(e.message().contains("signer it names"), "{e}");
-    if let Some(p) = m.state.packages.get_mut("p") {
+    if let Some(p) = m.state.packages.records.get_mut("p") {
         p.signer_id = signer.clone();
     }
     let _ok = m

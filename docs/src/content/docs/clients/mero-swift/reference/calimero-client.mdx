@@ -17,7 +17,7 @@ Methods marked with a passkey (`passkey:`) are step-ups: the node answers
 | --- | --- |
 | Credentials | `useApiKey`, `useSession`, `useVisitor(link:seed:)`, `session`, `onSessionChange`, `useStepUp`, `useOperatorSigner`, `nodeUrl`, `nodes`, `connect` |
 | Identity | `signUp(_:name:invite:origin:)`, `signIn(_:origin:)`, `refresh`, `signOut`, `signOutEverywhere`, `forget`, `addPasskey(_:approver:)` |
-| Calls | `call`, `callJSON`, `callConfirmed`, `view`, `viewJSON`, `events`, `presenceStream` |
+| Calls | `call`, `callJSON`, `callConfirmed`, `callWithBody`, `view`, `viewJSON`, `viewStream`, `events`, `presenceStream` |
 | Receipts | `verifyAppCluster(_:)`, `pipelineReceipt(_:_:)`, `verifyPipelineReceipt(_:_:_:)` |
 | Organizations | `setRecoveryKey(_:publicKey:passkey:)`, `startRecovery(_:seed:)`, `updateTeam` |
 | Approvals | `appsReportAll`, `pendingApprovals`, `requestConsent`, `consentResult`, `confirmConsentReturn`, `openConsentPage`, `resumeConsent`, `waitForConsent`, `checkConsentCode` ([the consent page](/clients/mero-swift/guides/consent/)); `pageDeployment(_:)`, `frontendManifest(_:)` |

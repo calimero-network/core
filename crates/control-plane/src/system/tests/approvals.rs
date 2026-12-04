@@ -14,6 +14,7 @@ fn an_outbound_approval_takes_the_newest_release_its_approver_reads() {
     let _prev = m
         .state
         .orgs
+        .records
         .insert("org".into(), org(&[("alice", "owner")], &[], &[]));
     let release = |version: &str, visibility: &str, prefix: &str| {
         json!({
@@ -23,7 +24,7 @@ fn an_outbound_approval_takes_the_newest_release_its_approver_reads() {
             "outbound": [prefix]
         })
     };
-    let _prev = m.state.packages.insert(
+    let _prev = m.state.packages.records.insert(
         "p".into(),
         serde_json::from_value(json!({
             "name": "p", "signerId": "did:key:z", "owner": "bob", "versions": {
@@ -52,6 +53,7 @@ fn an_outbound_approval_takes_the_newest_release_its_approver_reads() {
     let v1 = m
         .state
         .packages
+        .records
         .get_mut("p")
         .unwrap()
         .versions
@@ -97,11 +99,11 @@ fn a_decision_applies_with_its_makers_consent_once() {
     ] {
         assert!(m.run(approve_with("alice", "2.0.0", c)).is_err(), "{why}");
     }
-    assert_eq!(m.state.orgs[&p("alice")].approved_releases.len(), 1);
+    assert_eq!(m.state.orgs.records[&p("alice")].approved_releases.len(), 1);
 
     let real = consent(&mut alice, "org:p-alice", "__approve_release", &args);
     let _ok = m.run(approve_with("alice", "2.0.0", real.clone())).unwrap();
-    assert!(m.state.orgs[&p("alice")]
+    assert!(m.state.orgs.records[&p("alice")]
         .approved_releases
         .contains("2.0.0"));
     // Withdrawn, then the old consent logged again: refused.
@@ -120,7 +122,7 @@ fn a_decision_applies_with_its_makers_consent_once() {
         m.run(approve_with("alice", "2.0.0", real)).unwrap_err(),
         "that consent was used already"
     );
-    assert!(!m.state.orgs[&p("alice")]
+    assert!(!m.state.orgs.records[&p("alice")]
         .approved_releases
         .contains("2.0.0"));
 }
@@ -137,7 +139,7 @@ fn a_release_deadline_stops_new_work_until_the_release_is_approved() {
     let _ok = m.run_unproven(genesis(all(Authority::Owner))).unwrap();
     for who in ["alice", "bob"] {
         let _ok = m.run_unproven(account(who)).unwrap();
-        if let Some(o) = m.state.orgs.get_mut(&p(who)) {
+        if let Some(o) = m.state.orgs.records.get_mut(&p(who)) {
             let _new = o.approved_releases.insert("2.0.0".into());
         }
     }
@@ -145,10 +147,10 @@ fn a_release_deadline_stops_new_work_until_the_release_is_approved() {
     a.org_id = "a".into();
     let mut b = org(&[("bob", "owner")], &[], &["2.0.0", "2.1.0"]);
     b.org_id = "b".into();
-    let _prev = m.state.orgs.insert("a".into(), a);
-    let _prev = m.state.orgs.insert("b".into(), b);
+    let _prev = m.state.orgs.records.insert("a".into(), a);
+    let _prev = m.state.orgs.records.insert("b".into(), b);
     for hash in ["b1", "b2"] {
-        let _prev = m.state.bundles.insert(
+        let _prev = m.state.packages.bundles.insert(
             hash.into(),
             serde_json::from_value(json!({ "hash": hash, "size": 1, "uploadedBy": "alice" }))
                 .unwrap(),
@@ -222,7 +224,7 @@ fn a_release_deadline_stops_new_work_until_the_release_is_approved() {
     refused(m.run_unproven(app("late", "a", "alice", T)));
     refused(m.run_unproven(upgrade("old", "alice", T)));
     refused(m.run_unproven(install("alice", "1.1.0", T)));
-    assert!(m.state.apps.contains_key("old"), "its apps stay");
+    assert!(m.state.apps.records.contains_key("old"), "its apps stay");
     assert_eq!(m.state.stalled_for("a", T).unwrap().release, "2.1.0");
     assert!(m.state.retired("2.0.0", T) && !m.state.retired("2.1.0", T));
 

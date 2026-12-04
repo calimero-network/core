@@ -84,6 +84,7 @@ async fn ops_status(
     let groups: Vec<HostedGroup> = node
         .sys(|s| {
             s.apps
+                .records
                 .values()
                 .map(|a| (a.app_id.clone(), a.group))
                 .collect::<Vec<_>>()
@@ -98,8 +99,8 @@ async fn ops_status(
         .collect();
     let (nodes, apps, accounts) = node.sys(|s| {
         (
-            s.nodes.values().cloned().collect::<Vec<_>>(),
-            s.apps.len(),
+            s.fleet.nodes.values().cloned().collect::<Vec<_>>(),
+            s.apps.records.len(),
             s.accounts.records.len(),
         )
     });
@@ -142,6 +143,7 @@ async fn ops_placement(
     let (apps, nodes) = node.sys(|s| {
         let apps: Vec<PlacedApp> = s
             .apps
+            .records
             .values()
             .map(|a| PlacedApp {
                 app: a.app_id.clone(),
@@ -150,11 +152,13 @@ async fn ops_placement(
             })
             .collect();
         let nodes: Vec<(u64, String, NodeRole, usize)> = s
+            .fleet
             .nodes
             .values()
             .map(|n| {
                 let hosted = s
                     .apps
+                    .records
                     .values()
                     .filter(|a| a.replicas.contains(&n.id))
                     .count();
@@ -237,6 +241,7 @@ async fn ops_orgs(
         let start = q.after.clone().map_or(Bound::Unbounded, Bound::Excluded);
         let mut ids: Vec<&String> = s
             .orgs
+            .records
             .range((start, Bound::Unbounded))
             .map(|(id, _)| id)
             .take(limit.saturating_add(1))
@@ -368,7 +373,8 @@ async fn ops_register_node(
         .iter()
         .any(|(id, addr)| *id != b.id && crate::system::normalize_addr(addr) == wanted)
         || node.sys(|s| {
-            s.nodes
+            s.fleet
+                .nodes
                 .values()
                 .any(|n| n.id != b.id && crate::system::normalize_addr(&n.addr) == wanted)
         });
@@ -446,7 +452,7 @@ async fn ops_remove_node(
     if !st.is_leader {
         let addr = st
             .leader
-            .and_then(|l| node.sys(|s| s.nodes.get(&l).map(|n| (l, n.addr.clone()))));
+            .and_then(|l| node.sys(|s| s.fleet.nodes.get(&l).map(|n| (l, n.addr.clone()))));
         return Err(membership_err(&calimero_log::WriteError::NotLeader {
             leader: addr,
         }));
@@ -468,7 +474,7 @@ async fn ops_remove_node(
     // ([placement design](https://github.com/calimero-network/core/blob/master/docs/design/system-group-placement.md)).
     let voting = node.family_groups_voting_on(id);
     if !voting.is_empty() {
-        if !node.sys(|s| s.draining_nodes.contains(&id)) {
+        if !node.sys(|s| s.fleet.draining_nodes.contains(&id)) {
             let _drained = node
                 .sys_write(&SystemCmd::DrainNode {
                     id,
@@ -559,7 +565,12 @@ async fn ops_set_replicas(
             "an app keeps at least 3 replicas",
         ));
     }
-    if let Some(id) = node.sys(|s| target.iter().copied().find(|id| !s.nodes.contains_key(id))) {
+    if let Some(id) = node.sys(|s| {
+        target
+            .iter()
+            .copied()
+            .find(|id| !s.fleet.nodes.contains_key(id))
+    }) {
         return Err(ApiError::bad_request(
             "UNKNOWN_NODE",
             &format!("node {id} is not registered"),
@@ -622,7 +633,8 @@ async fn ops_set_replicas(
         None => Some(app.replicas.first().copied()),
     };
     if let Some(id) = to {
-        let addr = id.and_then(|id| node.sys(|s| s.nodes.get(&id).map(|n| (id, n.addr.clone()))));
+        let addr =
+            id.and_then(|id| node.sys(|s| s.fleet.nodes.get(&id).map(|n| (id, n.addr.clone()))));
         return Err(membership_err(&calimero_log::WriteError::NotLeader {
             leader: addr,
         }));
@@ -697,7 +709,7 @@ async fn move_replicas(
     let addrs: Vec<(u64, String)> = node.sys(|s| {
         target
             .iter()
-            .filter_map(|r| s.nodes.get(r).map(|n| (*r, n.addr.clone())))
+            .filter_map(|r| s.fleet.nodes.get(r).map(|n| (*r, n.addr.clone())))
             .collect()
     });
     // The new replicas get the bundle and blobs before they can vote.
@@ -809,7 +821,7 @@ async fn ops_prices_set(
 async fn ops_prices_get(State(node): State<Arc<Node>>, headers: HeaderMap) -> ApiResult {
     operator(&node, &headers)?;
     Ok(Json(json!(node
-        .sys(|s| *s.price_table)
+        .sys(|s| *s.fleet.price_table)
         .map_or_else(PriceTableView::default, PriceTableView::of))))
 }
 
@@ -819,8 +831,9 @@ async fn ops_pools_get(State(node): State<Arc<Node>>, headers: HeaderMap) -> Api
     // An operator reads back what it just set, through any node.
     let _caught_up = node.sys_fresh().await;
     Ok(Json(json!(node.sys(|s| OpsPools {
-        pools: s.pools.clone(),
+        pools: s.fleet.pools.clone(),
         capacity: s
+            .fleet
             .pools
             .keys()
             .map(|p| (p.clone(), s.pool_capacity(p) as u64))
@@ -832,7 +845,7 @@ async fn ops_quotas_get(State(node): State<Arc<Node>>, headers: HeaderMap) -> Ap
     operator(&node, &headers)?;
     // An operator reads back what it just set, through any node.
     let _caught_up = node.sys_fresh().await;
-    let (quotas, orgs) = node.sys(|s| (s.quotas.clone(), s.org_quotas.clone()));
+    let (quotas, orgs) = node.sys(|s| (s.fleet.quotas.clone(), s.fleet.org_quotas.clone()));
     let mut shown = serde_json::to_value(quotas).unwrap_or_default();
     shown["orgs"] = serde_json::to_value(orgs).unwrap_or_default();
     Ok(Json(shown))
@@ -849,7 +862,7 @@ async fn ops_org_quotas_set(
     node.require_current_release("org quotas").await?;
     crate::node::require_caught_up(node.sys_fresh().await)?;
     let mut merged = serde_json::to_value(
-        node.sys(|s| s.org_quotas.get(payer).cloned())
+        node.sys(|s| s.fleet.org_quotas.get(payer).cloned())
             .unwrap_or_default(),
     )
     .map_err(|e| ApiError::internal(&e.to_string()))?;
@@ -912,7 +925,7 @@ async fn ops_quotas_set(
         return ops_org_quotas_set(&node, &payer, changes, given).await;
     }
     crate::node::require_caught_up(node.sys_fresh().await)?;
-    let mut merged = serde_json::to_value(node.sys(|s| s.quotas.clone()))
+    let mut merged = serde_json::to_value(node.sys(|s| s.fleet.quotas.clone()))
         .map_err(|e| ApiError::internal(&e.to_string()))?;
     let limits = merged
         .as_object_mut()
@@ -928,11 +941,18 @@ async fn ops_quotas_set(
     }
     let quotas: crate::system::Quotas = serde_json::from_value(merged)
         .map_err(|e| ApiError::bad_request("BAD_REQUEST", &e.to_string()))?;
+    quotas
+        .check_byte_caps()
+        .map_err(|why| ApiError::bad_request("BAD_REQUEST", &why))?;
     // A fuel cap is written only once every node runs a release that knows it: an
     // older node drops the field, and its snapshots would bring the cap back to 0.
     // Judged before the operator is asked to sign, so a refused write is never signed.
     if quotas.max_fuel_per_developer_per_day != 0 {
         node.require_current_release("a fuel cap").await?;
+    }
+    // An earlier release drops the byte caps, and would enforce today's.
+    if !quotas.byte_caps_are_default() {
+        node.require_current_release("byte caps").await?;
     }
     // Signed over the whole merged limits (`cluster / __set_quotas /
     // { quotas }`, 428 first), so a change made in between is not signed
@@ -1007,6 +1027,7 @@ async fn ops_secrets(
     Ok(Json(node.sys(|s| {
         OperatorSecretList {
             secrets: s
+                .deployments
                 .operator_secrets
                 .iter()
                 .map(|(name, secret)| {
@@ -1029,7 +1050,8 @@ async fn ops_secret(
     operator(&node, &headers)?;
     let _caught_up = node.sys_fresh().await;
     node.sys(|s| {
-        s.operator_secrets
+        s.deployments
+            .operator_secrets
             .get(&name)
             .map(|o| crate::system::OperatorSecretView::of(&name, o))
     })
@@ -1085,7 +1107,7 @@ async fn ops_secret_clear(
     operator(&node, &headers)?;
     let signed = ops_proof_body(&body)?;
     crate::node::require_caught_up(node.sys_fresh().await)?;
-    if !node.sys(|s| s.operator_secrets.contains_key(&name)) {
+    if !node.sys(|s| s.deployments.operator_secrets.contains_key(&name)) {
         return Err(crate::node::rejected(crate::system::NO_OPERATOR_SECRET));
     }
     operator_secret_change(&node, signed, |version, proof| {
@@ -1107,9 +1129,12 @@ async fn ops_secret_grants(
     operator(&node, &headers)?;
     let _caught_up = node.sys_fresh().await;
     node.sys(|s| {
-        s.operator_secrets.get(&name).map(|o| OperatorSecretGrants {
-            grants: o.grants.iter().cloned().map(String::from).collect(),
-        })
+        s.deployments
+            .operator_secrets
+            .get(&name)
+            .map(|o| OperatorSecretGrants {
+                grants: o.grants.iter().cloned().map(String::from).collect(),
+            })
     })
     .map(Json)
     .ok_or_else(|| crate::node::rejected(crate::system::NO_OPERATOR_SECRET))
@@ -1182,7 +1207,7 @@ async fn operator_secret_change(
     signed: OperatorSecretChange,
     change: impl Fn(u64, Value) -> SystemCmd,
 ) -> ApiResult {
-    let next = node.sys(|s| *s.operator_secrets_version + 1);
+    let next = node.sys(|s| *s.deployments.operator_secrets_version + 1);
     let version = match (&signed.operator_proof, signed.version) {
         (None, _) => next,
         (Some(_), None) => {

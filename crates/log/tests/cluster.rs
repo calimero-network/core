@@ -14,7 +14,7 @@ use calimero_log::types::LogId;
 use calimero_log::{
     BoxFuture, Comparison, Config, Digests, Engine, Group, GroupId, GroupState, Machine, NodeId,
     PortableRow, Proposal, RpcRequest, RpcResponse, Stage, Staged, StateDigest, StateTx, Transport,
-    WriteError,
+    WatchReceiver as _, WriteError,
 };
 
 /// A key-value machine: command `key=value` sets, output is the previous value.
@@ -74,6 +74,8 @@ struct Net {
     deaf: Mutex<BTreeSet<NodeId>>,
     /// Nodes whose answers arrive `LATE`, past a heartbeat's timeout.
     late: Mutex<BTreeSet<NodeId>>,
+    /// How many leader transfers were sent.
+    transfers: std::sync::atomic::AtomicUsize,
 }
 
 struct Wire(Arc<Net>, NodeId);
@@ -88,6 +90,11 @@ impl Transport for Wire {
     ) -> BoxFuture<Result<RpcResponse, String>> {
         let net = Arc::clone(&self.0);
         let me = self.1;
+        if matches!(request, RpcRequest::TransferLeader(_)) {
+            let _ = net
+                .transfers
+                .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        }
         Box::pin(async move {
             let down = net.down.lock().unwrap().clone();
             if down.contains(&target) || down.contains(&me) {
@@ -686,6 +693,47 @@ async fn new_node_catches_up_and_becomes_voter() {
     }
     assert_eq!(seen, voters);
     c.dirs.push(dir);
+}
+
+/// A learner removed from a group is sent no more entries, and a voter cannot be removed as one.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_removed_learner_gets_no_more_entries() {
+    let c = cluster(3).await;
+    let first = put(&c, "a", "1").await;
+    let dir = tempfile::tempdir().unwrap();
+    let (_e, g4) = start_node(&c.net, 4, &dir).await;
+    let lid = leader(&c).await;
+    c.groups[&lid]
+        .add_learner(4, "node-4".into())
+        .await
+        .unwrap();
+    assert!(g4.wait_applied(first, Duration::from_secs(10)).await);
+
+    let lid = leader(&c).await;
+    assert!(
+        c.groups[&lid]
+            .remove_learners([lid].into_iter().collect())
+            .await
+            .is_err(),
+        "a voter is not removed as a learner"
+    );
+    c.groups[&lid]
+        .remove_learners([4].into_iter().collect())
+        .await
+        .unwrap();
+    assert!(!c.groups[&lid].status().learners.contains(&4));
+    let at_removal = g4.applied();
+    let later = put(&c, "b", "2").await;
+    for g in c.groups.values() {
+        assert!(g.wait_applied(later, Duration::from_secs(5)).await);
+    }
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    assert!(
+        g4.applied() < later,
+        "the removed learner applied {} of {later}",
+        g4.applied()
+    );
+    assert!(g4.applied() >= at_removal);
 }
 
 /// The store keeps rows as they are, on the TD's encrypted data disk (store formats 2 and 3); what
@@ -1969,4 +2017,111 @@ async fn a_snapshot_of_several_pieces_reaches_a_new_node_whole() {
             "row k{i}"
         );
     }
+}
+
+/// Three nodes whose elections take seconds (`election_min_ms` 4 s), with leader transfer on
+/// or off; the leader votes itself out. How long the two left take to have a leader, if one
+/// comes within 1 s of the removal, and how many transfers were sent.
+async fn removed_leader_hands_off(transfer: bool) -> (Option<Duration>, usize) {
+    let slow = Config {
+        heartbeat_ms: 100,
+        election_min_ms: 4_000,
+        election_max_ms: 5_000,
+        ..config()
+    };
+    let net = Arc::new(Net::default());
+    let mut dirs = Vec::new();
+    let mut groups = HashMap::new();
+    for id in 1..=3 {
+        let dir = tempfile::tempdir().unwrap();
+        let engine = Engine::open(
+            id,
+            dir.path(),
+            &KEY,
+            Arc::new(Wire(Arc::clone(&net), id)),
+            slow.clone(),
+        )
+        .unwrap();
+        engine.set_transfer_leader(transfer);
+        let g = engine.start_group(1, Kv::default()).await.unwrap();
+        let _prev = net.engines.write().unwrap().insert(id, engine);
+        let _prev = groups.insert(id, g);
+        dirs.push(dir);
+    }
+    let voters: BTreeMap<NodeId, String> = (1..=3).map(|i| (i, format!("node-{i}"))).collect();
+    groups[&1].initialize(voters).await.unwrap();
+    let c = Cluster { net, dirs, groups };
+    let _ = put(&c, "a", "1").await;
+    let old = leader(&c).await;
+    let left: BTreeSet<NodeId> = (1..=3).filter(|id| *id != old).collect();
+    c.groups[&old].change_voters(left.clone()).await.unwrap();
+    let removed = std::time::Instant::now();
+    let mut elected = None;
+    while removed.elapsed() < Duration::from_secs(1) {
+        if left.iter().any(|id| c.groups[id].status().is_leader) {
+            elected = Some(removed.elapsed());
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    let sent = c.net.transfers.load(std::sync::atomic::Ordering::Relaxed);
+    (elected, sent)
+}
+
+/// A leader voted out of its group hands leadership to the most caught-up voter, which is
+/// elected at once instead of after an election timeout (openraft's
+/// `removed_leader_step_down`, carried by `RpcRequest::TransferLeader`).
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_removed_leader_hands_leadership_on() {
+    let (elected, sent) = removed_leader_hands_off(true).await;
+    assert!(sent > 0, "no transfer was sent");
+    let elected = elected.expect("no leader within 1 s; an election takes 4 s");
+    assert!(elected < Duration::from_secs(1), "{elected:?}");
+}
+
+/// Until every node decodes the transfer (the node turns it on with its cluster version), a
+/// removed leader sends none, and the group waits out an election.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_removed_leader_sends_no_transfer_while_it_is_off() {
+    let (elected, sent) = removed_leader_hands_off(false).await;
+    assert_eq!(sent, 0);
+    assert_eq!(elected, None);
+}
+
+/// A voter change whose caller gives up mid-way (its future dropped) still reaches a uniform
+/// membership: the joint entry's commit does not wait on the caller to propose the next step.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_dropped_voter_change_still_leaves_a_uniform_membership() {
+    let mut c = cluster(3).await;
+    let dir = tempfile::tempdir().unwrap();
+    let (_e, g4) = start_node(&c.net, 4, &dir).await;
+    let lid = leader(&c).await;
+    let g = Arc::clone(&c.groups[&lid]);
+    g.add_learner(4, "node-4".into()).await.unwrap();
+    let _ = c.groups.insert(4, g4);
+    c.dirs.push(dir);
+
+    {
+        let change = g.change_voters([2, 3, 4].into_iter().collect());
+        tokio::pin!(change);
+        tokio::select! {
+            biased;
+            _ = &mut change => panic!("the change finished before it was dropped"),
+            () = tokio::task::yield_now() => {}
+        }
+    }
+
+    let uniform = || {
+        let m = g.raft().metrics().borrow_watched().clone();
+        let membership = m.membership_config.membership();
+        membership.get_joint_config().len() == 1
+            && membership.voter_ids().collect::<BTreeSet<_>>() == [2, 3, 4].into_iter().collect()
+    };
+    for _ in 0..50 {
+        if uniform() {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    panic!("the group's membership stayed joint");
 }

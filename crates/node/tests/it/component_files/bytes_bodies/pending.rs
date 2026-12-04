@@ -55,6 +55,43 @@ async fn one_caller_has_a_bounded_number_of_bodies_in_flight() {
     assert_eq!((f.charged().await, f.marks()), (0, 0));
 }
 
+type Sent = Result<calimero_client::types::MethodResult, Box<calimero_client::Error>>;
+
+/// Three bodies sent to the leader, the last two together once the first is held: how many it
+/// admits. An admitted body ends as 503 (no replica takes it), a refused one as 429.
+async fn three_bodies(f: &Fixture, seed: u64) -> usize {
+    let leader = f.leader();
+    f.node(leader).set_upload_complete_wait(SHORT_WAIT);
+    f.node(leader).set_upload_op_wait(SHORT_WAIT);
+    for i in (0..3).filter(|i| *i != leader) {
+        f.node(i).set_peer_blobs(PeerBlobs::Refuse);
+    }
+    let held = |seed| f.body_call_once(leader, "putBody", None, stream(10_000, seed));
+    let later = |seed| async move {
+        tokio::time::sleep(SHORT_WAIT / 2).await;
+        f.body_call_once(leader, "putBody", None, stream(10_000, seed))
+            .await
+    };
+    let (one, two, three) = tokio::join!(held(seed), later(seed + 1), later(seed + 2));
+    let statuses = [one, two, three].map(|r: Sent| code(&r.unwrap_err()).0);
+    assert!(
+        statuses.iter().all(|s| [429, 503].contains(s)),
+        "{statuses:?}"
+    );
+    statuses.iter().filter(|s| **s == 503).count()
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn the_bodies_in_flight_cap_follows_the_cluster_s_quota_without_a_restart() {
+    let f = start().await;
+    f.set_byte_caps(json!({ "maxBodiesPerAccount": 1 })).await;
+    assert_eq!(three_bodies(&f, 40).await, 1, "a cap of 1");
+    f.set_byte_caps(json!({ "maxBodiesPerAccount": 3 })).await;
+    assert_eq!(three_bodies(&f, 50).await, 3, "a cap of 3");
+    f.set_byte_caps(json!({ "maxBodiesPerAccount": 2 })).await;
+    assert_eq!(three_bodies(&f, 60).await, 2, "back at 2");
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn the_pending_bytes_budget_bounds_bodies_and_is_given_back() {
     let f = start().await;
@@ -76,7 +113,7 @@ async fn bodies_whose_calls_are_still_running_take_none_of_the_pending_budget() 
     let f = start().await;
     let leader = f.leader();
     let node = f.node(leader);
-    let app = node.sys(|s| s.apps[&f.app].clone());
+    let app = node.sys(|s| s.apps.records[&f.app].clone());
     let before = node.pending_file_bytes_left();
     // As many as the app may have in flight: seven empty and one of a whole segment.
     let mut held = Vec::new();
@@ -127,7 +164,7 @@ async fn a_body_stays_counted_until_its_call_is_over_and_a_dropped_request_gives
         f.node(i).set_peer_blobs(PeerBlobs::Refuse);
     }
     let account = f.account().await;
-    let app = node.sys(|s| s.apps[&f.app].clone());
+    let app = node.sys(|s| s.apps.records[&f.app].clone());
     let body = axum::body::Bytes::from(stream(10_000, 121));
     let dropped = tokio::time::timeout(
         Duration::from_millis(600),

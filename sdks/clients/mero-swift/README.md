@@ -27,7 +27,7 @@ the same methods, the same typed errors, the same retry and failover rules.
 - Docs: <https://calimero-network.github.io/core/clients/mero-swift/>
 
 ```swift
-.package(url: "https://github.com/calimero-network/core", exact: "1.0.0-rc.40"),
+.package(url: "https://github.com/calimero-network/core", exact: "1.0.0-rc.41"),
 // a target:
 .product(name: "MeroKit", package: "core"),
 ```
@@ -69,6 +69,8 @@ let org = try await cloud.orgs.create(name: "Acme").orgId
 let app = try await cloud.apps.create(name: "chat", package: "com.calimero.chat", org: org).appId
 _ = try await cloud.call(app, "send_message", ["message": "hi"])   // POST /apps/{app}/intents
 let page = try await cloud.view(app, "get_messages", [:])          // POST /apps/{app}/views
+_ = try await cloud.callWithBody(app: app, method: "put", data: bytes)   // a byte body, up to 16 MiB
+for try await chunk in try await cloud.viewStream(app: app, method: "read").bytes { sink.write(chunk) }   // verified as it arrives
 for try await event in cloud.events(app) { print(event.kind) }      // sealed SSE
 ```
 

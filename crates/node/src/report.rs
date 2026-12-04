@@ -63,6 +63,7 @@ pub fn actor_kind(s: &SystemState, app: &AppRecord, by: &str) -> ActorKind {
     }
     let org_owner = s
         .orgs
+        .records
         .get(&app.org)
         .is_some_and(|o| o.role(by) == Some(OrgRole::Owner));
     if by == app.owner || org_owner {
@@ -107,9 +108,10 @@ fn uninstalled_release(
     };
     let installed = s
         .packages
+        .records
         .get(&r.package)
         .is_some_and(|p| p.versions.contains_key(&r.version));
-    (!installed && s.may_reach(app, Some(who), s.orgs.get(&app.org))).then(|| ReleaseName {
+    (!installed && s.may_reach(app, Some(who), s.orgs.records.get(&app.org))).then(|| ReleaseName {
         package: r.package.clone(),
         version: r.version.clone(),
         service: r.service.clone(),
@@ -118,7 +120,12 @@ fn uninstalled_release(
 
 /// Release `r`, if installed and `reader` may read it ([`SystemState::reads_release`]).
 fn named_release(s: &SystemState, r: &PackageRef, reader: Reader<'_>) -> Option<ReleaseName> {
-    let v = s.packages.get(&r.package)?.versions.get(&r.version)?;
+    let v = s
+        .packages
+        .records
+        .get(&r.package)?
+        .versions
+        .get(&r.version)?;
     s.reads_release(&r.package, v, reader.who())
         .then(|| ReleaseName {
             package: r.package.clone(),
@@ -143,7 +150,7 @@ pub fn newer_versions<'s>(
     current: &ReleaseName,
     sees: impl Fn(&PackageVersion) -> bool,
 ) -> Vec<&'s PackageVersion> {
-    let Some(p) = s.packages.get(&current.package) else {
+    let Some(p) = s.packages.records.get(&current.package) else {
         return Vec::new();
     };
     let service = current.service.clone().unwrap_or_default();
@@ -392,7 +399,7 @@ pub fn app_json(
         "package": current.as_ref().map(|r| json!({ "package": r.package, "version": r.version })),
         "publisher": current
             .as_ref()
-            .and_then(|r| s.packages.get(&r.package))
+            .and_then(|r| s.packages.records.get(&r.package))
             .map(|p| json!({ "signer": p.signer_id, "org": s.publisher_of_signer(&p.signer_id) })),
         "upgradesHeldBy": upgrades_held_by(s, app),
         "releasesApprovedBy": releases_approved_by(s, app),
@@ -424,6 +431,7 @@ pub fn page<'a>(
     let start = after.map_or(Bound::Unbounded, |a| Bound::Excluded(a.to_owned()));
     let mut apps: Vec<&AppRecord> = s
         .apps
+        .records
         .range((start, Bound::Unbounded))
         .map(|(_, a)| a)
         .filter(|a| keep(a))
@@ -496,7 +504,7 @@ mod tests {
         }))
         .unwrap();
         o.org_id = "o".into();
-        let _prev = s.orgs.insert("o".into(), o);
+        let _prev = s.orgs.records.insert("o".into(), o);
         let personal = app("alice", None);
         assert_eq!(actor_kind(&s, &personal, "alice"), ActorKind::Owner);
         assert_eq!(actor_kind(&s, &personal, OPERATOR), ActorKind::Operator);
@@ -521,13 +529,13 @@ mod tests {
             "versions": { "1.0.0": version("1.0.0"), "1.1.0": version("1.1.0") },
         }))
         .unwrap();
-        let _prev = s.packages.insert("p".into(), p);
+        let _prev = s.packages.records.insert("p".into(), p);
         let b = serde_json::from_value(json!({
             "hash": "b", "size": 1, "uploadedBy": "alice",
             "package": { "package": "p", "version": "1.0.0" },
         }))
         .unwrap();
-        let _prev = s.bundles.insert("b".into(), b);
+        let _prev = s.packages.bundles.insert("b".into(), b);
         s
     }
 
@@ -548,7 +556,13 @@ mod tests {
         assert!(v["package"].is_null(), "{v}");
         // One release ships it: that is the one.
         let mut sole = s.clone();
-        let _gone = sole.packages.get_mut("p").unwrap().versions.remove("1.1.0");
+        let _gone = sole
+            .packages
+            .records
+            .get_mut("p")
+            .unwrap()
+            .versions
+            .remove("1.1.0");
         let r = release_of_app(&sole, &old, reader).unwrap();
         assert_eq!(r.version, "1.0.0");
         let v = app_json(&sole, &old, &BTreeMap::new(), &BTreeMap::new(), reader);
@@ -604,7 +618,7 @@ mod tests {
             "orgId": "acme", "name": "Acme", "members": { "alice": "owner" }, "teams": {},
         }))
         .unwrap();
-        let _prev = s.orgs.insert("acme".into(), acme);
+        let _prev = s.orgs.records.insert("acme".into(), acme);
         let p = serde_json::from_value(json!({
             "name": "p", "signerId": "k", "owner": "alice",
             "versions": {
@@ -613,16 +627,16 @@ mod tests {
             },
         }))
         .unwrap();
-        let _prev = s.packages.insert("p".into(), p);
+        let _prev = s.packages.records.insert("p".into(), p);
         let b = serde_json::from_value(json!({
             "hash": "b", "size": 1, "uploadedBy": "alice",
             "package": { "package": "p", "version": "1.1.0" },
         }))
         .unwrap();
-        let _prev = s.bundles.insert("b".into(), b);
+        let _prev = s.packages.bundles.insert("b".into(), b);
         let mut a = app("alice", Some("acme"));
         a.access = serde_json::from_value(json!([{ "kind": "anyone" }])).unwrap();
-        let _prev = s.apps.insert("a".into(), a.clone());
+        let _prev = s.apps.records.insert("a".into(), a.clone());
 
         let bob = Reader::Account("bob");
         let alice = Reader::Account("alice");
@@ -636,7 +650,13 @@ mod tests {
             None,
             "two releases ship it: no guess"
         );
-        let _gone = s.packages.get_mut("p").unwrap().versions.remove("1.0.0");
+        let _gone = s
+            .packages
+            .records
+            .get_mut("p")
+            .unwrap()
+            .versions
+            .remove("1.0.0");
         assert_eq!(release_of_app(&s, &a, bob), None);
         assert_eq!(
             release_of_app(&s, &a, alice).unwrap().version,
@@ -651,7 +671,13 @@ mod tests {
     fn an_upgrade_record_names_the_releases_it_moved_between() {
         let both = shared_wasm();
         let mut s = both.clone();
-        let _gone = s.packages.get_mut("p").unwrap().versions.remove("1.1.0");
+        let _gone = s
+            .packages
+            .records
+            .get_mut("p")
+            .unwrap()
+            .versions
+            .remove("1.1.0");
         let reader = Reader::Account("alice");
         let a = app("alice", None);
         let old: UpgradeRecord = serde_json::from_value(json!({
@@ -693,7 +719,7 @@ mod tests {
             }
             serde_json::from_value::<PackageVersion>(r).unwrap()
         };
-        let versions = &mut s.packages.get_mut("p").unwrap().versions;
+        let versions = &mut s.packages.records.get_mut("p").unwrap().versions;
         versions.clear();
         let _prev = versions.insert("1.0.0".into(), release("1.0.0", None));
         let _prev = versions.insert("1.1.0".into(), release("1.1.0", Some("0.1.0")));
@@ -750,7 +776,7 @@ mod tests {
         assert!(v.get("latestBlocked").is_none(), "{v}");
 
         // A release recorded without its requirement is not judged by it.
-        let versions = &mut s.packages.get_mut("p").unwrap().versions;
+        let versions = &mut s.packages.records.get_mut("p").unwrap().versions;
         let _prev = versions.insert("1.19.0".into(), release("1.19.0", None));
         let v = app_json(
             &s,
@@ -769,7 +795,7 @@ mod tests {
         for id in ["a", "b", "c"] {
             let mut a = app("x", None);
             a.app_id = id.into();
-            let _prev = s.apps.insert(id.into(), a);
+            let _prev = s.apps.records.insert(id.into(), a);
         }
         let (apps, next) = page(&s, None, 2, |_| true);
         assert_eq!(apps.len(), 2);

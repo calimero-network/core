@@ -101,7 +101,7 @@ async fn large_entries_reach_every_replica() {
             "node {} fell behind",
             r.node.config.node_id
         );
-        assert_eq!(r.node.sys(|s| s.bundles.len()), 1);
+        assert_eq!(r.node.sys(|s| s.packages.bundles.len()), 1);
         assert!(r.node.engine.get_blob(&hash).unwrap().is_some());
     }
     // The log keeps moving after the large bundle.

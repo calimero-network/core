@@ -80,11 +80,12 @@ called with `instrumented: true`; see [TESTING.md](TESTING.md).
 and checked in so the Android build needs neither the generator nor the network.
 
 - Regenerate: `python3 scripts/sdks.py generate mero-kotlin` from core's root, which runs
-  `./gradlew -p codegen generateMeroClient` here, then `scripts/refresh-receipt-vectors.sh`
+  `./gradlew -p codegen generateMeroClient` here, then `scripts/refresh-vectors.sh`
   (`sdk.json` `generate`; it owns exactly `mero-core/src/generated/kotlin` and
-  `mero-core/src/test/resources/fixtures/receipt-vectors.json`, `sdk.json` `generated`).
-- `fixtures/receipt-vectors.json` is a copy of core's `crates/client/tests/fixtures/receipt-vectors.json`
-  (an `inputs` file), which `ReceiptsTest` checks receipt verification against: never edit it by hand.
+  `mero-core/src/test/resources/fixtures/{receipt,stream}-vectors.json`, `sdk.json` `generated`).
+- `fixtures/receipt-vectors.json` and `fixtures/stream-vectors.json` are copies of core's
+  `crates/client/tests/fixtures/` files of the same names (`inputs` files), which `ReceiptsTest` and
+  `StreamTest` check receipt and streamed-view verification against: never edit them by hand.
 - A wrong route or type is fixed in core's document or in `codegen/`
   (`prepare-spec.py`, `facade.py`, `templates/`), never in the output.
 - Core's `SDK codegen drift` job reports a stale client; `sdk-regenerate.yml` opens the

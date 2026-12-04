@@ -6,7 +6,7 @@ use super::files::refuse_full_app;
 use super::*;
 use calimero_sealed::file::{ARGS_HEADER, KEY_HEADER};
 
-const MAX_ARGS_HEADER_BYTES: usize = 8 * 1024; // bounds the args a byte-body call carries
+pub(super) const MAX_ARGS_HEADER_BYTES: usize = 8 * 1024; // bounds the args a byte-body call carries
 
 /// Whether a request names a body that is not JSON: its bytes are the call's byte body.
 pub(super) fn is_byte_body(headers: &HeaderMap) -> bool {

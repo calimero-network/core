@@ -27,7 +27,7 @@ async fn app_attestation(
     let _p = gate(&node, &headers, &app, "*", false).await?;
     let mut replicas = Vec::new();
     for id in &app.replicas {
-        let Some(addr) = node.sys(|s| s.nodes.get(id).map(|n| n.addr.clone())) else {
+        let Some(addr) = node.sys(|s| s.fleet.nodes.get(id).map(|n| n.addr.clone())) else {
             continue;
         };
         let doc: Result<Value, String> = async {
@@ -95,7 +95,7 @@ pub(crate) async fn offered_bundle(
     let serve = node.deployment_serve_view(id);
     let find = || {
         node.sys(|s| {
-            let d = s.deployments.get(id)?;
+            let d = s.deployments.records.get(id)?;
             let mut releases: Vec<(String, Services, Services)> = d
                 .apps
                 .values()
@@ -201,6 +201,7 @@ pub(crate) async fn instance_org_of(
     };
     let Some(v) = node.sys(|s| {
         s.packages
+            .records
             .get(&r.package)
             .and_then(|p| p.versions.get(&r.version))
             .cloned()
@@ -409,14 +410,67 @@ pub(crate) async fn create_installed(
         unit_release: None,
         from_frontend: i.from_frontend,
     };
-    create_instance(node, p, owner, body, 0).await
+    create_instance(node, p, owner, body, 0, None).await
 }
 
+/// `503` naming organization `org`, which this node holds no copy of, as the one a new
+/// instance goes into: [`app_create`] relays the request to a node that holds it, with `org`
+/// chosen ([`crate::api::relay::CHOSEN_ORG_HEADER`]).
+fn held_elsewhere(org: &str) -> ApiError {
+    ApiError::unavailable("the instance's organization is held on other nodes")
+        .with_details(json!({ "heldElsewhere": org }))
+}
+
+/// `POST /apps`. An instance for an organization this node holds no copy of is made on a
+/// node that holds it (`api/relay.rs`): at once when the body names it, else once this node
+/// chose it (the account's only or personal organization, or one made for the instance),
+/// with the organization it chose, so the other node does not choose again.
 async fn app_create(
     State(node): State<Arc<Node>>,
+    method: axum::http::Method,
+    uri: axum::http::Uri,
+    key: Option<Extension<calimero_sealed::PeerKey>>,
     headers: HeaderMap,
     body: axum::body::Bytes,
+) -> axum::response::Response {
+    use axum::response::IntoResponse as _;
+    let chosen = super::relay::chosen_org(&node, &headers, key).await;
+    let named = serde_json::from_slice::<Value>(&body)
+        .ok()
+        .and_then(|v| v["org"].as_str().map(str::to_owned));
+    let relay = |org: String, chosen: bool| {
+        let (node, method, uri, headers, body) = (&node, &method, &uri, &headers, body.clone());
+        async move {
+            super::relay::for_subject(node, Some(&org), None, method, uri, headers, body, chosen)
+                .await
+        }
+    };
+    if let Some(org) = named.filter(|_| chosen.is_none()) {
+        if let Some(relayed) = relay(org, false).await {
+            return relayed;
+        }
+    }
+    match app_create_here(&node, &headers, body.clone(), chosen).await {
+        Err(e) if e.details["heldElsewhere"].is_string() => {
+            let org = e.details["heldElsewhere"]
+                .as_str()
+                .unwrap_or_default()
+                .to_owned();
+            relay(org, true).await.unwrap_or_else(|| e.into_response())
+        }
+        answer => answer.into_response(),
+    }
+}
+
+/// [`app_create`] on this node, in organization `chosen` when a relaying node chose it.
+async fn app_create_here(
+    node: &Arc<Node>,
+    headers: &HeaderMap,
+    body: axum::body::Bytes,
+    chosen: Option<String>,
 ) -> ApiResult {
+    let node = Arc::clone(node);
+    let headers = headers.clone();
     let raw: Value = serde_json::from_slice(&body)
         .map_err(|e| ApiError::bad_request("BAD_REQUEST", &e.to_string()))?;
     // The single access mode clients before 1.0.0-rc.33 sent is refused, never ignored:
@@ -438,8 +492,12 @@ async fn app_create(
     match p.bound_app() {
         // A frontend makes instances of its own package, already installed.
         Some(pkg) => {
-            let (installed, admitted) =
-                node.sys(|s| (s.packages.contains_key(pkg), p.origin_admits(s, None)));
+            let (installed, admitted) = node.sys(|s| {
+                (
+                    s.packages.records.contains_key(pkg),
+                    p.origin_admits(s, None),
+                )
+            });
             if body.bundle.is_some()
                 || body.package.as_deref() != Some(pkg)
                 || !installed
@@ -458,7 +516,9 @@ async fn app_create(
         return Err(ApiError::forbidden("read-only API key"));
     }
     let owner = p.account()?;
-    create_instance(&node, &p, owner, body, 0).await.map(Json)
+    create_instance(&node, &p, owner, body, 0, chosen)
+        .await
+        .map(Json)
 }
 
 /// Refused `403 DEPLOY_NOT_GRANTED` when `owner` may not create an instance from no
@@ -490,6 +550,7 @@ async fn create_instance(
     owner: String,
     body: CreateAppBody,
     depth: usize,
+    chosen: Option<String>,
 ) -> Result<Value, ApiError> {
     // Release visibility, publisher and membership are read below: not from a lagging replica.
     node.require_fresh(None).await?;
@@ -564,10 +625,17 @@ async fn create_instance(
     let confirm_methods: Vec<String> = Vec::new();
     // Every instance is in an organization: a unit's member joins its instance's, any
     // other goes where its release's instance mode says (`instance_org`).
-    let org = match (&body.org, depth) {
-        (Some(org), 1..) => org.clone(),
+    let org = match (&body.org, depth, chosen) {
+        (_, 0, Some(chosen)) => chosen,
+        (Some(org), 1.., _) => org.clone(),
         _ => instance_org(node, &owner, &body, release.as_ref()).await?,
     };
+    // An organization this node holds no copy of is judged where it is held
+    // ([`held_elsewhere`]); a unit's members follow their instance there.
+    node.await_org_placed(&org).await;
+    if depth == 0 && node.reads_org_remotely(&org) {
+        return Err(held_elsewhere(&org));
+    }
     // The organization's approvals, as of now: a replica without them reads as unrestricted.
     node.require_fresh(Some(&org)).await?;
     // Past a release deadline the app's approver has not met, no new app;
@@ -662,8 +730,15 @@ async fn create_instance(
                         unit_release: Some(chosen),
                         from_frontend: body.from_frontend,
                     };
-                    let made = Box::pin(create_instance(node, p, owner.clone(), member, depth + 1))
-                        .await?;
+                    let made = Box::pin(create_instance(
+                        node,
+                        p,
+                        owner.clone(),
+                        member,
+                        depth + 1,
+                        None,
+                    ))
+                    .await?;
                     let id = made["appId"].as_str().unwrap_or_default().to_owned();
                     let _prev = links.insert(name, id);
                 }
@@ -686,7 +761,7 @@ async fn create_instance(
     // (index 0) is unchanged; each later one moves along. Done on the leader,
     // before the set is recorded, so every node applies the same order
     // (`crate::placement::order_for_leader`).
-    let app_index = node.sys(|s| s.apps.len() as u64);
+    let app_index = node.sys(|s| s.apps.records.len() as u64);
     crate::placement::order_for_leader(&mut replicas, app_index);
     let has_compute = compute_bundle.is_some();
     let components = node.sys(|s| s.components_of(release.as_ref()));
@@ -776,7 +851,12 @@ impl Unit {
 fn chosen_parts(node: &Node, r: &PackageRef) -> Result<(String, Option<String>), ApiError> {
     let (services, compute) = node
         .sys(|s| {
-            let v = s.packages.get(&r.package)?.versions.get(&r.version)?;
+            let v = s
+                .packages
+                .records
+                .get(&r.package)?
+                .versions
+                .get(&r.version)?;
             Some((v.app_parts().clone(), v.app_compute()))
         })
         .ok_or_else(|| ApiError::not_found("no such package version"))?;
@@ -801,6 +881,7 @@ pub(crate) async fn unit_members(
 ) -> Result<Unit, ApiError> {
     let Some(version) = node.sys(|s| {
         s.packages
+            .records
             .get(&release.package)
             .and_then(|p| p.versions.get(&release.version))
             .cloned()
@@ -846,10 +927,11 @@ pub(crate) async fn unit_members(
             let same_signer = s.same_signer(&release.package, &u.package);
             let serves = |v: &crate::system::PackageVersion| {
                 deployment
-                    .and_then(|d| s.deployments.get(d))
+                    .and_then(|d| s.deployments.records.get(d))
                     .is_some_and(|d| s.offer_serves_with(d, v, &serve))
             };
             s.packages
+                .records
                 .get(&u.package)
                 .map(|p| {
                     p.versions
@@ -908,7 +990,7 @@ pub async fn app_ready(node: &Node, app_id: &str) -> Option<Result<(), Value>> {
     let addr = node.sys(|s| {
         app.replicas
             .iter()
-            .find_map(|r| s.nodes.get(r).map(|n| n.addr.clone()))
+            .find_map(|r| s.fleet.nodes.get(r).map(|n| n.addr.clone()))
     })?;
     let v = node
         .peer_forward(&addr, "internal/app-ready", &json!({ "appId": app_id }))
@@ -947,6 +1029,7 @@ async fn app_list(
     let org_recs: std::collections::HashMap<crate::types::OrgId, crate::types::Org> = node
         .sys(|s| {
             s.apps
+                .records
                 .values()
                 .map(|a| a.org.clone())
                 .collect::<std::collections::BTreeSet<_>>()
@@ -956,7 +1039,7 @@ async fn app_list(
         .collect();
     let apps: Vec<AppEntry> = node.sys(|s| {
         s.apps
-            .values()
+            .records.values()
             .filter(|a| {
                 key.as_ref()
                     .is_none_or(|k| super::key_scoped_to(k, &a.app_id))
@@ -1255,6 +1338,7 @@ async fn app_invite_list(
             return Err(ApiError::not_found("no such app"));
         }
         let invites: Vec<AppInviteView> = s
+            .apps
             .app_invites
             .iter()
             .filter(|(_, i)| i.app == app_id)
@@ -1288,7 +1372,7 @@ async fn app_invite_revoke(
     let app = node.app_caught_up(&app_id).await?;
     let org = node.org_of(&app.org);
     let visible = node.sys(|s| {
-        s.app_invites.get(&key).is_some_and(|i| {
+        s.apps.app_invites.get(&key).is_some_and(|i| {
             i.app == app_id
                 && (i.created_by == actor || s.manages_grants(&app, &actor, org.as_ref()))
         })
@@ -1516,10 +1600,11 @@ async fn app_move(
     let (baked_app, source) = (Some(Box::new(app.clone())), source.map(Box::new));
     // Root's accounting the target judges the move's quotas by.
     let payer = Some(node.sys(|s| {
-        let payer_of = |id: &str| s.apps.get(id).map(crate::usage::payer);
+        let payer_of = |id: &str| s.apps.records.get(id).map(crate::usage::payer);
         let from = payer_of(&app_id);
         Box::new(crate::system::MovePayer {
             app_file_bytes: s
+                .apps
                 .app_file_bytes
                 .iter()
                 .filter(|(id, _)| {
@@ -1528,6 +1613,7 @@ async fn app_move(
                 .map(|(id, n)| (id.clone(), *n))
                 .collect(),
             payer_file_bytes: s
+                .apps
                 .payer_file_bytes
                 .iter()
                 .filter(|(p, _)| **p == body.to_org || from.as_deref() == Some(p.as_str()))
@@ -1535,6 +1621,7 @@ async fn app_move(
                 .collect(),
             compute: s
                 .compute
+                .runs
                 .iter()
                 .filter(|(id, slots)| {
                     **id == app_id || slots.values().any(|slot| slot.payer == body.to_org)
@@ -1908,7 +1995,8 @@ async fn app_undelegate(
     p.beyond_instance(&node)?;
     let account = p.account()?;
     let granted = node.sys(|s| {
-        s.delegations
+        s.apps
+            .delegations
             .get(&account)
             .and_then(|g| g.get(&source_id))
             .is_some_and(|t| t.contains_key(&target_id))
@@ -1947,7 +2035,8 @@ async fn app_delegations(
         return Err(ApiError::not_found("no such app"));
     }
     let granted = node.sys(|s| {
-        s.delegations
+        s.apps
+            .delegations
             .get(&account)
             .and_then(|g| g.get(&source_id))
             .cloned()
@@ -2334,7 +2423,7 @@ fn link_row(
     linked: Option<&str>,
 ) -> LinkRow {
     let release = linked
-        .and_then(|id| node.sys(|s| s.apps.get(id).cloned()))
+        .and_then(|id| node.sys(|s| s.apps.records.get(id).cloned()))
         .and_then(|a| node.release_of_app(&a))
         .map(|r| r.at);
     let fits = match (u, &release) {
@@ -2537,10 +2626,10 @@ pub(super) struct AddAppOriginBody {
 async fn manages_instance(node: &Node, account: &str, app_id: &str) -> Result<(), ApiError> {
     crate::node::require_caught_up(node.sys_fresh().await)?;
     node.sys(|s| {
-        let Some(app) = s.apps.get(app_id) else {
+        let Some(app) = s.apps.records.get(app_id) else {
             return Err(ApiError::not_found("no such app"));
         };
-        let org = s.orgs.get(&app.org);
+        let org = s.orgs.records.get(&app.org);
         if s.manages_app(app, account, org) {
             return Ok(());
         }
@@ -2593,7 +2682,7 @@ async fn app_origin_add(
     let rp_id = super::origins::registrable(&node, &origin, body.rp_id.as_deref())?;
     manages_instance(&node, &account, &app).await?;
     node.sys(|s| {
-        match s.package_origins.get(&origin) {
+        match s.packages.package_origins.get(&origin) {
             Some(o) if o.app.as_deref() != Some(app.as_str()) => {
                 return Err(super::origins::taken(
                     "another package or app registered that origin",
@@ -2612,7 +2701,11 @@ async fn app_origin_add(
                 ),
             ));
         }
-        if s.apps.get(&app).is_some_and(|r| s.org_origins_full(&r.org)) {
+        if s.apps
+            .records
+            .get(&app)
+            .is_some_and(|r| s.org_origins_full(&r.org))
+        {
             return Err(ApiError::new(
                 429,
                 "QUOTA_EXCEEDED",
@@ -2671,7 +2764,8 @@ async fn app_origin_remove(
     manages_instance(&node, &account, &app).await?;
     let origin = body.origin;
     let held = node.sys(|s| {
-        s.package_origins
+        s.packages
+            .package_origins
             .get(&origin)
             .is_some_and(|o| o.app.as_deref() == Some(app.as_str()))
     });

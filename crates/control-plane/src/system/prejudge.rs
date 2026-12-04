@@ -44,8 +44,12 @@ pub fn prejudge(m: &SystemMachine, cmd: &SystemCmd) -> Result<(), Rejection> {
 pub fn refused_without_role(m: &SystemMachine, cmd: &SystemCmd) -> Option<Rejection> {
     let s = &m.state;
     let nothing_to_act_on = match cmd.area() {
-        Area::Orgs => orgs::role_bound(cmd)
-            .is_some_and(|(org, actor)| !s.orgs.get(org).is_some_and(|o| o.role(actor).is_some())),
+        Area::Orgs => orgs::role_bound(cmd).is_some_and(|(org, actor)| {
+            !s.orgs
+                .records
+                .get(org)
+                .is_some_and(|o| o.role(actor).is_some())
+        }),
         Area::Apps => apps::named_nowhere(s, cmd),
         _ => false,
     };

@@ -96,6 +96,9 @@ val app = client.apps.create(name = "general", `package` = "com.calimero.chat", 
 client.apps.intents(app = app, method = "send_message", args = message)   // retried on 503 with one idempotency key
 client.apps.views(app = app, method = "get_messages", args = page).result
 client.events(app).collect { /* sealed SSE */ }
+client.callWithBody(app, "put", args, bytes)                              // a file as the call's byte body (up to 16 MiB)
+val stream = client.viewStream(app, "read", args)                         // a view's byte parts, as each one verifies
+stream.chunks.collect { out.write(it) }; val proof = stream.result       // StreamedView(size, sha256)
 ```
 
 Every route of core's node API is also a method of the facade generated from core's OpenAPI document

@@ -5,6 +5,11 @@
 //! is one call to a function of its own, in the order of the arms, and each
 //! refusal of this area's own rules is a named [`Rejection`] below.
 //! The `SystemState` queries only this area calls are in its `impl SystemState` block.
+//!
+//! This area owns its tables ([`Orgs`]): the organizations, their invites, root's invite
+//! directory and the organizations deleted lately.
+//!
+//! Design: [Areas own their tables](https://github.com/calimero-network/core/blob/master/docs/design/control-plane-code.md#3-areas-own-their-tables)
 
 #[allow(
     clippy::wildcard_imports,
@@ -13,6 +18,71 @@
 use super::*;
 
 use super::state_caps::MetadataSlot;
+
+/// The orgs area's tables. [`SystemState`] holds them flattened (`orgs`), so the state's rows
+/// and its JSON are what they were when these were its own fields: each keeps its row name
+/// (`orgs`, `invites`, `invite_org`, `held_deleted_orgs`).
+#[derive(Debug, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Orgs {
+    /// Organization id -> organization, its members in rows of their own ([`OrgRows`]).
+    /// Stored as the state's `orgs` field was.
+    #[serde(rename = "orgs")]
+    pub records: TrackedMap<OrgId, Org, OrgRows>,
+    /// invite key (the token's Ed25519 public key, hex) -> invite
+    pub invites: TrackedMap<String, Invite>,
+    /// Root-held routing directory for organization invites: invite key -> the
+    /// organization it belongs to. An invite token names no organization, so the
+    /// redeem path reads this on root to find the invite's tenant group and
+    /// route `RedeemInvite` there (the invite record itself lives on that tenant,
+    /// written by `CreateInvite`). Routing metadata only — never the authority
+    /// for a redemption, which the tenant re-checks against its own invite record
+    /// (<https://github.com/calimero-network/core/blob/master/docs/design/system-group-sharding.md>).
+    /// Left out when empty, so a state from before sharding reads and writes as
+    /// it did.
+    #[serde(default, skip_serializing_if = "rows::skip::empty_map")]
+    pub invite_org: TrackedMap<String, OrgId>,
+    /// Root-owned: organizations deleted within the last
+    /// [`DELETED_ORG_HOLD_SECS`] (a `DeleteOrg` with its time), each with its
+    /// owner, counted against that owner's `maxOrgsPerAccount` until every node
+    /// has dropped its tenant group, so creating and deleting organizations in
+    /// a loop keeps no more groups alive than the quota allows. Forgotten by
+    /// the next `CreateOrg` or `DeleteOrg` past the hold. Stored as the state's
+    /// `held_deleted_orgs` field was, and left out when empty, so state from before
+    /// reads and writes as it did.
+    #[serde(
+        rename = "heldDeletedOrgs",
+        default,
+        skip_serializing_if = "rows::skip::empty_map"
+    )]
+    pub held_deleted: TrackedMap<OrgId, HeldDeletedOrg>,
+}
+
+impl Orgs {
+    /// Read `store`: each map as it holds it ([`SystemState::attach`]).
+    pub(super) fn attach(&mut self, store: &rows::Store) {
+        self.records = TrackedMap::load(store, "orgs");
+        self.invites = TrackedMap::load(store, "invites");
+        self.invite_org = TrackedMap::load(store, "invite_org");
+        self.held_deleted = TrackedMap::load(store, "held_deleted_orgs");
+    }
+
+    /// Hand the changed keys of each map to `store` ([`SystemState::flush`]).
+    pub(super) fn flush(&mut self, store: &mut rows::Store) {
+        self.records.flush("orgs", store);
+        self.invites.flush("invites", store);
+        self.invite_org.flush("invite_org", store);
+        self.held_deleted.flush("held_deleted_orgs", store);
+    }
+
+    /// Every row of these maps, into `out` ([`SystemState::to_rows`]).
+    pub(super) fn write(&self, out: &mut rows::Store) {
+        self.records.write_all("orgs", out);
+        self.invites.write_all("invites", out);
+        self.invite_org.write_all("invite_org", out);
+        self.held_deleted.write_all("held_deleted_orgs", out);
+    }
+}
 
 /// What `CreateOrg` answers: the new organization, and its app team when it is made with one
 /// (the consent page's `createOrg` for a package).
@@ -470,7 +540,7 @@ fn authorize_invite_redemption(
     signature: &str,
 ) -> Result<Option<String>, Rejection> {
     let state = proofs.s;
-    if !state.invites.contains_key(invite_key) {
+    if !state.orgs.invites.contains_key(invite_key) {
         return Err(INVITE_GONE.into());
     }
     let used = crate::proof::verify_invite_redeem(invite_key, account, now, signature)?;
@@ -547,7 +617,7 @@ pub(super) fn prejudge(s: &SystemState, cmd: &SystemCmd) -> Result<(), Rejection
             actor,
             ..
         } => {
-            let judged = s.orgs.get(org).ok_or(NO_SUCH_ORG).and_then(|o| {
+            let judged = s.orgs.records.get(org).ok_or(NO_SUCH_ORG).and_then(|o| {
                 if !o.teams.contains_key(team) {
                     return Err(NO_SUCH_TEAM);
                 }
@@ -565,7 +635,7 @@ pub(super) fn prejudge(s: &SystemState, cmd: &SystemCmd) -> Result<(), Rejection
         _ => return Ok(()),
     };
     judged.map_err(|why| {
-        let Some(o) = s.orgs.get(org).filter(|o| o.role(actor).is_some()) else {
+        let Some(o) = s.orgs.records.get(org).filter(|o| o.role(actor).is_some()) else {
             return ORG_NOT_FOUND;
         };
         match team {
@@ -651,7 +721,7 @@ pub(super) fn apply(m: &mut super::Apply<'_>, cmd: SystemCmd) -> Result<Value, R
                 return Err("a tenant's records are restored only on its tenant group".into());
             }
             for (key, invite) in invites.into_iter().filter(|(_, i)| i.org == org) {
-                let _kept = state.invites.entry(key).or_insert(invite);
+                let _kept = state.orgs.invites.entry(key).or_insert(invite);
             }
             state
                 .used_proofs
@@ -666,21 +736,21 @@ pub(super) fn apply(m: &mut super::Apply<'_>, cmd: SystemCmd) -> Result<Value, R
         } => {
             // The tenant's app groups count up from its own block; a re-seed
             // never moves the counter back.
-            *state.next_group = state.next_group.max(app_groups_from);
-            if !state.orgs.contains_key(&org.org_id) {
+            *state.apps.next_group = state.apps.next_group.max(app_groups_from);
+            if !state.orgs.records.contains_key(&org.org_id) {
                 for app in apps.into_iter().filter(|a| a.org == org.org_id) {
-                    let _kept = state.apps.entry(app.app_id.clone()).or_insert(app);
+                    let _kept = state.apps.records.entry(app.app_id.clone()).or_insert(app);
                 }
             }
             seed_tenant(state, *org, members)
         }
         SystemCmd::BindInvite { invite_key, org } => {
-            let _prev = state.invite_org.insert(invite_key, org);
+            let _prev = state.orgs.invite_org.insert(invite_key, org);
             Ok(Value::Null)
         }
         SystemCmd::UnbindInvite { invite_key, org } => {
-            if state.invite_org.get(&invite_key) == Some(&org) {
-                let _gone = state.invite_org.remove(&invite_key);
+            if state.orgs.invite_org.get(&invite_key) == Some(&org) {
+                let _gone = state.orgs.invite_org.remove(&invite_key);
             }
             Ok(Value::Null)
         }
@@ -774,7 +844,7 @@ pub(super) fn apply(m: &mut super::Apply<'_>, cmd: SystemCmd) -> Result<Value, R
             actor,
             ..
         } => {
-            let organization = state.orgs.get_mut(&org).ok_or(NO_SUCH_ORG)?;
+            let organization = state.orgs.records.get_mut(&org).ok_or(NO_SUCH_ORG)?;
             remove_team_row(organization, &team, &account, &actor)?;
             Ok(Value::Null)
         }
@@ -869,7 +939,7 @@ fn create_org(state: &mut SystemState, cmd: SystemCmd) -> Result<Value, Rejectio
     check_known_account(state, &actor)?;
     if app_team
         .as_ref()
-        .is_some_and(|package| !state.packages.contains_key(package))
+        .is_some_and(|package| !state.packages.records.contains_key(package))
     {
         return Err(NO_SUCH_PACKAGE);
     }
@@ -878,7 +948,7 @@ fn create_org(state: &mut SystemState, cmd: SystemCmd) -> Result<Value, Rejectio
     let recovery = recovery_key
         .map(|key| recovery_key_of(key, at))
         .transpose()?;
-    if state.orgs.contains_key(&org_id) {
+    if state.orgs.records.contains_key(&org_id) {
         return Err(ORG_EXISTS);
     }
     check_org_allowance(state, &actor, at)?;
@@ -889,7 +959,7 @@ fn create_org(state: &mut SystemState, cmd: SystemCmd) -> Result<Value, Rejectio
     org.recovery = recovery;
     // The default capabilities are set once the app team is made, so its rows
     // are made under a new organization's default; a refused team removes the org.
-    let _prev = state.orgs.insert(org_id.clone(), org);
+    let _prev = state.orgs.records.insert(org_id.clone(), org);
     let Some(package) = app_team else {
         bind_tenant_group(state, &org_id);
         set_new_orgs_default(state, &org_id, capabilities);
@@ -955,7 +1025,7 @@ fn seed_tenant(
     org: crate::types::Org,
     members: Vec<crate::types::Account>,
 ) -> Result<Value, Rejection> {
-    let _kept = state.orgs.entry(org.org_id.clone()).or_insert(org);
+    let _kept = state.orgs.records.entry(org.org_id.clone()).or_insert(org);
     for account in members {
         let _kept = state
             .accounts
@@ -1034,7 +1104,8 @@ fn check_defined_capabilities(capabilities: Option<u32>) -> Result<(), Rejection
 /// as of `at` (an entry's own time, so every replica forgets alike).
 fn forget_held_orgs(state: &mut SystemState, at: u64) {
     state
-        .held_deleted_orgs
+        .orgs
+        .held_deleted
         .retain(|_, held| held.at.saturating_add(super::DELETED_ORG_HOLD_SECS) > at);
 }
 
@@ -1042,19 +1113,21 @@ fn forget_held_orgs(state: &mut SystemState, at: u64) {
 fn check_org_allowance(state: &SystemState, actor: &str, at: u64) -> Result<(), Rejection> {
     let owned = state
         .orgs
+        .records
         .values()
         .filter(|org| org.members.get(actor) == Some(&OrgRole::Owner))
         .count();
     // Its deleted organizations whose tenant groups may still be alive count
     // too, until the hold passes.
     let held = state
-        .held_deleted_orgs
+        .orgs
+        .held_deleted
         .values()
         .filter(|held| {
             held.owner == actor && held.at.saturating_add(super::DELETED_ORG_HOLD_SECS) > at
         })
         .count();
-    if owned + held >= state.quotas.max_orgs_per_account as usize {
+    if owned + held >= state.fleet.quotas.max_orgs_per_account as usize {
         return Err(Rejection::quota("organizations"));
     }
     Ok(())
@@ -1062,7 +1135,7 @@ fn check_org_allowance(state: &SystemState, actor: &str, at: u64) -> Result<(), 
 
 /// A new organization's default capabilities, when its creator named them.
 fn set_new_orgs_default(state: &mut SystemState, org_id: &str, capabilities: Option<u32>) {
-    if let (Some(bits), Some(org)) = (capabilities, state.orgs.get_mut(org_id)) {
+    if let (Some(bits), Some(org)) = (capabilities, state.orgs.records.get_mut(org_id)) {
         org.default_capabilities = bits;
     }
 }
@@ -1101,7 +1174,7 @@ fn make_app_team(
             }))
         }
         Err(why) => {
-            let _gone = state.orgs.remove(org_id);
+            let _gone = state.orgs.records.remove(org_id);
             Err(why)
         }
     }
@@ -1115,20 +1188,20 @@ fn delete_org(
     actor: &str,
     at: u64,
 ) -> Result<Value, Rejection> {
-    let organization = state.orgs.get(org).ok_or(NO_SUCH_ORG)?;
+    let organization = state.orgs.records.get(org).ok_or(NO_SUCH_ORG)?;
     if organization.role(actor) != Some(OrgRole::Owner) {
         return Err(ONLY_OWNER_DELETES_ORG);
     }
     let owner = Deployer::Org(org.to_owned());
-    if state.deployments.values().any(|d| d.owner == owner) {
+    if state.deployments.records.values().any(|d| d.owner == owner) {
         return Err(OWNS_A_DEPLOYMENT);
     }
     // Counted against its owner while its tenant group is being dropped, as
     // it was counted while it lived.
-    let _gone = state.orgs.remove(org);
+    let _gone = state.orgs.records.remove(org);
     if at > 0 {
         forget_held_orgs(state, at);
-        let _prev = state.held_deleted_orgs.insert(
+        let _prev = state.orgs.held_deleted.insert(
             org.to_owned(),
             super::HeldDeletedOrg {
                 owner: actor.to_owned(),
@@ -1146,13 +1219,14 @@ fn delete_org(
     // Root's mirror of it ends with it: a mirror computed before the deletion
     // is refused for the binding gone (`tenant_sync::apply_mirror`).
     let _unmirrored = state.mirrored.remove(org);
-    state.invites.retain(|_, invite| invite.org != org);
+    state.orgs.invites.retain(|_, invite| invite.org != org);
     // Its invites' routing entries go too: a token of a deleted organization
     // finds no tenant to redeem on.
-    state.invite_org.retain(|_, o| o != org);
+    state.orgs.invite_org.retain(|_, o| o != org);
     unbind_publishers(state, org);
     let apps: Vec<String> = state
         .apps
+        .records
         .values()
         .filter(|app| app.org == org)
         .map(|app| app.app_id.clone())
@@ -1169,14 +1243,15 @@ fn delete_org(
 /// publisher, and the signatures that bound them stay spent.
 fn unbind_publishers(state: &mut SystemState, org: &str) {
     let unbound: Vec<(String, u64)> = state
+        .packages
         .publishers
         .iter()
         .filter(|(_, binding)| binding.org == org)
         .map(|(signer, binding)| (signer.clone(), binding.generation))
         .collect();
     for (signer, generation) in unbound {
-        let _gone = state.publishers.remove(&signer);
-        let _prev = state.unbound_publishers.insert(signer, generation);
+        let _gone = state.packages.publishers.remove(&signer);
+        let _prev = state.packages.unbound_publishers.insert(signer, generation);
     }
 }
 
@@ -1187,7 +1262,7 @@ fn rename_org(
     name: String,
     actor: &str,
 ) -> Result<Value, Rejection> {
-    let organization = state.orgs.get_mut(&org).ok_or(NO_SUCH_ORG)?;
+    let organization = state.orgs.records.get_mut(&org).ok_or(NO_SUCH_ORG)?;
     if organization.role(actor) < Some(OrgRole::Admin) {
         return Err(ONLY_ADMINS_RENAME.into());
     }
@@ -1205,7 +1280,7 @@ fn set_org_metadata(
 ) -> Result<Value, Rejection> {
     check_org_metadata(state, org, &metadata, actor)?;
     state.check_metadata(org, MetadataSlot::Org, &metadata)?;
-    let organization = state.orgs.get_mut(org).ok_or(NO_SUCH_ORG)?;
+    let organization = state.orgs.records.get_mut(org).ok_or(NO_SUCH_ORG)?;
     organization.metadata = metadata;
     Ok(Value::Null)
 }
@@ -1218,7 +1293,7 @@ fn check_org_metadata(
     actor: &str,
 ) -> Result<(), Rejection> {
     metadata_fits(metadata)?;
-    let organization = state.orgs.get(org).ok_or(NO_SUCH_ORG)?;
+    let organization = state.orgs.records.get(org).ok_or(NO_SUCH_ORG)?;
     // Someone outside it learns nothing of it: refused as an id nobody holds.
     if organization.role(actor).is_none() {
         return Err(NO_SUCH_ORG);
@@ -1241,7 +1316,7 @@ fn set_member_metadata(
 ) -> Result<Value, Rejection> {
     check_member_metadata(state, org, &account, &metadata, actor)?;
     state.check_metadata(org, MetadataSlot::Member(&account), &metadata)?;
-    let organization = state.orgs.get_mut(org).ok_or(NO_SUCH_ORG)?;
+    let organization = state.orgs.records.get_mut(org).ok_or(NO_SUCH_ORG)?;
     if metadata.is_null() {
         let _gone = organization.member_metadata.remove(&account);
     } else {
@@ -1259,7 +1334,7 @@ fn check_member_metadata(
     actor: &str,
 ) -> Result<(), Rejection> {
     metadata_fits(metadata)?;
-    let organization = state.orgs.get(org).ok_or(NO_SUCH_ORG)?;
+    let organization = state.orgs.records.get(org).ok_or(NO_SUCH_ORG)?;
     if organization.role(account).is_none() {
         return Err(NOT_A_MEMBER);
     }
@@ -1279,7 +1354,7 @@ fn set_org_role(
     actor: &str,
 ) -> Result<Value, Rejection> {
     let known = state.accounts.records.contains_key(&account);
-    let organization = state.orgs.get_mut(org).ok_or(NO_SUCH_ORG)?;
+    let organization = state.orgs.records.get_mut(org).ok_or(NO_SUCH_ORG)?;
     let actor_role = organization.role(actor).ok_or(NOT_A_MEMBER)?;
     let current = organization.role(&account);
     if actor_role < OrgRole::Admin {
@@ -1310,7 +1385,7 @@ fn remove_org_member(
     account: &str,
     actor: &str,
 ) -> Result<Value, Rejection> {
-    let organization = state.orgs.get_mut(org).ok_or(NO_SUCH_ORG)?;
+    let organization = state.orgs.records.get_mut(org).ok_or(NO_SUCH_ORG)?;
     let actor_role = organization.role(actor).ok_or(NOT_A_MEMBER)?;
     let target_role = organization.role(account).ok_or(NOT_A_MEMBER)?;
     let leaving = actor == account;
@@ -1349,7 +1424,7 @@ fn create_team(state: &mut SystemState, cmd: SystemCmd) -> Result<Value, Rejecti
     };
     check_new_team(state, &org, &team_id, &actor, parent.as_deref(), join)?;
     state.check_new_team(&org)?;
-    let organization = state.orgs.get_mut(&org).ok_or(NO_SUCH_ORG)?;
+    let organization = state.orgs.records.get_mut(&org).ok_or(NO_SUCH_ORG)?;
     let members = BTreeMap::from([(actor, true)]);
     let _prev = organization.teams.insert(
         team_id.clone(),
@@ -1378,7 +1453,7 @@ fn check_new_team(
     parent: Option<&str>,
     join: TeamJoin,
 ) -> Result<(), Rejection> {
-    let organization = state.orgs.get(org).ok_or(NO_SUCH_ORG)?;
+    let organization = state.orgs.records.get(org).ok_or(NO_SUCH_ORG)?;
     if organization.teams.contains_key(team_id) {
         return Err(TEAM_EXISTS);
     }
@@ -1430,7 +1505,7 @@ fn set_team_member(state: &mut SystemState, cmd: SystemCmd) -> Result<Value, Rej
         // SAFETY: `apply` sends only a `SetTeamMember` here.
         unreachable!("set_team_member applies a SetTeamMember")
     };
-    let organization = state.orgs.get_mut(&org).ok_or(NO_SUCH_ORG)?;
+    let organization = state.orgs.records.get_mut(&org).ok_or(NO_SUCH_ORG)?;
     let role = role.unwrap_or(if lead {
         TeamRole::Lead
     } else {
@@ -1451,7 +1526,7 @@ fn set_team_members(
     actor: &str,
 ) -> Result<Value, Rejection> {
     check_team_batch(teams.iter().map(|row| row.team.as_str()))?;
-    let organization = state.orgs.get_mut(org).ok_or(NO_SUCH_ORG)?;
+    let organization = state.orgs.records.get_mut(org).ok_or(NO_SUCH_ORG)?;
     let mut next = organization.clone();
     for row in teams {
         let role = row.role.unwrap_or(TeamRole::Member);
@@ -1477,7 +1552,7 @@ fn update_team(state: &mut SystemState, cmd: SystemCmd) -> Result<Value, Rejecti
         // SAFETY: `apply` sends only an `UpdateTeam` here.
         unreachable!("update_team applies an UpdateTeam")
     };
-    let organization = state.orgs.get(&org).ok_or(NO_SUCH_ORG)?;
+    let organization = state.orgs.records.get(&org).ok_or(NO_SUCH_ORG)?;
     if !organization.teams.contains_key(&team) {
         return Err(NO_SUCH_TEAM);
     }
@@ -1492,7 +1567,7 @@ fn update_team(state: &mut SystemState, cmd: SystemCmd) -> Result<Value, Rejecti
     if let Some(metadata) = metadata.as_ref() {
         state.check_metadata(&org, MetadataSlot::Team(&team), metadata)?;
     }
-    let organization = state.orgs.get_mut(&org).ok_or(NO_SUCH_ORG)?;
+    let organization = state.orgs.records.get_mut(&org).ok_or(NO_SUCH_ORG)?;
     let current = organization.teams.get(&team).ok_or(NO_SUCH_TEAM)?;
     let parent_after = parent.clone().unwrap_or_else(|| current.parent.clone());
     let package_before = current.app_package().map(str::to_owned);
@@ -1675,7 +1750,7 @@ fn delete_team(
     keep_apps: bool,
 ) -> Result<Value, Rejection> {
     let apps = state.team_apps(org, team);
-    let organization = state.orgs.get_mut(org).ok_or(NO_SUCH_ORG)?;
+    let organization = state.orgs.records.get_mut(org).ok_or(NO_SUCH_ORG)?;
     if !organization.teams.contains_key(team) {
         return Err(NO_SUCH_TEAM);
     }
@@ -1695,7 +1770,7 @@ fn delete_team(
     }
     // An instance that keeps another way in, or is kept (`keep_apps`), loses only these
     // teams' grants: with none left, the owner alone reaches it.
-    for app in state.apps.values_mut().filter(|app| app.org == org) {
+    for app in state.apps.records.values_mut().filter(|app| app.org == org) {
         app.access = app.access.without_teams(&gone);
     }
     if keep_apps {
@@ -1722,7 +1797,7 @@ fn set_capabilities(
     capabilities: u32,
     actor: &str,
 ) -> Result<Value, Rejection> {
-    let organization = state.orgs.get_mut(org).ok_or(NO_SUCH_ORG)?;
+    let organization = state.orgs.records.get_mut(org).ok_or(NO_SUCH_ORG)?;
     if organization.role(&account).is_none() {
         return Err(NOT_A_MEMBER);
     }
@@ -1770,7 +1845,7 @@ fn set_all_apps(
     all_apps: bool,
     actor: &str,
 ) -> Result<Value, Rejection> {
-    let organization = state.orgs.get_mut(org).ok_or(NO_SUCH_ORG)?;
+    let organization = state.orgs.records.get_mut(org).ok_or(NO_SUCH_ORG)?;
     if !organization
         .role(actor)
         .is_some_and(|r| r >= OrgRole::Admin)
@@ -1797,7 +1872,7 @@ fn set_default_capabilities(
     capabilities: u32,
     actor: &str,
 ) -> Result<Value, Rejection> {
-    let organization = state.orgs.get_mut(org).ok_or(NO_SUCH_ORG)?;
+    let organization = state.orgs.records.get_mut(org).ok_or(NO_SUCH_ORG)?;
     let Some(team) = team else {
         check_admin(organization, actor)?;
         organization.default_capabilities = capabilities;
@@ -1820,7 +1895,7 @@ fn remove_team_members(
     actor: &str,
 ) -> Result<Value, Rejection> {
     check_team_batch(teams.iter().map(String::as_str))?;
-    let organization = state.orgs.get_mut(org).ok_or(NO_SUCH_ORG)?;
+    let organization = state.orgs.records.get_mut(org).ok_or(NO_SUCH_ORG)?;
     let mut next = organization.clone();
     for team in teams {
         remove_team_row(&mut next, team, account, actor)?;
@@ -1837,7 +1912,7 @@ fn create_invite(
     invite: Invite,
     actor: AccountId,
 ) -> Result<Value, Rejection> {
-    let organization = state.orgs.get(&invite.org).ok_or(NO_SUCH_ORG)?;
+    let organization = state.orgs.records.get(&invite.org).ok_or(NO_SUCH_ORG)?;
     let role = organization.role(&actor).ok_or(NOT_A_MEMBER)?;
     check_inviter_reach(organization, &invite, &actor, role)?;
     if invite.role > role || (invite.role == OrgRole::Owner) {
@@ -1853,14 +1928,14 @@ fn create_invite(
     {
         return Err(CANNOT_GRANT_UNHELD);
     }
-    if state.sign_up_invites.contains_key(&invite_key) {
+    if state.sign_up.invites.contains_key(&invite_key) {
         return Err(INVITE_EXISTS);
     }
     let invite = Invite {
         created_by: actor,
         ..invite
     };
-    let _prev = state.invites.insert(invite_key, invite);
+    let _prev = state.orgs.invites.insert(invite_key, invite);
     Ok(Value::Null)
 }
 
@@ -1911,7 +1986,7 @@ fn set_org_settings(
     if settings.is_empty() {
         return Err(NO_SETTING_TO_CHANGE);
     }
-    let organization = state.orgs.get_mut(org).ok_or(NO_SUCH_ORG)?;
+    let organization = state.orgs.records.get_mut(org).ok_or(NO_SUCH_ORG)?;
     if let Some(allow) = settings.allow_guests {
         organization.allow_guests = allow;
     }
@@ -1932,14 +2007,14 @@ fn revoke_invite(
     invite_key: &str,
     actor: &str,
 ) -> Result<Value, Rejection> {
-    let invite = state.invites.get(invite_key).ok_or(INVITE_GONE)?;
+    let invite = state.orgs.invites.get(invite_key).ok_or(INVITE_GONE)?;
     if invite.org != org {
         return Err(INVITE_GONE.into());
     }
     if !state.sees_invite_self(invite, actor) {
         return Err(ONLY_CREATOR_OR_MANAGERS_REVOKE_ORG_INVITE);
     }
-    let _gone = state.invites.remove(invite_key);
+    let _gone = state.orgs.invites.remove(invite_key);
     Ok(Value::Null)
 }
 
@@ -2000,7 +2075,7 @@ impl SystemState {
     ) -> Result<Value, Rejection> {
         use crate::types::caps;
 
-        let o = self.orgs.get(org).ok_or("no such organization")?;
+        let o = self.orgs.records.get(org).ok_or("no such organization")?;
         if !o.role(actor).is_some_and(|r| r >= OrgRole::Admin) {
             return Err(ONLY_ADMINS_INSTALL.into());
         }
@@ -2012,6 +2087,7 @@ impl SystemState {
             Some(specs) => specs,
             None => self
                 .apps
+                .records
                 .values()
                 .filter(in_org)
                 .filter(|a| a.access.org_wide())
@@ -2057,7 +2133,11 @@ impl SystemState {
             if plans.iter().any(|p| p.package == spec.package) {
                 return Err("a package is named twice".into());
             }
-            let record = self.packages.get(&spec.package).ok_or("no such package")?;
+            let record = self
+                .packages
+                .records
+                .get(&spec.package)
+                .ok_or("no such package")?;
             let newest = record.latest_where(|v| self.sees_release(v, actor));
             if named && newest.is_none() {
                 return Err("no such package".into());
@@ -2100,7 +2180,7 @@ impl SystemState {
                     }
                     let ids: BTreeSet<AppId> = ids.into_iter().collect();
                     for id in &ids {
-                        let a = self.apps.get(id).ok_or("no such app")?;
+                        let a = self.apps.records.get(id).ok_or("no such app")?;
                         if a.org != org || !of_package(a) {
                             return Err(
                                 "an instance named is not of that package in this organization"
@@ -2112,6 +2192,7 @@ impl SystemState {
                 }
                 None => self
                     .apps
+                    .records
                     .values()
                     .filter(in_org)
                     .filter(|a| a.access.org_wide() && of_package(a))
@@ -2120,11 +2201,13 @@ impl SystemState {
             };
             let reach = instances
                 .iter()
-                .filter_map(|id| self.apps.get(id))
+                .filter_map(|id| self.apps.records.get(id))
                 .flat_map(|a| {
                     o.members
                         .keys()
-                        .filter(|m| self.may_reach(a, Some(m.as_str()), self.orgs.get(&a.org)))
+                        .filter(|m| {
+                            self.may_reach(a, Some(m.as_str()), self.orgs.records.get(&a.org))
+                        })
                         .cloned()
                         .collect::<Vec<_>>()
                 })
@@ -2148,7 +2231,11 @@ impl SystemState {
             + plans.iter().filter(|p| p.team.is_none()).count();
         let shared = shared.unwrap_or(!per_app && app_teams >= 2);
 
-        let o = self.orgs.get_mut(org).ok_or("no such organization")?;
+        let o = self
+            .orgs
+            .records
+            .get_mut(org)
+            .ok_or("no such organization")?;
         let mut report = Vec::with_capacity(plans.len());
         for plan in plans {
             let created = plan.team.is_none();
@@ -2287,14 +2374,14 @@ impl SystemState {
                 dropped,
             });
             for id in &plan.instances {
-                if let Some(a) = self.apps.get_mut(id) {
+                if let Some(a) = self.apps.records.get_mut(id) {
                     a.access = a.access.onto_team(team_id.clone());
                 }
             }
         }
         if shared {
             // Close every app team, its people kept as rows of their own.
-            let o = self.orgs.get(org).ok_or("no such organization")?;
+            let o = self.orgs.records.get(org).ok_or("no such organization")?;
             let open: Vec<(TeamId, Vec<AccountId>)> = o
                 .teams
                 .values()
@@ -2309,7 +2396,11 @@ impl SystemState {
                     (t.team_id.clone(), inside)
                 })
                 .collect();
-            let o = self.orgs.get_mut(org).ok_or("no such organization")?;
+            let o = self
+                .orgs
+                .records
+                .get_mut(org)
+                .ok_or("no such organization")?;
             for (id, inside) in open {
                 let Some(t) = o.teams.get_mut(&id) else {
                     continue;
@@ -2323,6 +2414,7 @@ impl SystemState {
         }
         let mode = self
             .orgs
+            .records
             .get(org)
             .map_or(crate::types::OrgMode::Legacy, Org::mode);
         Ok(json!(AppTeamsScoped {
@@ -2336,6 +2428,6 @@ impl SystemState {
     /// `DeleteTeam { keep_apps }` the same apps stay, without those teams' grants.
     #[must_use]
     pub fn team_apps(&self, org: &str, team: &str) -> Vec<AppId> {
-        self.team_apps_at(self.orgs.get(org), team)
+        self.team_apps_at(self.orgs.records.get(org), team)
     }
 }

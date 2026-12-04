@@ -95,7 +95,7 @@ async fn a_moved_app_is_off_while_roots_mirror_still_names_the_old_epoch() {
         .unwrap();
     let node = w.c.nodes[0].as_ref().unwrap().node.clone();
     assert_eq!(
-        node.sys(|s| s.apps[&w.app].org.clone()),
+        node.sys(|s| s.apps.records[&w.app].org.clone()),
         w.org,
         "root's mirror must still lag"
     );

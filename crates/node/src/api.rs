@@ -119,7 +119,7 @@ pub(crate) use public_links::{
     revoke_public_link, PublicLinkBody,
 };
 mod recovery;
-mod relay;
+pub(crate) mod relay;
 mod restore;
 mod sign_up;
 mod undo;
@@ -712,7 +712,7 @@ pub(crate) fn app_origin(node: &Node, origin: &str) -> Option<AppOrigin> {
             registration: String::new(),
         });
     }
-    let held = node.sys(|s| s.package_origins.get(origin).cloned())?;
+    let held = node.sys(|s| s.packages.package_origins.get(origin).cloned())?;
     if crate::origins::covers_cluster(&held.rp_id, &node.config.rp_id) {
         return None;
     }
@@ -840,7 +840,7 @@ impl Principal {
         now: u64,
         org: Option<&crate::types::Org>,
     ) -> bool {
-        let Some(app) = s.apps.get(app_id) else {
+        let Some(app) = s.apps.records.get(app_id) else {
             return false;
         };
         let credential = match (&self.session, &self.api_key) {
@@ -1001,7 +1001,7 @@ impl Principal {
                 OwnTeam::BelowHoldingOwnApps => s
                     .team_apps_at(o, team)
                     .iter()
-                    .filter_map(|a| s.apps.get(a).cloned())
+                    .filter_map(|a| s.apps.records.get(a).cloned())
                     .collect(),
                 OwnTeam::AppTeamOrBelow | OwnTeam::Below => Vec::new(),
             };
@@ -1693,11 +1693,12 @@ async fn attestation(
             // does not wait for the directory to name it.
             let _fresh = node.sys_fresh().await;
             let org = node
-                .sys(|s| s.apps.get(app).map(|a| a.org.clone()))
+                .sys(|s| s.apps.records.get(app).map(|a| a.org.clone()))
                 .and_then(|o| node.org_of(&o));
             let rec = node
                 .sys(|s| {
                     s.apps
+                        .records
                         .get(app)
                         .filter(|a| s.may_reach(a, None, org.as_ref()))
                         .cloned()
@@ -1722,6 +1723,7 @@ async fn attestation(
             let me = node.config.node_id;
             let runs = node.sys(|s| {
                 s.apps
+                    .records
                     .values()
                     .any(|a| a.bundle == wanted && a.replicas.contains(&me))
             });
@@ -2059,7 +2061,7 @@ fn fresh_record<'s>(
     s: &'s SystemState,
     app: &crate::types::AppRecord,
 ) -> Option<&'s crate::types::AppRecord> {
-    s.apps.get(&app.app_id)
+    s.apps.records.get(&app.app_id)
 }
 
 /// Whether `account` may reach `app`, judged on the app's record as applied
@@ -2249,7 +2251,7 @@ async fn step_up(
     // only: never for the account, the rest of an organization, the
     // cluster or another package.
     if p.bound_app().is_some() {
-        match node.sys(|s| s.apps.get(app_id).cloned()) {
+        match node.sys(|s| s.apps.records.get(app_id).cloned()) {
             Some(app) => p.within(node, &app)?,
             None => {
                 let own_team = app_id
@@ -2389,7 +2391,7 @@ async fn step_up(
 /// `a_removed_member_stops_receiving_a_runs_events`.
 pub(crate) async fn still_admitted(node: &Node, p: &Principal, app_id: &str) -> bool {
     let org = node
-        .sys(|s| s.apps.get(app_id).map(|a| a.org.clone()))
+        .sys(|s| s.apps.records.get(app_id).map(|a| a.org.clone()))
         .and_then(|o| node.org_of(&o));
     node.sys_caught_up().await
         && node.sys(|s| p.admitted_on(s, app_id, now_secs(), org.as_ref()))
@@ -2471,7 +2473,7 @@ fn local_events(
                 }
             }
             let org = node
-                .sys(|s| s.apps.get(&app).map(|a| a.org.clone()))
+                .sys(|s| s.apps.records.get(&app).map(|a| a.org.clone()))
                 .and_then(|o| node.org_of(&o));
             node.sys(|s| {
                 if principal
@@ -2486,7 +2488,7 @@ fn local_events(
                         .filter(|e| match &e.audience {
                             None => true,
                             // Reach is judged already: above, or by the peer that asked.
-                            Some(audience) => s.apps.get(&app).is_some_and(|a| {
+                            Some(audience) => s.apps.records.get(&app).is_some_and(|a| {
                                 let (from, to) = (e.caller.as_deref(), subscriber.as_deref());
                                 if principal.is_some() || peer_judged {
                                     s.hears(a, audience, from, to, org.as_ref())
@@ -2672,16 +2674,16 @@ fn metrics_response(node: &Node, disk: (u64, u64)) -> Response {
         (
             s.replica_nodes().count(),
             s.job_nodes().count(),
-            s.apps.len(),
+            s.apps.records.len(),
             s.accounts.records.len(),
-            s.orgs.len(),
-            s.packages.len(),
-            s.bundles.values().map(|b| b.size).sum::<u64>(),
+            s.orgs.records.len(),
+            s.packages.records.len(),
+            s.packages.bundles.values().map(|b| b.size).sum::<u64>(),
         )
     });
     let system = node.system.status();
     let hosted: Vec<(String, calimero_log::Status)> = node
-        .sys(|s| s.apps.keys().cloned().collect::<Vec<_>>())
+        .sys(|s| s.apps.records.keys().cloned().collect::<Vec<_>>())
         .into_iter()
         .filter_map(|a| node.hosted(&a).map(|g| (a, g.status())))
         .collect();
@@ -2801,8 +2803,13 @@ fn metrics_response(node: &Node, disk: (u64, u64)) -> Response {
             c.applied
         );
     }
-    let (accounts, orgs, apps) =
-        node.sys(|s| (s.accounts.records.len(), s.orgs.len(), s.apps.len()));
+    let (accounts, orgs, apps) = node.sys(|s| {
+        (
+            s.accounts.records.len(),
+            s.orgs.records.len(),
+            s.apps.records.len(),
+        )
+    });
     let _r = writeln!(
         out,
         "# HELP calimero_system_records Records the root system state holds here, by kind: what the control plane's size follows.\n# TYPE calimero_system_records gauge\ncalimero_system_records{{kind=\"accounts\"}} {accounts}\ncalimero_system_records{{kind=\"orgs\"}} {orgs}\ncalimero_system_records{{kind=\"apps\"}} {apps}"
@@ -2834,7 +2841,7 @@ fn metrics_response(node: &Node, disk: (u64, u64)) -> Response {
         "system".to_owned(),
         &node.system,
     )];
-    for app in node.sys(|s| s.apps.keys().cloned().collect::<Vec<_>>()) {
+    for app in node.sys(|s| s.apps.records.keys().cloned().collect::<Vec<_>>()) {
         if let Some(g) = node.hosted(&app) {
             samples.push(crate::metrics::raft_sample(
                 g.status().group.to_string(),
@@ -2903,7 +2910,7 @@ impl PageQuery {
 /// Every registered node's attested release, attesting a node first if this
 /// one has not yet (each waits at most [`PLACEMENT_RELEASE_WAIT`]).
 async fn attested_releases(node: &Node) -> BTreeMap<u64, Option<String>> {
-    let ids: Vec<u64> = node.sys(|s| s.nodes.keys().copied().collect());
+    let ids: Vec<u64> = node.sys(|s| s.fleet.nodes.keys().copied().collect());
     let releases = futures_util::future::join_all(
         ids.iter()
             .map(|id| tokio::time::timeout(PLACEMENT_RELEASE_WAIT, node.release_of_node(*id))),
@@ -2927,7 +2934,12 @@ pub(crate) const LAST_WRITE_WAIT: Duration = Duration::from_secs(2);
 async fn with_last_writes(node: &Node, apps: &mut [Value]) {
     let records: Vec<Option<crate::types::AppRecord>> = node.sys(|s| {
         apps.iter()
-            .map(|a| a["app"].as_str().and_then(|id| s.apps.get(id)).cloned())
+            .map(|a| {
+                a["app"]
+                    .as_str()
+                    .and_then(|id| s.apps.records.get(id))
+                    .cloned()
+            })
             .collect()
     });
     let writes = futures_util::future::join_all(records.iter().map(|r| async move {
@@ -2971,6 +2983,7 @@ async fn scope_report(
     let org_recs: std::collections::HashMap<crate::types::OrgId, crate::types::Org> = node
         .sys(|s| {
             s.apps
+                .records
                 .values()
                 .map(|a| a.org.clone())
                 .collect::<std::collections::BTreeSet<_>>()
@@ -3173,7 +3186,7 @@ fn operator_proof(
     args: &Value,
     given: Option<OperatorProofBody>,
 ) -> Result<Value, ApiError> {
-    let key = node.sys(|s| s.operator_key.clone());
+    let key = node.sys(|s| s.fleet.operator_key.clone());
     let mut statement = crate::proof::Statement::new(subject, method, args);
     let Some(given) = given else {
         let Some(key) = key else {
@@ -3483,7 +3496,7 @@ mod tests {
             let record = serde_json::from_value(serde_json::json!({
                 "name": name, "signerId": signer, "owner": "a", "versions": {} }))
             .unwrap();
-            let _prev = s.packages.insert(name.into(), record);
+            let _prev = s.packages.records.insert(name.into(), record);
         };
         package(&mut s, "p", "did:key:one");
         package(&mut s, "q", "did:key:one");
@@ -3493,7 +3506,7 @@ mod tests {
                 "createdAt": created }))
             .unwrap()
         };
-        let _prev = s.deployments.insert("d".into(), deployment(1));
+        let _prev = s.deployments.records.insert("d".into(), deployment(1));
         let site = |s: &SystemState, package: &str, deployment: Option<&str>| {
             s.served_site(&crate::app_host::Site {
                 package: package.into(),
@@ -3512,7 +3525,7 @@ mod tests {
             "the name freed and taken by another publisher"
         );
         package(&mut s, "p", "did:key:one");
-        let _prev = s.deployments.insert("d".into(), deployment(2));
+        let _prev = s.deployments.records.insert("d".into(), deployment(2));
         assert_ne!(
             deployed,
             site(&s, "p", Some("d")),

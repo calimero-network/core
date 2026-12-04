@@ -529,7 +529,7 @@ impl SegmentSource {
         if let Some(bytes) = node.local_segment(hash) {
             return Some(bytes);
         }
-        let app = node.sys(|s| s.apps.get(&self.app_id).cloned())?;
+        let app = node.sys(|s| s.apps.records.get(&self.app_id).cloned())?;
         let peers = node.other_replicas(&app);
         let fetch = tokio::time::timeout(FETCH_WAIT, node.segment_from(hash, &peers));
         block_on(self.runtime.as_ref()?, fetch)?.ok()?.ok()
@@ -932,15 +932,15 @@ impl Node {
         let me = self.config.node_id;
         let (group, replicas, source_peers) = self
             .sys(|s| {
-                let t = s.apps.get(target)?;
-                let peers: Vec<String> = (s.apps.get(source).map(|a| a.replicas.clone()))
+                let t = s.apps.records.get(target)?;
+                let peers: Vec<String> = (s.apps.records.get(source).map(|a| a.replicas.clone()))
                     .unwrap_or_default()
                     .iter()
                     .filter(|id| **id != me)
-                    .filter_map(|id| s.nodes.get(id).map(|n| n.addr.clone()))
+                    .filter_map(|id| s.fleet.nodes.get(id).map(|n| n.addr.clone()))
                     .collect();
                 let replicas: Vec<(NodeId, String)> = (t.replicas.iter())
-                    .filter_map(|id| s.nodes.get(id).map(|n| (*id, n.addr.clone())))
+                    .filter_map(|id| s.fleet.nodes.get(id).map(|n| (*id, n.addr.clone())))
                     .collect();
                 Some((t.group, replicas, peers))
             })
@@ -979,7 +979,7 @@ impl Node {
     /// is not learnt by `deadline` is left out.
     async fn push_targets(&self, app_id: &str, deadline: Instant) -> Option<Targets> {
         let status = self.hosted(app_id)?.status();
-        let group = self.sys(|s| s.apps.get(app_id).map(|a| a.group))?;
+        let group = self.sys(|s| s.apps.records.get(app_id).map(|a| a.group))?;
         let members: Vec<(NodeId, String)> = self.sys(|s| {
             (status.voters.iter().chain(&status.learners))
                 .filter_map(|id| s.replica_node(id).map(|n| (*id, n.addr.clone())))

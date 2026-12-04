@@ -258,7 +258,7 @@ pub(super) fn apply(
     let registered: Vec<u64> = state
         .replica_nodes()
         .map(|node| node.id)
-        .filter(|id| !state.removed_nodes.contains(id))
+        .filter(|id| !state.fleet.removed_nodes.contains(id))
         .collect();
     if registered.is_empty() || !nodes.keys().copied().eq(registered.iter().copied()) {
         return Err(NOT_EVERY_NODE.into());

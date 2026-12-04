@@ -66,11 +66,15 @@ fn answer(node: &Node, holder: &BackupHolder) -> Json<BackupKeyAnswer> {
 pub(super) fn backup_key_answer(s: &SystemState, holder: &BackupHolder) -> BackupKeyAnswer {
     BackupKeyAnswer {
         holder: holder.clone(),
-        key: s.backup_keys.get(&holder.key()).map(|k| BackupKeyView {
-            public_key: k.public_key.clone(),
-            set_at: k.set_at,
-            set_by: k.set_by.clone(),
-        }),
+        key: s
+            .recovery
+            .backup_keys
+            .get(&holder.key())
+            .map(|k| BackupKeyView {
+                public_key: k.public_key.clone(),
+                set_at: k.set_at,
+                set_by: k.set_by.clone(),
+            }),
         apps: s.apps_of_holder(holder).count(),
     }
 }

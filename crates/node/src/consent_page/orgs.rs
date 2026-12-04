@@ -262,7 +262,7 @@ fn not_a_member() -> ApiError {
 
 /// `account`'s organization `org` and role there; `404` outside it.
 fn org_for(s: &SystemState, org: &str, account: &str) -> Result<(Org, OrgRole), ApiError> {
-    let o = s.orgs.get(org).ok_or_else(no_org)?;
+    let o = s.orgs.records.get(org).ok_or_else(no_org)?;
     let role = o.role(account).ok_or_else(no_org)?;
     Ok((o.clone(), role))
 }
@@ -308,9 +308,10 @@ fn teams_of(o: &Org, account: &str) -> Vec<String> {
 /// (any but a public one): what leaving or being removed takes.
 fn member_apps(s: &SystemState, org: &str, account: &str) -> Vec<String> {
     s.apps
+        .records
         .values()
         .filter(|a| a.org == org && !a.access.anyone())
-        .filter(|a| s.may_reach(a, Some(account), s.orgs.get(&a.org)))
+        .filter(|a| s.may_reach(a, Some(account), s.orgs.records.get(&a.org)))
         .map(|a| a.name.clone())
         .collect()
 }
@@ -420,8 +421,8 @@ fn holds(s: &SystemState, org: &str, o: &Org) -> Holds {
     Holds {
         members: o.members.len(),
         teams: o.teams.len(),
-        invites: s.invites.values().filter(|i| i.org == org).count(),
-        apps: s.apps.values().filter(|a| a.org == org).count(),
+        invites: s.orgs.invites.values().filter(|i| i.org == org).count(),
+        apps: s.apps.records.values().filter(|a| a.org == org).count(),
     }
 }
 
@@ -488,6 +489,7 @@ fn leave(s: &SystemState, account: &str, sub: OrgSubject) -> Result<(OrgAction, 
     let apps = member_apps(s, &org, account);
     let owned = s
         .apps
+        .records
         .values()
         .filter(|a| a.org == org && a.owner == account)
         .count();
@@ -891,6 +893,7 @@ fn revoke(
     let (o, _role) = org_for(s, &org, actor)?;
     // `RevokeInvite`: whoever sees it (`SystemState::sees_invite`).
     let inv = s
+        .orgs
         .invites
         .get(&invite_key)
         .filter(|i| i.org == org && s.sees_invite_self(i, actor))
@@ -988,7 +991,7 @@ fn delete(s: &SystemState, actor: &str, sub: OrgSubject) -> Result<(OrgAction, V
         ));
     }
     let owner = crate::system::Deployer::Org(org.clone());
-    if s.deployments.values().any(|d| d.owner == owner) {
+    if s.deployments.records.values().any(|d| d.owner == owner) {
         return Err(ApiError::conflict(
             "the organization owns a deployment; delete it first",
         ));
@@ -997,6 +1000,7 @@ fn delete(s: &SystemState, actor: &str, sub: OrgSubject) -> Result<(OrgAction, V
     let h = holds(s, &org, &o);
     let apps: Vec<String> = s
         .apps
+        .records
         .values()
         .filter(|a| a.org == org)
         .map(|a| a.name.clone())
@@ -1244,7 +1248,7 @@ fn all_apps(
 fn egress_off_now(s: &SystemState, org: &Org, app: Option<&str>) -> bool {
     match app {
         None => org.egress_off,
-        Some(id) => s.apps.get(id).is_some_and(|a| a.egress_off),
+        Some(id) => s.apps.records.get(id).is_some_and(|a| a.egress_off),
     }
 }
 
@@ -1263,6 +1267,7 @@ fn egress(
         None => None,
         Some(id) => Some(
             s.apps
+                .records
                 .get(id)
                 .filter(|a| a.org == org)
                 .ok_or_else(|| ApiError::not_found("no such app"))?,
@@ -1290,7 +1295,7 @@ fn egress(
     // holds outbound approvals), each reached again by the apps' own code.
     let approved: Vec<String> = {
         let approvals = if s.governance().outbound == crate::system::Authority::Operator {
-            &s.operator_outbound
+            &s.approvals.operator_outbound
         } else {
             &o.outbound_approvals
         };
@@ -1390,7 +1395,11 @@ pub(super) fn still_current(node: &Node, action: &OrgAction) -> Result<(), ApiEr
     // A deletion's count is the organization's own shard's, as the page took it.
     if let OrgAction::Delete { org, holds: h } = action {
         return node.sys_org(org, |s| {
-            if s.orgs.get(org).is_some_and(|o| holds(s, org, o) == *h) {
+            if s.orgs
+                .records
+                .get(org)
+                .is_some_and(|o| holds(s, org, o) == *h)
+            {
                 Ok(())
             } else {
                 Err(stale("what the organization holds"))
@@ -1406,7 +1415,7 @@ pub(super) fn still_current(node: &Node, action: &OrgAction) -> Result<(), ApiEr
         OrgAction::SetMemberRole {
             org, account, from, ..
         } => {
-            let now = s.orgs.get(org).and_then(|o| o.role(account));
+            let now = s.orgs.records.get(org).and_then(|o| o.role(account));
             if now == Some(*from) {
                 Ok(())
             } else {
@@ -1414,14 +1423,18 @@ pub(super) fn still_current(node: &Node, action: &OrgAction) -> Result<(), ApiEr
             }
         }
         OrgAction::Rename { org, from, .. } => {
-            if s.orgs.get(org).is_some_and(|o| &o.name == from) {
+            if s.orgs.records.get(org).is_some_and(|o| &o.name == from) {
                 Ok(())
             } else {
                 Err(stale("the organization's name"))
             }
         }
         OrgAction::Delete { org, holds: h } => {
-            if s.orgs.get(org).is_some_and(|o| holds(s, org, o) == *h) {
+            if s.orgs
+                .records
+                .get(org)
+                .is_some_and(|o| holds(s, org, o) == *h)
+            {
                 Ok(())
             } else {
                 Err(stale("what the organization holds"))
@@ -1436,6 +1449,7 @@ pub(super) fn still_current(node: &Node, action: &OrgAction) -> Result<(), ApiEr
         } => {
             let now = s
                 .orgs
+                .records
                 .get(org)
                 .and_then(|o| current_caps(o, account.as_deref(), team.as_deref()).ok());
             if now == Some(*from) {
@@ -1447,7 +1461,11 @@ pub(super) fn still_current(node: &Node, action: &OrgAction) -> Result<(), ApiEr
         OrgAction::SetAllApps {
             org, account, from, ..
         } => {
-            let now = s.orgs.get(org).map(|o| o.all_apps.contains(account));
+            let now = s
+                .orgs
+                .records
+                .get(org)
+                .map(|o| o.all_apps.contains(account));
             if now == Some(*from) {
                 Ok(())
             } else {
@@ -1459,6 +1477,7 @@ pub(super) fn still_current(node: &Node, action: &OrgAction) -> Result<(), ApiEr
         } => {
             let now = s
                 .orgs
+                .records
                 .get(org)
                 .map(|o| egress_off_now(s, o, app.as_deref()));
             if now == Some(*from_off) {

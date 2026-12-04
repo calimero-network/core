@@ -164,7 +164,10 @@ impl ProxiedCluster {
         };
         let deadline = tokio::time::Instant::now() + FORM_TIMEOUT;
         while tokio::time::Instant::now() < deadline {
-            if c.nodes.iter().all(|r| r.node.sys(|s| s.nodes.len() == 3)) {
+            if c.nodes
+                .iter()
+                .all(|r| r.node.sys(|s| s.fleet.nodes.len() == 3))
+            {
                 return c;
             }
             tokio::time::sleep(Duration::from_millis(100)).await;
@@ -174,7 +177,7 @@ impl ProxiedCluster {
             .iter()
             .map(|r| {
                 let st = r.node.system.status();
-                let nodes = r.node.sys(|s| s.nodes.len());
+                let nodes = r.node.sys(|s| s.fleet.nodes.len());
                 format!("nodes {nodes}, term {}, leader {:?}", st.term, st.leader)
             })
             .collect();
@@ -379,6 +382,7 @@ async fn a_grant_is_honoured_by_a_follower_that_has_not_applied_it_yet() {
     assert!(
         follower_node.sys(|s| s
             .apps
+            .records
             .get(&app)
             .is_some_and(|a| !s.may_reach_self(a, Some(&bob_id)))),
         "the follower must still hold the record without the grant"
@@ -455,6 +459,7 @@ async fn a_revocation_holds_on_a_follower_that_has_not_applied_it_yet() {
         || {
             follower_node.sys(|s| {
                 s.apps
+                    .records
                     .get(&app)
                     .is_some_and(|a| s.may_reach_self(a, Some(&bob_id)))
             })
@@ -479,6 +484,7 @@ async fn a_revocation_holds_on_a_follower_that_has_not_applied_it_yet() {
     assert!(
         follower_node.sys(|s| s
             .apps
+            .records
             .get(&app)
             .is_some_and(|a| s.may_reach_self(a, Some(&bob_id)))),
         "the follower must still hold the record with the grant"
@@ -638,7 +644,8 @@ async fn a_former_owner_does_not_manage_the_app_on_a_follower_behind_the_transfe
     let bob_on_leader = c.client(leader);
     let _s = bob_on_leader.sign_in(&mut b).await.unwrap();
     let follower_node = &c.nodes[follower].node;
-    let applied = |n: &calimero_node::Node| n.sys(|s| s.apps.get(&app).map(|r| r.owner.clone()));
+    let applied =
+        |n: &calimero_node::Node| n.sys(|s| s.apps.records.get(&app).map(|r| r.owner.clone()));
     assert_eq!(applied(follower_node), Some(bob_account.clone()));
     c.hold[follower].send_replace(true);
     bob_on_leader
@@ -864,7 +871,7 @@ async fn a_deployment_deleted_through_the_leader_is_gone_on_a_follower_behind() 
         .unwrap();
     let id = created["id"].as_str().unwrap().to_owned();
     let follower_node = &c.nodes[follower].node;
-    let here = || follower_node.sys(|s| s.deployments.contains_key(&id));
+    let here = || follower_node.sys(|s| s.deployments.records.contains_key(&id));
     crate::harness::poll::until(
         crate::harness::poll::EVENTUALLY,
         "the follower holds the deployment",
@@ -1048,6 +1055,7 @@ async fn a_revocation_committed_before_the_round_holds_on_a_leader_behind() {
     let reaches = || {
         leader_node.sys(|s| {
             s.apps
+                .records
                 .get(&app)
                 .is_some_and(|a| s.may_reach_self(a, Some(&bob_id)))
         })
@@ -1233,6 +1241,7 @@ async fn an_undo_counts_lost_writes_from_a_majority_where_the_restore_points_nod
         || {
             holder_node.sys(|s| {
                 s.apps
+                    .records
                     .get(&app)
                     .and_then(|a| a.restore_point.clone())
                     .and_then(|p| p.file)

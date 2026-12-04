@@ -34,7 +34,12 @@ pub(super) mod generated;
 mod shape;
 mod trace;
 
+use calimero_sealed::file::{ARGS_HEADER, KEY_HEADER, STREAM_CONTENT_TYPE};
 use shape::{parse, Shape};
+
+use super::call_body::MAX_ARGS_HEADER_BYTES;
+
+const BYTE_BODY_MEDIA: &str = "application/octet-stream"; // the media type a generated client sends a byte body as
 
 /// Who may call a route: the terms of the "Who" column in `operate/admin-api.mdx`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -192,6 +197,8 @@ struct Op {
     body: Body,
     query: Option<Input>,
     reply: Reply,
+    /// The JSON answer may instead be a stream of byte parts ([`STREAM_CONTENT_TYPE`]).
+    streams: bool,
     /// `412 CONFIRM_REQUIRED` first: a passkey assertion over the exact request.
     step_up: bool,
     /// When the step-up applies, if not always (`x-calimero-step-up-when`).
@@ -221,6 +228,7 @@ fn op(
         body: Body::None,
         query: None,
         reply: Reply::Json("{}"),
+        streams: false,
         step_up: false,
         step_up_when: "",
         user_verification: "required",
@@ -337,6 +345,18 @@ impl Op {
 
     fn text(mut self, what: &'static str) -> Self {
         self.reply = Reply::Text(what);
+        self
+    }
+
+    /// The JSON answer is a stream of byte parts when the view answers one.
+    fn or_stream(mut self) -> Self {
+        self.streams = true;
+        self
+    }
+
+    /// A stream of byte parts ([`STREAM_CONTENT_TYPE`]).
+    fn stream(mut self, what: &'static str) -> Self {
+        self.reply = Reply::Bytes(STREAM_CONTENT_TYPE, what);
         self
     }
 
@@ -2031,8 +2051,8 @@ fn components() -> Vec<Component> {
         .of::<crate::types::NodeRecord>(),
         component(
             "Quotas",
-            "The per-account limits, and the compute and file limits of each organization (or personal account) that has no override. `maxFuelPerDeveloperPerDay` (0: no limit) is a decimal string; the others are JSON numbers. `maxTeamsPerOrg`, `maxMetadataBytesPerOrg` and `maxMetadataBytesPerAccount` bound what an organization, and the organizations an account owns, keep in the system state.",
-            "{ maxAppsPerAccount: uint, maxBundleBytesPerAccount: uint, maxApiKeysPerAccount: uint, maxOrgsPerAccount: uint, maxAccounts: uint, maxFileBytesPerOrg: uint, maxConcurrentRunsPerOrg: uint, computeFuelPerOrg: uint, maxFuelPerDeveloperPerDay: u64, maxTeamsPerOrg: uint, maxMetadataBytesPerOrg: uint, maxMetadataBytesPerAccount: uint }",
+            "The per-account limits, and the compute and file limits of each organization (or personal account) that has no override. `maxFuelPerDeveloperPerDay` (0: no limit) is a decimal string; the others are JSON numbers. `maxTeamsPerOrg`, `maxMetadataBytesPerOrg` and `maxMetadataBytesPerAccount` bound what an organization, and the organizations an account owns, keep in the system state. `maxBodiesPerAccount`, the `maxViewStreams*` and `maxAnonymousViewStreams*` shares and `maxEgressStartsPerMinute` cap the byte bodies, view streams and starts of bytes egress a node admits; each is at least 1, a share is at most the node's, and a change applies to the next body or stream (`409 UPGRADE_PENDING` while a node runs an earlier release and a cap is not its default).",
+            "{ maxAppsPerAccount: uint, maxBundleBytesPerAccount: uint, maxApiKeysPerAccount: uint, maxOrgsPerAccount: uint, maxAccounts: uint, maxFileBytesPerOrg: uint, maxConcurrentRunsPerOrg: uint, computeFuelPerOrg: uint, maxFuelPerDeveloperPerDay: u64, maxTeamsPerOrg: uint, maxMetadataBytesPerOrg: uint, maxMetadataBytesPerAccount: uint, maxBodiesPerAccount: uint, maxViewStreamsPerNode: uint, maxViewStreamsPerAccount: uint, maxViewStreamsPerApp: uint, maxAnonymousViewStreamsPerApp: uint, maxAnonymousViewStreamsPerNode: uint, maxEgressStartsPerMinute: uint }",
         )
         .of::<crate::system::Quotas>(),
         component(
@@ -2044,7 +2064,7 @@ fn components() -> Vec<Component> {
         component(
             "QuotaSettings",
             "`GET /ops/quotas`: the cluster's limits and, under `orgs`, each payer's overrides by payer id.",
-            "{ maxAppsPerAccount: uint, maxBundleBytesPerAccount: uint, maxApiKeysPerAccount: uint, maxOrgsPerAccount: uint, maxAccounts: uint, maxFileBytesPerOrg: uint, maxConcurrentRunsPerOrg: uint, computeFuelPerOrg: uint, maxFuelPerDeveloperPerDay: u64, maxTeamsPerOrg: uint, maxMetadataBytesPerOrg: uint, maxMetadataBytesPerAccount: uint, orgs: { [string]: #OrgQuotas } }",
+            "{ maxAppsPerAccount: uint, maxBundleBytesPerAccount: uint, maxApiKeysPerAccount: uint, maxOrgsPerAccount: uint, maxAccounts: uint, maxFileBytesPerOrg: uint, maxConcurrentRunsPerOrg: uint, computeFuelPerOrg: uint, maxFuelPerDeveloperPerDay: u64, maxTeamsPerOrg: uint, maxMetadataBytesPerOrg: uint, maxMetadataBytesPerAccount: uint, maxBodiesPerAccount: uint, maxViewStreamsPerNode: uint, maxViewStreamsPerAccount: uint, maxViewStreamsPerApp: uint, maxAnonymousViewStreamsPerApp: uint, maxAnonymousViewStreamsPerNode: uint, maxEgressStartsPerMinute: uint, orgs: { [string]: #OrgQuotas } }",
         )
         .of::<QuotaSettings>(),
         component(
@@ -2332,8 +2352,8 @@ fn components() -> Vec<Component> {
         ),
         component(
             "QuotaChanges",
-            "The limits `POST /ops/quotas` changes, each optional: without `org`, the cluster's (those `GET /ops/quotas` answers, `maxFuelPerDeveloperPerDay` a decimal string); with `org`, one payer's (`maxConcurrentRuns`, `computeFuel` a decimal string, `maxFileBytes`; `null` clears one). `orgs` is ignored. Any other property is refused `400 UNKNOWN_QUOTA`.",
-            "{ org?: string, operatorProof?: #OperatorProof, orgs?: any, maxAppsPerAccount?: uint, maxBundleBytesPerAccount?: uint, maxApiKeysPerAccount?: uint, maxOrgsPerAccount?: uint, maxAccounts?: uint, maxFileBytesPerOrg?: uint, maxConcurrentRunsPerOrg?: uint, computeFuelPerOrg?: uint, maxFuelPerDeveloperPerDay?: u64, maxTeamsPerOrg?: uint, maxMetadataBytesPerOrg?: uint, maxMetadataBytesPerAccount?: uint, maxConcurrentRuns?: uint | null, computeFuel?: u64 | null, maxFileBytes?: uint | null }",
+            "The limits `POST /ops/quotas` changes, each optional: without `org`, the cluster's (those `GET /ops/quotas` answers, `maxFuelPerDeveloperPerDay` a decimal string; a byte cap out of range is refused `400 BAD_REQUEST` naming it); with `org`, one payer's (`maxConcurrentRuns`, `computeFuel` a decimal string, `maxFileBytes`; `null` clears one). `orgs` is ignored. Any other property is refused `400 UNKNOWN_QUOTA`.",
+            "{ org?: string, operatorProof?: #OperatorProof, orgs?: any, maxAppsPerAccount?: uint, maxBundleBytesPerAccount?: uint, maxApiKeysPerAccount?: uint, maxOrgsPerAccount?: uint, maxAccounts?: uint, maxFileBytesPerOrg?: uint, maxConcurrentRunsPerOrg?: uint, computeFuelPerOrg?: uint, maxFuelPerDeveloperPerDay?: u64, maxTeamsPerOrg?: uint, maxMetadataBytesPerOrg?: uint, maxMetadataBytesPerAccount?: uint, maxBodiesPerAccount?: uint, maxViewStreamsPerNode?: uint, maxViewStreamsPerAccount?: uint, maxViewStreamsPerApp?: uint, maxAnonymousViewStreamsPerApp?: uint, maxAnonymousViewStreamsPerNode?: uint, maxEgressStartsPerMinute?: uint, maxConcurrentRuns?: uint | null, computeFuel?: u64 | null, maxFileBytes?: uint | null }",
         )
         .closed_body(),
     ]
@@ -2672,12 +2692,14 @@ fn operations() -> Vec<Op> {
             .about("Read linearizably (`consistency: \"strong\"`, the default; any value but `\"stale\"` reads as it): the replica answering waits until it applied the index the app's leader names once it confirmed it leads, and sends the view to the leader if it cannot catch up; or (`\"stale\"`) on the replica answering, as it stands; `minIndex` waits until the replica applied it (`503 NOT_CAUGHT_UP`). `args`, `result` and each event's `data` are the app's own JSON, free-form here: the app's ABI (`GET /apps/{app}/abi`, or its OpenAPI document) types them. A view that answers a stream of byte parts (`bytes.answer-stream`) is answered not with a `ViewResult` but with `Content-Type: application/vnd.calimero.stream`: a 4-byte big-endian length and that many bytes of JSON record (`{ size, pieces: [{ segment, segmentLen, offset, len }] }`: the total length and each piece's segment hash as stored), then the bytes of the pieces in order, then the 32-byte SHA-256 of those bytes. A client checks each whole segment against its stored hash as it arrives, and the trailer at the end, which alone confirms a ranged piece; a body that ends before the trailer is cut short. A node serves at most 16 streams at once, 4 to one account, 2 to the callers of one app that have no account and 8 to one app (`503 BUSY` past the first, `429 RATE_LIMITED` past a share, with `Retry-After`), sends at most 256 KiB at a time, drops a reader that takes nothing for 30 seconds and cuts a stream that lasts longer than 60 seconds plus its size at 64 KiB a second; an answer whose distinct segments are longer than the bytes it sends plus 64 MiB is `422 STREAM_TOO_SPARSE`; the view's own value is dropped, and the stream goes to whoever the view answered.")
             .json::<super::ViewBody>(r#"{ method: string, args?: any, consistency?: "strong" | "stale", minIndex?: uint }"#)
             .ok("#ViewResult")
+            .or_stream()
             .errors(&[(422, "APP_ERROR"), (422, "STREAM_TOO_SPARSE"), (422, "TRAP"), (429, "RATE_LIMITED"), (503, "BUSY"), (503, "NOT_CAUGHT_UP"), (503, "TIMEOUT")])
             .retry_safe(),
         post("/apps/{app}/methods/{method}", "app_method", AppAccess, "Call a method by its path")
             .about("The body of `/intents` or `/views` without `method`, which the path names, as the app's OpenAPI document lists it: a view the running bundle's ABI declares (without `confirm`) is answered as `/views`, anything else as `/intents`, with that route's gate, step-up and limits. Retry-safe as a view always, as a call with `idempotencyKey`. `args`, `result` and each event's `data` are the app's own JSON, free-form here: the app's ABI (`GET /apps/{app}/abi`, or its OpenAPI document) types them. A body of any media type but JSON is the call's byte body, up to 16 MiB: a method marked `acceptsBody` in the ABI takes it (any other is `400 NO_BODY_EXPECTED`, a view included), the node stores it as a file of the app, charged to the app's payer, on a majority of its replicas before the method runs, and `bytes.body` answers the file's id in that run. The args go in the `X-Calimero-Args` header (base64url JSON, at most 8 KiB; `400 BAD_ARGS_HEADER`) and the idempotency key in `Idempotency-Key`. A body no majority took is `503 BYTES_UNAVAILABLE` with `Retry-After`: nothing is logged and the key is not spent. A key already spent answers only the body it was spent on: another body, or none, is `409 KEY_BODY_MISMATCH`. A body the method does not store is collected as an unreferenced file is, and each such body counts as at least 16 MiB: an account whose bodies no call kept came to 256 MiB in the last day, per app, is refused another, as is any account once the app's came to 4 GiB: `429 TOO_MANY_UNUSED_BODIES`. A view that answers a stream is answered as `/views` does.")
             .json_or_bytes::<super::MethodBody>(r#"{ args?: any, idempotencyKey?: string, confirm?: #Confirm, consistency?: "strong" | "stale", minIndex?: uint }"#)
             .ok("#MethodResult")
+            .or_stream()
             .errors(&[(400, "BAD_ARGS_HEADER"), (400, "BAD_BODY"), (400, "NO_BODY_EXPECTED"), (400, "RESERVED_IDEMPOTENCY_KEY"), (400, "RESERVED_METHOD"), (403, "FORBIDDEN"), (404, "NOT_FOUND"), (409, "KEY_BODY_MISMATCH"), (409, "RELEASE_DEADLINE"), (412, "CONFIRM_REQUIRED"), (413, "ARGS_TOO_LARGE"), (413, "TOO_LARGE"), (422, "APP_ERROR"), (422, "STREAM_TOO_SPARSE"), (422, "TRAP"), (429, "QUOTA_EXCEEDED"), (429, "TOO_MANY_BODIES"), (429, "TOO_MANY_UNUSED_BODIES"), (503, "BYTES_UNAVAILABLE"), (503, "NOT_CAUGHT_UP"), (503, "TIMEOUT"), (503, "UNAVAILABLE")])
             .step_up_when("the method is a `confirm` method of the app's ABI")
             .retry_safe_with("idempotencyKey"),
@@ -2868,7 +2890,7 @@ fn operations() -> Vec<Op> {
         post("/apps/{app}/export", "export_app", AccountHolder, "Export the whole app")
             .about("The app's owner or an admin of its organization, with a passkey over this export (`412` first; the retry's body adds `confirm`), and never an API key (`403`, whatever its scope). Anyone else is refused as `GET /apps/{app}/egress/bytes/log` refuses them. 30 a minute per account, one at a time per app (`503 BUSY`). No app code runs, and the egress switch does not apply. Answers `Content-Type: application/vnd.calimero.stream` as a streamed view does (its record, the bytes, the SHA-256 trailer), and the record also carries `manifest`: `{ app, index, atMs, state, refs, missing, complete }`, the log index the export is taken at, the app's state as a file of rows (`state`: id, size, SHA-256, segments), each file the app holds that may leave and whose segments could be had (`refs`: id, size, SHA-256, `contentType`, segments), the files whose segments could not be had (`missing`), and `complete`: `missing` is empty. The bytes are the state, then each ref in the manifest's order; a segment that cannot be had after the manifest was sent ends the body with an error, so a cut stream never looks whole. Never in the export: secrets, run scopes, run-scoped files, a run's logs and files a pipeline run holds. A node that does not host the app answers `503`; so does one that cannot show the caller still manages the app, and a stream already going stops when they no longer do.")
             .json::<super::app_export::ExportBody>("{ confirm?: #Confirm }")
-            .any_bytes("the stream, `application/vnd.calimero.stream`")
+            .stream("the stream, `application/vnd.calimero.stream`")
             .step_up()
             .errors(&[(401, "UNAUTHENTICATED"), (403, "FORBIDDEN"), (404, "NOT_FOUND"), (409, "NOT_SUPPORTED"), (429, "TOO_MANY_EXPORTS"), (503, "BUSY"), (503, "UNAVAILABLE")]),
         get("/apps/{app}/export/log", "export_log", AccountHolder, "An app's export log")
@@ -2877,7 +2899,7 @@ fn operations() -> Vec<Op> {
             .errors(&[(403, "FORBIDDEN"), (404, "NOT_FOUND")]),
         post("/apps/{app}/export/{reference}", "export_ref", SignedIn, "Export one file of the app")
             .about("The owner and the organization's members, 30 a minute per account (shared with the whole-app export), held to the files routes' reach rules: an API key made for pipelines reaches only the files of its pipelines (`404` for another), and a key scoped to methods without `__blob` is `403`. One file the app holds, as a streamed view sends it: no app code, no egress switch. A file the app does not hold, one held by another app, a run-scoped one and one that may not leave are `404`. The stream stops when the caller stops being a member.")
-            .any_bytes("the stream, `application/vnd.calimero.stream`")
+            .stream("the stream, `application/vnd.calimero.stream`")
             .errors(&[(400, "BAD_REQUEST"), (401, "UNAUTHENTICATED"), (403, "FORBIDDEN"), (404, "NOT_FOUND"), (429, "TOO_MANY_EXPORTS"), (503, "BUSY")]),
         get("/apps/{app}/public/{method}", "public_view_read", Anyone, "Read a public view")
             .about("A view the app's release marks `public_view`, run as an anonymous visitor with no credentials: a value answers as JSON (at most 64 KiB, `413 TOO_LARGE`), a stream as its bytes with the first file's content type (`application/octet-stream` for none). Egress: the release declares `bytes.egress` and the owner has it on, else `404` with no hint whether the method exists, as for a method not marked `public_view`. `args` is the view's arguments as URL-encoded JSON (at most 16 KiB of query; `400 BAD_QUERY`), `minIndex` an entry the view waits for (`503 NOT_CAUGHT_UP`). Also served in the clear (a `GET` or `HEAD` outside the sealed channel, `Access-Control-Allow-Origin: *`), so a browser's `<img>` reads it; every answer carries `Content-Security-Policy: sandbox; default-src 'none'` and `X-Content-Type-Options: nosniff`, and a success is cached at most 60 s. A stream is logged in the egress log as `public` and is cut when the owner turns egress off. A read that reaches a marked method of an app this node holds open takes from 600 a minute per app on each node and 6,000 per node (`429 TOO_MANY_READS`); each default read is served through the app's leader, which carries the sum over nodes. A value is not logged or counted, so with the switch on up to about 37.5 MiB a minute per app per node (600 values of 64 KiB) leave unlogged; streams are logged. The operator rate-limits per client at the TLS front. A `HEAD` of a stream sends its headers only: no body, no stream slot, no log row. Anything short of a declaring app, a marked method and the switch on (as this node holds it) is the same `404`, before `args` is read and before a read token is taken. Any other method is `405`; `Range` is not supported.")
@@ -3723,6 +3745,22 @@ fn input_schema(input: &Input, shapes: &BTreeMap<&'static str, Shape>) -> Value 
     schema
 }
 
+/// The headers of a byte-body call: its args and its idempotency key.
+fn byte_body_headers() -> [Value; 2] {
+    [
+        json!({
+            "name": ARGS_HEADER, "in": "header", "required": false,
+            "description": "The call's args: base64url of their JSON, at most 8 KiB (`400 BAD_ARGS_HEADER`). Only with a byte body.",
+            "schema": { "type": "string", "maxLength": MAX_ARGS_HEADER_BYTES },
+        }),
+        json!({
+            "name": KEY_HEADER, "in": "header", "required": false,
+            "description": "The call's idempotency key, as `idempotencyKey` is in the JSON body. Only with a byte body.",
+            "schema": { "type": "string" },
+        }),
+    ]
+}
+
 fn operation(op: &Op, ops: &[Op], shapes: &BTreeMap<&'static str, Shape>) -> Value {
     let mut description = String::from(op.description);
     if !description.is_empty() {
@@ -3753,6 +3791,9 @@ fn operation(op: &Op, ops: &[Op], shapes: &BTreeMap<&'static str, Shape>) -> Val
         .filter_map(|seg| seg.strip_prefix('{')?.strip_suffix('}'))
         .map(|name| json!({ "name": name, "in": "path", "required": true, "schema": { "type": "string" } }))
         .collect();
+    if matches!(op.body, Body::JsonOrBytes(_)) {
+        params.extend(byte_body_headers());
+    }
     if let Some(q) = &op.query {
         for f in parse(q.shape).fields() {
             params.push(json!({
@@ -3824,6 +3865,12 @@ fn operation(op: &Op, ops: &[Op], shapes: &BTreeMap<&'static str, Shape>) -> Val
             );
         }
         let _prev = content.insert(media.to_owned(), json!({ "schema": schema }));
+        if matches!(op.body, Body::JsonOrBytes(_)) {
+            let _prev = content.insert(
+                BYTE_BODY_MEDIA.to_owned(),
+                json!({ "schema": { "type": "string", "format": "binary" } }),
+            );
+        }
         out["requestBody"] = json!({
             "required": required,
             "content": content,
@@ -3832,7 +3879,7 @@ fn operation(op: &Op, ops: &[Op], shapes: &BTreeMap<&'static str, Shape>) -> Val
             out["requestBody"]["description"] = json!(what);
         }
     }
-    let ok = match op.reply {
+    let mut ok = match op.reply {
         Reply::Json(shape) => json!({
             "description": "OK",
             "content": { "application/json": { "schema": parse(shape).schema() } },
@@ -3856,6 +3903,11 @@ fn operation(op: &Op, ops: &[Op], shapes: &BTreeMap<&'static str, Shape>) -> Val
             })
         }
     };
+    if op.streams {
+        ok["content"][STREAM_CONTENT_TYPE] = json!({
+            "schema": { "type": "string", "format": "binary", "contentMediaType": STREAM_CONTENT_TYPE },
+        });
+    }
     let mut responses = Map::new();
     let _prev = responses.insert("200".to_owned(), ok);
     for (status, codes) in op.codes() {
@@ -4956,6 +5008,55 @@ mod tests {
             let name = &rest[..rest.find('"').expect("ref end")];
             assert!(names.contains(name), "#{name} is not a component");
         }
+    }
+
+    /// The byte body of a call and the stream a view may answer are in the document as
+    /// schema, so a generated client can send and read them.
+    #[test]
+    fn the_document_declares_the_call_byte_body_and_stream_answers() {
+        let doc = document();
+        let call = &doc["paths"]["/apps/{app}/methods/{method}"]["post"];
+        let binary = json!({ "type": "string", "format": "binary" });
+        assert_eq!(
+            call["requestBody"]["content"]["application/octet-stream"]["schema"],
+            binary
+        );
+        assert!(call["requestBody"]["content"]["application/json"].is_object());
+        let header = |name: &str| {
+            call["parameters"]
+                .as_array()
+                .expect("parameters")
+                .iter()
+                .find(|p| p["in"] == "header" && p["name"] == name)
+                .unwrap_or_else(|| panic!("no header parameter {name}"))
+                .clone()
+        };
+        assert_eq!(header("x-calimero-args")["schema"]["maxLength"], 8192);
+        assert_eq!(header("idempotency-key")["required"], false);
+
+        let stream = "application/vnd.calimero.stream";
+        let mut missing = Vec::new();
+        for (path, item) in doc["paths"].as_object().expect("paths") {
+            for (method, op) in item.as_object().expect("path item") {
+                let says_stream = op["description"]
+                    .as_str()
+                    .is_some_and(|d| d.contains(stream));
+                if says_stream && !op["responses"]["200"]["content"][stream].is_object() {
+                    missing.push(format!("{method} {path}"));
+                }
+            }
+        }
+        assert!(
+            missing.is_empty(),
+            "answer a stream but do not declare it: {missing:?}"
+        );
+        for path in ["/apps/{app}/views", "/apps/{app}/methods/{method}"] {
+            let ok = &doc["paths"][path]["post"]["responses"]["200"]["content"];
+            assert!(ok["application/json"].is_object(), "{path} keeps its JSON");
+            assert!(ok[stream].is_object(), "{path} declares the stream");
+        }
+        let public = &doc["paths"]["/apps/{app}/public/{method}"]["get"]["responses"]["200"];
+        assert!(public["content"]["*/*"].is_object());
     }
 
     /// The committed `docs/public/openapi.json` is what the registry builds now.

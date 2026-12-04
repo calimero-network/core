@@ -422,7 +422,7 @@ async fn requested_release(
         (Some(_), Some(version)) => {
             let bundle = node
                 .sys(|s| {
-                    let v = s.packages.get(package)?.versions.get(version)?;
+                    let v = s.packages.records.get(package)?.versions.get(version)?;
                     v.app_parts().get(service.unwrap_or_default()).cloned()
                 })
                 .ok_or_else(|| ApiError::not_found("no such release"))?;
@@ -1021,7 +1021,7 @@ pub(crate) async fn target_manifest_hash(
 ) -> Result<Option<String>, ApiError> {
     let found = match release {
         Some((p, v)) => node
-            .sys(|s| s.packages.get(p)?.versions.get(v).cloned())
+            .sys(|s| s.packages.records.get(p)?.versions.get(v).cloned())
             .map(|ver| (p.to_owned(), ver)),
         None => node.release_of(bundle).map(|r| (r.at.package, r.version)),
     };
@@ -1205,12 +1205,77 @@ async fn manifest_origins(
 // ---------------------------------------------------------------- creating
 
 /// `POST /consent/requests`: hold a consent request for the signed-in
-/// account and answer where its page is.
+/// account and answer where its page is. A request about an organization this node holds no
+/// copy of, or one of its apps, is made on a node that holds it (`api/relay.rs`): that node
+/// judges it, holds it (its id names that node) and serves its page at its own URL.
 pub async fn create(
     State(node): State<Arc<Node>>,
+    method: Method,
+    uri: axum::http::Uri,
     headers: HeaderMap,
     body: Bytes,
+) -> Response {
+    if body.len() <= MAX_CONSENT_BODY_BYTES {
+        if let Ok(raw) = serde_json::from_slice::<Value>(&body) {
+            let (org, app) = about(&node, &raw);
+            if let Some(relayed) = crate::api::relay::for_subject(
+                &node,
+                org.as_deref(),
+                app.as_deref(),
+                &method,
+                &uri,
+                &headers,
+                body.clone(),
+                false,
+            )
+            .await
+            {
+                return relayed;
+            }
+        }
+    }
+    create_here(&node, &headers, body).await.into_response()
+}
+
+/// The organization, or else the app, a consent request's body is about: its scope's
+/// organization, its subject's `org` or `app`, or an invite's organization. `(None, None)` for
+/// a new organization, the updates page (several organizations) and an install into an
+/// organization not named yet, which this node judges itself.
+fn about(node: &Node, raw: &Value) -> (Option<String>, Option<String>) {
+    let text = |v: &Value| v.as_str().map(str::to_owned);
+    let subject = &raw["subject"];
+    if let Some(org) = text(&raw["scope"]["org"]) {
+        return (Some(org), None);
+    }
+    match raw["kind"].as_str() {
+        Some("createOrg" | "updates") => (None, None),
+        Some("acceptInvite") => {
+            let Some(token) = subject["token"].as_str() else {
+                return (None, None);
+            };
+            let key = crate::proof::invite_key(token);
+            node.sys(|s| {
+                s.orgs.invite_org.get(&key).cloned().map_or_else(
+                    || (None, s.apps.app_invites.get(&key).map(|i| i.app.clone())),
+                    |org| (Some(org), None),
+                )
+            })
+        }
+        _ => match text(&subject["org"]) {
+            Some(org) => (Some(org), None),
+            None => (None, text(&subject["app"])),
+        },
+    }
+}
+
+/// [`create`] on this node.
+async fn create_here(
+    node: &Arc<Node>,
+    headers: &HeaderMap,
+    body: Bytes,
 ) -> Result<Json<ConsentRequestMade>, ApiError> {
+    let node = Arc::clone(node);
+    let headers = headers.clone();
     if body.len() > MAX_CONSENT_BODY_BYTES {
         return Err(ApiError::new(413, "TOO_LARGE", "consent request too large"));
     }
@@ -1494,7 +1559,7 @@ fn scope_of(
         ScopeBody::Org(org) => {
             let name = node
                 .sys(|s| {
-                    let o = s.orgs.get(org)?;
+                    let o = s.orgs.records.get(org)?;
                     o.role(account)?;
                     Some(o.name.clone())
                 })
@@ -1594,7 +1659,7 @@ fn attention(flag: &str, text: String, items: Vec<String>) -> Value {
 fn publisher_org(node: &Node, signer: &str) -> Value {
     node.sys(|s| {
         let org = s.publisher_of_signer(signer)?;
-        Some(json!({ "id": org, "name": s.orgs.get(org)?.name }))
+        Some(json!({ "id": org, "name": s.orgs.records.get(org)?.name }))
     })
     .unwrap_or(Value::Null)
 }
@@ -1625,7 +1690,7 @@ fn attached_outside(
         .iter()
         .filter_map(|(name, id)| {
             let u = uses.get(name)?;
-            let linked = node.sys(|s| s.apps.get(id).cloned())?;
+            let linked = node.sys(|s| s.apps.records.get(id).cloned())?;
             let runs = node.release_of_app(&linked)?.at;
             (!crate::api::apps::in_range(u, &runs)).then(|| {
                 json!({
@@ -1850,15 +1915,17 @@ async fn release_request(
             ));
         }
     }
-    let deadline = node.sys(|s| s.release_deadlines.get(&version).copied());
+    let deadline = node.sys(|s| s.approvals.release_deadlines.get(&version).copied());
     let approved: Vec<String> = node.sys(|s| {
         let set = match &scope {
-            ReleaseScope::Org { org } => s.orgs.get(org).map(|o| o.approved_releases.clone()),
+            ReleaseScope::Org { org } => {
+                s.orgs.records.get(org).map(|o| o.approved_releases.clone())
+            }
             ReleaseScope::Cluster => None,
         };
         set.unwrap_or_default().into_iter().collect()
     });
-    let ids: Vec<u64> = node.sys(|s| s.nodes.keys().copied().collect());
+    let ids: Vec<u64> = node.sys(|s| s.fleet.nodes.keys().copied().collect());
     let mut on_it = Vec::new();
     for id in ids {
         if node.release_of_node(id).await.as_deref() == Some(version.as_str()) {
@@ -2197,7 +2264,14 @@ async fn upgrade_request(
     )
     .await?;
     let target = node
-        .sys(|s| s.packages.get(&package)?.versions.get(&to_version).cloned())
+        .sys(|s| {
+            s.packages
+                .records
+                .get(&package)?
+                .versions
+                .get(&to_version)
+                .cloned()
+        })
         .ok_or_else(|| ApiError::not_found("no such release"))?;
     let from = release_facts(node, &package, &current.version).await?;
     let to = release_facts(node, &package, &target).await?;
@@ -2562,7 +2636,8 @@ async fn delegate_request(
     };
     let (from, to) = (name(&source), name(&target));
     let granted: Vec<String> = node.sys(|s| {
-        s.delegations
+        s.apps
+            .delegations
             .get(account)
             .and_then(|g| g.get(&source_id))
             .and_then(|t| t.get(&target_id))
@@ -2659,7 +2734,7 @@ async fn outbound_request(
     }
     let approved: Vec<String> = node.sys(|s| {
         let approvals = match &scope {
-            ReleaseScope::Org { org } => s.orgs.get(org).map(|o| &o.outbound_approvals),
+            ReleaseScope::Org { org } => s.orgs.records.get(org).map(|o| &o.outbound_approvals),
             ReleaseScope::Cluster => None,
         };
         approvals
@@ -2752,7 +2827,7 @@ const fn role_words(role: OrgRole) -> &'static str {
 /// the team is not one it sees.
 fn team_names(node: &Node, org: &str, account: Option<&str>, teams: &[String]) -> Vec<String> {
     node.sys(|s| {
-        let o = s.orgs.get(org);
+        let o = s.orgs.records.get(org);
         teams
             .iter()
             .map(|t| {
@@ -2881,7 +2956,7 @@ async fn create_invite_request(
     let org = subject.org;
     let (org_name, role, may_grant) = node
         .sys(|s| {
-            let o = s.orgs.get(&org)?;
+            let o = s.orgs.records.get(&org)?;
             let may = subject.capabilities.is_none_or(|c| o.may_grant(account, c));
             Some((o.name.clone(), o.role(account)?, may))
         })
@@ -2978,7 +3053,7 @@ fn accept_invite_request(
     // A session on an instance's own site accepts an invite to that instance
     // alone: no organization's, no other instance's.
     let admitted = node.sys(|s| {
-        let app = s.app_invites.get(&key).map(|i| i.app.as_str());
+        let app = s.apps.app_invites.get(&key).map(|i| i.app.as_str());
         p.origin_admits(s, app)
     });
     if !admitted {
@@ -2996,10 +3071,10 @@ fn accept_invite_request(
     }
     // The invite lives on its organization's tenant group once the control
     // plane is sharded: found there through root's routing directory.
-    let invite_org = node.sys(|s| s.invite_org.get(&key).cloned());
+    let invite_org = node.sys(|s| s.orgs.invite_org.get(&key).cloned());
     let read = |s: &crate::system::SystemState| {
-        let inv = s.invites.get(&key)?;
-        let o = s.orgs.get(&inv.org)?;
+        let inv = s.orgs.invites.get(&key)?;
+        let o = s.orgs.records.get(&inv.org)?;
         Some((inv.clone(), o.name.clone(), o.role(account)))
     };
     let (invite, org_name, current) = match &invite_org {
@@ -3071,15 +3146,16 @@ fn app_invite_model(
 ) -> Option<Result<Value, ApiError>> {
     let org = node
         .sys(|s| {
-            s.app_invites
+            s.apps
+                .app_invites
                 .get(key)
-                .and_then(|inv| s.apps.get(&inv.app))
+                .and_then(|inv| s.apps.records.get(&inv.app))
                 .map(|a| a.org.clone())
         })
         .and_then(|o| node.org_of(&o));
     let found = node.sys(|s| {
-        let inv = s.app_invites.get(key)?.clone();
-        let app = s.apps.get(&inv.app)?;
+        let inv = s.apps.app_invites.get(key)?.clone();
+        let app = s.apps.records.get(&inv.app)?;
         let o = org.as_ref();
         let org_name = o.map(|o| o.name.clone());
         let member = o.and_then(|o| o.role(account)).is_some();
@@ -3183,7 +3259,7 @@ pub async fn result(
         return Ok(Json(local_result(&node, &ask)?));
     }
     let addr = node
-        .sys(|s| s.nodes.get(&holder).map(|n| n.addr.clone()))
+        .sys(|s| s.fleet.nodes.get(&holder).map(|n| n.addr.clone()))
         .ok_or_else(unknown_request)?;
     let v = node
         .peer_post(&addr, "internal/consent/result", &ask)
@@ -3559,6 +3635,7 @@ fn still_current(node: &Node, req: &ConsentRequest) -> Result<(), ApiError> {
         Action::Install { install, mpk } => {
             let now = node.sys(|s| {
                 s.packages
+                    .records
                     .get(&install.package)?
                     .versions
                     .get(install.version.as_deref()?)
@@ -3582,7 +3659,7 @@ fn still_current(node: &Node, req: &ConsentRequest) -> Result<(), ApiError> {
         Action::ApproveFirst { from, .. } => {
             let moved = node.sys(|s| {
                 from.iter()
-                    .any(|(app, bundle)| s.apps.get(app).map(|a| &a.bundle) != Some(bundle))
+                    .any(|(app, bundle)| s.apps.records.get(app).map(|a| &a.bundle) != Some(bundle))
             });
             if moved {
                 return Err(stale("the release the app runs"));
@@ -3594,7 +3671,7 @@ fn still_current(node: &Node, req: &ConsentRequest) -> Result<(), ApiError> {
             source_release,
             ..
         } => {
-            let now = node.sys(|s| s.apps.get(source).map(|a| a.release.clone()));
+            let now = node.sys(|s| s.apps.records.get(source).map(|a| a.release.clone()));
             if now.as_ref() != Some(source_release) {
                 return Err(stale("the release the app runs"));
             }
@@ -3603,7 +3680,7 @@ fn still_current(node: &Node, req: &ConsentRequest) -> Result<(), ApiError> {
         Action::UpgradeUnit { from, .. } => {
             let moved = node.sys(|s| {
                 from.iter()
-                    .any(|(app, bundle)| s.apps.get(app).map(|a| &a.bundle) != Some(bundle))
+                    .any(|(app, bundle)| s.apps.records.get(app).map(|a| &a.bundle) != Some(bundle))
             });
             if moved {
                 return Err(stale("an app of the unit's running release"));
@@ -3620,8 +3697,9 @@ fn still_current(node: &Node, req: &ConsentRequest) -> Result<(), ApiError> {
         } => {
             let (bundle, target) = node.sys(|s| {
                 (
-                    s.apps.get(app).map(|a| a.bundle.clone()),
+                    s.apps.records.get(app).map(|a| a.bundle.clone()),
                     s.packages
+                        .records
                         .get(package)
                         .and_then(|p| p.versions.get(version))
                         .map(|v| v.mpk.clone()),
@@ -4053,7 +4131,7 @@ mod tests {
             "name": package, "signerId": "did:key:z", "owner": "alice", "versions": releases
         }))
         .unwrap();
-        let _prev = s.packages.insert(package.to_owned(), record);
+        let _prev = s.packages.records.insert(package.to_owned(), record);
         s
     }
 

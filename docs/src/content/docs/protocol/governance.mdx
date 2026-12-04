@@ -148,7 +148,7 @@ it leaves can neither keep it nor stop it. The pinned key never changes, so a
 package's publisher is always whoever its key last signed for.
 
 **Unbinding.** Deleting the organization unbinds its keys (`DeleteOrg`); each
-keeps its generation (`SystemState::unbound_publishers`), so an organization
+keeps its generation (`Packages::unbound_publishers`), so an organization
 created later under the same id publishes nothing until the key signs for it
 anew. There is no other way to unbind: a key moves to another organization or
 stays where it is.
@@ -493,7 +493,7 @@ spent once (`used_proofs`). Its expiry is judged at the signed `now`.
 An unknown, expired or used-up invite is refused on every policy, before
 anything changes.
 
-Cluster sign-up invites (`SystemState::sign_up_invites`, by the token's public
+Cluster sign-up invites (`SignUps::invites`, by the token's public
 key; `CreateSignUpInvite`, `RevokeSignUpInvite`) and the policy itself
 (`SetSignUp`) are run by one party: the operator, with its key, until the
 operator names the cluster's owner where `deployers: owner`; then whoever acts
@@ -509,7 +509,7 @@ The governance JSON names `signUp` only when it is not `open`, after
 ## Deployments
 
 A **deployment** is an owner's list of the apps it offers on the cluster
-(`SystemState::deployments`): an id, a name customers see, an owner (an
+(`DeploymentTables::records`): an id, a name customers see, an owner (an
 account, or an organization) and, per app name, the one installed release it
 offers (`package@version`). Customers create instances from its offers; the
 releases themselves are stored once and may be offered by several
@@ -788,8 +788,8 @@ Code: `system::Governance`, `Authority`, shared with clients in `calimero_client
 Code: `SystemState::approved_for_release`.
 
 - `BindPublisher` verifies the key's signature over `system::publisher_binding_message` at apply, against `SystemMachine::cluster` (the node's `--cluster`), not the command's own `cluster`.
-- Each binding bumps the key's generation, so a signature never replays; bindings live in `SystemState::publishers`.
-- `DeleteOrg` unbinds the org's keys and keeps their generations (`SystemState::unbound_publishers`), so a later org with the same id is not their publisher.
+- Each binding bumps the key's generation, so a signature never replays; bindings live in `Packages::publishers`.
+- `DeleteOrg` unbinds the org's keys and keeps their generations (`Packages::unbound_publishers`), so a later org with the same id is not their publisher.
 - `PackageRecord::owner` is only the first installer, never the publisher.
 - Approvers hold `caps::APPROVE_RELEASES` (`SystemState::approves_releases`).
 - `Node::may_send` refuses Raft entries and snapshots to a peer whose attested release (`HttpAttestor::seen_release`, read through `Node::release_at`) `group_may_hold` does not allow.
@@ -815,7 +815,7 @@ Code: `SystemState::governing_release`, `governing`.
 
 ### Release deadlines
 
-Code: `SetReleaseDeadline`, `SystemState::release_deadlines`.
+Code: `SetReleaseDeadline`, `Approvals::release_deadlines`.
 
 - Routes: `POST|DELETE /ops/releases/{version}/deadline` (operator key, `__release_deadline`; `after: null` lifts it).
 - A stalled party is judged by `SystemState::stalled_for_release` and `install_stalled` (`409 RELEASE_DEADLINE`, `node::stalled`); placement skips `SystemState::retired` nodes.
@@ -824,7 +824,7 @@ Code: `SetReleaseDeadline`, `SystemState::release_deadlines`.
 
 ### Deployers
 
-Code: `SystemState::deployers`, `cluster_owner`, `may_deploy`.
+Code: `DeploymentTables::deployers`, `cluster_owner`, `may_deploy`.
 
 - `Node::refuse_undeployable` refuses before any fetch, verification or store, in `install_from_registry`, `install_upload` and `POST /bundles` (`403 DEPLOY_NOT_GRANTED`).
 - `apply` refuses again with `system::NOT_A_DEPLOYER`.
@@ -842,5 +842,5 @@ Code: `Governance::sign_up`, left out of the governance JSON when `open`.
 - The invite is a `SignUpRedemption { inviteKey, now, signature }` (`proof::sign_invite_redeem` over the new account), spent in `used_proofs`.
 - Refusals are `Rejection::sign_up` (`403 SIGN_UP_REFUSED`).
 - `api::refuse_sign_up` refuses `register/begin` and `register/finish` first, on fresh state; the finish refuses before its challenge is spent.
-- `SystemState::sign_up_invites` is bounded by `MAX_SIGN_UP_INVITES` and `MAX_SIGN_UP_INVITE_USES`.
+- `SignUps::invites` is bounded by `MAX_SIGN_UP_INVITES` and `MAX_SIGN_UP_INVITE_USES`.
 - `SystemState::runs_sign_up` says who runs the invites and `SetSignUp`: the operator until the owner is named, then the owner.

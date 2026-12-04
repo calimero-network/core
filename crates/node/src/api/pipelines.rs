@@ -424,7 +424,7 @@ pub(super) async fn estimate_run(
         pools: BTreeMap::new(),
     };
     let _caught_up = node.sys_fresh().await;
-    let table = node.sys(|s| *s.price_table);
+    let table = node.sys(|s| *s.fleet.price_table);
     let e = estimate(&pipeline, &env, &counts, table.as_ref());
     let steps: BTreeMap<String, StepEstimate> = e
         .steps
@@ -839,8 +839,8 @@ async fn linked_app(
     let sys_index = node.sys_fresh_index().await.0;
     let app = component_app(node, target).await?;
     let linked = node.sys(|s| {
-        let held = s.apps.get(target)?;
-        s.apps.get(source).map(|from| {
+        let held = s.apps.records.get(target)?;
+        s.apps.records.get(source).map(|from| {
             from.org == held.org
                 && from
                     .links

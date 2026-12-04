@@ -5,12 +5,93 @@
 //! is one call to a function of its own, in the order of the arms, and each
 //! refusal of this area's own rules is a named [`Rejection`] below.
 //! The `SystemState` queries only this area calls are in its `impl SystemState` block.
+//!
+//! This area owns its tables ([`DeploymentTables`]): deployers, the cluster owner, deployments, their secrets and the operator's secrets.
+//!
+//! Design: [Areas own their tables](https://github.com/calimero-network/core/blob/master/docs/design/control-plane-code.md#3-areas-own-their-tables)
 
 #[allow(
     clippy::wildcard_imports,
     reason = "the arms moved here from `system.rs` read its items"
 )]
 use super::*;
+
+/// The deployments area's tables. [`SystemState`] holds them flattened (`deployments`), so the state's rows
+/// and its JSON are what they were when these were its own fields: each keeps its row name.
+#[derive(Debug, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DeploymentTables {
+    /// Who may install apps where deployments are granted
+    /// ([`Governance::deployments`]), by [`Deployer::key`]
+    /// (`account:<id>`, `org:<id>`); [`SystemState::may_deploy`] judges them.
+    /// Left out when empty, so state from before reads and writes as it did.
+    #[serde(default, skip_serializing_if = "rows::skip::empty_map")]
+    pub deployers: TrackedMap<String, DeployerGrant>,
+    /// The cluster's owner (`SetClusterOwner`), named once by the operator
+    /// where governance says `deployers: owner`; from then on it grants
+    /// deployers, not the operator.
+    #[serde(default, skip_serializing_if = "rows::skip::none")]
+    pub cluster_owner: Tracked<Option<Deployer>>,
+    /// Deployments by id: each an owner's list of the apps it offers, every
+    /// entry naming one installed release ([`Deployment`]). Left out when
+    /// empty, so state from before reads and writes as it did.
+    #[serde(default, skip_serializing_if = "rows::skip::empty_map")]
+    #[serde(rename = "deployments")]
+    pub records: TrackedMap<String, Deployment>,
+    /// The values a deployment's managers set for secrets its offered releases
+    /// declare (`SetDeploymentSecret`), by deployment id, then name: every
+    /// instance created from it uses one unless it set its own. Never in an
+    /// answer, a report or a log line: only the outbound gate reads a value
+    /// (`Node::outbound_for`, [`SystemState::deployment_secrets_of`]); the
+    /// routes answer each one's fingerprint. Left out when empty, so state from
+    /// before reads and writes as it did.
+    #[serde(default, skip_serializing_if = "rows::skip::empty_map")]
+    pub deployment_secrets: TrackedMap<String, crate::secrets::InstanceSecrets>,
+    /// The cluster operator's secret values (`SetOperatorSecret`), by name, each scoped to
+    /// packages, signers and hosts and reaching only the instances it grants
+    /// ([`SystemState::operator_secrets_for`]). Never in an answer, a report or a log line.
+    /// Left out when empty, so state from before reads and writes as it did.
+    #[serde(default, skip_serializing_if = "rows::skip::empty_map")]
+    pub operator_secrets: TrackedMap<String, OperatorSecret>,
+    /// How many changes the operator's secrets took: each signed change names the next, so an
+    /// unused signature goes stale once another lands. Left out when 0.
+    #[serde(default, skip_serializing_if = "rows::skip::zero")]
+    pub operator_secrets_version: Tracked<u64>,
+}
+
+impl DeploymentTables {
+    /// Read `store`: each field as it holds it ([`SystemState::attach`]).
+    pub(super) fn attach(&mut self, store: &rows::Store) {
+        self.deployers = TrackedMap::load(store, "deployers");
+        self.cluster_owner = Tracked::load(store, "cluster_owner");
+        self.records = TrackedMap::load(store, "deployments");
+        self.deployment_secrets = TrackedMap::load(store, "deployment_secrets");
+        self.operator_secrets = TrackedMap::load(store, "operator_secrets");
+        self.operator_secrets_version = Tracked::load(store, "operator_secrets_version");
+    }
+
+    /// Hand what changed to `store` ([`SystemState::flush`]).
+    pub(super) fn flush(&mut self, store: &mut rows::Store) {
+        self.deployers.flush("deployers", store);
+        self.cluster_owner.flush("cluster_owner", store);
+        self.records.flush("deployments", store);
+        self.deployment_secrets.flush("deployment_secrets", store);
+        self.operator_secrets.flush("operator_secrets", store);
+        self.operator_secrets_version
+            .flush("operator_secrets_version", store);
+    }
+
+    /// Every row of these fields, into `out` ([`SystemState::to_rows`]).
+    pub(super) fn write(&self, out: &mut rows::Store) {
+        self.deployers.write_all("deployers", out);
+        self.cluster_owner.write("cluster_owner", out);
+        self.records.write_all("deployments", out);
+        self.deployment_secrets.write_all("deployment_secrets", out);
+        self.operator_secrets.write_all("operator_secrets", out);
+        self.operator_secrets_version
+            .write("operator_secrets_version", out);
+    }
+}
 
 /// What `SetDeploymentsGranted` answers: the cluster's governance after.
 #[derive(Debug, Serialize, Deserialize)]
@@ -500,7 +581,7 @@ pub(super) fn authorize(proofs: &Proofs<'_>, cmd: &SystemCmd) -> Result<Option<S
             // SAFETY: the arm matched one of the commands the statement names.
             let (method, args) = operator_secret_statement(cmd).expect("an operator secret change");
             let used = proofs.operator_signed(proof, method, &|a| *a == args)?;
-            if *version != *proofs.s.operator_secrets_version + 1 {
+            if *version != *proofs.s.deployments.operator_secrets_version + 1 {
                 return Err(OPERATOR_SECRET_VERSION);
             }
             Ok(used)
@@ -570,7 +651,11 @@ pub(super) fn apply(m: &mut super::Apply<'_>, cmd: SystemCmd) -> Result<Value, R
         } => {
             state.grants_deployers_with(&actor, &SystemState::judged_orgs(standings))?;
             let key = deployer.key();
-            let _gone = state.deployers.remove(&key).ok_or(NO_SUCH_GRANT)?;
+            let _gone = state
+                .deployments
+                .deployers
+                .remove(&key)
+                .ok_or(NO_SUCH_GRANT)?;
             Ok(json!(DeployerRevoked { key }))
         }
         SystemCmd::SetDeploymentsGranted { .. } => {
@@ -687,10 +772,11 @@ pub(super) fn apply(m: &mut super::Apply<'_>, cmd: SystemCmd) -> Result<Value, R
         } => set_operator_secret(state, (name, value), (packages, signers, hosts), at),
         SystemCmd::ClearOperatorSecret { name, .. } => {
             let _gone = state
+                .deployments
                 .operator_secrets
                 .remove(&name)
                 .ok_or(NO_OPERATOR_SECRET)?;
-            *state.operator_secrets_version += 1;
+            *state.deployments.operator_secrets_version += 1;
             Ok(json!(OperatorSecretCleared { name }))
         }
         SystemCmd::GrantOperatorSecret { name, grantee, .. } => {
@@ -722,7 +808,9 @@ fn grant_deployer(
         return Err(GRANT_ENDS_BEFORE_MADE);
     }
     let key = deployer.key();
-    if !state.deployers.contains_key(&key) && state.deployers.len() >= MAX_DEPLOYERS {
+    if !state.deployments.deployers.contains_key(&key)
+        && state.deployments.deployers.len() >= MAX_DEPLOYERS
+    {
         return Err(TOO_MANY_DEPLOYERS);
     }
     let grant = DeployerGrant {
@@ -730,7 +818,10 @@ fn grant_deployer(
         granted_at: at,
         granted_by: actor,
     };
-    let _prev = state.deployers.insert(key.clone(), grant.clone());
+    let _prev = state
+        .deployments
+        .deployers
+        .insert(key.clone(), grant.clone());
     Ok(json!(DeployerGranted {
         key,
         deployer,
@@ -743,13 +834,13 @@ fn set_cluster_owner(state: &mut SystemState, owner: Deployer) -> Result<Value, 
     if state.governance().deployers != Deployers::Owner {
         return Err(NO_OWNER_TO_NAME);
     }
-    if state.cluster_owner.is_some() {
+    if state.deployments.cluster_owner.is_some() {
         return Err(OWNER_NAMED);
     }
     if !state.exists(&owner) {
         return Err(NO_SUCH_ACCOUNT_OR_ORG);
     }
-    *state.cluster_owner = Some(owner.clone());
+    *state.deployments.cluster_owner = Some(owner.clone());
     Ok(json!(ClusterOwnerNamed { owner }))
 }
 
@@ -788,11 +879,12 @@ fn create_deployment(state: &mut SystemState, cmd: SystemCmd) -> Result<Value, R
     if !state.keeps_recoverable(&owner) {
         return Err(RECOVERY_KEY_REQUIRED);
     }
-    if state.deployments.contains_key(&id) {
+    if state.deployments.records.contains_key(&id) {
         return Err(DEPLOYMENT_EXISTS);
     }
     if state
         .deployments
+        .records
         .values()
         .filter(|deployment| deployment.owner == owner)
         .count()
@@ -800,7 +892,7 @@ fn create_deployment(state: &mut SystemState, cmd: SystemCmd) -> Result<Value, R
     {
         return Err(Rejection::quota("deployments per owner"));
     }
-    if state.deployments.len() >= MAX_DEPLOYMENTS {
+    if state.deployments.records.len() >= MAX_DEPLOYMENTS {
         return Err(Rejection::quota("deployments"));
     }
     let deployment = Deployment {
@@ -817,7 +909,7 @@ fn create_deployment(state: &mut SystemState, cmd: SystemCmd) -> Result<Value, R
         id: id.clone(),
         deployment: deployment.clone(),
     });
-    let _prev = state.deployments.insert(id, deployment);
+    let _prev = state.deployments.records.insert(id, deployment);
     Ok(out)
 }
 
@@ -830,6 +922,7 @@ fn managed_deployment<'s>(
 ) -> Result<&'s Deployment, Rejection> {
     let record = state
         .deployments
+        .records
         .get(deployment)
         .ok_or(NO_SUCH_DEPLOYMENT)?;
     state.manages_deployment_with(record, actor, extra)?;
@@ -862,6 +955,7 @@ fn offer_app(
         serving.into_iter().map(|o| (o.org_id.clone(), o)).collect();
     let seen = state
         .packages
+        .records
         .get(&package)
         .and_then(|recorded| recorded.versions.get(&version))
         .is_some_and(|release| state.sees_release_with(release, &actor, &extra));
@@ -887,7 +981,7 @@ fn offer_app(
         app: app.clone(),
         offer: offer.clone(),
     });
-    if let Some(record) = state.deployments.get_mut(&deployment) {
+    if let Some(record) = state.deployments.records.get_mut(&deployment) {
         let _prev = record.apps.insert(app, offer);
     }
     Ok(out)
@@ -903,14 +997,14 @@ fn withdraw_app(
 ) -> Result<Value, Rejection> {
     let record = managed_deployment(state, &deployment, actor, extra)?;
     let offer = record.apps.get(&app).ok_or(NO_SUCH_OFFER)?;
-    let running = state.apps.values().any(|instance| {
+    let running = state.apps.records.values().any(|instance| {
         instance.deployment.as_deref() == Some(deployment.as_str())
             && state.ships(&offer.package, &instance.bundle)
     });
     if running {
         return Err(OFFER_RUNS);
     }
-    if let Some(record) = state.deployments.get_mut(&deployment) {
+    if let Some(record) = state.deployments.records.get_mut(&deployment) {
         let _gone = record.apps.remove(&app);
     }
     Ok(json!(AppWithdrawn { deployment, app }))
@@ -948,7 +1042,7 @@ fn offer_deployment(
         deployment: deployment.clone(),
         transfer: transfer.clone(),
     });
-    if let Some(record) = state.deployments.get_mut(&deployment) {
+    if let Some(record) = state.deployments.records.get_mut(&deployment) {
         record.transfer = Some(transfer);
     }
     Ok(out)
@@ -975,6 +1069,7 @@ fn accept_deployment(state: &mut SystemState, cmd: SystemCmd) -> Result<Value, R
     };
     let record = state
         .deployments
+        .records
         .get(&deployment)
         .ok_or(NO_SUCH_DEPLOYMENT)?;
     let extra = SystemState::judged_orgs(standings);
@@ -1000,6 +1095,7 @@ fn accept_deployment(state: &mut SystemState, cmd: SystemCmd) -> Result<Value, R
     }
     if state
         .deployments
+        .records
         .values()
         .filter(|other| other.owner == to)
         .count()
@@ -1021,6 +1117,7 @@ fn accept_deployment(state: &mut SystemState, cmd: SystemCmd) -> Result<Value, R
     }
     let from = record.owner.clone();
     let dropped: Vec<String> = state
+        .deployments
         .deployment_secrets
         .remove(&deployment)
         .map(|held| held.into_keys().collect())
@@ -1031,7 +1128,7 @@ fn accept_deployment(state: &mut SystemState, cmd: SystemCmd) -> Result<Value, R
         from: from.clone(),
         secrets_dropped: dropped,
     });
-    if let Some(record) = state.deployments.get_mut(&deployment) {
+    if let Some(record) = state.deployments.records.get_mut(&deployment) {
         record.owner = to;
         record.transfer = None;
         record.transferred = Some(Transferred { from, at });
@@ -1049,6 +1146,7 @@ fn cancel_deployment_transfer(
 ) -> Result<Value, Rejection> {
     let record = state
         .deployments
+        .records
         .get(&deployment)
         .ok_or(NO_SUCH_DEPLOYMENT)?;
     let offer = record.transfer.as_ref().ok_or(NO_TRANSFER)?;
@@ -1057,7 +1155,7 @@ fn cancel_deployment_transfer(
     {
         return Err(NOT_AN_END_OF_THE_OFFER);
     }
-    if let Some(record) = state.deployments.get_mut(&deployment) {
+    if let Some(record) = state.deployments.records.get_mut(&deployment) {
         record.transfer = None;
     }
     Ok(json!(DeploymentTransferCancelled { deployment }))
@@ -1077,13 +1175,14 @@ fn delete_deployment(
     }
     if state
         .apps
+        .records
         .values()
         .any(|instance| instance.deployment.as_deref() == Some(deployment.as_str()))
     {
         return Err(INSTANCE_EXISTS);
     }
-    let _gone = state.deployments.remove(&deployment);
-    let _secrets = state.deployment_secrets.remove(&deployment);
+    let _gone = state.deployments.records.remove(&deployment);
+    let _secrets = state.deployments.deployment_secrets.remove(&deployment);
     Ok(json!(DeploymentDeleted { deployment }))
 }
 
@@ -1125,6 +1224,7 @@ fn set_deployment_secret(
         set_at: at,
     });
     let _prev = state
+        .deployments
         .deployment_secrets
         .entry(deployment)
         .or_default()
@@ -1135,14 +1235,19 @@ fn set_deployment_secret(
 /// A new secret name fits within [`MAX_SECRETS_PER_DEPLOYMENT`] and
 /// [`MAX_DEPLOYMENT_SECRETS`]; a name already held replaces its value.
 fn check_secret_room(state: &SystemState, deployment: &str, name: &str) -> Result<(), Rejection> {
-    let held = state.deployment_secrets.get(deployment);
+    let held = state.deployments.deployment_secrets.get(deployment);
     if held.is_some_and(|secrets| secrets.contains_key(name)) {
         return Ok(());
     }
     if held.is_some_and(|secrets| secrets.len() >= MAX_SECRETS_PER_DEPLOYMENT) {
         return Err(Rejection::quota("secrets per deployment"));
     }
-    let all: usize = state.deployment_secrets.values().map(BTreeMap::len).sum();
+    let all: usize = state
+        .deployments
+        .deployment_secrets
+        .values()
+        .map(BTreeMap::len)
+        .sum();
     if all >= MAX_DEPLOYMENT_SECRETS {
         return Err(Rejection::quota("deployment secrets"));
     }
@@ -1158,16 +1263,17 @@ fn clear_deployment_secret(
     extra: &BTreeMap<OrgId, Org>,
 ) -> Result<Value, Rejection> {
     let _managed = managed_deployment(state, &deployment, actor, extra)?;
-    let held = state.deployment_secrets.get_mut(&deployment);
+    let held = state.deployments.deployment_secrets.get_mut(&deployment);
     if held.and_then(|secrets| secrets.remove(&name)).is_none() {
         return Err(NO_DEPLOYMENT_SECRET);
     }
     if state
+        .deployments
         .deployment_secrets
         .get(&deployment)
         .is_some_and(BTreeMap::is_empty)
     {
-        let _empty = state.deployment_secrets.remove(&deployment);
+        let _empty = state.deployments.deployment_secrets.remove(&deployment);
     }
     Ok(json!(DeploymentSecretCleared { deployment, name }))
 }
@@ -1183,6 +1289,7 @@ fn set_operator_secret(
     check_operator_secret(&name, &value, &packages, &signers, &hosts)?;
     state.operator_secret_room(&name)?;
     let grants = state
+        .deployments
         .operator_secrets
         .get(&name)
         .map(|s| s.grants.clone())
@@ -1197,8 +1304,8 @@ fn set_operator_secret(
         grants,
     };
     let out = json!(OperatorSecretView::of(&name, &secret));
-    let _prev = state.operator_secrets.insert(name, secret);
-    *state.operator_secrets_version += 1;
+    let _prev = state.deployments.operator_secrets.insert(name, secret);
+    *state.deployments.operator_secrets_version += 1;
     Ok(out)
 }
 
@@ -1215,6 +1322,7 @@ fn change_operator_grant(
     }
     state.operator_grant_room(name, &grantee, grant)?;
     let secret = state
+        .deployments
         .operator_secrets
         .get_mut(name)
         .ok_or(NO_OPERATOR_SECRET)?;
@@ -1225,7 +1333,7 @@ fn change_operator_grant(
     };
     let out = json!(OperatorSecretView::of(name, secret));
     if changed {
-        *state.operator_secrets_version += 1;
+        *state.deployments.operator_secrets_version += 1;
     }
     Ok(out)
 }
@@ -1242,7 +1350,11 @@ impl SystemState {
         grantee: &Grantee,
         grant: bool,
     ) -> Result<(), Rejection> {
-        let secret = self.operator_secrets.get(name).ok_or(NO_OPERATOR_SECRET)?;
+        let secret = self
+            .deployments
+            .operator_secrets
+            .get(name)
+            .ok_or(NO_OPERATOR_SECRET)?;
         if grant
             && !secret.grants.contains(grantee)
             && secret.grants.len() >= MAX_OPERATOR_SECRET_GRANTS
@@ -1258,8 +1370,8 @@ impl SystemState {
     /// # Errors
     /// `429 QUOTA_EXCEEDED` for a new name past the bound.
     pub fn operator_secret_room(&self, name: &str) -> Result<(), Rejection> {
-        if self.operator_secrets.contains_key(name)
-            || self.operator_secrets.len() < MAX_OPERATOR_SECRETS
+        if self.deployments.operator_secrets.contains_key(name)
+            || self.deployments.operator_secrets.len() < MAX_OPERATOR_SECRETS
         {
             return Ok(());
         }
@@ -1286,7 +1398,7 @@ impl SystemState {
     /// Whether some release of `package` ships the WASM `bundle`.
     #[must_use]
     pub fn ships(&self, package: &str, bundle: &str) -> bool {
-        self.packages.get(package).is_some_and(|p| {
+        self.packages.records.get(package).is_some_and(|p| {
             p.versions
                 .values()
                 .any(|v| v.app_parts().values().any(|h| h == bundle))

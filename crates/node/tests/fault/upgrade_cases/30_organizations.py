@@ -9,7 +9,7 @@ import uuid
 import ed25519_sign
 from rv2 import b64url
 from upgrade_deep import (DeepCase, anyone, check, decision, decisions, eq, install, invite, join, kv_wasm, new_org,
-                          ops, people, person, refused, roles, same_decisions, same_read, signed_ops, snap, team_id,
+                          not_covered, ops, people, person, refused, roles, same_decisions, same_read, signed_ops, snap, team_id,
                           until)
 from upgrade_path import case
 
@@ -513,3 +513,13 @@ class PlacedGroups(DeepCase):
         meta = {"later": len(s["more"]) + 1}
         plax.raw("post", f"orgs/{org}/metadata", {"metadata": meta})
         s["more"].append([org, meta])
+
+
+not_covered("Organizations", "Where an organization's group votes (`SystemState::group_voters`, `NoteGroupVoters`), "
+            "read to find a node that holds an organization",
+            "the upgrade path runs three nodes, each a voter of every group, so no node there looks a holder up; "
+            "`crates/node/tests/it/system_placement.rs` runs five")
+not_covered("Organizations", "The holder hint (`x-calimero-holders` on a relayed answer, followed by meroctl and the "
+            "clients)",
+            "nothing is stored or logged, and on three nodes nothing is relayed; "
+            "`a_client_following_holders_skips_the_relay_after_its_first_request` covers it")

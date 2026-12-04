@@ -167,16 +167,45 @@ async fn refuse_sign_up(node: &Node, invite: Option<&str>) -> Result<(), ApiErro
     let on_tenant = |node: &Node| {
         let org = key
             .as_deref()
-            .and_then(|k| node.sys(|s| s.invite_org.get(k).cloned()))?;
+            .and_then(|k| node.sys(|s| s.orgs.invite_org.get(k).cloned()))?;
         Some(node.sys_org(&org, |s| {
-            s.invites.get(key.as_deref().unwrap_or_default()).map_or(
-                Err(crate::system::Rejection::sign_up(
-                    "this invite was used up, revoked or never existed",
-                )),
-                |_| judge(s),
-            )
+            s.orgs
+                .invites
+                .get(key.as_deref().unwrap_or_default())
+                .map_or(
+                    Err(crate::system::Rejection::sign_up(
+                        "this invite was used up, revoked or never existed",
+                    )),
+                    |_| judge(s),
+                )
         }))
     };
+    // An invite of an organization this node holds no copy of is asked of the organization's
+    // leader, from a round begun after the request arrived: its uses and expiry as they stand,
+    // then root's policy (`internal/org-read`).
+    if let Some((org, k)) = key.as_deref().and_then(|k| {
+        node.sys(|s| s.orgs.invite_org.get(k).cloned())
+            .filter(|org| node.reads_org_remotely(org))
+            .map(|org| (org, k))
+    }) {
+        let gone = || {
+            crate::node::rejected(crate::system::Rejection::sign_up(
+                "this invite was used up, revoked or never existed",
+            ))
+        };
+        let invite = node
+            .invite_from_leader(&org, k)
+            .await
+            .ok_or_else(|| ApiError::unavailable("the invite's organization did not answer"))?
+            .ok_or_else(gone)?;
+        if invite.expires_at <= now || invite.uses_left == 0 {
+            return Err(crate::node::rejected(crate::system::Rejection::sign_up(
+                "the invite has expired",
+            )));
+        }
+        let _caught_up = node.sys_fresh().await;
+        return node.sys(judge).map_err(crate::node::rejected);
+    }
     let judged = |node: &Node| on_tenant(node).unwrap_or_else(|| node.sys(judge));
     if judged(node).is_ok() {
         return Ok(());
@@ -188,7 +217,7 @@ async fn refuse_sign_up(node: &Node, invite: Option<&str>) -> Result<(), ApiErro
     // that has not applied it yet.
     if let Some(org) = key
         .as_deref()
-        .and_then(|k| node.sys(|s| s.invite_org.get(k).cloned()))
+        .and_then(|k| node.sys(|s| s.orgs.invite_org.get(k).cloned()))
     {
         let _tenant_caught_up = node.org_fresh(&org).await;
     }
@@ -480,7 +509,7 @@ async fn sign_up_confirmed(
     // sign-ups present the token at once.
     let mut spent = None;
     if let Some(r) = &invite {
-        let org_of = || node.sys(|s| s.invite_org.get(&r.invite_key).cloned());
+        let org_of = || node.sys(|s| s.orgs.invite_org.get(&r.invite_key).cloned());
         let org = match org_of() {
             Some(org) => Some(org),
             None => {
@@ -488,7 +517,8 @@ async fn sign_up_confirmed(
                 org_of()
             }
         };
-        if let Some(org) = org.filter(|_| node.sys(|s| !s.invites.contains_key(&r.invite_key))) {
+        if let Some(org) = org.filter(|_| node.sys(|s| !s.orgs.invites.contains_key(&r.invite_key)))
+        {
             let _joined = node
                 .sys_write(&SystemCmd::RedeemInvite {
                     invite_key: r.invite_key.clone(),
@@ -1456,16 +1486,18 @@ async fn me(State(node): State<Arc<Node>>, headers: HeaderMap) -> ApiResult<Json
         let acc = s.accounts.records.get(&account);
         let site = p
             .site_instance(s)
-            .map(|app| s.apps.get(&app).map(|a| a.org.clone()));
+            .map(|app| s.apps.records.get(&app).map(|a| a.org.clone()));
         let recovery = (
-            site.is_none() && s.recovery_keys.values().any(|a| *a == account),
-            s.account_recoveries
+            site.is_none() && s.recovery.codes.values().any(|a| *a == account),
+            s.recovery
+                .pending
                 .get(&account)
                 .filter(|_| site.is_none())
                 .map(|p| p.view(&account)),
         );
         let orgs: Vec<AccountOrg> = s
             .orgs
+            .records
             .values()
             .filter(|o| {
                 site.as_ref()
@@ -2266,8 +2298,14 @@ async fn usage(State(node): State<Arc<Node>>, headers: HeaderMap) -> ApiResult<J
         .developer_usage_today(&crate::usage::account_payer(&account))
         .await;
     let out = node.sys(|s| AccountUsage {
-        apps: s.apps.values().filter(|a| a.owner == account).count(),
+        apps: s
+            .apps
+            .records
+            .values()
+            .filter(|a| a.owner == account)
+            .count(),
         bundle_bytes: s
+            .packages
             .bundles
             .values()
             .filter(|b| b.uploaded_by == account)
@@ -2282,11 +2320,13 @@ async fn usage(State(node): State<Arc<Node>>, headers: HeaderMap) -> ApiResult<J
             .count(),
         orgs_owned: s
             .orgs
+            .records
             .values()
             .filter(|o| o.role(&account) == Some(OrgRole::Owner))
             .count(),
         file_bytes: s
             .orgs
+            .records
             .values()
             .filter(|o| o.role(&account).is_some())
             .map(|o| o.org_id.clone())
@@ -2296,7 +2336,7 @@ async fn usage(State(node): State<Arc<Node>>, headers: HeaderMap) -> ApiResult<J
                 (payer, bytes)
             })
             .collect(),
-        quotas: s.quotas.clone(),
+        quotas: s.fleet.quotas.clone(),
         developer_fuel_today: today.fuel.to_string(),
         developer_writes_today: today.writes.to_string(),
     });

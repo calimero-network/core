@@ -1100,7 +1100,7 @@ impl Node {
             (m.app_id.clone(), active)
         });
         self.sys(|s| {
-            let mut queue = s.queue_room(&crate::usage::payer(s.apps.get(&app_id)?));
+            let mut queue = s.queue_room(&crate::usage::payer(s.apps.records.get(&app_id)?));
             for (_, caps, pool) in active
                 .iter()
                 .filter(|(r, ..)| s.run_slot(&app_id, r).is_none())
@@ -1784,13 +1784,16 @@ steps:
                 runs_per_node: *runs,
                 max_memory_mib: *memory,
             };
-            let _prev = s.pools.insert((*name).to_owned(), config);
+            let _prev = s.fleet.pools.insert((*name).to_owned(), config);
         }
         for (id, pool) in nodes {
             let node = json!({ "id": id, "addr": "http://j", "role": "job", "pool": pool });
-            let _prev = s.nodes.insert(*id, serde_json::from_value(node).unwrap());
+            let _prev = s
+                .fleet
+                .nodes
+                .insert(*id, serde_json::from_value(node).unwrap());
         }
-        let runs = s.compute.entry("app".to_owned()).or_default();
+        let runs = s.compute.runs.entry("app".to_owned()).or_default();
         for i in 0..slots {
             let slot = RunSlot {
                 payer: "p".into(),

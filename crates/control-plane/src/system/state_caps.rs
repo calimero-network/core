@@ -64,10 +64,10 @@ impl SystemState {
     /// # Errors
     /// `429 QUOTA_EXCEEDED` when the organization holds the most teams it may.
     pub(super) fn check_new_team(&self, org: &str) -> Result<(), Rejection> {
-        let Some(organization) = self.orgs.get(org) else {
+        let Some(organization) = self.orgs.records.get(org) else {
             return Ok(());
         };
-        if organization.teams.len() >= self.quotas.max_teams_per_org as usize {
+        if organization.teams.len() >= self.fleet.quotas.max_teams_per_org as usize {
             return Err(Rejection::quota("teams in this organization"));
         }
         Ok(())
@@ -85,7 +85,7 @@ impl SystemState {
         slot: MetadataSlot<'_>,
         metadata: &Value,
     ) -> Result<(), Rejection> {
-        let Some(organization) = self.orgs.get(org) else {
+        let Some(organization) = self.orgs.records.get(org) else {
             return Ok(());
         };
         let old = slot_bytes(organization, slot);
@@ -95,7 +95,7 @@ impl SystemState {
         }
         let grows = new - old;
         let in_org = org_metadata_bytes(organization);
-        if in_org.saturating_add(grows) > self.quotas.max_metadata_bytes_per_org {
+        if in_org.saturating_add(grows) > self.fleet.quotas.max_metadata_bytes_per_org {
             return Err(Rejection::quota("metadata bytes in this organization"));
         }
         let Some(owner) = owner_of(organization) else {
@@ -103,11 +103,12 @@ impl SystemState {
         };
         let owned: u64 = self
             .orgs
+            .records
             .values()
             .filter(|o| o.role(owner) == Some(OrgRole::Owner))
             .map(org_metadata_bytes)
             .sum();
-        if owned.saturating_add(grows) > self.quotas.max_metadata_bytes_per_account {
+        if owned.saturating_add(grows) > self.fleet.quotas.max_metadata_bytes_per_account {
             return Err(Rejection::quota(
                 "metadata bytes in the organizations its owner owns",
             ));
@@ -184,11 +185,11 @@ mod tests {
         let mut m = SystemMachine::every_shard("c");
         for org in ["org", "org2"] {
             let o = new_org(org.into(), org.into(), "alice".into(), None);
-            let _prev = m.state.orgs.insert(org.into(), o);
+            let _prev = m.state.orgs.records.insert(org.into(), o);
         }
-        m.state.quotas.max_teams_per_org = 2;
-        m.state.quotas.max_metadata_bytes_per_org = 100;
-        m.state.quotas.max_metadata_bytes_per_account = 150;
+        m.state.fleet.quotas.max_teams_per_org = 2;
+        m.state.fleet.quotas.max_metadata_bytes_per_org = 100;
+        m.state.fleet.quotas.max_metadata_bytes_per_account = 150;
         m
     }
 
@@ -230,7 +231,7 @@ mod tests {
         m.run_authorized(team("org", "t1")).unwrap();
         m.run_authorized(team("org", "t2")).unwrap();
         refused_as_quota(&mut m, team("org", "t3"));
-        assert_eq!(m.state.orgs["org"].teams.len(), 2);
+        assert_eq!(m.state.orgs.records["org"].teams.len(), 2);
 
         m.run_authorized(org_metadata("org", 60)).unwrap();
         let member = SystemCmd::SetMemberMetadata {
@@ -250,14 +251,14 @@ mod tests {
             actor: "alice".into(),
         };
         refused_as_quota(&mut m, on_team);
-        assert_eq!(org_metadata_bytes(&m.state.orgs["org"]), 60);
+        assert_eq!(org_metadata_bytes(&m.state.orgs.records["org"]), 60);
 
         // The other organization alice owns fits its own bound, not hers: 60 + 100 > 150.
         refused_as_quota(&mut m, org_metadata("org2", 100));
         m.run_authorized(org_metadata("org2", 90)).unwrap();
 
         // Under a lowered bound, a write that does not grow the total still passes.
-        m.state.quotas.max_metadata_bytes_per_org = 10;
+        m.state.fleet.quotas.max_metadata_bytes_per_org = 10;
         m.run_authorized(org_metadata("org", 60)).unwrap();
         m.run_authorized(org_metadata("org", 20)).unwrap();
         refused_as_quota(&mut m, org_metadata("org", 30));

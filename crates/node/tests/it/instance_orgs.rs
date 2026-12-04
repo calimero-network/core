@@ -151,7 +151,7 @@ async fn an_orgs_tenant_group_is_seeded_with_its_record_and_members() {
         .as_ref()
         .unwrap()
         .node
-        .sys(|st| st.orgs[&org].members.keys().next().cloned())
+        .sys(|st| st.orgs.records[&org].members.keys().next().cloned())
         .expect("the new org has an owner");
 
     // The tenant group forms and seeds in the background (reconcile). Wait for a
@@ -208,7 +208,7 @@ async fn an_instance_goes_where_its_release_says() {
             .unwrap();
     }
     let recorded = c.nodes[0].as_ref().unwrap().node.sys(|s| {
-        [STANDALONE, IN_ORG, EITHER].map(|p| s.packages[p].versions["1.0.0"].instance_org)
+        [STANDALONE, IN_ORG, EITHER].map(|p| s.packages.records[p].versions["1.0.0"].instance_org)
     });
     assert_eq!(
         recorded,

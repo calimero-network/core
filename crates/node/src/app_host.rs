@@ -379,6 +379,7 @@ impl Node {
             let cluster = self.config.cluster.as_str();
             if let Some(p) = s
                 .packages
+                .records
                 .keys()
                 .find(|p| self::label(p) == label || cluster_label(cluster, p) == label)
             {
@@ -389,6 +390,7 @@ impl Node {
             }
             let d = s
                 .deployments
+                .records
                 .values()
                 .find(|d| deployment_label(&d.id) == label)?;
             Some(Site {
@@ -472,7 +474,14 @@ impl Node {
     ) -> Result<Option<Arc<Frontend>>, crate::error::ApiError> {
         // A release the fleet does not have is answered from state, never
         // cached, so made-up versions do not crowd out real ones.
-        let Some(v) = self.sys(|s| s.packages.get(package)?.versions.get(version).cloned()) else {
+        let Some(v) = self.sys(|s| {
+            s.packages
+                .records
+                .get(package)?
+                .versions
+                .get(version)
+                .cloned()
+        }) else {
             return Ok(None);
         };
         let key = (package.to_owned(), version.to_owned());
@@ -632,6 +641,7 @@ async fn serve(node: &Node, site: &Site, req: Request) -> Response {
     let versions: Vec<String> = node.sys(|s| {
         let mut v: Vec<String> = s
             .packages
+            .records
             .get(package)
             .map(|p| p.versions.keys().cloned().collect())
             .unwrap_or_default();
@@ -641,6 +651,7 @@ async fn serve(node: &Node, site: &Site, req: Request) -> Response {
     if path == "/.well-known/calimero.json" {
         let mut deployments: Vec<serde_json::Value> = node.sys(|s| {
             s.deployments
+                .records
                 .values()
                 .flat_map(|d| {
                     d.apps
@@ -716,6 +727,7 @@ async fn serve(node: &Node, site: &Site, req: Request) -> Response {
     let connect = node
         .sys(|s| {
             s.packages
+                .records
                 .get(package)?
                 .versions
                 .get(version)
@@ -793,16 +805,18 @@ fn with_query(location: String, query: &str) -> String {
 /// may share one).
 fn instance_release(s: &SystemState, node: &Node, package: &str, rest: &str) -> Option<String> {
     let (app, tail) = rest.split_once('/').unwrap_or((rest, ""));
-    let a = s.apps.get(&node.canonical_app_id(app))?;
+    let a = s.apps.records.get(&node.canonical_app_id(app))?;
     if let Some(r) = &a.release {
         let installed = s
             .packages
+            .records
             .get(package)
             .is_some_and(|p| p.versions.contains_key(&r.version));
         return (r.package == package && installed).then(|| format!("/{}/{tail}", r.version));
     }
     let version = s
         .packages
+        .records
         .get(package)?
         .versions
         .values()
@@ -816,7 +830,7 @@ fn instance_release(s: &SystemState, node: &Node, package: &str, rest: &str) -> 
 /// release of `package` the deployment offers (the newest of several).
 fn offered_release(s: &SystemState, package: &str, rest: &str) -> Option<String> {
     let (id, tail) = rest.split_once('/').unwrap_or((rest, ""));
-    let d = s.deployments.get(id)?;
+    let d = s.deployments.records.get(id)?;
     let version = d
         .apps
         .values()

@@ -448,7 +448,7 @@ async fn a_half_finished_upgrade_is_repaired_by_upgrading_to_what_the_group_runs
     let app = create(&alice, "1.1.0", Some(&org)).await;
     let node = &c.nodes[0].as_ref().unwrap().node;
     let recorded = node.app(&app).await.unwrap().bundle;
-    let ahead = node.sys(|s| s.packages[SEALED].versions["1.2.0"].services[""].clone());
+    let ahead = node.sys(|s| s.packages.records[SEALED].versions["1.2.0"].services[""].clone());
     let switched = node
         .call(&CallRequest::host(
             app.clone(),
@@ -493,7 +493,7 @@ async fn a_half_finished_upgrade_is_repaired_by_upgrading_to_what_the_group_runs
         .unwrap();
     assert_eq!(up["status"], "ok", "{up}");
     // 1.3.0's bundle, in the record and the group alike once node 0 has applied both.
-    let to = node.sys(|s| s.packages[SEALED].versions["1.3.0"].services[""].clone());
+    let to = node.sys(|s| s.packages.records[SEALED].versions["1.3.0"].services[""].clone());
     settles(
         EVENTUALLY,
         "the record moved to 1.3.0",
@@ -561,7 +561,7 @@ async fn an_upgrade_judged_on_compute_the_group_left_is_refused() {
     let node = &c.nodes[0].as_ref().unwrap().node;
     let parts = |version: &str| {
         node.sys(|s| {
-            let v = &s.packages[SEALED].versions[version];
+            let v = &s.packages.records[SEALED].versions[version];
             (v.services[""].clone(), v.compute[""].clone())
         })
     };

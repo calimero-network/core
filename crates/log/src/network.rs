@@ -8,7 +8,7 @@
 use std::collections::{HashMap, HashSet};
 use std::future::Future;
 use std::pin::Pin;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
@@ -17,8 +17,8 @@ use openraft::error::{
 };
 use openraft::network::{RPCOption, RPCTypes, RaftNetworkFactory};
 use openraft::raft::{
-    AppendEntriesRequest, AppendResult, SnapshotResponse, StreamAppendError, VoteRequest,
-    VoteResponse,
+    AppendEntriesRequest, AppendResult, SnapshotResponse, StreamAppendError, TransferLeaderRequest,
+    TransferLeaderResponse, VoteRequest, VoteResponse,
 };
 use openraft::{AnyError, BasicNode, OptionalSend, RaftNetworkV2};
 use serde::{Deserialize, Serialize};
@@ -40,6 +40,10 @@ pub enum RpcRequest {
     Wake(crate::quiet::WakeNotice),
     /// A node's notice that it lives, about no group ([`crate::quiet::ALIVE_GROUP`]).
     Alive(crate::quiet::AliveNotice),
+    /// A leader that is leaving the group hands leadership on: the named voter starts an
+    /// election at once, and every other voter lets go of the leader's lease so it can vote.
+    /// Sent only while the engine's transfer is on (`Engine::set_transfer_leader`).
+    TransferLeader(TransferLeaderRequest<TypeConfig>),
 }
 
 /// One piece of a snapshot file the leader sends a follower whose log it no longer holds:
@@ -73,6 +77,7 @@ impl RpcRequest {
             Self::Quiet(n) => return Some(n.leader),
             Self::Wake(n) => return Some(n.leader),
             Self::Alive(n) => return Some(n.from),
+            Self::TransferLeader(r) => r.from_leader(),
         };
         Some(vote.leader_id.node_id)
     }
@@ -100,6 +105,8 @@ pub enum RpcResponse {
     Alive {
         started: u64,
     },
+    /// Whether the target took a transfer of leadership; `Ok` says only that it queued it.
+    TransferLeader(TransferLeaderResponse<TypeConfig>),
     /// The target refused or failed; the text is for logs only.
     Error(String),
 }
@@ -261,6 +268,9 @@ pub struct Batcher {
     pub(crate) transport: Arc<dyn Transport>,
     pacing: Arc<HeartbeatPacing>,
     queues: Mutex<Queues>,
+    /// Whether a leader leaving a group sends [`RpcRequest::TransferLeader`]: only once every
+    /// node decodes it (`Engine::set_transfer_leader`).
+    pub(crate) transfer: AtomicBool,
 }
 
 impl Batcher {
@@ -269,6 +279,7 @@ impl Batcher {
             transport,
             pacing,
             queues: Mutex::new(Queues::default()),
+            transfer: AtomicBool::new(false),
         }
     }
 
@@ -557,6 +568,29 @@ impl RaftNetworkV2<TypeConfig> for Connection {
         tokio::select! {
             closed = cancel => Err(StreamingError::Closed(closed)),
             sent = self.send_snapshot(vote, snapshot, option.hard_ttl()) => sent,
+        }
+    }
+
+    /// A removed leader's hand-off (openraft's `removed_leader_step_down`): without it the
+    /// group waits out an election timeout for a new leader. Before every node decodes the
+    /// message, the peer is reported unreachable, which openraft takes as "no hand-off".
+    async fn transfer_leader(
+        &mut self,
+        req: TransferLeaderRequest<TypeConfig>,
+        option: RPCOption,
+    ) -> Result<TransferLeaderResponse<TypeConfig>, RPCError<TypeConfig>> {
+        if !self.batcher.transfer.load(Ordering::Relaxed) {
+            return Err(RPCError::Unreachable(Unreachable::new(&AnyError::error(
+                "leader transfer is off until every node carries it",
+            ))));
+        }
+        let send = self.call(RpcRequest::TransferLeader(req));
+        match self
+            .within(RPCTypes::TransferLeader, option.hard_ttl(), send)
+            .await?
+        {
+            RpcResponse::TransferLeader(r) => Ok(r),
+            _ => Err(unexpected()),
         }
     }
 }

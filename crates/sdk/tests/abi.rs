@@ -191,6 +191,9 @@ fn abi_lists_every_method_with_its_attributes() {
     assert!(m("onChecksum").compute_result && m("onChecksum").allow_system);
     assert!(!m("checksum").compute_result);
     assert!(m("hasBody").accepts_body && !m("book").accepts_body);
+    assert!(m("roomFile").public_view);
+    assert_eq!(abi_json["methods"]["roomFile"]["answersStream"], true);
+    assert!(abi_json["methods"]["roomCount"]["answersStream"].is_null());
     assert!(!m("book").public && !m("book").confirm && !m("book").allow_system);
     assert!(
         !abi.methods.contains_key("slotTaken"),

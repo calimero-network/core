@@ -162,6 +162,34 @@ impl Request {
         (!app.is_empty() && !method.is_empty()).then_some((app, method))
     }
 
+    /// What the request is about, as the holders a relay named are kept: `org:{org}` for a
+    /// route under `orgs/{org}` or a `POST apps` whose body names `org`, `app:{app}` for one
+    /// under `apps/{app}`. `None` for any other.
+    fn subject(&self) -> Option<String> {
+        let path = self.relative_path().split('?').next().unwrap_or_default();
+        let mut parts = path.split('/');
+        let (kind, id) = (parts.next()?, parts.next());
+        match (kind, id) {
+            ("orgs", Some(org)) if !org.is_empty() => Some(format!("org:{org}")),
+            ("apps", Some(app)) if !app.is_empty() => Some(format!("app:{app}")),
+            ("apps", None) if self.method == Method::POST => match &self.body {
+                Body::Json(Value::Object(b)) => b
+                    .get("org")
+                    .and_then(Value::as_str)
+                    .filter(|o| !o.is_empty())
+                    .map(|o| format!("org:{o}")),
+                _ => None,
+            },
+            _ => None,
+        }
+    }
+
+    /// Whether this request may be sent again to another node after one failed to answer it:
+    /// a read, or a call [`Self::resendable`] says may.
+    fn safe_to_resend(&self) -> bool {
+        self.method == Method::GET || self.method == Method::HEAD || self.resendable()
+    }
+
     /// Whether this call may be sent again to another node after one failed to answer it: it
     /// carries its idempotency key (the node answers a second send from the first one's
     /// record), and no passkey's approval (`confirm`), whose challenge is single-use.
@@ -242,6 +270,16 @@ pub(crate) fn sealed_error(e: eyre::Report) -> Error {
 /// ([Clients are sent to the leader](https://calimero-network.github.io/core/protocol/write-path/#clients-are-sent-to-the-leader)).
 pub const LEADER_HEADER: &str = "x-calimero-leader";
 
+/// The response header in which a node that relayed a request names the nodes that hold the
+/// organization or app it named, the one that answered first: where
+/// [`Transport::send`] sends the next requests about it
+/// ([Clients are sent to a holder](https://calimero-network.github.io/core/protocol/write-path/#clients-are-sent-to-a-holder)).
+pub const HOLDERS_HEADER: &str = "x-calimero-holders";
+
+/// Most organizations and apps whose holder a transport remembers; past it, it forgets them
+/// all and learns them again from the next relayed answers.
+pub const MAX_HOLDER_HINTS: usize = 1024;
+
 /// Most apps whose leader a transport remembers, and most leader channels it keeps open; past
 /// either, it forgets them all and learns them again from the next answers.
 pub const MAX_LEADER_HINTS: usize = 256;
@@ -256,6 +294,17 @@ pub const PROBE_EVERY: u64 = 16;
 
 /// The weight of a call's latency in its way's moving average.
 const LATENCY_WEIGHT: f64 = 0.2;
+
+/// A node's base URL as a hint names it: `http` or `https`, ending in `/`.
+fn node_url(named: &str) -> Option<Url> {
+    let url = if named.ends_with('/') {
+        Url::parse(named)
+    } else {
+        Url::parse(&format!("{named}/"))
+    }
+    .ok()?;
+    matches!(url.scheme(), "http" | "https").then_some(url)
+}
 
 /// Where one app's calls go: its leader, or the node the transport connected to (which
 /// forwards them), whichever answered faster lately
@@ -334,6 +383,9 @@ struct Held {
 #[derive(Default)]
 struct Leaders {
     routes: HashMap<String, Route>,
+    /// The node holding each organization or app a relayed answer named
+    /// ([`HOLDERS_HEADER`]), by [`Request::subject`].
+    holders: HashMap<String, Url>,
     channels: HashMap<Url, Arc<Transport>>,
 }
 
@@ -406,7 +458,7 @@ impl Transport {
     pub fn follow_leaders(&self, follow: bool) {
         self.follow.store(follow, Ordering::Relaxed);
         if !follow {
-            *self.leaders() = Leaders::default();
+            self.leaders().routes.clear();
         }
     }
 
@@ -504,7 +556,7 @@ impl Transport {
             None
         };
         let Some((app, method)) = call else {
-            return self.send_here(req).await;
+            return self.send_hinted(req).await;
         };
         if let Some(leader) = self.leader_for(&app, &method) {
             let started = std::time::Instant::now();
@@ -529,12 +581,96 @@ impl Transport {
             }
         }
         let started = std::time::Instant::now();
-        let resp = self.send_here(req).await?;
+        let resp = self.send_hinted(req).await?;
         self.learn_leader(&app, &method, &resp);
         if resp.status().is_success() {
             self.timed(&app, false, started);
         }
         Ok(resp)
+    }
+
+    /// [`Self::send`] to a node holding what `req` names when a relay named one, else to this
+    /// transport's node; learns the holders an answer names. A request about an organization
+    /// or app (`orgs/{org}/…`, `apps/{app}/…`, a `POST apps` naming its `org`) goes to the
+    /// holder: a relay is always one hop more. The holder is attested under this transport's
+    /// policy first, as any node is. One that cannot be reached or answers `421` is forgotten,
+    /// and the request goes to this transport's node when sending it twice is safe (a read, or
+    /// a call with its idempotency key and no passkey's approval). A holder that has since lost
+    /// its copy relays the request itself and names the holders anew.
+    async fn send_hinted(&self, req: Request) -> Result<reqwest::Response> {
+        let Some(subject) = req.subject() else {
+            return self.send_here(req).await;
+        };
+        if let Some(holder) = self.holder_for(&subject) {
+            match holder.send_here(req.clone()).await {
+                Ok(resp) if resp.status().as_u16() != 421 => {
+                    self.learn_holders(&subject, &resp);
+                    return Ok(resp);
+                }
+                Ok(resp) => {
+                    self.forget_holder(&subject);
+                    if !req.safe_to_resend() {
+                        return Ok(resp);
+                    }
+                }
+                Err(e) => {
+                    self.forget_holder(&subject);
+                    if !req.safe_to_resend() {
+                        return Err(e);
+                    }
+                }
+            }
+        }
+        let resp = self.send_here(req).await?;
+        self.learn_holders(&subject, &resp);
+        Ok(resp)
+    }
+
+    /// The channel to the node holding `subject`, when one is known.
+    fn holder_for(&self, subject: &str) -> Option<Arc<Transport>> {
+        let leaders = self.leaders();
+        let url = leaders.holders.get(subject)?;
+        leaders.channels.get(url).cloned()
+    }
+
+    /// Remember the first holder `resp` names for `subject` ([`HOLDERS_HEADER`]), opening a
+    /// channel to it that shares this transport's credential; one naming this transport's node
+    /// forgets it. An answer that names none leaves what is known.
+    fn learn_holders(&self, subject: &str, resp: &reqwest::Response) {
+        let Some(url) = resp
+            .headers()
+            .get(HOLDERS_HEADER)
+            .and_then(|v| v.to_str().ok())
+            .and_then(|v| v.split(',').find_map(|u| node_url(u.trim())))
+        else {
+            return;
+        };
+        if url == self.base {
+            self.forget_holder(subject);
+            return;
+        }
+        let mut leaders = self.leaders();
+        if leaders.holders.len() >= MAX_HOLDER_HINTS && !leaders.holders.contains_key(subject)
+            || leaders.channels.len() >= MAX_LEADER_HINTS && !leaders.channels.contains_key(&url)
+        {
+            *leaders = Leaders::default();
+        }
+        if !leaders.channels.contains_key(&url) {
+            let channel = Self::attested(
+                url.clone(),
+                self.policy.clone(),
+                self.http.clone(),
+                Arc::clone(&self.held),
+            );
+            let _prev = leaders.channels.insert(url.clone(), Arc::new(channel));
+        }
+        let _prev = leaders.holders.insert(subject.to_owned(), url);
+    }
+
+    /// Send requests about `subject` to this transport's node again, until a relay names its
+    /// holders anew.
+    fn forget_holder(&self, subject: &str) {
+        let _gone = self.leaders().holders.remove(subject);
     }
 
     /// The channel to `app`'s leader when `method`'s next call goes there ([`Route::goes_to_leader`]).
@@ -568,15 +704,7 @@ impl Transport {
         else {
             return;
         };
-        let url = if named.ends_with('/') {
-            Url::parse(named)
-        } else {
-            Url::parse(&format!("{named}/"))
-        };
-        let Ok(url) = url else { return };
-        if !matches!(url.scheme(), "http" | "https") {
-            return;
-        }
+        let Some(url) = node_url(named) else { return };
         if url == self.base {
             self.forget_leader(app);
             return;
@@ -853,7 +981,7 @@ mod tests {
     use futures_util::StreamExt;
     use serde_json::json;
 
-    use super::{api_error, sse_frames, Body, Credential, Request, Route, PROBE_EVERY};
+    use super::{api_error, node_url, sse_frames, Body, Credential, Request, Route, PROBE_EVERY};
     use crate::Error;
     use reqwest::Method;
 
@@ -906,6 +1034,42 @@ mod tests {
             Request::new(Method::GET, "apps/a1/intents").leader_call(),
             None
         );
+    }
+
+    #[test]
+    fn a_request_is_about_the_organization_or_app_its_route_or_body_names() {
+        let get = |path: &str| Request::new(Method::GET, path);
+        assert_eq!(get("orgs/o1").subject().as_deref(), Some("org:o1"));
+        assert_eq!(
+            get("/orgs/o1/members?x=1").subject().as_deref(),
+            Some("org:o1")
+        );
+        assert_eq!(get("apps/a1/events").subject().as_deref(), Some("app:a1"));
+        assert_eq!(get("orgs").subject(), None);
+        assert_eq!(get("apps").subject(), None);
+        assert_eq!(get("auth/me").subject(), None);
+        let create = |body: serde_json::Value| Request::new(Method::POST, "apps").json(body);
+        assert_eq!(
+            create(json!({ "org": "o1", "name": "n" }))
+                .subject()
+                .as_deref(),
+            Some("org:o1")
+        );
+        assert_eq!(create(json!({ "name": "n" })).subject(), None);
+        assert!(get("orgs/o1").safe_to_resend());
+        assert!(!Request::new(Method::POST, "orgs/o1/members")
+            .json(json!({}))
+            .safe_to_resend());
+    }
+
+    #[test]
+    fn a_hint_names_a_node_by_its_base_url() {
+        assert_eq!(
+            node_url("https://n1.example").map(String::from),
+            Some("https://n1.example/".to_owned())
+        );
+        assert_eq!(node_url("ftp://n1.example"), None);
+        assert_eq!(node_url("not a url"), None);
     }
 
     fn route() -> Route {

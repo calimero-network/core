@@ -221,7 +221,7 @@ pub(super) fn approval_step(
         if let Some(p) = s.approval_for(app, &to.package, &to.version, targets, account, now) {
             return Ok(ApprovalStep::Second { by: p.by.clone() });
         }
-        let own = s.orgs.get(&app.org).is_some_and(|o| {
+        let own = s.orgs.records.get(&app.org).is_some_and(|o| {
             o.pending_upgrades.iter().any(|(approved, p)| {
                 p.by == account
                     && p.covers(approved, &app.app_id, &to.package, &to.version)
@@ -470,6 +470,7 @@ pub(super) async fn install_request(
     let target = node
         .sys(|s| {
             s.packages
+                .records
                 .get(&release.package)?
                 .versions
                 .get(&release.version)
@@ -518,6 +519,7 @@ pub(super) async fn install_request(
     for (path, r) in unit.members.iter().take(MAX_INSTALL_LIST) {
         let named = node.sys(|s| {
             s.packages
+                .records
                 .get(&r.package)
                 .and_then(|p| p.versions.get(&r.version))
                 .cloned()
@@ -566,7 +568,7 @@ pub(super) async fn install_request(
         let o = subject
             .org
             .as_ref()
-            .and_then(|org| s.orgs.get(org))
+            .and_then(|org| s.orgs.records.get(org))
             .filter(|o| o.role(account).is_some());
         match o.and_then(|o| o.upgrade_policy.map(|p| (p, o.name.clone()))) {
             Some((p, name)) => (p, "org", Some(name)),
@@ -708,7 +710,7 @@ async fn org_choices(
             let all = s
                 .orgs_of(account)
                 .into_iter()
-                .filter_map(|id| s.orgs.get(id));
+                .filter_map(|id| s.orgs.records.get(id));
             (all.map(named).collect(), false)
         } else {
             (private, true)
@@ -779,7 +781,7 @@ pub(super) async fn policy_request(
     let (now, org_name) = node.sys(|s| {
         (
             s.policy_json(&org, app_id.as_deref()),
-            s.orgs.get(&org).map(|o| o.name.clone()),
+            s.orgs.records.get(&org).map(|o| o.name.clone()),
         )
     });
     let org_name = org_name.unwrap_or_else(|| org.clone());
@@ -794,6 +796,7 @@ pub(super) async fn policy_request(
         (None, Some(_)) => {
             let inherited = node.sys(|s| {
                 s.orgs
+                    .records
                     .get(&org)
                     .and_then(|o| o.upgrade_policy)
                     .map_or((UpgradePolicy::default(), "default"), |p| (p, "org"))
@@ -889,6 +892,7 @@ pub(super) fn updates_request(
 pub(super) async fn hub_model(node: &Node, account: &str, only: Option<&str>) -> Value {
     let orgs: Vec<(String, String, Vec<AppRecord>)> = node.sys(|s| {
         s.orgs
+            .records
             .values()
             .filter(|o| {
                 only.is_none_or(|w| o.org_id == w) && s.approves_upgrades(&o.org_id, account)
@@ -896,6 +900,7 @@ pub(super) async fn hub_model(node: &Node, account: &str, only: Option<&str>) ->
             .map(|o| {
                 let mut apps: Vec<AppRecord> = s
                     .apps
+                    .records
                     .values()
                     .filter(|a| a.org == o.org_id)
                     .cloned()
@@ -911,7 +916,7 @@ pub(super) async fn hub_model(node: &Node, account: &str, only: Option<&str>) ->
     let mut policies = Vec::new();
     for (org, org_name, apps) in &orgs {
         let (own, overrides) = node.sys(|s| {
-            let o = s.orgs.get(org);
+            let o = s.orgs.records.get(org);
             (
                 o.and_then(|o| o.upgrade_policy),
                 o.map(|o| o.app_upgrade_policies.clone())

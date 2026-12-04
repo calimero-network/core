@@ -62,8 +62,8 @@ from .app_link_list import AppLinkList
 from .app_links import AppLinks
 from .app_list import AppList
 from .app_metadata_response_200 import AppMetadataResponse200
-from .app_method_body import AppMethodBody
-from .app_method_body_consistency import AppMethodBodyConsistency
+from .app_method_json_body import AppMethodJsonBody
+from .app_method_json_body_consistency import AppMethodJsonBodyConsistency
 from .app_move_body import AppMoveBody
 from .app_moved import AppMoved
 from .app_offered import AppOffered
@@ -876,8 +876,8 @@ __all__ = (
     "AppLinks",
     "AppList",
     "AppMetadataResponse200",
-    "AppMethodBody",
-    "AppMethodBodyConsistency",
+    "AppMethodJsonBody",
+    "AppMethodJsonBodyConsistency",
     "AppMoveBody",
     "AppMoved",
     "AppOffered",

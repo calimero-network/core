@@ -522,7 +522,8 @@ async fn sign_up_invite_list(
         let account = p.account()?;
         let _caught_up = node.sys_fresh().await;
         let owner = node.sys(|s| {
-            s.cluster_owner
+            s.deployments
+                .cluster_owner
                 .as_ref()
                 .is_some_and(|o| s.acts_for(o, &account))
         });
@@ -536,7 +537,8 @@ async fn sign_up_invite_list(
     }
     Ok(Json(node.sys(|s| {
         let invites: Vec<SignUpInviteView> = s
-            .sign_up_invites
+            .sign_up
+            .invites
             .iter()
             .map(|(k, i)| sign_up_invite_json(k, i))
             .collect();

@@ -1002,7 +1002,7 @@ impl Node {
     /// hosted here run (an upgrade switches the group before the directory).
     fn live_bundles(&self) -> HashSet<String> {
         let mut live: HashSet<String> =
-            self.sys(|s| s.apps.values().map(|a| a.bundle.clone()).collect());
+            self.sys(|s| s.apps.records.values().map(|a| a.bundle.clone()).collect());
         let groups: Vec<Arc<Group<AppMachine>>> = self
             .apps
             .read()
@@ -1116,7 +1116,7 @@ impl Node {
         let pending = files.pending();
         let files = Arc::new(files);
         let owner = self
-            .sys(|s| s.apps.get(app_id).map(|a| a.owner.clone()))
+            .sys(|s| s.apps.records.get(app_id).map(|a| a.owner.clone()))
             .unwrap_or_default();
         let (kind, method) = (invocation.kind, invocation.method.clone());
         match HostCore::new(app_id, state, applied, invocation, directory)
@@ -1587,7 +1587,12 @@ impl Node {
     async fn tick_app(&self, g: &Arc<Group<AppMachine>>) {
         self.sweep_files(g).await;
         let id = g.read_local(|m, _| m.app_id.clone());
-        if self.sys(|s| s.apps.get(&id).is_none_or(|a| !a.components.is_app())) {
+        if self.sys(|s| {
+            s.apps
+                .records
+                .get(&id)
+                .is_none_or(|a| !a.components.is_app())
+        }) {
             return;
         }
         let Some((app_id, bundle, install, applied)) = g.read_local(|m, _| {
@@ -1842,7 +1847,7 @@ impl Node {
             }
             None => self.sys_fresh_index().await.0,
         };
-        let app = self.sys(|s| s.apps.get(&req.app_id).cloned());
+        let app = self.sys(|s| s.apps.records.get(&req.app_id).cloned());
         let held = req
             .body
             .as_ref()
@@ -2336,7 +2341,7 @@ impl Node {
             app.replicas
                 .iter()
                 .filter(|id| **id != self.config.node_id)
-                .filter_map(|id| s.nodes.get(id).map(|n| n.addr.clone()))
+                .filter_map(|id| s.fleet.nodes.get(id).map(|n| n.addr.clone()))
                 .collect()
         });
         // The leader first: it answers from its own state, with no wait to apply.
@@ -2394,6 +2399,7 @@ impl Node {
     pub fn replicas_usage_on(&self, day: u64) -> HashMap<String, DayUsage> {
         let apps: Vec<AppRecord> = self.sys(|s| {
             s.apps
+                .records
                 .values()
                 .filter(|a| a.executor == Executor::Component)
                 .cloned()
@@ -2413,14 +2419,15 @@ impl Node {
     /// within the interval keeps its last figures. Nothing is asked while no fuel
     /// cap is set.
     pub async fn refresh_usage(&self) {
-        if self.sys(|s| s.quotas.max_fuel_per_developer_per_day) == 0 {
+        if self.sys(|s| s.fleet.quotas.max_fuel_per_developer_per_day) == 0 {
             return;
         }
         let day = utc_day(self.clock.now_ms());
         let peers: Vec<(u64, String)> = self.sys(|s| {
-            s.nodes
+            s.fleet
+                .nodes
                 .values()
-                .filter(|n| n.id != self.config.node_id && !s.removed_nodes.contains(&n.id))
+                .filter(|n| n.id != self.config.node_id && !s.fleet.removed_nodes.contains(&n.id))
                 .map(|n| (n.id, n.addr.clone()))
                 .collect()
         });
@@ -2491,6 +2498,7 @@ impl Node {
     fn developer_apps(&self, developer: &str) -> Vec<AppRecord> {
         self.sys(|s| {
             s.apps
+                .records
                 .values()
                 .filter(|a| {
                     a.executor == Executor::Component
@@ -2524,7 +2532,7 @@ impl Node {
     /// they still count toward the developer's day.
     /// See [Quotas](https://calimero-network.github.io/core/protocol/limits/#quotas).
     pub(super) fn fuel_quota_refusal(&self, app: &AppRecord) -> Option<ApiError> {
-        let limit = self.sys(|s| s.quotas.max_fuel_per_developer_per_day);
+        let limit = self.sys(|s| s.fleet.quotas.max_fuel_per_developer_per_day);
         if limit == 0 {
             return None;
         }
@@ -3495,7 +3503,7 @@ impl Node {
     /// One delivery attempt: `Ok(None)` the target answered (whatever it answered),
     /// `Ok(Some(reason))` it never can (dead letter), `Err` try again later.
     async fn deliver_one(&self, source: &str, msg: &Outgoing) -> Result<Option<String>, String> {
-        let target = self.sys(|s| s.apps.get(&msg.app).cloned());
+        let target = self.sys(|s| s.apps.records.get(&msg.app).cloned());
         let Some(target) = target else {
             return Ok(Some("the target app does not exist".into()));
         };
@@ -3948,11 +3956,12 @@ impl Node {
             _ => return as_app(),
         };
         let org = self
-            .sys(|s| s.apps.get(target).map(|t| t.org.clone()))
+            .sys(|s| s.apps.records.get(target).map(|t| t.org.clone()))
             .and_then(|o| self.org_of(&o));
         let granted = self.sys(|s| {
             s.delegates(&account, source, target, method)
                 && s.apps
+                    .records
                     .get(target)
                     .is_some_and(|t| s.may_reach(t, Some(&account), org.as_ref()))
                 && key_reaches(s, person, target, method, write)
@@ -4166,6 +4175,7 @@ impl NodeXcall {
         }
         let ok = self.node.sys(|s| {
             s.apps
+                .records
                 .get(&target)
                 .is_some_and(|a| a.executor == Executor::Component)
                 && same_boundary(s, &self.source, &target)
@@ -4406,7 +4416,7 @@ pub(crate) fn xcall_bytes_refusal(
     source: &str,
     target: &str,
 ) -> Option<&'static str> {
-    let (Some(a), Some(b)) = (s.apps.get(source), s.apps.get(target)) else {
+    let (Some(a), Some(b)) = (s.apps.records.get(source), s.apps.records.get(target)) else {
         return Some("the target app does not exist");
     };
     if a.app_id == b.app_id {
@@ -4436,14 +4446,14 @@ fn egress_refusal(
     source: &str,
     target: &str,
 ) -> Option<&'static str> {
-    let (a, b) = (s.apps.get(source)?, s.apps.get(target)?);
+    let (a, b) = (s.apps.records.get(source)?, s.apps.records.get(target)?);
     (s.egress_off(a).is_some() && s.sends_out(b))
         .then_some("the sending app's egress is off and the target app may send data out")
 }
 
 /// Whether an xcall from `source` may reach `target`: both in one organization.
 fn same_boundary(s: &crate::system::SystemState, source: &str, target: &str) -> bool {
-    let (Some(a), Some(b)) = (s.apps.get(source), s.apps.get(target)) else {
+    let (Some(a), Some(b)) = (s.apps.records.get(source), s.apps.records.get(target)) else {
         return false;
     };
     a.org == b.org
@@ -4518,7 +4528,7 @@ mod tests {
                 "release": { "package": id, "version": "1.0.0" },
             }))
             .unwrap();
-            let _prev = s.apps.insert(id.into(), app);
+            let _prev = s.apps.records.insert(id.into(), app);
             let version = serde_json::from_value(json!({
                 "version": "1.0.0", "mpk": "", "mpkSize": 0, "source": "upload",
                 "services": {}, "installedBy": "alice", "installedAt": 0,
@@ -4531,7 +4541,7 @@ mod tests {
                 owner: "alice".into(),
                 versions: [("1.0.0".to_owned(), version)].into(),
             };
-            let _prev = s.packages.insert(id.into(), package);
+            let _prev = s.packages.records.insert(id.into(), package);
         }
         s
     }

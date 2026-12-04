@@ -312,7 +312,7 @@ impl Node {
         // yet: unbound, as for a package the actor may not use); `record_release` judges
         // the verified key again.
         let pinned = if self.package_used_fresh(package, actor, false) {
-            self.sys(|s| s.packages.get(package).map(|p| p.signer_id.clone()))
+            self.sys(|s| s.packages.records.get(package).map(|p| p.signer_id.clone()))
                 .unwrap_or_default()
         } else {
             String::new()
@@ -414,7 +414,12 @@ impl Node {
                 ),
             ));
         }
-        if let Some(pinned) = self.sys(|s| s.packages.get(&package).map(|p| p.signer_id.clone())) {
+        if let Some(pinned) = self.sys(|s| {
+            s.packages
+                .records
+                .get(&package)
+                .map(|p| p.signer_id.clone())
+        }) {
             if pinned != signer_id {
                 return Err(ApiError::forbidden(&format!(
                     "{package} is published under {pinned}; this release is signed by {signer_id}"
@@ -433,6 +438,7 @@ impl Node {
         let upgrades = manifest.upgrades.unwrap_or_default();
         let in_order = self.sys(|s| {
             s.packages
+                .records
                 .get(&package)
                 .is_none_or(|p| p.upgrades_in_order(&manifest.app_version, upgrades))
         });
@@ -537,7 +543,7 @@ impl Node {
             let _prev = wasm_by_hash.insert(hash, bytes);
         }
         let shared = self.sys(|s| {
-            s.packages.iter().any(|(name, p)| {
+            s.packages.records.iter().any(|(name, p)| {
                 *name != package
                     && p.signer_id != signer_id
                     && p.versions.values().any(|v| {
@@ -557,6 +563,7 @@ impl Node {
         // and adds its organization, or makes it public.
         let kept = self.sys(|s| {
             s.packages
+                .records
                 .get(&package)?
                 .versions
                 .get(&manifest.app_version)
@@ -714,6 +721,7 @@ impl Node {
             let at = s.running_release(app)?;
             let version = s
                 .packages
+                .records
                 .get(&at.package)?
                 .versions
                 .get(&at.version)?
@@ -726,9 +734,10 @@ impl Node {
     /// first recorded, so a guess when releases share the WASM.
     pub fn release_of(&self, hash: &str) -> Option<Release> {
         self.sys(|s| {
-            let at = s.bundles.get(hash)?.package.clone()?;
+            let at = s.packages.bundles.get(hash)?.package.clone()?;
             let version = s
                 .packages
+                .records
                 .get(&at.package)?
                 .versions
                 .get(&at.version)?
@@ -854,7 +863,7 @@ impl Node {
             Some(v) => v.to_owned(),
             None => self
                 .sys(|s| {
-                    let p = s.packages.get(package)?;
+                    let p = s.packages.records.get(package)?;
                     p.versions
                         .values()
                         .filter(|v| via.sees_with(s, v, actor, &extra))
@@ -870,6 +879,7 @@ impl Node {
         };
         let seen = |s: &SystemState| {
             s.packages
+                .records
                 .get(package)
                 .and_then(|p| p.versions.get(&version))
                 .filter(|v| via.sees_with(s, v, actor, &extra))

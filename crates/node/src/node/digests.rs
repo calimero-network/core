@@ -125,7 +125,7 @@ impl Node {
         }
         let rounds = asks.into_iter().map(|(peer, groups)| async move {
             let mut out = Vec::new();
-            let Some(addr) = self.sys(|s| s.nodes.get(&peer).map(|n| n.addr.clone())) else {
+            let Some(addr) = self.sys(|s| s.fleet.nodes.get(&peer).map(|n| n.addr.clone())) else {
                 return out;
             };
             for chunk in groups.chunks(DIGEST_GROUPS_PER_ASK) {

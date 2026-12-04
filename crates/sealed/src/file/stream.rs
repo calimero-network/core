@@ -1,7 +1,7 @@
 //! A view answered as a stream of byte parts: its record, the reader that checks the bytes as
 //! they arrive and a builder of the wire for tests.
 
-use eyre::{bail, eyre, Result as EyreResult};
+use eyre::{eyre, Result as EyreResult};
 use ring::digest::{Context, SHA256};
 use serde::{Deserialize, Serialize};
 
@@ -9,6 +9,24 @@ use super::SEGMENT_BYTES;
 
 const MAX_STREAM_RECORD_BYTES: usize = 64 * 1024 * 1024; // the most a client buffers of a stream's record
 const STREAM_HASH_BYTES: usize = 32; // the trailer: SHA-256 of the bytes sent
+
+/// Why a stream was refused: its record does not hold up (`BadAnswer`), or its bytes are not what
+/// the record and trailer say (`Tampered`). A reader's error downcasts to this.
+#[derive(Debug, thiserror::Error)]
+pub enum StreamFault {
+    #[error("{0}")]
+    BadAnswer(String),
+    #[error("{0}")]
+    Tampered(String),
+}
+
+fn bad(message: &str) -> eyre::Report {
+    StreamFault::BadAnswer(message.to_owned()).into()
+}
+
+fn tampered(message: String) -> eyre::Report {
+    StreamFault::Tampered(message).into()
+}
 
 /// The part of one segment a stream sends: `len` bytes from `offset` of a segment of `segment_len` bytes whose SHA-256 is `segment`.
 /// A whole-segment piece is checked against it; a partial one only by the trailer.
@@ -130,14 +148,14 @@ impl StreamRecord {
                 || (piece.len == 0 && piece.segment_len != 0)
                 || hex::decode(&piece.segment).map_or(true, |h| h.len() != 32)
             {
-                bail!("the stream's record names a bad piece");
+                return Err(bad("the stream's record names a bad piece"));
             }
             total = total
                 .checked_add(piece.len)
-                .ok_or_else(|| eyre!("the stream's record is too long"))?;
+                .ok_or_else(|| bad("the stream's record is too long"))?;
         }
         if total != self.size || self.pieces.is_empty() {
-            bail!("the stream's record does not add up to its size");
+            return Err(bad("the stream's record does not add up to its size"));
         }
         Ok(())
     }
@@ -175,7 +193,7 @@ impl StreamReader {
     /// `out`; an error means the answer is not to be trusted.
     pub fn push(&mut self, chunk: &[u8], out: &mut Vec<u8>) -> EyreResult<()> {
         if self.done.is_some() && !chunk.is_empty() {
-            bail!("the stream went on past its trailer");
+            return Err(tampered("the stream went on past its trailer".into()));
         }
         self.buf.extend_from_slice(chunk);
         while if self.record.is_none() {
@@ -193,12 +211,13 @@ impl StreamReader {
         };
         let len = u32::from_be_bytes(*len) as usize;
         if len > MAX_STREAM_RECORD_BYTES {
-            bail!("the stream's record is too long");
+            return Err(bad("the stream's record is too long"));
         }
         if rest.len() < len {
             return Ok(false);
         }
-        let record: StreamRecord = serde_json::from_slice(&rest[..len])?;
+        let record: StreamRecord = serde_json::from_slice(&rest[..len])
+            .map_err(|_| bad("the stream's record is not one"))?;
         record.check()?;
         self.buf = self.buf.split_off(4 + len);
         self.record = Some(record);
@@ -219,7 +238,10 @@ impl StreamReader {
         if piece.offset == 0 && piece.len == piece.segment_len {
             let want = hex::decode(&piece.segment)?;
             if calimero_identity::sha256(&self.buf[..len]).as_slice() != want {
-                bail!("segment {} is not the one the stream lists", self.piece);
+                return Err(tampered(format!(
+                    "segment {} is not the one the stream lists",
+                    self.piece
+                )));
             }
         }
         self.hasher.update(&self.buf[..len]);
@@ -236,14 +258,14 @@ impl StreamReader {
             return Ok(false);
         }
         if self.hasher.clone().finish().as_ref() != &self.buf[..STREAM_HASH_BYTES] {
-            bail!("the stream is not what its trailer hashes");
+            return Err(tampered("the stream is not what its trailer hashes".into()));
         }
         let mut trailer = [0u8; STREAM_HASH_BYTES];
         trailer.copy_from_slice(&self.buf[..STREAM_HASH_BYTES]);
         self.buf = self.buf.split_off(STREAM_HASH_BYTES);
         self.done = Some(trailer);
         if !self.buf.is_empty() {
-            bail!("the stream went on past its trailer");
+            return Err(tampered("the stream went on past its trailer".into()));
         }
         Ok(false)
     }
@@ -258,7 +280,7 @@ impl StreamReader {
     pub fn finish(self) -> EyreResult<(u64, [u8; 32])> {
         match (self.done, self.record) {
             (Some(sha256), Some(record)) => Ok((record.size, sha256)),
-            _ => bail!("the stream ended before its trailer"),
+            _ => Err(tampered("the stream ended before its trailer".into())),
         }
     }
 }

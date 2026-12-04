@@ -36,8 +36,11 @@ fn a_refund_frees_room_and_stops_at_zero() {
     assert_eq!(m.state.file_bytes("org"), 100);
 
     let _ok = m.run_unproven(charge("a", -1_000)).unwrap();
-    assert!(!m.state.app_file_bytes.contains_key("a"));
-    assert_eq!(m.state.app_file_bytes["b"], 30, "another app's bytes stay");
+    assert!(!m.state.apps.app_file_bytes.contains_key("a"));
+    assert_eq!(
+        m.state.apps.app_file_bytes["b"], 30,
+        "another app's bytes stay"
+    );
 }
 
 #[test]
@@ -54,9 +57,9 @@ fn deleting_an_app_or_an_org_frees_its_files() {
         })
         .unwrap();
     assert_eq!(m.state.file_bytes("org"), 10);
-    assert!(!m.state.app_file_bytes.contains_key("a"));
+    assert!(!m.state.apps.app_file_bytes.contains_key("a"));
 
-    let _prev = m.state.orgs.insert(
+    let _prev = m.state.orgs.records.insert(
         "org".into(),
         serde_json::from_value(json!({
             "orgId": "org", "name": "O", "members": { "alice": "owner" }, "teams": {}
@@ -72,7 +75,11 @@ fn deleting_an_app_or_an_org_frees_its_files() {
         })
         .unwrap();
     assert_eq!(m.state.file_bytes("org"), 0);
-    assert_eq!(m.state.app_file_bytes.len(), 1, "only the personal app's");
+    assert_eq!(
+        m.state.apps.app_file_bytes.len(),
+        1,
+        "only the personal app's"
+    );
 }
 
 #[test]
@@ -90,17 +97,17 @@ fn the_file_quota_defaults_to_fifty_gigabytes_and_reads_from_old_state() {
         "sessionKeys": [], "orgs": {}, "invites": {}
     }))
     .unwrap();
-    assert!(old_state.app_file_bytes.is_empty());
+    assert!(old_state.apps.app_file_bytes.is_empty());
 }
 
 /// The per-payer totals equal the sum over the apps' bytes.
 fn assert_totals_are_sums(s: &SystemState) {
     let mut sums = std::collections::BTreeMap::new();
-    for (id, bytes) in &*s.app_file_bytes {
-        let payer = crate::usage::payer(&s.apps[id]);
+    for (id, bytes) in &*s.apps.app_file_bytes {
+        let payer = crate::usage::payer(&s.apps.records[id]);
         *sums.entry(payer).or_insert(0u64) += bytes;
     }
-    assert_eq!(s.payer_file_bytes, sums);
+    assert_eq!(s.apps.payer_file_bytes, sums);
 }
 
 #[test]
@@ -126,6 +133,7 @@ fn the_payer_totals_always_equal_the_sum_over_the_apps() {
     let _prev = m
         .state
         .orgs
+        .records
         .get_mut("p-alice")
         .unwrap()
         .members
@@ -150,7 +158,7 @@ fn the_payer_totals_always_equal_the_sum_over_the_apps() {
         })
         .unwrap();
     assert_totals_are_sums(&m.state);
-    assert!(!m.state.payer_file_bytes.contains_key("org"));
+    assert!(!m.state.apps.payer_file_bytes.contains_key("org"));
 }
 
 #[test]

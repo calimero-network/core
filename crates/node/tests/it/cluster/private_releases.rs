@@ -358,7 +358,7 @@ async fn an_install_its_installer_could_not_use_is_refused_and_records_nothing()
     let _ok = carol.packages().upload(tool(), None).await.unwrap();
     let installers = || {
         c.nodes[0].as_ref().unwrap().node.sys(|s| {
-            let v = &s.packages["com.acme.tool"].versions["1.0.0"];
+            let v = &s.packages.records["com.acme.tool"].versions["1.0.0"];
             (v.installed_by.clone(), v.installers.clone(), v.orgs.clone())
         })
     };

@@ -627,6 +627,14 @@ public struct KitchenSinkClient: Sendable {
         transport = .contract(backend.contract.bound(to: app))
     }
 
+    /// view `avatar`; answers a stream, verified as it arrives.
+    public func avatar(
+        minIndex: Int? = nil
+    ) async throws -> StreamedView {
+        let args = Args()
+        return try await invokeStream("avatar", args, minIndex: minIndex)
+    }
+
     /// view `blobOf`.
     public func blobOf(
         key: String,
@@ -649,6 +657,26 @@ public struct KitchenSinkClient: Sendable {
         args.add("stale", stale_)
         let result = try await invokeView("count", args, stale: stale, minIndex: minIndex, as: DecimalString<UInt64>.self)
         return result.value
+    }
+
+    /// view `download`; answers a stream, verified as it arrives.
+    public func download(
+        id: String,
+        minIndex: Int? = nil
+    ) async throws -> StreamedView {
+        var args = Args()
+        args.add("id", id)
+        return try await invokeStream("download", args, minIndex: minIndex)
+    }
+
+    /// view `downloadPublic`; answers a stream read from the public route, whole and unverified.
+    public func downloadPublic(
+        id: String,
+        minIndex: Int? = nil
+    ) async throws -> Data {
+        var args = Args()
+        args.add("id", id)
+        return try await invokePublicRead("downloadPublic", args, minIndex: minIndex)
     }
 
     /// call `events`.
@@ -812,6 +840,18 @@ public struct KitchenSinkClient: Sendable {
         return result
     }
 
+    /// call `upload`; the bytes are the request's body.
+    public func upload(
+        name: String,
+        data: Data,
+        idempotencyKey: String? = nil
+    ) async throws -> String {
+        var args = Args()
+        args.add("name", name)
+        let result = try await invokeCallBody("upload", args, data: data, idempotencyKey: idempotencyKey, as: String.self)
+        return result
+    }
+
     /// call `wipe`; `passkey` approves it (`confirm`).
     public func wipe(
         reason: String? = nil,
@@ -880,6 +920,33 @@ public struct KitchenSinkClient: Sendable {
         let value = try JSONDecoder().decode(JSONValue.self, from: Self.json(args))
         let answer = try await client.callConfirmed(app, method, value, passkey: passkey, idempotencyKey: idempotencyKey)
         return try JSONDecoder().decode(Wire.self, from: JSONEncoder().encode(answer.result ?? .null))
+    }
+
+    private func invokeCallBody<Wire: Decodable>(
+        _ method: String, _ args: Args, data: Data, idempotencyKey: String?, as type: Wire.Type
+    ) async throws -> Wire {
+        guard case .client(let client, let app) = transport else {
+            throw MeroAppBackendUnsupported(method: method)
+        }
+        let value = try JSONDecoder().decode(JSONValue.self, from: Self.json(args))
+        let answer = try await client.callWithBody(app: app, method: method, args: value, data: data, idempotencyKey: idempotencyKey)
+        return try JSONDecoder().decode(Wire.self, from: JSONEncoder().encode(answer.result ?? .null))
+    }
+
+    private func invokeStream(_ method: String, _ args: Args, minIndex: Int?) async throws -> StreamedView {
+        guard case .client(let client, let app) = transport else {
+            throw MeroAppBackendUnsupported(method: method)
+        }
+        let value = try JSONDecoder().decode(JSONValue.self, from: Self.json(args))
+        return try await client.viewStream(app: app, method: method, args: value, minIndex: minIndex)
+    }
+
+    private func invokePublicRead(_ method: String, _ args: Args, minIndex: Int?) async throws -> Data {
+        guard case .client(let client, let app) = transport else {
+            throw MeroAppBackendUnsupported(method: method)
+        }
+        let query = String(decoding: try Self.json(args), as: UTF8.self)
+        return try await client.apps.publicViewRead(app: app, method: method, args: query, minIndex: minIndex.map { Int64($0) })
     }
 
     /// An event of the app, as `appEvents` and `MeroAppBackend.events` carry it.

@@ -225,7 +225,11 @@ async fn a_cluster_comes_back_from_its_recovery_disk_after_every_kms_is_gone() {
     crate::harness::poll::until(
         Duration::from_millis(30000),
         "the restarted nodes know all three nodes",
-        || others.iter().all(|r| r.node.sys(|s| s.nodes.len() == 3)),
+        || {
+            others
+                .iter()
+                .all(|r| r.node.sys(|s| s.fleet.nodes.len() == 3))
+        },
     )
     .await;
 
