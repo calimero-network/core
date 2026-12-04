@@ -24,6 +24,7 @@ export type {
 } from './updates.js';
 export { newVisitorSeed, publicLinkKey, Visitor } from './visitor.js';
 export { ViewWatches } from './watches.js';
+export type { BodyData, CallBodyOptions, MethodResult } from './call-body.js';
 export type { WatchConnectionState, WatchEndReason, WatchHandle, WatchHost, WatchViewOptions } from './watches.js';
 export { jobKeyBinding, jobScratchBinding, receiptMessage, reportMessage, verifyAppCluster, verifyJobReports, verifyPipelineReceipt, verifyReceiptKey } from './receipts.js';
 export type { AttestedCluster, CachedRun, FileRef, JobAttestationDoc, JobEvidence, JobOutput, PipelineReceipt, ReportFields, StepReceipt, StepRunProof, ReceiptAnswer, ReceiptKeyDoc } from './receipts.js';
