@@ -81,3 +81,16 @@ async fn a_written_manifest_leaves_no_temporary_file_behind() {
         .collect();
     assert_eq!(names, [MANIFEST_FILE]);
 }
+
+#[cfg(unix)]
+#[tokio::test]
+async fn a_link_planted_at_the_temporary_manifest_is_not_followed() {
+    let (_, m) = manifest(&[], true);
+    let dir = tempfile::tempdir().unwrap();
+    let elsewhere = dir.path().join("elsewhere");
+    std::fs::write(&elsewhere, "untouched").unwrap();
+    std::os::unix::fs::symlink(&elsewhere, dir.path().join(MANIFEST_TMP)).unwrap();
+    assert!(write_manifest(dir.path(), &m).await.is_err());
+    assert_eq!(std::fs::read_to_string(&elsewhere).unwrap(), "untouched");
+    assert!(!dir.path().join(MANIFEST_FILE).exists());
+}

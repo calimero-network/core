@@ -8,7 +8,7 @@ use calimero_sealed::file::{file_id, pieces_of, ExportManifest, ExportRef, Strea
 use reqwest::Method;
 use ring::digest::{Context, SHA256};
 use serde_json::{json, Value};
-use tokio::fs::File;
+use tokio::fs::{File, OpenOptions};
 use tokio::io::AsyncWriteExt;
 use tokio::sync::Mutex;
 
@@ -76,7 +76,11 @@ async fn write_manifest(dir: &Path, manifest: &ExportManifest) -> eyre::Result<(
     let json = serde_json::to_vec_pretty(manifest)?;
     let tmp = dir.join(MANIFEST_TMP);
     let written = async {
-        let mut file = File::create(&tmp).await?;
+        let mut file = OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&tmp)
+            .await?;
         file.write_all(&json).await?;
         file.sync_all().await?;
         tokio::fs::rename(&tmp, dir.join(MANIFEST_FILE)).await
