@@ -185,6 +185,7 @@ pub fn root_diff(
     // granted, the account recovering the organization, a new owner).
     let accounts: BTreeSet<&String> = tenant
         .orgs
+        .records
         .get(own)
         .into_iter()
         .flat_map(|o| o.members.keys())
@@ -270,13 +271,14 @@ fn registries_diff(tenant: &SystemState, root: &SystemState, own: &str, out: &mu
         .collect();
     let held: BTreeMap<OrgId, Org> = tenant
         .orgs
+        .records
         .iter()
         .filter(|(id, _)| id.as_str() != own)
         .map(|(id, o)| (id.clone(), o.clone()))
         .collect();
     let source: BTreeMap<OrgId, Org> = named
         .into_iter()
-        .filter_map(|id| root.orgs.get(id).map(|o| (id.clone(), o.clone())))
+        .filter_map(|id| root.orgs.records.get(id).map(|o| (id.clone(), o.clone())))
         .collect();
     out.extend(
         diff_map(&held, &source)
@@ -388,7 +390,7 @@ pub fn apply_sync(
             RootRecord::Org { id, record } => {
                 // Never the tenant's own record, which this tenant writes.
                 if id != own {
-                    put(&mut s.orgs, id, record.map(|o| *o));
+                    put(&mut s.orgs.records, id, record.map(|o| *o));
                 }
             }
             RootRecord::Account { id, record } => match record {
@@ -470,8 +472,8 @@ fn same_size(v: &serde_json::Value) -> serde_json::Value {
 #[must_use]
 pub fn mirror_diff(org: &str, root: &SystemState, tenant: &SystemState) -> Vec<TenantRecord> {
     let mut out = Vec::new();
-    let held = root.orgs.get(org);
-    let source = tenant.orgs.get(org).map(root_view);
+    let held = root.orgs.records.get(org);
+    let source = tenant.orgs.records.get(org).map(root_view);
     let org_changed = match (held, &source) {
         (Some(h), Some(t)) => !same(h, t),
         (None, None) => false,
@@ -551,7 +553,9 @@ pub fn apply_mirror(
     }
     for record in records {
         match record {
-            TenantRecord::Org { record } => put(&mut s.orgs, org.clone(), record.map(|o| *o)),
+            TenantRecord::Org { record } => {
+                put(&mut s.orgs.records, org.clone(), record.map(|o| *o))
+            }
             TenantRecord::App {
                 id,
                 record: None,

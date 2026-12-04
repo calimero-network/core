@@ -1256,7 +1256,7 @@ fn about(node: &Node, raw: &Value) -> (Option<String>, Option<String>) {
             };
             let key = crate::proof::invite_key(token);
             node.sys(|s| {
-                s.invite_org.get(&key).cloned().map_or_else(
+                s.orgs.invite_org.get(&key).cloned().map_or_else(
                     || (None, s.app_invites.get(&key).map(|i| i.app.clone())),
                     |org| (Some(org), None),
                 )
@@ -1569,7 +1569,7 @@ fn scope_of(
         ScopeBody::Org(org) => {
             let (name, personal) = node
                 .sys(|s| {
-                    let o = s.orgs.get(org)?;
+                    let o = s.orgs.records.get(org)?;
                     o.role(account)?;
                     Some((o.name.clone(), s.acts_personal(o)))
                 })
@@ -1672,7 +1672,7 @@ fn attention(flag: &str, text: String, items: Vec<String>) -> Value {
 fn publisher_org(node: &Node, signer: &str) -> Value {
     node.sys(|s| {
         let org = s.publisher_of_signer(signer)?;
-        Some(json!({ "id": org, "name": s.orgs.get(org)?.name }))
+        Some(json!({ "id": org, "name": s.orgs.records.get(org)?.name }))
     })
     .unwrap_or(Value::Null)
 }
@@ -1931,7 +1931,9 @@ async fn release_request(
     let deadline = node.sys(|s| s.release_deadlines.get(&version).copied());
     let approved: Vec<String> = node.sys(|s| {
         let set = match &scope {
-            ReleaseScope::Org { org } => s.orgs.get(org).map(|o| o.approved_releases.clone()),
+            ReleaseScope::Org { org } => {
+                s.orgs.records.get(org).map(|o| o.approved_releases.clone())
+            }
             ReleaseScope::Cluster => None,
         };
         set.unwrap_or_default().into_iter().collect()
@@ -2742,7 +2744,7 @@ async fn outbound_request(
     }
     let approved: Vec<String> = node.sys(|s| {
         let approvals = match &scope {
-            ReleaseScope::Org { org } => s.orgs.get(org).map(|o| &o.outbound_approvals),
+            ReleaseScope::Org { org } => s.orgs.records.get(org).map(|o| &o.outbound_approvals),
             ReleaseScope::Cluster => None,
         };
         approvals
@@ -2835,7 +2837,7 @@ const fn role_words(role: OrgRole) -> &'static str {
 /// the team is not one it sees.
 fn team_names(node: &Node, org: &str, account: Option<&str>, teams: &[String]) -> Vec<String> {
     node.sys(|s| {
-        let o = s.orgs.get(org);
+        let o = s.orgs.records.get(org);
         teams
             .iter()
             .map(|t| {
@@ -2972,7 +2974,7 @@ async fn create_invite_request(
     let org = subject.org;
     let (org_name, role, may_grant) = node
         .sys(|s| {
-            let o = s.orgs.get(&org)?;
+            let o = s.orgs.records.get(&org)?;
             let may = subject.capabilities.is_none_or(|c| o.may_grant(account, c));
             Some((o.name.clone(), o.role(account)?, may))
         })
@@ -3093,10 +3095,10 @@ fn accept_invite_request(
     }
     // The invite lives on its organization's tenant group once the control
     // plane is sharded: found there through root's routing directory.
-    let invite_org = node.sys(|s| s.invite_org.get(&key).cloned());
+    let invite_org = node.sys(|s| s.orgs.invite_org.get(&key).cloned());
     let read = |s: &crate::system::SystemState| {
-        let inv = s.invites.get(&key)?;
-        let o = s.orgs.get(&inv.org)?;
+        let inv = s.orgs.invites.get(&key)?;
+        let o = s.orgs.records.get(&inv.org)?;
         Some((inv.clone(), o.name.clone(), o.role(account)))
     };
     let (invite, org_name, current) = match &invite_org {

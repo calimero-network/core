@@ -29,7 +29,7 @@ fn check(g: &Governance) {
     let mut m = SystemMachine::default();
     let _ok = m.run_authorized(genesis(g.clone())).unwrap();
     let _ok = m.run_authorized(account("alice")).unwrap();
-    if let Some(o) = m.state.orgs.get_mut(&p("alice")) {
+    if let Some(o) = m.state.orgs.records.get_mut(&p("alice")) {
         let _new = o.approved_releases.insert("2.0.0".into());
     }
     for hash in ["b1", "b2"] {
@@ -156,7 +156,7 @@ fn check(g: &Governance) {
 fn each_audience_reaches_only_who_it_names() {
     let (mut m, _alice, _bob, _carol) = proven_cluster();
     {
-        let org = m.state.orgs.get_mut("org").unwrap();
+        let org = m.state.orgs.records.get_mut("org").unwrap();
         let _prev = org.members.insert("carol".into(), OrgRole::Admin);
         let _prev = org.members.insert("dave".into(), OrgRole::Member);
         let _prev = org
@@ -205,7 +205,7 @@ fn each_audience_reaches_only_who_it_names() {
 
     // Membership is read at delivery, not when the event was sent.
     {
-        let org = m.state.orgs.get_mut("org").unwrap();
+        let org = m.state.orgs.records.get_mut("org").unwrap();
         let _gone = org.members.remove("bob");
         let _prev = org.members.insert("carol".into(), OrgRole::Member);
     }

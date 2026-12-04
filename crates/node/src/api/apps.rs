@@ -2719,7 +2719,7 @@ async fn manages_instance(node: &Node, account: &str, app_id: &str) -> Result<()
         let Some(app) = s.apps.get(app_id) else {
             return Err(ApiError::not_found("no such app"));
         };
-        let org = s.orgs.get(&app.org);
+        let org = s.orgs.records.get(&app.org);
         if s.manages_app(app, account, org) {
             return Ok(());
         }

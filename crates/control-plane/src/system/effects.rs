@@ -22,7 +22,7 @@ pub fn mirror_effect(root: &SystemState, org: &OrgId, records: &[TenantRecord]) 
     for record in records {
         match record {
             TenantRecord::Org { record } => {
-                let (Some(old), Some(new)) = (root.orgs.get(org), record.as_deref()) else {
+                let (Some(old), Some(new)) = (root.orgs.records.get(org), record.as_deref()) else {
                     return SysEffect::All;
                 };
                 let o = Some(org.clone());

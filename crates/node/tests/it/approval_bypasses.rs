@@ -348,7 +348,7 @@ async fn settled(c: &Cluster, app: &str) -> Vec<(Value, String)> {
             r.node.sys(|s| {
                 let mine = &s.apps[app].org;
                 (
-                    json!(s.orgs[mine].approved_releases),
+                    json!(s.orgs.records[mine].approved_releases),
                     s.apps[app].owner.clone(),
                 )
             })
@@ -472,7 +472,7 @@ async fn credentials_and_members(c: &Cluster, account: &str, org: &str) -> Vec<(
             r.node.sys(|s| {
                 (
                     s.accounts.records.get(account).unwrap().passkeys.len(),
-                    json!(s.orgs[org].members),
+                    json!(s.orgs.records[org].members),
                 )
             })
         })
@@ -527,7 +527,7 @@ async fn forged_credentials_memberships_and_redemptions_are_refused() {
         || {
             running(&c, 0)
                 .node
-                .sys_org(&org, |s| s.invites.contains_key(&invite_key))
+                .sys_org(&org, |s| s.orgs.invites.contains_key(&invite_key))
         },
     )
     .await;
@@ -1235,7 +1235,9 @@ async fn create_through_a_lagging_node(held: Held) {
     let node = &running(&c, lagging).node;
     let approves_2 = |n: &calimero_node::Node| match held {
         Held::Root => n.sys(|s| s.approved_for(&org).is_some_and(|a| a.contains("2.0.0"))),
-        Held::Tenant => n.sys_org(&org, |s| s.orgs[&org].approved_releases.contains("2.0.0")),
+        Held::Tenant => n.sys_org(&org, |s| {
+            s.orgs.records[&org].approved_releases.contains("2.0.0")
+        }),
     };
     harness::poll::until(
         harness::poll::EVENTUALLY,

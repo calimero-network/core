@@ -147,6 +147,7 @@ fn state_of_group(cluster_key: &[u8; 32], found: &Found, group: u64) -> eyre::Re
 fn refuse_unsharded(state: &SystemState) -> eyre::Result<()> {
     let unsharded = state
         .orgs
+        .records
         .keys()
         .filter(|o| !state.tenant_groups.contains_key(*o))
         .count();
@@ -214,6 +215,7 @@ impl Node {
                 continue;
             };
             let invites: Vec<(String, crate::types::Invite)> = tenant
+                .orgs
                 .invites
                 .into_inner()
                 .into_iter()
@@ -674,7 +676,7 @@ mod unsharded_tests {
             "orgId": "acme", "name": "Acme", "members": {}, "teams": {},
         }))
         .unwrap();
-        let _prev = state.orgs.insert("acme".into(), org);
+        let _prev = state.orgs.records.insert("acme".into(), org);
         let e = refuse_unsharded(&state).unwrap_err();
         assert!(e.to_string().contains("1.0.0-rc.40"), "{e}");
         let _prev = state.tenant_groups.insert("acme".into(), 1 << 32);

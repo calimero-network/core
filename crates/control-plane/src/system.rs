@@ -58,6 +58,7 @@ pub use deployments::{
     GovernanceSet, OperatorSecretCleared, OperatorSecretView, BAD_GRANTEE,
 };
 pub use orgs::tenant_marks_lag;
+pub use orgs::Orgs;
 pub use orgs::{
     InviteRedeemed, OrgCreated, OrgDeleted, OrgRenamed, OrgSettingsSet, TeamCreated, TeamDeleted,
 };
@@ -935,13 +936,13 @@ pub fn fold_sessions(root: &mut SystemState, group: &SystemState) {
 pub const MAX_GROUP_VOTERS: usize = 16;
 
 /// How long a deleted organization still counts against its owner's
-/// `maxOrgsPerAccount` (`SystemState::held_deleted_orgs`), in seconds: well past
+/// `maxOrgsPerAccount` (`Orgs::held_deleted`), in seconds: well past
 /// the reconcile that drops its tenant group on every node that follows the
 /// system group (`Node::prune_deleted_tenants`, every half second or so).
 pub const DELETED_ORG_HOLD_SECS: u64 = 60;
 
 /// A deleted organization that still counts against its owner's quota
-/// (`SystemState::held_deleted_orgs`).
+/// (`Orgs::held_deleted`).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct HeldDeletedOrg {
@@ -1000,7 +1001,11 @@ pub struct SystemState {
     /// revoked sessions. Flattened: the state reads and writes as it did when they were its own.
     #[serde(flatten)]
     pub sessions: sessions::Sessions,
-    pub orgs: TrackedMap<OrgId, Org, OrgRows>,
+    /// The orgs area's tables ([`Orgs`]): organizations, their invites, the invite directory
+    /// and the organizations deleted lately. Flattened: the state reads and writes as it did
+    /// when they were its own.
+    #[serde(flatten)]
+    pub orgs: orgs::Orgs,
     /// The organization whose tenant group holds this state; `None` on root and on a
     /// session group. Not replicated: each machine knows its own shard
     /// (`SystemMachine::role`), and sets it at start and on every restore. On its own
@@ -1060,19 +1065,6 @@ pub struct SystemState {
     /// rather than deleting them (`tenant_sync`). Kept until the next one.
     #[serde(default, skip_serializing_if = "rows::skip::empty_map")]
     pub moved_out: TrackedMap<AppId, OrgId>,
-    /// invite key (the token's Ed25519 public key, hex) -> invite
-    pub invites: TrackedMap<String, Invite>,
-    /// Root-held routing directory for organization invites: invite key -> the
-    /// organization it belongs to. An invite token names no organization, so the
-    /// redeem path reads this on root to find the invite's tenant group and
-    /// route `RedeemInvite` there (the invite record itself lives on that tenant,
-    /// written by `CreateInvite`). Routing metadata only — never the authority
-    /// for a redemption, which the tenant re-checks against its own invite record
-    /// (<https://github.com/calimero-network/core/blob/master/docs/design/system-group-sharding.md>).
-    /// Left out when empty, so a state from before sharding reads and writes as
-    /// it did.
-    #[serde(default, skip_serializing_if = "rows::skip::empty_map")]
-    pub invite_org: TrackedMap<String, OrgId>,
     /// Instance invites ([`crate::types::AppInvite`]), by the token's Ed25519 public key:
     /// whoever redeems one becomes a guest of its instance. Left out when empty, so a
     /// state from before reads and writes as it did.
@@ -1118,15 +1110,6 @@ pub struct SystemState {
     /// empty, so state from before reads and writes as it did.
     #[serde(default, skip_serializing_if = "rows::skip::empty_map")]
     pub unbound_publishers: TrackedMap<String, u64>,
-    /// Root-owned: organizations deleted within the last
-    /// [`DELETED_ORG_HOLD_SECS`] (a `DeleteOrg` with its time), each with its
-    /// owner, counted against that owner's `maxOrgsPerAccount` until every node
-    /// has dropped its tenant group, so creating and deleting organizations in
-    /// a loop keeps no more groups alive than the quota allows. Forgotten by
-    /// the next `CreateOrg` or `DeleteOrg` past the hold. Left out when empty,
-    /// so state from before reads and writes as it did.
-    #[serde(default, skip_serializing_if = "rows::skip::empty_map")]
-    pub held_deleted_orgs: TrackedMap<OrgId, HeldDeletedOrg>,
     /// The proofs decisions were logged with ([`crate::proof`]), each usable
     /// once: a node cannot log a decision again after its maker reversed it.
     #[serde(default)]
@@ -1275,7 +1258,7 @@ impl rows::Collection for UsedProofRows {
     }
 }
 
-/// [`SystemState::orgs`]'s layout: each organization's record at `("orgs", "m", org)`
+/// [`Orgs::records`]'s layout: each organization's record at `("orgs", "m", org)`
 /// without its members, their capabilities and their metadata, which are maps of their own
 /// under the organization (`("orgMembers", "c", org, "m", account)`, and `orgCapabilities`,
 /// `orgMemberMetadata` alike), so a membership change writes the member's rows, not the
@@ -1413,21 +1396,17 @@ macro_rules! map_fields {
             apps,
             bundles,
             delegations,
-            orgs,
             tenant_groups,
             mirrored,
             founding,
             group_voters,
             moved_out,
-            invites,
-            invite_org,
             app_invites,
             packages,
             operator_outbound,
             release_deadlines,
             publishers,
             unbound_publishers,
-            held_deleted_orgs,
             deployers,
             deployments,
             deployment_secrets,
@@ -1495,6 +1474,7 @@ impl SystemState {
         self.accounts.attach(&store);
         self.recovery.attach(&store);
         self.sign_up.attach(&store);
+        self.orgs.attach(&store);
         self.sessions.attach(&store);
         self.store = rows::StoreSlot(Some(store));
     }
@@ -1518,6 +1498,7 @@ impl SystemState {
         self.accounts.flush(&mut store);
         self.recovery.flush(&mut store);
         self.sign_up.flush(&mut store);
+        self.orgs.flush(&mut store);
         self.sessions.flush(&mut store);
         if self.store.0.is_none() {
             return;
@@ -1554,6 +1535,7 @@ impl SystemState {
         self.accounts.write(&mut out);
         self.recovery.write(&mut out);
         self.sign_up.write(&mut out);
+        self.orgs.write(&mut out);
         self.sessions.write(&mut out);
         out
     }
@@ -2934,7 +2916,7 @@ impl SystemState {
         self.publishers
             .get(signer)
             .map(|b| &b.org)
-            .filter(|o| self.orgs.contains_key(o.as_str()))
+            .filter(|o| self.orgs.records.contains_key(o.as_str()))
     }
 
     /// The generation the next binding of `signer` signs.
@@ -2951,7 +2933,7 @@ impl SystemState {
     /// binding decides whose approvals cover the key's packages.
     #[must_use]
     pub fn holds_approve_releases(&self, org: &str, account: &str) -> bool {
-        self.holds_approve_releases_at(self.orgs.get(org), account)
+        self.holds_approve_releases_at(self.orgs.records.get(org), account)
     }
 
     /// [`Self::holds_approve_releases`] reading the organization from its own
@@ -2983,6 +2965,7 @@ impl SystemState {
             return None;
         }
         self.orgs
+            .records
             .iter()
             .find(|(_, o)| o.personal && o.role(account) == Some(OrgRole::Owner))
             .map(|(id, _)| id)
@@ -3080,6 +3063,7 @@ impl SystemState {
                 v.installed_by_any(who)
                     || v.installing_accounts().any(|installer| {
                         self.orgs
+                            .records
                             .values()
                             .any(|o| o.role(installer).is_some() && o.role(who).is_some())
                     })
@@ -3138,7 +3122,7 @@ impl SystemState {
                         r.package == package && r.version == v.version
                     })
                     && v.app_parts().values().any(|h| *h == a.bundle)
-                    && self.may_reach(a, Some(who), self.orgs.get(&a.org))
+                    && self.may_reach(a, Some(who), self.orgs.records.get(&a.org))
             })
     }
 
@@ -3146,7 +3130,7 @@ impl SystemState {
     fn reaches_release(&self, v: &PackageVersion, who: &str) -> bool {
         self.apps.values().any(|a| {
             v.app_parts().values().any(|h| *h == a.bundle)
-                && self.may_reach(a, Some(who), self.orgs.get(&a.org))
+                && self.may_reach(a, Some(who), self.orgs.records.get(&a.org))
         })
     }
 
@@ -3182,6 +3166,7 @@ impl SystemState {
     #[must_use]
     pub fn member_of(&self, org: &str, who: &str) -> bool {
         self.orgs
+            .records
             .get(org)
             .and_then(|o| o.role(who))
             .is_some_and(|r| r >= OrgRole::Member)
@@ -3194,7 +3179,7 @@ impl SystemState {
     /// sharded, so the node fans those organizations out and passes them here
     /// (<https://github.com/calimero-network/core/blob/master/docs/design/system-group-sharding.md>).
     fn org_for<'a>(&'a self, org: &str, extra: &'a BTreeMap<OrgId, Org>) -> Option<&'a Org> {
-        extra.get(org).or_else(|| self.orgs.get(org))
+        extra.get(org).or_else(|| self.orgs.records.get(org))
     }
 
     /// [`Self::member_of`] reading the organization from `extra` when it holds it.
@@ -3281,7 +3266,7 @@ impl SystemState {
         v.orgs
             .iter()
             .filter(move |o| self.member_of(o, who))
-            .filter_map(|o| self.orgs.get(o))
+            .filter_map(|o| self.orgs.records.get(o))
     }
 
     // The lookups below are how a route reads a release a client names; anything else
@@ -3509,7 +3494,7 @@ impl SystemState {
             let set = &self.operator_releases;
             return (!set.is_empty()).then_some(set);
         }
-        let set = &self.orgs.get(org)?.approved_releases;
+        let set = &self.orgs.records.get(org)?.approved_releases;
         (!set.is_empty()).then_some(set)
     }
 
@@ -3524,7 +3509,11 @@ impl SystemState {
         if self.governance().outbound == Authority::Operator {
             return self.operator_outbound.get(signer);
         }
-        self.orgs.get(&app.org)?.outbound_approvals.get(signer)
+        self.orgs
+            .records
+            .get(&app.org)?
+            .outbound_approvals
+            .get(signer)
     }
 
     /// Who turned egress off for `app`, if anyone: its organization
@@ -3533,7 +3522,12 @@ impl SystemState {
     /// leaves the cluster for the app, whatever was approved (`Node::outbound_for`).
     #[must_use]
     pub fn egress_off(&self, app: &AppRecord) -> Option<EgressOff> {
-        if self.orgs.get(&app.org).is_some_and(|o| o.egress_off) {
+        if self
+            .orgs
+            .records
+            .get(&app.org)
+            .is_some_and(|o| o.egress_off)
+        {
             return Some(EgressOff::Org);
         }
         app.egress_off.then_some(EgressOff::Instance)
@@ -3562,7 +3556,7 @@ impl SystemState {
         team: Option<&str>,
         cascade: bool,
     ) -> Vec<AppId> {
-        let Some(o) = self.orgs.get(org) else {
+        let Some(o) = self.orgs.records.get(org) else {
             return Vec::new();
         };
         let teams: Option<Vec<String>> = team.map(|t| {
@@ -3672,7 +3666,7 @@ impl SystemState {
             Some("__upgrade_org_retry") => st
                 .and_then(|st| {
                     let prev = st.args()["run"].as_str().map(str::to_owned)?;
-                    let prev = self.orgs.get(org)?.upgrade_runs.get(&prev)?;
+                    let prev = self.orgs.records.get(org)?.upgrade_runs.get(&prev)?;
                     Some(
                         prev.failed
                             .keys()
@@ -3871,7 +3865,12 @@ impl SystemState {
         let Deployer::Org(o) = owner else {
             return true;
         };
-        !self.recovery_rule(flag) || self.orgs.get(o).is_some_and(|o| o.recovery.is_some())
+        !self.recovery_rule(flag)
+            || self
+                .orgs
+                .records
+                .get(o)
+                .is_some_and(|o| o.recovery.is_some())
     }
 
     /// Whether `org`'s recovery key may be removed under the recovery rule (`flag` as in
@@ -3932,7 +3931,7 @@ impl SystemState {
                 "account",
                 self.accounts.records.get(a).map(|a| a.name.clone()),
             ),
-            Deployer::Org(o) => ("org", self.orgs.get(o).map(|o| o.name.clone())),
+            Deployer::Org(o) => ("org", self.orgs.records.get(o).map(|o| o.name.clone())),
         }
     }
 
@@ -3966,18 +3965,19 @@ impl SystemState {
                         return Err(Rejection::sign_up("the invite has expired"));
                     }
                     Admission::SignUpInvite
-                } else if let Some(i) = self.invites.get(key) {
+                } else if let Some(i) = self.orgs.invites.get(key) {
                     if i.expires_at <= now || i.uses_left == 0 {
                         return Err(Rejection::sign_up("the invite has expired"));
                     }
-                    if !self.orgs.contains_key(&i.org) {
+                    if !self.orgs.records.contains_key(&i.org) {
                         return Err(Rejection::sign_up("the invite's organization is gone"));
                     }
                     Admission::OrgInvite
                 } else if self
+                    .orgs
                     .invite_org
                     .get(key)
-                    .is_some_and(|org| self.orgs.contains_key(org))
+                    .is_some_and(|org| self.orgs.records.contains_key(org))
                 {
                     // The invite lives on its organization's tenant group (
                     // sharded): root admits by its routing directory, and the
@@ -4020,7 +4020,7 @@ impl SystemState {
         free_when_unchanged: bool,
         clamp_grants: bool,
     ) -> Result<OrgId, Rejection> {
-        let inv = self.invites.get(invite_key).ok_or(INVITE_GONE)?;
+        let inv = self.orgs.invites.get(invite_key).ok_or(INVITE_GONE)?;
         if inv.expires_at <= now || inv.uses_left == 0 {
             return Err(INVITE_EXPIRED.into());
         }
@@ -4030,7 +4030,11 @@ impl SystemState {
             clamp_grants || self.cluster_brings(cluster_version::Feature::InviteCapabilities);
         let all_apps =
             inv.all_apps && (!clamp || self.is_org_admin_self(&inv.org, &inv.created_by));
-        let o = self.orgs.get(&inv.org).ok_or("no such organization")?;
+        let o = self
+            .orgs
+            .records
+            .get(&inv.org)
+            .ok_or("no such organization")?;
         // From the logged version that brings it, an invite gives only what its
         // creator could still give: a creator removed (or unknown), demoted below
         // the invite's role, or no longer seeing a team it names gives nothing,
@@ -4050,19 +4054,23 @@ impl SystemState {
         if free_when_unchanged && unchanged {
             return Ok(inv.org.clone());
         }
-        let inv = self.invites.get_mut(invite_key).ok_or(INVITE_GONE)?;
+        let inv = self.orgs.invites.get_mut(invite_key).ok_or(INVITE_GONE)?;
         inv.uses_left -= 1;
         let inv = inv.clone();
         if inv.uses_left == 0 {
-            let _prev = self.invites.remove(invite_key);
+            let _prev = self.orgs.invites.remove(invite_key);
         }
         // What its creator may grant now: a demoted, stripped or removed
         // creator's invite hands out no more than they could.
-        let granted = self.orgs.get(&inv.org).and_then(|o| {
+        let granted = self.orgs.records.get(&inv.org).and_then(|o| {
             o.role(&inv.created_by)?;
             inv.capabilities.map(|c| c & o.org_caps(&inv.created_by))
         });
-        let o = self.orgs.get_mut(&inv.org).ok_or("no such organization")?;
+        let o = self
+            .orgs
+            .records
+            .get_mut(&inv.org)
+            .ok_or("no such organization")?;
         let role = o
             .members
             .get(account)
@@ -4124,7 +4132,7 @@ impl SystemState {
     pub fn exists(&self, deployer: &Deployer) -> bool {
         match deployer {
             Deployer::Account(a) => self.accounts.records.contains_key(a),
-            Deployer::Org(o) => self.orgs.contains_key(o),
+            Deployer::Org(o) => self.orgs.records.contains_key(o),
         }
     }
 
@@ -4146,7 +4154,12 @@ impl SystemState {
         let candidates: Vec<&str> = match &d.owner {
             Deployer::Account(a) => vec![a],
             Deployer::Org(o) => {
-                let mut members = self.orgs.get(o).into_iter().flat_map(|o| o.members.keys());
+                let mut members = self
+                    .orgs
+                    .records
+                    .get(o)
+                    .into_iter()
+                    .flat_map(|o| o.members.keys());
                 let for_all = v.installed_by_any(OPERATOR)
                     || v.visibility == Some(Visibility::Public)
                     || (v.visibility == Some(Visibility::Private) && v.orgs.contains(o));
@@ -4349,7 +4362,12 @@ impl SystemState {
         // offer, which would move the members though the instance stays.
         if let Some(parent) = self.unit_parent(&app.app_id) {
             let unit_run = run
-                .and_then(|id| self.orgs.values().find_map(|o| o.upgrade_runs.get(id)))
+                .and_then(|id| {
+                    self.orgs
+                        .records
+                        .values()
+                        .find_map(|o| o.upgrade_runs.get(id))
+                })
                 .filter(|r| {
                     r.targets.contains_key(&app.app_id)
                         && self
@@ -4700,6 +4718,7 @@ impl SystemState {
             return None;
         }
         self.orgs
+            .records
             .get(&app.org)
             .is_some_and(|o| o.allow_public_links)
             .then_some((app, link))
@@ -4725,6 +4744,7 @@ impl SystemState {
     #[must_use]
     pub fn orgs_of(&self, account: &str) -> Vec<&OrgId> {
         self.orgs
+            .records
             .iter()
             .filter(|(_, o)| o.role(account).is_some_and(|r| r >= OrgRole::Member))
             .map(|(id, _)| id)
@@ -4766,7 +4786,7 @@ impl SystemState {
             .map(|a| (a.app_id.clone(), a.clone()))
             .collect();
         let org = match holder {
-            BackupHolder::Org(org) => self.orgs.get(org).cloned(),
+            BackupHolder::Org(org) => self.orgs.records.get(org).cloned(),
             _ => None,
         };
         let mut people: BTreeSet<&str> = apps.values().map(|a| a.owner.as_str()).collect();
@@ -5024,11 +5044,11 @@ impl SystemState {
     #[must_use]
     pub fn org_judged<'a>(&'a self, org: &str, standing: Option<&'a Org>) -> Option<&'a Org> {
         if self.own_org.as_deref() == Some(org) {
-            return self.orgs.get(org);
+            return self.orgs.records.get(org);
         }
         standing
             .filter(|o| o.org_id == org)
-            .or_else(|| self.orgs.get(org))
+            .or_else(|| self.orgs.records.get(org))
     }
 
     /// Whether the rule [`cluster_version::Feature::OwnerApprovedUpgrades`] brings
@@ -5066,7 +5086,7 @@ impl SystemState {
                 .upgraded_by_publisher(release)
                 .is_some_and(|p| self.manages_apps_self(p, account, None));
         }
-        self.owner_acts_as_logged(app, account, rule, self.orgs.get(&app.org))
+        self.owner_acts_as_logged(app, account, rule, self.orgs.records.get(&app.org))
             || self.manages_access_self(&app.org, account, &app.access)
     }
 
@@ -5470,7 +5490,7 @@ impl SystemState {
     /// Who may approve `org`'s releases ([`Self::approves_releases`]).
     #[must_use]
     pub fn release_approvers(&self, org: &str) -> Vec<AccountId> {
-        self.release_approvers_at(self.orgs.get(org))
+        self.release_approvers_at(self.orgs.records.get(org))
     }
 
     /// [`Self::release_approvers`] reading the organization from its own shard
@@ -5546,6 +5566,7 @@ impl SystemState {
         // release it is created through, with its first app.
         let mut stalls = self
             .orgs
+            .records
             .values()
             .filter(|o| o.role(actor).is_some_and(|r| r >= OrgRole::Member))
             .map(|o| self.stalled_for(&o.org_id, now));
@@ -5608,6 +5629,7 @@ impl SystemState {
         }
         let sets: Vec<&BTreeSet<String>> = self
             .orgs
+            .records
             .values()
             .filter(|o| o.role(account).is_some())
             .map(|o| &o.approved_releases)
@@ -5682,13 +5704,13 @@ impl SystemState {
     /// org's entry); the gate passes the org from its shard explicitly.
     #[must_use]
     pub fn may_reach_self(&self, app: &AppRecord, account: Option<&str>) -> bool {
-        self.may_reach(app, account, self.orgs.get(&app.org))
+        self.may_reach(app, account, self.orgs.records.get(&app.org))
     }
 
     /// [`Self::is_guest`] reading the app's organization from this state.
     #[must_use]
     pub fn is_guest_self(&self, app: &AppRecord, account: &str) -> bool {
-        self.is_guest(app, account, self.orgs.get(&app.org))
+        self.is_guest(app, account, self.orgs.records.get(&app.org))
     }
 
     /// [`Self::receives`] reading the app's organization from this state.
@@ -5700,7 +5722,13 @@ impl SystemState {
         emitter: Option<&str>,
         account: Option<&str>,
     ) -> bool {
-        self.receives(app, audience, emitter, account, self.orgs.get(&app.org))
+        self.receives(
+            app,
+            audience,
+            emitter,
+            account,
+            self.orgs.records.get(&app.org),
+        )
     }
 
     /// Whether `account` lets `source`'s runs for them call `method` of `target` as them.
@@ -5879,37 +5907,37 @@ impl SystemState {
     /// [`Self::is_org_admin`] reading `org` from this state (apply, tests).
     #[must_use]
     pub fn is_org_admin_self(&self, org: &str, account: &str) -> bool {
-        self.is_org_admin(self.orgs.get(org), account)
+        self.is_org_admin(self.orgs.records.get(org), account)
     }
 
     /// [`Self::manages_apps`] reading `org` from this state.
     #[must_use]
     pub fn manages_apps_self(&self, org: &str, account: &str, team: Option<&str>) -> bool {
-        self.manages_apps(self.orgs.get(org), account, team)
+        self.manages_apps(self.orgs.records.get(org), account, team)
     }
 
     /// [`Self::manages_access`] reading `org` from this state.
     #[must_use]
     pub fn manages_access_self(&self, org: &str, actor: &str, access: &Access) -> bool {
-        self.manages_access(self.orgs.get(org), actor, access)
+        self.manages_access(self.orgs.records.get(org), actor, access)
     }
 
     /// [`Self::may_set_access`] reading the app's org from this state.
     #[must_use]
     pub fn may_set_access_self(&self, app: &AppRecord, to: &Access, actor: &str) -> bool {
-        self.may_set_access(app, to, actor, self.orgs.get(&app.org))
+        self.may_set_access(app, to, actor, self.orgs.records.get(&app.org))
     }
 
     /// [`Self::owner_acts`] reading the app's org from this state.
     #[must_use]
     pub fn owner_acts_self(&self, app: &AppRecord, account: &str) -> bool {
-        self.owner_acts(app, account, self.orgs.get(&app.org))
+        self.owner_acts(app, account, self.orgs.records.get(&app.org))
     }
 
     /// [`Self::sees_invite`] reading the invite's org from this state.
     #[must_use]
     pub fn sees_invite_self(&self, inv: &Invite, actor: &str) -> bool {
-        self.sees_invite(inv, actor, self.orgs.get(&inv.org))
+        self.sees_invite(inv, actor, self.orgs.records.get(&inv.org))
     }
 }
 
@@ -8289,7 +8317,7 @@ pub enum SystemCmd {
         consent: Value,
         /// When it was deleted (Unix seconds): for [`DELETED_ORG_HOLD_SECS`]
         /// after, the organization still counts against its owner's
-        /// `maxOrgsPerAccount` (`SystemState::held_deleted_orgs`), while every
+        /// `maxOrgsPerAccount` (`Orgs::held_deleted`), while every
         /// node drops its tenant group. Outside what the consent signs, as
         /// `CreateOrg`'s `at` is. 0 (an entry an earlier release logged, or
         /// one below [`cluster_version::Feature::HeldDeletedOrgs`]): not held.
@@ -8406,7 +8434,7 @@ pub enum SystemCmd {
         voters: Vec<u64>,
     },
     /// Record an organization invite in the root routing directory
-    /// ([`SystemState::invite_org`]): `invite_key` belongs to `org`. Written to
+    /// ([`Orgs::invite_org`]): `invite_key` belongs to `org`. Written to
     /// the root group alongside the `CreateInvite` that stores the invite on the
     /// org's tenant group, so the redeem path can find the invite's tenant from
     /// the token alone. Carries no authority — the redemption is authorized on

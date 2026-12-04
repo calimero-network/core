@@ -1105,7 +1105,7 @@ async fn a_component_sees_no_organization_but_its_own() {
     crate::harness::poll::until(
         crate::harness::poll::EVENTUALLY,
         "node 1 applied every org and app",
-        || node.sys(|s| s.orgs.contains_key(&other) && s.apps.contains_key(&personal)),
+        || node.sys(|s| s.orgs.records.contains_key(&other) && s.apps.contains_key(&personal)),
     )
     .await;
     let dir = SysDirectory::new(Arc::downgrade(node), in_org.clone());

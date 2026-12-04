@@ -71,7 +71,7 @@ impl SystemState {
     /// # Errors
     /// `429 QUOTA_EXCEEDED` when the organization holds the most teams it may.
     pub(super) fn check_new_team(&self, org: &str) -> Result<(), Rejection> {
-        let Some(organization) = self.orgs.get(org) else {
+        let Some(organization) = self.orgs.records.get(org) else {
             return Ok(());
         };
         if organization.teams.len() >= self.quotas.max_teams_per_org as usize {
@@ -92,7 +92,7 @@ impl SystemState {
         slot: MetadataSlot<'_>,
         metadata: &Value,
     ) -> Result<(), Rejection> {
-        let Some(organization) = self.orgs.get(org) else {
+        let Some(organization) = self.orgs.records.get(org) else {
             return Ok(());
         };
         let old = slot_bytes(organization, slot);
@@ -110,6 +110,7 @@ impl SystemState {
         };
         let owned: u64 = self
             .orgs
+            .records
             .values()
             .filter(|o| o.role(owner) == Some(OrgRole::Owner))
             .map(org_metadata_bytes)
@@ -193,7 +194,7 @@ mod tests {
         *m.state.cluster_version = Some(version.to_owned());
         for org in ["org", "org2"] {
             let o = new_org(org.into(), org.into(), "alice".into(), None, false);
-            let _prev = m.state.orgs.insert(org.into(), o);
+            let _prev = m.state.orgs.records.insert(org.into(), o);
         }
         m.state.quotas.max_teams_per_org = 2;
         m.state.quotas.max_metadata_bytes_per_org = 100;
@@ -240,7 +241,7 @@ mod tests {
         m.run_authorized(team("org", "t1")).unwrap();
         m.run_authorized(team("org", "t2")).unwrap();
         refused_as_quota(&mut m, team("org", "t3"));
-        assert_eq!(m.state.orgs["org"].teams.len(), 2);
+        assert_eq!(m.state.orgs.records["org"].teams.len(), 2);
 
         m.run_authorized(org_metadata("org", 60)).unwrap();
         let member = SystemCmd::SetMemberMetadata {
@@ -262,7 +263,7 @@ mod tests {
             close_drops_below: true,
         };
         refused_as_quota(&mut m, on_team);
-        assert_eq!(org_metadata_bytes(&m.state.orgs["org"]), 60);
+        assert_eq!(org_metadata_bytes(&m.state.orgs.records["org"]), 60);
 
         // The other organization alice owns fits its own bound, not hers: 60 + 100 > 150.
         refused_as_quota(&mut m, org_metadata("org2", 100));
@@ -290,7 +291,7 @@ mod tests {
             m.run_authorized(team("org", t)).unwrap();
         }
         m.run_authorized(org_metadata("org", 200)).unwrap();
-        assert_eq!(m.state.orgs["org"].teams.len(), 3);
+        assert_eq!(m.state.orgs.records["org"].teams.len(), 3);
         // The check before proposing judges by the bounds all the same.
         assert!(m.state.check_state_caps(&team("org", "t4")).is_err());
     }

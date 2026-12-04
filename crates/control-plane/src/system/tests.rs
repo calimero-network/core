@@ -232,7 +232,7 @@ fn proven_cluster() -> (SystemMachine, Soft, Soft, Soft) {
         let _ok = m.run(account_with(who, &mut pk)).unwrap();
         pks.push(pk);
     }
-    let _prev = m.state.orgs.insert(
+    let _prev = m.state.orgs.records.insert(
         "org".into(),
         serde_json::from_value(json!({
             "orgId": "org", "name": "Docs",
@@ -347,6 +347,7 @@ fn keep_invite(m: &mut SystemMachine, token: &str, role: &str, teams: &[&str], u
     .unwrap();
     let _prev = m
         .state
+        .orgs
         .invites
         .insert(crate::proof::invite_key(token), invite);
 }
@@ -389,7 +390,7 @@ fn moving() -> (SystemMachine, Soft, Soft) {
         }))
         .unwrap(),
     );
-    let o = s.orgs.get_mut("org").unwrap();
+    let o = s.orgs.records.get_mut("org").unwrap();
     let _prev = o.members.insert("carol".into(), OrgRole::Guest);
     let _prev = o.teams.insert(
         "pt".into(),
@@ -400,7 +401,7 @@ fn moving() -> (SystemMachine, Soft, Soft) {
         }))
         .unwrap(),
     );
-    let _prev = s.orgs.insert(
+    let _prev = s.orgs.records.insert(
         "new".into(),
         serde_json::from_value(json!({
             "orgId": "new", "name": "New", "members": { "alice": "owner" },
@@ -542,14 +543,14 @@ fn publishing(signer: &str, upgrades: &str) -> SystemMachine {
     }
     let mut o = org(&[("pam", "owner"), ("bob", "member")], &[], &["2.0.0"]);
     o.org_id = "pub".into();
-    let _prev = m.state.orgs.insert("pub".into(), o);
+    let _prev = m.state.orgs.records.insert("pub".into(), o);
     let mut o = org(
         &[("cora", "owner"), ("dan", "member")],
         &[],
         &["2.0.0", "1.9.0"],
     );
     o.org_id = "cust".into();
-    let _prev = m.state.orgs.insert("cust".into(), o);
+    let _prev = m.state.orgs.records.insert("cust".into(), o);
     for (hash, package) in [
         ("b1", json!({ "package": "p", "version": "1.0.0" })),
         ("b2", json!({ "package": "p", "version": "1.1.0" })),
@@ -691,7 +692,7 @@ fn deploying(deployments: super::Deployments) -> SystemMachine {
         &[("carol", crate::types::caps::MANAGE_APPLICATION)],
         &[],
     );
-    let _prev = m.state.orgs.insert("org".into(), o);
+    let _prev = m.state.orgs.records.insert("org".into(), o);
     m
 }
 
@@ -863,7 +864,7 @@ fn machine_with_apps(quota: u64, apps: &[(&str, Option<&str>)]) -> SystemMachine
         .unwrap();
         let _prev = m.state.apps.insert((*id).into(), app);
         if let Some(org) = org {
-            let _prev = m.state.orgs.insert(
+            let _prev = m.state.orgs.records.insert(
                 (*org).into(),
                 serde_json::from_value(json!({
                     "orgId": org, "name": org, "members": { "alice": "owner" }, "teams": {},
@@ -927,7 +928,7 @@ fn classified() -> SystemMachine {
     let (_key, signer) = publisher_key(41);
     let mut m = publishing(&signer, "owner");
     let _ok = m.run_unproven(account("eve")).unwrap();
-    if let Some(o) = m.state.orgs.get_mut("cust") {
+    if let Some(o) = m.state.orgs.records.get_mut("cust") {
         let _prev = o.members.insert("eve".into(), crate::types::OrgRole::Admin);
     }
     if let Some(p) = m.state.packages.get_mut("p") {
@@ -1008,7 +1009,7 @@ fn auto_fixture() -> SystemMachine {
     let (_key, signer) = publisher_key(43);
     let mut m = publishing(&signer, "owner");
     let _ok = m.run_unproven(account("eve")).unwrap();
-    if let Some(o) = m.state.orgs.get_mut("cust") {
+    if let Some(o) = m.state.orgs.records.get_mut("cust") {
         let _prev = o.members.insert("eve".into(), crate::types::OrgRole::Admin);
     }
     register(&mut m, 1, "replica");

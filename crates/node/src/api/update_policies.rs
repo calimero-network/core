@@ -252,6 +252,7 @@ pub(crate) async fn approve_upgrade(
     // approves is the organization's membership, read from its own shard.
     let first_by = node.sys(|s| {
         s.orgs
+            .records
             .get(&app.org)
             .and_then(|o| o.pending_upgrades.get(&app.app_id))
             .map(|p| p.by.clone())
@@ -267,6 +268,7 @@ pub(crate) async fn approve_upgrade(
         .await;
     let pending = node.sys_with_org(&app.org, |s, o| {
         s.orgs
+            .records
             .get(&app.org)
             .and_then(|o| o.pending_upgrades.get(&app.app_id))
             .is_some_and(|p| {
@@ -346,6 +348,7 @@ async fn org_updates(
     // The organization's own policy, else the defaults (`SystemState::policy_json`'s).
     let policy = node.sys(|s| {
         s.orgs
+            .records
             .get(&org)
             .and_then(|o| o.upgrade_policy)
             .unwrap_or_default()

@@ -822,7 +822,7 @@ async fn an_invite_accepted_or_spent_through_a_node_without_a_copy() {
         .unwrap()
         .token;
     let key = calimero_node::proof::invite_key(&token);
-    assert!(node.sys(|s| s.invite_org.contains_key(&key)), "bound");
+    assert!(node.sys(|s| s.orgs.invite_org.contains_key(&key)), "bound");
     let carol = c.client(outside);
     let mut carol_pk = SoftAuthenticator::new("localhost", harness::ORIGIN);
     let _s = carol
@@ -830,7 +830,7 @@ async fn an_invite_accepted_or_spent_through_a_node_without_a_copy() {
         .await
         .unwrap();
     harness::poll::until(FOUNDED, "the spent invite is unbound", || {
-        node.sys(|s| !s.invite_org.contains_key(&key))
+        node.sys(|s| !s.orgs.invite_org.contains_key(&key))
     })
     .await;
     assert_eq!(node.fresh_without_copy(), 0, "no fresh read without a copy");

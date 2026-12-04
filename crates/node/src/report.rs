@@ -63,6 +63,7 @@ pub fn actor_kind(s: &SystemState, app: &AppRecord, by: &str) -> ActorKind {
     }
     let org_owner = s
         .orgs
+        .records
         .get(&app.org)
         .is_some_and(|o| o.role(by) == Some(OrgRole::Owner));
     if by == app.owner || org_owner {
@@ -109,7 +110,7 @@ fn uninstalled_release(
         .packages
         .get(&r.package)
         .is_some_and(|p| p.versions.contains_key(&r.version));
-    (!installed && s.may_reach(app, Some(who), s.orgs.get(&app.org))).then(|| ReleaseName {
+    (!installed && s.may_reach(app, Some(who), s.orgs.records.get(&app.org))).then(|| ReleaseName {
         package: r.package.clone(),
         version: r.version.clone(),
         service: r.service.clone(),
@@ -333,7 +334,11 @@ fn last_upgrade_json(
 /// is its owner's personal organization and organizations are not ordinary yet, left
 /// out otherwise).
 fn scope_json(s: &SystemState, app: &AppRecord) -> Value {
-    if s.orgs.get(&app.org).is_some_and(|o| s.acts_personal(o)) {
+    if s.orgs
+        .records
+        .get(&app.org)
+        .is_some_and(|o| s.acts_personal(o))
+    {
         json!({ "kind": "org", "org": app.org, "personal": true })
     } else {
         json!({ "kind": "org", "org": app.org })
@@ -506,7 +511,7 @@ mod tests {
         }))
         .unwrap();
         o.org_id = "o".into();
-        let _prev = s.orgs.insert("o".into(), o);
+        let _prev = s.orgs.records.insert("o".into(), o);
         let personal = app("alice", None);
         assert_eq!(actor_kind(&s, &personal, "alice"), ActorKind::Owner);
         assert_eq!(actor_kind(&s, &personal, OPERATOR), ActorKind::Operator);
@@ -614,7 +619,7 @@ mod tests {
             "orgId": "acme", "name": "Acme", "members": { "alice": "owner" }, "teams": {},
         }))
         .unwrap();
-        let _prev = s.orgs.insert("acme".into(), acme);
+        let _prev = s.orgs.records.insert("acme".into(), acme);
         let p = serde_json::from_value(json!({
             "name": "p", "signerId": "k", "owner": "alice",
             "versions": {

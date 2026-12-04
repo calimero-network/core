@@ -237,7 +237,7 @@ mod tests {
             "approvedReleases": ["1.0.0"],
         }))
         .unwrap();
-        let _prev = m.state.orgs.insert("org".into(), org);
+        let _prev = m.state.orgs.records.insert("org".into(), org);
         m.forget_routing();
         assert_eq!(m.group_may_hold(2, Some("1.0.0")), Some(true));
         assert_eq!(m.group_may_hold(2, Some("2.0.0")), Some(false));
@@ -245,6 +245,7 @@ mod tests {
         let _new = m
             .state
             .orgs
+            .records
             .get_mut("org")
             .unwrap()
             .approved_releases

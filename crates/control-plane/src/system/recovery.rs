@@ -352,6 +352,7 @@ fn authorize_recovery_start(
     let state = proofs.s;
     let key = state
         .orgs
+        .records
         .get(org)
         .ok_or(NO_SUCH_ORG)?
         .recovery
@@ -663,7 +664,7 @@ fn set_recovery_key(
     let keeps_key =
         public_key.is_none() && !state.may_remove_recovery(org, deployment_needs_recovery);
     let recovery = public_key.map(|key| recovery_key_of(key, at)).transpose()?;
-    let organization = state.orgs.get_mut(org).ok_or(NO_SUCH_ORG)?;
+    let organization = state.orgs.records.get_mut(org).ok_or(NO_SUCH_ORG)?;
     if organization.role(actor) != Some(OrgRole::Owner) {
         return Err(OWNER_ONLY_RECOVERY.into());
     }
@@ -685,7 +686,7 @@ fn start_recovery(
     if !state.accounts.records.contains_key(&account) {
         return Err(UNKNOWN_ACCOUNT);
     }
-    let organization = state.orgs.get_mut(org).ok_or(NO_SUCH_ORG)?;
+    let organization = state.orgs.records.get_mut(org).ok_or(NO_SUCH_ORG)?;
     if organization.role(&account) == Some(OrgRole::Owner) {
         return Err(OWNS_ALREADY);
     }
@@ -713,7 +714,7 @@ fn cancel_recovery(
     account: &str,
     actor: &str,
 ) -> Result<Value, Rejection> {
-    let organization = state.orgs.get_mut(org).ok_or(NO_SUCH_ORG)?;
+    let organization = state.orgs.records.get_mut(org).ok_or(NO_SUCH_ORG)?;
     if organization.role(actor) != Some(OrgRole::Owner) {
         return Err(OWNER_ONLY_RECOVERY.into());
     }
@@ -742,7 +743,7 @@ fn finish_recovery(
     if !state.accounts.records.contains_key(&actor) {
         return Err(UNKNOWN_ACCOUNT);
     }
-    let organization = state.orgs.get_mut(&org).ok_or(NO_SUCH_ORG)?;
+    let organization = state.orgs.records.get_mut(&org).ok_or(NO_SUCH_ORG)?;
     let recovery = organization.recovery.as_mut().ok_or(NO_RECOVERY_KEY)?;
     let Some(pending) = recovery
         .pending
@@ -850,7 +851,7 @@ fn import_holder(
     }
     if let Some(org) = slice.org {
         let org_id = org.org_id.clone();
-        let _prev = state.orgs.insert(org_id.clone(), org);
+        let _prev = state.orgs.records.insert(org_id.clone(), org);
         super::orgs::bind_tenant_group(state, &org_id);
     }
     let mut groups = Vec::new();
@@ -1042,7 +1043,7 @@ fn check_importable(
     }
     match holder {
         BackupHolder::Org(org) => {
-            if state.orgs.contains_key(org)
+            if state.orgs.records.contains_key(org)
                 || slice.org.as_ref().map(|slice_org| &slice_org.org_id) != Some(org)
             {
                 return Err(ALREADY_HERE.into());

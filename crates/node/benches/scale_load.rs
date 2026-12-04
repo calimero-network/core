@@ -514,8 +514,8 @@ fn projected(state: &SystemState, copies: usize) -> SystemState {
             copy.session = id(&rec.session, k);
             let _ = out.sessions.refresh.insert(id(&hash, k), copy);
         }
-        for (org, o) in &*state.orgs {
-            let target = out.orgs.get_mut(org).unwrap();
+        for (org, o) in &*state.orgs.records {
+            let target = out.orgs.records.get_mut(org).unwrap();
             for (a, role) in &o.members {
                 let _ = target.members.insert(id(a, k), *role);
             }

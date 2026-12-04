@@ -40,7 +40,7 @@ fn state() -> SystemState {
         "appUpgradePolicies": { "a1": { "holdHours": 24 } }
     }))
     .expect("an org");
-    let _prev = s.orgs.insert("o1".to_owned(), org);
+    let _prev = s.orgs.records.insert("o1".to_owned(), org);
     let app: AppRecord = serde_json::from_value(json!({
         "appId": "a1",
         "name": "App One",
@@ -176,7 +176,7 @@ fn a_policy_answers_as_before() {
 #[test]
 fn a_team_answers_as_before() {
     let s = state();
-    let o = s.orgs.get("o1").expect("o1");
+    let o = s.orgs.records.get("o1").expect("o1");
     assert_eq!(
         text(&orgs::team_view(&s, o, "t1", "bob")),
         r#"{"teamId":"t1","name":"Team One","parent":null,"join":"invite","metadata":{"app":{"package":"p1"}},"package":"p1","defaultCapabilities":3,"members":[{"account":"alice","role":"lead","capabilities":4294967295},{"account":"bob","role":"member","capabilities":7}],"children":["t2"],"apps":[{"appId":"a1","name":"App One"}],"myRole":"member","member":true}"#

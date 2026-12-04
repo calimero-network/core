@@ -1856,7 +1856,7 @@ fn an_instance_from_a_deployment_moves_only_to_what_it_offers() {
         .collect(),
     };
     let org = member.org.clone();
-    let runs = &mut m.state.orgs.get_mut(&org).unwrap().upgrade_runs;
+    let runs = &mut m.state.orgs.records.get_mut(&org).unwrap().upgrade_runs;
     let _prev = runs.insert("offered".into(), unit_run("offered", "2.0.0"));
     let _prev = runs.insert("unoffered".into(), unit_run("unoffered", "1.0.0"));
     // With its unit, to the release the deployment offers: it moves within q.
@@ -2059,7 +2059,7 @@ fn an_organization_owns_a_deployment_only_with_a_recovery_key() {
         .run_unproven(set_key(Some(public(&[7; 32])), "alice", Value::Null))
         .unwrap();
     assert_eq!(
-        m.state.orgs["org"]
+        m.state.orgs.records["org"]
             .recovery
             .as_ref()
             .map(|r| r.public_key.clone()),
@@ -2304,13 +2304,13 @@ fn a_deployment_changes_hands_when_its_receiver_accepts() {
     // An offer outlives nobody's authority: bob, an admin, offers it, then is made a plain
     // member again, though one who still manages its apps (as a removal or the
     // organization's recovery would end it too), and the offer is stale.
-    if let Some(o) = m.state.orgs.get_mut("org") {
+    if let Some(o) = m.state.orgs.records.get_mut("org") {
         let _prev = o
             .capabilities
             .insert("bob".into(), crate::types::caps::MANAGE_APPLICATION);
     }
     let role = |m: &mut SystemMachine, r: OrgRole| {
-        if let Some(o) = m.state.orgs.get_mut("org") {
+        if let Some(o) = m.state.orgs.records.get_mut("org") {
             let _prev = o.members.insert("bob".into(), r);
         }
     };
@@ -2451,6 +2451,7 @@ fn an_org_deployment_serves_a_private_release_of_its_own_org_alone() {
     let _prev = m
         .state
         .orgs
+        .records
         .get_mut(&p("bob"))
         .unwrap()
         .members
@@ -2965,6 +2966,7 @@ fn an_instance_deleted_handed_on_or_moved_loses_its_operator_grant() {
     let _prev = m
         .state
         .orgs
+        .records
         .get_mut("new")
         .unwrap()
         .members
@@ -3038,6 +3040,7 @@ fn an_instance_without_an_operator_grant_leaves_the_version_as_it_was() {
     let _prev = m
         .state
         .orgs
+        .records
         .get_mut("new")
         .unwrap()
         .members

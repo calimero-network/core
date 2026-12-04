@@ -161,13 +161,13 @@ fn an_upgrade_run_covers_what_its_consent_covers_and_moves_each_app_once() {
     // Logged before the mark: kept as the entry says, as it was.
     m.index = 5;
     let _ok = m.run(start(&mut alice, "r0")).unwrap();
-    assert_eq!(m.state.orgs["org"].upgrade_runs["r0"].apps.len(), 4);
+    assert_eq!(m.state.orgs.records["org"].upgrade_runs["r0"].apps.len(), 4);
 
     m.index = 10;
     let _ok = m.run(SystemCmd::RequireCurrentRules).unwrap();
     m.index = 11;
     let _ok = m.run(start(&mut alice, "r1")).unwrap();
-    let r = &m.state.orgs["org"].upgrade_runs["r1"];
+    let r = &m.state.orgs.records["org"].upgrade_runs["r1"];
     assert_eq!(
         r.apps,
         ["p1", "p3"],
@@ -326,7 +326,9 @@ fn a_publishers_run_covers_the_instances_that_run_its_package() {
                 published: None,
             })
             .unwrap();
-        let mut apps = m.state.orgs["org"].upgrade_runs[run_id].apps.clone();
+        let mut apps = m.state.orgs.records["org"].upgrade_runs[run_id]
+            .apps
+            .clone();
         apps.sort();
         apps
     };
@@ -525,7 +527,7 @@ fn a_guest_reaches_one_instance_while_its_release_and_its_organization_allow() {
     assert!(reaches(&m, "open", "erin"));
     assert!(reaches(&m, "open", "carol"), "the list it had is kept");
     assert!(
-        m.state.orgs["org"].role("erin").is_none(),
+        m.state.orgs.records["org"].role("erin").is_none(),
         "a guest, not a member"
     );
     assert!(!m.state.app_invites.contains_key(&key), "its one use spent");
@@ -580,7 +582,7 @@ fn a_guest_reaches_one_instance_while_its_release_and_its_organization_allow() {
     assert!(m.state.app_invites.is_empty());
 
     // A state without invites or the switch writes as it did.
-    let o = serde_json::to_value(&m.state.orgs["org"]).unwrap();
+    let o = serde_json::to_value(&m.state.orgs.records["org"]).unwrap();
     assert!(o.get("allowGuests").is_none(), "{o}");
     let st = serde_json::to_value(&m.state).unwrap();
     assert!(st.get("appInvites").is_none());
@@ -731,7 +733,7 @@ fn a_public_link_admits_visitors_while_it_and_its_organization_allow() {
     assert_eq!(m.state.public_link_count(), 0);
     let st = serde_json::to_value(&m.state).unwrap();
     assert!(st.get("publicLinks").is_none());
-    let o = serde_json::to_value(&m.state.orgs["org"]).unwrap();
+    let o = serde_json::to_value(&m.state.orgs.records["org"]).unwrap();
     assert!(o.get("allowPublicLinks").is_none(), "{o}");
 }
 
@@ -799,7 +801,7 @@ fn an_instances_access_is_a_list_of_grants() {
         })
         .unwrap();
     {
-        let o = m.state.orgs.get_mut("org").unwrap();
+        let o = m.state.orgs.records.get_mut("org").unwrap();
         let _prev = o
             .members
             .insert("dan".into(), crate::types::OrgRole::Member);
@@ -1002,7 +1004,7 @@ fn an_instances_access_is_a_list_of_grants() {
 /// organization that bob owns.
 fn org_app_of_bob() -> (SystemMachine, Soft, Soft) {
     let (mut m, alice, bob, _carol) = proven_cluster();
-    let o = m.state.orgs.get_mut("org").unwrap();
+    let o = m.state.orgs.records.get_mut("org").unwrap();
     let _prev = o.members.insert("carol".into(), OrgRole::Member);
     let _prev = m.state.apps.insert(
         "oa".into(),
@@ -1112,7 +1114,7 @@ fn a_moved_app_takes_its_payer_access_and_people_to_the_target() {
     let Some(team) = app.access.the_team() else {
         panic!("{:?}", app.access);
     };
-    let o = &s.orgs["new"];
+    let o = &s.orgs.records["new"];
     let t = &o.teams[team];
     assert_eq!(t.app_package(), Some("p"));
     assert_eq!(t.name, "Pad");
@@ -1129,14 +1131,16 @@ fn a_moved_app_takes_its_payer_access_and_people_to_the_target() {
     assert_eq!((s.file_bytes("org"), s.file_bytes("new")), (0, 100));
     assert_eq!(s.compute["oa"]["r"].payer, "new");
     assert!(!s
+        .orgs
         .invites
         .contains_key(&crate::proof::invite_key("into-pad")));
     assert!(s
+        .orgs
         .invites
         .contains_key(&crate::proof::invite_key("org-wide")));
     // Its source keeps its own team and people.
-    assert!(s.orgs["org"].teams.contains_key("pt"));
-    assert_eq!(s.orgs["org"].role("bob"), Some(OrgRole::Member));
+    assert!(s.orgs.records["org"].teams.contains_key("pt"));
+    assert_eq!(s.orgs.records["org"].role("bob"), Some(OrgRole::Member));
 }
 
 /// Without `bring_members` nobody joins the target, so an app whose
@@ -1154,6 +1158,7 @@ fn an_app_moves_without_its_people_only_to_where_its_owner_is() {
     let _prev = m
         .state
         .orgs
+        .records
         .get_mut("new")
         .unwrap()
         .members
@@ -1163,14 +1168,14 @@ fn an_app_moves_without_its_people_only_to_where_its_owner_is() {
         .unwrap();
     assert_eq!(out["added"], json!([]), "{out}");
     let s = &m.state;
-    assert_eq!(s.orgs["new"].role("carol"), None);
+    assert_eq!(s.orgs.records["new"].role("carol"), None);
     assert!(!s.may_reach_self(&s.apps["oa"], Some("carol")));
     assert!(s.may_reach_self(&s.apps["oa"], Some("bob")));
 
     // Into a target whose app teams are all closed, without its people:
     // the owner still reaches (and manages) it, with a row of their own.
     let (mut m, _alice, _bob) = moving();
-    let target = m.state.orgs.get_mut("new").unwrap();
+    let target = m.state.orgs.records.get_mut("new").unwrap();
     target.teams.get_mut("qt").unwrap().join = crate::types::TeamJoin::Invite;
     let _prev = target.members.insert("bob".into(), OrgRole::Member);
     let out = m
@@ -1179,10 +1184,13 @@ fn an_app_moves_without_its_people_only_to_where_its_owner_is() {
     let team = out["grants"][0]["team"].as_str().unwrap().to_owned();
     let s = &m.state;
     assert_eq!(
-        s.orgs["new"].teams[&team].join,
+        s.orgs.records["new"].teams[&team].join,
         crate::types::TeamJoin::Invite
     );
-    assert_eq!(s.orgs["new"].teams[&team].members.get("bob"), Some(&false));
+    assert_eq!(
+        s.orgs.records["new"].teams[&team].members.get("bob"),
+        Some(&false)
+    );
     assert!(s.may_reach_self(&s.apps["oa"], Some("bob")));
     assert!(s.owner_acts_self(&s.apps["oa"], "bob"));
 }
@@ -1196,7 +1204,7 @@ fn an_app_moves_without_its_people_only_to_where_its_owner_is() {
 fn only_the_apps_manager_as_the_targets_admin_moves_it() {
     let (mut m, _alice, _bob) = moving();
     let set_role = |m: &mut SystemMachine, org: &str, who: &str, role: Option<OrgRole>| {
-        let o = m.state.orgs.get_mut(org).unwrap();
+        let o = m.state.orgs.records.get_mut(org).unwrap();
         match role {
             Some(r) => {
                 let _prev = o.members.insert(who.into(), r);
@@ -1270,7 +1278,7 @@ fn a_move_past_the_targets_quota_is_refused() {
     let s = &m.state;
     assert_eq!(s.apps["oa"].org.as_str(), "org");
     assert_eq!((s.file_bytes("org"), s.file_bytes("new")), (100, 50));
-    assert_eq!(s.orgs["new"].role("bob"), None, "nobody joined");
+    assert_eq!(s.orgs.records["new"].role("bob"), None, "nobody joined");
 
     m.state.quotas.max_concurrent_runs_per_org = 2;
     let _ok = m
@@ -1352,7 +1360,7 @@ fn a_move_is_judged_by_the_targets_own_quota() {
 #[test]
 fn a_move_off_a_sub_team_or_onto_other_releases_is_refused() {
     let (mut m, _alice, _bob) = moving();
-    let o = m.state.orgs.get_mut("org").unwrap();
+    let o = m.state.orgs.records.get_mut("org").unwrap();
     let _prev = o.teams.insert(
         "sub".into(),
         serde_json::from_value(json!({
@@ -1371,12 +1379,14 @@ fn a_move_off_a_sub_team_or_onto_other_releases_is_refused() {
     m.state.apps.get_mut("oa").unwrap().access = crate::types::Access::org();
     m.state
         .orgs
+        .records
         .get_mut("org")
         .unwrap()
         .approved_releases
         .insert("2.0.0".into());
     m.state
         .orgs
+        .records
         .get_mut("new")
         .unwrap()
         .approved_releases
@@ -1387,6 +1397,7 @@ fn a_move_off_a_sub_team_or_onto_other_releases_is_refused() {
     assert_eq!(e, super::MOVE_RELEASES_DISJOINT);
     m.state
         .orgs
+        .records
         .get_mut("new")
         .unwrap()
         .approved_releases
@@ -1406,6 +1417,7 @@ fn a_moved_app_follows_the_targets_mode() {
     let (mut m, _alice, _bob) = moving();
     m.state
         .orgs
+        .records
         .get_mut("new")
         .unwrap()
         .teams
@@ -1416,7 +1428,7 @@ fn a_moved_app_follows_the_targets_mode() {
         .run_unproven(move_app("oa", "new", "alice", true, Value::Null))
         .unwrap();
     let team = out["grants"][0]["team"].as_str().unwrap().to_owned();
-    let t = &m.state.orgs["new"].teams[&team];
+    let t = &m.state.orgs.records["new"].teams[&team];
     assert_eq!(t.join, crate::types::TeamJoin::Invite);
     assert_eq!(
         t.default_capabilities,
@@ -1440,7 +1452,7 @@ fn a_moved_app_follows_the_targets_mode() {
     assert_eq!(out["grants"][0]["team"], team, "{out}");
 
     // Into a legacy organization: organization access, no team.
-    let _prev = m.state.orgs.insert(
+    let _prev = m.state.orgs.records.insert(
         "leg".into(),
         serde_json::from_value(json!({
             "orgId": "leg", "name": "Leg", "members": { "alice": "owner" }, "teams": {}
@@ -1451,13 +1463,13 @@ fn a_moved_app_follows_the_targets_mode() {
         .run_unproven(move_app("ob", "leg", "alice", true, Value::Null))
         .unwrap();
     assert_eq!(out["grants"], json!([{ "kind": "org" }]), "{out}");
-    assert!(m.state.orgs["leg"].teams.is_empty());
+    assert!(m.state.orgs.records["leg"].teams.is_empty());
     assert!(m.state.may_reach_self(&m.state.apps["ob"], Some("bob")));
 
     // One app team closed alone (another still open): the team made for
     // the moved app is open, as the other apps' are.
     let (mut m, _alice, _bob) = moving();
-    let target = m.state.orgs.get_mut("new").unwrap();
+    let target = m.state.orgs.records.get_mut("new").unwrap();
     target.teams.get_mut("qt").unwrap().join = crate::types::TeamJoin::Invite;
     let _prev = target.teams.insert(
         "rt".into(),
@@ -1471,14 +1483,14 @@ fn a_moved_app_follows_the_targets_mode() {
         .run_unproven(move_app("oa", "new", "alice", true, Value::Null))
         .unwrap();
     let team = out["grants"][0]["team"].as_str().unwrap().to_owned();
-    let t = &m.state.orgs["new"].teams[&team];
+    let t = &m.state.orgs.records["new"].teams[&team];
     assert_eq!(t.join, crate::types::TeamJoin::Everyone);
     assert_eq!(
         t.default_capabilities,
         Some(crate::types::caps::INVITE_MEMBERS | crate::types::caps::CREATE_CHILD_TEAM)
     );
     assert_eq!(
-        m.state.orgs["new"].teams["rt"].join,
+        m.state.orgs.records["new"].teams["rt"].join,
         crate::types::TeamJoin::Everyone
     );
 }
@@ -1506,6 +1518,7 @@ fn a_moved_dm_brings_its_people_into_the_targets_closed_app_team() {
     let _prev = s.apps.insert("dm".into(), dm.clone());
     let _prev = s
         .orgs
+        .records
         .get_mut("new")
         .unwrap()
         .teams
@@ -1515,7 +1528,7 @@ fn a_moved_dm_brings_its_people_into_the_targets_closed_app_team() {
         .unwrap();
     assert_eq!(out["added"], json!(["bob", "carol"]), "{out}");
     let s = &m.state;
-    let team = &s.orgs["new"].teams["np"];
+    let team = &s.orgs.records["new"].teams["np"];
     assert_eq!(team.members.get("alice"), Some(&true));
     assert_eq!(team.members.get("bob"), Some(&false));
     assert_eq!(team.members.get("carol"), Some(&false));
@@ -1532,6 +1545,7 @@ fn a_moved_dm_brings_its_people_into_the_targets_closed_app_team() {
     let _prev = s.apps.insert("dm".into(), dm.clone());
     let _prev = s
         .orgs
+        .records
         .get_mut("new")
         .unwrap()
         .teams
@@ -1554,7 +1568,10 @@ fn a_moved_dm_brings_its_people_into_the_targets_closed_app_team() {
         .unwrap();
     let s = &m.state;
     assert_eq!(
-        s.orgs["new"].teams["np"].members.keys().collect::<Vec<_>>(),
+        s.orgs.records["new"].teams["np"]
+            .members
+            .keys()
+            .collect::<Vec<_>>(),
         ["alice"]
     );
     assert!(!s.may_reach_self(&s.apps["dm"], Some("bob")));
@@ -1570,6 +1587,7 @@ fn a_moved_dm_brings_its_people_into_the_targets_closed_app_team() {
     };
     let _prev = s
         .orgs
+        .records
         .get_mut("new")
         .unwrap()
         .teams
@@ -1578,7 +1596,7 @@ fn a_moved_dm_brings_its_people_into_the_targets_closed_app_team() {
         .run_unproven(move_app("dm", "new", "alice", true, Value::Null))
         .unwrap();
     let s = &m.state;
-    assert_eq!(s.orgs["new"].teams["np"].members.len(), 1);
+    assert_eq!(s.orgs.records["new"].teams["np"].members.len(), 1);
     assert!(s.may_reach_self(&s.apps["dm"], Some("bob")));
 }
 
@@ -1594,6 +1612,7 @@ fn a_personal_app_moves_into_an_organization_its_owner_administers() {
     let _prev = m
         .state
         .orgs
+        .records
         .get_mut("new")
         .unwrap()
         .members
@@ -1654,6 +1673,7 @@ fn a_move_entry_without_its_optional_fields_reads_as_a_plain_move() {
     let _prev = m
         .state
         .orgs
+        .records
         .get_mut("new")
         .unwrap()
         .members
@@ -1676,7 +1696,7 @@ fn an_org_apps_owner_manages_it_only_while_a_member() {
     let _ok = m.run(set_app_metadata("oa", "bob")).unwrap();
 
     for demoted in [Some(OrgRole::Guest), None] {
-        let o = m.state.orgs.get_mut("org").unwrap();
+        let o = m.state.orgs.records.get_mut("org").unwrap();
         match demoted {
             Some(role) => {
                 let _prev = o.members.insert("bob".into(), role);
@@ -1727,6 +1747,7 @@ fn an_apps_owner_reaches_and_manages_an_app_on_a_team_only_while_in_it() {
         let _prev = m
             .state
             .orgs
+            .records
             .get_mut("org")
             .unwrap()
             .teams
@@ -1784,7 +1805,14 @@ fn an_apps_owner_reaches_and_manages_an_app_on_a_team_only_while_in_it() {
 fn an_org_admin_transfers_or_deletes_an_app_whose_owner_left() {
     let (mut m, mut alice, _bob) = org_app_of_bob();
     let mut carol = Soft::new("localhost", "http://localhost:3000");
-    let _gone = m.state.orgs.get_mut("org").unwrap().members.remove("bob");
+    let _gone = m
+        .state
+        .orgs
+        .records
+        .get_mut("org")
+        .unwrap()
+        .members
+        .remove("bob");
     let app = {
         let mut b = m.state.apps["oa"].clone();
         b.app_id = "ob".into();
@@ -1834,7 +1862,14 @@ fn a_member_owner_and_a_personal_owner_manage_their_apps() {
 #[test]
 fn app_commands_logged_before_the_membership_rule_replay_as_they_did() {
     let (mut m, mut alice, mut bob) = org_app_of_bob();
-    let _gone = m.state.orgs.get_mut("org").unwrap().members.remove("bob");
+    let _gone = m
+        .state
+        .orgs
+        .records
+        .get_mut("org")
+        .unwrap()
+        .members
+        .remove("bob");
     let old = |cmd: SystemCmd| {
         let mut v = serde_json::to_value(cmd).unwrap();
         assert_eq!(v["args"]["owner_in_org"], json!(true), "{v}");
@@ -1860,7 +1895,14 @@ fn app_commands_logged_before_the_membership_rule_replay_as_they_did() {
         .run(old(transfer_app(&mut bob, "oa", "bob", "carol")))
         .unwrap();
     assert_eq!(m.state.apps["oa"].owner, "carol");
-    let _gone = m.state.orgs.get_mut("org").unwrap().members.remove("carol");
+    let _gone = m
+        .state
+        .orgs
+        .records
+        .get_mut("org")
+        .unwrap()
+        .members
+        .remove("carol");
     let _ok = m.run(old(delete_app("oa", "carol"))).unwrap();
     assert!(!m.state.apps.contains_key("oa"));
 }
@@ -1873,7 +1915,14 @@ fn app_commands_logged_before_the_membership_rule_replay_as_they_did() {
 #[test]
 fn app_commands_after_the_current_rules_mark_apply_under_them() {
     let (mut m, _alice, mut bob) = org_app_of_bob();
-    let _gone = m.state.orgs.get_mut("org").unwrap().members.remove("bob");
+    let _gone = m
+        .state
+        .orgs
+        .records
+        .get_mut("org")
+        .unwrap()
+        .members
+        .remove("bob");
     let old = |cmd: SystemCmd| {
         let mut v = serde_json::to_value(cmd).unwrap();
         let _flag = v["args"].as_object_mut().unwrap().remove("owner_in_org");
@@ -2045,7 +2094,7 @@ fn an_instance_is_upgraded_as_the_release_it_runs_says() {
     use crate::types::caps::MANAGE_APPLICATION;
     let (key, signer) = publisher_key(10);
     let mut m = publishing(&signer, "publisher");
-    if let Some(o) = m.state.orgs.get_mut("pub") {
+    if let Some(o) = m.state.orgs.records.get_mut("pub") {
         let _prev = o.capabilities.insert("bob".into(), MANAGE_APPLICATION);
     }
     let _ok = m
@@ -2126,7 +2175,7 @@ fn only_an_organizations_owner_and_admins_approve_its_upgrades() {
     for who in ["eve", "lee", "mia"] {
         let _ok = m.run_unproven(account(who)).unwrap();
     }
-    if let Some(o) = m.state.orgs.get_mut("cust") {
+    if let Some(o) = m.state.orgs.records.get_mut("cust") {
         for (who, role) in [
             ("eve", crate::types::OrgRole::Admin),
             ("lee", crate::types::OrgRole::Member),
@@ -2271,10 +2320,10 @@ fn only_an_organizations_owner_and_admins_approve_its_upgrades() {
     // organizations its starter is an owner or admin of.
     let mut sealed = publishing(&signer, "publisher");
     let _ok = sealed.run_unproven(account("eve")).unwrap();
-    if let Some(o) = sealed.state.orgs.get_mut("cust") {
+    if let Some(o) = sealed.state.orgs.records.get_mut("cust") {
         let _prev = o.members.insert("eve".into(), crate::types::OrgRole::Admin);
     }
-    if let Some(o) = sealed.state.orgs.get_mut("pub") {
+    if let Some(o) = sealed.state.orgs.records.get_mut("pub") {
         let _prev = o.members.insert("bob".into(), crate::types::OrgRole::Admin);
     }
     let inst = |m: &SystemMachine, who: &str, rule: bool| {
@@ -3471,7 +3520,7 @@ fn only_a_units_run_keeps_member_targets() {
     if let Some(a) = m.state.apps.get_mut("p1") {
         let _prev = a.links.insert("store".into(), "p1b".into());
     }
-    if let Some(o) = m.state.orgs.get_mut("org") {
+    if let Some(o) = m.state.orgs.records.get_mut("org") {
         let _prev = o.app_upgrade_policies.insert(
             "p1b".into(),
             crate::types::UpgradePolicy {
@@ -3525,7 +3574,9 @@ fn only_a_units_run_keeps_member_targets() {
         "judged on its own policy"
     );
     assert!(
-        m.state.orgs["org"].upgrade_runs["r1"].targets.is_empty(),
+        m.state.orgs.records["org"].upgrade_runs["r1"]
+            .targets
+            .is_empty(),
         "targets no consent stated"
     );
 }
@@ -3547,7 +3598,7 @@ fn an_instance_invite_gives_nothing_once_its_creator_no_longer_manages_the_insta
         oa.app_id = "oa".into();
         oa.org = "org".into();
         let _prev = m.state.apps.insert("oa".into(), oa);
-        let o = m.state.orgs.get_mut("org").unwrap();
+        let o = m.state.orgs.records.get_mut("org").unwrap();
         let _prev = o.members.insert("bob".into(), OrgRole::Admin);
         let _prev = o.members.insert("carol".into(), OrgRole::Member);
         for token in ["inv_bob", "inv_alice"] {
@@ -3571,6 +3622,7 @@ fn an_instance_invite_gives_nothing_once_its_creator_no_longer_manages_the_insta
         let _prev = m
             .state
             .orgs
+            .records
             .get_mut("org")
             .unwrap()
             .members

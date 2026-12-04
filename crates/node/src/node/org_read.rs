@@ -487,13 +487,13 @@ impl Node {
             ));
         }
         let (seen, invite, members) = g.read_local(|m, _| {
-            let o = m.state.orgs.get(org);
+            let o = m.state.orgs.records.get(org);
             let seen = o.map(|o| o.as_seen_by(accounts.iter().map(String::as_str)));
             let members = o
                 .filter(|_| members)
                 .map(|o| o.members.keys().cloned().collect());
             let invite = invite
-                .and_then(|k| m.state.invites.get(k))
+                .and_then(|k| m.state.orgs.invites.get(k))
                 .filter(|i| i.org == org)
                 .cloned();
             (seen, invite, members)

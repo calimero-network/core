@@ -58,7 +58,7 @@ fn deleting_an_app_or_an_org_frees_its_files() {
     assert_eq!(m.state.file_bytes("org"), 10);
     assert!(!m.state.app_file_bytes.contains_key("a"));
 
-    let _prev = m.state.orgs.insert(
+    let _prev = m.state.orgs.records.insert(
         "org".into(),
         serde_json::from_value(json!({
             "orgId": "org", "name": "O", "members": { "alice": "owner" }, "teams": {}

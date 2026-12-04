@@ -517,7 +517,7 @@ impl SystemState {
         at: u64,
     ) -> Result<Value, Rejection> {
         let record = self.apps.get(&app).ok_or("no such app")?;
-        if !self.manages_app(record, &actor, self.orgs.get(&record.org)) {
+        if !self.manages_app(record, &actor, self.orgs.records.get(&record.org)) {
             return Err("only whoever manages the instance registers its origins".into());
         }
         if registration.is_empty() {
@@ -579,7 +579,7 @@ impl SystemState {
         actor: &str,
     ) -> Result<Value, Rejection> {
         let record = self.apps.get(app).ok_or("no such app")?;
-        if !self.manages_app(record, actor, self.orgs.get(&record.org)) {
+        if !self.manages_app(record, actor, self.orgs.records.get(&record.org)) {
             return Err("only whoever manages the instance removes its origins".into());
         }
         let Some(held) = self
