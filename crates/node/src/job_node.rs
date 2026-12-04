@@ -37,7 +37,7 @@ use crate::error::ApiError;
 use crate::job_wire::LOAD_SIGNATURE_HEADER;
 use crate::node::attested_release;
 
-pub const RUNS_PER_JOB_NODE: usize = 2; // How many compute runs one job node takes at once
+pub use calimero_control_plane::limits::RUNS_PER_JOB_NODE;
 
 const SCRATCH_DIR: &str = "scratch"; // Where run files live under the data directory
 

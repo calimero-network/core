@@ -126,7 +126,7 @@ async fn component_intents(
     p: Principal,
     mut body: IntentBody,
 ) -> Result<Response, ApiError> {
-    app.require_app_component()?;
+    crate::types::require_app_component(app)?;
     let app_id = app.app_id.clone();
     let method = node
         .prepared_for(&node.running_bundle(app))
@@ -286,7 +286,7 @@ async fn intents(
 
 /// The node's commands and the runtime's exports are not an app's methods
 /// (`node::reserved_method`): a client naming one would otherwise reach
-/// `__upgrade` or `__blob` past the API's authority checks.
+/// `__upgrade` past the API's authority checks.
 pub(super) fn not_reserved(method: &str) -> Result<(), ApiError> {
     if crate::node::reserved_method(method) {
         return Err(ApiError::bad_request(

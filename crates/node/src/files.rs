@@ -1,5 +1,5 @@
 //! Files of component apps: the segments a file is stored as (`calimero_sealed::file`,
-//! re-exported here), export grants (`grants`), and a compute run's secrets derived from the
+//! re-exported here), and a compute run's secrets derived from the
 //! app's compute key with the wrap of its noise seed to a job node (`wrap`). A file is not
 //! encrypted on its own: it lives on the TD's encrypted disk and moves over sealed channels
 //! ([Files of component apps](https://calimero-network.github.io/core/protocol/blobs/#files-of-component-apps)).
@@ -8,14 +8,12 @@ use zeroize::Zeroizing;
 
 use crate::backup::tag;
 
-mod grants;
 mod wrap;
 
 pub use calimero_sealed::file::{
     file_id, FileOpener, FileSealer, Sealed, Segment, SegmentReader, SegmentWriter, SegmentedFile,
     CHUNK_BYTES, PART_BYTES, SEGMENT_BYTES, TAG_BYTES,
 };
-pub use grants::{export_grant, export_grant_holds, export_grant_key, MAX_EXPORT_GRANT_BYTES};
 pub use wrap::{unwrap_for_job, wrap_for_job, wrap_for_job_derived, JobWrap, WrapKind};
 
 /// The noise seed of a run: the same for every attempt, so a retry draws the same noise.

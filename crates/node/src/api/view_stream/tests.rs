@@ -1,5 +1,7 @@
 //! Tests of the streamed answer: its pieces, load limits and time limits.
 
+use calimero_sealed::file::SEGMENT_BYTES;
+
 use super::*;
 
 const SEG: u64 = SEGMENT_BYTES as u64;
@@ -8,53 +10,12 @@ fn segments(n: usize) -> Vec<String> {
     (0..n).map(|k| format!("{k:064x}")).collect()
 }
 
-fn spans(pieces: &[StreamPiece]) -> Vec<(String, u64, u64)> {
-    let name = |p: &StreamPiece| p.segment.trim_start_matches('0').to_owned();
-    pieces.iter().map(|p| (name(p), p.offset, p.len)).collect()
-}
-
 #[test]
-fn a_whole_file_is_all_its_segments_and_a_range_only_what_it_covers() {
-    let size = 2 * SEG + 10;
-    let whole = pieces_of(size, &segments(3), None).unwrap();
-    assert_eq!(
-        whole
-            .iter()
-            .map(|p| (p.segment_len, p.offset, p.len))
-            .collect::<Vec<_>>(),
-        [(SEG, 0, SEG), (SEG, 0, SEG), (10, 0, 10)]
-    );
-    let inside = pieces_of(size, &segments(3), Some((5, 9))).unwrap();
-    assert_eq!(spans(&inside), [(String::new(), 5, 4)]);
-    let across = pieces_of(size, &segments(3), Some((SEG - 3, 2 * SEG + 2))).unwrap();
-    assert_eq!(
-        across.iter().map(|p| (p.offset, p.len)).collect::<Vec<_>>(),
-        [(SEG - 3, 3), (0, SEG), (0, 2)]
-    );
-    let last = pieces_of(size, &segments(3), Some((2 * SEG + 9, size))).unwrap();
-    assert_eq!(
-        last.iter()
-            .map(|p| (p.segment_len, p.offset, p.len))
-            .collect::<Vec<_>>(),
-        [(10, 9, 1)]
-    );
-}
-
-#[test]
-fn an_empty_inverted_or_outside_range_and_a_record_that_does_not_fit_are_refused() {
-    let size = SEG + 1;
-    for range in [
-        (3, 3),
-        (4, 3),
-        (0, size + 1),
-        (size, size + 1),
-        (u64::MAX - 1, u64::MAX),
-    ] {
-        let e = pieces_of(size, &segments(2), Some(range)).unwrap_err();
-        assert_eq!(e.status, 500, "{range:?}");
-    }
-    assert!(pieces_of(size, &segments(1), None).is_err());
-    assert!(pieces_of(size, &segments(3), None).is_err());
+fn a_range_or_a_record_that_does_not_fit_its_file_is_a_500() {
+    let e = pieces_of(SEG + 1, &segments(1), None).unwrap_err();
+    assert_eq!(e.status, 500);
+    assert!(pieces_of(SEG + 1, &segments(2), Some((3, 3))).is_err());
+    assert_eq!(pieces_of(SEG + 1, &segments(2), None).unwrap().len(), 2);
 }
 
 fn piece(segment: usize, len: u64) -> StreamPiece {

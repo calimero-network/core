@@ -49,26 +49,6 @@ final class InMemoryAppBackendGapsTests: XCTestCase {
         } catch AccountError.invalidInput {}
     }
 
-    func testABlobReadsBackOnlyThroughItsContext() async throws {
-        let seed = try await seeded()
-        let (backend, context) = (seed.backend, seed.context)
-        let blob = try await backend.uploadBlob(contextId: context, data: Data("hello".utf8))
-        XCTAssertEqual(blob.size, 5)
-        let bytes = try await backend.getBlob(blobId: blob.blobId, contextId: context)
-        XCTAssertEqual(bytes, Data("hello".utf8))
-        XCTAssertEqual(backend.blobs[blob.blobId], Data("hello".utf8))
-        do {
-            _ = try await backend.getBlob(blobId: blob.blobId, contextId: "other")
-            XCTFail("another context cannot read it")
-        } catch AccountError.invalidInput {}
-
-        backend.hasRelay = false
-        do {
-            _ = try await backend.uploadBlob(contextId: context, data: Data())
-            XCTFail("no relay, no upload")
-        } catch is SignedOutError {}
-    }
-
     func testMembersRolesAndNames() async throws {
         let seed = try await seeded()
         let (backend, namespace) = (seed.backend, seed.namespace)

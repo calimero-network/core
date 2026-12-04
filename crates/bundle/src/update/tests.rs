@@ -65,30 +65,6 @@ fn the_same_unit_again_is_green() {
     assert!(!c.signer_changed && !c.state_version_changed);
 }
 
-/// Moving into a release declaring `files.grants: export` from one that does not is red: a
-/// file may then leave with someone other than the owner and the organization's members.
-/// Between two such releases, or back to one without, no new way out opens.
-#[test]
-fn moving_into_a_release_that_grants_exports_is_red() {
-    let grants = |mut u: Unit| {
-        u.app.grants_exports = true;
-        u
-    };
-    let c = classify(&local_unit("1.0.0"), &grants(local_unit("1.1.0")));
-    assert_eq!(c.class, Class::Red);
-    assert_eq!(codes(&c), ["grantsFileExports"]);
-    let mut member = local_unit("1.1.0");
-    member.members.get_mut("store").unwrap().grants_exports = true;
-    assert_eq!(
-        codes(&classify(&local_unit("1.0.0"), &member)),
-        ["grantsFileExports"]
-    );
-    let again = classify(&grants(local_unit("1.0.0")), &grants(local_unit("1.1.0")));
-    assert_eq!(again.class, Class::Green, "{again:?}");
-    let back = classify(&grants(local_unit("1.0.0")), &local_unit("1.1.0"));
-    assert_eq!(back.class, Class::Green, "{back:?}");
-}
-
 /// Moving into a release declaring `bytes.egress` from one that does not is red: its views
 /// may then stream bytes to callers outside the organization, once the owner turns it on.
 #[test]

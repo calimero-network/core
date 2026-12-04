@@ -10,9 +10,8 @@ use calimero_app_host::{
     Audience, Caller, Directory, Event, FileError, FileInfo, FileRead, FileWrite, Files, HostCore,
     HostDenied, HttpRequest, InvalidInvocation, Invocation, InvocationKind, MemoryFiles, NewFile,
     OrgRole, ReadError, Status, TrapKind, Usage, FILE_CORRUPT, FILE_FAILED, FILE_TOO_LARGE,
-    FILE_UNAVAILABLE, GRANTS_NOT_DECLARED, GRANT_NO_HOLDER, GRANT_TTL, MAX_COMPUTE_FILE_BYTES,
-    MAX_COMPUTE_RESULT_BYTES, MAX_EXPORT_GRANT_SECS, MAX_FILE_BYTES, MAX_PROGRESS_STEP_BYTES,
-    MAX_RUN_FILE_BYTES, NO_SUCH_FILE, RUN_WROTE_TOO_MUCH,
+    FILE_UNAVAILABLE, MAX_COMPUTE_FILE_BYTES, MAX_COMPUTE_RESULT_BYTES, MAX_FILE_BYTES,
+    MAX_PROGRESS_STEP_BYTES, MAX_RUN_FILE_BYTES, RUN_WROTE_TOO_MUCH,
 };
 
 use crate::common::{base, blob_ref_to, compute_run, core_for, denied, empty_host, NoDirectory};
@@ -530,63 +529,4 @@ fn a_compute_run_stops_at_two_gib_of_output() {
         h.writer_write(w, b"x").unwrap().unwrap_err(),
         RUN_WROTE_TOO_MUCH
     );
-}
-
-/// An export grant is bound to the run's caller, a person or an API key, and only a release
-/// that declares `files.grants` mints one: a caller who is neither, a TTL out of range, a file
-/// the app does not hold and an undeclared release each answer their soft error, and an
-/// action (a compute run included) is denied.
-#[test]
-fn an_export_grant_is_bound_to_the_runs_caller() {
-    let files = MemoryFiles::default();
-    let id = files.insert(b"report");
-    let as_caller = |kind, caller| {
-        let mut i = run_inv(kind, &[]);
-        i.caller = caller;
-        host(i, &files)
-    };
-    let person = || as_caller(InvocationKind::View, Caller::Account("alice".to_owned()));
-    assert_eq!(
-        person().files_grant_export(&id, 60).unwrap(),
-        Err(GRANTS_NOT_DECLARED.to_owned()),
-        "a release that declares no grants mints none"
-    );
-    files.grant_exports();
-    assert_eq!(
-        person().files_grant_export(&id, 60).unwrap(),
-        Ok(format!("grant.account:alice.{id}.60"))
-    );
-    let key = Caller::ApiKey {
-        key_id: "k1".to_owned(),
-        account: "alice".to_owned(),
-    };
-    assert_eq!(
-        as_caller(InvocationKind::Call, key)
-            .files_grant_export(&id, MAX_EXPORT_GRANT_SECS)
-            .unwrap(),
-        Ok(format!("grant.key:k1.{id}.{MAX_EXPORT_GRANT_SECS}"))
-    );
-    for ttl in [0, MAX_EXPORT_GRANT_SECS + 1] {
-        assert_eq!(
-            person().files_grant_export(&id, ttl).unwrap(),
-            Err(GRANT_TTL.to_owned())
-        );
-    }
-    assert_eq!(
-        person().files_grant_export(&"00".repeat(32), 60).unwrap(),
-        Err(NO_SUCH_FILE.to_owned())
-    );
-    for caller in [
-        Caller::System,
-        Caller::Public,
-        Caller::App("other".to_owned()),
-    ] {
-        assert_eq!(
-            as_caller(InvocationKind::Call, caller)
-                .files_grant_export(&id, 60)
-                .unwrap(),
-            Err(GRANT_NO_HOLDER.to_owned())
-        );
-    }
-    denied(run(&[&id], &files).files_grant_export(&id, 60));
 }

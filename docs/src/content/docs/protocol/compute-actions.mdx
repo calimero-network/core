@@ -37,7 +37,7 @@ An app with compute methods is built as two components from one crate, and a job
 | World | `calimero:app/app` | `calimero:app/compute` |
 | Runs on | The replicas | Job nodes |
 | Holds | Every method, the state, the result methods | The compute methods only |
-| Imports | State, events, blobs, `xcall`, outbound HTTP, files, `runs`, WASI | `types`, `files`, `job` and the WASI interfaces Rust std needs; no state, `xcall`, events, blobs, `runs` or `wasi:http` |
+| Imports | State, events, `xcall`, outbound HTTP, files, `runs`, WASI | `types`, `files`, `job` and the WASI interfaces Rust std needs; no state, `xcall`, events, `runs` or `wasi:http` |
 | Export | `handle` | `run` |
 
 The two worlds differ in who may start work.
@@ -78,10 +78,10 @@ The usage series carry `app`, `org` and `developer`.
 
 ## Files for component apps
 
-A component app (the wasmtime runtime) has **files**: blobs whose contents only its compute runs read.
-A file shares its ids and the `BlobRef` type with the blobs of [Blobs](/protocol/blobs/).
+A component app (the wasmtime runtime) has **files**: objects whose contents only its compute runs read.
+A file is the `BlobRef` type of [Blobs](/protocol/blobs/).
 A call, timer or `init` may create a file, any run may ask for its size and hash, and a call, view or timer may read it with `bytes.open` (1 MiB a read, 64 MiB a run).
-**A file's contents are read only by code of the app release the organization approved, and leave only through an export (over the exporter's attested sealed channel) or as a compute output published through a logged call.**
+**A file's contents are read only by code of the app release the organization approved, and leave only through an export (over the exporter's attested sealed channel) or as a compute result an app stores in its state, up to the result's size cap.**
 
 - **Content-addressed.** A file's bytes are cut into segments of 16 MiB, each named by its SHA-256, and the file's id is a domain-separated SHA-256 of that list, in the id space every blob uses.
   The same bytes are always the same file.
@@ -90,21 +90,17 @@ A call, timer or `init` may create a file, any run may ask for its size and hash
   Reading a file checks each segment against its hash and the end against the size and SHA-256.
 - **Where they live.** On the app's replicas, not on every node: a file is stored locally and pushed to the other replicas over the node-to-node blob route, and a write succeeds once a majority of the app group's Raft voters hold it.
   A replica move hands the files over with the rest of the app.
-- **Uploads.** `POST /apps/{app}/files` with the raw bytes (through the sealed channel, like any request) uploads a file of up to 16 MiB; a larger file goes through an upload session (`POST /apps/{app}/files/uploads`, one part per request; see Blobs).
-  The receiving node passes the body to the app's leader, which cuts it into segments, charges the quota, stores it on a majority of the group's voters and commits the blob record.
-  A file is at most 47 MiB (`MAX_FILE_BYTES`).
-  The answer carries the file's `id` (the blob id, which an app and `runs.start` take as a `BlobRef`), its size and plaintext `sha256`.
-  Only the app's owner and members of its organization (role `member` or above) may upload or list files, even where an `anyone` grant admits others, because the organization pays for the bytes.
-- **Who sees what.** `GET /apps/{app}/blobs` lists the files after the blobs, and `GET /apps/{app}/blobs/{id}/info` answers a file's size and plaintext SHA-256, to the owner and the organization's members only.
-  Everyone else gets the list without files and `404` on a file's info, as for an id the app does not hold.
-  Neither answer carries any content.
-  A pipeline run's input and non-final output files are held and are in neither ([Events, receipts and exports](#events-receipts-and-exports)).
-- **No download, no grant.** A file is read by the app's own code through the `files` interface (`open`, `info`, and `create` to write), never through the API: `GET /apps/{app}/blobs/{id}` answers `409 NOT_SUPPORTED`, and `blobs.grant` refuses a file.
+- **Getting a file in.** A call carries it as its byte body ([Blobs](/protocol/blobs/#byte-bodies-of-calls)), or a run writes it.
+  A file is at most 47 MiB (`MAX_FILE_BYTES`); a body is at most 16 MiB.
+  Only the app's owner and members of its organization (role `member` or above) may send a body, because the organization pays for the bytes.
+- **Who sees what.** A file's size and plaintext SHA-256 are shown only to the owner and the organization's members.
+  A pipeline run's input and non-final output files are held and are not shown ([Events, receipts and exports](#events-receipts-and-exports)).
+- **No download.** A file is read by the app's own code through the `files` interface (`open`, `info`, and `create` to write) or taken out by an [export](/protocol/blobs/#exports), never through a download route.
 - **No delete.** There is no `files.delete`: dropping the last reference is the delete.
 - **Retention.** Files follow the [retention of blobs](/protocol/blobs/).
   A file is held while a stored `BlobRef` names it, and is forgotten `BLOB_IDLE_MS` (1 hour) after it was made or after its last reference went.
   Every replica forgets the record in the same entry, and the bytes are then collected from every node that holds them.
-  An uploaded file is held the same way, so the app has that hour to store its `BlobRef`.
+  A file a call's byte body made is held the same way, so the app has that hour to store its `BlobRef`.
 - **Quota.** Stored plaintext bytes are counted per organization in the [system group](/protocol/system-group/).
   A write is charged before its record commits and released when retention collects the file or the app is deleted; one past `maxFileBytesPerOrg` is refused with `429 QUOTA_EXCEEDED`.
 - **Who may use them.** Calls, timers and `init` create files.
@@ -217,8 +213,9 @@ The result method takes the whole outcome as its one parameter, whatever the par
   A wall clock that ran out ends the run with reason `timeout`, never retried: its job node signs a report (status `failed`, job reason `timeout`) with what the attempt used up to the cap, which is charged once.
   `timeout` thus covers both the leader's deadline (no report in time) and attempts that ran until their wall cap.
   `not-granted` means the queue gave the run no place within `QUEUED_RUN_TIMEOUT` of healthy time, and `too-large` that the final did not fit the log even without its result method.
-  `quota` means the outputs would have passed the payer's file quota: the run ends failed with no outputs.
+  `quota` means the outputs would have passed the payer's file quota, or would name more than 64 origins: the run ends failed with no outputs.
 - `result` is the compute method's return bytes as standard base64, present only for done.
+  A done run that read files received from an app whose bytes egress is closed has `reason: "origins-closed"` and no `result` ([Bytes in xcalls](/protocol/xcall/#where-received-bytes-may-go)).
 - `outputs[].id` is the output's blob id, a `BlobRef`.
   `size` and `fuel` are decimal strings (64-bit integers), and `sha256` is the plaintext's hex digest.
   Only a done run, or a cancel that carries the job node's signed report of a finished run, has outputs.
@@ -467,19 +464,15 @@ The API names those steps on the start request, and the app's leader keeps them 
 Apply then sets `FileSeal::held` on the run's input files and on the outputs of every other step (a cache hit's included), and on all outputs when `outputs` is absent.
 A step's outputs it hands out count in `FileSeal::final_refs` while the run's record exists, and a file leaves when it is not held or some run record counts it final, so another run's use of it as an input or an intermediate does not hide it.
 A done final that arrives after its step settled, or after its run record is gone, is held.
-A held file that leaves no more is not in the files list, and its info, export and segments answer `404` as for an id the app does not hold, to every caller; the app's own code sees it as missing, and `compute::publish` (so a grant) refuses it as `NOT_A_RUN_OUTPUT`, in the leader's check and again in apply (`BlobsState::is_output_of`).
+A held file that leaves no more answers `404` to an export as for an id the app does not hold, to every caller, and the app's own code sees it as missing.
 Held files count toward the app's file cap.
 A new run takes a file as an input only if it may leave, or it is a held upload of the caller's own (`FileSeal::named_by`; a pipeline key's uploads are its own, not its person's): the API checks it against the leader's record and `pipelineStart` judges it again in apply, so no pipeline passes another run's intermediate output, or another member's upload a run holds, on as a final output.
 A file is named by its bytes, so a step that writes its input back out makes the very file the caller uploaded, which is then also a held output; it stays the uploader's to name, who has its bytes already, on a `pipelineStart` the leader logged with `ownUploads` (from the cluster version that brings `ownUploadsAsInputs`). An entry without the flag refuses any run's output, as before.
 An app's own `runs.start` takes only files that may leave.
 A run's view shows the `result` and `results` of the steps it hands out only, as it shows their files.
 Steps still read held files as inputs inside the run.
-An output leaves the cluster over its requester's attested sealed channel: `POST /apps/{app}/files/{id}/export` (no body) answers `{ app, id, size, sha256, segments }`, and the segments, the file's bytes, come from `GET /apps/{app}/files/{id}/segments/{k}`.
-The client checks the segment list against the id, every segment against its hash, and the size and SHA-256 at the end before it accepts the file (`meroctl cloud compute pipeline download` writes `<target>.part` and moves it into place only then).
-`POST /apps/{app}/pipeline-runs/{run}/export` (no body) answers `{ files }`, one such record for every file an ended run's steps made, cached ones included (`409 RUN_NOT_ENDED` before the run ends); it takes the caller who may read the run and handles the app's files.
-An account may export 30 times a minute per node (`429 TOO_MANY_EXPORTS`); a run export is one of them however many files it answers, so downloading or verifying a run is one export.
-`meroctl cloud compute pipeline download` and `receipt --verify` use it, and against a node of a release without the route export each file on its own.
-Someone else exports only with an [export grant](/protocol/blobs/#export-grants) one of the app's runs made for them.
+An output leaves the cluster over its requester's attested sealed channel: `POST /apps/{app}/export/{ref}` streams the file, and the client checks the segment list against the id, every segment against its hash, and the size and SHA-256 at the end before it accepts the file (`meroctl app export --ref` writes `<target>.part` and moves it into place only then).
+An account may export 30 times a minute per node (`429 TOO_MANY_EXPORTS`).
 
 ## Usage and billing
 
@@ -550,7 +543,7 @@ Each row is one decision and the reason for it.
 | CA2 | A compute run is a second component, world `calimero:app/compute`, whose `run` export the job node calls through the existing `action` kind. Its profile is fixed per method in the ABI of both components: `compute: { fuel, memoryMib, wallSecs, result }`. The result method is marked `computeResult`, runs as `kind = call` with the system as caller, and `/intents` refuses it. Host caps are 900 s, 4096 MiB and `MAX_COMPUTE_FUEL`. | One action kind with two profiles keeps the model small, and a result method no client can call means no client can forge an outcome. The result method stays on the app component, which is the one that may write state. |
 | CA3 | A file has no key of its own: its bytes are stored as they are on the TD's encrypted data disk and move only over attested sealed channels. A file is a list of segments of 16 MiB of its bytes, each named by its SHA-256, and its id is a domain-separated SHA-256 of the segment hashes (`"calimero.file.segments.v2\0"`, the count, the hashes), so it never equals a plain blob's content hash and files still share the blobs' ids. Reading checks each segment against its hash and the end against the record's size and SHA-256. | The disk and the channels already protect the bytes, so a key per file encrypted them twice. Naming segments by their hash lets a replica, a job node and a client check every segment they receive, and makes the same bytes one file, stored once per node. |
 | CA4 | Component files live on the app's replicas, pushed over the existing blob route and successful at a majority of those replicas. | A cluster-wide majority multiplies disk for large uploads. Replicas already survive a node loss and move with the app. |
-| CA5 | Uploads go through the sealed channel to `POST /apps/{app}/blobs`. The receiving node passes the body to the app's leader, which cuts it into segments, charges, stores on a majority of the voters and commits the blob record; an upload is at most 47 MiB. A file cannot be downloaded or granted through the API: `GET` answers `409`. | The sealed channel already protects the upload, and the leader is where the quota and the record are decided. |
+| CA5 | A file reaches an app as a call's byte body through the sealed channel (`POST /apps/{app}/methods/{method}`). The receiving node passes the body to the app's leader, which cuts it into one segment, stores it on a majority of the voters and records it with the call's entry. A file cannot be downloaded through the API. | The sealed channel already protects the body, and the leader is where the quota and the record are decided. |
 | CA6 | A per-organization stored-file quota, `maxFileBytesPerOrg` (50 GB), is counted in the system group, charged before a file's record commits, and released when retention collects the file or the app is deleted. | The organization pays for the bytes. The charge is not atomic with the app log, so a crash between them can leave a small over-count. |
 | CA7 | Job nodes are registered with `role: job` but are never Raft members. They are excluded from admission, placement, blob pushes, key delivery and placement counts, and run `merod run --job-node` with no KMS key, no cluster key and no store. | A member keeps its log sealed under the cluster key, which a job node must never hold. "No vote" then holds structurally rather than by policy. |
 | CA8 | **Q-P1, how the leader checks a job node's release.** The existing attestation machinery, with a job variant: `GET /attestation?purpose=jobs` returns a quote binding the transport key and an Ed25519 job key, verified by `verify_job_key` with the shared peer policy. The attested release must then be approved for the app's organization. | One verification path, one policy. The leader learns the job node's keys and its release from a single quote, before it sends any input or wraps the seed to it. |
@@ -577,7 +570,7 @@ Each row is one decision and the reason for it.
 | CA29 | Assignments are deterministic: the seed wrap's ephemeral key and nonce derive from the file key and the run, attempt, kind, index and job key. The leader delivers an assignment before committing its attempt. A cancel bills the usage the job node signed when it stopped, and has none when the job node does not answer. | Any leader can rebuild the exact assignment an attempt's digest names, and a busy or unreachable job node costs no attempt. |
 | CA30 | A file is a blob: it shares the blobs' ids, `BlobRef` replaces a separate file id, and there is no delete. Retention is that of blobs: a file nothing refers to is forgotten `BLOB_IDLE_MS` after it was made, and the quota is released when it is collected. | One identifier and one retention rule for every byte an app holds, and a reference in state is the only thing that has to be kept honest. |
 | CA31 | A run's outputs are registered as files by the final entry, before the result method applies, and are kept only if the result method stores their `BlobRef`. Inputs are pinned while the run's record is kept. | An output the app never claims cannot linger or hold quota, and an input cannot be collected under a run that reads it. |
-| CA32 | One crate builds two components: the app component (world `app`, imports `runs`) and the compute component (world `compute`, imports `job`, export `run`). `meroctl app build` writes both, the compute one through `--cfg calimero_compute` in its own target directory, and the signed manifest carries it as `compute`. | The compute component has no state, `xcall`, events, blobs, `runs` or `wasi:http` to import, so what a job node can do is enforced by the import check, and authors write one crate. |
+| CA32 | One crate builds two components: the app component (world `app`, imports `runs`) and the compute component (world `compute`, imports `job`, export `run`). `meroctl app build` writes both, the compute one through `--cfg calimero_compute` in its own target directory, and the signed manifest carries it as `compute`. | The compute component has no state, `xcall`, events, `runs` or `wasi:http` to import, so what a job node can do is enforced by the import check, and authors write one crate. |
 | CA33 | Install prepares the compute component on the compute engine only and requires its ABI to be the compute world's and to list exactly the app ABI's compute methods with the same caps (`400 BAD_BUNDLE`, `400 COMPUTE_ABI_MISMATCH`). Both come from one signed release. | The two components cannot drift: the app's result methods, caps and the compute methods a job node runs always describe the same methods. |
 | CA34 | A run pins the compute component of the release the app was running when its start was logged (`RunRecord.compute_bundle`, filled by the leader into the entry, never read at apply). An app with no compute component cannot start a run (`no compute component`), so a raw single `.wasm` upload cannot start runs. | Every replica records the same hash, and a restart on another job node, or after an upgrade, runs the same component. |
 | CA35 | The leader sends a job node only the run's compute component as `Assignment.bundle`, and the job node refuses an app component. Billing and the result method stay on the app component, and the compute usage series carry `app`, `org` and `developer`. | A job node never receives code that could reach state, and the organization is billed against the release that started the run. |
@@ -714,7 +707,7 @@ Code: `component/runs.rs`.
 - `RunRecord::compute_bundle` is `ComponentHead::compute_bundle`, set by the app log's `Init` or `Upgrade` entry; apply never reads system state for it.
 - A record with no `compute_bundle` (from before compute components) means no compute component.
 - `runs.start` answers the soft error `NO_COMPUTE_COMPONENT` when the running release has none.
-- The host refuses an input that is a plain blob, unknown, or a file the same run just made.
+- The host refuses an input that is unknown, or a file the same run just made.
 - `pin_inputs` adds one reference per input at the start and removes it at the final.
 - An upgrade that would leave an active run's result method undeclared is refused on the leader (`RunNeedsResultMethod`).
 - A run record that cannot be read makes the host deny start and cancel (`RUN_RECORDS_UNREADABLE`).
@@ -747,7 +740,7 @@ Every permanent refusal changes nothing and answers `AppError`; only a stale `ba
 Applying a final, in order:
 
 1. records the final and releases the inputs;
-2. registers each output with `BlobTable::add_file`, marking it `FileSeal.output` (publishable);
+2. registers each output with `BlobTable::add_file`, marking it `FileSeal.output`;
 3. applies `result` as a call's outcome, if its status is `Ok`, with its own starts and cancels.
 
 - `AppMachine::blob_view_with_outputs` gives the leader's result run the records the final will leave, so `storage_put` accepts those references.
@@ -765,8 +758,8 @@ A leader sends no `x-run-log` header, without which a job node of 1.0.0-rc.35 or
 A report that names a log fails `report_is_valid`, so its attempt is lost.
 `Report::log` stays in the wire format and `report_message` so old finals replay identically.
 For such a final, `check_final` takes a log only when it is the report's, and `apply_compute_final` keeps it only within `MAX_RUN_LOG_BYTES` (`kept_log`).
-That log is a `FileSeal.log` file named by `RunRecord::log`, held until `finish_run` drops the record, counted toward the quota, and hidden from the app (`NodeFiles::sealed`) and from `runs.publish`.
-The files export answers it `404`, and `GET /apps/{app}/runs/{run}/logs` answers `{ logs: [] }` behind `files_gate`.
+That log is a `FileSeal.log` file named by `RunRecord::log`, held until `finish_run` drops the record, counted toward the quota, and hidden from the app (`NodeFiles::sealed`).
+The export answers it `404`, and `GET /apps/{app}/runs/{run}/logs` answers `{ logs: [] }` behind `files_gate`.
 
 #### The queue in the system group
 

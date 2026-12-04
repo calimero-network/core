@@ -1,0 +1,781 @@
+//! Keeping root and the tenant groups in step once the control plane shards by
+//! tenant.
+//!
+//! An organization's tenant group is authoritative for the organization's own
+//! state (its record, its apps, their invites); root keeps a **mirror** of those
+//! records for the cluster-wide machinery that reads them (Raft admission, app
+//! hosting and placement, bundle collection, cross-organization reads). The
+//! other way round, a tenant's `apply` reads root's cluster-wide registries (the
+//! package registry and bundles, the fleet, governance, quotas, deployments),
+//! so each tenant holds a **replica** of those. Both directions are written by
+//! the node, never by a client: `SyncTenantRoot` brings a tenant's replica to
+//! root's records, `MirrorTenant` brings root's mirror to a tenant's records.
+//! Each entry names the index of the source it reflects and the index it was
+//! computed against (`base`); `apply` refuses one computed against another base
+//! (compare-and-set), so a node with a stale view never rolls a newer copy back
+//! — it recomputes and tries again. Determinism holds: each shard applies only
+//! what its own log carries.
+//!
+//! Design: <https://github.com/calimero-network/core/blob/master/docs/design/system-group-sharding.md>
+//! ("The `Apps` flip: tenants authoritative, root mirrors").
+
+use std::collections::{BTreeMap, BTreeSet};
+
+use serde::{Deserialize, Serialize};
+
+use super::{
+    BundleRecord, Deployer, DeployerGrant, Deployment, Governance, Grantee, OrgQuotas,
+    PackageRecord, PoolConfig, PublisherBinding, Quotas, Rejection, SystemState,
+};
+use crate::types::{AppId, AppInvite, AppRecord, NodeRecord, Org, OrgId};
+
+/// The size past which a sync or mirror is split over several entries, well
+/// under `calimero_log::MAX_ENTRY_BYTES`.
+pub const SYNC_ENTRY_BYTES: usize = 512 * 1024;
+
+/// One of root's records a tenant replicates: its value at root, or `None` once
+/// root dropped it.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "camelCase")]
+pub enum RootRecord {
+    Package {
+        name: String,
+        record: Option<PackageRecord>,
+    },
+    Bundle {
+        hash: String,
+        record: Option<BundleRecord>,
+    },
+    Node {
+        id: u64,
+        record: Option<NodeRecord>,
+    },
+    Deployment {
+        id: String,
+        record: Option<Deployment>,
+    },
+    Publisher {
+        signer: String,
+        record: Option<PublisherBinding>,
+    },
+    PackageOrigin {
+        package: String,
+        record: Option<crate::origins::PackageOrigin>,
+    },
+    /// Another organization's record, as root mirrors it: one a deployment is
+    /// owned by or a release serves, which this tenant's rules read (whether a
+    /// deployment still serves its offer, who sees a private release).
+    Org {
+        id: OrgId,
+        record: Option<Box<Org>>,
+    },
+    /// A member's account (its passkeys) as root's directory holds it: the
+    /// identity the tenant verifies the member's consent against, kept as root
+    /// changes it (a passkey added or removed after the member joined).
+    Account {
+        id: crate::types::AccountId,
+        record: Option<Box<crate::types::Account>>,
+    },
+    /// An API key a command names (an upgrade key's consent), as root holds
+    /// it under its hash: whether it still stands is judged where it applies.
+    ApiKey {
+        hash: String,
+        record: Option<Box<crate::types::ApiKeyRecord>>,
+    },
+    /// Root's small cluster-wide records, whole.
+    Cluster(Box<ClusterRecords>),
+}
+
+/// Root's small cluster-wide records a tenant replicates whole: the fleet's
+/// bounds and pools, the governance and what it holds, the deployers.
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ClusterRecords {
+    pub quotas: Quotas,
+    pub org_quotas: BTreeMap<String, OrgQuotas>,
+    pub pools: BTreeMap<String, PoolConfig>,
+    pub price_table: Option<calimero_pipeline::PriceTable>,
+    pub removed_nodes: BTreeSet<u64>,
+    pub governance: Option<Governance>,
+    pub operator_key: Option<crate::proof::OperatorKey>,
+    pub operator_releases: BTreeSet<String>,
+    pub operator_outbound: BTreeMap<String, crate::types::OutboundApproval>,
+    pub release_deadlines: BTreeMap<String, u64>,
+    pub unbound_publishers: BTreeMap<String, u64>,
+    pub deployers: BTreeMap<String, DeployerGrant>,
+    pub cluster_owner: Option<Deployer>,
+}
+
+impl ClusterRecords {
+    fn of(s: &SystemState) -> Self {
+        Self {
+            quotas: s.quotas.clone(),
+            org_quotas: s.org_quotas.clone().into_inner(),
+            pools: s.pools.clone(),
+            price_table: *s.price_table,
+            removed_nodes: s.removed_nodes.clone(),
+            governance: s.governance.clone(),
+            operator_key: s.operator_key.clone(),
+            operator_releases: s.operator_releases.clone(),
+            operator_outbound: s.operator_outbound.clone().into_inner(),
+            release_deadlines: s.release_deadlines.clone().into_inner(),
+            unbound_publishers: s.unbound_publishers.clone().into_inner(),
+            deployers: s.deployers.clone().into_inner(),
+            cluster_owner: s.cluster_owner.clone(),
+        }
+    }
+
+    fn put(self, s: &mut SystemState) {
+        *s.quotas = self.quotas;
+        let _old = s.org_quotas.replace(self.org_quotas);
+        *s.pools = self.pools;
+        *s.price_table = self.price_table;
+        *s.removed_nodes = self.removed_nodes;
+        *s.governance = self.governance;
+        *s.operator_key = self.operator_key;
+        *s.operator_releases = self.operator_releases;
+        let _old = s.operator_outbound.replace(self.operator_outbound);
+        let _old = s.release_deadlines.replace(self.release_deadlines);
+        let _old = s.unbound_publishers.replace(self.unbound_publishers);
+        let _old = s.deployers.replace(self.deployers);
+        *s.cluster_owner = self.cluster_owner;
+    }
+}
+
+/// Whether two records are the same, by what they serialize to: what a replica
+/// or a mirror holds is what the log carried.
+fn same<T: Serialize>(a: &T, b: &T) -> bool {
+    serde_json::to_value(a).ok() == serde_json::to_value(b).ok()
+}
+
+/// The `(key, value-or-gone)` changes that bring `held` to `source`.
+fn diff_map<K: Ord + Clone, V: Clone + Serialize>(
+    held: &BTreeMap<K, V>,
+    source: &BTreeMap<K, V>,
+) -> Vec<(K, Option<V>)> {
+    let mut out: Vec<(K, Option<V>)> = source
+        .iter()
+        .filter(|(k, v)| held.get(*k).is_none_or(|h| !same(h, *v)))
+        .map(|(k, v)| (k.clone(), Some(v.clone())))
+        .collect();
+    out.extend(
+        held.keys()
+            .filter(|k| !source.contains_key(*k))
+            .map(|k| (k.clone(), None)),
+    );
+    out
+}
+
+/// What a tenant replica `tenant` lacks of `root`'s registries, empty when it
+/// holds them all as root does.
+#[must_use]
+pub fn root_diff(
+    tenant: &SystemState,
+    root: &SystemState,
+    own: &str,
+    named_accounts: &BTreeSet<String>,
+    registries: bool,
+) -> Vec<RootRecord> {
+    let mut out = Vec::new();
+    if registries {
+        registries_diff(tenant, root, own, &mut out);
+    }
+    // This organization's members' accounts, as root's directory holds them,
+    // and any other account the command about to apply names (a guest
+    // granted, the account recovering the organization, a new owner).
+    let accounts: BTreeSet<&String> = tenant
+        .orgs
+        .get(own)
+        .into_iter()
+        .flat_map(|o| o.members.keys())
+        .chain(
+            named_accounts
+                .iter()
+                .filter(|s| root.accounts.contains_key(*s)),
+        )
+        .collect();
+    for id in accounts {
+        let (held, source) = (tenant.accounts.get(id), root.accounts.get(id));
+        let differs = match (&held, &source) {
+            (Some(h), Some(r)) => !same(h, r),
+            (None, None) => false,
+            _ => true,
+        };
+        if differs {
+            out.push(RootRecord::Account {
+                id: id.clone(),
+                record: source.map(Box::new),
+            });
+        }
+    }
+    // API keys a command names by their id, and those of the accounts it
+    // names (an upgrade key's consent names its key inside the proof), as root
+    // holds them (or gone).
+    for (hash, key) in root
+        .api_keys
+        .iter()
+        .filter(|(_, k)| named_accounts.contains(&k.key_id) || named_accounts.contains(&k.account))
+    {
+        if tenant
+            .api_keys
+            .get(hash)
+            .is_none_or(|held| !same(held, key))
+        {
+            out.push(RootRecord::ApiKey {
+                hash: hash.clone(),
+                record: Some(Box::new(key.clone())),
+            });
+        }
+    }
+    for hash in tenant
+        .api_keys
+        .keys()
+        .filter(|h| !root.api_keys.contains_key(*h))
+    {
+        out.push(RootRecord::ApiKey {
+            hash: hash.clone(),
+            record: None,
+        });
+    }
+    out
+}
+
+/// The part of [`root_diff`] that scans root's registries whole (the other
+/// organizations they name, packages, bundles, nodes, deployments, publishers,
+/// origins, the cluster's records): skipped when the caller knows the replica
+/// already matched root at root's current index.
+fn registries_diff(tenant: &SystemState, root: &SystemState, own: &str, out: &mut Vec<RootRecord>) {
+    // Other organizations root's registries name: deployment owners and the
+    // organizations releases serve. Never this tenant's own record, which is
+    // its own.
+    let named: BTreeSet<&OrgId> = root
+        .deployments
+        .values()
+        .filter_map(|d| match &d.owner {
+            Deployer::Org(o) => Some(o),
+            Deployer::Account(_) => None,
+        })
+        .chain(
+            root.packages
+                .values()
+                .flat_map(|p| p.versions.values())
+                .flat_map(|v| v.orgs.iter()),
+        )
+        .filter(|o| o.as_str() != own)
+        .collect();
+    let held: BTreeMap<OrgId, Org> = tenant
+        .orgs
+        .iter()
+        .filter(|(id, _)| id.as_str() != own)
+        .map(|(id, o)| (id.clone(), o.clone()))
+        .collect();
+    let source: BTreeMap<OrgId, Org> = named
+        .into_iter()
+        .filter_map(|id| root.orgs.get(id).map(|o| (id.clone(), o.clone())))
+        .collect();
+    out.extend(
+        diff_map(&held, &source)
+            .into_iter()
+            .map(|(id, record)| RootRecord::Org {
+                id,
+                record: record.map(Box::new),
+            }),
+    );
+    out.extend(
+        diff_map(&tenant.packages, &root.packages)
+            .into_iter()
+            .map(|(name, record)| RootRecord::Package { name, record }),
+    );
+    out.extend(
+        diff_map(&tenant.bundles, &root.bundles)
+            .into_iter()
+            .map(|(hash, record)| RootRecord::Bundle { hash, record }),
+    );
+    out.extend(
+        diff_map(&tenant.nodes, &root.nodes)
+            .into_iter()
+            .map(|(id, record)| RootRecord::Node { id, record }),
+    );
+    out.extend(
+        diff_map(&tenant.deployments, &root.deployments)
+            .into_iter()
+            .map(|(id, record)| RootRecord::Deployment { id, record }),
+    );
+    out.extend(
+        diff_map(&tenant.publishers, &root.publishers)
+            .into_iter()
+            .map(|(signer, record)| RootRecord::Publisher { signer, record }),
+    );
+    out.extend(
+        diff_map(&tenant.package_origins, &root.package_origins)
+            .into_iter()
+            .map(|(package, record)| RootRecord::PackageOrigin { package, record }),
+    );
+    let cluster = ClusterRecords::of(root);
+    if !same(&ClusterRecords::of(tenant), &cluster) {
+        out.push(RootRecord::Cluster(Box::new(cluster)));
+    }
+}
+
+fn put<K, V>(map: &mut impl Put<K, V>, key: K, record: Option<V>) {
+    map.put(key, record);
+}
+
+/// A map a record replaces an entry of: a plain one, or a field of the state kept a row per
+/// key.
+trait Put<K, V> {
+    /// Set `key` to `record`, or remove it on `None`.
+    fn put(&mut self, key: K, record: Option<V>);
+}
+
+impl<K: Ord, V> Put<K, V> for BTreeMap<K, V> {
+    fn put(&mut self, key: K, record: Option<V>) {
+        match record {
+            Some(v) => {
+                let _prev = self.insert(key, v);
+            }
+            None => {
+                let _gone = self.remove(&key);
+            }
+        }
+    }
+}
+
+impl<K: Ord + Clone, V: Clone, L> Put<K, V> for crate::system::TrackedMap<K, V, L> {
+    fn put(&mut self, key: K, record: Option<V>) {
+        match record {
+            Some(v) => {
+                let _prev = self.insert(key, v);
+            }
+            None => {
+                let _gone = self.remove(&key);
+            }
+        }
+    }
+}
+
+/// Apply a `SyncTenantRoot` on a tenant state: refused unless computed against
+/// the replica as it stands (`base`), then each record replaces the replica's,
+/// and the replica reflects root through `through`.
+///
+/// # Errors
+/// The sync was computed against another replica than this one.
+pub fn apply_sync(
+    s: &mut SystemState,
+    own: &str,
+    base: u64,
+    through: u64,
+    records: Vec<RootRecord>,
+) -> Result<(), Rejection> {
+    if *s.root_through != base {
+        return Err("a stale root sync: computed against another replica".into());
+    }
+    for record in records {
+        match record {
+            RootRecord::Package { name, record } => put(&mut s.packages, name, record),
+            RootRecord::Bundle { hash, record } => put(&mut s.bundles, hash, record),
+            RootRecord::Node { id, record } => put(&mut *s.nodes, id, record),
+            RootRecord::Deployment { id, record } => put(&mut s.deployments, id, record),
+            RootRecord::Publisher { signer, record } => put(&mut s.publishers, signer, record),
+            RootRecord::PackageOrigin { package, record } => {
+                put(&mut s.package_origins, package, record);
+            }
+            RootRecord::Org { id, record } => {
+                // Never the tenant's own record, which this tenant writes.
+                if id != own {
+                    put(&mut s.orgs, id, record.map(|o| *o));
+                }
+            }
+            RootRecord::Account { id, record } => match record {
+                Some(a) => {
+                    let _new = s.accounts.insert(id, *a);
+                }
+                None => {
+                    let _gone = s.accounts.remove(&id);
+                }
+            },
+            RootRecord::ApiKey { hash, record } => put(&mut s.api_keys, hash, record.map(|k| *k)),
+            RootRecord::Cluster(c) => c.put(s),
+        }
+    }
+    *s.root_through = s.root_through.max(through);
+    Ok(())
+}
+
+/// Why root refuses a `MirrorTenant` for an organization it no longer binds:
+/// `Node::mirror_tenant` stops on it rather than retrying.
+pub const MIRROR_OF_DELETED_ORG: &str =
+    "a tenant mirror of an organization no longer bound: it was deleted";
+
+/// One of a tenant's records root mirrors: its value at the tenant, or `None`
+/// once the tenant dropped it.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "camelCase")]
+pub enum TenantRecord {
+    Org {
+        record: Option<Box<Org>>,
+    },
+    App {
+        id: AppId,
+        record: Option<Box<AppRecord>>,
+        /// Gone from this organization to another (`ReleaseApp`): root
+        /// re-homes it rather than deleting it.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        moved_to: Option<OrgId>,
+    },
+    AppInvite {
+        key: String,
+        record: Option<AppInvite>,
+    },
+}
+
+/// The part of an organization's record root mirrors: all of it, but its own
+/// metadata stands in as a placeholder of the same size. Only the organization's
+/// readers use the metadata itself, and every node reads it from the tenant group
+/// it holds (`Node::org_of`); other organizations' tenants read only its size,
+/// for the per-account metadata bound (`state_caps::check_metadata`). So a
+/// `SetOrgMetadata` that keeps the size costs its tenant one entry and root none.
+/// Members' metadata stays whole: root-side readers name members by it (the
+/// consent page).
+#[must_use]
+pub fn root_view(org: &crate::types::Org) -> crate::types::Org {
+    crate::types::Org {
+        metadata: same_size(&org.metadata),
+        ..org.clone()
+    }
+}
+
+/// A JSON value of the same serialized size as `v` (`Null` for `Null`): a
+/// string of as many `x` as leaves the size unchanged.
+fn same_size(v: &serde_json::Value) -> serde_json::Value {
+    let bytes = super::state_caps::json_bytes(v);
+    // `null` and a one-byte scalar (a digit) have no smaller stand-in.
+    if bytes < 2 {
+        return v.clone();
+    }
+    // A JSON string of `n` plain characters serializes to `n + 2` bytes.
+    let chars = usize::try_from(bytes.saturating_sub(2)).unwrap_or(0);
+    serde_json::Value::String("x".repeat(chars))
+}
+
+/// What root's mirror of organization `org` lacks of its tenant's records
+/// (`tenant`), empty when it mirrors them all.
+#[must_use]
+pub fn mirror_diff(org: &str, root: &SystemState, tenant: &SystemState) -> Vec<TenantRecord> {
+    let mut out = Vec::new();
+    let held = root.orgs.get(org);
+    let source = tenant.orgs.get(org).map(root_view);
+    let org_changed = match (held, &source) {
+        (Some(h), Some(t)) => !same(h, t),
+        (None, None) => false,
+        _ => true,
+    };
+    if org_changed {
+        out.push(TenantRecord::Org {
+            record: source.map(Box::new),
+        });
+    }
+    let of_org = |s: &SystemState| -> BTreeMap<AppId, AppRecord> {
+        s.apps
+            .iter()
+            .filter(|(_, a)| a.org == org)
+            .map(|(id, a)| (id.clone(), a.clone()))
+            .collect()
+    };
+    out.extend(
+        diff_map(&of_org(root), &of_org(tenant))
+            .into_iter()
+            .map(|(id, record)| TenantRecord::App {
+                moved_to: record
+                    .is_none()
+                    .then(|| tenant.moved_out.get(&id).cloned())
+                    .flatten(),
+                id,
+                record: record.map(Box::new),
+            }),
+    );
+    let org_apps: BTreeSet<&AppId> = tenant
+        .apps
+        .values()
+        .chain(root.apps.values())
+        .filter(|a| a.org == org)
+        .map(|a| &a.app_id)
+        .collect();
+    let invites_of = |s: &SystemState| -> BTreeMap<String, AppInvite> {
+        s.app_invites
+            .iter()
+            .filter(|(_, i)| org_apps.contains(&i.app))
+            .map(|(k, i)| (k.clone(), i.clone()))
+            .collect()
+    };
+    out.extend(
+        diff_map(&invites_of(root), &invites_of(tenant))
+            .into_iter()
+            .map(|(key, record)| TenantRecord::AppInvite { key, record }),
+    );
+    out
+}
+
+/// Apply a `MirrorTenant` on root: refused for an organization root no longer
+/// binds (deleted after the mirror was computed), and unless computed against
+/// the mirror of `org` as it stands (`base`); then each record replaces the
+/// mirror's.
+///
+/// # Errors
+/// The organization is deleted, or the mirror was computed against another
+/// mirror than this one.
+pub fn apply_mirror(
+    s: &mut SystemState,
+    org: &OrgId,
+    base: u64,
+    through: u64,
+    records: Vec<TenantRecord>,
+) -> Result<(), Rejection> {
+    // A mirror computed while the organization lived but committed after its
+    // `DeleteOrg` would put its record, apps and invites back on root. Earlier
+    // logs applied such a mirror; none is replayed by this release, which
+    // follows the rc.41 hard cutover in `.github/upgrade-from`
+    // (https://calimero-network.github.io/core/operate/compatibility/#declaring-a-hard-cutover).
+    if !s.tenant_groups.contains_key(org) {
+        return Err(MIRROR_OF_DELETED_ORG.into());
+    }
+    if s.mirrored.get(org).copied().unwrap_or_default() != base {
+        return Err("a stale tenant mirror: computed against another mirror".into());
+    }
+    for record in records {
+        match record {
+            TenantRecord::Org { record } => put(&mut s.orgs, org.clone(), record.map(|o| *o)),
+            TenantRecord::App {
+                id,
+                record: None,
+                moved_to: Some(to),
+            } => {
+                // Moved, not deleted: root's half of the move. The app is the
+                // target's now (its own mirror brings its record); what root
+                // holds for it — its file bytes and compute runs — goes to the
+                // target as payer, and its origins, its managers' until now, go.
+                // A target root has deleted since holds no app: the app goes,
+                // as its `DeleteOrg` would have removed it.
+                if !s.apps.get(&id).is_some_and(|a| a.org == *org) {
+                    continue;
+                }
+                if !s.tenant_groups.contains_key(&to) {
+                    s.remove_app(&id);
+                    continue;
+                }
+                let held = s.app_file_bytes.get(&id).copied().unwrap_or(0);
+                s.set_app_file_bytes(&id, 0);
+                if let Some(a) = s.apps.get_mut(&id) {
+                    a.org.clone_from(&to);
+                }
+                s.set_app_file_bytes(&id, held);
+                if let Some(slots) = s.compute.get_mut(&id) {
+                    for slot in slots.values_mut() {
+                        slot.payer.clone_from(&to);
+                    }
+                    s.grant_runs();
+                }
+                s.forget_app_origins(&id);
+                s.forget_operator_grants(&Grantee::App(id.clone()));
+            }
+            TenantRecord::App {
+                id,
+                record: None,
+                moved_to: None,
+            } => {
+                // Deleted on its tenant: root's own records of it go too.
+                if s.apps.get(&id).is_some_and(|a| a.org == *org) {
+                    s.remove_app(&id);
+                }
+            }
+            TenantRecord::App { id, record, .. } => {
+                // Only this organization's apps: a mirror never writes another's.
+                let held = s.apps.get(&id);
+                let theirs = held.is_some_and(|a| a.org != *org);
+                if theirs || record.as_ref().is_some_and(|a| a.org != *org) {
+                    continue;
+                }
+                // Root's origin index follows the instance, as the tenant's
+                // delete, hand-over or upgrade would have kept it on one shard:
+                // gone or handed on, its origins go; moved to another package,
+                // those of the package it left go.
+                let handed_on = match (held, record.as_deref()) {
+                    (Some(h), Some(r)) => h.owner != r.owner,
+                    (_, None) => true,
+                    (None, Some(_)) => false,
+                };
+                put(&mut s.apps, id.clone(), record.map(|a| *a));
+                if handed_on {
+                    s.forget_app_origins(&id);
+                    s.forget_operator_grants(&Grantee::App(id.clone()));
+                } else {
+                    s.forget_moved_app_origins(&id);
+                }
+            }
+            TenantRecord::AppInvite { key, record } => put(&mut s.app_invites, key, record),
+        }
+    }
+    let _prev = s.mirrored.insert(org.clone(), through.max(base));
+    Ok(())
+}
+
+/// What a session group's replica lacks of root's records for a command
+/// naming `named`: those accounts, as root's directory holds them. A session
+/// group replicates nothing else of root (`SyncTenantRoot { session }`).
+#[must_use]
+pub fn account_diff(
+    held: &SystemState,
+    root: &SystemState,
+    named: &BTreeSet<String>,
+) -> Vec<RootRecord> {
+    named
+        .iter()
+        .filter(|id| root.accounts.contains_key(*id))
+        .filter(|id| {
+            held.accounts
+                .get(*id)
+                .is_none_or(|h| root.accounts.get(*id).is_some_and(|r| !same(&h, &r)))
+        })
+        .map(|id| RootRecord::Account {
+            id: id.clone(),
+            record: root.accounts.get(id).map(Box::new),
+        })
+        .collect()
+}
+
+/// The ids of root's records a command names anywhere in it — accounts (its
+/// actor, a guest it grants, an account it hands an app to) and API keys (an
+/// upgrade key's consent): what a tenant must hold to judge it.
+#[must_use]
+pub fn named_accounts(cmd: &super::SystemCmd, root: &SystemState) -> BTreeSet<String> {
+    fn walk(v: &serde_json::Value, root: &SystemState, out: &mut BTreeSet<String>) {
+        match v {
+            serde_json::Value::String(s)
+                if root.accounts.contains_key(s)
+                    || root.api_keys.values().any(|k| k.key_id == *s) =>
+            {
+                let _new = out.insert(s.clone());
+            }
+            serde_json::Value::Array(items) => items.iter().for_each(|i| walk(i, root, out)),
+            serde_json::Value::Object(map) => {
+                for (k, i) in map {
+                    if root.accounts.contains_key(k) {
+                        let _new = out.insert(k.clone());
+                    }
+                    walk(i, root, out);
+                }
+            }
+            _ => {}
+        }
+    }
+    let mut out = BTreeSet::new();
+    if let Ok(v) = serde_json::to_value(cmd) {
+        walk(&v, root, &mut out);
+    }
+    out
+}
+
+/// Split `records` into runs that each serialize under [`SYNC_ENTRY_BYTES`]
+/// (a record larger than that goes alone).
+pub fn chunks<T: Serialize>(records: Vec<T>) -> Vec<Vec<T>> {
+    let mut out: Vec<Vec<T>> = Vec::new();
+    let mut size = 0;
+    for r in records {
+        let n = serde_json::to_vec(&r).map_or(0, |b| b.len());
+        if out.is_empty() || size + n > SYNC_ENTRY_BYTES {
+            out.push(Vec::new());
+            size = 0;
+        }
+        size += n;
+        if let Some(last) = out.last_mut() {
+            last.push(r);
+        }
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_replica_takes_roots_records_and_refuses_a_stale_sync() {
+        let mut root = SystemState::default();
+        root.release_deadlines.insert("1.0.0".into(), 5);
+        root.unbound_publishers.insert("did:key:x".into(), 1);
+        let mut tenant = SystemState::default();
+        let diff = root_diff(&tenant, &root, "acme", &BTreeSet::new(), true);
+        assert!(!diff.is_empty());
+        apply_sync(&mut tenant, "acme", 0, 9, diff).unwrap();
+        assert_eq!(tenant.root_through, 9);
+        assert_eq!(tenant.release_deadlines.get("1.0.0"), Some(&5));
+        assert!(root_diff(&tenant, &root, "acme", &BTreeSet::new(), true).is_empty());
+        // Computed against the replica before that sync: refused.
+        root.unbound_publishers.clear();
+        let stale = root_diff(
+            &SystemState::default(),
+            &root,
+            "acme",
+            &BTreeSet::new(),
+            true,
+        );
+        assert!(apply_sync(&mut tenant, "acme", 0, 12, stale).is_err());
+        let fresh = root_diff(&tenant, &root, "acme", &BTreeSet::new(), true);
+        apply_sync(&mut tenant, "acme", 9, 12, fresh).unwrap();
+        assert!(tenant.unbound_publishers.is_empty());
+    }
+
+    /// Without the registries (the replica matched them at root's index), a
+    /// diff still brings the accounts the command names, and nothing else.
+    #[test]
+    fn a_diff_without_the_registries_still_brings_the_named_accounts() {
+        let mut root = SystemState::default();
+        root.release_deadlines.insert("1.0.0".into(), 5);
+        root.accounts.insert(
+            "bob".into(),
+            serde_json::from_value(serde_json::json!({
+                "accountId": "bob", "name": "bob", "createdAt": 1, "passkeys": [],
+            }))
+            .unwrap(),
+        );
+        let tenant = SystemState::default();
+        let named: BTreeSet<String> = ["bob".to_owned()].into();
+        let narrow = root_diff(&tenant, &root, "acme", &named, false);
+        assert!(
+            matches!(narrow.as_slice(), [RootRecord::Account { id, .. }] if id == "bob"),
+            "{narrow:?}"
+        );
+        assert!(root_diff(&tenant, &root, "acme", &named, true).len() > 1);
+    }
+
+    #[test]
+    fn records_split_under_the_entry_bound() {
+        let big = "x".repeat(SYNC_ENTRY_BYTES / 3);
+        let runs = chunks(vec![big.clone(), big.clone(), big.clone(), big]);
+        assert_eq!(runs.len(), 2);
+        assert!(chunks(Vec::<String>::new()).is_empty());
+    }
+}
+
+#[cfg(test)]
+mod root_view_tests {
+    use serde_json::json;
+
+    use super::super::state_caps::json_bytes;
+    use super::same_size;
+
+    /// Root's stand-in for an organization's metadata has exactly its size, so
+    /// another tenant's per-account metadata bound counts it the same.
+    #[test]
+    fn the_stand_in_has_the_metadata_size() {
+        for v in [
+            json!(null),
+            json!(7),
+            json!(42),
+            json!("é"),
+            json!({ "name": "Acme", "logo": "x".repeat(300), "nested": [1, 2, { "a": null }] }),
+        ] {
+            assert_eq!(json_bytes(&same_size(&v)), json_bytes(&v), "{v}");
+        }
+    }
+}

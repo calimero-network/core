@@ -96,7 +96,7 @@ impl AppMachine {
         let blobs = &self.state.component.blobs.records;
         files
             .into_iter()
-            .filter_map(|id| blobs.get(&parse_hex32(id)?)?.file.as_ref()?.scope.clone())
+            .filter_map(|id| blobs.get(&parse_hex32(id)?)?.file.scope.clone())
             .collect()
     }
 

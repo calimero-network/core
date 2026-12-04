@@ -1,13 +1,11 @@
 //! `meroctl pipeline`: start, read and cancel the pipeline runs of an app instance. A pipeline
-//! is registered by the release the instance runs (`meroctl package pipelines`); its inputs are the
-//! instance's sealed files (`meroctl file upload`).
+//! is registered by the release the instance runs (`meroctl package pipelines`).
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use calimero_client::pipeline_events::PipelineEvent;
-use calimero_client::receipt::{PipelineReceipt, RunEntry};
 use clap::Subcommand;
 use eyre::{bail, eyre, WrapErr};
 use futures_util::StreamExt;
@@ -121,7 +119,7 @@ pub enum PipelineCmd {
         dev_passkey: Option<PathBuf>,
     },
     /// The signed receipt of an ended run; with `--verify`, also check its signature under the
-    /// answering node's attested key and every output's hash against the downloaded file.
+    /// answering node's attested key.
     Receipt {
         app: String,
         run: String,
@@ -142,15 +140,6 @@ pub enum PipelineCmd {
         #[arg(long, default_value_t = 0)]
         index: usize,
     },
-    /// Download the files of an ended run that may leave it (its final outputs), as `STEP-INDEX.bin`
-    /// in `--out`.
-    /// Each appears only after every check on it passed.
-    Download {
-        app: String,
-        run: String,
-        #[arg(long, default_value = ".")]
-        out: PathBuf,
-    },
 }
 
 /// The compute run that ran item `index` of `step` of pipeline run `run`.
@@ -161,55 +150,7 @@ fn step_run(view: &Value, step: &str, index: usize) -> eyre::Result<String> {
         .ok_or_else(|| eyre!("step {step} has no run {index}"))
 }
 
-/// Exports every output of `run` that may leave the app (those of the steps its pipeline's
-/// `outputs` names) into `out`; prints what it wrote.
-async fn download_outputs(env: &Env, app: &str, run: &str, out: &Path) -> eyre::Result<Value> {
-    let view = env.client.pipeline_run(app, run).await?;
-    if view["state"] == "running" {
-        bail!("the run is still running");
-    }
-    tokio::fs::create_dir_all(out).await?;
-    let export = env.client.export_run(app, run).await?;
-    let mut written = Vec::new();
-    for (step, state) in view["steps"].as_object().into_iter().flatten() {
-        for (i, output) in state["outputs"]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .enumerate()
-        {
-            let id = output["id"]
-                .as_str()
-                .ok_or_else(|| eyre!("an output of step {step} has no id"))?;
-            if !export.holds(id) {
-                continue;
-            }
-            let path = out.join(format!("{step}-{i}.bin"));
-            written.push(crate::file::download_output(&export, id, &path).await?);
-        }
-    }
-    Ok(json!({ "files": written, "missing": export.missing() }))
-}
-
-/// The `(step, file id, sha256)` of every output the receipt names.
-fn receipt_outputs(receipt: &PipelineReceipt) -> Vec<(&str, &str, &str)> {
-    receipt
-        .steps
-        .iter()
-        .flat_map(|(step, s)| s.runs.iter().map(move |r| (step, r)))
-        .flat_map(|(step, r)| {
-            match r {
-                RunEntry::Ran(p) => p.outputs.as_slice(),
-                RunEntry::Cached(_) => &[],
-            }
-            .iter()
-            .map(move |o| (step.as_str(), o.id.as_str(), o.sha256.as_str()))
-        })
-        .collect()
-}
-
-/// Fetches the receipt; with `verify`, checks the node's signature under its attested key and
-/// each output file against the hash the receipt names.
+/// Fetches the receipt; with `verify`, checks the node's signature under its attested key.
 async fn receipt(
     env: &Env,
     app: &str,
@@ -227,23 +168,8 @@ async fn receipt(
     if !verify {
         return Ok(json);
     }
-    let receipt = env.client.verify_receipt(app, run, &answer).await?;
-    let export = env.client.export_run(app, run).await?;
-    let mut checked = Vec::new();
-    for (step, id, sha256) in receipt_outputs(&receipt)
-        .into_iter()
-        .filter(|(_, id, _)| export.holds(id))
-    {
-        let done = export.file_to(id, &mut tokio::io::sink()).await?;
-        checked
-            .push(json!({ "step": step, "id": id, "matches": hex::encode(done.sha256) == sha256 }));
-    }
-    if checked.iter().any(|c| c["matches"] != true) {
-        bail!("an output does not match its receipt: {}", json!(checked));
-    }
-    Ok(
-        json!({ "verified": true, "node": answer.node, "outputs": checked, "missing": export.missing() }),
-    )
+    env.client.verify_receipt(app, run, &answer).await?;
+    Ok(json!({ "verified": true, "node": answer.node }))
 }
 
 fn split(arg: &str) -> eyre::Result<(&str, &str)> {
@@ -526,9 +452,6 @@ pub async fn run(cmd: PipelineCmd, env: &Env) -> eyre::Result<Value> {
             crate::run::print_log(env, &app, &step_run(&view, &step, index)?, None).await?;
             Value::Null
         }
-        PipelineCmd::Download { app, run, out } => {
-            download_outputs(env, &env.app(&app).await?, &run, &out).await?
-        }
     })
 }
 
@@ -557,50 +480,6 @@ mod tests {
         assert!(parse_counts(&strings(&["docs=ten"])).is_err());
         assert!(parse_counts(&strings(&["docs=1", "docs=2"])).is_err());
         assert!(parse_counts(&strings(&["=3"])).is_err());
-    }
-
-    #[test]
-    fn a_receipts_outputs_are_those_of_the_runs_that_ran() {
-        use calimero_client::receipt::{CachedRun, FileRef, ProofUsage, StepReceipt, StepRunProof};
-        let proof = StepRunProof {
-            run: "r.a.0".into(),
-            step: "a".into(),
-            index: 0,
-            outcome: "done".into(),
-            attempt: 1,
-            node: None,
-            job_key: None,
-            assignment_digest: None,
-            report_sha256: None,
-            signature: None,
-            outputs: vec![FileRef {
-                id: "f1".into(),
-                size: 1,
-                sha256: "h1".into(),
-            }],
-            usage: ProofUsage::default(),
-            job: None,
-        };
-        let step = StepReceipt {
-            status: "succeeded".into(),
-            reason: None,
-            runs: vec![
-                RunEntry::Ran(Box::new(proof)),
-                RunEntry::Cached(CachedRun {
-                    index: 1,
-                    cached: true,
-                    cache_key: "k".into(),
-                }),
-            ],
-        };
-        let receipt: PipelineReceipt = serde_json::from_value(json!({
-            "version": 1, "cluster": "c", "app": "a", "run": "r", "pipeline": "p",
-            "release": "1", "pipelineHash": "h", "modules": {}, "inputs": {}, "params": {},
-            "state": "succeeded", "startTsMs": 1, "endTsMs": 2,
-            "steps": { "a": serde_json::to_value(step).unwrap() },
-        }))
-        .unwrap();
-        assert_eq!(receipt_outputs(&receipt), vec![("a", "f1", "h1")]);
     }
 
     #[test]

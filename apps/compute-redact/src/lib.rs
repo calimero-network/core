@@ -1,5 +1,5 @@
-//! CSV redaction on compute runs: an admin sets the policy, a member submits a sealed CSV they uploaded, a preview run plans the parts and one run redacts each.
-//! `share` publishes a done job's outputs and `link` grants a download of one; at most `MAX_ACTIVE` runs are active at once.
+//! CSV redaction on compute runs: an admin sets the policy, a member submits a CSV as a call's byte body, a preview run plans the parts and one run redacts each.
+//! A done job's outputs are files of the app, which its organization's members export; at most `MAX_ACTIVE` runs are active at once.
 
 mod jobs;
 mod rules;
@@ -11,7 +11,7 @@ use calimero_sdk::{files, BlobRef};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
-use jobs::{decode, Job, JobView, Publisher, Status};
+use jobs::{decode, Job, JobView, Status};
 use rules::{Policy, Preview};
 
 /// Runs active at once in this app.
@@ -24,10 +24,6 @@ const PREVIEW_BYTES: usize = 48 * 1024;
 const DEFAULT_ROWS_PER_PART: u32 = 50_000;
 /// Jobs one `jobs` call reads at most; `next` continues.
 const JOBS_PAGE: u32 = 50;
-/// Longest download link, which is the host's longest grant.
-const MAX_LINK_SECS: u32 = 86_400;
-/// Outputs one `share` call publishes at most, which is the host's cap on a logged call.
-const SHARE_BATCH: usize = 16;
 
 /// A run to make: a job's preview (`part` none) or one of its parts.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -63,12 +59,8 @@ pub enum Error {
     AdminsOnly,
     NoPolicy,
     BadPolicy { reason: String },
-    NoSuchFile,
-    NotYourFile,
+    NoBody,
     NotFound { id: String },
-    NotDone { id: String },
-    NotPublished { id: String },
-    BadTtl,
     NoInput,
     Csv { message: String },
 }
@@ -160,40 +152,19 @@ impl Redact {
         Ok(())
     }
 
-    /// Redacts the CSV `file` (a sealed file of the app) under the current policy and answers
-    /// the job's id. `rows_per_part` sizes the parts. Its uploader and admins only.
-    pub fn submit(&mut self, file: BlobRef, rows_per_part: Option<u32>) -> app::Result<String> {
+    /// Redacts the CSV the call carries as its byte body under the current policy and answers
+    /// the job's id. `rows_per_part` sizes the parts.
+    #[app::accepts_body]
+    pub fn submit(&mut self, rows_per_part: Option<u32>) -> app::Result<String> {
         let who = member()?;
         let Some(policy) = self.policy.get()? else {
             return Err(Error::NoPolicy.into());
         };
-        if file.info().is_none() {
-            return Err(Error::NoSuchFile.into());
-        }
-        if !is_admin() && files::uploader(&file).as_deref() != Some(&who) {
-            return Err(Error::NotYourFile.into());
-        }
+        let file = files::body().ok_or(Error::NoBody)?;
         let rows_per_part = rows_per_part.unwrap_or(DEFAULT_ROWS_PER_PART);
         let id = self.enqueue(Job::new(who, file, policy, rows_per_part))?;
         self.pump(&mut start_run)?;
         Ok(id)
-    }
-
-    /// Publishes a done job's outputs as plain blobs, 16 a call, and answers the job; a part past
-    /// 47 MiB cannot be published. Its submitter and admins only.
-    pub fn share(&mut self, job: String) -> app::Result<JobView> {
-        self.visible_job(&job)?;
-        self.share_done(job, &mut compute::publish)
-    }
-
-    /// A download link for a published part, valid for `ttl_secs` (1 to 86,400) and needing no
-    /// session; a call, so the log records who shared it. Its submitter and admins only.
-    pub fn link(&mut self, job: String, part: u32, ttl_secs: u32) -> app::Result<String> {
-        if !(1..=MAX_LINK_SECS).contains(&ttl_secs) {
-            return Err(Error::BadTtl.into());
-        }
-        self.visible_job(&job)?;
-        Ok(self.published_part(&job, part)?.grant(ttl_secs))
     }
 
     /// Receives a run's outcome: the preview plans the parts, a part's output is kept, a failed
@@ -275,28 +246,6 @@ impl Redact {
 }
 
 impl Redact {
-    /// The plain blob `share` made of part `part` of the job `id`.
-    fn published_part(&self, id: &str, part: u32) -> app::Result<BlobRef> {
-        let id = id.to_owned();
-        let published = self
-            .jobs
-            .get(&id)?
-            .and_then(|job| job.parts.get(part as usize)?.published);
-        published.ok_or_else(|| Error::NotPublished { id }.into())
-    }
-
-    /// Publishes a done job's next outputs through `publish`; the job must be there and visible.
-    fn share_done(&mut self, id: String, publish: &mut Publisher) -> app::Result<JobView> {
-        let Some(mut job) = self.jobs.get(&id)? else {
-            return Err(Error::NotFound { id }.into());
-        };
-        if job.status != Status::Done {
-            return Err(Error::NotDone { id }.into());
-        }
-        job.share(publish, SHARE_BATCH)?;
-        self.jobs.insert(&id, &job)?;
-        Ok(job.view(&id))
-    }
 
     /// The job `id`, if there is one the caller may see.
     fn visible_job(&self, id: &str) -> app::Result<Job> {
@@ -558,47 +507,6 @@ mod tests {
         let job = app.jobs.get(&id).unwrap().unwrap();
         assert_eq!(job.status, Status::Failed);
         assert_eq!(app.runs.len().unwrap(), 0);
-    }
-
-    fn done_job(n: u8) -> Job {
-        let mut job = job(n, 10);
-        job.previewed(serde_json::from_value(preview_of(15)).unwrap());
-        for i in 0..2 {
-            assert!(job.part_done(i, blob(50 + i as u8), 1));
-        }
-        job
-    }
-
-    fn publish_as_new(output: &BlobRef) -> app::Result<BlobRef> {
-        Ok(blob(output.id().len() as u8))
-    }
-
-    #[test]
-    fn sharing_a_done_job_publishes_its_parts_and_a_job_still_running_is_refused() {
-        let mut app = Redact::load();
-        let id = app.enqueue(job(1, 10)).unwrap();
-        let err = app.share_done(id.clone(), &mut publish_as_new).unwrap_err();
-        assert_eq!(err.code, "NotDone");
-
-        app.jobs.insert(&id, &done_job(1)).unwrap();
-        let view = app.share_done(id.clone(), &mut publish_as_new).unwrap();
-        assert!(view.parts.iter().all(|p| p.published.is_some()));
-        let stored = app.jobs.get(&id).unwrap().unwrap();
-        assert!(stored.parts.iter().all(|p| p.published.is_some()));
-    }
-
-    #[test]
-    fn a_link_needs_a_published_part() {
-        let mut app = Redact::load();
-        let id = app.enqueue(job(1, 10)).unwrap();
-        let code = |r: app::Result<BlobRef>| r.unwrap_err().code;
-        assert_eq!(code(app.published_part(&id, 0)), "NotPublished");
-
-        app.jobs.insert(&id, &done_job(1)).unwrap();
-        assert_eq!(code(app.published_part(&id, 0)), "NotPublished");
-        app.share_done(id.clone(), &mut publish_as_new).unwrap();
-        assert!(app.published_part(&id, 1).is_ok());
-        assert_eq!(code(app.published_part(&id, 2)), "NotPublished");
     }
 
     #[test]

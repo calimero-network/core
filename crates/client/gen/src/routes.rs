@@ -555,6 +555,9 @@ fn method(
             "route::json(self.client.transport(), req, {passkey}, {operator_arg}, {retry}).await"
         ),
         ("text", _) => "route::text(self.client.transport(), req).await".to_owned(),
+        (_, _) if step_up => {
+            "route::bytes_confirmed(self.client.transport(), req, passkey).await".to_owned()
+        }
         _ => "route::bytes(self.client.transport(), req).await".to_owned(),
     };
     lines.push(call);

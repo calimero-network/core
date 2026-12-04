@@ -1077,14 +1077,14 @@ mod tests {
     }
 
     #[test]
-    fn a_clock_reader_follows_every_entry_and_a_blob_reader_blob_changes() {
+    fn a_clock_reader_follows_every_entry_and_a_file_reader_file_changes() {
         let watches = Watches::default();
         let stream = watches.open("s".into(), "app".into(), holder()).unwrap();
         let clock = recorded(&[], |h| {
             let _ = h.wall_ms();
         });
         let blobs = recorded(&[], |h| {
-            let _ = h.blobs_info(&"0".repeat(64));
+            let _ = h.files_info(&"0".repeat(64));
         });
         watches
             .add(&stream, "clock".into(), watch(clock, 1), || 1)

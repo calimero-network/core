@@ -163,7 +163,7 @@ class ClusterAppTest {
             asBob.setMemberName(org, "Bob")
             assertEquals("Bob", asAlice.listMembers(org).first { it.identity == bobId }.name)
 
-            // Names, events (resumed by id), blobs.
+            // Names, events (resumed by id).
             asAlice.setGroupName(general, "General")
             assertEquals("General", asAlice.groupMetadata(general)?.name)
             asAlice.setContextName(general, channel, "Chat")
@@ -173,8 +173,6 @@ class ClusterAppTest {
             assertEquals(2, seen.size)
             val resumed = withTimeout(10_000) { bob.events(channel, after = seen[0].id!!).first() }
             assertEquals(seen[1].id, resumed.id)
-            val blob = asBob.uploadBlob(channel, "hi".toByteArray())
-            assertTrue("hi".toByteArray().contentEquals(asAlice.getBlob(blob.blobId, channel)))
 
             // Roles and removal are passkey step-ups; without one the backend sends nothing.
             refused<PasskeyRequired> { CalimeroAppBackend(alice, PKG, aliceId).setMemberRole(org, bobId, GovernanceMemberRole.ReadOnly) }

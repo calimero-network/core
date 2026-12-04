@@ -356,7 +356,7 @@ fn snapshot_cost(state: &SystemState) -> Value {
     drop(back);
     json!({
         "accounts": state.accounts.len(),
-        "sessions": state.refresh.len(),
+        "sessions": state.sessions.refresh.len(),
         "mib": bytes.len() as f64 / (1024.0 * 1024.0),
         "writeMs": write_ms,
         "readMs": read_ms,
@@ -508,11 +508,11 @@ fn projected(state: &SystemState, copies: usize) -> SystemState {
         for (cred, a) in &state.credentials {
             let _ = out.credentials.insert(id(&cred, k), id(&a, k));
         }
-        for (hash, rec) in &state.refresh {
+        for (hash, rec) in &state.sessions.refresh {
             let mut copy = rec.clone();
             copy.account = id(&rec.account, k);
             copy.session = id(&rec.session, k);
-            let _ = out.refresh.insert(id(&hash, k), copy);
+            let _ = out.sessions.refresh.insert(id(&hash, k), copy);
         }
         for (org, o) in &*state.orgs {
             let target = out.orgs.get_mut(org).unwrap();

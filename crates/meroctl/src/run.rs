@@ -45,9 +45,7 @@ const NO_RUN_LOGS: &str = "a cluster keeps no compute run's log, as an app's log
 pub async fn print_log(env: &Env, app: &str, run: &str, attempt: Option<u32>) -> eyre::Result<()> {
     let listed = serde_json::to_value(env.client.apps().run_logs(app, run).await?)?;
     let id = pick_log(&listed, attempt)?;
-    let bytes = env.client.export_file(app, &id).await?;
-    std::io::Write::write_all(&mut std::io::stdout(), &bytes)?;
-    Ok(())
+    bail!("the node serves no run log ({id}): {NO_RUN_LOGS}")
 }
 
 pub async fn run(cmd: RunCmd, env: &Env) -> eyre::Result<Value> {

@@ -136,7 +136,7 @@ envelope:
 | `/auth/*` | People and API keys | Passkey sign-up and sign-in, devices, sessions, API keys, aliases, recovery codes, backup key, account proofs, activity, usage |
 | `/sign-up*`, `/deployers*`, `/deployments*`, `/releases`, `/publishers/*` | Anyone signed in, or the cluster's owner | The sign-up policy and invites, deployer grants, deployments, release deadlines, publisher bindings |
 | `/packages*`, `/package-origins/*`, `/bundles` | Installers, package managers | Install, list and remove releases; registered web origins; raw WASM in development |
-| `/apps*` | Callers the app admits | Create, list, call, view, events, upgrade, access, transfer, move, metadata, blobs and files, runs and pipeline runs, presence, storage, ABI, attestation |
+| `/apps*` | Callers the app admits | Create, list, call, view, events, upgrade, access, transfer, move, metadata, export, runs and pipeline runs, presence, storage, ABI, attestation |
 | `/pipelines/validate` | Anyone signed in | Check a pipeline before it ships |
 | `/orgs*`, `/invites/{token}/redeem` | Members | Organizations, teams, members, capabilities, invites, approvals, upgrade runs, backup key, recovery |
 | `/recover/holder` | A holder's own device | Bring an organization's or account's apps onto this cluster from a recovery disk |
@@ -187,7 +187,7 @@ release gate on what a node sends:
 
 | Route | The caller must be |
 | --- | --- |
-| `internal/view`, `call`, `events`, `storage`, `last-write`, `restore-point`, `xcalls`, `app/index`, `app-ready`, `blob/held`, `blob/pin`, `presence`, `upload/…` | On a release approved for the app's data (`caller_may_hold`; [release approvals](/protocol/governance/#release-approvals)) |
+| `internal/view`, `call`, `events`, `storage`, `last-write`, `restore-point`, `xcalls`, `app/index`, `app-ready`, `blob/held`, `presence`, `upload/…` | On a release approved for the app's data (`caller_may_hold`; [release approvals](/protocol/governance/#release-approvals)) |
 | `internal/blob/get`, `GET internal/segment/{hash}` | Any node of the cluster for code (a bundle, a release `.mpk`); for any other blob or file segment, on a release approved for an app hosted here that marks it |
 | `internal/blob/delete` | Any node of the cluster, and no app hosted here may still mark the blob |
 | `internal/raft`, `raft-batch` | The node the RPC names as its sender (leader or candidate); for an app group also on an approved release and a replica or member of the group. The message's `target` must be this node (`421 NOT_ADDRESSEE`). A batch carries only heartbeats, and each item is judged alone |

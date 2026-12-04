@@ -865,8 +865,8 @@ fn components() -> Vec<Component> {
         .of::<super::apps::AppSecrets>(),
         component(
             "AppStorage",
-            "`GET /apps/{app}/storage`: keys, bytes, blobs, and when it last committed a write (Unix seconds; `null` before its first).",
-            "{ keys: uint, bytes: uint, blobs: uint, blobBytes: uint, lastWriteAt: uint | null }",
+            "`GET /apps/{app}/storage`: keys, bytes, the bytes of its files (`blobBytes`), and when it last committed a write (Unix seconds; `null` before its first).",
+            "{ keys: uint, bytes: uint, blobBytes: uint, lastWriteAt: uint | null }",
         )
         .of::<super::apps::AppStorage>(),
         component(
@@ -895,8 +895,8 @@ fn components() -> Vec<Component> {
         .of::<super::ops::BackupWritten>(),
         component(
             "CapabilityCard",
-            "`GET /packages/{package}/{version}/capabilities`: a release's capability card (the release, its signer, outbound prefixes, the origins its page may connect to (`connect`), secrets, `uses`, `fileGrants` (`export` when its runs may grant a caller the export of a file), `publicViews` (the views it serves to anyone) and ABI, as the consent page shows each side of an upgrade), and where an instance of it could send data (`null`: a member release is not installed here).",
-            "{ package: string, version: string, service: string | null, bundle: string, mpk: string, manifestHash: string, signer: string, name: string | null, author: string | null, outbound: string[], connect?: string[], secrets: any, secretBindings: string[], uses: any, abi: any, fileGrants?: (\"export\")[], bytesEgress?: bool, publicViews?: string[], destinations: string[] | null, members: { [string]: #UnitMember } | null }",
+            "`GET /packages/{package}/{version}/capabilities`: a release's capability card (the release, its signer, outbound prefixes, the origins its page may connect to (`connect`), secrets, `uses`, `publicViews` (the views it serves to anyone) and ABI, as the consent page shows each side of an upgrade), and where an instance of it could send data (`null`: a member release is not installed here).",
+            "{ package: string, version: string, service: string | null, bundle: string, mpk: string, manifestHash: string, signer: string, name: string | null, author: string | null, outbound: string[], connect?: string[], secrets: any, secretBindings: string[], uses: any, abi: any, bytesEgress?: bool, publicViews?: string[], destinations: string[] | null, members: { [string]: #UnitMember } | null }",
         )
         .of::<super::packages::CapabilityCard>(),
         component(
@@ -929,12 +929,6 @@ fn components() -> Vec<Component> {
             "{ app: string, destinations: string[], members: { [string]: #UnitMember }, egress: \"on\" | \"off\", offBy?: \"organization\" | \"instance\", summary?: string }",
         )
         .of::<super::upgrades::EgressView>(),
-        component(
-            "FileExport",
-            "What `POST /apps/{app}/files/{id}/export` answers: the file's size, SHA-256 and the hash of each of its segments (hex), in order, which the client checks each segment against.",
-            "{ app: string, id: string, size: uint, sha256: string, segments: string[] }",
-        )
-        .of::<super::exports::FileExport>(),
         component(
             "GovernanceSet",
             "What `SetDeploymentsGranted` answers: the cluster's governance after.",
@@ -1043,12 +1037,6 @@ fn components() -> Vec<Component> {
             "{ run: string }",
         )
         .of::<super::pipelines::PipelineCancelled>(),
-        component(
-            "PipelineRunExport",
-            "What `POST /apps/{app}/pipeline-runs/{run}/export` answers: the files of the run's final steps, each as a file export answers it, and the ids of those the app no longer holds (`missing`).",
-            "{ files: #FileExport[], missing?: string[] }",
-        )
-        .of::<super::exports::PipelineRunExport>(),
         component(
             "PipelineRunList",
             "`GET /apps/{app}/pipeline-runs`: the app's recent pipeline runs, newest first.",
@@ -1302,42 +1290,6 @@ fn components() -> Vec<Component> {
         )
         .of::<crate::component::XcallsReport>(),
         component(
-            "BlobList",
-            "`GET /apps/{app}/blobs`.",
-            "{ blobs: #BlobView[] }",
-        )
-        .of::<super::files::BlobList>(),
-        component(
-            "BlobStored",
-            "A blob stored, and the index of the app's log entry that holds it.",
-            "{ blobId: string, id: string, size: uint, index: uint }",
-        )
-        .of::<super::files::BlobStored>(),
-        component(
-            "BlobView",
-            "A blob of an app: its id (base58 `blobId` and hex `id`) and size.",
-            "{ blobId: string, id: string, size: uint }",
-        )
-        .of::<super::files::BlobView>(),
-        component(
-            "FileList",
-            "`GET /apps/{app}/files`.",
-            "{ files: #FileView[] }",
-        )
-        .of::<super::files::FileList>(),
-        component(
-            "FileStored",
-            "A file stored, and the index of the app's log entry that holds it.",
-            "{ blobId: string, id: string, size: uint, sha256: string, index: uint }",
-        )
-        .of::<super::files::FileStored>(),
-        component(
-            "FileView",
-            "A file of an app: its ids, size, SHA-256 (hex) and content type (absent for none).",
-            "{ blobId: string, id: string, size: uint, sha256: string, contentType?: string }",
-        )
-        .of::<super::files::FileView>(),
-        component(
             "BytesEgress",
             "`GET /apps/{app}/egress/bytes`: whether the app's release declares `bytes.egress`, and the owner's switch as last set (absent while it never was: off).",
             "{ declared: bool, switch: { on: bool, by: string, atMs: uint, epoch: uint } | null }",
@@ -1345,7 +1297,7 @@ fn components() -> Vec<Component> {
         .of::<super::bytes_egress::BytesEgress>(),
         component(
             "BytesEgressLog",
-            "`GET /apps/{app}/egress/bytes/log`: the last 1,000 rows of streams to callers outside the owner and the organization's members, oldest first: `refs` (the first 16 distinct files, hex), `refCount`, `by` (`account:<id>`, `key:<id>`, `visitor:<key>` or `public`), `bytes`, `atMs` and `count` (the identical streams of that caller within a minute of the first that the row folds, `bytes` their sum); `totals` count every stream ever logged, which the trimming of `rows` does not lower.",
+            "`GET /apps/{app}/egress/bytes/log`: the last 1,000 rows of streams to callers outside the owner and the organization's members, oldest first (`GET /apps/{app}/export/log` answers the same shape for the exports of the owner and members, each row one export): `refs` (the first 16 distinct files, hex), `refCount`, `by` (`account:<id>`, `key:<id>`, `visitor:<key>` or `public`), `bytes`, `atMs` and `count` (the identical streams of that caller within a minute of the first that the row folds, `bytes` their sum); `totals` count every stream ever logged, which the trimming of `rows` does not lower.",
             "{ rows: { seq: uint, refs: string[], refCount: uint, by: string, bytes: uint, atMs: uint, count: uint }[], totals: { rows: uint, bytes: uint } }",
         )
         .of::<super::bytes_egress::BytesEgressLog>(),
@@ -1355,24 +1307,6 @@ fn components() -> Vec<Component> {
             "{ index: uint }",
         )
         .of::<super::files::Logged>(),
-        component(
-            "PartTaken",
-            "A part taken: the part the session expects next.",
-            "{ next: uint }",
-        )
-        .of::<crate::node::PartTaken>(),
-        component(
-            "UploadStatus",
-            "An upload session's status: the file's size and the part it expects next.",
-            "{ uploadId: string, partBytes: uint, parts: uint, expiresAt: uint, size: uint, next: uint }",
-        )
-        .of::<crate::node::UploadStatus>(),
-        component(
-            "UploadView",
-            "An upload session: its id, the size of each part (the last may be shorter), how many parts and when it lapses unless a part arrives (Unix seconds).",
-            "{ uploadId: string, partBytes: uint, parts: uint, expiresAt: uint }",
-        )
-        .of::<crate::node::UploadView>(),
         component(
             "VersionDeadline",
             "A mero-tee release's end-of-new-work deadline: `after` RFC 3339, `afterSecs` Unix seconds.",
@@ -2141,7 +2075,7 @@ fn components() -> Vec<Component> {
         .of::<crate::egress::UnitMember>(),
         component(
             "UpdateReason",
-            "Why an update is red (`calimero_bundle::update::Reason`): `member` names a member by its path, `null` for the instance itself. `secretBindingChanged`: the release declares secret `name` it did not (`before` null) or binds it elsewhere (another host or place, or a path its earlier binding did not cover; fewer paths is not a change), each binding in one line. `unclassified`: the release a part runs or moves to (`package`, `version`) is no longer installed, so the update could not be classified and is taken as red. `pinsLineage`: the part, not pinned yet, moves into a release of `package` declaring `lineage: pinned`, so from then on it moves only to that package's newer releases by the same publisher. `grantsFileExports`: the part moves into a release of `package` declaring `files.grants = export` from one that does not, so its runs may let someone other than the owner and the organization's members export one of its files. `bytesEgress`: the part moves into a release of `package` declaring `bytes.egress` from one that does not, so its views may stream bytes to callers outside the organization once the owner turns that on.",
+            "Why an update is red (`calimero_bundle::update::Reason`): `member` names a member by its path, `null` for the instance itself. `secretBindingChanged`: the release declares secret `name` it did not (`before` null) or binds it elsewhere (another host or place, or a path its earlier binding did not cover; fewer paths is not a change), each binding in one line. `unclassified`: the release a part runs or moves to (`package`, `version`) is no longer installed, so the update could not be classified and is taken as red. `pinsLineage`: the part, not pinned yet, moves into a release of `package` declaring `lineage: pinned`, so from then on it moves only to that package's newer releases by the same publisher. `bytesEgress`: the part moves into a release of `package` declaring `bytes.egress` from one that does not, so its views may stream bytes to callers outside the organization once the owner turns that on.",
             r#"{ code: "signerChanged", member: string | null, from: string, to: string } | { code: "egressAdded", destinations: string[] } | { code: "stateVersionChanged", member: string | null, from: uint | null, to: uint | null } | { code: "memberAdded", member: string, package: string, egress: string[] } | { code: "memberRemoved", member: string, package: string, egress: string[] } | { code: "delegatedMethodsAdded", member: string | null, package: string, methods: string[] } | { code: "secretBindingChanged", member: string | null, name: string, before: string | null, after: string } | { code: "pinsLineage", member: string | null, package: string } | { code: "bytesEgress", member: string | null, package: string } | { code: "unclassified", member: string | null, package: string, version: string }"#,
         )
         .of::<calimero_bundle::update::Reason>(),
@@ -2698,7 +2632,7 @@ fn operations() -> Vec<Op> {
             .ok("{}")
             .errors(&[(404, "NOT_FOUND"), (413, "TOO_LARGE")]),
         get("/apps/{app}/storage", "app_storage", AppAccess, "What an app stores")
-            .about("Keys, bytes and blobs held, and `lastWriteAt` (Unix seconds of its last committed write, `null` before one).")
+            .about("Keys, bytes and the bytes of files held, and `lastWriteAt` (Unix seconds of its last committed write, `null` before one).")
             .ok("#AppStorage"),
         get("/apps/{app}/usage", "app_usage", SignedIn, "An app's runs per day")
             .about("The owner or an organization admin: `today` and the 30 `days` before it, figures as decimal strings; `wallMs` is information only.")
@@ -2946,75 +2880,25 @@ fn operations() -> Vec<Op> {
             .ok("{}")
             .step_up()
             .errors(&[(404, "NOT_FOUND"), (403, "FORBIDDEN"), (404, "NOT_ATTACHED"), (409, "FEATURE_NOT_ACTIVE")]),
-        post("/apps/{app}/blobs", "blob_upload", AppAccess, "Upload a blob")
-            .about("A plain blob, stored with the request's `Content-Type`, which a component app's download answers with: any media type (printable ASCII, 127 bytes at most; another is `400 BAD_REQUEST`), `application/octet-stream` when the request names none. Send the blob's own type, not `*/*`, which would be stored as its type. Any `sealed` parameter, `true` or `false`, is refused `400 USE_FILES_API`: files go through `/files`.")
-            .query::<super::BlobUploadQuery>("{ sealed?: bool }")
-            .raw("*/*", "the blob; its `Content-Type` is the type it is stored and served with")
-            .ok("#BlobStored")
-            .errors(&[(400, "USE_FILES_API"), (413, "TOO_LARGE"), (429, "QUOTA_EXCEEDED")]),
-        get("/apps/{app}/blobs", "blob_list", AppAccess, "List an app's blobs")
-            .about("Plain blobs only.")
-            .ok("#BlobList"),
-        get("/apps/{app}/blobs/{id}", "blob_download", AppAccess, "Download a blob")
-            .about("`{id}` is base58 or hex; `grant` is a link the app made (`BlobRef::grant`).")
-            .query::<super::BlobGrant>("{ grant?: string }")
-            .any_bytes("the blob: a component app's under the MIME type it was stored with, otherwise `application/octet-stream`")
-            .errors(&[(404, "NOT_FOUND"), (503, "UNAVAILABLE")]),
-        delete("/apps/{app}/blobs/{id}", "blob_delete", AppAccess, "Forget a blob")
-            .about("The owner or an organization admin.")
-            .ok("#Logged")
+        post("/apps/{app}/export", "export_app", AccountHolder, "Export the whole app")
+            .about("The app's owner or an admin of its organization, with a passkey over this export (`412` first; the retry's body adds `confirm`), and never an API key (`403`, whatever its scope). Anyone else is refused as `GET /apps/{app}/egress/bytes/log` refuses them. 30 a minute per account, one at a time per app (`503 BUSY`). No app code runs, and the egress switch does not apply. Answers `Content-Type: application/vnd.calimero.stream` as a streamed view does (its record, the bytes, the SHA-256 trailer), and the record also carries `manifest`: `{ app, index, atMs, state, refs, missing, complete }`, the log index the export is taken at, the app's state as a file of rows (`state`: id, size, SHA-256, segments), each file the app holds that may leave and whose segments could be had (`refs`: id, size, SHA-256, `contentType`, segments), the files whose segments could not be had (`missing`), and `complete`: `missing` is empty. The bytes are the state, then each ref in the manifest's order; a segment that cannot be had after the manifest was sent ends the body with an error, so a cut stream never looks whole. Never in the export: secrets, run scopes, run-scoped files, a run's logs and files a pipeline run holds. A node that does not host the app answers `503`; so does one that cannot show the caller still manages the app, and a stream already going stops when they no longer do.")
+            .json::<super::app_export::ExportBody>("{ confirm?: #Confirm }")
+            .any_bytes("the stream, `application/vnd.calimero.stream`")
+            .step_up()
+            .errors(&[(401, "UNAUTHENTICATED"), (403, "FORBIDDEN"), (404, "NOT_FOUND"), (409, "NOT_SUPPORTED"), (429, "TOO_MANY_EXPORTS"), (503, "BUSY"), (503, "UNAVAILABLE")]),
+        get("/apps/{app}/export/log", "export_log", AccountHolder, "An app's export log")
+            .about("Every export made through `POST /apps/{app}/export` and `POST /apps/{app}/export/{reference}` by the app's owner or an organization member, as core logged it before any byte left (the app cannot write or drop a row), the last 1,000, with `by` as `account:<id>`, `refs` the file's id or for a whole export the state's SHA-256 followed by the first files, and `bytes`; the egress log holds none of them. The app's owner or an admin of its organization.")
+            .ok("#BytesEgressLog")
             .errors(&[(403, "FORBIDDEN"), (404, "NOT_FOUND")]),
-        get("/apps/{app}/blobs/{id}/info", "blob_info", AppAccess, "A blob's size")
-            .ok("#BlobView")
-            .errors(&[(404, "NOT_FOUND"), (409, "NOT_SUPPORTED")]),
-        post("/apps/{app}/blobs/{id}/revoke", "blob_revoke", AppAccess, "Invalidate a blob's grants")
-            .about("The grants made so far for a published blob; the owner or an organization admin.")
-            .ok("#Logged")
-            .errors(&[(403, "FORBIDDEN"), (404, "NOT_FOUND")]),
-        post("/apps/{app}/files", "files_upload", SignedIn, "Upload a file")
-            .about("Up to 16 MiB in one request; the owner and the organization's members. A `Content-Type` other than `application/octet-stream` (printable ASCII, at most 127 bytes, else `400 BAD_CONTENT_TYPE`) is the file's; bytes the app holds already keep theirs. A client names a file's type when it begins an upload session (`contentType`).")
-            .raw("application/octet-stream", "the file")
-            .ok("#FileStored")
-            .errors(&[(400, "BAD_CONTENT_TYPE"), (403, "FORBIDDEN"), (413, "TOO_LARGE"), (429, "KEY_UPLOAD_LIMIT"), (429, "QUOTA_EXCEEDED")]),
-        get("/apps/{app}/files", "files_list", SignedIn, "List an app's files")
-            .ok("#FileList"),
-        post("/apps/{app}/files/uploads", "upload_begin", SignedIn, "Begin a file upload")
-            .about("A session for a file of `size` bytes, sent in parts of `partBytes`; `contentType` (printable ASCII, at most 127 bytes) is the file's.")
-            .json::<super::BeginUpload>("{ size: uint, contentType?: string }")
-            .ok("#UploadView")
-            .errors(&[(400, "BAD_CONTENT_TYPE"), (413, "TOO_LARGE"), (429, "KEY_UPLOAD_LIMIT"), (429, "QUOTA_EXCEEDED")]),
-        get("/apps/{app}/files/uploads/{upload}", "upload_status", SignedIn, "Where an upload is")
-            .ok("#UploadStatus"),
-        delete("/apps/{app}/files/uploads/{upload}", "upload_abort", SignedIn, "Abort an upload")
-            .ok("{}"),
-        put("/apps/{app}/files/uploads/{upload}/parts/{k}", "upload_part", SignedIn, "Send one part")
-            .about("Part `k` (from 0), raw bytes; a part out of order (`409 PART_OUT_OF_ORDER`), or one that differs from the part sent before as `k` (`409 PART_CONFLICT`), answers the next one expected in `details.next`.")
-            .raw("application/octet-stream", "the part")
-            .ok("#PartTaken")
-            .errors(&[(400, "BAD_REQUEST"), (400, "BAD_PART"), (409, "PART_CONFLICT"), (409, "PART_OUT_OF_ORDER"), (503, "FILES_UNAVAILABLE")]),
-        post("/apps/{app}/files/uploads/{upload}/complete", "upload_complete", SignedIn, "Commit an upload")
-            .about("Charges and commits the file; a retry answers the same file. `409 UPLOAD_INCOMPLETE` names the part still missing.")
-            .ok("#FileStored")
-            .errors(&[(409, "UPLOAD_INCOMPLETE")]),
-        get("/apps/{app}/files/{id}", "file_info", SignedIn, "One file")
-            .about("Its plaintext size and SHA-256, never its key.")
-            .ok("#FileView")
-            .errors(&[(404, "NOT_FOUND")]),
-        post("/apps/{app}/files/{id}/export", "exports::export", SignedIn, "A file's record, to export it")
-            .about("The owner and the organization's members, 30 a minute per account; or, with `grant`, an export grant one of the app's runs made (`runs.grant-export`, a release declaring `files.grants = export`) for the caller, a person or API key who reaches the app, until it expires (at most 10 minutes), 300 a minute per app; a grant that does not hold is `404`, and below cluster version 1.0.0-rc.41 `409 FEATURE_NOT_ACTIVE`. Answers the file's size, SHA-256 and `segments` (each one's hash, hex); the client then fetches each segment from `segments/{k}` and checks it against its hash, and the whole against the size and SHA-256. A file is not encrypted on its own: it moves only over the sealed channel.")
-            .query::<super::exports::ExportGrant>("{ grant?: string }")
-            .ok("#FileExport")
-            .errors(&[(400, "BAD_REQUEST"), (403, "FORBIDDEN"), (404, "NOT_FOUND"), (409, "FEATURE_NOT_ACTIVE"), (429, "TOO_MANY_EXPORTS")]),
+        post("/apps/{app}/export/{reference}", "export_ref", SignedIn, "Export one file of the app")
+            .about("The owner and the organization's members, 30 a minute per account (shared with the whole-app export), held to the files routes' reach rules: an API key made for pipelines reaches only the files of its pipelines (`404` for another), and a key scoped to methods without `__blob` is `403`. One file the app holds, as a streamed view sends it: no app code, no egress switch. A file the app does not hold, one held by another app, a run-scoped one and one that may not leave are `404`. The stream stops when the caller stops being a member.")
+            .any_bytes("the stream, `application/vnd.calimero.stream`")
+            .errors(&[(400, "BAD_REQUEST"), (401, "UNAUTHENTICATED"), (403, "FORBIDDEN"), (404, "NOT_FOUND"), (429, "TOO_MANY_EXPORTS"), (503, "BUSY")]),
         get("/apps/{app}/public/{method}", "public_view_read", Anyone, "Read a public view")
             .about("A view the app's release marks `public_view`, run as an anonymous visitor with no credentials: a value answers as JSON (at most 64 KiB, `413 TOO_LARGE`), a stream as its bytes with the first file's content type (`application/octet-stream` for none). Egress: the release declares `bytes.egress` and the owner has it on, else `404` with no hint whether the method exists, as for a method not marked `public_view`. `args` is the view's arguments as URL-encoded JSON (at most 16 KiB of query; `400 BAD_QUERY`), `minIndex` an entry the view waits for (`503 NOT_CAUGHT_UP`). Also served in the clear (a `GET` or `HEAD` outside the sealed channel, `Access-Control-Allow-Origin: *`), so a browser's `<img>` reads it; every answer carries `Content-Security-Policy: sandbox; default-src 'none'` and `X-Content-Type-Options: nosniff`, and a success is cached at most 60 s. A stream is logged in the egress log as `public` and is cut when the owner turns egress off. A read that reaches a marked method of an app this node holds open takes from 600 a minute per app on each node and 6,000 per node (`429 TOO_MANY_READS`); each default read is served through the app's leader, which carries the sum over nodes. A value is not logged or counted, so with the switch on up to about 37.5 MiB a minute per app per node (600 values of 64 KiB) leave unlogged; streams are logged. The operator rate-limits per client at the TLS front. A `HEAD` of a stream sends its headers only: no body, no stream slot, no log row. Anything short of a declaring app, a marked method and the switch on (as this node holds it) is the same `404`, before `args` is read and before a read token is taken. Any other method is `405`; `Range` is not supported.")
             .query::<super::public_views::PublicViewQuery>("{ args?: string, minIndex?: uint }")
             .any_bytes("the view's value as JSON, or the stream's bytes")
             .errors(&[(400, "BAD_QUERY"), (404, "NOT_FOUND"), (413, "TOO_LARGE"), (429, "TOO_MANY_READS"), (503, "NOT_CAUGHT_UP")]),
-        get("/apps/{app}/files/{id}/segments/{k}", "exports::segment", SignedIn, "One segment of a file")
-            .about("Segment `k` (from 0) of the file, raw; the owner and the organization's members, or the holder of an export `grant` for the file (as `export`).")
-            .query::<super::exports::ExportGrant>("{ grant?: string }")
-            .any_bytes("the segment's bytes, `application/octet-stream`")
-            .errors(&[(400, "BAD_REQUEST"), (403, "FORBIDDEN"), (404, "NOT_FOUND"), (404, "NO_SUCH_SEGMENT")]),
         post("/pipelines/validate", "pipelines::validate", SignedIn, "Validate a pipeline")
             .about("Every problem of `source`; with `package` and `version` (both, a release the caller sees) also against that release's methods, modules and the cluster's pools. Writes nothing.")
             .json::<super::pipelines::ValidateBody>("{ source: string, package?: string, version?: string }")
@@ -3066,10 +2950,6 @@ fn operations() -> Vec<Op> {
             .query::<super::pipeline_receipt::ReceiptQuery>("{ version?: uint }")
             .ok("#SignedPipelineReceipt")
             .errors(&[(400, "BAD_VERSION"), (403, "FORBIDDEN"), (404, "NOT_FOUND"), (409, "RUN_NOT_ENDED")]),
-        post("/apps/{app}/pipeline-runs/{run}/export", "exports::export_run", SignedIn, "Export a pipeline run's outputs")
-            .about("The owner and the organization's members. For an ended run: the record of every file its steps made, cached ones included, as a file export answers it; the client fetches and checks each file's segments as for a file export. However many files, one export of the account's 30 a minute.")
-            .ok("#PipelineRunExport")
-            .errors(&[(400, "BAD_REQUEST"), (403, "FORBIDDEN"), (404, "NOT_FOUND"), (409, "RUN_NOT_ENDED"), (429, "TOO_MANY_EXPORTS")]),
         post("/apps/{app}/pipeline-runs/{run}/cancel", "pipelines::cancel", SignedIn, "Cancel a pipeline run")
             .about("The owner and the organization's members. Its pending steps end cancelled and its running steps' runs stop.")
             .ok("#PipelineCancelled")
@@ -3734,7 +3614,7 @@ const TAGS: &[(&str, &str)] = &[
     ),
     (
         "Apps",
-        "App instances: calls, views, events, upgrades, blobs and files.",
+        "App instances: calls, views, events, upgrades and exports.",
     ),
     (
         "Organizations",
@@ -4130,7 +4010,6 @@ mod tests {
         ("actions::", include_str!("actions.rs")),
         ("crate::consent_page::", include_str!("../consent_page.rs")),
         ("restore::", include_str!("restore.rs")),
-        ("exports::", include_str!("exports.rs")),
         ("pipelines::", include_str!("pipelines.rs")),
         ("pipeline_events::", include_str!("pipeline_events.rs")),
         ("pipeline_receipt::", include_str!("pipeline_receipt.rs")),
@@ -4401,6 +4280,15 @@ mod tests {
             }
         }
         wrong
+    }
+
+    /// The whole-app export answers a stream and needs a passkey step-up: its entry says both, so
+    /// every generated client can answer the `412`.
+    #[test]
+    fn the_whole_app_export_declares_its_step_up() {
+        let doc = document();
+        let post = &doc["paths"]["/apps/{app}/export"]["post"];
+        assert_eq!(post["x-calimero-step-up"], json!(true), "{post}");
     }
 
     #[test]

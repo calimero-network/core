@@ -28,6 +28,7 @@ url.workspace = true
 zeroize.workspace = true
 
 calimero-identity.workspace = true
+calimero-primitives.workspace = true
 calimero-sealed.workspace = true
 calimero-tee-attestation.workspace = true
 calimero-tee-release.workspace = true

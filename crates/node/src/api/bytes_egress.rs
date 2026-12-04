@@ -7,6 +7,7 @@
 //! - `GET /apps/{app}/egress/bytes/log`: they read the log of every stream to a caller outside
 //!   the owner and the organization's members.
 
+use std::collections::BTreeSet;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -22,7 +23,10 @@ use super::files::Logged;
 use super::limits::EGRESS_STARTS_PER_MINUTE;
 use super::{consent, holder, manages_app, may_handle_files, ApiResult};
 use crate::app::Status;
-use crate::component::blobs::{EgressRow, EgressState, EgressSwitch, EgressTotals};
+use crate::component::blobs::{
+    EgressRow, EgressState, EgressSwitch, EgressTotals, MAX_EGRESS_ROW_REFS,
+};
+use crate::component::parse_hex32;
 use crate::error::ApiError;
 use crate::node::{require_caught_up, CallRequest, Node};
 use crate::types::{AppRecord, Caller};
@@ -63,31 +67,33 @@ pub struct BytesEgress {
     switch: Option<EgressSwitch>,
 }
 
-/// What `GET /apps/{app}/egress/bytes/log` answers.
+/// What `GET /apps/{app}/egress/bytes/log` and `GET /apps/{app}/export/log` answer.
 #[derive(Debug, Serialize, Deserialize)]
 pub struct BytesEgressLog {
     /// The newest rows, oldest first.
-    rows: Vec<EgressRow>,
+    pub(super) rows: Vec<EgressRow>,
     /// Streams and bytes ever logged, which trimming the rows does not lower.
-    totals: EgressTotals,
+    pub(super) totals: EgressTotals,
 }
 
 /// The caller and the app, when the caller is the app's owner or manages its organization's
-/// apps; anyone else is refused as for an app they cannot see.
-async fn manager(
+/// apps; anyone else is refused as for an app they cannot see. `what` finishes "only the app's
+/// owner or an admin of its organization ...".
+pub(super) async fn manager(
     node: &Node,
     headers: &HeaderMap,
     app_id: &str,
+    what: &str,
 ) -> Result<(super::Principal, AppRecord), ApiError> {
     let app = node.app(&node.canonical_app_id(app_id)).await?;
-    app.require_files_app()?;
+    crate::types::require_files_app(&app)?;
     let p = holder(node, headers).await?;
     require_caught_up(node.org_fresh(&app.org).await)?;
     p.within(node, &app)?;
     if !manages_app(node, &app, p.caller.account()) {
-        let refused = ApiError::forbidden(
-            "only the app's owner or an admin of its organization sets its bytes egress",
-        );
+        let refused = ApiError::forbidden(&format!(
+            "only the app's owner or an admin of its organization {what}"
+        ));
         return Err(super::apps::hidden_from(
             node,
             &app,
@@ -105,7 +111,7 @@ pub(super) async fn bytes_egress_set(
     Path(app_id): Path<String>,
     Json(body): Json<EgressBody>,
 ) -> ApiResult<Json<Logged>> {
-    let (p, app) = manager(&node, &headers, &app_id).await?;
+    let (p, app) = manager(&node, &headers, &app_id, "sets its bytes egress").await?;
     if body.on && !node.declares_bytes_egress(&app.app_id, &app.bundle) {
         return Err(ApiError::new(
             409,
@@ -146,7 +152,7 @@ pub(super) async fn bytes_egress_read(
     headers: HeaderMap,
     Path(app_id): Path<String>,
 ) -> ApiResult<Json<BytesEgress>> {
-    let (_p, app) = manager(&node, &headers, &app_id).await?;
+    let (_p, app) = manager(&node, &headers, &app_id, "reads its bytes egress").await?;
     let state = node.bytes_egress_strong(&app, false).await?;
     Ok(Json(BytesEgress {
         declared: node.declares_bytes_egress(&app.app_id, &app.bundle),
@@ -163,24 +169,27 @@ pub(super) async fn bytes_egress_log(
     headers: HeaderMap,
     Path(app_id): Path<String>,
 ) -> ApiResult<Json<BytesEgressLog>> {
-    let (_p, app) = manager(&node, &headers, &app_id).await?;
+    let (_p, app) = manager(&node, &headers, &app_id, "reads its bytes egress log").await?;
     let EgressState { rows, totals, .. } = node.bytes_egress_strong(&app, true).await?;
     Ok(Json(BytesEgressLog { rows, totals }))
 }
 
-/// A non-member's stream asking, off its send loop, whether egress is still on: a definite off
-/// cuts it at once, a check that cannot be answered only once none was for [`EGRESS_GRACE`].
+/// A non-member's stream asking, off its send loop, whether egress is still on for its app and
+/// for the apps its bytes came from: a definite off cuts it at once, a check that cannot be
+/// answered only once none was for [`EGRESS_GRACE`].
 pub(crate) struct EgressWatch {
     app: AppRecord,
+    sources: Vec<String>,
     confirmed: Instant,
     asked: Instant,
     check: Option<JoinHandle<Result<bool, ApiError>>>,
 }
 
 impl EgressWatch {
-    pub(crate) fn new(app: AppRecord) -> Self {
+    pub(crate) fn new(app: AppRecord, sources: Vec<String>) -> Self {
         Self {
             app,
+            sources,
             confirmed: Instant::now(),
             asked: Instant::now(),
             check: None,
@@ -201,9 +210,10 @@ impl EgressWatch {
         if self.check.is_none() && self.asked.elapsed() >= EGRESS_RECHECK {
             self.asked = Instant::now();
             let (node, app) = (Arc::clone(node), self.app.clone());
-            self.check = Some(tokio::spawn(
-                async move { node.egress_open_now(&app).await },
-            ));
+            let sources = self.sources.clone();
+            self.check = Some(tokio::spawn(async move {
+                Ok(node.egress_open_now(&app).await? && node.sources_open(&sources).await?)
+            }));
         }
         if self.confirmed.elapsed() >= tuned!(node, EGRESS_GRACE, EGRESS_GRACE) {
             return Err("bytes egress could not be confirmed");
@@ -221,6 +231,15 @@ fn named(caller: &Caller) -> String {
         Caller::Public => "public".to_owned(),
         Caller::App { .. } | Caller::System => "app".to_owned(),
     }
+}
+
+/// What the `__exported` entry carries: the refs its row keeps and how many there were, so an
+/// export of any number of files fits one entry.
+fn exported_args(mut refs: Vec<String>, account: &str, bytes: u64) -> serde_json::Value {
+    let ref_count = refs.len();
+    refs.truncate(MAX_EGRESS_ROW_REFS);
+    let by = format!("account:{account}");
+    json!({ "refs": refs, "refCount": ref_count, "by": by, "bytes": bytes })
 }
 
 impl Node {
@@ -310,17 +329,77 @@ impl Node {
             .unwrap_or(false)
     }
 
+    /// Whether egress is open for every app of `sources`, each as [`Self::egress_open_now`] judges
+    /// it: closed for one that no longer exists, `503` when one cannot be read.
+    pub(crate) async fn sources_open(&self, sources: &[String]) -> Result<bool, ApiError> {
+        for id in sources {
+            let Some(app) = self.authoritative_app(id) else {
+                return Ok(false);
+            };
+            if !self.egress_open_now(&app).await? {
+                return Ok(false);
+            }
+        }
+        Ok(true)
+    }
+
+    /// The apps the bytes of the files `refs` (hex) of `app` were received from, as the app's
+    /// leader records them; a ref it holds no file for names none.
+    pub(crate) async fn sources_of(
+        &self,
+        app: &AppRecord,
+        refs: &[String],
+    ) -> Result<Vec<String>, ApiError> {
+        let mut sources = BTreeSet::new();
+        for id in refs {
+            let Some(raw) = parse_hex32(id) else {
+                continue;
+            };
+            match super::files::sealed_file(self, app, &raw, |_| true).await {
+                Ok((_, seal)) => sources.extend(seal.sources),
+                Err(e) if e.status == 404 => {}
+                Err(e) => return Err(e),
+            }
+        }
+        Ok(sources.into_iter().collect())
+    }
+
+    /// Records an export by `account` of `refs` (hex) and `bytes` in the app's export log, as the
+    /// app's leader writes it, before any byte leaves: `503` when it was not logged.
+    pub(crate) async fn log_export(
+        &self,
+        app: &AppRecord,
+        account: &str,
+        refs: Vec<String>,
+        bytes: u64,
+    ) -> Result<(), ApiError> {
+        let a = self
+            .call(&CallRequest::host(
+                app.app_id.clone(),
+                "__exported",
+                exported_args(refs, account, bytes),
+                Caller::System,
+            ))
+            .await?;
+        if a.status != Status::Ok {
+            return Err(ApiError::unavailable("the export could not be logged"));
+        }
+        Ok(())
+    }
+
     /// Lets a stream of `refs` (hex) and `bytes` start to a non-member `caller` once the app's
-    /// leader logged it, while egress is open; otherwise `404`, `429` past the caller's starts
-    /// of the minute, or `503` when it was not logged.
+    /// leader logged it, while egress is open for the app and for each of `sources`, the apps
+    /// the refs' bytes came from; otherwise `404`, `429` past the caller's starts of the minute,
+    /// or `503` when it was not logged.
     pub(crate) async fn egress_stream(
         &self,
         app: &AppRecord,
         caller: &Caller,
-        refs: Vec<String>,
+        (refs, sources): (Vec<String>, &[String]),
         bytes: u64,
     ) -> Result<(), ApiError> {
-        self.egress_release(app, caller, refs, bytes, true).await
+        self.egress_release(app, caller, (refs, sources), bytes, true)
+            .await
     }
 
     /// Logs the files a run for `caller` opened (hex id and size) before its answer goes out, when
@@ -350,11 +429,12 @@ impl Node {
         if !own_page && may_handle_files(self, &app, caller.account()) {
             return Ok(());
         }
-        let refs = opened.iter().map(|(id, _)| id.clone()).collect();
+        let refs: Vec<String> = opened.iter().map(|(id, _)| id.clone()).collect();
         let bytes = opened
             .iter()
             .fold(0, |sum: u64, (_, size)| sum.saturating_add(*size));
-        self.egress_release(&app, caller, refs, bytes, limited)
+        let sources = self.sources_of(&app, &refs).await?;
+        self.egress_release(&app, caller, (refs, &sources), bytes, limited)
             .await
     }
 
@@ -362,11 +442,11 @@ impl Node {
         &self,
         app: &AppRecord,
         caller: &Caller,
-        refs: Vec<String>,
+        (refs, sources): (Vec<String>, &[String]),
         bytes: u64,
         limited: bool,
     ) -> Result<(), ApiError> {
-        if !self.egress_open_now(app).await? {
+        if !self.egress_open_now(app).await? || !self.sources_open(sources).await? {
             return Err(ApiError::not_found("no such stream"));
         }
         let by = named(caller);

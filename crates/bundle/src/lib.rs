@@ -12,10 +12,12 @@
 //! - [`archive`]: the `.mpk` itself, and [`VerifiedBundle`], the only way to its bytes;
 //! - `signature`: canonical bytes, hashes, Ed25519 and `did:key`;
 //! - `manifest`: [`BundleManifest`] and its nested shapes;
+//! - `approval`: what an approver approved of an app's declared outbound prefixes;
 //! - `policy`, `url`, `uses`, [`secrets`], `frontend`: what a manifest may declare, and the
 //!   rules a node enforces on it at install;
 //! - [`update`]: whether moving from one release to another changes where data can go.
 
+mod approval;
 pub mod archive;
 mod frontend;
 #[cfg(feature = "html")]
@@ -31,6 +33,7 @@ mod uses;
 #[cfg(test)]
 mod test_support;
 
+pub use approval::{merge_approval, Approval, MAX_OUTBOUND_APPROVALS};
 pub use archive::{
     extract_bundle_manifest, is_bundle_blob, validate_artifact_path, validate_path_component,
     VerifiedBundle, VerifiedContents, VerifiedWasm, MAX_ARCHIVE_BYTES,
@@ -43,14 +46,11 @@ pub use frontend::{
 pub use html::check_frontend_html;
 pub use manifest::{
     BundleArtifact, BundleBuildInfo, BundleHandlers, BundleInterfaces, BundleLinks, BundleManifest,
-    BundleMetadata, BundleService, BundleSignature, WasmArtifact, MAX_MANIFEST_BYTES,
+    BundleMetadata, BundleService, BundleSignature, RemovedError, WasmArtifact, MAX_MANIFEST_BYTES,
     MAX_PIPELINES_PER_PACKAGE, MAX_PIPELINE_BYTES, MAX_RECIPES_PER_PACKAGE, MAX_RECIPE_BYTES,
     RECIPES_DIR, RECIPE_EXTENSION,
 };
-pub use policy::{
-    file_grants, BundleBytes, BundleFiles, FileGrants, GuestPolicy, InstanceOrg, Lineage,
-    UpgradeAuthority,
-};
+pub use policy::{BundleBytes, GuestPolicy, InstanceOrg, Lineage, UpgradeAuthority};
 pub use secrets::{
     is_forbidden_header, is_secret_body_field, is_secret_format, is_secret_header, is_secret_name,
     is_secret_path, is_stream_text, path_covers, BundleSecret, BundleStream, SecretPlacement,

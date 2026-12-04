@@ -8,8 +8,8 @@
 //! format byte, then the command as CBOR: `{ "op": <name>, "args": <its fields> }`), field by
 //! field (pinned there by `the_host_cores_entry_size_is_the_logs`). A CBOR map's length does
 //! not depend on the order of its entries, so the fields are built in any order. It leaves out
-//! what only a node knows: an xcall delivery's source fields, and the marks of files, published
-//! outputs and started compute runs (their keys and segment hashes are the node's).
+//! what only a node knows: an xcall delivery's source fields, and the marks of files and started
+//! compute runs (their keys and segment hashes are the node's).
 
 use calimero_cbor::Value as Cbor;
 use serde_json::{json, Value};

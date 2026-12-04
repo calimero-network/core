@@ -110,11 +110,7 @@ impl Kind {
     }
 }
 
-/// Who an app's usage is billed to: its organization's id.
-#[must_use]
-pub fn payer(app: &AppRecord) -> String {
-    app.org.clone()
-}
+pub use calimero_control_plane::usage::payer;
 
 /// An account as a developer billed for its deployments' instances:
 /// `account:{account}` (`:` is not base64url, so it never collides with an

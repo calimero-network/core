@@ -251,7 +251,7 @@ organization (`org`), teams of it (`team`), named people (`account`: a member, o
 a **guest**, each with an optional app-defined `scope`), `anyone` (any
 signed-in account; no grant admits a caller without an account), and public
 links (`link`, whose token's holders call its public methods as visitors, the
-only way in without an account). No grant is the owner alone. Not a blob **grant**. See
+only way in without an account). No grant is the owner alone. See
 [App access](/protocol/organizations/#app-access).
 
 **Guest (of an instance)** — An account named on one app instance (an
@@ -363,9 +363,6 @@ version: an upgrade is code only and a named `migrate` is refused
 **Blob** — Content in the cluster's blob store; an app's own blobs are those
 the node records for it and its state refers to with a `BlobRef`. See
 [Blobs](/protocol/blobs/).
-
-**Grant** — A time-limited download link for one of an app's blobs
-(`blobs.grant`, 1 s to 24 h), usable with no session. Not an **access grant**.
 
 **Private space** — An account's own part of an app's state: in
 `calimero-sdk`, a `PerUser<T>` value, which each account reads and writes only

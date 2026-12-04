@@ -18,6 +18,7 @@ TRUST_BOUNDARY_PATHS = (  # a directory, or the `<path>.rs` module file beside i
     "crates/app-downloader",
     "crates/bundle",
     "crates/client",
+    "crates/control-plane",
     "crates/node",
     "crates/identity",
     "crates/kms-client",

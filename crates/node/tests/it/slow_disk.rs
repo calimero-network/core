@@ -101,7 +101,7 @@ where
     out
 }
 
-/// A blob upload (`POST /apps/{app}/blobs` stores through `Node::store_blob`)
+/// A blob stored through `Node::store_blob`
 /// and a bundle (`POST /bundles`, `Node::replicate_bundle`) waiting for a slow
 /// disk leave the worker to the node's other work.
 #[tokio::test(flavor = "multi_thread", worker_threads = 1)]

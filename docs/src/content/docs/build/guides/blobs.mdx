@@ -1,6 +1,6 @@
 ---
 title: Files and blobs
-description: Store large binaries for an app — files written from a run, blobs uploaded by a client — keep them by BlobRef, read them back and hand out download grants.
+description: Store large binaries for an app - files written from a run or sent as a call's byte body - keep them by BlobRef and read them back.
 sidebar:
   order: 5
 ---
@@ -9,16 +9,14 @@ import { Aside } from '@astrojs/starlight/components';
 
 **Task:** store a large binary (a file, an image) for your app and read it back.
 
-Blobs live outside the app's state: the bytes go to the cluster's sealed blob
-store, and the state keeps a `BlobRef`, the blob's SHA-256. A reference in state
-is what keeps a blob: drop the reference and the blob goes. The store and its
-replication are in the [blobs reference](/protocol/blobs/).
+Files live outside the app's state: the bytes go to the app's replicas, and the state keeps a `BlobRef`, the file's id.
+A reference in state is what keeps a file: drop the reference and the file goes.
+The store and its replication are in the [blobs reference](/protocol/blobs/).
 
-## Keep a blob a client uploaded
+## Keep a file a client sent
 
-A client uploads to `POST /apps/{app}/blobs` and gets back the blob's id (64
-hex digits). It then calls a method with that id; a `BlobRef` parameter takes it
-as a string:
+A client sends a file as the byte body of a call (`POST /apps/{app}/methods/{method}`, at most 16 MiB), to a method marked `#[app::accepts_body]`.
+The method reads its ref with `files::body()` and stores it:
 
 ```rust
 #[app::state(version = 1)]
@@ -27,25 +25,27 @@ pub struct Files {
     kept: UnorderedMap<String, BlobRef>,
 }
 
-pub fn attach(&mut self, name: String, file: BlobRef) -> app::Result<()> {
-    let Some(info) = file.info() else {
-        app::bail!(Error::NotUploaded);
+#[app::accepts_body]
+pub fn attach(&mut self, name: String) -> app::Result<()> {
+    let Some(file) = files::body() else {
+        app::bail!(Error::NoBody);
     };
-    env::log(&format!("{name}: {} bytes of {}", info.size, info.mime));
+    if let Some(info) = files::info(&file) {
+        env::log(&format!("{name}: {} bytes", info.size));
+    }
     self.kept.insert(&name, &file)?;
     Ok(())
 }
 ```
 
-`BlobRef::info()` is `None` for a blob the app does not hold.
+`files::info(&file)` is `None` for a file the app does not hold.
 
 ## Write a file from a run
 
-`calimero_sdk::files` writes and reads blobs from inside the app
-(`apps/fixture-files`, the sample guest):
+`calimero_sdk::files` writes and reads files from inside the app (`apps/fixture-files`, the sample guest):
 
 ```rust
-use std::io::{Read, Write};
+use std::io::Write;
 use calimero_sdk::files;
 
 pub fn save_file(&mut self, data: Vec<u8>) -> app::Result<BlobRef> {
@@ -56,30 +56,19 @@ pub fn save_file(&mut self, data: Vec<u8>) -> app::Result<BlobRef> {
 
 #[app::view]
 pub fn file_len(&self, id: BlobRef) -> app::Result<Option<u64>> {
-    Ok(id.info().map(|info| info.size))
+    Ok(files::info(&id).map(|info| info.size))
 }
 ```
 
-- `files::create()` returns a `Writer` (`std::io::Write`); `finish()` gives the
-  `BlobRef`. A writer dropped unfinished leaves no file.
-- `files::open(&blob)` returns a `Reader` (`std::io::Read`), but only inside an
-  `#[app::compute]` run: in a call, view, timer or `init` it is refused, and
-  `BlobRef::info` gives the size and hash instead.
+- `files::create()` returns a `Writer` (`std::io::Write`); `finish()` gives the `BlobRef`. A writer dropped unfinished leaves no file.
+- `files::open(&file)` returns a `Reader` (`std::io::Read`) in an `#[app::compute]` run; in a call, view or timer it reads only while the release declares `bytes.egress` and the owner has it on, and `files::info` gives the size and hash instead.
 - A file a failed call wrote is not kept: only a committed call's files are.
 
-## Let a client download one
+## Give a client the bytes
 
-```rust
-#[app::view]
-pub fn share(&self, file: BlobRef) -> app::Result<String> {
-    Ok(file.grant(3600))
-}
-```
-
-`grant(ttl_seconds)` (1 to 86,400) returns a grant; a client downloads with
-`GET /apps/{app}/blobs/{id}?grant=<grant>`, signed in or not.
+An app answers a view with byte ranges of its files (`app::stream`), served to the owner and organization members always and to anyone else under [bytes egress](/protocol/blobs/#bytes-egress); the owner and members also take files out with an export.
 
 <Aside type="tip">
-  Keep the bytes in blobs and only the `BlobRef` and metadata in state: a log
+  Keep the bytes in files and only the `BlobRef` and metadata in state: a log
   entry is capped at 1 MiB.
 </Aside>

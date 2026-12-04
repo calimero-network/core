@@ -19,6 +19,7 @@ use serde_json::{json, Value};
 use crate::env::{load_dev_passkey, read_file, save_passkey, to_json, DevPasskey, Env, Home};
 use crate::registry::{Registry, DEFAULT_REGISTRY};
 
+pub mod bytes_egress;
 pub mod check;
 
 #[derive(Debug, Subcommand)]
@@ -64,6 +65,39 @@ pub enum AppCmd {
     /// release gate (exit 1; 2 when it cannot judge). No node with `--against
     /// FILE.mpk`; `--against VERSION` reads the node's installed release.
     Check(Box<check::CheckArgs>),
+    /// Take an app's data out, whatever the app's code does: as its owner or an organization
+    /// admin, with a passkey, the state and every file into the empty directory `--out`; or with
+    /// `--ref`, as the owner or a member, one file into the file `--out`. Everything is checked
+    /// as it arrives; the directory has a `manifest.json` once all of it is. Exits 1 when the
+    /// export is not complete (files that could not be fetched) unless `--allow-incomplete`.
+    Export {
+        /// The app instance (alias or id).
+        app: String,
+        /// One file of the app, by id.
+        #[arg(long = "ref", value_name = "ID")]
+        reference: Option<String>,
+        #[arg(long, short)]
+        out: PathBuf,
+        /// The passkey file that approves a whole-app export.
+        #[arg(long)]
+        dev_passkey: Option<PathBuf>,
+        /// Accept an export that leaves out files that could not be fetched.
+        #[arg(long)]
+        allow_incomplete: bool,
+    },
+    /// The app's bytes egress switch: whether a caller outside its owner and organization may
+    /// be served its files. Without a state, read it (and whether the release declares
+    /// `bytes.egress`). `on` or `off` sets it: its owner or an organization admin, with a
+    /// passkey (`--dev-passkey` on a development cluster). Not the network egress of `org egress`.
+    Egress {
+        /// The app instance (alias or id).
+        app: String,
+        #[arg(value_enum)]
+        state: Option<crate::namespace::EgressState>,
+        /// The passkey file that approves a change.
+        #[arg(long)]
+        dev_passkey: Option<PathBuf>,
+    },
     /// Ship a release in one step: `pack` (build from DIR, default `.`, and
     /// sign), then install it on the cluster, ready for `meroctl deployment
     /// offer`: uploaded (development clusters), or with `--publish` pushed
@@ -263,6 +297,24 @@ pub async fn run(cmd: AppCmd, env: &Env) -> eyre::Result<Value> {
         AppCmd::Package(cmd) => run_package(cmd, env).await?,
         AppCmd::Check(a) => check::run(*a, Some(env)).await?,
         AppCmd::Release(a) => release(&a, env).await?,
+        AppCmd::Export {
+            app,
+            reference,
+            out,
+            dev_passkey,
+            allow_incomplete,
+        } => {
+            let whole = Whole {
+                passkey: dev_passkey.as_deref(),
+                allow_incomplete,
+            };
+            export(env, &app, reference.as_deref(), &out, &whole).await?
+        }
+        AppCmd::Egress {
+            app,
+            state,
+            dev_passkey,
+        } => bytes_egress::run(env, &app, state, dev_passkey.as_deref()).await?,
         AppCmd::New(_)
         | AppCmd::Build(_)
         | AppCmd::Codegen { .. }
@@ -274,6 +326,46 @@ pub async fn run(cmd: AppCmd, env: &Env) -> eyre::Result<Value> {
         | AppCmd::Inspect { .. }
         | AppCmd::Publish(_) => unreachable!("runs before connecting (main)"),
     })
+}
+
+/// What a whole-app export needs beyond the app and the directory.
+struct Whole<'a> {
+    passkey: Option<&'a Path>,
+    allow_incomplete: bool,
+}
+
+/// `app export`: the app's data into `out`, or one file of it.
+async fn export(
+    env: &Env,
+    app: &str,
+    reference: Option<&str>,
+    out: &Path,
+    whole: &Whole<'_>,
+) -> eyre::Result<Value> {
+    let app = env.app(app).await?;
+    let Some(reference) = reference else {
+        let mut pk = DevPasskey::load(whole.passkey)?;
+        let done = env.client.export_app(&app, out, pk.get()).await;
+        pk.save()?;
+        let manifest = done?;
+        if !manifest.complete && !whole.allow_incomplete {
+            eyre::bail!(
+                "the export in {} is not complete: {} files the node could not fetch (see manifest.json); pass --allow-incomplete to accept it",
+                out.display(),
+                manifest.missing.len(),
+            );
+        }
+        let size: u64 = manifest.refs.iter().map(|r| r.size).sum::<u64>() + manifest.state.size;
+        return Ok(json!({
+            "index": manifest.index,
+            "files": manifest.refs.len(),
+            "size": size,
+            "dir": out.display().to_string(),
+            "complete": manifest.complete,
+            "missing": manifest.missing,
+        }));
+    };
+    crate::file::download(env, &app, reference, out).await
 }
 
 /// `meroctl package` (and the same commands under `app`).

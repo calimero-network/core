@@ -931,7 +931,7 @@ impl AppMachine {
         ids.into_iter()
             .map(|id| {
                 let record = blobs.get(&parse_hex32(id)?)?;
-                let seal = record.file.as_ref().filter(|f| !f.log)?;
+                let seal = Some(&record.file).filter(|f| !f.log)?;
                 Some(RunInputRef {
                     id: id.clone(),
                     size: record.size,
@@ -1532,8 +1532,7 @@ impl AppMachine {
         let blobs = &self.state.component.blobs.records;
         parse_hex32(id)
             .and_then(|id| blobs.get(&id))
-            .and_then(|r| r.file.as_ref())
-            .is_some_and(|f| f.named_by(&names, own_outputs))
+            .is_some_and(|r| r.file.named_by(&names, own_outputs))
     }
 
     /// Settles the visibility of the files `step` of `pipeline` made: a final step's are counted
@@ -1601,7 +1600,7 @@ impl AppMachine {
         tx: &mut StateTx<'_>,
         record: &RunRecord,
         outputs: &[FileMark],
-        result: &[u8],
+        (result, tainted): (&[u8], bool),
         ts_ms: u64,
     ) {
         let Some(link) = &record.pipeline else {
@@ -1615,7 +1614,7 @@ impl AppMachine {
                 sha256: hex::encode(&o.sha256.0),
             })
             .collect();
-        if let (Some(key), None) = (&record.cache_key, failure_of(record)) {
+        if let (Some(key), None, false) = (&record.cache_key, failure_of(record), tainted) {
             if result.len() <= MAX_STEP_RESULT_BYTES && outputs.iter().all(|o| o.scope.is_none()) {
                 let entry = CacheEntry {
                     outputs: made.clone(),

@@ -4,11 +4,11 @@ use super::*;
 
 #[test]
 fn only_a_calimero_app_import_of_another_wit_minor_is_unlinked() {
-    let world = "calimero:app/app@0.6.0";
-    assert!(is_unlinked_wit("calimero:app/storage@0.5.7", world));
-    assert!(is_unlinked_wit("calimero:app/storage@0.7.0", world));
-    assert!(!is_unlinked_wit("calimero:app/storage@0.6.0", world));
-    assert!(!is_unlinked_wit("calimero:app/storage@0.6.3", world));
+    let world = "calimero:app/app@0.7.0";
+    assert!(is_unlinked_wit("calimero:app/storage@0.6.1", world));
+    assert!(is_unlinked_wit("calimero:app/storage@0.8.0", world));
+    assert!(!is_unlinked_wit("calimero:app/storage@0.7.0", world));
+    assert!(!is_unlinked_wit("calimero:app/storage@0.7.3", world));
     assert!(!is_unlinked_wit("wasi:sockets/tcp@0.2.12", world));
     assert!(!is_unlinked_wit("calimero:app/storage", world));
 }

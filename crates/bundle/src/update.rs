@@ -55,7 +55,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use serde::{Deserialize, Serialize};
 
-use crate::{is_outbound_url, path_covers, BundleManifest, BundleSecret, FileGrants, Lineage};
+use crate::{is_outbound_url, path_covers, BundleManifest, BundleSecret, Lineage};
 
 /// What the classifier reads of one release: its identity, where its runs may send
 /// requests, how it acts as the person, and its ABI's state version and methods.
@@ -90,10 +90,6 @@ pub struct Release {
     /// instance is pinned (the node reads it from the record).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub pinned: bool,
-    /// Its manifest declares `files.grants` `export`: its runs may let a caller export one of
-    /// the instance's files.
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    pub grants_exports: bool,
     /// Its manifest declares `bytes.egress`: its views may stream bytes to callers outside the
     /// owner and the organization's members, once the owner turns it on.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
@@ -134,8 +130,6 @@ impl Release {
                     .unwrap_or_default()
             }),
             pinned: manifest.lineage == Some(Lineage::Pinned),
-            grants_exports: (manifest.files.as_ref())
-                .is_some_and(|f| f.declares(FileGrants::Export)),
             bytes_egress: manifest.bytes.is_some_and(|b| b.egress),
         }
     }
@@ -315,14 +309,6 @@ pub enum Reason {
         member: Option<String>,
         package: String,
     },
-    /// It moves into a release declaring `files.grants` `export` from one that does not: its
-    /// runs may then let a caller other than the owner and the organization's members export
-    /// one of its files.
-    #[serde(rename_all = "camelCase")]
-    GrantsFileExports {
-        member: Option<String>,
-        package: String,
-    },
     /// It moves into a release declaring `bytes.egress` from one that does not: its views may
     /// then stream bytes to callers outside the owner and the organization's members, once the
     /// owner turns it on.
@@ -393,12 +379,6 @@ pub fn classify(before: &Unit, after: &Unit) -> Classification {
         let at = member(path);
         if newly(|r| r.pinned) {
             reasons.push(Reason::PinsLineage {
-                member: at.clone(),
-                package: to.package.clone(),
-            });
-        }
-        if newly(|r| r.grants_exports) {
-            reasons.push(Reason::GrantsFileExports {
                 member: at.clone(),
                 package: to.package.clone(),
             });

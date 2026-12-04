@@ -52,6 +52,10 @@ pub fn body() -> Option<String> {
     None
 }
 
+pub fn received() -> Vec<String> {
+    Vec::new()
+}
+
 pub fn info(id: &str) -> Option<FileInfo> {
     FILES.with(|f| {
         f.borrow().get(id).map(|bytes| FileInfo {

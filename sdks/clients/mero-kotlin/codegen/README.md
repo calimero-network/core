@@ -51,10 +51,9 @@ closed (`additionalProperties: false`). What is left:
   kotlinx output renders it as a sealed class that no branch extends, so the spec copy the
   generator reads names it as a component (`prepare-spec.py`) and `schemaMappings` maps it to
   mero-core's `ConsentRequest`.
-- **Binary bodies with an unusual media type** (`application/wasm` on `POST /bundles`, `*/*` on
-  `POST /apps/{app}/blobs` and `/files`): 7.26 writes no `Content-Type` for them and its ApiClient
+- **Binary bodies with an unusual media type** (`application/wasm` on `POST /bundles`): 7.26 writes no `Content-Type` for them and its ApiClient
   then labels the bytes `application/json`. `Routes.binaryBody` (generated from the spec) gives the
-  transport the right type; the wildcard goes as `application/octet-stream`.
+  transport the right type.
 - **`AppAccess`, `Deployer`, `OutboundSelection`** stay mapped to mero-core's sealed types, which
   read and write exactly the union's forms.
 - **Other unions** (an `anyOf` / `oneOf` of more than one branch besides `null`, not mapped to one of
@@ -65,5 +64,3 @@ closed (`additionalProperties: false`). What is left:
 - **Untyped answers**: `GET /apps/{app}/runs` and `/apps/{app}/runs/{run}` are still free-form.
 - **`POST /apps`** has no `confirmMethods`; the deprecated `createApp` still sends it when given.
 - **A property named `keys`** is generated as `propertyKeys` (`GET /auth/apikeys`, `GET /apps/{app}/storage`).
-- **A sealed blob upload** (`POST /apps/{app}/blobs?sealed=true`) is refused with `400` by current
-  core, so `uploadFile` is deprecated with no replacement.

@@ -176,34 +176,6 @@ public struct UpgradeRun: Codable, Sendable, Equatable {
     public var finished: Bool
 }
 
-/// One of an app's blobs: `blobId` base58 (what apps print), `id` hex. (== mero-js `BlobInfo`.)
-///
-/// A component app's sealed file (``CalimeroClient/uploadFile(_:_:)``)
-/// lists with `sealed` true and the plaintext's `sha256` (hex), for the app's
-/// owner and its organization's members only; `size` is the plaintext's.
-public struct BlobInfo: Codable, Sendable, Equatable {
-    public var blobId: String
-    public var id: String
-    public var size: Int
-    /// The plaintext's SHA-256 (hex): a sealed file's only.
-    public var sha256: String?
-    /// `true` for a component app's sealed file; absent for a blob.
-    public var sealed: Bool?
-    /// The upload's index in the app's log: what ``CalimeroClient/uploadFile(_:_:)`` answers.
-    public var index: Int?
-
-    public init(
-        blobId: String, id: String, size: Int, sha256: String? = nil, sealed: Bool? = nil, index: Int? = nil
-    ) {
-        self.blobId = blobId
-        self.id = id
-        self.size = size
-        self.sha256 = sha256
-        self.sealed = sealed
-        self.index = index
-    }
-}
-
 /// One device present in an app; `state` hex, `nil` once retracted. (== mero-js `PresenceEntry`.)
 public struct PresenceEntry: Codable, Sendable, Equatable {
     public var account: String

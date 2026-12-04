@@ -39,7 +39,6 @@ use tracing::{info, warn};
 use crate::app::{AppMachine, Status};
 use crate::attest::{kms_report_data, report_data, AttestationDoc};
 use crate::error::ApiError;
-use crate::node::blob_guards::MAX_LEASE_IDS;
 use crate::node::{CallRequest, Issuer, JobAttestError, Node, ViewRequest};
 use crate::packages::Via;
 use crate::report::{self, Reader, MAX_REPORT_PAGE};
@@ -87,6 +86,8 @@ mod approvals;
 pub(crate) mod apps;
 mod auth;
 pub use auth::{MAX_ACCOUNT_NAME_CHARS, MAX_PASSKEY_CEREMONY_BYTES};
+mod app_export;
+pub(crate) use app_export::clear_leftovers;
 mod backup_keys;
 mod bytes_egress;
 mod call_body;
@@ -165,7 +166,6 @@ use {
         ClusterOwnerBody, DeployerBody, DeploymentBody, DeploymentSecretBody,
         DeploymentTransferBody, OfferBody,
     },
-    files::{BeginUpload, BlobGrant, BlobUploadQuery},
     ops::{
         BackupQuery, NodeBody, OperatorSecretBody, OperatorSecretChange, PoolsBody, PricesBody,
         ReplicaBody,
@@ -188,6 +188,7 @@ use {
 /// `metrics`).
 #[cfg(test)]
 pub(crate) const AREA_SOURCES: &[(&str, &str)] = &[
+    ("app_export", include_str!("api/app_export.rs")),
     ("approvals", include_str!("api/approvals.rs")),
     ("backup_keys", include_str!("api/backup_keys.rs")),
     ("bytes_egress", include_str!("api/bytes_egress.rs")),
@@ -195,7 +196,6 @@ pub(crate) const AREA_SOURCES: &[(&str, &str)] = &[
     ("auth", include_str!("api/auth.rs")),
     ("calls", include_str!("api/calls.rs")),
     ("deployments", include_str!("api/deployments.rs")),
-    ("files", include_str!("api/files.rs")),
     ("internal", include_str!("api/internal.rs")),
     ("ops", include_str!("api/ops.rs")),
     ("orgs", include_str!("api/orgs.rs")),
@@ -843,7 +843,7 @@ impl Principal {
         };
         let credential = match (&self.session, &self.api_key) {
             (Some(c), _) => {
-                !s.revoked_sessions.contains(&c.session)
+                !s.sessions.is_revoked(&c.session)
                     && c.passkey
                         .as_ref()
                         .is_none_or(|k| s.credentials.get(k).as_ref() == Some(&c.account))
@@ -1204,7 +1204,7 @@ async fn credential(node: &Node, headers: &HeaderMap) -> Result<Option<Principal
     let issuer_release = session_issuer_serves(node, &claims, issuer)?;
     // Root's too: a cluster founded again from its backups holds the sessions
     // revoked before it on root (`system::fold_sessions`).
-    let revoked = |s: &SystemState| s.revoked_sessions.contains(&claims.session);
+    let revoked = |s: &SystemState| s.sessions.is_revoked(&claims.session);
     if node.session_sys(&claims.session, revoked) || node.sys(revoked) {
         return Err(ApiError::unauthenticated("session revoked"));
     }
@@ -1888,8 +1888,8 @@ fn session_use(node: &Node, now: u64) -> BTreeMap<String, (usize, u64)> {
     let mut seen: BTreeMap<String, (String, u64)> = BTreeMap::new();
     let mut revoked: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
     let mut take = |s: &SystemState| {
-        revoked.extend(s.revoked_sessions.iter().cloned());
-        for r in s.refresh.values().filter(|r| r.expires_at > now) {
+        revoked.extend(s.sessions.revoked_sessions.iter().cloned());
+        for r in s.sessions.refresh.values().filter(|r| r.expires_at > now) {
             let at = r.issued_at();
             let _prev = seen
                 .entry(r.session.clone())
@@ -2380,7 +2380,7 @@ pub(crate) async fn session_live(node: &Node, p: &Principal) -> bool {
     let Some(c) = p.session.as_ref() else {
         return true;
     };
-    let revoked = |s: &SystemState| s.revoked_sessions.contains(&c.session);
+    let revoked = |s: &SystemState| s.sessions.is_revoked(&c.session);
     node.session_fresh(&c.session).await
         && !node.session_sys(&c.session, revoked)
         && !node.sys(revoked)
@@ -3274,7 +3274,7 @@ pub fn router(node: Arc<Node>) -> Router {
         .merge(packages::routes())
         .merge(apps::routes())
         .merge(calls::routes())
-        .merge(files::routes())
+        .merge(app_export::routes())
         .merge(bytes_egress::routes())
         .merge(public_views::routes())
         .merge(upgrades::routes())

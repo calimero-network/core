@@ -76,8 +76,10 @@ use axum::response::{IntoResponse, Response};
 use calimero_bundle::{is_connect_origin, mime_type, FRONTEND_ROOT};
 use tokio::sync::Semaphore;
 
+pub use calimero_control_plane::origins::{deployment_package, Site};
+
 use crate::node::Node;
-use crate::system::{compare_versions, Deployment, SystemState};
+use crate::system::{compare_versions, SystemState};
 
 /// v1's content security policy; [`page_csp`] completes its `connect-src`.
 const CSP_HEAD: &str = "default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; img-src 'self' data: blob:; media-src 'self' data: blob:; font-src 'self' data:; style-src 'self' 'unsafe-inline'; object-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors 'self'; connect-src 'self'";
@@ -190,24 +192,6 @@ fn base32(digest: &[u8]) -> String {
         out.push(char::from(BASE32[usize::from((acc << (5 - bits)) & 31)]));
     }
     out
-}
-
-/// The package a deployment's host serves: the one its offers name; `None`
-/// while it offers nothing, or apps of several packages (no one origin).
-#[must_use]
-pub fn deployment_package(d: &Deployment) -> Option<&str> {
-    let mut packages = d.apps.values().map(|o| o.package.as_str());
-    let first = packages.next()?;
-    packages.all(|p| p == first).then_some(first)
-}
-
-/// What an app host serves: a package's frontend, on the package's own host
-/// or on one of its deployments' hosts.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Site {
-    pub package: String,
-    /// The deployment whose host this is; `None` on the package's host.
-    pub deployment: Option<String>,
 }
 
 /// One release's frontend, verified.

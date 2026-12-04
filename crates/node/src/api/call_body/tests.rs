@@ -76,3 +76,11 @@ fn a_bad_args_header_or_key_is_refused_with_its_code() {
         "BAD_ARGS_HEADER"
     );
 }
+
+#[test]
+fn the_harnesss_args_header_cap_is_this_routes() {
+    assert_eq!(
+        calimero_app_host::MAX_ARGS_HEADER_BYTES,
+        MAX_ARGS_HEADER_BYTES
+    );
+}

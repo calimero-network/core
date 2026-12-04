@@ -1019,7 +1019,7 @@ async fn a_call_checks_a_turnstile_token_through_a_captcha_service() {
             mpk_bound(
                 PACKAGE,
                 "0.1.0",
-                &wasm("fixture-captcha"),
+                (&wasm("fixture-captcha"), None),
                 &publisher,
                 &[calimero_outbound::TURNSTILE_VERIFY_URL],
                 Some(
@@ -1034,6 +1034,7 @@ async fn a_call_checks_a_turnstile_token_through_a_captcha_service() {
                     .into(),
                 ),
                 Value::Null,
+                (None, None),
             ),
             None,
         )

@@ -38,8 +38,7 @@ wasmtime::component::bindgen!({
 });
 
 use self::calimero::app::{
-    action, blobs, bytes, context, crypto, events, files, rebuild, runs, search, storage, types,
-    xcall,
+    action, bytes, context, crypto, events, files, rebuild, runs, search, storage, types, xcall,
 };
 
 /// Links the `calimero:app` interfaces of the app world and `wasi:http` onto `StoreData`.
@@ -50,7 +49,6 @@ pub(crate) fn add_to_linker(linker: &mut Linker<StoreData>) -> Result<()> {
     rebuild::add_to_linker::<StoreData, HasSelf<StoreData>>(l, |d| d)?;
     context::add_to_linker::<StoreData, HasSelf<StoreData>>(l, |d| d)?;
     events::add_to_linker::<StoreData, HasSelf<StoreData>>(l, |d| d)?;
-    blobs::add_to_linker::<StoreData, HasSelf<StoreData>>(l, |d| d)?;
     search::add_to_linker::<StoreData, HasSelf<StoreData>>(l, |d| d)?;
     files::add_to_linker::<StoreData, HasSelf<StoreData>>(l, |d| d)?;
     xcall::add_to_linker::<StoreData, HasSelf<StoreData>>(l, |d| d)?;
@@ -343,24 +341,13 @@ impl events::Host for StoreData {
     }
 }
 
-impl blobs::Host for StoreData {
-    fn info(&mut self, id: String) -> Result<Option<types::BlobInfo>> {
-        let info = self.host.blobs_info(&id).map_err(denied)?;
-        Ok(info.map(|info| types::BlobInfo {
-            size: info.size,
-            sha256: info.sha256,
-            mime: info.mime,
-        }))
-    }
-
-    fn grant(&mut self, id: String, ttl_seconds: u32) -> Result<String> {
-        self.host.blobs_grant(&id, ttl_seconds).map_err(denied)
-    }
-}
-
 impl bytes::Host for StoreData {
     fn body(&mut self) -> Result<Option<String>> {
         Ok(self.host.bytes_body())
+    }
+
+    fn received(&mut self) -> Result<Vec<String>> {
+        Ok(self.host.bytes_received())
     }
 
     fn open(&mut self, id: String) -> Result<std::result::Result<Resource<files::Reader>, String>> {
@@ -521,24 +508,6 @@ impl runs::Host for StoreData {
     fn cancel(&mut self, run: String) -> Result<std::result::Result<(), String>> {
         self.host.compute_cancel(&run).map_err(denied)
     }
-
-    fn uploader(&mut self, id: String) -> Result<Option<String>> {
-        self.host.files_uploader(&id).map_err(denied)
-    }
-
-    fn publish(&mut self, id: String) -> Result<std::result::Result<String, String>> {
-        self.host.compute_publish(&id).map_err(denied)
-    }
-
-    fn grant_export(
-        &mut self,
-        id: String,
-        ttl_seconds: u32,
-    ) -> Result<std::result::Result<String, String>> {
-        self.host
-            .files_grant_export(&id, ttl_seconds)
-            .map_err(denied)
-    }
 }
 
 impl xcall::Host for StoreData {
@@ -549,6 +518,18 @@ impl xcall::Host for StoreData {
         args: Vec<u8>,
     ) -> Result<std::result::Result<(), String>> {
         self.host.xcall_send(&app, &method, &args).map_err(denied)
+    }
+
+    fn send_with_bytes(
+        &mut self,
+        app: String,
+        method: String,
+        args: Vec<u8>,
+        refs: Vec<String>,
+    ) -> Result<std::result::Result<(), String>> {
+        self.host
+            .xcall_send_with_bytes(&app, &method, &args, &refs)
+            .map_err(denied)
     }
 
     fn call(
@@ -698,15 +679,9 @@ pub(crate) fn charge_calls(linker: &mut Linker<StoreData>) -> Result<()> {
         charged!(i, "emit", |d, e: types::Event| events::Host::emit(d, e));
     }
     {
-        let mut i = calimero(linker, "blobs")?;
-        charged!(i, "info", |d, id: String| blobs::Host::info(d, id));
-        charged!(i, "grant", |d, id: String, ttl: u32| blobs::Host::grant(
-            d, id, ttl
-        ));
-    }
-    {
         let mut i = calimero(linker, "bytes")?;
         charged!(i, "body", |d| bytes::Host::body(d));
+        charged!(i, "received", |d| bytes::Host::received(d));
         charged!(i, "open", |d, id: String| bytes::Host::open(d, id));
         charged!(i, "answer-stream", |d, parts: Vec<bytes::StreamPart>| {
             bytes::Host::answer_stream(d, parts)
@@ -740,11 +715,6 @@ pub(crate) fn charge_calls(linker: &mut Linker<StoreData>) -> Result<()> {
             }
         );
         charged!(i, "cancel", |d, run: String| runs::Host::cancel(d, run));
-        charged!(i, "uploader", |d, id: String| runs::Host::uploader(d, id));
-        charged!(i, "publish", |d, id: String| runs::Host::publish(d, id));
-        charged!(i, "grant-export", |d, id: String, ttl: u32| {
-            runs::Host::grant_export(d, id, ttl)
-        });
     }
     {
         let mut i = calimero(linker, "xcall")?;
@@ -769,6 +739,13 @@ pub(crate) fn charge_calls(linker: &mut Linker<StoreData>) -> Result<()> {
         charged!(i, "batch", |d, requests: Vec<xcall::Request>| {
             xcall::Host::batch(d, requests)
         });
+        charged!(
+            i,
+            "send-with-bytes",
+            |d, app: String, method: String, args: Vec<u8>, refs: Vec<String>| {
+                xcall::Host::send_with_bytes(d, app, method, args, refs)
+            }
+        );
     }
     {
         let mut i = calimero(linker, "action")?;

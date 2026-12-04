@@ -256,9 +256,8 @@ A backend that only starts pipeline runs gets a **pipeline key**: `POST /auth/ap
 - **What it does not**: another pipeline is refused `403 FORBIDDEN` where the request names it, and a run of one is `404`, as an unknown run; the list leaves it out.
   An app method is refused `403 FORBIDDEN`, and every route that is neither a pipeline route nor gated on a method (the account, app records, packages, aliases and so on) `403 PIPELINE_KEY_ONLY`.
 - **Files**: a run's inputs are files the app holds.
-  Name `methods: ["__blob"]` too for a key that uploads them, the only method a pipeline key may name (`400 BAD_PIPELINE_SCOPE`); a key that names an app method could start other pipelines as that app.
-  The key then reads and lists only the files its pipelines' runs took in or made, and starts a run only over those or over a file it uploaded itself (another file is `410 INPUT_EXPIRED`, as for one the app does not hold); it reads an upload of its own once a run takes it in, and deletes and revokes none (`403 FORBIDDEN`); another file is `404`.
-  A key's uploads are recorded under its account and its id, so a person's files and another key's are not its own, and are bounded: 1000 files and 1 GiB per key, then `429 KEY_UPLOAD_LIMIT`.
+  Name `methods: ["__blob"]` too for a key that exports them, the only method a pipeline key may name (`400 BAD_PIPELINE_SCOPE`); a key that names an app method could start other pipelines as that app.
+  The key then reads and lists only the files its pipelines' runs took in or made, and starts a run only over those (another file is `410 INPUT_EXPIRED`, as for one the app does not hold); it deletes and revokes none (`403 FORBIDDEN`); another file is `404`.
 - `readOnly` leaves it the reads.
 
 A node logs a pipeline key only from the cluster version that brings `pipelineKeyScope`: an earlier release ignores `pipelines` and would take the key for one that calls every method.

@@ -33,7 +33,8 @@ async fn held_unexchanged(c: &Cluster, token: &str) -> bool {
     let held = || {
         c.nodes.iter().flatten().all(|r| {
             r.node.refresh_sys(token, |s| {
-                s.refresh.contains_key(&hash) && !s.rotated_refresh.contains_key(&hash)
+                s.sessions.refresh.contains_key(&hash)
+                    && !s.sessions.rotated_refresh.contains_key(&hash)
             })
         })
     };

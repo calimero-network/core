@@ -21,7 +21,7 @@ use calimero_node::job_wire::{
 use calimero_node::types::Caller;
 use calimero_node::{run_job, JobConfig, Node};
 use calimero_sealed::client::{resolve_path, SealedTransport};
-use common::{signed_up, typed, wire, Cluster, JobNode};
+use common::{signed_up, stream, typed, wire, Cluster, JobNode};
 use rand_chacha::rand_core::{Rng, SeedableRng};
 use rand_chacha::ChaCha20Rng;
 use reqwest::Method;
@@ -45,21 +45,6 @@ const DIGEST: RunBudget = RunBudget {
 
 fn sha256_hex(bytes: &[u8]) -> String {
     hex::encode(calimero_identity::sha256(bytes))
-}
-
-/// The bytes `putFile(len, seed)` writes.
-fn stream(len: usize, seed: u64) -> Vec<u8> {
-    let mut state = seed;
-    let mut out = Vec::with_capacity(len + 8);
-    while out.len() < len {
-        state = state.wrapping_add(0x9E37_79B9_7F4A_7C15);
-        let mut z = state;
-        z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
-        z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
-        out.extend_from_slice(&(z ^ (z >> 31)).to_le_bytes());
-    }
-    out.truncate(len);
-    out
 }
 
 /// A job node as the leader talks to it: over a sealed channel pinned to its attested key.
@@ -390,7 +375,7 @@ impl Rig {
             .unwrap()
             .read_local(|m, _| m.state.component.blobs.records.get(&raw).cloned())
             .unwrap();
-        let seal = record.file.expect("a sealed file");
+        let seal = record.file;
         let plain = stream(len, seed);
         assert_eq!(hex::encode(&seal.sha256.0), sha256_hex(&plain));
         Input {

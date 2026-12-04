@@ -12,6 +12,8 @@
 //! first write, and a group whose table holds another version than this release reads is refused
 //! as it opens ([`VERSIONS`]).
 
+use std::sync::Arc;
+
 use calimero_client::receipt::{JobEvidence, StepRunProof};
 use calimero_collections::encoding::key::KeyPart;
 use calimero_collections::table::FieldSet;
@@ -25,6 +27,7 @@ use super::xcall::{DeadLetter, Outgoing};
 use crate::app::rows;
 use crate::attest::AttestationDoc;
 use crate::system::rows::{Collection, Rows, Store};
+use crate::system::{LogRows, LogTx};
 
 /// A table of one key type and one value type, no index.
 macro_rules! table {
@@ -165,7 +168,7 @@ impl AppTables {
     /// A row that does not read, or a table at another version than [`VERSIONS`] names.
     pub fn open(state: GroupState) -> eyre::Result<Self> {
         Ok(Self {
-            store: Store::hidden(state, rows::TABLES, VERSIONS)?,
+            store: Store::hidden(Arc::new(LogRows(state)), rows::TABLES, VERSIONS)?,
         })
     }
 
@@ -174,7 +177,7 @@ impl AppTables {
     #[must_use]
     pub fn fork(&self, state: GroupState) -> Self {
         Self {
-            store: self.store.rebase(state),
+            store: self.store.rebase(Arc::new(LogRows(state))),
         }
     }
 
@@ -238,7 +241,7 @@ impl AppTables {
         if let Some(fault) = self.store.take_fault() {
             tx.fail(format_args!("an app table: {fault}"));
         }
-        self.store.flush(tx);
+        self.store.flush(&mut LogTx(tx));
     }
 
     /// The batch committed: the store lets go of what it held for it.

@@ -122,11 +122,11 @@ The `calimero:app` world (`crates/app-wit/wit/calimero-app.wit`):
 | `storage` | The app's replicated state: `get`, `put`, `delete`, the commutative `add`, ordered `range` |
 | `context` | The caller, the app's id and owner, its organization, the caller's role and teams there (`org-role-strict` answers as `org-role`, from the node's replica of the system state), the applied index, unique ids, and starting an [action](#actions-component-apps) |
 | `events` | Emit an event to an audience (`all`, the caller, listed accounts, a team, the org's members or admins); a removed member stops receiving at once |
-| `blobs`, `files` | The app's [blobs](/protocol/blobs/) and files |
+| `files` | The app's [files](/protocol/blobs/) |
 | `search` | The app's own full-text indexes, in views |
 | `crypto` | `sign` and `verify` an HMAC-SHA256 tag under a key derived from the cluster key and the app (0.5.10): every node of the cluster checks a tag, no other cluster or app does, and the key never reaches the app; data over 64 KiB is refused; allowed in every run but a migration and a compute run |
 | `xcall` | Send a call into another app (outbox), or call or view one synchronously |
-| `runs` | Start or cancel a [compute run](/protocol/compute-actions/) on a job node, the uploader of a file, publish a done run's output (logged writes only), an [export grant](/protocol/blobs/#export-grants) of a file for the run's caller (0.5.8; calls and views) |
+| `runs` | Start or cancel a [compute run](/protocol/compute-actions/) on a job node (logged writes only) |
 | `rebuild` | A migration's new key space; migrations are refused (`MigrationsNotSupported`), so no run gets it |
 | `action` | Inside an action: its key, views and calls of the app, and `usage`, which adds to the app's counter of a unit (0.5.13) |
 | `wasi:clocks`, `wasi:random` | The run's clock and randomness, served by the host ([Time and randomness](#time-and-randomness)) |
@@ -140,8 +140,8 @@ A package may also ship a **compute component** (world `compute`: `files`,
 nodes run outside the log ([Compute actions](/protocol/compute-actions/)).
 
 A component imports this world and nothing else. Its WASI interfaces are
-pinned to 0.2.12 and `calimero:app` is 0.6.0; an import at an older patch of
-the same minor (`wasi:*@0.2.z`, `calimero:app/*@0.6.z`) links as well, so an
+pinned to 0.2.12 and `calimero:app` is 0.7.0; an import at an older patch of
+the same minor (`wasi:*@0.2.z`, `calimero:app/*@0.7.z`) links as well, so an
 app built before a patch keeps installing and running. Nine WASI interfaces
 that Rust's standard library on `wasm32-wasip2` imports whatever the app does
 are accepted and served by stubs that refuse:
@@ -159,15 +159,14 @@ the run may do. A host call the kind does not allow traps `HostDenied`.
 
 | Kind | Runs as | Logged | May |
 | --- | --- | --- | --- |
-| `init` | The app's owner | Yes | Read and write state, emit events, `xcall.send`, `unique-id`, create files, start and cancel compute runs, publish outputs |
+| `init` | The app's owner | Yes | Read and write state, emit events, `xcall.send`, `unique-id`, create files, start and cancel compute runs |
 | `call` | The caller: an account, an API key, or `public` (not signed in; `context.visitor` names a visitor through a public link) | Yes | All `init` may, plus synchronous xcalls, `start-action` and outbound HTTP |
 | `timer` | `system` | Yes | All a call may |
 | `xcall-deliver` | `app(source)`, or the person the sending app served, with their grant ([Cross-app calls](/protocol/xcall/)) | Yes | All `init` may, plus outbound HTTP; no synchronous xcall, so a chain of them is one hop |
 | `view` | The caller | No | Read state, search, `xcall.view`; any write, event or outbound request traps |
 | `action` | Whoever started it | Its calls are | No state: `action.view`, `action.call`, synchronous xcalls, outbound HTTP |
 
-`blobs.*` work in every kind but an action; `files.info` and `runs.uploader` in
-every kind; `runs.grant-export` in every kind but an action and a migration; `files.open` only in a compute run, which is an `action` run on a
+`files.info` works in every kind; `files.open` only in a compute run, which is an `action` run on a
 job node ([Compute actions](/protocol/compute-actions/)). A method's kind and
 whom it admits come from the [ABI](/build/app-abi/#what-the-node-enforces), which
 the node checks before it calls `handle`: a view never runs as a write, and a
@@ -391,7 +390,7 @@ The design and its reasons are above; a module's own detail is in its `//!` doc,
 
 Code: `node::reserved_method`, `HOST_METHODS`.
 
-The node's own commands (`__upgrade`, `__blob`, `__blob_forget`, `__blob_revoke`, `__pipeline_start`, `__pipeline_cancel`, `__secret_set`, `__secret_clear`) run only for a `CallRequest::host` request, which only the API module builds (for a route, or for a linked app's pipeline start and cancel).
+The node's own commands (`__upgrade`, `__blob`, `__pipeline_start`, `__pipeline_cancel`, `__secret_set`, `__secret_clear`) run only for a `CallRequest::host` request, which only the API module builds (for a route, or for a linked app's pipeline start and cancel).
 `/intents` and `/views` refuse a `__` method (`400 RESERVED_METHOD`), and the leader refuses one named by an xcall or follow-up.
 
 ### Outbound HTTPS
@@ -431,7 +430,7 @@ Code: `component::ComponentState`.
 - `apply` writes the next version sharing all it does not change, so a write while a run holds the previous one copies O(log n) nodes.
 - `restore` (a restart, a snapshot install) reads it back from the rows.
 - `ComponentHead` (`last_ts_ms`, `last_id`, `install_ts_ms`, `timers`, the idempotency rings) lives in the group's `Head`.
-- `last_write_ms` (`ComponentHead::note_write`) is the time of the newest call with a diff or files, or of an uploaded blob or file; it is left out at zero.
+- `last_write_ms` (`ComponentHead::note_write`) is the time of the newest call with a diff or files, or of a file; it is left out at zero.
 
 ### Calls
 

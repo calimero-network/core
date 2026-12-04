@@ -8,7 +8,7 @@
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { APP_BUNDLE_HASH, StandInNode, type Reply } from '../../tests/support/stand-in-node.js';
-import { CalimeroClient, FILE_PART_BYTES } from '../client/calimero-client.js';
+import { CalimeroClient } from '../client/calimero-client.js';
 import { hex } from '../crypto/internal.js';
 import {
   CalimeroError,
@@ -53,7 +53,7 @@ const passkey: PasskeyProvider = {
 
 describe('routePath and queryString', () => {
   it('fills a template with encoded segments, so an id cannot reach another route', () => {
-    expect(routePath('apps/{app}/blobs/{id}', { app: 'a/../b', id: 7 })).toBe('apps/a%2F..%2Fb/blobs/7');
+    expect(routePath('apps/{app}/export/{ref}', { app: 'a/../b', ref: 7 })).toBe('apps/a%2F..%2Fb/export/7');
     expect(() => routePath('orgs/{org}', {})).toThrow(/org/);
   });
 
@@ -88,7 +88,7 @@ describe('Transport.request / json', () => {
 
   it('sends a raw body as its content type, and answers the response unread', async () => {
     node.answer = () => ({ status: 200, bytes: new Uint8Array([1, 2, 3]), contentType: 'image/png' });
-    const response = await transport().request('POST', 'apps/app-1/blobs', {
+    const response = await transport().request('POST', 'apps/app-1/export', {
       bytes: new Uint8Array([9]),
       contentType: 'image/png',
     });
@@ -372,23 +372,6 @@ describe('an attestation left unanswered', () => {
     await expect(t.json('GET', 'apps/app-1', { retry: true })).rejects.toBeInstanceOf(Unanswered);
     expect(t.nodeUrl).toBe(node.url);
     expect(other).toEqual([]);
-  });
-
-  it('is retried by the client until the attestation is answered', async () => {
-    const { fetched, calls } = unanswered((call) => call > 2);
-    node.answer = () => refused(404, 'NOT_FOUND');
-    const client = new CalimeroClient({ baseUrl: node.url, policy: { allowMock: true }, fetch: fetched, retry: { baseDelayMs: 1, maxDelayMs: 2 } });
-    await expect(client.uploadFile('app', new Uint8Array(FILE_PART_BYTES + 1))).rejects.toBeInstanceOf(NotFound);
-    expect(calls()).toBe(3);
-    expect(node.requests).toHaveLength(1);
-  });
-
-  it('is retried by the client only up to its limit', async () => {
-    const { fetched, calls } = unanswered(() => false);
-    const client = new CalimeroClient({ baseUrl: node.url, policy: { allowMock: true }, fetch: fetched, retry: { baseDelayMs: 1, maxDelayMs: 2 } });
-    await expect(client.uploadFile('app', new Uint8Array(FILE_PART_BYTES + 1))).rejects.toBeInstanceOf(Unanswered);
-    expect(calls()).toBeGreaterThan(1);
-    expect(node.requests).toHaveLength(0);
   });
 });
 
