@@ -4,7 +4,7 @@
 use sha2::{Digest, Sha256};
 
 use crate::abi::ComputeCaps;
-use crate::groups::{GroupInfo, GroupInput, GroupLink, OpenGroups};
+use crate::groups::{GroupInfo, GroupInput, GroupLink, GroupSplice, OpenGroups};
 use crate::types::Caller;
 
 /// Input files one run may name.
@@ -84,6 +84,8 @@ pub struct StartedRun {
     pub group: Option<GroupLink>,
     /// A group run's inputs by position; the node expands them when the start applies.
     pub group_inputs: Vec<GroupInput>,
+    /// What the node puts into a group run's args when the start applies.
+    pub splices: Vec<GroupSplice>,
 }
 
 impl StartedRun {
@@ -115,6 +117,18 @@ pub trait Runs: Send + Sync {
 
     /// The group of the run whose result method this invocation is.
     fn ending_group(&self) -> Option<String>;
+
+    /// `args` with `splices` applied for a run of group `id` reading `inputs`, or the code that
+    /// refuses them.
+    fn splice(
+        &self,
+        _id: &str,
+        args: &[u8],
+        _splices: &[GroupSplice],
+        _inputs: &[RunInput],
+    ) -> Result<Result<Vec<u8>, &'static str>, String> {
+        Ok(Ok(args.to_vec()))
+    }
 
     /// Whether `inputs` of a run in group `id` expand now, by counts alone: the item rows read,
     /// charged whatever the answer, and the code that refuses them, if any. Never the files:

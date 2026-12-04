@@ -6,13 +6,13 @@ use std::collections::BTreeSet;
 use super::HostCore;
 use crate::fuel::FUEL_STATE_ACCESS;
 use crate::groups::{
-    label_fits, GroupChange, GroupInfo, GroupInput, GroupLink, GroupPolicy, Limits, BAD_FILE_BYTES,
-    BAD_LABEL, BAD_MAX_USAGE, BUDGET_EXHAUSTED, GROUP_CREATOR_UNKNOWN, GROUP_RECORDS_UNREADABLE,
-    GROUP_RUN_NO_ROOM, GROUP_RUN_TOO_MANY_STARTS, INDEX_TAKEN, INPUT_NOT_NAMEABLE, INPUT_TOO_LARGE,
-    MAX_GROUP_INPUTS, MAX_GROUP_LABELS, MAX_GROUP_RUNS, MAX_GROUP_RUN_INPUTS, MAX_OPEN_GROUPS,
-    MAX_OPEN_GROUPS_PER_CREATOR, MAX_USAGE_REQUIRED, NOT_IN_RESULT_METHOD, NO_SUCH_GROUP,
-    ONE_GROUP_PER_CALL, TOO_MANY_GROUPS, TOO_MANY_GROUP_INPUTS, TOO_MANY_GROUP_RUNS,
-    TOO_MANY_LABELS,
+    label_fits, GroupChange, GroupInfo, GroupInput, GroupLink, GroupPolicy, GroupSplice, Limits,
+    BAD_FILE_BYTES, BAD_LABEL, BAD_MAX_USAGE, BUDGET_EXHAUSTED, GROUP_CREATOR_UNKNOWN,
+    GROUP_RECORDS_UNREADABLE, GROUP_RUN_NO_ROOM, GROUP_RUN_TOO_MANY_STARTS, INDEX_TAKEN,
+    INPUT_NOT_NAMEABLE, INPUT_TOO_LARGE, MAX_GROUP_INPUTS, MAX_GROUP_LABELS, MAX_GROUP_RUNS,
+    MAX_GROUP_RUN_INPUTS, MAX_OPEN_GROUPS, MAX_OPEN_GROUPS_PER_CREATOR, MAX_USAGE_REQUIRED,
+    NOT_IN_RESULT_METHOD, NO_SUCH_GROUP, ONE_GROUP_PER_CALL, TOO_MANY_GROUPS,
+    TOO_MANY_GROUP_INPUTS, TOO_MANY_GROUP_RUNS, TOO_MANY_LABELS,
 };
 use crate::runs::{
     StartedRun, MAX_RUN_INPUTS, MAX_RUN_INPUT_BYTES, RUN_DUPLICATE_INPUT, RUN_INPUTS_TOO_LARGE,
@@ -90,6 +90,7 @@ impl HostCore {
         method: &str,
         args: &[u8],
         inputs: &[GroupInput],
+        splices: &[GroupSplice],
         limits: Option<Limits>,
     ) -> Result<Result<String, String>, HostDenied> {
         self.burn_bytes(link.group.len().saturating_add(link.label.len()));
@@ -139,6 +140,7 @@ impl HostCore {
             caps,
             group: Some(link),
             group_inputs: inputs.to_vec(),
+            splices: splices.to_vec(),
         });
         Ok(Ok(run))
     }

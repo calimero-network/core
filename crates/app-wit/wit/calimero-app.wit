@@ -177,9 +177,14 @@ interface runs {
   // 0.8.0: a byte ref a group run reads, named by position: never by id, which group code does not
   // see.
   variant input { declared(u32), outputs(outputs) }
+  // What the node puts at a JSON pointer of a run's args without group code reading it: results
+  // of a label's done runs, counted like outputs, or ids of this run's own inputs, by position.
+  record positions { %from: u32, count: u32 }
+  variant source { results(outputs), inputs(positions) }
+  record splice { pointer: string, source: source, %list: bool }
   record group-start {
     label: string, index: u32, method: string, args: list<u8>, inputs: list<input>,
-    limits: option<limits>,
+    splices: list<splice>, limits: option<limits>,
   }
   start-in: func(group: string, spec: group-start) -> result<action-id, string>;
 }

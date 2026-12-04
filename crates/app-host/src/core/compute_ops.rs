@@ -110,6 +110,7 @@ impl HostCore {
             caps,
             group: None,
             group_inputs: Vec::new(),
+            splices: Vec::new(),
         });
         Ok(Ok(run))
     }

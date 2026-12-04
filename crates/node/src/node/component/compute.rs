@@ -1882,6 +1882,59 @@ mod tests {
     }
 
     #[test]
+    fn a_group_runs_result_method_gets_status_and_counts_but_no_result_or_file_ids() {
+        let mut rec = ended((1, 1));
+        let report = Report {
+            app: "app".into(),
+            run: "r".into(),
+            attempt: 1,
+            status: ReportStatus::Done,
+            reason: None,
+            message: String::new(),
+            result: br#""secret""#.to_vec(),
+            outputs: Vec::new(),
+            log: None,
+            usage: ReportUsage::default(),
+        };
+        let mut done = plan(FinalOutcome::Done);
+        done.report = Some(report);
+        done.outputs = vec![crate::component::FileMark::fixture(1, 10)];
+        let plain: Value =
+            serde_json::from_slice(&finish::result_args(&rec, &done, false)).unwrap();
+        assert!(
+            plain["result"].is_string(),
+            "a plain run's result method reads its result"
+        );
+        rec.group = Some(crate::component::run_groups::GroupLink {
+            group: "g".into(),
+            label: "a".into(),
+            index: 3,
+        });
+        let grouped: Value =
+            serde_json::from_slice(&finish::result_args(&rec, &done, false)).unwrap();
+        let text = grouped.to_string();
+        assert!(
+            !text.contains("secret") && !text.contains(&done.outputs[0].id),
+            "{text}"
+        );
+        assert_eq!(
+            (
+                &grouped["group"],
+                &grouped["label"],
+                &grouped["index"],
+                &grouped["outputs"]
+            ),
+            (
+                &serde_json::json!("g"),
+                &serde_json::json!("a"),
+                &serde_json::json!(3),
+                &serde_json::json!(1)
+            )
+        );
+        assert_eq!(grouped["status"], "done");
+    }
+
+    #[test]
     fn a_lost_attempt_is_retried_only_while_attempts_and_the_group_budget_last() {
         let mut rec = ended((1, 1));
         rec.final_ = None;

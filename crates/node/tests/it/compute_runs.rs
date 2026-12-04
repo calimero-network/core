@@ -1640,6 +1640,7 @@ async fn a_run_whose_compute_component_is_missing_is_refused_promptly_without_a_
             owner: "o".into(),
             group: None,
             group_inputs: Vec::new(),
+            splices: Vec::new(),
         });
         let entry = ComponentCmd::Call(Box::new(CallEntry {
             base_digest: None,

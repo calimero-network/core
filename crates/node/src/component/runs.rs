@@ -122,6 +122,9 @@ pub struct ComputeStart {
     /// A group run's inputs by position, expanded when the start applies.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub group_inputs: Vec<GroupInput>,
+    /// What the node puts into a group run's args when the start applies.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub splices: Vec<super::run_groups::GroupSplice>,
 }
 
 impl From<host::StartedRun> for ComputeStart {
@@ -148,6 +151,9 @@ impl From<host::StartedRun> for ComputeStart {
             owner: String::new(),
             group: run.group.map(GroupLink::from),
             group_inputs: run.group_inputs.into_iter().map(GroupInput::from).collect(),
+            splices: (run.splices.into_iter())
+                .map(super::run_groups::GroupSplice::from)
+                .collect(),
         }
     }
 }

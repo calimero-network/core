@@ -8,7 +8,7 @@
 use std::collections::BTreeMap;
 
 use calimero_app_host as host;
-use calimero_log::StateTx;
+use calimero_log::{Bytes, StateTx};
 use serde::{Deserialize, Serialize};
 
 use super::budget::{Budget, Units};
@@ -106,6 +106,61 @@ pub struct GroupItem {
     /// The outputs of its run, once it ended done.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub outputs: Vec<RunInputRef>,
+    /// Its run's result, once it ended done; only splices read it, never group code.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub result: Option<Bytes>,
+}
+
+/// What a splice puts into a run's args, as the start's entry carries it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "camelCase")]
+pub enum SpliceSource {
+    Results {
+        label: String,
+        from: u32,
+        count: u32,
+    },
+    Inputs {
+        from: u32,
+        count: u32,
+    },
+}
+
+/// The JSON value at `pointer` of a run's args, replaced by what `source` names.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct GroupSplice {
+    pub pointer: String,
+    pub source: SpliceSource,
+    pub list: bool,
+}
+
+impl From<host::GroupSplice> for GroupSplice {
+    fn from(s: host::GroupSplice) -> Self {
+        Self {
+            pointer: s.pointer,
+            list: s.list,
+            source: match s.source {
+                host::SpliceSource::Results { label, from, count } => {
+                    SpliceSource::Results { label, from, count }
+                }
+                host::SpliceSource::Inputs { from, count } => SpliceSource::Inputs { from, count },
+            },
+        }
+    }
+}
+
+/// `args` with `splices` applied, for a run of `group` reading `inputs`; `item` reads an item row
+/// by run id.
+pub fn splice_args(
+    group: &RunGroup,
+    args: &[u8],
+    splices: &[GroupSplice],
+    inputs: &[RunInputRef],
+    item: impl Fn(&str) -> Option<GroupItem>,
+) -> Result<Vec<u8>, &'static str> {
+    let _ = (group, splices, inputs, item);
+    Ok(args.to_vec())
 }
 
 /// A file a group run reads, named by position, as the start's entry carries it.
@@ -433,6 +488,7 @@ impl AppMachine {
             ended: dropped.is_some(),
             dropped: dropped.map(str::to_owned),
             outputs: Vec::new(),
+            result: None,
         };
         let tables = &self.state.component.tables;
         let _new = tables.group_items().insert(start.run.clone(), item);
