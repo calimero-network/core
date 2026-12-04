@@ -116,18 +116,22 @@ pub(super) async fn create_request(
         || "until it is revoked".to_owned(),
         |at| format!("until {}", plain_date(at)),
     );
-    let mut points = vec![
+    // The page's main view shows the first two points: who can open it, and that the app
+    // gets the link under the label the passkey signs.
+    let receives = subject.label.as_ref().map_or_else(
+        || "The app that sent you here receives the link, to share it.".to_owned(),
+        |label| {
+            format!(
+                "The app that sent you here receives the link, listed as \u{201c}{label}\u{201d}, to share it."
+            )
+        },
+    );
+    let points = vec![
         format!("Anyone who has the link can open what {name} makes public, without an account, {until}."),
+        receives,
         format!("Each visitor can make up to {rate} requests a minute through it."),
+        "You, or whoever manages the app's access, can revoke it.".to_owned(),
     ];
-    // The passkey signs the label: the person sees it.
-    if let Some(label) = &subject.label {
-        points.push(format!(
-            "It is listed as \u{201c}{label}\u{201d} to whoever manages the app's access."
-        ));
-    }
-    points.push("The app that sent you here receives the link, to share it.".to_owned());
-    points.push("You, or whoever manages the app's access, can revoke it.".to_owned());
     let model = json!({
         "kind": "createPublicLink",
         "scope": { "kind": "app", "app": app.app_id, "name": name, "org": app.org },
