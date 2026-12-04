@@ -495,8 +495,8 @@ CI does, with `scripts/upgrade-path.sh` (it builds this tree's `merod`,
 binaries in hand:
 
 ```bash
-scripts/fetch-release.sh 1.0.0-rc.20 target/upgrade-from
-scripts/build-release-fixtures.sh 1.0.0-rc.20 target/upgrade-from
+scripts/fetch-release.sh 1.0.0 target/upgrade-from
+scripts/build-release-fixtures.sh 1.0.0 target/upgrade-from
 python3 -I crates/node/tests/fault/upgrade_path.py --from-dir target/upgrade-from \
   --to-merod target/release/merod --to-meroctl target/release/meroctl \
   --kv-next target/upgrade-path-fixtures/kv-next.mpk \
@@ -547,7 +547,7 @@ upgrades with a state migration and organization upgrade runs; app instances
 (history, access kinds, public links, xcall and batched xcalls, search, presence,
 transfer and move, usage); units and the apps an instance uses (created, attached,
 acting as a person, upgraded and deleted whole); declared secrets and a
-deployment's; files and upload sessions; governance and the operator's
+deployment's; governance and the operator's
 state. Each is a
 `DeepCase` (`crates/node/tests/fault/upgrade_deep.py`), whose steps the
 harness runs:

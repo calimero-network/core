@@ -10,7 +10,7 @@ import urllib.parse
 import ed25519_sign
 from rv2 import b64url
 from upgrade_deep import (DeepCase, Failed, anyone, app_label, check, decision, decisions, eq, install, join, kv_wasm, new_org, ops,
-                          people, person, refused, same_decisions, same_read, snap, subset, until)
+                          people, person, same_decisions, same_read, snap, subset, until)
 from upgrade_deep import not_covered
 from upgrade_path import case
 
@@ -220,9 +220,8 @@ class Migrations(DeepCase):
         _, v2 = install(uli, w, "notes-2.0.0.mpk")
         org = new_org(uli, "Upgrade Org")
         join(uli, org, ula)
-        # The apps upgraded one by one live in an organization of their own: since organizations
-        # are ordinary (1.0.0-rc.32), an instance naming none goes to its creator's only
-        # organization, which would put them in the run's.
+        # The apps upgraded one by one live in an organization of their own: an instance naming
+        # none goes to its creator's only organization, which would put them in the run's.
         own = new_org(uli, "Own Org")
 
         def app(name, org=None):
@@ -419,16 +418,7 @@ class RestorePoints(DeepCase):
 
     def _undo(self, w, s, app):
         rolf = person(w, "rolf")
-        # On 1.0.0-rc.34 the restore point's node may be asked to seed before it applied the
-        # undo (the race #5221 fixes): `409 CONFLICT` when that node took the request, `503
-        # UNAVAILABLE` when another did and its seed call was refused. Until the restore finishes
-        # an undo may be sent again, which seeds it again, so send it again as a person would.
-        deadline = time.time() + 30
-        while (got := decision(lambda: rolf.raw("post", f"apps/{app}/undo", {}))) in ("CONFLICT", "UNAVAILABLE"):
-            if time.time() >= deadline:
-                break
-            time.sleep(1)
-        eq(got, "ok", f"undoing {app}")
+        eq(decision(lambda: rolf.raw("post", f"apps/{app}/undo", {})), "ok", f"undoing {app}")
         rec = until("the undo restores the app", lambda: _undone(rolf, app, s["v1"]), 90)
         check(rec.get("restorePoint") is None and (rec.get("lastUpgrade") or {}).get("undo") is True,
               f"the undone app's record: {rec}")
