@@ -45,7 +45,6 @@ fn calls_answer_as_before() {
         { "account": "a", "device": "d", "state": null },
         { "account": "b", "device": "e", "state": "away" },
     ] }));
-    writes_as_before::<super::calls::RunLogs>(&json!({ "logs": [] }));
     writes_as_before::<crate::node::RunList>(&json!({ "runs": [], "next": null }));
     writes_as_before::<crate::component::XcallsReport>(&json!({
         "pending": 2,

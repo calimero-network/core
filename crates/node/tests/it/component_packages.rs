@@ -1087,7 +1087,7 @@ async fn a_release_importing_a_removed_function_is_refused_at_upload_naming_it()
         .await
         .unwrap_err();
     assert_eq!(code(&e), (400, "BAD_BUNDLE".to_owned()), "{e}");
-    assert!(e.to_string().contains("calimero:app/runs@0.7.0"), "{e}");
+    assert!(e.to_string().contains("calimero:app/runs@1.0.0"), "{e}");
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]

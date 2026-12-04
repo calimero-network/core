@@ -131,13 +131,6 @@ async fn a_cluster_comes_back_from_its_recovery_disk_after_every_kms_is_gone() {
         .unwrap();
     assert_eq!(set["holder"], json!({ "kind": "operator" }));
     assert_eq!(set["apps"], 1);
-    // An owner cannot set a key where the operator upgrades apps.
-    let e = alice
-        .auth()
-        .account_set_backup_key(&hex::encode(public), None)
-        .await
-        .unwrap_err();
-    assert_eq!(e.code(), Some("FORBIDDEN"), "{e}");
 
     // The survivor's recovery disk, once it knows the key.
     let mut written = 0;

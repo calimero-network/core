@@ -46,30 +46,6 @@ pub(super) async fn refuse_full_app(
     Ok(())
 }
 
-/// The app, uploader name and caller of a route that reads files: a component app, and an
-/// account that may handle its files (its owner or an organization member).
-pub(super) async fn files_gate_p(
-    node: &Node,
-    headers: &HeaderMap,
-    app_id: &str,
-    write: bool,
-) -> Result<(crate::types::AppRecord, String, Principal), ApiError> {
-    let app_id = node.canonical_app_id(app_id);
-    let app = node.app(&app_id).await?;
-    let p = gate(node, headers, &app, "__blob", write).await?;
-    let Some(account) = p.caller.account().map(str::to_owned) else {
-        return Err(ApiError::unauthenticated("sign in to use files"));
-    };
-    crate::types::require_files_app(&app)?;
-    if !may_handle_files(node, &app, Some(&account)) {
-        return Err(ApiError::forbidden(
-            "only the app's owner and its organization's members use its files",
-        ));
-    }
-    let uploader = p.uploader().unwrap_or(account);
-    Ok((app, uploader, p))
-}
-
 /// The files a pipeline key reaches: those its pipelines' runs took in or made, which holds a
 /// file it uploaded once a run takes it in. `None`: the caller is not held to a pipeline's files.
 pub(super) async fn key_files(
@@ -112,14 +88,4 @@ pub(super) async fn reach_file(
         Some(held) if !held.contains(raw) => Err(ApiError::not_found("no such file in this app")),
         Some(_) | None => Ok(()),
     }
-}
-
-/// `403` for a pipeline key: it takes no file out of the app by itself.
-pub(super) fn refuse_pipeline_key(p: &Principal) -> Result<(), ApiError> {
-    if p.pipeline_key() {
-        return Err(ApiError::forbidden(
-            "a pipeline key does not delete or revoke files",
-        ));
-    }
-    Ok(())
 }

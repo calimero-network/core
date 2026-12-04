@@ -38,7 +38,7 @@ async fn internal_presence(
     Ok(Json(json!({})))
 }
 
-pub(crate) fn peer_only(node: &Node, headers: &HeaderMap) -> Result<(), ApiError> {
+fn peer_only(node: &Node, headers: &HeaderMap) -> Result<(), ApiError> {
     let ok = headers
         .get("x-cluster-auth")
         .and_then(|v| v.to_str().ok())
@@ -57,7 +57,7 @@ pub type PeerCaller = crate::node::PeerIdentity;
 /// whose proven key the claimed node's address attests (`x-calimero-node`
 /// names it); an anonymous session is refused. The cluster secret alone
 /// authorizes no data access: each route judges the caller.
-pub(super) async fn peer(
+pub(crate) async fn peer(
     node: &Node,
     headers: &HeaderMap,
     key: Option<Extension<calimero_sealed::PeerKey>>,

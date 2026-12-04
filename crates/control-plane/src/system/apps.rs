@@ -80,9 +80,11 @@ const NOT_AN_UPGRADER: Rejection = Rejection::new(
 const RUN_EXISTS: Rejection = Rejection::new(RejectionKind::Rejected, "that run exists");
 /// The organization keeps no run of that id.
 const NO_SUCH_RUN: Rejection = Rejection::new(RejectionKind::Rejected, "no such run");
-/// An alias outside 1 to [`MAX_LABEL_CHARS`] characters.
-const BAD_ALIAS: Rejection =
-    Rejection::new(RejectionKind::Rejected, "an alias is 1 to 64 characters");
+/// An alias that does not fit (`alias_fits`).
+const BAD_ALIAS: Rejection = Rejection::new(
+    RejectionKind::Rejected,
+    "an alias is 1 to 64 ASCII letters, digits, `.`, `_` or `-`",
+);
 /// A new alias past [`MAX_ALIASES`].
 const TOO_MANY_ALIASES: Rejection = Rejection::new(RejectionKind::Rejected, "too many aliases");
 /// A transfer, judged by ownership alone, by someone other than the owner.
@@ -1427,6 +1429,16 @@ fn start_upgrade_run(
     Ok(out)
 }
 
+/// An alias is a path segment (`/auth/aliases/{alias}`) a person types: 1 to
+/// [`MAX_LABEL_CHARS`] ASCII letters, digits, `.`, `_` and `-`, so no two read alike.
+pub(crate) fn alias_fits(alias: &str) -> bool {
+    !alias.is_empty()
+        && alias.len() <= MAX_LABEL_CHARS
+        && alias
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'))
+}
+
 /// Set or clear one of an account's aliases for an app.
 fn set_alias(
     state: &mut SystemState,
@@ -1434,7 +1446,7 @@ fn set_alias(
     alias: String,
     app: Option<AppId>,
 ) -> Result<Value, Rejection> {
-    if alias.is_empty() || alias.chars().count() > MAX_LABEL_CHARS {
+    if !alias_fits(&alias) {
         return Err(BAD_ALIAS);
     }
     let mut record = state
@@ -1839,7 +1851,7 @@ fn create_public_link(
         return Err(BAD_LINK_RATE);
     }
     if link.label.as_ref().is_some_and(|l| {
-        l.chars().count() > super::MAX_PUBLIC_LINK_LABEL_CHARS || l.chars().any(char::is_control)
+        l.chars().count() > super::MAX_PUBLIC_LINK_LABEL_CHARS || l.chars().any(super::hidden_char)
     }) {
         return Err(BAD_LINK_LABEL);
     }
@@ -2045,7 +2057,13 @@ fn check_app_metadata(
     metadata_fits(metadata)?;
     let app = state.apps.get(app_id).ok_or(NO_SUCH_APP)?;
     let org = baked.or_else(|| state.orgs.get(&app.org));
-    if !state.owner_acts_as_logged(app, actor, rule, org) && !state.is_org_admin(org, actor) {
+    let manages =
+        state.owner_acts_as_logged(app, actor, rule, org) || state.is_org_admin(org, actor);
+    // Someone it does not admit learns nothing of it: refused as an id nobody holds.
+    if !manages && !state.may_reach(app, Some(actor), org) {
+        return Err(NO_SUCH_APP);
+    }
+    if !manages {
         return Err(ONLY_OWNER_OR_ADMIN_SETS_METADATA);
     }
     Ok(())

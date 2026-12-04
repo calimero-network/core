@@ -2426,6 +2426,7 @@ mod tests {
             accepts_body: false,
             public_view: false,
             watch_interval: None,
+            rate: None,
         }
     }
 

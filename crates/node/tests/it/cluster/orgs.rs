@@ -268,6 +268,27 @@ async fn org_metadata_labels_and_deletion_work_like_v1() {
         .metadata(&org, json!({ "logo": "x" }))
         .await
         .is_err());
+    // Someone outside it is answered as for an organization that does not exist, so the
+    // refusal says nothing of it.
+    let (carol, _cpk) = signed_up(&c, 2, "carol").await;
+    let stranger = carol
+        .orgs()
+        .metadata(&org, json!({ "logo": "x" }))
+        .await
+        .unwrap_err()
+        .to_string();
+    let unknown = carol
+        .orgs()
+        .metadata("no-such-org", json!({ "logo": "x" }))
+        .await
+        .unwrap_err()
+        .to_string();
+    assert!(stranger.contains("no such organization"), "{stranger}");
+    assert_eq!(
+        stranger.replace(&org, "ID"),
+        unknown.replace("no-such-org", "ID"),
+        "a stranger's refusal reads as an unknown id's"
+    );
     let o = bob
         .orgs()
         .get(&org, None, None, None)

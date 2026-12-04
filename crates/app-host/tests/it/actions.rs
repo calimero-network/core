@@ -14,6 +14,24 @@ use calimero_app_host::{
 
 use crate::common::{base, compute_inv, compute_run, core_for, inv};
 
+/// An action's key, which a remote side takes as its idempotency key, is the app's own: under
+/// the app's key, two apps whose runs carry the same unique ids start actions of different
+/// keys, neither of them the guessable unique id, and the same app always the same one.
+#[test]
+fn an_actions_key_is_the_apps_own_and_not_guessable() {
+    let state = base(&[]);
+    let start = |key: [u8; 32]| {
+        let mut host = core_for(&state, &inv(InvocationKind::Call)).with_mac_key(key);
+        host.start_action("enrich", b"{}").unwrap().unwrap()
+    };
+    let (a, b) = (start([1; 32]), start([2; 32]));
+    assert_ne!(a, b, "two apps never share an action's key");
+    assert_eq!(a, start([1; 32]), "every node names it alike");
+    assert_ne!(a, "a.3.42.0");
+    assert_eq!(a, calimero_app_host::action_id(&[1; 32], "3.42.0"));
+    assert_eq!(a.len(), 2 + 32, "{a}");
+}
+
 /// A logged run starts actions: a call, a timer tick or a delivered xcall, each with its own
 /// unique ids. A view, an action, init or a migration does not.
 #[test]

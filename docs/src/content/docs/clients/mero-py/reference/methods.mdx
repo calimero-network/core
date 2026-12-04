@@ -78,7 +78,6 @@ Generated from core's `docs/public/openapi.json`.
 | `public_link_revoke(app, link, confirm=None)` | `DELETE /apps/{app}/public-links/{link}` | Revoke a public link. **passkey**. *Refusals:* `403 ASSERTION_REFUSED`, `403 SIGN_COUNT_REPLAYED` |
 | `public_view_read(app, method, args=…, min_index=…)` | `GET /apps/{app}/public/{method}` | Read a public view. *Refusals:* `400 BAD_QUERY`, `429 TOO_MANY_READS`, `503 NOT_CAUGHT_UP` |
 | `run(app, run)` | `GET /apps/{app}/runs/{run}` | One compute run |
-| `run_logs(app, run)` | `GET /apps/{app}/runs/{run}/logs` | A compute run's attempt logs |
 | `runs(app, limit=…, before=…)` | `GET /apps/{app}/runs` | An app's compute runs. *Refusals:* `400 BAD_CURSOR`, `400 BAD_LIMIT` |
 | `secret_clear(app, name, confirm=None)` | `DELETE /apps/{app}/secrets/{name}` | Remove an app's own value of a secret. **passkey**. *Refusals:* `403 ASSERTION_REFUSED`, `403 SIGN_COUNT_REPLAYED`, `409 CLUSTER_NOT_UPGRADED` |
 | `secret_set(app, name, value, confirm=None)` | `PUT /apps/{app}/secrets/{name}` | Set an app's own value of a declared secret. **passkey**. *Refusals:* `400 BAD_SECRET`, `403 ASSERTION_REFUSED`, `403 SECRET_MANAGED`, `403 SIGN_COUNT_REPLAYED`, `409 CLUSTER_NOT_UPGRADED`, `409 CONFLICT` |
@@ -104,13 +103,11 @@ Generated from core's `docs/public/openapi.json`.
 | Method | Route | What it does |
 | --- | --- | --- |
 | `account_apps(after=…, limit=…)` | `GET /auth/apps` | The account's own apps |
-| `account_backup_key()` | `GET /auth/backup-key` | The account's backup key |
 | `account_proof_prove(nonce, audience)` | `POST /auth/account-proof` | Prove the account to another party. *Refusals:* `400 BAD_AUDIENCE`, `400 BAD_NONCE` |
 | `account_recovery_begin(code)` | `POST /auth/recovery/begin` | Start an account recovery |
 | `account_recovery_cancel(confirm=None)` | `POST /auth/recovery/cancel` | Cancel an account recovery. **passkey**. *Refusals:* `403 ASSERTION_REFUSED`, `403 SIGN_COUNT_REPLAYED` |
 | `account_recovery_finish(account_id=…, confirm=None)` | `POST /auth/recovery/finish` | Finish an account recovery. **passkey**. *Refusals:* `403 ASSERTION_REFUSED`, `403 SIGN_COUNT_REPLAYED`, `409 RECOVERY_NOT_READY` |
 | `account_recovery_start(challenge_id, code, registration)` | `POST /auth/recovery/start` | Spend the recovery code. *Refusals:* `400 BAD_REGISTRATION`, `409 RECOVERY_PENDING` |
-| `account_set_backup_key(public_key, confirm=None)` | `POST /auth/backup-key` | Set the account's backup key. **passkey**. *Refusals:* `400 BAD_BACKUP_KEY`, `403 ASSERTION_REFUSED`, `403 SIGN_COUNT_REPLAYED`, `409 FEATURE_NOT_ACTIVE` |
 | `activity_list(after=…)` | `GET /auth/activity` | What the account's passkeys did |
 | `alias_delete(alias)` | `DELETE /auth/aliases/{alias}` | Remove an alias |
 | `alias_get(alias)` | `GET /auth/aliases/{alias}` | Resolve an alias |

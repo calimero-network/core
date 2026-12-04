@@ -41,7 +41,6 @@ mod part;
 mod pipeline;
 mod proxy;
 mod registry;
-mod run;
 
 use env::{json_arg, load_dev_passkey, save_passkey, to_json, write_private, Env, Home, Trust};
 
@@ -331,7 +330,7 @@ fn old_spellings(args: &[String]) -> Vec<(&'static str, &'static str)> {
         Some("group") => found.push(("meroctl group", "meroctl team")),
         Some("attest-release") => found.push(("meroctl attest-release", "meroctl attest release")),
         Some("pipeline") => found.push(("meroctl pipeline", "meroctl cloud compute pipeline")),
-        Some("run") => found.push(("meroctl run logs", "meroctl cloud compute logs")),
+        Some("run") => found.push(("meroctl run logs", "meroctl local compute run")),
         _ => {}
     }
     match (top, sub) {
@@ -560,9 +559,6 @@ async fn main() -> eyre::Result<()> {
         Cmd::Deployment(cmd) => deployment::run(cmd, &env).await?,
         Cmd::Cloud(cloud::CloudCmd::Compute(cmd)) => match cmd {
             cloud::ComputeCmd::Pipeline(cmd) => pipeline::run(cmd, &env).await?,
-            cloud::ComputeCmd::Logs { app, run, attempt } => {
-                run::run(run::RunCmd::Logs { app, run, attempt }, &env).await?
-            }
         },
         Cmd::Namespace(cmd) => namespace::run(cmd, &env).await?,
         Cmd::Group(cmd) => group::run(cmd, &env).await?,

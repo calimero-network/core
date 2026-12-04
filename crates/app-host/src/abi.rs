@@ -77,6 +77,37 @@ pub struct MethodAbi {
     /// The most often a watch of it is sent a new answer (`watchIntervalMs`), set by the
     /// app; subscribable views only, [`MIN_WATCH_INTERVAL`] to [`MAX_WATCH_INTERVAL`].
     pub watch_interval: Option<Duration>,
+    /// A public method's rate (`#[app::public(rate = "<n>/s|min|h")]`): how often callers
+    /// without an account (anonymous, or visitors through a public link) may run it, on each
+    /// node, all of them together; public methods only.
+    pub rate: Option<Rate>,
+}
+
+/// A public method's declared rate: `calls` per `per`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Rate {
+    pub calls: u32,
+    pub per: Duration,
+}
+
+impl Rate {
+    /// `"<n>/s"`, `"<n>/min"` or `"<n>/h"`, `n` at least 1 with no leading zero, as the
+    /// SDK writes it.
+    #[must_use]
+    pub fn parse(text: &str) -> Option<Self> {
+        let (count, unit) = text.split_once('/')?;
+        let per = match unit {
+            "s" => Duration::from_secs(1),
+            "min" => Duration::from_secs(60),
+            "h" => Duration::from_secs(3600),
+            _ => return None,
+        };
+        if count.starts_with('0') || !count.bytes().all(|b| b.is_ascii_digit()) {
+            return None;
+        }
+        let calls = count.parse::<u32>().ok().filter(|n| *n > 0)?;
+        Some(Self { calls, per })
+    }
 }
 
 /// The fastest watch interval an app may set.
@@ -215,6 +246,17 @@ fn method_abi(name: &str, json: &Value) -> Result<MethodAbi, PrepareError> {
             Some(ms)
         }
     };
+    let public = flag(fields, "public", name)?;
+    let rate = match fields.get("rate") {
+        None | Some(Value::Null) => None,
+        Some(Value::String(r)) => {
+            Some(Rate::parse(r).ok_or_else(|| bad(format!("{name}: bad rate {r:?}")))?)
+        }
+        Some(other) => return Err(bad(format!("{name}: bad rate {other}"))),
+    };
+    if rate.is_some() && !public {
+        return Err(bad(format!("{name}: `rate` is only for public methods")));
+    }
     if compute_result && kind != MethodKind::Call {
         return Err(bad(format!(
             "{name}: `computeResult` is only for call methods"
@@ -228,7 +270,7 @@ fn method_abi(name: &str, json: &Value) -> Result<MethodAbi, PrepareError> {
     Ok(MethodAbi {
         kind,
         confirm: flag(fields, "confirm", name)?,
-        public: flag(fields, "public", name)?,
+        public,
         every,
         allow_system: flag(fields, "allowSystem", name)?,
         action_only: flag(fields, "allowAction", name)?,
@@ -250,6 +292,7 @@ fn method_abi(name: &str, json: &Value) -> Result<MethodAbi, PrepareError> {
         public_view,
         subscribable,
         watch_interval,
+        rate,
     })
 }
 

@@ -628,32 +628,25 @@ pub struct TickEntry {
     pub outcome: Outcome,
 }
 
-/// The entry format this release writes, and the only one it reads ([`entry_format`]).
-/// Format 1 was JSON; format 2 CBOR (`crate::stored::entry`) after a one-byte marker, its
-/// command internally tagged (fields beside `op`); format 3 the same marker and CBOR, the
-/// command adjacently tagged (`{ "op", "args" }`, its name first) so it decodes in one pass.
-/// Each was a hard cutover: an entry of an earlier format stops the group, as any format this
-/// release does not read does. A change to what an entry holds that a replica on the release
-/// before cannot apply as the leader meant it raises it, as a gated rollout or a declared cutover
+/// The entry format this release writes, and the only one it reads ([`entry_format`]): a
+/// one-byte marker, then the command as CBOR (`crate::stored::entry`), adjacently tagged
+/// (`{ "op", "args" }`, its name first) so it decodes in one pass. 1.0.0 started the numbering
+/// again: the release candidates wrote JSON (`{` first) and markers 2 and 3, never a 1, and
+/// every one of those stops the group, as any format this release does not read does. A
+/// change to what an entry holds that a replica on the release before cannot apply as the
+/// leader meant it raises it, as a gated rollout or a declared cutover
 /// ([Format versions](https://calimero-network.github.io/core/protocol/storage/#format-versions)).
-pub const ENTRY_FORMAT: u32 = 3;
+pub const ENTRY_FORMAT: u32 = 1;
 // The marker is one byte: a CBOR unsigned integer below 24.
 const _: () = assert!(ENTRY_FORMAT < 24);
 
-/// The format of a component entry, read from its first byte without decoding the entry: a
-/// CBOR entry starts with its format, a CBOR unsigned integer below 24; a JSON one (format 1)
-/// with `{`, where `{"v":N,` marked format `N`. `None` for anything else.
+/// The format of a component entry, read from its first byte without decoding the entry: an
+/// entry starts with its format, a CBOR unsigned integer below 24. `None` for anything else (a
+/// release candidate's JSON entry starts with `{`).
 #[must_use]
 pub fn entry_format(command: &[u8]) -> Option<u32> {
     match *command.first()? {
         n @ 0..=23 => Some(u32::from(n)),
-        b'{' => {
-            let Some(rest) = command.strip_prefix(b"{\"v\":") else {
-                return Some(1);
-            };
-            let digits = rest.iter().take_while(|b| b.is_ascii_digit()).count();
-            std::str::from_utf8(&rest[..digits]).ok()?.parse().ok()
-        }
         _ => None,
     }
 }
@@ -960,6 +953,30 @@ struct IdemRecord {
     expires_ms: u64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     body_hash: Option<String>,
+    /// The call the key was spent on ([`call_hash`]): a retry answers the recorded answer only
+    /// for the same method and arguments. Absent on a node command's record.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    call_hash: Option<String>,
+}
+
+/// What an idempotency key was spent on: the answer, the byte body's hash and the call's
+/// ([`call_hash`]).
+#[derive(Clone, Debug)]
+pub struct Spent {
+    pub applied: Applied,
+    pub body_hash: Option<String>,
+    pub call_hash: Option<String>,
+}
+
+/// The hash a call's idempotency record keeps of its method and arguments (as the guest takes
+/// them, `crate::node::args_bytes`), hex: a key spent on one call answers no other.
+#[must_use]
+pub fn call_hash(method: &str, args: &Value) -> String {
+    let mut bytes = Vec::with_capacity(method.len() + 1);
+    bytes.extend_from_slice(method.as_bytes());
+    bytes.push(0);
+    bytes.extend_from_slice(&crate::node::args_bytes(args));
+    hex::encode(calimero_identity::sha256(&bytes))
 }
 
 /// Where a component's idempotency records live (kept and expired by `crate::idempotency`).
@@ -1246,11 +1263,17 @@ pub struct TickApplied {
     pub applied: Applied,
 }
 
+/// Where `caller`'s key `key` is recorded: each credential has keys of its own, so an API key
+/// never reads (or spends) a key its account's session or another of its keys spent, and a
+/// visitor never one another visitor or link spent.
 pub(crate) fn idem_key(caller: &Caller, key: &str) -> String {
     match caller {
         Caller::App { app } => format!("app:{app}|{key}"),
         Caller::System => format!("system|{key}"),
-        _ => format!("{}|{key}", caller.account().unwrap_or("public")),
+        Caller::Account { account } => format!("account:{account}|{key}"),
+        Caller::ApiKey { key: id, account } => format!("apikey:{account}:{id}|{key}"),
+        Caller::Visitor { link, key: visitor } => format!("visitor:{link}:{visitor}|{key}"),
+        Caller::Public => format!("public|{key}"),
     }
 }
 
@@ -1268,23 +1291,21 @@ impl AppMachine {
     /// A component's previous answer for this idempotency key, if still remembered.
     #[must_use]
     pub fn component_replay(&self, caller: &Caller, key: &str) -> Option<Applied> {
-        self.component_record(caller, key).map(|r| r.0)
+        self.component_record(caller, key).map(|r| r.applied)
     }
 
-    /// The answer recorded for `key` and the hash of the byte body it was spent on, if any.
-    pub fn component_record(
-        &self,
-        caller: &Caller,
-        key: &str,
-    ) -> Option<(Applied, Option<String>)> {
+    /// What `key` was spent on, if it was.
+    pub fn component_record(&self, caller: &Caller, key: &str) -> Option<Spent> {
         let raw = self
             .state
             .kv
             .group()?
             .get_hidden(rows::CIDEM, idem_key(caller, key).as_bytes())?;
-        crate::stored::read::<IdemRecord>(&raw)
-            .ok()
-            .map(|r| (r.applied, r.body_hash))
+        crate::stored::read::<IdemRecord>(&raw).ok().map(|r| Spent {
+            applied: r.applied,
+            body_hash: r.body_hash,
+            call_hash: r.call_hash,
+        })
     }
 
     /// The state a component's run reads: the current version, shared.
@@ -1527,7 +1548,7 @@ impl AppMachine {
         ts_ms: u64,
         caller: &Caller,
         key: &str,
-        (applied, body_hash): (&Applied, Option<String>),
+        (applied, body_hash, call_hash): (&Applied, Option<String>, Option<String>),
     ) {
         let id = idem_key(caller, key);
         // The class (and so the TTL) is the call's key's prefix.
@@ -1536,6 +1557,7 @@ impl AppMachine {
             applied: applied.clone(),
             expires_ms: ts_ms.saturating_add(idempotency::ttl_ms(class)),
             body_hash,
+            call_hash,
         };
         match crate::stored::row(&record) {
             Ok(v) => idempotency::record(
@@ -1622,7 +1644,7 @@ impl AppMachine {
     ) {
         let known = key.is_some_and(|k| replay_in(tx, &Caller::System, k).is_some());
         if let (Some(key), false) = (key, known) {
-            self.remember_component(tx, ts_ms, &Caller::System, key, (applied, None));
+            self.remember_component(tx, ts_ms, &Caller::System, key, (applied, None, None));
         }
     }
 
@@ -1696,8 +1718,8 @@ impl AppMachine {
                          entry format {ENTRY_FORMAT}"
                     ),
                     Some(f) => format!(
-                        "entry format {f}, from before a hard cutover (format {ENTRY_FORMAT}: CBOR, \
-                         each command's name first); this release reads entry format {ENTRY_FORMAT}"
+                        "entry format {f}, from a release before 1.0.0's hard cutover; this \
+                         release reads entry format {ENTRY_FORMAT}"
                     ),
                 };
                 return crate::app::applied_bytes(
@@ -1854,8 +1876,12 @@ impl AppMachine {
                     self.state.component.head.note_write(call.ts_ms);
                 }
                 if let (Some(key), false) = (&call.idempotency_key, a.conflict) {
-                    let body_hash = call.body_hash.clone();
-                    self.remember_component(tx, call.ts_ms, &call.caller, key, (&a, body_hash));
+                    let spent = (
+                        &a,
+                        call.body_hash.clone(),
+                        Some(call_hash(&call.method, &call.args)),
+                    );
+                    self.remember_component(tx, call.ts_ms, &call.caller, key, spent);
                 }
                 // Whatever its status, a delivered xcall was answered: an app error or a trap
                 // is a final answer, never retried.
@@ -2342,6 +2368,65 @@ pub struct XcallsReport {
 mod tests {
     use super::*;
     use calimero_collections::encoding::key::KeyPart;
+
+    /// Each credential spends its own keys: a person's session, each API key of the account,
+    /// each visitor of each link and the anonymous caller never share a record.
+    #[test]
+    fn each_credential_has_its_own_idempotency_keys() {
+        let callers = [
+            Caller::Account {
+                account: "a".into(),
+            },
+            Caller::ApiKey {
+                key: "1".into(),
+                account: "a".into(),
+            },
+            Caller::ApiKey {
+                key: "2".into(),
+                account: "a".into(),
+            },
+            Caller::Visitor {
+                link: "l".into(),
+                key: "v".into(),
+            },
+            Caller::Visitor {
+                link: "l".into(),
+                key: "w".into(),
+            },
+            Caller::Visitor {
+                link: "m".into(),
+                key: "v".into(),
+            },
+            Caller::Public,
+            Caller::System,
+            Caller::App { app: "a".into() },
+        ];
+        let keys: std::collections::BTreeSet<_> =
+            callers.iter().map(|c| idem_key(c, "k")).collect();
+        assert_eq!(keys.len(), callers.len(), "{keys:?}");
+    }
+
+    /// A key's record names its call: another method or other arguments hash apart.
+    #[test]
+    fn a_call_hash_names_the_method_and_arguments() {
+        let set = call_hash("set", &serde_json::json!({ "key": "b", "value": "x" }));
+        assert_eq!(
+            set,
+            call_hash("set", &serde_json::json!({ "key": "b", "value": "x" }))
+        );
+        assert_ne!(
+            set,
+            call_hash("set", &serde_json::json!({ "key": "b", "value": "y" }))
+        );
+        assert_ne!(
+            set,
+            call_hash("put", &serde_json::json!({ "key": "b", "value": "x" }))
+        );
+        assert_ne!(
+            call_hash("a", &Value::Null),
+            call_hash("a", &serde_json::json!(""))
+        );
+    }
 
     /// A command as its log entry, as a `Result` for the tests' `.unwrap()`s.
     fn enc(cmd: &ComponentCmd) -> Result<Vec<u8>, std::convert::Infallible> {
@@ -3134,10 +3219,11 @@ mod tests {
         sorted(r.machine.state.component.head.collect.clone())
     }
 
-    /// This release writes and applies format 3 only. A format 1 entry (JSON), a format 2 one
-    /// (CBOR, fields beside `op`), such a body behind this release's marker, one a later release
-    /// marks newer, and one whose first byte is no marker each stop the group, so a replica never
-    /// applies part of one; the next entry of this release's format then applies.
+    /// This release writes and applies format 1 only. A release candidate's entries (JSON; CBOR
+    /// with fields beside `op` behind marker 2; marker 3), such a body behind this release's
+    /// marker, one a later release marks newer, and one whose first byte is no marker each stop
+    /// the group, so a replica never applies part of one; the next entry of this release's format
+    /// then applies.
     #[test]
     fn an_entry_of_another_format_stops_the_group() {
         assert_eq!(entry_format(&init(0)), Some(ENTRY_FORMAT));
@@ -3145,7 +3231,7 @@ mod tests {
         let _i = r.apply(1, &init(0));
         let current = file_call(1, 1, Status::Ok, vec![mark(1)], vec![]);
         let json = br#"{"op":"componentBarrier"}"#;
-        // Format 2 (1.0.0-rc.40): CBOR, the command's fields beside `op`.
+        // A release candidate's marker 2 (1.0.0-rc.40): CBOR, the command's fields beside `op`.
         let calimero_cbor::Value::Map(tagged) =
             calimero_cbor::from_slice::<calimero_cbor::Value>(&current[1..]).unwrap()
         else {
@@ -3162,11 +3248,13 @@ mod tests {
         let format_2 = [&[2_u8][..], &flat].concat();
         // The same body behind this release's marker: it does not decode, so it stops too.
         let mismarked = [&[ENTRY_FORMAT as u8][..], &flat].concat();
+        let rc_3 = [&[3_u8][..], &current[1..]].concat();
         let newer = [&[ENTRY_FORMAT as u8 + 1][..], &current[1..]].concat();
         let garbled = [&[0xff][..], &current[1..]].concat();
         for (entry, format) in [
-            (&json[..], Some(1)),
+            (&json[..], None),
             (&format_2, Some(2)),
+            (&rc_3, Some(3)),
             (&mismarked, Some(ENTRY_FORMAT)),
             (&newer, Some(ENTRY_FORMAT + 1)),
             (&garbled, None),

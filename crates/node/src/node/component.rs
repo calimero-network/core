@@ -354,6 +354,37 @@ pub(crate) fn body_hash(req: &CallRequest) -> Option<String> {
     req.body.as_ref().map(|b| hex::encode(&b.mark.sha256.0))
 }
 
+/// `409 IDEMPOTENCY_KEY_REUSED`: an idempotency key that was spent on another method or other
+/// arguments. Answering the earlier call's answer would tell the client its call ran when it
+/// never did.
+pub(crate) fn key_reused() -> ApiError {
+    ApiError::new(
+        409,
+        "IDEMPOTENCY_KEY_REUSED",
+        "this idempotency key was used for another call (another method or other arguments): send a new key",
+    )
+}
+
+/// Whether a retry may answer what `spent` recorded: the same byte body and the same call.
+pub(crate) fn may_replay(
+    spent: &crate::component::Spent,
+    body_hash: Option<&str>,
+    method: &str,
+    args: &Value,
+) -> Result<(), ApiError> {
+    if spent.body_hash.as_deref() != body_hash {
+        return Err(key_body_mismatch());
+    }
+    if spent
+        .call_hash
+        .as_deref()
+        .is_some_and(|h| h != crate::component::call_hash(method, args))
+    {
+        return Err(key_reused());
+    }
+    Ok(())
+}
+
 /// `409 KEY_BODY_MISMATCH`: an idempotency key that was spent on another body, or on none.
 pub(crate) fn key_body_mismatch() -> ApiError {
     ApiError::new(
@@ -1886,6 +1917,9 @@ impl Node {
             if !self.sys(|s| same_boundary(s, source, &req.app_id)) {
                 return Err(LocalError::Refused(app_refusal("Forbidden")));
             }
+            if let Some(why) = self.sys(|s| egress_refusal(s, source, &req.app_id)) {
+                return Err(LocalError::Refused(ApiError::forbidden(why)));
+            }
         }
         let kind = if source.is_some() {
             InvocationKind::XcallDeliver
@@ -1979,7 +2013,11 @@ impl Node {
                     }
                     let ran = if starts_action {
                         // Started, not run here: logged as started, run by the action runner.
-                        let id = format!("a.{id_term}.{id_seq}.0");
+                        // Named as an action a run starts is (`HostCore::start_action`).
+                        let id = calimero_app_host::action_id(
+                            &crate::backup::app_mac_key(&self.cluster_key, &req.app_id),
+                            &format!("{id_term}.{id_seq}.0"),
+                        );
                         Ran {
                             outcome: Outcome {
                                 status: Status::Ok,
@@ -2138,11 +2176,13 @@ impl Node {
             // A retry of a call that committed is its recorded answer, whatever
             // the bundle runs now: the replay comes before the ABI check.
             if let Some(key) = &req.idempotency_key {
-                if let Some((prev, spent_on)) = m.component_record(&req.caller, key) {
-                    if spent_on != body_hash(req) {
-                        refused = Some(key_body_mismatch());
+                if let Some(spent) = m.component_record(&req.caller, key) {
+                    let sent = body_hash(req);
+                    if let Err(e) = may_replay(&spent, sent.as_deref(), &req.method, &req.args) {
+                        refused = Some(e);
                         return Staged::Done(Proposal::Reply(Vec::new()));
                     }
+                    let prev = spent.applied;
                     return Staged::Done(Proposal::Reply(crate::app::applied_bytes(
                         prev.index, &prev,
                     )));
@@ -2550,7 +2590,39 @@ impl Node {
             consented,
             from_action,
             false,
-        )
+        )?;
+        self.public_rate(&prepared, app, method, caller)
+    }
+
+    /// `429 TOO_MANY_CALLS` once a caller without an account (anonymous, or a visitor through
+    /// a public link) would pass the rate the method's release declares
+    /// (`#[app::public(rate)]`), counted on this node for all such callers together.
+    fn public_rate(
+        &self,
+        prepared: &Prepared,
+        app: &AppRecord,
+        method: &str,
+        caller: &Caller,
+    ) -> Result<(), ApiError> {
+        if !matches!(caller, Caller::Public | Caller::Visitor { .. }) {
+            return Ok(());
+        }
+        let Some(rate) = prepared.abi.methods.get(method).and_then(|m| m.rate) else {
+            return Ok(());
+        };
+        if self
+            .api_limits
+            .public_rates()
+            .take(&app.app_id, method, rate)
+        {
+            Ok(())
+        } else {
+            Err(ApiError::new(
+                429,
+                "TOO_MANY_CALLS",
+                "this public method's rate is spent: wait and ask again",
+            ))
+        }
     }
 
     /// [`Self::abi_gate`] for the view `req` names, with the public route's rule.
@@ -2570,7 +2642,8 @@ impl Node {
             false,
             from_action,
             req.public_view,
-        )
+        )?;
+        self.public_rate(&prepared, app, method, caller)
     }
 
     /// The bundle `app` runs: the app group's own record on this replica, else (this
@@ -3456,6 +3529,9 @@ impl Node {
         if !self.sys(|s| same_boundary(s, source, &target.app_id)) {
             return Ok(Some("the apps are not in the same organization".into()));
         }
+        if let Some(why) = self.sys(|s| egress_refusal(s, source, &target.app_id)) {
+            return Ok(Some(why.into()));
+        }
         if target.executor != Executor::Component {
             return Ok(Some("the target app is not a component".into()));
         }
@@ -3485,6 +3561,7 @@ impl Node {
             &target.app_id,
             &msg.method,
             msg.on_behalf_of.as_ref(),
+            true,
         );
         let req = CallRequest {
             idempotency_key: Some(format!(
@@ -4019,6 +4096,7 @@ impl Node {
         target: &str,
         method: &str,
         person: Option<&Caller>,
+        write: bool,
     ) -> (Caller, Option<String>) {
         let as_app = || {
             (
@@ -4043,6 +4121,7 @@ impl Node {
                 && s.apps
                     .get(target)
                     .is_some_and(|t| s.may_reach(t, Some(&account), org.as_ref()))
+                && key_reaches(s, person, target, method, write)
         });
         if granted {
             (person.clone(), Some(source.to_owned()))
@@ -4050,6 +4129,30 @@ impl Node {
             as_app()
         }
     }
+}
+
+/// Whether the person `person` names may be served at `target`'s `method` through a
+/// delegation: an account always; an API key only within its own scope (its apps, its
+/// methods, and no write from a read-only key), as `api::gate` holds a direct request, so
+/// a delegation never widens what the key reaches. A key no longer on record reaches
+/// nothing.
+fn key_reaches(
+    s: &crate::system::SystemState,
+    person: &Caller,
+    target: &str,
+    method: &str,
+    write: bool,
+) -> bool {
+    let Caller::ApiKey { key, account } = person else {
+        return true;
+    };
+    s.accounts
+        .api_keys
+        .values()
+        .find(|k| &k.key_id == key && &k.account == account)
+        .is_some_and(|k| {
+            crate::api::key_scoped_to(k, target) && k.calls(method) && !(write && k.read_only)
+        })
 }
 
 /// What a logged run takes from the applied state in a staged proposal's read step
@@ -4237,6 +4340,9 @@ impl NodeXcall {
             // One answer for missing, foreign and wasmer apps: nothing is revealed.
             return Err(xcall_failure("no such app in this organization"));
         }
+        if let Some(why) = self.node.sys(|s| egress_refusal(s, &self.source, &target)) {
+            return Err(xcall_failure(why));
+        }
         Ok(target)
     }
 
@@ -4262,7 +4368,7 @@ impl NodeXcall {
         }
         let (caller, via) =
             self.node
-                .caller_for(&self.source, &target, method, self.person.as_ref());
+                .caller_for(&self.source, &target, method, self.person.as_ref(), true);
         let req = CallRequest {
             idempotency_key: Some(key.to_owned()),
             sync_from: Some(self.source.clone()),
@@ -4289,7 +4395,7 @@ impl NodeXcall {
         }
         let (caller, via) =
             self.node
-                .caller_for(&self.source, &target, method, self.person.as_ref());
+                .caller_for(&self.source, &target, method, self.person.as_ref(), false);
         let req = ViewRequest {
             via,
             ..ViewRequest::new(target, method.to_owned(), args, caller)
@@ -4485,7 +4591,20 @@ pub(crate) fn xcall_bytes_refusal(
     if declares(b) && !declares(a) {
         return Some("the target declares bytes.egress and the sending release does not");
     }
-    None
+    egress_refusal(s, source, target)
+}
+
+/// Why an xcall from `source` may not reach `target` while `source`'s egress is off: what it
+/// hands over could leave through `target`, whose egress is on and whose release may send
+/// out ([`crate::system::SystemState::sends_out`]). None while `source`'s egress is on.
+fn egress_refusal(
+    s: &crate::system::SystemState,
+    source: &str,
+    target: &str,
+) -> Option<&'static str> {
+    let (a, b) = (s.apps.get(source)?, s.apps.get(target)?);
+    (s.egress_off(a).is_some() && s.sends_out(b))
+        .then_some("the sending app's egress is off and the target app may send data out")
 }
 
 /// Whether an xcall from `source` may reach `target`: both in one organization.

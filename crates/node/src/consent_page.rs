@@ -100,9 +100,9 @@ use serde_json::{json, Value};
 use url::Url;
 
 use crate::api::{
-    consent, create_invite, create_org, owner_holds, peer_only, person, redeem_invite,
-    set_outbound_approval, set_release_approval, signed_in, upgrade_app, ConfirmBody, InviteBody,
-    OutboundApprovalBody, Principal, ReleaseApprovalBody, UpgradeBody,
+    consent, create_invite, create_org, owner_holds, person, redeem_invite, set_outbound_approval,
+    set_release_approval, signed_in, upgrade_app, ConfirmBody, InviteBody, OutboundApprovalBody,
+    Principal, ReleaseApprovalBody, UpgradeBody,
 };
 use crate::error::ApiError;
 use crate::node::Node;
@@ -3244,12 +3244,15 @@ fn local_result(node: &Node, ask: &Value) -> Result<Value, ApiError> {
 }
 
 /// A peer asks for a request this node holds, on behalf of `account`.
+/// The caller is an identified peer (`api::peer`), as on every other internal route: the
+/// cluster secret alone, which an operator who ever held it keeps, reads no person's request.
 pub async fn internal_result(
     State(node): State<Arc<Node>>,
     headers: HeaderMap,
+    key: Option<axum::Extension<calimero_sealed::PeerKey>>,
     Json(ask): Json<Value>,
 ) -> Result<Json<Value>, ApiError> {
-    peer_only(&node, &headers)?;
+    let _peer = crate::api::peer(&node, &headers, key).await?;
     Ok(Json(local_result(&node, &ask)?))
 }
 

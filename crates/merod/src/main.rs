@@ -463,6 +463,39 @@ fn parse_peers(args: &NodeArgs) -> eyre::Result<BTreeMap<u64, String>> {
 /// How this node judges a peer's quote: nothing real in `--dev`, else the
 /// profiles and floor it is given (a TDX node needs them; a floor below the
 /// built-in one is refused).
+/// Where a TDX guest's quotes come from: the guest device, or the kernel's configfs TSM.
+const TDX_DEVICES: [&str; 2] = ["/dev/tdx_guest", "/sys/kernel/config/tsm/report"];
+
+/// The variable that lets `--dev` run with mock attestation on TDX hardware, for testing the
+/// development mode itself on such a machine.
+const ALLOW_MOCK_ON_TDX: &str = "MEROD_ALLOW_MOCK_ON_TDX";
+
+/// Whether this machine is a TDX guest.
+fn on_tdx_hardware() -> bool {
+    TDX_DEVICES.iter().any(|p| std::path::Path::new(p).exists())
+}
+
+/// `--dev` (mock attestation, plain HTTP, mock peers), refused on TDX hardware: a node there
+/// would accept peers and answer clients with quotes nothing verifies, so one wrong flag (or
+/// a tampered launch configuration) would turn a measured node into an unattested one.
+/// `MEROD_ALLOW_MOCK_ON_TDX=1` allows it for testing development mode on such a machine.
+fn dev_mode(dev: bool, on_tdx: bool) -> eyre::Result<bool> {
+    let allowed = std::env::var(ALLOW_MOCK_ON_TDX).is_ok_and(|v| v == "1");
+    dev_mode_with(dev, on_tdx, allowed)
+}
+
+fn dev_mode_with(dev: bool, on_tdx: bool, allowed: bool) -> eyre::Result<bool> {
+    if dev && on_tdx && !allowed {
+        eyre::bail!(
+            "--dev runs with mock attestation, and this machine is a TDX guest ({}): a node here \
+             attests with TDX. Drop --dev (and MEROD_DEV), or set {ALLOW_MOCK_ON_TDX}=1 to test \
+             development mode on TDX hardware",
+            TDX_DEVICES.join(" or ")
+        );
+    }
+    Ok(dev)
+}
+
 fn peer_measurements(args: &NodeArgs, dev: bool) -> eyre::Result<Measurements> {
     Ok(if dev {
         Measurements::None
@@ -502,7 +535,7 @@ async fn start_job(home: Option<PathBuf>, args: NodeArgs) -> eyre::Result<()> {
         .clone()
         .or_else(|| home.map(|h| h.join("data")))
         .ok_or_else(|| eyre::eyre!("no data directory: --data-dir DIR (or --node NAME)"))?;
-    let dev = args.dev.unwrap_or(false);
+    let dev = dev_mode(args.dev.unwrap_or(false), on_tdx_hardware())?;
     let identity = args.cluster_identity.as_deref().ok_or_else(|| {
         eyre::eyre!("--cluster-identity is required with --job-node (meroctl ops cluster)")
     })?;
@@ -568,7 +601,7 @@ async fn start(home: Option<PathBuf>, args: NodeArgs, accept_rollback: bool) -> 
         .clone()
         .or_else(|| home.map(|h| h.join("data")))
         .ok_or_else(|| eyre::eyre!("no data directory: --data-dir DIR (or --node NAME)"))?;
-    let dev = args.dev.unwrap_or(false);
+    let dev = dev_mode(args.dev.unwrap_or(false), on_tdx_hardware())?;
     let cluster = args.cluster.clone().unwrap_or_else(|| "dev".to_owned());
     let peers = parse_peers(&args)?;
     let peer_measurements = peer_measurements(&args, dev)?;
@@ -799,5 +832,24 @@ mod local_tests {
         assert_eq!(set.snapshot_scale_bytes, None);
         let scaled = options(&["--snapshot-scale-bytes", "4096"]).raft;
         assert_eq!(scaled.snapshot_scale_bytes, Some(4096));
+    }
+}
+
+#[cfg(test)]
+mod dev_mode_tests {
+    use super::dev_mode_with;
+
+    /// `--dev` (mock attestation) is refused on a TDX guest unless explicitly allowed; off TDX,
+    /// and without `--dev`, nothing changes.
+    #[test]
+    fn dev_mode_is_refused_on_tdx_hardware_unless_allowed() {
+        let e = dev_mode_with(true, true, false).unwrap_err().to_string();
+        assert!(
+            e.contains("TDX guest") && e.contains("MEROD_ALLOW_MOCK_ON_TDX"),
+            "{e}"
+        );
+        assert!(dev_mode_with(true, true, true).unwrap());
+        assert!(dev_mode_with(true, false, false).unwrap());
+        assert!(!dev_mode_with(false, true, false).unwrap());
     }
 }

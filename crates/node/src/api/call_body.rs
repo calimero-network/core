@@ -51,7 +51,7 @@ pub(super) fn body_call(headers: &HeaderMap) -> Result<MethodBody, ApiError> {
         .transpose()
         .map_err(|_| bad("the idempotency key is not text"))?;
     Ok(MethodBody {
-        args,
+        args: super::calls::Args::from_value(&args),
         idempotency_key,
         confirm: None,
         consistency: None,
@@ -77,18 +77,16 @@ pub(super) async fn recorded(
     app_id: &str,
     p: &Principal,
     key: Option<&str>,
-    sent: &str,
+    (sent, method, args): (&str, &str, &Value),
 ) -> Result<Option<Response>, ApiError> {
     let Some(key) = key else {
         return Ok(None);
     };
-    let Some((applied, spent_on)) = node.recorded_call(app_id, &p.caller, key).await else {
+    let Some(spent) = node.recorded_call(app_id, &p.caller, key).await else {
         return Ok(None);
     };
-    if spent_on.as_deref() != Some(sent) {
-        return Err(crate::node::key_body_mismatch());
-    }
-    Ok(Some(component_answer(node, app_id, p, applied)))
+    crate::node::may_replay(&spent, Some(sent), method, args)?;
+    Ok(Some(component_answer(node, app_id, p, spent.applied)))
 }
 
 /// Stores a call's byte body on a majority of the app's voters, unlogged and uncharged: the call's

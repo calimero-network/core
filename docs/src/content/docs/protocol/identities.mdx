@@ -597,15 +597,6 @@ organization, so their backups open with that organization's key
 (`POST /orgs/{org}/backup-key`, see
 [Organizations](/protocol/organizations/#backup-key)).
 
-:::caution
-`GET` / `POST /auth/backup-key` (passkey consent over
-`account:<a> / __set_backup_key / { publicKey }`) still records a key for the
-account itself, but since every app is in an organization no app's backups are
-sealed to it (`apps` in its answer stays `0`). Check
-`crates/node/src/api/backup_keys.rs` and `SystemState::backup_holder` before
-relying on it.
-:::
-
 ## Development passkeys
 
 `meroctl login --dev-passkey FILE` keeps a software passkey in a file

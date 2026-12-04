@@ -1304,6 +1304,10 @@ fn check_org_metadata(
 ) -> Result<(), Rejection> {
     metadata_fits(metadata)?;
     let organization = state.orgs.get(org).ok_or(NO_SUCH_ORG)?;
+    // Someone outside it learns nothing of it: refused as an id nobody holds.
+    if organization.role(actor).is_none() {
+        return Err(NO_SUCH_ORG);
+    }
     if organization.role(actor) < Some(OrgRole::Admin)
         && !organization.may(actor, None, crate::types::caps::MANAGE_METADATA)
     {
@@ -2200,7 +2204,10 @@ impl SystemState {
                     .unwrap_or(spec.package.as_str())
                     .to_owned(),
             };
-            if name.trim().is_empty() || name.chars().count() > MAX_APP_TEAM_NAME_CHARS {
+            if name.trim().is_empty()
+                || name.chars().count() > MAX_APP_TEAM_NAME_CHARS
+                || name.chars().any(super::hidden_char)
+            {
                 return Err("an app team's name is 1 to 64 characters".into());
             }
             let keep = match spec.keep {

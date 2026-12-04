@@ -2178,16 +2178,43 @@ pub fn deployment_id(nonce: &str) -> String {
     hex::encode(&digest[..16])
 }
 
+/// Whether `c` is a character a name or label must not hold: a control character, or one
+/// that is invisible or reorders the text around it (`General_Category=Cf`: bidi controls such
+/// as U+202E, zero-width characters, the soft hyphen, tag characters), so a name that reads as
+/// another's, or reverses what follows it, is refused.
+#[must_use]
+pub fn hidden_char(c: char) -> bool {
+    c.is_control()
+        || matches!(
+            c,
+            '\u{00AD}'
+                | '\u{0600}'..='\u{0605}'
+                | '\u{061C}'
+                | '\u{06DD}'
+                | '\u{070F}'
+                | '\u{180E}'
+                | '\u{200B}'..='\u{200F}'
+                | '\u{202A}'..='\u{202E}'
+                | '\u{2060}'..='\u{2064}'
+                | '\u{2066}'..='\u{206F}'
+                | '\u{FEFF}'
+                | '\u{FFF9}'..='\u{FFFB}'
+                | '\u{110BD}'
+                | '\u{E0001}'
+                | '\u{E0020}'..='\u{E007F}'
+        )
+}
+
 /// A deployment's name: what customers see, one line of at most
 /// [`MAX_DEPLOYMENT_NAME_CHARS`] characters.
 ///
 /// # Errors
-/// Empty, too long, padded or holding a control character.
+/// Empty, too long, padded or holding a control or invisible character ([`hidden_char`]).
 pub fn deployment_name_fits(name: &str) -> Result<(), &'static str> {
     if name.trim().is_empty()
         || name.trim() != name
         || name.chars().count() > MAX_DEPLOYMENT_NAME_CHARS
-        || name.chars().any(char::is_control)
+        || name.chars().any(hidden_char)
     {
         return Err("a deployment's name is 1 to 64 characters on one line");
     }
@@ -2207,7 +2234,7 @@ pub fn org_name_fits(name: &str) -> Result<(), &'static str> {
     if name.trim().is_empty()
         || name.trim() != name
         || name.chars().count() > MAX_ORG_NAME_CHARS
-        || name.chars().any(char::is_control)
+        || name.chars().any(hidden_char)
     {
         return Err("an organization's name is 1 to 64 characters on one line");
     }
@@ -3524,6 +3551,19 @@ impl SystemState {
             return Some(EgressOff::Org);
         }
         app.egress_off.then_some(EgressOff::Instance)
+    }
+
+    /// Whether `app` can carry data out of the cluster now: its egress is on
+    /// ([`Self::egress_off`]) and its release declares outbound prefixes or bytes egress. An
+    /// app with no signed release (a raw bundle) has neither.
+    #[must_use]
+    pub fn sends_out(&self, app: &AppRecord) -> bool {
+        if self.egress_off(app).is_some() {
+            return false;
+        }
+        self.app_release(app)
+            .and_then(|r| self.packages.get(&r.package)?.versions.get(&r.version))
+            .is_some_and(|v| !v.outbound.is_empty() || v.bytes_egress)
     }
 
     /// The release `app` runs, if installed: the one it records

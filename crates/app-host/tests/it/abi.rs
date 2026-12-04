@@ -12,7 +12,7 @@ use serde_json::{json, Value};
 fn abi_reads_method_attributes() {
     let abi = Abi::from_json(&json!({
         "abiVersion": 1,
-        "world": "calimero:app@0.7.0",
+        "world": "calimero:app@1.0.0",
         "methods": {
             "init": { "kind": "init", "params": [], "returns": null },
             "book": { "kind": "call", "params": [["roomId", "string"]], "returns": "string" },
@@ -298,7 +298,7 @@ fn bad_compute_caps_are_refused() {
 fn a_compute_world_abi_lists_compute_methods_without_their_result_methods() {
     let only_digest = json!({
         "abiVersion": 1,
-        "world": "calimero:app/compute@0.7.0",
+        "world": "calimero:app/compute@1.0.0",
         "methods": { "digest": { "kind": "compute", "compute": { "fuel": 5, "result": "onDone" } } },
     });
     let abi = Abi::from_json(&only_digest).unwrap();
@@ -311,13 +311,13 @@ fn a_compute_world_abi_lists_compute_methods_without_their_result_methods() {
     ));
     // A compute component built on the earlier minor names a world this host no longer runs.
     let mut older = only_digest.clone();
-    older["world"] = json!("calimero:app/compute@0.6.1");
+    older["world"] = json!("calimero:app/compute@0.7.0");
     assert!(matches!(
         Abi::from_json(&older),
         Err(PrepareError::BadAbi(_))
     ));
     let mut app_world = only_digest;
-    app_world["world"] = json!("calimero:app@0.7.0");
+    app_world["world"] = json!("calimero:app@1.0.0");
     assert!(matches!(
         Abi::from_json(&app_world),
         Err(PrepareError::BadAbi(_))
@@ -442,4 +442,29 @@ fn an_abi_declaring_a_node_reserved_name_is_refused() {
     }
     let plain = json!({ "abiVersion": 1, "methods": { "a__b": { "kind": "view" } } });
     assert!(Abi::from_json(&plain).is_ok());
+}
+
+/// A public method's `rate` reads as calls per second, minute or hour; any other shape, and a
+/// `rate` on a method that is not public, is a bad ABI.
+#[test]
+fn a_public_methods_rate_is_read_and_checked() {
+    use calimero_app_host::Rate;
+    let abi = |m: Value| Abi::from_json(&json!({ "abiVersion": 1, "methods": { "m": m } }));
+    let rated = abi(json!({ "kind": "call", "public": true, "rate": "5/min" })).unwrap();
+    assert_eq!(
+        rated.methods["m"].rate,
+        Some(Rate {
+            calls: 5,
+            per: Duration::from_secs(60)
+        })
+    );
+    let plain = abi(json!({ "kind": "view", "public": true })).unwrap();
+    assert_eq!(plain.methods["m"].rate, None);
+    for bad in ["0/s", "05/s", "5/day", "5", "x/s", "-1/s"] {
+        assert!(
+            abi(json!({ "kind": "call", "public": true, "rate": bad })).is_err(),
+            "{bad}"
+        );
+    }
+    assert!(abi(json!({ "kind": "call", "rate": "5/s" })).is_err());
 }

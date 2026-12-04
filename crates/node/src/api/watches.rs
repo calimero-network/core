@@ -658,6 +658,10 @@ pub(super) struct WatchAdded {
     answer: Value,
 }
 
+/// The largest `POST /apps/{app}/watches` body read: the args' limit plus its stream and view
+/// names.
+const MAX_WATCH_BODY_BYTES: usize = 4 * MAX_WATCH_ARGS_BYTES;
+
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(super) struct WatchBody {
@@ -981,7 +985,13 @@ pub(super) async fn watch_events(
 /// This area's routes, merged into [`super::router`].
 pub(super) fn routes() -> Router<Arc<Node>> {
     Router::new()
-        .route("/apps/{app}/watches", post(watch_add))
+        // A watch's args are at most `MAX_WATCH_ARGS_BYTES`: its body is read no further than
+        // that and its other fields allow, before anyone is known (the router's own limit is the
+        // sealed envelope's).
+        .route(
+            "/apps/{app}/watches",
+            post(watch_add).layer(axum::extract::DefaultBodyLimit::max(MAX_WATCH_BODY_BYTES)),
+        )
         .route("/apps/{app}/watches/{sub}", delete(watch_remove))
         .route("/internal/watches", post(internal_watch_add))
         .route("/internal/watches/remove", post(internal_watch_remove))

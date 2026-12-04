@@ -1151,15 +1151,35 @@ async fn app_get(
     // A guest sees none of the organization's people: only their own grant; a site's session,
     // reaching it through the site grant alone, only that grant.
     let org = node.org_of(&app.org);
+    // A member who does not manage its grants sees the grants that name no person and their
+    // own, never another person's: who else reaches it is its managers' to see.
     let shown = node.sys(|s| match account {
         Some(a) if s.is_guest(&app, a, org.as_ref()) => Some(app.access.only(a)),
         _ if !s.may_reach(&app, account, org.as_ref()) => {
             Some(Access::new(vec![crate::types::Grant::Site]))
         }
+        Some(a) if !manages => Some(Access::new(
+            app.access
+                .grants()
+                .iter()
+                .filter(|g| match g {
+                    crate::types::Grant::Account { account, .. } => account == a,
+                    _ => true,
+                })
+                .cloned()
+                .collect(),
+        )),
         _ => None,
     });
     if let Some(grants) = shown {
         v["grants"] = json!(grants);
+    }
+    // The arguments `init` ran with are its managers' to read: an owner may have set them
+    // to anything, a key or a partner's name among them.
+    if !manages {
+        if let Some(o) = v.as_object_mut() {
+            o.remove("initArgs");
+        }
     }
     Ok(Json(v))
 }

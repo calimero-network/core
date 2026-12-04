@@ -23,7 +23,7 @@ answers, unsealed:
 | --- | --- |
 | `quote` | The TDX quote, base64 (a mock quote on `--dev` nodes) |
 | `transportKey` | The node's X25519 transport key, hex |
-| `appHash` | A bundle hash bound into the quote (zeros when none was asked) |
+| `appHash` | A bundle hash bound into the quote (zeros when none was asked). An `appHash` asked for must be the bundle of an app placed on this node, else `404`: a quote never binds a bundle the node does not run |
 | `nonce` | The caller's nonce, echoed |
 | `release` | `{ version, profile }`: the mero-tee release and image profile the node says it runs |
 | `cluster`, `node`, `mock` | The cluster name, node id, and whether the quote is a mock |

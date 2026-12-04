@@ -266,3 +266,32 @@ fn a_system_entry_of_the_earlier_shape_does_not_decode() {
         SystemCmd::ExpireProofs
     ));
 }
+
+/// A name a person reads holds no character that hides or reorders text: an organization
+/// named `Acme\u{202E}moc.evil` reads as another, and a zero-width space makes two names that
+/// look alike differ. An alias, a path segment, is plain ASCII.
+#[test]
+fn names_refuse_invisible_and_reordering_characters() {
+    assert!(crate::system::org_name_fits("Acme Corp").is_ok());
+    assert!(crate::system::org_name_fits("Café Ünïcode 日本").is_ok());
+    for name in [
+        "Acme\u{202E}moc.evil",
+        "Ac\u{200B}me",
+        "Acme\u{2066}",
+        "\u{FEFF}Acme",
+        "Ac\u{00AD}me",
+        "Acme\u{E0041}",
+        "Ac\nme",
+    ] {
+        assert!(crate::system::org_name_fits(name).is_err(), "{name:?}");
+        assert!(
+            crate::system::deployment_name_fits(name).is_err(),
+            "{name:?}"
+        );
+    }
+    assert!(crate::system::apps::alias_fits("main"));
+    assert!(crate::system::apps::alias_fits("my-app_2.prod"));
+    for alias in ["", "my app", "mаin", "a/b", "m\u{200B}ain", &"a".repeat(65)] {
+        assert!(!crate::system::apps::alias_fits(alias), "{alias:?}");
+    }
+}

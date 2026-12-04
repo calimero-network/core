@@ -46,10 +46,13 @@ fn a_body_keeps_its_type_unless_it_is_generic_or_unusable() {
 fn the_args_and_key_are_read_from_their_headers() {
     let args = calimero_identity::b64url(br#"{"n":1}"#);
     let call = body_call(&headers(&[(ARGS_HEADER, &args), (KEY_HEADER, "k1")])).unwrap();
-    assert_eq!(call.args, serde_json::json!({ "n": 1 }));
+    assert_eq!(call.args.parse().unwrap(), serde_json::json!({ "n": 1 }));
     assert_eq!(call.idempotency_key.as_deref(), Some("k1"));
     let bare = body_call(&HeaderMap::new()).unwrap();
-    assert_eq!((bare.args, bare.idempotency_key), (Value::Null, None));
+    assert_eq!(
+        (bare.args.parse().unwrap(), bare.idempotency_key),
+        (Value::Null, None)
+    );
 }
 
 #[test]

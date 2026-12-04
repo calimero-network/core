@@ -87,13 +87,26 @@ async fn end_to_end() {
         .call(
             &app,
             "set",
-            Some(json!({ "key": "b", "value": "y" })),
+            Some(json!({ "key": "b", "value": "x" })),
             Some("op-1"),
             None,
         )
         .await
         .unwrap();
     assert_eq!(r1.index, r2.index);
+    // The same key for another call is refused, never answered with the first call's answer
+    // as if the second had run: other arguments, or another method.
+    for (method, args) in [
+        ("set", json!({ "key": "b", "value": "y" })),
+        ("remove", json!({ "key": "b" })),
+    ] {
+        let e = alice
+            .apps()
+            .call(&app, method, Some(args), Some("op-1"), None)
+            .await
+            .unwrap_err();
+        assert_eq!(e.code(), Some("IDEMPOTENCY_KEY_REUSED"), "{method}: {e}");
+    }
     let v = alice
         .apps()
         .view(

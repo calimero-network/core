@@ -1868,24 +1868,16 @@ impl Rig {
         let outcome = self.outcome(&run).await;
         (run, outcome)
     }
-
-    /// The logs of `run` as the owner lists them.
-    async fn logs(&self, run: &str) -> Vec<Value> {
-        let listed = self.alice.apps().run_logs(&self.app, run).await.unwrap();
-        let listed = serde_json::to_value(listed).unwrap();
-        listed["logs"].as_array().unwrap().clone()
-    }
 }
 
 /// An app's log lines may hold user data, which neither Calimero nor the operator may see: a
-/// run, done or failed, keeps no log, and the deprecated route answers an empty list.
+/// run, done or failed, keeps no log.
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
 async fn a_compute_run_keeps_no_log() {
     let rig = Rig::start(&[JOB_A]).await;
     for (method, status) in [("chatter", "done"), ("failLoudly", "failed")] {
         let (run, outcome) = rig.ended(method).await;
         assert_eq!(outcome["status"], status, "{method}: {outcome}");
-        assert!(rig.logs(&run).await.is_empty(), "{method}");
         assert!(rig.record(&run).log.is_none(), "{method}");
         let shown =
             serde_json::to_value(rig.alice.apps().run(&rig.app, &run).await.unwrap()).unwrap();
@@ -1906,16 +1898,13 @@ async fn a_report_naming_a_log_does_not_hold_up() {
     let record = rig.record(&run);
     assert_eq!(record.attempts.len(), 3, "each attempt was lost");
     assert!(record.log.is_none());
-    assert!(rig.logs(&run).await.is_empty());
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
-async fn a_stranger_cannot_list_a_run_s_logs() {
+async fn a_stranger_sees_no_logs_field_on_a_run() {
     let rig = Rig::start_with(&[JOB_A], json!({ "grants": [{ "kind": "anyone" }] })).await;
     let (run, _) = rig.ended("chatter").await;
     let (bob, _pk) = signed_up(&rig.c, 1, "bob").await;
-    let e = bob.apps().run_logs(&rig.app, &run).await.unwrap_err();
-    assert_eq!(e.code(), Some("FORBIDDEN"), "{e}");
     let shown = serde_json::to_value(bob.apps().run(&rig.app, &run).await.unwrap()).unwrap();
     assert!(shown.get("logs").is_none(), "{shown}");
 }

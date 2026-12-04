@@ -303,6 +303,22 @@ async fn the_usage_routes_answer_identified_peers_only() {
     }
 }
 
+/// A consent request's result is read by an identified peer only: the cluster secret over an
+/// anonymous channel, which anyone who ever held the secret can open, reads none.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn the_consent_result_route_answers_identified_peers_only() {
+    let c = split_cluster().await;
+    let ask = json!({ "id": "no-such-request", "account": "no-such-account" });
+    let path = "internal/consent/result";
+    let (status, v) = peer_send(&c, &anonymous(&c, 0), 0, false, path, &ask, 2).await;
+    assert_eq!(status, 403, "over an anonymous channel: {v}");
+    let (status, v) = peer_send(&c, &as_node(&c, 1, 0), 0, false, path, &ask, 3).await;
+    assert_eq!(status, 403, "claiming node 3: {v}");
+    // An identified peer is judged on what it asks: no such request.
+    let (status, v) = peer_send(&c, &as_node(&c, 1, 0), 0, false, path, &ask, 2).await;
+    assert_ne!(status, 403, "{v}");
+}
+
 // ---------------------------------------------------------- decision proofs
 
 /// The node that leads organization `org`'s tenant group.

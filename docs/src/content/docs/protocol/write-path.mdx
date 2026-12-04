@@ -120,8 +120,16 @@ An idempotency key makes a call safe to retry. The leader checks it inside the
 proposal, against the app's applied state: if the same caller already ran a
 call with that key, the stored answer is replayed and nothing is appended.
 
-- Keys are scoped to the caller: `account|key`, `app:{id}|key` for an app's own
-  calls, `public|key` otherwise.
+- Keys are scoped to the credential: `account:{id}|key` for a person's session,
+  `apikey:{account}:{key id}|key` for each API key, `visitor:{link}:{visitor}|key`
+  for each visitor of a public link, `app:{id}|key` for an app's own calls,
+  `public|key` otherwise. An API key never reads or spends a key its account's
+  session or another of its keys spent.
+- A key answers only the call it was spent on: the record keeps a hash of the
+  method and its arguments (and of the byte body, if any). The same key with
+  another method or other arguments is refused `409 IDEMPOTENCY_KEY_REUSED`
+  (another byte body, `409 KEY_BODY_MISMATCH`), never answered with the earlier
+  call's answer as if the new call had run.
 - A client key is remembered for 24 hours by the log's own clock (the leader's
   timestamp in the entry). The newest 10 000 client records are kept whatever
   the clock says, so a leader whose clock jumps ahead cannot forget acknowledged

@@ -26,7 +26,7 @@ mod units;
 mod xcall;
 
 pub use abi::{
-    Abi, ComputeCaps, MethodAbi, MethodKind, DEFAULT_ACTION_WALL_SECS, MAX_ACTION_WALL_SECS,
+    Abi, ComputeCaps, MethodAbi, MethodKind, Rate, DEFAULT_ACTION_WALL_SECS, MAX_ACTION_WALL_SECS,
     MAX_COMPUTE_FUEL, MAX_COMPUTE_MEMORY_MIB, MAX_COMPUTE_WALL_SECS, MAX_WATCH_INTERVAL,
     MIN_WATCH_INTERVAL, SUPPORTED_ABI_VERSIONS,
 };
@@ -36,7 +36,7 @@ pub use action::{
     MAX_STARTED_ACTIONS,
 };
 pub use blobs::{blob_refs, parse_blob_id, BLOB_REF_TAG};
-pub use core::action_ops::ACTION_RESERVED_METHOD;
+pub use core::action_ops::{action_id, ACTION_RESERVED_METHOD};
 pub use core::compute_ops::{MAX_COMPUTE_RESULT_BYTES, MAX_PROGRESS_STEP_BYTES};
 pub use core::context::MAX_LOG_BYTES;
 pub use core::crypto_ops::{CRYPTO_DATA_TOO_LARGE, MAX_CRYPTO_DATA_BYTES};

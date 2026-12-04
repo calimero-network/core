@@ -692,7 +692,9 @@ only to that instance's calls and views of `#[app::public]` methods
 (`403` for any other method, `403 VISITOR_ONLY` on every other route, `404` for
 another app, `401` once the link is revoked, expired or turned off), at most
 `ratePerMinute` calls a minute per visitor on each node (`429 TOO_MANY_VISITS`;
-default 60, at most 600), besides a method's own `rate`. The app sees
+default 60, at most 600), besides a method's own `rate`
+(`#[app::public(rate = "<n>/s|min|h")]`), which holds every caller without an account
+(anonymous or a visitor) together, on each node (`429 TOO_MANY_CALLS`). The app sees
 `Caller::Visitor { link, key }` (WIT `context.visitor`, 0.5.6; a component
 built before sees `Caller::Public`), so it can tell visitors apart and count
 one answer per visitor; it has no org role, and the SDK's guards refuse it.
@@ -895,7 +897,7 @@ Code: `Feature::PublicLinks`; `api/public_links.rs`, `types::Grant::Link`, `type
 2. `api::credential` makes it `Caller::Visitor { link, key }`; `principal` refuses it everywhere (`403 VISITOR_ONLY`).
 3. Only `gate` admits it, through `public_links::visitor_gate`: a method of the link's instance (never `*` or a reserved one), the link admitted on fresh state, and the cluster version bringing the feature.
 4. `VisitorLimits` is a token bucket per link and visitor key, at the link's `ratePerMinute`, over at most `MAX_TRACKED_VISITORS` (`429 TOO_MANY_VISITS`).
-5. `abi_check` refuses a method that is not `public` (`403`).
+5. `abi_check` refuses a method that is not `public` (`403`); `Node::public_rate` then takes from the method's `PublicRates` bucket when its release declares a `rate` (`429 TOO_MANY_CALLS`).
 6. The app's leader judges the link again before the call (`NOT_REACHED`).
 
 The grant scope reaches a component through `Directory::grant_scope`, from `SystemState::grant_scope`.

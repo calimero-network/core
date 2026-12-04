@@ -9,6 +9,8 @@
 
 use std::sync::Arc;
 
+use ring::hmac;
+
 use super::{args_hash, next_occurrence, HostCore};
 use crate::action::{
     subcall_key, ActionHost, ActionStart, HttpExchange, HttpRequest, HttpResponse,
@@ -27,8 +29,8 @@ const NOT_AN_ACTION: &str = "only an action has an action context";
 impl HostCore {
     /// Starts a durable action: logged calls only (calls, timers, deliveries). The action is
     /// queued on the outcome, logged as started with the entry only if the run ends `Ok`,
-    /// and run by the leader's runner after. Its key (`a.<term>.<seq>.<n>`, from the run's
-    /// unique ids) is returned. More than [`MAX_STARTED_ACTIONS`] is the WIT result's error.
+    /// and run by the leader's runner after. Its key ([`Self::action_id`], from the run's
+    /// unique id) is returned. More than [`MAX_STARTED_ACTIONS`] is the WIT result's error.
     pub fn start_action(
         &mut self,
         method: &str,
@@ -48,13 +50,23 @@ impl HostCore {
         if let Err(limit) = self.charge(bytes) {
             return Ok(Err(limit.to_string()));
         }
-        let id = format!("a.{}", self.unique_id()?);
+        let unique = self.unique_id()?;
+        let id = self.action_id(&unique);
         self.started.push(ActionStart {
             id: id.clone(),
             method: method.to_owned(),
             args: args.to_vec(),
         });
         Ok(Ok(id))
+    }
+
+    /// An action's key: [`action_id`] under the app's key ([`HostCore::with_mac_key`]).
+    /// Without a key (a host its embedder gave none, as a test's): `a.<unique id>`.
+    pub(crate) fn action_id(&self, unique: &str) -> String {
+        match &self.mac_key {
+            Some(key) => keyed_action_id(key, unique),
+            None => format!("a.{unique}"),
+        }
     }
 
     /// This action run's key: actions only.
@@ -169,4 +181,18 @@ fn request_bytes(request: &HttpRequest) -> usize {
         request.url.len().saturating_add(request.body.len()),
         |n, (k, v)| n.saturating_add(k.len()).saturating_add(v.len()),
     )
+}
+
+/// An action's key: `a.` and 32 hex characters of HMAC-SHA256 under the app's key over the
+/// unique id of the run that started it, so no one outside the app can guess it and two apps'
+/// actions never share one, while every node computes it alike (a remote side takes it as its
+/// idempotency key). The node names an action a client starts directly the same way.
+#[must_use]
+pub fn action_id(app_mac_key: &[u8; 32], unique: &str) -> String {
+    keyed_action_id(&hmac::Key::new(hmac::HMAC_SHA256, app_mac_key), unique)
+}
+
+fn keyed_action_id(key: &hmac::Key, unique: &str) -> String {
+    let tag = hmac::sign(key, format!("calimero.action-id.v1|{unique}").as_bytes());
+    format!("a.{}", hex::encode(&tag.as_ref()[..16]))
 }

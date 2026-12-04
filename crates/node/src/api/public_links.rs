@@ -295,7 +295,7 @@ pub(crate) fn public_link_terms(
         ));
     }
     if label.is_some_and(|l| {
-        l.chars().count() > MAX_PUBLIC_LINK_LABEL_CHARS || l.chars().any(char::is_control)
+        l.chars().count() > MAX_PUBLIC_LINK_LABEL_CHARS || l.chars().any(crate::system::hidden_char)
     }) {
         return Err(ApiError::bad_request(
             "BAD_REQUEST",

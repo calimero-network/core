@@ -374,12 +374,6 @@ pub async fn run_job(config: JobConfig) -> eyre::Result<RunningJob> {
             "/job/runs/{app}/{run}/{attempt}/outputs/{i}/{k}",
             get(runs::output_segment),
         )
-        // Deprecated: a run keeps no log, so both answer `404 NO_LOG` (`api-deprecations.toml`).
-        .route(
-            "/job/runs/{app}/{run}/{attempt}/log/{k}",
-            get(runs::no_log),
-        )
-        .route("/job/runs/{app}/{run}/{attempt}/log/key", get(runs::no_log))
         // Components and inputs exceed axum's 2 MiB default; the sealed envelope caps requests.
         .layer(DefaultBodyLimit::max(
             calimero_sealed::server::MAX_SEALED_BYTES,

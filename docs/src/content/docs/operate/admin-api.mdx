@@ -151,7 +151,6 @@ with `details` when there is more to say (for example `leaderUrl` with
 | `GET /auth/apikeys` | account holder | The account's keys | `account api-key list` |
 | `DELETE /auth/apikeys/{key}` | account holder | Revoke a key, approved with a passkey (`412` first; the retry's body carries `confirm`) | `account api-key revoke` |
 | `POST /auth/account-proof` | session (not package-bound) | `{ nonce, audience }` → an account proof: this node's receipt key's signature that the caller's session asked to bind `nonce` for `audience`, valid 5 minutes, which another party checks against the key `GET /ops/nodes/{id}/receipt-key` names | |
-| `GET /auth/backup-key`, `POST /auth/backup-key` | account holder | The account's [recovery-disk](/operate/deployment/#backups-and-the-recovery-disk) backup key `{ holder, key, apps }`, or set it (`{ publicKey, confirm? }`, 64 hex, an X25519 public key; `412` first; `409 FEATURE_NOT_ACTIVE` below 1.0.0-rc.20). Every app is in an organization, so a person's own apps are backed up under their personal organization's key (`/orgs/{org}/backup-key`) | |
 
 ## Packages and bundles
 

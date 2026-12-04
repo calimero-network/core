@@ -79,7 +79,12 @@ The node that runs the target checks:
 2. **Boundary.** The two apps are in the same organization. Every app is in
    one, so an account's own apps reach each other when they share an
    organization, and apps of two different organizations never do.
-3. **Provenance.** The target sees the caller as `Caller::App(<source>)`, set by
+3. **Egress.** While the source's egress is off (its own switch, or its
+   organization's), the target must not be able to send data out: an app whose
+   egress is on and whose release declares outbound prefixes or `bytes.egress`
+   (`SystemState::sends_out`) is refused, for calls, views and the outbox alike, so
+   the switch is not bypassed through another app.
+4. **Provenance.** The target sees the caller as `Caller::App(<source>)`, set by
    the node; no argument can claim it. Only where the person the source's run serves
    granted it does the call run as that person instead
    ([As the person](#as-the-person)).
