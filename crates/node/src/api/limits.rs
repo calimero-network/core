@@ -12,8 +12,6 @@
 use super::app_export::AppExports;
 use super::{ExportLimits, SignUpLimit, UnknownApiKeys, VisitorLimits};
 
-pub(crate) const EGRESS_STARTS_PER_MINUTE: u32 = 120; // starts of bytes egress one caller may make on one app
-
 /// The API layer's limiters, one per kind of request they bound.
 pub(crate) struct ApiLimits {
     /// How many exports each account (and each app with a grant, and public
