@@ -3837,6 +3837,15 @@ impl Node {
         // Idle groups go quiet once every node decodes the quiet-group notices
         // (`Feature::QuietGroups`; calimero_log's `quiet` module).
         self.engine.set_quiet(self.quiets_groups());
+        // A leader voted out of a group hands it on once every node decodes the transfer
+        // (`Feature::LeaderTransfer`).
+        self.engine.set_transfer_leader(self.sys(|s| {
+            crate::system::cluster_version::check(
+                s.cluster_version.as_deref(),
+                &[crate::system::cluster_version::Feature::LeaderTransfer],
+            )
+            .is_ok()
+        }));
         // App groups take the read lease once the cluster version brings it (and drop it if
         // the operator, or a node's clock, no longer allows it).
         if self.app_read_lease.is_none() {
