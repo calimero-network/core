@@ -175,16 +175,20 @@ impl AppMachine {
         let _new = self.state.component.head.open_jobs.insert(job.clone());
     }
 
-    /// The refs of a submit's yaml and inputs: each a file the app holds, not a log, and that may
-    /// leave; each input named once and at most `MAX_JOB_INPUTS`. None drops the submit.
+    /// The refs of a submit's yaml and inputs: each a file the app holds, not a log, that may
+    /// leave and goes with no run's scope; each input named once and at most `MAX_JOB_INPUTS`.
+    /// None drops the submit.
     fn submitted_files(&self, s: &Submission) -> Option<(RunInputRef, Vec<RunInputRef>)> {
         let mut seen = BTreeSet::new();
         let fits =
             s.inputs.len() <= host::MAX_JOB_INPUTS && s.inputs.iter().all(|i| seen.insert(i));
         let blobs = &self.state.component.blobs.records;
         let leaves = |id: &String| {
-            (super::parse_hex32(id))
-                .is_some_and(|raw| blobs.get(&raw).is_some_and(|r| r.file.leaves()))
+            (super::parse_hex32(id)).is_some_and(|raw| {
+                blobs
+                    .get(&raw)
+                    .is_some_and(|r| r.file.leaves() && r.file.scope.is_none())
+            })
         };
         if !fits || !std::iter::once(&s.yaml).chain(&s.inputs).all(leaves) {
             return None;
