@@ -16,7 +16,7 @@ use crate::common::egress::{
     file_bytes, hold_mirrors, join, on_own_page, open, open_with, s, set, set_role, PACKAGE,
     SHORT_READ_WAIT,
 };
-use crate::common::{code, signed_up, stream, typed, wire, Cluster, UploadBytes};
+use crate::common::{code, operator_sign, signed_up, stream, typed, wire, Cluster, UploadBytes};
 
 mod access;
 mod contents;
@@ -96,6 +96,29 @@ async fn hold_whole(client: &Client, pk: &mut SoftAuthenticator, path: &str) -> 
     let held = client.transport().send(req).await.unwrap();
     assert_eq!(held.status().as_u16(), 200);
     held
+}
+
+/// Sets the cluster's export stream caps through node 1 and waits until every node holds them.
+async fn set_export_caps(c: &Cluster, caps: serde_json::Value) {
+    let ops = c.client(1);
+    ops.use_api_key("ops-secret").await;
+    let _ok = ops
+        .ops()
+        .quotas_set(typed(caps.clone()), Some(&operator_sign))
+        .await
+        .unwrap();
+    for _ in 0..100 {
+        let held = |i: usize| {
+            let quotas = c.nodes[i].as_ref().unwrap().node.sys(|s| s.quotas.clone());
+            let held = serde_json::to_value(quotas).unwrap();
+            caps.as_object().unwrap().iter().all(|(k, v)| &held[k] == v)
+        };
+        if (0..c.nodes.len()).all(held) {
+            return;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    }
+    panic!("not every node holds {caps}");
 }
 
 /// The calls every node ran for `app`, from its metrics.

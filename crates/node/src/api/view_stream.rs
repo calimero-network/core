@@ -5,7 +5,7 @@ use std::collections::{BTreeSet, HashMap, VecDeque};
 use std::io;
 use std::path::PathBuf;
 use std::sync::Arc;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use axum::body::{Body, Bytes};
 use axum::http::{header, HeaderValue};
@@ -37,8 +37,6 @@ const LOAD_SLACK: u64 = 64 << 20; // what an answer may load beyond the bytes it
 const RECORD_READS: usize = 16; // file records asked of the leader at once
 const LOAD_BUDGET_MIB: u64 = 4096; // MiB an app's streams may load a minute beyond what they send
 const MIB: u64 = 1 << 20; // the unit loads are charged in
-const MAX_EXPORT_STREAMS: usize = 32; // exports one node streams at once, each asking the leader four times a second
-const EGRESS_RECHECK: Duration = Duration::from_millis(250); // how often a member's export asks if the holder's right still holds
 
 /// A part of the answer as the view named it: a file's id and its byte range, if any.
 pub(crate) type Part = (String, Option<(u64, u64)>);
@@ -225,8 +223,8 @@ struct Sending {
     last: Option<(String, Bytes)>,
     /// A stream to a non-member: its check that egress is still on.
     egress: Option<EgressWatch>,
-    /// A member's export: whose right to it is asked about again, and when it last was.
-    holder: Option<(Holder, Instant)>,
+    /// A member's export: whose right to it is asked about again as it goes.
+    holder: Option<Holder>,
     /// A directory holding segments the store lacks (a whole-app export's state).
     local: Option<PathBuf>,
     _slot: StreamSlot,
@@ -298,14 +296,11 @@ async fn next(mut s: Sending) -> Option<(Result<Bytes, io::Error>, Sending)> {
             return Some((Err(io::Error::other(why)), s));
         }
     }
-    if let Some((holder, checked)) = s.holder.as_mut() {
-        if checked.elapsed() >= EGRESS_RECHECK {
-            *checked = Instant::now();
-            let in_flight = s.last.as_ref().map(|(hash, _)| hash.as_str());
-            if !holder.holds(&s.node, in_flight).await {
-                s.done = true;
-                return Some((Err(io::Error::other("the right to export was lost")), s));
-            }
+    if let Some(holder) = s.holder.as_mut() {
+        let in_flight = s.last.as_ref().map(|(hash, _)| hash.as_str());
+        if !holder.keeps(&s.node, in_flight).await {
+            s.done = true;
+            return Some((Err(io::Error::other("the right to export was lost")), s));
         }
     }
     let chunk = s.rest.split_to(SUB_CHUNK.min(s.rest.len()));
@@ -398,10 +393,29 @@ pub(crate) fn slot(node: &Node, account: Option<&str>, app: &str) -> Result<Stre
     slot_of(&node.view_streams, shares, account, app)
 }
 
-/// A slot for one export by `account`, or `429` past its share or the node's cap.
-pub(super) fn export_slot(node: &Node, account: &str, app: &str) -> Result<StreamSlot, ApiError> {
-    let shares = node.export_streams.shares();
-    slot_of(&node.export_streams, shares, Some(account), app)
+/// A slot for one export by `account` (`whole`: of the whole app, which may use the node's last
+/// slots), or `429` past its share or the cluster's current cap.
+pub(super) fn export_slot(
+    node: &Node,
+    account: &str,
+    app: &str,
+    whole: bool,
+) -> Result<StreamSlot, ApiError> {
+    let caps = node.sys(|s| s.quotas.byte_caps());
+    let cap = if whole {
+        caps.export_streams_per_node
+    } else {
+        caps.ref_export_streams_per_node
+    };
+    let (_, per_account, ..) = node.export_streams.shares();
+    let shares = (cap as usize, per_account, usize::MAX, 0, 0);
+    (node.export_streams.take_within(shares, Some(account), app)).map_err(|full| match full {
+        Full::Node => ApiError::at_cap(
+            "RATE_LIMITED",
+            "this node is streaming as many exports as it may; try again shortly",
+        ),
+        other => refusal(other),
+    })
 }
 
 fn slot_of(
@@ -412,17 +426,22 @@ fn slot_of(
 ) -> Result<StreamSlot, ApiError> {
     streams
         .take_within(shares, account, app)
-        .map_err(|full| match full {
-            Full::Node => ApiError::busy("this node serves as many streams as it can; try again"),
-            Full::Account => ApiError::at_cap(
-                "RATE_LIMITED",
-                "this caller has reached its share of streams on this node; close one or try later",
-            ),
-            Full::App => ApiError::at_cap(
-                "RATE_LIMITED",
-                "this app has reached its share of streams on this node; try another node or later",
-            ),
-        })
+        .map_err(refusal)
+}
+
+/// The refusal of a stream that would go past `full`'s share.
+fn refusal(full: Full) -> ApiError {
+    match full {
+        Full::Node => ApiError::busy("this node serves as many streams as it can; try again"),
+        Full::Account => ApiError::at_cap(
+            "RATE_LIMITED",
+            "this caller has reached its share of streams on this node; close one or try later",
+        ),
+        Full::App => ApiError::at_cap(
+            "RATE_LIMITED",
+            "this app has reached its share of streams on this node; try another node or later",
+        ),
+    }
 }
 
 /// The files `parts` name, each once, as hex.
@@ -535,7 +554,7 @@ pub(super) fn serve_export(
     let limits = time_limits(node, record.size);
     let mut sending = Sending::new(node, app, slot, Some(head), record.pieces);
     sending.local = local;
-    sending.holder = Some((holder, Instant::now()));
+    sending.holder = Some(holder);
     sending._hold = Some(hold);
     let body = launch(sending, limits);
     Ok(([(header::CONTENT_TYPE, STREAM_CONTENT_TYPE)], body).into_response())

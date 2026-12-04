@@ -328,11 +328,11 @@ async fn a_session_on_the_apps_own_page_exports_nothing() {
 }
 
 /// A file that becomes run-scoped while its export streams is not sent to the end: the member's
-/// stream is cut at the next recheck.
+/// stream is cut at the next recheck, the leader's second lookup of it.
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
 async fn an_export_is_cut_when_its_file_becomes_run_scoped() {
     let w = open_with(false, |config| {
-        calimero_node::testing::export_scope_after(&config.data_dir, 0);
+        calimero_node::testing::export_scope_after(&config.data_dir, 1);
     })
     .await;
     let big = put(&w.alice, &w.app, BIG_LEN, 13).await;
@@ -361,5 +361,27 @@ async fn an_export_is_cut_when_its_file_becomes_run_scoped() {
     assert!(
         cut,
         "the stream ended with an error once its file was scoped"
+    );
+}
+
+/// A whole export of many small files, each read in a moment, asks the leader about every file
+/// before its bytes go, not only once in a while: a file scoped from the third on cuts it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_whole_export_of_small_files_is_cut_when_one_becomes_run_scoped() {
+    let mut w = open_with(false, |config| {
+        calimero_node::testing::export_scope_after(&config.data_dir, 2);
+    })
+    .await;
+    for seed in 40..46 {
+        put(&w.alice, &w.app, 100, seed).await;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let e = export_whole(&w.alice, &w.app, dir.path(), Some(&mut w.alice_pk))
+        .await
+        .unwrap_err();
+    let _cut = e;
+    assert!(
+        !dir.path().join("manifest.json").exists(),
+        "a cut export is never marked whole"
     );
 }

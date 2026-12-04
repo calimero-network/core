@@ -237,9 +237,11 @@ async fn a_whole_export_past_the_build_limits_is_refused_and_leaves_nothing() {
 /// RATE_LIMITED` and spends no budget, and a slot freed is taken again.
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
 async fn a_node_at_its_cap_of_export_streams_refuses_another() {
-    let w = open_with(false, |config| {
-        calimero_node::testing::export_stream_cap(&config.data_dir, 2);
-    })
+    let w = open(false).await;
+    set_export_caps(
+        &w.c,
+        json!({ "maxExportStreamsPerNode": 2, "maxRefExportStreamsPerNode": 2 }),
+    )
     .await;
     let big = put(&w.alice, &w.app, BIG_LEN, 37).await;
     let path = format!("apps/{}/export/{big}", w.app);
@@ -266,6 +268,98 @@ async fn a_node_at_its_cap_of_export_streams_refuses_another() {
     assert!(ok, "a freed slot is taken again");
 }
 
+/// Single-file exports fill only their share of a node's export slots: a whole-app export still
+/// gets one, up to the node's cap.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_whole_export_still_gets_a_slot_when_single_file_exports_are_at_their_cap() {
+    let mut w = open(false).await;
+    set_export_caps(
+        &w.c,
+        json!({ "maxExportStreamsPerNode": 3, "maxRefExportStreamsPerNode": 2 }),
+    )
+    .await;
+    let (dave, mut dave_pk) = signed_up(&w.c, 0, "dave").await;
+    join(&w.alice, &mut w.alice_pk, &w.org, "member", &dave).await;
+    let _s = dave.sign_in(&mut dave_pk).await;
+    let big = put(&w.alice, &w.app, BIG_LEN, 41).await;
+    let path = format!("apps/{}/export/{big}", w.app);
+    let mut held = Vec::new();
+    for _ in 0..2 {
+        let resp = (dave.transport())
+            .send(Request::new(Method::POST, path.clone()))
+            .await
+            .unwrap();
+        assert_eq!(resp.status().as_u16(), 200);
+        held.push(resp);
+    }
+    let e = export_ref(&dave, &w.app, &w.file).await.unwrap_err();
+    assert_eq!(code(&e), (429, "RATE_LIMITED".to_owned()), "{e}");
+    let whole = format!("apps/{}/export", w.app);
+    let first = hold_whole(&w.alice, &mut w.alice_pk, &whole).await;
+    let e = export_ref(&dave, &w.app, &w.file).await.unwrap_err();
+    assert_eq!(code(&e).0, 429, "{e}");
+    drop((first, held));
+}
+
+/// The export caps are read at each admission: lowered live, they apply to the next export and cut
+/// none already streaming.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn lowering_the_export_stream_cap_applies_to_the_next_export() {
+    let w = open(false).await;
+    let big = put(&w.alice, &w.app, BIG_LEN, 43).await;
+    let path = format!("apps/{}/export/{big}", w.app);
+    let mut held = Vec::new();
+    for _ in 0..2 {
+        let resp = (w.bob.transport())
+            .send(Request::new(Method::POST, path.clone()))
+            .await
+            .unwrap();
+        assert_eq!(resp.status().as_u16(), 200);
+        held.push(resp);
+    }
+    set_export_caps(
+        &w.c,
+        json!({ "maxExportStreamsPerNode": 2, "maxRefExportStreamsPerNode": 2 }),
+    )
+    .await;
+    let e = export_ref(&w.alice, &w.app, &w.file).await.unwrap_err();
+    assert_eq!(code(&e), (429, "RATE_LIMITED".to_owned()), "{e}");
+    drop(held);
+}
+
+/// An approval that does not verify costs the admin no token of the account's budget: however
+/// many are refused, exports still go.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_refused_approval_spends_no_export_budget() {
+    let mut w = open(false).await;
+    let path = format!("apps/{}/export", w.app);
+    for n in 0..35 {
+        let asked = w
+            .alice
+            .transport()
+            .send(Request::new(Method::POST, path.clone()).json(json!({})))
+            .await
+            .unwrap();
+        assert_eq!(asked.status().as_u16(), 412);
+        let body: serde_json::Value = asked.json().await.unwrap();
+        let details = &body["details"];
+        let wrong = w.alice_pk.assert(b"not the challenge");
+        let confirm = json!({ "challengeId": details["challengeId"], "assertion": wrong });
+        let refused = (w.alice.transport())
+            .send(Request::new(Method::POST, path.clone()).json(json!({ "confirm": confirm })))
+            .await
+            .unwrap();
+        let status = refused.status().as_u16();
+        assert!(
+            (400..500).contains(&status) && status != 429,
+            "attempt {n}: {status}"
+        );
+    }
+    export_ref(&w.alice, &w.app, &w.file)
+        .await
+        .expect("the budget the refused approvals did not spend is still there");
+}
+
 /// A whole export the account's budget refuses leaves its passkey approval unused: the same
 /// `confirm` opens the export once a token is back.
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
@@ -288,7 +382,13 @@ async fn a_rate_limited_whole_export_keeps_its_approval() {
     };
     let refused = send().await.unwrap();
     assert_eq!(refused.status().as_u16(), 429);
-    tokio::time::sleep(std::time::Duration::from_secs(3)).await;
-    let opened = send().await.unwrap();
-    assert_eq!(opened.status().as_u16(), 200, "the approval was not spent");
+    let mut status = 429;
+    for _ in 0..80 {
+        tokio::time::sleep(std::time::Duration::from_millis(250)).await;
+        status = send().await.unwrap().status().as_u16();
+        if status != 429 {
+            break;
+        }
+    }
+    assert_eq!(status, 200, "the approval was not spent");
 }
