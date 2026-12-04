@@ -19,6 +19,7 @@ use calimero_sealed::file::SEGMENT_BYTES;
 use futures_util::StreamExt;
 use serde::{Deserialize, Serialize};
 
+use super::app_export::exportable;
 use super::files::{files_gate_p, reach_file, reach_segment, sealed_file};
 use super::pipeline_receipt::ended_run;
 use super::pipelines::component_app;
@@ -98,8 +99,8 @@ fn too_many_exports() -> ApiError {
 
 /// The app whose file `raw` the caller may export with `grant`: one who reaches the app
 /// (its access rule, as for a call), a person or an API key named by the grant, which still
-/// holds, from a release that still grants exports, and the caller too. A grant that does not hold answers as a
-/// missing file: it proves nothing.
+/// holds, from a release that still grants exports, and the caller too, of a file that is not
+/// received bytes. A grant that does not hold answers as a missing file: it proves nothing.
 async fn granted(
     node: &Node,
     headers: &HeaderMap,
@@ -130,22 +131,28 @@ async fn granted(
     if !holds || !node.grants_exports(&app.app_id, &app.bundle) {
         return Err(ApiError::not_found("no such file in this app"));
     }
-    Ok((app, p))
+    match node.file_record_strong(&app, raw).await {
+        Some(Some((_, seal))) if !seal.sources.is_empty() => {
+            Err(ApiError::not_found("no such file in this app"))
+        }
+        Some(_) => Ok((app, p)),
+        None => Err(ApiError::unavailable("the app's leader did not answer")),
+    }
 }
 
-/// The app's file `id` as its leader holds it, else 404. A run's log an earlier release kept
-/// may hold user data: it leaves the node no more.
+/// The app's file `id` as its leader holds it, else 404. A run's log, a file a pipeline run holds
+/// and a run-scoped file leave the node no more.
 async fn exported_file(
     node: &Node,
     app: &crate::types::AppRecord,
     raw: &[u8; 32],
 ) -> Result<(u64, crate::component::blobs::FileSeal), ApiError> {
-    sealed_file(node, app, raw, |seal| !seal.log && seal.leaves()).await
+    sealed_file(node, app, raw, exportable).await
 }
 
 /// Lets a session on the app's own page take `bytes` of the files `refs` (hex) as a stream does:
-/// the release declares `bytes.egress`, the owner's switch is on and the release is logged first,
-/// else a missing file. Any other caller passes.
+/// the release declares `bytes.egress`, the owner's switch is on, as is every app the bytes came
+/// from, and the release is logged first, else a missing file. Any other caller passes.
 async fn release(
     node: &Node,
     app: &AppRecord,
@@ -156,11 +163,13 @@ async fn release(
     if p.bound_app().is_none() {
         return Ok(());
     }
-    node.egress_stream(app, &p.caller, refs, bytes).await
+    let sources = node.sources_of(app, &refs).await?;
+    node.egress_stream(app, &p.caller, (refs, &sources), bytes)
+        .await
 }
 
 /// Takes one export from `account`'s budget, else `429 TOO_MANY_EXPORTS`.
-fn spend_export(node: &Node, account: &str) -> Result<(), ApiError> {
+pub(super) fn spend_export(node: &Node, account: &str) -> Result<(), ApiError> {
     if node
         .api_limits
         .exports()

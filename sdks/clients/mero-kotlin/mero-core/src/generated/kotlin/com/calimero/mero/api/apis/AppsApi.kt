@@ -54,7 +54,6 @@ import com.calimero.mero.api.models.AppSecrets
 import com.calimero.mero.api.models.AppSetEgressRequest
 import com.calimero.mero.api.models.AppStorage
 import com.calimero.mero.api.models.AppTransferRequest
-import com.calimero.mero.api.models.AppUndoRequest
 import com.calimero.mero.api.models.AppUnlinkRequest
 import com.calimero.mero.api.models.AppUpgradeRequest
 import com.calimero.mero.api.models.AppUpgradeUnitRequest
@@ -72,6 +71,7 @@ import com.calimero.mero.api.models.Delegations
 import com.calimero.mero.api.models.EgressSet
 import com.calimero.mero.api.models.EgressView
 import com.calimero.mero.api.models.Error
+import com.calimero.mero.api.models.ExportAppRequest
 import com.calimero.mero.api.models.FileExport
 import com.calimero.mero.api.models.FileList
 import com.calimero.mero.api.models.FileStored
@@ -3140,7 +3140,7 @@ open class AppsApi(basePath: kotlin.String = defaultBasePath, client: Call.Facto
      * Undo an app&#39;s last upgrade
      * An owner or admin of the app&#39;s organization, within a week of the upgrade (judged on the logged times), with a step-up over &#x60;&lt;app&gt; / __undo_upgrade / { apps: { &lt;app&gt;: { to, bundle, from, restorePoint } } }&#x60;. The app, and the members its unit&#39;s upgrade moved, go back to the release they ran before and, where the upgrade ran on their group, to their restore point&#39;s state in a new group (seeded by the node that holds it, as a restore is): the one move to an older release. Whatever they wrote since the restore point is lost (&#x60;apps[].lostWrites&#x60;, as &#x60;GET&#x60; showed it). Answers once each group takes calls again, or after a minute with &#x60;restored: false&#x60; (calls answer &#x60;409 APP_RESTORING&#x60; meanwhile; sending the undo again seeds it again). &#x60;409 NO_RESTORE_POINT&#x60;, &#x60;UNDO_WINDOW_PASSED&#x60;, &#x60;UNDO_STALE&#x60; (the app moved on), &#x60;UNDO_RELEASE_GONE&#x60; (the release it would return to is no longer installed), &#x60;UNDO_NOT_AS_NAMED&#x60; (a member its unit&#39;s run moved: undo its instance), &#x60;RESTORE_POINT_UNAVAILABLE&#x60; (its node does not answer), each before the step-up; &#x60;409 FEATURE_NOT_ACTIVE&#x60; below cluster version 1.0.0-rc.34. A pinned instance (its record&#39;s &#x60;lineage&#x60;) goes back only to a release of its own package and publisher, an older one included: &#x60;409 OUTSIDE_LINEAGE&#x60;, before the step-up.  **Who:** an account holder (a passkey session not bound to an app&#39;s frontend). **Step-up:** answers &#x60;412 CONFIRM_REQUIRED&#x60; first; send the same request again with &#x60;confirm&#x60;, a passkey assertion over &#x60;details.challenge&#x60;.
      * @param app 
-     * @param appUndoRequest 
+     * @param appUnlinkRequest 
      * @return UndoDone
      * @throws IllegalStateException If the request is not correctly configured
      * @throws IOException Rethrows the OkHttp execute method exception
@@ -3150,8 +3150,8 @@ open class AppsApi(basePath: kotlin.String = defaultBasePath, client: Call.Facto
      */
     @Suppress("UNCHECKED_CAST")
     @Throws(IllegalStateException::class, IOException::class, UnsupportedOperationException::class, ClientException::class, ServerException::class)
-    suspend fun appUndo(app: kotlin.String, appUndoRequest: AppUndoRequest) : UndoDone = withContext(Dispatchers.IO) {
-        val localVarResponse = appUndoWithHttpInfo(app = app, appUndoRequest = appUndoRequest)
+    suspend fun appUndo(app: kotlin.String, appUnlinkRequest: AppUnlinkRequest) : UndoDone = withContext(Dispatchers.IO) {
+        val localVarResponse = appUndoWithHttpInfo(app = app, appUnlinkRequest = appUnlinkRequest)
 
         return@withContext when (localVarResponse.responseType) {
             ResponseType.Success -> (localVarResponse as Success<*>).data as UndoDone
@@ -3173,17 +3173,17 @@ open class AppsApi(basePath: kotlin.String = defaultBasePath, client: Call.Facto
      * Undo an app&#39;s last upgrade
      * An owner or admin of the app&#39;s organization, within a week of the upgrade (judged on the logged times), with a step-up over &#x60;&lt;app&gt; / __undo_upgrade / { apps: { &lt;app&gt;: { to, bundle, from, restorePoint } } }&#x60;. The app, and the members its unit&#39;s upgrade moved, go back to the release they ran before and, where the upgrade ran on their group, to their restore point&#39;s state in a new group (seeded by the node that holds it, as a restore is): the one move to an older release. Whatever they wrote since the restore point is lost (&#x60;apps[].lostWrites&#x60;, as &#x60;GET&#x60; showed it). Answers once each group takes calls again, or after a minute with &#x60;restored: false&#x60; (calls answer &#x60;409 APP_RESTORING&#x60; meanwhile; sending the undo again seeds it again). &#x60;409 NO_RESTORE_POINT&#x60;, &#x60;UNDO_WINDOW_PASSED&#x60;, &#x60;UNDO_STALE&#x60; (the app moved on), &#x60;UNDO_RELEASE_GONE&#x60; (the release it would return to is no longer installed), &#x60;UNDO_NOT_AS_NAMED&#x60; (a member its unit&#39;s run moved: undo its instance), &#x60;RESTORE_POINT_UNAVAILABLE&#x60; (its node does not answer), each before the step-up; &#x60;409 FEATURE_NOT_ACTIVE&#x60; below cluster version 1.0.0-rc.34. A pinned instance (its record&#39;s &#x60;lineage&#x60;) goes back only to a release of its own package and publisher, an older one included: &#x60;409 OUTSIDE_LINEAGE&#x60;, before the step-up.  **Who:** an account holder (a passkey session not bound to an app&#39;s frontend). **Step-up:** answers &#x60;412 CONFIRM_REQUIRED&#x60; first; send the same request again with &#x60;confirm&#x60;, a passkey assertion over &#x60;details.challenge&#x60;.
      * @param app 
-     * @param appUndoRequest 
+     * @param appUnlinkRequest 
      * @return ApiResponse<UndoDone?>
      * @throws IllegalStateException If the request is not correctly configured
      * @throws IOException Rethrows the OkHttp execute method exception
      */
     @Suppress("UNCHECKED_CAST")
     @Throws(IllegalStateException::class, IOException::class)
-    suspend fun appUndoWithHttpInfo(app: kotlin.String, appUndoRequest: AppUndoRequest) : ApiResponse<UndoDone?> = withContext(Dispatchers.IO) {
-        val localVariableConfig = appUndoRequestConfig(app = app, appUndoRequest = appUndoRequest)
+    suspend fun appUndoWithHttpInfo(app: kotlin.String, appUnlinkRequest: AppUnlinkRequest) : ApiResponse<UndoDone?> = withContext(Dispatchers.IO) {
+        val localVariableConfig = appUndoRequestConfig(app = app, appUnlinkRequest = appUnlinkRequest)
 
-        return@withContext request<AppUndoRequest, UndoDone>(
+        return@withContext request<AppUnlinkRequest, UndoDone>(
             localVariableConfig
         )
     }
@@ -3192,11 +3192,11 @@ open class AppsApi(basePath: kotlin.String = defaultBasePath, client: Call.Facto
      * To obtain the request config of the operation appUndo
      *
      * @param app 
-     * @param appUndoRequest 
+     * @param appUnlinkRequest 
      * @return RequestConfig
      */
-    fun appUndoRequestConfig(app: kotlin.String, appUndoRequest: AppUndoRequest) : RequestConfig<AppUndoRequest> {
-        val localVariableBody = appUndoRequest
+    fun appUndoRequestConfig(app: kotlin.String, appUnlinkRequest: AppUnlinkRequest) : RequestConfig<AppUnlinkRequest> {
+        val localVariableBody = appUnlinkRequest
         val localVariableQuery: MultiValueMap = mutableMapOf()
         val localVariableHeaders: MutableMap<String, String> = mutableMapOf()
         localVariableHeaders["Content-Type"] = "application/json"
@@ -4523,6 +4523,232 @@ open class AppsApi(basePath: kotlin.String = defaultBasePath, client: Call.Facto
         return RequestConfig(
             method = RequestMethod.GET,
             path = "/apps/{app}/events".replace("{"+"app"+"}", encodeURIComponent(app.toString())),
+            query = localVariableQuery,
+            headers = localVariableHeaders,
+            requiresAuthentication = true,
+            body = localVariableBody
+        )
+    }
+
+    /**
+     * POST /apps/{app}/export
+     * Export the whole app
+     * The app&#39;s owner or an admin of its organization, with a passkey over this export (&#x60;412&#x60; first; the retry&#39;s body adds &#x60;confirm&#x60;), and never an API key (&#x60;403&#x60;, whatever its scope). Anyone else is refused as &#x60;GET /apps/{app}/egress/bytes/log&#x60; refuses them. 30 a minute per account, one at a time per app (&#x60;503 BUSY&#x60;). No app code runs, and the egress switch does not apply. Answers &#x60;Content-Type: application/vnd.calimero.stream&#x60; as a streamed view does (its record, the bytes, the SHA-256 trailer), and the record also carries &#x60;manifest&#x60;: &#x60;{ app, index, atMs, state, refs, missing, plainBlobs, complete }&#x60;, the log index the export is taken at, the app&#39;s state as a file of rows (&#x60;state&#x60;: id, size, SHA-256, segments), each file the app holds that may leave and whose segments could be had (&#x60;refs&#x60;: id, size, SHA-256, &#x60;contentType&#x60;, segments), the files whose segments could not be had (&#x60;missing&#x60;), the plain blobs whose records are in the state and whose bytes are not exported (&#x60;plainBlobs&#x60;), and &#x60;complete&#x60;: both lists are empty. The bytes are the state, then each ref in the manifest&#39;s order; a segment that cannot be had after the manifest was sent ends the body with an error, so a cut stream never looks whole. Never in the export: secrets, run scopes, run-scoped files, a run&#39;s logs and files a pipeline run holds. A node that does not host the app answers &#x60;503&#x60;; so does one that cannot show the caller still manages the app, and a stream already going stops when they no longer do.  **Who:** an account holder (a passkey session not bound to an app&#39;s frontend). **Step-up:** answers &#x60;412 CONFIRM_REQUIRED&#x60; first; send the same request again with &#x60;confirm&#x60;, a passkey assertion over &#x60;details.challenge&#x60;.
+     * @param app 
+     * @param exportAppRequest 
+     * @return kotlin.ByteArray
+     * @throws IllegalStateException If the request is not correctly configured
+     * @throws IOException Rethrows the OkHttp execute method exception
+     * @throws UnsupportedOperationException If the API returns an informational or redirection response
+     * @throws ClientException If the API returns a client error response
+     * @throws ServerException If the API returns a server error response
+     */
+    @Suppress("UNCHECKED_CAST")
+    @Throws(IllegalStateException::class, IOException::class, UnsupportedOperationException::class, ClientException::class, ServerException::class)
+    suspend fun exportApp(app: kotlin.String, exportAppRequest: ExportAppRequest) : kotlin.ByteArray = withContext(Dispatchers.IO) {
+        val localVarResponse = exportAppWithHttpInfo(app = app, exportAppRequest = exportAppRequest)
+
+        return@withContext when (localVarResponse.responseType) {
+            ResponseType.Success -> (localVarResponse as Success<*>).data as kotlin.ByteArray
+            ResponseType.Informational -> throw UnsupportedOperationException("Client does not support Informational responses.")
+            ResponseType.Redirection -> throw UnsupportedOperationException("Client does not support Redirection responses.")
+            ResponseType.ClientError -> {
+                val localVarError = localVarResponse as ClientError<*>
+                throw ClientException("Client error : ${localVarError.statusCode} ${localVarError.message.orEmpty()}", localVarError.statusCode, localVarResponse)
+            }
+            ResponseType.ServerError -> {
+                val localVarError = localVarResponse as ServerError<*>
+                throw ServerException("Server error : ${localVarError.statusCode} ${localVarError.message.orEmpty()} ${localVarError.body}", localVarError.statusCode, localVarResponse)
+            }
+        }
+    }
+
+    /**
+     * POST /apps/{app}/export
+     * Export the whole app
+     * The app&#39;s owner or an admin of its organization, with a passkey over this export (&#x60;412&#x60; first; the retry&#39;s body adds &#x60;confirm&#x60;), and never an API key (&#x60;403&#x60;, whatever its scope). Anyone else is refused as &#x60;GET /apps/{app}/egress/bytes/log&#x60; refuses them. 30 a minute per account, one at a time per app (&#x60;503 BUSY&#x60;). No app code runs, and the egress switch does not apply. Answers &#x60;Content-Type: application/vnd.calimero.stream&#x60; as a streamed view does (its record, the bytes, the SHA-256 trailer), and the record also carries &#x60;manifest&#x60;: &#x60;{ app, index, atMs, state, refs, missing, plainBlobs, complete }&#x60;, the log index the export is taken at, the app&#39;s state as a file of rows (&#x60;state&#x60;: id, size, SHA-256, segments), each file the app holds that may leave and whose segments could be had (&#x60;refs&#x60;: id, size, SHA-256, &#x60;contentType&#x60;, segments), the files whose segments could not be had (&#x60;missing&#x60;), the plain blobs whose records are in the state and whose bytes are not exported (&#x60;plainBlobs&#x60;), and &#x60;complete&#x60;: both lists are empty. The bytes are the state, then each ref in the manifest&#39;s order; a segment that cannot be had after the manifest was sent ends the body with an error, so a cut stream never looks whole. Never in the export: secrets, run scopes, run-scoped files, a run&#39;s logs and files a pipeline run holds. A node that does not host the app answers &#x60;503&#x60;; so does one that cannot show the caller still manages the app, and a stream already going stops when they no longer do.  **Who:** an account holder (a passkey session not bound to an app&#39;s frontend). **Step-up:** answers &#x60;412 CONFIRM_REQUIRED&#x60; first; send the same request again with &#x60;confirm&#x60;, a passkey assertion over &#x60;details.challenge&#x60;.
+     * @param app 
+     * @param exportAppRequest 
+     * @return ApiResponse<kotlin.ByteArray?>
+     * @throws IllegalStateException If the request is not correctly configured
+     * @throws IOException Rethrows the OkHttp execute method exception
+     */
+    @Suppress("UNCHECKED_CAST")
+    @Throws(IllegalStateException::class, IOException::class)
+    suspend fun exportAppWithHttpInfo(app: kotlin.String, exportAppRequest: ExportAppRequest) : ApiResponse<kotlin.ByteArray?> = withContext(Dispatchers.IO) {
+        val localVariableConfig = exportAppRequestConfig(app = app, exportAppRequest = exportAppRequest)
+
+        return@withContext request<ExportAppRequest, kotlin.ByteArray>(
+            localVariableConfig
+        )
+    }
+
+    /**
+     * To obtain the request config of the operation exportApp
+     *
+     * @param app 
+     * @param exportAppRequest 
+     * @return RequestConfig
+     */
+    fun exportAppRequestConfig(app: kotlin.String, exportAppRequest: ExportAppRequest) : RequestConfig<ExportAppRequest> {
+        val localVariableBody = exportAppRequest
+        val localVariableQuery: MultiValueMap = mutableMapOf()
+        val localVariableHeaders: MutableMap<String, String> = mutableMapOf()
+        localVariableHeaders["Content-Type"] = "application/json"
+        localVariableHeaders["Accept"] = "application/json"
+
+        return RequestConfig(
+            method = RequestMethod.POST,
+            path = "/apps/{app}/export".replace("{"+"app"+"}", encodeURIComponent(app.toString())),
+            query = localVariableQuery,
+            headers = localVariableHeaders,
+            requiresAuthentication = true,
+            body = localVariableBody
+        )
+    }
+
+    /**
+     * GET /apps/{app}/export/log
+     * An app&#39;s export log
+     * Every export made through &#x60;POST /apps/{app}/export&#x60; and &#x60;POST /apps/{app}/export/{reference}&#x60; by the app&#39;s owner or an organization member, as core logged it before any byte left (the app cannot write or drop a row), the last 1,000, with &#x60;by&#x60; as &#x60;account:&lt;id&gt;&#x60;, &#x60;refs&#x60; the file&#39;s id or for a whole export the state&#39;s SHA-256 followed by the first files, and &#x60;bytes&#x60;; the egress log holds none of them. The app&#39;s owner or an admin of its organization.  **Who:** an account holder (a passkey session not bound to an app&#39;s frontend).
+     * @param app 
+     * @return BytesEgressLog
+     * @throws IllegalStateException If the request is not correctly configured
+     * @throws IOException Rethrows the OkHttp execute method exception
+     * @throws UnsupportedOperationException If the API returns an informational or redirection response
+     * @throws ClientException If the API returns a client error response
+     * @throws ServerException If the API returns a server error response
+     */
+    @Suppress("UNCHECKED_CAST")
+    @Throws(IllegalStateException::class, IOException::class, UnsupportedOperationException::class, ClientException::class, ServerException::class)
+    suspend fun exportLog(app: kotlin.String) : BytesEgressLog = withContext(Dispatchers.IO) {
+        val localVarResponse = exportLogWithHttpInfo(app = app)
+
+        return@withContext when (localVarResponse.responseType) {
+            ResponseType.Success -> (localVarResponse as Success<*>).data as BytesEgressLog
+            ResponseType.Informational -> throw UnsupportedOperationException("Client does not support Informational responses.")
+            ResponseType.Redirection -> throw UnsupportedOperationException("Client does not support Redirection responses.")
+            ResponseType.ClientError -> {
+                val localVarError = localVarResponse as ClientError<*>
+                throw ClientException("Client error : ${localVarError.statusCode} ${localVarError.message.orEmpty()}", localVarError.statusCode, localVarResponse)
+            }
+            ResponseType.ServerError -> {
+                val localVarError = localVarResponse as ServerError<*>
+                throw ServerException("Server error : ${localVarError.statusCode} ${localVarError.message.orEmpty()} ${localVarError.body}", localVarError.statusCode, localVarResponse)
+            }
+        }
+    }
+
+    /**
+     * GET /apps/{app}/export/log
+     * An app&#39;s export log
+     * Every export made through &#x60;POST /apps/{app}/export&#x60; and &#x60;POST /apps/{app}/export/{reference}&#x60; by the app&#39;s owner or an organization member, as core logged it before any byte left (the app cannot write or drop a row), the last 1,000, with &#x60;by&#x60; as &#x60;account:&lt;id&gt;&#x60;, &#x60;refs&#x60; the file&#39;s id or for a whole export the state&#39;s SHA-256 followed by the first files, and &#x60;bytes&#x60;; the egress log holds none of them. The app&#39;s owner or an admin of its organization.  **Who:** an account holder (a passkey session not bound to an app&#39;s frontend).
+     * @param app 
+     * @return ApiResponse<BytesEgressLog?>
+     * @throws IllegalStateException If the request is not correctly configured
+     * @throws IOException Rethrows the OkHttp execute method exception
+     */
+    @Suppress("UNCHECKED_CAST")
+    @Throws(IllegalStateException::class, IOException::class)
+    suspend fun exportLogWithHttpInfo(app: kotlin.String) : ApiResponse<BytesEgressLog?> = withContext(Dispatchers.IO) {
+        val localVariableConfig = exportLogRequestConfig(app = app)
+
+        return@withContext request<Unit, BytesEgressLog>(
+            localVariableConfig
+        )
+    }
+
+    /**
+     * To obtain the request config of the operation exportLog
+     *
+     * @param app 
+     * @return RequestConfig
+     */
+    fun exportLogRequestConfig(app: kotlin.String) : RequestConfig<Unit> {
+        val localVariableBody = null
+        val localVariableQuery: MultiValueMap = mutableMapOf()
+        val localVariableHeaders: MutableMap<String, String> = mutableMapOf()
+        localVariableHeaders["Accept"] = "application/json"
+
+        return RequestConfig(
+            method = RequestMethod.GET,
+            path = "/apps/{app}/export/log".replace("{"+"app"+"}", encodeURIComponent(app.toString())),
+            query = localVariableQuery,
+            headers = localVariableHeaders,
+            requiresAuthentication = true,
+            body = localVariableBody
+        )
+    }
+
+    /**
+     * POST /apps/{app}/export/{reference}
+     * Export one file of the app
+     * The owner and the organization&#39;s members, 30 a minute per account (shared with the whole-app export), held to the files routes&#39; reach rules: an API key made for pipelines reaches only the files of its pipelines (&#x60;404&#x60; for another), and a key scoped to methods without &#x60;__blob&#x60; is &#x60;403&#x60;. One file the app holds, as a streamed view sends it: no app code, no egress switch. A file the app does not hold, one held by another app, a run-scoped one and one that may not leave are &#x60;404&#x60;. The stream stops when the caller stops being a member.  **Who:** signed in (a session or an API key).
+     * @param app 
+     * @param reference 
+     * @return kotlin.ByteArray
+     * @throws IllegalStateException If the request is not correctly configured
+     * @throws IOException Rethrows the OkHttp execute method exception
+     * @throws UnsupportedOperationException If the API returns an informational or redirection response
+     * @throws ClientException If the API returns a client error response
+     * @throws ServerException If the API returns a server error response
+     */
+    @Suppress("UNCHECKED_CAST")
+    @Throws(IllegalStateException::class, IOException::class, UnsupportedOperationException::class, ClientException::class, ServerException::class)
+    suspend fun exportRef(app: kotlin.String, reference: kotlin.String) : kotlin.ByteArray = withContext(Dispatchers.IO) {
+        val localVarResponse = exportRefWithHttpInfo(app = app, reference = reference)
+
+        return@withContext when (localVarResponse.responseType) {
+            ResponseType.Success -> (localVarResponse as Success<*>).data as kotlin.ByteArray
+            ResponseType.Informational -> throw UnsupportedOperationException("Client does not support Informational responses.")
+            ResponseType.Redirection -> throw UnsupportedOperationException("Client does not support Redirection responses.")
+            ResponseType.ClientError -> {
+                val localVarError = localVarResponse as ClientError<*>
+                throw ClientException("Client error : ${localVarError.statusCode} ${localVarError.message.orEmpty()}", localVarError.statusCode, localVarResponse)
+            }
+            ResponseType.ServerError -> {
+                val localVarError = localVarResponse as ServerError<*>
+                throw ServerException("Server error : ${localVarError.statusCode} ${localVarError.message.orEmpty()} ${localVarError.body}", localVarError.statusCode, localVarResponse)
+            }
+        }
+    }
+
+    /**
+     * POST /apps/{app}/export/{reference}
+     * Export one file of the app
+     * The owner and the organization&#39;s members, 30 a minute per account (shared with the whole-app export), held to the files routes&#39; reach rules: an API key made for pipelines reaches only the files of its pipelines (&#x60;404&#x60; for another), and a key scoped to methods without &#x60;__blob&#x60; is &#x60;403&#x60;. One file the app holds, as a streamed view sends it: no app code, no egress switch. A file the app does not hold, one held by another app, a run-scoped one and one that may not leave are &#x60;404&#x60;. The stream stops when the caller stops being a member.  **Who:** signed in (a session or an API key).
+     * @param app 
+     * @param reference 
+     * @return ApiResponse<kotlin.ByteArray?>
+     * @throws IllegalStateException If the request is not correctly configured
+     * @throws IOException Rethrows the OkHttp execute method exception
+     */
+    @Suppress("UNCHECKED_CAST")
+    @Throws(IllegalStateException::class, IOException::class)
+    suspend fun exportRefWithHttpInfo(app: kotlin.String, reference: kotlin.String) : ApiResponse<kotlin.ByteArray?> = withContext(Dispatchers.IO) {
+        val localVariableConfig = exportRefRequestConfig(app = app, reference = reference)
+
+        return@withContext request<Unit, kotlin.ByteArray>(
+            localVariableConfig
+        )
+    }
+
+    /**
+     * To obtain the request config of the operation exportRef
+     *
+     * @param app 
+     * @param reference 
+     * @return RequestConfig
+     */
+    fun exportRefRequestConfig(app: kotlin.String, reference: kotlin.String) : RequestConfig<Unit> {
+        val localVariableBody = null
+        val localVariableQuery: MultiValueMap = mutableMapOf()
+        val localVariableHeaders: MutableMap<String, String> = mutableMapOf()
+        localVariableHeaders["Accept"] = "application/json"
+
+        return RequestConfig(
+            method = RequestMethod.POST,
+            path = "/apps/{app}/export/{reference}".replace("{"+"app"+"}", encodeURIComponent(app.toString())).replace("{"+"reference"+"}", encodeURIComponent(reference.toString())),
             query = localVariableQuery,
             headers = localVariableHeaders,
             requiresAuthentication = true,

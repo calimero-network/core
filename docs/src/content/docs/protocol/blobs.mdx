@@ -237,6 +237,7 @@ Callers without an account share 2 streams per app.
 The node sends at most 256 KiB at a time, so a slot is freed when the stream ends, the client leaves, or the client takes nothing for 30 seconds.
 A stream lasts at most 60 seconds plus its size at 64 KiB a second, and never more than 6 hours; one still open then is cut and its slot freed.
 The 16 slots are shared by every app and account of the node, so slow readers of one tenant's streams can keep others waiting, answered `503 BUSY`, for that long.
+[Exports](#exports) take none of them: they are held only to 4 at once for one account.
 A stream cut for any reason, by the deadline, a stalled reader, a lost scope or a segment that cannot be had, ends its body in a transport error, so a plain HTTP client sees an incomplete transfer and not a clean end.
 Before any byte, an answer whose segment loads are longer than the bytes it sends plus 64 MiB is `422 STREAM_TOO_SPARSE`.
 A segment counts each time a part names it after a part of another segment, because the node keeps only the last segment it read.
@@ -289,7 +290,22 @@ Only `bytes.open`, egress streams and the export routes from the app's own page 
 `POST /apps/{app}/files/{id}/export` (also with an export grant), `GET /apps/{app}/files/{id}/segments/{k}` and `POST /apps/{app}/pipeline-runs/{run}/export` answer a session opened on the app's own page as an egress stream is answered: `404` unless the release declares egress and it is on, and each release is logged before it goes.
 Members and the owner outside the app's own page export as before, with no log.
 A compute run's `runs.publish` does not read it.
-A compute result up to its size cap is returned to app code and can be stored in state, so the switch does not cover it.
+
+Bytes an app received from another app with an xcall keep their origin ([Bytes in xcalls](/protocol/xcall/#where-received-bytes-may-go)).
+The record names every app the bytes came from, a forwarder included, and bytes the app made or uploaded itself name none.
+Such bytes go to a non-member, in a stream, a public view or an export from the app's own page, or are read with `bytes.open`, only while egress is open for each of those apps as well as for the holding app.
+Each is judged as above: declared, on, and under its current epoch, as its own leader holds it.
+A source whose switch is off, whose release no longer declares egress, that moved organization or that no longer exists keeps the bytes in.
+A source that cannot be read now is `503` on a stream and an unavailable `bytes.open` in a logged run, never open.
+A stream already running asks about each source with the holder, and ends when one is closed.
+Streams to the owner and to members, and exports by members outside the app's own page, do not look at origins.
+A `HEAD` of a public view answers as the `GET` does: `404` while an origin is closed.
+A compute run gives the origins of the files it opens to its outputs ([Bytes in xcalls](/protocol/xcall/#where-received-bytes-may-go)), so a copy or a derivation of received bytes is gated the same.
+
+The switch governs the reads and streams above and nothing else.
+Compute `runs.publish` with a blob grant does not read it and is governed by its own manifest declaration, as an export grant is by `files.grants`.
+Both refuse a file that names an origin: an export grant of received bytes is refused when the app mints it and when it is presented, and `runs.publish` refuses an output that carries origins.
+A compute result up to its size cap is returned to app code and can be stored in state, so the switch does not cover it, unless the run read received files whose origin is closed: the result is then withheld.
 An upgrade between two releases that both declare egress keeps the switch as it is.
 
 Core logs every egress stream, and every run of a view or call that opened a file with `bytes.open` for a caller outside the owner and organization (or on the app's own page), as a row of the app's own state that the app cannot write or drop: `seq`, `refs` (the first 16 distinct files, hex), `refCount`, `by` (`account:<id>`, `key:<id>`, `visitor:<key>` or `public`, as core authenticated the caller), `bytes` (what the stream sends, or the sizes of the files the run opened), `atMs` and `count`.
@@ -322,6 +338,7 @@ The count is in memory on the app's leader, so it restarts when the app's leader
 The leader runs the method, then proposes one call entry that carries the body's mark and uploader.
 Counting the bytes against the organization's `maxFileBytesPerOrg` happens when that entry is proposed, and is undone with it as for any file a run made; applying the entry records the file.
 A call that is refused, whose method fails, that conflicts, or that carries a body the app holds already, charges nothing for the body and logs no file record.
+A file an app sends another app with an xcall reaches the target the same way, as `bytes.received` ([Bytes in xcalls](/protocol/xcall/#bytes-in-xcalls)).
 In the run `bytes.body` (`files::body` in the Rust SDK) answers the file's id, and none in every other run: a view, a timer, an action, an xcall delivery and a call that carried no body.
 The leader judges the body again: a method without `acceptsBody` in the release it runs answers `400 NO_BODY_EXPECTED`, a mark that is not a file's, or whose size, hash or uploader is not the held segment's and the caller's, `400 BAD_BODY`, and a mark whose segment no replica holds `503 BYTES_UNAVAILABLE`.
 A body no majority took, or that would pass the node's 256 MiB budget for bytes not yet logged, is `503 BYTES_UNAVAILABLE` with `Retry-After`: the call is not run, nothing is logged and its idempotency key is not spent.
@@ -358,6 +375,44 @@ Retention is a blob's: the plain blob is held while a `BlobRef` in state names i
 Publishing an output the app already holds as a plain blob stores and charges nothing again.
 A run publishes at most 16 outputs, each at most 47 MiB (the plain blob it becomes; a larger output answers `file too large`) and 64 MiB together.
 Past that `publish` answers the soft error `run published too much` and records nothing.
+
+## Exports
+
+The organization's data can always leave with it, whatever the app's code does.
+The app's owner and its organization's members take one file out with `POST /apps/{app}/export/{ref}`; the app's owner or an admin of its organization takes the whole app out with `POST /apps/{app}/export`.
+Neither runs app code, and neither depends on the egress declaration or the switch, because the exporter belongs to the organization.
+
+- **Who.** One file: the owner and the organization's members, held to the reach rules of the files routes (`POST /apps/{app}/files/{id}/export`): an API key made for pipelines reaches only the files of its pipelines, and an API key scoped to methods without `__blob` is `403`.
+  A non-member gets `404` and a caller with no account `401`.
+  A read from the app's own page counts as leaving: a session opened on the app's frontend, one the cluster serves or a registered origin, gets `404` for one file whatever the switch says, and `403` for the whole app.
+  The whole app, which holds every member's private state as well as the files, goes only to its owner or an organization admin (`manages_app`, as the egress switch), with a passkey step-up signed over this app and this export (`412 CONFIRM_REQUIRED` first, then the retry's `confirm`), and never through an API key of any kind, `allow_confirm` or not.
+  It answers as `GET /apps/{app}/egress/bytes/log` does for anyone else: a member or an API key `403`, a caller who cannot see the app `404`, no account `401`.
+  A member removed on another node is refused too: a node that cannot show the organization is caught up answers `503`, as a stream does, and a stream already going stops when the caller's right is gone (asked again every 250 ms, as egress is).
+- **One stream.** The answer is a view's stream: the record, the bytes, then the SHA-256 trailer ([Byte streams of views](#byte-streams-of-views)).
+  The record also carries `manifest`: `{ app, index, atMs, state, refs, missing, plainBlobs, complete }`.
+  `state` is the app's state as a file of rows (id, size, SHA-256, segments), and each of `refs` a file the app holds (id, size, SHA-256, `contentType`, segments).
+  The bytes are the state, then each ref in the manifest's order, so a client writes them to files as they arrive and checks each against the manifest.
+- **Complete or not.** `complete` is true only when `missing` and `plainBlobs` are both empty.
+  `plainBlobs` lists the plain blobs whose records are in the state and whose bytes are not exported.
+  `missing` lists the files whose segments the node could not confirm before the stream began.
+  It asks its replicas for every segment it lacks and keeps what it gets, for at most 30 seconds in all, the time one peer request may take.
+  A file it cannot complete in that time is left out of `refs` while every other file is exported.
+  The client writes `manifest.json` last, into an empty directory only, and `meroctl app export` exits non-zero when `complete` is false unless `--allow-incomplete` is given.
+- **One index.** The state and the list of refs come from one snapshot of the app's group, brought up to what the answering node applied, and the manifest names its log index.
+  A file collected after that index cannot be fetched from any replica, and the stream then ends with an error, so an export never silently omits what its manifest lists.
+  The answering node must host the app, else `503`.
+- **What is in it.** Every row of the app's state except its secrets and its run scopes, and every file the app's records list whose bytes may leave.
+  A run's log, a file a pipeline run holds and a run-scoped file are left out with their records, as a backup leaves the run-scoped ones out; one file's export refuses them too.
+  The egress log and the export log are rows of the state, so they are in the export, as in a backup.
+- **Limits.** An export takes one of the 30 a minute of the account, after it has one of the account's 4 export slots, so a refused slot costs no budget.
+  An export is not held to the node's or the app's share of view streams, so other tenants' slow readers do not keep it waiting.
+  One whole-app export of an app runs at a time on a node (`503 BUSY`).
+  It streams: the state is cut into segments on disk under the node's data directory while it is read, and nothing is buffered whole.
+  Those segments are raw, as the store's own rows are: the data directory is on the disk the TD encrypts, and a node removes whatever a crash left under `exports/` when it starts.
+  The stream's deadline is a stream's: 60 seconds plus the size at 64 KiB a second, at most 6 hours.
+- **Logged.** Each export made through `POST /apps/{app}/export` or `POST /apps/{app}/export/{ref}` is a row of the app's export log before any byte leaves, apart from the egress log.
+  So these exports neither push non-members' rows out of the egress log nor count in its totals.
+  `GET /apps/{app}/export/log` answers the last 1,000 rows and the totals, to the owner and admins: `by` is `account:<id>`, `bytes` what the stream sends, and `refs` the file's id, or for a whole export the state's SHA-256 followed by the first files.
 
 ## Export grants
 
@@ -463,6 +518,10 @@ Each run gets its read permission from that and the switch as the run's state ho
 A view whose switch reads on confirms it with the leader on a caught-up system state first, and is `503` when it cannot.
 A logged run fences its system state before it runs: where that fails and the switch reads on, `bytes.open` ends the run unavailable instead of reading.
 A non-member's stream asks in a task apart from its send loop.
+The node gives each non-compute run `Files::bytes_readable(id)` from that and from `Node::sources_open` for the origins the record of `id` names (`FileSeal::sources`).
+`Node::egress_stream` asks `Node::sources_open` for the origins of every ref of the stream, `Node::egress_reads` for those of the files a run opened, and a running stream asks again with the holder.
+A compute final carries `origins` (`RunOrigins`): the union of the origins of the run's inputs, which `add_output`, `add_log` and `add_file` add to the records, and whether they were closed when the leader ended the run.
+Only `add_uploaded`, for a client's body or upload, clears the origins of a record.
 
 ### Blob routes and deletion
 
@@ -527,6 +586,16 @@ The final outputs are restored, and a final output the owner deleted stays on th
 
 An input uploaded before its run starts is the app's own until the run's start moves it, so a recovery pass in between copies its segments, and a restore from that pass brings it back.
 At the start the leader names each input nothing refers to yet, and apply moves it only if that still holds (`BlobTable::rescope`): a file the app also refers to, or a final output another run holds, stays the app's.
+
+#### Exporting the app
+
+Code: `api/app_export.rs`, with `api/view_stream.rs` sending.
+
+- `exporter` (one file) is `gate` for `__blob`, a caught-up organization read (`require_caught_up`), then `may_handle_files`; a non-member and a session bound to the app's own page are `404`. `export_ref` then applies `files::reach_file` as the files routes do, takes an export slot, a token (`spend_export`) and the file's record on the leader (`record_of`, refusing what `exportable` refuses), and sends it with `view_stream::serve_export`.
+- `export_app` takes the egress switch's `manager` (owner or admin, `403` or `404` for the rest), refuses any API key, takes the app's place among `AppExports` (dropped when the stream ends) and an export slot, then the passkey step-up (`consent` over `{}` for method `__export` of this app), a token (`spend_export`), and `Node::fresh_snapshot` of the hosted group, read once off the async workers (`collect`): each row goes through `recovery_disk::write_row` into a `SegmentWriter` whose segments are written to a temporary directory under `exports/`, each `BlobRecord` that `classify` keeps as a file goes into the manifest, and each plain blob into `plainBlobs`. `reachable` then asks for every file segment the store lacks, within `PROBE_DEADLINE`, and lists the files it cannot complete in that time as `missing`.
+- `view_stream::serve_export` sends the record with the manifest, the state's pieces from the temporary directory, and the files' from the store or a replica (`segment_from`); the directory is removed when the stream ends, and `Holder::holds` asks again every `EGRESS_RECHECK` whether the caller still may export.
+- Both log through `Node::log_export`, which proposes `__exported` with the caller named `account:<id>`; `Node::start` removes `exports/` first.
+- `calimero_client::Client::export_app` and `export_ref` check the manifest against the pieces (each id is the hash of its segment list), each segment against its hash, each file against its SHA-256 and the stream against its trailer; `export_app` answers the step-up with a passkey, refuses a directory that is not empty and writes `manifest.json` last.
 
 #### Exporting a file
 

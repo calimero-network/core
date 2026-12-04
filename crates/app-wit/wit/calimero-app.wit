@@ -1,4 +1,4 @@
-package calimero:app@0.6.0;
+package calimero:app@0.6.1;
 
 interface types {
   type account-id = string;
@@ -126,6 +126,9 @@ interface bytes {
   record byte-range { start: u64, end: u64 }   // start..end, end exclusive
   record stream-part { id: blob-id, range: option<byte-range> }
   body: func() -> option<blob-id>;
+  // 0.6.1: the refs another app sent with `xcall.send-with-bytes` in the xcall delivery being
+  // run, in the order they were sent, in a `#[app::accepts_body]` method; empty in any other run.
+  received: func() -> list<blob-id>;
   // 0.5.12: files.open in a call, a view or a timer, of a file the app holds. A read is at most
   // 1 MiB and a run reads at most 64 MiB; past either the read answers an error.
   open: func(id: blob-id) -> result<reader, string>;
@@ -188,6 +191,7 @@ interface job {
 }
 
 interface xcall {
+  use types.{blob-id};
   send: func(app: string, method: string, args: list<u8>) -> result<_, string>; // outbox; delivered after commit
   // Synchronous: the target's call, logged in its own log before this run continues, under a
   // key derived from this run's; not atomic with this run. Calls, timers and actions.
@@ -200,6 +204,9 @@ interface xcall {
   // Runs every request at once and answers in order; each counts as one synchronous xcall
   // and gets the same checks, key and replay as `call`/`view`. 0.5.4.
   batch: func(requests: list<request>) -> list<result<list<u8>, string>>;
+  // 0.6.1: `send` with byte refs of the app, which the target receives as its own while the
+  // bytes stay where they are. Logged writes only; the target is one the release's `uses` names.
+  send-with-bytes: func(app: string, method: string, args: list<u8>, refs: list<blob-id>) -> result<_, string>;
 }
 
 // Available only while handling kind = action

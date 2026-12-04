@@ -135,6 +135,8 @@ async fn a_leader_change_between_storing_the_body_and_the_call_still_records_it_
         body: Some(CallBody {
             mark: mark.clone(),
             uploader: account.clone(),
+            sources: Vec::new(),
+            known: false,
         }),
         ..CallRequest::new(
             f.app.clone(),
@@ -211,6 +213,8 @@ async fn the_leader_checks_a_forwarded_marks_size_hash_and_uploader_against_the_
         body: Some(CallBody {
             mark,
             uploader: uploader.to_owned(),
+            sources: Vec::new(),
+            known: false,
         }),
         ..CallRequest::new(
             f.app.clone(),

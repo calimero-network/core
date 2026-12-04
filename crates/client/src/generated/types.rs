@@ -2603,7 +2603,7 @@ pub struct BytesEgressLogTotals {
     pub extra: Map<String, Value>,
 }
 
-/// `GET /apps/{app}/egress/bytes/log`: the last 1,000 rows of streams to callers outside the owner and the organization's members, oldest first: `refs` (the first 16 distinct files, hex), `refCount`, `by` (`account:<id>`, `key:<id>`, `visitor:<key>` or `public`), `bytes`, `atMs` and `count` (the identical streams of that caller within a minute of the first that the row folds, `bytes` their sum); `totals` count every stream ever logged, which the trimming of `rows` does not lower.
+/// `GET /apps/{app}/egress/bytes/log`: the last 1,000 rows of streams to callers outside the owner and the organization's members, oldest first (`GET /apps/{app}/export/log` answers the same shape for the exports of the owner and members, each row one export): `refs` (the first 16 distinct files, hex), `refCount`, `by` (`account:<id>`, `key:<id>`, `visitor:<key>` or `public`), `bytes`, `atMs` and `count` (the identical streams of that caller within a minute of the first that the row folds, `bytes` their sum); `totals` count every stream ever logged, which the trimming of `rows` does not lower.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct BytesEgressLog {
     pub rows: Vec<BytesEgressLogRowsItem>,

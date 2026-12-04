@@ -261,6 +261,60 @@ pub fn egress_starts_per_minute(data_dir: &std::path::Path, per_minute: u32) {
     EGRESS_STARTS.set(data_dir, per_minute);
 }
 
+/// Nodes whose `GET /internal/segment/{hash}` answers late, by public URL.
+static SLOW_SEGMENT_READS: Mutex<Vec<(String, Duration)>> = Mutex::new(Vec::new());
+
+/// Make the node at `public_url` answer a peer's read of a segment only after `delay`, as a
+/// peer on a slow link does, so a test sees what waits on a replica's segments.
+pub fn slow_segment_reads(public_url: &str, delay: Duration) {
+    if let Ok(mut s) = SLOW_SEGMENT_READS.lock() {
+        s.retain(|(u, _)| u != public_url);
+        s.push((public_url.to_owned(), delay));
+    }
+}
+
+/// The delay [`slow_segment_reads`] set for the node at `public_url`.
+pub(crate) fn segment_read_delay(public_url: &str) -> Option<Duration> {
+    SLOW_SEGMENT_READS
+        .lock()
+        .ok()?
+        .iter()
+        .find(|(u, _)| u == public_url)
+        .map(|(_, d)| *d)
+}
+
+/// The time nodes give a whole-app export to find its files' segments.
+pub(crate) static EXPORT_PROBE: PerNode<Duration> = PerNode::new();
+
+/// Make the node whose data directory is `data_dir` stop looking for an export's files after
+/// `deadline`, so a test shows what a slow replica costs without waiting out the real one.
+pub fn export_probe_deadline(data_dir: &std::path::Path, deadline: Duration) {
+    EXPORT_PROBE.set(data_dir, deadline);
+}
+
+/// The `(blobs, backlog)` limits of nodes that take refs from an xcall sooner, by data directory.
+static RECEIVED_LIMITS: Mutex<Vec<(std::path::PathBuf, (usize, usize))>> = Mutex::new(Vec::new());
+
+/// Make the node whose data directory is `data_dir` refuse a delivered ref past `blobs` blobs
+/// held in all, or `backlog` unreferenced from one sending app. Set it in
+/// `Cluster::start_with`'s `configure`.
+pub fn received_limits(data_dir: &std::path::Path, blobs: usize, backlog: usize) {
+    if let Ok(mut t) = RECEIVED_LIMITS.lock() {
+        t.retain(|(d, _)| d != data_dir);
+        t.push((data_dir.to_owned(), (blobs, backlog)));
+    }
+}
+
+/// The limits [`received_limits`] set for the node whose data directory is `data_dir`.
+pub(crate) fn received_limits_override(data_dir: &std::path::Path) -> Option<(usize, usize)> {
+    RECEIVED_LIMITS
+        .lock()
+        .ok()?
+        .iter()
+        .find(|(d, _)| d == data_dir)
+        .map(|(_, l)| *l)
+}
+
 /// Backup directories whose file writes take long, each with its delay, and
 /// how many writes wait there now.
 static SLOW_BACKUP_FILES: Mutex<Vec<(std::path::PathBuf, Duration, usize)>> =

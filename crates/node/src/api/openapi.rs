@@ -1345,7 +1345,7 @@ fn components() -> Vec<Component> {
         .of::<super::bytes_egress::BytesEgress>(),
         component(
             "BytesEgressLog",
-            "`GET /apps/{app}/egress/bytes/log`: the last 1,000 rows of streams to callers outside the owner and the organization's members, oldest first: `refs` (the first 16 distinct files, hex), `refCount`, `by` (`account:<id>`, `key:<id>`, `visitor:<key>` or `public`), `bytes`, `atMs` and `count` (the identical streams of that caller within a minute of the first that the row folds, `bytes` their sum); `totals` count every stream ever logged, which the trimming of `rows` does not lower.",
+            "`GET /apps/{app}/egress/bytes/log`: the last 1,000 rows of streams to callers outside the owner and the organization's members, oldest first (`GET /apps/{app}/export/log` answers the same shape for the exports of the owner and members, each row one export): `refs` (the first 16 distinct files, hex), `refCount`, `by` (`account:<id>`, `key:<id>`, `visitor:<key>` or `public`), `bytes`, `atMs` and `count` (the identical streams of that caller within a minute of the first that the row folds, `bytes` their sum); `totals` count every stream ever logged, which the trimming of `rows` does not lower.",
             "{ rows: { seq: uint, refs: string[], refCount: uint, by: string, bytes: uint, atMs: uint, count: uint }[], totals: { rows: uint, bytes: uint } }",
         )
         .of::<super::bytes_egress::BytesEgressLog>(),
@@ -3005,6 +3005,20 @@ fn operations() -> Vec<Op> {
             .query::<super::exports::ExportGrant>("{ grant?: string }")
             .ok("#FileExport")
             .errors(&[(400, "BAD_REQUEST"), (403, "FORBIDDEN"), (404, "NOT_FOUND"), (409, "FEATURE_NOT_ACTIVE"), (429, "TOO_MANY_EXPORTS")]),
+        post("/apps/{app}/export", "export_app", AccountHolder, "Export the whole app")
+            .about("The app's owner or an admin of its organization, with a passkey over this export (`412` first; the retry's body adds `confirm`), and never an API key (`403`, whatever its scope). Anyone else is refused as `GET /apps/{app}/egress/bytes/log` refuses them. 30 a minute per account, one at a time per app (`503 BUSY`). No app code runs, and the egress switch does not apply. Answers `Content-Type: application/vnd.calimero.stream` as a streamed view does (its record, the bytes, the SHA-256 trailer), and the record also carries `manifest`: `{ app, index, atMs, state, refs, missing, plainBlobs, complete }`, the log index the export is taken at, the app's state as a file of rows (`state`: id, size, SHA-256, segments), each file the app holds that may leave and whose segments could be had (`refs`: id, size, SHA-256, `contentType`, segments), the files whose segments could not be had (`missing`), the plain blobs whose records are in the state and whose bytes are not exported (`plainBlobs`), and `complete`: both lists are empty. The bytes are the state, then each ref in the manifest's order; a segment that cannot be had after the manifest was sent ends the body with an error, so a cut stream never looks whole. Never in the export: secrets, run scopes, run-scoped files, a run's logs and files a pipeline run holds. A node that does not host the app answers `503`; so does one that cannot show the caller still manages the app, and a stream already going stops when they no longer do.")
+            .json::<super::app_export::ExportBody>("{ confirm?: #Confirm }")
+            .any_bytes("the stream, `application/vnd.calimero.stream`")
+            .step_up()
+            .errors(&[(401, "UNAUTHENTICATED"), (403, "FORBIDDEN"), (404, "NOT_FOUND"), (409, "NOT_SUPPORTED"), (429, "TOO_MANY_EXPORTS"), (503, "BUSY"), (503, "UNAVAILABLE")]),
+        get("/apps/{app}/export/log", "export_log", AccountHolder, "An app's export log")
+            .about("Every export made through `POST /apps/{app}/export` and `POST /apps/{app}/export/{reference}` by the app's owner or an organization member, as core logged it before any byte left (the app cannot write or drop a row), the last 1,000, with `by` as `account:<id>`, `refs` the file's id or for a whole export the state's SHA-256 followed by the first files, and `bytes`; the egress log holds none of them. The app's owner or an admin of its organization.")
+            .ok("#BytesEgressLog")
+            .errors(&[(403, "FORBIDDEN"), (404, "NOT_FOUND")]),
+        post("/apps/{app}/export/{reference}", "export_ref", SignedIn, "Export one file of the app")
+            .about("The owner and the organization's members, 30 a minute per account (shared with the whole-app export), held to the files routes' reach rules: an API key made for pipelines reaches only the files of its pipelines (`404` for another), and a key scoped to methods without `__blob` is `403`. One file the app holds, as a streamed view sends it: no app code, no egress switch. A file the app does not hold, one held by another app, a run-scoped one and one that may not leave are `404`. The stream stops when the caller stops being a member.")
+            .any_bytes("the stream, `application/vnd.calimero.stream`")
+            .errors(&[(400, "BAD_REQUEST"), (401, "UNAUTHENTICATED"), (403, "FORBIDDEN"), (404, "NOT_FOUND"), (429, "TOO_MANY_EXPORTS"), (503, "BUSY")]),
         get("/apps/{app}/public/{method}", "public_view_read", Anyone, "Read a public view")
             .about("A view the app's release marks `public_view`, run as an anonymous visitor with no credentials: a value answers as JSON (at most 64 KiB, `413 TOO_LARGE`), a stream as its bytes with the first file's content type (`application/octet-stream` for none). Egress: the release declares `bytes.egress` and the owner has it on, else `404` with no hint whether the method exists, as for a method not marked `public_view`. `args` is the view's arguments as URL-encoded JSON (at most 16 KiB of query; `400 BAD_QUERY`), `minIndex` an entry the view waits for (`503 NOT_CAUGHT_UP`). Also served in the clear (a `GET` or `HEAD` outside the sealed channel, `Access-Control-Allow-Origin: *`), so a browser's `<img>` reads it; every answer carries `Content-Security-Policy: sandbox; default-src 'none'` and `X-Content-Type-Options: nosniff`, and a success is cached at most 60 s. A stream is logged in the egress log as `public` and is cut when the owner turns egress off. A read that reaches a marked method of an app this node holds open takes from 600 a minute per app on each node and 6,000 per node (`429 TOO_MANY_READS`); each default read is served through the app's leader, which carries the sum over nodes. A value is not logged or counted, so with the switch on up to about 37.5 MiB a minute per app per node (600 values of 64 KiB) leave unlogged; streams are logged. The operator rate-limits per client at the TLS front. A `HEAD` of a stream sends its headers only: no body, no stream slot, no log row. Anything short of a declaring app, a marked method and the switch on (as this node holds it) is the same `404`, before `args` is read and before a read token is taken. Any other method is `405`; `Range` is not supported.")
             .query::<super::public_views::PublicViewQuery>("{ args?: string, minIndex?: uint }")
@@ -4401,6 +4415,15 @@ mod tests {
             }
         }
         wrong
+    }
+
+    /// The whole-app export answers a stream and needs a passkey step-up: its entry says both, so
+    /// every generated client can answer the `412`.
+    #[test]
+    fn the_whole_app_export_declares_its_step_up() {
+        let doc = document();
+        let post = &doc["paths"]["/apps/{app}/export"]["post"];
+        assert_eq!(post["x-calimero-step-up"], json!(true), "{post}");
     }
 
     #[test]

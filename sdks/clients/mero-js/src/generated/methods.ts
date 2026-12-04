@@ -174,6 +174,31 @@ export function createRoutes(api: RouteClient) {
       egress: (args: operations['app_egress']['parameters']['path'], options?: MethodOptions): Promise<operations['app_egress']['responses'][200]['content']['application/json']> =>
         route(api, {"method":"GET","path":"/apps/{app}/egress","pathParams":["app"],"query":[],"body":"none","optionalBody":false,"reply":"json"}, args as unknown as Record<string, unknown>, options) as Promise<operations['app_egress']['responses'][200]['content']['application/json']>,
       /**
+       * Export the whole app.
+       *
+       * `POST /apps/{app}/export` (`export_app`). **Who:** an account holder (a passkey session not bound to an app's frontend).
+       * Answers `412 CONFIRM_REQUIRED` first: give `confirm` (here or on the client); the passkey must verify the user `required`.
+       * A `421 WRONG_NODE` moves the client to the next node of the cluster.
+       */
+      exportApp: (args: operations['export_app']['parameters']['path'] & operations['export_app']['requestBody']['content']['application/json'], options?: MethodOptions): Promise<Blob> =>
+        route(api, {"method":"POST","path":"/apps/{app}/export","pathParams":["app"],"query":[],"body":"fields","optionalBody":false,"reply":"bytes","stepUp":true,"userVerification":"required"}, args as unknown as Record<string, unknown>, options) as Promise<Blob>,
+      /**
+       * An app's export log.
+       *
+       * `GET /apps/{app}/export/log` (`export_log`). **Who:** an account holder (a passkey session not bound to an app's frontend).
+       * A `421 WRONG_NODE` moves the client to the next node of the cluster.
+       */
+      exportLog: (args: operations['export_log']['parameters']['path'], options?: MethodOptions): Promise<operations['export_log']['responses'][200]['content']['application/json']> =>
+        route(api, {"method":"GET","path":"/apps/{app}/export/log","pathParams":["app"],"query":[],"body":"none","optionalBody":false,"reply":"json"}, args as unknown as Record<string, unknown>, options) as Promise<operations['export_log']['responses'][200]['content']['application/json']>,
+      /**
+       * Export one file of the app.
+       *
+       * `POST /apps/{app}/export/{reference}` (`export_ref`). **Who:** signed in (a session or an API key).
+       * A `421 WRONG_NODE` moves the client to the next node of the cluster.
+       */
+      exportRef: (args: operations['export_ref']['parameters']['path'], options?: MethodOptions): Promise<Blob> =>
+        route(api, {"method":"POST","path":"/apps/{app}/export/{reference}","pathParams":["app","reference"],"query":[],"body":"none","optionalBody":false,"reply":"bytes"}, args as unknown as Record<string, unknown>, options) as Promise<Blob>,
+      /**
        * A file's record, to export it.
        *
        * `POST /apps/{app}/files/{id}/export` (`exports_export`). **Who:** signed in (a session or an API key).

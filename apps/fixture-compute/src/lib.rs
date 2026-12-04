@@ -86,6 +86,22 @@ impl Compute {
         Ok(total)
     }
 
+    /// Copies each input to the output and one more byte, so the output is never an input.
+    #[app::compute(fuel = 20_000_000_000, memory_mib = 64, wall_secs = 30, result = "on_done")]
+    pub fn append() -> app::Result<u64> {
+        let mut writer = calimero_sdk::files::create()?;
+        let mut total = 0u64;
+        for id in compute::inputs() {
+            let mut bytes = Vec::new();
+            calimero_sdk::files::open(&id)?.read_to_end(&mut bytes)?;
+            writer.write_all(&bytes)?;
+            total += bytes.len() as u64;
+        }
+        writer.write_all(b"!")?;
+        writer.finish()?;
+        Ok(total)
+    }
+
     /// Returns its argument, so a pipeline test sees what a step was given.
     #[app::compute(fuel = 20_000_000_000, memory_mib = 64, wall_secs = 30, result = "on_done")]
     pub fn echo(value: Vec<String>) -> app::Result<Vec<String>> {
@@ -173,6 +189,54 @@ impl Compute {
         compute::start("digestThen", &(), &inputs)
     }
 
+    /// Starts a `check` run over `inputs`.
+    pub fn start_check(&mut self, inputs: Vec<BlobRef>) -> app::Result<RunId> {
+        compute::start("check", &(), &inputs)
+    }
+
+    /// Starts an `append` run over `inputs`.
+    pub fn start_append(&mut self, inputs: Vec<BlobRef>) -> app::Result<RunId> {
+        compute::start("append", &(), &inputs)
+    }
+
+    /// Keeps the byte body of the call and answers its id; none when the call carried no body.
+    #[app::accepts_body]
+    pub fn put_body(&mut self) -> app::Result<Option<String>> {
+        let Some(id) = calimero_sdk::files::body() else {
+            return Ok(None);
+        };
+        self.kept.insert(&id.to_string(), &id)?;
+        Ok(Some(id.to_string()))
+    }
+
+    /// Keeps the refs another app sent and answers how many.
+    #[app::allow(app = "*")]
+    #[app::accepts_body]
+    pub fn take_bytes(&mut self) -> app::Result<u64> {
+        let refs = calimero_sdk::files::received();
+        for id in &refs {
+            self.kept.insert(&id.to_string(), id)?;
+        }
+        Ok(refs.len() as u64)
+    }
+
+    /// The SHA-256 of the file `id`, read in a view.
+    #[app::view]
+    pub fn read_file(&self, id: BlobRef) -> app::Result<String> {
+        let mut bytes = Vec::new();
+        calimero_sdk::files::open(&id)?.read_to_end(&mut bytes)?;
+        Ok(hex(&Sha256::digest(&bytes)))
+    }
+
+    /// Answers the view with the whole file `id` as a stream.
+    #[app::view]
+    pub fn stream_one(&self, id: BlobRef) -> app::Result<()> {
+        app::stream(&[calimero_sdk::files::StreamPart {
+            file: id,
+            range: None,
+        }])
+    }
+
     /// Starts the argument-less compute method `method` with no input.
     pub fn start_run(&mut self, method: String) -> app::Result<RunId> {
         compute::start(&method, &(), &[])
@@ -202,6 +266,8 @@ impl Compute {
             "status": status,
             "reason": outcome.reason,
             "attempt": outcome.attempt,
+            "result": outcome.result,
+            "output": outcome.outputs.first().map(|o| o.id.id()),
             "sha256": outcome.outputs.first().map(|o| o.sha256.clone()),
             "outputs": outcome.outputs.len(),
             "fuel": outcome.usage.fuel.to_string(),

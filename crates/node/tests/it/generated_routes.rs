@@ -6,6 +6,7 @@
 use crate::common;
 
 use calimero_client::types::{AppCreateRequest, OpsQuotasSetRequest, TeamJoin};
+use calimero_sealed::file::StreamReader;
 use common::{component, operator_sign, signed_up, Cluster};
 use serde_json::json;
 
@@ -34,6 +35,29 @@ async fn a_step_up_route_is_answered_with_the_passkey_given() {
         alice.orgs().get(&org, None, None, None).await.is_err(),
         "the org is gone"
     );
+}
+
+/// A step-up route that answers a byte stream (the whole-app export): without a passkey the
+/// node's `412` is the answer; with one the generated method answers the challenge and returns
+/// the stream, whose record carries the manifest.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_step_up_route_that_answers_a_stream_is_answered_with_the_passkey_given() {
+    let mut w = crate::common::egress::open(false).await;
+
+    let refused = w.alice.apps().export_app(&w.app, None).await.unwrap_err();
+    assert_eq!(refused.code(), Some("CONFIRM_REQUIRED"), "{refused:?}");
+
+    let bytes = w
+        .alice
+        .apps()
+        .export_app(&w.app, Some(&mut w.alice_pk))
+        .await
+        .unwrap();
+    let (mut reader, mut plain) = (StreamReader::new(), Vec::new());
+    reader.push(&bytes, &mut plain).unwrap();
+    let manifest = reader.record().and_then(|r| r.manifest.clone());
+    assert_eq!(manifest.map(|m| m.app), Some(w.app.clone()));
+    reader.finish().unwrap();
 }
 
 /// `x-calimero-operator`: without the operator's signer the node's `428` is the answer;

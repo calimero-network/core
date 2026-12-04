@@ -131,7 +131,7 @@ impl RunExport<'_> {
 }
 
 /// A 32-byte value an export answer names in hex.
-fn hex32(text: &str, what: &str) -> eyre::Result<[u8; 32]> {
+pub(crate) fn hex32(text: &str, what: &str) -> eyre::Result<[u8; 32]> {
     hex::decode(text)
         .ok()
         .and_then(|b| <[u8; 32]>::try_from(b).ok())
@@ -140,7 +140,11 @@ fn hex32(text: &str, what: &str) -> eyre::Result<[u8; 32]> {
 
 /// Whether `segments` is the segment list of the file the caller asked for: it hashes to the id
 /// the node named, which must be the requested one, so a node cannot hand over another file.
-fn names_requested_file(requested: &str, named: &[u8; 32], segments: &[[u8; 32]]) -> bool {
+pub(crate) fn names_requested_file(
+    requested: &str,
+    named: &[u8; 32],
+    segments: &[[u8; 32]],
+) -> bool {
     !segments.is_empty() && file_id(segments) == *named && hex::encode(named) == requested
 }
 

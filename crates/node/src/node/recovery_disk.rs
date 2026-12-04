@@ -547,6 +547,7 @@ mod segment_tests {
                 uploader: None,
                 scope: scope.map(str::to_owned),
                 content_type: None,
+                sources: Vec::new(),
             }),
             charged: false,
             epoch: 0,

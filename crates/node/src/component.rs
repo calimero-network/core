@@ -66,8 +66,8 @@ pub use pipelines::{
 };
 pub use runs::{
     Attempt, AttemptEntry, ComputeStart, FailedReason, Final, FinalEntry, FinalOutcome,
-    PipelineLink, RunCaps, RunInputRef, RunRecord, RunState, DEADLINE_GRACE, FINISHED_RUNS_KEPT,
-    MAX_ATTEMPTS,
+    PipelineLink, RunCaps, RunInputRef, RunOrigins, RunRecord, RunState, DEADLINE_GRACE,
+    FINISHED_RUNS_KEPT, MAX_ATTEMPTS,
 };
 pub use step_cache::{
     cache_key, CacheEntry, CachedRun, CACHE_EXPIRY_STEP, CACHE_TTL_MS, MAX_CACHED_PER_DECISION,
@@ -222,6 +222,13 @@ pub struct FileMark {
 pub struct CallBody {
     pub mark: FileMark,
     pub uploader: String,
+    /// For a delivered ref: the apps its bytes came from, the sending app among them.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub sources: Vec<String>,
+    /// For a body or ref the app held already when the entry was built: it only updates the
+    /// record's sources and is charged nothing.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub known: bool,
 }
 
 impl FileMark {
@@ -485,6 +492,7 @@ impl Outcome {
                 args
             };
             sent.push(XcallOut {
+                refs: x.refs,
                 app: x.app,
                 method: x.method,
                 args,
@@ -614,6 +622,10 @@ pub struct CallEntry {
     /// The call's byte body when the app did not hold it yet and the run ended `Ok`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub body: Option<CallBody>,
+    /// The refs an xcall delivered that the app did not hold yet, when the run ended `Ok`: each
+    /// is recorded as the app's own and charged, naming the sending app as its uploader.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub received: Vec<CallBody>,
     /// The SHA-256 of the byte body the call came with, hex, whatever came of it: its idempotency
     /// record keeps it, so a spent key answers only the body it was spent on.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -801,6 +813,18 @@ pub enum ComponentCmd {
     #[serde(rename = "componentEgressed")]
     Egressed {
         refs: Vec<String>,
+        by: String,
+        bytes: u64,
+        ts_ms: u64,
+    },
+    /// An owner or a member exported files of the app: the node's own command, built by the
+    /// export's route.
+    #[serde(rename = "componentExported")]
+    Exported {
+        refs: Vec<String>,
+        /// How many files left, of which `refs` names the first.
+        #[serde(default)]
+        ref_count: u64,
         by: String,
         bytes: u64,
         ts_ms: u64,
@@ -1436,7 +1460,7 @@ impl AppMachine {
         base_index: u64,
         ts_ms: u64,
         outcome: &Outcome,
-        (starter, body): (&Caller, Option<&CallBody>),
+        (starter, body, received, taint): (&Caller, Option<&CallBody>, &[CallBody], &[String]),
     ) -> Applied {
         let caller = starter.account();
         if base_index != self.state.last_index {
@@ -1455,11 +1479,16 @@ impl AppMachine {
             // Files and published blobs first, so the references this entry's diff stores to
             // them are counted.
             for mark in &outcome.files {
-                c.blobs.add_file(tx, mark, ts_ms);
+                c.blobs.add_file(tx, mark, ts_ms, taint);
             }
-            if let Some(body) = body {
-                let by = Some(body.uploader.clone());
-                c.blobs.add_uploaded(tx, &body.mark, ts_ms, by);
+            if let Some(held) = body {
+                let by = Some(held.uploader.clone());
+                c.blobs.add_uploaded(tx, &held.mark, ts_ms, by);
+            }
+            for held in received {
+                let by = held.uploader.clone();
+                c.blobs
+                    .add_received(tx, &held.mark, ts_ms, by, &held.sources);
             }
             for mark in &outcome.published {
                 if let Some(id) = parse_hex32(&mark.id) {
@@ -1501,9 +1530,14 @@ impl AppMachine {
             self.note_touched(index, touched);
             if !outcome.xcalls.is_empty() {
                 let c = &mut self.state.component;
-                c.head
-                    .xcall
-                    .send(&c.tables, &outcome.xcalls, outcome.keep_queue, ts_ms);
+                c.head.xcall.send(
+                    tx,
+                    &c.tables,
+                    &outcome.xcalls,
+                    outcome.keep_queue,
+                    ts_ms,
+                    &mut c.blobs,
+                );
             }
             if !outcome.actions.is_empty() {
                 let c = &mut self.state.component;
@@ -1615,7 +1649,7 @@ impl AppMachine {
             tick.base_index,
             tick.ts_ms,
             &tick.outcome,
-            (&Caller::System, None),
+            (&Caller::System, None, &[], &[]),
         );
         if !a.conflict {
             self.state
@@ -1657,6 +1691,44 @@ impl AppMachine {
         if let (Some(key), false) = (key, known) {
             self.remember_component(tx, ts_ms, &Caller::System, key, (applied, None));
         }
+    }
+
+    /// `componentEgressed` or, with `exported`, `componentExported`: one row of the egress log
+    /// or the export log, as long as it names distinct files.
+    fn apply_stream_log(
+        &mut self,
+        tx: &mut StateTx<'_>,
+        index: u64,
+        exported: bool,
+        counted: u64,
+        (refs, by, bytes, ts_ms): (Vec<String>, String, u64, u64),
+    ) -> Applied {
+        let c = &mut self.state.component;
+        c.head.last_ts_ms = c.head.last_ts_ms.max(ts_ms);
+        let distinct: BTreeSet<_> = refs.iter().collect();
+        let fits = !refs.is_empty()
+            && distinct.len() == refs.len()
+            && refs.iter().all(|r| parse_hex32(r).is_some())
+            && by.len() <= blobs::MAX_EGRESS_BY_BYTES;
+        if fits {
+            let ref_count = counted.max(refs.len() as u64);
+            let row = blobs::EgressRow {
+                seq: 0,
+                refs: refs.into_iter().take(blobs::MAX_EGRESS_ROW_REFS).collect(),
+                ref_count,
+                by,
+                bytes,
+                at_ms: ts_ms,
+                count: 1,
+            };
+            if exported {
+                c.blobs.log_export(tx, row);
+            } else {
+                c.blobs.log_egress(tx, row);
+            }
+        }
+        let what = if exported { "export" } else { "egress" };
+        host_answer(index, fits, &format!("not an {what} of files"))
     }
 
     /// Apply one entry of a component app. An entry that is not a component's
@@ -1725,6 +1797,7 @@ impl AppMachine {
                 | ComponentCmd::File { ts_ms, .. }
                 | ComponentCmd::BytesEgress { ts_ms, .. }
                 | ComponentCmd::Egressed { ts_ms, .. }
+                | ComponentCmd::Exported { ts_ms, .. }
                 | ComponentCmd::Sweep { ts_ms }
                 | ComponentCmd::XcallDone { ts_ms, .. }
                 | ComponentCmd::ActionEnd { ts_ms, .. }
@@ -1780,7 +1853,7 @@ impl AppMachine {
                         base_index,
                         ts_ms,
                         &outcome,
-                        (&Caller::System, None),
+                        (&Caller::System, None, &[], &[]),
                     );
                     if a.conflict {
                         self.state.bundle = before;
@@ -1812,7 +1885,7 @@ impl AppMachine {
                     base_index,
                     0,
                     &Outcome::default(),
-                    (&Caller::System, None),
+                    (&Caller::System, None, &[], &[]),
                 );
                 if !a.conflict {
                     // Taken before `init` applied: the entry names the executor.
@@ -1836,7 +1909,7 @@ impl AppMachine {
                         call.base_index,
                         call.ts_ms,
                         &call.outcome,
-                        (&call.caller, call.body.as_ref()),
+                        (&call.caller, call.body.as_ref(), &call.received, &[]),
                     )
                 };
                 if !a.conflict {
@@ -1932,31 +2005,14 @@ impl AppMachine {
                 by,
                 bytes,
                 ts_ms,
-            }) => {
-                let c = &mut self.state.component;
-                c.head.last_ts_ms = c.head.last_ts_ms.max(ts_ms);
-                let distinct: BTreeSet<_> = refs.iter().collect();
-                let fits = !refs.is_empty()
-                    && distinct.len() == refs.len()
-                    && refs.iter().all(|r| parse_hex32(r).is_some())
-                    && by.len() <= blobs::MAX_EGRESS_BY_BYTES;
-                if fits {
-                    let ref_count = refs.len() as u64;
-                    c.blobs.log_egress(
-                        tx,
-                        blobs::EgressRow {
-                            seq: 0,
-                            refs: refs.into_iter().take(blobs::MAX_EGRESS_ROW_REFS).collect(),
-                            ref_count,
-                            by,
-                            bytes,
-                            at_ms: ts_ms,
-                            count: 1,
-                        },
-                    );
-                }
-                host_answer(index, fits, "not an egress of files")
-            }
+            }) => self.apply_stream_log(tx, index, false, 0, (refs, by, bytes, ts_ms)),
+            Ok(ComponentCmd::Exported {
+                refs,
+                ref_count,
+                by,
+                bytes,
+                ts_ms,
+            }) => self.apply_stream_log(tx, index, true, ref_count, (refs, by, bytes, ts_ms)),
             Ok(ComponentCmd::Barrier) => host_answer(index, true, ""),
             Ok(ComponentCmd::Restored { .. }) => {
                 let head = &mut self.state.component.head;
@@ -2476,6 +2532,7 @@ mod tests {
 
     mod pipelines;
     mod runs;
+    mod xcall_refs;
     use crate::component::blobs::BLOB_IDLE_MS;
 
     /// The test harness, which has no log, refuses a run whose entry would be over the
@@ -2535,11 +2592,13 @@ mod tests {
             .collect(),
             xcalls: vec![
                 host::Xcall {
+                    refs: Vec::new(),
                     app: "other".into(),
                     method: "take".into(),
                     args: br#"{"n":"1"}"#.to_vec(),
                 },
                 host::Xcall {
+                    refs: Vec::new(),
                     app: "other".into(),
                     method: "ping".into(),
                     args: Vec::new(),
@@ -2631,6 +2690,7 @@ mod tests {
                 let cmd = ComponentCmd::Call(Box::new(CallEntry {
                     base_digest: None,
                     body: None,
+                    received: Vec::new(),
                     body_hash: None,
                     method: "addNote".into(),
                     args: serde_json::from_slice(args).expect("json"),
@@ -2883,6 +2943,7 @@ mod tests {
             let call = enc(&ComponentCmd::Call(Box::new(CallEntry {
                 base_digest: None,
                 body: None,
+                received: Vec::new(),
                 body_hash: None,
                 method: "m".into(),
                 args: Value::Null,
@@ -3123,6 +3184,7 @@ mod tests {
         enc(&ComponentCmd::Call(Box::new(CallEntry {
             base_digest: None,
             body: None,
+            received: Vec::new(),
             body_hash: None,
             method: "m".into(),
             args: Value::Null,
@@ -4511,6 +4573,7 @@ mod tests {
     #[test]
     fn a_replica_catching_up_keeps_the_dead_letter_its_leader_wrote() {
         let x = XcallOut {
+            refs: Vec::new(),
             app: "no-such-app".into(),
             method: "setFromApp".into(),
             args: json!({}),
@@ -4536,6 +4599,7 @@ mod tests {
     /// delivered; the two sending entries carry `keep_queue`.
     fn past_a_full_outbox(keep_queue: bool) -> Value {
         let x = XcallOut {
+            refs: Vec::new(),
             app: "b".into(),
             method: "m".into(),
             args: json!({}),

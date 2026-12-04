@@ -92,6 +92,7 @@ impl World {
             ts_ms: 9,
             id_term: 1,
             id_seq: 7,
+            origins: Default::default(),
         }
     }
 
@@ -1880,7 +1881,7 @@ fn the_result_method_sees_the_outputs_as_sealed_files_of_the_app() {
         .blob_view()
         .get(&FileMark::fixture_id(1))
         .is_none());
-    let view = w.r.machine.blob_view_with_outputs(&[out(1)], 10);
+    let view = w.r.machine.blob_view_with_outputs(&[out(1)], &[], 10);
     let record = &view[&FileMark::fixture_id(1)];
     assert_eq!((record.size, record.file.is_some()), (out(1).size, true));
     assert!(
@@ -1890,6 +1891,93 @@ fn the_result_method_sees_the_outputs_as_sealed_files_of_the_app() {
             .is_none(),
         "the view is a copy"
     );
+}
+
+/// Ends run `run` done with output 1, as a run that read files from `sources`.
+fn done_reading(w: &mut World, run: &str, sources: &[&str]) {
+    w.start(run);
+    let k = job_key(1);
+    let _a = w.assign(run, &k);
+    let mut entry = w.done(run, &k);
+    entry.origins.sources = sources.iter().map(|s| (*s).to_owned()).collect();
+    let a = w.finish(entry);
+    assert!(!a.conflict && a.status == Status::Ok, "{a:?}");
+}
+
+fn origins_of_output(w: &World) -> Vec<String> {
+    let records = &w.r.machine.state.component.blobs.records;
+    records[&FileMark::fixture_id(1)]
+        .file
+        .as_ref()
+        .unwrap()
+        .sources
+        .clone()
+}
+
+#[test]
+fn a_done_final_gives_its_outputs_the_origins_it_names_and_never_takes_one_away() {
+    let mut w = World::new();
+    done_reading(&mut w, "r1", &["a"]);
+    assert_eq!(origins_of_output(&w), ["a"]);
+    done_reading(&mut w, "r2", &["b", "a"]);
+    assert_eq!(origins_of_output(&w), ["a", "b"], "the same file adds");
+    done_reading(&mut w, "r3", &[]);
+    assert_eq!(origins_of_output(&w), ["a", "b"], "a run that read nothing");
+}
+
+#[test]
+fn a_file_the_result_method_makes_takes_the_origins_of_the_run() {
+    let mut w = World::new();
+    w.start("r1");
+    let k = job_key(1);
+    let _a = w.assign("r1", &k);
+    let mut entry = w.done("r1", &k);
+    entry.origins.sources = vec!["a".to_owned()];
+    entry.result.files = vec![FileMark::fixture(7, 3)];
+    let a = w.finish(entry);
+    assert!(!a.conflict && a.status == Status::Ok, "{a:?}");
+    let records = &w.r.machine.state.component.blobs.records;
+    let made = records[&FileMark::fixture_id(7)].file.as_ref().unwrap();
+    assert_eq!(made.sources, ["a"]);
+}
+
+#[test]
+fn the_result_method_sees_the_outputs_with_the_origins_of_what_the_run_read() {
+    let mut w = World::new();
+    w.start("r1");
+    let taint = vec!["a".to_owned()];
+    let view = w.r.machine.blob_view_with_outputs(&[out(1)], &taint, 10);
+    let sources = |v: &crate::component::blobs::Blobs| {
+        v[&FileMark::fixture_id(1)]
+            .file
+            .as_ref()
+            .unwrap()
+            .sources
+            .clone()
+    };
+    assert_eq!(sources(&view), taint);
+
+    done_reading(&mut w, "r2", &["b"]);
+    let view = w.r.machine.blob_view_with_outputs(&[out(1)], &taint, 10);
+    assert_eq!(
+        sources(&view),
+        ["a", "b"],
+        "the origins the record has stay"
+    );
+    let view = w.r.machine.blob_view_with_outputs(&[out(1)], &[], 10);
+    assert_eq!(sources(&view), ["b"], "a received file is no run's own");
+}
+
+#[test]
+fn an_output_with_origins_is_not_one_a_run_may_publish() {
+    for (sources, publishable) in [(&[][..], true), (&["a"][..], false)] {
+        let mut w = World::new();
+        done_reading(&mut w, "r1", sources);
+        let (id, sha) = (FileMark::fixture_id(1), [2u8; 32]);
+        let blobs = &w.r.machine.state.component.blobs;
+        let got = blobs.is_output_of(&id, &sha, out(1).size);
+        assert_eq!(got, publishable, "origins {sources:?}");
+    }
 }
 
 #[test]
@@ -2365,6 +2453,19 @@ fn log_blob(w: &World) -> Option<crate::component::blobs::BlobRecord> {
     blobs.get(&FileMark::fixture_id(LOG)).cloned()
 }
 
+#[test]
+fn a_log_a_final_stores_takes_the_origins_of_the_run() {
+    let k = job_key(1);
+    let mut w = World::new();
+    w.start("r1");
+    let _a = w.assign("r1", &k);
+    let log = FileMark::fixture(LOG, 20);
+    let mut entry = logged_final(&w, "r1", &k, &log);
+    entry.origins.sources = vec!["a".to_owned()];
+    assert!(!w.finish(entry).conflict);
+    assert_eq!(log_blob(&w).unwrap().file.unwrap().sources, ["a"]);
+}
+
 /// A final an earlier leader logged with a run log still replays: the log is kept as a sealed file
 /// marked `log`, never as an output (which could be published) nor as a run input.
 #[test]
@@ -2587,6 +2688,7 @@ fn the_egress_switch_and_log_survive_a_restart_and_the_log_stays_bounded() {
         switch,
         rows: log,
         totals,
+        ..
     } = w.r.machine.bytes_egress(true);
     assert_eq!((switch.clone(), log.clone()), (before.switch, before.rows));
     assert!(switch.is_some_and(|s| s.on && s.by == "account:alice" && s.at_ms == 30));
@@ -2649,6 +2751,50 @@ fn identical_streams_within_a_minute_fold_into_one_egress_row() {
     );
 }
 
+/// An export is a row of the export log, not the egress log: each keeps its own last
+/// `MAX_EGRESS_LOG` rows and totals, and a restart reads both back.
+#[test]
+fn exports_are_logged_apart_from_egress_and_each_log_stays_bounded() {
+    let mut w = World::new();
+    let file = hex::encode([7; 32]);
+    let egressed = ComponentCmd::Egressed {
+        refs: vec![file.clone()],
+        by: "account:carol".to_owned(),
+        bytes: 3,
+        ts_ms: 50,
+    };
+    assert_eq!(owner_cmd(&mut w, &egressed).status, Status::Ok);
+    let streams = blobs::MAX_EGRESS_LOG as u64 + 5;
+    for n in 0..streams {
+        let exported = ComponentCmd::Exported {
+            refs: vec![file.clone()],
+            ref_count: 0,
+            by: "account:bob".to_owned(),
+            bytes: n + 1,
+            ts_ms: 60 + n,
+        };
+        assert_eq!(owner_cmd(&mut w, &exported).status, Status::Ok);
+    }
+    let bad = ComponentCmd::Exported {
+        refs: vec![],
+        ref_count: 0,
+        by: "account:bob".to_owned(),
+        bytes: 1,
+        ts_ms: 9_000,
+    };
+    assert_eq!(why(&owner_cmd(&mut w, &bad)), "not an export of files");
+    calimero_log::Machine::restore(&mut w.r.machine, &[]).unwrap();
+    let state = w.r.machine.bytes_egress(true);
+    assert_eq!(state.rows.len(), 1, "the egress log keeps no export");
+    assert_eq!((state.totals.rows, state.totals.bytes), (1, 3));
+    assert_eq!(state.export_rows.len(), blobs::MAX_EGRESS_LOG);
+    assert_eq!(
+        (state.export_totals.rows, state.export_totals.bytes),
+        (streams, streams * (streams + 1) / 2)
+    );
+    assert_eq!(state.export_rows[0].seq, 6, "the oldest five dropped");
+}
+
 /// A stream names more files than a row keeps: the row keeps the first ones and counts all.
 #[test]
 fn an_egress_row_keeps_the_first_refs_and_counts_them_all() {
@@ -2666,4 +2812,20 @@ fn an_egress_row_keeps_the_first_refs_and_counts_them_all() {
     let log = w.r.machine.bytes_egress(true).rows;
     assert_eq!(log[0].refs, refs[..blobs::MAX_EGRESS_ROW_REFS]);
     assert_eq!(log[0].ref_count, refs.len() as u64);
+}
+
+/// An export of more files than its entry names counts them all in its row.
+#[test]
+fn an_export_row_counts_the_files_its_entry_does_not_name() {
+    let mut w = World::new();
+    let exported = ComponentCmd::Exported {
+        refs: vec![hex::encode([1; 32])],
+        ref_count: 100_000,
+        by: "account:a".to_owned(),
+        bytes: 9,
+        ts_ms: 40,
+    };
+    assert_eq!(owner_cmd(&mut w, &exported).status, Status::Ok);
+    let log = w.r.machine.bytes_egress(true).export_rows;
+    assert_eq!((log[0].refs.len(), log[0].ref_count), (1, 100_000));
 }

@@ -332,6 +332,44 @@ impl Apps<'_> {
         route::json(self.client.transport(), req, None, None, false).await
     }
 
+    /// Export the whole app.
+    ///
+    /// `POST /apps/{app}/export` (`export_app`). Who: an account holder (a passkey session not bound to an app's frontend).
+    ///
+    /// Step-up: answers `412 CONFIRM_REQUIRED` first; `passkey` answers it (user verification `required`), without one the refusal is returned.
+    pub async fn export_app(self, app: &str, passkey: Option<&mut dyn Passkey>) -> Result<Vec<u8>> {
+        let body = Value::Object(Map::new());
+        let req =
+            Request::new(Method::POST, format!("apps/{}/export", route::segment(app))).json(body);
+        route::bytes_confirmed(self.client.transport(), req, passkey).await
+    }
+
+    /// An app's export log.
+    ///
+    /// `GET /apps/{app}/export/log` (`export_log`). Who: an account holder (a passkey session not bound to an app's frontend).
+    pub async fn export_log(self, app: &str) -> Result<BytesEgressLog> {
+        let req = Request::new(
+            Method::GET,
+            format!("apps/{}/export/log", route::segment(app)),
+        );
+        route::json(self.client.transport(), req, None, None, false).await
+    }
+
+    /// Export one file of the app.
+    ///
+    /// `POST /apps/{app}/export/{reference}` (`export_ref`). Who: signed in (a session or an API key).
+    pub async fn export_ref(self, app: &str, reference: &str) -> Result<Vec<u8>> {
+        let req = Request::new(
+            Method::POST,
+            format!(
+                "apps/{}/export/{}",
+                route::segment(app),
+                route::segment(reference)
+            ),
+        );
+        route::bytes(self.client.transport(), req).await
+    }
+
     /// A file's record, to export it.
     ///
     /// `POST /apps/{app}/files/{id}/export` (`exports_export`). Who: signed in (a session or an API key).

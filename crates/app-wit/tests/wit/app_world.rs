@@ -33,3 +33,10 @@ fn runs_no_longer_asks_that_a_file_be_public() {
     }
     assert!(wit.declares("runs", "grant-export"));
 }
+
+#[test]
+fn send_with_bytes_and_received_are_in_the_world() {
+    let wit = Wit::load();
+    assert!(wit.declares("xcall", "send-with-bytes"));
+    assert!(wit.declares("bytes", "received"));
+}

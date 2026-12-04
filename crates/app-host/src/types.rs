@@ -199,6 +199,9 @@ pub struct Xcall {
     pub app: String,
     pub method: String,
     pub args: Vec<u8>,
+    /// Byte refs of the app the target receives as its own (`xcall.send-with-bytes`), each one
+    /// the app holds; empty for `xcall.send`.
+    pub refs: Vec<String>,
 }
 
 /// What an invocation cost. `writes` is counted by the host core; `peak_memory` is the most

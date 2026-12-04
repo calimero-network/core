@@ -1810,6 +1810,24 @@ class CalimeroClientTest {
         }
 
     @Test
+    fun `a whole app export answers its 412 with the passkey and returns the stream`() =
+        runBlocking {
+            val cluster =
+                Cluster({ _, body ->
+                    if (body.contains("\"confirm\"")) {
+                        Answer(200, listOf("content-type" to "application/vnd.calimero.stream"), listOf("stream"))
+                    } else {
+                        refused(412, "CONFIRM_REQUIRED", """{"challengeId":"c1","challenge":"AQID","rpId":"localhost"}""")
+                    }
+                })
+            val client = cluster.client()
+            client.passkey = softPasskey()
+            assertEquals("stream", client.apps.exportApp(app = "app 1").decodeToString())
+            assertEquals("/apps/app%201/export", path(cluster.nodes[0].requests[1].first))
+            assertEquals("c1", sent(cluster, 1)["confirm"]!!.jsonObject["challengeId"]!!.jsonPrimitive.content)
+        }
+
+    @Test
     fun `the generated facade throws the typed refusal, and a 412 without a passkey reaches the caller`() =
         runBlocking {
             val cluster = Cluster({ head, _ -> if (path(head).startsWith("/apps/")) refused(404, "NOT_FOUND") else refused(412, "CONFIRM_REQUIRED", "{}") })

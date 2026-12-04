@@ -47,6 +47,10 @@ pub const FILE_FAILED: &str = "file write failed";
 pub const FILE_TOO_MANY_NEW: &str = "too many new files";
 /// `runs.publish` of an id that is no output of one of this app's done runs.
 pub const NOT_A_RUN_OUTPUT: &str = "NOT_A_RUN_OUTPUT";
+/// `xcall.send-with-bytes` to a target the provider does not let the app's bytes reach.
+pub const XCALL_BYTES_REFUSED: &str = "these bytes cannot be sent to that app";
+/// `xcall.send-with-bytes` of a file that goes with a pipeline run, which no other app may hold.
+pub const XCALL_REF_SCOPED: &str = "a run-scoped file cannot be sent";
 /// The bytes of a file cannot be had now (a view's soft error; a logged run is aborted).
 pub const FILE_UNAVAILABLE: &str = "file bytes are not available";
 /// The reason of the trap a corrupt or truncated file ends the run with; never a soft error.
@@ -61,6 +65,10 @@ pub const GRANTS_NOT_DECLARED: &str = "the release does not declare files.grants
 pub const READ_TOO_LARGE: &str = "read too large";
 /// A read that would take a call, view or timer past [`MAX_RUN_READ_BYTES`].
 pub const RUN_READ_TOO_MUCH: &str = "run read too much";
+/// The most JSON a public view's value may be on the node's public route (`MAX_PUSHED_ANSWER_BYTES`).
+pub const MAX_PUBLIC_VALUE_BYTES: usize = 64 * 1024;
+/// The most base64url a byte-body call's args header may be on the node (`MAX_ARGS_HEADER_BYTES`).
+pub const MAX_ARGS_HEADER_BYTES: usize = 8 * 1024;
 /// `bytes.open` where the app's bytes egress is not declared and switched on.
 pub const EGRESS_OFF: &str = "EGRESS_OFF";
 pub const STREAM_NO_PARTS: &str = "a stream needs at least one part";
@@ -177,14 +185,27 @@ pub trait Files: Send + Sync {
     fn uploader(&self, _id: &str) -> Option<String> {
         None
     }
-    /// Whether a call, view or timer may read file content through `bytes.open`; `Unavailable`
-    /// when that cannot be told now (a logged run is then aborted and retried).
-    fn bytes_readable(&self) -> Result<bool, FileError> {
+    /// Whether a call, view or timer may read the content of file `id` through `bytes.open`;
+    /// `Unavailable` when that cannot be told now (a logged run is then aborted and retried).
+    fn bytes_readable(&self, _id: &str) -> Result<bool, FileError> {
         Ok(true)
     }
     /// The ref of the byte body the call being run carried; none for any other run.
     fn body(&self) -> Option<String> {
         None
+    }
+    /// The refs the xcall delivered to this run carried; none for any other run.
+    fn received(&self) -> Vec<String> {
+        Vec::new()
+    }
+    /// Whether the app may send byte refs to `target` with an xcall (`xcall.send-with-bytes`): a
+    /// soft error when it may not ([`XCALL_BYTES_REFUSED`] by default).
+    fn may_send_to(&self, _target: &str) -> Result<(), String> {
+        Err(XCALL_BYTES_REFUSED.to_owned())
+    }
+    /// Whether the app may send the file `id` with an xcall: a soft error when it may not.
+    fn may_send_ref(&self, _id: &str) -> Result<(), String> {
+        Ok(())
     }
     /// The plaintext of `id` if it is an output of one of this app's done compute runs,
     /// else `NOT_A_RUN_OUTPUT`.

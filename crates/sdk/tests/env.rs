@@ -53,3 +53,16 @@ fn unit_of_names_the_instance_whose_unit_the_app_is_in() {
     let admin = env::unit_of().is_some_and(|parent| env::caller() == Caller::App(parent));
     assert!(!admin);
 }
+
+#[test]
+fn an_xcall_with_bytes_records_the_refs_it_carries_and_a_plain_one_none() {
+    mock::reset();
+    let id = calimero_sdk::BlobRef::parse(&"ab".repeat(32)).unwrap();
+    env::xcall_with_bytes("peer", "take", &serde_json::json!({}), &[id]).unwrap();
+    env::xcall("peer", "ping", &serde_json::json!({})).unwrap();
+    mock::with_mut(|s| {
+        assert_eq!(s.xcalls.len(), 2);
+        assert_eq!(s.xcall_refs, vec![(0, vec![id.id()])]);
+    });
+    assert!(calimero_sdk::files::received().is_empty());
+}

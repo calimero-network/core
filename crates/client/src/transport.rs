@@ -180,6 +180,16 @@ fn statement_version(details: &Value) -> Option<Value> {
     args.get("version").filter(|v| v.is_u64()).cloned()
 }
 
+/// The `confirm` a request carries to answer a `412 CONFIRM_REQUIRED` whose details are `details`:
+/// `passkey`'s assertion over the node's challenge.
+pub(crate) fn confirmation(details: &Value, passkey: &mut dyn Passkey) -> Result<Value> {
+    let challenge =
+        calimero_identity::from_b64url(details["challenge"].as_str().unwrap_or_default())
+            .map_err(|e| eyre::eyre!("{e}"))?;
+    let assertion = passkey.get(&challenge);
+    Ok(json!({ "challengeId": details["challengeId"], "assertion": assertion }))
+}
+
 /// The error a node's answer `status` with body `v` stands for.
 pub(crate) fn api_error(status: u16, v: &Value) -> Error {
     let code = v["error"].as_str().unwrap_or("ERROR").to_owned();
@@ -686,15 +696,7 @@ impl Transport {
             let (field, value) = match (e.code(), passkey.as_deref_mut(), operator) {
                 (Some("CONFIRM_REQUIRED"), Some(pk), _) if !confirmed => {
                     confirmed = true;
-                    let challenge = calimero_identity::from_b64url(
-                        details["challenge"].as_str().unwrap_or_default(),
-                    )
-                    .map_err(|e| eyre::eyre!("{e}"))?;
-                    let assertion = pk.get(&challenge);
-                    (
-                        "confirm",
-                        json!({ "challengeId": details["challengeId"], "assertion": assertion }),
-                    )
+                    ("confirm", confirmation(&details, pk)?)
                 }
                 (Some("OPERATOR_SIGNATURE_REQUIRED"), _, Some(sign)) if !signed => {
                     signed = true;

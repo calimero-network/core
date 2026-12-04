@@ -8,7 +8,7 @@ use sha2::{Digest, Sha256};
 
 use super::{
     FileError, FileInfo, FileRead, FileWrite, Files, NewFile, NewSegment, PublishedFile, ReadError,
-    GRANTS_NOT_DECLARED, NOT_A_RUN_OUTPUT, NO_SUCH_FILE,
+    GRANTS_NOT_DECLARED, NOT_A_RUN_OUTPUT, NO_SUCH_FILE, XCALL_BYTES_REFUSED,
 };
 
 /// Shared by every clone, so a test keeps a handle while the host core holds another.
@@ -30,6 +30,12 @@ struct Store {
     grants_exports: bool,
     /// The file the call's request body made.
     body: Option<String>,
+    /// The app's bytes egress is off.
+    egress_off: bool,
+    /// The refs an xcall delivered to the run.
+    received: Vec<String>,
+    /// The targets the app may send byte refs to.
+    send_to: BTreeSet<String>,
 }
 
 impl MemoryFiles {
@@ -53,8 +59,43 @@ impl MemoryFiles {
     /// Stores `bytes` as the byte body of the call: `body` answers its id.
     pub fn insert_body(&self, bytes: &[u8]) -> String {
         let id = self.insert(bytes);
-        self.store().body = Some(id.clone());
+        self.set_body(Some(&id));
         id
+    }
+
+    /// Makes `body` answer `id`, or nothing, from now on.
+    pub fn set_body(&self, id: Option<&str>) {
+        self.store().body = id.map(str::to_owned);
+    }
+
+    /// Drops the file `id`, as the node's collection does one nothing refers to.
+    pub fn remove(&self, id: &str) {
+        let mut store = self.store();
+        let _ = store.files.remove(id);
+        let _ = store.uploaders.remove(id);
+    }
+
+    /// Plays an app whose bytes egress is off (`false`): `bytes_readable` answers no. On by default.
+    pub fn set_egress(&self, on: bool) {
+        self.store().egress_off = !on;
+    }
+
+    /// Whether the app's bytes egress is on.
+    #[must_use]
+    pub fn egress_on(&self) -> bool {
+        !self.store().egress_off
+    }
+
+    /// Stores `bytes` as a ref an xcall delivered to the run: `received` lists its id.
+    pub fn insert_received(&self, bytes: &[u8]) -> String {
+        let id = self.insert(bytes);
+        self.store().received.push(id.clone());
+        id
+    }
+
+    /// Lets the app send byte refs to `target` with `xcall.send-with-bytes`.
+    pub fn send_to(&self, target: &str) {
+        let _ = self.store().send_to.insert(target.to_owned());
     }
 
     /// Makes `id` an output of a done run: the only kind of file `publish` accepts.
@@ -134,8 +175,24 @@ impl Files for MemoryFiles {
         })
     }
 
+    fn bytes_readable(&self, _id: &str) -> Result<bool, FileError> {
+        Ok(self.egress_on())
+    }
+
     fn body(&self) -> Option<String> {
         self.store().body.clone()
+    }
+
+    fn received(&self) -> Vec<String> {
+        self.store().received.clone()
+    }
+
+    fn may_send_to(&self, target: &str) -> Result<(), String> {
+        if self.store().send_to.contains(target) {
+            Ok(())
+        } else {
+            Err(XCALL_BYTES_REFUSED.to_owned())
+        }
     }
 
     fn grant_export(&self, id: &str, holder: &str, ttl_secs: u32) -> Result<String, String> {

@@ -60,7 +60,7 @@ It prints progress as the run reports it, then the result, each output and the u
 | `fixture-compute`        | The compute fixture | Compute methods that stream files, report progress and break each cap; `crates/node/tests/it/job_runs.rs` and `crates/meroctl/tests/compute_run.rs` |
 | `fixture-notes-v1`, `fixture-notes-v2` | Two releases of one app | The consent page's upgrade diff (`an_upgrades_page_names_what_the_components_abis_change` in `crates/node/tests/it/consent_page/upgrades.rs`) |
 | `fixture-captcha`        | Captcha service | Synchronous xcalls (`env::xcall_call`) from other apps of the org, and a Turnstile check with `env::fetch`; `crates/node/tests/it/component_cluster/xcalls.rs` |
-| `fixture-files`          | The files fixture | Deterministic files kept by `BlobRef`, and the refusal to stream them back outside a compute run; `crates/node/tests` |
+| `fixture-files`          | The files fixture | Deterministic files kept by `BlobRef`, and the refusal to stream them back outside a compute run; `sendBytes` sends kept refs with an xcall and `takeBytes` keeps what was sent; `crates/node/tests` |
 
 ## Component apps
 

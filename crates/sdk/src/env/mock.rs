@@ -46,6 +46,8 @@ pub struct MockState {
     pub blobs: HashMap<String, crate::BlobInfo>,
     /// xcalls sent: target app, method, JSON arguments.
     pub xcalls: Vec<(String, String, Vec<u8>)>,
+    /// The refs each xcall in [`Self::xcalls`] carried, by its index there (`xcall_with_bytes`).
+    pub xcall_refs: Vec<(usize, Vec<String>)>,
     /// What `search_query` answers, by table; a table not listed is not searchable.
     pub search: HashMap<String, crate::search::RawPage>,
     /// What answers synchronous xcalls (the JSON result, or the failure as text); without
@@ -80,6 +82,7 @@ impl Default for MockState {
             blobs: HashMap::new(),
             search: HashMap::new(),
             xcalls: Vec::new(),
+            xcall_refs: Vec::new(),
             sync_xcalls: None,
             sync_batches: Vec::new(),
         }
@@ -210,6 +213,20 @@ pub fn search_query(
 ) -> std::result::Result<crate::search::RawPage, String> {
     read(|s| s.search.get(table).cloned())
         .ok_or_else(|| format!("table {table:?} declares no search fields"))
+}
+
+pub fn xcall_with_bytes(
+    app: &str,
+    method: &str,
+    args: &[u8],
+    refs: &[String],
+) -> std::result::Result<(), String> {
+    with_mut(|s| {
+        s.xcall_refs.push((s.xcalls.len(), refs.to_vec()));
+        s.xcalls
+            .push((app.to_owned(), method.to_owned(), args.to_vec()));
+    });
+    Ok(())
 }
 
 pub fn xcall(app: &str, method: &str, args: &[u8]) -> std::result::Result<(), String> {

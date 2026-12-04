@@ -36,7 +36,7 @@ import kotlinx.serialization.Contextual
  */
 @Serializable
 
-data class AppUndoRequest (
+data class ExportAppRequest (
 
     @SerialName(value = "confirm")
     val confirm: Confirm? = null
