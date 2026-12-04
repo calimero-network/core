@@ -3323,13 +3323,15 @@ impl Node {
 
     /// A proof that the passkey session of `account` asked this node to bind
     /// `nonce` for `audience`, valid for `ttl` seconds, signed with this
-    /// node's receipt key (`POST /auth/account-proof`).
+    /// node's receipt key (`POST /auth/account-proof`); `org` only once the
+    /// caller checked that `account` administers it.
     #[must_use]
     pub fn account_proof(
         &self,
         account: &str,
         nonce: &str,
         audience: &str,
+        org: Option<String>,
         ttl: u64,
     ) -> calimero_client::attest::AccountProof {
         use calimero_client::attest::{AccountProof, AccountStatement};
@@ -3343,6 +3345,7 @@ impl Node {
             audience: audience.to_owned(),
             issued_at,
             expires_at: issued_at + ttl,
+            org,
         };
         let signature = self.receipt_key.sign(&statement.message());
         AccountProof {

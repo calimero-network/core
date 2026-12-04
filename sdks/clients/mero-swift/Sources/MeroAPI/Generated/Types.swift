@@ -681,9 +681,9 @@ public protocol APIProtocol: Sendable {
     func attestation(_ input: Operations.Attestation.Input) async throws -> Operations.Attestation.Output
     /// Prove the account to another party
     ///
-    /// A statement signed with this node's receipt key that the caller's passkey session asked to bind `nonce` for `audience`.
+    /// A statement signed with this node's receipt key that the caller's passkey session asked to bind `nonce` for `audience`. With `org`, the statement also names that organization, signed only for its owner or an admin (a member gets `403`, anyone else `404`) after a fresh passkey assertion (`412` first); without it the statement has no `org`.
     ///
-    /// **Who:** a passkey session (an API key is refused).
+    /// **Who:** a passkey session (an API key is refused). **Step-up:** when the body names `org`, answers `412 CONFIRM_REQUIRED` first; send the same request again with `confirm`, a passkey assertion over `details.challenge`.
     ///
     /// - Remark: HTTP `POST /auth/account-proof`.
     /// - Remark: Generated from `#/paths//auth/account-proof/post(account_proof_prove)`.
@@ -3085,9 +3085,9 @@ extension APIProtocol {
     }
     /// Prove the account to another party
     ///
-    /// A statement signed with this node's receipt key that the caller's passkey session asked to bind `nonce` for `audience`.
+    /// A statement signed with this node's receipt key that the caller's passkey session asked to bind `nonce` for `audience`. With `org`, the statement also names that organization, signed only for its owner or an admin (a member gets `403`, anyone else `404`) after a fresh passkey assertion (`412` first); without it the statement has no `org`.
     ///
-    /// **Who:** a passkey session (an API key is refused).
+    /// **Who:** a passkey session (an API key is refused). **Step-up:** when the body names `org`, answers `412 CONFIRM_REQUIRED` first; send the same request again with `confirm`, a passkey assertion over `details.challenge`.
     ///
     /// - Remark: HTTP `POST /auth/account-proof`.
     /// - Remark: Generated from `#/paths//auth/account-proof/post(account_proof_prove)`.
@@ -15666,7 +15666,7 @@ public enum Components {
                 case signature
             }
         }
-        /// What an account proof states: the cluster and node, the account, the nonce and audience it binds, and when it was issued and expires (Unix seconds).
+        /// What an account proof states: the cluster and node, the account, the nonce and audience it binds, when it was issued and expires (Unix seconds), and `org` when the account proved it administers that organization.
         ///
         /// - Remark: Generated from `#/components/schemas/AccountStatement`.
         public struct AccountStatement: Codable, Hashable, Sendable {
@@ -15684,6 +15684,8 @@ public enum Components {
             public var issuedAt: Swift.Int64
             /// - Remark: Generated from `#/components/schemas/AccountStatement/expiresAt`.
             public var expiresAt: Swift.Int64
+            /// - Remark: Generated from `#/components/schemas/AccountStatement/org`.
+            public var org: Swift.String?
             /// Creates a new `AccountStatement`.
             ///
             /// - Parameters:
@@ -15694,6 +15696,7 @@ public enum Components {
             ///   - audience:
             ///   - issuedAt:
             ///   - expiresAt:
+            ///   - org:
             public init(
                 cluster: Swift.String,
                 node: Swift.Int64,
@@ -15701,7 +15704,8 @@ public enum Components {
                 nonce: Swift.String,
                 audience: Swift.String,
                 issuedAt: Swift.Int64,
-                expiresAt: Swift.Int64
+                expiresAt: Swift.Int64,
+                org: Swift.String? = nil
             ) {
                 self.cluster = cluster
                 self.node = node
@@ -15710,6 +15714,7 @@ public enum Components {
                 self.audience = audience
                 self.issuedAt = issuedAt
                 self.expiresAt = expiresAt
+                self.org = org
             }
             public enum CodingKeys: String, CodingKey {
                 case cluster
@@ -15719,6 +15724,7 @@ public enum Components {
                 case audience
                 case issuedAt
                 case expiresAt
+                case org
             }
         }
         /// A custom frontend origin of a package: the rp-id its passkeys use, who registered it and when (RFC 3339), whether the cluster serves the package's frontend there, and the instance its sessions reach alone (`app`, an instance's origin).
@@ -32940,9 +32946,9 @@ public enum Operations {
     }
     /// Prove the account to another party
     ///
-    /// A statement signed with this node's receipt key that the caller's passkey session asked to bind `nonce` for `audience`.
+    /// A statement signed with this node's receipt key that the caller's passkey session asked to bind `nonce` for `audience`. With `org`, the statement also names that organization, signed only for its owner or an admin (a member gets `403`, anyone else `404`) after a fresh passkey assertion (`412` first); without it the statement has no `org`.
     ///
-    /// **Who:** a passkey session (an API key is refused).
+    /// **Who:** a passkey session (an API key is refused). **Step-up:** when the body names `org`, answers `412 CONFIRM_REQUIRED` first; send the same request again with `confirm`, a passkey assertion over `details.challenge`.
     ///
     /// - Remark: HTTP `POST /auth/account-proof`.
     /// - Remark: Generated from `#/paths//auth/account-proof/post(account_proof_prove)`.
@@ -32969,21 +32975,33 @@ public enum Operations {
                     public var nonce: Swift.String
                     /// - Remark: Generated from `#/paths/auth/account-proof/POST/requestBody/json/audience`.
                     public var audience: Swift.String
+                    /// - Remark: Generated from `#/paths/auth/account-proof/POST/requestBody/json/org`.
+                    public var org: Swift.String?
+                    /// - Remark: Generated from `#/paths/auth/account-proof/POST/requestBody/json/confirm`.
+                    public var confirm: Components.Schemas.Confirm?
                     /// Creates a new `JsonPayload`.
                     ///
                     /// - Parameters:
                     ///   - nonce:
                     ///   - audience:
+                    ///   - org:
+                    ///   - confirm:
                     public init(
                         nonce: Swift.String,
-                        audience: Swift.String
+                        audience: Swift.String,
+                        org: Swift.String? = nil,
+                        confirm: Components.Schemas.Confirm? = nil
                     ) {
                         self.nonce = nonce
                         self.audience = audience
+                        self.org = org
+                        self.confirm = confirm
                     }
                     public enum CodingKeys: String, CodingKey {
                         case nonce
                         case audience
+                        case org
+                        case confirm
                     }
                     public init(from decoder: any Decoder) throws {
                         let container = try decoder.container(keyedBy: CodingKeys.self)
@@ -32995,9 +33013,19 @@ public enum Operations {
                             Swift.String.self,
                             forKey: .audience
                         )
+                        self.org = try container.decodeIfPresent(
+                            Swift.String.self,
+                            forKey: .org
+                        )
+                        self.confirm = try container.decodeIfPresent(
+                            Components.Schemas.Confirm.self,
+                            forKey: .confirm
+                        )
                         try decoder.ensureNoAdditionalProperties(knownKeys: [
                             "nonce",
-                            "audience"
+                            "audience",
+                            "org",
+                            "confirm"
                         ])
                     }
                 }

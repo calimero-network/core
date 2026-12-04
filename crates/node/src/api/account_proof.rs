@@ -13,10 +13,12 @@ use axum::extract::{Path, State};
 use axum::http::HeaderMap;
 use axum::Json;
 use serde::{Deserialize, Serialize};
+use serde_json::json;
 
-use super::{holder, operator, ApiResult};
+use super::{consent, holder, operator, ApiResult, ConfirmBody};
 use crate::error::ApiError;
-use crate::node::Node;
+use crate::node::{require_caught_up, Node};
+use crate::types::OrgRole;
 
 /// How long a proof is valid, in seconds: long enough to carry it to the
 /// relying party, short enough that one found later is spent.
@@ -28,11 +30,18 @@ pub const ACCOUNT_PROOF_NONCE: RangeInclusive<usize> = 16..=128;
 /// The longest audience, in bytes of text.
 pub const MAX_ACCOUNT_PROOF_AUDIENCE: usize = 128;
 
+/// The longest organization id, in bytes of text.
+pub const MAX_ACCOUNT_PROOF_ORG: usize = 128;
+
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(super) struct ProofBody {
     nonce: String,
     audience: String,
+    #[serde(default)]
+    org: Option<String>,
+    #[serde(default)]
+    confirm: Option<ConfirmBody>,
 }
 
 /// Letters, digits and `-_.:/`: what a nonce (hex, base64url) and an audience
@@ -44,7 +53,10 @@ fn plain(s: &str) -> bool {
 }
 
 /// Sign that the caller's passkey session is its account's, binding `nonce`
-/// for `audience` for [`ACCOUNT_PROOF_TTL`]. A passkey session only, and not
+/// for `audience` for [`ACCOUNT_PROOF_TTL`]. With `org`, also that the account
+/// is that organization's owner or an admin, after a fresh passkey assertion
+/// over `org:<org> / __prove_org_admin / { audience, nonce }` (`412` first),
+/// so a relying party never takes a standing session for it. A passkey session only, and not
 /// one opened on an app's frontend (`holder`): an app's page cannot vouch
 /// for its user to someone else, and an API key is not the person.
 pub(super) async fn prove(
@@ -69,9 +81,61 @@ pub(super) async fn prove(
             "audience must be 1 to 128 letters, digits or -_.:/",
         ));
     }
-    let proof = node.account_proof(&account, &body.nonce, &body.audience, ACCOUNT_PROOF_TTL);
+    if let Some(org) = &body.org {
+        if org.is_empty() || org.len() > MAX_ACCOUNT_PROOF_ORG || !plain(org) {
+            return Err(ApiError::bad_request(
+                "BAD_ORG",
+                "org must be 1 to 128 letters, digits or -_.:/",
+            ));
+        }
+        require_admin(&node, p.sys_index, org, &account).await?;
+        let args = json!({ "audience": body.audience, "nonce": body.nonce });
+        consent(
+            &node,
+            &p,
+            &format!("org:{org}"),
+            "__prove_org_admin",
+            &args,
+            body.confirm,
+        )
+        .await?;
+    }
+    let proof = node.account_proof(
+        &account,
+        &body.nonce,
+        &body.audience,
+        body.org,
+        ACCOUNT_PROOF_TTL,
+    );
     let out = serde_json::to_value(proof).map_err(|e| ApiError::internal(&e.to_string()))?;
     Ok(Json(out))
+}
+
+/// `404` unless `account` is in organization `org`, `403` below admin, judged on fresh
+/// state as every org route is: a removed or demoted admin gets no proof.
+async fn require_admin(
+    node: &Node,
+    sys_index: Option<u64>,
+    org: &str,
+    account: &str,
+) -> Result<(), ApiError> {
+    // The org is in the body, so the relay never passes this route to a node holding a copy.
+    let role = if node.reads_org_remotely(org) {
+        node.org_from_leader(org, &[account])
+            .await
+            .ok_or_else(|| ApiError::unavailable("no holder of the organization answered"))?
+            .and_then(|o| o.role(account))
+    } else {
+        require_caught_up(node.org_fresh_from(sys_index, org).await)?;
+        node.sys_org(org, |s| s.orgs.get(org).and_then(|o| o.role(account)))
+    };
+    match role {
+        None => Err(ApiError::not_found("no such organization")),
+        Some(r) if r < OrgRole::Admin => Err(ApiError::forbidden(
+            "only the organization's owner or an admin proves it",
+        )),
+        Some(_) => Ok(()),
+    }
 }
 
 /// The receipt key of node `id` as this node attested it (its own, or a

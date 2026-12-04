@@ -2273,6 +2273,7 @@ _ACCOUNT_PROOF_PROVE = Operation(
     "account_proof_prove",
     body=AccountProofProveBody,
     answer="json",
+    confirm=True,
 )
 _ACCOUNT_RECOVERY_BEGIN = Operation(
     _account_recovery_begin,
@@ -2470,21 +2471,27 @@ class Auth(Group):
         """
         return self._run(_ACCOUNT_BACKUP_KEY, (), {}, None)
 
-    def account_proof_prove(self, *, nonce, audience):
+    def account_proof_prove(self, *, nonce, audience, org=UNSET, confirm=None):
         """Prove the account to another party (`POST /auth/account-proof`, `account_proof_prove`).
 
-        A statement signed with this node's receipt key that the caller's passkey session asked to bind `nonce` for `audience`.
+        A statement signed with this node's receipt key that the caller's passkey session asked to bind `nonce` for `audience`. With `org`, the statement also names that organization, signed only for its owner or an admin (a member gets `403`, anyone else `404`) after a fresh passkey assertion (`412` first); without it the statement has no `org`.
 
-        **Who:** a passkey session (an API key is refused).
+        **Who:** a passkey session (an API key is refused). **Step-up:** when the body names `org`, answers `412 CONFIRM_REQUIRED` first; send the same request again with `confirm`, a passkey assertion over `details.challenge`.
 
         Args:
             nonce: body `nonce`
             audience: body `audience`
+            org: body `org`
+            confirm: a passkey for the step-up, a ready `confirm`, or False
 
         Returns: AccountProof
         """
         return self._run(
-            _ACCOUNT_PROOF_PROVE, (), {}, {"nonce": nonce, "audience": audience}
+            _ACCOUNT_PROOF_PROVE,
+            (),
+            {},
+            {"nonce": nonce, "audience": audience, "org": org},
+            confirm=confirm,
         )
 
     def account_recovery_begin(self, *, code):
