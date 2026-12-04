@@ -1,4 +1,4 @@
-// What a caller of the generated clients writes, type-checked against the published mero-js
+// What a caller of the generated clients writes, type-checked against this tree's mero-js
 // (`npm run check`) and run against a test double (`node clients.ts`): a real
 // `CalimeroClient` is the transport, a double needs only `AppTransport` (`AppCallTransport`
 // without events), the options reach the right request, `raw` answers the log index and
