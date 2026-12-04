@@ -2657,7 +2657,7 @@ fn metrics_response(node: &Node, disk: (u64, u64)) -> Response {
             s.job_nodes().count(),
             s.apps.len(),
             s.accounts.records.len(),
-            s.orgs.len(),
+            s.orgs.records.len(),
             s.packages.len(),
             s.bundles.values().map(|b| b.size).sum::<u64>(),
         )
@@ -2785,7 +2785,7 @@ fn metrics_response(node: &Node, disk: (u64, u64)) -> Response {
         );
     }
     let (accounts, orgs, apps) =
-        node.sys(|s| (s.accounts.records.len(), s.orgs.len(), s.apps.len()));
+        node.sys(|s| (s.accounts.records.len(), s.orgs.records.len(), s.apps.len()));
     let _r = writeln!(
         out,
         "# HELP calimero_system_records Records the root system state holds here, by kind: what the control plane's size follows.\n# TYPE calimero_system_records gauge\ncalimero_system_records{{kind=\"accounts\"}} {accounts}\ncalimero_system_records{{kind=\"orgs\"}} {orgs}\ncalimero_system_records{{kind=\"apps\"}} {apps}"
@@ -3003,6 +3003,7 @@ async fn scope_report(
                 org: o.to_owned(),
                 personal: s
                     .orgs
+                    .records
                     .get(o)
                     .is_some_and(|o| s.acts_personal(o))
                     .then_some(true),

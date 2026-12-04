@@ -86,14 +86,14 @@ fn org_invite(m: &mut SystemMachine, token: &str) {
         )
         .unwrap(),
     );
-    let _prev = m.state.orgs.insert(
+    let _prev = m.state.orgs.records.insert(
         "org".into(),
         serde_json::from_value(json!({
             "orgId": "org", "name": "Docs", "members": { "alice": "owner" }, "teams": {}
         }))
         .unwrap(),
     );
-    let _prev = m.state.invites.insert(
+    let _prev = m.state.orgs.invites.insert(
         crate::proof::invite_key(token),
         serde_json::from_value(json!({
             "org": "org", "role": "member", "teams": [], "expiresAt": 100, "usesLeft": 1,
@@ -121,13 +121,14 @@ fn a_sign_up_with_an_all_apps_invite_is_clamped_like_a_redeem() {
     let granted = |clamp: bool, creator_role: &str, id: &str| {
         let mut m = machine(SignUp::Open);
         org_invite(&mut m, "inv_x");
-        let o = m.state.orgs.get_mut("org").unwrap();
+        let o = m.state.orgs.records.get_mut("org").unwrap();
         let _prev = o.members.insert(
             "alice".into(),
             serde_json::from_value(json!(creator_role)).unwrap(),
         );
         let invite = m
             .state
+            .orgs
             .invites
             .get_mut(&crate::proof::invite_key("inv_x"))
             .unwrap();
@@ -136,8 +137,11 @@ fn a_sign_up_with_an_all_apps_invite_is_clamped_like_a_redeem() {
         let cmd = signing_up(id, Some("inv_x"), 10);
         let cmd = if clamp { clamped(cmd) } else { cmd };
         let _ok = m.run(cmd).unwrap();
-        assert!(m.state.orgs["org"].members.contains_key(id), "joined");
-        m.state.orgs["org"].all_apps.contains(id)
+        assert!(
+            m.state.orgs.records["org"].members.contains_key(id),
+            "joined"
+        );
+        m.state.orgs.records["org"].all_apps.contains(id)
     };
     assert!(granted(true, "owner", "c"), "the creator still owns it");
     assert!(!granted(true, "member", "c"), "the creator was demoted");
@@ -172,7 +176,7 @@ fn an_open_cluster_takes_anyone() {
     org_invite(&mut m, "inv_org");
     let v = m.run(signing_up("c", Some("inv_org"), 10)).unwrap();
     assert_eq!(v["org"], "org");
-    assert!(m.state.orgs["org"].members.contains_key("c"));
+    assert!(m.state.orgs.records["org"].members.contains_key("c"));
 }
 
 /// Invite: refused without one, with an unknown, expired or used
@@ -212,7 +216,7 @@ fn an_invite_cluster_takes_only_invited_people() {
     assert!(m.run(forged).is_err(), "not the token's key");
     let _ok = m.run(signing_up("a", Some("inv_org"), 10)).unwrap();
     assert_eq!(
-        m.state.orgs["org"].members["a"],
+        m.state.orgs.records["org"].members["a"],
         crate::types::OrgRole::Member
     );
     let _e = refused(m.run(signing_up("b", Some("inv_org"), 10)));
@@ -242,7 +246,7 @@ fn a_closed_cluster_takes_only_preauthorized_people() {
     assert!(e.message().contains("pre-authorized"), "{e}");
     org_invite(&mut m, "inv_org");
     let _e = refused(m.run(signing_up("a", Some("inv_org"), 10)));
-    assert_eq!(m.state.invites.len(), 1, "a refusal spends nothing");
+    assert_eq!(m.state.orgs.invites.len(), 1, "a refusal spends nothing");
     let _ok = m.run(sign_up_invite("sup_one", 1, 50)).unwrap();
     let _ok = m.run(signing_up("a", Some("sup_one"), 10)).unwrap();
     let _e = refused(m.run(signing_up("b", Some("sup_one"), 10)));

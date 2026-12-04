@@ -1070,6 +1070,7 @@ async fn start_run_with(
                 let outcome = node.sys_org(&app_org, |s| {
                     let noted = s
                         .orgs
+                        .records
                         .get(&org)
                         .and_then(|o| o.upgrade_runs.get(&run_id))
                         .and_then(|r| {
@@ -1128,7 +1129,7 @@ async fn run_one(
     // release is noted as failed.
     let refused = node.sys_with_org(&org, |s, o| {
         o?; // membership gate on the tenant
-        let r = s.orgs.get(&org)?.upgrade_runs.get(&run_id)?;
+        let r = s.orgs.records.get(&org)?.upgrade_runs.get(&run_id)?;
         s.run_may_move(r, s.apps.get(&app.app_id)?).err()
     });
     if let Some(why) = refused {
@@ -1395,7 +1396,7 @@ async fn ops_org_upgrade(
     operator(&node, &headers)?;
     operator_holds(&node, |g| g.app_upgrades, "app upgrades")?;
     crate::node::require_caught_up(node.sys_fresh().await)?;
-    if !node.sys(|s| s.orgs.contains_key(&org)) {
+    if !node.sys(|s| s.orgs.records.contains_key(&org)) {
         return Err(ApiError::not_found("no such organization"));
     }
     let consent = operator_proof(
@@ -1444,7 +1445,7 @@ async fn org_upgrade_status(
     let r = node
         .sys_with_org(&org, |s, o| {
             o?.role(&account)?;
-            s.orgs.get(&org)?.upgrade_runs.get(&run).cloned()
+            s.orgs.records.get(&org)?.upgrade_runs.get(&run).cloned()
         })
         .ok_or_else(|| ApiError::not_found("no such upgrade"))?;
     Ok(Json(serde_json::to_value(r).unwrap_or_default()))
@@ -1459,7 +1460,7 @@ async fn org_upgrade_retry(
     body: Option<Json<Value>>,
 ) -> ApiResult {
     let prev = node
-        .sys(|s| s.orgs.get(&org)?.upgrade_runs.get(&run).cloned())
+        .sys(|s| s.orgs.records.get(&org)?.upgrade_runs.get(&run).cloned())
         .ok_or_else(|| ApiError::not_found("no such upgrade"))?;
     let failed: Vec<crate::types::AppRecord> = node.sys(|s| {
         prev.failed
@@ -2089,7 +2090,7 @@ pub(crate) async fn update_view(
         let version = a["version"].as_str().unwrap_or_default().to_owned();
         let package = a["package"].as_str().unwrap_or_default().to_owned();
         let first = node.sys(|s| {
-            s.orgs.get(&app.org).and_then(|o| {
+            s.orgs.records.get(&app.org).and_then(|o| {
                 o.pending_upgrades
                     .iter()
                     .find(|(approved, p)| {
@@ -2241,7 +2242,7 @@ pub(super) fn pending_approvals(
     app: &crate::types::AppRecord,
     now: u64,
 ) -> Vec<PendingApprovalView> {
-    let Some(o) = s.orgs.get(&app.org) else {
+    let Some(o) = s.orgs.records.get(&app.org) else {
         return Vec::new();
     };
     o.pending_upgrades

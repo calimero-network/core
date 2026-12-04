@@ -29,7 +29,7 @@ fn machine() -> SystemMachine {
         let _prev = m.state.apps.insert(id.into(), app);
     }
     for org in ["x", "y"] {
-        let _prev = m.state.orgs.insert(
+        let _prev = m.state.orgs.records.insert(
             org.into(),
             serde_json::from_value(json!({
                 "orgId": org, "name": org, "members": { "alice": "owner" }, "teams": {}
@@ -410,7 +410,7 @@ fn deleting_an_org_releases_the_runs_of_all_its_apps() {
     m.run(acquire("a1", "r1", 1)).unwrap();
     m.run(acquire("a2", "r2", 1)).unwrap();
     m.run(acquire("b1", "r3", 1)).unwrap();
-    let _prev = m.state.orgs.insert(
+    let _prev = m.state.orgs.records.insert(
         "x".into(),
         serde_json::from_value(json!({
             "orgId": "x", "name": "X", "members": { "alice": "owner" }, "teams": {}
@@ -431,7 +431,7 @@ fn deleting_an_org_releases_the_runs_of_all_its_apps() {
 #[test]
 fn a_transferred_personal_apps_runs_are_billed_to_the_new_owner() {
     let mut m = machine();
-    let _prev = m.state.orgs.insert(
+    let _prev = m.state.orgs.records.insert(
         "p-alice".into(),
         serde_json::from_value(json!({
             "orgId": "p-alice", "name": "Personal", "members": { "alice": "owner" },

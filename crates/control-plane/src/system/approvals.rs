@@ -428,7 +428,7 @@ fn set_release_approval(
             if !state.approves_releases_at(state.org_judged(org, standing), actor) {
                 return Err(NEEDS_APPROVE_RELEASES);
             }
-            let organization = state.orgs.get_mut(org).ok_or(NO_SUCH_ORG)?;
+            let organization = state.orgs.records.get_mut(org).ok_or(NO_SUCH_ORG)?;
             &mut organization.approved_releases
         }
     };
@@ -504,14 +504,14 @@ fn outbound_approvals_of<'s>(
 ) -> Result<&'s mut BTreeMap<String, crate::types::OutboundApproval>, Rejection> {
     match scope {
         ReleaseScope::Cluster => Ok(state.operator_outbound.all_mut()),
-        ReleaseScope::Org { org } if state.orgs.get(org).is_some_and(|o| o.egress_off) => {
+        ReleaseScope::Org { org } if state.orgs.records.get(org).is_some_and(|o| o.egress_off) => {
             Err(EGRESS_OFF)
         }
         ReleaseScope::Org { org } => {
             if !state.manages_apps(state.org_judged(org, judged.get(org)), actor, None) {
                 return Err(NEEDS_MANAGE_APPLICATION);
             }
-            let organization = state.orgs.get_mut(org).ok_or(NO_SUCH_ORG)?;
+            let organization = state.orgs.records.get_mut(org).ok_or(NO_SUCH_ORG)?;
             Ok(&mut organization.outbound_approvals)
         }
     }
@@ -531,7 +531,7 @@ fn set_egress(
     }
     match &app {
         None => {
-            let organization = state.orgs.get_mut(&org).ok_or(NO_SUCH_ORG)?;
+            let organization = state.orgs.records.get_mut(&org).ok_or(NO_SUCH_ORG)?;
             organization.egress_off = !egress;
         }
         Some(app_id) => {
@@ -543,7 +543,7 @@ fn set_egress(
             record.egress_off = !egress;
         }
     }
-    let org_off = state.orgs.get(&org).is_some_and(|o| o.egress_off);
+    let org_off = state.orgs.records.get(&org).is_some_and(|o| o.egress_off);
     Ok(json!(EgressSet {
         org,
         egress,

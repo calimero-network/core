@@ -152,7 +152,7 @@ async fn an_orgs_tenant_group_is_seeded_with_its_record_and_members() {
         .as_ref()
         .unwrap()
         .node
-        .sys(|st| st.orgs[&org].members.keys().next().cloned())
+        .sys(|st| st.orgs.records[&org].members.keys().next().cloned())
         .expect("the new org has an owner");
 
     // The tenant group forms and seeds in the background (reconcile). Wait for a

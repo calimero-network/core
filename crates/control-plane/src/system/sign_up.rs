@@ -148,7 +148,9 @@ fn create_sign_up_invite(
         return Err(INVITE_NAMES_ISSUER);
     }
     hex32(&invite_key).ok_or(BAD_INVITE_KEY)?;
-    if state.invites.contains_key(&invite_key) || state.sign_up_invites.contains_key(&invite_key) {
+    if state.orgs.invites.contains_key(&invite_key)
+        || state.sign_up_invites.contains_key(&invite_key)
+    {
         return Err(INVITE_EXISTS);
     }
     if state.sign_up_invites.len() >= MAX_SIGN_UP_INVITES {

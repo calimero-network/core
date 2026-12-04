@@ -495,6 +495,7 @@ async fn recovery_start(
     crate::node::require_caught_up(node.sys_fresh().await)?;
     let key = node.sys(|s| {
         s.orgs
+            .records
             .get(&org)
             .and_then(|o| o.recovery.as_ref())
             .map(|r| r.public_key.clone())
@@ -572,6 +573,7 @@ async fn recovery_finish(
     crate::node::require_caught_up(node.sys_fresh().await)?;
     let pending = node.sys(|s| {
         s.orgs
+            .records
             .get(&org)
             .and_then(|o| o.recovery.as_ref())
             .and_then(|r| r.pending.clone())

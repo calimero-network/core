@@ -694,7 +694,7 @@ async fn an_org_invite_redeemer_still_waiting_gets_its_account_after_the_last_us
     );
     let key = calimero_node::proof::invite_key(&token);
     assert!(
-        node.sys(|s| !s.invite_org.contains_key(&key)),
+        node.sys(|s| !s.orgs.invite_org.contains_key(&key)),
         "the spent invite left the routing directory"
     );
 }

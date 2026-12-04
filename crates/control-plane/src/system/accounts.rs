@@ -266,7 +266,7 @@ fn check_sign_up_invite(
 ) -> Result<(), Rejection> {
     // An organization invite on its tenant group is named by root's routing directory,
     // and admits the account only once the tenant spent a use of it for this account.
-    if !state.invites.contains_key(&redemption.invite_key)
+    if !state.orgs.invites.contains_key(&redemption.invite_key)
         && !state.sign_up_invites.contains_key(&redemption.invite_key)
     {
         let _org = reserved_org(state, &redemption.invite_key, &account.account_id)?;
@@ -425,7 +425,7 @@ fn create_account(
             true,
         );
         let org_id = seed.org_id.clone();
-        let _prev = state.orgs.insert(seed.org_id, org);
+        let _prev = state.orgs.records.insert(seed.org_id, org);
         super::orgs::bind_tenant_group(state, &org_id);
     }
     if let Some(entry) = signed_in {
@@ -454,7 +454,7 @@ fn check_new_sign_up(
     if refresh.is_some_and(|grant| state.sessions.known(&grant.hash)) {
         return Err(REFRESH_ISSUED);
     }
-    if personal_org.is_some_and(|seed| state.orgs.contains_key(&seed.org_id)) {
+    if personal_org.is_some_and(|seed| state.orgs.records.contains_key(&seed.org_id)) {
         return Err(ORG_EXISTS);
     }
     Ok(())
@@ -496,12 +496,13 @@ fn reserved_org(
     invite_key: &str,
     account_id: &str,
 ) -> Result<OrgId, Rejection> {
-    let org = state
-        .invite_org
-        .get(invite_key)
-        .ok_or_else(|| Rejection::sign_up("this invite was used up, revoked or never existed"))?;
+    let org =
+        state.orgs.invite_org.get(invite_key).ok_or_else(|| {
+            Rejection::sign_up("this invite was used up, revoked or never existed")
+        })?;
     if !state
         .orgs
+        .records
         .get(org)
         .is_some_and(|o| o.members.contains_key(account_id))
     {
@@ -532,7 +533,7 @@ fn redeem_sign_up_invite(
         // An invite root holds only in its routing directory lives on its
         // organization's tenant group, which redeems it for the new account.
         (Admission::OrgInvite, Some(redemption))
-            if !state.invites.contains_key(&redemption.invite_key) =>
+            if !state.orgs.invites.contains_key(&redemption.invite_key) =>
         {
             Ok(Some(reserved_org(
                 state,

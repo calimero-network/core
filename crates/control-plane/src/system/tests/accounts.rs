@@ -514,7 +514,7 @@ fn a_sign_in_follow_up_needs_manage_application_as_the_route_does() {
         m.run(outbound_at_sign_in(&[SIGN_IN_PREFIX], "bob", c, 0)),
         Err("approving outbound hosts needs MANAGE_APPLICATION in the organization".into())
     );
-    assert!(m.state.orgs["org"].outbound_approvals.is_empty());
+    assert!(m.state.orgs.records["org"].outbound_approvals.is_empty());
 }
 
 /// Every sign-in's proof stayed in `used_proofs` for good, so
@@ -1351,7 +1351,7 @@ fn an_upgrade_keys_upgrade_holds_only_while_its_maker_may_upgrade() {
     use crate::types::caps::MANAGE_APPLICATION;
     let (_key, signer) = publisher_key(9);
     let mut m = publishing(&signer, "owner");
-    if let Some(o) = m.state.orgs.get_mut("cust") {
+    if let Some(o) = m.state.orgs.records.get_mut("cust") {
         let _prev = o.capabilities.insert("dan".into(), MANAGE_APPLICATION);
     }
     let secret = "cal_ci-secret";
@@ -1438,12 +1438,12 @@ fn an_upgrade_keys_upgrade_holds_only_while_its_maker_may_upgrade() {
     assert!(e.message().contains("used already"), "{e}");
 
     // Its maker loses the right to upgrade: so does the key.
-    if let Some(o) = m.state.orgs.get_mut("cust") {
+    if let Some(o) = m.state.orgs.records.get_mut("cust") {
         let _prev = o.capabilities.insert("dan".into(), 0);
     }
     assert!(!m.state.may_upgrade(&m.state.apps["inst"], "dan", false));
     assert!(m.run(upgrade("b1", 10, secret)).is_err(), "descoped");
-    if let Some(o) = m.state.orgs.get_mut("cust") {
+    if let Some(o) = m.state.orgs.records.get_mut("cust") {
         let _prev = o.capabilities.insert("dan".into(), MANAGE_APPLICATION);
     }
     let _ok = m.run(upgrade("b1", 11, secret)).unwrap();

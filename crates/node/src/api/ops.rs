@@ -237,6 +237,7 @@ async fn ops_orgs(
         let start = q.after.clone().map_or(Bound::Unbounded, Bound::Excluded);
         let mut ids: Vec<&String> = s
             .orgs
+            .records
             .range((start, Bound::Unbounded))
             .map(|(id, _)| id)
             .take(limit.saturating_add(1))

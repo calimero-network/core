@@ -100,7 +100,7 @@ fn an_update_policy_is_an_owners_or_admins_and_bounded() {
         }))
         .unwrap(),
     );
-    let before = serde_json::to_value(&m.state.orgs["org"]).unwrap();
+    let before = serde_json::to_value(&m.state.orgs.records["org"]).unwrap();
     assert!(before.get("upgradePolicy").is_none(), "{before}");
     let set = |app: Option<&str>, policy: Option<UpgradePolicy>, actor: &str, consent: Value| {
         SystemCmd::SetUpgradePolicy {
@@ -303,7 +303,7 @@ fn a_red_update_needs_a_second_approver_where_the_policy_asks() {
         state: m.state.clone(),
         ..Default::default()
     };
-    if let Some(o) = demoted.state.orgs.get_mut("cust") {
+    if let Some(o) = demoted.state.orgs.records.get_mut("cust") {
         let _prev = o
             .members
             .insert("cora".into(), crate::types::OrgRole::Member);
@@ -332,7 +332,7 @@ fn a_red_update_needs_a_second_approver_where_the_policy_asks() {
         (rec.by.as_str(), rec.approved_by.as_deref()),
         ("eve", Some("cora"))
     );
-    assert!(m.state.orgs["cust"].pending_upgrades.is_empty());
+    assert!(m.state.orgs.records["cust"].pending_upgrades.is_empty());
 }
 
 /// A first approval names only a release its approver may use, from the logged version that
@@ -1090,7 +1090,7 @@ fn a_units_run_is_judged_once_under_its_instances_policy() {
         finished: false,
         targets,
     };
-    if let Some(o) = m.state.orgs.get_mut("cust") {
+    if let Some(o) = m.state.orgs.records.get_mut("cust") {
         let _prev = o.upgrade_runs.insert("u".into(), run);
         // Only the member asks for a second approver.
         let _prev = o.app_upgrade_policies.insert(
@@ -1138,7 +1138,7 @@ fn a_units_run_is_judged_once_under_its_instances_policy() {
         "b1",
         json!({ "package": "p", "version": "1.0.0" }),
     );
-    if let Some(o) = alone.state.orgs.get_mut("cust") {
+    if let Some(o) = alone.state.orgs.records.get_mut("cust") {
         let _prev = o.app_upgrade_policies.insert(
             "mem".into(),
             UpgradePolicy {
@@ -1200,7 +1200,7 @@ fn a_units_own_approval_is_found_past_a_parent_units() {
         at: 5,
         class: red(&telemetry),
     };
-    if let Some(o) = m.state.orgs.get_mut("cust") {
+    if let Some(o) = m.state.orgs.records.get_mut("cust") {
         o.upgrade_policy = Some(UpgradePolicy {
             second_approver: true,
             ..UpgradePolicy::default()

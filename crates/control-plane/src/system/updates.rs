@@ -168,7 +168,7 @@ fn set_upgrade_policy(
     actor: &str,
     standing: Option<&Org>,
 ) -> Result<Value, Rejection> {
-    if !state.orgs.contains_key(org) {
+    if !state.orgs.records.contains_key(org) {
         return Err(NO_SUCH_ORG);
     }
     if !state.approves_upgrades_at(state.org_judged(org, standing), actor) {
@@ -192,7 +192,7 @@ fn set_upgrade_policy(
         .filter(|record| record.org == org)
         .map(|record| record.app_id.clone())
         .collect();
-    let organization = state.orgs.get_mut(org).ok_or(NO_SUCH_ORG)?;
+    let organization = state.orgs.records.get_mut(org).ok_or(NO_SUCH_ORG)?;
     match (&app, policy) {
         (None, policy) => organization.upgrade_policy = policy,
         (Some(app_id), Some(policy)) => {
@@ -267,6 +267,7 @@ fn approve_upgrade(state: &mut SystemState, cmd: SystemCmd) -> Result<Value, Rej
     let org = app.org.clone();
     let other = state
         .orgs
+        .records
         .get(&org)
         .and_then(|organization| organization.pending_upgrades.get(&app_id));
     if let Some(pending) = other {
@@ -288,7 +289,7 @@ fn approve_upgrade(state: &mut SystemState, cmd: SystemCmd) -> Result<Value, Rej
         class,
     };
     let out = json!(approval);
-    let organization = state.orgs.get_mut(&org).ok_or(NO_SUCH_ORG)?;
+    let organization = state.orgs.records.get_mut(&org).ok_or(NO_SUCH_ORG)?;
     let _prev = organization.pending_upgrades.insert(app_id, approval);
     Ok(out)
 }
@@ -800,7 +801,7 @@ impl SystemState {
     /// approval applies an update).
     #[must_use]
     pub fn upgrade_policy_of(&self, app: &AppRecord) -> (UpgradePolicy, &'static str) {
-        let o = self.orgs.get(&app.org);
+        let o = self.orgs.records.get(&app.org);
         if let Some(p) = o.and_then(|o| o.app_upgrade_policies.get(&app.app_id)) {
             return (*p, "app");
         }
@@ -821,7 +822,7 @@ impl SystemState {
     /// [`Self::policy_json`], typed.
     #[must_use]
     pub fn policy_view(&self, org: &str, app: Option<&str>) -> PolicyView {
-        let o = self.orgs.get(org);
+        let o = self.orgs.records.get(org);
         match app.and_then(|id| self.apps.get(id)) {
             Some(a) => {
                 let (policy, source) = self.upgrade_policy_of(a);
@@ -1123,6 +1124,7 @@ impl SystemState {
     fn unit_run(&self, run: Option<&str>) -> Option<&crate::types::UpgradeRun> {
         let id = run?;
         self.orgs
+            .records
             .values()
             .find_map(|o| o.upgrade_runs.get(id))
             .filter(|r| !r.targets.is_empty())
@@ -1201,6 +1203,7 @@ impl SystemState {
         at: u64,
     ) -> Option<&PendingApproval> {
         self.orgs
+            .records
             .get(&app.org)?
             .pending_upgrades
             .iter()
@@ -1218,7 +1221,7 @@ impl SystemState {
     /// approver still an owner or admin, and some app it covers not yet at its target.
     #[must_use]
     pub fn approval_live(&self, org: &str, approved: &str, p: &PendingApproval, at: u64) -> bool {
-        self.approval_live_at(self.orgs.get(org), approved, p, at)
+        self.approval_live_at(self.orgs.records.get(org), approved, p, at)
     }
 
     /// [`Self::approval_live`] judging the approver against `org` as read from its
@@ -1247,7 +1250,7 @@ impl SystemState {
 
     /// Drop `org`'s first approvals that can let nothing through any more at `at`.
     pub fn drop_spent_approvals(&mut self, org: &str, at: u64) {
-        let Some(o) = self.orgs.get(org) else {
+        let Some(o) = self.orgs.records.get(org) else {
             return;
         };
         let dead: Vec<AppId> = o
@@ -1256,7 +1259,7 @@ impl SystemState {
             .filter(|(approved, p)| !self.approval_live(org, approved, p, at))
             .map(|(id, _)| id.clone())
             .collect();
-        if let Some(o) = self.orgs.get_mut(org) {
+        if let Some(o) = self.orgs.records.get_mut(org) {
             for id in dead {
                 let _gone = o.pending_upgrades.remove(&id);
             }
