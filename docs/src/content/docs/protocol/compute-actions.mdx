@@ -296,8 +296,8 @@ A group's id is `g` and the call's unique id with `-` for `.`: at most 64 bytes,
 Apply judges a create again from the entry and drops one that breaks a rule, so a create exists on every replica or on none.
 A group pins the app's compute component at creation, so an upgrade moves none of its runs.
 
-`policy.inputs` declares the byte refs the group's runs may read: at most `MAX_GROUP_INPUTS` (1,024, else `TOO_MANY_GROUP_INPUTS`), each one its creator may name (`INPUT_NOT_NAMEABLE`): one that may leave the app, or a held one whose bytes it put there, as a call's byte body (`bytes.body`) by the creator or one of its API keys.
-A ref another app sent (`bytes.received`) names that app, so its creator names it only while it may leave.
+`policy.inputs` declares the byte refs the group's runs may read: at most `MAX_GROUP_INPUTS` (1,024, else `TOO_MANY_GROUP_INPUTS`), each one bytes its creator put there itself (`INPUT_NOT_NAMEABLE` otherwise): a call's byte body (`bytes.body`) by the creator or one of its API keys.
+Another account's upload, or a ref another app sent (`bytes.received`), is never the creator's to declare, even one that may leave the app, so no group locks another's file.
 The node holds and pins them for the group.
 `runs.start-in(group, { label, index, method, args, inputs })` starts a compute run in a group.
 Its inputs are named by position, never by id, which group code does not see: `declared(i)`, the group's `i`-th declared input (`INPUT_NOT_IN_GROUP` past them), or `outputs { label, from, count }`, the outputs of `label`'s runs in index order over its ended prefix, so `count` outputs from position `from` must all exist (`SELECTOR_NOT_READY` otherwise).

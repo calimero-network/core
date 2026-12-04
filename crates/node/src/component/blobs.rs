@@ -313,6 +313,12 @@ impl FileSeal {
                     .is_some_and(|u| uploaders.contains(&u)))
     }
 
+    /// Whether one of `uploaders` put the file's bytes there: its call body or its API key's.
+    #[must_use]
+    pub fn uploaded_by(&self, uploaders: &[&str]) -> bool {
+        (self.uploader.as_deref()).is_some_and(|u| uploaders.contains(&u))
+    }
+
     /// Whether the file may be listed, exported or published: no pipeline run holds it, or some
     /// run's record names it a final output.
     #[must_use]

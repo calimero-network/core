@@ -155,8 +155,8 @@ pub trait Files: Send + Sync {
     fn open(&self, id: &str) -> Result<Box<dyn FileRead>, FileError>;
     fn info(&self, id: &str) -> Option<FileInfo>;
     fn create(&self) -> Result<Box<dyn FileWrite>, FileError>;
-    /// Whether `caller` may name the byte ref `id`, held or not, as an input of a run it starts:
-    /// one that may leave, or a held one of its own.
+    /// Whether `caller` may declare the byte ref `id` as a run group's input: only bytes it put
+    /// there itself (its call body, or its API key's), held or not.
     fn nameable(&self, _id: &str, _caller: &crate::types::Caller) -> bool {
         false
     }

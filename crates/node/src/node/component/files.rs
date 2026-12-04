@@ -594,7 +594,7 @@ impl Files for NodeFiles {
             .chain(caller.account())
             .collect();
         (parse_blob_id(id).and_then(|raw| self.blobs.get(&raw)))
-            .is_some_and(|r| !r.file.log && r.file.named_by(&names, true))
+            .is_some_and(|r| !r.file.log && r.file.uploaded_by(&names))
     }
 
     fn body(&self) -> Option<String> {

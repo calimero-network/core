@@ -427,7 +427,7 @@ impl AppMachine {
         policy: &GroupPolicy,
     ) -> Option<Vec<RunInputRef>> {
         let nameable = policy.inputs.len() <= host::MAX_GROUP_INPUTS
-            && (policy.inputs.iter()).all(|id| self.may_name_input(id, acting.caller, true));
+            && (policy.inputs.iter()).all(|id| self.is_own_upload(id, acting.caller));
         nameable.then(|| self.file_refs(&policy.inputs)).flatten()
     }
 
