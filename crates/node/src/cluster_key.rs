@@ -371,6 +371,8 @@ async fn receive(config: &Config, listener: TcpListener) -> eyre::Result<([u8; 3
                 required: config.sealed_required,
                 unsealed_paths: vec!["/attestation".into(), "/health".into()],
                 handshakes_per_second: None,
+                // No K_c yet: this listener is how the node receives it.
+                peer_proof: None,
             },
         )),
         quoter: Quoter::new(config.attestation),

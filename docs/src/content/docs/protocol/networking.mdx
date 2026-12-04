@@ -55,8 +55,8 @@ binds, and only the attested process can open it.
 | --- | --- |
 | Session lifetime | 1 hour, however busy (the forward-secrecy window); a client renews a minute before |
 | Idle session kept | 10 minutes |
-| Sessions held | 16 384 anonymous and 4096 identified (peers), apart; past that, the least useful session is dropped and its client opens another |
-| Handshakes | 100 a second (burst 200) anonymous, 50 (burst 100) identified |
+| Sessions held | 16 384 anonymous and 4096 identified (proven peers), apart; past that, one session is dropped and its client opens another: one never used, else a young one (under 5 minutes old) while young ones fill a quarter of the table, else the least recently used, so a flood of handshakes displaces its own sessions before established ones |
+| Handshakes | 100 a second (burst 200) anonymous, 50 (burst 100) identified with a peer proof |
 | Replay window | 4096 request ids per session; ids below the window are refused too |
 | Largest sealed request | 64 MiB; 256 MiB of sealed bodies in flight per node |
 | Response frame | at most 64 KiB of data |
@@ -92,12 +92,18 @@ mero-js `src/sealed/`):
 handshake   Noise_NK_25519_AESGCM_SHA256, prologue "calimero/sealed-http/v2"
   request   POST /sealed/handshake   0x02 || transport_pk || Noise message 1
   response  0x02 || Noise message 2 (payload = session_id(16) || lifetime secs, u32 BE)
-identified  0x03 instead of 0x02, Noise_IK_25519_AESGCM_SHA256 (peers only)
+identified  0x03 instead of 0x02, Noise_IK_25519_AESGCM_SHA256 (peers only); outer header
+            x-calimero-peer-proof: secs "." hex HMAC-SHA256(peer proof key,
+            "calimero.sealed.peer-proof.v1\0" || secs (u64 BE) || body)
 exchange    POST /sealed   (content type application/vnd.calimero.sealed)
   header    0x02 || session_id(16) || request_id (u64 BE; from 1, each used once)
   request   header || AES-256-GCM(req key, nonce = request_id || 0u32, aad = header, inner)
   response  frames: u32 BE length || AES-256-GCM(resp key, nonce = request_id || index, aad = header, kind || data)
   inner     u32 BE head length || head (JSON) || body
+resend      after a 409 unknown_session, once, in a new session, with the inner header
+            x-calimero-sealed-resend-of: hex(session_id) "." request_id "." hex(AES-256-GCM tag
+            of nothing, old req key, nonce = request_id || 0xFFFFFFFF,
+            aad = "calimero.sealed.resend.v1\0" || session_id)
 ```
 
 The `transport_pk` the client puts in the handshake is the key it attested; a
@@ -106,7 +112,15 @@ node whose key has changed refuses it as `stale_transport_key`.
 A proxy in the middle sees opaque POSTs. It cannot read a request or a
 response, forge or reorder a frame, or replay a request. When a node restarts,
 its old transport key is gone; the client gets `stale_transport_key`, attests
-the new key and opens a new session. WebSocket upgrades cannot cross the
+the new key and opens a new session.
+
+A refusal of the envelope travels in the clear, so a proxy can forge
+`unknown_session` after the node ran a request. The client therefore sends a
+request again after it only naming the original (session, request id and a tag
+under the old session's key); the node runs the resend only if the original
+cannot have run, spends the original's id if its session is still live, and
+otherwise refuses it `409 resent_request_may_have_run`. A request is run twice
+this way only if the node ran it and then restarted before the resend. WebSocket upgrades cannot cross the
 envelope and are refused inside it.
 
 ## What is served in the clear
@@ -175,7 +189,13 @@ has attested that node's registered address itself, with a fresh nonce, and
 found the same key there; the same quote gives it the caller's release
 (`Node::identify_peer`, cached by key). The client's NK handshake never tells
 the server who is calling, and a gate on what a node answers needs exactly
-that. Every internal request also carries
+that. The handshake's `POST` also carries `x-calimero-peer-proof`, an
+HMAC-SHA256 of the time and the handshake under the **peer proof key**
+`HMAC-SHA256(K_c, "calimero.sealed.peer-proof.v1|" ‖ cluster)`: only a
+handshake with a fresh proof, counted once, draws on the peers' handshake
+budget and holds a peer's session slot. The version byte is anybody's to send,
+so an identified handshake without one is charged as anonymous, and a
+stranger cannot spend the budget the cluster's own channels renew on. Every internal request also carries
 `x-cluster-auth`, the **cluster secret** `HMAC-SHA256(K_c,
 "calimero.cluster.v1|" ‖ cluster)`
 ([Encryption](/protocol/encryption/#the-cluster-key-k_c)), compared in
