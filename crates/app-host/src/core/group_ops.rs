@@ -144,12 +144,14 @@ impl HostCore {
             GroupInput::Declared(_) => n.saturating_add(1),
             GroupInput::Outputs { count, .. } => n.saturating_add(*count as usize),
         });
-        let _ = (files, MAX_GROUP_RUN_INPUTS);
+        if files > MAX_GROUP_RUN_INPUTS {
+            return Ok(Some(RUN_TOO_MANY_INPUTS));
+        }
         match self.runs.inputs_ready(group, inputs) {
             Err(_) => Err(HostDenied::new(GROUP_RECORDS_UNREADABLE)),
             Ok(Err(code)) => Ok(Some(code)),
             Ok(Ok(rows)) => {
-                let _ = (rows, FUEL_STATE_ACCESS);
+                self.burn(u64::from(rows).saturating_mul(FUEL_STATE_ACCESS));
                 Ok(None)
             }
         }

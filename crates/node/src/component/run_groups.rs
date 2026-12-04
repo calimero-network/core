@@ -167,6 +167,9 @@ pub fn expand_inputs(
                         break;
                     }
                     rows += 1;
+                    if rows > host::MAX_EXPANDED_ITEMS {
+                        return Err(host::EXPANSION_TOO_LARGE);
+                    }
                     match item(&host::group_run_id(&group.id, label, index)) {
                         Some(ended) if ended.ended => done.extend(ended.outputs),
                         _ => break,
