@@ -266,6 +266,19 @@ public final class QuotaExceeded: CalimeroError, @unchecked Sendable {
     }
 }
 
+/// A `429` that carries `Retry-After`: the node asks the caller to wait that
+/// many seconds, which ``CalimeroClient/callWithBody(app:method:args:data:idempotencyKey:)``
+/// and ``CalimeroClient/viewStream(app:method:args:minIndex:)`` do, up to a bound.
+public final class RateLimited: CalimeroError, @unchecked Sendable {
+    /// Seconds the node asked to wait.
+    public let retryAfter: Double
+
+    public init(code: String, message: String, details: [String: JSONValue] = [:], retryAfter: Double) {
+        self.retryAfter = retryAfter
+        super.init(status: 429, code: code, message: message, details: details)
+    }
+}
+
 /// The recovery code is not one the cluster holds: mistyped, replaced by a
 /// newer one, or spent by a recovery that started. The node answers it
 /// `401`; a recovery is signed out, so it is this error, not
@@ -399,16 +412,11 @@ public func errorFrom(status: Int, body: JSONValue?, retryAfter header: String? 
     let code = value["error"]?.stringValue ?? "ERROR"
     let message = value["message"]?.stringValue ?? ""
     let details = value["details"]?.objectValue ?? [:]
+    let retryAfter = [
+        details["retryAfter"]?.doubleValue, header.flatMap { Double($0.trimmingCharacters(in: .whitespaces)) },
+    ]
+    .lazy.compactMap { $0 }.first { $0.isFinite && $0 >= 0 }
     if status == 503 {
-        var retryAfter: Double?
-        for candidate in [
-            details["retryAfter"]?.doubleValue, header.flatMap { Double($0.trimmingCharacters(in: .whitespaces)) },
-        ] {
-            if let candidate, candidate.isFinite, candidate >= 0 {
-                retryAfter = candidate
-                break
-            }
-        }
         return UnavailableError(code: code, message: message, details: details, retryAfter: retryAfter)
     }
     switch "\(status) \(code)" {
@@ -426,8 +434,11 @@ public func errorFrom(status: Int, body: JSONValue?, retryAfter header: String? 
     case "422 APP_ERROR": return AppError(message, details: details)
     case "422 TRAP": return TrapError(message, details: details)
     default:
-        return accountError(status: status, code: code, message: message, details: details)
-            ?? CalimeroError(status: status, code: code, message: message, details: details)
+        if let error = accountError(status: status, code: code, message: message, details: details) { return error }
+        if status == 429, let retryAfter {
+            return RateLimited(code: code, message: message, details: details, retryAfter: retryAfter)
+        }
+        return CalimeroError(status: status, code: code, message: message, details: details)
     }
 }
 
