@@ -8,7 +8,7 @@ use super::*;
 use crate::common::egress::{join, on_page_of, BIG_LEN, BIG_PARTS};
 use crate::component_cluster::mpk_bound;
 use crate::harness::poll::{found, until, EVENTUALLY};
-use calimero_node::component::xcall::XcallFrom;
+use calimero_node::component::xcall::{XcallFrom, UNRESOLVED_REF};
 use calimero_node::component::CallBody;
 
 const PEER_PACKAGE: &str = "com.test.xb-peer";
@@ -16,6 +16,8 @@ const THIRD_PACKAGE: &str = "com.test.xb-third";
 const SENDER_PACKAGE: &str = "com.test.xb-sender";
 const LEN: usize = 100_000;
 const JOB_NODE: u64 = 4;
+/// The bytes the peer's `onMake` result method writes.
+const MADE: &[u8] = b"made by the result method";
 
 struct World {
     c: Cluster,
@@ -212,6 +214,38 @@ impl World {
 
     fn holds(&self, i: usize, app: &str, id: &str) -> bool {
         self.record(i, app, id).is_some()
+    }
+
+    /// Delivers `id` to the peer as the sender's, naming `sources`, as message `seq` of the sender.
+    async fn deliver_naming(&self, id: &str, sources: Vec<String>, seq: u64) {
+        let raw = <[u8; 32]>::try_from(hex::decode(id).unwrap()).unwrap();
+        let mark = self
+            .record(0, &self.sender, id)
+            .unwrap()
+            .mark(&raw)
+            .unwrap();
+        let req = CallRequest {
+            xcall: Some(XcallFrom {
+                source: self.sender.clone(),
+                seq,
+                budget: None,
+            }),
+            refs: vec![CallBody {
+                mark,
+                uploader: format!("app:{}", self.sender),
+                sources,
+                known: false,
+            }],
+            ..CallRequest::new(
+                self.peer.clone(),
+                "takeBytes".to_owned(),
+                json!({}),
+                Caller::App {
+                    app: self.sender.clone(),
+                },
+            )
+        };
+        let _ok = self.node(0).call_component(&req).await.unwrap();
     }
 
     /// Waits until every node holds `id` as `app`'s.
@@ -930,6 +964,42 @@ async fn a_sender_that_drops_its_file_before_the_delivery_does_not_stop_it() {
     assert_eq!(w.stream_by(&w.alice, &peer, &id).await.unwrap(), w.bytes);
 }
 
+/// A file the sender no longer holds when the delivery runs is not sent: the message is
+/// dead-lettered as unresolved and the receiver holds nothing.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_send_whose_file_is_gone_by_the_delivery_moves_no_bytes() {
+    let w = world(false, false).await;
+    let (sender, peer, id) = (w.sender.clone(), w.peer.clone(), w.id.clone());
+    let dirs: Vec<_> = w.c.configs.iter().map(|c| c.data_dir.clone()).collect();
+    for dir in &dirs {
+        calimero_node::testing::pause_xcalls(dir, true);
+    }
+    let _sent = w
+        .send(&peer, "takeBytes", std::slice::from_ref(&id))
+        .await
+        .unwrap();
+    let forgot = json!({ "id": id });
+    let _ok = (w.alice.apps())
+        .call(&sender, "forgetFile", Some(forgot), None, None)
+        .await
+        .unwrap();
+    w.c.advance_all(PAST_HOUR_MS);
+    let unkept = json!({ "len": "8", "seed": "123" });
+    let _ok = (w.alice.apps())
+        .call(&sender, "putUnkept", Some(unkept), None, None)
+        .await
+        .unwrap();
+    until(EVENTUALLY, "the sender's file is collected", || {
+        (0..3).all(|i| !w.holds(i, &sender, &id))
+    })
+    .await;
+    for dir in &dirs {
+        calimero_node::testing::pause_xcalls(dir, false);
+    }
+    assert_eq!(w.dead_reason().await, UNRESOLVED_REF);
+    assert!((0..3).all(|i| !w.holds(i, &peer, &id)));
+}
+
 /// A ref named twice in one send is refused before anything is queued.
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
 async fn a_ref_named_twice_in_one_send_is_refused() {
@@ -1178,6 +1248,77 @@ async fn a_run_that_copies_a_received_file_keeps_its_origins_and_its_result_clos
     let again = w.run("startCheck", std::slice::from_ref(&id)).await;
     assert!(again["reason"].is_null(), "{again}");
     assert!(again["result"].is_string(), "{again}");
+}
+
+/// A result method that makes a file whose record already names the most origins a file may,
+/// with one more from the run, is denied: the run still ends, nothing it did is recorded.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_result_method_whose_file_would_pass_the_origin_cap_is_denied_and_the_run_ends() {
+    let w = compute_world().await;
+    let (sender, peer, id) = (w.sender.clone(), w.peer.clone(), w.id.clone());
+    let put = (w.alice)
+        .call_with_body(&sender, "putBody", &json!({}), None, MADE.to_vec())
+        .await
+        .unwrap();
+    let made = id_of(&put.result);
+    w.until_held(&sender, &made).await;
+    w.hand_over(&peer, &made).await;
+    w.hand_over(&peer, &id).await;
+    let cap = calimero_node::component::blobs::MAX_REF_SOURCES;
+    let mut crowd: Vec<String> = (1..cap).map(|n| format!("app{n:03}")).collect();
+    crowd.push(sender.clone());
+    crowd.sort();
+    w.deliver_naming(&made, crowd, 100).await;
+    w.deliver_naming(&id, vec![sender.clone(), "~extra".to_owned()], 101)
+        .await;
+    until(EVENTUALLY, "the records name their origins", || {
+        w.origins(&peer, &made).len() == cap && w.origins(&peer, &id).len() == 2
+    })
+    .await;
+
+    let dirs: Vec<_> = w.c.configs.iter().map(|c| c.data_dir.clone()).collect();
+    let args = json!({ "inputs": [id] });
+    let started = (w.alice.apps())
+        .call(&peer, "startMake", Some(args), None, None)
+        .await
+        .unwrap();
+    // After the start, which needs to see the input; the run takes longer than this to end.
+    for dir in &dirs {
+        calimero_node::testing::hide_files(dir, true);
+    }
+    let run = started.result.as_str().expect("a run id").to_owned();
+    let group = w
+        .node(w.c.app_leader(&peer).unwrap())
+        .hosted(&peer)
+        .unwrap();
+    until(RUN_WAIT, "the run ends", || {
+        let record = group.read_local(|m, _| m.run_record(&run));
+        record.is_some_and(|r| !r.state.is_active())
+    })
+    .await;
+    for dir in &dirs {
+        calimero_node::testing::hide_files(dir, false);
+    }
+
+    let strong = Some(ViewsRequestConsistency::Strong);
+    let view = |name: &str, args: Option<Value>| {
+        let apps = w.alice.apps();
+        let (peer, name, strong) = (peer.clone(), name.to_owned(), strong.clone());
+        async move {
+            apps.view(&peer, &name, args, strong, None)
+                .await
+                .unwrap()
+                .result
+        }
+    };
+    assert_eq!(
+        view("done", None).await,
+        json!("0"),
+        "the result method ran"
+    );
+    let outcome = view("outcome", Some(json!({ "run": run }))).await;
+    assert!(outcome.is_null(), "{outcome}");
+    assert_eq!(w.origins(&peer, &made).len(), cap, "no origin was added");
 }
 
 /// A run that writes other bytes from a received file makes a file that carries the origins:
