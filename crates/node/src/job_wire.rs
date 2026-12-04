@@ -17,8 +17,7 @@ pub(crate) const SHA256_LEN: usize = 32; // bytes of a SHA-256
 pub const BUNDLE_SIGNATURE_HEADER: &str = "x-bundle-signature"; // the header carrying the cluster identity's signature over a component's hash
 /// The header carrying the cluster identity's hybrid (Ed25519 + ML-DSA-65) signature, hex, beside
 /// the Ed25519 one an assignment or [`BUNDLE_SIGNATURE_HEADER`] carries: over the same message.
-/// A job node of an earlier release ignores it; one started with the cluster identity's hybrid key
-/// requires it ([The job node](https://calimero-network.github.io/core/protocol/compute-actions/#the-job-node)).
+/// A job node requires it ([The job node](https://calimero-network.github.io/core/protocol/compute-actions/#the-job-node)).
 pub const HYBRID_SIGNATURE_HEADER: &str = "x-cluster-hybrid-signature";
 pub const LOAD_SIGNATURE_HEADER: &str = "x-load-signature"; // the header carrying the cluster identity's signature that lets a node ask a job node's load
 pub const MAX_REPORT_MESSAGE_BYTES: usize = 512; // the failure text a signed report carries

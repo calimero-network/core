@@ -4,9 +4,7 @@ import com.calimero.mero.b64url
 import com.calimero.mero.fromB64url
 import com.calimero.mero.parseRecoverySeed
 import com.calimero.mero.recoveryHybridPublicKey
-import com.calimero.mero.recoveryMessage
 import com.calimero.mero.recoveryMessageV2
-import com.calimero.mero.recoveryPublicKey
 import com.calimero.mero.signRecoveryV2
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.jsonObject
@@ -48,12 +46,14 @@ class HybridSignerTest {
         val seed = parseRecoverySeed(field("seedText"))
         val message = recoveryMessageV2(field("org"), field("account"), field("nonce"))
         assertEquals(field("message"), b64url(message))
-        assertEquals(field("ed25519PublicKey"), recoveryPublicKey(seed))
+        assertEquals(field("ed25519PublicKey"), b64url(Ed25519.publicKey(seed)))
         val key = recoveryHybridPublicKey(seed)
         assertEquals(field("publicKey"), key)
         assertTrue(HybridSignature.verify(fromB64url(key), message, fromB64url(field("signature"))))
         val mine = fromB64url(signRecoveryV2(seed, field("org"), field("account"), field("nonce")))
         assertTrue(HybridSignature.verify(fromB64url(key), message, mine))
-        assertFalse(HybridSignature.verify(fromB64url(key), recoveryMessage(field("org"), field("account"), field("nonce")), mine))
+        // A v1 statement (Ed25519's domain) is not what a v2 signature covers.
+        val v1 = "calimero.org-recovery.v1\u0000${field("org")}\u0000${field("account")}\u0000${field("nonce")}".encodeToByteArray()
+        assertFalse(HybridSignature.verify(fromB64url(key), v1, mine))
     }
 }

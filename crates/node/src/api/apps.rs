@@ -12,8 +12,6 @@ use super::*;
 #[derive(Deserialize)]
 pub(super) struct AppAttestQuery {
     nonce: String,
-    #[serde(default)]
-    hybrid: bool,
 }
 
 /// Every replica of an app attests its receipt key over `nonce`: what a user
@@ -33,19 +31,13 @@ async fn app_attestation(
         let Some(addr) = node.sys(|s| s.nodes.get(id).map(|n| n.addr.clone())) else {
             continue;
         };
-        // Through the replica's sealed channel, not in the clear: there,
-        // anyone on the path could drop `hybrid=true` and pass on a replica's
-        // Ed25519-only attestation, which a client would take for a node
-        // without a hybrid key and so accept Ed25519-only receipts from it
-        // ([Downgrade protection](https://calimero-network.github.io/core/protocol/networking/#downgrade-protection)).
+        // Through the replica's sealed channel, so the answer is the
+        // replica's own.
         let path = {
             let mut query = url::form_urlencoded::Serializer::new(String::new());
             let _q = query
                 .append_pair("nonce", &q.nonce)
                 .append_pair("purpose", "receipts");
-            if q.hybrid {
-                let _q = query.append_pair(crate::attest::HYBRID_QUERY, "true");
-            }
             format!("attestation?{}", query.finish())
         };
         let doc: Result<Value, String> = async {

@@ -183,11 +183,8 @@ pub struct ReceiptAnswer {
     pub node: u64,
     /// Ed25519 over [`receipt_message`], hex.
     pub signature: String,
-    /// The receipt key's hybrid signature (Ed25519 + ML-DSA-65) over [`receipt_message`], hex:
-    /// answered only to a request that asks with [`crate::attest::SIGNATURES_HEADER`], by a node
-    /// that has a hybrid receipt key.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub hybrid_signature: Option<String>,
+    /// The receipt key's hybrid signature (Ed25519 + ML-DSA-65) over [`receipt_message`], hex.
+    pub hybrid_signature: String,
 }
 
 /// The bytes signed: [`PIPELINE_RECEIPT_DOMAIN`] then the receipt's canonical JSON (RFC 8785).
@@ -198,15 +195,15 @@ pub fn receipt_message(receipt: &Value) -> Vec<u8> {
     m
 }
 
-/// Checks `answer` is signed by `key` (the answering node's attested receipt key) and returns the
-/// receipt it carries.
+/// Checks `answer` is signed by both halves of `key` (the answering node's attested hybrid
+/// receipt key), its Ed25519 signature by the Ed25519 half too, and returns the receipt it
+/// carries.
 pub fn verify_pipeline_receipt(
     answer: &ReceiptAnswer,
-    key: &[u8; 32],
-    hybrid: Option<&calimero_identity::hybrid::HybridPublicKey>,
+    key: &calimero_identity::hybrid::HybridPublicKey,
 ) -> eyre::Result<PipelineReceipt> {
     let message = receipt_message(&answer.receipt);
-    let vk = ed25519_dalek::VerifyingKey::from_bytes(key)
+    let vk = ed25519_dalek::VerifyingKey::from_bytes(&key.ed25519())
         .map_err(|e| eyre::eyre!("not a receipt key: {e}"))?;
     let sig = hex::decode(&answer.signature)
         .ok()
@@ -214,23 +211,10 @@ pub fn verify_pipeline_receipt(
         .ok_or_else(|| eyre::eyre!("the signature is not 64 bytes of hex"))?;
     vk.verify(&message, &ed25519_dalek::Signature::from_bytes(&sig))
         .map_err(|_| eyre::eyre!("the receipt is not signed by that key"))?;
-    // A node whose attestation names a hybrid key signs with both halves; its receipt without
-    // them is not taken.
-    if let Some(hybrid) = hybrid {
-        if hybrid.ed25519() != *key {
-            eyre::bail!("the hybrid key is not that of the receipt key");
-        }
-        let both = answer
-            .hybrid_signature
-            .as_deref()
-            .ok_or_else(|| eyre::eyre!("the receipt carries no hybrid signature"))
-            .and_then(|h| {
-                hex::decode(h).map_err(|_| eyre::eyre!("the hybrid signature is not hex"))
-            })?;
-        hybrid
-            .verify(&message, &both)
-            .map_err(|_| eyre::eyre!("the receipt is not signed by that hybrid key"))?;
-    }
+    let both = hex::decode(&answer.hybrid_signature)
+        .map_err(|_| eyre::eyre!("the hybrid signature is not hex"))?;
+    key.verify(&message, &both)
+        .map_err(|_| eyre::eyre!("the receipt is not signed by that hybrid key"))?;
     // The receipt as signed: JCS writes every number as an f64, so two spellings of one past 2^53
     // verify alike, and only the canonical one is what the node signed.
     let canonical = serde_json_canonicalizer::to_vec(&answer.receipt)?;
@@ -576,30 +560,52 @@ mod tests {
         }
     }
 
-    fn signed(sk: &ed25519_dalek::SigningKey, receipt: &PipelineReceipt) -> ReceiptAnswer {
-        let receipt = serde_json::to_value(receipt).unwrap();
+    /// The node key the receipts here are signed with: Ed25519 and, from the same seed, hybrid.
+    const NODE_SEED: [u8; 32] = [5; 32];
+
+    fn node_key() -> calimero_identity::hybrid::HybridKeyPair {
+        calimero_identity::hybrid::HybridKeyPair::from_seed(&NODE_SEED)
+    }
+
+    /// `receipt` signed by both halves of [`node_key`].
+    fn signed_value(receipt: serde_json::Value) -> ReceiptAnswer {
+        let sk = ed25519_dalek::SigningKey::from_bytes(&NODE_SEED);
+        let message = receipt_message(&receipt);
         ReceiptAnswer {
-            signature: hex::encode(sk.sign(&receipt_message(&receipt)).to_bytes()),
+            signature: hex::encode(sk.sign(&message).to_bytes()),
+            hybrid_signature: hex::encode(node_key().sign(&message)),
             receipt,
             node: 4,
-            hybrid_signature: None,
         }
+    }
+
+    fn signed(receipt: &PipelineReceipt) -> ReceiptAnswer {
+        signed_value(serde_json::to_value(receipt).unwrap())
     }
 
     #[test]
     fn a_receipt_verifies_under_its_key() {
-        let sk = ed25519_dalek::SigningKey::from_bytes(&[5; 32]);
-        let key = sk.verifying_key().to_bytes();
-        let got = verify_pipeline_receipt(&signed(&sk, &receipt()), &key, None).unwrap();
+        let key = node_key();
+        let got = verify_pipeline_receipt(&signed(&receipt()), key.public_key()).unwrap();
         assert_eq!(got, receipt());
+    }
+
+    /// Without the hybrid signature, the Ed25519 one alone does not verify.
+    #[test]
+    fn an_ed25519_only_receipt_fails() {
+        let key = node_key();
+        let mut answer = signed(&receipt());
+        answer.hybrid_signature = String::new();
+        assert!(verify_pipeline_receipt(&answer, key.public_key()).is_err());
     }
 
     #[test]
     fn another_key_or_a_changed_field_fails() {
-        let sk = ed25519_dalek::SigningKey::from_bytes(&[5; 32]);
-        let key = sk.verifying_key().to_bytes();
-        let answer = signed(&sk, &receipt());
-        assert!(verify_pipeline_receipt(&answer, &[9; 32], None).is_err());
+        let key = node_key();
+        let key = key.public_key();
+        let answer = signed(&receipt());
+        let other = calimero_identity::hybrid::HybridKeyPair::from_seed(&[9; 32]);
+        assert!(verify_pipeline_receipt(&answer, other.public_key()).is_err());
         for (field, value) in [
             ("app", json!("app-2")),
             ("run", json!("run-2")),
@@ -608,17 +614,14 @@ mod tests {
         ] {
             let mut forged = answer.clone();
             forged.receipt[field] = value;
-            assert!(
-                verify_pipeline_receipt(&forged, &key, None).is_err(),
-                "{field}"
-            );
+            assert!(verify_pipeline_receipt(&forged, key).is_err(), "{field}");
         }
         let mut forged = answer.clone();
         forged.receipt["steps"]["load"]["runs"][0]["jobKey"] = json!("08".repeat(32));
-        assert!(verify_pipeline_receipt(&forged, &key, None).is_err());
+        assert!(verify_pipeline_receipt(&forged, key).is_err());
         let mut forged = answer;
         forged.signature = "zz".into();
-        assert!(verify_pipeline_receipt(&forged, &key, None).is_err());
+        assert!(verify_pipeline_receipt(&forged, key).is_err());
     }
 
     /// The bytes a verifier in any language rebuilds from the receipt it was handed.
@@ -951,15 +954,17 @@ mod tests {
     /// Past 2^53 two spellings of a number canonicalize alike; the receipt answered is the one signed.
     #[test]
     fn a_verified_receipt_is_the_one_signed() {
-        let sk = ed25519_dalek::SigningKey::from_bytes(&[5; 32]);
-        let key = sk.verifying_key().to_bytes();
-        let mut answer = signed(&sk, &receipt());
-        answer.receipt["params"]["n"] = json!(9_007_199_254_740_993_u64);
-        answer.signature = hex::encode(sk.sign(&receipt_message(&answer.receipt)).to_bytes());
+        let key = node_key();
+        let mut value = serde_json::to_value(receipt()).unwrap();
+        value["params"]["n"] = json!(9_007_199_254_740_993_u64);
+        let answer = signed_value(value);
         let mut other = answer.clone();
         other.receipt["params"]["n"] = json!(9_007_199_254_740_992_u64);
-        let got = verify_pipeline_receipt(&answer, &key, None).unwrap();
-        assert_eq!(got, verify_pipeline_receipt(&other, &key, None).unwrap());
+        let got = verify_pipeline_receipt(&answer, key.public_key()).unwrap();
+        assert_eq!(
+            got,
+            verify_pipeline_receipt(&other, key.public_key()).unwrap()
+        );
         assert_eq!(got.params["n"], json!(9_007_199_254_740_992_u64));
     }
 

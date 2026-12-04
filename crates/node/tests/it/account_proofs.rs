@@ -64,10 +64,15 @@ async fn a_nodes_account_proof_verifies_under_the_receipt_key_the_operator_reads
         .map(wire)
         .unwrap();
     assert_eq!(key["node"], json!(s.node));
-    let key: [u8; 32] = hex::decode(key["key"].as_str().unwrap())
+    let ed25519: [u8; 32] = hex::decode(key["key"].as_str().unwrap())
         .unwrap()
         .try_into()
         .unwrap();
+    let key = calimero_identity::hybrid::HybridPublicKey::from_bytes(
+        &hex::decode(key["keyHybrid"].as_str().unwrap()).unwrap(),
+    )
+    .unwrap();
+    assert_eq!(key.ed25519(), ed25519, "the hybrid key's Ed25519 half");
     assert!(
         proof.verify(&key),
         "the proof verifies under the attested key"

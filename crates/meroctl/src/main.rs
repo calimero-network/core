@@ -625,7 +625,7 @@ async fn main() -> eyre::Result<()> {
             to_json(
                 &env.client
                     .public()
-                    .attestation(&nonce, None, None, None, None, None)
+                    .attestation(&nonce, None, None, None, None)
                     .await?,
             )?
         }
@@ -637,7 +637,7 @@ async fn main() -> eyre::Result<()> {
             json!({
                 "app": app,
                 "receiptKeys": proven.keys.iter()
-                    .map(|(node, k)| (node.to_string(), json!(hex::encode(k))))
+                    .map(|(node, k)| (node.to_string(), json!(hex::encode(k.as_bytes()))))
                     .collect::<serde_json::Map<_, _>>(),
                 "governance": proven.governance,
             })

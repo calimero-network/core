@@ -26,8 +26,8 @@ K_r. In between, data exists in plaintext only inside the TD's memory.
 
 The session keys come from ephemeral keys on both sides, so a session that has
 ended (after an hour at most) cannot be opened later, not even with the node's
-transport key. A hybrid session (handshake `0x04`/`0x05`, which the Rust client,
-peers and the SDK clients prefer) also mixes an ML-KEM-1024 secret into its keys, so a
+transport key. Every session is hybrid (handshake `0x04`/`0x05`; a classic one is
+refused) and also mixes an ML-KEM-1024 secret into its keys, so a
 handshake recorded today stays closed to a quantum computer later. See
 [Networking & sealed channels](/protocol/networking/#the-sealed-channel).
 
@@ -103,14 +103,13 @@ K_r = HKDF-SHA256(ikm = KMS key, salt = "calimero.cloud.storage.v1", info = clus
 - **Sealed against a later quantum computer.** The release is sealed to a
   one-time X25519 key the node's quote commits to, so whatever terminates TLS
   in front of the KMS cannot read it; but whoever records the exchange could
-  open it once X25519 falls. A mero-kms that reports `pq/v1` seals it under a one-time
-  ML-KEM-1024 key as well (`sealed-key/v3`, the formats in `docs/design/post-quantum.md`), and the
-  client's TLS offers `X25519MLKEM768` first. mero-kms reports `pq/v1` only to
-  a node that asks for it, so an older node is answered as before; a newer
-  node speaks v1 or v2 to a KMS that does not report it. A relay can edit the
-  node's request so the KMS does not report it, which nothing in the quote
-  catches, so a release whose signed policy lists `pq/v1` in
-  `kms.required_capabilities` is refused without it.
+  open it once X25519 falls. So the node takes only a mero-kms that reports
+  `pq/v1`, which seals it under a one-time ML-KEM-1024 key as well
+  (`sealed-key/v3`, the formats in `docs/design/post-quantum.md`), and the
+  client's TLS offers `X25519MLKEM768` first. A mero-kms without `pq/v1`, or one
+  a relay kept from reporting it by editing the node's request, gets no request
+  for a key, whatever the signed policy's `kms.required_capabilities` says
+  ([1.0.0-rc.41: post-quantum only](/operate/compatibility/#100-rc41-post-quantum-only)).
 - **Never from the host.** Without `--dev`, `--storage-key` and
   `--storage-key-file` are refused (`kms::key_source`): a key the host could
   hand the node would let whoever runs the host read the disks.
@@ -208,7 +207,7 @@ is: on the cluster that wrote it, whatever release its nodes run.
 | Snapshot key | `HMAC-SHA256(K_c, "calimero.log.snapshot.v1")` | Sealing snapshot frames (streamed to followers as they are) |
 | Backup manifest key | `HMAC-SHA256(K_c, "calimero.backup.manifest.v1")` | Sealing a backup's manifest, bound to its app and file name |
 | App file key | `HMAC-SHA256(K_c, "calimero.files.v1\|" ‖ app)` | A compute run's seed and token; sealing the app's file segments on the recovery disk |
-| Cluster identity | Seed `HMAC-SHA256(K_c, "calimero.cluster-identity.v1")`: the Ed25519 key, and through HKDF the ML-DSA-65 half of the hybrid `ed25519+ml-dsa-65` key | Signing job nodes' assignments and bundles (Ed25519, and hybrid beside it); named in `purpose=orchestrator` quotes (the hybrid key with `hybrid=true`) |
+| Cluster identity | Seed `HMAC-SHA256(K_c, "calimero.cluster-identity.v1")`: the Ed25519 key, and through HKDF the ML-DSA-65 half of the hybrid `ed25519+ml-dsa-65` key | Signing job nodes' assignments and bundles (Ed25519, and hybrid beside it); named, as the hybrid key, in `purpose=orchestrator` quotes |
 | Backup code key | `HMAC-SHA256(K_c, "calimero.backup.code.v1")` | Sealing the code a system backup names |
 | Component cache key | `HMAC-SHA256(K_c, "calimero.components.v1")` (`component_cache_key`) | The MAC on compiled components in `<data-dir>/components` |
 
@@ -259,16 +258,14 @@ mero-kms side in `calimero-kms-client`'s `kms::rollback`) refuses such a start.
   new generation, is above every mark of the generation before. mero-kms keeps
   the counters in its replicas' memory, as it keeps its root, and answers a
   change once a majority of its `MERO_KMS_REPLICAS` hold it.
-- **Delivered with the key.** The node asks `/attest` for `capabilities`; a
-  mero-kms that keeps counters answers `["rollback/v1"]`, and its quote commits
-  to that list (`mero-kms/attest-transport-key/v2`), so a relay that strips it
-  breaks the quote. The node's `/get-key` then names its node id
-  (`rollbackNodeId`, committed to in its own quote under
-  `mero-kms/sealed-get-key/v2`), and the answer, sealed to the TD under
-  `mero-kms/sealed-key/v2`, carries the key, the epoch, the node's entry (none
-  if mero-kms never saw this node id) and a session id and key that only that
-  TD and mero-kms hold. A mero-kms that answers no capabilities gets the
-  request it always did.
+- **Delivered with the key.** The node asks `/attest` for `capabilities`;
+  mero-kms answers `["rollback/v1", "pq/v1"]`, and its quote commits to that
+  list (`mero-kms/attest-transport-key/v2`), so a relay that strips it breaks
+  the quote. The node's `/get-key` then names its node id (`rollbackNodeId`,
+  committed to in its own quote under `mero-kms/sealed-get-key/v3`), and the
+  answer, sealed to the TD under `mero-kms/sealed-key/v3`, carries the key, the
+  epoch, the node's entry (none if mero-kms never saw this node id) and a
+  session id and key that only that TD and mero-kms hold.
 - **Raised every second, store first.** A running node writes `mark + 1` to its
   store (synced), then to mero-kms (`POST /rollback/raise`), every
   `CHECKPOINT_EVERY` (1 s). The store goes first so that a crash between the
@@ -332,21 +329,18 @@ the app's organization or owner account).
   (`meroctl ops recovery-keygen` for the operator; mero-js's and
   calimero-client-py's `recovery` modules for an organization or account):
   an **X-Wing** key (X25519 + ML-KEM-768, a 32-byte seed, 1216-byte public
-  key) by default, or an X25519 key. Only the public half reaches the cluster,
-  logged by `SetBackupKey` (`POST /ops/backup-key`, operator-signed;
-  `POST /orgs/{org}/backup-key` and `POST /auth/backup-key`, passkey; the
-  `backupKeys` feature, 1.0.0-rc.20; an X-Wing key needs `hybridBackupKeys`,
-  1.0.0-rc.41, and is refused `409 FEATURE_NOT_ACTIVE` below it).
+  key); an X25519 key is refused `400 POST_QUANTUM_REQUIRED`. Only the public
+  half reaches the cluster, logged by `SetBackupKey` (`POST /ops/backup-key`,
+  operator-signed; `POST /orgs/{org}/backup-key` and `POST /auth/backup-key`,
+  passkey; the `backupKeys` feature, 1.0.0-rc.20).
 - Each file's body is sealed under a fresh data key
   (64 KiB AES-256-GCM chunks), and the data key is sealed to the holder's key
   with HPKE (RFC 9180, base mode, HKDF-SHA256, AES-256-GCM): to an X-Wing key
-  with KEM X-Wing (format 2, or format 3 signed by the receipt key's hybrid
-  form once the cluster signs hybrid), so a file recorded today stays closed to whoever
-  later breaks X25519 while ML-KEM holds ("harvest now, decrypt later"); to an
-  X25519 key with DHKEM(X25519, HKDF-SHA256) (format 1, unchanged). The node's
-  receipt key signs the header, which carries its
-  attestation ([Attestation](/protocol/tee-attestation/#recovery-files-carry-an-attestation)).
-  The signature stays Ed25519 in both formats.
+  with KEM X-Wing (format 3), so a file recorded today stays closed to whoever
+  later breaks X25519 while ML-KEM holds ("harvest now, decrypt later"). The
+  node's hybrid receipt key (`ed25519+ml-dsa-65`) signs the header, which
+  carries its attestation
+  ([Attestation](/protocol/tee-attestation/#recovery-files-carry-an-attestation)).
 - The segments of an app's files are written beside its recovery file
   (`seg-{app}.{hash}`), each sealed in the same chunks under a key derived
   from the app's file key and the segment's hash, and the app's recovery file

@@ -2,6 +2,46 @@
 
 Notable changes to MeroKit. Versions are git tags (see [RELEASING.md](RELEASING.md)).
 
+## Unreleased: post-quantum only, every classic fallback removed
+
+**Breaking.** MeroKit speaks only the post-quantum forms core 1.0.0-rc.41
+takes, and needs iOS 26 / macOS 26 (and Xcode 26), where CryptoKit has
+ML-KEM-1024 and ML-DSA-65 (`Package.swift` `platforms`).
+
+- The sealed transport opens only the hybrid handshake (version `0x04`, Noise
+  NK with ML-KEM-1024). The classic handshake, its fallback for a node that
+  answers the hybrid one `malformed` or `unsupported_version` (or a system
+  without ML-KEM), and the downgrade probe are gone: `PostQuantum`,
+  `SealedTransport.postQuantum` and its `init` parameter,
+  `CalimeroClientOptions.postQuantum`, `CalimeroConnectOptions.postQuantum` and
+  `DowngradeDetectedError` are removed. A node's `400 post_quantum_required`,
+  or a release before the hybrid handshake, surfaces as a
+  `SealedTransportError`.
+- Organization recovery is hybrid only: `RecoverySeed.publicKey` (Ed25519),
+  `RecoverySeed.sign(org:account:nonce:)`, `RecoverySeed.message(org:account:nonce:)`
+  and `RecoverySeed.domain` are removed; `hybridPublicKey` is a `String` and
+  `signV2(org:account:nonce:)` returns one (neither is optional now), and
+  `startRecovery(_:seed:)` signs v2 without a v1 retry.
+- Pipeline receipts verify only as hybrid: each replica must attest a hybrid
+  receipt key (`receiptKeyHybrid`, `receipt-key.v4`) and sign with both halves
+  (`hybridSignature`). `receiptKeyBinding(_:governance:cluster:node:)`
+  (`receipt-key.v3`) and `HybridSignature.available` and `.header` are removed;
+  `verifyReceiptSignature(_:key:hybrid:)`'s `hybrid`,
+  `ReceiptKeyAttestation.hybrid` and `AttestedCluster.hybrid` are required.
+  The client no longer sends `x-calimero-signatures` or `hybrid=true`.
+- `MeroKitTestSupport`: `FakeCloudNode.classicOnly` and `hybridHandshakes` give
+  way to `oldRelease`, `refuseWith` and `versions`;
+  `FakeCloudNode.encapsulate(_:)` no longer returns an optional.
+
+Upgrade notes:
+
+- Raise the app's deployment target to iOS 26 / macOS 26 and build with Xcode 26.
+- Nodes must run core 1.0.0-rc.41 or later.
+- An organization whose recovery key is Ed25519 sets `seed.hybridPublicKey`
+  (`setRecoveryKey(_:publicKey:passkey:)`) before it can be recovered.
+- Drop `postQuantum:` from `CalimeroClientOptions`, `CalimeroConnectOptions`
+  and `SealedTransport`.
+
 ## Unreleased: sealed requests go to `/sealed`, and the `/sealed/v2` fallback is gone
 
 **Breaking.** `SealedTransport` posts sealed requests to `POST /sealed`

@@ -1,6 +1,6 @@
-//! The API's routes for backup keys: the X25519 or X-Wing public keys the
-//! recovery disk seals each app's backups to (`crate::recovery_disk`; an
-//! X-Wing key from [`Feature::HybridBackupKeys`]). Whoever upgrades an
+//! The API's routes for backup keys: the X-Wing public keys the recovery
+//! disk seals each app's backups to (`crate::recovery_disk`; an X25519 key
+//! is refused `400 POST_QUANTUM_REQUIRED`). Whoever upgrades an
 //! app holds the key ([`crate::system::SystemState::backup_holder`]): the
 //! operator, with its signature (`/ops/backup-key`), where it upgrades apps;
 //! else an organization's org-wide `MANAGE_APPLICATION` holders
@@ -15,14 +15,14 @@
 use super::*;
 use crate::system::cluster_version::Feature;
 use crate::system::{
-    backup_key_fits, BackupHolder, BAD_BACKUP_KEY, HYBRID_BACKUP_KEY_HEX_LEN, NOT_BACKUP_HOLDER,
-    OPERATOR,
+    backup_key_fits, BackupHolder, BAD_BACKUP_KEY, NOT_BACKUP_HOLDER, OPERATOR,
+    X25519_BACKUP_KEY_HEX_LEN,
 };
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(super) struct BackupKeyBody {
-    /// The X25519 (64) or X-Wing (2432) public key, lowercase hex.
+    /// The X-Wing public key (2432 hex), lowercase.
     public_key: String,
     #[serde(default)]
     confirm: Option<ConfirmBody>,
@@ -31,33 +31,27 @@ pub(super) struct BackupKeyBody {
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(super) struct OpsBackupKeyBody {
-    /// The X25519 (64) or X-Wing (2432) public key, lowercase hex.
+    /// The X-Wing public key (2432 hex), lowercase.
     public_key: String,
     #[serde(default)]
     operator_proof: Option<OperatorProofBody>,
 }
 
-/// A key well formed (its length first, bounded by [`HYBRID_BACKUP_KEY_HEX_LEN`], then an
-/// X-Wing key decoded), and the features setting it needs on this cluster: `409
-/// FEATURE_NOT_ACTIVE` for an X-Wing key below [`Feature::HybridBackupKeys`]. A
-/// post-quantum-only node refuses an X25519 key `400 POST_QUANTUM_REQUIRED`
-/// ([Post-quantum only](https://calimero-network.github.io/core/operate/deployment/#post-quantum-only)).
+/// A key well formed (its length first, then an X-Wing key decoded), and the features setting
+/// it needs on this cluster. An X25519 key is refused `400 POST_QUANTUM_REQUIRED`
+/// ([Post-quantum only](https://calimero-network.github.io/core/operate/compatibility/#100-rc41-post-quantum-only)).
 async fn checked(node: &Node, public_key: &str) -> Result<(), ApiError> {
     let bad = || ApiError::bad_request("BAD_BACKUP_KEY", BAD_BACKUP_KEY);
-    if !backup_key_fits(public_key, true) {
-        return Err(bad());
-    }
-    if node.config.post_quantum_only && public_key.len() != HYBRID_BACKUP_KEY_HEX_LEN {
+    if public_key.len() == X25519_BACKUP_KEY_HEX_LEN {
         return Err(crate::node::post_quantum_required(
             "a backup key is an X-Wing public key (2432 hex), not an X25519 one",
         ));
     }
-    let mut features = vec![Feature::BackupKeys];
-    if public_key.len() == HYBRID_BACKUP_KEY_HEX_LEN {
-        let _key = calimero_client::recovery::Recipient::from_hex(public_key).map_err(|_| bad())?;
-        features.push(Feature::HybridBackupKeys);
+    if !backup_key_fits(public_key) {
+        return Err(bad());
     }
-    node.require_features(&features).await
+    let _key = calimero_client::recovery::Recipient::from_hex(public_key).map_err(|_| bad())?;
+    node.require_features(&[Feature::BackupKeys]).await
 }
 
 /// A holder's backup key as the API answers it (`#BackupKeyAnswer`): `apps` is how many

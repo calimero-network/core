@@ -21,20 +21,19 @@ fn forbid_unless(ok: bool, what: &str) -> Result<(), ApiError> {
 }
 
 /// Whether `hybrid` (the [`crate::job_wire::HYBRID_SIGNATURE_HEADER`] sent, if any) is the
-/// hybrid cluster identity's signature over `message`, when this node was started with that
-/// key; a node started with the Ed25519 key alone needs none.
+/// hybrid cluster identity's signature over `message`: required on every assignment and
+/// component.
 fn hybrid_holds(config: &JobConfig, message: Option<Vec<u8>>, hybrid: Option<&str>) -> bool {
-    let Some(identity) = &config.cluster_identity_hybrid else {
-        return true;
-    };
     match (message, hybrid) {
-        (Some(message), Some(signature)) => verify_hybrid(identity, &message, signature),
+        (Some(message), Some(signature)) => {
+            verify_hybrid(&config.cluster_identity_hybrid, &message, signature)
+        }
         _ => false,
     }
 }
 
 /// Accepts `assignment` only if the cluster identity this node was started with signed it
-/// (both halves, `hybrid`, when it was started with the hybrid key).
+/// (both halves: `hybrid` is the hybrid key's signature).
 pub(super) fn admit_assignment(
     config: &JobConfig,
     assignment: &Assignment,
@@ -47,8 +46,8 @@ pub(super) fn admit_assignment(
     )
 }
 
-/// Accepts the component `hash` only if the cluster identity signed its name (both halves,
-/// `hybrid`, when this node was started with the hybrid key).
+/// Accepts the component `hash` only if the cluster identity signed its name (both halves:
+/// `hybrid` is the hybrid key's signature).
 pub(super) fn admit_bundle(
     config: &JobConfig,
     hash: &str,

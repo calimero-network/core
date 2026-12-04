@@ -6,9 +6,7 @@ from attrs import field as _attrs_field
 
 from ..types import UNSET, Unset
 
-from ..types import UNSET, Unset
 from typing import cast
-from typing import Union
 
 if TYPE_CHECKING:
     from ..models.account_statement import AccountStatement
@@ -21,21 +19,20 @@ T = TypeVar("T", bound="AccountProof")
 class AccountProof:
     """A statement, signed with the answering node's receipt key (hex, Ed25519 over the statement's canonical JSON after
     its domain), that the account asked to bind `nonce` for `audience`, valid from `issuedAt` to `expiresAt` (Unix
-    seconds); with `x-calimero-signatures: ed25519+ml-dsa-65` on the request, also its hybrid key's signature
-    (`hybridSignature`, hex).
+    seconds); and its hybrid key's signature over the same (`hybridSignature`, Ed25519 + ML-DSA-65, hex).
 
         Attributes:
             statement (AccountStatement): What an account proof states: the cluster and node, the account, the nonce and
                 audience it binds, and when it was issued and expires (Unix seconds).
             key (str):
             signature (str):
-            hybrid_signature (Union[Unset, str]):
+            hybrid_signature (str):
     """
 
     statement: "AccountStatement"
     key: str
     signature: str
-    hybrid_signature: Union[Unset, str] = UNSET
+    hybrid_signature: str
     additional_properties: dict[str, Any] = _attrs_field(init=False, factory=dict)
 
     def to_dict(self) -> dict[str, Any]:
@@ -56,10 +53,9 @@ class AccountProof:
                 "statement": statement,
                 "key": key,
                 "signature": signature,
+                "hybridSignature": hybrid_signature,
             }
         )
-        if hybrid_signature is not UNSET:
-            field_dict["hybridSignature"] = hybrid_signature
 
         return field_dict
 
@@ -74,7 +70,7 @@ class AccountProof:
 
         signature = d.pop("signature")
 
-        hybrid_signature = d.pop("hybridSignature", UNSET)
+        hybrid_signature = d.pop("hybridSignature")
 
         account_proof = cls(
             statement=statement,

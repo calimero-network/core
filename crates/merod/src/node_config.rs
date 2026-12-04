@@ -113,9 +113,9 @@ pub struct NodeArgs {
     #[arg(long, env = "MEROD_JOB_NODE", num_args = 0..=1, default_missing_value = "true")]
     #[serde(skip_serializing_if = "Option::is_none")]
     pub job_node: Option<bool>,
-    /// With `--job-node`: the cluster's identity key, hex (`meroctl ops cluster`); the job node
-    /// takes work and components only from the cluster that signs with it. Its hybrid key
-    /// (`identityHybrid`, 3968 hex digits) makes the job node require both halves' signature.
+    /// With `--job-node`: the cluster identity's hybrid key, hex (`identityHybrid` of
+    /// `meroctl ops cluster`, 3968 hex digits); the job node takes work and components only
+    /// from the cluster that signs with both its halves.
     #[arg(long, env = "MEROD_CLUSTER_IDENTITY")]
     #[serde(skip_serializing_if = "Option::is_none")]
     pub cluster_identity: Option<String>,
@@ -159,15 +159,6 @@ pub struct NodeArgs {
     #[arg(long, env = "MEROD_SEALED_HANDSHAKES_PER_SECOND", value_parser = clap::value_parser!(u32).range(1..))]
     #[serde(skip_serializing_if = "Option::is_none")]
     pub sealed_handshakes_per_second: Option<u32>,
-    /// Post-quantum only [default: false]: refuse every classic shape the
-    /// post-quantum migration keeps for clients and nodes before
-    /// 1.0.0-rc.41 (classic sealed handshakes, X25519 backup keys, releases
-    /// without a hybrid signature, Ed25519 recovery keys and signatures, `v2`
-    /// session tokens, format-1 recovery files). For a new cluster; set it on
-    /// every node.
-    #[arg(long, env = "MEROD_POST_QUANTUM_ONLY", num_args = 0..=1, default_missing_value = "true")]
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub post_quantum_only: Option<bool>,
     /// Client requests this node serves at once [default: 512]; past it a request
     /// is answered `503 UNAVAILABLE` at once, which clients retry, rather than
     /// queued. 0: no bound. The cluster's own traffic is never refused.
@@ -399,25 +390,24 @@ impl NodeArgs {
         .find_map(|(flag, given)| given.then_some(flag))
     }
 
-    /// The cluster identity: exactly 64 hex digits (the Ed25519 key), or 3968 (its hybrid key,
-    /// Ed25519 + ML-DSA-65, answered with the Ed25519 half), nothing else.
+    /// The cluster identity: exactly 3968 hex digits (its hybrid key, Ed25519 + ML-DSA-65),
+    /// answered with its Ed25519 half. The Ed25519 key alone (64 hex digits) is refused.
     pub fn parse_cluster_identity(
         text: &str,
-    ) -> eyre::Result<([u8; 32], Option<calimero_identity::hybrid::HybridPublicKey>)> {
+    ) -> eyre::Result<([u8; 32], calimero_identity::hybrid::HybridPublicKey)> {
         let wrong = || {
             eyre::eyre!(
-                "--cluster-identity is 64 hex digits, or 3968 for its hybrid key (meroctl ops cluster)"
+                "--cluster-identity is the cluster identity's hybrid key, 3968 hex digits \
+                 (`identityHybrid` of meroctl ops cluster)"
             )
         };
-        if text.len() == 2 * calimero_identity::hybrid::PUBLIC_KEY_BYTES {
-            let bytes = hex::decode(text).map_err(|_| wrong())?;
-            let hybrid = calimero_identity::hybrid::HybridPublicKey::from_bytes(&bytes)
-                .map_err(|_| wrong())?;
-            return Ok((hybrid.ed25519(), Some(hybrid)));
+        if text.len() != 2 * calimero_identity::hybrid::PUBLIC_KEY_BYTES {
+            return Err(wrong());
         }
-        let mut identity = [0u8; 32];
-        hex::decode_to_slice(text, &mut identity).map_err(|_| wrong())?;
-        Ok((identity, None))
+        let bytes = hex::decode(text).map_err(|_| wrong())?;
+        let hybrid =
+            calimero_identity::hybrid::HybridPublicKey::from_bytes(&bytes).map_err(|_| wrong())?;
+        Ok((hybrid.ed25519(), hybrid))
     }
 
     /// Refuse an ops credential that any request carries: an empty token, or
@@ -474,7 +464,6 @@ impl NodeArgs {
                 .sealed_handshakes_per_second
                 .or(base.sealed_handshakes_per_second),
             max_inflight_requests: self.max_inflight_requests.or(base.max_inflight_requests),
-            post_quantum_only: self.post_quantum_only.or(base.post_quantum_only),
             storage_key: self.storage_key.or(base.storage_key),
             rp_id: self.rp_id.or(base.rp_id),
             origins: list(self.origins, base.origins),
@@ -709,7 +698,7 @@ mod tests {
         let job = NodeArgs {
             job_node: Some(true),
             node_id: Some(9),
-            cluster_identity: Some("ab".repeat(32)),
+            cluster_identity: Some("ab".repeat(calimero_identity::hybrid::PUBLIC_KEY_BYTES)),
             ..NodeArgs::default()
         };
         assert_eq!(job.job_node_conflicts(), None);
@@ -796,18 +785,16 @@ mod tests {
     }
 
     #[test]
-    fn the_cluster_identity_is_exactly_32_bytes_of_hex() {
-        assert_eq!(
-            NodeArgs::parse_cluster_identity(&"ab".repeat(32)).unwrap(),
-            ([0xab; 32], None)
-        );
+    fn the_cluster_identity_is_exactly_its_hybrid_key_in_hex() {
         let hybrid = "ab".repeat(calimero_identity::hybrid::PUBLIC_KEY_BYTES);
         let (identity, key) = NodeArgs::parse_cluster_identity(&hybrid).unwrap();
         assert_eq!(identity, [0xab; 32]);
-        assert_eq!(key.unwrap().ml_dsa(), &[0xab; 1952][..]);
+        assert_eq!(key.ml_dsa(), &[0xab; 1952][..]);
         for bad in [
             "",
             "ab",
+            // The Ed25519 key alone.
+            &"ab".repeat(32),
             &"ab".repeat(31),
             &"ab".repeat(33),
             &"zz".repeat(32),

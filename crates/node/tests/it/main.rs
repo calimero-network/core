@@ -72,7 +72,7 @@ mod org_rename;
 mod package_origins;
 mod peer_tls;
 mod pipeline_runs;
-mod post_quantum_only;
+mod post_quantum_required;
 mod public_links;
 mod public_views;
 mod read_indexes;

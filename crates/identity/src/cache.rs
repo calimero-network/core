@@ -1,13 +1,13 @@
 //! Verified session tokens, by the SHA-256 of the token, until they expire: a
 //! token checked once costs a hash and a lookup on every later request, not a
-//! signature verification (a hybrid one is about three times an Ed25519 one).
+//! hybrid signature verification.
 //!
 //! Spec: [Sessions](https://calimero-network.github.io/core/protocol/identities/#sessions).
 
 use std::collections::HashMap;
 use std::sync::Mutex;
 
-use crate::{sha256, SessionClaims, TokenVersion};
+use crate::{sha256, SessionClaims};
 
 /// The most verified tokens a cache holds. Past it, expired ones are dropped
 /// first, then the one that expires soonest.
@@ -17,7 +17,6 @@ pub const MAX_VERIFIED_SESSIONS: usize = 16 * 1024;
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Verified {
     pub claims: SessionClaims,
-    pub version: TokenVersion,
     /// The issuer's Ed25519 receipt key the token verified under: a hit holds
     /// only while the issuer's attested key is still this one.
     pub key: [u8; 32],
@@ -85,7 +84,6 @@ mod tests {
                 node: 1,
                 key: String::new(),
             },
-            version: TokenVersion::V3,
             key: [1; 32],
         }
     }

@@ -40,22 +40,20 @@
 //! Wire format (v2), which mero-js implements identically:
 //!
 //! ```text
-//! handshake   Noise_NK_25519_AESGCM_SHA256, prologue "calimero/sealed-http/v2",
-//!             the node's static key = the transport key
+//! handshake   Noise_NK_25519_AESGCM_SHA256, prologue "calimero/sealed-http/v2+mlkem1024",
+//!             the node's static key = the transport key (`crate::hybrid`)
 //!   request   POST /sealed/handshake
-//!             0x02 || transport_pk || Noise message 1 (e, es; empty payload)
-//!   response  0x02 || Noise message 2 (e, ee; payload = session_id(16) || lifetime secs, u32 BE)
-//!   keys      (req key, resp key) = Split()
-//! identified  version 0x03: Noise_IK_25519_AESGCM_SHA256, same prologue, a node
-//!             calling a peer with its own transport key as its static key
-//!   request   0x03 || transport_pk || Noise message 1 (e, es, s, ss; empty payload)
-//!   response  0x03 || Noise message 2 (e, ee, se; payload as above)
-//!             every request of the session carries the caller's key (`PeerKey`)
-//! hybrid      version 0x04 (NK) / 0x05 (IK): the same patterns under prologue
-//!             "calimero/sealed-http/v2+mlkem1024" (`crate::hybrid`)
-//!   request   0x04 || transport_pk || Noise message 1 (payload = ML-KEM-1024 encapsulation key)
-//!   response  0x04 || Noise message 2 (payload = session_id(16) || lifetime || ML-KEM ciphertext)
+//!             0x04 || transport_pk || Noise message 1 (e, es; payload = ML-KEM-1024 encapsulation key)
+//!   response  0x04 || Noise message 2 (e, ee; payload = session_id(16) || lifetime secs, u32 BE
+//!             || ML-KEM-1024 ciphertext)
 //!   keys      HKDF-SHA256(salt = handshake hash, Split() || ML-KEM secret)
+//! identified  version 0x05: Noise_IK_25519_AESGCM_SHA256, same prologue, a node
+//!             calling a peer with its own transport key as its static key
+//!   request   0x05 || transport_pk || Noise message 1 (e, es, s, ss; payload as for 0x04)
+//!   response  0x05 || Noise message 2 (e, ee, se; payload as for 0x04)
+//!             every request of the session carries the caller's key (`PeerKey`)
+//! classic     versions 0x02 (NK) and 0x03 (IK), X25519 alone: refused
+//!             `400 post_quantum_required`
 //!
 //! exchange    POST /sealed
 //!   header    0x02 || session_id(16) || request_id (u64 BE; from 1, each used once)
@@ -66,14 +64,8 @@
 //!             a response that stops without an end frame was cut short
 //!   inner     u32 BE head length || head (JSON) || body
 //!   req head  {"method": "POST", "path": "/apps/{app}/views?x=y", "headers": [[name, value], ..]}
-//!   resp head {"status": 200, "headers": [[name, value], ..]}, the headers ending in
-//!             ["x-calimero-pq", "handshake"] (`crate::hybrid::CAPABILITIES_HEADER`)
+//!   resp head {"status": 200, "headers": [[name, value], ..]}
 //! ```
-//!
-//! A refusal of the hybrid handshake comes in the clear, so anyone on the path
-//! can forge one; the capability header inside every sealed head is what a
-//! client that fell back to classic checks before it trusts the refusal
-//! ([Downgrade protection](https://calimero-network.github.io/core/protocol/networking/#downgrade-protection)).
 //!
 //! Releases up to 1.0.0-rc.24 served the two endpoints at `/sealed/v2/handshake`
 //! and `/sealed/v2`; 1.0.0-rc.25 to 1.0.0-rc.29 served those too, deprecated, and
@@ -110,11 +102,8 @@ use tokio_util::sync::CancellationToken;
 use tracing::debug;
 use zeroize::{Zeroize, Zeroizing};
 
-use crate::hybrid::{
-    CAPABILITIES_HEADER, ENCAPSULATION_KEY_LEN, HANDSHAKE_CAPABILITY, HYBRID_IDENTIFIED_VERSION,
-    HYBRID_VERSION,
-};
-use crate::identity::{PeerKey, StaticKey, IDENTIFIED_VERSION};
+use crate::hybrid::{ENCAPSULATION_KEY_LEN, HYBRID_IDENTIFIED_VERSION, HYBRID_VERSION};
+use crate::identity::{PeerKey, StaticKey};
 pub use crate::session::SESSION_LIFETIME;
 use crate::session::{
     is_zero, SessionId, SessionKeys, Sessions, IDENTIFIED_MESSAGE_1_LEN, MESSAGE_1_LEN,
@@ -135,16 +124,18 @@ pub const SEALED_CONTENT_TYPE: &str = "application/vnd.calimero.sealed";
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct SealedSession(pub [u8; 16]);
 
+/// The version byte of an exchange envelope.
 const VERSION: u8 = 2;
-/// `version || transport_pk || Noise message 1`.
-const HANDSHAKE_LEN: usize = 1 + 32 + MESSAGE_1_LEN;
-/// The same for an identified session (Noise IK, version 3).
-const IDENTIFIED_HANDSHAKE_LEN: usize = 1 + 32 + IDENTIFIED_MESSAGE_1_LEN;
-/// A hybrid handshake (version 4): message 1 carries an ML-KEM-1024
-/// encapsulation key, sealed (its tag is the one an empty payload has).
-const HYBRID_HANDSHAKE_LEN: usize = HANDSHAKE_LEN + ENCAPSULATION_KEY_LEN;
-/// A hybrid identified handshake (version 5).
-const HYBRID_IDENTIFIED_HANDSHAKE_LEN: usize = IDENTIFIED_HANDSHAKE_LEN + ENCAPSULATION_KEY_LEN;
+/// The classic handshakes' version bytes (Noise NK and IK over X25519 alone),
+/// refused `400 post_quantum_required`
+/// ([The sealed channel](https://calimero-network.github.io/core/protocol/networking/#the-sealed-channel)).
+const CLASSIC_VERSIONS: [u8; 2] = [2, 3];
+/// A hybrid handshake (version 4): `version || transport_pk || Noise message
+/// 1`, message 1 carrying an ML-KEM-1024 encapsulation key.
+const HYBRID_HANDSHAKE_LEN: usize = 1 + 32 + MESSAGE_1_LEN + ENCAPSULATION_KEY_LEN;
+/// A hybrid identified handshake (version 5, Noise IK).
+const HYBRID_IDENTIFIED_HANDSHAKE_LEN: usize =
+    1 + 32 + IDENTIFIED_MESSAGE_1_LEN + ENCAPSULATION_KEY_LEN;
 /// `version || session_id || request_id`, a request's AAD and its frames'.
 const HEADER_LEN: usize = 1 + SESSION_ID_LEN + 8;
 const TAG_LEN: usize = 16;
@@ -209,10 +200,6 @@ pub struct SealedOptions {
     /// (`None`: [`HANDSHAKE_BURST`]). A cluster expecting many people to arrive
     /// at once (a sign-in rush) raises it.
     pub handshakes_per_second: Option<u32>,
-    /// Refuse the classic handshakes (versions 2 and 3) `400
-    /// post_quantum_required`, so only hybrid sessions open (merod's
-    /// `--post-quantum-only`, [Post-quantum only](https://calimero-network.github.io/core/protocol/networking/#post-quantum-only)).
-    pub post_quantum_only: bool,
 }
 
 /// The peer's X25519 public key is a low-order point: every secret with it is known.
@@ -266,12 +253,6 @@ pub struct SealedTransport {
     /// The unsealed paths still served when sealing is required; `None` when
     /// it is not.
     unsealed_allowed: Option<Vec<String>>,
-    /// Answers as a release before the hybrid handshake: refuses it
-    /// `malformed` and names no [`CAPABILITIES_HEADER`]. Only
-    /// [`SealedTransport::predating_hybrid`] sets it.
-    predates_hybrid: bool,
-    /// [`SealedOptions::post_quantum_only`].
-    post_quantum_only: bool,
     metrics: SealedMetrics,
 }
 
@@ -321,21 +302,8 @@ impl SealedTransport {
             in_flight: Arc::new(Semaphore::new(MAX_SEALED_IN_FLIGHT)),
             mounts: vec![String::new()],
             unsealed_allowed,
-            predates_hybrid: false,
-            post_quantum_only: options.post_quantum_only,
             metrics,
         }
-    }
-
-    /// A transport that answers as a node of a release before the hybrid
-    /// handshake: it refuses versions 4 and 5 `malformed` and seals no
-    /// [`CAPABILITIES_HEADER`], so a test stands in an old node with it.
-    #[cfg(feature = "testing")]
-    #[must_use]
-    pub fn predating_hybrid(options: &SealedOptions) -> Self {
-        let mut transport = Self::generate(options);
-        transport.predates_hybrid = true;
-        transport
     }
 
     #[must_use]
@@ -366,27 +334,6 @@ impl SealedTransport {
     #[must_use]
     pub const fn metrics(&self) -> &SealedMetrics {
         &self.metrics
-    }
-
-    /// A sealed response's head: the inner response's status and headers, and
-    /// this node's [`CAPABILITIES_HEADER`] in place of any the inner response
-    /// set, so nothing behind the envelope chooses it
-    /// ([Downgrade protection](https://calimero-network.github.io/core/protocol/networking/#downgrade-protection)).
-    fn response_head(&self, status: StatusCode, headers: &HeaderMap) -> ResponseHead {
-        let mut headers: Vec<_> = header_pairs(headers)
-            .into_iter()
-            .filter(|(name, _)| !name.eq_ignore_ascii_case(CAPABILITIES_HEADER))
-            .collect();
-        if !self.predates_hybrid {
-            headers.push((
-                CAPABILITIES_HEADER.to_owned(),
-                HANDSHAKE_CAPABILITY.to_owned(),
-            ));
-        }
-        ResponseHead {
-            status: status.as_u16(),
-            headers,
-        }
     }
 
     fn sessions(&self) -> std::sync::MutexGuard<'_, Sessions> {
@@ -495,8 +442,6 @@ impl HandshakeLimit {
 #[derive(Debug, Default)]
 pub struct SealedMetrics {
     pub handshakes: AtomicU64,
-    /// Of `handshakes`, those that also agreed an ML-KEM key (versions 4 and 5).
-    pub hybrid_handshakes: AtomicU64,
     pub requests: AtomicU64,
     pub refusals: AtomicU64,
     pub sessions: AtomicU64,
@@ -567,14 +512,22 @@ async fn handshake(transport: &SealedTransport, request: Request) -> Result<Resp
         .await
         .map_err(|_| malformed())?;
     let (&[version], rest) = body.split_first_chunk::<1>().ok_or_else(malformed)?;
-    let identified = version == IDENTIFIED_VERSION || version == HYBRID_IDENTIFIED_VERSION;
-    let hybrid = version == HYBRID_VERSION || version == HYBRID_IDENTIFIED_VERSION;
-    if transport.post_quantum_only && (version == VERSION || version == IDENTIFIED_VERSION) {
+    if CLASSIC_VERSIONS.contains(&version) {
         return Err(Refusal::bad_request(
             "post_quantum_required",
             "this node opens hybrid (ML-KEM-1024) sessions only",
         ));
     }
+    let identified = match version {
+        HYBRID_VERSION => false,
+        HYBRID_IDENTIFIED_VERSION => true,
+        _ => {
+            return Err(Refusal::bad_request(
+                "unsupported_version",
+                "unsupported sealed transport version",
+            ))
+        }
+    };
     let limit = if identified {
         &transport.identified_handshakes
     } else {
@@ -591,17 +544,10 @@ async fn handshake(transport: &SealedTransport, request: Request) -> Result<Resp
             message: "too many sealed sessions are being opened; retry shortly",
         });
     }
-    if !identified && !hybrid {
-        check_version(version)?;
-    }
-    if hybrid && transport.predates_hybrid {
-        return Err(malformed());
-    }
-    let expected = match (identified, hybrid) {
-        (false, false) => HANDSHAKE_LEN,
-        (true, false) => IDENTIFIED_HANDSHAKE_LEN,
-        (false, true) => HYBRID_HANDSHAKE_LEN,
-        (true, true) => HYBRID_IDENTIFIED_HANDSHAKE_LEN,
+    let expected = if identified {
+        HYBRID_IDENTIFIED_HANDSHAKE_LEN
+    } else {
+        HYBRID_HANDSHAKE_LEN
     };
     if body.len() != expected {
         return Err(malformed());
@@ -620,28 +566,14 @@ async fn handshake(transport: &SealedTransport, request: Request) -> Result<Resp
 
     let mut session_id: SessionId = [0; SESSION_ID_LEN];
     UnwrapErr(SysRng).fill_bytes(&mut session_id);
-    let (message_2, keys, peer) = if hybrid {
-        crate::session::respond_hybrid(&transport.secret, message_1, &session_id, identified)?
-    } else if identified {
-        let (message_2, keys, peer) =
-            crate::session::respond_identified(&transport.secret, message_1, &session_id)?;
-        (message_2, keys, Some(peer))
-    } else {
-        let (message_2, keys) = crate::session::respond(&transport.secret, message_1, &session_id)?;
-        (message_2, keys, None)
-    };
+    let (message_2, keys, peer) =
+        crate::session::respond_hybrid(&transport.secret, message_1, &session_id, identified)?;
     {
         let mut sessions = transport.sessions();
         sessions.insert(session_id, keys, peer, Instant::now());
         transport.record_session_count(&sessions);
     }
     let _previous = transport.metrics.handshakes.fetch_add(1, Ordering::Relaxed);
-    if hybrid {
-        let _previous = transport
-            .metrics
-            .hybrid_handshakes
-            .fetch_add(1, Ordering::Relaxed);
-    }
 
     let mut sealed = Vec::with_capacity(1 + message_2.len());
     sealed.push(version);
@@ -679,7 +611,7 @@ async fn open_and_dispatch(
             StatusCode::NOT_IMPLEMENTED,
             "a WebSocket cannot be sealed; subscribe over server-sent events instead",
         );
-        return Ok(seal_response(transport, frames, refused, expires));
+        return Ok(seal_response(frames, refused, expires));
     }
 
     let mut inner = inner_request(head, take_body(sealed, body), mount)?;
@@ -711,7 +643,7 @@ async fn open_and_dispatch(
     let _previous = transport.metrics.requests.fetch_add(1, Ordering::Relaxed);
 
     let response = next.run(inner).await;
-    Ok(seal_response(transport, frames, response, expires))
+    Ok(seal_response(frames, response, expires))
 }
 
 fn live_session(
@@ -846,6 +778,14 @@ fn admit_start(
         let _session = live_session(transport, &envelope.session_id)?;
     }
     Ok(take)
+}
+
+/// A sealed response's head: the inner response's status and headers.
+fn response_head(status: StatusCode, headers: &HeaderMap) -> ResponseHead {
+    ResponseHead {
+        status: status.as_u16(),
+        headers: header_pairs(headers),
+    }
 }
 
 fn check_version(version: u8) -> Result<(), Refusal> {
@@ -1017,14 +957,9 @@ impl FrameSealer {
 /// produced, then an end frame. At `expires` the session's keys are due to be
 /// gone, so a response still streaming then is cut off without an end frame,
 /// and its client reconnects under a new session.
-fn seal_response(
-    transport: &SealedTransport,
-    mut frames: FrameSealer,
-    response: Response,
-    expires: Instant,
-) -> Response {
+fn seal_response(mut frames: FrameSealer, response: Response, expires: Instant) -> Response {
     let (parts, body) = response.into_parts();
-    let head = transport.response_head(parts.status, &parts.headers);
+    let head = response_head(parts.status, &parts.headers);
     // SAFETY: a plain struct of an integer and strings always serializes.
     let mut head = serde_json::to_vec(&head).expect("response head serializes");
     let mut body = body;
@@ -1036,7 +971,7 @@ fn seal_response(
             "the response headers are too large to seal",
         )
         .into_parts();
-        head = serde_json::to_vec(&transport.response_head(parts.status, &parts.headers))
+        head = serde_json::to_vec(&response_head(parts.status, &parts.headers))
         // SAFETY: as above.
         .expect("response head serializes");
         body = error;

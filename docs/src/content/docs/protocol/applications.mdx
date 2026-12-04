@@ -99,8 +99,8 @@ the request verifies the release (`Node::verify_release`):
    needs](/protocol/upgrades/#the-runtime-a-release-needs)).
 3. The package's **pinned signer**: the first release of a package pins its
    publisher key (`did:key`); a release signed by any other key is refused.
-   A signer pinned to a hybrid key ships only releases signed hybrid under it
-   ([Hybrid publisher signatures](#hybrid-publisher-signatures)).
+   Every release carries a verified hybrid signature, else `403
+   HYBRID_SIGNATURE_REQUIRED` ([Hybrid publisher signatures](#hybrid-publisher-signatures)).
 4. Each service's WASM compiles, imports nothing outside the `calimero:app`
    world ([What the host offers](/protocol/execution/#what-the-host-offers-a-cloud-run)),
    and carries an ABI of a supported `abiVersion`; otherwise `400 BAD_BUNDLE`.
@@ -150,31 +150,20 @@ the canonical bytes are the same (`signature` is never signed), so the bundle
 hash and the `did:key` signer id do not change. A verifier (`calimero-bundle`,
 so the node and `meroctl`; mero-js; the registry) that finds `hybrid` requires
 its algorithm, a key whose Ed25519 half is `publicKey`, and both halves to
-verify; without it, the manifest verifies by Ed25519 alone, as every release
-before did. A release before this field ignores it. `meroctl app sign`, `app
-pack` (with `--key` or the development key) and mero-js's `pack` sign hybrid
-from the key file's seed: a publisher keeps the one key it has.
+verify. `meroctl app sign`, `app pack` (with `--key` or the development key) and
+mero-js's `pack` always sign hybrid, from the key file's seed: a publisher keeps
+the one key it has.
 
-A node started with `--post-quantum-only`
-([Deployment](/operate/deployment/#post-quantum-only)) takes no release without a
-verified hybrid signature, whoever signed it: `403 HYBRID_SIGNATURE_REQUIRED`
-before anything is logged. An import of a holder's apps from the recovery disk
-installs no release (its code comes by hash, under the operator's signature), so
-it is not judged by this rule.
-
-Stripping `hybrid` leaves a valid Ed25519 signature, so the node **pins** a
-publisher to its hybrid key: an install of a release whose hybrid signature
-verified records the key (`PackageVersion::hybrid_key`), and from then on every
-new release that signer signs, of any package, must carry a hybrid signature
-under that key (`SystemState::publisher_hybrid_key`); otherwise `403
-HYBRID_SIGNATURE_REQUIRED` at the API and a refusal where `InstallPackage`
-applies. The release recorded already installs again unjudged. A publisher that
-never installed a hybrid-signed release on the cluster has no pin, and its
-Ed25519-only releases install as before; the development key, whose seed is
-public, is never pinned. Recording the key is `Feature::HybridPublisherKeys`
-(1.0.0-rc.41): below it the release installs without it, and an install of it
-again once the cluster takes it fills the key in. The registry pins the same
-way, per package.
+A manifest without a verified hybrid signature is refused, whoever signed it:
+the node answers `403 HYBRID_SIGNATURE_REQUIRED` before anything is logged
+(`calimero_bundle::HybridSignatureRequired`), and `meroctl` and mero-js refuse
+it too. A release signed by Ed25519 alone, as every release before 1.0.0-rc.41
+was, is re-signed with `meroctl app sign`
+([1.0.0-rc.41: post-quantum only](/operate/compatibility/#100-rc41-post-quantum-only)).
+Since every release must carry the hybrid signature, stripping it gains nothing,
+and there is no per-publisher pin to keep. An import of a holder's apps from the
+recovery disk installs no release (its code comes by hash, under the operator's
+signature), so it is not judged by this rule.
 
 ## Where the bytes live
 

@@ -514,13 +514,6 @@ async fn start_job(home: Option<PathBuf>, args: NodeArgs) -> eyre::Result<()> {
     // holds only in memory (`JobConfig::seal_scratch`), so it starts on any image.
     std::fs::create_dir_all(&data_dir)?;
     let (cluster_identity, cluster_identity_hybrid) = NodeArgs::parse_cluster_identity(identity)?;
-    let post_quantum_only = args.post_quantum_only.unwrap_or(false);
-    if post_quantum_only && cluster_identity_hybrid.is_none() {
-        eyre::bail!(
-            "--post-quantum-only needs the hybrid --cluster-identity (`identityHybrid` of \
-             meroctl ops cluster), so the job node takes only work signed by both halves"
-        );
-    }
     let config = calimero_node::JobConfig {
         node_id,
         listen: args.listen.unwrap_or_else(|| ([0, 0, 0, 0], 2528).into()),
@@ -528,7 +521,6 @@ async fn start_job(home: Option<PathBuf>, args: NodeArgs) -> eyre::Result<()> {
         cluster: args.cluster.clone().unwrap_or_else(|| "dev".to_owned()),
         attestation: if dev { Mode::Mock } else { Mode::Tdx },
         sealed_required: !dev,
-        post_quantum_only,
         release: calimero_node::RELEASE_VERSION.to_owned(),
         tee_release: args.tee_release.clone(),
         tee_profile: args.tee_profile.clone(),
@@ -616,7 +608,6 @@ async fn start(home: Option<PathBuf>, args: NodeArgs, accept_rollback: bool) -> 
         allow_mock_peers: dev,
         tls_extra_roots,
         sealed_required: !dev,
-        post_quantum_only: args.post_quantum_only.unwrap_or(false),
         rp_id,
         origins,
         release: calimero_node::RELEASE_VERSION.to_owned(),

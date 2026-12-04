@@ -1,10 +1,10 @@
-//! The post-quantum half of a hybrid handshake (versions [`HYBRID_VERSION`]
-//! and [`HYBRID_IDENTIFIED_VERSION`]).
+//! The post-quantum half of the handshake (versions [`HYBRID_VERSION`] and
+//! [`HYBRID_IDENTIFIED_VERSION`], the only ones a node answers).
 //!
-//! The classic handshake agrees its keys with X25519 alone, so whoever records
-//! it today opens the session once a quantum computer can solve X25519. The
-//! hybrid handshake runs the same Noise pattern under its own prologue and
-//! carries an ML-KEM-1024 exchange (FIPS 203) in its payloads:
+//! A handshake agreeing its keys with X25519 alone (the classic versions 2 and
+//! 3, refused) opens to whoever recorded it once a quantum computer can solve
+//! X25519. The hybrid handshake runs the Noise pattern under its own prologue
+//! and carries an ML-KEM-1024 exchange (FIPS 203) in its payloads:
 //!
 //! ```text
 //! message 1 payload   the initiator's ephemeral ML-KEM-1024 encapsulation key (1568 bytes)
@@ -31,24 +31,14 @@ use zeroize::Zeroizing;
 pub const HYBRID_VERSION: u8 = 4;
 /// The handshake version byte of a hybrid identified session (Noise IK + ML-KEM-1024).
 pub const HYBRID_IDENTIFIED_VERSION: u8 = 5;
-/// The prologue of a hybrid handshake: a classic transcript never yields hybrid
-/// keys, nor a hybrid one classic keys.
+/// The prologue of a hybrid handshake: binds it to this protocol, and keeps a
+/// classic transcript from ever yielding its keys.
 pub(crate) const HYBRID_PROLOGUE: &[u8] = b"calimero/sealed-http/v2+mlkem1024";
 /// An ML-KEM-1024 encapsulation key.
 pub(crate) const ENCAPSULATION_KEY_LEN: usize = 1568;
 /// An ML-KEM-1024 ciphertext.
 pub(crate) const CIPHERTEXT_LEN: usize = 1568;
 const MIX_LABEL: &[u8] = b"calimero/sealed-http/hybrid-mlkem1024/v1";
-
-/// The response header a node with the hybrid handshake puts in the head of
-/// every sealed response, a comma-separated list of its post-quantum
-/// capabilities. It travels under the session keys, so nobody on the path can
-/// add or strip it; a client that fell back to a classic session reads it to
-/// tell a node of an earlier release from a forged refusal
-/// ([Downgrade protection](https://calimero-network.github.io/core/protocol/networking/#downgrade-protection)).
-pub const CAPABILITIES_HEADER: &str = "x-calimero-pq";
-/// The [`CAPABILITIES_HEADER`] token of a node that answers the hybrid handshake.
-pub const HANDSHAKE_CAPABILITY: &str = "handshake";
 
 /// The initiator's ephemeral ML-KEM key pair, held for one handshake.
 pub(crate) struct Initiator(DecapsulationKey);

@@ -13,7 +13,7 @@ import { hkdf } from '@noble/hashes/hkdf.js';
 import { sha256 } from '@noble/hashes/sha2.js';
 import { ml_dsa65 } from '@noble/post-quantum/ml-dsa.js';
 
-import { buf, privateKey, recoveryPublicKey } from '../client/recovery-key.js';
+import { buf, ed25519PublicKey, privateKey } from '../client/recovery-key.js';
 import { fromB64url } from '../runtime/passkey.js';
 
 import { HYBRID_PUBLIC_KEY_BYTES, HYBRID_SIGNATURE_BYTES } from './hybrid-signature.js';
@@ -46,7 +46,7 @@ export async function hybridSigner(secret: Uint8Array): Promise<HybridSigner> {
   const ml = ml_dsa65.keygen(mlDsaSeed(secret));
   const ed = await privateKey(Uint8Array.from(secret), false);
   const publicKey = new Uint8Array(HYBRID_PUBLIC_KEY_BYTES);
-  publicKey.set(fromB64url(await recoveryPublicKey(Uint8Array.from(secret))));
+  publicKey.set(fromB64url(await ed25519PublicKey(Uint8Array.from(secret))));
   publicKey.set(ml.publicKey, 32);
   return {
     publicKey,

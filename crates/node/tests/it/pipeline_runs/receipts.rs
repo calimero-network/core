@@ -127,23 +127,14 @@ async fn a_finished_run_has_a_receipt_signed_by_an_attested_node() {
     }
 
     // Unasked, the node answers the signed receipt without job evidence, which is no proof of
-    // what the jobs did. Asked with both signatures, as `pipeline_receipt` asks, so the version
-    // is what refuses it: a replica with a hybrid key ships it only when asked.
+    // what the jobs did: its signatures verify, so the version is what refuses it.
     let plain: calimero_client::receipt::ReceiptAnswer = serde_json::from_value(
         rig.alice
             .transport()
-            .json(
-                Request::new(
-                    Method::GET,
-                    format!("apps/{}/pipeline-runs/{run}/receipt", rig.app),
-                )
-                .header(
-                    reqwest::header::HeaderName::from_static(
-                        calimero_client::attest::SIGNATURES_HEADER,
-                    ),
-                    reqwest::header::HeaderValue::from_static(calimero_identity::hybrid::SCHEME),
-                ),
-            )
+            .json(Request::new(
+                Method::GET,
+                format!("apps/{}/pipeline-runs/{run}/receipt", rig.app),
+            ))
             .await
             .unwrap(),
     )

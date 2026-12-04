@@ -21,12 +21,13 @@ import java.math.BigInteger
 /*
  * Checking a pipeline run's receipt as core's `calimero-client` does (`Client::verify_app_cluster`,
  * `attest::verify_receipt_key`, `Client::verify_receipt`; mero-js `client/receipts.ts`): the
- * receipt is signed by the answering node's receipt key, and that key is one every replica's quote
- * attests, bound to the cluster and node the entry node names. A quote of the unbound
- * `receipt-key.v2` form is never accepted. A version 2 receipt also proves each job's report: its
- * job key signed what the proof says, and a job node's quote under the client's policy binds that
- * key, node, cluster and cluster identity. A replica whose attestation names a hybrid receipt key
- * (`receiptKeyHybrid`, `receipt-key.v4`) must sign its receipt with both halves of it too.
+ * receipt is signed by both halves of the answering node's hybrid receipt key (`ed25519+ml-dsa-65`,
+ * `signature` and `hybridSignature`), and that key is one every replica's quote attests
+ * (`receiptKeyHybrid`, `receipt-key.v4`), bound to the cluster and node the entry node names. A
+ * quote of the Ed25519-only `receipt-key.v3` or unbound `receipt-key.v2` form is never accepted
+ * ([Hybrid keys](https://calimero-network.github.io/core/protocol/tee-attestation/#hybrid-keys)).
+ * A version 2 receipt also proves each job's report: its job key signed what the proof says, and a
+ * job node's quote under the client's policy binds that key, node, cluster and cluster identity.
  */
 
 /** A receipt, its signer's attestation or a job's report that does not check out. Messages name what failed. */
@@ -41,7 +42,6 @@ private const val PIPELINE_RECEIPT_DOMAIN = "calimero.pipeline.receipt.v1\u0000"
 private const val JOB_REPORT_DOMAIN = "calimero.compute.report.v1\u0000"
 private const val JOB_REPORT_LOG_DOMAIN = "calimero.compute.report.log.v1\u0000"
 private const val JOB_KEY_DOMAIN = "calimero.tee-attest.job-key.v1"
-private const val RECEIPT_KEY_DOMAIN = "calimero.tee-attest.receipt-key.v3"
 private const val HYBRID_RECEIPT_KEY_DOMAIN = "calimero.tee-attest.receipt-key.v4"
 private const val RECEIPT_VERSION_JOBS = 2L
 private val JOB_FAIL_REASONS = setOf("fuel", "memory", "trap", "app-error", "integrity", "cancelled")
@@ -165,16 +165,16 @@ class AttestedCluster(
     val keys: Map<Long, ByteArray>,
     val governance: Governance,
     val cluster: String,
-    /** Each replica's hybrid receipt key where its attestation named one: its receipts must carry the hybrid signature. */
-    val hybrid: Map<Long, ByteArray> = emptyMap(),
+    /** Each replica's hybrid receipt key (Ed25519 then ML-DSA-65, 1984 bytes): its receipts carry the hybrid signature. */
+    val hybrid: Map<Long, ByteArray>,
 )
 
 /** A receipt key and the governance its quote binds, rebuilt from the governance's canonical fields. */
 class AttestedReceiptKey(
     val key: ByteArray,
     val governance: Governance,
-    /** The hybrid receipt key (Ed25519 then ML-DSA-65, 1984 bytes) the quote binds, when the attestation named one. */
-    val hybrid: ByteArray? = null,
+    /** The hybrid receipt key (Ed25519 then ML-DSA-65, 1984 bytes) the quote binds; [key] is its Ed25519 half. */
+    val hybrid: ByteArray,
 )
 
 // ---------------------------------------------------------------- the receipt's schema
@@ -511,22 +511,10 @@ fun governanceCanonical(governance: JsonObject): ByteArray {
 }
 
 /**
- * What a receipt-key quote binds after its nonce (core's `receipt_key_binding`, `receipt-key.v3`),
- * hex: the key, the cluster's governance, and the cluster (u32-BE length-prefixed) and node id (u64
- * BE), so one node's quote never stands for another node's or another cluster's.
- */
-fun receiptKeyBinding(
-    receiptKey: ByteArray,
-    governance: JsonObject,
-    cluster: String,
-    node: Long,
-): String =
-    Hex.encode(sha256(concat(utf8(RECEIPT_KEY_DOMAIN), receiptKey, sha256(governanceCanonical(governance)), prefixed(cluster), u64be(node))))
-
-/**
  * What a hybrid receipt-key quote binds after its nonce (core's `hybrid_receipt_key_binding`,
- * `receipt-key.v4`), hex: [receiptKeyBinding]'s fields with the whole hybrid key (1984 bytes) in
- * place of the Ed25519 key.
+ * `receipt-key.v4`), hex: the whole hybrid key (1984 bytes), the cluster's governance, and the
+ * cluster (u32-BE length-prefixed) and node id (u64 BE), so one node's quote never stands for
+ * another node's or another cluster's.
  */
 fun hybridReceiptKeyBinding(
     hybridKey: ByteArray,
@@ -552,9 +540,9 @@ private fun attestationDocOf(doc: JsonObject): AttestationDoc {
 /**
  * Checks a receipt-key attestation as core's `verify_receipt_key` does: its quote binds the key, the
  * governance and the [cluster] and [node] the caller asked for (never the document's own fields,
- * which nothing signs). Answers the key and the governance rebuilt from its canonical fields. A
- * document that names a hybrid key (`receiptKeyHybrid`) is checked under `receipt-key.v4`, which
- * binds the whole hybrid key; its Ed25519 half must be the receipt key.
+ * which nothing signs). Answers the key and the governance rebuilt from its canonical fields. The
+ * document must name a hybrid key (`receiptKeyHybrid`), whose Ed25519 half is the receipt key, and
+ * is checked under `receipt-key.v4`, which binds the whole hybrid key.
  */
 suspend fun verifyReceiptKey(
     doc: JsonObject,
@@ -568,12 +556,11 @@ suspend fun verifyReceiptKey(
     val receiptKey = doc["receiptKey"]?.takeIf { it != JsonNull } ?: refuse("the attestation names no receipt key")
     val governance = doc["governance"] as? JsonObject ?: refuse("the attestation names no governance")
     val key = strictHex(receiptKey, "the receipt key", 32)
-    val hybrid =
-        doc["receiptKeyHybrid"]?.let { strictHex(it, "the hybrid receipt key", HybridSignature.PUBLIC_KEY_BYTES) }?.also {
-            if (!it.copyOfRange(0, 32).contentEquals(key)) refuse("the hybrid receipt key is not that of the receipt key")
-        }
+    val named = doc["receiptKeyHybrid"]?.takeIf { it != JsonNull } ?: refuse("the attestation names no hybrid receipt key")
+    val hybrid = strictHex(named, "the hybrid receipt key", HybridSignature.PUBLIC_KEY_BYTES)
+    if (!hybrid.copyOfRange(0, 32).contentEquals(key)) refuse("the hybrid receipt key is not that of the receipt key")
     val canonical = governanceCanonical(governance)
-    val binding = hybrid?.let { hybridReceiptKeyBinding(it, governance, cluster, node) } ?: receiptKeyBinding(key, governance, cluster, node)
+    val binding = hybridReceiptKeyBinding(hybrid, governance, cluster, node)
     verifyQuoteBinding(attestation, nonce, Hex.decode(binding, "binding", 32), policy, "receipt key", httpClient)
     return AttestedReceiptKey(key, lenient.decodeFromString(Governance.serializer(), canonical.decodeToString()), hybrid)
 }
@@ -625,7 +612,7 @@ internal suspend fun verifyAppCluster(
         governance = canonical
         attestedGovernance = attested.governance
         keys[node] = attested.key
-        attested.hybrid?.let { hybrid[node] = it }
+        hybrid[node] = attested.hybrid
     }
     return AttestedCluster(keys, attestedGovernance ?: refuse("no replica of $app attested"), cluster, hybrid)
 }
@@ -644,15 +631,15 @@ private fun canonicalReceipt(receipt: JsonElement): String =
 fun receiptMessage(receipt: JsonElement): ByteArray = concat(utf8(PIPELINE_RECEIPT_DOMAIN), utf8(canonicalReceipt(receipt)))
 
 /**
- * Whether [answer] (`{ receipt, node, signature }`) is signed by [key] (core's
- * `verify_pipeline_receipt`), and, when the node's attestation named a [hybrid] key, by both
- * halves of it too (`hybridSignature`). Answers the receipt as parsed from the canonical bytes that
- * were verified, checked against core's receipt schema.
+ * Whether [answer] (`{ receipt, node, signature, hybridSignature }`) is signed by [key] (core's
+ * `verify_pipeline_receipt`) and by both halves of the node's [hybrid] key (`hybridSignature`),
+ * whose Ed25519 half is [key]. Answers the receipt as parsed from the canonical bytes that were
+ * verified, checked against core's receipt schema.
  */
 fun verifyReceiptSignature(
     answer: JsonElement,
     key: ByteArray,
-    hybrid: ByteArray? = null,
+    hybrid: ByteArray,
 ): PipelineReceipt {
     if (answer !is JsonObject) refuse("the receipt answer is not an object")
     answer.keys
@@ -663,11 +650,9 @@ fun verifyReceiptSignature(
     val canonical = canonicalReceipt(receipt)
     val message = concat(utf8(PIPELINE_RECEIPT_DOMAIN), utf8(canonical))
     if (!Ed25519.verify(key, signature, message)) refuse("the receipt is not signed by that key")
-    if (hybrid != null) {
-        if (!hybrid.copyOfRange(0, 32).contentEquals(key)) refuse("the hybrid key is not that of the receipt key")
-        val both = strictHex(answer["hybridSignature"] ?: refuse("the receipt carries no hybrid signature"), "the hybrid signature", HybridSignature.SIGNATURE_BYTES)
-        if (!HybridSignature.verify(hybrid, message, both)) refuse("the receipt is not signed by that hybrid key")
-    }
+    if (!hybrid.copyOfRange(0, 32).contentEquals(key)) refuse("the hybrid key is not that of the receipt key")
+    val both = strictHex(answer["hybridSignature"] ?: refuse("the receipt carries no hybrid signature"), "the hybrid signature", HybridSignature.SIGNATURE_BYTES)
+    if (!HybridSignature.verify(hybrid, message, both)) refuse("the receipt is not signed by that hybrid key")
     return pipelineReceiptOf(Json.parseToJsonElement(canonical))
 }
 
@@ -978,7 +963,8 @@ internal suspend fun verifyPipelineReceipt(
     if (answer !is JsonObject) refuse("the receipt answer is not an object")
     val node = nodeId(answer["node"], "the receipt answer")
     val key = attested.keys[node] ?: refuse("node $node is not an attested replica of $app")
-    val receipt = verifyReceiptSignature(answer, key, attested.hybrid[node])
+    val hybrid = attested.hybrid[node] ?: refuse("node $node is not an attested replica of $app")
+    val receipt = verifyReceiptSignature(answer, key, hybrid)
     if (receipt.app != app) refuse("the receipt is for app ${receipt.app}, not $app")
     if (receipt.run != run) refuse("the receipt is for run ${receipt.run}, not $run")
     for ((jobKey, jobNode) in verifyJobReports(receipt)) {

@@ -280,6 +280,9 @@ async fn a_job_node_started_for_another_cluster_is_not_attested() {
     let job = c
         .start_job_node(JOB + 3, |cfg| {
             cfg.cluster_identity = theirs.verifying_key().to_bytes();
+            cfg.cluster_identity_hybrid = calimero_node::backup::cluster_identity_hybrid(&[9; 32])
+                .public_key()
+                .clone();
         })
         .await;
     c.register_job_node(JOB + 3, &job.url).await;
@@ -937,6 +940,9 @@ async fn the_ops_route_tells_admitted_from_refused_from_unreachable() {
         .start_job_node(JOB + 1, |cfg| {
             cfg.tee_release = Some("1.0.0".into());
             cfg.cluster_identity = theirs.verifying_key().to_bytes();
+            cfg.cluster_identity_hybrid = calimero_node::backup::cluster_identity_hybrid(&[9; 32])
+                .public_key()
+                .clone();
         })
         .await;
     c.register_job_node(JOB + 1, &other.url).await;

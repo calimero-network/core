@@ -78,8 +78,8 @@ def sync_detailed(
 ) -> Response[Union[BackupKeyAnswer, Error]]:
     """The organization's backup key
 
-     The X25519 or X-Wing public key its apps' recovery-disk backups are sealed to (`key`, `null` while
-    none is set), and how many apps that covers. Any member; `404` outside the organization.
+     The X-Wing public key its apps' recovery-disk backups are sealed to (`key`, `null` while none is
+    set), and how many apps that covers. Any member; `404` outside the organization.
 
     **Who:** an account holder (a passkey session not bound to an app's frontend).
 
@@ -112,8 +112,8 @@ def sync(
 ) -> Optional[Union[BackupKeyAnswer, Error]]:
     """The organization's backup key
 
-     The X25519 or X-Wing public key its apps' recovery-disk backups are sealed to (`key`, `null` while
-    none is set), and how many apps that covers. Any member; `404` outside the organization.
+     The X-Wing public key its apps' recovery-disk backups are sealed to (`key`, `null` while none is
+    set), and how many apps that covers. Any member; `404` outside the organization.
 
     **Who:** an account holder (a passkey session not bound to an app's frontend).
 
@@ -141,8 +141,8 @@ async def asyncio_detailed(
 ) -> Response[Union[BackupKeyAnswer, Error]]:
     """The organization's backup key
 
-     The X25519 or X-Wing public key its apps' recovery-disk backups are sealed to (`key`, `null` while
-    none is set), and how many apps that covers. Any member; `404` outside the organization.
+     The X-Wing public key its apps' recovery-disk backups are sealed to (`key`, `null` while none is
+    set), and how many apps that covers. Any member; `404` outside the organization.
 
     **Who:** an account holder (a passkey session not bound to an app's frontend).
 
@@ -173,8 +173,8 @@ async def asyncio(
 ) -> Optional[Union[BackupKeyAnswer, Error]]:
     """The organization's backup key
 
-     The X25519 or X-Wing public key its apps' recovery-disk backups are sealed to (`key`, `null` while
-    none is set), and how many apps that covers. Any member; `404` outside the organization.
+     The X-Wing public key its apps' recovery-disk backups are sealed to (`key`, `null` while none is
+    set), and how many apps that covers. Any member; `404` outside the organization.
 
     **Who:** an account holder (a passkey session not bound to an app's frontend).
 

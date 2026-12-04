@@ -1,11 +1,12 @@
 /**
- * The post-quantum half of a hybrid sealed handshake (version {@link HYBRID_VERSION}),
- * as core's `crates/sealed/src/hybrid.rs` runs it on the node.
+ * The post-quantum half of the sealed handshake (version {@link HYBRID_VERSION},
+ * the only one this client opens), as core's `crates/sealed/src/hybrid.rs` runs
+ * it on the node.
  *
- * The classic handshake agrees its keys with X25519 alone, so whoever records it
- * today opens the session once a quantum computer can solve X25519. The hybrid
- * handshake runs the same Noise NK under its own prologue and carries an
- * ML-KEM-1024 exchange (FIPS 203) in its payloads:
+ * X25519 alone would let whoever records a handshake today open the session
+ * once a quantum computer can solve X25519. The handshake runs Noise NK under
+ * its own prologue and carries an ML-KEM-1024 exchange (FIPS 203) in its
+ * payloads:
  *
  * ```text
  * message 1 payload   the client's ephemeral ML-KEM-1024 encapsulation key (1568 bytes)
@@ -26,41 +27,13 @@ import { concat } from '../crypto/internal.js';
 
 /** The handshake version byte of a hybrid session (Noise NK + ML-KEM-1024). */
 export const HYBRID_VERSION = 4;
-/** The prologue of a hybrid handshake: a classic transcript never yields hybrid keys. */
+/** The prologue of a hybrid handshake: an X25519-only transcript never yields its keys. */
 export const HYBRID_PROLOGUE = new TextEncoder().encode('calimero/sealed-http/v2+mlkem1024');
 /** An ML-KEM-1024 encapsulation key. */
 export const ENCAPSULATION_KEY_LEN = 1568;
 /** An ML-KEM-1024 ciphertext. */
 export const CIPHERTEXT_LEN = 1568;
 const MIX_LABEL = 'calimero/sealed-http/hybrid-mlkem1024/v1';
-
-/**
- * The response header a node with the hybrid handshake puts in the head of
- * every sealed response: a comma-separated list of its post-quantum
- * capabilities, sealed under the session keys, so nobody on the path adds or
- * strips it; core's `hybrid::CAPABILITIES_HEADER`
- * ([Downgrade protection](https://calimero-network.github.io/core/protocol/networking/#downgrade-protection)).
- */
-export const CAPABILITIES_HEADER = 'x-calimero-pq';
-/** The {@link CAPABILITIES_HEADER} token of a node that answers the hybrid handshake. */
-export const HANDSHAKE_CAPABILITY = 'handshake';
-
-/**
- * Whether a session's keys also come from an ML-KEM-1024 exchange, so a
- * handshake recorded now stays closed to a quantum computer later; core's
- * `PostQuantum`.
- *
- * - `'off'`: X25519 alone (handshake version 2).
- * - `'prefer'` (the default): hybrid, and classic with a node that refuses it
- *   (a release before the hybrid handshake answers `malformed`), asked again
- *   whenever the node's transport key changes. The refusal comes in the clear,
- *   so before the classic session carries anything of the caller's the client
- *   asks the node inside it whether it has the hybrid handshake
- *   ({@link CAPABILITIES_HEADER}); a node that says so had its refusal forged,
- *   and the request fails with `DowngradeDetectedError`.
- * - `'require'`: hybrid only; a node that refuses it is not talked to.
- */
-export type PostQuantum = 'off' | 'prefer' | 'require';
 
 /** The client's ephemeral ML-KEM-1024 key pair, held for one handshake. */
 export interface KemInitiator {

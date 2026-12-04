@@ -2,6 +2,8 @@
 //! verification against, from this crate's own functions, and checks core accepts each one.
 //! `UPDATE_RECEIPT_VECTORS=1 cargo test -p calimero-client --test receipt_vectors` rewrites the
 //! file; without it the test fails while the committed file differs from what is built now.
+//! ML-DSA signs hedged, so the hybrid signatures are the committed file's (checked to verify),
+//! and a rewrite holds new ones over the same messages.
 
 #![allow(
     clippy::unwrap_used,
@@ -13,13 +15,14 @@ use std::path::PathBuf;
 use base64::engine::general_purpose::STANDARD;
 use base64::Engine;
 use calimero_client::attest::{
-    job_key_binding, job_scratch_binding, receipt_key_binding, verify_job_key, verify_receipt_key,
-    AttestationDoc, Governance, KmsKeys, Policy, Release, MOCK_QUOTE_HEADER,
+    hybrid_receipt_key_binding, job_key_binding, job_scratch_binding, verify_job_key,
+    verify_receipt_key, AttestationDoc, Governance, KmsKeys, Policy, Release, MOCK_QUOTE_HEADER,
 };
 use calimero_client::receipt::{
     receipt_message, report_message, verify_job_reports, verify_pipeline_receipt, JobOutput,
     ReceiptAnswer, ReportFields,
 };
+use calimero_identity::hybrid::HybridKeyPair;
 use ed25519_dalek::{Signer, SigningKey};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
@@ -46,6 +49,24 @@ fn key(seed: u8) -> SigningKey {
 
 fn public(seed: u8) -> [u8; 32] {
     key(seed).verifying_key().to_bytes()
+}
+
+/// The hybrid receipt key of `seed`, whose Ed25519 half is [`key`]'s.
+fn hybrid(seed: u8) -> HybridKeyPair {
+    HybridKeyPair::from_seed(&[seed; 32])
+}
+
+/// The hybrid signature of `seed` over `message`, hex: `held`'s when the committed file
+/// has one (it must verify), a fresh one otherwise.
+fn hybrid_sign(seed: u8, message: &[u8], held: Option<&Value>) -> String {
+    let pair = hybrid(seed);
+    if let Some(sig) = held.and_then(Value::as_str) {
+        let bytes = hex::decode(sig).unwrap();
+        if pair.public_key().verify(message, &bytes).is_ok() {
+            return sig.to_owned();
+        }
+    }
+    hx(pair.sign(message))
 }
 
 fn governance(value: Value) -> Governance {
@@ -82,7 +103,7 @@ fn release() -> Release {
     }
 }
 
-fn receipt_doc(binding: [u8; 32]) -> AttestationDoc {
+fn receipt_doc(binding: [u8; 32], hybrid_key: Option<String>) -> AttestationDoc {
     AttestationDoc {
         quote: mock_quote(&NONCE, binding),
         transport_key: hx([5; 32]),
@@ -93,7 +114,7 @@ fn receipt_doc(binding: [u8; 32]) -> AttestationDoc {
         node: 1,
         mock: true,
         receipt_key: Some(hx(public(NODE_1_SEED))),
-        receipt_key_hybrid: None,
+        receipt_key_hybrid: hybrid_key,
         governance: Some(governances()[1].clone()),
         kms: None,
         job_key: None,
@@ -104,11 +125,16 @@ fn receipt_doc(binding: [u8; 32]) -> AttestationDoc {
     }
 }
 
-fn unbound_binding(receipt_key: &[u8; 32], governance: &Governance) -> [u8; 32] {
+/// The `receipt-key.v3` binding a release before 1.0.0-rc.41 quoted (the Ed25519 key alone):
+/// a document over it is refused.
+fn classic_binding(receipt_key: &[u8; 32], governance: &Governance) -> [u8; 32] {
     let mut h = Sha256::new();
-    h.update(b"calimero.tee-attest.receipt-key.v2");
+    h.update(b"calimero.tee-attest.receipt-key.v3");
     h.update(receipt_key);
     h.update(Sha256::digest(governance.canonical()));
+    h.update((CLUSTER.len() as u32).to_be_bytes());
+    h.update(CLUSTER.as_bytes());
+    h.update(1_u64.to_be_bytes());
     h.finalize().into()
 }
 
@@ -122,40 +148,51 @@ fn bindings() -> Vec<Value> {
         ("", 0),
     ] {
         for g in governances() {
-            let receipt_key = [seed; 32];
+            let receipt_key = hybrid(seed);
             seed += 1;
             out.push(json!({
-                "receiptKey": hx(receipt_key),
+                "receiptKeyHybrid": hx(receipt_key.public_key().as_bytes()),
                 "governance": g,
                 "governanceCanonical": String::from_utf8(g.canonical()).unwrap(),
                 "cluster": cluster,
                 "node": node,
-                "binding": hx(receipt_key_binding(&receipt_key, &g, cluster, node)),
+                "binding": hx(hybrid_receipt_key_binding(receipt_key.public_key(), &g, cluster, node)),
             }));
         }
     }
     out
 }
 
-fn sign(receipt: &Value, node: u64, seed: u8) -> ReceiptAnswer {
-    let signature = key(seed).sign(&receipt_message(receipt));
+/// `receipt` signed by node `node`'s key `seed`, both halves; `held` is the committed answer.
+fn sign(receipt: &Value, node: u64, seed: u8, held: Option<&Value>) -> ReceiptAnswer {
+    let message = receipt_message(receipt);
+    let signature = key(seed).sign(&message);
     ReceiptAnswer {
         receipt: receipt.clone(),
         node,
         signature: hx(signature.to_bytes()),
-        hybrid_signature: None,
+        hybrid_signature: hybrid_sign(seed, &message, held.map(|h| &h["hybridSignature"])),
     }
 }
 
 /// A version 1 receipt whose `params` is the given JSON text, signed by node 1 as the node
-/// would send it; answers the text of the whole answer.
-fn answer_text(params: &str) -> String {
+/// would send it; answers the text of the whole answer. `held` is the committed text.
+fn answer_text(params: &str, held: Option<&Value>) -> String {
     let base = serde_json::to_string(&v1_receipt(json!(0))).unwrap();
     let text = base.replace("\"params\":0", &format!("\"params\":{params}"));
     let receipt: Value = serde_json::from_str(&text).unwrap();
-    let signature = key(NODE_1_SEED).sign(&receipt_message(&receipt));
+    let message = receipt_message(&receipt);
+    let signature = key(NODE_1_SEED).sign(&message);
+    let held: Option<Value> = held
+        .and_then(Value::as_str)
+        .and_then(|t| serde_json::from_str(t).ok());
+    let hybrid_signature = hybrid_sign(
+        NODE_1_SEED,
+        &message,
+        held.as_ref().map(|h| &h["hybridSignature"]),
+    );
     format!(
-        "{{\"receipt\":{text},\"node\":1,\"signature\":\"{}\"}}",
+        "{{\"receipt\":{text},\"node\":1,\"signature\":\"{}\",\"hybridSignature\":\"{hybrid_signature}\"}}",
         hx(signature.to_bytes())
     )
 }
@@ -554,20 +591,26 @@ fn job_receipt() -> Value {
     })
 }
 
-async fn build() -> Value {
+/// The vectors, the hybrid signatures `held` (the committed file) has kept.
+async fn build(held: Option<&Value>) -> Value {
     let mock = Policy {
         allow_mock: true,
         ..Policy::default()
     };
     let node1 = public(NODE_1_SEED);
+    let node1_hybrid = hybrid(NODE_1_SEED);
+    let node1_key = node1_hybrid.public_key();
     let g2 = governances()[1].clone();
 
-    let doc = receipt_doc(receipt_key_binding(&node1, &g2, CLUSTER, 1));
-    let unbound = receipt_doc(unbound_binding(&node1, &g2));
+    let doc = receipt_doc(
+        hybrid_receipt_key_binding(node1_key, &g2, CLUSTER, 1),
+        Some(hx(node1_key.as_bytes())),
+    );
+    let classic = receipt_doc(classic_binding(&node1, &g2), None);
     verify_receipt_key(&doc, &NONCE, CLUSTER, 1, &mock)
         .await
         .unwrap();
-    assert!(verify_receipt_key(&unbound, &NONCE, CLUSTER, 1, &mock)
+    assert!(verify_receipt_key(&classic, &NONCE, CLUSTER, 1, &mock)
         .await
         .is_err());
 
@@ -579,26 +622,37 @@ async fn build() -> Value {
         })),
         1,
         NODE_1_SEED,
+        held.map(|h| &h["receiptAnswer"]),
     );
-    verify_pipeline_receipt(&answer, &node1, None).unwrap();
-    assert!(verify_pipeline_receipt(&answer, &public(NODE_2_SEED), None).is_err());
+    verify_pipeline_receipt(&answer, node1_key).unwrap();
+    assert!(verify_pipeline_receipt(&answer, hybrid(NODE_2_SEED).public_key()).is_err());
+    let mut ed25519_only = answer.clone();
+    ed25519_only.hybrid_signature = String::new();
+    assert!(verify_pipeline_receipt(&ed25519_only, node1_key).is_err());
 
     let float_text = answer_text(
         r#"{"a":0.1,"b":1e+21,"c":-0.0,"d":5e-324,"e":1.5,"f":1.7976931348623157e+308,"g":[1e-7,123456789.125,100.0,1e+22]}"#,
+        held.map(|h| &h["floatAnswerText"]),
     );
     let big_text = answer_text(
         r#"{"a":9007199254740993,"b":5000000000000000000,"c":-9223372036854775808,"d":1e+19,"e":10000000000000000000,"f":18446744073709551615}"#,
+        held.map(|h| &h["bigNumberAnswerText"]),
     );
     for text in [&float_text, &big_text] {
         let a: ReceiptAnswer = serde_json::from_str(text).unwrap();
-        verify_pipeline_receipt(&a, &node1, None).unwrap();
+        verify_pipeline_receipt(&a, node1_key).unwrap();
     }
 
     let reports: Vec<Value> = reports().iter().map(Report::vector).collect();
 
     let receipt = job_receipt();
-    let job_answer = sign(&receipt, 1, NODE_1_SEED);
-    let parsed = verify_pipeline_receipt(&job_answer, &node1, None).unwrap();
+    let job_answer = sign(
+        &receipt,
+        1,
+        NODE_1_SEED,
+        held.map(|h| &h["jobReceipt"]["answer"]),
+    );
+    let parsed = verify_pipeline_receipt(&job_answer, node1_key).unwrap();
     let keys = verify_job_reports(&parsed).unwrap();
     let job_key = hx(public(0x41));
     assert_eq!(keys.get(&job_key), Some(&4));
@@ -612,9 +666,12 @@ async fn build() -> Value {
         "nonce": hx(NONCE),
         "cluster": CLUSTER,
         "governance": g2,
-        "nodes": {"1": hx(public(NODE_1_SEED)), "2": hx(public(NODE_2_SEED))},
+        "nodes": {
+            "1": hx(hybrid(NODE_1_SEED).public_key().as_bytes()),
+            "2": hx(hybrid(NODE_2_SEED).public_key().as_bytes()),
+        },
         "mockDoc": doc,
-        "unboundMockDoc": unbound,
+        "classicMockDoc": classic,
         "receiptAnswer": answer,
         "floatAnswerText": float_text,
         "bigNumberAnswerText": big_text,
@@ -631,15 +688,19 @@ async fn build() -> Value {
 
 #[tokio::test]
 async fn the_committed_receipt_vectors_are_what_core_produces() {
-    let mut text = serde_json::to_string_pretty(&build().await).unwrap();
-    text.push('\n');
     let path =
         PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/receipt-vectors.json");
-    if std::env::var_os(UPDATE_VAR).is_some() {
+    let committed = std::fs::read_to_string(&path).unwrap_or_default();
+    let update = std::env::var_os(UPDATE_VAR).is_some();
+    let held: Option<Value> = (!update)
+        .then(|| serde_json::from_str(&committed).ok())
+        .flatten();
+    let mut text = serde_json::to_string_pretty(&build(held.as_ref()).await).unwrap();
+    text.push('\n');
+    if update {
         std::fs::write(&path, &text).unwrap();
         return;
     }
-    let committed = std::fs::read_to_string(&path).unwrap_or_default();
     assert!(
         committed == text,
         "{} differs from what core produces; run `{UPDATE_VAR}=1 cargo test -p calimero-client --test receipt_vectors` and refresh mero-js's copy",

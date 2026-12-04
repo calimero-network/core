@@ -66,8 +66,7 @@ struct KmsGetKeyRequest {
     rollback_node_id: Option<u64>,
     /// The one-time ML-KEM-1024 encapsulation key (base64) the release is also
     /// sealed to (a v3 release, `pq/v1`); the quote and the signature commit to it.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    ml_kem_encapsulation_key: Option<String>,
+    ml_kem_encapsulation_key: String,
 }
 
 /// Response body from the KMS get-key endpoint.
@@ -82,7 +81,7 @@ struct KmsGetKeyResponse {
     #[serde(default)]
     seal_nonce_b64: Option<String>,
     /// The KMS's ML-KEM-1024 ciphertext (base64) to the request's
-    /// encapsulation key, on a v3 release.
+    /// encapsulation key: a v3 release, the only one this node opens.
     #[serde(default)]
     ml_kem_ciphertext: Option<String>,
 }
@@ -178,46 +177,47 @@ struct KmsAttestResponse {
     capabilities: Option<Vec<String>>,
 }
 
-/// The KMS's attested transport key, whether it keeps rollback counters and
-/// whether it seals under ML-KEM-1024 too.
+/// The KMS's attested transport key. It keeps rollback counters and seals
+/// under ML-KEM-1024 too: [`transport_binding`] refuses any other.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct Transport {
     public: [u8; 32],
-    rollback: bool,
-    pq: bool,
 }
 
 /// What this node asks `/attest` to report beyond `rollback/v1`.
 const ACCEPTED_CAPABILITIES: &[&str] = &[sealed::PQ_V1];
 
-/// The capability lists this node accepts from `/attest`, exactly as mero-kms
-/// reports them: counters alone (a mero-kms that predates `pq/v1`), or
-/// counters and the v3 release.
-const KNOWN_CAPABILITY_LISTS: &[&[&str]] = &[
-    &[sealed::ROLLBACK_V1],
-    &[sealed::ROLLBACK_V1, sealed::PQ_V1],
-];
+/// The capability list this node requires from `/attest`, exactly as mero-kms
+/// reports it: counters and the v3 release (`pq/v1`). A mero-kms without
+/// `pq/v1` releases keys sealed under X25519 alone, which this node no longer
+/// takes ([1.0.0-rc.41: post-quantum only](https://calimero-network.github.io/core/operate/compatibility/#100-rc41-post-quantum-only)).
+const REQUIRED_CAPABILITIES: &[&str] = &[sealed::ROLLBACK_V1, sealed::PQ_V1];
 
 /// The binding an `/attest` quote must carry after the nonce, and the
-/// capabilities the KMS reports. A v2 binding commits to the capabilities, so
+/// capabilities the KMS reports. The binding commits to the capabilities, so
 /// a relay that strips them breaks the quote.
 fn transport_binding(
     binding: &[u8; 32],
     kms_public: &[u8; 32],
     attest: &KmsAttestResponse,
 ) -> Result<([u8; 32], &'static [&'static str])> {
-    let Some(reported) = &attest.capabilities else {
-        return Ok((sealed::attest_binding(binding, kms_public), &[]));
-    };
-    let Some(known) = KNOWN_CAPABILITY_LISTS.iter().find(|known| {
-        reported
-            .iter()
-            .map(String::as_str)
-            .eq(known.iter().copied())
-    }) else {
-        bail!("the KMS reports capabilities this node does not know");
-    };
-    Ok((sealed::attest_binding_v2(binding, kms_public, known), known))
+    let reported = attest.capabilities.as_deref().unwrap_or_default();
+    if !reported
+        .iter()
+        .map(String::as_str)
+        .eq(REQUIRED_CAPABILITIES.iter().copied())
+    {
+        bail!(
+            "the KMS reports capabilities [{}], not [{}]: this node takes only a post-quantum \
+             (pq/v1) key release; upgrade mero-kms",
+            reported.join(", "),
+            REQUIRED_CAPABILITIES.join(", ")
+        );
+    }
+    Ok((
+        sealed::attest_binding_v2(binding, kms_public, REQUIRED_CAPABILITIES),
+        REQUIRED_CAPABILITIES,
+    ))
 }
 
 /// Refuse a KMS whose attested capabilities lack one its signed release
@@ -635,19 +635,11 @@ where
         decode_kms_challenge_nonce(&challenge).map_err(map_probe_challenge_failure)?;
 
     // A probe releases the real key, so it is sealed as a fetch's is: under
-    // ML-KEM too when the KMS offers it.
+    // X25519 and ML-KEM together.
     let seal = EphemeralSealKey::generate();
-    let ml_kem = transport
-        .pq
-        .then(MlKemSealKey::generate)
-        .transpose()
-        .map_err(map_probe_get_key_failure)?;
-    let binding = match &ml_kem {
-        Some(ml_kem) => {
-            sealed::request_binding_v3(seal.public(), ml_kem.encapsulation_key(), peer_id, None)
-        }
-        None => sealed::request_binding(seal.public(), peer_id),
-    };
+    let ml_kem = MlKemSealKey::generate().map_err(map_probe_get_key_failure)?;
+    let binding =
+        sealed::request_binding_v3(seal.public(), ml_kem.encapsulation_key(), peer_id, None);
     let mut report_data = [0u8; 64];
     report_data[..32].copy_from_slice(&challenge_nonce);
     report_data[32..].copy_from_slice(&binding);
@@ -671,7 +663,7 @@ where
         peer_id,
         seal.public(),
         None,
-        ml_kem.as_ref().map(MlKemSealKey::encapsulation_key),
+        ml_kem.encapsulation_key(),
     )
     .map_err(|err| {
         probe_failure(
@@ -702,9 +694,8 @@ where
             signature_b64: base64::engine::general_purpose::STANDARD.encode(signature),
             seal_to_b64: base64::engine::general_purpose::STANDARD.encode(seal.public()),
             rollback_node_id: None,
-            ml_kem_encapsulation_key: ml_kem.as_ref().map(|ml_kem| {
-                base64::engine::general_purpose::STANDARD.encode(ml_kem.encapsulation_key())
-            }),
+            ml_kem_encapsulation_key: base64::engine::general_purpose::STANDARD
+                .encode(ml_kem.encapsulation_key()),
         },
     )
     .await
@@ -713,7 +704,7 @@ where
     open_released_key(
         &key_response,
         &seal,
-        ml_kem.as_ref(),
+        &ml_kem,
         &transport.public,
         &challenge_nonce,
         peer_id,
@@ -843,14 +834,7 @@ async fn verify_kms_attestation_from_release_policy(
         unix_now(),
         is_mock,
     );
-    Ok((
-        Transport {
-            public: kms_public,
-            rollback: capabilities.contains(&sealed::ROLLBACK_V1),
-            pq: capabilities.contains(&sealed::PQ_V1),
-        },
-        evidence,
-    ))
+    Ok((Transport { public: kms_public }, evidence))
 }
 
 /// The host (and explicit port) of a KMS URL, as a node reports it.
@@ -1051,23 +1035,16 @@ where
 
     // 2) Create report_data with the challenge nonce in [0..32] and, in [32..64],
     //    a commitment to the peer id and the one-time key the KMS must seal to.
+    //    The release is a v3 one, sealed under X25519 and ML-KEM-1024 together,
+    //    with this node's rollback counters when it asks for them.
     let seal = EphemeralSealKey::generate();
-    // A v2 release (this node's rollback counters) only from a KMS that keeps
-    // them; an older one gets the request it knows.
-    let rollback_node = rollback_node.filter(|_| transport.rollback);
-    if rollback_node.is_none() && transport.rollback {
-        debug!("the KMS keeps rollback counters; this fetch does not ask for them");
-    }
-    // A v3 release (sealed under ML-KEM-1024 too) only from a KMS that offers
-    // it; an older one gets the v1 or v2 request it knows.
-    let ml_kem = transport.pq.then(MlKemSealKey::generate).transpose()?;
-    let binding = match (&ml_kem, rollback_node) {
-        (Some(ml_kem), node) => {
-            sealed::request_binding_v3(seal.public(), ml_kem.encapsulation_key(), peer_id, node)
-        }
-        (None, Some(node)) => sealed::request_binding_v2(seal.public(), peer_id, node),
-        (None, None) => sealed::request_binding(seal.public(), peer_id),
-    };
+    let ml_kem = MlKemSealKey::generate()?;
+    let binding = sealed::request_binding_v3(
+        seal.public(),
+        ml_kem.encapsulation_key(),
+        peer_id,
+        rollback_node,
+    );
     let mut report_data = [0u8; 64];
     report_data[..32].copy_from_slice(&challenge_nonce);
     report_data[32..].copy_from_slice(&binding);
@@ -1095,7 +1072,7 @@ where
         peer_id,
         seal.public(),
         rollback_node,
-        ml_kem.as_ref().map(MlKemSealKey::encapsulation_key),
+        ml_kem.encapsulation_key(),
     )?;
     let signature = identity
         .sign(&signature_payload)
@@ -1111,9 +1088,8 @@ where
         signature_b64: base64::engine::general_purpose::STANDARD.encode(signature),
         seal_to_b64: base64::engine::general_purpose::STANDARD.encode(seal.public()),
         rollback_node_id: rollback_node,
-        ml_kem_encapsulation_key: ml_kem.as_ref().map(|ml_kem| {
-            base64::engine::general_purpose::STANDARD.encode(ml_kem.encapsulation_key())
-        }),
+        ml_kem_encapsulation_key: base64::engine::general_purpose::STANDARD
+            .encode(ml_kem.encapsulation_key()),
     };
 
     info!(key_endpoint = %calimero_primitives::utils::loggable_url(&key_endpoint), "Sending signed key request to KMS");
@@ -1122,7 +1098,7 @@ where
         let key_bytes = open_released_key(
             &response,
             &seal,
-            ml_kem.as_ref(),
+            &ml_kem,
             &transport.public,
             &challenge_nonce,
             peer_id,
@@ -1136,7 +1112,7 @@ where
     let record = open_released_record(
         &response,
         &seal,
-        ml_kem.as_ref(),
+        &ml_kem,
         &transport.public,
         &challenge_nonce,
         peer_id,
@@ -1286,43 +1262,35 @@ fn decode_kms_transport_key(attest_response: &KmsAttestResponse) -> Result<[u8; 
         .map_err(|_| eyre::eyre!("KMS transportPublicKeyB64 must decode to exactly 32 bytes"))
 }
 
-/// The ML-KEM ciphertext of a release: present exactly when the request was a
-/// v3 one (`ml_kem`), so a v3 request never accepts a release sealed without
-/// ML-KEM, and an older request never one it cannot have asked for.
-fn released_ml_kem_ciphertext(
-    response: &KmsGetKeyResponse,
-    ml_kem: Option<&MlKemSealKey>,
-) -> Result<Option<Vec<u8>>> {
-    match (ml_kem, response.ml_kem_ciphertext.as_deref()) {
-        (Some(_), Some(encoded)) => {
-            if encoded.len() > MAX_KMS_ML_KEM_CIPHERTEXT_B64_LEN {
-                bail!("KMS returned an oversized ML-KEM ciphertext");
-            }
-            base64::engine::general_purpose::STANDARD
-                .decode(encoded)
-                .map(Some)
-                .context("KMS mlKemCiphertext is not valid base64")
-        }
-        (Some(_), None) => bail!(
-            "the KMS answered a post-quantum (v3) request without an ML-KEM ciphertext; \
-             refusing a release sealed under X25519 alone"
-        ),
-        (None, Some(_)) => bail!("the KMS answered an ML-KEM ciphertext this node did not ask for"),
-        (None, None) => Ok(None),
+/// The ML-KEM ciphertext of a release. Every release is a v3 one, so one
+/// without it (sealed under X25519 alone) is refused.
+fn released_ml_kem_ciphertext(response: &KmsGetKeyResponse) -> Result<Vec<u8>> {
+    let Some(encoded) = response.ml_kem_ciphertext.as_deref() else {
+        bail!(
+            "the KMS answered without an ML-KEM ciphertext; refusing a release sealed under \
+             X25519 alone (upgrade mero-kms to one with pq/v1)"
+        );
+    };
+    if encoded.len() > MAX_KMS_ML_KEM_CIPHERTEXT_B64_LEN {
+        bail!("KMS returned an oversized ML-KEM ciphertext");
     }
+    base64::engine::general_purpose::STANDARD
+        .decode(encoded)
+        .context("KMS mlKemCiphertext is not valid base64")
 }
 
-/// Open the key the KMS released, sealed to `seal` (and `ml_kem`, for a v3
-/// release) by the holder of `kms_public`.
-fn open_released_key(
+/// Open a v3 release's sealed bytes: sealed to `seal` and `ml_kem` together
+/// by the holder of `kms_public`.
+fn open_released(
     response: &KmsGetKeyResponse,
     seal: &EphemeralSealKey,
-    ml_kem: Option<&MlKemSealKey>,
+    ml_kem: &MlKemSealKey,
     kms_public: &[u8; 32],
     challenge_nonce: &[u8; 32],
     peer_id: &str,
-) -> Result<Vec<u8>> {
-    let (Some(sealed_key_b64), Some(seal_nonce_b64)) = (
+    max_b64_len: usize,
+) -> Result<Zeroizing<Vec<u8>>> {
+    let (Some(sealed_b64), Some(seal_nonce_b64)) = (
         response.sealed_key_b64.as_deref(),
         response.seal_nonce_b64.as_deref(),
     ) else {
@@ -1334,56 +1302,8 @@ fn open_released_key(
         }
         bail!("KMS get-key response carries no sealed key");
     };
-    if sealed_key_b64.len() > MAX_KMS_KEY_HEX_LEN * 2 {
+    if sealed_b64.len() > max_b64_len {
         bail!("KMS returned an oversized sealed key");
-    }
-    let engine = &base64::engine::general_purpose::STANDARD;
-    let ciphertext = engine
-        .decode(sealed_key_b64)
-        .context("KMS sealedKeyB64 is not valid base64")?;
-    let seal_nonce = engine
-        .decode(seal_nonce_b64)
-        .context("KMS sealNonceB64 is not valid base64")?;
-    let plaintext = match (ml_kem, released_ml_kem_ciphertext(response, ml_kem)?) {
-        (Some(ml_kem), Some(ml_kem_ciphertext)) => seal.open_v3(
-            ml_kem,
-            kms_public,
-            challenge_nonce,
-            peer_id,
-            &ml_kem_ciphertext,
-            &seal_nonce,
-            &ciphertext,
-        )?,
-        _ => seal.open(
-            kms_public,
-            challenge_nonce,
-            peer_id,
-            &seal_nonce,
-            &ciphertext,
-        )?,
-    };
-    let key_hex = std::str::from_utf8(&plaintext).context("the sealed key is not hex text")?;
-    decode_kms_encryption_key(key_hex)
-}
-
-/// Open a v2 release: the key and this node's counters, sealed together (and
-/// under ML-KEM too, a v3 release, with `ml_kem`).
-fn open_released_record(
-    response: &KmsGetKeyResponse,
-    seal: &EphemeralSealKey,
-    ml_kem: Option<&MlKemSealKey>,
-    kms_public: &[u8; 32],
-    challenge_nonce: &[u8; 32],
-    peer_id: &str,
-) -> Result<rollback::ReleaseRecord> {
-    let (Some(sealed_b64), Some(seal_nonce_b64)) = (
-        response.sealed_key_b64.as_deref(),
-        response.seal_nonce_b64.as_deref(),
-    ) else {
-        bail!("the KMS answered a v2 release without a sealed record");
-    };
-    if sealed_b64.len() > MAX_KMS_RECORD_B64_LEN {
-        bail!("KMS returned an oversized sealed record");
     }
     let engine = &base64::engine::general_purpose::STANDARD;
     let ciphertext = engine
@@ -1392,25 +1312,61 @@ fn open_released_record(
     let seal_nonce = engine
         .decode(seal_nonce_b64)
         .context("KMS sealNonceB64 is not valid base64")?;
-    let plaintext = match (ml_kem, released_ml_kem_ciphertext(response, ml_kem)?) {
-        (Some(ml_kem), Some(ml_kem_ciphertext)) => seal.open_v3(
-            ml_kem,
-            kms_public,
-            challenge_nonce,
-            peer_id,
-            &ml_kem_ciphertext,
-            &seal_nonce,
-            &ciphertext,
-        )?,
-        _ => seal.open_v2(
-            kms_public,
-            challenge_nonce,
-            peer_id,
-            &seal_nonce,
-            &ciphertext,
-        )?,
-    };
-    serde_json::from_slice(&plaintext).context("the KMS's sealed record is not a v2 record")
+    let ml_kem_ciphertext = released_ml_kem_ciphertext(response)?;
+    seal.open_v3(
+        ml_kem,
+        kms_public,
+        challenge_nonce,
+        peer_id,
+        &ml_kem_ciphertext,
+        &seal_nonce,
+        &ciphertext,
+    )
+}
+
+/// Open the key the KMS released, sealed to `seal` and `ml_kem` by the holder
+/// of `kms_public`.
+fn open_released_key(
+    response: &KmsGetKeyResponse,
+    seal: &EphemeralSealKey,
+    ml_kem: &MlKemSealKey,
+    kms_public: &[u8; 32],
+    challenge_nonce: &[u8; 32],
+    peer_id: &str,
+) -> Result<Vec<u8>> {
+    let plaintext = open_released(
+        response,
+        seal,
+        ml_kem,
+        kms_public,
+        challenge_nonce,
+        peer_id,
+        MAX_KMS_KEY_HEX_LEN * 2,
+    )?;
+    let key_hex = std::str::from_utf8(&plaintext).context("the sealed key is not hex text")?;
+    decode_kms_encryption_key(key_hex)
+}
+
+/// Open a release that carries this node's counters: the key and the counters,
+/// sealed together like a key.
+fn open_released_record(
+    response: &KmsGetKeyResponse,
+    seal: &EphemeralSealKey,
+    ml_kem: &MlKemSealKey,
+    kms_public: &[u8; 32],
+    challenge_nonce: &[u8; 32],
+    peer_id: &str,
+) -> Result<rollback::ReleaseRecord> {
+    let plaintext = open_released(
+        response,
+        seal,
+        ml_kem,
+        kms_public,
+        challenge_nonce,
+        peer_id,
+        MAX_KMS_RECORD_B64_LEN,
+    )?;
+    serde_json::from_slice(&plaintext).context("the KMS's sealed record is not a release record")
 }
 
 async fn request_kms_challenge(
@@ -1568,7 +1524,7 @@ fn build_signature_payload(
     peer_id: &str,
     seal_to: &[u8; 32],
     rollback_node: Option<u64>,
-    ml_kem_encapsulation_key: Option<&[u8]>,
+    ml_kem_encapsulation_key: &[u8],
 ) -> Result<Vec<u8>> {
     let quote_hash = Sha256::digest(quote_bytes);
     let mut payload = serde_json::json!({
@@ -1581,10 +1537,8 @@ fn build_signature_payload(
     if let Some(node) = rollback_node {
         payload["rollbackNodeId"] = serde_json::Value::from(node);
     }
-    if let Some(ek) = ml_kem_encapsulation_key {
-        payload["mlKemEncapsulationKeySha256Hex"] =
-            serde_json::Value::String(hex::encode(Sha256::digest(ek)));
-    }
+    payload["mlKemEncapsulationKeySha256Hex"] =
+        serde_json::Value::String(hex::encode(Sha256::digest(ml_kem_encapsulation_key)));
     serde_json::to_vec(&payload).context("Failed to serialize challenge signature payload")
 }
 
@@ -1725,6 +1679,7 @@ mod tests {
         peer_public_key_b64: String,
         signature_b64: String,
         seal_to_b64: String,
+        ml_kem_encapsulation_key: String,
     }
 
     #[cfg(feature = "mock-attestation")]
@@ -1751,7 +1706,7 @@ mod tests {
         };
 
         let kms_public = sealed::public_for_test(&TEST_KMS_SECRET);
-        let binding = sealed::attest_binding(&binding, &kms_public);
+        let binding = sealed::attest_binding_v2(&binding, &kms_public, REQUIRED_CAPABILITIES);
         let expected_report_data = build_kms_attestation_report_data(&nonce, &binding);
         let report_data_hex = match state.mode.attest {
             AttestResponseMode::Valid => hex::encode(expected_report_data),
@@ -1767,7 +1722,8 @@ mod tests {
                 "quoteB64": quote_b64,
                 "reportDataHex": report_data_hex,
                 "transportPublicKeyB64":
-                    base64::engine::general_purpose::STANDARD.encode(kms_public)
+                    base64::engine::general_purpose::STANDARD.encode(kms_public),
+                "capabilities": REQUIRED_CAPABILITIES
             })),
         )
     }
@@ -1827,20 +1783,25 @@ mod tests {
                     .expect("sealToB64 must be base64")
                     .try_into()
                     .expect("sealToB64 must be 32 bytes");
+                let ek = engine
+                    .decode(&request.ml_kem_encapsulation_key)
+                    .expect("mlKemEncapsulationKey must be base64");
                 // The challenge handler below always issues this nonce.
-                let sealed_key = sealed::seal_for_test(
+                let (ml_kem_ciphertext, sealed_key) = sealed::seal_v3_for_test(
                     &TEST_KMS_SECRET,
                     &seal_to,
+                    &ek,
                     &[0x33; 32],
                     &request.peer_id,
                     [0x19; 12],
-                    &"11".repeat(32),
+                    "11".repeat(32).as_bytes(),
                 );
                 (
                     StatusCode::OK,
                     Json(json!({
                         "sealedKeyB64": engine.encode(sealed_key),
-                        "sealNonceB64": engine.encode([0x19u8; 12])
+                        "sealNonceB64": engine.encode([0x19u8; 12]),
+                        "mlKemCiphertext": engine.encode(ml_kem_ciphertext)
                     })),
                 )
             }
@@ -2194,40 +2155,52 @@ mod tests {
     #[test]
     fn an_unsealed_key_release_is_refused() {
         let seal = EphemeralSealKey::generate();
+        let ml_kem = MlKemSealKey::generate().unwrap();
         let unsealed = KmsGetKeyResponse {
             key: Some("42".repeat(MIN_KMS_KEY_BYTES)),
             sealed_key_b64: None,
             seal_nonce_b64: None,
             ml_kem_ciphertext: None,
         };
-        let err = open_released_key(&unsealed, &seal, None, &[9; 32], &[0; 32], "peer")
+        let err = open_released_key(&unsealed, &seal, &ml_kem, &[9; 32], &[0; 32], "peer")
             .expect_err("an unsealed key must not be accepted");
         assert!(err.to_string().contains("unsealed"), "{err}");
     }
 
+    /// The only release this node opens is a v3 one: sealed under X25519 and
+    /// ML-KEM-1024 together. The same seal without its ML-KEM ciphertext (what
+    /// a mero-kms without `pq/v1` answers) is refused.
     #[test]
-    fn a_sealed_key_release_opens_and_decodes() {
+    fn a_v3_release_opens_and_one_without_ml_kem_is_refused() {
         let seal = EphemeralSealKey::generate();
+        let ml_kem = MlKemSealKey::generate().unwrap();
         let kms_secret = [0x21; 32];
         let nonce = [0x31; 32];
         let key_hex = "42".repeat(MIN_KMS_KEY_BYTES);
-        let sealed_key = sealed::seal_for_test(
+        let (ml_kem_ciphertext, sealed_key) = sealed::seal_v3_for_test(
             &kms_secret,
             seal.public(),
+            ml_kem.encapsulation_key(),
             &nonce,
             "peer",
             [7; 12],
-            &key_hex,
+            key_hex.as_bytes(),
         );
-        let response = KmsGetKeyResponse {
+        let engine = &base64::engine::general_purpose::STANDARD;
+        let mut response = KmsGetKeyResponse {
             key: None,
-            sealed_key_b64: Some(base64::engine::general_purpose::STANDARD.encode(sealed_key)),
-            seal_nonce_b64: Some(base64::engine::general_purpose::STANDARD.encode([7u8; 12])),
-            ml_kem_ciphertext: None,
+            sealed_key_b64: Some(engine.encode(sealed_key)),
+            seal_nonce_b64: Some(engine.encode([7u8; 12])),
+            ml_kem_ciphertext: Some(engine.encode(ml_kem_ciphertext)),
         };
         let kms_public = sealed::public_for_test(&kms_secret);
-        let key = open_released_key(&response, &seal, None, &kms_public, &nonce, "peer").unwrap();
+        let key =
+            open_released_key(&response, &seal, &ml_kem, &kms_public, &nonce, "peer").unwrap();
         assert_eq!(key, vec![0x42; MIN_KMS_KEY_BYTES]);
+        response.ml_kem_ciphertext = None;
+        let err = open_released_key(&response, &seal, &ml_kem, &kms_public, &nonce, "peer")
+            .expect_err("a release without ML-KEM must not be accepted");
+        assert!(err.to_string().contains("X25519 alone"), "{err}");
     }
 
     #[test]
@@ -2246,7 +2219,7 @@ mod tests {
             peer_id,
             &seal_to,
             None,
-            None,
+            &[1; 1568],
         )
         .unwrap();
         let payload2 = build_signature_payload(
@@ -2256,7 +2229,7 @@ mod tests {
             peer_id,
             &seal_to,
             None,
-            None,
+            &[1; 1568],
         )
         .unwrap();
 
@@ -2270,11 +2243,11 @@ mod tests {
             peer_id,
             &[0; 32],
             None,
-            None,
+            &[1; 1568],
         )
         .unwrap();
         assert_ne!(payload1, repointed);
-        // So is the ML-KEM key of a v3 request.
+        // So is the ML-KEM key.
         let ml_kem = |ek: &[u8]| {
             build_signature_payload(
                 challenge_id,
@@ -2283,11 +2256,11 @@ mod tests {
                 peer_id,
                 &seal_to,
                 None,
-                Some(ek),
+                ek,
             )
             .unwrap()
         };
-        assert_ne!(ml_kem(&[1; 1568]), payload1);
+        assert_eq!(ml_kem(&[1; 1568]), payload1);
         assert_ne!(ml_kem(&[1; 1568]), ml_kem(&[2; 1568]));
     }
 
@@ -2473,20 +2446,12 @@ mod tests {
         enforce_attestation_policy(policy, verification_result, allow_missing_tcb_status)
     }
 
-    /// A stand-in mero-kms with rollback counters that predates `pq/v1`
-    /// (`strip`: a relay that drops the capabilities request, so the KMS
-    /// answers as an older one still).
-    #[cfg(feature = "mock-attestation")]
-    async fn spawn_v2_kms(strip: bool) -> Url {
-        spawn_kms(strip, Pq::Absent).await
-    }
-
     /// How the stand-in KMS treats `pq/v1` and the v3 release.
     #[cfg(feature = "mock-attestation")]
     #[derive(Clone, Copy, Debug, PartialEq, Eq)]
     enum Pq {
         /// A mero-kms that predates it: ignores `acceptCapabilities` and
-        /// refuses an ML-KEM key it would not have asked for.
+        /// reports `["rollback/v1"]`.
         Absent,
         /// Offers it to a node that accepts it, and answers only v3 requests,
         /// after checking the node's quote binds both one-time keys.
@@ -2498,12 +2463,12 @@ mod tests {
         /// The release is encapsulated to another ML-KEM key than the node's
         /// (a relay swapped it, and nothing checked the quote).
         SwapKey,
-        /// A v3 request answered as a v1 or v2 one: sealed under X25519 alone.
+        /// A v3 request answered without its ML-KEM ciphertext.
         DropCiphertext,
     }
 
     #[cfg(feature = "mock-attestation")]
-    async fn spawn_kms(strip: bool, pq: Pq) -> Url {
+    async fn spawn_kms(pq: Pq) -> Url {
         use axum::http::StatusCode;
         use axum::routing::post;
         const SESSION_KEY: [u8; 32] = [0x66; 32];
@@ -2519,7 +2484,7 @@ mod tests {
                 .map(|b| engine.decode(b).unwrap().try_into().unwrap())
                 .unwrap_or_else(default_kms_attestation_binding);
             let kms_public = sealed::public_for_test(&TEST_KMS_SECRET);
-            let v2 = request.capabilities && !strip;
+            assert!(request.capabilities, "the node asks for the capabilities");
             let offers_pq = !matches!(pq, Pq::Absent | Pq::StripAccept)
                 && request.accept_capabilities.iter().any(|c| c == "pq/v1");
             let capabilities: &[&str] = if offers_pq {
@@ -2527,21 +2492,14 @@ mod tests {
             } else {
                 &["rollback/v1"]
             };
-            let binding = if v2 {
-                sealed::attest_binding_v2(&binding, &kms_public, capabilities)
-            } else {
-                sealed::attest_binding(&binding, &kms_public)
-            };
+            let binding = sealed::attest_binding_v2(&binding, &kms_public, capabilities);
             let report_data = build_kms_attestation_report_data(&nonce, &binding);
-            let mut answer = json!({
+            Json(json!({
                 "quoteB64": engine.encode(mock_quote_bytes_with_report_data(&report_data)),
                 "reportDataHex": hex::encode(report_data),
                 "transportPublicKeyB64": engine.encode(kms_public),
-            });
-            if v2 {
-                answer["capabilities"] = json!(capabilities);
-            }
-            Json(answer)
+                "capabilities": capabilities,
+            }))
         };
         let challenge = move || async move {
             Json(json!({ "challengeId": "c", "nonceB64": engine.encode([0x33u8; 32]) }))
@@ -2554,15 +2512,13 @@ mod tests {
                 .unwrap();
             let peer = request["peerId"].as_str().unwrap();
             let node = request["rollbackNodeId"].as_u64();
-            let ml_kem_ek = request["mlKemEncapsulationKey"]
-                .as_str()
-                .map(|ek| engine.decode(ek).unwrap());
-            if (pq == Pq::Absent || pq == Pq::StripAccept) != ml_kem_ek.is_none() {
-                return (
-                    StatusCode::BAD_REQUEST,
-                    Json(json!({ "error": "unexpected request version" })),
-                );
-            }
+            assert!(
+                !matches!(pq, Pq::Absent | Pq::StripAccept),
+                "a node asked a KMS without pq/v1 for a key"
+            );
+            let ek = engine
+                .decode(request["mlKemEncapsulationKey"].as_str().unwrap())
+                .unwrap();
             let plaintext = if node == Some(4) {
                 json!({
                     "keyHex": "11".repeat(32),
@@ -2577,86 +2533,49 @@ mod tests {
                 assert!(request.get("rollbackNodeId").is_none());
                 "11".repeat(32)
             };
-            if let Some(ek) = ml_kem_ek.filter(|_| pq != Pq::DropCiphertext) {
-                // What mero-kms checks first: the quote binds both keys.
-                let quote = engine
-                    .decode(request["quoteB64"].as_str().unwrap())
-                    .unwrap();
-                let expected = sealed::request_binding_v3(&seal_to, &ek, peer, node);
-                let quoted = calimero_tee_attestation::verify_mock_attestation(
-                    &quote,
-                    &[0x33; 32],
-                    &expected,
-                )
-                .is_ok_and(|verdict| verdict.is_valid());
-                if !quoted {
-                    return (
-                        StatusCode::UNAUTHORIZED,
-                        Json(json!({ "error": "attestation_verification_failed" })),
-                    );
-                }
-                let encapsulated_to = if pq == Pq::SwapKey {
-                    sealed::MlKemSealKey::generate()
-                        .unwrap()
-                        .encapsulation_key()
-                        .to_vec()
-                } else {
-                    ek
-                };
-                let (mut ciphertext, sealed) = sealed::seal_v3_for_test(
-                    &TEST_KMS_SECRET,
-                    &seal_to,
-                    &encapsulated_to,
-                    &[0x33; 32],
-                    peer,
-                    [0x19; 12],
-                    plaintext.as_bytes(),
+            // What mero-kms checks first: the quote binds both keys.
+            let quote = engine
+                .decode(request["quoteB64"].as_str().unwrap())
+                .unwrap();
+            let expected = sealed::request_binding_v3(&seal_to, &ek, peer, node);
+            let quoted =
+                calimero_tee_attestation::verify_mock_attestation(&quote, &[0x33; 32], &expected)
+                    .is_ok_and(|verdict| verdict.is_valid());
+            if !quoted {
+                return (
+                    StatusCode::UNAUTHORIZED,
+                    Json(json!({ "error": "attestation_verification_failed" })),
                 );
-                if pq == Pq::TamperCiphertext {
-                    ciphertext[100] ^= 1;
-                }
-                let answer = json!({
-                    "sealedKeyB64": engine.encode(sealed),
-                    "sealNonceB64": engine.encode([0x19u8; 12]),
-                    "mlKemCiphertext": engine.encode(ciphertext),
-                });
-                return (StatusCode::OK, Json(answer));
             }
-            let sealed = if node == Some(4) {
-                let record = json!({
-                    "keyHex": "11".repeat(32),
-                    "epoch": 2,
-                    "generation": 2,
-                    "mark": 9,
-                    "sessionIdB64": engine.encode([0x55u8; 16]),
-                    "sessionKeyHex": hex::encode(SESSION_KEY),
-                });
-                sealed::seal_v2_for_test(
-                    &TEST_KMS_SECRET,
-                    &seal_to,
-                    &[0x33; 32],
-                    peer,
-                    [0x19; 12],
-                    record.to_string().as_bytes(),
-                )
+            let encapsulated_to = if pq == Pq::SwapKey {
+                sealed::MlKemSealKey::generate()
+                    .unwrap()
+                    .encapsulation_key()
+                    .to_vec()
             } else {
-                assert!(request.get("rollbackNodeId").is_none());
-                sealed::seal_for_test(
-                    &TEST_KMS_SECRET,
-                    &seal_to,
-                    &[0x33; 32],
-                    peer,
-                    [0x19; 12],
-                    &"11".repeat(32),
-                )
+                ek
             };
-            (
-                StatusCode::OK,
-                Json(json!({
-                    "sealedKeyB64": engine.encode(sealed),
-                    "sealNonceB64": engine.encode([0x19u8; 12]),
-                })),
-            )
+            let (mut ciphertext, sealed) = sealed::seal_v3_for_test(
+                &TEST_KMS_SECRET,
+                &seal_to,
+                &encapsulated_to,
+                &[0x33; 32],
+                peer,
+                [0x19; 12],
+                plaintext.as_bytes(),
+            );
+            if pq == Pq::TamperCiphertext {
+                ciphertext[100] ^= 1;
+            }
+            let mut answer = json!({
+                "sealedKeyB64": engine.encode(sealed),
+                "sealNonceB64": engine.encode([0x19u8; 12]),
+                "mlKemCiphertext": engine.encode(ciphertext),
+            });
+            if pq == Pq::DropCiphertext {
+                answer.as_object_mut().unwrap().remove("mlKemCiphertext");
+            }
+            (StatusCode::OK, Json(answer))
         };
         let raise = move |Json(request): Json<serde_json::Value>| async move {
             let nonce: [u8; 32] = engine
@@ -2688,64 +2607,6 @@ mod tests {
         Url::parse(&format!("http://{addr}/")).unwrap()
     }
 
-    /// A v2 release returns the counters sealed with the key; a relay that strips the capabilities
-    /// leaves the node with the key and no counters, which the node then judges.
-    #[tokio::test]
-    #[cfg(feature = "mock-attestation")]
-    async fn a_v2_release_carries_the_counters_and_a_session_that_raises_them() {
-        enable_mock_kms_attestation_env();
-        let mock = make_mock_verification_result();
-        let mrtd = normalize_attestation_measurement(&mock.quote.body.mrtd);
-        let policy = make_release_policy(&mock, vec!["mock".to_owned()], vec![mrtd]);
-        let identity = Keypair::generate_ed25519();
-        let peer = identity.public().to_peer_id().to_base58();
-
-        let kms = make_probe_kms_config(&spawn_v2_kms(false).await);
-        let released = fetch_storage_key_with_attestor(
-            Some(&kms),
-            &peer,
-            &identity,
-            Some(&policy),
-            Some(4),
-            mock_probe_attestor,
-        )
-        .await
-        .unwrap();
-        assert_eq!(released.key, vec![0x11; 32]);
-        let counters = released.counters.expect("a v2 release");
-        let entry = CounterEntry {
-            generation: 2,
-            mark: 9,
-        };
-        assert_eq!((counters.epoch, counters.entry), (2, Some(entry)));
-        let next = CounterEntry {
-            generation: 2,
-            mark: 10,
-        };
-        let ack = counters.raise(next).await.unwrap();
-        assert_eq!(
-            ack,
-            CounterAck {
-                epoch: 2,
-                entry: next
-            }
-        );
-
-        let kms = make_probe_kms_config(&spawn_v2_kms(true).await);
-        let released = fetch_storage_key_with_attestor(
-            Some(&kms),
-            &peer,
-            &identity,
-            Some(&policy),
-            Some(4),
-            mock_probe_attestor,
-        )
-        .await
-        .unwrap();
-        assert_eq!(released.key, vec![0x11; 32]);
-        assert!(released.counters.is_none(), "stripped: an old KMS's answer");
-    }
-
     /// A fetch against the stand-in KMS that `pq` describes, with counters
     /// (`Some(4)`) or without, under `policy`.
     #[cfg(feature = "mock-attestation")]
@@ -2756,7 +2617,7 @@ mod tests {
     ) -> Result<ReleasedKey> {
         let identity = Keypair::generate_ed25519();
         let peer = identity.public().to_peer_id().to_base58();
-        let kms = make_probe_kms_config(&spawn_kms(false, pq).await);
+        let kms = make_probe_kms_config(&spawn_kms(pq).await);
         fetch_storage_key_with_attestor(
             Some(&kms),
             &peer,
@@ -2779,8 +2640,8 @@ mod tests {
     }
 
     /// A KMS that offers `pq/v1` is asked for a v3 release (the stand-in
-    /// answers nothing else, and checks the quote binds both one-time keys),
-    /// which opens to the same key, counters and session as v2.
+    /// checks the quote binds both one-time keys), which opens to the key and,
+    /// when the node asks, its counters and a session that raises them.
     #[tokio::test]
     #[cfg(feature = "mock-attestation")]
     async fn a_kms_offering_pq_releases_the_key_under_ml_kem_too() {
@@ -2789,7 +2650,9 @@ mod tests {
 
         let released = fetch_pq(Pq::Offered, Some(4), &policy).await.unwrap();
         assert_eq!(released.key, vec![0x11; 32]);
-        let counters = released.counters.expect("a v3 release carries v2's record");
+        let counters = released
+            .counters
+            .expect("a release asked for counters carries them");
         assert_eq!(counters.epoch, 2);
         let next = CounterEntry {
             generation: 2,
@@ -2804,7 +2667,7 @@ mod tests {
         // A probe releases the real key too, so it asks for v3 as well.
         let identity = Keypair::generate_ed25519();
         let peer = identity.public().to_peer_id().to_base58();
-        let kms = make_probe_kms_config(&spawn_kms(false, Pq::Offered).await);
+        let kms = make_probe_kms_config(&spawn_kms(Pq::Offered).await);
         let key = probe_storage_key_with_attestor(
             &kms,
             &peer,
@@ -2842,25 +2705,26 @@ mod tests {
         }
     }
 
-    /// A relay that drops `acceptCapabilities` from the node's `/attest` makes
-    /// the KMS answer `["rollback/v1"]` under a genuine quote: the node speaks
-    /// v2, as to a KMS that predates `pq/v1`, unless the signed release policy
-    /// says this KMS reports `pq/v1`, and then it refuses the KMS.
+    /// A mero-kms without `pq/v1`, or one a relay keeps from reporting it (by
+    /// dropping `acceptCapabilities` from the node's `/attest`), answers
+    /// `["rollback/v1"]` under a genuine quote: the node refuses it before it
+    /// asks for a key, whatever the signed release policy requires, so no
+    /// policy can loosen post-quantum release.
     #[tokio::test]
     #[cfg(feature = "mock-attestation")]
-    async fn a_release_that_requires_pq_cannot_be_downgraded_by_a_relay() {
+    async fn a_kms_without_pq_is_refused_whatever_the_policy() {
         enable_mock_kms_attestation_env();
-        let released = fetch_pq(Pq::StripAccept, Some(4), &pq_test_policy(&[]))
-            .await
-            .unwrap();
-        assert!(released.counters.is_some(), "a v2 release");
-
+        for pq in [Pq::Absent, Pq::StripAccept] {
+            for policy in [pq_test_policy(&[]), pq_test_policy(&["rollback/v1"])] {
+                for node in [Some(4), None] {
+                    let Err(err) = fetch_pq(pq, node, &policy).await else {
+                        panic!("{pq:?} ({node:?}) released a key");
+                    };
+                    assert!(format!("{err:#}").contains("upgrade mero-kms"), "{err:#}");
+                }
+            }
+        }
         let policy = pq_test_policy(&["rollback/v1", "pq/v1"]);
-        let Err(err) = fetch_pq(Pq::StripAccept, Some(4), &policy).await else {
-            panic!("a downgraded KMS released a key");
-        };
-        assert!(format!("{err:#}").contains("lack pq/v1"), "{err:#}");
-        // The same release, unstripped, is spoken to in v3.
         assert!(fetch_pq(Pq::Offered, Some(4), &policy).await.is_ok());
     }
 

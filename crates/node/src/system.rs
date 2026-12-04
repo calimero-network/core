@@ -457,7 +457,7 @@ pub const OPERATOR: &str = "operator";
 
 /// `SetBackupKey` naming a key that is neither an X25519 key (32 bytes) nor an
 /// X-Wing key (1216 bytes) in lowercase hex.
-pub const BAD_BACKUP_KEY: &str = "a backup key is an X25519 key (64 lowercase hex characters, not all zeros) or an X-Wing key (2432 lowercase hex characters)";
+pub const BAD_BACKUP_KEY: &str = "a backup key is an X-Wing key (2432 lowercase hex characters)";
 
 /// `SetBackupKey` by someone who does not upgrade the holder's apps.
 pub const NOT_BACKUP_HOLDER: &str =
@@ -688,14 +688,6 @@ pub struct PackageVersion {
     /// (`Feature::PrivateReleases`). Left out when empty.
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
     pub orgs: BTreeSet<OrgId>,
-    /// The hybrid public key (base64url) whose signature over its manifest verified beside
-    /// the Ed25519 one: from then on its signer's releases must carry a hybrid signature
-    /// under it ([`SystemState::publisher_hybrid_key`],
-    /// [Hybrid publisher signatures](https://calimero-network.github.io/core/protocol/applications/#hybrid-publisher-signatures)).
-    /// Recorded only from `Feature::HybridPublisherKeys`, never for the development key;
-    /// left out when absent.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub hybrid_key: Option<String>,
 }
 
 impl PackageVersion {
@@ -1815,28 +1807,22 @@ pub const NOT_IMPORTABLE: &str =
 pub const ALREADY_HERE: &str =
     "this cluster holds that organization, account, app or passkey already";
 
-/// An X25519 backup key's hex: 32 bytes.
-pub const BACKUP_KEY_HEX_LEN: usize = 64;
+/// An X25519 backup key's hex (32 bytes): recognised only to refuse it
+/// `400 POST_QUANTUM_REQUIRED` rather than as malformed.
+pub const X25519_BACKUP_KEY_HEX_LEN: usize = 64;
 
-/// The largest a backup key's hex is: an X-Wing key, 1216 bytes
-/// ([`cluster_version::Feature::HybridBackupKeys`]).
+/// A backup key's hex: an X-Wing key, 1216 bytes.
 pub const HYBRID_BACKUP_KEY_HEX_LEN: usize = 2432;
 
-/// A backup key as the log takes it: lowercase hex of an X25519 key, not all
-/// zeros (one that agrees on nothing), or, where `hybrid` (the logged version
-/// brings [`cluster_version::Feature::HybridBackupKeys`]), of an X-Wing key.
-/// Only the shape: the API also checks an X-Wing key decodes
+/// A backup key as the log takes it: lowercase hex of an X-Wing key. Only the
+/// shape: the API also checks it decodes
 /// (`calimero_client::recovery::Recipient::from_hex`).
 #[must_use]
-pub fn backup_key_fits(public_key: &str, hybrid: bool) -> bool {
-    let hex = public_key
-        .bytes()
-        .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b));
-    match public_key.len() {
-        BACKUP_KEY_HEX_LEN => hex && public_key.bytes().any(|b| b != b'0'),
-        HYBRID_BACKUP_KEY_HEX_LEN => hybrid && hex,
-        _ => false,
-    }
+pub fn backup_key_fits(public_key: &str) -> bool {
+    public_key.len() == HYBRID_BACKUP_KEY_HEX_LEN
+        && public_key
+            .bytes()
+            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
 }
 
 fn is_zero(n: &u64) -> bool {
@@ -3103,19 +3089,6 @@ impl SystemState {
             .get(signer)
             .map(|b| &b.org)
             .filter(|o| self.orgs.contains_key(o.as_str()))
-    }
-
-    /// The hybrid key `signer` is pinned to: the one recorded on any release it signed
-    /// ([`PackageVersion::hybrid_key`]). Every later release it signs must carry a hybrid
-    /// signature under it
-    /// ([Hybrid publisher signatures](https://calimero-network.github.io/core/protocol/applications/#hybrid-publisher-signatures)).
-    #[must_use]
-    pub fn publisher_hybrid_key(&self, signer: &str) -> Option<&str> {
-        self.packages
-            .values()
-            .filter(|p| p.signer_id == signer)
-            .flat_map(|p| p.versions.values())
-            .find_map(|v| v.hybrid_key.as_deref())
     }
 
     /// The generation the next binding of `signer` signs.
@@ -9639,21 +9612,12 @@ pub const RECOVERY_NOT_READY: Rejection = Rejection::new(
 /// A refusal: someone but the owner manages the recovery key.
 pub const OWNER_ONLY_RECOVERY: &str = "only the organization's owner manages its recovery";
 
-/// A recovery key as the organization keeps it, refused unless it is an
-/// Ed25519 public key or, once the logged version brings
-/// [`cluster_version::Feature::HybridRecoveryKeys`], a hybrid one: an entry logged
-/// before replays as it applied
+/// A recovery key as the organization keeps it, refused unless it is a hybrid
+/// public key
 /// ([Hybrid recovery keys](https://calimero-network.github.io/core/protocol/organizations/#hybrid-recovery-keys)).
-fn recovery_key_of(
-    state: &SystemState,
-    public_key: String,
-    at: u64,
-) -> Result<crate::types::OrgRecovery, &'static str> {
-    const MALFORMED: &str = "a recovery key is a base64url Ed25519 or hybrid public key";
-    let key = calimero_identity::recovery::parse_public(&public_key).map_err(|_| MALFORMED)?;
-    if key.is_hybrid() && !state.cluster_brings(cluster_version::Feature::HybridRecoveryKeys) {
-        return Err(MALFORMED);
-    }
+fn recovery_key_of(public_key: String, at: u64) -> Result<crate::types::OrgRecovery, &'static str> {
+    const MALFORMED: &str = "a recovery key is a base64url hybrid ed25519+ml-dsa-65 public key";
+    let _key = calimero_identity::recovery::parse_public(&public_key).map_err(|_| MALFORMED)?;
     Ok(crate::types::OrgRecovery {
         public_key,
         set_at: at,

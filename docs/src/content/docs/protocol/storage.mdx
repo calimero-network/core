@@ -223,20 +223,17 @@ Index and time are zero-padded to 20 digits, so names sort oldest first; the
 newest `KEEP` (3) per subject stay, and a subject unchanged since its last file
 is not written again.
 
-An `.rbak` file (`calimero_client::recovery`) is in format 1 when it is sealed
-to an X25519 backup key and format 2 when it is sealed to an X-Wing key
-(X25519 + ML-KEM-768, draft-connolly-cfrg-xwing-kem). Once the cluster brings
-`hybridSignatures` (1.0.0-rc.41), a file sealed to an X-Wing key is format 3:
+An `.rbak` file (`calimero_client::recovery`) is sealed to an X-Wing backup key
+(X25519 + ML-KEM-768, draft-connolly-cfrg-xwing-kem) and written in format 3:
 sealed as format 2, signed by the receipt key's hybrid `ed25519+ml-dsa-65`
 form, the key `v3` session tokens are signed with
-([Hybrid session tokens](/protocol/identities/#hybrid-session-tokens)); a file
-sealed to an X25519 key stays format 1. A node started with
-`--post-quantum-only` ([Deployment](/operate/deployment/#post-quantum-only))
-writes format 3 from its start and never format 1: it refuses an X25519 backup
-key `400 POST_QUANTUM_REQUIRED`, and an app whose holder still has one counts as
-without a key. It also refuses `POST /recover/holder` for a holder whose files
-are sealed to an X25519 key, which would make it the holder's key. The holder's
-key and the cluster pick the format, and a reader opens all three:
+([Hybrid session tokens](/protocol/identities/#hybrid-session-tokens)). A
+reader opens formats 2 and 3. Format 1, sealed to an X25519 key by releases
+before 1.0.0-rc.41, is neither written nor read: `verify_header` refuses it and
+a node answers `400 BAD_RECOVERY_FILE`; an X25519 backup key is refused `400
+POST_QUANTUM_REQUIRED`
+([1.0.0-rc.41: post-quantum only](/operate/compatibility/#100-rc41-post-quantum-only)).
+A file is:
 
 1. the first line: `calimero.recovery-backup.v1\n` (`MAGIC`),
    `calimero.recovery-backup.v2\n` (`MAGIC_V2`) or
@@ -250,26 +247,26 @@ key and the cluster pick the format, and a reader opens all three:
    `enc` and `wrappedKey` (the body's data key, sealed with HPKE, RFC 9180,
    base mode, HKDF-SHA256, AES-256-GCM), `size` and `sha256` of the plaintext,
    `bodyBytes` and `bodySha256` of the ciphertext, `signingKey` (the node's
-   receipt key) and `attestation`; format 2 adds `kem: "x-wing"`; format 3
-   adds `kem: "x-wing"` and `signingKeyHybrid` (the receipt key's hybrid form,
+   receipt key), `attestation` and `kem: "x-wing"`; format 3 adds
+   `signingKeyHybrid` (the receipt key's hybrid form,
    1984 bytes in hex, whose Ed25519 half is `signingKey`), which no earlier
    format may carry;
 3. the signature over the format's label, `calimero.recovery-backup.v1\0`,
    `calimero.recovery-backup.v2\0` or `calimero.recovery-backup.v3\0`,
    followed by the header bytes: the receipt key's Ed25519 signature (64
-   bytes) in formats 1 and 2; in format 3 the hybrid one, 3373 bytes, the
+   bytes) in format 2; in format 3 the hybrid one, 3373 bytes, the
    Ed25519 signature then ML-DSA-65's (3309 bytes), both of which must hold;
 4. the body: the plaintext sealed under that data key in 64 KiB AES-256-GCM
    STREAM chunks.
 
-| | Format 1 | Formats 2 and 3 |
-| --- | --- | --- |
-| Backup key (`recipient`) | X25519, 32 bytes (64 hex) | X-Wing, 1216 bytes (2432 hex): ML-KEM-768's encapsulation key, then X25519's |
-| Private half the holder keeps | the X25519 key, 32 bytes | the X-Wing seed, 32 bytes |
-| HPKE KEM (`kem_id`) | DHKEM(X25519, HKDF-SHA256) (`0x0020`) | X-Wing (`0x647a`): `enc` is the 1120-byte ciphertext, the shared secret X-Wing's own |
-| HPKE `info` | `calimero.recovery-backup.v1` | `calimero.recovery-backup.v2` |
-| HPKE associated data | `calimero.recovery-backup.key.v1` | `calimero.recovery-backup.key.v2` |
-| Signature | Ed25519, 64 bytes | format 2: Ed25519, 64 bytes; format 3: `ed25519+ml-dsa-65`, 3373 bytes |
+| | Formats 2 and 3 |
+| --- | --- |
+| Backup key (`recipient`) | X-Wing, 1216 bytes (2432 hex): ML-KEM-768's encapsulation key, then X25519's |
+| Private half the holder keeps | the X-Wing seed, 32 bytes |
+| HPKE KEM (`kem_id`) | X-Wing (`0x647a`): `enc` is the 1120-byte ciphertext, the shared secret X-Wing's own |
+| HPKE `info` | `calimero.recovery-backup.v2` |
+| HPKE associated data | `calimero.recovery-backup.key.v2` |
+| Signature | format 2: Ed25519, 64 bytes; format 3: `ed25519+ml-dsa-65`, 3373 bytes |
 
 `crates/client/tests/fixtures/recovery-v2.json` is a format-2 header sealed
 from fixed inputs (the seed, X-Wing's 64 bytes of encapsulation randomness, the
@@ -281,11 +278,12 @@ open both, and agree on the X-Wing draft's own test vectors
 
 The `attestation` is the writing node's `purpose=receipts` quote over the nonce
 `SHA-256("calimero.recovery-backup.attest.v1\0" || u32 length || cluster ||
-u64 node)` and the receipt-key binding (`receipt-key.v3`: the key, the
-governance, the cluster and the node id); a format-3 file's is the
-`hybrid=true` form, `receipt-key.v4`, binding the whole hybrid key
-(`receiptKeyHybrid`, which must be the header's `signingKeyHybrid`), so its
-ML-DSA half counts only when attested hardware holds it. A reader checks the
+u64 node)` and the hybrid receipt-key binding (`receipt-key.v4`: the whole
+hybrid key, the governance, the cluster and the node id); `receiptKeyHybrid`
+must be the header's `signingKeyHybrid`, so its ML-DSA half counts only when
+attested hardware holds it. A reader takes no other binding, so a format-2
+file, whose attestation (written before 1.0.0-rc.41) bound `receipt-key.v3`,
+passes `verify_header` but not `verify_attestation`. A reader checks the
 signature, that the attestation names the header's cluster and node and binds
 the signing key, and the quote under its own policy, before it opens a key; a node takes
 no recovery file whose attestation its peer policy refuses
@@ -306,7 +304,7 @@ refuses what a later release wrote instead of misreading it:
 | Snapshot and backup files | the first line, `CALIMERO-SNAPSHOT-<n>` (`calimero_log::SNAPSHOT_FORMAT`) | 6 (format 2's framing, store format 8's rows; only format 6 is read; formats 4 and 5, store formats 6's and 7's rows, were no release) | none: every file says its format |
 | A component app's log entries (with the outcomes and file marks they carry) | the first byte, a CBOR integer below 24 (`component::ENTRY_FORMAT`); a JSON entry (format 1) starts `{` | 3 (CBOR, each command `{ "op", "args" }`, its name first; only format 3 is read) | format 1, JSON, and format 2, CBOR with fields beside `op`: refused |
 | Sealed files and their segments | the domain strings the chunk AAD and the file id are bound to (`calimero.file.v1`, `calimero.file.segments.v1`) | v1 | none |
-| Recovery files (`.rbak`) | the first line, `calimero.recovery-backup.v1` or `.v2`, and the header's `format` (`calimero_client::recovery::FORMAT`) | 1 (sealed to an X25519 key) and 2 (sealed to an X-Wing key); both are read | none |
+| Recovery files (`.rbak`) | the first line, `calimero.recovery-backup.v2` or `.v3`, and the header's `format` (`calimero_client::recovery::FORMAT`) | 2 (sealed to an X-Wing key) and 3 (format 2 signed hybrid) are read; 1 (sealed to an X25519 key) is refused, a hard cutover in 1.0.0-rc.41 | none |
 
 The store's format is settled when the engine opens it, before any group
 starts: an empty store takes the current format, and a store in any other
@@ -444,15 +442,15 @@ With `--recovery-dir`, every `node::recovery_disk::RECOVERY_EVERY` (5 min) each 
 every app it holds (leader or not; `Node::write_recovery`), the app's snapshot as portable rows
 (`calimero_log::read_snapshot_rows`: hidden rows by the key they hide), the code it runs, and per
 holder its `system::HolderSlice` (the operator's: the whole `SystemState`), each a `.rbak` file
-sealed to the holder's key (HPKE; format 1 to an X25519 key, format 2 to an X-Wing key,
+sealed to the holder's X-Wing key (HPKE, format 3,
 `recovery::Recipient`, the module `recovery/hpke_base.rs` running RFC 9180's base-mode key schedule
 for X-Wing; a fresh data key per file, 64 KiB AES-256-GCM STREAM chunks) and signed
-by the receipt key, its `purpose=receipts` attestation in the header
+by the hybrid receipt key, its `purpose=receipts` attestation in the header
 (`recovery_disk::attestation_nonce`).
 The holder is whoever upgrades the app (`SystemState::backup_holder`: the operator, else the app's
 org or owner account; a publisher-upgraded package's too).
-`SetBackupKey` (`Feature::BackupKeys`; an X-Wing key, 2432 hex, `Feature::HybridBackupKeys`, which
-apply also reads from the logged version, `system::backup_key_fits`;
+`SetBackupKey` (`Feature::BackupKeys`; an X-Wing key, 2432 hex, `system::backup_key_fits`, at the API
+and at apply;
 `SystemState::may_set_backup_key`, `backup_keys`):
 `/ops/backup-key` (operator-signed `operator / __set_backup_key / { publicKey }`),
 `/orgs/{org}/backup-key` and `/auth/backup-key` (passkey, `org:<org>` / `account:<a>`).

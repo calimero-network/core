@@ -15,7 +15,6 @@ eyre.workspace = true
 futures-util.workspace = true
 ed25519-dalek.workspace = true
 hex.workspace = true
-hpke.workspace = true
 serde_json_canonicalizer.workspace = true
 sha2.workspace = true
 reqwest = { workspace = true, features = ["json", "stream"] }

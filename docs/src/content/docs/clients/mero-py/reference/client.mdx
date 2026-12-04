@@ -296,12 +296,12 @@ client.orgs.recovery_finish(org=org)            # approved with that account's p
 
 `client.orgs.recovery_cancel(org=org)` is the owner's way to stop it.
 
-The same seed also makes a hybrid key, `ed25519+ml-dsa-65`
-(`Client.recovery_hybrid_public_key(seed)`, from core 1.0.0-rc.41): set it
-instead of `Client.recovery_public_key(seed)` and the organization takes only
-hybrid (v2) signatures ([Hybrid recovery keys](/protocol/organizations/#hybrid-recovery-keys)). `start_recovery` signs v2
-(`Client.sign_recovery_v2`), which an organization with either key takes, and
-signs v1 when the cluster answers `409 FEATURE_NOT_ACTIVE`.
+The key is the seed's hybrid key, `ed25519+ml-dsa-65` (1984 bytes), and
+`start_recovery` sends its hybrid `calimero.org-recovery.v2` signature
+(`Client.sign_recovery`), both halves of which the node checks
+([Hybrid recovery keys](/protocol/organizations/#hybrid-recovery-keys)). An
+Ed25519 key or signature, what releases before 1.0.0-rc.41 made, is refused
+`400 POST_QUANTUM_REQUIRED`.
 
 ## Uploads
 

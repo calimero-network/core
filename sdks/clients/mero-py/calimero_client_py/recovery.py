@@ -15,17 +15,17 @@ it never reaches a node. This is the holder's side, for operators and scripts:
    ``POST /recover/holder`` (:func:`holder_recovery_body`).
 
 The format is core's ``calimero_client::recovery``: HPKE (RFC 9180) base mode,
-HKDF-SHA256, AES-256-GCM. Format 1 seals to an X25519 key with
-DHKEM(X25519, HKDF-SHA256); format 2 to an X-Wing key (X25519 + ML-KEM-768,
+HKDF-SHA256, AES-256-GCM. Format 2 seals to an X-Wing key (X25519 + ML-KEM-768,
 ``kem_id`` 0x647a, header ``kem: "x-wing"``), whose decapsulation is written
-here over ``cryptography``'s ML-KEM-768 and X25519. The header is JSON signed by
-the node's Ed25519 receipt key over its format's signing label
-(:data:`SIGNING_LABEL`, :data:`SIGNING_LABEL_V2`) and its bytes. Format 3 seals
-as format 2 and is signed by the receipt key's hybrid ``ed25519+ml-dsa-65``
-form (:data:`SIGNING_LABEL_V3`), which the header names (``signingKeyHybrid``)
-and its attestation binds (``receipt-key.v4``). The tests open what core
-sealed, in all three formats. :func:`verify_attestation` checks that a header's
-signing key is an attested node's receipt key, through the caller's quote
+here over ``cryptography``'s ML-KEM-768 and X25519, and its header is JSON
+signed by the node's Ed25519 receipt key over :data:`SIGNING_LABEL_V2` and its
+bytes. Format 3, what every node writes, seals as format 2 and is signed by the
+receipt key's hybrid ``ed25519+ml-dsa-65`` form (:data:`SIGNING_LABEL_V3`),
+which the header names (``signingKeyHybrid``). Format 1 (sealed to an X25519
+key) is refused: it is not post-quantum (core 1.0.0-rc.41, "post-quantum
+only"). The tests open what core sealed, in formats 2 and 3.
+:func:`verify_attestation` checks that a header's signing key is an attested
+node's hybrid receipt key (``receipt-key.v4``), through the caller's quote
 verifier (core's ``verify_attestation``).
 
 Needs the ``cryptography`` package, 47 or newer for ML-KEM, and one with
@@ -44,25 +44,21 @@ from typing import Any, Callable, Dict, Iterable, List, Optional
 RECOVERY_FORMAT = 3
 """The newest format this release reads."""
 FORMAT_X25519 = 1
+"""Sealed to an X25519 key: refused."""
 FORMAT_X_WING = 2
 FORMAT_HYBRID = 3
 """Sealed as format 2, signed by the hybrid receipt key."""
-SIGNING_LABEL = b"calimero.recovery-backup.v1\x00"
 SIGNING_LABEL_V2 = b"calimero.recovery-backup.v2\x00"
 SIGNING_LABEL_V3 = b"calimero.recovery-backup.v3\x00"
 HYBRID_PUBLIC_KEY_BYTES = 32 + 1952
 """A hybrid key: Ed25519's 32 bytes, then ML-DSA-65's 1952."""
 HYBRID_SIGNATURE_BYTES = 64 + 3309
 """A hybrid signature: Ed25519's 64 bytes, then ML-DSA-65's 3309."""
-HPKE_INFO = b"calimero.recovery-backup.v1"
-HPKE_AAD = b"calimero.recovery-backup.key.v1"
 HPKE_INFO_V2 = b"calimero.recovery-backup.v2"
 HPKE_AAD_V2 = b"calimero.recovery-backup.key.v2"
 KEM_X_WING = "x-wing"
 X_WING_KEM_ID = 0x647A
 """X-Wing's HPKE ``kem_id`` (draft-connolly-cfrg-xwing-kem, "Use in HPKE")."""
-
-_KEM_SUITE = b"KEM" + (0x0020).to_bytes(2, "big")
 
 
 def _hpke_suite(kem_id: int) -> bytes:
@@ -74,7 +70,6 @@ def _hpke_suite(kem_id: int) -> bytes:
     )
 
 
-_HPKE_SUITE = _hpke_suite(0x0020)
 _X_WING_LABEL = b"\\.//^\\"
 _X_WING_CIPHERTEXT_BYTES = 1120
 
@@ -99,13 +94,13 @@ def holder_key(holder: Dict[str, str]) -> str:
     )
 
 
-def new_backup_key_pair(kind: str = "x-wing") -> Dict[str, Any]:
+def new_backup_key_pair() -> Dict[str, Any]:
     """``{"secret": bytes(32), "public_key": hex}``: keep the secret off every node.
 
-    ``kind`` is ``"x-wing"`` (the default: the secret is the X-Wing seed, the
-    public key 2432 hex, its files format 2) or ``"x25519"`` (64 hex, format 1)."""
+    The secret is an X-Wing seed and the public key 2432 hex; the files sealed
+    to it are format 3."""
     secret = os.urandom(32)
-    return {"secret": secret, "public_key": backup_public_key(secret, kind)}
+    return {"secret": secret, "public_key": backup_public_key(secret)}
 
 
 def _raw(public_key) -> bytes:
@@ -144,15 +139,10 @@ def x_wing_decapsulate(ciphertext: bytes, seed: bytes) -> bytes:
     return hashlib.sha3_256(ss_m + ss_x + ct_x + public[1184:] + _X_WING_LABEL).digest()
 
 
-def backup_public_key(secret: bytes, kind: str) -> str:
-    """The public key (hex) of a backup key's secret of ``kind``
-    (``"x-wing"`` or ``"x25519"``)."""
-    if kind == "x-wing":
-        return _x_wing_expand(secret)[2].hex()
-    if kind != "x25519":
-        raise ValueError(f"a backup key is x-wing or x25519, not {kind!r}")
-    _, x25519, _ = _crypto()
-    return _raw(x25519.X25519PrivateKey.from_private_bytes(secret).public_key()).hex()
+def backup_public_key(secret: bytes) -> str:
+    """The X-Wing public key (hex, 2432 digits) of a backup key's secret (its
+    32-byte seed)."""
+    return _x_wing_expand(secret)[2].hex()
 
 
 def _verify_hybrid(public: bytes, message: bytes, signature: bytes) -> bool:
@@ -186,19 +176,25 @@ def _verify_hybrid(public: bytes, message: bytes, signature: bytes) -> bool:
 
 def verify_header(header: str, signature: str) -> Dict[str, Any]:
     """A listed file's header (the JSON text as signed), checked against the
-    node's signature (hex): Ed25519's, or in format 3 both halves of the
-    hybrid key the header names. Refuses a newer format or a bad signature."""
+    node's signature (hex): Ed25519's in format 2, both halves of the hybrid
+    key the header names in format 3. Refuses format 1, a newer format or a
+    bad signature."""
     ed25519, _, _ = _crypto()
     from cryptography.exceptions import InvalidSignature
 
     parsed = json.loads(header)
     fmt = parsed.get("format")
-    if not isinstance(fmt, int) or not FORMAT_X25519 <= fmt <= RECOVERY_FORMAT:
+    if fmt == FORMAT_X25519:
+        raise ValueError(
+            "recovery file format 1 (sealed to an X25519 key) is no longer read: it is "
+            "not post-quantum; recover from a file of format 2 or 3"
+        )
+    if not isinstance(fmt, int) or not FORMAT_X_WING <= fmt <= RECOVERY_FORMAT:
         raise ValueError(
             f"recovery file format {fmt} is not one this release reads ({RECOVERY_FORMAT})"
         )
     kem = parsed.get("kem")
-    if kem != (None if fmt == FORMAT_X25519 else KEM_X_WING):
+    if kem != KEM_X_WING:
         raise ValueError(f"recovery file format {fmt} does not seal with KEM {kem!r}")
     hybrid = parsed.get("signingKeyHybrid")
     if fmt == FORMAT_HYBRID:
@@ -221,9 +217,8 @@ def verify_header(header: str, signature: str) -> Dict[str, Any]:
     key = ed25519.Ed25519PublicKey.from_public_bytes(
         bytes.fromhex(parsed["signingKey"])
     )
-    label = SIGNING_LABEL_V2 if fmt == FORMAT_X_WING else SIGNING_LABEL
     try:
-        key.verify(bytes.fromhex(signature), label + header.encode())
+        key.verify(bytes.fromhex(signature), SIGNING_LABEL_V2 + header.encode())
     except InvalidSignature:
         raise ValueError("the node's signature over the header does not hold") from None
     return parsed
@@ -281,33 +276,24 @@ def _open_base(
 
 
 def open_data_key(header: Dict[str, Any], secret: bytes) -> bytes:
-    """Open a file's data key (32 bytes) with the holder's secret: the X25519
-    private key in format 1, the X-Wing seed in formats 2 and 3."""
-    _, x25519, _ = _crypto()
+    """Open a file's data key (32 bytes) with the holder's secret, the X-Wing
+    seed (formats 2 and 3)."""
     fmt, kem = header.get("format"), header.get("kem")
-    wrapped = bytes.fromhex(header["wrappedKey"])
-    if fmt in (FORMAT_X_WING, FORMAT_HYBRID) and kem == KEM_X_WING:
-        if backup_public_key(secret, "x-wing") != header["recipient"]:
-            raise ValueError("this key is not the one the file was sealed to")
-        try:
-            shared = x_wing_decapsulate(bytes.fromhex(header["enc"]), secret)
-        except Exception:  # noqa: BLE001 -- a malformed or non-contributory ciphertext
-            raise ValueError("this key does not open the file") from None
-        return _open_base(
-            _hpke_suite(X_WING_KEM_ID), shared, HPKE_INFO_V2, HPKE_AAD_V2, wrapped
-        )
-    if fmt != FORMAT_X25519 or kem is not None:
+    if fmt not in (FORMAT_X_WING, FORMAT_HYBRID) or kem != KEM_X_WING:
         raise ValueError(f"recovery file format {fmt} is not one this release reads")
-    if backup_public_key(secret, "x25519") != header["recipient"]:
+    if backup_public_key(secret) != header["recipient"]:
         raise ValueError("this key is not the one the file was sealed to")
-    sk = x25519.X25519PrivateKey.from_private_bytes(secret)
-    enc = bytes.fromhex(header["enc"])
-    dh = sk.exchange(x25519.X25519PublicKey.from_public_bytes(enc))
-    prk = _labeled_extract(_KEM_SUITE, b"", "eae_prk", dh)
-    shared = _labeled_expand(
-        _KEM_SUITE, prk, "shared_secret", enc + bytes.fromhex(header["recipient"]), 32
+    try:
+        shared = x_wing_decapsulate(bytes.fromhex(header["enc"]), secret)
+    except Exception:  # noqa: BLE001 -- a malformed or non-contributory ciphertext
+        raise ValueError("this key does not open the file") from None
+    return _open_base(
+        _hpke_suite(X_WING_KEM_ID),
+        shared,
+        HPKE_INFO_V2,
+        HPKE_AAD_V2,
+        bytes.fromhex(header["wrappedKey"]),
     )
-    return _open_base(_HPKE_SUITE, shared, HPKE_INFO, HPKE_AAD, wrapped)
 
 
 def recovery_attestation_nonce(cluster: str, node: int) -> str:
@@ -322,25 +308,15 @@ def recovery_attestation_nonce(cluster: str, node: int) -> str:
     return hashlib.sha256(data).hexdigest()
 
 
-def receipt_key_binding(
-    receipt_key: bytes, governance: Any, cluster: str, node: int
-) -> str:
-    """What a receipt-key quote binds after its nonce (core's ``receipt_key_binding``,
-    ``receipt-key.v3``), hex: the key, the governance as the node serialized it,
-    and the cluster (u32-BE length-prefixed) and node id (u64 BE), so one node's
-    quote never stands for another node's or another cluster's."""
-    return _binding(
-        b"calimero.tee-attest.receipt-key.v3", receipt_key, governance, cluster, node
-    )
-
-
 def hybrid_receipt_key_binding(
     hybrid_key: bytes, governance: Any, cluster: str, node: int
 ) -> str:
     """What a hybrid receipt-key quote binds after its nonce (core's
-    ``hybrid_receipt_key_binding``, ``receipt-key.v4``), hex:
-    :func:`receipt_key_binding`'s fields with the whole hybrid key (Ed25519's
-    32 bytes, then ML-DSA-65's 1952) in place of the Ed25519 key."""
+    ``hybrid_receipt_key_binding``, ``receipt-key.v4``), hex: the whole hybrid
+    key (Ed25519's 32 bytes, then ML-DSA-65's 1952), the governance as the node
+    serialized it, and the cluster (u32-BE length-prefixed) and node id (u64
+    BE), so one node's quote never stands for another node's or another
+    cluster's."""
     return _binding(
         b"calimero.tee-attest.receipt-key.v4", hybrid_key, governance, cluster, node
     )
@@ -363,8 +339,9 @@ def verify_attestation(
 
     ``verify_quote(quote_b64, nonce_hex, report_data_suffix_hex)`` must verify
     the quote against Intel's root and trusted measurements and check that its
-    report data is the nonce followed by the suffix (in format 3, the hybrid
-    key's ``receipt-key.v4`` binding). Raises ``ValueError``.
+    report data is the nonce followed by the suffix: the hybrid receipt key's
+    ``receipt-key.v4`` binding, whose Ed25519 half is the key that signed the
+    file. Raises ``ValueError``.
     """
     doc = header.get("attestation")
     if not isinstance(doc, dict) or not isinstance(doc.get("quote"), str):
@@ -376,26 +353,23 @@ def verify_attestation(
     nonce = recovery_attestation_nonce(header["cluster"], header["node"])
     if doc.get("nonce") != nonce:
         raise ValueError("the attestation is not over the recovery nonce")
-    if header.get("format") == FORMAT_HYBRID:
-        # The ML-DSA half counts only when attested hardware holds it.
-        hybrid = header.get("signingKeyHybrid")
-        if not isinstance(hybrid, str) or doc.get("receiptKeyHybrid") != hybrid:
-            raise ValueError(
-                "the attestation does not bind the hybrid key that signed the file"
-            )
-        suffix = hybrid_receipt_key_binding(
-            bytes.fromhex(hybrid),
-            doc.get("governance"),
-            header["cluster"],
-            header["node"],
+    hybrid = doc.get("receiptKeyHybrid")
+    if not isinstance(hybrid, str) or hybrid[:64] != header["signingKey"]:
+        raise ValueError("the attestation binds no hybrid key of the signing key")
+    # The ML-DSA half counts only when attested hardware holds it.
+    if (
+        header.get("format") == FORMAT_HYBRID
+        and header.get("signingKeyHybrid") != hybrid
+    ):
+        raise ValueError(
+            "the attestation does not bind the hybrid key that signed the file"
         )
-    else:
-        suffix = receipt_key_binding(
-            bytes.fromhex(header["signingKey"]),
-            doc.get("governance"),
-            header["cluster"],
-            header["node"],
-        )
+    suffix = hybrid_receipt_key_binding(
+        bytes.fromhex(hybrid),
+        doc.get("governance"),
+        header["cluster"],
+        header["node"],
+    )
     if not verify_quote(doc["quote"], nonce, suffix):
         raise ValueError("the quote was not accepted")
 

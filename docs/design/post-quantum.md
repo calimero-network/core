@@ -3,9 +3,13 @@
 Why: a recorded X25519 exchange opens once a cryptographically relevant
 quantum computer (CRQC) exists ("harvest now, decrypt later"), and NSA's CNSA
 2.0 asks for ML-KEM and ML-DSA. Every change here is **hybrid**: the classic
-primitive stays, and the result holds while either the classic or the
-post-quantum half holds. Nothing classic is removed; old data and old peers
-keep working through the readers and fallbacks each section names.
+primitive stays inside the construction, and the result holds while either the
+classic or the post-quantum half holds. From 1.0.0-rc.41 each construction keeps
+**only** its hybrid form: the classic form (X25519 or Ed25519 alone) is refused,
+not kept as a fallback (section 7). rc.41 is a hard cutover (it reads no rc.40
+data and shares no group with an rc.40 node), so the only classic artefacts left
+are ones that arrive from outside: older SDKs, Ed25519-only releases, format-1
+recovery files and mero-kms releases without `pq/v1`.
 
 This page pins the formats every implementation (Rust, mero-js, mero-py,
 mero-kotlin, mero-swift, mero-kms, app-registry) must produce byte for byte.
@@ -63,53 +67,29 @@ keys      prk = HKDF-Extract(salt = Noise handshake hash h, ikm = k_req || k_res
 exchange  unchanged (envelope version byte 0x02)
 ```
 
-A node of an earlier release answers `400 malformed`; a client in `Prefer`
-mode then opens a classic session (asked again once the transport key
-changes), `Require` refuses, `Off` never asks. SDK clients (mero-js,
-mero-kotlin, mero-swift) default to `Prefer`.
+The classic handshakes (`0x02` NK, `0x03` IK) are refused `400
+post_quantum_required`, and every client (`calimero-sealed`, so `meroctl`, peers
+and mero-py; mero-js, mero-kotlin, mero-swift) opens only `0x04`/`0x05`. There
+is no fallback, so nothing to downgrade to: a client treats any refusal of its
+hybrid handshake as an error, and no in-channel signal (the `x-calimero-pq`
+header and the `GET /health` probe of earlier drafts) is needed
+([Post-quantum only](https://calimero-network.github.io/core/protocol/networking/#post-quantum-only)).
 
-### Downgrade protection
+## 2. Recovery disk (`.rbak` formats 2 and 3; done: `calimero_client::recovery`, mero-js, mero-py)
 
-The refusal comes in the clear, so an active attacker could forge it against
-a current node and record a classic session. The signal that tells the two
-apart travels inside the channel
-([Downgrade protection](https://calimero-network.github.io/core/protocol/networking/#downgrade-protection)):
-
-```text
-node      every sealed response head ends in ["x-calimero-pq", "handshake"]
-          (set last by the sealed server, replacing any the route set)
-client    Prefer, hybrid refused (malformed / unsupported_version):
-            open classic, send sealed GET /health in it before anything of the caller's
-            head lists "handshake"  -> drop the session, DowngradeDetected, try hybrid next time
-            head without it         -> earlier release: classic until the transport key changes
-            no sealed answer        -> error
-          Off: no probe; Require: no fallback
-peers     Require once the cluster brings hybridSignatures (1.0.0-rc.41, the
-          hybrid handshake's release); Prefer with the probe before
-receipts  the entry node fetches each replica's purpose=receipts&hybrid=true
-          attestation through its sealed peer channel, so hybrid=true cannot be
-          stripped on the way
-```
-
-Every client of the wire format does the same: `calimero-sealed` (and so
-`meroctl`, peers and mero-py), mero-js, mero-kotlin and mero-swift. A client
-that predates the header ignores it.
-
-## 2. Recovery disk (`.rbak` format 2; done: `calimero_client::recovery`, mero-js, mero-py)
-
-- A holder's backup key may be an **X-Wing public key** (1216 bytes, 2432 hex)
-  as well as an X25519 one (32 bytes, 64 hex). Setting an X-Wing key is a
-  `Feature` (`HybridBackupKeys`), refused `409 FEATURE_NOT_ACTIVE` below it.
-- Clients make X-Wing key pairs by default; the private half is the 32-byte
-  X-Wing seed, written as before (64 hex).
+- A holder's backup key is an **X-Wing public key** (1216 bytes, 2432 hex).
+  An X25519 key (32 bytes, 64 hex) is refused `400 POST_QUANTUM_REQUIRED`.
+- Clients make X-Wing key pairs only; the private half is the 32-byte X-Wing
+  seed (64 hex).
 - A file sealed to an X-Wing key is format 2, magic `calimero.recovery-backup.v2\n`,
   signing label `calimero.recovery-backup.v2\0`; its data key is sealed with
   RFC 9180 HPKE base mode, KEM X-Wing (`kem_id` 0x647a), HKDF-SHA256, AES-256-GCM,
   info `calimero.recovery-backup.v2`, aad `calimero.recovery-backup.key.v2`.
   `enc` is the 1120-byte X-Wing ciphertext. Header fields are format 1's plus
-  `kem: "x-wing"`. A file sealed to an X25519 key stays format 1.
-- Readers open format 1 and 2 (and, since the hybrid receipt key, format 3:
-  format 2 signed by both halves, section 4).
+  `kem: "x-wing"`.
+- Nodes write format 3 (format 2 signed by both halves of the hybrid receipt
+  key, section 4). Readers open formats 2 and 3; format 1 (HPKE to an X25519
+  key, releases before 1.0.0-rc.41) is refused.
 - `kem_id` 0x647a is X-Wing's in the draft's "Use in HPKE" section and IANA's
   HPKE KEM registry; HPKE takes X-Wing's own 32-byte secret as the KEM's
   shared secret (no DHKEM extract-and-expand). The `hpke` crate (0.13) has no
@@ -118,8 +98,7 @@ that predates the header ignores it.
   vectors). RustCrypto `hpke` 0.15.2, whose X-Wing KEM uses `kem_id` 0x647a
   (citing draft-ietf-hpke-pq-03), opens `crates/client/tests/fixtures/recovery-v2.json`
   to its data key, so the hand-written schedule is that crate's HPKE; moving
-  format 1 and 2 onto hpke 0.15 would drop both the hand-written schedule and
-  the `x25519-dalek@2` skip in `deny.toml`. RustCrypto `x-wing` 0.1.1 implements draft 06 and
+  onto hpke 0.15 would drop the hand-written schedule. RustCrypto `x-wing` 0.1.1 implements draft 06 and
   `@noble/post-quantum` 0.7.1 (`ml_kem768_x25519`) draft 10; both pass the
   draft-06 vectors (`crates/client/tests/fixtures/x-wing-draft-06.json`), and
   mero-py's decapsulation is written over `cryptography` (47+) ML-KEM-768.
@@ -143,13 +122,13 @@ response            adds mlKemCiphertext (base64)
 ```
 
 `*_V3` domains are `mero-kms/sealed-get-key/v3`, `mero-kms/sealed-key/v3`. A
-v3 release seals what v1 or v2 would (the key hex, or with `rollbackNodeId` the
-record with the counters and the session). The node asks for `pq/v1` with
-`/attest`'s `acceptCapabilities: ["pq/v1"]`; mero-kms reports it only then, so
-a node that predates it still gets `["rollback/v1"]`, and a KMS without `pq/v1`
-is spoken to in v1 or v2 as before. A relay that drops `acceptCapabilities`
-gets the same answer as an older KMS, so a release whose signed policy lists
-`pq/v1` in `kms.required_capabilities` is refused without it. The KMS client's
+v3 release seals the key hex, or with `rollbackNodeId` the record with the
+counters and the session. The node asks for `pq/v1` with `/attest`'s
+`acceptCapabilities: ["pq/v1"]` and takes only a KMS that reports exactly
+`["rollback/v1", "pq/v1"]`: one without `pq/v1`, or one a relay kept from
+reporting it by dropping `acceptCapabilities`, gets no key request, whatever the
+signed policy's `kms.required_capabilities` says (it can require more, never
+less). `sealed-key/v1` and `v2` (X25519 alone) are neither asked for nor opened. The KMS client's
 TLS uses rustls' aws-lc-rs provider, offering `X25519MLKEM768` first
 (section 5).
 
@@ -157,12 +136,12 @@ TLS uses rustls' aws-lc-rs provider, offering `X25519MLKEM768` first
 
 | Domain | Key | Change |
 | --- | --- | --- |
-| Session tokens | node receipt key | **Done** (feature `hybridSignatures`, 1.0.0-rc.41): token `v3.<claims>.<hybrid sig>`, label `calimero.session.v3\0`, issued once the cluster brings the feature, v2 and v3 both verified; the receipt key's ML-DSA half is bound in its attestation (`receipt-key.v4`, asked with `hybrid=true`); verified tokens are cached by hash until expiry (`MAX_VERIFIED_SESSIONS`) so a request pays one lookup, not a verification ([Hybrid session tokens](https://calimero-network.github.io/core/protocol/identities/#hybrid-session-tokens)) |
-| Receipts | node receipt key | **Done**: hybrid signature (`hybridSignature`) beside the Ed25519 one on call and view receipts, pipeline receipts and account proofs, added when the request asks with `x-calimero-signatures: ed25519+ml-dsa-65` (their readers before it refuse unknown fields); calimero-client, mero-js, mero-kotlin and mero-swift ask, and require hybrid from a replica whose attestation named a hybrid key |
-| Recovery headers | node receipt key | **Done**: `.rbak` format 3 (magic and label `calimero.recovery-backup.v3`), format 2's layout with the ML-DSA half after the Ed25519 signature (3373 bytes in all) and the hybrid key in the header (`signingKeyHybrid`); written to an X-Wing key once the cluster brings `hybridSignatures`, its attestation the `hybrid=true` one (`receipt-key.v4`); calimero-client, meroctl, mero-js and mero-py read formats 1, 2 and 3, and check the format-3 vector `recovery-v3.json` ([Recovery files](https://calimero-network.github.io/core/protocol/storage/#recovery-files)) |
-| Cluster identity | `HMAC-SHA256(K_c, "calimero.cluster-identity.v1")` is `S` | **Done**: the leader sends the hybrid signature on assignments and bundles beside the Ed25519 one (`x-cluster-hybrid-signature`); a job node started with the 3968-hex hybrid `--cluster-identity` requires both; `GET /ops/cluster` names `identityHybrid` once the cluster brings `hybridSignatures`; `purpose=orchestrator&hybrid=true` quotes bind the hybrid key (`orchestrator.v2`) ([The hybrid cluster identity](https://calimero-network.github.io/core/protocol/compute-actions/#the-hybrid-cluster-identity)) |
-| Bundles (`.mpk`) (done: `calimero-bundle`, node, meroctl, mero-js, app-registry) | publisher seed `S` | `signature.hybrid` beside the Ed25519 signature, label `calimero.bundle.manifest.v2\0`; signer id stays the Ed25519 `did:key`; verified both halves when present; a signer's recorded hybrid key pins hybrid for its later releases (below) |
-| Org recovery key (done: node, `calimero-client`, mero-js, mero-py, mero-kotlin, mero-swift) | owner's seed `S` (unchanged 64 hex) | public half 1984 bytes; recovery signatures hybrid, label `calimero.org-recovery.v2\0`; a hybrid key and a v2 signature are `Feature::HybridRecoveryKeys` (below) |
+| Session tokens | node receipt key | **Done**: token `v3.<claims>.<hybrid sig>`, label `calimero.session.v3\0`, the only version issued or taken (`v2`, Ed25519 alone, is refused `401`); the receipt key's ML-DSA half is bound in its attestation (`receipt-key.v4`, always); verified tokens are cached by hash until expiry (`MAX_VERIFIED_SESSIONS`) so a request pays one lookup, not a verification ([Hybrid session tokens](https://calimero-network.github.io/core/protocol/identities/#hybrid-session-tokens)) |
+| Receipts | node receipt key | **Done**: hybrid signature (`hybridSignature`) beside the Ed25519 one on every call and view receipt, pipeline receipt and account proof; calimero-client, mero-js, mero-kotlin and mero-swift require it, both halves |
+| Recovery headers | node receipt key | **Done**: `.rbak` format 3 (magic and label `calimero.recovery-backup.v3`), format 2's layout with the ML-DSA half after the Ed25519 signature (3373 bytes in all) and the hybrid key in the header (`signingKeyHybrid`); what every node writes, its attestation `receipt-key.v4`; calimero-client, meroctl, mero-js and mero-py read formats 2 and 3, and check the format-3 vector `recovery-v3.json` ([Recovery files](https://calimero-network.github.io/core/protocol/storage/#recovery-files)) |
+| Cluster identity | `HMAC-SHA256(K_c, "calimero.cluster-identity.v1")` is `S` | **Done**: the leader sends the hybrid signature on assignments and bundles beside the Ed25519 one (`x-cluster-hybrid-signature`); a job node is started with the 3968-hex hybrid `--cluster-identity` (`identityHybrid` of `GET /ops/cluster`; the Ed25519 key alone is refused) and requires both; `purpose=orchestrator` quotes bind the hybrid key (`orchestrator.v2`) ([The hybrid cluster identity](https://calimero-network.github.io/core/protocol/compute-actions/#the-hybrid-cluster-identity)) |
+| Bundles (`.mpk`) (done: `calimero-bundle`, node, meroctl, mero-js, app-registry) | publisher seed `S` | `signature.hybrid` beside the Ed25519 signature, label `calimero.bundle.manifest.v2\0`; signer id stays the Ed25519 `did:key`; required, both halves, on every release (below) |
+| Org recovery key (done: node, `calimero-client`, mero-js, mero-py, mero-kotlin, mero-swift) | owner's seed `S` (unchanged 64 hex) | public half 1984 bytes; recovery signatures hybrid, label `calimero.org-recovery.v2\0`; an Ed25519 key and a v1 signature are refused (below) |
 
 ### Bundles
 
@@ -179,15 +158,12 @@ TLS uses rustls' aws-lc-rs provider, offering `X25519MLKEM768` first
 
 Both halves of `hybrid` sign `sha256("calimero.bundle.manifest.v2\0" ||
 JCS(manifest without signature))`; the Ed25519 signature keeps signing the v1
-payload, so a verifier that predates `hybrid` ignores it. A verifier that sees
-`hybrid` requires the algorithm, `hybrid.publicKey[..32] == publicKey`, and
-both halves. Stripping `hybrid` leaves a valid Ed25519 signature, so the
-downgrade is closed by a **pin**, not by the signature: the node records the
-verified key on the release (`PackageVersion.hybridKey`, gated by
-`Feature::HybridPublisherKeys`, 1.0.0-rc.41) and refuses a new release by that
-signer, of any package, without a hybrid signature under the recorded key
-(`403 HYBRID_SIGNATURE_REQUIRED`); the registry pins per package the same way.
-The development key's seed is public and is never pinned. `meroctl app sign`,
+payload. A verifier requires `hybrid`, its algorithm,
+`hybrid.publicKey[..32] == publicKey`, and both halves: a manifest without a
+verified hybrid signature is refused at install (`403
+HYBRID_SIGNATURE_REQUIRED` at the node, `403 hybrid_signature_required` at the
+registry), whoever signed it, so stripping `hybrid` gains nothing and no
+per-publisher pin is kept. `meroctl app sign`,
 `app signer`, `app pack` (also `--dev`) and mero-js's `pack` sign hybrid. The
 vector is `crates/bundle/tests/fixtures/hybrid-manifest-v1.json` (seed `07`×32).
 `calimero-bundle` is published and so carries its own copy of the primitive,
@@ -200,16 +176,10 @@ v2 message = "calimero.org-recovery.v2\0" || org || 0x00 || account || 0x00 || n
 v2 signature = hybrid signature of the message (both halves sign it unhashed), base64url
 ```
 
-| Stored key | v1 (Ed25519) | v2 (hybrid) |
-| --- | --- | --- |
-| Ed25519 | taken | taken, judged by its Ed25519 half |
-| Hybrid | refused | taken when both halves verify |
-
-An Ed25519 organization taking v2 lets a client always sign v2; registering
-the hybrid key is what retires v1 for the organization. Setting a hybrid key
-(`SetRecoveryKey`, `CreateOrg`) and starting with a v2 signature are
-`Feature::HybridRecoveryKeys` (1.0.0-rc.41), `409 FEATURE_NOT_ACTIVE` below it;
-clients sign v2 and fall back to v1 on that answer. The vector is
+The stored key is the hybrid one (1984 bytes) and the signature v2, both halves
+verifying. An Ed25519 key (`SetRecoveryKey`, `CreateOrg`) and a v1 signature
+(`"calimero.org-recovery.v1\0"`, Ed25519 alone) are refused `400
+POST_QUANTUM_REQUIRED`. The vector is
 `crates/identity/tests/fixtures/org-recovery-v2.json`.
 
 WebAuthn passkeys stay ES256/EdDSA until authenticators offer ML-DSA. TDX
@@ -240,54 +210,50 @@ TLS; Traefik in the TD terminates it (mero-tee).
 ## 6. What a recording made before the migration opens
 
 The migration protects what is sent after it; nothing protects a recording
-made before it. An adversary who recorded traffic, and who holds the host's
-disks (the cloud host is outside the TD's trust boundary), can later open with
-a quantum computer:
+made before it. An adversary who recorded traffic of a cluster before
+1.0.0-rc.41, and who holds its host's disks, can later open with a quantum
+computer:
 
-| Recorded | Opens | Then |
-| --- | --- | --- |
-| A KMS release in `sealed-key/v1` or `v2` (and its TLS) | that release's K_r | `<data-dir>/cluster-key` and the backup directory's `cluster-key/{release}`, which K_r wraps: **K_c**, and with it every row, snapshot and backup of the cluster |
-| A cluster-key delivery over a classic sealed session (`/internal/cluster-key/deliver`, IK version `0x03`) | **K_c** directly | as above |
-| A recovery file of format 1 (HPKE to an X25519 backup key) | that file's data key | the app state, code and system slice the file holds |
-| A client's classic sealed session | that session's requests and answers | nothing beyond them |
+| Recorded | Opens |
+| --- | --- |
+| A KMS release in `sealed-key/v1` or `v2` (and its TLS) | that release's K_r, and with it that cluster's K_c and every row, snapshot and backup |
+| A cluster-key delivery over a classic sealed session (IK version `0x03`) | that cluster's K_c directly |
+| A recovery file of format 1 (HPKE to an X25519 backup key) | that file's data key |
+| A client's classic sealed session | that session's requests and answers |
 
-K_c is the one key whose exposure outlives the migration: it is not rotated in
-place ([Keys and rotation](https://calimero-network.github.io/core/protocol/key-rotation/#what-does-not-rotate-yet)),
-and every release wraps the same K_c. The way to a K_c no recording opens is a
-cluster brought back from its recovery disk once every link that carries the
-new key is hybrid: every node on 1.0.0-rc.41 or later, a mero-kms with `pq/v1`
-that the release policy requires (`kms.required_capabilities`), X-Wing backup
-keys, and recovery files of format 2 or 3. The operator procedure is
-[Retire keys exposed before the post-quantum migration](https://calimero-network.github.io/core/operate/runbooks/#retire-keys-exposed-before-the-post-quantum-migration).
-Rotating K_c in place (re-sealing every row and snapshot under a new key on a
-live cluster) is not built yet; it would make that procedure a command.
+None of it opens anything of a cluster on 1.0.0-rc.41 or later: such a cluster
+is recreated, not rolled, so it mints its own K_c and every link that carries a
+key is hybrid. Retire what an earlier cluster left: destroy its data disks, its
+`--backup-dir`, its format-1 recovery files and the X25519 backup keys' private
+halves.
 
 ## 7. Post-quantum only
 
-A new cluster with no node, client or data from before 1.0.0-rc.41 starts every
-node with `merod --post-quantum-only` (`Config::post_quantum_only`). Each
-fallback above is then refused where the node first meets it, before anything
-is proposed to a log:
+Every node is post-quantum only from 1.0.0-rc.41; there is no setting (the
+`merod --post-quantum-only` of earlier drafts is gone). Each classic form is
+refused where the node first meets it, before anything is proposed to a log:
 
-| Fallback | On a post-quantum-only node |
+| Classic form | Refused |
 | --- | --- |
-| Sealed handshake `0x02`/`0x03` | `400 post_quantum_required` (`SealedOptions::post_quantum_only`); its own peer, job-node and key-delivery channels use `Require` |
-| X25519 backup key (`/ops`, `/orgs/{org}`, `/auth` `backup-key`), `/recover/holder` of a holder sealed to one | `400 POST_QUANTUM_REQUIRED` |
-| `.rbak` format 1 | never written (an X25519 key counts as none); format 3 from the start |
+| Sealed handshake `0x02`/`0x03` | `400 post_quantum_required`; the node's own peer, job-node and key-delivery channels are hybrid |
+| X25519 backup key (`/ops`, `/orgs/{org}`, `/auth` `backup-key`) | `400 POST_QUANTUM_REQUIRED` |
+| `.rbak` format 1 | never written; `400 BAD_RECOVERY_FILE` when offered back |
 | Release without a hybrid signature, any signer | `403 HYBRID_SIGNATURE_REQUIRED` |
 | Ed25519 recovery key, v1 recovery signature | `400 POST_QUANTUM_REQUIRED` |
-| `v2` session token | never issued (v3 below `hybridSignatures` too), never taken; a peer attested without a hybrid key is refused |
+| `v2` session token | never issued, never taken; a peer attested without a hybrid key is refused |
+| `receipt-key.v3`, `orchestrator.v1` quotes | never answered; refused by every verifier |
+| A mero-kms without `pq/v1` | no key fetched from it, whatever `kms.required_capabilities` says |
+| The Ed25519 `--cluster-identity` of a job node | refused at start |
 
-It is a node setting, not a logged one: every refusal is judged by the node
-that received the request, never in `apply`, so nodes that disagree never
-diverge, and it reaches the sealed server and the key-delivery path, where no
-system state exists yet. `GET /health` answers `postQuantumOnly: true`.
-Unchanged: receipts stay hybrid on request (every current client asks, and a
-receipt's verifier, not its signer, decides what it requires); the KMS
-release is held to `pq/v1` by the signed release policy
-(`kms.required_capabilities`), which every key fetch, `merod kms disk-key`
-included, enforces; TLS. The operator's page is
-[Post-quantum only](https://calimero-network.github.io/core/operate/deployment/#post-quantum-only).
+Apply refuses the same keys (`system::backup_key_fits`,
+`system::recovery_key_of`), which is safe only because rc.41 replays no
+earlier log. The opt-ins that chose between the forms are gone: the
+`x-calimero-signatures` request header, the `hybrid=true` attestation query,
+`GET /health`'s `postQuantumOnly`, the `x-calimero-pq` sealed header and the
+cluster-version features that gated each hybrid form. Unchanged: TLS (section
+5, which keeps its classic fallback for outside servers), passkeys and TDX
+quotes. What each party does is
+[1.0.0-rc.41: post-quantum only](https://calimero-network.github.io/core/operate/compatibility/#100-rc41-post-quantum-only).
 
 ## Costs
 

@@ -17,7 +17,7 @@ The sealed transport (wire format v2) between clients and the node.
   `a_session_opens_at_the_current_paths`,
   `a_client_does_not_fall_back_to_the_v2_paths`,
   `the_v2_paths_are_not_the_envelopes`.
-- **Identified sessions** (handshake version 3, `Noise_IK_25519_AESGCM_SHA256`,
+- **Identified sessions** (handshake version 5, `Noise_IK_25519_AESGCM_SHA256`,
   `identity.rs`): a node calling a peer proves its own transport key
   (`client::SealedTransport::identified_as`, `server::SealedTransport::static_key`);
   the server puts the proven key on every request of that session as a
@@ -26,40 +26,22 @@ The sealed transport (wire format v2) between clients and the node.
   to NK. Peers only: clients stay on NK, so mero-js is unaffected. Tests:
   `an_identified_session_names_its_caller`,
   `an_identified_handshake_with_another_nodes_key_is_refused`.
-- **Hybrid handshake** (versions 4 and 5, `hybrid.rs`, [The sealed channel](https://calimero-network.github.io/core/protocol/networking/#the-sealed-channel)):
+- **Hybrid handshake only** (versions 4 and 5, `hybrid.rs`, [The sealed channel](https://calimero-network.github.io/core/protocol/networking/#the-sealed-channel)):
   NK or IK under prologue `calimero/sealed-http/v2+mlkem1024`, message 1 carrying an
   ephemeral ML-KEM-1024 encapsulation key (aws-lc-rs), message 2 the ciphertext after
   the lifetime; `hybrid::mix` derives the session keys from Noise's split, the ML-KEM
-  secret and the handshake hash. The server answers all four versions and counts
-  `SealedMetrics::hybrid_handshakes`. The client's `PostQuantum` (`.post_quantum(..)`)
-  is `Prefer` by default: hybrid, classic with a node that answers it `malformed` or
-  `unsupported_version` (a release before it), asked again when the transport key
-  changes; `Require` refuses that fallback, `Off` never asks. The SDK clients
+  secret and the handshake hash. The server refuses the classic handshakes (versions 2
+  and 3, X25519 alone) `400 post_quantum_required` before the rate limit, and an
+  unknown version `unsupported_version`. The client opens hybrid sessions only: a
+  refused handshake is the request's error, never a classic retry, so there is no
+  downgrade to detect. The SDK clients
   (`sdks/clients/mero-js/src/sealed/hybrid.ts`,
   `sdks/clients/mero-kotlin/mero-core/src/main/kotlin/com/calimero/mero/tee/Hybrid.kt`,
-  `sdks/clients/mero-swift/Sources/MeroKit/Tee/Hybrid.swift`) do the same, `postQuantum` `prefer` by default; each pins
-  `hybrid::tests::the_mix_is_the_pinned_vector`. Tests: `sessions_are_hybrid_unless_turned_off`,
-  `a_node_without_the_hybrid_handshake_gets_classic_only_when_preferred`,
+  `sdks/clients/mero-swift/Sources/MeroKit/Tee/Hybrid.swift`) do the same; each pins
+  `hybrid::tests::the_mix_is_the_pinned_vector`. Tests: `sessions_are_hybrid`,
+  `a_classic_handshake_is_refused_post_quantum_required`,
+  `a_refused_hybrid_handshake_is_never_retried_classic`,
   `a_hybrid_handshake_with_a_bad_kem_key_is_refused`.
-- **Downgrade protection** ([Downgrade protection](https://calimero-network.github.io/core/protocol/networking/#downgrade-protection)):
-  the refusal of a hybrid handshake comes in the clear, so the server names its capabilities
-  inside every sealed response head (`hybrid::CAPABILITIES_HEADER`, `x-calimero-pq: handshake`,
-  set last by `SealedTransport::response_head` in place of any the route set), and a
-  `Prefer` client whose hybrid handshake was refused sends a sealed `GET /health`
-  (`client::PROBE_PATH`) in the classic session before anything of its caller's
-  (`SealedTransport::probe`): an answer naming `handshake` drops the session with
-  `client::DowngradeDetected`; one without it is an earlier release, kept classic until the
-  transport key changes (one probe per transport key). `Off` sends none. The feature
-  `testing` adds `server::SealedTransport::predating_hybrid`, a node of a release before the
-  hybrid handshake (refuses versions 4 and 5 `malformed`, names no capability), which this
-  crate's own tests take through a dev-dependency on itself. Tests:
-  `a_forged_refusal_of_the_hybrid_handshake_is_detected` (a forging layer in front of a
-  current node, anonymous and identified), `a_node_without_the_hybrid_handshake_gets_classic_only_when_preferred`
-  (one probe, none with `Off`).
-- **Post-quantum only** (`SealedOptions::post_quantum_only`, merod's `--post-quantum-only`):
-  the server refuses handshake versions 2 and 3 `400 post_quantum_required` before the rate
-  limit, so only hybrid sessions open; a `Prefer` client forced into the fallback fails there
-  and sends nothing. Test: `a_post_quantum_only_node_opens_hybrid_sessions_only`.
 - **Session on the request**: `intercept` puts the session an opened request
   came in on it as a `SealedSession` extension, set last like `PeerKey`, and on
   no plain request; the node keys per-client limits on it (anonymous passkey
@@ -96,4 +78,4 @@ Bench: `cargo bench -p calimero-sealed --bench sealed` (`benches/sealed.rs`): on
 request sealed and opened both ways over loopback, at 1 KiB, 64 KiB and 1 MiB,
 beside the same request sent plain to the same server (the envelope's cost, not
 HTTP's). The session is opened before timing, as one lasts. `handshake` times
-opening a session, classic beside hybrid, each against a node of its own.
+opening a session.

@@ -18,7 +18,6 @@ use std::time::Duration;
 
 use calimero_log::{GroupId, NodeId};
 use calimero_sealed::client::SealedTransport;
-use calimero_sealed::PostQuantum;
 use futures_util::StreamExt;
 use serde::Serialize;
 use serde_json::Value;
@@ -28,7 +27,6 @@ use url::Url;
 use super::{Node, FORWARD_TIMEOUT};
 use crate::attest::HttpAttestor;
 use crate::error::ApiError;
-use crate::system::cluster_version::Feature;
 use crate::system::normalize_addr;
 use crate::types::NodeRole;
 
@@ -45,9 +43,9 @@ pub struct PeerIdentity {
 #[derive(Clone, Debug)]
 pub struct Issuer {
     pub key: [u8; 32],
-    /// Its hybrid receipt key, when its attestation named one (`hybrid=true`,
-    /// a node of a release that has one): its `v3` tokens verify under it.
-    pub hybrid: Option<calimero_identity::hybrid::HybridPublicKey>,
+    /// Its hybrid receipt key, whose Ed25519 half is `key`: its `v3` tokens
+    /// verify under it.
+    pub hybrid: calimero_identity::hybrid::HybridPublicKey,
     pub release: Option<String>,
     /// When it was attested (Unix seconds).
     pub at: u64,
@@ -286,22 +284,6 @@ pub const ISSUER_RETRY_SECS: u64 = 5;
 /// would otherwise hold it for the HTTP client's 30 s.
 pub const ISSUER_ATTEST_WAIT: Duration = Duration::from_secs(5);
 
-/// Whether a peer's receipt-key quote may be the unbound form a release
-/// before [`crate::attest::RECEIPT_KEY_BOUND_SINCE`] makes (it binds no
-/// cluster or node): only while the logged cluster version is below that
-/// release (or not logged yet), so while a node on an earlier release may
-/// still be in the cluster. Once every node runs it, the system leader logs a
-/// cluster version at or above it, no older node is admitted again, and only
-/// bound quotes count. A version that does not parse is not taken as earlier.
-#[must_use]
-pub fn takes_unbound_receipt_key(cluster_version: Option<&str>) -> bool {
-    cluster_version.is_none_or(|v| {
-        semver::Version::parse(v).is_ok_and(|v| {
-            semver::Version::parse(crate::attest::RECEIPT_KEY_BOUND_SINCE).is_ok_and(|s| v < s)
-        })
-    })
-}
-
 /// At most this many issuers are attested at once ([`Node::warm_issuers`]).
 pub const MAX_CONCURRENT_ISSUER_ATTESTS: usize = 8;
 
@@ -372,29 +354,14 @@ impl Node {
                 seen_release,
                 policy: self.config.peer_policy(),
             });
-            // Once the cluster brings `HybridSignatures` every node runs a release
-            // with the hybrid handshake (it ships in the same release), so a peer's
-            // refusal of it is forged: no classic fallback. Before that the client
-            // prefers hybrid and checks a refusal inside the classic session
-            // ([Downgrade protection](https://calimero-network.github.io/core/protocol/networking/#downgrade-protection)).
-            let post_quantum = if self.config.post_quantum_only
-                || self.sys(|s| s.cluster_brings(Feature::HybridSignatures))
-            {
-                PostQuantum::Require
-            } else {
-                PostQuantum::Prefer
-            };
             // Identified (Noise IK, with this node's transport key), so the peer
             // knows which node calls and can judge its release.
-            Arc::new(
-                calimero_sealed::client::SealedTransport::identified_as(
-                    url,
-                    self.http.clone(),
-                    Arc::new(attestor),
-                    self.transport.static_key(),
-                )
-                .post_quantum(post_quantum),
-            )
+            Arc::new(calimero_sealed::client::SealedTransport::identified_as(
+                url,
+                self.http.clone(),
+                Arc::new(attestor),
+                self.transport.static_key(),
+            ))
         })
     }
 
@@ -687,7 +654,7 @@ impl Node {
         if id == self.config.node_id {
             return Some(Issuer {
                 key: self.receipt_public(),
-                hybrid: Some(self.receipt_hybrid_public().clone()),
+                hybrid: self.receipt_hybrid_public().clone(),
                 release: Some(self.own_release()),
                 at: crate::types::now_secs(),
             });
@@ -726,8 +693,7 @@ impl Node {
         let _q = url
             .query_pairs_mut()
             .append_pair("nonce", &hex::encode(nonce))
-            .append_pair("purpose", "receipts")
-            .append_pair(crate::attest::HYBRID_QUERY, "true");
+            .append_pair("purpose", "receipts");
         let attested = tokio::time::timeout(ISSUER_ATTEST_WAIT, async {
             let doc: crate::attest::AttestationDoc = self
                 .http
@@ -743,32 +709,11 @@ impl Node {
             // Bound to this cluster and the node asked for: the address
             // answers in the clear, so another node's quote is refused.
             let policy = self.config.peer_policy();
-            let bound =
+            let attested =
                 crate::attest::verify_receipt_keys(&doc, &nonce, &self.config.cluster, id, &policy)
                     .await;
-            let logged = self.sys(|s| s.cluster_version.clone());
-            let attested = match bound {
-                Ok(attested) => Ok((attested.ed25519, attested.hybrid)),
-                // A peer still on an earlier release quotes the unbound form,
-                // taken only while the cluster runs that release too.
-                Err(bound) if takes_unbound_receipt_key(logged.as_deref()) => {
-                    crate::attest::verify_unbound_receipt_key(&doc, &nonce, &policy)
-                        .await
-                        .map(|(key, _governance)| (key, None))
-                        .map_err(|unbound| eyre::eyre!("{bound:#}; unbound: {unbound:#}"))
-                }
-                Err(bound) => Err(bound),
-            };
             let (key, hybrid) = attested
-                .and_then(|(key, hybrid)| {
-                    // Once every node has a hybrid key, an answer without one
-                    // is a downgrade (`hybrid=true` dropped on the way); so it is
-                    // from the start on a post-quantum-only node.
-                    if hybrid.is_none() && self.hybrid_only() {
-                        eyre::bail!("the peer attests no hybrid receipt key");
-                    }
-                    Ok((key, hybrid))
-                })
+                .map(|attested| (attested.ed25519, attested.hybrid))
                 .map_err(|e| {
                     warn!(node = id, error = %format!("{e:#}"), "could not attest a session issuer");
                 })
@@ -815,23 +760,5 @@ impl Node {
                 }
             })
             .await;
-    }
-}
-
-#[cfg(test)]
-mod unbound_receipt_key_tests {
-    use super::takes_unbound_receipt_key;
-    use crate::attest::RECEIPT_KEY_BOUND_SINCE;
-
-    /// A cluster rolling from the release before takes its nodes' unbound
-    /// quotes; once the cluster version reaches the bound form's release, it
-    /// does not.
-    #[test]
-    fn only_a_cluster_still_on_an_earlier_release_takes_unbound_quotes() {
-        assert!(takes_unbound_receipt_key(Some("1.0.0-rc.18")));
-        assert!(takes_unbound_receipt_key(None));
-        assert!(!takes_unbound_receipt_key(Some(RECEIPT_KEY_BOUND_SINCE)));
-        assert!(!takes_unbound_receipt_key(Some("1.0.0")));
-        assert!(!takes_unbound_receipt_key(Some("garbage")));
     }
 }

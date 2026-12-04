@@ -39,8 +39,7 @@ tokio = { workspace = true, features = ["io-util", "macros", "rt-multi-thread", 
 tower.workspace = true
 
 [features]
-# The test builders of the stream wire, and `server::SealedTransport::predating_hybrid`:
-# a node of a release before the hybrid handshake.
+# The test builders of the stream wire.
 testing = []
 
 [lib]

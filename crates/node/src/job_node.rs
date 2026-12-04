@@ -60,19 +60,16 @@ pub struct JobConfig {
     pub cluster: String,
     pub attestation: Mode,
     pub sealed_required: bool,
-    /// Refuse the classic sealed handshakes (`--post-quantum-only`): only
-    /// hybrid sessions open.
-    pub post_quantum_only: bool,
     pub release: String,
     pub tee_release: Option<String>,
     pub tee_profile: Option<String>,
     /// The cluster's identity key (`GET /ops/cluster`): work and components it did not sign are refused.
     pub cluster_identity: [u8; 32],
-    /// The cluster identity's hybrid key (`GET /ops/cluster`'s `identityHybrid`), when the node
-    /// was started with it: its Ed25519 half is `cluster_identity`, and an assignment or a
-    /// component without both halves' signature is refused
+    /// The cluster identity's hybrid key (`GET /ops/cluster`'s `identityHybrid`): its Ed25519
+    /// half is `cluster_identity`, and an assignment or a component without both halves'
+    /// signature is refused
     /// ([The job node](https://calimero-network.github.io/core/protocol/compute-actions/#the-job-node)).
-    pub cluster_identity_hybrid: Option<calimero_identity::hybrid::HybridPublicKey>,
+    pub cluster_identity_hybrid: calimero_identity::hybrid::HybridPublicKey,
     /// How many compute runs this node takes at once.
     pub slots: usize,
     /// The record of the mero-kms key of the data disk `data_dir` is on (`--kms-disk-evidence`,
@@ -301,10 +298,8 @@ fn check_cluster_identity(identity: &[u8; 32]) -> eyre::Result<()> {
 /// Start a job node and serve until stopped.
 pub async fn run_job(config: JobConfig) -> eyre::Result<RunningJob> {
     check_cluster_identity(&config.cluster_identity)?;
-    if let Some(hybrid) = &config.cluster_identity_hybrid {
-        if hybrid.ed25519() != config.cluster_identity {
-            eyre::bail!("the cluster identity's hybrid key is not that of its Ed25519 key");
-        }
+    if config.cluster_identity_hybrid.ed25519() != config.cluster_identity {
+        eyre::bail!("the cluster identity's hybrid key is not that of its Ed25519 key");
     }
     let scratch = config.data_dir.join(SCRATCH_DIR);
     // A restarted node knows no runs: what an earlier process left is no one's.
@@ -324,7 +319,6 @@ pub async fn run_job(config: JobConfig) -> eyre::Result<RunningJob> {
         required: config.sealed_required,
         unsealed_paths: vec!["/attestation".into(), "/health".into()],
         handshakes_per_second: None,
-        post_quantum_only: config.post_quantum_only,
     }));
     let job_key = ed25519_dalek::SigningKey::from_bytes(&calimero_identity::random::<32>());
     let public = job_key.verifying_key().to_bytes();

@@ -401,35 +401,6 @@ pub enum Feature {
     /// ([Compute actions](https://calimero-network.github.io/core/protocol/compute-actions/#events-receipts-and-exports)).
     /// An app's entry, not a system one.
     OwnUploadsAsInputs,
-    /// `SetBackupKey` and `ImportHolder` naming an X-Wing backup key (2432 hex): the recovery
-    /// disk seals to it in format 2
-    /// ([Recovery files](https://calimero-network.github.io/core/protocol/storage/#recovery-files)).
-    /// An earlier release refuses the key as malformed, so its replicas would keep the old key
-    /// where a later one holds the new. Apply also reads the logged version, so an entry
-    /// before it replays as it applied.
-    HybridBackupKeys,
-    /// `InstallPackage` of a release whose manifest carries a verified hybrid signature
-    /// (`PackageVersion::hybrid_key`), and `ImportHolder` bringing one: from then on the
-    /// signer's later releases must carry a hybrid signature under that key
-    /// ([Hybrid publisher signatures](https://calimero-network.github.io/core/protocol/applications/#hybrid-publisher-signatures)).
-    /// An earlier release drops the field, so its replicas would hold no pin and take a
-    /// release the others refuse.
-    HybridPublisherKeys,
-    /// `SetRecoveryKey` naming a hybrid recovery key (`ed25519+ml-dsa-65`, 1984 bytes), and
-    /// `StartRecovery` carrying a hybrid signature
-    /// ([Hybrid recovery keys](https://calimero-network.github.io/core/protocol/organizations/#hybrid-recovery-keys)).
-    /// An earlier release refuses the key and the signature as malformed, so its replicas
-    /// would keep the old key, or no recovery, where a later one holds the new. Apply also
-    /// reads the logged version, so an entry before it replays as it applied.
-    HybridRecoveryKeys,
-    /// Every node signs hybrid (Ed25519 + ML-DSA-65) and checks hybrid signatures: a node issues
-    /// session tokens of version 3 only from this version, when every node verifies them
-    /// ([Sessions](https://calimero-network.github.io/core/protocol/identities/#sessions)); a
-    /// peer's receipt-key attestation must name its hybrid key; and `GET /ops/cluster` names the
-    /// cluster identity's hybrid key, which a job node started with requires every leader to sign
-    /// with ([The job node](https://calimero-network.github.io/core/protocol/compute-actions/#the-job-node)).
-    /// No entry names it.
-    HybridSignatures,
     /// `SetOperatorSecret`, `ClearOperatorSecret`, `GrantOperatorSecret` and
     /// `RevokeOperatorSecret`, the cluster operator's secrets kept in
     /// the system state (`SystemState::operator_secrets`): an earlier release cannot decode
@@ -536,10 +507,6 @@ pub const FEATURES: &[Feature] = &[
     Feature::TenantsOnReplicas,
     Feature::PipelineUsageBudget,
     Feature::OwnUploadsAsInputs,
-    Feature::HybridBackupKeys,
-    Feature::HybridPublisherKeys,
-    Feature::HybridRecoveryKeys,
-    Feature::HybridSignatures,
     Feature::OperatorSecrets,
     Feature::ReportedUsage,
     Feature::SignedTimeouts,
@@ -635,10 +602,6 @@ impl Feature {
             Self::TenantsOnReplicas => "tenantsOnReplicas",
             Self::PipelineUsageBudget => "pipelineUsageBudget",
             Self::OwnUploadsAsInputs => "ownUploadsAsInputs",
-            Self::HybridBackupKeys => "hybridBackupKeys",
-            Self::HybridPublisherKeys => "hybridPublisherKeys",
-            Self::HybridRecoveryKeys => "hybridRecoveryKeys",
-            Self::HybridSignatures => "hybridSignatures",
             Self::OperatorSecrets => "operatorSecrets",
             Self::ReportedUsage => "reportedUsage",
             Self::SignedTimeouts => "signedTimeouts",
@@ -650,8 +613,8 @@ impl Feature {
     /// the logged version, and `MeteredBlobs`, `XcallBudget`, `XcallKeepsQueue`,
     /// `PipelinedCalls`, `PipelineAppCaller`, `FinalOutputsOnly`, `FileRetention`, `RunScopedFiles`,
     /// `MeteredRuns`, `PipelineUsageBudget`, `OwnUploadsAsInputs` and `SignedTimeouts` shape an app's entry (and `IndexedSessions` is a rule apply reads, `QuietGroups` a
-    /// Raft message a node sends by the logged version, `HybridSignatures` what a node signs with by the
-    /// logged version, `ReportedUsage` a run's host the leader builds by it), which the node writes by the
+    /// Raft message a node sends by the logged version, `ReportedUsage` a run's host the leader
+    /// builds by it), which the node writes by the
     /// logged version:
     /// no system entry names them.
     #[must_use]
@@ -676,7 +639,6 @@ impl Feature {
                 | Self::QuietGroups
                 | Self::PipelineUsageBudget
                 | Self::OwnUploadsAsInputs
-                | Self::HybridSignatures
                 | Self::ReportedUsage
                 | Self::SignedTimeouts
         )
@@ -771,10 +733,6 @@ impl Feature {
             | Self::QuietGroups
             | Self::TenantsOnReplicas
             | Self::OwnUploadsAsInputs
-            | Self::HybridBackupKeys
-            | Self::HybridPublisherKeys
-            | Self::HybridRecoveryKeys
-            | Self::HybridSignatures
             | Self::OperatorSecrets
             | Self::ReportedUsage
             | Self::SignedTimeouts => "1.0.0-rc.41",
@@ -1003,12 +961,6 @@ fn unclassified(class: &crate::types::UpgradeClass) -> bool {
         .any(|r| matches!(r, calimero_bundle::update::Reason::Unclassified { .. }))
 }
 
-/// A backup key of an X-Wing key's length, which only a release with
-/// [`Feature::HybridBackupKeys`] takes; every other length applies alike everywhere.
-fn hybrid_backup_key(public_key: &str) -> bool {
-    public_key.len() == super::HYBRID_BACKUP_KEY_HEX_LEN
-}
-
 /// Whether `slice` brings a lineage ([`Feature::PinnedLineage`]): an app record pinned, or a
 /// release declaring `lineage: pinned`.
 fn brings_lineage(slice: &super::HolderSlice) -> bool {
@@ -1018,22 +970,6 @@ fn brings_lineage(slice: &super::HolderSlice) -> bool {
             .values()
             .flat_map(|p| p.versions.values())
             .any(|v| !v.lineage.is_free())
-}
-
-/// A recovery key or signature of a hybrid key's length ([`Feature::HybridRecoveryKeys`]);
-/// every other length applies alike everywhere.
-fn hybrid_recovery(text: &str) -> bool {
-    text.len() > calimero_identity::recovery::MAX_RECOVERY_SIGNATURE_CHARS
-}
-
-/// Whether `slice` brings a release recorded with a hybrid publisher key
-/// ([`Feature::HybridPublisherKeys`]).
-fn brings_hybrid_publisher_keys(slice: &super::HolderSlice) -> bool {
-    slice
-        .packages
-        .values()
-        .flat_map(|p| p.versions.values())
-        .any(|v| v.hybrid_key.is_some())
 }
 
 /// Whether `slice` brings a release declaring `files.grants` ([`Feature::FileGrants`]).
@@ -1267,13 +1203,8 @@ impl SystemCmd {
             Self::AttributeByRelease => vec![Feature::AttributeByRelease],
             Self::RequireCurrentRules => vec![Feature::CurrentRules],
             Self::ExpireProofs => vec![Feature::ExpireProofs],
-            Self::ImportHolder {
-                slice, public_key, ..
-            } => {
+            Self::ImportHolder { slice, .. } => {
                 let mut f = vec![Feature::BackupKeys];
-                if hybrid_backup_key(public_key) {
-                    f.push(Feature::HybridBackupKeys);
-                }
                 if brings_lineage(slice) {
                     f.push(Feature::PinnedLineage);
                 }
@@ -1290,31 +1221,9 @@ impl SystemCmd {
                 if brings_file_grants(slice) {
                     f.push(Feature::FileGrants);
                 }
-                if brings_hybrid_publisher_keys(slice) {
-                    f.push(Feature::HybridPublisherKeys);
-                }
-                if (slice.org.as_ref())
-                    .and_then(|o| o.recovery.as_ref())
-                    .is_some_and(|r| hybrid_recovery(&r.public_key))
-                {
-                    f.push(Feature::HybridRecoveryKeys);
-                }
                 f
             }
-            Self::SetRecoveryKey {
-                public_key: Some(key),
-                ..
-            } if hybrid_recovery(key) => vec![Feature::HybridRecoveryKeys],
-            Self::StartRecovery { signature, .. } if hybrid_recovery(signature) => {
-                vec![Feature::HybridRecoveryKeys]
-            }
-            Self::SetBackupKey { public_key, .. } => {
-                let mut f = vec![Feature::BackupKeys];
-                if hybrid_backup_key(public_key) {
-                    f.push(Feature::HybridBackupKeys);
-                }
-                f
-            }
+            Self::SetBackupKey { .. } => vec![Feature::BackupKeys],
             Self::SetTeamMembers { .. } | Self::RemoveTeamMembers { .. } => {
                 vec![Feature::TeamMembersBatch]
             }
@@ -1418,9 +1327,6 @@ impl SystemCmd {
                 if !release.file_grants.is_empty() {
                     f.push(Feature::FileGrants);
                 }
-                if release.hybrid_key.is_some() {
-                    f.push(Feature::HybridPublisherKeys);
-                }
                 f
             }
             Self::CreateApp {
@@ -1457,7 +1363,6 @@ impl SystemCmd {
             Self::CreateOrg {
                 app_team,
                 capabilities,
-                recovery_key,
                 ..
             } => {
                 let mut f = Vec::new();
@@ -1466,9 +1371,6 @@ impl SystemCmd {
                 }
                 if capabilities.is_some() {
                     f.push(Feature::OrgCapabilities);
-                }
-                if recovery_key.as_deref().is_some_and(hybrid_recovery) {
-                    f.push(Feature::HybridRecoveryKeys);
                 }
                 f
             }
@@ -1745,22 +1647,6 @@ mod tests {
                 actor: "operator".into(),
                 at: 0,
                 proof: Value::Null,
-            },
-            Feature::HybridBackupKeys => SystemCmd::SetBackupKey {
-                holder: crate::system::BackupHolder::Operator,
-                public_key: "ab".repeat(1216),
-                actor: "operator".into(),
-                at: 0,
-                proof: Value::Null,
-            },
-            Feature::HybridPublisherKeys => install(json!({ "hybridKey": "k".repeat(2646) })),
-            Feature::HybridRecoveryKeys => SystemCmd::SetRecoveryKey {
-                org: "org".into(),
-                public_key: Some("k".repeat(2646)),
-                at: 0,
-                actor: "alice".into(),
-                consent: Value::Null,
-                deployment_needs_recovery: false,
             },
             Feature::ClusterVersion => SystemCmd::SetClusterVersion {
                 version: RC16.into(),
@@ -2068,7 +1954,6 @@ mod tests {
             | Feature::QuietGroups
             | Feature::PipelineUsageBudget
             | Feature::OwnUploadsAsInputs
-            | Feature::HybridSignatures
             | Feature::ReportedUsage
             | Feature::SignedTimeouts => unreachable!("no system entry names {feature:?}"),
             Feature::NamedPool => entry(json!({
@@ -2808,9 +2693,7 @@ mod tests {
         // organization held against its owner's quota), and its group leaders would move a
         // placed tenant or session group back onto the system voters and cannot decode
         // `DrainNode`, it drops a release's `fileGrants`, so it cannot check the grants
-        // its runs make; it refuses an X-Wing backup key as malformed, drops a release's hybrid
-        // publisher key, so it would take a release without one, refuses a hybrid recovery key
-        // as malformed, and it cannot decode the operator's secrets.
+        // its runs make; and it cannot decode the operator's secrets.
         assert_eq!(
             rc41,
             [
@@ -2818,9 +2701,6 @@ mod tests {
                 Feature::HeldDeletedOrgs,
                 Feature::PlacedSystemGroups,
                 Feature::TenantsOnReplicas,
-                Feature::HybridBackupKeys,
-                Feature::HybridPublisherKeys,
-                Feature::HybridRecoveryKeys,
                 Feature::OperatorSecrets,
             ]
         );

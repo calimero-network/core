@@ -924,7 +924,7 @@
         ],
         "x-calimero-group": "apps",
         "summary": "Every replica's receipt-key attestation",
-        "description": "Each replica's `/attestation?purpose=receipts` for `nonce` (32 bytes, hex), or why it could not be had (`error`), and `cluster`, the cluster id each quote binds (with the replica's `node`): the documents are fetched through this node's sealed channel to each replica, which carries `hybrid=true` (asked of each replica when this request asks it) beyond reach of the path; still, only the quote binds `cluster` and `node`, so the documents' own fields count for nothing. Any other query parameter is ignored.\n\n**Who:** whoever the app's grants admit (`anyone`: any signed-in account).",
+        "description": "Each replica's `/attestation?purpose=receipts` for `nonce` (32 bytes, hex), or why it could not be had (`error`), and `cluster`, the cluster id each quote binds (with the replica's `node`): the documents are fetched through this node's sealed channel to each replica, so each answer is the replica's own; still, only the quote binds `cluster` and `node`, so the documents' own fields count for nothing. Any other query parameter is ignored.\n\n**Who:** whoever the app's grants admit (`anyone`: any signed-in account).",
         "security": [
           {
             "session": []
@@ -951,14 +951,6 @@
             "required": true,
             "schema": {
               "type": "string"
-            }
-          },
-          {
-            "name": "hybrid",
-            "in": "query",
-            "required": false,
-            "schema": {
-              "type": "boolean"
             }
           }
         ],
@@ -11607,7 +11599,7 @@
         ],
         "x-calimero-group": "public",
         "summary": "The node's attestation",
-        "description": "In the clear. A TDX quote binding the node's transport key (or, with `purpose=receipts`, its receipt key and the governance; with `purpose=kms`, what it verified of its KMS; with `purpose=orchestrator`, the cluster identity this replica holds; with either and `hybrid=true`, the key's hybrid Ed25519 + ML-DSA-65 form instead, which a node of an earlier release ignores) to `nonce`; `app`/`appHash` bind an app's bundle hash: `app` only an app anyone may reach (public), any other answering `404` as an unknown id does, so it never says that a private app exists. A client checks it before it seals anything to the key. `form=interval` (without `purpose`) answers from the quote the node makes once a minute over its interval key, with `interval`: that key's signature over this nonce, so no quote is made for the request; a node with no current interval quote answers as without it. Otherwise the node makes one quote at a time and lets a few requests wait for it: past that `503 BUSY` with `Retry-After: 1`, ask again then.\n\n**Who:** anyone.",
+        "description": "In the clear. A TDX quote binding the node's transport key (or, with `purpose=receipts`, its hybrid Ed25519 + ML-DSA-65 receipt key and the governance; with `purpose=kms`, what it verified of its KMS; with `purpose=orchestrator`, the hybrid cluster identity this replica holds) to `nonce`; `app`/`appHash` bind an app's bundle hash: `app` only an app anyone may reach (public), any other answering `404` as an unknown id does, so it never says that a private app exists. A client checks it before it seals anything to the key. `form=interval` (without `purpose`) answers from the quote the node makes once a minute over its interval key, with `interval`: that key's signature over this nonce, so no quote is made for the request; a node with no current interval quote answers as without it. Otherwise the node makes one quote at a time and lets a few requests wait for it: past that `503 BUSY` with `Retry-After: 1`, ask again then.\n\n**Who:** anyone.",
         "security": [],
         "x-calimero-who": "anyone",
         "x-calimero-sealed": false,
@@ -11647,14 +11639,6 @@
                 "kms",
                 "orchestrator"
               ]
-            }
-          },
-          {
-            "name": "hybrid",
-            "in": "query",
-            "required": false,
-            "schema": {
-              "type": "boolean"
             }
           },
           {
@@ -12764,7 +12748,7 @@
         ],
         "x-calimero-group": "auth",
         "summary": "The account's backup key",
-        "description": "The X25519 or X-Wing public key the recovery-disk backups of the account's personal apps are sealed to (`key`, `null` while none is set).\n\n**Who:** an account holder (a passkey session not bound to an app's frontend).",
+        "description": "The X-Wing public key the recovery-disk backups of the account's personal apps are sealed to (`key`, `null` while none is set).\n\n**Who:** an account holder (a passkey session not bound to an app's frontend).",
         "security": [
           {
             "session": []
@@ -12831,7 +12815,7 @@
         ],
         "x-calimero-group": "auth",
         "summary": "Set the account's backup key",
-        "description": "`publicKey`: lowercase hex of an X-Wing public key (2432 hex; its files are format 2; `409 FEATURE_NOT_ACTIVE` below cluster version 1.0.0-rc.41) or an X25519 one (64 hex, format 1), whose private half the account holder keeps (never a node), for its personal apps, where owners upgrade apps. `412` first. A node started `--post-quantum-only` refuses an X25519 key `400 POST_QUANTUM_REQUIRED`.\n\n**Who:** an account holder (a passkey session not bound to an app's frontend). **Step-up:** answers `412 CONFIRM_REQUIRED` first; send the same request again with `confirm`, a passkey assertion over `details.challenge`.",
+        "description": "`publicKey`: lowercase hex of an X-Wing public key (2432 hex; its files are format 3), whose private half the account holder keeps (never a node), for its personal apps, where owners upgrade apps. `412` first. An X25519 key (64 hex) is refused `400 POST_QUANTUM_REQUIRED`.\n\n**Who:** an account holder (a passkey session not bound to an app's frontend). **Step-up:** answers `412 CONFIRM_REQUIRED` first; send the same request again with `confirm`, a passkey assertion over `details.challenge`.",
         "security": [
           {
             "session": []
@@ -19140,7 +19124,7 @@
         ],
         "x-calimero-group": "ops",
         "summary": "The operator's backup key",
-        "description": "The X25519 or X-Wing public key every app's recovery-disk backups are sealed to where the operator upgrades apps (`key`, `null` while none is set).\n\n**Who:** the ops token.",
+        "description": "The X-Wing public key every app's recovery-disk backups are sealed to where the operator upgrades apps (`key`, `null` while none is set).\n\n**Who:** the ops token.",
         "security": [
           {
             "opsToken": []
@@ -19194,7 +19178,7 @@
         ],
         "x-calimero-group": "ops",
         "summary": "Set the operator's backup key",
-        "description": "Signed over `operator / __set_backup_key / { publicKey }`, where the operator upgrades apps (else `403`). `publicKey`: lowercase hex of an X-Wing public key (2432 hex; its files are format 2; `409 FEATURE_NOT_ACTIVE` below cluster version 1.0.0-rc.41) or an X25519 one (64 hex, format 1), whose private half the operator keeps (never a node). A node started `--post-quantum-only` refuses an X25519 key `400 POST_QUANTUM_REQUIRED`.\n\n**Who:** the ops token. **Operator signature:** answers `428 OPERATOR_SIGNATURE_REQUIRED` first; send it again with `operatorProof`, the operator key's signature over `details.message` and its `nonce`.",
+        "description": "Signed over `operator / __set_backup_key / { publicKey }`, where the operator upgrades apps (else `403`). `publicKey`: lowercase hex of an X-Wing public key (2432 hex; its files are format 3), whose private half the operator keeps (never a node). An X25519 key (64 hex) is refused `400 POST_QUANTUM_REQUIRED`.\n\n**Who:** the ops token. **Operator signature:** answers `428 OPERATOR_SIGNATURE_REQUIRED` first; send it again with `operatorProof`, the operator key's signature over `details.message` and its `nonce`.",
         "security": [
           {
             "opsToken": []
@@ -23859,7 +23843,7 @@
         ],
         "x-calimero-group": "orgs",
         "summary": "Create an organization",
-        "description": "`recoveryKey` is the public half of an organization recovery key. `capabilities` (bits) is what members can do unless set for them, in place of the default; `409 FEATURE_NOT_ACTIVE` below cluster version 1.0.0-rc.29. From cluster version 1.0.0-rc.32 a sign-up makes no organization: an account's are those it creates here (or with a `standalone` instance) or is invited to; before, every account also had a personal organization from sign-up (`personal` in `/auth/me`). A node started `--post-quantum-only` refuses an Ed25519 `recoveryKey` `400 POST_QUANTUM_REQUIRED`.\n\n**Who:** a passkey session (an API key is refused).",
+        "description": "`recoveryKey` is the public half of an organization recovery key. `capabilities` (bits) is what members can do unless set for them, in place of the default; `409 FEATURE_NOT_ACTIVE` below cluster version 1.0.0-rc.29. From cluster version 1.0.0-rc.32 a sign-up makes no organization: an account's are those it creates here (or with a `standalone` instance) or is invited to; before, every account also had a personal organization from sign-up (`personal` in `/auth/me`). An Ed25519 `recoveryKey` is refused `400 POST_QUANTUM_REQUIRED`: the key is the hybrid `ed25519+ml-dsa-65` one (1984 bytes, base64url).\n\n**Who:** a passkey session (an API key is refused).",
         "security": [
           {
             "session": []
@@ -24696,7 +24680,7 @@
         ],
         "x-calimero-group": "orgs",
         "summary": "The organization's backup key",
-        "description": "The X25519 or X-Wing public key its apps' recovery-disk backups are sealed to (`key`, `null` while none is set), and how many apps that covers. Any member; `404` outside the organization.\n\n**Who:** an account holder (a passkey session not bound to an app's frontend).",
+        "description": "The X-Wing public key its apps' recovery-disk backups are sealed to (`key`, `null` while none is set), and how many apps that covers. Any member; `404` outside the organization.\n\n**Who:** an account holder (a passkey session not bound to an app's frontend).",
         "security": [
           {
             "session": []
@@ -24786,7 +24770,7 @@
         ],
         "x-calimero-group": "orgs",
         "summary": "Set the organization's backup key",
-        "description": "`publicKey`: lowercase hex of an X-Wing public key (2432 hex; its files are format 2; `409 FEATURE_NOT_ACTIVE` below cluster version 1.0.0-rc.41) or an X25519 one (64 hex, format 1), whose private half its holder keeps (never a node). Those who upgrade all the organization's apps (org-wide `MANAGE_APPLICATION`), where owners upgrade apps; replaces the key before. `412` first. A node started `--post-quantum-only` refuses an X25519 key `400 POST_QUANTUM_REQUIRED`.\n\n**Who:** an account holder (a passkey session not bound to an app's frontend). **Step-up:** answers `412 CONFIRM_REQUIRED` first; send the same request again with `confirm`, a passkey assertion over `details.challenge`.",
+        "description": "`publicKey`: lowercase hex of an X-Wing public key (2432 hex; its files are format 3), whose private half its holder keeps (never a node). Those who upgrade all the organization's apps (org-wide `MANAGE_APPLICATION`), where owners upgrade apps; replaces the key before. `412` first. An X25519 key (64 hex) is refused `400 POST_QUANTUM_REQUIRED`.\n\n**Who:** an account holder (a passkey session not bound to an app's frontend). **Step-up:** answers `412 CONFIRM_REQUIRED` first; send the same request again with `confirm`, a passkey assertion over `details.challenge`.",
         "security": [
           {
             "session": []
@@ -27039,7 +27023,7 @@
         ],
         "x-calimero-group": "orgs",
         "summary": "Set the organization's recovery key",
-        "description": "Set or rotate it (`publicKey`: base64url Ed25519 public key, or a hybrid `ed25519+ml-dsa-65` one of 1984 bytes from cluster version 1.0.0-rc.41, else `409 FEATURE_NOT_ACTIVE`; a hybrid key takes only hybrid `calimero.org-recovery.v2` signatures), or remove it (`publicKey: null`; an absent `publicKey` removes it too); the owner; cancels a recovery under way. `412` first. An organization that owns a deployment keeps its key: removing it is `409 RECOVERY_KEY_REQUIRED` before the step-up from cluster version 1.0.0-rc.38 (rotating stays allowed). A node started `--post-quantum-only` refuses an Ed25519 key `400 POST_QUANTUM_REQUIRED`.\n\n**Who:** an account holder (a passkey session not bound to an app's frontend). **Step-up:** answers `412 CONFIRM_REQUIRED` first; send the same request again with `confirm`, a passkey assertion over `details.challenge`.",
+        "description": "Set or rotate it (`publicKey`: base64url of a hybrid `ed25519+ml-dsa-65` public key, 1984 bytes, which takes only hybrid `calimero.org-recovery.v2` signatures), or remove it (`publicKey: null`; an absent `publicKey` removes it too); the owner; cancels a recovery under way. `412` first. An organization that owns a deployment keeps its key: removing it is `409 RECOVERY_KEY_REQUIRED` before the step-up from cluster version 1.0.0-rc.38 (rotating stays allowed). An Ed25519 key is refused `400 POST_QUANTUM_REQUIRED`.\n\n**Who:** an account holder (a passkey session not bound to an app's frontend). **Step-up:** answers `412 CONFIRM_REQUIRED` first; send the same request again with `confirm`, a passkey assertion over `details.challenge`.",
         "security": [
           {
             "session": []
@@ -27125,7 +27109,7 @@
             ]
           },
           "409": {
-            "description": "`FEATURE_NOT_ACTIVE`; `RECOVERY_KEY_REQUIRED`. `details` of `FEATURE_NOT_ACTIVE`: a `FeatureNotActive`.",
+            "description": "`RECOVERY_KEY_REQUIRED`",
             "content": {
               "application/json": {
                 "schema": {
@@ -27134,14 +27118,8 @@
               }
             },
             "x-calimero-codes": [
-              "FEATURE_NOT_ACTIVE",
               "RECOVERY_KEY_REQUIRED"
-            ],
-            "x-calimero-details": {
-              "FEATURE_NOT_ACTIVE": {
-                "$ref": "#/components/schemas/FeatureNotActive"
-              }
-            }
+            ]
           },
           "412": {
             "description": "`CONFIRM_REQUIRED`: a passkey assertion is needed; `details` carries the challenge. `details` of `CONFIRM_REQUIRED`: a `ConfirmRequired`.",
@@ -27481,7 +27459,7 @@
         ],
         "x-calimero-group": "orgs",
         "summary": "Start an organization recovery",
-        "description": "The recovery seed's signature handing the organization to the caller: Ed25519 over `calimero.org-recovery.v1`, or hybrid `ed25519+ml-dsa-65` over `calimero.org-recovery.v2` (from cluster version 1.0.0-rc.41, else `409 FEATURE_NOT_ACTIVE`). An organization with a hybrid key takes only the hybrid one; one with an Ed25519 key takes either, judging a hybrid signature by its Ed25519 half. A node started `--post-quantum-only` refuses an Ed25519 signature `400 POST_QUANTUM_REQUIRED`.\n\n**Who:** an account holder (a passkey session not bound to an app's frontend).",
+        "description": "The recovery seed's hybrid `ed25519+ml-dsa-65` signature over `calimero.org-recovery.v2` handing the organization to the caller, both halves checked. An Ed25519 (`calimero.org-recovery.v1`) signature is refused `400 POST_QUANTUM_REQUIRED`.\n\n**Who:** an account holder (a passkey session not bound to an app's frontend).",
         "security": [
           {
             "session": []
@@ -27561,7 +27539,7 @@
             ]
           },
           "409": {
-            "description": "`FEATURE_NOT_ACTIVE`; `RECOVERY_PENDING`. `details` of `FEATURE_NOT_ACTIVE`: a `FeatureNotActive`.",
+            "description": "`RECOVERY_PENDING`",
             "content": {
               "application/json": {
                 "schema": {
@@ -27570,14 +27548,8 @@
               }
             },
             "x-calimero-codes": [
-              "FEATURE_NOT_ACTIVE",
               "RECOVERY_PENDING"
-            ],
-            "x-calimero-details": {
-              "FEATURE_NOT_ACTIVE": {
-                "$ref": "#/components/schemas/FeatureNotActive"
-              }
-            }
+            ]
           },
           "421": {
             "description": "`WRONG_NODE`: this node runs a release the account's owners have not approved, so it neither issues nor takes the account's sessions; send it to another node of the cluster (no `details`; nothing was spent)",
@@ -29841,7 +29813,7 @@
         ],
         "x-calimero-group": "packages",
         "summary": "Upload a signed release",
-        "description": "A signed `.mpk`, checked as an install from the registry is (signature, artifact digests, `minRuntimeVersion`, the package's pinned signer and its hybrid key, every service compiles). Only with `--dev`; otherwise `403 UPLOADS_DISABLED`. An upload is private to the organization `org` names (the caller a member, else `404`), else the caller's only one: `400 ORG_REQUIRED` in several; in none, it is private to the accounts that install it.\n\n**Who:** an installer (an account holder, or an unscoped API key that is not read-only).",
+        "description": "A signed `.mpk`, checked as an install from the registry is (signature, both halves of the hybrid signature, artifact digests, `minRuntimeVersion`, the package's pinned signer, every service compiles). Only with `--dev`; otherwise `403 UPLOADS_DISABLED`. An upload is private to the organization `org` names (the caller a member, else `404`), else the caller's only one: `400 ORG_REQUIRED` in several; in none, it is private to the accounts that install it.\n\n**Who:** an installer (an account holder, or an unscoped API key that is not read-only).",
         "security": [
           {
             "session": []
@@ -31067,7 +31039,7 @@
         ],
         "x-calimero-group": "public",
         "summary": "Bring an organization's or account's apps back from its recovery files",
-        "description": "Sent by the holder's own device, over the sealed channel: its newest `holder` file (`slice`), each app's file and the code files, in the receiving node's `--recovery-dir` (or `--recover-from`) under `org-<id>/` or `account-<id>/`, each with the data key the holder opened from it with its backup key (hex). The cluster admits it with the operator's signature over `cluster / __recover_holder / { holder, slice, apps: [{ app, file, sha256 }] }` (`428` first, naming it). Where owners upgrade apps, and only for an organization, account, apps and passkeys the cluster does not hold; the receiving node seeds each app, which answers `409 APP_RESTORING` until its replicas hold it. People sign in again with the passkeys they had. A pinned app keeps its `lineage` (taken again from its release where the record lost it), and is refused `409 OUTSIDE_LINEAGE` where its package here has another publisher. A node started `--post-quantum-only` refuses a holder whose files are sealed to an X25519 key `400 POST_QUANTUM_REQUIRED`.\n\n**Who:** anyone. **Operator signature:** answers `428 OPERATOR_SIGNATURE_REQUIRED` first; send it again with `operatorProof`, the operator key's signature over `details.message` and its `nonce`.",
+        "description": "Sent by the holder's own device, over the sealed channel: its newest `holder` file (`slice`), each app's file and the code files, in the receiving node's `--recovery-dir` (or `--recover-from`) under `org-<id>/` or `account-<id>/`, each with the data key the holder opened from it with its backup key (hex). The cluster admits it with the operator's signature over `cluster / __recover_holder / { holder, slice, apps: [{ app, file, sha256 }] }` (`428` first, naming it). Where owners upgrade apps, and only for an organization, account, apps and passkeys the cluster does not hold; the receiving node seeds each app, which answers `409 APP_RESTORING` until its replicas hold it. People sign in again with the passkeys they had. A pinned app keeps its `lineage` (taken again from its release where the record lost it), and is refused `409 OUTSIDE_LINEAGE` where its package here has another publisher. A file of format 1 (sealed to an X25519 key) is refused `400 BAD_RECOVERY_FILE`.\n\n**Who:** anyone. **Operator signature:** answers `428 OPERATOR_SIGNATURE_REQUIRED` first; send it again with `operatorProof`, the operator key's signature over `details.message` and its `nonce`.",
         "security": [],
         "x-calimero-who": "anyone",
         "x-calimero-sealed": true,
@@ -31158,7 +31130,7 @@
             }
           },
           "400": {
-            "description": "`BAD_RECOVERY_FILE`; `BAD_RECOVERY_KEY`; `BAD_REQUEST`: the request is malformed; `NOT_A_REPLICA_NODE`; `POST_QUANTUM_REQUIRED`; `TOO_MANY_FILES`; `UNATTESTED_RECOVERY_FILE`",
+            "description": "`BAD_RECOVERY_FILE`; `BAD_RECOVERY_KEY`; `BAD_REQUEST`: the request is malformed; `NOT_A_REPLICA_NODE`; `TOO_MANY_FILES`; `UNATTESTED_RECOVERY_FILE`",
             "content": {
               "application/json": {
                 "schema": {
@@ -31171,7 +31143,6 @@
               "BAD_RECOVERY_KEY",
               "BAD_REQUEST",
               "NOT_A_REPLICA_NODE",
-              "POST_QUANTUM_REQUIRED",
               "TOO_MANY_FILES",
               "UNATTESTED_RECOVERY_FILE"
             ]
@@ -33072,9 +33043,10 @@
         },
         "required": [
           "cluster",
-          "identity"
+          "identity",
+          "identityHybrid"
         ],
-        "description": "`GET /ops/cluster`: the cluster's name and identity key, which a job node is started with, and, once the cluster version brings `hybridSignatures`, its hybrid key (Ed25519 + ML-DSA-65, hex), with which a job node requires both halves' signature."
+        "description": "`GET /ops/cluster`: the cluster's name, its identity key and that key's hybrid form (Ed25519 + ML-DSA-65, hex), which a job node is started with and with which it requires both halves' signature."
       },
       "ClusterOwnerNamed": {
         "type": "object",
@@ -34735,10 +34707,11 @@
         "required": [
           "node",
           "key",
+          "keyHybrid",
           "release",
           "attestedAt"
         ],
-        "description": "`GET /ops/nodes/{id}/receipt-key`: the receipt key this node holds for node `id`, its hybrid key when the node attested one (`keyHybrid`, Ed25519 + ML-DSA-65, hex), the release it attested (`null`: unknown) and when."
+        "description": "`GET /ops/nodes/{id}/receipt-key`: the receipt key this node holds for node `id`, its hybrid key (`keyHybrid`, Ed25519 + ML-DSA-65, hex), the release it attested (`null`: unknown) and when."
       },
       "RecoveryFiles": {
         "type": "object",
@@ -35140,9 +35113,10 @@
         "required": [
           "receipt",
           "node",
-          "signature"
+          "signature",
+          "hybridSignature"
         ],
-        "description": "`GET /apps/{app}/pipeline-runs/{run}/receipt`: a pipeline run's receipt (`calimero_client::receipt::PipelineReceipt`) with the signature of the answering node's receipt key over it, and its hybrid key's (`hybridSignature`, hex) when the request asks with `x-calimero-signatures: ed25519+ml-dsa-65`."
+        "description": "`GET /apps/{app}/pipeline-runs/{run}/receipt`: a pipeline run's receipt (`calimero_client::receipt::PipelineReceipt`) with the signature of the answering node's receipt key over it, and its hybrid key's (`hybridSignature`, Ed25519 + ML-DSA-65, hex)."
       },
       "StepEstimate": {
         "type": "object",
@@ -36156,9 +36130,6 @@
             ],
             "format": "int64",
             "minimum": 0
-          },
-          "postQuantumOnly": {
-            "type": "boolean"
           }
         },
         "required": [
@@ -36169,7 +36140,7 @@
           "clusterVersion",
           "rollbackEpoch"
         ],
-        "description": "`GET /health`, in the clear: the node, the system group's leader (`null`: none known), its release, the newest cluster version it supports, the cluster's rollback epoch (`null`: a node without a rollback counter) and `postQuantumOnly: true` on a node started with `--post-quantum-only` (absent otherwise)."
+        "description": "`GET /health`, in the clear: the node, the system group's leader (`null`: none known), its release, the newest cluster version it supports, and the cluster's rollback epoch (`null`: a node without a rollback counter)."
       },
       "InviteRedeemed": {
         "type": "object",
@@ -38589,7 +38560,7 @@
           "key",
           "apps"
         ],
-        "description": "A holder's backup key: who holds it (`{ kind: \"operator\" }`, `{ kind: \"org\", id }` or `{ kind: \"account\", id }`), the X25519 or X-Wing public key the recovery disk seals their apps' backups to (`null` while none is set), and how many apps that covers."
+        "description": "A holder's backup key: who holds it (`{ kind: \"operator\" }`, `{ kind: \"org\", id }` or `{ kind: \"account\", id }`), the X-Wing public key the recovery disk seals their apps' backups to (`null` while none is set), and how many apps that covers."
       },
       "Applied": {
         "type": "object",
@@ -39014,9 +38985,10 @@
           "resultHash",
           "node",
           "key",
-          "signature"
+          "signature",
+          "hybridSignature"
         ],
-        "description": "The answering node's signature (receipt key, hex) over `(app, index, SHA-256(JCS(result)), node)`, and its hybrid key's (`hybridSignature`, Ed25519 + ML-DSA-65, hex) when the request asks with `x-calimero-signatures: ed25519+ml-dsa-65`."
+        "description": "The answering node's signature (receipt key, hex) over `(app, index, SHA-256(JCS(result)), node)`, and its hybrid key's (`hybridSignature`, Ed25519 + ML-DSA-65, hex)."
       },
       "Grant": {
         "oneOf": [
@@ -39327,7 +39299,7 @@
           "node",
           "mock"
         ],
-        "description": "A node's attestation: the TDX quote (base64), the key it binds (hex) and what it was asked for. `receiptKey` and `governance` with `purpose=receipts` (and `receiptKeyHybrid`, the hybrid Ed25519 + ML-DSA-65 key the quote then binds, with `hybrid=true`), `kms` with `purpose=kms` on a node with a KMS record, `clusterIdentity` with `purpose=orchestrator` (and `clusterIdentityHybrid` with `hybrid=true`), `interval` with `form=interval` (the quote is then the node's interval quote); `jobKey` and `scratch` (where it keeps its runs' files: `kms-disk` with `kms.disk`, `memory`, or `sealed` under a key it holds in memory) only from a job node, never from this API."
+        "description": "A node's attestation: the TDX quote (base64), the key it binds (hex) and what it was asked for. `receiptKey`, `receiptKeyHybrid` (the hybrid Ed25519 + ML-DSA-65 key the quote binds) and `governance` with `purpose=receipts`, `kms` with `purpose=kms` on a node with a KMS record, `clusterIdentity` and `clusterIdentityHybrid` (the hybrid key the quote binds) with `purpose=orchestrator`, `interval` with `form=interval` (the quote is then the node's interval quote); `jobKey` and `scratch` (where it keeps its runs' files: `kms-disk` with `kms.disk`, `memory`, or `sealed` under a key it holds in memory) only from a job node, never from this API."
       },
       "IntervalProof": {
         "type": "object",
@@ -40910,9 +40882,10 @@
         "required": [
           "statement",
           "key",
-          "signature"
+          "signature",
+          "hybridSignature"
         ],
-        "description": "A statement, signed with the answering node's receipt key (hex, Ed25519 over the statement's canonical JSON after its domain), that the account asked to bind `nonce` for `audience`, valid from `issuedAt` to `expiresAt` (Unix seconds); with `x-calimero-signatures: ed25519+ml-dsa-65` on the request, also its hybrid key's signature (`hybridSignature`, hex)."
+        "description": "A statement, signed with the answering node's receipt key (hex, Ed25519 over the statement's canonical JSON after its domain), that the account asked to bind `nonce` for `audience`, valid from `issuedAt` to `expiresAt` (Unix seconds); and its hybrid key's signature over the same (`hybridSignature`, Ed25519 + ML-DSA-65, hex)."
       },
       "AccountStatement": {
         "type": "object",

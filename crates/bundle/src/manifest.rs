@@ -250,8 +250,9 @@ pub struct BundleSignature {
     /// When it was signed (ISO 8601), if the signer said.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub signed_at: Option<String>,
-    /// The hybrid signature from the same seed, beside the Ed25519 one; absent in a manifest
-    /// signed before hybrid signatures. A release before this field ignores it
+    /// The hybrid signature from the same seed, beside the Ed25519 one. Required:
+    /// `verify_manifest_signature` refuses a manifest without it (`HybridSignatureRequired`);
+    /// it is optional here only so such a manifest parses and is refused by name
     /// ([Hybrid publisher signatures](https://calimero-network.github.io/core/protocol/applications/#hybrid-publisher-signatures)).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub hybrid: Option<BundleHybridSignature>,

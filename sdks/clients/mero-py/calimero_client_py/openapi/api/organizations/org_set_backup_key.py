@@ -98,11 +98,10 @@ def sync_detailed(
 ) -> Response[Union[BackupKeyAnswer, Error]]:
     """Set the organization's backup key
 
-     `publicKey`: lowercase hex of an X-Wing public key (2432 hex; its files are format 2; `409
-    FEATURE_NOT_ACTIVE` below cluster version 1.0.0-rc.41) or an X25519 one (64 hex, format 1), whose
-    private half its holder keeps (never a node). Those who upgrade all the organization's apps (org-
-    wide `MANAGE_APPLICATION`), where owners upgrade apps; replaces the key before. `412` first. A node
-    started `--post-quantum-only` refuses an X25519 key `400 POST_QUANTUM_REQUIRED`.
+     `publicKey`: lowercase hex of an X-Wing public key (2432 hex; its files are format 3), whose private
+    half its holder keeps (never a node). Those who upgrade all the organization's apps (org-wide
+    `MANAGE_APPLICATION`), where owners upgrade apps; replaces the key before. `412` first. An X25519
+    key (64 hex) is refused `400 POST_QUANTUM_REQUIRED`.
 
     **Who:** an account holder (a passkey session not bound to an app's frontend). **Step-up:** answers
     `412 CONFIRM_REQUIRED` first; send the same request again with `confirm`, a passkey assertion over
@@ -141,11 +140,10 @@ def sync(
 ) -> Optional[Union[BackupKeyAnswer, Error]]:
     """Set the organization's backup key
 
-     `publicKey`: lowercase hex of an X-Wing public key (2432 hex; its files are format 2; `409
-    FEATURE_NOT_ACTIVE` below cluster version 1.0.0-rc.41) or an X25519 one (64 hex, format 1), whose
-    private half its holder keeps (never a node). Those who upgrade all the organization's apps (org-
-    wide `MANAGE_APPLICATION`), where owners upgrade apps; replaces the key before. `412` first. A node
-    started `--post-quantum-only` refuses an X25519 key `400 POST_QUANTUM_REQUIRED`.
+     `publicKey`: lowercase hex of an X-Wing public key (2432 hex; its files are format 3), whose private
+    half its holder keeps (never a node). Those who upgrade all the organization's apps (org-wide
+    `MANAGE_APPLICATION`), where owners upgrade apps; replaces the key before. `412` first. An X25519
+    key (64 hex) is refused `400 POST_QUANTUM_REQUIRED`.
 
     **Who:** an account holder (a passkey session not bound to an app's frontend). **Step-up:** answers
     `412 CONFIRM_REQUIRED` first; send the same request again with `confirm`, a passkey assertion over
@@ -179,11 +177,10 @@ async def asyncio_detailed(
 ) -> Response[Union[BackupKeyAnswer, Error]]:
     """Set the organization's backup key
 
-     `publicKey`: lowercase hex of an X-Wing public key (2432 hex; its files are format 2; `409
-    FEATURE_NOT_ACTIVE` below cluster version 1.0.0-rc.41) or an X25519 one (64 hex, format 1), whose
-    private half its holder keeps (never a node). Those who upgrade all the organization's apps (org-
-    wide `MANAGE_APPLICATION`), where owners upgrade apps; replaces the key before. `412` first. A node
-    started `--post-quantum-only` refuses an X25519 key `400 POST_QUANTUM_REQUIRED`.
+     `publicKey`: lowercase hex of an X-Wing public key (2432 hex; its files are format 3), whose private
+    half its holder keeps (never a node). Those who upgrade all the organization's apps (org-wide
+    `MANAGE_APPLICATION`), where owners upgrade apps; replaces the key before. `412` first. An X25519
+    key (64 hex) is refused `400 POST_QUANTUM_REQUIRED`.
 
     **Who:** an account holder (a passkey session not bound to an app's frontend). **Step-up:** answers
     `412 CONFIRM_REQUIRED` first; send the same request again with `confirm`, a passkey assertion over
@@ -220,11 +217,10 @@ async def asyncio(
 ) -> Optional[Union[BackupKeyAnswer, Error]]:
     """Set the organization's backup key
 
-     `publicKey`: lowercase hex of an X-Wing public key (2432 hex; its files are format 2; `409
-    FEATURE_NOT_ACTIVE` below cluster version 1.0.0-rc.41) or an X25519 one (64 hex, format 1), whose
-    private half its holder keeps (never a node). Those who upgrade all the organization's apps (org-
-    wide `MANAGE_APPLICATION`), where owners upgrade apps; replaces the key before. `412` first. A node
-    started `--post-quantum-only` refuses an X25519 key `400 POST_QUANTUM_REQUIRED`.
+     `publicKey`: lowercase hex of an X-Wing public key (2432 hex; its files are format 3), whose private
+    half its holder keeps (never a node). Those who upgrade all the organization's apps (org-wide
+    `MANAGE_APPLICATION`), where owners upgrade apps; replaces the key before. `412` first. An X25519
+    key (64 hex) is refused `400 POST_QUANTUM_REQUIRED`.
 
     **Who:** an account holder (a passkey session not bound to an app's frontend). **Step-up:** answers
     `412 CONFIRM_REQUIRED` first; send the same request again with `confirm`, a passkey assertion over

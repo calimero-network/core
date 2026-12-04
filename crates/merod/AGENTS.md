@@ -22,12 +22,10 @@ turns a configuration into `calimero_node::Config` and calls `run`.
   `--node-id`, `--listen`, `--cluster`, `--dev`, the TEE flags and `--kms-disk-evidence` (with it, its runs' files lie on
   that disk as they are; without it and off tmpfs, `JobConfig::seal_scratch` seals each of their segments
   under a key held in memory), and requires
-  `--cluster-identity HEX` (`meroctl ops cluster`: the Ed25519 key derived from K_c whose
-  signature the job node demands on every assignment and component), which become a
+  `--cluster-identity HEX` (`identityHybrid` of `meroctl ops cluster`: the hybrid
+  `ed25519+ml-dsa-65` key derived from K_c, 3968 hex, whose signature, both halves, the job node
+  demands on every assignment and component; the Ed25519 key alone is refused), which become a
   `calimero_node::JobConfig` (no storage key exists in it; `--peers` and the peer-policy flags are refused). Its data dir holds only `scratch/`.
-- `--post-quantum-only` (`NodeArgs::post_quantum_only` -> `Config::post_quantum_only`, and
-  `JobConfig::post_quantum_only` with `--job-node`, which then needs the hybrid
-  `--cluster-identity`): each node's own setting, never logged.
 - `merod local` (a development cluster in process; `--bind 0.0.0.0` in a container, `calimero_node::local::start_on`;
   it refuses a `--nodes` other than the count its `--dir` holds, `calimero_node::local::existing_nodes`,
   unless `--fresh`: test `local_refuses_another_node_count_than_its_cluster_has`), `merod inspect` (a stopped

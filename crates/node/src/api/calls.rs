@@ -83,7 +83,6 @@ pub(super) fn component_answer(
     app_id: &str,
     p: &Principal,
     a: crate::component::Applied,
-    hybrid: bool,
 ) -> Response {
     if let Some(e) = applied_refusal(&a) {
         return e.into_response();
@@ -109,7 +108,7 @@ pub(super) fn component_answer(
             })
             .collect()
     });
-    let receipt = node.receipt(app_id, a.index, &a.result, hybrid);
+    let receipt = node.receipt(app_id, a.index, &a.result);
     Json(IntentResult {
         index: a.index,
         result: a.result,
@@ -126,7 +125,6 @@ async fn component_intents(
     app: &crate::types::AppRecord,
     p: Principal,
     mut body: IntentBody,
-    hybrid: bool,
 ) -> Result<Response, ApiError> {
     app.require_app_component()?;
     let app_id = app.app_id.clone();
@@ -172,7 +170,6 @@ async fn component_intents(
                 conflict: false,
                 timeout: a.timeout,
             },
-            hybrid,
         ));
     }
     // Confirm flags come from the running bundle's ABI, never from the app record.
@@ -187,7 +184,7 @@ async fn component_intents(
         Some(bytes) => {
             let sent = hex::encode(calimero_identity::sha256(&bytes));
             let key = body.idempotency_key.as_deref();
-            if let Some(done) = recorded(node, &app_id, &p, key, &sent, hybrid).await? {
+            if let Some(done) = recorded(node, &app_id, &p, key, &sent).await? {
                 return Ok(done);
             }
             let (call_body, hold) = store_body(node, app, &p, bytes, body.body_type.take()).await?;
@@ -223,7 +220,7 @@ async fn component_intents(
     Ok(with_leader_hint(
         node,
         app,
-        component_answer(node, &app_id, &p, applied, hybrid),
+        component_answer(node, &app_id, &p, applied),
     ))
 }
 
@@ -284,7 +281,7 @@ async fn intents(
     if app.executor != crate::types::Executor::Component {
         return Err(ApiError::unsupported_engine());
     }
-    component_intents(&node, &app, p, body, asks_hybrid(&headers)).await
+    component_intents(&node, &app, p, body).await
 }
 
 /// The node's commands and the runtime's exports are not an app's methods
@@ -338,7 +335,7 @@ async fn views(
                 return super::view_stream::serve_session(&node, &app, &p, &a.stream).await;
             }
             None => {
-                let receipt = node.receipt(&app_id, a.index, &a.result, asks_hybrid(&headers));
+                let receipt = node.receipt(&app_id, a.index, &a.result);
                 Json(ViewResult {
                     index: a.index,
                     result: a.result,

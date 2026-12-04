@@ -195,9 +195,9 @@ internal class NoiseInitiator internal constructor(
 
     companion object {
         /**
-         * Start an NK handshake to [remoteStatic], carrying [payload] in message 1 (a hybrid
-         * handshake's ML-KEM encapsulation key; empty for a classic one). [fixedEphemeral] pins
-         * the ephemeral secret, for the published test vectors only.
+         * Start an NK handshake to [remoteStatic], carrying [payload] in message 1 (the hybrid
+         * handshake's ML-KEM encapsulation key; empty only in the published envelope vectors'
+         * handshake). [fixedEphemeral] pins the ephemeral secret, for those vectors only.
          */
         fun initiate(
             remoteStatic: ByteArray,

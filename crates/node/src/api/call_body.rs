@@ -78,7 +78,6 @@ pub(super) async fn recorded(
     p: &Principal,
     key: Option<&str>,
     sent: &str,
-    hybrid: bool,
 ) -> Result<Option<Response>, ApiError> {
     let Some(key) = key else {
         return Ok(None);
@@ -89,7 +88,7 @@ pub(super) async fn recorded(
     if spent_on.as_deref() != Some(sent) {
         return Err(crate::node::key_body_mismatch());
     }
-    Ok(Some(component_answer(node, app_id, p, applied, hybrid)))
+    Ok(Some(component_answer(node, app_id, p, applied)))
 }
 
 /// Stores a call's byte body on a majority of the app's voters, unlogged and uncharged: the call's

@@ -12,7 +12,6 @@
 
 use ring::digest::{digest, SHA256};
 use ring::rand::SystemRandom;
-use ring::signature::{Ed25519KeyPair, KeyPair, UnparsedPublicKey, ED25519};
 use serde::{Deserialize, Serialize};
 
 pub mod cache;
@@ -104,63 +103,28 @@ pub struct SessionClaims {
     pub key: String,
 }
 
-/// What a version-2 token's Ed25519 signature covers before its claims.
-const SESSION_DOMAIN: &[u8] = b"calimero.session.v2\0";
-
-/// What a version-3 token's hybrid signature covers before its claims.
-const SESSION_DOMAIN_V3: &[u8] = b"calimero.session.v3\0";
+/// What a token's hybrid signature covers before its claims.
+const SESSION_DOMAIN: &[u8] = b"calimero.session.v3\0";
 
 /// The longest session token read, checked before anything is decoded: a
-/// version-3 token's signature is 4498 base64url characters, its claims a few
-/// hundred.
+/// token's signature is 4498 base64url characters, its claims a few hundred.
 pub const MAX_SESSION_TOKEN_BYTES: usize = 8 * 1024;
 
-/// Mint a session token: `v2.<claims>.<sig>`, signed with the Ed25519 key
-/// whose seed is `seed` (the issuing node's attested key) over
-/// `"calimero.session.v2\0" || claims`. `claims.node` and `claims.key` name
-/// the issuer.
-#[must_use]
-pub fn mint_session(seed: &[u8; 32], claims: &SessionClaims) -> String {
-    let body = b64url(&serde_json::to_vec(claims).expect("claims serialize"));
-    // SAFETY: any 32 bytes are an Ed25519 seed.
-    let pair = Ed25519KeyPair::from_seed_unchecked(seed).expect("a 32-byte seed");
-    let signature = pair.sign(&[SESSION_DOMAIN, body.as_bytes()].concat());
-    format!("v2.{body}.{}", b64url(signature.as_ref()))
-}
-
-/// Mint a version-3 session token: `v3.<claims>.<hybrid sig>`, both halves of
-/// `key` (the issuing node's attested hybrid receipt key) over
+/// Mint a session token: `v3.<claims>.<hybrid sig>`, both halves of `key`
+/// (the issuing node's attested hybrid receipt key) over
 /// `"calimero.session.v3\0" || claims`. `claims.key` names the key by its
-/// Ed25519 half, which its attestation binds with the ML-DSA-65 half.
+/// Ed25519 half, which its attestation binds with the ML-DSA-65 half
+/// ([Hybrid session tokens](https://calimero-network.github.io/core/protocol/identities/#hybrid-session-tokens)).
 #[must_use]
-pub fn mint_session_v3(key: &hybrid::HybridKeyPair, claims: &SessionClaims) -> String {
+pub fn mint_session(key: &hybrid::HybridKeyPair, claims: &SessionClaims) -> String {
     let body = b64url(&serde_json::to_vec(claims).expect("claims serialize"));
-    let signature = key.sign(&[SESSION_DOMAIN_V3, body.as_bytes()].concat());
+    let signature = key.sign(&[SESSION_DOMAIN, body.as_bytes()].concat());
     format!("v3.{body}.{}", b64url(&signature))
 }
 
-/// The Ed25519 public key of `seed`, as a token's `key` names it.
-#[must_use]
-pub fn session_public(seed: &[u8; 32]) -> [u8; 32] {
-    // SAFETY: any 32 bytes are an Ed25519 seed, whose public key is 32 bytes.
-    let pair = Ed25519KeyPair::from_seed_unchecked(seed).expect("a 32-byte seed");
-    pair.public_key()
-        .as_ref()
-        .try_into()
-        .expect("an Ed25519 public key is 32 bytes")
-}
-
-/// A session token's version: which signature it carries.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum TokenVersion {
-    /// `v2`: Ed25519 alone.
-    V2,
-    /// `v3`: hybrid Ed25519 + ML-DSA-65.
-    V3,
-}
-
-/// A token's version, claims and signature, unchecked.
-fn split_session(token: &str) -> Result<(TokenVersion, &str, &str), Error> {
+/// A token's claims and signature, unchecked. A `v2` token (Ed25519 alone)
+/// is refused [`Error::Unsupported`]: no node issues or takes one.
+fn split_session(token: &str) -> Result<(&str, &str), Error> {
     if token.len() > MAX_SESSION_TOKEN_BYTES {
         return Err(Error::Malformed("session token"));
     }
@@ -170,54 +134,31 @@ fn split_session(token: &str) -> Result<(TokenVersion, &str, &str), Error> {
     else {
         return Err(Error::Malformed("session token"));
     };
-    let version = match version {
-        "v2" => TokenVersion::V2,
-        "v3" => TokenVersion::V3,
-        _ => return Err(Error::Malformed("session token")),
-    };
-    Ok((version, body, signature))
+    match version {
+        "v3" => Ok((body, signature)),
+        "v2" => Err(Error::Unsupported("v2 session token")),
+        _ => Err(Error::Malformed("session token")),
+    }
 }
 
-/// Read a token's claims and version without checking it, to find which
-/// issuer to check it with.
+/// Read a token's claims without checking it, to find which issuer to check
+/// it with.
 pub fn peek_session(token: &str) -> Result<SessionClaims, Error> {
-    let (_, body, _) = split_session(token)?;
+    let (body, _) = split_session(token)?;
     serde_json::from_slice(&from_b64url(body)?).map_err(|_| Error::Malformed("session claims"))
 }
 
-/// A token's version, without checking it.
-pub fn session_version(token: &str) -> Result<TokenVersion, Error> {
-    split_session(token).map(|(v, _, _)| v)
-}
-
-/// The issuer's keys a token is checked under: its attested Ed25519 receipt
-/// key, and its hybrid key when its attestation names one.
-#[derive(Clone, Copy, Debug)]
-pub struct IssuerKeys<'a> {
-    pub ed25519: &'a [u8; 32],
-    pub hybrid: Option<&'a hybrid::HybridPublicKey>,
-}
-
-/// Check a token's signature under the issuer's keys and its expiry against
-/// `now`: a `v2` token under the Ed25519 key, a `v3` token under both halves
-/// of the hybrid key (refused when the issuer has none). Whether a `v2`
-/// token is still taken from a hybrid issuer, which node issued it, and
-/// whether that node may vouch for the account, is the caller's to judge.
-pub fn verify_session(keys: IssuerKeys<'_>, token: &str, now: u64) -> Result<SessionClaims, Error> {
-    let (version, body, signature) = split_session(token)?;
+/// Check a token's signature under both halves of the issuer's hybrid key,
+/// and its expiry against `now`. Which node issued it, and whether that node
+/// may vouch for the account, is the caller's to judge.
+pub fn verify_session(
+    key: &hybrid::HybridPublicKey,
+    token: &str,
+    now: u64,
+) -> Result<SessionClaims, Error> {
+    let (body, signature) = split_session(token)?;
     let signature = from_b64url(signature)?;
-    match version {
-        TokenVersion::V2 => UnparsedPublicKey::new(&ED25519, keys.ed25519)
-            .verify(&[SESSION_DOMAIN, body.as_bytes()].concat(), &signature)
-            .map_err(|_| Error::BadSignature)?,
-        TokenVersion::V3 => {
-            let hybrid = keys.hybrid.ok_or(Error::Unsupported("v3 session token"))?;
-            if hybrid.ed25519() != *keys.ed25519 {
-                return Err(Error::Mismatch("hybrid key"));
-            }
-            hybrid.verify(&[SESSION_DOMAIN_V3, body.as_bytes()].concat(), &signature)?;
-        }
-    }
+    key.verify(&[SESSION_DOMAIN, body.as_bytes()].concat(), &signature)?;
     let claims: SessionClaims = serde_json::from_slice(&from_b64url(body)?)
         .map_err(|_| Error::Malformed("session claims"))?;
     if claims.expires_at <= now {
@@ -319,6 +260,8 @@ pub fn confirm_challenge(app: &str, method: &str, args: &[u8], nonce: &[u8]) -> 
 #[cfg(test)]
 mod tests {
     use super::testing::SoftAuthenticator;
+    use ring::signature::Ed25519KeyPair;
+
     use super::*;
 
     fn rp() -> RelyingParty {
@@ -538,30 +481,30 @@ mod tests {
     }
 
     #[test]
-    fn node_signed_session_tokens() {
-        let seed = random::<32>();
-        let public = session_public(&seed);
-        let keys = IssuerKeys {
-            ed25519: &public,
-            hybrid: None,
-        };
+    fn node_signed_session_tokens_need_both_halves_of_the_issuers_hybrid_key() {
+        let pair = hybrid::HybridKeyPair::from_seed(&random::<32>());
+        let public = pair.public_key().ed25519();
         let claims = claims(&public);
-        let token = mint_session(&seed, &claims);
-        assert_eq!(verify_session(keys, &token, 999).unwrap(), claims);
-        assert_eq!(peek_session(&token).unwrap(), claims);
-        assert_eq!(session_version(&token), Ok(TokenVersion::V2));
-        assert_eq!(verify_session(keys, &token, 1000), Err(Error::Expired));
-        let other = session_public(&random::<32>());
-        let other_keys = IssuerKeys {
-            ed25519: &other,
-            hybrid: None,
-        };
+        let token = mint_session(&pair, &claims);
+        assert!(token.starts_with("v3.") && token.len() < MAX_SESSION_TOKEN_BYTES);
         assert_eq!(
-            verify_session(other_keys, &token, 1),
+            verify_session(pair.public_key(), &token, 999).unwrap(),
+            claims
+        );
+        assert_eq!(peek_session(&token).unwrap(), claims);
+        assert_eq!(
+            verify_session(pair.public_key(), &token, 1000),
+            Err(Error::Expired)
+        );
+        // Another node's key takes none of this node's tokens.
+        let other = hybrid::HybridKeyPair::from_seed(&random::<32>());
+        assert_eq!(
+            verify_session(other.public_key(), &token, 1),
             Err(Error::BadSignature)
         );
         // Claims swapped under a valid signature do not verify.
-        let mut parts: Vec<&str> = token.split('.').collect();
+        let (_, rest) = token.split_once('.').unwrap();
+        let (body, sig) = rest.split_once('.').unwrap();
         let forged = b64url(
             &serde_json::to_vec(&SessionClaims {
                 account: "someone-else".into(),
@@ -569,65 +512,42 @@ mod tests {
             })
             .unwrap(),
         );
-        parts[1] = &forged;
         assert_eq!(
-            verify_session(keys, &parts.join("."), 1),
-            Err(Error::BadSignature)
-        );
-    }
-
-    #[test]
-    fn a_v3_token_needs_both_halves_of_the_issuers_hybrid_key() {
-        let seed = random::<32>();
-        let pair = hybrid::HybridKeyPair::from_seed(&seed);
-        let public = pair.public_key().ed25519();
-        let keys = IssuerKeys {
-            ed25519: &public,
-            hybrid: Some(pair.public_key()),
-        };
-        let claims = claims(&public);
-        let token = mint_session_v3(&pair, &claims);
-        assert!(token.starts_with("v3.") && token.len() < MAX_SESSION_TOKEN_BYTES);
-        assert_eq!(session_version(&token), Ok(TokenVersion::V3));
-        assert_eq!(verify_session(keys, &token, 999).unwrap(), claims);
-        assert_eq!(verify_session(keys, &token, 1000), Err(Error::Expired));
-        // An issuer attested without its hybrid key takes no v3 token.
-        let classic = IssuerKeys {
-            ed25519: &public,
-            hybrid: None,
-        };
-        assert_eq!(
-            verify_session(classic, &token, 1),
-            Err(Error::Unsupported("v3 session token"))
-        );
-        // Its Ed25519 half alone, relabelled v2, is no v2 token: the label differs.
-        let (_, rest) = token.split_once('.').unwrap();
-        let (body, sig) = rest.split_once('.').unwrap();
-        let ed_only = b64url(&from_b64url(sig).unwrap()[..64]);
-        assert_eq!(
-            verify_session(keys, &format!("v2.{body}.{ed_only}"), 1),
+            verify_session(pair.public_key(), &format!("v3.{forged}.{sig}"), 1),
             Err(Error::BadSignature)
         );
         // The ML-DSA half spoiled: refused, however good the Ed25519 half.
         let mut raw = from_b64url(sig).unwrap();
         raw[100] ^= 1;
         assert_eq!(
-            verify_session(keys, &format!("v3.{body}.{}", b64url(&raw)), 1),
+            verify_session(pair.public_key(), &format!("v3.{body}.{}", b64url(&raw)), 1),
             Err(Error::BadSignature)
-        );
-        // Another node's hybrid key under this node's Ed25519 key is refused.
-        let other = hybrid::HybridKeyPair::from_seed(&random::<32>());
-        let mixed = IssuerKeys {
-            ed25519: &public,
-            hybrid: Some(other.public_key()),
-        };
-        assert_eq!(
-            verify_session(mixed, &token, 1),
-            Err(Error::Mismatch("hybrid key"))
         );
         assert_eq!(
             peek_session(&"a".repeat(MAX_SESSION_TOKEN_BYTES + 1)),
             Err(Error::Malformed("session token"))
+        );
+    }
+
+    /// A `v2` token (Ed25519 alone over `"calimero.session.v2\0" || claims`),
+    /// as a node of an earlier release issued it, is refused unread, even when
+    /// its Ed25519 signature is the issuer's.
+    #[test]
+    fn a_v2_session_token_is_refused() {
+        let seed = random::<32>();
+        let pair = hybrid::HybridKeyPair::from_seed(&seed);
+        let body = b64url(&serde_json::to_vec(&claims(&pair.public_key().ed25519())).unwrap());
+        let ed25519 = Ed25519KeyPair::from_seed_unchecked(&seed).unwrap();
+        let signature =
+            ed25519.sign(&[b"calimero.session.v2\0".as_slice(), body.as_bytes()].concat());
+        let token = format!("v2.{body}.{}", b64url(signature.as_ref()));
+        assert_eq!(
+            verify_session(pair.public_key(), &token, 1),
+            Err(Error::Unsupported("v2 session token"))
+        );
+        assert_eq!(
+            peek_session(&token),
+            Err(Error::Unsupported("v2 session token"))
         );
     }
 

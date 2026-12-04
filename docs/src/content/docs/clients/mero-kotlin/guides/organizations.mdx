@@ -25,9 +25,9 @@ the recovering account.
 ```kotlin
 val seed = newRecoverySeed()
 showToOwner(recoverySeedText(seed))                                    // 64 hex digits; keep it offline
-val org = client.orgs.create(name = "Acme", recoveryKey = recoveryPublicKey(seed)).orgId
+val org = client.orgs.create(name = "Acme", recoveryKey = recoveryHybridPublicKey(seed)).orgId
 // later, or for an organization created without one (the owner, with a passkey):
-client.orgs.recoverySet(org = org, publicKey = recoveryPublicKey(newRecoverySeed()))
+client.orgs.recoverySet(org = org, publicKey = recoveryHybridPublicKey(newRecoverySeed()))
 
 // Every passkey lost: sign up again with a new passkey, then
 val (_, readyAt) = fresh.startRecovery(org, parseRecoverySeed(written))
@@ -38,10 +38,10 @@ fresh.orgs.recoveryFinish(org = org, passkey = newPasskey)             // this a
 Before `readyAt`, `recoveryFinish` throws `RecoveryNotReady`. Rotating the key (`recoverySet`)
 cancels a recovery under way, and the old seed is refused from then on.
 
-The same seed also makes a hybrid key, `ed25519+ml-dsa-65` (`recoveryHybridPublicKey(seed)`, from
-core 1.0.0-rc.41): set it instead of `recoveryPublicKey(seed)` and the organization takes only hybrid
-(v2) signatures ([Hybrid recovery keys](/protocol/organizations/#hybrid-recovery-keys)). `startRecovery` signs v2 (`signRecoveryV2`), which an organization with either
-key takes, and signs v1 on `FeatureNotActive`.
+The recovery key is hybrid, `ed25519+ml-dsa-65` (`recoveryHybridPublicKey(seed)`, 1984 bytes), and the
+organization takes only hybrid (v2) signatures ([Hybrid recovery keys](/protocol/organizations/#hybrid-recovery-keys)).
+`startRecovery` signs v2 (`signRecoveryV2`) and nothing else; a node refuses an Ed25519 key or a v1
+signature `400 POST_QUANTUM_REQUIRED`, which reaches the caller as a `CalimeroError`.
 
 ## Invites
 

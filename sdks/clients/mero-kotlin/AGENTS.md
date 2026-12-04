@@ -24,12 +24,14 @@ Gradle (Kotlin DSL), `rootProject.name = "mero-kotlin"` (`settings.gradle.kts`):
 
 - `mero-core/`: `CalimeroClient`, attestation, sealed transport, passkeys, sealed files
   (`Files.kt`, `tee/SealedFile.kt`), pipeline receipts (`Receipts.kt`, `crypto/Jcs.kt`), the app layer.
-  `tee/SealedTransport.kt` checks a refused hybrid handshake inside the classic session (a sealed
-  `GET /health` whose head must not name `x-calimero-pq: handshake`, `CAPABILITIES_HEADER` in `tee/Hybrid.kt`)
-  before the caller's request, and throws `DowngradeDetectedException` when it does
-  ([Downgrade protection](https://calimero-network.github.io/core/protocol/networking/#downgrade-protection)); the test stand-in `tee/StandInNode.kt` names the header unless
-  `classicOnly`, and `forgedRefusal` forges the refusal in front of a current node.
-  The organization recovery seed (`Recovery.kt`) also makes a hybrid key and v2 signatures through
+  `tee/SealedTransport.kt` opens only the hybrid handshake (version 4, Noise NK with ML-KEM-1024,
+  `tee/Hybrid.kt`) and has no classic fallback: a refusal of it (`400 post_quantum_required`,
+  `malformed` from a release before it) is a `SealedTransportException`
+  ([Post-quantum only](https://calimero-network.github.io/core/protocol/networking/#post-quantum-only)).
+  The test stand-in `tee/StandInNode.kt` answers as such a release when `oldRelease`, and
+  `refuseWith` refuses every handshake with one code. The envelope vectors in
+  `SealedTransportTest` were made under a classic session, so the test derives their keys itself.
+  The organization recovery seed (`Recovery.kt`) makes a hybrid key and v2 signatures, the only ones a node takes, through
   `crypto/HybridSigner.kt` (BouncyCastle's `MLDSAPrivateKeyParameters(ml_dsa_65, seed)` from the
   HKDF seed); its vectors `src/test/resources/fixtures/hybrid-signature-v1.json` and
   `org-recovery-v2.json` are copies of core's `crates/identity/tests/fixtures/` files.
@@ -96,8 +98,10 @@ and checked in so the Android build needs neither the generator nor the network.
   (an `inputs` file), which `ReceiptsTest` checks receipt verification against: never edit it by hand.
 - `fixtures/hybrid-signature-v1.json` is a copy of core's `crates/identity/tests/fixtures/hybrid-signature-v1.json`
   (core's `hybrid_vector` test holds it equal), checked by `HybridSignatureTest` against `crypto/HybridSignature.kt`
-  (Ed25519 and Bouncy Castle's ML-DSA-65). `verifyAppCluster` asks replicas with `hybrid=true` and `pipelineReceipt`
-  sends `x-calimero-signatures`, so a replica that attested a hybrid receipt key must sign with both halves.
+  (Ed25519 and Bouncy Castle's ML-DSA-65). Every replica must attest a hybrid receipt key (`receiptKeyHybrid`,
+  `receipt-key.v4`) and sign its receipts with both halves; the vectors' `nodes` are those hybrid keys, every
+  vector answer carries core's `hybridSignature`, `classicMockDoc` is the Ed25519-only document `ReceiptsTest`
+  shows refused, and the test re-signs only what it changes, with the nodes' seeds (11 and 22).
 - A wrong route or type is fixed in core's document or in `codegen/`
   (`prepare-spec.py`, `facade.py`, `templates/`), never in the output.
 - Core's `SDK codegen drift` job reports a stale client; `sdk-regenerate.yml` opens the

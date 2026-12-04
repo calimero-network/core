@@ -1,6 +1,6 @@
 ---
 title: Sealed transport and attestation
-description: How CalimeroClient verifies a node's TDX quote and seals every request to its attested key over Noise NK (calimero/sealed-http/v2).
+description: How CalimeroClient verifies a node's TDX quote and seals every request to its attested key over hybrid Noise NK and ML-KEM-1024 (calimero/sealed-http/v2+mlkem1024).
 ---
 
 A node speaks plain HTTP, and any TLS in front of it ends outside the enclave, at whatever proxy
@@ -50,9 +50,11 @@ every request. The wire format is core's `calimero-sealed` crate and mero-js `sr
 for byte:
 
 ```text
-handshake   Noise_NK_25519_AESGCM_SHA256, prologue "calimero/sealed-http/v2"
-  request   POST /sealed/handshake      0x02 ‖ transport_pk ‖ Noise message 1
-  response  0x02 ‖ Noise message 2 (payload = session_id(16) ‖ lifetime secs, u32 BE)
+handshake   Noise_NK_25519_AESGCM_SHA256, prologue "calimero/sealed-http/v2+mlkem1024"
+  request   POST /sealed/handshake      0x04 ‖ transport_pk ‖ Noise message 1
+            (payload = ML-KEM-1024 encapsulation key)
+  response  0x04 ‖ Noise message 2 (payload = session_id(16) ‖ lifetime secs, u32 BE ‖ ML-KEM-1024 ciphertext)
+  keys      (req key, resp key) = mixed from Noise's split, the ML-KEM secret and the handshake hash
 exchange    POST /sealed
   header    0x02 ‖ session_id(16) ‖ request_id (u64 BE; from 1, each used once)
   request   header ‖ AES-256-GCM(req key, nonce = request_id ‖ 0u32, aad = header, inner)
@@ -63,16 +65,12 @@ exchange    POST /sealed
 Both paths are served by nodes from core 1.0.0-rc.25 on. An older node answers the handshake with a
 refusal (`404`, say), which is reported as a `SealedTransportException`; no other path is tried.
 
-**Post-quantum.** Sessions are hybrid by default: the handshake is version `0x04` under prologue
-`calimero/sealed-http/v2+mlkem1024`, message 1 carries an ML-KEM-1024 encapsulation key
-(BouncyCastle), message 2 its ciphertext after the lifetime, and the session keys are mixed from
-Noise's split, the ML-KEM secret and the handshake hash, so a handshake recorded today stays closed
-to a quantum computer later ([the hybrid handshake](/protocol/networking/#the-sealed-channel)).
-`CalimeroClientOptions.postQuantum` (and `CalimeroConnectOptions`, `SealedTransport`'s
-`postQuantum`) chooses: `PostQuantum.PREFER` (the default) opens a classic session with a node of a
-release before it, which answers `400 malformed`, and asks again once that node's transport key
-changes; `REQUIRE` refuses such a node; `OFF` stays classic. An attacker on the path can force the
-fallback, so `PREFER` guards against recording, not against one who can already break X25519.
+**Post-quantum.** Every session is hybrid: the ML-KEM-1024 exchange (BouncyCastle) rides in the
+handshake above, so a handshake recorded today stays closed to a quantum computer later
+([the hybrid handshake](/protocol/networking/#the-sealed-channel)). There is no classic
+(X25519-only) session, no fallback and no option to choose one: a node that refuses the hybrid
+handshake (a release before 1.0.0-rc.41 answers `400 malformed` or `unsupported_version`) is
+reported as a `SealedTransportException`, and nothing is sent to it.
 
 Responses stream frame by frame, so server-sent events are sealed too. A restarted node
 (`stale_transport_key`) is attested again; a dropped session (`unknown_session`) is reopened and

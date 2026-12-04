@@ -21,9 +21,9 @@ class ReplicaAttestationType0:
     Attributes:
         node (int):
         attestation (AttestationDoc): A node's attestation: the TDX quote (base64), the key it binds (hex) and what it
-            was asked for. `receiptKey` and `governance` with `purpose=receipts` (and `receiptKeyHybrid`, the hybrid Ed25519
-            + ML-DSA-65 key the quote then binds, with `hybrid=true`), `kms` with `purpose=kms` on a node with a KMS record,
-            `clusterIdentity` with `purpose=orchestrator` (and `clusterIdentityHybrid` with `hybrid=true`), `interval` with
+            was asked for. `receiptKey`, `receiptKeyHybrid` (the hybrid Ed25519 + ML-DSA-65 key the quote binds) and
+            `governance` with `purpose=receipts`, `kms` with `purpose=kms` on a node with a KMS record, `clusterIdentity`
+            and `clusterIdentityHybrid` (the hybrid key the quote binds) with `purpose=orchestrator`, `interval` with
             `form=interval` (the quote is then the node's interval quote); `jobKey` and `scratch` (where it keeps its runs'
             files: `kms-disk` with `kms.disk`, `memory`, or `sealed` under a key it holds in memory) only from a job node,
             never from this API.

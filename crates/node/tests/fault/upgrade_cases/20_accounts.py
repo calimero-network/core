@@ -7,7 +7,7 @@ import time
 
 from upgrade_deep import (DeepCase, anyone, check, decisions, eq, fixture, install, kv_wasm, people, person,
                           refused, same_decisions)
-from upgrade_deep import not_covered, ops, release_key
+from upgrade_deep import not_covered
 from upgrade_path import case
 
 
@@ -117,33 +117,23 @@ class Sessions(DeepCase):
                 "a session revoked on the new release", retry_for=5)
 
 
-def _hybrid_on(w) -> bool:
-    """Whether the logged cluster version brings `hybridSignatures` (1.0.0-rc.41): nodes issue v3 tokens."""
-    version = ops(w, "GET", "ops/placement").get("clusterVersion")
-    return version is not None and release_key(version) >= release_key("1.0.0-rc.41")
-
-
 @case
 class HybridSessions(DeepCase):
     name = "account-hybrid-sessions"
     area = "Accounts"
     since = "1.0.0-rc.41"
-    seeds = ("a session opened once the cluster brings `hybridSignatures`: a `v3` token, signed by its node's "
-             "hybrid Ed25519 + ML-DSA-65 receipt key")
+    seeds = ("a session: a `v3` token, signed by its node's hybrid Ed25519 + ML-DSA-65 receipt key (the only "
+             "token a node mints or takes from 1.0.0-rc.41)")
     verifies = ("the seeded `v3` token is taken on every node while it lives; its refresh token refreshes on "
                 "every node into a `v3` token every node takes; a sign-in on the new release is `v3`")
 
     def populate(self, w):
         quinn = person(w, "quinn")
         n = w.members()[0]
-        deadline = time.time() + 60
-        while not _hybrid_on(w):
-            check(time.time() < deadline, "the cluster version never brought hybridSignatures")
-            time.sleep(1)
         home = quinn.home / "hybrid"
         w.fleet.cli(n, "login", "--dev-passkey", str(quinn.passkey), home=home)
         sess = json.loads((home / "meroctl" / "sessions.json").read_text())[w.fleet.url(n)]
-        check(_tok(sess, "session_token").startswith("v3."), "a session opened with hybridSignatures on is v3")
+        check(_tok(sess, "session_token").startswith("v3."), "a session is v3")
         return {"session": sess}
 
     def check(self, w, s):

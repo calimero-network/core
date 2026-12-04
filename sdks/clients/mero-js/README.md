@@ -11,8 +11,8 @@ Noise channel.
 
 This package is the JavaScript/TypeScript client, for the browser and Node 18+.
 `CalimeroClient` verifies the node's TDX attestation, seals every request to it end
-to end (Noise NK with an ML-KEM-1024 exchange mixed in, `calimero/sealed-http/v2+mlkem1024`,
-classic with a node of an earlier release), signs people in with WebAuthn passkeys
+to end (Noise NK with an ML-KEM-1024 exchange mixed in, `calimero/sealed-http/v2+mlkem1024`;
+there is no X25519-only fallback, so a node before core 1.0.0-rc.41 is refused), signs people in with WebAuthn passkeys
 and machines with API keys, and calls your app. It is byte-compatible with core's
 `calimero-sealed` and `calimero-client`.
 
@@ -24,7 +24,7 @@ What you can do with it:
 - Follow an app's events and presence as streams.
 - Upload and download sealed files and blobs.
 - Manage organizations, teams, invites, deployments and every other route of the node, through methods generated from core's OpenAPI document.
-- Build and sign a compute-only pipeline package (`.mpk`).
+- Build and sign a compute-only pipeline package (`.mpk`), always with the hybrid `ed25519+ml-dsa-65` signature a node requires.
 
 > **From version 27 this is the Calimero 1.0 client only.** The v1 SDK for merod 0.x nodes
 > (`MeroJs`, the admin and auth API clients, JSON-RPC, contexts and namespaces)
@@ -184,7 +184,7 @@ flows and streams a single route cannot be:
 
 - **Credentials**: `signUp(passkey, name, { invite?, origin?, signal? })`, `signIn(passkey, { origin?, signal? })`, `refresh`, `signOut`, `signOutEverywhere`, `useSession`, `useApiKey`, `addPasskey(newPasskey, approver)`.
 - **Account recovery**: signed out, `startAccountRecovery(code, passkey)` and, 72 hours later, `finishAccountRecovery(passkey, accountId?)`. The code itself is `client.auth.recoveryCreate({}, { confirm })`.
-- **Organization recovery**: `startRecovery(org, seed)` (the seed signs here and never leaves the process); `newRecoverySeed`, `recoveryPublicKey`.
+- **Organization recovery**: `startRecovery(org, seed)` (the seed signs a hybrid `ed25519+ml-dsa-65` statement here and never leaves the process); `newRecoverySeed`, `recoveryHybridPublicKey` (the key an organization stores; a node refuses an Ed25519 one).
 - **Files**: `uploadFile(app, data)` (a large file goes up in parts), `exportFile(app, id)` and `exportFileTo(app, id, sink)` (its content, each segment checked against its hash and the whole against its id, size and SHA-256).
 - **Blobs**: `downloadBlob(app, id)`, `downloadBlobGranted(app, id, grant)` (bytes; `client.apps.blobDownload` answers a `Blob` with its type).
 - **Streams**: `events(app, from?, signal?)`, `presenceStream(app, signal?)`.

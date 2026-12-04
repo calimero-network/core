@@ -59,9 +59,8 @@ pub use component::ComputeLimits;
 pub(crate) use job::JobAttestError;
 pub use job::{JobPeer, JOB_CONTROL_TIMEOUT, MAX_INFLIGHT_JOB_OPS};
 pub use peers::{
-    takes_unbound_receipt_key, Issuer, PeerIdentity, APPLIED_GROUP_HEADER, APPLIED_INDEX_HEADER,
-    ISSUER_ATTEST_WAIT, ISSUER_RETRY_SECS, ISSUER_WARM_EVERY, MAX_CONCURRENT_ISSUER_ATTESTS,
-    PEER_NODE_HEADER,
+    Issuer, PeerIdentity, APPLIED_GROUP_HEADER, APPLIED_INDEX_HEADER, ISSUER_ATTEST_WAIT,
+    ISSUER_RETRY_SECS, ISSUER_WARM_EVERY, MAX_CONCURRENT_ISSUER_ATTESTS, PEER_NODE_HEADER,
 };
 
 pub use component::BodyHold;
@@ -84,13 +83,9 @@ pub struct SignedPipelineReceipt {
     receipt: serde_json::Value,
     node: u64,
     signature: String,
-    /// Only when asked (`attest::SIGNATURES_HEADER`).
-    #[serde(
-        default,
-        rename = "hybridSignature",
-        skip_serializing_if = "Option::is_none"
-    )]
-    hybrid_signature: Option<String>,
+    /// The hybrid receipt key's signature over the same message.
+    #[serde(rename = "hybridSignature")]
+    hybrid_signature: String,
 }
 // The refusals the OpenAPI registry's tests build, to hold `details` to its schema.
 #[cfg(test)]
@@ -172,11 +167,6 @@ pub struct Config {
     pub tls_extra_roots: Vec<calimero_utils_tls::CertificateDer<'static>>,
     /// Refuse requests that are not sealed (except attestation and health).
     pub sealed_required: bool,
-    /// Post-quantum only (`--post-quantum-only`): every shape the post-quantum
-    /// migration still takes from a release before it is refused here, before
-    /// anything is proposed, and peer channels require the hybrid handshake
-    /// ([Post-quantum only](https://calimero-network.github.io/core/operate/deployment/#post-quantum-only)).
-    pub post_quantum_only: bool,
     pub rp_id: String,
     pub origins: Vec<String>,
     pub release: String,
@@ -319,17 +309,6 @@ pub struct Config {
 }
 
 impl Config {
-    /// How this node's channels to peers and job nodes take the hybrid
-    /// handshake: required on a post-quantum-only node, else preferred.
-    #[must_use]
-    pub const fn post_quantum(&self) -> calimero_sealed::client::PostQuantum {
-        if self.post_quantum_only {
-            calimero_sealed::client::PostQuantum::Require
-        } else {
-            calimero_sealed::client::PostQuantum::Prefer
-        }
-    }
-
     /// How this node judges a peer's quote: its transport key on every peer
     /// channel, and a new node's request for the cluster key.
     #[must_use]
@@ -751,7 +730,7 @@ pub struct Node {
     receipt_key: ed25519_dalek::SigningKey,
     /// The receipt key as a hybrid key (Ed25519 + ML-DSA-65) from the same
     /// seed: its Ed25519 half is `receipt_key`, and its ML-DSA-65 half is
-    /// attested with it when asked (`purpose=receipts&hybrid=true`)
+    /// attested with it (`purpose=receipts`, `receipt-key.v4`)
     /// ([Hybrid signature](https://github.com/calimero-network/core/blob/master/docs/design/post-quantum.md#hybrid-signature-ed25519ml-dsa-65)).
     receipt_hybrid: calimero_identity::hybrid::HybridKeyPair,
     /// The cluster identity as a hybrid key, from K_c (`backup::cluster_identity_hybrid`).
@@ -759,10 +738,6 @@ pub struct Node {
     /// Session tokens this node verified, by hash, until they expire
     /// (`api::signed_session`).
     pub(crate) verified_sessions: calimero_identity::cache::VerifiedSessions,
-    /// When this node first saw the logged cluster version bring
-    /// `Feature::HybridSignatures` (Unix seconds): a `v2` session token
-    /// is taken until one session lifetime after it.
-    hybrid_tokens_seen: std::sync::Mutex<Option<u64>>,
     /// The recovery disk's state: the receipt key's attestation its files
     /// carry, made once, and what was last written of each subject
     /// (`node::recovery_disk`).
@@ -1169,8 +1144,8 @@ pub fn upgrade_pending(what: &str, release: &str, behind: &[(NodeId, Option<Stri
 pub const DEPLOY_NOT_GRANTED: &str = "DEPLOY_NOT_GRANTED";
 
 /// The refusal of a classic-only shape (an X25519 backup key, an Ed25519 recovery key or
-/// signature) on a post-quantum-only node
-/// ([Post-quantum only](https://calimero-network.github.io/core/operate/deployment/#post-quantum-only)).
+/// signature)
+/// ([Post-quantum only](https://calimero-network.github.io/core/operate/compatibility/#100-rc41-post-quantum-only)).
 pub const POST_QUANTUM_REQUIRED: &str = "POST_QUANTUM_REQUIRED";
 
 /// `400 POST_QUANTUM_REQUIRED`: this node takes `what` in its hybrid form only.
@@ -1178,7 +1153,7 @@ pub(crate) fn post_quantum_required(what: &str) -> ApiError {
     ApiError::new(
         400,
         POST_QUANTUM_REQUIRED,
-        &format!("this node is post-quantum only: {what}"),
+        &format!("post-quantum only: {what}"),
     )
 }
 
@@ -1333,7 +1308,6 @@ impl Node {
                 required: config.sealed_required,
                 unsealed_paths: vec!["/attestation".into(), "/health".into()],
                 handshakes_per_second: config.sealed_handshakes_per_second,
-                post_quantum_only: config.post_quantum_only,
             },
         ));
         // Compiled components live in the node's data directory, which the host can
@@ -1419,7 +1393,6 @@ impl Node {
             receipt_hybrid,
             cluster_identity_pair: crate::backup::cluster_identity_hybrid(&cluster_key),
             verified_sessions: calimero_identity::cache::VerifiedSessions::default(),
-            hybrid_tokens_seen: std::sync::Mutex::new(None),
             recovery: recovery_disk::RecoveryWriter::default(),
             quoter,
             intervals: crate::attest::IntervalQuotes::default(),
@@ -3381,73 +3354,14 @@ impl Node {
             .unwrap_or(true)
     }
 
-    /// A session token for `claims`, signed with this node's receipt key
-    /// (attested with `purpose=receipts`), naming this node as its issuer:
-    /// `v3` (hybrid) once the logged cluster version brings
-    /// `Feature::HybridSignatures`, when every node verifies it, and always on a
-    /// post-quantum-only node; `v2` (Ed25519) below it.
+    /// A `v3` session token for `claims`, signed with this node's hybrid
+    /// receipt key (attested with `purpose=receipts`), naming this node as its
+    /// issuer ([Sessions](https://calimero-network.github.io/core/protocol/sessions-and-authority/)).
     #[must_use]
     pub fn mint_session(&self, mut claims: calimero_identity::SessionClaims) -> String {
         claims.node = self.config.node_id;
         claims.key = calimero_identity::b64url(&self.receipt_public());
-        if self.hybrid_only() {
-            return calimero_identity::mint_session_v3(&self.receipt_hybrid, &claims);
-        }
-        calimero_identity::mint_session(&self.receipt_key.to_bytes(), &claims)
-    }
-
-    /// Whether the logged cluster version brings `Feature::HybridSignatures`:
-    /// every node verifies `v3` tokens and attests its hybrid receipt key.
-    #[must_use]
-    pub fn signs_hybrid(&self) -> bool {
-        let brings = self
-            .sys(|s| s.cluster_brings(crate::system::cluster_version::Feature::HybridSignatures));
-        if brings {
-            if let Ok(mut seen) = self.hybrid_tokens_seen.lock() {
-                let _first = seen.get_or_insert_with(crate::types::now_secs);
-            }
-        }
-        brings
-    }
-
-    /// Whether this node holds its tokens, peers and recovery files to the hybrid
-    /// forms: the cluster brings `Feature::HybridSignatures` ([`Self::signs_hybrid`]),
-    /// or this node is post-quantum only from its start.
-    #[must_use]
-    pub fn hybrid_only(&self) -> bool {
-        self.config.post_quantum_only || self.signs_hybrid()
-    }
-
-    /// Whether a `v2` session token is still taken at `now`: never on a
-    /// post-quantum-only node; below
-    /// `Feature::HybridSignatures`, and for one session lifetime (`window`)
-    /// after this node first saw the cluster bring it, so the `v2` tokens
-    /// issued before it expire rather than fail. After that a `v2` token is
-    /// refused `401` whichever key its issuer was attested with, and the
-    /// client refreshes it into a `v3` one.
-    #[must_use]
-    pub fn takes_v2_tokens(&self, now: u64, window: u64) -> bool {
-        if self.config.post_quantum_only {
-            return false;
-        }
-        if !self.signs_hybrid() {
-            return true;
-        }
-        self.hybrid_tokens_seen
-            .lock()
-            .ok()
-            .and_then(|seen| *seen)
-            .is_none_or(|seen| now < seen.saturating_add(window))
-    }
-
-    /// Moves when this node first saw the cluster bring `HybridSignatures` back
-    /// by `secs`, so a test sees the `v2` window close. Tests only.
-    #[cfg(feature = "testing")]
-    pub fn backdate_hybrid_tokens(&self, secs: u64) {
-        let _brings = self.signs_hybrid();
-        if let Ok(mut seen) = self.hybrid_tokens_seen.lock() {
-            *seen = seen.map(|at| at.saturating_sub(secs));
-        }
+        calimero_identity::mint_session(&self.receipt_hybrid, &claims)
     }
 
     /// This node's receipt key (Ed25519 public).
@@ -3470,16 +3384,14 @@ impl Node {
         hex::encode(self.receipt_hybrid.sign(message))
     }
 
-    /// A receipt for `result`, entry `index` of `app_id`, signed by this node;
-    /// with `hybrid` (the request asked with `attest::SIGNATURES_HEADER`), with
-    /// the hybrid receipt key's signature as well.
+    /// A receipt for `result`, entry `index` of `app_id`, signed by this node's
+    /// Ed25519 and hybrid receipt keys.
     #[must_use]
     pub fn receipt(
         &self,
         app_id: &str,
         index: u64,
         result: &Value,
-        hybrid: bool,
     ) -> calimero_client::attest::Receipt {
         use calimero_client::attest::Receipt;
         use ed25519_dalek::Signer;
@@ -3492,14 +3404,13 @@ impl Node {
             node: self.config.node_id,
             key: hex::encode(self.receipt_public()),
             signature: hex::encode(self.receipt_key.sign(&msg).to_bytes()),
-            hybrid_signature: hybrid.then(|| self.receipt_hybrid_sign(&msg)),
+            hybrid_signature: self.receipt_hybrid_sign(&msg),
         }
     }
 
     /// A proof that the passkey session of `account` asked this node to bind
     /// `nonce` for `audience`, valid for `ttl` seconds, signed with this
-    /// node's receipt key (`POST /auth/account-proof`); with `hybrid`, with
-    /// the hybrid receipt key's signature as well.
+    /// node's Ed25519 and hybrid receipt keys (`POST /auth/account-proof`).
     #[must_use]
     pub fn account_proof(
         &self,
@@ -3507,7 +3418,6 @@ impl Node {
         nonce: &str,
         audience: &str,
         ttl: u64,
-        hybrid: bool,
     ) -> calimero_client::attest::AccountProof {
         use calimero_client::attest::{AccountProof, AccountStatement};
         use ed25519_dalek::Signer;
@@ -3527,24 +3437,20 @@ impl Node {
             statement,
             key: hex::encode(self.receipt_public()),
             signature: hex::encode(signature.to_bytes()),
-            hybrid_signature: hybrid.then(|| self.receipt_hybrid_sign(&message)),
+            hybrid_signature: self.receipt_hybrid_sign(&message),
         }
     }
 
     /// A pipeline run's receipt with this node's receipt key's signature over it
-    /// (`calimero_client::receipt::receipt_message`), as the receipt route answers it; with
-    /// `hybrid`, with the hybrid receipt key's signature as well.
+    /// (`calimero_client::receipt::receipt_message`), as the receipt route answers it, and
+    /// the hybrid receipt key's.
     #[must_use]
-    pub fn sign_pipeline_receipt(
-        &self,
-        receipt: serde_json::Value,
-        hybrid: bool,
-    ) -> SignedPipelineReceipt {
+    pub fn sign_pipeline_receipt(&self, receipt: serde_json::Value) -> SignedPipelineReceipt {
         use ed25519_dalek::Signer;
         let message = calimero_client::receipt::receipt_message(&receipt);
         let signature = hex::encode(self.receipt_key.sign(&message).to_bytes());
         SignedPipelineReceipt {
-            hybrid_signature: hybrid.then(|| self.receipt_hybrid_sign(&message)),
+            hybrid_signature: self.receipt_hybrid_sign(&message),
             receipt,
             node: self.config.node_id,
             signature,

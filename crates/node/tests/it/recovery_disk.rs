@@ -19,7 +19,7 @@ use std::time::Duration;
 
 use calimero_client::types::ViewsRequestConsistency;
 use calimero_client::{Client, Policy};
-use calimero_node::recovery_disk::{self as disk, KeyKind, Kind};
+use calimero_node::recovery_disk::{self as disk, Kind};
 use calimero_node::system::{Authority, BackupHolder};
 use serde_json::{json, Value};
 
@@ -120,8 +120,8 @@ async fn a_cluster_comes_back_from_its_recovery_disk_after_every_kms_is_gone() {
     assert_eq!(pass.written, 0);
     assert!(pass.without_key >= 1, "{pass:?}");
 
-    // An X25519 key: its files are format 1.
-    let (secret, public) = disk::new_keypair(KeyKind::X25519);
+    // An X-Wing key: its files are format 3.
+    let (secret, public) = disk::new_keypair();
     let set = ops(&old.urls[0])
         .await
         .ops()
@@ -157,8 +157,8 @@ async fn a_cluster_comes_back_from_its_recovery_disk_after_every_kms_is_gone() {
     let app_file = newest(&at, &format!("app-{kv}."));
     let header = disk::read(&at.join(&app_file)).unwrap().header;
     assert_eq!(header.kind, Kind::App);
-    assert_eq!(header.format, disk::FORMAT_X25519);
-    let (stranger, _) = disk::new_keypair(KeyKind::X25519);
+    assert_eq!(header.format, disk::FORMAT_HYBRID);
+    let (stranger, _) = disk::new_keypair();
     assert!(disk::open_key(&header, &stranger).is_err());
 
     let name = old.name.clone();
@@ -335,8 +335,8 @@ async fn an_accounts_apps_come_back_with_its_own_key_on_a_new_cluster() {
         .unwrap();
     let file_id = uploaded["id"].as_str().unwrap().to_owned();
 
-    // An X-Wing key on a cluster that signs hybrid: its files are format 3.
-    let (secret, public) = disk::new_keypair(KeyKind::XWing);
+    // An X-Wing key: its files are format 3.
+    let (secret, public) = disk::new_keypair();
     let set = alice
         .orgs()
         .set_backup_key(&mine, &public.to_hex(), Some(&mut pk))
@@ -456,41 +456,20 @@ async fn an_accounts_apps_come_back_with_its_own_key_on_a_new_cluster() {
     assert_eq!(key["key"]["publicKey"], public.to_hex());
 }
 
-/// Below the cluster version that brings `hybridBackupKeys` (a node still
-/// advertises 1.0.0-rc.40, which refuses an X-Wing key as malformed), an
-/// X-Wing key is refused `409 FEATURE_NOT_ACTIVE` before any passkey, and a
-/// key of neither length `400 BAD_BACKUP_KEY`; an X25519 key is set as before.
+/// A backup key that is no X-Wing key's lowercase hex is refused `400 BAD_BACKUP_KEY`
+/// before any passkey; an X-Wing key is set.
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
-async fn an_x_wing_backup_key_waits_for_every_node_on_the_release_that_takes_it() {
-    const RC40: &str = "1.0.0-rc.40";
-    let c = Cluster::start_with(3, |cfg| {
-        if cfg.node_id == 3 {
-            calimero_node::testing::advertise_cluster_version(&cfg.public_url, Some(RC40));
-        }
-    })
-    .await;
+async fn a_malformed_backup_key_is_refused() {
+    let c = Cluster::start(3).await;
     let (alice, mut pk) = signed_up(&c, 0, "alice").await;
     let mine = home_org(&alice).await;
 
-    let (_, x_wing) = disk::new_keypair(KeyKind::XWing);
-    let e = alice
-        .orgs()
-        .set_backup_key(&mine, &x_wing.to_hex(), None)
-        .await
-        .unwrap_err();
-    assert_eq!(e.code(), Some("FEATURE_NOT_ACTIVE"), "{e}");
-    assert_eq!(e.details().unwrap()["feature"], "hybridBackupKeys", "{e}");
-    let e = alice
-        .auth()
-        .account_set_backup_key(&x_wing.to_hex(), None)
-        .await
-        .unwrap_err();
-    assert_eq!(e.code(), Some("FEATURE_NOT_ACTIVE"), "{e}");
-
+    let (_, x_wing) = disk::new_keypair();
     for bad in [
         "ab".repeat(33),
         format!("{}ab", x_wing.to_hex()),
         x_wing.to_hex()[..2430].to_owned(),
+        x_wing.to_hex().to_uppercase(),
     ] {
         let e = alice
             .orgs()
@@ -500,12 +479,11 @@ async fn an_x_wing_backup_key_waits_for_every_node_on_the_release_that_takes_it(
         assert_eq!(e.code(), Some("BAD_BACKUP_KEY"), "{} hex: {e}", bad.len());
     }
 
-    let (_, x25519) = disk::new_keypair(KeyKind::X25519);
     let set = alice
         .orgs()
-        .set_backup_key(&mine, &x25519.to_hex(), Some(&mut pk))
+        .set_backup_key(&mine, &x_wing.to_hex(), Some(&mut pk))
         .await
         .map(wire)
         .unwrap();
-    assert_eq!(set["key"]["publicKey"], x25519.to_hex());
+    assert_eq!(set["key"]["publicKey"], x_wing.to_hex());
 }

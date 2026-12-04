@@ -16,7 +16,7 @@ import { buf } from '../client/recovery-key.js';
 export const HYBRID_PUBLIC_KEY_BYTES = 32 + 1952;
 /** A hybrid signature's length: Ed25519's 64 bytes, then ML-DSA-65's 3309. */
 export const HYBRID_SIGNATURE_BYTES = 64 + 3309;
-/** The scheme's name, as `x-calimero-signatures` asks for it. */
+/** The scheme's name, as a hybrid receipt or signed manifest names it. */
 export const HYBRID_SCHEME = 'ed25519+ml-dsa-65';
 
 /** Whether `signature` is both halves of `publicKey`'s signature over `message`. */

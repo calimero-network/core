@@ -773,8 +773,8 @@ class HybridPublisherKeys(DeepCase):
     name = "hybrid-publisher-keys"
     area = "Packages"
     since = "1.0.0-rc.41"
-    seeds = ("a release `meroctl app sign` signed hybrid (`ed25519+ml-dsa-65`) with a publisher key, installed once "
-             "the cluster keeps the hybrid key, which pins the publisher to it")
+    seeds = ("a release `meroctl app sign` signed hybrid (`ed25519+ml-dsa-65`) with a publisher key, installed; "
+             "from 1.0.0-rc.41 every release needs both halves of the signature")
     verifies = ("a later release of the publisher with the hybrid signature stripped (its Ed25519 signature intact) "
                 "is refused `HYBRID_SIGNATURE_REQUIRED`; on the new release a hybrid-signed one installs")
 
@@ -791,29 +791,16 @@ class HybridPublisherKeys(DeepCase):
 
     def populate(self, w):
         hal = person(w, "hyde")
-        first = self._release(w, hal, "1.0.0")
-        self._install(w, hal, first)
-        # Below the cluster version that keeps the key, the install records none and a stripped
-        # release still installs; installing the same 1.0.0 again once it is kept pins the
-        # publisher (a new signature would be other contents: ML-DSA signing is randomized).
-        attempt = [0]
-
-        def pinned():
-            attempt[0] += 1
-            self._install(w, hal, first)
-            v = f"1.1.{attempt[0]}"
-            return refused("HYBRID_SIGNATURE_REQUIRED",
-                           lambda: self._install(w, hal, self._release(w, hal, v, stripped=True)),
-                           "a stripped release"), v
-
-        _, stripped = until("the cluster pins the publisher to its hybrid key", pinned, timeout=120)
-        return {"stripped": stripped}
+        self._install(w, hal, self._release(w, hal, "1.0.0"))
+        refused("HYBRID_SIGNATURE_REQUIRED",
+                lambda: self._install(w, hal, self._release(w, hal, "1.1.0", stripped=True)), "a stripped release")
+        return {"stripped": "1.1.0"}
 
     def check(self, w, s):
         hal = person(w, "hyde")
         refused("HYBRID_SIGNATURE_REQUIRED",
                 lambda: self._install(w, hal, self._release(w, hal, s["stripped"], stripped=True)),
-                "a release of the pinned publisher without its hybrid signature")
+                "a release of the publisher without its hybrid signature")
 
     def exercise(self, w, s):
         hal = person(w, "hyde")

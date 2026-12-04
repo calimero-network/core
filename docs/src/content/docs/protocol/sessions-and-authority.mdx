@@ -329,13 +329,11 @@ are), so accounts made to fill it never lock another account's step-up out.
 
 ### Sessions are node-signed
 
-`api::session_token` mints `v3.<claims>.<hybrid sig>` with the node's hybrid receipt key once the
-cluster brings `hybridSignatures` (1.0.0-rc.41), `v2.<claims>.<Ed25519 sig>` before it
-(`Node::mint_session`, `Node::signs_hybrid`); a
+`api::session_token` mints `v3.<claims>.<hybrid sig>` with the node's hybrid receipt key
+(`Node::mint_session`; no other version is issued or taken); a
 node whose release may not serve the account answers `421 WRONG_NODE` instead; `api::signed_session`
 checks the token under the issuer's receipt key as this node attested it at the issuer's registered
-address (`Node::session_issuer`; both halves of its hybrid key for a v3 token, and a v2 token from a
-hybrid issuer only within `SESSION_TTL` of the feature turning on), answers a token it verified before
+address (`Node::session_issuer`; both halves of its hybrid key), answers a token it verified before
 from `Node::verified_sessions` (bounded by `MAX_VERIFIED_SESSIONS`), and requires the attested release to serve the account
 (`SystemState::release_may_serve_account`); `Principal::issuer_release` then must be approved for
 each app it reaches (`Principal::within`).
@@ -344,8 +342,8 @@ There is no shared session key.
 **Failover**: every node attests every registered peer's receipt key ahead of time
 (`Node::warm_issuers`, from a loop in `lib.rs` on each system change and every `ISSUER_WARM_EVERY`:
 at start, once the directory is learned, on registration; `MAX_CONCURRENT_ISSUER_ATTESTS` at once,
-each bounded by `ISSUER_ATTEST_WAIT`) and keeps `node → Issuer { key, hybrid, release, at }` (`hybrid` from `?hybrid=true`; once the feature
-is on, a peer that names none is refused), so a token
+each bounded by `ISSUER_ATTEST_WAIT`) and keeps `node → Issuer { key, hybrid, release, at }` (`hybrid` the attested hybrid receipt key; a peer
+that names none is refused), so a token
 verifies with its issuer stopped or frozen.
 A token under another key attests the issuer again (at most every `ISSUER_RETRY_SECS`, bounded the
 same way); unreachable or another key: `401`, and the client refreshes on any node

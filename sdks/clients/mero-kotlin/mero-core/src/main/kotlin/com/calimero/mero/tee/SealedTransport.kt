@@ -40,10 +40,12 @@ import java.util.concurrent.atomic.AtomicLong
  * Sealed transport: requests encrypted end to end to a TEE node's attested key — port of
  * mero-js `src/sealed/sealed.ts`, wire-identical with core's `crates/server/src/sealed.rs`:
  *
- *   handshake   Noise_NK_25519_AESGCM_SHA256, prologue "calimero/sealed-http/v2"
- *     request   POST /sealed/handshake      0x02 ‖ transport_pk ‖ Noise message 1
- *     response  0x02 ‖ Noise message 2 (payload = session_id(16) ‖ lifetime secs, u32 BE)
- *     keys      (req key, resp key) = Split()
+ *   handshake   Noise_NK_25519_AESGCM_SHA256, prologue "calimero/sealed-http/v2+mlkem1024"
+ *     request   POST /sealed/handshake      0x04 ‖ transport_pk ‖ Noise message 1
+ *               (payload = ML-KEM-1024 encapsulation key)
+ *     response  0x04 ‖ Noise message 2 (payload = session_id(16) ‖ lifetime secs, u32 BE
+ *               ‖ ML-KEM-1024 ciphertext)
+ *     keys      (req key, resp key) = hybridMix(handshake hash, Split(), ML-KEM secret)
  *   exchange    POST /sealed
  *     header    0x02 ‖ session_id(16) ‖ request_id (u64 BE; from 1, each used once)
  *     request   header ‖ AES-256-GCM(req key, nonce = request_id ‖ 0u32, aad = header, inner)
@@ -52,19 +54,18 @@ import java.util.concurrent.atomic.AtomicLong
  *               kind 0 = head (JSON), 1 = body bytes, 2 = end; no end frame = cut short
  *     inner     u32 BE head length ‖ head (JSON) ‖ body
  *
- * By default the handshake is hybrid (`Hybrid.kt`, [PostQuantum]): version 4, prologue
- * "calimero/sealed-http/v2+mlkem1024", message 1 carrying an ML-KEM-1024 encapsulation key and
- * message 2 its ciphertext after the lifetime, the session keys mixed from the split, the ML-KEM
- * secret and the handshake hash. Envelopes keep version 2. A node of a release before it answers
- * `400 malformed`, and is then spoken to classic, once a sealed `GET /health` in the classic
- * session shows its answers name no hybrid handshake ([DowngradeDetectedException] when they do).
+ * Every handshake is hybrid (`Hybrid.kt`); there is no X25519-only one. A node of a release
+ * before it answers `400 malformed` or `400 unsupported_version`, and a node asked for a classic
+ * one `400 post_quantum_required`: each surfaces as a [SealedTransportException]
+ * (https://calimero-network.github.io/core/protocol/encryption/#in-transit).
  *
  * A node speaks plain HTTP and any TLS in front of it ends outside the enclave, at whatever
  * proxy or relay the operator runs, so everything crossing that hop (the bearer token,
  * a call's arguments, results) is readable there. Sealing encrypts it so that only the
  * attested TD can read it, and only the TD can produce a response the client accepts. The
- * session keys come from both sides' ephemeral keys, so once a session is gone (an hour at
- * most) what was sent in it cannot be opened, not even with the transport key. Responses
+ * session keys come from both sides' ephemeral keys and the ML-KEM secret, so once a session is
+ * gone (an hour at most) what was sent in it cannot be opened, not even with the transport key,
+ * and a recording of it stays closed while either X25519 or ML-KEM holds. Responses
  * stream back frame by frame, so server-sent events are sealed too; WebSockets cannot be.
  */
 
@@ -77,8 +78,8 @@ const val SEALED_PATH: String = "/sealed"
 /** Content type of every sealed body. */
 const val SEALED_CONTENT_TYPE: String = "application/vnd.calimero.sealed"
 
+/** The envelope version byte (the handshake's is [HYBRID_VERSION]). */
 private const val VERSION = 2
-private val PROLOGUE = "calimero/sealed-http/v2".encodeToByteArray()
 private const val SESSION_ID_LEN = 16
 private const val HEADER_LEN = 1 + SESSION_ID_LEN + 8
 private const val FRAME_HEAD = 0
@@ -95,7 +96,7 @@ private const val MAX_FRAME_LEN = 1 + 64 * 1024 + 16
 /** Far more than the node's JSON refusal of an envelope ever is. */
 private const val MAX_REFUSAL_BYTES = 64L * 1024
 
-/** Far more than a handshake reply (69 bytes, 1637 hybrid) ever is. */
+/** Far more than a handshake reply (1637 bytes) ever is. */
 private const val MAX_HANDSHAKE_REPLY = 4096L
 
 /** Open a new session this long before the node would drop the current one. */
@@ -105,12 +106,6 @@ private const val MAX_RETRY_AFTER_SECS = 5.0
 private const val TRANSPORT_BINDING_DOMAIN = "calimero.tee-attest.transport-key.v1"
 private val NULL_BODY_STATUSES = setOf(101, 204, 205, 304)
 
-/**
- * What the client asks, inside a classic session opened after a refused hybrid handshake, before
- * anything of its caller's: a cheap route every node serves, whose sealed answer names the node's
- * [CAPABILITIES_HEADER].
- */
-private const val PROBE_PATH = "/health"
 private val SEALED_MEDIA = SEALED_CONTENT_TYPE.toMediaType()
 private val sealedJson = Json { ignoreUnknownKeys = true }
 
@@ -120,19 +115,6 @@ private val sealedJson = Json { ignoreUnknownKeys = true }
  * one given fixed key bytes throws this.
  */
 class StaleTransportKeyException : IOException("The node no longer holds the attested transport key; attest again for the current one")
-
-/**
- * A node refused the hybrid handshake as a release before it does, yet its sealed answer in the
- * classic session that followed names the hybrid handshake: someone on the path forged the refusal
- * to record a session a quantum computer could open later. The classic session is dropped before
- * anything of the caller's is sent in it; core's `DowngradeDetected`
- * (https://calimero-network.github.io/core/protocol/networking/#downgrade-protection).
- */
-class DowngradeDetectedException :
-    IOException(
-        "A refusal of the hybrid handshake was forged on the path (the node has it); the classic session it forced " +
-            "was dropped unused",
-    )
 
 /**
  * The sealed transport failed: the node refused the envelope itself, before anything inside it
@@ -175,9 +157,6 @@ fun transportKeyBinding(
  * through your verifier, and the request retried once. A failed attestation is not
  * remembered: the next request attests again (mero-js keeps the failure).
  *
- * [postQuantum] chooses whether sessions also agree an ML-KEM-1024 key ([PostQuantum.PREFER]
- * unless set).
- *
  * One session serves every request, concurrent ones included, and is renewed a minute before
  * the node would drop it; a session the node no longer knows (`unknown_session`) is replaced
  * and the request sent again, which is safe because nothing inside it ran.
@@ -192,24 +171,20 @@ class SealedTransport private constructor(
     private val fixedKey: ByteArray?,
     private val attest: (suspend () -> ByteArray)?,
     private val base: OkHttpClient,
-    /** Whether sessions also agree an ML-KEM-1024 key. */
-    val postQuantum: PostQuantum,
 ) : Interceptor {
     /** Seal to fixed transport key bytes: a restarted node then surfaces as [StaleTransportKeyException]. */
     constructor(
         baseUrl: String,
         transportPublicKey: ByteArray,
         httpClient: OkHttpClient = PlainJsonHttp.defaultClient(),
-        postQuantum: PostQuantum = PostQuantum.PREFER,
-    ) : this(baseUrl, transportPublicKey.copyOf(), null, httpClient, postQuantum)
+    ) : this(baseUrl, transportPublicKey.copyOf(), null, httpClient)
 
     /** Seal to the key [transportPublicKey] attests, asked again whenever the node restarted. */
     constructor(
         baseUrl: String,
         httpClient: OkHttpClient = PlainJsonHttp.defaultClient(),
-        postQuantum: PostQuantum = PostQuantum.PREFER,
         transportPublicKey: suspend () -> ByteArray,
-    ) : this(baseUrl, null, transportPublicKey, httpClient, postQuantum)
+    ) : this(baseUrl, null, transportPublicKey, httpClient)
 
     private val baseHttpUrl = baseUrl.toHttpUrl()
     private val basePath = baseHttpUrl.encodedPath.trimEnd('/')
@@ -223,9 +198,6 @@ class SealedTransport private constructor(
     private val lock = Any()
     private var transportKey: ByteArray? = fixedKey
     private var session: Session? = null
-
-    /** The node holding the current transport key refused the hybrid handshake, and said inside a classic session it has none. */
-    private var classicOnly = false
 
     /** [httpClient] with this interceptor in front of its own. */
     val client: OkHttpClient = base.newBuilder().apply { interceptors().add(0, this@SealedTransport) }.build()
@@ -270,7 +242,6 @@ class SealedTransport private constructor(
         synchronized(lock) {
             session = null
             if (attest != null) transportKey = null
-            classicOnly = false
         }
     }
 
@@ -315,60 +286,13 @@ class SealedTransport private constructor(
 
     private fun openSession(carrier: OkHttpClient): Session =
         try {
-            handshakeAsked(carrier, key())
+            handshake(carrier, key())
         } catch (e: StaleTransportKeyException) {
             if (attest == null) throw e
-            // The node restarted: attest its new key. The restart may have brought a release
-            // with the hybrid handshake: ask again.
+            // The node restarted: attest its new key.
             transportKey = null
-            classicOnly = false
-            handshakeAsked(carrier, key())
+            handshake(carrier, key())
         }
-
-    /** A handshake hybrid as [postQuantum] asks, classic with a node that refuses it under [PostQuantum.PREFER]. */
-    private fun handshakeAsked(
-        carrier: OkHttpClient,
-        transportKey: ByteArray,
-    ): Session {
-        val hybrid =
-            when (postQuantum) {
-                PostQuantum.OFF -> false
-                PostQuantum.REQUIRE -> true
-                PostQuantum.PREFER -> !classicOnly
-            }
-        if (!hybrid) return handshake(carrier, transportKey, false)
-        return try {
-            handshake(carrier, transportKey, true)
-        } catch (e: SealedTransportException) {
-            // A release before the hybrid handshake reads at most a classic one's length and
-            // answers `malformed`, or names the version it does not know.
-            if (postQuantum != PostQuantum.PREFER || (e.code != "malformed" && e.code != "unsupported_version")) throw e
-            val classic = handshake(carrier, transportKey, false)
-            // The refusal came in the clear: ask the node, inside the session, before anything
-            // of the caller's goes in it.
-            if (answersHybrid(carrier, classic)) throw DowngradeDetectedException()
-            classicOnly = true
-            classic
-        }
-    }
-
-    /**
-     * Whether the node says, in the head of a sealed answer in [session], that it has the hybrid
-     * handshake ([CAPABILITIES_HEADER]). Anything but a sealed answer is an error, never a node
-     * of an earlier release.
-     */
-    private fun answersHybrid(
-        carrier: OkHttpClient,
-        session: Session,
-    ): Boolean {
-        val probe = Request.Builder().url("$nodeUrl$PROBE_PATH").build()
-        send(carrier, session, head("GET", PROBE_PATH, emptyList()), ByteArray(0), probe).use { answer ->
-            return answer
-                .headers(CAPABILITIES_HEADER)
-                .flatMap { it.split(',') }
-                .any { it.trim() == HANDSHAKE_CAPABILITY }
-        }
-    }
 
     @Suppress("ThrowsCount")
     private fun key(): ByteArray {
@@ -390,39 +314,31 @@ class SealedTransport private constructor(
     private fun handshake(
         carrier: OkHttpClient,
         transportKey: ByteArray,
-        hybrid: Boolean,
     ): Session =
         try {
-            handshakeOnce(carrier, transportKey, hybrid)
+            handshakeOnce(carrier, transportKey)
         } catch (e: SealedTransportException) {
             // The node limits how fast sessions open. A refused handshake opened nothing, so
             // trying once more after the pause it asks for is safe.
             if (e.code != "busy") throw e
             Thread.sleep(e.retryAfterMs ?: DEFAULT_BUSY_WAIT_MS)
-            handshakeOnce(carrier, transportKey, hybrid)
+            handshakeOnce(carrier, transportKey)
         }
 
-    /** One handshake; [hybrid] adds the ML-KEM-1024 exchange (`Hybrid.kt`). */
+    /** One hybrid handshake: Noise NK carrying the ML-KEM-1024 exchange (`Hybrid.kt`). */
     @Suppress("ThrowsCount")
     private fun handshakeOnce(
         carrier: OkHttpClient,
         transportKey: ByteArray,
-        hybrid: Boolean,
     ): Session {
         if (transportKey.size != 32) throw SealedTransportException("transportPublicKey must be 32 bytes")
-        val kem = if (hybrid) KemInitiator.generate() else null
-        val noise =
-            if (kem != null) {
-                NoiseInitiator.initiate(transportKey, HYBRID_PROLOGUE, payload = kem.encapsulationKey)
-            } else {
-                NoiseInitiator.initiate(transportKey, PROLOGUE)
-            }
-        val version = if (hybrid) HYBRID_VERSION else VERSION
+        val kem = KemInitiator.generate()
+        val noise = NoiseInitiator.initiate(transportKey, HYBRID_PROLOGUE, payload = kem.encapsulationKey)
         val request =
             Request
                 .Builder()
                 .url("$nodeUrl$HANDSHAKE_PATH")
-                .post(concat(byteArrayOf(version.toByte()), transportKey, noise.message1).toRequestBody(SEALED_MEDIA))
+                .post(concat(byteArrayOf(HYBRID_VERSION.toByte()), transportKey, noise.message1).toRequestBody(SEALED_MEDIA))
                 .build()
         carrier.newCall(request).execute().use { response ->
             if (response.header("content-type") != SEALED_CONTENT_TYPE) throw envelopeRefusal(response)
@@ -488,18 +404,17 @@ internal class Session(
 }
 
 /**
- * Finish the handshake with the node's [reply]; [kem] holds the ML-KEM key pair of a hybrid one,
- * whose ciphertext follows the lifetime.
+ * Finish the hybrid handshake with the node's [reply]; [kem] holds the ML-KEM key pair whose
+ * ciphertext follows the lifetime. A reply of any other version (a classic one's `0x02`) is refused.
  */
 @Suppress("ThrowsCount")
 internal fun sessionFrom(
     noise: NoiseInitiator,
     reply: ByteArray,
+    kem: KemInitiator,
     now: Long = System.currentTimeMillis(),
-    kem: KemInitiator? = null,
 ): Session {
-    val version = if (kem != null) HYBRID_VERSION else VERSION
-    if (reply.isEmpty() || reply[0].toInt() != version) throw SealedTransportException("The handshake reply is malformed")
+    if (reply.isEmpty() || reply[0].toInt() != HYBRID_VERSION) throw SealedTransportException("The handshake reply is malformed")
     val finished =
         try {
             noise.finish(reply.copyOfRange(1, reply.size))
@@ -507,28 +422,32 @@ internal fun sessionFrom(
             throw SealedTransportException("The handshake reply did not open: it did not come from the attested node")
         }
     val payload = finished.payload
-    if (payload.size != SESSION_ID_LEN + 4 + (if (kem != null) CIPHERTEXT_LEN else 0)) {
+    if (payload.size != SESSION_ID_LEN + 4 + CIPHERTEXT_LEN) {
         throw SealedTransportException("The handshake reply is malformed")
     }
     val lifetimeSecs = (0 until 4).fold(0L) { acc, i -> (acc shl 8) or (payload[SESSION_ID_LEN + i].toLong() and 0xff) }
-    val keys =
-        if (kem == null) {
-            finished.split
-        } else {
-            val secret =
-                try {
-                    kem.decapsulate(payload.copyOfRange(SESSION_ID_LEN + 4, payload.size))
-                } catch (_: IllegalArgumentException) {
-                    throw SealedTransportException("The handshake reply is malformed")
-                }
-            hybridMix(finished.handshakeHash, finished.split.first, finished.split.second, secret).also {
-                secret.fill(0)
-                finished.split.first.fill(0)
-                finished.split.second.fill(0)
-            }
+    val secret =
+        try {
+            kem.decapsulate(payload.copyOfRange(SESSION_ID_LEN + 4, payload.size))
+        } catch (_: IllegalArgumentException) {
+            throw SealedTransportException("The handshake reply is malformed")
         }
-    return Session(keys.first, keys.second, payload.copyOfRange(0, SESSION_ID_LEN), now + lifetimeSecs * 1000 - RENEW_BEFORE_MS)
+    val keys =
+        hybridMix(finished.handshakeHash, finished.split.first, finished.split.second, secret).also {
+            secret.fill(0)
+            finished.split.first.fill(0)
+            finished.split.second.fill(0)
+        }
+    return sessionOf(keys, payload.copyOfRange(0, SESSION_ID_LEN), lifetimeSecs, now)
 }
+
+/** A session under the two keys a handshake agreed. Internal for the published envelope vectors. */
+internal fun sessionOf(
+    keys: Pair<ByteArray, ByteArray>,
+    sessionId: ByteArray,
+    lifetimeSecs: Long,
+    now: Long = System.currentTimeMillis(),
+): Session = Session(keys.first, keys.second, sessionId, now + lifetimeSecs * 1000 - RENEW_BEFORE_MS)
 
 internal class SealedRequest(
     val requestId: Long,

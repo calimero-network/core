@@ -1479,7 +1479,7 @@ async fn the_read_index_lease_reuses_a_round_without_skipping_the_credential() {
     // A forged session presented within that same lease is still refused: the
     // lease reuses the read index, it does not skip judging the credential.
     let forged = calimero_identity::mint_session(
-        &[7; 32],
+        &calimero_identity::hybrid::HybridKeyPair::from_seed(&[7; 32]),
         &calimero_identity::SessionClaims {
             account: "alice".into(),
             session: "s1".into(),
@@ -1517,7 +1517,7 @@ async fn a_credential_that_cannot_be_valid_costs_no_system_read_round() {
     // The sealed session first, so the requests below carry only the credential.
     let _anonymous = client.auth().me().await;
     let forged_session = calimero_identity::mint_session(
-        &[7; 32],
+        &calimero_identity::hybrid::HybridKeyPair::from_seed(&[7; 32]),
         &calimero_identity::SessionClaims {
             account: "alice".into(),
             session: "s1".into(),

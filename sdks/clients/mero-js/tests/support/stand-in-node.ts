@@ -8,7 +8,6 @@ import { createServer, type IncomingMessage, type Server, type ServerResponse } 
 
 import { concat, hex } from '../../src/crypto/internal.js';
 import { x25519KeyPair, type X25519KeyPair } from '../../src/sealed/noise.js';
-import { CAPABILITIES_HEADER, HANDSHAKE_CAPABILITY } from '../../src/sealed/hybrid.js';
 import { SEALED_CONTENT_TYPE, transportKeyBinding, type RequestHead } from '../../src/sealed/sealed.js';
 import { MOCK_QUOTE_HEADER } from '../../src/runtime/attestation.js';
 import { OLD_NODE_HANDSHAKE_READ, answerHandshake } from './sealed-handshake.js';
@@ -44,10 +43,9 @@ export class StandInNode {
    * {@link OLD_NODE_HANDSHAKE_READ} bytes of a handshake are read, and a longer
    * one is answered `400 malformed` with the rest unread.
    */
-  classicOnly = false;
-  /** Sessions opened, and how many of them hybrid. */
+  oldRelease = false;
+  /** Sessions opened (every one hybrid). */
   handshakes = 0;
-  hybridHandshakes = 0;
   private sessions = new Map<string, { requestKey: CryptoKey; responseKey: CryptoKey }>();
   private server!: Server;
   private transport!: X25519KeyPair;
@@ -84,7 +82,7 @@ export class StandInNode {
 
   private async route(req: IncomingMessage, res: ServerResponse): Promise<void> {
     const url = new URL(req.url ?? '/', this.url);
-    const limit = this.classicOnly && url.pathname === '/sealed/handshake' ? OLD_NODE_HANDSHAKE_READ : Infinity;
+    const limit = this.oldRelease && url.pathname === '/sealed/handshake' ? OLD_NODE_HANDSHAKE_READ : Infinity;
     const body = await readAtMost(req, limit);
     if (req.method === 'GET' && url.pathname === '/attestation') return this.attest(url, res);
     if (req.method === 'POST' && url.pathname === '/sealed/handshake') return this.handshake(body, res);
@@ -104,7 +102,7 @@ export class StandInNode {
   }
 
   private async handshake(body: Uint8Array, res: ServerResponse): Promise<void> {
-    const answer = await answerHandshake(this.transport, body, this.classicOnly);
+    const answer = await answerHandshake(this.transport, body, this.oldRelease);
     if ('refused' in answer) {
       res.statusCode = answer.refused.status;
       res.setHeader('content-type', 'application/json');
@@ -112,7 +110,6 @@ export class StandInNode {
       return;
     }
     this.handshakes += 1;
-    if (answer.hybrid) this.hybridHandshakes += 1;
     this.sessions.set(hex(answer.sessionId), {
       requestKey: await crypto.subtle.importKey('raw', answer.requestKey, 'AES-GCM', false, ['decrypt']),
       responseKey: await crypto.subtle.importKey('raw', answer.responseKey, 'AES-GCM', false, ['encrypt']),
@@ -166,13 +163,11 @@ export class StandInNode {
     };
     res.setHeader('content-type', SEALED_CONTENT_TYPE);
     const contentType = reply.events ? 'text/event-stream' : (reply.contentType ?? 'application/json');
-    // A current node names its post-quantum capabilities in every sealed head; one of an earlier release does not.
-    const capabilities: Array<[string, string]> = this.classicOnly ? [] : [[CAPABILITIES_HEADER, HANDSHAKE_CAPABILITY]];
     res.write(
       await frame(
         0,
         utf8.encode(
-          JSON.stringify({ status: reply.status, headers: [['content-type', contentType], ...(reply.headers ?? []), ...capabilities] }),
+          JSON.stringify({ status: reply.status, headers: [['content-type', contentType], ...(reply.headers ?? [])] }),
         ),
       ),
     );

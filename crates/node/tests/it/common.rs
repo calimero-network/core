@@ -165,7 +165,6 @@ impl Cluster {
                     allow_mock_peers: true,
                     tls_extra_roots: Vec::new(),
                     sealed_required: true,
-                    post_quantum_only: false,
                     rp_id: "localhost".into(),
                     origins: vec![ORIGIN.into()],
                     release: "test".into(),
@@ -361,12 +360,13 @@ impl Cluster {
             cluster: from.cluster.clone(),
             attestation: from.attestation,
             sealed_required: from.sealed_required,
-            post_quantum_only: from.post_quantum_only,
             release: from.release.clone(),
             tee_release: from.tee_release.clone(),
             tee_profile: from.tee_profile.clone(),
             cluster_identity: self.nodes[0].as_ref().unwrap().node.cluster_identity(),
-            cluster_identity_hybrid: None,
+            cluster_identity_hybrid: (self.nodes[0].as_ref().unwrap().node)
+                .cluster_identity_hybrid()
+                .clone(),
             slots: calimero_node::RUNS_PER_JOB_NODE,
             disk: None,
             seal_scratch: true,

@@ -21,11 +21,10 @@ use axum::response::IntoResponse;
 use axum::routing::{any, get};
 use axum::Extension;
 use axum::Router;
-use calimero_sealed::client::{
-    DowngradeDetected, PostQuantum, SealedTransport as Client, StaleTransportKey,
-};
+use calimero_sealed::client::{SealedTransport as Client, StaleTransportKey};
 use calimero_sealed::{
     intercept, LowOrder, PeerKey, SealedOptions, SealedSession, SealedTransport,
+    HYBRID_IDENTIFIED_VERSION, HYBRID_VERSION,
 };
 use curve25519_dalek::montgomery::MontgomeryPoint;
 use futures_util::StreamExt;
@@ -307,7 +306,6 @@ async fn required_mode_refuses_plain_requests() {
         required: true,
         unsealed_paths: vec!["/attestation".into()],
         handshakes_per_second: None,
-        post_quantum_only: false,
     };
     let (url, _transport, _h) = serve(options).await;
     let plain = reqwest::get(url.join("apps/x/intents").unwrap())
@@ -492,17 +490,20 @@ async fn an_identified_handshake_with_another_nodes_key_is_refused() {
     // An IK message 1 built with one static key, its sealed static key swapped
     // for another node's: the responder cannot open it.
     let other = SealedTransport::generate(&SealedOptions::default());
-    let mut noise = snow::Builder::new("Noise_IK_25519_AESGCM_SHA256".parse().unwrap())
-        .prologue(b"calimero/sealed-http/v2")
-        .local_private_key(&[7; 32])
-        .remote_public_key(&transport.public_key())
-        .build_initiator()
-        .unwrap();
-    let mut message_1 = vec![0u8; 96];
-    let len = noise.write_message(&[], &mut message_1).unwrap();
-    message_1.truncate(len);
+    let mut message_1 = message_1(
+        IK,
+        HYBRID_PROLOGUE,
+        Some(&[7; 32]),
+        &transport.public_key(),
+        &encapsulation_key(),
+    );
     message_1[32..64].copy_from_slice(&other.public_key());
-    let body = [&[3u8][..], &transport.public_key(), &message_1].concat();
+    let body = [
+        &[HYBRID_IDENTIFIED_VERSION][..],
+        &transport.public_key(),
+        &message_1,
+    ]
+    .concat();
     let r = http
         .post(url.join("sealed/handshake").unwrap())
         .body(body)
@@ -521,7 +522,12 @@ async fn a_flood_of_anonymous_handshakes_leaves_peers_their_own() {
     let http = reqwest::Client::new();
     let handshake = url.join("sealed/handshake").unwrap();
     // Well-formed NK requests whose ephemeral key is zero: charged, then refused.
-    let flood = [&[2u8][..], &transport.public_key(), &[0u8; 48]].concat();
+    let flood = [
+        &[HYBRID_VERSION][..],
+        &transport.public_key(),
+        &[0u8; 48 + 1568],
+    ]
+    .concat();
     let (refused_tx, mut refused) = tokio::sync::watch::channel(false);
     let flooders: Vec<_> = (0..8)
         .map(|_| {
@@ -554,16 +560,19 @@ async fn a_flood_of_anonymous_handshakes_leaves_peers_their_own() {
     .unwrap();
 
     // One identified handshake, sent once (the client would retry a `503`).
-    let mut noise = snow::Builder::new("Noise_IK_25519_AESGCM_SHA256".parse().unwrap())
-        .prologue(b"calimero/sealed-http/v2")
-        .local_private_key(&[7; 32])
-        .remote_public_key(&transport.public_key())
-        .build_initiator()
-        .unwrap();
-    let mut message_1 = vec![0u8; 96];
-    let len = noise.write_message(&[], &mut message_1).unwrap();
-    message_1.truncate(len);
-    let body = [&[3u8][..], &transport.public_key(), &message_1].concat();
+    let message_1 = message_1(
+        IK,
+        HYBRID_PROLOGUE,
+        Some(&[7; 32]),
+        &transport.public_key(),
+        &encapsulation_key(),
+    );
+    let body = [
+        &[HYBRID_IDENTIFIED_VERSION][..],
+        &transport.public_key(),
+        &message_1,
+    ]
+    .concat();
     let r = http.post(handshake).body(body).send().await.unwrap();
     for flooder in flooders {
         flooder.abort();
@@ -695,25 +704,62 @@ async fn a_rush_of_clients_past_the_handshake_rate_all_open_their_sessions() {
     }
 }
 
-/// Handshakes the node answered, and of them the hybrid ones.
-fn handshakes(transport: &SealedTransport) -> (u64, u64) {
-    let metrics = transport.metrics();
-    (
-        metrics.handshakes.load(Ordering::Relaxed),
-        metrics.hybrid_handshakes.load(Ordering::Relaxed),
-    )
+/// Handshakes the node answered.
+fn handshakes(transport: &SealedTransport) -> u64 {
+    transport.metrics().handshakes.load(Ordering::Relaxed)
 }
 
-/// A client opens hybrid sessions (ML-KEM-1024 mixed into the keys) unless
-/// told not to, anonymous and identified alike, and requests round trip in both.
+const NK: &str = "Noise_NK_25519_AESGCM_SHA256";
+const IK: &str = "Noise_IK_25519_AESGCM_SHA256";
+const HYBRID_PROLOGUE: &[u8] = b"calimero/sealed-http/v2+mlkem1024";
+/// The prologue of the classic handshakes (versions 2 and 3).
+const CLASSIC_PROLOGUE: &[u8] = b"calimero/sealed-http/v2";
+
+/// Noise message 1 of `pattern` to `remote` under `prologue`, carrying
+/// `payload`; identified (IK) with the static key `local`.
+fn message_1(
+    pattern: &str,
+    prologue: &[u8],
+    local: Option<&[u8; 32]>,
+    remote: &[u8; 32],
+    payload: &[u8],
+) -> Vec<u8> {
+    let builder = snow::Builder::new(pattern.parse().unwrap())
+        .prologue(prologue)
+        .remote_public_key(remote);
+    let builder = match local {
+        Some(key) => builder.local_private_key(key),
+        None => builder,
+    };
+    let mut noise = builder.build_initiator().unwrap();
+    let mut message_1 = vec![0u8; 32 + 32 + 16 + 16 + payload.len()];
+    let len = noise.write_message(payload, &mut message_1).unwrap();
+    message_1.truncate(len);
+    message_1
+}
+
+/// A fresh ML-KEM-1024 encapsulation key, a hybrid message 1's payload.
+fn encapsulation_key() -> Vec<u8> {
+    use aws_lc_rs::kem::{DecapsulationKey, ML_KEM_1024};
+    let key = DecapsulationKey::generate(&ML_KEM_1024).unwrap();
+    key.encapsulation_key()
+        .unwrap()
+        .key_bytes()
+        .unwrap()
+        .as_ref()
+        .to_vec()
+}
+
+/// A client opens hybrid sessions (ML-KEM-1024 mixed into the keys),
+/// anonymous and identified alike, and requests round trip in both.
 #[tokio::test]
-async fn sessions_are_hybrid_unless_turned_off() {
+async fn sessions_are_hybrid() {
     let (url, transport, _h) = serve(SealedOptions::default()).await;
     let http = reqwest::Client::new();
 
     let client = Client::with_key(url.clone(), http.clone(), transport.public_key());
     two_requests(&client, &http, &url).await;
-    assert_eq!(handshakes(&transport), (1, 1));
+    assert_eq!(handshakes(&transport), 1);
 
     let me = SealedTransport::generate(&SealedOptions::default());
     let peer = Client::identified_as(
@@ -721,31 +767,22 @@ async fn sessions_are_hybrid_unless_turned_off() {
         http.clone(),
         Arc::new(Known(transport.public_key())),
         me.static_key(),
-    )
-    .post_quantum(PostQuantum::Require);
+    );
     let req = http.get(url.join("caller").unwrap()).build().unwrap();
     let v: serde_json::Value = peer.execute(req).await.unwrap().json().await.unwrap();
     assert_eq!(v["peer"], hex::encode(me.public_key()));
-    assert_eq!(handshakes(&transport), (2, 2));
-
-    let classic = Client::with_key(url.clone(), http.clone(), transport.public_key())
-        .post_quantum(PostQuantum::Off);
-    two_requests(&classic, &http, &url).await;
-    assert_eq!(handshakes(&transport), (3, 2));
+    assert_eq!(handshakes(&transport), 2);
 }
 
 /// Paths the router behind the envelope was asked, in order: what a sealed
-/// client's requests and probes reached.
+/// client's requests reached.
 type Inner = Arc<Mutex<Vec<String>>>;
 
 /// `transport`'s envelope in front of a router that records each opened
-/// request's path and echoes it. With `forge`, something on the path answers
-/// every hybrid handshake (versions 4 and 5) with `refusal`, in the clear, as
-/// a release before it would, and passes everything else on.
-async fn serve_behind(
-    transport: Arc<SealedTransport>,
-    forge: Option<&'static str>,
-) -> (Url, Inner) {
+/// request's path and echoes it, behind something on the path that answers
+/// every hybrid handshake (versions 4 and 5) with `refusal`, in the clear, and
+/// passes everything else on.
+async fn serve_behind(transport: Arc<SealedTransport>, refusal: &'static str) -> (Url, Inner) {
     let inner = Inner::default();
     let record = Arc::clone(&inner);
     let app = Router::new()
@@ -766,9 +803,6 @@ async fn serve_behind(
     );
     let app = tower::Layer::layer(
         &axum::middleware::from_fn(move |request: Request, next: Next| async move {
-            let Some(code) = forge else {
-                return next.run(request).await;
-            };
             if request.uri().path() != "/sealed/handshake" {
                 return next.run(request).await;
             }
@@ -778,7 +812,7 @@ async fn serve_behind(
                 return (
                     StatusCode::BAD_REQUEST,
                     axum::Json(serde_json::json!({
-                        "error": { "code": code, "message": "unsupported sealed transport version" }
+                        "error": { "code": refusal, "message": "unsupported sealed transport version" }
                     })),
                 )
                     .into_response();
@@ -800,76 +834,26 @@ async fn serve_behind(
     (format!("http://{addr}/").parse().unwrap(), inner)
 }
 
-/// A node from before the hybrid handshake refuses it `malformed` and names no
-/// post-quantum capability: a client that prefers hybrid opens a classic
-/// session, asks the node once inside it (`GET /health`) before its own
-/// requests, and keeps that session; one that requires hybrid opens none, and
-/// one that turned it off never asks.
+/// A refusal of the hybrid handshake (`unsupported_version` or `malformed`,
+/// what a node without it would answer, or what someone on the path forges)
+/// ends the request there: the client opens no classic session, so no
+/// handshake reaches the node and nothing of the caller's is sent, anonymous
+/// and identified (a peer) alike.
 #[tokio::test]
-async fn a_node_without_the_hybrid_handshake_gets_classic_only_when_preferred() {
-    let old = Arc::new(SealedTransport::predating_hybrid(&SealedOptions::default()));
-    let (url, inner) = serve_behind(Arc::clone(&old), None).await;
-    let http = reqwest::Client::new();
-
-    let preferring = Client::with_key(url.clone(), http.clone(), old.public_key());
-    two_requests(&preferring, &http, &url).await;
-    assert_eq!(handshakes(&old), (1, 0));
-    assert_eq!(
-        *inner.lock().unwrap(),
-        ["/health", "/apps/x/intents", "/apps/x/intents"],
-        "one probe, before the caller's requests"
-    );
-
-    let requiring = Client::with_key(url.clone(), http.clone(), old.public_key())
-        .post_quantum(PostQuantum::Require);
-    let req = http.get(url.join("x").unwrap()).build().unwrap();
-    let err = requiring.execute(req).await.unwrap_err();
-    assert!(format!("{err:#}").contains("malformed"), "{err:#}");
-    assert_eq!(handshakes(&old), (1, 0));
-
-    inner.lock().unwrap().clear();
-    let off = Client::with_key(url.clone(), http.clone(), old.public_key())
-        .post_quantum(PostQuantum::Off);
-    two_requests(&off, &http, &url).await;
-    assert_eq!(
-        *inner.lock().unwrap(),
-        ["/apps/x/intents", "/apps/x/intents"],
-        "no probe when the caller chose classic"
-    );
-}
-
-/// Something on the path that answers a current node's hybrid handshake with a
-/// forged refusal (`unsupported_version` or `malformed`, what a release before
-/// it answers) and passes the classic one on gets a classic session opened, but
-/// the node's sealed answer inside it names the hybrid handshake: the client
-/// drops it with `DowngradeDetected` before it carries any request of the
-/// caller's, anonymous and identified (a peer) alike, and does so again on the
-/// next try rather than settling for classic.
-#[tokio::test]
-async fn a_forged_refusal_of_the_hybrid_handshake_is_detected() {
+async fn a_refused_hybrid_handshake_is_never_retried_classic() {
     for code in ["unsupported_version", "malformed"] {
         let node = Arc::new(SealedTransport::generate(&SealedOptions::default()));
-        let (url, inner) = serve_behind(Arc::clone(&node), Some(code)).await;
+        let (url, inner) = serve_behind(Arc::clone(&node), code).await;
         let http = reqwest::Client::new();
 
         let client = Client::with_key(url.clone(), http.clone(), node.public_key());
-        for _ in 0..2 {
-            let req = http
-                .post(url.join("apps/x/intents").unwrap())
-                .body("secret")
-                .build()
-                .unwrap();
-            let err = client.execute(req).await.unwrap_err();
-            assert!(
-                err.downcast_ref::<DowngradeDetected>().is_some(),
-                "{code}: {err:#}"
-            );
-        }
-        assert_eq!(
-            handshakes(&node),
-            (2, 0),
-            "{code}: two classic sessions, both dropped"
-        );
+        let req = http
+            .post(url.join("apps/x/intents").unwrap())
+            .body("secret")
+            .build()
+            .unwrap();
+        let err = client.execute(req).await.unwrap_err();
+        assert_eq!(refused_code(&err), Some(code), "{err:#}");
 
         let me = SealedTransport::generate(&SealedOptions::default());
         let peer = Client::identified_as(
@@ -880,16 +864,10 @@ async fn a_forged_refusal_of_the_hybrid_handshake_is_detected() {
         );
         let req = http.get(url.join("caller").unwrap()).build().unwrap();
         let err = peer.execute(req).await.unwrap_err();
-        assert!(
-            err.downcast_ref::<DowngradeDetected>().is_some(),
-            "{code}: {err:#}"
-        );
+        assert_eq!(refused_code(&err), Some(code), "{err:#}");
 
-        assert_eq!(
-            *inner.lock().unwrap(),
-            ["/health", "/health", "/health"],
-            "{code}: only the probes reached the node"
-        );
+        assert_eq!(handshakes(&node), 0, "{code}: no classic session");
+        assert!(inner.lock().unwrap().is_empty(), "{code}: nothing was sent");
     }
 }
 
@@ -897,20 +875,14 @@ async fn a_forged_refusal_of_the_hybrid_handshake_is_detected() {
 #[tokio::test]
 async fn a_hybrid_handshake_with_a_bad_kem_key_is_refused() {
     let (url, transport, _h) = serve(SealedOptions::default()).await;
-    let params: snow::params::NoiseParams = "Noise_NK_25519_AESGCM_SHA256".parse().unwrap();
-    let mut noise = snow::Builder::new(params)
-        .prologue(b"calimero/sealed-http/v2+mlkem1024")
-        .remote_public_key(&transport.public_key())
-        .build_initiator()
-        .unwrap();
-    let mut message_1 = vec![0u8; 32 + 1568 + 16];
-    let len = noise.write_message(&[0xff; 1568], &mut message_1).unwrap();
-    let body = [
-        &[calimero_sealed::HYBRID_VERSION][..],
+    let message_1 = message_1(
+        NK,
+        HYBRID_PROLOGUE,
+        None,
         &transport.public_key(),
-        &message_1[..len],
-    ]
-    .concat();
+        &[0xff; 1568],
+    );
+    let body = [&[HYBRID_VERSION][..], &transport.public_key(), &message_1].concat();
     let response = reqwest::Client::new()
         .post(url.join("sealed/handshake").unwrap())
         .body(body)
@@ -918,104 +890,39 @@ async fn a_hybrid_handshake_with_a_bad_kem_key_is_refused() {
         .await
         .unwrap();
     assert_eq!(response.status(), 400);
-    assert_eq!(handshakes(&transport), (0, 0));
+    assert_eq!(handshakes(&transport), 0);
 }
 
-/// A node started post-quantum only opens hybrid sessions and refuses the
-/// classic handshakes, anonymous and identified, `post_quantum_required`. A
-/// client whose hybrid handshake an attacker on the path answered
-/// `malformed` falls back to classic, is refused there, and sends no request.
+/// A classic handshake (X25519 alone), anonymous (version 2, Noise NK) or
+/// identified (version 3, Noise IK), as a client or node of an earlier release
+/// sends it, is refused `400 post_quantum_required` and opens no session.
 #[tokio::test]
-async fn a_post_quantum_only_node_opens_hybrid_sessions_only() {
-    let transport = Arc::new(SealedTransport::generate(&SealedOptions {
-        post_quantum_only: true,
-        ..SealedOptions::default()
-    }));
-    let app = Router::new()
-        .route("/caller", get(caller))
-        .route("/{*rest}", any(echo));
-    let app = tower::Layer::layer(
-        &axum::middleware::from_fn_with_state(Arc::clone(&transport), intercept),
-        app,
-    );
-    // The attacker: answers a hybrid handshake (longer than an identified one)
-    // `malformed` while `forge` holds, and counts the sealed requests sent.
-    let forge = Arc::new(std::sync::atomic::AtomicBool::new(false));
-    let sent = Arc::new(std::sync::atomic::AtomicU64::new(0));
-    let (forging, counting) = (Arc::clone(&forge), Arc::clone(&sent));
-    let app = tower::Layer::layer(
-        &axum::middleware::from_fn(move |request: Request, next: Next| {
-            let (forge, sent) = (Arc::clone(&forging), Arc::clone(&counting));
-            async move {
-                if request.uri().path() == "/sealed" {
-                    let _previous = sent.fetch_add(1, Ordering::Relaxed);
-                }
-                if request.uri().path() != "/sealed/handshake" || !forge.load(Ordering::Relaxed) {
-                    return next.run(request).await;
-                }
-                let (parts, body) = request.into_parts();
-                let body = axum::body::to_bytes(body, usize::MAX).await.unwrap();
-                if body.len() > 1 + 32 + 32 + 32 + 16 + 16 {
-                    return (
-                        StatusCode::BAD_REQUEST,
-                        axum::Json(serde_json::json!({
-                            "error": { "code": "malformed", "message": "the sealed request is malformed" }
-                        })),
-                    )
-                        .into_response();
-                }
-                next.run(Request::from_parts(parts, body.into())).await
-            }
-        }),
-        app,
-    );
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let addr = listener.local_addr().unwrap();
-    let _h = tokio::spawn(async move {
-        axum::serve(
-            listener,
-            axum::ServiceExt::<axum::extract::Request>::into_make_service(app),
-        )
-        .await
-        .unwrap();
-    });
-    let url: Url = format!("http://{addr}/").parse().unwrap();
+async fn a_classic_handshake_is_refused_post_quantum_required() {
+    let (url, transport, _h) = serve(SealedOptions::default()).await;
     let http = reqwest::Client::new();
-
-    let preferring = Client::with_key(url.clone(), http.clone(), transport.public_key());
-    two_requests(&preferring, &http, &url).await;
-    assert_eq!(handshakes(&transport), (1, 1));
-
-    let me = SealedTransport::generate(&SealedOptions::default());
-    for identity in [None, Some(me.static_key())] {
-        let classic = match identity {
-            None => Client::with_key(url.clone(), http.clone(), transport.public_key()),
-            Some(key) => Client::identified_as(
-                url.clone(),
-                http.clone(),
-                Arc::new(Known(transport.public_key())),
-                key,
-            ),
-        }
-        .post_quantum(PostQuantum::Off);
-        let req = http.get(url.join("caller").unwrap()).build().unwrap();
-        let err = classic.execute(req).await.unwrap_err();
-        assert_eq!(refused_code(&err), Some("post_quantum_required"), "{err:#}");
+    for (version, pattern, local) in [(2u8, NK, None), (3u8, IK, Some(&[7u8; 32]))] {
+        let message_1 = message_1(
+            pattern,
+            CLASSIC_PROLOGUE,
+            local,
+            &transport.public_key(),
+            &[],
+        );
+        let body = [&[version][..], &transport.public_key(), &message_1].concat();
+        let response = http
+            .post(url.join("sealed/handshake").unwrap())
+            .body(body)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(response.status(), 400, "version {version}");
+        let body: serde_json::Value = response.json().await.unwrap();
+        assert_eq!(
+            body["error"]["code"], "post_quantum_required",
+            "version {version}"
+        );
     }
-    assert_eq!(handshakes(&transport), (1, 1));
-
-    forge.store(true, Ordering::Relaxed);
-    let sent_before = sent.load(Ordering::Relaxed);
-    let downgraded = Client::with_key(url.clone(), http.clone(), transport.public_key());
-    let req = http.get(url.join("x").unwrap()).build().unwrap();
-    let err = downgraded.execute(req).await.unwrap_err();
-    assert_eq!(refused_code(&err), Some("post_quantum_required"), "{err:#}");
-    assert_eq!(handshakes(&transport), (1, 1));
-    assert_eq!(
-        sent.load(Ordering::Relaxed),
-        sent_before,
-        "no request is sent"
-    );
+    assert_eq!(handshakes(&transport), 0);
 }
 
 fn refused_code(err: &eyre::Report) -> Option<&str> {

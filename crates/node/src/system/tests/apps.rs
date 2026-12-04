@@ -2882,7 +2882,7 @@ fn an_import_keeps_a_pinned_instance_on_its_lineage() {
         holder: holder.clone(),
         slice: Box::new(slice.clone()),
         slice_sha256: "cd".repeat(32),
-        public_key: "ef".repeat(32),
+        public_key: "ef".repeat(1216),
         seed: 1,
         apps: vec![ImportedApp {
             app_id: "kv".into(),

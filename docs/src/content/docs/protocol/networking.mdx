@@ -32,28 +32,19 @@ binds, and only the attested process can open it.
   `GET /attestation` returns its public half and binds it into the quote's
   report data.
 - **Handshake.** `POST /sealed/handshake` runs Noise
-  `NK_25519_AESGCM_SHA256` with prologue `calimero/sealed-http/v2`: the client
-  knows the node's static key in advance (from the quote), and both sides'
-  ephemeral keys make the session keys. The reply carries a session id and its
-  lifetime.
-- **Hybrid handshake.** Version `0x04` (NK) and `0x05` (IK, peers) run the same
-  patterns under prologue `calimero/sealed-http/v2+mlkem1024` and add an
-  ML-KEM-1024 exchange (FIPS 203): message 1 carries the client's ephemeral
-  encapsulation key, message 2 the ciphertext to it after the lifetime, and the
-  session keys are HKDF-SHA256 over Noise's split keys and the ML-KEM secret,
-  salted with the handshake hash. A recorded handshake then stays closed to an
-  attacker who later breaks X25519 with a quantum computer, as long as ML-KEM
-  holds; authentication is still the attested X25519 transport key. The Rust
-  client (`meroctl`, peers, the cluster-key delivery) prefers it
-  (`PostQuantum::Prefer`) and opens a classic session with a node of an earlier
-  release, which answers the longer handshake `400 malformed`, once that node
-  shows it has no hybrid handshake ([Downgrade protection](#downgrade-protection));
-  it asks again once the node's transport key changes. `PostQuantum::Require` opens none
-  instead, `PostQuantum::Off` never asks. A node answers both. The SDK clients
-  do the same (`postQuantum` in mero-js, mero-kotlin and mero-swift, `prefer`
-  by default; mero-swift only where CryptoKit has ML-KEM, iOS 26 / macOS 26,
-  and classic before). It costs about 3 KiB more on the wire and some 50–200 µs once per
-  session.
+  `NK_25519_AESGCM_SHA256` (version `0x04`; `0x05`, IK, between peers) under
+  prologue `calimero/sealed-http/v2+mlkem1024`, with an ML-KEM-1024 exchange
+  (FIPS 203) added: the client knows the node's static key in advance (from the
+  quote); message 1 carries the client's ephemeral key and an ephemeral
+  encapsulation key, message 2 the node's ephemeral key and the ciphertext to
+  that encapsulation key after the session id and lifetime; the session keys are
+  HKDF-SHA256 over Noise's split keys and the ML-KEM secret, salted with the
+  handshake hash. A recorded handshake then stays closed to an attacker who later
+  breaks X25519 with a quantum computer, as long as ML-KEM holds; authentication
+  is still the attested X25519 transport key. It costs about 3 KiB more on the
+  wire than X25519 alone and some 50–200 µs once per session. Every client
+  (`meroctl`, peers, the cluster-key delivery, mero-js, mero-py, mero-kotlin,
+  mero-swift) opens only this handshake ([Post-quantum only](#post-quantum-only)).
 - **Exchange.** The client wraps a whole HTTP request — method, path, headers
   (the bearer token among them), body — seals it under the session's request
   key and posts it to `/sealed`. Each request carries an id its session
@@ -67,7 +58,7 @@ binds, and only the attested process can open it.
   tries them: a client or peer reaches nodes of 1.0.0-rc.25 and later, and a
   client that still posts to `/sealed/v2` gets `404` (or `403 sealed_required`
   from a node that seals everything). The `v2` named no wire format; the
-  version byte does, and it is still `0x02`.
+  version byte does.
 
 | Property | Value |
 | --- | --- |
@@ -79,61 +70,23 @@ binds, and only the attested process can open it.
 | Largest sealed request | 64 MiB; 256 MiB of sealed bodies in flight per node |
 | Response frame | at most 64 KiB of data |
 
-### Downgrade protection
-
-A node refuses a handshake in the clear: before the handshake there are no keys
-to seal a refusal under. So anyone on the path can answer a current node's hybrid
-handshake `400 unsupported_version` (or `malformed`), as a node of an earlier
-release would, pass the classic handshake that follows on to the node, and record
-a session that only X25519 protects, to open once a quantum computer breaks it.
-The answer has to come from inside the channel, where nobody on the path can
-write:
-
-- **The node names its capabilities.** Every sealed response's head carries
-  `x-calimero-pq`, a comma-separated list of the node's post-quantum
-  capabilities: `handshake` (it answers the hybrid handshake). `calimero-sealed`'s
-  server sets it last, in place of any value the route behind the envelope set,
-  and it travels under the session keys, so nobody on the path adds or strips
-  it. A client that predates it ignores an unknown header.
-- **The client checks a refusal before it trusts it.** A client in `Prefer` mode
-  whose hybrid handshake was refused opens the classic session, and before it
-  sends anything of its caller's it sends a sealed `GET /health` in that session.
-  An answer that names `handshake` proves the refusal forged: the client drops
-  the session and fails with `DowngradeDetected` (`DowngradeDetectedError` in
-  mero-js and mero-swift, `DowngradeDetectedException` in mero-kotlin), and asks
-  hybrid again on the next request rather than settling for classic. An answer
-  without it is a node of an earlier release, which the client then speaks to
-  classic without asking again until its transport key changes, so the probe
-  costs one round trip once per transport key, and only on that path. Anything
-  but a sealed answer to the probe is an error, never an earlier release. `Off`
-  (the caller chose classic) sends no probe, and `Require` has no fallback to
-  check.
-- **Peers.** A node's channel to a peer (Noise IK) runs the same check. Once the
-  cluster brings `hybridSignatures` (1.0.0-rc.41, the release that brings the
-  hybrid handshake), every node has the hybrid handshake, and a channel the node
-  opens from then on uses `Require`.
-- **Receipt keys.** A client asks `GET /apps/{app}/attestation?hybrid=true`
-  through its sealed session, and the node it asks fetches each replica's
-  `GET /attestation?purpose=receipts&hybrid=true` through its sealed channel to
-  that replica, not in the clear, so nobody on the path can drop `hybrid=true` and
-  pass on an Ed25519-only attestation that would make the client accept
-  Ed25519-only receipts from a replica with a hybrid key. A node of an earlier
-  release still fetches them in the clear.
-
-The same holds for every client of the wire format: `calimero-sealed`
-(`meroctl`, peers, mero-py through `calimero-client`), mero-js, mero-kotlin and
-mero-swift.
-
 ### Post-quantum only
 
-A node started with `--post-quantum-only`
-([Deployment](/operate/deployment/#post-quantum-only)) has no classic fallback to
-protect: it refuses the classic handshakes (versions `0x02` and `0x03`) `400
-post_quantum_required`, so only hybrid sessions (`0x04`, `0x05`) open, and every
-channel it opens to a peer, a job node or a node waiting for the cluster key
-uses `Require`. A client whose hybrid handshake someone on the path answered
-`malformed` falls back, is refused on the classic handshake, and sends nothing;
-it treats the unknown code as an error, never as a reason to try classic again.
+A node answers only the hybrid handshakes (`0x04`, `0x05`): the classic ones of
+releases before 1.0.0-rc.41 (`0x02` NK, `0x03` IK, X25519 alone) are refused
+`400 post_quantum_required`, and every channel a node opens, to a client's
+request, a peer, a job node or a node waiting for the cluster key, is hybrid
+([1.0.0-rc.41: post-quantum only](/operate/compatibility/#100-rc41-post-quantum-only)).
+
+<span id="downgrade-protection"></span>So there is nothing to downgrade to. A
+node refuses a handshake in the clear, before there are keys to seal a refusal
+under, so anyone on the path can answer a hybrid handshake `400` as if the node
+had none; a client treats any refusal as an error, never as a reason to try a
+classic handshake, and sends nothing of its caller's. The receipt keys a client
+trusts are hybrid for the same reason: `GET /attestation?purpose=receipts`
+always names and binds `receiptKeyHybrid` ([Hybrid keys](/protocol/tee-attestation/#hybrid-keys)),
+so no one on the path can pass on an attestation that would make the client
+accept Ed25519-only receipts.
 
 ### The handshake and one request
 

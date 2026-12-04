@@ -1,6 +1,6 @@
 //! Manifest signature helpers: JCS canonicalization, domain-tagged signing payload,
 //! Ed25519 verification and did:key signerId derivation, and the hybrid
-//! (`ed25519+ml-dsa-65`) signature beside the Ed25519 one.
+//! (`ed25519+ml-dsa-65`) signature every manifest carries beside the Ed25519 one.
 //!
 //! Spec: [Hybrid publisher signatures](https://calimero-network.github.io/core/protocol/applications/#hybrid-publisher-signatures).
 
@@ -36,10 +36,20 @@ pub struct ManifestVerification {
     pub signer_id: String,
     /// The bundle hash (SHA-256 of canonical manifest bytes).
     pub bundle_hash: [u8; 32],
-    /// The hybrid public key (base64url, 1984 bytes) of a manifest whose
-    /// `signature.hybrid` verified; `None` for an Ed25519-only manifest.
-    pub hybrid_key: Option<String>,
+    /// The hybrid public key (base64url, 1984 bytes) whose `signature.hybrid` verified.
+    pub hybrid_key: String,
 }
+
+/// A manifest whose signature carries no `signature.hybrid` (Ed25519 alone, as a signer
+/// before hybrid signatures wrote it): refused whatever the signer, and a node answers it
+/// `403 HYBRID_SIGNATURE_REQUIRED`
+/// ([Hybrid publisher signatures](https://calimero-network.github.io/core/protocol/applications/#hybrid-publisher-signatures)).
+#[derive(Debug, Clone, Copy, thiserror::Error)]
+#[error(
+    "the manifest carries no hybrid (ed25519+ml-dsa-65) signature; sign it again with \
+     `meroctl app sign` of 1.0.0-rc.41 or later"
+)]
+pub struct HybridSignatureRequired;
 
 /// did:key of an Ed25519 key: base58btc ('z' multibase) of the 0xed01 multicodec prefix and the
 /// 32 key bytes.
@@ -160,7 +170,9 @@ pub fn verify_ed25519(
     Ok(())
 }
 
-/// Verifies the signature and that the manifest's signerId is the did:key of the signing key.
+/// Verifies both signatures, the Ed25519 one and `signature.hybrid` (refused
+/// [`HybridSignatureRequired`] when absent), and that the manifest's signerId is the
+/// did:key of the signing key.
 pub fn verify_manifest_signature(
     manifest_json: &serde_json::Value,
 ) -> Result<ManifestVerification> {
@@ -203,10 +215,10 @@ pub fn verify_manifest_signature(
         );
     }
 
-    let hybrid_key = match manifest_json["signature"].get("hybrid") {
-        None => None,
-        Some(hybrid) => Some(verify_hybrid_part(hybrid, &public_key, &canonical_bytes)?),
+    let Some(hybrid) = manifest_json["signature"].get("hybrid") else {
+        return Err(HybridSignatureRequired.into());
     };
+    let hybrid_key = verify_hybrid_part(hybrid, &public_key, &canonical_bytes)?;
 
     Ok(ManifestVerification {
         signer_id,
@@ -286,23 +298,6 @@ pub fn sign_manifest_json(
     manifest_json: &mut serde_json::Value,
     signing_key: &ed25519_dalek::SigningKey,
 ) -> Result<String> {
-    sign_manifest(manifest_json, signing_key, true)
-}
-
-/// Signs the manifest in place with Ed25519 alone, as a release before hybrid signatures
-/// did, and returns the signerId.
-pub fn sign_manifest_json_ed25519(
-    manifest_json: &mut serde_json::Value,
-    signing_key: &ed25519_dalek::SigningKey,
-) -> Result<String> {
-    sign_manifest(manifest_json, signing_key, false)
-}
-
-fn sign_manifest(
-    manifest_json: &mut serde_json::Value,
-    signing_key: &ed25519_dalek::SigningKey,
-    hybrid: bool,
-) -> Result<String> {
     let Some(manifest) = manifest_json.as_object_mut() else {
         bail!("a manifest is a JSON object");
     };
@@ -310,23 +305,29 @@ fn sign_manifest(
     let _previous = manifest.insert("signerId".to_owned(), signer_id.clone().into());
 
     let canonical_bytes = canonicalize_manifest(manifest_json)?;
-    let mut block = signature_block(signing_key, &compute_signing_payload(&canonical_bytes));
-    if hybrid {
-        let signer = HybridSigner::from_seed(&signing_key.to_bytes());
-        let signature = signer.sign(&compute_hybrid_signing_payload(&canonical_bytes));
-        block["hybrid"] = serde_json::json!({
-            "algorithm": HYBRID_ALGORITHM,
-            "publicKey": URL_SAFE_NO_PAD.encode(signer.public_key()),
-            "signature": URL_SAFE_NO_PAD.encode(signature),
-        });
-    }
-    manifest_json["signature"] = block;
+    manifest_json["signature"] = signature_block(signing_key, &canonical_bytes);
     Ok(signer_id)
 }
 
-/// The manifest's `signature` object: `signing_key`'s Ed25519 signature over `payload`, and
-/// its public key.
-fn signature_block(signing_key: &ed25519_dalek::SigningKey, payload: &[u8]) -> serde_json::Value {
+/// The manifest's `signature` object over its `canonical_bytes`: `signing_key`'s Ed25519
+/// signature and public key, and the hybrid signature from the same seed.
+fn signature_block(
+    signing_key: &ed25519_dalek::SigningKey,
+    canonical_bytes: &[u8],
+) -> serde_json::Value {
+    let mut block = ed25519_block(signing_key, &compute_signing_payload(canonical_bytes));
+    let signer = HybridSigner::from_seed(&signing_key.to_bytes());
+    let signature = signer.sign(&compute_hybrid_signing_payload(canonical_bytes));
+    block["hybrid"] = serde_json::json!({
+        "algorithm": HYBRID_ALGORITHM,
+        "publicKey": URL_SAFE_NO_PAD.encode(signer.public_key()),
+        "signature": URL_SAFE_NO_PAD.encode(signature),
+    });
+    block
+}
+
+/// `signing_key`'s Ed25519 signature over `payload`, and its public key.
+fn ed25519_block(signing_key: &ed25519_dalek::SigningKey, payload: &[u8]) -> serde_json::Value {
     use ed25519_dalek::Signer;
 
     serde_json::json!({

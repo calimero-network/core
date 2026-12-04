@@ -729,9 +729,10 @@ a key on each. To get the account itself back, see
 | Cancel | `POST /orgs/{org}/recovery/cancel` (`412` first) | The owner | Passkey consent over `__cancel_recovery / { account }` | `CancelRecovery`: nothing pending |
 | Finish | `POST /orgs/{org}/recovery/finish` (`412` first) | The pending account, at or after `readyAt` | Passkey consent over `__finish_recovery / { org }` | `FinishRecovery`: the account becomes the owner; every previous owner leaves the organization and its teams, and the apps they owned in it become the new owner's |
 
-`recovery_message` is `"calimero.org-recovery.v1\0" ‖ org ‖ 0 ‖ account ‖ 0 ‖
-nonce` (`calimero_identity::recovery_message`). The client derives the public
-key and signs on the person's machine, and only the signature travels. It binds
+`recovery_message` is `"calimero.org-recovery.v2\0" ‖ org ‖ 0 ‖ account ‖ 0 ‖
+nonce` (`calimero_identity::recovery::recovery_message_v2`), signed by the
+seed's hybrid key ([Hybrid recovery keys](#hybrid-recovery-keys)). The client
+derives the public key and signs on the person's machine, and only the signature travels. It binds
 the account the organization goes to, so a node that saw the log cannot
 redirect it, and it is spent once (`used_proofs`). It is checked against the
 organization's **current** key, at the API and again where the command
@@ -740,34 +741,20 @@ one fail.
 
 ### Hybrid recovery keys
 
-The same seed also makes a **hybrid** key, `ed25519+ml-dsa-65`
+The recovery key is a **hybrid** key, `ed25519+ml-dsa-65`
 ([post-quantum design](https://github.com/calimero-network/core/blob/master/docs/design/post-quantum.md#hybrid-signature-ed25519ml-dsa-65)):
-its Ed25519 half is the key above, and an ML-DSA-65 key whose seed is
+the seed is its Ed25519 key, and an ML-DSA-65 key whose seed is
 `HKDF-SHA256(salt = "calimero.hybrid-signature.v1", ikm = seed, info = "ml-dsa-65")`
 follows it, 1984 bytes in all (2646 base64url characters). The owner writes
-down the same 64 hex digits; nothing changes for them but which public key the
-organization stores. A hybrid signature is the Ed25519 signature and the
-ML-DSA-65 signature of `recovery_message_v2`, `"calimero.org-recovery.v2\0" ‖
-org ‖ 0 ‖ account ‖ 0 ‖ nonce`, side by side (64 + 3309 bytes), and holds only
-when both halves verify.
+down 64 hex digits. A signature is the Ed25519 signature and the ML-DSA-65
+signature of `recovery_message_v2` side by side (64 + 3309 bytes), and holds
+only when both halves verify, so a signature a quantum attacker could forge
+from the Ed25519 half alone starts nothing.
 
-| The organization's key | A v1 signature (Ed25519) | A v2 signature (hybrid) |
-| --- | --- | --- |
-| Ed25519 (32 bytes) | Taken | Taken, judged by its Ed25519 half (the ML-DSA half has no key to be checked against) |
-| Hybrid (1984 bytes) | Refused `403 WRONG_RECOVERY_KEY` | Taken when both halves verify |
-
-So an organization keeps recovering with its Ed25519 key until its owner sets
-the hybrid one (`POST /orgs/{org}/recovery { publicKey }`, or `recoveryKey` at
-creation), and from then on a signature a quantum attacker could forge from the
-Ed25519 half alone starts nothing. Setting a hybrid key, and a start carrying a
-hybrid signature, need the cluster version `Feature::HybridRecoveryKeys`
-brings (1.0.0-rc.41): below it they are `409 FEATURE_NOT_ACTIVE`, before any
-passkey, since an earlier release would refuse both as malformed. The clients
-(mero-js, mero-py, mero-kotlin, mero-swift and `calimero-client`) sign v2 and,
-answered `409 FEATURE_NOT_ACTIVE`, sign v1. A node started with
-`--post-quantum-only` ([Deployment](/operate/deployment/#post-quantum-only))
-refuses an Ed25519 key (`SetRecoveryKey`, `recoveryKey` at creation) and a v1
-signature `400 POST_QUANTUM_REQUIRED`, before any passkey and before anything is
+An Ed25519 recovery key (32 bytes; `SetRecoveryKey`, `recoveryKey` at
+creation) and a v1 signature (`"calimero.org-recovery.v1\0"`, Ed25519 alone),
+what releases before 1.0.0-rc.41 made, are refused `400
+POST_QUANTUM_REQUIRED`, before any passkey and before anything is
 logged. Text bounds:
 `MAX_HYBRID_RECOVERY_KEY_CHARS` (2648) and `MAX_HYBRID_RECOVERY_SIGNATURE_CHARS`
 (4500). The vector every client repeats is
@@ -780,8 +767,8 @@ short enough to get a working organization back within a working week. One pendi
 RECOVERY_PENDING` until the owner cancels or the pending one finishes, so a
 seed holder cannot replace a pending recovery with their own. The nonce is at
 most `MAX_RECOVERY_NONCE_BYTES` (64); the key and signature text are bounded
-before decoding (`MAX_RECOVERY_KEY_CHARS`, 44; `MAX_RECOVERY_SIGNATURE_CHARS`,
-88). A wrong seed is refused at the API before anything is logged, and no
+before decoding (`MAX_HYBRID_RECOVERY_KEY_CHARS`,
+`MAX_HYBRID_RECOVERY_SIGNATURE_CHARS`). A wrong seed is refused at the API before anything is logged, and no
 counter limits attempts: guessing a 256-bit seed is not a threat a counter
 changes. An unknown organization, one with no key and a wrong signature all
 answer `403 WRONG_RECOVERY_KEY`, so an outsider learns nothing about which
@@ -833,10 +820,10 @@ like any other app. No node ever holds a private half.
 | The operator | `GET /ops/backup-key` | `POST /ops/backup-key { publicKey }`, signed with the operator key (`operator / __set_backup_key / { publicKey }`; [The operator](/protocol/operator/#the-recovery-disk)) |
 
 `publicKey` is lowercase hex: an X-Wing key, 2432 characters (X25519 +
-ML-KEM-768; the recovery disk seals to it in format 2 or 3, closed to whoever later
-breaks X25519 while ML-KEM holds), or an X25519 key, 64 characters (format 1);
-`400 BAD_BACKUP_KEY` otherwise. An X-Wing key is the `hybridBackupKeys` feature
-(1.0.0-rc.41): below it, `409 FEATURE_NOT_ACTIVE`.
+ML-KEM-768; the recovery disk seals to it in format 3, closed to whoever later
+breaks X25519 while ML-KEM holds). An X25519 key, 64 characters, what releases
+before 1.0.0-rc.41 took, is refused `400 POST_QUANTUM_REQUIRED`; anything else
+`400 BAD_BACKUP_KEY`.
 The answer is `{ holder, key: { publicKey, setAt, setBy } | null, apps }`,
 `apps` being how many apps' backups open with it. Setting a key is the
 `SetBackupKey` command, gated by the `backupKeys` feature (1.0.0-rc.20,
@@ -993,11 +980,11 @@ Code: `system/recovery.rs`; `Org::recovery`, `types::OrgRecovery`.
 | Command | Who | Consent or proof |
 | --- | --- | --- |
 | `SetRecoveryKey` | Owner | `__set_recovery_key { publicKey }`; a new key or `null` ends a pending recovery |
-| `StartRecovery` | Any account | The seed's signature over org, account and nonce (`calimero_identity::recovery`), checked against the current key in `authorize` and spent; a hybrid key takes only a hybrid (v2) signature |
+| `StartRecovery` | Any account | The seed's signature over org, account and nonce (`calimero_identity::recovery`), checked against the current key in `authorize` and spent; only a hybrid (v2) signature |
 | `CancelRecovery` | Owner | `__cancel_recovery { account }` |
 | `FinishRecovery` | The named account | `__finish_recovery { org }`, at least `RECOVERY_DELAY_SECS` after the start |
 
-A hybrid key (`SetRecoveryKey`, `CreateOrg`, an `ImportHolder`'s organization) and a hybrid signature (`StartRecovery`) are `Feature::HybridRecoveryKeys`; apply refuses both while the logged version lacks it, so an entry logged before it replays as it applied.
+Apply takes only a hybrid key (`SetRecoveryKey`, `CreateOrg`, an `ImportHolder`'s organization) and a hybrid signature (`StartRecovery`), as the API does; 1.0.0-rc.41 replays no log of an earlier release, so no entry with an Ed25519 key is ever applied.
 
 The delay is judged at the commands' `at`, the node's clock (`Node::app_clock`), so tests move it.
 `409 RECOVERY_PENDING` allows one recovery per org, and `403 WRONG_RECOVERY_KEY` answers no org, no key or a wrong signature alike.

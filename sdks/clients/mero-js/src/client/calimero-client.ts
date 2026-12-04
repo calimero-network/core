@@ -28,17 +28,15 @@ import { type NodePolicy, type NodeVerification } from '../runtime/attestation.j
 import { CLOUD_ENVIRONMENTS, cloudEnvironment, defaultCloudEnvironment, type CloudEnvironment } from '../runtime/directory.js';
 import { CalimeroError, FeatureNotActive, LoginRequired, NotFound, OriginNotRegistered, UnavailableError, WrongRecoveryCode } from '../runtime/errors.js';
 import type { SessionHolder } from '../runtime/holder.js';
-import type { PostQuantum } from '../sealed/hybrid.js';
 import { b64url, fromB64url, type PasskeyProvider } from '../runtime/passkey.js';
-import { createRouteClient, SIGNATURES_HEADER, type RouteClientOptions } from '../routes/route-client.js';
-import { HYBRID_SCHEME } from '../crypto/hybrid-signature.js';
+import { createRouteClient, type RouteClientOptions } from '../routes/route-client.js';
 import type { MethodOptions } from '../routes/method.js';
 import type { PackageCapabilities } from './package-capabilities.js';
 import { createRoutes, type Routes } from '../generated/methods.js';
 import { passkeyConfirm, type PasskeyConfirmOptions } from '../runtime/passkey.js';
 
 import { exportFile, exportFileTo, type ExportedFile, type FileSink } from './files.js';
-import { signRecovery, signRecoveryV2 } from './recovery-key.js';
+import { signRecoveryV2 } from './recovery-key.js';
 import { Updates } from './updates.js';
 import { ViewWatches, type WatchHandle, type WatchHost, type WatchViewOptions } from './watches.js';
 import { verifyAppCluster, verifyPipelineReceipt, type AttestedCluster, type PipelineReceipt, type ReceiptAnswer } from './receipts.js';
@@ -337,13 +335,6 @@ export interface CalimeroClientOptions {
    * Views always go to the node in use. Default `false`.
    */
   followLeaders?: boolean;
-  /**
-   * Whether sealed sessions also agree an ML-KEM-1024 key, so one recorded now stays closed
-   * to a quantum computer later ({@link PostQuantum}): `'prefer'` (the default) falls back to
-   * classic with a node of a release before it, `'require'` refuses such a node, `'off'`
-   * never asks.
-   */
-  postQuantum?: PostQuantum;
 }
 
 /** How {@link CalimeroClient.connect} reaches a Calimero Cloud cluster by name. */
@@ -375,8 +366,6 @@ export interface CalimeroConnectOptions {
   holder?: SessionHolder;
   /** Send calls to the app's leader while that is faster ({@link CalimeroClientOptions.followLeaders}). */
   followLeaders?: boolean;
-  /** Whether sealed sessions also agree an ML-KEM-1024 key ({@link CalimeroClientOptions.postQuantum}). */
-  postQuantum?: PostQuantum;
 }
 
 /**
@@ -412,8 +401,6 @@ export interface ConnectHereOptions {
   holder?: SessionHolder;
   /** Send calls to the app's leader while that is faster ({@link CalimeroClientOptions.followLeaders}). */
   followLeaders?: boolean;
-  /** Whether sealed sessions also agree an ML-KEM-1024 key ({@link CalimeroClientOptions.postQuantum}). */
-  postQuantum?: PostQuantum;
 }
 
 /** The manifest of the frontend at `origin`, or `null` when that origin serves none (or answers anything else). */
@@ -541,7 +528,7 @@ export class CalimeroClient {
     const { retry } = options;
     if (manifest) {
       const [baseUrl, ...nodes] = manifest.api;
-      const client = new CalimeroClient({ baseUrl, nodes, policy: options.policy, fetch: options.fetch, retry, holder: options.holder, followLeaders: options.followLeaders, postQuantum: options.postQuantum }, challenges);
+      const client = new CalimeroClient({ baseUrl, nodes, policy: options.policy, fetch: options.fetch, retry, holder: options.holder, followLeaders: options.followLeaders }, challenges);
       client.placement = { cluster: manifest.cluster, deployment: fromPage ?? manifest.deployment ?? null };
       return client;
     }
@@ -556,12 +543,12 @@ export class CalimeroClient {
       );
     }
     if ('baseUrl' in fallback) {
-      const client = new CalimeroClient({ ...fallback, policy: options.policy, fetch: options.fetch, retry, holder: options.holder, followLeaders: options.followLeaders, postQuantum: options.postQuantum }, challenges);
+      const client = new CalimeroClient({ ...fallback, policy: options.policy, fetch: options.fetch, retry, holder: options.holder, followLeaders: options.followLeaders }, challenges);
       client.placement = { deployment: fromPage };
       return client;
     }
     const client = await CalimeroClient.connect(
-      { ...fallback, policy: options.policy, fetch: options.fetch, retry, random: options.random, holder: options.holder, followLeaders: options.followLeaders, postQuantum: options.postQuantum },
+      { ...fallback, policy: options.policy, fetch: options.fetch, retry, random: options.random, holder: options.holder, followLeaders: options.followLeaders },
       challenges,
     );
     client.placement = { cluster: fallback.cluster, deployment: fromPage };
@@ -944,11 +931,7 @@ export class CalimeroClient {
    * with each job's report evidence and job node attestation. A version 1 answer does not verify.
    */
   async pipelineReceipt(app: string, run: string): Promise<ReceiptAnswer> {
-    // With the hybrid signature too, which a node with a hybrid receipt key then adds.
-    return (await this.apps.pipelineReceiptReceipt(
-      { app, run, version: 2 },
-      { headers: { [SIGNATURES_HEADER]: HYBRID_SCHEME } },
-    )) as unknown as ReceiptAnswer;
+    return (await this.apps.pipelineReceiptReceipt({ app, run, version: 2 })) as unknown as ReceiptAnswer;
   }
 
   /**
@@ -1091,19 +1074,13 @@ export class CalimeroClient {
    * `client.orgs.recoveryFinish` once `readyAt` has passed; until then the owner may
    * cancel. A wrong seed (or no organization, or none set) is a `403`.
    *
-   * Signs hybrid (v2), which an organization with either kind of key takes,
-   * and signs Ed25519 (v1) when the cluster does not take v2 yet
-   * (`409 FEATURE_NOT_ACTIVE`; [Hybrid recovery keys](https://calimero-network.github.io/core/protocol/organizations/#hybrid-recovery-keys)).
+   * Signs hybrid (v2), the only signature a node takes
+   * ([Hybrid recovery keys](https://calimero-network.github.io/core/protocol/organizations/#hybrid-recovery-keys)).
    */
   async startRecovery(org: string, seed: Uint8Array): Promise<RecoveryTimes> {
     const account = (await this.auth.me()).accountId as string;
     const nonce = b64url(crypto.getRandomValues(new Uint8Array(16)));
-    try {
-      return await this.orgs.recoveryStart({ org, nonce, signature: await signRecoveryV2(seed, org, account, nonce) });
-    } catch (error) {
-      if (!(error instanceof CalimeroError && error.code === 'FEATURE_NOT_ACTIVE')) throw error;
-    }
-    return this.orgs.recoveryStart({ org, nonce, signature: await signRecovery(seed, org, account, nonce) });
+    return this.orgs.recoveryStart({ org, nonce, signature: await signRecoveryV2(seed, org, account, nonce) });
   }
 
   // ---------------------------------------------------------------- approvals

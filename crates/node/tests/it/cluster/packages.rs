@@ -288,12 +288,13 @@ fn strip_hybrid(mpk: &[u8]) -> Vec<u8> {
     )
 }
 
-/// Once a publisher's hybrid-signed release is installed, its later releases must carry
-/// a hybrid signature under the same key: one with the hybrid signature stripped is
-/// refused, though its Ed25519 signature verifies, for its package and any other it
-/// signs. A publisher that never signed hybrid here still ships Ed25519-only releases.
+/// A release whose manifest carries no hybrid signature is refused
+/// `403 HYBRID_SIGNATURE_REQUIRED` before anything is logged, though its Ed25519
+/// signature verifies, whether its publisher signed hybrid here before or never did;
+/// the same release signed hybrid installs
+/// ([Hybrid publisher signatures](https://calimero-network.github.io/core/protocol/applications/#hybrid-publisher-signatures)).
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
-async fn a_publisher_that_signed_hybrid_is_held_to_it() {
+async fn a_release_without_a_hybrid_signature_is_refused() {
     let RegistryRig {
         registry,
         c: _c,
@@ -303,7 +304,7 @@ async fn a_publisher_that_signed_hybrid_is_held_to_it() {
         ..
     } = registry_rig().await;
 
-    // The rig installed 1.0.0 signed hybrid: the publisher is pinned.
+    // A publisher whose 1.0.0 the rig installed.
     let stripped = strip_hybrid(&mpk("com.test.kv", "1.1.0", &variant(&kv, "s"), &publisher));
     registry.publish("com.test.kv", "1.1.0", stripped);
     let e = alice
@@ -312,16 +313,13 @@ async fn a_publisher_that_signed_hybrid_is_held_to_it() {
         .await
         .unwrap_err();
     assert_eq!(e.code(), Some("HYBRID_SIGNATURE_REQUIRED"), "{e}");
-    let other = strip_hybrid(&mpk(
-        "com.test.other",
-        "1.0.0",
-        &variant(&kv, "o"),
-        &publisher,
-    ));
-    registry.publish("com.test.other", "1.0.0", other);
+    // A publisher never seen here.
+    let new = ed25519_dalek::SigningKey::from_bytes(&[11; 32]);
+    let classic = strip_hybrid(&mpk("com.test.new", "1.0.0", &variant(&kv, "n"), &new));
+    registry.publish("com.test.new", "1.0.0", classic);
     let e = alice
         .packages()
-        .install("com.test.other", "1.0.0", None)
+        .install("com.test.new", "1.0.0", None)
         .await
         .unwrap_err();
     assert_eq!(e.code(), Some("HYBRID_SIGNATURE_REQUIRED"), "{e}");
@@ -335,57 +333,6 @@ async fn a_publisher_that_signed_hybrid_is_held_to_it() {
     let _ = alice
         .packages()
         .install("com.test.kv", "1.2.0", None)
-        .await
-        .unwrap();
-
-    // A publisher with no hybrid key here: its Ed25519-only releases install as before.
-    let old = ed25519_dalek::SigningKey::from_bytes(&[11; 32]);
-    for v in ["1.0.0", "1.1.0"] {
-        let bytes = strip_hybrid(&mpk("com.test.old", v, &variant(&kv, v), &old));
-        registry.publish("com.test.old", v, bytes);
-        let _ = alice
-            .packages()
-            .install("com.test.old", v, None)
-            .await
-            .unwrap();
-    }
-}
-
-/// A post-quantum-only node installs no release signed with Ed25519 alone, by a
-/// publisher it never pinned (`403 HYBRID_SIGNATURE_REQUIRED` before anything is
-/// logged); the same release signed hybrid installs
-/// ([Post-quantum only](https://calimero-network.github.io/core/operate/deployment/#post-quantum-only)).
-#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
-async fn a_post_quantum_only_node_installs_only_hybrid_signed_releases() {
-    let registry = FakeRegistry::default();
-    let url = registry.serve().await;
-    let c = Cluster::start_with(3, |cfg| {
-        cfg.registry = Some(url.clone());
-        cfg.allow_unsigned_bundles = false;
-        cfg.allow_package_uploads = false;
-        cfg.post_quantum_only = true;
-    })
-    .await;
-    let (alice, _apk) = signed_up(&c, 0, "alice").await;
-    let publisher = ed25519_dalek::SigningKey::from_bytes(&[11; 32]);
-    let kv = kv_wasm();
-    let classic = strip_hybrid(&mpk("com.test.kv", "1.0.0", &kv, &publisher));
-    registry.publish("com.test.kv", "1.0.0", classic);
-    let e = alice
-        .packages()
-        .install("com.test.kv", "1.0.0", None)
-        .await
-        .unwrap_err();
-    assert_eq!(e.code(), Some("HYBRID_SIGNATURE_REQUIRED"), "{e}");
-
-    registry.publish(
-        "com.test.kv",
-        "1.1.0",
-        mpk("com.test.kv", "1.1.0", &kv, &publisher),
-    );
-    let _ = alice
-        .packages()
-        .install("com.test.kv", "1.1.0", None)
         .await
         .unwrap();
 }

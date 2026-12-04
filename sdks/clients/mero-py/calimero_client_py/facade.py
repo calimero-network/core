@@ -996,23 +996,20 @@ class Apps(Group):
             confirm=confirm,
         )
 
-    def attestation(self, *, app, nonce, hybrid=UNSET):
+    def attestation(self, *, app, nonce):
         """Every replica's receipt-key attestation (`GET /apps/{app}/attestation`, `app_attestation`).
 
-        Each replica's `/attestation?purpose=receipts` for `nonce` (32 bytes, hex), or why it could not be had (`error`), and `cluster`, the cluster id each quote binds (with the replica's `node`): the documents are fetched through this node's sealed channel to each replica, which carries `hybrid=true` (asked of each replica when this request asks it) beyond reach of the path; still, only the quote binds `cluster` and `node`, so the documents' own fields count for nothing. Any other query parameter is ignored.
+        Each replica's `/attestation?purpose=receipts` for `nonce` (32 bytes, hex), or why it could not be had (`error`), and `cluster`, the cluster id each quote binds (with the replica's `node`): the documents are fetched through this node's sealed channel to each replica, so each answer is the replica's own; still, only the quote binds `cluster` and `node`, so the documents' own fields count for nothing. Any other query parameter is ignored.
 
         **Who:** whoever the app's grants admit (`anyone`: any signed-in account).
 
         Args:
             app: path
             nonce: query
-            hybrid: query
 
         Returns: AppAttestations
         """
-        return self._run(
-            _APP_ATTESTATION, (app,), {"nonce": nonce, "hybrid": hybrid}, None
-        )
+        return self._run(_APP_ATTESTATION, (app,), {"nonce": nonce}, None)
 
     def blob_delete(self, *, app, id):
         """Forget a blob (`DELETE /apps/{app}/blobs/{id}`, `blob_delete`).
@@ -2943,7 +2940,7 @@ class Auth(Group):
     def account_backup_key(self):
         """The account's backup key (`GET /auth/backup-key`, `account_backup_key`).
 
-        The X25519 or X-Wing public key the recovery-disk backups of the account's personal apps are sealed to (`key`, `null` while none is set).
+        The X-Wing public key the recovery-disk backups of the account's personal apps are sealed to (`key`, `null` while none is set).
 
         **Who:** an account holder (a passkey session not bound to an app's frontend).
 
@@ -3037,7 +3034,7 @@ class Auth(Group):
     def account_set_backup_key(self, *, public_key, confirm=None):
         """Set the account's backup key (`POST /auth/backup-key`, `account_set_backup_key`).
 
-        `publicKey`: lowercase hex of an X-Wing public key (2432 hex; its files are format 2; `409 FEATURE_NOT_ACTIVE` below cluster version 1.0.0-rc.41) or an X25519 one (64 hex, format 1), whose private half the account holder keeps (never a node), for its personal apps, where owners upgrade apps. `412` first. A node started `--post-quantum-only` refuses an X25519 key `400 POST_QUANTUM_REQUIRED`.
+        `publicKey`: lowercase hex of an X-Wing public key (2432 hex; its files are format 3), whose private half the account holder keeps (never a node), for its personal apps, where owners upgrade apps. `412` first. An X25519 key (64 hex) is refused `400 POST_QUANTUM_REQUIRED`.
 
         **Who:** an account holder (a passkey session not bound to an app's frontend). **Step-up:** answers `412 CONFIRM_REQUIRED` first; send the same request again with `confirm`, a passkey assertion over `details.challenge`.
 
@@ -4355,7 +4352,7 @@ class Ops(Group):
     def backup_key(self):
         """The operator's backup key (`GET /ops/backup-key`, `ops_backup_key`).
 
-        The X25519 or X-Wing public key every app's recovery-disk backups are sealed to where the operator upgrades apps (`key`, `null` while none is set).
+        The X-Wing public key every app's recovery-disk backups are sealed to where the operator upgrades apps (`key`, `null` while none is set).
 
         **Who:** the ops token.
 
@@ -5138,7 +5135,7 @@ class Ops(Group):
     def set_backup_key(self, *, public_key, operator_proof=None):
         """Set the operator's backup key (`POST /ops/backup-key`, `ops_set_backup_key`).
 
-        Signed over `operator / __set_backup_key / { publicKey }`, where the operator upgrades apps (else `403`). `publicKey`: lowercase hex of an X-Wing public key (2432 hex; its files are format 2; `409 FEATURE_NOT_ACTIVE` below cluster version 1.0.0-rc.41) or an X25519 one (64 hex, format 1), whose private half the operator keeps (never a node). A node started `--post-quantum-only` refuses an X25519 key `400 POST_QUANTUM_REQUIRED`.
+        Signed over `operator / __set_backup_key / { publicKey }`, where the operator upgrades apps (else `403`). `publicKey`: lowercase hex of an X-Wing public key (2432 hex; its files are format 3), whose private half the operator keeps (never a node). An X25519 key (64 hex) is refused `400 POST_QUANTUM_REQUIRED`.
 
         **Who:** the ops token. **Operator signature:** answers `428 OPERATOR_SIGNATURE_REQUIRED` first; send it again with `operatorProof`, the operator key's signature over `details.message` and its `nonce`.
 
@@ -5643,7 +5640,7 @@ class Orgs(Group):
     def backup_key(self, *, org):
         """The organization's backup key (`GET /orgs/{org}/backup-key`, `org_backup_key`).
 
-        The X25519 or X-Wing public key its apps' recovery-disk backups are sealed to (`key`, `null` while none is set), and how many apps that covers. Any member; `404` outside the organization.
+        The X-Wing public key its apps' recovery-disk backups are sealed to (`key`, `null` while none is set), and how many apps that covers. Any member; `404` outside the organization.
 
         **Who:** an account holder (a passkey session not bound to an app's frontend).
 
@@ -5683,7 +5680,7 @@ class Orgs(Group):
     def create(self, *, name, recovery_key=UNSET, capabilities=UNSET):
         """Create an organization (`POST /orgs`, `org_create`).
 
-        `recoveryKey` is the public half of an organization recovery key. `capabilities` (bits) is what members can do unless set for them, in place of the default; `409 FEATURE_NOT_ACTIVE` below cluster version 1.0.0-rc.29. From cluster version 1.0.0-rc.32 a sign-up makes no organization: an account's are those it creates here (or with a `standalone` instance) or is invited to; before, every account also had a personal organization from sign-up (`personal` in `/auth/me`). A node started `--post-quantum-only` refuses an Ed25519 `recoveryKey` `400 POST_QUANTUM_REQUIRED`.
+        `recoveryKey` is the public half of an organization recovery key. `capabilities` (bits) is what members can do unless set for them, in place of the default; `409 FEATURE_NOT_ACTIVE` below cluster version 1.0.0-rc.29. From cluster version 1.0.0-rc.32 a sign-up makes no organization: an account's are those it creates here (or with a `standalone` instance) or is invited to; before, every account also had a personal organization from sign-up (`personal` in `/auth/me`). An Ed25519 `recoveryKey` is refused `400 POST_QUANTUM_REQUIRED`: the key is the hybrid `ed25519+ml-dsa-65` one (1984 bytes, base64url).
 
         **Who:** a passkey session (an API key is refused).
 
@@ -6107,7 +6104,7 @@ class Orgs(Group):
     def recovery_set(self, *, org, public_key=UNSET, confirm=None):
         """Set the organization's recovery key (`POST /orgs/{org}/recovery`, `recovery_set`).
 
-        Set or rotate it (`publicKey`: base64url Ed25519 public key, or a hybrid `ed25519+ml-dsa-65` one of 1984 bytes from cluster version 1.0.0-rc.41, else `409 FEATURE_NOT_ACTIVE`; a hybrid key takes only hybrid `calimero.org-recovery.v2` signatures), or remove it (`publicKey: null`; an absent `publicKey` removes it too); the owner; cancels a recovery under way. `412` first. An organization that owns a deployment keeps its key: removing it is `409 RECOVERY_KEY_REQUIRED` before the step-up from cluster version 1.0.0-rc.38 (rotating stays allowed). A node started `--post-quantum-only` refuses an Ed25519 key `400 POST_QUANTUM_REQUIRED`.
+        Set or rotate it (`publicKey`: base64url of a hybrid `ed25519+ml-dsa-65` public key, 1984 bytes, which takes only hybrid `calimero.org-recovery.v2` signatures), or remove it (`publicKey: null`; an absent `publicKey` removes it too); the owner; cancels a recovery under way. `412` first. An organization that owns a deployment keeps its key: removing it is `409 RECOVERY_KEY_REQUIRED` before the step-up from cluster version 1.0.0-rc.38 (rotating stays allowed). An Ed25519 key is refused `400 POST_QUANTUM_REQUIRED`.
 
         **Who:** an account holder (a passkey session not bound to an app's frontend). **Step-up:** answers `412 CONFIRM_REQUIRED` first; send the same request again with `confirm`, a passkey assertion over `details.challenge`.
 
@@ -6125,7 +6122,7 @@ class Orgs(Group):
     def recovery_start(self, *, org, nonce, signature):
         """Start an organization recovery (`POST /orgs/{org}/recovery/start`, `recovery_start`).
 
-        The recovery seed's signature handing the organization to the caller: Ed25519 over `calimero.org-recovery.v1`, or hybrid `ed25519+ml-dsa-65` over `calimero.org-recovery.v2` (from cluster version 1.0.0-rc.41, else `409 FEATURE_NOT_ACTIVE`). An organization with a hybrid key takes only the hybrid one; one with an Ed25519 key takes either, judging a hybrid signature by its Ed25519 half. A node started `--post-quantum-only` refuses an Ed25519 signature `400 POST_QUANTUM_REQUIRED`.
+        The recovery seed's hybrid `ed25519+ml-dsa-65` signature over `calimero.org-recovery.v2` handing the organization to the caller, both halves checked. An Ed25519 (`calimero.org-recovery.v1`) signature is refused `400 POST_QUANTUM_REQUIRED`.
 
         **Who:** an account holder (a passkey session not bound to an app's frontend).
 
@@ -6207,7 +6204,7 @@ class Orgs(Group):
     def set_backup_key(self, *, org, public_key, confirm=None):
         """Set the organization's backup key (`POST /orgs/{org}/backup-key`, `org_set_backup_key`).
 
-        `publicKey`: lowercase hex of an X-Wing public key (2432 hex; its files are format 2; `409 FEATURE_NOT_ACTIVE` below cluster version 1.0.0-rc.41) or an X25519 one (64 hex, format 1), whose private half its holder keeps (never a node). Those who upgrade all the organization's apps (org-wide `MANAGE_APPLICATION`), where owners upgrade apps; replaces the key before. `412` first. A node started `--post-quantum-only` refuses an X25519 key `400 POST_QUANTUM_REQUIRED`.
+        `publicKey`: lowercase hex of an X-Wing public key (2432 hex; its files are format 3), whose private half its holder keeps (never a node). Those who upgrade all the organization's apps (org-wide `MANAGE_APPLICATION`), where owners upgrade apps; replaces the key before. `412` first. An X25519 key (64 hex) is refused `400 POST_QUANTUM_REQUIRED`.
 
         **Who:** an account holder (a passkey session not bound to an app's frontend). **Step-up:** answers `412 CONFIRM_REQUIRED` first; send the same request again with `confirm`, a passkey assertion over `details.challenge`.
 
@@ -6869,7 +6866,7 @@ class Packages(Group):
     def upload(self, *, org=UNSET, body):
         """Upload a signed release (`POST /packages`, `package_upload`).
 
-        A signed `.mpk`, checked as an install from the registry is (signature, artifact digests, `minRuntimeVersion`, the package's pinned signer and its hybrid key, every service compiles). Only with `--dev`; otherwise `403 UPLOADS_DISABLED`. An upload is private to the organization `org` names (the caller a member, else `404`), else the caller's only one: `400 ORG_REQUIRED` in several; in none, it is private to the accounts that install it.
+        A signed `.mpk`, checked as an install from the registry is (signature, both halves of the hybrid signature, artifact digests, `minRuntimeVersion`, the package's pinned signer, every service compiles). Only with `--dev`; otherwise `403 UPLOADS_DISABLED`. An upload is private to the organization `org` names (the caller a member, else `404`), else the caller's only one: `400 ORG_REQUIRED` in several; in none, it is private to the accounts that install it.
 
         **Who:** an installer (an account holder, or an unscoped API key that is not read-only).
 
@@ -6940,18 +6937,11 @@ class Public(Group):
     """`client.public`: the operations core's document groups as `public`."""
 
     def attestation(
-        self,
-        *,
-        nonce,
-        app=UNSET,
-        app_hash=UNSET,
-        purpose=UNSET,
-        hybrid=UNSET,
-        form=UNSET,
+        self, *, nonce, app=UNSET, app_hash=UNSET, purpose=UNSET, form=UNSET
     ):
         """The node's attestation (`GET /attestation`, `attestation`).
 
-        In the clear. A TDX quote binding the node's transport key (or, with `purpose=receipts`, its receipt key and the governance; with `purpose=kms`, what it verified of its KMS; with `purpose=orchestrator`, the cluster identity this replica holds; with either and `hybrid=true`, the key's hybrid Ed25519 + ML-DSA-65 form instead, which a node of an earlier release ignores) to `nonce`; `app`/`appHash` bind an app's bundle hash: `app` only an app anyone may reach (public), any other answering `404` as an unknown id does, so it never says that a private app exists. A client checks it before it seals anything to the key. `form=interval` (without `purpose`) answers from the quote the node makes once a minute over its interval key, with `interval`: that key's signature over this nonce, so no quote is made for the request; a node with no current interval quote answers as without it. Otherwise the node makes one quote at a time and lets a few requests wait for it: past that `503 BUSY` with `Retry-After: 1`, ask again then.
+        In the clear. A TDX quote binding the node's transport key (or, with `purpose=receipts`, its hybrid Ed25519 + ML-DSA-65 receipt key and the governance; with `purpose=kms`, what it verified of its KMS; with `purpose=orchestrator`, the hybrid cluster identity this replica holds) to `nonce`; `app`/`appHash` bind an app's bundle hash: `app` only an app anyone may reach (public), any other answering `404` as an unknown id does, so it never says that a private app exists. A client checks it before it seals anything to the key. `form=interval` (without `purpose`) answers from the quote the node makes once a minute over its interval key, with `interval`: that key's signature over this nonce, so no quote is made for the request; a node with no current interval quote answers as without it. Otherwise the node makes one quote at a time and lets a few requests wait for it: past that `503 BUSY` with `Retry-After: 1`, ask again then.
 
         **Who:** anyone.
 
@@ -6960,7 +6950,6 @@ class Public(Group):
             app: query
             app_hash: query
             purpose: query
-            hybrid: query
             form: query
 
         Returns: AttestationDoc
@@ -6973,7 +6962,6 @@ class Public(Group):
                 "app": app,
                 "app_hash": app_hash,
                 "purpose": Operation.enum(AttestationPurpose, purpose),
-                "hybrid": hybrid,
                 "form": Operation.enum(AttestationForm, form),
             },
             None,
@@ -7020,7 +7008,7 @@ class Public(Group):
     ):
         """Bring an organization's or account's apps back from its recovery files (`POST /recover/holder`, `restore_recover_holder`).
 
-        Sent by the holder's own device, over the sealed channel: its newest `holder` file (`slice`), each app's file and the code files, in the receiving node's `--recovery-dir` (or `--recover-from`) under `org-<id>/` or `account-<id>/`, each with the data key the holder opened from it with its backup key (hex). The cluster admits it with the operator's signature over `cluster / __recover_holder / { holder, slice, apps: [{ app, file, sha256 }] }` (`428` first, naming it). Where owners upgrade apps, and only for an organization, account, apps and passkeys the cluster does not hold; the receiving node seeds each app, which answers `409 APP_RESTORING` until its replicas hold it. People sign in again with the passkeys they had. A pinned app keeps its `lineage` (taken again from its release where the record lost it), and is refused `409 OUTSIDE_LINEAGE` where its package here has another publisher. A node started `--post-quantum-only` refuses a holder whose files are sealed to an X25519 key `400 POST_QUANTUM_REQUIRED`.
+        Sent by the holder's own device, over the sealed channel: its newest `holder` file (`slice`), each app's file and the code files, in the receiving node's `--recovery-dir` (or `--recover-from`) under `org-<id>/` or `account-<id>/`, each with the data key the holder opened from it with its backup key (hex). The cluster admits it with the operator's signature over `cluster / __recover_holder / { holder, slice, apps: [{ app, file, sha256 }] }` (`428` first, naming it). Where owners upgrade apps, and only for an organization, account, apps and passkeys the cluster does not hold; the receiving node seeds each app, which answers `409 APP_RESTORING` until its replicas hold it. People sign in again with the passkeys they had. A pinned app keeps its `lineage` (taken again from its release where the record lost it), and is refused `409 OUTSIDE_LINEAGE` where its package here has another publisher. A file of format 1 (sealed to an X25519 key) is refused `400 BAD_RECOVERY_FILE`.
 
         **Who:** anyone. **Operator signature:** answers `428 OPERATOR_SIGNATURE_REQUIRED` first; send it again with `operatorProof`, the operator key's signature over `details.message` and its `nonce`.
 

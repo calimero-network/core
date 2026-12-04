@@ -373,7 +373,6 @@ async fn receive(config: &Config, listener: TcpListener) -> eyre::Result<([u8; 3
                 required: config.sealed_required,
                 unsealed_paths: vec!["/attestation".into(), "/health".into()],
                 handshakes_per_second: None,
-                post_quantum_only: config.post_quantum_only,
             },
         )),
         quoter: Quoter::new(config.attestation),
@@ -451,8 +450,7 @@ async fn ask(
             policy: config.peer_policy(),
             seen_release: Arc::default(),
         }),
-    )
-    .post_quantum(config.post_quantum());
+    );
     let req = http
         .post(calimero_sealed::client::resolve_path(
             &base,
@@ -519,8 +517,7 @@ pub async fn deliver(
             policy: config.peer_policy(),
             seen_release: Arc::default(),
         }),
-    )
-    .post_quantum(config.post_quantum());
+    );
     let body = Delivery {
         token: token.to_owned(),
         key: hex::encode(cluster_key),

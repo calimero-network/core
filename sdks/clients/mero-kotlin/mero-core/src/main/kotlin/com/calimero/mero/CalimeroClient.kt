@@ -17,14 +17,12 @@ import com.calimero.mero.api.models.RecoveryStartBody
 import com.calimero.mero.api.models.ViewsRequest
 import com.calimero.mero.crypto.DeviceSigner
 import com.calimero.mero.crypto.Hex
-import com.calimero.mero.crypto.HybridSignature
 import com.calimero.mero.crypto.fromBase64
 import com.calimero.mero.crypto.randomBytes
 import com.calimero.mero.http.MeroCallFactory
 import com.calimero.mero.http.NetworkException
 import com.calimero.mero.http.PlainJsonHttp
 import com.calimero.mero.http.trimBase
-import com.calimero.mero.tee.PostQuantum
 import com.calimero.mero.tee.SealedTransport
 import com.calimero.mero.tee.SealedTransportException
 import com.calimero.mero.tee.StaleTransportKeyException
@@ -103,13 +101,6 @@ data class CalimeroClientOptions(
      * API, when a call is given no signer of its own. Also [CalimeroClient.operator].
      */
     val operator: DeviceSigner? = null,
-    /**
-     * Whether sealed sessions also agree an ML-KEM-1024 key, so one recorded now stays closed to a
-     * quantum computer later ([PostQuantum]): [PostQuantum.PREFER] (the default) falls back to
-     * classic with a node of a release before it, [PostQuantum.REQUIRE] refuses such a node,
-     * [PostQuantum.OFF] never asks.
-     */
-    val postQuantum: PostQuantum = PostQuantum.PREFER,
 ) {
     companion object {
         /** 30 s to connect and to wait for an answer. */
@@ -137,8 +128,6 @@ data class CalimeroConnectOptions(
     val random: () -> Double = Math::random,
     /** The current time in milliseconds. For tests. */
     val now: () -> Long = System::currentTimeMillis,
-    /** As [CalimeroClientOptions.postQuantum]. */
-    val postQuantum: PostQuantum = PostQuantum.PREFER,
 )
 
 /**
@@ -267,7 +256,7 @@ class CalimeroClient(
     private fun channel(url: String): SealedTransport =
         synchronized(lock) {
             channels.getOrPut(url) {
-                SealedTransport(url, options.httpClient, options.postQuantum) { fetchAttestedKey(url, options.policy, options.httpClient) }
+                SealedTransport(url, options.httpClient) { fetchAttestedKey(url, options.policy, options.httpClient) }
             }
         }
 
@@ -408,13 +397,11 @@ class CalimeroClient(
         path: String,
         body: Body?,
         stream: Boolean,
-        headers: Map<String, String> = emptyMap(),
     ): Response =
         withContext(Dispatchers.IO) {
             source?.let { if (it.options.now() >= it.due) reread() }
             val url = nodeUrl
             val builder = Request.Builder().url("$url/$path")
-            headers.forEach { (name, value) -> builder.header(name, value) }
             (visitor?.bearer() ?: credential)?.let { builder.header("authorization", "Bearer $it") }
             val payload = body?.let { it.bytes.toRequestBody(it.contentType.toMediaType()) }
             when (method) {
@@ -464,14 +451,13 @@ class CalimeroClient(
         path: String,
         body: Body? = null,
         stream: Boolean = false,
-        headers: Map<String, String> = emptyMap(),
     ): Response {
         var refreshed = false
         var moved = false
         while (true) {
             val token = credential
             val from = nodeUrl
-            val response = request(method, path, body, stream, headers)
+            val response = request(method, path, body, stream)
             if (response.isSuccessful) return response
             val error = refusal(response)
             if (error is WrongNode && !moved) {
@@ -1186,8 +1172,7 @@ class CalimeroClient(
 
     // ---------------------------------------------------------------- pipeline receipts
 
-    // With each replica's hybrid receipt key, which a replica of a release before it leaves out.
-    private val replicaAttestation: suspend (String, String) -> JsonElement = { app, nonce -> raw(defaultApi.apps.appAttestationRequestConfig(app, nonce, true)) }
+    private val replicaAttestation: suspend (String, String) -> JsonElement = { app, nonce -> raw(defaultApi.apps.appAttestationRequestConfig(app, nonce, null)) }
 
     /**
      * Verify every replica of [app] under this client's policy: each one's quote binds its receipt
@@ -1199,21 +1184,13 @@ class CalimeroClient(
     /**
      * The signed receipt of an ended pipeline run, version 2 (`apps.pipelineReceiptReceipt`): with
      * each job's report evidence and job node attestation, as JSON (`{ receipt, node, signature }`)
-     * for [verifyPipelineReceipt]. A version 1 answer does not verify. It asks for the hybrid
-     * signature too (`x-calimero-signatures`), which a node with a hybrid receipt key adds as
-     * `hybridSignature`.
+     * for [verifyPipelineReceipt], with the node's hybrid signature (`hybridSignature`). A version 1
+     * answer does not verify.
      */
     suspend fun pipelineReceipt(
         app: String,
         run: String,
-    ): JsonObject =
-        parse(
-            exchange(
-                "GET",
-                configPath(defaultApi.apps.pipelineReceiptReceiptRequestConfig(app, run, 2)),
-                headers = mapOf(SIGNATURES_HEADER to HybridSignature.SCHEME),
-            ),
-        ) as? JsonObject ?: JsonObject(emptyMap())
+    ): JsonObject = raw(defaultApi.apps.pipelineReceiptReceiptRequestConfig(app, run, 2)) as? JsonObject ?: JsonObject(emptyMap())
 
     /**
      * Verify the receipt of a pipeline run ([pipelineReceipt]): signed by the key an attested
@@ -1371,9 +1348,8 @@ class CalimeroClient(
      * passed; until then the owner may [cancelRecovery]. A wrong seed (or no organization, or none
      * set) is `403 WRONG_RECOVERY_KEY`.
      *
-     * Signs hybrid (v2), which an organization with either kind of key takes, and Ed25519 (v1) when
-     * the cluster does not take v2 yet (`409 FEATURE_NOT_ACTIVE`;
-     * [Hybrid recovery keys](https://calimero-network.github.io/core/protocol/organizations/#hybrid-recovery-keys)).
+     * Signs hybrid (v2), the only signature a node takes
+     * ([Hybrid recovery keys](https://calimero-network.github.io/core/protocol/organizations/#hybrid-recovery-keys)).
      */
     suspend fun startRecovery(
         org: String,
@@ -1381,16 +1357,8 @@ class CalimeroClient(
     ): RecoveryTimes {
         val account = me().accountId
         val nonce = b64url(randomBytes(16))
-
-        suspend fun start(signature: String): RecoveryTimes {
-            val request = RecoveryStartBody(nonce = nonce, signature = signature)
-            return wire.decodeFromJsonElement(RecoveryTimes.serializer(), raw(defaultApi.organizations.recoveryStartRequestConfig(org, request)))
-        }
-        return try {
-            start(signRecoveryV2(seed, org, account, nonce))
-        } catch (_: FeatureNotActive) {
-            start(signRecovery(seed, org, account, nonce))
-        }
+        val request = RecoveryStartBody(nonce = nonce, signature = signRecoveryV2(seed, org, account, nonce))
+        return wire.decodeFromJsonElement(RecoveryTimes.serializer(), raw(defaultApi.organizations.recoveryStartRequestConfig(org, request)))
     }
 
     /** The organization, with the teams this caller reaches or manages. */
@@ -1625,7 +1593,6 @@ class CalimeroClient(
                         httpClient = options.httpClient,
                         retry = options.retry,
                         onSession = options.onSession,
-                        postQuantum = options.postQuantum,
                     ),
                 )
             client.source = DirectorySource(options, options.now() + (listing.refreshAfterSeconds * 1000).toLong())
@@ -1689,8 +1656,6 @@ class CalimeroClient(
             return next
         }
 
-        // The request header that asks a node to sign a receipt with its hybrid receipt key too (core's `attest::SIGNATURES_HEADER`).
-        private const val SIGNATURES_HEADER = "x-calimero-signatures"
         private const val JSON = "application/json"
 
         /** The bytes a generated binary upload's config is made with when [binary] sends its own. */

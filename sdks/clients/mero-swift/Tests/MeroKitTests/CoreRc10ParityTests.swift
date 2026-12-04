@@ -251,9 +251,9 @@ final class CoreRc10ParityTests: XCTestCase {
         node.install()
         let cloud = client()
         let passkey = SoftPasskey()
-        let org = try await cloud.orgs.create(name: "Acme", recoveryKey: seed.publicKey).orgId
+        let org = try await cloud.orgs.create(name: "Acme", recoveryKey: seed.hybridPublicKey).orgId
         XCTAssertEqual(org, "o1")
-        XCTAssertEqual(node.requests[0].json?["recoveryKey"], .string(seed.publicKey))
+        XCTAssertEqual(node.requests[0].json?["recoveryKey"], .string(seed.hybridPublicKey))
         try await cloud.setRecoveryKey("o1", publicKey: nil, passkey: passkey)
         XCTAssertEqual(node.requests[2].json?["publicKey"], .null)
         XCTAssertEqual(node.requests[2].json?["confirm"]?["challengeId"], "su1")
@@ -263,19 +263,11 @@ final class CoreRc10ParityTests: XCTestCase {
         let start = try XCTUnwrap(node.requests.last?.json)
         let nonce = try XCTUnwrap(start["nonce"]?.stringValue)
         let signature = try fromB64url(try XCTUnwrap(start["signature"]?.stringValue))
-        if let hybridKey = seed.hybridPublicKey {
-            XCTAssertTrue(
-                HybridSignature.verify(
-                    publicKey: try fromB64url(hybridKey),
-                    message: RecoverySeed.messageV2(org: "o1", account: "acc_new", nonce: nonce), signature: signature),
-                "the seed signs v2 where ML-DSA-65 is available")
-        } else {
-            let publicKey = try Curve25519.Signing.PublicKey(rawRepresentation: try fromB64url(seed.publicKey))
-            XCTAssertTrue(
-                publicKey.isValidSignature(
-                    signature, for: RecoverySeed.message(org: "o1", account: "acc_new", nonce: nonce)),
-                "the seed signs the organization, this account and the nonce")
-        }
+        XCTAssertTrue(
+            HybridSignature.verify(
+                publicKey: try fromB64url(seed.hybridPublicKey),
+                message: RecoverySeed.messageV2(org: "o1", account: "acc_new", nonce: nonce), signature: signature),
+            "the seed signs v2: the organization, this account and the nonce")
 
         _ = try await cloud.answerJSON { try await cloud.orgs.recoveryCancel(org: "o1", passkey: passkey) }
         do {
@@ -286,7 +278,7 @@ final class CoreRc10ParityTests: XCTestCase {
         }
     }
 
-    func testSignsARecoveryV1WhenTheClusterDoesNotTakeAHybridSignatureYet() async throws {
+    func testNeverSignsARecoveryV1AndANodesRefusalOfTheHybridSignatureReachesTheCaller() async throws {
         let seed = RecoverySeed()
         let node = FakeCloudNode { request in
             switch request.path {
@@ -296,25 +288,20 @@ final class CoreRc10ParityTests: XCTestCase {
                     "passkeyId": .null, "approvedReleases": [], "outboundApprovals": [:], "app": .null,
                     "origin": .null, "recoveryCode": false, "recoveryPending": .null,
                 ])
-            default:
-                if (request.json?["signature"]?.stringValue?.count ?? 0) > 88 {
-                    return .error(409, "FEATURE_NOT_ACTIVE", details: ["feature": "hybridRecoveryKeys"])
-                }
-                return .json(["startedAt": 100, "readyAt": 259_300])
+            default: return .error(400, "POST_QUANTUM_REQUIRED")
             }
         }
         node.install()
-        let times = try await client().startRecovery("o1", seed: seed)
-        XCTAssertEqual(times, RecoveryTimes(startedAt: 100, readyAt: 259_300))
-        let start = try XCTUnwrap(node.requests.last?.json)
-        let nonce = try XCTUnwrap(start["nonce"]?.stringValue)
-        let publicKey = try Curve25519.Signing.PublicKey(rawRepresentation: try fromB64url(seed.publicKey))
-        XCTAssertTrue(
-            publicKey.isValidSignature(
-                try fromB64url(try XCTUnwrap(start["signature"]?.stringValue)),
-                for: RecoverySeed.message(org: "o1", account: "acc_new", nonce: nonce)))
-        // /auth/me, then v2 (refused) and v1 where ML-DSA-65 is available; v1 alone elsewhere.
-        XCTAssertEqual(node.requests.count, HybridSignature.available ? 3 : 2)
+        do {
+            _ = try await client().startRecovery("o1", seed: seed)
+            XCTFail("expected the node's refusal")
+        } catch let error as CalimeroError {
+            XCTAssertEqual(error.code, "POST_QUANTUM_REQUIRED")
+        }
+        // /auth/me, then the hybrid (v2) start alone: no v1 retry.
+        XCTAssertEqual(node.requests.count, 2)
+        let signature = try fromB64url(try XCTUnwrap(node.requests.last?.json?["signature"]?.stringValue))
+        XCTAssertEqual(signature.count, HybridSignature.signatureBytes)
     }
 
     func testTheRecoverySeedMakesCoresHybridKeyAndV2Signatures() throws {
@@ -325,19 +312,18 @@ final class CoreRc10ParityTests: XCTestCase {
         let message = RecoverySeed.messageV2(
             org: try field("org"), account: try field("account"), nonce: try field("nonce"))
         XCTAssertEqual(b64url(message), try field("message"))
-        XCTAssertEqual(seed.publicKey, try field("ed25519PublicKey"))
+        XCTAssertEqual(b64url(seed.ed25519.publicKey.rawRepresentation), try field("ed25519PublicKey"))
         XCTAssertThrowsError(try seed.signV2(org: "o", account: "a", nonce: ""))
-        guard HybridSignature.available else {
-            XCTAssertNil(seed.hybridPublicKey)
-            return
-        }
         XCTAssertEqual(seed.hybridPublicKey, try field("publicKey"))
         let key = try fromB64url(try field("publicKey"))
         XCTAssertTrue(
             HybridSignature.verify(publicKey: key, message: message, signature: try fromB64url(try field("signature"))))
-        let mine = try XCTUnwrap(
+        let mine = try fromB64url(
             try seed.signV2(org: try field("org"), account: try field("account"), nonce: try field("nonce")))
-        XCTAssertTrue(HybridSignature.verify(publicKey: key, message: message, signature: try fromB64url(mine)))
+        XCTAssertTrue(HybridSignature.verify(publicKey: key, message: message, signature: mine))
+        // A v1 statement (Ed25519's domain) is not what a v2 signature covers.
+        let v1 = Data("calimero.org-recovery.v1\0".utf8) + message.dropFirst(RecoverySeed.domainV2.utf8.count)
+        XCTAssertFalse(HybridSignature.verify(publicKey: key, message: v1, signature: mine))
     }
 
     func testAnOrganizationShowsItsRecoveryUnderWay() {
@@ -361,22 +347,14 @@ final class CoreRc10ParityTests: XCTestCase {
         // Pinned in core: `calimero_identity::recovery::the_wire_bytes_are_pinned_for_the_clients`.
         let seed = try RecoverySeed(bytes: Data(repeating: 1, count: 32))
         XCTAssertEqual(
-            String(decoding: RecoverySeed.message(org: "o", account: "a", nonce: "n"), as: UTF8.self),
-            "calimero.org-recovery.v1\0o\0a\0n")
-        XCTAssertEqual(seed.publicKey, "iojj3XQJ8ZX9UtstPLpdcspnCb8dlBIb83SIAbQPb1w")
-        // CryptoKit's Ed25519 signatures are randomized, so check it verifies
-        // rather than pinning core's (deterministic) bytes.
-        let signature = try fromB64url(try seed.sign(org: "o", account: "a", nonce: "n"))
-        let publicKey = try Curve25519.Signing.PublicKey(rawRepresentation: try fromB64url(seed.publicKey))
-        XCTAssertTrue(
-            publicKey.isValidSignature(signature, for: RecoverySeed.message(org: "o", account: "a", nonce: "n")))
-        // Core's own signature over the same bytes verifies too.
-        let cores = try fromB64url(
-            "bbbHMaH2SC50zQADskIDS5xg8WxZFrtxdasJzhzCOMZh-aBrUxeDKro2_UUIyU4PzH5LmsS1gQRQmVfx3E1eDw")
-        XCTAssertTrue(publicKey.isValidSignature(cores, for: RecoverySeed.message(org: "o", account: "a", nonce: "n")))
+            String(decoding: RecoverySeed.messageV2(org: "o", account: "a", nonce: "n"), as: UTF8.self),
+            "calimero.org-recovery.v2\0o\0a\0n")
+        // The hybrid key's Ed25519 half.
+        XCTAssertEqual(b64url(seed.ed25519.publicKey.rawRepresentation), "iojj3XQJ8ZX9UtstPLpdcspnCb8dlBIb83SIAbQPb1w")
+        XCTAssertEqual(try fromB64url(seed.hybridPublicKey).count, HybridSignature.publicKeyBytes)
 
-        XCTAssertThrowsError(try seed.sign(org: "o", account: "a", nonce: ""))
-        XCTAssertThrowsError(try seed.sign(org: "o", account: "a", nonce: String(repeating: "n", count: 65)))
+        XCTAssertThrowsError(try seed.signV2(org: "o", account: "a", nonce: ""))
+        XCTAssertThrowsError(try seed.signV2(org: "o", account: "a", nonce: String(repeating: "n", count: 65)))
 
         let s = try RecoverySeed(bytes: Data((0..<32).map { UInt8(($0 * 7) & 0xff) }))
         XCTAssertEqual(s.text.count, 71)

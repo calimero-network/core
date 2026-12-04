@@ -225,6 +225,8 @@ pub fn check_abi(manifest_path: &Path, previous: &Path) -> Result<AbiCheck> {
 
 /// Verify a signed manifest end to end like the node's `verify_manifest_signature`: `Ok(false)` for an invalid
 /// signature, `Err` when it is missing or malformed, and the signerId must derive from the embedded key.
+/// The hybrid signature is required, as the node requires it (`Err`
+/// [`calimero_bundle::HybridSignatureRequired`] without one).
 pub fn verify_manifest(manifest: &serde_json::Value) -> Result<bool> {
     let signature_obj = manifest
         .get("signature")
@@ -275,13 +277,12 @@ pub fn verify_manifest(manifest: &serde_json::Value) -> Result<bool> {
         }
     }
 
-    // A hybrid signature beside it must verify too, both halves, under a key whose Ed25519
+    // The hybrid signature beside it must verify too, both halves, under a key whose Ed25519
     // half is this one, as the node requires.
-    if signature_obj.get("hybrid").is_some() {
-        return Ok(calimero_bundle::verify_manifest_signature(manifest).is_ok());
+    if signature_obj.get("hybrid").is_none() {
+        return Err(calimero_bundle::HybridSignatureRequired.into());
     }
-
-    Ok(true)
+    Ok(calimero_bundle::verify_manifest_signature(manifest).is_ok())
 }
 
 /// Make the directories a key file goes in that do not exist yet (`~/.calimero`
@@ -430,13 +431,21 @@ mod tests {
             .hybrid_key;
         assert_eq!(
             hybrid,
-            Some(URL_SAFE_NO_PAD.encode(calimero_bundle::hybrid_public_key(&key.to_bytes())))
+            URL_SAFE_NO_PAD.encode(calimero_bundle::hybrid_public_key(&key.to_bytes()))
         );
         assert!(verify_manifest(&signed).unwrap());
         let mut broken = signed;
         broken["signature"]["hybrid"]["signature"] =
             json!(URL_SAFE_NO_PAD.encode([0_u8; calimero_bundle::HYBRID_SIGNATURE_BYTES]));
         assert!(!verify_manifest(&broken).unwrap());
+        // Without its hybrid signature, the Ed25519 one alone is refused.
+        let mut ed25519_only = broken;
+        let _hybrid = ed25519_only["signature"]
+            .as_object_mut()
+            .unwrap()
+            .remove("hybrid");
+        let e = verify_manifest(&ed25519_only).unwrap_err();
+        assert!(e.is::<calimero_bundle::HybridSignatureRequired>(), "{e}");
     }
 
     #[test]
@@ -507,10 +516,10 @@ mod tests {
             manifest
         };
 
-        // Key A truthfully claims its own identity: signature verifies and
-        // signerId matches the embedded key.
-        let honest_id = derive_signer_id_did_key(key_a.verifying_key().as_bytes());
-        let honest = sign_with(&key_a, &honest_id);
+        // Key A truthfully claims its own identity, signed as `meroctl app sign` signs (hybrid
+        // too): signature verifies and signerId matches the embedded key.
+        let mut honest = json!({ "package": "com.example.app", "appVersion": "1.0.0" });
+        let _id = calimero_bundle::sign_manifest_json(&mut honest, &key_a).unwrap();
         assert!(verify_manifest(&honest).unwrap());
 
         // Key A signs the same structure but claims key B's identity. The signature still verifies, so the

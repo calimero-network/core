@@ -260,7 +260,7 @@ async fn a_customer_accepts_its_deployments_offer_on_the_page() {
         .unwrap()
         .to_owned();
     // Globex may own a deployment: it holds a recovery key.
-    let key = calimero_identity::recovery::recovery_public(&[8; 32]);
+    let key = calimero_identity::recovery::recovery_hybrid_public(&[8; 32]);
     let _ok = carol
         .orgs()
         .recovery_set(&globex, Some(Some(&key)), Some(&mut carol_key))

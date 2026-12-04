@@ -107,9 +107,7 @@ METHODS = {
     # organizations and teams
     "new_recovery_seed",
     "recovery_public_key",
-    "recovery_hybrid_public_key",
     "sign_recovery",
-    "sign_recovery_v2",
     "start_recovery",
     # Ops API
     "use_operator_key",

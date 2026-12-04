@@ -57,12 +57,6 @@ export interface RouteTransport {
  */
 const IN_THE_CLEAR = new Set(['attestation', 'health']);
 
-/**
- * The request header that asks a node to sign a receipt or an account proof with its hybrid
- * receipt key as well (core's `attest::SIGNATURES_HEADER`), its value `ed25519+ml-dsa-65`.
- */
-export const SIGNATURES_HEADER = 'x-calimero-signatures';
-
 /** How {@link createRouteClient} answers the node's challenges for every request. */
 export interface RouteClientOptions {
   /**
@@ -91,8 +85,8 @@ const NEEDS_KEY = new Set(RETRY_SAFE_ROUTES.filter((r) => r.requires === 'idempo
 /**
  * A `fetch` that sends `openapi-fetch`'s request through `transport`: the
  * path and query after {@link ROUTE_BASE_URL}, the body as it was serialised,
- * and the request's signal. Headers other than `content-type` and
- * {@link SIGNATURES_HEADER} are not sent: the transport sets the credential. A call or a view is retried on a `503`
+ * and the request's signal. Headers other than `content-type` are not sent:
+ * the transport sets the credential. A call or a view is retried on a `503`
  * (its confirmed attempt, carrying `confirm`, exactly once).
  */
 export function transportFetch(transport: RouteTransport): (request: Request) => Promise<Response> {
@@ -116,11 +110,8 @@ export function transportFetch(transport: RouteTransport): (request: Request) =>
       const json = body ? (JSON.parse(new TextDecoder().decode(body)) as { confirm?: unknown }) : {};
       retry = json.confirm === undefined ? true : 'once';
     }
-    // The one request header a route forwards: it asks for hybrid signatures beside Ed25519's.
-    const signatures = request.headers.get(SIGNATURES_HEADER);
     return transport.exchange(method, path, {
       query,
-      ...(signatures ? { headers: { [SIGNATURES_HEADER]: signatures } } : {}),
       ...(body ? { bytes: body, contentType: contentType ?? 'application/octet-stream' } : {}),
       retry,
       signal: request.signal,

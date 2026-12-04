@@ -214,8 +214,5 @@ pub(super) async fn receipt(
     );
     let receipt: Value =
         serde_json::to_value(&receipt).map_err(|e| ApiError::internal(&e.to_string()))?;
-    Ok(Json(node.sign_pipeline_receipt(
-        receipt,
-        super::asks_hybrid(&headers),
-    )))
+    Ok(Json(node.sign_pipeline_receipt(receipt)))
 }

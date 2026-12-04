@@ -837,14 +837,13 @@ pub struct CapabilityCard {
     pub extra: Map<String, Value>,
 }
 
-/// `GET /ops/cluster`: the cluster's name and identity key, which a job node is started with, and, once the cluster version brings `hybridSignatures`, its hybrid key (Ed25519 + ML-DSA-65, hex), with which a job node requires both halves' signature.
+/// `GET /ops/cluster`: the cluster's name, its identity key and that key's hybrid form (Ed25519 + ML-DSA-65, hex), which a job node is started with and with which it requires both halves' signature.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct ClusterIdentity {
     pub cluster: String,
     pub identity: String,
     #[serde(rename = "identityHybrid")]
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub identity_hybrid: Option<String>,
+    pub identity_hybrid: String,
     /// The fields this client does not name, as the node sent them.
     #[serde(flatten)]
     pub extra: Map<String, Value>,
@@ -1807,14 +1806,13 @@ pub struct PublicLinks {
     pub extra: Map<String, Value>,
 }
 
-/// `GET /ops/nodes/{id}/receipt-key`: the receipt key this node holds for node `id`, its hybrid key when the node attested one (`keyHybrid`, Ed25519 + ML-DSA-65, hex), the release it attested (`null`: unknown) and when.
+/// `GET /ops/nodes/{id}/receipt-key`: the receipt key this node holds for node `id`, its hybrid key (`keyHybrid`, Ed25519 + ML-DSA-65, hex), the release it attested (`null`: unknown) and when.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct ReceiptKey {
     pub node: u64,
     pub key: String,
     #[serde(rename = "keyHybrid")]
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub key_hybrid: Option<String>,
+    pub key_hybrid: String,
     pub release: Option<String>,
     #[serde(rename = "attestedAt")]
     pub attested_at: u64,
@@ -2013,7 +2011,7 @@ pub struct ServedOrigins {
     pub extra: Map<String, Value>,
 }
 
-/// `GET /apps/{app}/pipeline-runs/{run}/receipt`: a pipeline run's receipt (`calimero_client::receipt::PipelineReceipt`) with the signature of the answering node's receipt key over it, and its hybrid key's (`hybridSignature`, hex) when the request asks with `x-calimero-signatures: ed25519+ml-dsa-65`.
+/// `GET /apps/{app}/pipeline-runs/{run}/receipt`: a pipeline run's receipt (`calimero_client::receipt::PipelineReceipt`) with the signature of the answering node's receipt key over it, and its hybrid key's (`hybridSignature`, Ed25519 + ML-DSA-65, hex).
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct SignedPipelineReceipt {
     /// Free-form JSON: its shape is not this API's (see the description around it for whose it is).
@@ -2021,8 +2019,7 @@ pub struct SignedPipelineReceipt {
     pub node: u64,
     pub signature: String,
     #[serde(rename = "hybridSignature")]
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub hybrid_signature: Option<String>,
+    pub hybrid_signature: String,
     /// The fields this client does not name, as the node sent them.
     #[serde(flatten)]
     pub extra: Map<String, Value>,
@@ -2910,7 +2907,7 @@ pub struct ConsentResult {
     pub extra: Map<String, Value>,
 }
 
-/// `GET /health`, in the clear: the node, the system group's leader (`null`: none known), its release, the newest cluster version it supports, the cluster's rollback epoch (`null`: a node without a rollback counter) and `postQuantumOnly: true` on a node started with `--post-quantum-only` (absent otherwise).
+/// `GET /health`, in the clear: the node, the system group's leader (`null`: none known), its release, the newest cluster version it supports, and the cluster's rollback epoch (`null`: a node without a rollback counter).
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct Health {
     pub ok: bool,
@@ -2922,9 +2919,6 @@ pub struct Health {
     pub cluster_version: String,
     #[serde(rename = "rollbackEpoch")]
     pub rollback_epoch: Option<u64>,
-    #[serde(rename = "postQuantumOnly")]
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub post_quantum_only: Option<bool>,
     /// The fields this client does not name, as the node sent them.
     #[serde(flatten)]
     pub extra: Map<String, Value>,
@@ -4406,7 +4400,7 @@ pub struct BackupKeyAnswerKey {
     pub extra: Map<String, Value>,
 }
 
-/// A holder's backup key: who holds it (`{ kind: "operator" }`, `{ kind: "org", id }` or `{ kind: "account", id }`), the X25519 or X-Wing public key the recovery disk seals their apps' backups to (`null` while none is set), and how many apps that covers.
+/// A holder's backup key: who holds it (`{ kind: "operator" }`, `{ kind: "org", id }` or `{ kind: "account", id }`), the X-Wing public key the recovery disk seals their apps' backups to (`null` while none is set), and how many apps that covers.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct BackupKeyAnswer {
     pub holder: BackupKeyAnswerHolder,
@@ -5939,15 +5933,14 @@ pub struct Run {
     pub extra: Map<String, Value>,
 }
 
-/// A statement, signed with the answering node's receipt key (hex, Ed25519 over the statement's canonical JSON after its domain), that the account asked to bind `nonce` for `audience`, valid from `issuedAt` to `expiresAt` (Unix seconds); with `x-calimero-signatures: ed25519+ml-dsa-65` on the request, also its hybrid key's signature (`hybridSignature`, hex).
+/// A statement, signed with the answering node's receipt key (hex, Ed25519 over the statement's canonical JSON after its domain), that the account asked to bind `nonce` for `audience`, valid from `issuedAt` to `expiresAt` (Unix seconds); and its hybrid key's signature over the same (`hybridSignature`, Ed25519 + ML-DSA-65, hex).
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct AccountProof {
     pub statement: AccountStatement,
     pub key: String,
     pub signature: String,
     #[serde(rename = "hybridSignature")]
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub hybrid_signature: Option<String>,
+    pub hybrid_signature: String,
     /// The fields this client does not name, as the node sent them.
     #[serde(flatten)]
     pub extra: Map<String, Value>,

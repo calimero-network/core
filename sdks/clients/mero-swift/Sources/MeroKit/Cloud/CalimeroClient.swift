@@ -26,18 +26,11 @@ public struct CalimeroClientOptions: Sendable {
     /// ``CalimeroClient/resumeConsent(_:requestId:)``; the app's user
     /// defaults by default (mero-js keeps it in `sessionStorage`).
     public var consentStore: any ConsentRequestStore
-    /// Whether sealed sessions also agree an ML-KEM-1024 key, so one recorded
-    /// now stays closed to a quantum computer later (``PostQuantum``):
-    /// ``PostQuantum/prefer`` (the default) falls back to classic with a node
-    /// of a release before it or a system without ML-KEM,
-    /// ``PostQuantum/require`` refuses both, ``PostQuantum/off`` never asks.
-    public var postQuantum: PostQuantum
 
     public init(
         baseUrl: String, nodes: [String] = [], policy: CloudPolicy, session: URLSession = .shared,
         retry: CloudRetryOptions = CloudRetryOptions(),
-        consentStore: any ConsentRequestStore = UserDefaultsConsentRequestStore(),
-        postQuantum: PostQuantum = .prefer
+        consentStore: any ConsentRequestStore = UserDefaultsConsentRequestStore()
     ) {
         self.baseUrl = baseUrl
         self.nodes = nodes
@@ -45,7 +38,6 @@ public struct CalimeroClientOptions: Sendable {
         self.session = session
         self.retry = retry
         self.consentStore = consentStore
-        self.postQuantum = postQuantum
     }
 }
 
@@ -66,14 +58,11 @@ public struct CalimeroConnectOptions: Sendable {
     public var retry: CloudRetryOptions
     /// Randomness for the weighted node order, in [0, 1).
     public var random: @Sendable () -> Double
-    /// As ``CalimeroClientOptions/postQuantum``.
-    public var postQuantum: PostQuantum
 
     public init(
         cluster: String, policy: CloudPolicy, directory: String = defaultDirectory, zone: String? = nil,
         session: URLSession = .shared, retry: CloudRetryOptions = CloudRetryOptions(),
-        random: @escaping @Sendable () -> Double = { Double.random(in: 0..<1) },
-        postQuantum: PostQuantum = .prefer
+        random: @escaping @Sendable () -> Double = { Double.random(in: 0..<1) }
     ) {
         self.cluster = cluster
         self.policy = policy
@@ -82,7 +71,6 @@ public struct CalimeroConnectOptions: Sendable {
         self.session = session
         self.retry = retry
         self.random = random
-        self.postQuantum = postQuantum
     }
 }
 
@@ -134,7 +122,6 @@ public actor CalimeroClient {
     private let policy: CloudPolicy
     private let urlSession: URLSession
     private let retry: CloudRetryOptions
-    private let postQuantum: PostQuantum
     private var credential: String?
     /// A public link's visitor (``useVisitor(link:seed:)``): a credential
     /// signed fresh for each request, in place of `credential`.
@@ -159,7 +146,6 @@ public actor CalimeroClient {
         policy = options.policy
         urlSession = options.session
         retry = options.retry
-        postQuantum = options.postQuantum
         consentStore = options.consentStore
         self.sleep = sleep
     }
@@ -179,7 +165,7 @@ public actor CalimeroClient {
         let client = CalimeroClient(
             CalimeroClientOptions(
                 baseUrl: ordered[0], nodes: Array(ordered.dropFirst()), policy: options.policy,
-                session: options.session, retry: options.retry, postQuantum: options.postQuantum))
+                session: options.session, retry: options.retry))
         await client.setSource(
             DirectorySource(
                 directory: options.directory, cluster: options.cluster, zone: options.zone, random: options.random,
@@ -220,7 +206,7 @@ public actor CalimeroClient {
         let session = urlSession
         let sealed = try SealedTransport(
             baseURL: base, key: .attest { try await fetchAttestedKey(url, policy: policy, session: session) },
-            session: session, postQuantum: postQuantum)
+            session: session)
         channels[url] = sealed
         return sealed
     }
@@ -813,26 +799,19 @@ public actor CalimeroClient {
     /// node's refusal) when any replica does not check out.
     /// (== mero-js `verifyAppCluster`.)
     public func verifyAppCluster(_ app: String) async throws -> AttestedCluster {
-        // Each replica's hybrid key too, where this system can check ML-DSA-65.
-        let hybrid = HybridSignature.available ? "&hybrid=true" : ""
-        return try await attestAppCluster(app, policy: policy, session: urlSession) { nonce in
-            try await self.value(
-                try await self.json("GET", "apps/\(Self.seg(app))/attestation?nonce=\(nonce)\(hybrid)"))
+        try await attestAppCluster(app, policy: policy, session: urlSession) { nonce in
+            try await self.value(try await self.json("GET", "apps/\(Self.seg(app))/attestation?nonce=\(nonce)"))
         }
     }
 
     /// The signed receipt of an ended pipeline run, version 2
     /// (`GET /apps/{app}/pipeline-runs/{run}/receipt?version=2`): the receipt,
-    /// the answering node and its signature, with each job's report evidence
-    /// and job node attestation, as the node answered it. Check it with
+    /// the answering node and both halves of its hybrid signature (`signature`,
+    /// `hybridSignature`), with each job's report evidence and job node
+    /// attestation, as the node answered it. Check it with
     /// ``verifyPipelineReceipt(_:_:_:)``. (== mero-js `pipelineReceipt`.)
     public func pipelineReceipt(_ app: String, _ run: String) async throws -> JSONValue {
-        // With the hybrid signature too, where this system can check it.
-        let headers = HybridSignature.available ? [HybridSignature.header: HybridSignature.scheme] : [:]
-        let response = try await send(
-            "GET", "apps/\(Self.seg(app))/pipeline-runs/\(Self.seg(run))/receipt?version=2", body: nil, headers: headers
-        )
-        return try value(try await response.data())
+        try value(try await json("GET", "apps/\(Self.seg(app))/pipeline-runs/\(Self.seg(run))/receipt?version=2"))
     }
 
     /// Verify the receipt of a pipeline run (``pipelineReceipt(_:_:)``):
@@ -1026,7 +1005,7 @@ public actor CalimeroClient {
 
     // MARK: - Organizations
 
-    /// Set or rotate (`publicKey`, ``RecoverySeed/publicKey``) or remove
+    /// Set or rotate (`publicKey`, ``RecoverySeed/hybridPublicKey``) or remove
     /// (`nil`) the organization's recovery key (core rc.9+): its owner only,
     /// approved with `passkey`. A recovery under way is cancelled, and the
     /// old seed's signatures are refused from then on.
@@ -1041,19 +1020,13 @@ public actor CalimeroClient {
     /// Finish with ``finishRecovery(_:passkey:)`` once `readyAt` has passed
     /// (72 hours); until then the owner may ``cancelRecovery(_:passkey:)``
     /// and every member sees it in ``OrgInfo/recovery``. A wrong seed, no
-    /// organization or none set is `403 WRONG_RECOVERY_KEY`.
+    /// organization or none set is `403 WRONG_RECOVERY_KEY`. Signs hybrid
+    /// (v2), the only signature a node takes
+    /// ([Hybrid recovery keys](https://calimero-network.github.io/core/protocol/organizations/#hybrid-recovery-keys)).
     public func startRecovery(_ org: String, seed: RecoverySeed) async throws -> RecoveryTimes {
         let account = try await auth.me().accountId
         let nonce = b64url(randomBytes(16))
-        // Hybrid (v2) first, which an organization with either kind of key takes;
-        // Ed25519 (v1) without ML-DSA-65 here, or when the cluster does not take v2 yet.
-        if let hybrid = try seed.signV2(org: org, account: account, nonce: nonce) {
-            do {
-                return try Self.reading(
-                    RecoveryTimes.self, try await orgs.recoveryStart(org: org, nonce: nonce, signature: hybrid))
-            } catch is FeatureNotActive {}
-        }
-        let signature = try seed.sign(org: org, account: account, nonce: nonce)
+        let signature = try seed.signV2(org: org, account: account, nonce: nonce)
         return try Self.reading(
             RecoveryTimes.self, try await orgs.recoveryStart(org: org, nonce: nonce, signature: signature))
     }

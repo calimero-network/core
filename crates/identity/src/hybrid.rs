@@ -215,6 +215,10 @@ mod tests {
             public.verify(b"m", &sig[..ED25519_SIGNATURE_BYTES]),
             Err(Error::Malformed("hybrid signature"))
         );
-        assert_eq!(public.ed25519(), crate::session_public(&[3; 32]));
+        let ed25519 = ring::signature::Ed25519KeyPair::from_seed_unchecked(&[3; 32]).unwrap();
+        assert_eq!(
+            public.ed25519().as_slice(),
+            ring::signature::KeyPair::public_key(&ed25519).as_ref()
+        );
     }
 }

@@ -76,22 +76,22 @@ impl PyCloudClient {
     /// Verify every replica of `app`: each one's quote over a fresh nonce,
     /// held to this client's policy, binding its receipt key and the
     /// cluster's governance. Returns `{"keys": {node_id: receipt_key_hex},
-    /// "governance": {"releases", "appUpgrades", "outbound"}}`; a call's or
-    /// view's `receipt` is to be trusted only from one of those keys.
+    /// "hybrid": {node_id: hybrid_receipt_key_hex}, "governance": {"releases",
+    /// "appUpgrades", "outbound"}}`; a call's or view's `receipt` is to be
+    /// trusted only from one of those keys, with both halves' signatures.
     fn verify_app_cluster(&self, py: Python<'_>, app: &str) -> PyResult<Py<PyAny>> {
         let app = app.to_owned();
         let cluster = self.run(py, async |c| c.verify_app_cluster(&app).await)?;
+        // Each replica's receipt key (the Ed25519 half) and its hybrid key (Ed25519 +
+        // ML-DSA-65), which every replica attests.
         let keys = pyo3::types::PyDict::new(py);
+        let hybrid = pyo3::types::PyDict::new(py);
         for (node, key) in &cluster.keys {
-            keys.set_item(node, hex::encode(key))?;
+            keys.set_item(node, hex::encode(key.ed25519()))?;
+            hybrid.set_item(node, hex::encode(key.as_bytes()))?;
         }
         let out = pyo3::types::PyDict::new(py);
         out.set_item("keys", keys)?;
-        // Each replica's hybrid receipt key (Ed25519 + ML-DSA-65), where it attested one.
-        let hybrid = pyo3::types::PyDict::new(py);
-        for (node, key) in &cluster.hybrid {
-            hybrid.set_item(node, hex::encode(key.as_bytes()))?;
-        }
         out.set_item("hybrid", hybrid)?;
         out.set_item("governance", to_py(py, &cluster.governance)?)?;
         Ok(out.into_any().unbind())

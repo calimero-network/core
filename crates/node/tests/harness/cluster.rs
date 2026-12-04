@@ -107,7 +107,6 @@ pub fn node_config(id: u64, peers: &BTreeMap<u64, String>, dir: &std::path::Path
         allow_mock_peers: true,
         tls_extra_roots: Vec::new(),
         sealed_required: true,
-        post_quantum_only: false,
         rp_id: "localhost".into(),
         origins: vec![ORIGIN.into()],
         release: "test".into(),

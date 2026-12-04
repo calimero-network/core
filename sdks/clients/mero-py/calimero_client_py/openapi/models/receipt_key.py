@@ -6,31 +6,29 @@ from attrs import field as _attrs_field
 
 from ..types import UNSET, Unset
 
-from ..types import UNSET, Unset
 from typing import cast, Union
-from typing import Union
 
 T = TypeVar("T", bound="ReceiptKey")
 
 
 @_attrs_define
 class ReceiptKey:
-    """`GET /ops/nodes/{id}/receipt-key`: the receipt key this node holds for node `id`, its hybrid key when the node
-    attested one (`keyHybrid`, Ed25519 + ML-DSA-65, hex), the release it attested (`null`: unknown) and when.
+    """`GET /ops/nodes/{id}/receipt-key`: the receipt key this node holds for node `id`, its hybrid key (`keyHybrid`,
+    Ed25519 + ML-DSA-65, hex), the release it attested (`null`: unknown) and when.
 
         Attributes:
             node (int):
             key (str):
+            key_hybrid (str):
             release (Union[None, str]):
             attested_at (int):
-            key_hybrid (Union[Unset, str]):
     """
 
     node: int
     key: str
+    key_hybrid: str
     release: Union[None, str]
     attested_at: int
-    key_hybrid: Union[Unset, str] = UNSET
     additional_properties: dict[str, Any] = _attrs_field(init=False, factory=dict)
 
     def to_dict(self) -> dict[str, Any]:
@@ -38,12 +36,12 @@ class ReceiptKey:
 
         key = self.key
 
+        key_hybrid = self.key_hybrid
+
         release: Union[None, str]
         release = self.release
 
         attested_at = self.attested_at
-
-        key_hybrid = self.key_hybrid
 
         field_dict: dict[str, Any] = {}
         field_dict.update(self.additional_properties)
@@ -51,12 +49,11 @@ class ReceiptKey:
             {
                 "node": node,
                 "key": key,
+                "keyHybrid": key_hybrid,
                 "release": release,
                 "attestedAt": attested_at,
             }
         )
-        if key_hybrid is not UNSET:
-            field_dict["keyHybrid"] = key_hybrid
 
         return field_dict
 
@@ -67,6 +64,8 @@ class ReceiptKey:
 
         key = d.pop("key")
 
+        key_hybrid = d.pop("keyHybrid")
+
         def _parse_release(data: object) -> Union[None, str]:
             if data is None:
                 return data
@@ -76,14 +75,12 @@ class ReceiptKey:
 
         attested_at = d.pop("attestedAt")
 
-        key_hybrid = d.pop("keyHybrid", UNSET)
-
         receipt_key = cls(
             node=node,
             key=key,
+            key_hybrid=key_hybrid,
             release=release,
             attested_at=attested_at,
-            key_hybrid=key_hybrid,
         )
 
         receipt_key.additional_properties = d

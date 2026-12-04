@@ -29,6 +29,7 @@ fn status() -> Value {
 fn receipt() -> Value {
     json!({
         "app": "a1", "index": 4, "resultHash": "ab", "node": 1, "key": "cd", "signature": "ef",
+        "hybridSignature": "12",
     })
 }
 
@@ -234,7 +235,7 @@ fn pipeline_and_file_answers_answer_as_before() {
         }] }));
     writes_as_before::<super::pipelines::PipelineCancelled>(&json!({ "run": "r" }));
     writes_as_before::<crate::node::SignedPipelineReceipt>(
-        &json!({ "receipt": { "v": 1 }, "node": 1, "signature": "ab" }),
+        &json!({ "receipt": { "v": 1 }, "node": 1, "signature": "ab", "hybridSignature": "cd" }),
     );
     writes_as_before::<super::exports::FileExport>(&json!({
         "app": "a1", "id": "f", "size": 3, "sha256": "ab", "segments": ["cd"],
@@ -252,7 +253,9 @@ fn pipeline_and_file_answers_answer_as_before() {
 
 #[test]
 fn ops_answers_answer_as_before() {
-    writes_as_before::<super::ops::ClusterIdentity>(&json!({ "cluster": "c", "identity": "ab" }));
+    writes_as_before::<super::ops::ClusterIdentity>(
+        &json!({ "cluster": "c", "identity": "ab", "identityHybrid": "abcd" }),
+    );
     writes_as_before::<super::ops::JobNodeVerdict>(
         &json!({ "state": "admitted", "node": 4, "release": "1.0.0" }),
     );
@@ -318,7 +321,7 @@ fn ops_answers_answer_as_before() {
         "origins": [{ "origin": "https://a.b", "host": "a.b", "label": "p", "addedAt": "2026-11-25T00:00:00Z" }],
     }));
     writes_as_before::<super::account_proof::ReceiptKey>(
-        &json!({ "node": 2, "key": "ab", "release": null, "attestedAt": 5 }),
+        &json!({ "node": 2, "key": "ab", "keyHybrid": "abcd", "release": null, "attestedAt": 5 }),
     );
     writes_as_before::<crate::system::GovernanceSet>(&json!({ "governance": governance }));
     writes_as_before::<crate::system::ClusterOwnerNamed>(&json!({ "owner": { "account": "a" } }));

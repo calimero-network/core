@@ -4,7 +4,7 @@
 
 use crate::common;
 
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use calimero_client::Client;
@@ -14,9 +14,9 @@ use calimero_node::files::{
 };
 use calimero_node::job_node::{MAX_PIPELINE_RUN_INPUTS, TOKEN_HEADER};
 use calimero_node::job_wire::{
-    assignment_digest, sign_assignment, sign_bundle, sign_load, verify_report, Assignment,
-    FailReason, Report, ReportStatus, RunBudget, RunInput, BUNDLE_SIGNATURE_HEADER,
-    LOAD_SIGNATURE_HEADER,
+    assignment_digest, assignment_message, bundle_message, sign_assignment, sign_bundle, sign_load,
+    verify_report, Assignment, FailReason, Report, ReportStatus, RunBudget, RunInput,
+    BUNDLE_SIGNATURE_HEADER, HYBRID_SIGNATURE_HEADER, LOAD_SIGNATURE_HEADER,
 };
 use calimero_node::types::Caller;
 use calimero_node::{run_job, JobConfig, Node};
@@ -47,6 +47,31 @@ fn sha256_hex(bytes: &[u8]) -> String {
     hex::encode(calimero_identity::sha256(bytes))
 }
 
+/// Whose hybrid cluster identity signs what a [`JobClient`] sends: a job node takes an
+/// assignment or a component only with that signature beside the Ed25519 one.
+enum HybridSigner {
+    /// The cluster's leader.
+    Leader(Arc<Node>),
+    /// The identity that cluster key `[9; 32]` derives (another cluster's).
+    Other(calimero_identity::hybrid::HybridKeyPair),
+}
+
+impl HybridSigner {
+    fn assignment(&self, a: &Assignment) -> String {
+        match self {
+            Self::Leader(node) => node.sign_assignment_hybrid(a).unwrap(),
+            Self::Other(pair) => hex::encode(pair.sign(&assignment_message(a).unwrap())),
+        }
+    }
+
+    fn bundle(&self, hash: &str) -> String {
+        match self {
+            Self::Leader(node) => node.sign_bundle_hybrid(hash).unwrap(),
+            Self::Other(pair) => hex::encode(pair.sign(&bundle_message(hash).unwrap())),
+        }
+    }
+}
+
 /// A job node as the leader talks to it: over a sealed channel pinned to its attested key.
 struct JobClient {
     channel: SealedTransport,
@@ -54,6 +79,7 @@ struct JobClient {
     transport_key: [u8; 32],
     job_key: [u8; 32],
     load_signature: String,
+    hybrid: HybridSigner,
 }
 
 impl JobClient {
@@ -106,23 +132,42 @@ impl JobClient {
         )
     }
 
-    /// The component, signed by `signature` (the cluster identity's, hex) if there is one.
+    /// The component, signed by `signature` (the cluster identity's Ed25519 signature, hex) if
+    /// there is one, beside this client's hybrid signature of its name.
     async fn put_bundle_signed(&self, bytes: &[u8], signature: Option<&str>) -> (u16, Value) {
-        let path = format!("job/bundles/{}", sha256_hex(bytes));
+        let hash = sha256_hex(bytes);
+        let path = format!("job/bundles/{hash}");
+        let hybrid = self.hybrid.bundle(&hash);
         let (status, body) = self
             .request_with(
                 Method::PUT,
                 &path,
-                &[(BUNDLE_SIGNATURE_HEADER, signature)],
+                &[
+                    (BUNDLE_SIGNATURE_HEADER, signature),
+                    (HYBRID_SIGNATURE_HEADER, Some(&hybrid)),
+                ],
                 bytes.to_vec(),
             )
             .await;
         (status, serde_json::from_slice(&body).unwrap_or(Value::Null))
     }
 
+    /// The assignment, with this client's hybrid signature of it beside its own Ed25519 one.
     async fn post(&self, a: &Assignment) -> (u16, Value) {
         let body = serde_json::to_vec(a).unwrap();
-        self.json(Method::POST, "job/runs", None, body).await
+        let hybrid = self.hybrid.assignment(a);
+        let (status, bytes) = self
+            .request_with(
+                Method::POST,
+                "job/runs",
+                &[(HYBRID_SIGNATURE_HEADER, Some(&hybrid))],
+                body,
+            )
+            .await;
+        (
+            status,
+            serde_json::from_slice(&bytes).unwrap_or(Value::Null),
+        )
     }
 
     /// Segment `k` of the i-th input.
@@ -327,6 +372,7 @@ impl Rig {
             transport_key: key("transportKey"),
             job_key: key("jobKey"),
             load_signature: sign_load(&cluster_identity_key(&[9; 32]), 0),
+            hybrid: HybridSigner::Other(calimero_node::backup::cluster_identity_hybrid(&[9; 32])),
         }
     }
 
@@ -344,6 +390,7 @@ impl Rig {
             transport_key: peer.transport_key,
             job_key: peer.job_key,
             load_signature: self.leader().sign_load(id),
+            hybrid: HybridSigner::Leader(self.c.nodes[0].as_ref().unwrap().node.clone()),
         }
     }
 
@@ -853,6 +900,9 @@ async fn a_job_node_takes_work_only_from_its_cluster_leader_with_its_runs_token_
         .c
         .start_job_node(JOB_C, |cfg| {
             cfg.cluster_identity = cluster_identity_key(&[9; 32]).verifying_key().to_bytes();
+            cfg.cluster_identity_hybrid = calimero_node::backup::cluster_identity_hybrid(&[9; 32])
+                .public_key()
+                .clone();
         })
         .await;
     rig.c.register_job_node(JOB_C, &c.url).await;
@@ -1292,11 +1342,15 @@ async fn a_job_node_takes_components_only_when_the_cluster_signed_their_name() {
         );
     }
     // The bytes must be the ones named, signed or not.
+    let hybrid_name_only = job.hybrid.bundle(&"00".repeat(32));
     let (status, e) = job
         .request_with(
             Method::PUT,
             &format!("job/bundles/{}", "00".repeat(32)),
-            &[(BUNDLE_SIGNATURE_HEADER, Some(&a_name_only))],
+            &[
+                (BUNDLE_SIGNATURE_HEADER, Some(&a_name_only)),
+                (HYBRID_SIGNATURE_HEADER, Some(&hybrid_name_only)),
+            ],
             rig.bundle.clone(),
         )
         .await;
@@ -1556,11 +1610,15 @@ async fn a_job_node_keeps_no_log_even_when_a_leader_asks_for_one() {
     let (status, answer) = rig.push(&job).await;
     assert_eq!(status, 200, "{answer}");
     let a = rig.assignment(&job, "no-log", 1, "chatter", DIGEST, &[]);
+    let hybrid = job.hybrid.assignment(&a);
     let (status, answer) = job
         .request_with(
             Method::POST,
             "job/runs",
-            &[(OLD_LOG_HEADER, Some("1"))],
+            &[
+                (OLD_LOG_HEADER, Some("1")),
+                (HYBRID_SIGNATURE_HEADER, Some(&hybrid)),
+            ],
             serde_json::to_vec(&a).unwrap(),
         )
         .await;
@@ -1600,21 +1658,13 @@ async fn a_job_node_keeps_no_log_even_when_a_leader_asks_for_one() {
     }
 }
 
-/// A job node started with the cluster's hybrid identity takes an assignment or
-/// a component only with both halves' signature: the Ed25519 one alone, or a
-/// hybrid one over other bytes, is `403 BAD_SIGNATURE`. One started with the
-/// Ed25519 identity takes the Ed25519 signature alone, as before.
+/// A job node takes an assignment or a component only with both halves' signature of
+/// the cluster's hybrid identity: the Ed25519 one alone, or a hybrid one over other
+/// bytes, is `403 BAD_SIGNATURE`.
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
-async fn a_job_node_given_the_hybrid_identity_refuses_ed25519_only_work() {
-    use calimero_node::job_wire::HYBRID_SIGNATURE_HEADER;
+async fn a_job_node_refuses_ed25519_only_work() {
     let rig = Rig::start().await;
-    let hybrid = rig.leader().cluster_identity_hybrid().clone();
-    let job = rig
-        .c
-        .start_job_node(JOB_A, |cfg| {
-            cfg.cluster_identity_hybrid = Some(hybrid.clone())
-        })
-        .await;
+    let job = rig.c.start_job_node(JOB_A, |_| {}).await;
     rig.c.register_job_node(JOB_A, &job.url).await;
     let client = rig.attest(JOB_A, &job.url).await;
     let code = |r: (u16, Vec<u8>)| {
@@ -1683,9 +1733,4 @@ async fn a_job_node_given_the_hybrid_identity_refuses_ed25519_only_work() {
     assert_eq!(code(post(None).await), (403, "BAD_SIGNATURE".into()));
     let hybrid_sig = rig.leader().sign_assignment_hybrid(&a).unwrap();
     assert_eq!(code(post(Some(hybrid_sig)).await).0, 200);
-
-    // The Ed25519 identity, as a job node of an earlier release has: the
-    // Ed25519 signature alone is enough.
-    let (_b, classic) = rig.job(JOB_B).await;
-    assert_eq!(rig.push(&classic).await.0, 200);
 }

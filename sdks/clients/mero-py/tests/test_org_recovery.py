@@ -28,23 +28,7 @@ def cluster():
     c.stop()
 
 
-def test_the_seed_signs_the_bytes_core_verifies():
-    # core: calimero_identity::recovery::the_wire_bytes_are_pinned_for_the_clients
-    seed = "01" * 32
-    assert (
-        CloudClient.recovery_public_key(seed)
-        == "iojj3XQJ8ZX9UtstPLpdcspnCb8dlBIb83SIAbQPb1w"
-    )
-    assert CloudClient.sign_recovery(seed, "o", "a", "n") == (
-        "bbbHMaH2SC50zQADskIDS5xg8WxZFrtxdasJzhzCOMZh-aBrUxeDKro2_UUIyU4PzH5LmsS1gQRQmVfx3E1eDw"
-    )
-    fresh = CloudClient.new_recovery_seed()
-    assert len(fresh) == 71 and fresh.count("-") == 7
-    with pytest.raises(ValueError):
-        CloudClient.recovery_public_key("not a seed")
-
-
-def test_the_seed_makes_the_hybrid_key_and_v2_bytes_core_verifies():
+def test_the_seed_makes_the_hybrid_key_and_signature_core_verifies():
     # core: crates/identity/tests/fixtures/org-recovery-v2.json
     v = json.loads(
         (
@@ -52,15 +36,18 @@ def test_the_seed_makes_the_hybrid_key_and_v2_bytes_core_verifies():
             / "crates/identity/tests/fixtures/org-recovery-v2.json"
         ).read_text()
     )
-    assert CloudClient.recovery_public_key(v["seedText"]) == v["ed25519PublicKey"]
-    assert CloudClient.recovery_hybrid_public_key(v["seedText"]) == v["publicKey"]
-    signature = CloudClient.sign_recovery_v2(
+    assert CloudClient.recovery_public_key(v["seedText"]) == v["publicKey"]
+    signature = CloudClient.sign_recovery(
         v["seedText"], v["org"], v["account"], v["nonce"]
     )
     # Hedged ML-DSA: the length is core's, the bytes differ on every signing.
     assert len(signature) == len(v["signature"])
     with pytest.raises(ValueError):
-        CloudClient.sign_recovery_v2(v["seedText"], "o", "a", "")
+        CloudClient.sign_recovery(v["seedText"], "o", "a", "")
+    fresh = CloudClient.new_recovery_seed()
+    assert len(fresh) == 71 and fresh.count("-") == 7
+    with pytest.raises(ValueError):
+        CloudClient.recovery_public_key("not a seed")
 
 
 @needs_merod

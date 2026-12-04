@@ -1057,8 +1057,7 @@ async fn sessions_signed_by_an_unapproved_node_reach_nothing() {
     let c = split_cluster().await;
     let (alice, mut key, account, app, _bundle) = alices_app(&c).await;
     let token = alice.session().await.unwrap().session_token;
-    // A cluster at this release's version brings `hybridSignatures`, so its
-    // nodes issue v3 tokens, signed with both halves of the hybrid receipt key
+    // Every node issues v3 tokens, signed with both halves of the hybrid receipt key
     // ([Hybrid session tokens](https://calimero-network.github.io/core/protocol/identities/#hybrid-session-tokens)).
     assert!(token.starts_with("v3."), "{token}");
 

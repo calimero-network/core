@@ -48,7 +48,7 @@ export function createRoutes(api: RouteClient) {
        * A `421 WRONG_NODE` moves the client to the next node of the cluster.
        */
       attestation: (args: operations['app_attestation']['parameters']['path'] & NonNullable<operations['app_attestation']['parameters']['query']>, options?: MethodOptions): Promise<operations['app_attestation']['responses'][200]['content']['application/json']> =>
-        route(api, {"method":"GET","path":"/apps/{app}/attestation","pathParams":["app"],"query":["nonce","hybrid"],"body":"none","optionalBody":false,"reply":"json"}, args as unknown as Record<string, unknown>, options) as Promise<operations['app_attestation']['responses'][200]['content']['application/json']>,
+        route(api, {"method":"GET","path":"/apps/{app}/attestation","pathParams":["app"],"query":["nonce"],"body":"none","optionalBody":false,"reply":"json"}, args as unknown as Record<string, unknown>, options) as Promise<operations['app_attestation']['responses'][200]['content']['application/json']>,
       /**
        * Forget a blob.
        *
@@ -2127,7 +2127,7 @@ export function createRoutes(api: RouteClient) {
        * `GET /attestation` (`attestation`). **Who:** anyone.
        */
       attestation: (args: NonNullable<operations['attestation']['parameters']['query']>, options?: MethodOptions): Promise<operations['attestation']['responses'][200]['content']['application/json']> =>
-        route(api, {"method":"GET","path":"/attestation","pathParams":[],"query":["nonce","app","appHash","purpose","hybrid","form"],"body":"none","optionalBody":false,"reply":"json"}, args as unknown as Record<string, unknown>, options) as Promise<operations['attestation']['responses'][200]['content']['application/json']>,
+        route(api, {"method":"GET","path":"/attestation","pathParams":[],"query":["nonce","app","appHash","purpose","form"],"body":"none","optionalBody":false,"reply":"json"}, args as unknown as Record<string, unknown>, options) as Promise<operations['attestation']['responses'][200]['content']['application/json']>,
       /**
        * Node health.
        *

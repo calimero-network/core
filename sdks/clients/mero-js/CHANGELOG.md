@@ -1,3 +1,14 @@
+## Unreleased
+
+### ⚠ BREAKING CHANGES
+
+* **post-quantum:** every construction is hybrid; the classic (X25519-only or Ed25519-only) fallbacks are removed, as core 1.0.0-rc.41 refuses them ([Compatibility](https://calimero-network.github.io/core/operate/compatibility/)):
+  * **sealed:** every session opens with the hybrid handshake (Noise NK + ML-KEM-1024, version 4). The `postQuantum` option (`PostQuantum`, `'off' | 'prefer' | 'require'`) of `CalimeroClient`, `CalimeroClient.connect`, `connectHere`, `NodeTransport`, `directoryTransport` and `createSealedFetch` is removed, with the classic fallback, the `GET /health` downgrade probe, `DowngradeDetectedError`, `CAPABILITIES_HEADER` and `HANDSHAKE_CAPABILITY`. A node before 1.0.0-rc.41 answers the handshake `400 malformed` or `unsupported_version`, which surfaces as a `SealedTransportError`.
+  * **recovery:** `.rbak` format 1 (HPKE to an X25519 key) is refused when read; formats 2 and 3 are read. `newBackupKeyPair()` makes X-Wing keys only and `backupPublicKey(secret)` takes no `kind`; `BackupKeyKind`, `FORMAT_X25519`, `SIGNING_LABEL`, `HPKE_INFO` and `HPKE_AAD` are removed. A recovery file's attestation must name the node's hybrid receipt key and its quote bind it (`receipt-key.v4`), in format 2 as in format 3: the Ed25519-only `receipt-key.v3` attestation a node wrote beside a format-2 file before the hybrid release is refused, as core's `verify_attestation` refuses it, and `receiptKeyBinding` (the v3 binding) is removed.
+  * **orgs:** recovery keys and signatures are hybrid only: `recoveryPublicKey`, `signRecovery`, `recoveryMessage` and `RECOVERY_DOMAIN` are removed (use `recoveryHybridPublicKey`, `signRecoveryV2`, `recoveryMessageV2`, `RECOVERY_DOMAIN_V2`), and `startRecovery` no longer falls back to a v1 signature.
+  * **receipts:** a replica's attestation must name its hybrid receipt key (`receipt-key.v4`) and every receipt carry its `hybridSignature`; `verifyReceiptSignature` takes the hybrid key as a required argument, and `ReceiptAnswer.hybridSignature` is required. The client no longer sends `x-calimero-signatures` or `hybrid=true`.
+  * **package:** `packComputePackage` always signs hybrid and needs the publisher seed: `webCryptoPublisherKey`, `WebCryptoPublisherKey` and `PackKey` are removed. A manifest without a verified hybrid signature is refused.
+
 ## [36.0.0](https://github.com/calimero-network/mero-js/compare/mero-js-v35.7.0...mero-js-v36.0.0) (2026-11-16)
 
 ### ⚠ BREAKING CHANGES

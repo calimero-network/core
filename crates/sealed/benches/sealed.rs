@@ -5,9 +5,8 @@
 //! envelope (AES-256-GCM both ways, framing, the replay window), not HTTP.
 //! The Noise handshake runs once, before the timed rounds, as a session lasts.
 //!
-//! `handshake` times opening a session, classic (X25519) beside hybrid
-//! (X25519 + ML-KEM-1024, `calimero_sealed::hybrid`), both halves' work and one
-//! loopback round trip, with the node's handshake rate out of the way.
+//! `handshake` times opening a session (X25519 + ML-KEM-1024,
+//! `calimero_sealed::hybrid`), both halves' work and one loopback round trip, with the node's handshake rate out of the way.
 
 #![allow(
     clippy::disallowed_methods,
@@ -20,7 +19,7 @@ use std::time::{Duration, Instant};
 use axum::body::Bytes;
 use axum::routing::post;
 use axum::Router;
-use calimero_sealed::client::{PostQuantum, SealedTransport as Client};
+use calimero_sealed::client::SealedTransport as Client;
 use calimero_sealed::{intercept, SealedOptions, SealedTransport};
 use criterion::{criterion_group, criterion_main, BenchmarkId, Criterion, Throughput};
 use tokio::runtime::Runtime;
@@ -125,29 +124,21 @@ fn handshake(c: &mut Criterion) {
         .expect("a runtime");
     let http = reqwest::Client::new();
     let mut group = c.benchmark_group("handshake");
-    for (name, mode) in [
-        ("classic", PostQuantum::Off),
-        ("hybrid", PostQuantum::Require),
-    ] {
-        // A node of its own: a session table the other mode filled would make
-        // this one pay for evicting from it.
-        let (url, transport) = rt.block_on(serve());
-        group.bench_function(name, |b| {
-            b.iter_custom(|iters| {
-                rt.block_on(async {
-                    let start = Instant::now();
-                    for _ in 0..iters {
-                        Client::with_key(url.clone(), http.clone(), transport.public_key())
-                            .post_quantum(mode)
-                            .connect()
-                            .await
-                            .expect("a session opens");
-                    }
-                    start.elapsed()
-                })
-            });
+    let (url, transport) = rt.block_on(serve());
+    group.bench_function("hybrid", |b| {
+        b.iter_custom(|iters| {
+            rt.block_on(async {
+                let start = Instant::now();
+                for _ in 0..iters {
+                    Client::with_key(url.clone(), http.clone(), transport.public_key())
+                        .connect()
+                        .await
+                        .expect("a session opens");
+                }
+                start.elapsed()
+            })
         });
-    }
+    });
     group.finish();
 }
 

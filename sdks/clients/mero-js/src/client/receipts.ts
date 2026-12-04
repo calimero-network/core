@@ -1,15 +1,17 @@
 /**
  * Checking a pipeline run's receipt as core's `calimero-client` does (`Client::verify_app_cluster`,
- * `attest::verify_receipt_key`, `Client::verify_receipt`): the receipt is signed by the answering
- * node's receipt key, and that key is one every replica's quote attests, bound to the cluster and
- * node the entry node names. A quote of the unbound `receipt-key.v2` form is never accepted. A
+ * `attest::verify_receipt_key`, `Client::verify_receipt`): the receipt is signed by both halves of the
+ * answering node's hybrid receipt key (`ed25519+ml-dsa-65`), and that key is one every replica's quote
+ * attests (`receipt-key.v4`), bound to the cluster and node the entry node names. A quote of any other
+ * form (the unbound `receipt-key.v2`, the Ed25519-only `receipt-key.v3`) is never accepted, nor a
+ * receipt without its hybrid signature. A
  * version 2 receipt also proves each job's report: its job key signed what the proof says, and a
  * job node's quote under the client's policy binds that key, node, cluster and cluster identity.
  */
 
 import { HYBRID_PUBLIC_KEY_BYTES, HYBRID_SIGNATURE_BYTES, verifyHybrid } from '../crypto/hybrid-signature.js';
 import { concat, fromHex, hex, verifyStrict } from '../crypto/internal.js';
-import { governanceCanonical, hybridReceiptKeyBinding, receiptKeyBinding } from '../recovery/backup-files.js';
+import { governanceCanonical, hybridReceiptKeyBinding } from '../recovery/backup-files.js';
 import { jcs, type Json } from '../package/pack.js';
 import { verifyQuoteBinding, type AttestationDoc, type NodePolicy } from '../runtime/attestation.js';
 import type { AppsRoutes } from '../generated/methods.js';
@@ -20,21 +22,20 @@ const PIPELINE_RECEIPT_DOMAIN = 'calimero.pipeline.receipt.v1\0';
 const utf8 = (s: string) => new TextEncoder().encode(s);
 
 /**
- * A receipt-key attestation: the quote binds the key, the governance, and the cluster and node asked for;
- * asked with `hybrid: true`, a node that has one names its hybrid key (`receiptKeyHybrid`) and the quote
- * binds that instead.
+ * A receipt-key attestation: the node's receipt key, its hybrid key (`receiptKeyHybrid`), and a quote that
+ * binds the hybrid key, the governance, and the cluster and node asked for.
  */
 export type ReceiptKeyDoc = AttestationDoc & { receiptKey?: string; receiptKeyHybrid?: string; governance?: Governance };
 
 /**
  * What `GET /apps/{app}/pipeline-runs/{run}/receipt` answers: the receipt as sent, the signing node, its
- * signature (hex), and its hybrid signature (hex) when asked with `x-calimero-signatures`. Checked at run time.
+ * Ed25519 signature (hex) and its hybrid signature (hex). Checked at run time.
  */
 export interface ReceiptAnswer {
   receipt: unknown;
   node: unknown;
   signature: unknown;
-  hybridSignature?: unknown;
+  hybridSignature: unknown;
 }
 
 /** A file named by id, size and plaintext SHA-256 (hex). */
@@ -120,9 +121,8 @@ export interface PipelineReceipt {
 }
 
 /**
- * Every replica of an app, attested: its receipt key by node id, its hybrid key by node id where its
- * attestation named one (a receipt from it must then carry its hybrid signature), the governance they all
- * attest, and the cluster name every quote bound.
+ * Every replica of an app, attested: its receipt key by node id, its hybrid key by node id (a receipt from
+ * it carries that key's signature), the governance they all attest, and the cluster name every quote bound.
  */
 export interface AttestedCluster {
   keys: Map<number, Uint8Array>;
@@ -259,9 +259,11 @@ function nodeId(value: unknown, label: string): number {
 }
 
 /**
- * Checks a receipt-key attestation as core's `verify_receipt_key` does: its quote binds the key, the
- * governance and the `cluster` and `node` the caller asked for (never the document's own fields, which
- * nothing signs). Answers the key and the governance rebuilt from its canonical fields.
+ * Checks a receipt-key attestation as core's `verify_receipt_key` does: it names a hybrid receipt key
+ * whose Ed25519 half is the receipt key, and its quote binds that hybrid key, the governance and the
+ * `cluster` and `node` the caller asked for (never the document's own fields, which nothing signs). A
+ * document without a hybrid key (an Ed25519-only `receipt-key.v3` one) is refused. Answers both keys
+ * and the governance rebuilt from its canonical fields.
  */
 export async function verifyReceiptKey(
   doc: ReceiptKeyDoc,
@@ -269,23 +271,19 @@ export async function verifyReceiptKey(
   cluster: string,
   node: number,
   policy: NodePolicy,
-): Promise<{ key: Uint8Array; hybrid?: Uint8Array; governance: Governance }> {
+): Promise<{ key: Uint8Array; hybrid: Uint8Array; governance: Governance }> {
   if (typeof doc.quote !== 'string') throw new Error('the attestation carries no quote');
   if (!doc.receiptKey) throw new Error('the attestation names no receipt key');
+  if (doc.receiptKeyHybrid === undefined) throw new Error('the attestation names no hybrid receipt key');
   if (!isObject(doc.governance)) throw new Error('the attestation names no governance');
   const key = strictHex(doc.receiptKey, 'the receipt key', 32);
-  let hybrid: Uint8Array | undefined;
-  if (doc.receiptKeyHybrid !== undefined) {
-    hybrid = strictHex(doc.receiptKeyHybrid, 'the hybrid receipt key', HYBRID_PUBLIC_KEY_BYTES);
-    if (hex(hybrid.subarray(0, 32)) !== hex(key)) throw new Error("the hybrid receipt key is not that of the receipt key");
-  }
-  const binding = hybrid
-    ? await hybridReceiptKeyBinding(hybrid, doc.governance, cluster, node)
-    : await receiptKeyBinding(key, doc.governance, cluster, node);
+  const hybrid = strictHex(doc.receiptKeyHybrid, 'the hybrid receipt key', HYBRID_PUBLIC_KEY_BYTES);
+  if (hex(hybrid.subarray(0, 32)) !== hex(key)) throw new Error('the hybrid receipt key is not that of the receipt key');
+  const binding = await hybridReceiptKeyBinding(hybrid, doc.governance, cluster, node);
   await verifyQuoteBinding(doc, nonce, fromHex(binding, 'binding', 32), policy, 'receipt key');
   return {
     key,
-    ...(hybrid ? { hybrid } : {}),
+    hybrid,
     governance: JSON.parse(new TextDecoder().decode(governanceCanonical(doc.governance))) as Governance,
   };
 }
@@ -302,8 +300,7 @@ export async function verifyAppCluster(
   policy: NodePolicy,
 ): Promise<AttestedCluster> {
   const nonce = crypto.getRandomValues(new Uint8Array(32));
-  // Each replica's hybrid key too; one of a release before it answers without.
-  const answer: unknown = await client.apps.attestation({ app, nonce: hex(nonce), hybrid: true });
+  const answer: unknown = await client.apps.attestation({ app, nonce: hex(nonce) });
   if (!isObject(answer) || typeof answer.cluster !== 'string' || !Array.isArray(answer.replicas)) {
     throw new Error('the node answered a malformed attestation');
   }
@@ -330,7 +327,7 @@ export async function verifyAppCluster(
     }
     governance = attested.governance;
     keys.set(node, attested.key);
-    if (attested.hybrid) hybrid.set(node, attested.hybrid);
+    hybrid.set(node, attested.hybrid);
   }
   if (!governance) throw new Error(`no replica of ${app} attested`);
   return { keys, hybrid, governance, cluster };
@@ -343,11 +340,11 @@ const canonicalReceipt = (receipt: unknown) => jcs(receipt as Parameters<typeof 
 export const receiptMessage = (receipt: unknown): Uint8Array => concat(utf8(PIPELINE_RECEIPT_DOMAIN), utf8(canonicalReceipt(receipt)));
 
 /**
- * Whether `answer` is signed by `key` (core's `verify_pipeline_receipt`), and, when the node's attestation
- * named a `hybrid` key, by both halves of it too. Answers the receipt as parsed from the canonical bytes that
- * were verified, checked against core's receipt schema.
+ * Whether `answer` is signed by `key` and by both halves of `hybrid`, the node's attested hybrid key (core's
+ * `verify_pipeline_receipt`); an answer without its hybrid signature is refused. Answers the receipt as
+ * parsed from the canonical bytes that were verified, checked against core's receipt schema.
  */
-export async function verifyReceiptSignature(answer: ReceiptAnswer, key: Uint8Array, hybrid?: Uint8Array): Promise<PipelineReceipt> {
+export async function verifyReceiptSignature(answer: ReceiptAnswer, key: Uint8Array, hybrid: Uint8Array): Promise<PipelineReceipt> {
   if (!isObject(answer)) throw new Error('the receipt answer is not an object');
   const unknown = Object.keys(answer).find((k) => !['receipt', 'node', 'signature', 'hybridSignature'].includes(k));
   if (unknown !== undefined) throw new Error(`the receipt answer's ${unknown} is not a known field`);
@@ -358,12 +355,10 @@ export async function verifyReceiptSignature(answer: ReceiptAnswer, key: Uint8Ar
   if (!(await crypto.subtle.verify('Ed25519', publicKey, buf(signature), buf(message)))) {
     throw new Error('the receipt is not signed by that key');
   }
-  if (hybrid) {
-    if (hex(hybrid.subarray(0, 32)) !== hex(key)) throw new Error('the hybrid key is not that of the receipt key');
-    if (answer.hybridSignature === undefined) throw new Error('the receipt carries no hybrid signature');
-    const both = strictHex(answer.hybridSignature, 'the hybrid signature', HYBRID_SIGNATURE_BYTES);
-    if (!(await verifyHybrid(hybrid, message, both))) throw new Error('the receipt is not signed by that hybrid key');
-  }
+  if (hex(hybrid.subarray(0, 32)) !== hex(key)) throw new Error('the hybrid key is not that of the receipt key');
+  if (answer.hybridSignature === undefined) throw new Error('the receipt carries no hybrid signature');
+  const both = strictHex(answer.hybridSignature, 'the hybrid signature', HYBRID_SIGNATURE_BYTES);
+  if (!(await verifyHybrid(hybrid, message, both))) throw new Error('the receipt is not signed by that hybrid key');
   const receipt: unknown = JSON.parse(canonical);
   pipelineReceipt(receipt, 'receipt');
   return receipt as PipelineReceipt;
@@ -631,8 +626,9 @@ export async function verifyPipelineReceipt(
   if (!isObject(answer)) throw new Error('the receipt answer is not an object');
   const node = nodeId(answer.node, 'the receipt answer');
   const key = keys.get(node);
-  if (!key) throw new Error(`node ${node} is not an attested replica of ${app}`);
-  const receipt = await verifyReceiptSignature(answer, key, hybrid.get(node));
+  const hybridKey = hybrid.get(node);
+  if (!key || !hybridKey) throw new Error(`node ${node} is not an attested replica of ${app}`);
+  const receipt = await verifyReceiptSignature(answer, key, hybridKey);
   if (receipt.app !== app) throw new Error(`the receipt is for app ${receipt.app}, not ${app}`);
   if (receipt.run !== run) throw new Error(`the receipt is for run ${receipt.run}, not ${run}`);
   for (const [jobKey, jobNode] of await verifyJobReports(receipt)) {

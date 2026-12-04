@@ -7,8 +7,8 @@
 > changing how it is built, versioned or published.
 > calimero-network/swift-sdk, its old repository, is archived.
 
-mero-swift is the native Swift SDK for Calimero 1.0 (Swift 5.9+, iOS 15+ /
-macOS 12+), the Swift port of mero-js's `CalimeroClient`: attestation, the
+mero-swift is the native Swift SDK for Calimero 1.0 (Swift 5.9+ with Xcode 26,
+iOS 26+ / macOS 26+ for CryptoKit's ML-KEM-1024 and ML-DSA-65), the Swift port of mero-js's `CalimeroClient`: attestation, the
 sealed channel, passkeys, organizations, teams, app instances and live events.
 See [README.md](README.md), [TESTING.md](TESTING.md) and its guides on core's docs
 site (`docs/src/content/docs/clients/mero-swift/`, built with the rest of `docs/`).
@@ -30,16 +30,16 @@ module or product: that breaks every app that imports it.
 ## Layout
 
 - `Sources/MeroKit/`: the client, sealed channel, TEE trust, passkeys and app layer. `Cloud/RecoverySeed.swift`
-  also makes the hybrid recovery key and v2 signatures with CryptoKit's `MLDSA65`, gated as
-  `HybridSignature.available` (iOS 26 / macOS 26); its vector `Tests/MeroKitTests/Fixtures/recovery/org-recovery-v2.json`
+  makes the hybrid recovery key and v2 signatures (the only ones a node takes) with CryptoKit's `MLDSA65`;
+  its vector `Tests/MeroKitTests/Fixtures/recovery/org-recovery-v2.json`
   is a copy of core's `crates/identity/tests/fixtures/org-recovery-v2.json`.
-- `Sources/MeroKit/Tee/SealedTransport.swift` checks a refused hybrid handshake inside the
-  classic session (a sealed `GET /health` whose head must not name `x-calimero-pq: handshake`,
-  `HybridHandshake.capabilitiesHeader`) before the caller's request, and throws
-  `DowngradeDetectedError` when it does
-  ([Downgrade protection](https://calimero-network.github.io/core/protocol/networking/#downgrade-protection)); the test stand-ins
-  (`SealedStandInNode`, `MeroKitTestSupport/FakeCloudNode.swift`) name the header unless
-  `classicOnly`.
+- `Sources/MeroKit/Tee/SealedTransport.swift` opens only the hybrid handshake (version 4, Noise NK
+  with ML-KEM-1024, `Tee/Hybrid.swift`) and has no classic fallback: a refusal of it
+  (`400 post_quantum_required`, `malformed` from a release before it) is a `SealedTransportError`
+  ([Post-quantum only](https://calimero-network.github.io/core/protocol/networking/#post-quantum-only)).
+  The test stand-ins (`SealedStandInNode`, `MeroKitTestSupport/FakeCloudNode.swift`) answer as such a
+  release when `oldRelease`, and `refuseWith` refuses every handshake with one code. The envelope
+  vectors in `SealedTransportTests` were made under a classic session, so the test derives their keys itself.
 - `Sources/MeroAPI/Generated/` and `Sources/MeroKit/Api/Generated/`: **generated, do not edit** (below).
 - `Sources/MeroKitUI/`: SwiftUI session, platform passkeys, consent page.
 - `Sources/MeroKitTestSupport/`: fakes (`FakeCloudNode`, `FakeCloud`, `MockURLProtocol`, ...).
@@ -92,9 +92,12 @@ checked in. They are `sdk.json`'s `generated`. Never hand-edit them.
   too: `scripts/refresh-receipt-vectors.sh` (part of `generate`) copies core's
   `crates/client/tests/fixtures/receipt-vectors.json`, which `ReceiptTests`
   checks receipt verification against (`Crypto/HybridSignature.swift` checks
-  core's `ed25519+ml-dsa-65` with CryptoKit's `MLDSA65`, iOS 26 / macOS 26
-  only: elsewhere the client asks no replica for its hybrid key and checks
-  Ed25519 alone); `refresh-receipt-vectors.sh check`
+  core's `ed25519+ml-dsa-65` with CryptoKit's `MLDSA65`; every replica must
+  attest a hybrid receipt key and sign with both halves: the vectors' `nodes`
+  are those hybrid keys, every vector answer carries core's `hybridSignature`,
+  `classicMockDoc` is the Ed25519-only document `ReceiptTests` shows refused,
+  and the tests re-sign only what they change, with the nodes' seeds, 11 and
+  22); `refresh-receipt-vectors.sh check`
   fails when the copy differs. Never edit the copy.
 - A wrong route or type is fixed in core's server (and so its document),
   `scripts/openapi-normalize.py`, `scripts/generate-facade.py` or

@@ -13,7 +13,7 @@ import org.bouncycastle.crypto.signers.MLDSASigner
  * The vector both sides check is core's `crates/identity/tests/fixtures/hybrid-signature-v1.json`.
  */
 object HybridSignature {
-    /** The scheme's name, as `x-calimero-signatures` asks for it. */
+    /** The scheme's name, as a hybrid receipt or signed manifest names it. */
     const val SCHEME = "ed25519+ml-dsa-65"
 
     /** A hybrid public key's length: Ed25519's 32 bytes, then ML-DSA-65's 1952. */

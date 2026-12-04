@@ -599,52 +599,6 @@ pub(crate) async fn sign_up_redeemed(public_url: &str, name: &str) {
     }
 }
 
-/// Nodes that answer `hybrid=true` as a node of a release before hybrid keys does, by
-/// public URL.
-static WITHOUT_HYBRID: Mutex<Vec<String>> = Mutex::new(Vec::new());
-
-/// Make the node at `public_url` ignore `hybrid=true` on `GET /attestation`, as a node of
-/// a release before hybrid keys does (or as an attacker dropping the parameter would
-/// make it), so a test sees what its peers make of an attestation without one.
-pub fn attest_without_hybrid(public_url: &str, without: bool) {
-    if let Ok(mut w) = WITHOUT_HYBRID.lock() {
-        w.retain(|u| u != public_url);
-        if without {
-            w.push(public_url.to_owned());
-        }
-    }
-}
-
-/// Whether [`attest_without_hybrid`] holds for the node at `public_url`.
-pub(crate) fn attests_without_hybrid(public_url: &str) -> bool {
-    WITHOUT_HYBRID
-        .lock()
-        .is_ok_and(|w| w.iter().any(|u| u == public_url))
-}
-
-/// Nodes whose `GET /attestation` loses `hybrid=true` when it comes in the clear, by public URL.
-static STRIPPED_IN_THE_CLEAR: Mutex<Vec<String>> = Mutex::new(Vec::new());
-
-/// Make the node at `public_url` answer `GET /attestation` as if `hybrid=true` had been
-/// dropped on the way whenever the request came in the clear, and as asked when it came
-/// through a sealed session: what an attacker on the path can do, who reads and changes
-/// a request in the clear but not one sealed.
-pub fn strip_hybrid_in_the_clear(public_url: &str, strip: bool) {
-    if let Ok(mut w) = STRIPPED_IN_THE_CLEAR.lock() {
-        w.retain(|u| u != public_url);
-        if strip {
-            w.push(public_url.to_owned());
-        }
-    }
-}
-
-/// Whether [`strip_hybrid_in_the_clear`] holds for the node at `public_url`.
-pub(crate) fn strips_hybrid_in_the_clear(public_url: &str) -> bool {
-    STRIPPED_IN_THE_CLEAR
-        .lock()
-        .is_ok_and(|w| w.iter().any(|u| u == public_url))
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;

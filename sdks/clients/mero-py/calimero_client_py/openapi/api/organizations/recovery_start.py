@@ -93,11 +93,9 @@ def sync_detailed(
 ) -> Response[Union[Error, RecoveryStarted]]:
     """Start an organization recovery
 
-     The recovery seed's signature handing the organization to the caller: Ed25519 over `calimero.org-
-    recovery.v1`, or hybrid `ed25519+ml-dsa-65` over `calimero.org-recovery.v2` (from cluster version
-    1.0.0-rc.41, else `409 FEATURE_NOT_ACTIVE`). An organization with a hybrid key takes only the hybrid
-    one; one with an Ed25519 key takes either, judging a hybrid signature by its Ed25519 half. A node
-    started `--post-quantum-only` refuses an Ed25519 signature `400 POST_QUANTUM_REQUIRED`.
+     The recovery seed's hybrid `ed25519+ml-dsa-65` signature over `calimero.org-recovery.v2` handing the
+    organization to the caller, both halves checked. An Ed25519 (`calimero.org-recovery.v1`) signature
+    is refused `400 POST_QUANTUM_REQUIRED`.
 
     **Who:** an account holder (a passkey session not bound to an app's frontend).
 
@@ -133,11 +131,9 @@ def sync(
 ) -> Optional[Union[Error, RecoveryStarted]]:
     """Start an organization recovery
 
-     The recovery seed's signature handing the organization to the caller: Ed25519 over `calimero.org-
-    recovery.v1`, or hybrid `ed25519+ml-dsa-65` over `calimero.org-recovery.v2` (from cluster version
-    1.0.0-rc.41, else `409 FEATURE_NOT_ACTIVE`). An organization with a hybrid key takes only the hybrid
-    one; one with an Ed25519 key takes either, judging a hybrid signature by its Ed25519 half. A node
-    started `--post-quantum-only` refuses an Ed25519 signature `400 POST_QUANTUM_REQUIRED`.
+     The recovery seed's hybrid `ed25519+ml-dsa-65` signature over `calimero.org-recovery.v2` handing the
+    organization to the caller, both halves checked. An Ed25519 (`calimero.org-recovery.v1`) signature
+    is refused `400 POST_QUANTUM_REQUIRED`.
 
     **Who:** an account holder (a passkey session not bound to an app's frontend).
 
@@ -168,11 +164,9 @@ async def asyncio_detailed(
 ) -> Response[Union[Error, RecoveryStarted]]:
     """Start an organization recovery
 
-     The recovery seed's signature handing the organization to the caller: Ed25519 over `calimero.org-
-    recovery.v1`, or hybrid `ed25519+ml-dsa-65` over `calimero.org-recovery.v2` (from cluster version
-    1.0.0-rc.41, else `409 FEATURE_NOT_ACTIVE`). An organization with a hybrid key takes only the hybrid
-    one; one with an Ed25519 key takes either, judging a hybrid signature by its Ed25519 half. A node
-    started `--post-quantum-only` refuses an Ed25519 signature `400 POST_QUANTUM_REQUIRED`.
+     The recovery seed's hybrid `ed25519+ml-dsa-65` signature over `calimero.org-recovery.v2` handing the
+    organization to the caller, both halves checked. An Ed25519 (`calimero.org-recovery.v1`) signature
+    is refused `400 POST_QUANTUM_REQUIRED`.
 
     **Who:** an account holder (a passkey session not bound to an app's frontend).
 
@@ -206,11 +200,9 @@ async def asyncio(
 ) -> Optional[Union[Error, RecoveryStarted]]:
     """Start an organization recovery
 
-     The recovery seed's signature handing the organization to the caller: Ed25519 over `calimero.org-
-    recovery.v1`, or hybrid `ed25519+ml-dsa-65` over `calimero.org-recovery.v2` (from cluster version
-    1.0.0-rc.41, else `409 FEATURE_NOT_ACTIVE`). An organization with a hybrid key takes only the hybrid
-    one; one with an Ed25519 key takes either, judging a hybrid signature by its Ed25519 half. A node
-    started `--post-quantum-only` refuses an Ed25519 signature `400 POST_QUANTUM_REQUIRED`.
+     The recovery seed's hybrid `ed25519+ml-dsa-65` signature over `calimero.org-recovery.v2` handing the
+    organization to the caller, both halves checked. An Ed25519 (`calimero.org-recovery.v1`) signature
+    is refused `400 POST_QUANTUM_REQUIRED`.
 
     **Who:** an account holder (a passkey session not bound to an app's frontend).
 

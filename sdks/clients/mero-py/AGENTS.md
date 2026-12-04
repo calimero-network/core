@@ -40,16 +40,22 @@ abi-codegen/                 # calimero-abi-codegen: DEPRECATED, use `meroctl ap
 ```
 
 `recovery.py` opens the recovery disk's files in Python alone (the `recovery` extra, `cryptography>=47`):
-format 1 (X25519), format 2 (X-Wing, its decapsulation written over `cryptography`'s ML-KEM-768 and
-X25519) and format 3 (format 2 signed by the hybrid receipt key, checked with `cryptography`'s Ed25519 and
-ML-DSA-65), and makes X-Wing key pairs by default. Its fixtures `tests/fixtures/recovery-rust.json`,
-`recovery-v2-rust.json`, `recovery-v3-rust.json` and `x-wing-vectors.json` are copies of core's `crates/client/tests/fixtures/`
-files, written by core's `UPDATE_RECOVERY_VECTORS=1 cargo test -p calimero-client --lib recovery::tests`.
+format 2 (X-Wing, its decapsulation written over `cryptography`'s ML-KEM-768 and X25519) and format 3
+(format 2 signed by the hybrid receipt key, checked with `cryptography`'s Ed25519 and ML-DSA-65), and
+makes X-Wing key pairs only. Format 1 (X25519) is refused, as core refuses it
+([1.0.0-rc.41: post-quantum only](https://calimero-network.github.io/core/operate/compatibility/#100-rc41-post-quantum-only)).
+`verify_attestation` takes only the hybrid receipt key's `receipt-key.v4` binding. Its fixtures
+`tests/fixtures/recovery-rust.json` (format 1, for the refusal), `recovery-v2-rust.json`,
+`recovery-v3-rust.json` and `x-wing-vectors.json` are copies of core's `crates/client/tests/fixtures/`
+files, written by core's `UPDATE_RECOVERY_VECTORS=1 cargo test -p calimero-client --lib recovery::tests`;
+`recovery-binding-rust.json` is checked against core's `hybrid_receipt_key_binding` by
+`src/client/recovery_vectors.rs` (`cargo test`).
 
-The organization recovery seed (`src/client/org_recovery.rs`) makes the Ed25519 key and v1
-signatures itself and the hybrid key and v2 signatures through core's `calimero_identity::recovery`
-(`recovery_hybrid_public_key`, `sign_recovery_v2`); `start_recovery` signs v2 and falls back to v1 on
-`409 FEATURE_NOT_ACTIVE`. Both are checked against core's `crates/identity/tests/fixtures/org-recovery-v2.json`.
+The organization recovery seed (`src/client/org_recovery.rs`) makes the hybrid `ed25519+ml-dsa-65` key
+(`recovery_public_key`) and hybrid `calimero.org-recovery.v2` signatures (`sign_recovery`, what
+`start_recovery` sends) through core's `calimero_identity::recovery`, checked against core's
+`crates/identity/tests/fixtures/org-recovery-v2.json`. No Ed25519 key or v1 signature is made: every node
+refuses them.
 
 ## Build, test, lint
 

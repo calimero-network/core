@@ -422,7 +422,7 @@ pub struct VerifiedBundle {
     manifest: BundleManifest,
     signer_id: String,
     manifest_hash: [u8; 32],
-    hybrid_key: Option<String>,
+    hybrid_key: String,
 }
 
 impl VerifiedBundle {
@@ -465,9 +465,9 @@ impl VerifiedBundle {
     }
 
     /// The hybrid public key (base64url) whose signature over the manifest verified beside
-    /// the Ed25519 one; `None` for a manifest signed with Ed25519 alone.
-    pub fn hybrid_key(&self) -> Option<&str> {
-        self.hybrid_key.as_deref()
+    /// the Ed25519 one.
+    pub fn hybrid_key(&self) -> &str {
+        &self.hybrid_key
     }
 
     /// Wasm bytes for a service (`None` selects a single-service bundle's

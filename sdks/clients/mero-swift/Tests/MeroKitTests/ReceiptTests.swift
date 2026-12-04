@@ -9,15 +9,19 @@ import XCTest
 /// vectors (`Fixtures/receipts/receipt-vectors.json`, a copy of core's
 /// `crates/client/tests/fixtures/receipt-vectors.json` that
 /// `scripts/refresh-receipt-vectors.sh` makes). Port of mero-js
-/// `client/receipts.test.ts`.
+/// `client/receipts.test.ts`. The vectors' `nodes` are the nodes' hybrid
+/// receipt keys and every vector answer carries core's `hybridSignature`; what
+/// a test changes it re-signs with the nodes' seeds (node 1: 11, node 2: 22).
 final class ReceiptTests: XCTestCase {
     private var v: JSONValue = .null
+    private var jobAnswer: JSONValue = .null
     private let mock = CloudPolicy(allowMock: true)
     private let app = "app-1"
     private let run = "run-1"
 
     override func setUpWithError() throws {
         v = try MeroJSON.decode(JSONValue.self, from: try fixture("receipts/receipt-vectors.json"))
+        jobAnswer = v["jobReceipt"]?["answer"] ?? .null
     }
 
     override func tearDown() {
@@ -28,10 +32,32 @@ final class ReceiptTests: XCTestCase {
     private var cluster: String { v["cluster"]?.stringValue ?? "" }
     private var governance: JSONValue { v["governance"] ?? .null }
     private var nonce: Data { hexBytes(v["nonce"]?.stringValue ?? "") }
-    private var jobAnswer: JSONValue { v["jobReceipt"]?["answer"] ?? .null }
     private var goodReceipt: JSONValue { jobAnswer["receipt"] ?? .null }
     private var jobKey: String { v["jobKeyBindings"]?.arrayValue?.first?["jobKey"]?.stringValue ?? "" }
-    private func keyOf(_ node: Int) -> Data { hexBytes(v["nodes"]?["\(node)"]?.stringValue ?? "") }
+    private func keyOf(_ node: Int) -> Data { hexBytes(v["nodes"]?["\(node)"]?.stringValue ?? "").prefix(32) }
+
+    /// Node `node`'s seed in core's vectors, which makes its hybrid key as any
+    /// 32-byte seed does (core's `calimero_identity::hybrid`).
+    private func seedOf(_ node: Int) throws -> RecoverySeed {
+        try RecoverySeed(bytes: Data(repeating: UInt8(node * 11), count: 32))
+    }
+
+    /// Node `node`'s hybrid receipt key (1984 bytes), as core's vectors name it.
+    private func hybridOf(_ node: Int) throws -> Data {
+        let key = hexBytes(v["nodes"]?["\(node)"]?.stringValue ?? "")
+        XCTAssertEqual(key, try fromB64url(try seedOf(node).hybridPublicKey), "node \(node)'s seed")
+        return key
+    }
+
+    /// `answer` with node `node`'s hybrid signature over its receipt, as a node answers.
+    private func withHybrid(_ answer: JSONValue, node: Int = 1) throws -> JSONValue {
+        let seed = try seedOf(node)
+        let message = receiptMessage(answer["receipt"] ?? .null)
+        var signed = answer
+        signed[["hybridSignature"]] = .string(
+            Hex.encode(try seed.ed25519.signature(for: message) + seed.mlDsa.signature(for: message)))
+        return signed
+    }
 
     // MARK: - Helpers
 
@@ -48,7 +74,20 @@ final class ReceiptTests: XCTestCase {
         var bindGovernance: JSONValue?
         var governance: JSONValue?
         var error: String?
-        var unbound = false
+        var binding = Binding.hybrid
+    }
+
+    /// What a replica's quote binds: the hybrid key (`receipt-key.v4`), the
+    /// Ed25519 key alone (`receipt-key.v3`, a release before hybrid receipt
+    /// keys), or no cluster and node (`receipt-key.v2`).
+    enum Binding { case hybrid, classic, unbound }
+
+    /// The Ed25519-only binding (`receipt-key.v3`) no quote may carry now.
+    private func classicBinding(_ key: Data, governance: JSONValue, cluster: String, node: UInt64) throws -> Data {
+        let name = Data(cluster.utf8)
+        return sha256(
+            Data("calimero.tee-attest.receipt-key.v3".utf8) + key + sha256(try governanceCanonical(governance))
+                + BigEndian.u32(UInt32(name.count)) + name + BigEndian.u64(node))
     }
 
     /// A stand-in for `GET /apps/{app}/attestation`, quoting over the nonce it is asked with.
@@ -64,26 +103,34 @@ final class ReceiptTests: XCTestCase {
                 out.append(["node": .number(Double(r.node)), "error": .string(error)])
                 continue
             }
-            let key = keyOf(Int(r.node))
-            let g = r.governance ?? governance
-            let suffix =
-                r.unbound
-                ? sha256(Data("calimero.tee-attest.receipt-key.v2".utf8) + key + sha256(try governanceCanonical(g)))
-                : try receiptKeyBinding(
-                    key, governance: r.bindGovernance ?? g, cluster: r.bindCluster ?? entry, node: r.bindNode ?? r.node)
-            out.append([
-                "node": .number(Double(r.node)),
-                "attestation": [
-                    "quote": .string(Self.mockQuote(hexBytes(asked), suffix)),
-                    "transportKey": .string(String(repeating: "00", count: 32)),
-                    "appHash": .string(String(repeating: "00", count: 32)), "nonce": .string(asked),
-                    "release": ["version": "2.3.109", "profile": "locked-read-only"],
-                    "cluster": .string(r.bindCluster ?? entry), "node": .number(Double(r.docNode ?? r.node)),
-                    "mock": true, "receiptKey": .string(Hex.encode(key)), "governance": g,
-                ],
-            ])
+            out.append(["node": .number(Double(r.node)), "attestation": try doc(r, cluster: entry, nonce: asked)])
         }
         return ["appId": .string(app), "cluster": .string(entry), "replicas": .array(out)]
+    }
+
+    /// `r`'s receipt-key attestation over the nonce `asked` (hex), its quote binding what `r` says.
+    private func doc(_ r: Replica, cluster entry: String, nonce asked: String) throws -> JSONValue {
+        let key = keyOf(Int(r.node))
+        let hybrid = try hybridOf(Int(r.node))
+        let g = r.governance ?? governance
+        let (bound, cluster, node) = (r.bindGovernance ?? g, r.bindCluster ?? entry, r.bindNode ?? r.node)
+        let suffix: Data
+        switch r.binding {
+        case .unbound:
+            suffix = sha256(Data("calimero.tee-attest.receipt-key.v2".utf8) + key + sha256(try governanceCanonical(g)))
+        case .classic: suffix = try classicBinding(key, governance: bound, cluster: cluster, node: node)
+        case .hybrid: suffix = try hybridReceiptKeyBinding(hybrid, governance: bound, cluster: cluster, node: node)
+        }
+        var doc: JSONValue = [
+            "quote": .string(Self.mockQuote(hexBytes(asked), suffix)),
+            "transportKey": .string(String(repeating: "00", count: 32)),
+            "appHash": .string(String(repeating: "00", count: 32)), "nonce": .string(asked),
+            "release": ["version": "2.3.109", "profile": "locked-read-only"],
+            "cluster": .string(r.bindCluster ?? entry), "node": .number(Double(r.docNode ?? r.node)),
+            "mock": true, "receiptKey": .string(Hex.encode(key)), "governance": g,
+        ]
+        if r.binding != .classic { doc[["receiptKeyHybrid"]] = .string(Hex.encode(hybrid)) }
+        return doc
     }
 
     private func attest(
@@ -111,10 +158,10 @@ final class ReceiptTests: XCTestCase {
             session: .shared)
     }
 
-    /// An answer for `receipt`, signed by node 1's key (seed 0x0b), as the node would.
+    /// An answer for `receipt`, signed by node 1's hybrid key (seed 0x0b), as the node would.
     private func signed(_ receipt: JSONValue, node: JSONValue = 1) throws -> JSONValue {
         let sig = try Ed25519.sign(seed: Data(repeating: 11, count: 32), message: receiptMessage(receipt))
-        return ["receipt": receipt, "node": node, "signature": .string(Hex.encode(sig))]
+        return try withHybrid(["receipt": receipt, "node": node, "signature": .string(Hex.encode(sig))])
     }
 
     /// The error `body` throws, as its message, failing when it succeeds.
@@ -186,14 +233,16 @@ final class ReceiptTests: XCTestCase {
 
     // MARK: - Bindings
 
-    func testReceiptKeyBindingMatchesEveryVectorCoreProduced() throws {
+    func testGovernanceCanonicalAndHybridBindingMatchEveryVectorCoreProduced() throws {
         for b in v["bindings"]?.arrayValue ?? [] {
             let g = b["governance"] ?? .null
             XCTAssertEqual(
                 String(decoding: try governanceCanonical(g), as: UTF8.self), b["governanceCanonical"]?.stringValue)
-            let binding = try receiptKeyBinding(
-                hexBytes(b["receiptKey"]?.stringValue ?? ""), governance: g, cluster: b["cluster"]?.stringValue ?? "",
-                node: UInt64(b["node"]?.doubleValue ?? 0))
+            let key = hexBytes(b["receiptKeyHybrid"]?.stringValue ?? "")
+            XCTAssertEqual(key.count, HybridSignature.publicKeyBytes)
+            let node = UInt64(b["node"]?.intValue ?? 0)
+            let binding = try hybridReceiptKeyBinding(
+                key, governance: g, cluster: b["cluster"]?.stringValue ?? "", node: node)
             XCTAssertEqual(Hex.encode(binding), b["binding"]?.stringValue)
         }
         XCTAssertEqual(v["bindings"]?.arrayValue?.count, 12)
@@ -216,19 +265,46 @@ final class ReceiptTests: XCTestCase {
 
     // MARK: - verifyReceiptKey
 
-    func testVerifyReceiptKeyAcceptsTheDocumentCoreAccepts() async throws {
-        let got = try await verifyReceiptKey(
-            v["mockDoc"] ?? .null, nonce: nonce, cluster: cluster, node: 1, policy: mock)
-        XCTAssertEqual(Hex.encode(got.key), v["nodes"]?["1"]?.stringValue)
+    /// Node 1's hybrid receipt-key attestation over the vectors' nonce.
+    private func mockDoc() throws -> JSONValue { try doc(Replica(node: 1), cluster: cluster, nonce: Hex.encode(nonce)) }
+
+    func testVerifyReceiptKeyAcceptsAHybridReceiptKeysDocument() async throws {
+        let got = try await verifyReceiptKey(try mockDoc(), nonce: nonce, cluster: cluster, node: 1, policy: mock)
+        XCTAssertEqual(got.key, keyOf(1))
+        XCTAssertEqual(Hex.encode(got.hybrid), v["nodes"]?["1"]?.stringValue)
         XCTAssertEqual(got.governance, try MeroJSON.convert(governance, to: [String: String].self))
     }
 
-    func testVerifyReceiptKeyRefusesWhatDoesNotBind() async throws {
+    func testVerifyReceiptKeyAcceptsCoresMockDocument() async throws {
         let doc = v["mockDoc"] ?? .null
+        let got = try await verifyReceiptKey(doc, nonce: nonce, cluster: cluster, node: 1, policy: mock)
+        XCTAssertEqual(Hex.encode(got.hybrid), v["nodes"]?["1"]?.stringValue)
+    }
+
+    func testVerifyReceiptKeyRefusesCoresEd25519OnlyDocumentAndAHybridKeyBoundUnderV3() async throws {
         let (n, c, p) = (nonce, cluster, mock)
+        let classic = v["classicMockDoc"] ?? .null
         await refuses(
-            { try await verifyReceiptKey(self.v["unboundMockDoc"] ?? .null, nonce: n, cluster: c, node: 1, policy: p) },
-            "does not bind")
+            { try await verifyReceiptKey(classic, nonce: n, cluster: c, node: 1, policy: p) },
+            "no hybrid receipt key")
+        var relabelled = classic
+        relabelled[["receiptKeyHybrid"]] = .string(Hex.encode(try hybridOf(1)))
+        await refuses(
+            { try await verifyReceiptKey(relabelled, nonce: n, cluster: c, node: 1, policy: p) }, "does not bind")
+        var another = try mockDoc()
+        another[["receiptKeyHybrid"]] = .string(Hex.encode(try hybridOf(2)))
+        await refuses(
+            { try await verifyReceiptKey(another, nonce: n, cluster: c, node: 1, policy: p) },
+            "not that of the receipt key")
+    }
+
+    func testVerifyReceiptKeyRefusesWhatDoesNotBind() async throws {
+        let doc = try mockDoc()
+        let (n, c, p) = (nonce, cluster, mock)
+        var unbound = try self.doc(Replica(node: 1, binding: .unbound), cluster: cluster, nonce: Hex.encode(nonce))
+        unbound[["receiptKeyHybrid"]] = doc["receiptKeyHybrid"]
+        await refuses(
+            { try await verifyReceiptKey(unbound, nonce: n, cluster: c, node: 1, policy: p) }, "does not bind")
         await refuses({ try await verifyReceiptKey(doc, nonce: n, cluster: c, node: 2, policy: p) }, "does not bind")
         await refuses(
             { try await verifyReceiptKey(doc, nonce: n, cluster: "other", node: 1, policy: p) }, "does not bind")
@@ -251,6 +327,13 @@ final class ReceiptTests: XCTestCase {
         XCTAssertEqual(got.keys, [1: keyOf(1), 2: keyOf(2)])
         XCTAssertEqual(got.governance, try MeroJSON.convert(governance, to: [String: String].self))
         XCTAssertEqual(got.cluster, cluster)
+        XCTAssertEqual(got.hybrid, [1: try hybridOf(1), 2: try hybridOf(2)])
+    }
+
+    func testRefusesAReplicaThatAttestsAnEd25519ReceiptKeyAlone() async throws {
+        await refuses(
+            { try await self.attest([Replica(node: 1), Replica(node: 2, binding: .classic)]) },
+            "replica 2: the attestation names no hybrid receipt key")
     }
 
     func testRefusesReplicasThatDoNotCheckOut() async throws {
@@ -265,7 +348,7 @@ final class ReceiptTests: XCTestCase {
         await refuses(
             { try await self.attest([Replica(node: 1), Replica(node: 2, error: "unreachable")]) },
             "replica 2 gave no attestation: unreachable")
-        await refuses({ try await self.attest([Replica(node: 1, unbound: true)]) }, "replica 1")
+        await refuses({ try await self.attest([Replica(node: 1, binding: .unbound)]) }, "replica 1")
         await refuses({ try await self.attest([Replica(node: 1)], policy: CloudPolicy()) }, "mock quote refused")
         await refuses({ try await self.attest([]) }, "no replica of app-1 attested")
     }
@@ -325,7 +408,7 @@ final class ReceiptTests: XCTestCase {
     func testRefusesTheVersion1ReceiptCoreAlsoSignsThoughItsSignatureHolds() async throws {
         let v1 = v["receiptAnswer"] ?? .null
         await refuses({ try await self.check(v1) }, "the receipt is version 1")
-        XCTAssertEqual(try verifyReceiptSignature(v1, key: keyOf(1)).version, 1)
+        XCTAssertEqual(try verifyReceiptSignature(v1, key: keyOf(1), hybrid: try hybridOf(1)).version, 1)
     }
 
     func testRefusesWhatTheAttestedNodeDidNotSign() async throws {
@@ -344,18 +427,33 @@ final class ReceiptTests: XCTestCase {
             "is for app app-1, not app-2")
         await refuses({ try await self.check(self.jobAnswer, run: "run-2") }, "is for run run-1, not run-2")
         await refuses(
-            { try await self.check(self.jobAnswer, replicas: [Replica(node: 1, unbound: true)]) }, "replica 1")
+            { try await self.check(self.jobAnswer, replicas: [Replica(node: 1, binding: .unbound)]) }, "replica 1")
+    }
+
+    func testRefusesAReceiptWithoutTheHybridSignatureOrWithAnotherNodesThoughItsEd25519SignatureHolds() async throws {
+        var bare = jobAnswer
+        bare[["hybridSignature"]] = nil
+        await refuses({ try await self.check(bare) }, "the receipt carries no hybrid signature")
+        let another = try withHybrid(jobAnswer, node: 2)
+        await refuses({ try await self.check(another) }, "not signed by that hybrid key")
+        var short = jobAnswer
+        short[["hybridSignature"]] = "abcd"
+        await refuses({ try await self.check(short) }, "hybrid signature")
+        let (answer, key, other) = (jobAnswer, keyOf(1), try hybridOf(2))
+        await refuses(
+            { try verifyReceiptSignature(answer, key: key, hybrid: other) },
+            "the hybrid key is not that of the receipt key")
     }
 
     func testAcceptsParamsHoldingFloatsAndIntegersPast2To53AsCoreCanonicalizesThem() throws {
         let floats = try MeroJSON.decode(JSONValue.self, from: Data((v["floatAnswerText"]?.stringValue ?? "").utf8))
-        let f = try verifyReceiptSignature(floats, key: keyOf(1))
+        let f = try verifyReceiptSignature(floats, key: keyOf(1), hybrid: try hybridOf(1))
         XCTAssertEqual(f.params["a"], 0.1)
         XCTAssertEqual(f.params["b"], 1e21)
         XCTAssertEqual(f.params["d"], .number(5e-324))
         XCTAssertEqual(f.params["e"], 1.5)
         let big = try MeroJSON.decode(JSONValue.self, from: Data((v["bigNumberAnswerText"]?.stringValue ?? "").utf8))
-        let b = try verifyReceiptSignature(big, key: keyOf(1))
+        let b = try verifyReceiptSignature(big, key: keyOf(1), hybrid: try hybridOf(1))
         XCTAssertEqual(b.params["a"], .number(9_007_199_254_740_992))
         XCTAssertEqual(b.params["b"], .number(5e18))
         XCTAssertEqual(b.params["c"], .number(-9_223_372_036_854_775_808))
@@ -426,7 +524,9 @@ final class ReceiptTests: XCTestCase {
     func testMalformedInputIsAReceiptError() async throws {
         var extra = jobAnswer
         extra[["extra"]] = 1
-        await refuses({ try verifyReceiptSignature(extra, key: self.keyOf(1)) }, "extra is not a known field")
+        let hybrid = try hybridOf(1)
+        await refuses(
+            { try verifyReceiptSignature(extra, key: self.keyOf(1), hybrid: hybrid) }, "extra is not a known field")
         var badSignature = jobAnswer
         badSignature[["signature"]] = 5
         var noReceipt = jobAnswer
@@ -475,7 +575,7 @@ final class ReceiptTests: XCTestCase {
     }
 
     func testAJobSignedReceiptNamesItsOneJobKeyAndNode() throws {
-        let receipt = try verifyReceiptSignature(jobAnswer, key: keyOf(1))
+        let receipt = try verifyReceiptSignature(jobAnswer, key: keyOf(1), hybrid: try hybridOf(1))
         XCTAssertEqual(try verifyJobReports(receipt), [jobKey: 4])
     }
 

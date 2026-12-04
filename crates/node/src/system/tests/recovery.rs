@@ -486,7 +486,7 @@ fn an_import_refuses_a_release_that_does_not_ship_its_bundle_here() {
         holder: holder.clone(),
         slice: Box::new(slice),
         slice_sha256: "cd".repeat(32),
-        public_key: "ef".repeat(32),
+        public_key: "ef".repeat(1216),
         seed: 1,
         apps: vec![ImportedApp {
             app_id: "plain".into(),
@@ -551,7 +551,7 @@ fn an_import_judges_a_release_less_record_by_its_bundles_attribution() {
         holder: holder.clone(),
         slice: Box::new(slice.clone()),
         slice_sha256: "cd".repeat(32),
-        public_key: "ef".repeat(32),
+        public_key: "ef".repeat(1216),
         seed: 1,
         apps: vec![ImportedApp {
             app_id: "plain".into(),
@@ -884,14 +884,14 @@ fn backup_keys_are_set_by_whoever_upgrades_the_apps() {
         m.state.backup_holder(&m.state.apps["oa"]),
         BackupHolder::Org("org".into())
     );
-    let key = "ab".repeat(32);
+    let key = "ab".repeat(1216);
     let args = json!({ "publicKey": key });
     needs_consent(
         &mut m,
         &mut alice,
         ("account:alice", "__set_backup_key"),
         &args,
-        &json!({ "publicKey": "cd".repeat(32) }),
+        &json!({ "publicKey": "cd".repeat(1216) }),
         |c| set_backup_key(BackupHolder::Account("alice".into()), &key, "alice", c),
     );
     assert_eq!(m.state.backup_keys["account:alice"].public_key, key);
@@ -925,8 +925,8 @@ fn backup_keys_are_set_by_whoever_upgrades_the_apps() {
         ))
         .unwrap();
     assert_eq!(m.state.backup_keys["org:org"].set_by, "alice");
-    // A key that is not 32 bytes of lowercase hex, or all zeros, is refused.
-    for bad in ["ab".repeat(31), "AB".repeat(32), "0".repeat(64)] {
+    // A key that is not an X-Wing key in lowercase hex is refused, an X25519 one among them.
+    for bad in ["ab".repeat(32), "ab".repeat(1215), "AB".repeat(1216)] {
         let c = consent(
             &mut alice,
             "account:alice",
@@ -975,12 +975,12 @@ fn where_the_operator_upgrades_apps_it_holds_the_backup_key() {
     }))
     .unwrap();
     assert_eq!(m.state.backup_holder(&app), BackupHolder::Operator);
-    let key = "ab".repeat(32);
+    let key = "ab".repeat(1216);
     needs_signature(
         &mut m,
         ("operator", "__set_backup_key"),
         &json!({ "publicKey": key }),
-        &json!({ "publicKey": "cd".repeat(32) }),
+        &json!({ "publicKey": "cd".repeat(1216) }),
         |p| set_backup_key(BackupHolder::Operator, &key, OPERATOR, p),
     );
     assert_eq!(m.state.backup_keys["operator"].public_key, key);
@@ -1059,7 +1059,7 @@ fn an_organizations_slice_is_imported_once_with_the_operators_signature() {
         holder: holder.clone(),
         slice: Box::new(slice.clone()),
         slice_sha256: "cd".repeat(32),
-        public_key: "ef".repeat(32),
+        public_key: "ef".repeat(1216),
         seed: 2,
         apps: apps.clone(),
         at: 7,
@@ -1087,7 +1087,7 @@ fn an_organizations_slice_is_imported_once_with_the_operators_signature() {
         Some("alice".to_owned()),
         "she signs in with the passkey she had"
     );
-    assert_eq!(m.state.backup_keys["org:org"].public_key, "ef".repeat(32));
+    assert_eq!(m.state.backup_keys["org:org"].public_key, "ef".repeat(1216));
     // Once: the organization is here now.
     let proof = signed("cluster", "__recover_holder", &args);
     assert_eq!(refused(&mut m, import(proof)), ALREADY_HERE);
@@ -1107,7 +1107,7 @@ fn a_removed_member_no_longer_sets_the_organizations_backup_key() {
         .capabilities
         .insert("bob".into(), crate::types::caps::MANAGE_APPLICATION);
     let holder = BackupHolder::Org("org".into());
-    let key = "ab".repeat(32);
+    let key = "ab".repeat(1216);
     let c = consent(
         &mut bob,
         "org:org",
@@ -1119,7 +1119,7 @@ fn a_removed_member_no_longer_sets_the_organizations_backup_key() {
         .unwrap();
     assert_eq!(m.state.backup_keys["org:org"].set_by, "bob");
     let _gone = m.state.orgs.get_mut("org").unwrap().members.remove("bob");
-    let other = "cd".repeat(32);
+    let other = "cd".repeat(1216);
     let c = consent(
         &mut bob,
         "org:org",
@@ -1144,7 +1144,7 @@ fn an_organizations_backup_key_is_set_by_its_owner_and_admins() {
     use super::cluster_version::Feature;
     use crate::types::caps;
 
-    let key = "ab".repeat(32);
+    let key = "ab".repeat(1216);
     let args = json!({ "publicKey": key });
     let set = |m: &mut SystemMachine, pk: &mut Soft, actor: &str| {
         let c = consent(pk, "org:org", "__set_backup_key", &args);
@@ -1226,7 +1226,7 @@ fn an_import_carries_its_passkeys_sites() {
         holder: holder.clone(),
         slice: Box::new(slice.clone()),
         slice_sha256: "cd".repeat(32),
-        public_key: "ef".repeat(32),
+        public_key: "ef".repeat(1216),
         seed: 1,
         apps: vec![ImportedApp {
             app_id: "kv".into(),

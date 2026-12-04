@@ -907,13 +907,13 @@ fn start_signed_for(
         org: "org".into(),
         account: account.into(),
         nonce: nonce.into(),
-        signature: calimero_identity::recovery::sign_recovery(seed, "org", signed_for, nonce),
+        signature: calimero_identity::recovery::sign_recovery_v2(seed, "org", signed_for, nonce),
         at,
     }
 }
 
 fn public(seed: &[u8; 32]) -> String {
-    calimero_identity::recovery::recovery_public(seed)
+    calimero_identity::recovery::recovery_hybrid_public(seed)
 }
 
 fn refused(m: &mut SystemMachine, cmd: SystemCmd) -> super::Rejection {

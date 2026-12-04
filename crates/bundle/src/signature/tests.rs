@@ -51,10 +51,10 @@ fn create_test_manifest(
     manifest
 }
 
-/// Signs `manifest` as it stands, leaving its `signerId` (or its lack) alone.
+/// Signs `manifest` as it stands, Ed25519 and hybrid, leaving its `signerId` (or its lack)
+/// alone.
 fn sign_manifest(manifest: &mut serde_json::Value, signing_key: &SigningKey) -> Result<()> {
-    let payload = compute_signing_payload(&canonicalize_manifest(manifest)?);
-    manifest["signature"] = signature_block(signing_key, &payload);
+    manifest["signature"] = signature_block(signing_key, &canonicalize_manifest(manifest)?);
     Ok(())
 }
 
@@ -350,7 +350,7 @@ fn an_untagged_signature_is_refused() {
     let mut manifest = create_test_manifest("com.example.app", "1.0.0", Some(&signer_id));
 
     let untagged_payload = compute_bundle_hash(&canonicalize_manifest(&manifest).unwrap());
-    manifest["signature"] = signature_block(&signing_key, &untagged_payload);
+    manifest["signature"] = ed25519_block(&signing_key, &untagged_payload);
 
     let err = verify_manifest_signature(&manifest).unwrap_err();
     assert!(
@@ -384,20 +384,36 @@ fn a_hybrid_signature_verifies_beside_the_ed25519_one() {
     let hybrid = &manifest["signature"]["hybrid"];
     assert_eq!(hybrid["algorithm"], HYBRID_ALGORITHM);
     assert_eq!(
-        verified.hybrid_key.as_deref(),
+        Some(verified.hybrid_key.as_str()),
         hybrid["publicKey"].as_str(),
         "the verified hybrid key is the manifest's"
     );
+}
 
-    // Stripped, the Ed25519 signature still verifies: only a pin catches the downgrade.
-    let mut stripped = manifest.clone();
-    let _ = stripped["signature"]
+/// A manifest signed with Ed25519 alone (no `signature.hybrid`), as a signer before
+/// hybrid signatures wrote it, is refused `HybridSignatureRequired` though its Ed25519
+/// signature verifies: so is one whose hybrid signature was stripped.
+#[test]
+fn a_manifest_without_a_hybrid_signature_is_refused() {
+    let key = SigningKey::from_bytes(&[9; 32]);
+    let mut manifest = create_test_manifest("com.example.app", "1.0.0", None);
+    let _ = sign_manifest_json(&mut manifest, &key).unwrap();
+    let _ = manifest["signature"]
         .as_object_mut()
         .unwrap()
         .remove("hybrid");
-    assert_eq!(
-        verify_manifest_signature(&stripped).unwrap().hybrid_key,
-        None
+    let canonical = canonicalize_manifest(&manifest).unwrap();
+    let ed25519 = decode_signature(manifest["signature"]["signature"].as_str().unwrap()).unwrap();
+    verify_ed25519(
+        &ed25519,
+        key.verifying_key().as_bytes(),
+        &compute_signing_payload(&canonical),
+    )
+    .unwrap();
+    let err = verify_manifest_signature(&manifest).unwrap_err();
+    assert!(
+        err.downcast_ref::<HybridSignatureRequired>().is_some(),
+        "{err:#}"
     );
 }
 
@@ -478,6 +494,6 @@ fn the_hybrid_manifest_vector_verifies() {
     let verified = verify_manifest_signature(&manifest).unwrap();
     assert_eq!(
         verified.hybrid_key,
-        Some(URL_SAFE_NO_PAD.encode(crate::hybrid_public_key(&[7; 32])))
+        URL_SAFE_NO_PAD.encode(crate::hybrid_public_key(&[7; 32]))
     );
 }

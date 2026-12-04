@@ -906,7 +906,7 @@ fn create_org(state: &mut SystemState, cmd: SystemCmd) -> Result<Value, Rejectio
     }
     check_defined_capabilities(capabilities)?;
     let recovery = recovery_key
-        .map(|key| recovery_key_of(state, key, at))
+        .map(|key| recovery_key_of(key, at))
         .transpose()?;
     if state.orgs.contains_key(&org_id) {
         return Err(ORG_EXISTS);

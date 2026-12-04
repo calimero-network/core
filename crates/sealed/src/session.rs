@@ -15,18 +15,15 @@ use crate::server::{malformed, Refusal};
 /// (from the quote), the node's static key authenticates it, and both sides'
 /// ephemeral keys give the session forward secrecy.
 pub(crate) const NOISE_PARAMS: &str = "Noise_NK_25519_AESGCM_SHA256";
-/// The pattern of an identified session ([`crate::identity::IDENTIFIED_VERSION`]):
+/// The pattern of an identified session ([`hybrid::HYBRID_IDENTIFIED_VERSION`]):
 /// as NK, and the caller also proves its own static key (`s`, `ss`, `se`), in
 /// the same one round trip.
 pub(crate) const NOISE_PARAMS_IDENTIFIED: &str = "Noise_IK_25519_AESGCM_SHA256";
-/// Binds the handshake to this protocol, so a Noise NK handshake for anything
-/// else never yields a sealed session.
-pub(crate) const PROLOGUE: &[u8] = b"calimero/sealed-http/v2";
-/// Noise message 1 of NK: the client's ephemeral key and the tag of an empty
-/// payload.
+/// Noise message 1 of NK without its payload: the client's ephemeral key and
+/// the payload's tag.
 pub(crate) const MESSAGE_1_LEN: usize = 32 + 16;
-/// Noise message 1 of IK: the caller's ephemeral key, its static key sealed
-/// (32 + tag) and the tag of an empty payload.
+/// Noise message 1 of IK without its payload: the caller's ephemeral key, its
+/// static key sealed (32 + tag) and the payload's tag.
 pub(crate) const IDENTIFIED_MESSAGE_1_LEN: usize = 32 + 32 + 16 + 16;
 pub(crate) const SESSION_ID_LEN: usize = 16;
 
@@ -66,82 +63,9 @@ pub(crate) fn is_zero(bytes: &[u8; 32]) -> bool {
     bytes.iter().fold(0, |acc, byte| acc | byte) == 0
 }
 
-/// Answer Noise message 1 with message 2, whose payload hands the client its
-/// session id and lifetime, and return the session's keys.
-pub(crate) fn respond(
-    transport_secret: &[u8; 32],
-    message_1: &[u8],
-    session_id: &SessionId,
-) -> Result<(Vec<u8>, SessionKeys), Refusal> {
-    // A low-order ephemeral key makes every Diffie-Hellman with it zero, keys
-    // anybody can compute. Only the client that sent one could exploit that, but
-    // there is no reason to open a session on it.
-    let client_ephemeral = message_1.first_chunk::<32>().ok_or_else(malformed)?;
-    let shared = Zeroizing::new(
-        MontgomeryPoint(*client_ephemeral)
-            .mul_clamped(*transport_secret)
-            .0,
-    );
-    if is_zero(&shared) {
-        return Err(malformed());
-    }
-    let handshake = builder()
-        .local_private_key(transport_secret.as_slice())
-        .build_responder()
-        .map_err(|_| undecryptable())?;
-    respond_with(handshake, message_1, session_id)
-}
-
-/// [`respond`] for an identified session (Noise IK): also returns the static
-/// key the caller proved it holds.
-pub(crate) fn respond_identified(
-    transport_secret: &[u8; 32],
-    message_1: &[u8],
-    session_id: &SessionId,
-) -> Result<(Vec<u8>, SessionKeys, [u8; 32]), Refusal> {
-    let client_ephemeral = message_1.first_chunk::<32>().ok_or_else(malformed)?;
-    if low_order(client_ephemeral, transport_secret) {
-        return Err(malformed());
-    }
-    let params: NoiseParams = NOISE_PARAMS_IDENTIFIED
-        .parse()
-        // SAFETY: a constant naming a pattern and primitives snow supports.
-        .expect("valid Noise parameters");
-    let mut handshake = snow::Builder::new(params)
-        .prologue(PROLOGUE)
-        .local_private_key(transport_secret.as_slice())
-        .build_responder()
-        .map_err(|_| undecryptable())?;
-    let mut payload = [0u8; IDENTIFIED_MESSAGE_1_LEN];
-    let payload_len = handshake
-        .read_message(message_1, &mut payload)
-        .map_err(|_| undecryptable())?;
-    if payload_len != 0 {
-        return Err(malformed());
-    }
-    let peer: [u8; 32] = handshake
-        .get_remote_static()
-        .and_then(|k| k.try_into().ok())
-        .ok_or_else(malformed)?;
-    // A low-order static key proves nothing: anyone computes its shared secrets.
-    if low_order(&peer, transport_secret) {
-        return Err(malformed());
-    }
-    let (message_2, keys) = write_message_2(handshake, session_id)?;
-    Ok((message_2, keys, peer))
-}
-
 fn low_order(public: &[u8; 32], secret: &[u8; 32]) -> bool {
     let shared = Zeroizing::new(MontgomeryPoint(*public).mul_clamped(*secret).0);
     is_zero(&shared)
-}
-
-pub(crate) fn builder() -> snow::Builder<'static> {
-    let params: NoiseParams = NOISE_PARAMS
-        .parse()
-        // SAFETY: a constant naming a pattern and primitives snow supports.
-        .expect("valid Noise parameters");
-    snow::Builder::new(params).prologue(PROLOGUE)
 }
 
 fn undecryptable() -> Refusal {
@@ -151,48 +75,20 @@ fn undecryptable() -> Refusal {
     )
 }
 
-/// [`respond`] on a responder already built, which the published test vectors
-/// build with a fixed ephemeral key.
-pub(crate) fn respond_with(
-    mut handshake: snow::HandshakeState,
-    message_1: &[u8],
-    session_id: &SessionId,
-) -> Result<(Vec<u8>, SessionKeys), Refusal> {
-    let mut payload = [0u8; MESSAGE_1_LEN];
-    let payload_len = handshake
-        .read_message(message_1, &mut payload)
-        .map_err(|_| undecryptable())?;
-    // Nothing is sent before the ephemeral exchange completes: data under the
-    // static key alone would have no forward secrecy.
-    if payload_len != 0 {
-        return Err(malformed());
-    }
-    write_message_2(handshake, session_id)
-}
-
-/// Message 2, whose payload hands the caller its session id and lifetime, and
-/// the session's keys.
+/// Message 2, whose payload hands the caller its session id, its lifetime and
+/// the ML-KEM ciphertext, and the session's keys, the ML-KEM secret mixed in
+/// ([`crate::hybrid::mix`]).
 fn write_message_2(
-    handshake: snow::HandshakeState,
-    session_id: &SessionId,
-) -> Result<(Vec<u8>, SessionKeys), Refusal> {
-    write_message_2_with(handshake, session_id, None)
-}
-
-/// [`write_message_2`], and for a hybrid handshake the ML-KEM ciphertext after
-/// the lifetime, its secret mixed into the keys ([`crate::hybrid::mix`]).
-fn write_message_2_with(
     mut handshake: snow::HandshakeState,
     session_id: &SessionId,
-    kem: Option<(&[u8], &[u8; 32])>,
+    ciphertext: &[u8],
+    kem_secret: &[u8; 32],
 ) -> Result<(Vec<u8>, SessionKeys), Refusal> {
     let lifetime = u32::try_from(SESSION_LIFETIME.as_secs()).unwrap_or(u32::MAX);
     let mut payload = Vec::with_capacity(SESSION_ID_LEN + 4 + CIPHERTEXT_LEN);
     payload.extend_from_slice(session_id);
     payload.extend_from_slice(&lifetime.to_be_bytes());
-    if let Some((ciphertext, _)) = kem {
-        payload.extend_from_slice(ciphertext);
-    }
+    payload.extend_from_slice(ciphertext);
     let mut message_2 = vec![0u8; 32 + payload.len() + 16];
     let len = handshake
         .write_message(&payload, &mut message_2)
@@ -202,21 +98,15 @@ fn write_message_2_with(
     let hash = handshake.get_handshake_hash().to_vec();
     let (request, response) = handshake.dangerously_get_raw_split();
     let (request, response) = (Zeroizing::new(request), Zeroizing::new(response));
-    let keys = match kem {
-        None => SessionKeys { request, response },
-        Some((_, secret)) => {
-            let (request, response) = hybrid::mix(&hash, &request, &response, secret);
-            SessionKeys { request, response }
-        }
-    };
-    Ok((message_2, keys))
+    let (request, response) = hybrid::mix(&hash, &request, &response, kem_secret);
+    Ok((message_2, SessionKeys { request, response }))
 }
 
 /// Message 2, the session's keys and the static key an identified caller proved.
 pub(crate) type HybridAnswer = (Vec<u8>, SessionKeys, Option<[u8; 32]>);
 
-/// Answer a hybrid handshake ([`hybrid::HYBRID_VERSION`], or
-/// [`hybrid::HYBRID_IDENTIFIED_VERSION`] when `identified`): the classic
+/// Answer a handshake ([`hybrid::HYBRID_VERSION`], or
+/// [`hybrid::HYBRID_IDENTIFIED_VERSION`] when `identified`): the Noise
 /// pattern under the hybrid prologue, message 1 carrying the caller's ML-KEM
 /// key, message 2 the ciphertext to it. Returns the proven static key of an
 /// identified caller.
@@ -265,8 +155,7 @@ pub(crate) fn respond_hybrid(
     };
     let (ciphertext, secret) =
         hybrid::encapsulate(&payload[..payload_len]).map_err(|_| malformed())?;
-    let (message_2, keys) =
-        write_message_2_with(handshake, session_id, Some((&ciphertext, &secret)))?;
+    let (message_2, keys) = write_message_2(handshake, session_id, &ciphertext, &secret)?;
     Ok((message_2, keys, peer))
 }
 

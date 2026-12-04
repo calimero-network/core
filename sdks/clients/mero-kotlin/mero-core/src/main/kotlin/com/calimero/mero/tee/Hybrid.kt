@@ -13,8 +13,8 @@ import org.bouncycastle.crypto.params.MLKEMPublicKeyParameters
 import java.security.SecureRandom
 
 /*
- * The post-quantum half of a hybrid sealed handshake (version 4), as core's
- * `crates/sealed/src/hybrid.rs` runs it on the node — port of mero-js `src/sealed/hybrid.ts`.
+ * The post-quantum half of the sealed handshake (version 4, the only one this client opens), as
+ * core's `crates/sealed/src/hybrid.rs` runs it on the node — port of mero-js `src/sealed/hybrid.ts`.
  *
  *   message 1 payload   the client's ephemeral ML-KEM-1024 encapsulation key (1568 bytes)
  *   message 2 payload   session_id(16) ‖ lifetime secs (u32 BE) ‖ ML-KEM-1024 ciphertext (1568 bytes)
@@ -28,43 +28,10 @@ import java.security.SecureRandom
  * Spec: https://calimero-network.github.io/core/protocol/encryption/#in-transit
  */
 
-/**
- * Whether a session's keys also come from an ML-KEM-1024 exchange, so a handshake recorded now
- * stays closed to a quantum computer later; core's `PostQuantum`, mero-js `postQuantum`.
- */
-enum class PostQuantum {
-    /** X25519 alone (handshake version 2). */
-    OFF,
-
-    /**
-     * Hybrid, and classic with a node that refuses it (a release before the hybrid handshake
-     * answers `malformed`), asked again whenever the node's transport key changes. The refusal
-     * comes in the clear, so before the classic session carries anything of the caller's the
-     * client asks the node inside it whether it has the hybrid handshake ([CAPABILITIES_HEADER]);
-     * a node that says so had its refusal forged, and the request fails with
-     * [DowngradeDetectedException].
-     */
-    PREFER,
-
-    /** Hybrid only: a node that refuses it is not talked to. */
-    REQUIRE,
-}
-
-/**
- * The response header a node with the hybrid handshake puts in the head of every sealed response:
- * a comma-separated list of its post-quantum capabilities, sealed under the session keys, so
- * nobody on the path adds or strips it; core's `hybrid::CAPABILITIES_HEADER`
- * (https://calimero-network.github.io/core/protocol/networking/#downgrade-protection).
- */
-const val CAPABILITIES_HEADER: String = "x-calimero-pq"
-
-/** The [CAPABILITIES_HEADER] token of a node that answers the hybrid handshake. */
-const val HANDSHAKE_CAPABILITY: String = "handshake"
-
 /** The handshake version byte of a hybrid session (Noise NK + ML-KEM-1024). */
 internal const val HYBRID_VERSION = 4
 
-/** The prologue of a hybrid handshake: a classic transcript never yields hybrid keys. */
+/** The prologue of a hybrid handshake: an X25519-only transcript never yields its keys. */
 internal val HYBRID_PROLOGUE = "calimero/sealed-http/v2+mlkem1024".encodeToByteArray()
 
 /** An ML-KEM-1024 encapsulation key. */

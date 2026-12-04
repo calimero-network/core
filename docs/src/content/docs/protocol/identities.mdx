@@ -104,15 +104,14 @@ method, an upgrade, an approval or an organization's deletion — needs the user
 
 A session token is `v3.<claims>.<hybrid signature>`, signed by the node that
 issued it with its signing key (the key it signs receipts with, attested with
-`GET /attestation?purpose=receipts&hybrid=true`) over
+`GET /attestation?purpose=receipts`) over
 `"calimero.session.v3\0" ‖ claims`. The signature is the hybrid
 `ed25519+ml-dsa-65` (both halves over the same bytes, a verifier requires both;
 [design](https://github.com/calimero-network/core/blob/master/docs/design/post-quantum.md#hybrid-signature-ed25519ml-dsa-65)):
 the signing key's 32-byte seed is the Ed25519 key, as it always was, and through
-HKDF the ML-DSA-65 key, so the stored key file did not change. Before the
-cluster brings the `hybridSignatures` feature (1.0.0-rc.41) a node issues
-`v2.<claims>.<Ed25519 signature>` over `"calimero.session.v2\0" ‖ claims`, and
-every node takes both versions ([rollout](#hybrid-session-tokens)).
+HKDF the ML-DSA-65 key, so the stored key file did not change. The
+`v2.<claims>.<Ed25519 signature>` tokens of releases before 1.0.0-rc.41 are
+neither issued nor taken ([Hybrid session tokens](#hybrid-session-tokens)).
 A node makes that key on its first start and keeps it in its data directory
 wrapped under its storage key K_r, so a restart on the same data directory (a
 crash, a rolling upgrade of the binary) keeps it.
@@ -165,11 +164,11 @@ that its passkey still belongs to the account. See
 
 ### Hybrid session tokens
 
-Code: `calimero_identity::{mint_session_v3, verify_session, cache}`,
-`api::signed_session`, `Node::signs_hybrid`.
+Code: `calimero_identity::{mint_session, verify_session, cache}`,
+`api::signed_session`.
 
-- **Size.** A v3 token is about 4.8 KB (v2: about 0.4 KB), the ML-DSA-65
-  signature being 3309 bytes. Every carrier takes it: a token travels only as
+- **Size.** A v3 token is about 4.8 KB, the ML-DSA-65 signature being 3309
+  bytes. Every carrier takes it: a token travels only as
   `authorization: Bearer` inside a sealed request, whose inner head may be 64
   KiB (`calimero_sealed`'s `MAX_HEAD_LEN`); no cookie, query string or URL
   carries one; mero-js keeps the session in `localStorage`, which has no 4 KB
@@ -178,27 +177,15 @@ Code: `calimero_identity::{mint_session_v3, verify_session, cache}`,
 - **Cost.** A node keeps each token it verified, by its SHA-256, until it
   expires, at most `cache::MAX_VERIFIED_SESSIONS` (16384; past it, expired ones
   go first, then the one expiring soonest): a v3 token is verified once (about
-  107 µs, twice a v2 token's 52 µs) and then costs a hash and a lookup (about
-  4 µs). A hit holds only while the issuer's attested key is the one it verified
-  under.
-- **Peers.** A node attests each peer with `hybrid=true`; a peer of a release
-  before the feature answers without a hybrid key and is kept as Ed25519 only.
-  Once the cluster brings `hybridSignatures`, a peer attestation without a
-  hybrid key is refused, so a node cannot be talked down to Ed25519; an issuer
-  attested before that, without its hybrid key, vouches only for v2 tokens,
-  which close with the window below. A v3 token from an issuer held without a
-  hybrid key makes the node attest it again.
-- **Rollout.** While the cluster version is below the feature every node issues
-  v2, so a node of the old release, which reads only v2, takes every token. Once
-  every node runs the release and the version is raised, every node issues v3.
-  A v2 token, whichever key its issuer was attested with, is still taken until `SESSION_TTL` (15
-  minutes, a token's whole life) after this node first saw the feature active;
-  after that it is refused `401`, and the client refreshes it into a v3 token.
-- **Post-quantum only.** A node started with `--post-quantum-only`
-  ([Deployment](/operate/deployment/#post-quantum-only)) issues v3 from its
-  start, below the feature too (every node of 1.0.0-rc.41 or later verifies a
-  v3 token from an issuer whose hybrid key it attested), refuses every v2 token
-  `401` with no window, and refuses a peer attestation without a hybrid key.
+  107 µs) and then costs a hash and a lookup (about 4 µs). A hit holds only
+  while the issuer's attested key is the one it verified under.
+- **Peers.** A node attests each peer's hybrid receipt key
+  (`receipt-key.v4`); a peer attestation without one is refused, so a node
+  cannot be talked down to Ed25519.
+- **Post-quantum only.** Every node issues only v3 and refuses a v2 token
+  (Ed25519 alone, `"calimero.session.v2\0"`) `401`, with no window: 1.0.0-rc.41
+  is a cutover, so no node or client of an earlier release meets one
+  ([1.0.0-rc.41: post-quantum only](/operate/compatibility/#100-rc41-post-quantum-only)).
 
 ### Failover
 
@@ -727,7 +714,7 @@ Code: `api/account_proof.rs`, `Node::account_proof`.
 
 - `POST /auth/account-proof { nonce, audience }` (a `holder` session) answers a `calimero_client::attest::AccountProof`.
 - It is the receipt key's signature over `"calimero.account-proof.v1\0" || JCS({ cluster, node, account, nonce, audience, issuedAt, expiresAt })`.
-- Asked with `x-calimero-signatures: ed25519+ml-dsa-65`, it also carries `hybridSignature`, the hybrid receipt key's signature over the same bytes (`AccountProof::verify_hybrid`); unasked it does not, since a reader before it refuses unknown fields. `GET /ops/nodes/{id}/receipt-key` then also names `keyHybrid`.
+- It also carries `hybridSignature`, the hybrid receipt key's signature over the same bytes, and a verifier requires both (`AccountProof::verify`). `GET /ops/nodes/{id}/receipt-key` names the key's hybrid form, `keyHybrid`.
 - Limits: `ACCOUNT_PROOF_TTL` (5 min), `ACCOUNT_PROOF_NONCE`, `MAX_ACCOUNT_PROOF_AUDIENCE`, plain text only.
 - `GET /ops/nodes/{id}/receipt-key` answers the key `Node::session_issuer` holds for a node, so the operator checks a proof from any node.
 

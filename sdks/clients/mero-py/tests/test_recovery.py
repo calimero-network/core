@@ -9,35 +9,25 @@ pytest.importorskip("cryptography")
 
 from calimero_client_py import recovery  # noqa: E402
 
-FIXTURE = json.loads(
+# Format 1, sealed to an X25519 key: core's `recovery-v1.json`, refused.
+FIXTURE_V1 = json.loads(
     (Path(__file__).parent / "fixtures" / "recovery-rust.json").read_text()
 )
 
 
-def test_a_header_core_signed_is_checked_and_its_key_opens():
-    header = recovery.verify_header(FIXTURE["header"], FIXTURE["signature"])
-    assert header["holder"] == {"kind": "org", "id": "org-1"}
-    key = recovery.open_data_key(header, bytes.fromhex(FIXTURE["secret"]))
-    assert key.hex() == FIXTURE["dataKey"]
+def test_a_format_1_file_is_refused():
+    with pytest.raises(ValueError, match="format 1"):
+        recovery.verify_header(FIXTURE_V1["header"], FIXTURE_V1["signature"])
+    header = json.loads(FIXTURE_V1["header"])
+    with pytest.raises(ValueError, match="format 1 is not one"):
+        recovery.open_data_key(header, bytes.fromhex(FIXTURE_V1["secret"]))
 
 
-def test_a_changed_header_is_refused():
-    changed = FIXTURE["header"].replace('"index":42', '"index":43')
-    with pytest.raises(ValueError, match="signature"):
-        recovery.verify_header(changed, FIXTURE["signature"])
-
-
-def test_another_key_opens_nothing():
-    header = recovery.verify_header(FIXTURE["header"], FIXTURE["signature"])
-    with pytest.raises(ValueError, match="not the one"):
-        recovery.open_data_key(header, recovery.new_backup_key_pair("x25519")["secret"])
-
-
-def test_the_public_key_is_the_one_core_derives():
-    assert (
-        recovery.backup_public_key(bytes.fromhex(FIXTURE["secret"]), "x25519")
-        == FIXTURE["public"]
-    )
+# Format 3, core's format-2 vector signed by the node key's hybrid form
+# (`signingKeyHybrid`, both halves under the v3 label): the interop vector.
+FIXTURE_V3 = json.loads(
+    (Path(__file__).parent / "fixtures" / "recovery-v3-rust.json").read_text()
+)
 
 
 # Format 2, made by core's `calimero_client::recovery` from fixed inputs (the
@@ -57,34 +47,27 @@ def test_a_format_2_header_core_signed_opens_with_the_x_wing_seed():
     assert key.hex() == FIXTURE_V2["dataKey"]
 
 
-def test_the_x_wing_public_key_is_the_one_core_derives_and_the_default():
+def test_the_x_wing_public_key_is_the_one_core_derives():
     secret = bytes.fromhex(FIXTURE_V2["secret"])
-    assert recovery.backup_public_key(secret, "x-wing") == FIXTURE_V2["public"]
+    assert recovery.backup_public_key(secret) == FIXTURE_V2["public"]
     pair = recovery.new_backup_key_pair()
     assert len(pair["public_key"]) == 2432
-    assert recovery.backup_public_key(pair["secret"], "x-wing") == pair["public_key"]
+    assert recovery.backup_public_key(pair["secret"]) == pair["public_key"]
 
 
-def test_a_format_2_header_is_refused_without_its_kem_or_under_the_v1_label():
+def test_a_format_2_header_is_refused_with_another_key_or_without_its_kem():
     header = recovery.verify_header(FIXTURE_V2["header"], FIXTURE_V2["signature"])
     with pytest.raises(ValueError, match="not the one"):
         recovery.open_data_key(header, recovery.new_backup_key_pair()["secret"])
     no_kem = FIXTURE_V2["header"].replace(',"kem":"x-wing"', "")
     with pytest.raises(ValueError, match="KEM"):
         recovery.verify_header(no_kem, FIXTURE_V2["signature"])
-    as_v2 = (
-        FIXTURE["header"]
-        .replace('"format":1', '"format":2')
-        .replace('"attestation":null', '"attestation":null,"kem":"x-wing"')
-    )
-    with pytest.raises(ValueError, match="signature"):
-        recovery.verify_header(as_v2, FIXTURE["signature"])
 
 
 def test_x_wing_agrees_with_the_draft_vectors():
     for v in X_WING_VECTORS:
         seed = bytes.fromhex(v["seed"])
-        assert recovery.backup_public_key(seed, "x-wing") == v["pk"]
+        assert recovery.backup_public_key(seed) == v["pk"]
         assert (
             recovery.x_wing_decapsulate(bytes.fromhex(v["ct"]), seed).hex() == v["ss"]
         )
@@ -94,11 +77,11 @@ def test_the_holder_body_takes_only_that_holders_files():
     listed = [
         {
             "name": "app-app-1.rbak",
-            "header": FIXTURE["header"],
-            "signature": FIXTURE["signature"],
+            "header": FIXTURE_V3["header"],
+            "signature": FIXTURE_V3["signature"],
         }
     ]
-    secret = bytes.fromhex(FIXTURE["secret"])
+    secret = bytes.fromhex(FIXTURE_V3["secret"])
     with pytest.raises(ValueError, match="no holder file"):
         recovery.holder_recovery_body({"kind": "org", "id": "org-1"}, listed, secret)
     with pytest.raises(ValueError, match="not org:other"):
@@ -111,46 +94,20 @@ BINDING = json.loads(
 
 
 def test_the_nonce_and_binding_are_the_ones_core_computes():
+    # `src/client/recovery_vectors.rs` checks the binding against core's own.
     cluster, node = BINDING["cluster"], BINDING["node"]
     assert recovery.recovery_attestation_nonce(cluster, node) == BINDING["nonce"]
-    key = bytes.fromhex(BINDING["signingKey"])
+    key = bytes.fromhex(BINDING["signingKeyHybrid"])
     governance = BINDING["governance"]
     assert (
-        recovery.receipt_key_binding(key, governance, cluster, node)
+        recovery.hybrid_receipt_key_binding(key, governance, cluster, node)
         == BINDING["binding"]
     )
     # Another node's quote binds other bytes.
     assert (
-        recovery.receipt_key_binding(key, governance, cluster, node + 1)
+        recovery.hybrid_receipt_key_binding(key, governance, cluster, node + 1)
         != BINDING["binding"]
     )
-
-
-def test_the_quote_verifier_is_asked_for_that_nonce_and_binding():
-    header = dict(recovery.verify_header(FIXTURE["header"], FIXTURE["signature"]))
-    header["signingKey"] = BINDING["signingKey"]
-    header["cluster"], header["node"] = BINDING["cluster"], BINDING["node"]
-    header["attestation"] = {
-        "quote": "cXVvdGU=",
-        "nonce": BINDING["nonce"],
-        "cluster": BINDING["cluster"],
-        "node": BINDING["node"],
-        "receiptKey": BINDING["signingKey"],
-        "governance": BINDING["governance"],
-    }
-    asked = []
-    recovery.verify_attestation(header, lambda q, n, s: asked.append((q, n, s)) or True)
-    assert asked == [("cXVvdGU=", BINDING["nonce"], BINDING["binding"])]
-    header["attestation"]["receiptKey"] = "00" * 32
-    with pytest.raises(ValueError, match="signed"):
-        recovery.verify_attestation(header, lambda q, n, s: True)
-
-
-# Format 3, core's format-2 vector signed by the node key's hybrid form
-# (`signingKeyHybrid`, both halves under the v3 label): the interop vector.
-FIXTURE_V3 = json.loads(
-    (Path(__file__).parent / "fixtures" / "recovery-v3-rust.json").read_text()
-)
 
 
 def test_a_format_3_header_core_signed_holds_both_halves_and_opens():
@@ -201,12 +158,16 @@ def test_a_format_3_attestation_must_bind_the_hybrid_key():
         header["node"],
     )
     assert asked == [("cXVvdGU=", nonce, suffix)]
-    assert suffix != recovery.receipt_key_binding(
-        bytes.fromhex(header["signingKey"]),
-        BINDING["governance"],
-        header["cluster"],
-        header["node"],
-    )
+    other = dict(header["attestation"])
+    other["receiptKeyHybrid"] = header["signingKey"] + "00" * 1952
+    with pytest.raises(ValueError, match="hybrid key"):
+        recovery.verify_attestation(
+            dict(header, attestation=other), lambda q, n, s: True
+        )
+    header["attestation"]["receiptKey"] = "00" * 32
+    with pytest.raises(ValueError, match="signed"):
+        recovery.verify_attestation(header, lambda q, n, s: True)
     del header["attestation"]["receiptKeyHybrid"]
+    header["attestation"]["receiptKey"] = header["signingKey"]
     with pytest.raises(ValueError, match="hybrid key"):
         recovery.verify_attestation(header, lambda q, n, s: True)

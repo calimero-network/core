@@ -324,7 +324,7 @@ async fn the_deployment_decides_who_upgrades_and_users_can_prove_it() {
         let nonce = calimero_identity::random::<32>();
         let docs = alice
             .apps()
-            .attestation(&app, &hex::encode(nonce), None)
+            .attestation(&app, &hex::encode(nonce))
             .await
             .map(wire)
             .unwrap();

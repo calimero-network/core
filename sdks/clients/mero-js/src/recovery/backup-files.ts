@@ -14,18 +14,18 @@
  * 3. sends those keys straight to the node, over the attested sealed channel
  *    (`POST /recover/holder`, {@link holderRecoveryBody}).
  *
- * The format is core's `calimero_client::recovery`: HPKE (RFC 9180) base mode,
- * HKDF-SHA256, AES-256-GCM. Format 1 seals to an X25519 key with
- * DHKEM(X25519, HKDF-SHA256), `info` {@link HPKE_INFO}, `aad` {@link HPKE_AAD};
- * format 2 to an X-Wing key (X25519 + ML-KEM-768, `kem_id` 0x647a,
- * `@noble/post-quantum`'s `ml_kem768_x25519`), `info` {@link HPKE_INFO_V2},
- * `aad` {@link HPKE_AAD_V2}, header `kem: "x-wing"`. The header is JSON signed
- * by the node's Ed25519 receipt key over its format's signing label
- * ({@link SIGNING_LABEL}, {@link SIGNING_LABEL_V2}) and its bytes. Format 3
- * seals as format 2 and is signed by the receipt key's hybrid
- * `ed25519+ml-dsa-65` form ({@link SIGNING_LABEL_V3}), which the header names
- * (`signingKeyHybrid`) and its attestation binds (`receipt-key.v4`). The tests
- * open what core sealed, in all three formats. {@link verifyRecoveryAttestation} checks, as
+ * The format is core's `calimero_client::recovery`: HPKE (RFC 9180) base mode
+ * with KEM X-Wing (X25519 + ML-KEM-768, `kem_id` 0x647a, `@noble/post-quantum`'s
+ * `ml_kem768_x25519`), HKDF-SHA256, AES-256-GCM, `info` {@link HPKE_INFO_V2},
+ * `aad` {@link HPKE_AAD_V2}, header `kem: "x-wing"`
+ * ([Recovery files](https://calimero-network.github.io/core/protocol/storage/#recovery-files)).
+ * In format 2 the header is JSON signed by the node's Ed25519 receipt key
+ * over {@link SIGNING_LABEL_V2} and its bytes; format 3 seals as format 2 and
+ * is signed by the receipt key's hybrid `ed25519+ml-dsa-65` form
+ * ({@link SIGNING_LABEL_V3}), which the header names (`signingKeyHybrid`) and
+ * its attestation binds (`receipt-key.v4`). Format 1 (HPKE to an X25519 key)
+ * is refused: a recording of it opens to a quantum computer. The tests open
+ * what core sealed, in formats 2 and 3. {@link verifyRecoveryAttestation} checks, as
  * core's `verify_attestation` does, that the signing key is an attested node's
  * receipt key: give it the quote verifier the client trusts nodes with.
  */
@@ -34,23 +34,17 @@ import { ml_kem768_x25519 } from '@noble/post-quantum/hybrid.js';
 
 import { HYBRID_PUBLIC_KEY_BYTES, HYBRID_SIGNATURE_BYTES, verifyHybrid } from '../crypto/hybrid-signature.js';
 import { concat, fromHex, hex } from '../crypto/internal.js';
-import { dh, x25519KeyPair } from '../sealed/noise.js';
 import type { Governance } from '../client/approvals.js';
 import type { VerifyTransportQuote } from '../sealed/sealed.js';
 
 /** The newest format this release reads. */
 export const RECOVERY_FORMAT = 3;
-/** The format of a file sealed to an X25519 key. */
-export const FORMAT_X25519 = 1;
-/** The format of a file sealed to an X-Wing key. */
+/** The format of a file sealed to an X-Wing key, the oldest this release reads. */
 export const FORMAT_X_WING = 2;
 /** The format of a file sealed as format 2 and signed by the hybrid receipt key. */
 export const FORMAT_HYBRID = 3;
-export const SIGNING_LABEL = new TextEncoder().encode('calimero.recovery-backup.v1\0');
 export const SIGNING_LABEL_V2 = new TextEncoder().encode('calimero.recovery-backup.v2\0');
 export const SIGNING_LABEL_V3 = new TextEncoder().encode('calimero.recovery-backup.v3\0');
-export const HPKE_INFO = new TextEncoder().encode('calimero.recovery-backup.v1');
-export const HPKE_AAD = new TextEncoder().encode('calimero.recovery-backup.key.v1');
 export const HPKE_INFO_V2 = new TextEncoder().encode('calimero.recovery-backup.v2');
 export const HPKE_AAD_V2 = new TextEncoder().encode('calimero.recovery-backup.key.v2');
 /** A format-2 or format-3 header's `kem`. */
@@ -58,10 +52,6 @@ export const KEM_X_WING = 'x-wing';
 /** X-Wing's HPKE `kem_id` (draft-connolly-cfrg-xwing-kem, "Use in HPKE"). */
 export const X_WING_KEM_ID = 0x647a;
 
-/** Which kind of backup key to make: `x-wing` (the default; its files are format 2) or `x25519` (format 1). */
-export type BackupKeyKind = 'x-wing' | 'x25519';
-
-const KEM_ID = 0x0020; // DHKEM(X25519, HKDF-SHA256)
 const KDF_ID = 0x0001; // HKDF-SHA256
 const AEAD_ID = 0x0002; // AES-256-GCM
 const MODE_BASE = 0x00;
@@ -70,7 +60,6 @@ const X_WING_CIPHERTEXT_BYTES = 1120;
 
 const utf8 = (s: string) => new TextEncoder().encode(s);
 const i2osp2 = (n: number) => new Uint8Array([(n >> 8) & 0xff, n & 0xff]);
-const KEM_SUITE = concat(utf8('KEM'), i2osp2(KEM_ID));
 const hpkeSuite = (kemId: number) => concat(utf8('HPKE'), i2osp2(kemId), i2osp2(KDF_ID), i2osp2(AEAD_ID));
 
 /** Who holds a backup key: `{ kind: 'operator' }`, `{ kind: 'org', id }`, `{ kind: 'account', id }`. */
@@ -94,7 +83,7 @@ export interface RecoveryHeader {
   recipient: string;
   enc: string;
   wrappedKey: string;
-  /** `x-wing` in formats 2 and 3; absent in format 1. */
+  /** `x-wing`. */
   kem?: string;
   size: number;
   sha256: string;
@@ -121,39 +110,34 @@ export function holderKey(holder: BackupHolder): string {
 }
 
 /**
- * A new backup key pair: keep `secret` (32 raw bytes: an X-Wing key's seed,
- * or an X25519 private key) off every node, offline; register `publicKey`
- * (2432 hex for X-Wing, 64 for X25519). X-Wing unless `kind` says otherwise.
+ * A new X-Wing backup key pair: keep `secret` (the 32-byte X-Wing seed) off
+ * every node, offline; register `publicKey` (2432 hex). A node refuses an
+ * X25519 backup key `400 POST_QUANTUM_REQUIRED`.
  */
-export async function newBackupKeyPair(
-  kind: BackupKeyKind = 'x-wing',
-): Promise<{ secret: Uint8Array; publicKey: string }> {
+export async function newBackupKeyPair(): Promise<{ secret: Uint8Array; publicKey: string }> {
   const secret = crypto.getRandomValues(new Uint8Array(32));
-  return { secret, publicKey: await backupPublicKey(secret, kind) };
+  return { secret, publicKey: await backupPublicKey(secret) };
 }
 
-/** The public key (hex) of a backup key's secret of `kind`. */
-export async function backupPublicKey(secret: Uint8Array, kind: BackupKeyKind): Promise<string> {
+/** The X-Wing public key (hex) of a backup key's 32-byte seed. */
+export async function backupPublicKey(secret: Uint8Array): Promise<string> {
   if (secret.length !== 32) throw new Error('a backup key secret is 32 bytes');
-  if (kind === 'x-wing') return hex(ml_kem768_x25519.getPublicKey(secret));
-  if (kind === 'x25519') return hex((await x25519KeyPair(secret)).publicKey);
-  throw new Error(`a backup key is x-wing or x25519, not ${String(kind)}`);
+  return hex(ml_kem768_x25519.getPublicKey(secret));
 }
 
 /**
- * Check a header against the node's signature and read it. Refuses a format
- * newer than this release reads, a KEM that is not its format's, and a
- * signature that does not hold (in format 3, either half of the hybrid key the
- * header names).
+ * Check a header against the node's signature and read it. Refuses format 1
+ * (sealed to an X25519 key), a format newer than this release reads, a KEM
+ * that is not X-Wing, and a signature that does not hold (in format 3, either
+ * half of the hybrid key the header names).
  */
 export async function verifyRecoveryHeader(file: Pick<ListedRecoveryFile, 'header' | 'signature'>): Promise<RecoveryHeader> {
   const bytes = utf8(file.header);
   const header = JSON.parse(file.header) as RecoveryHeader;
-  if (typeof header.format !== 'number' || header.format > RECOVERY_FORMAT || header.format < FORMAT_X25519) {
-    throw new Error(`recovery file format ${header.format} is not one this release reads (${RECOVERY_FORMAT})`);
+  checkFormat(header);
+  if (header.kem !== KEM_X_WING) {
+    throw new Error(`recovery file format ${header.format} does not seal with KEM ${String(header.kem)}`);
   }
-  const kemFits = header.format === FORMAT_X25519 ? header.kem === undefined : header.kem === KEM_X_WING;
-  if (!kemFits) throw new Error(`recovery file format ${header.format} does not seal with KEM ${String(header.kem)}`);
   if (header.format === FORMAT_HYBRID) {
     if (typeof header.signingKeyHybrid !== 'string') throw new Error('a format-3 header names no hybrid signing key');
     const hybridKey = fromHex(header.signingKeyHybrid, 'hybrid signing key', HYBRID_PUBLIC_KEY_BYTES);
@@ -176,15 +160,26 @@ export async function verifyRecoveryHeader(file: Pick<ListedRecoveryFile, 'heade
     false,
     ['verify'],
   );
-  const label = header.format === FORMAT_X_WING ? SIGNING_LABEL_V2 : SIGNING_LABEL;
   const ok = await crypto.subtle.verify(
     'Ed25519',
     key,
     fromHex(file.signature, 'signature', 64),
-    concat(label, bytes),
+    concat(SIGNING_LABEL_V2, bytes),
   );
   if (!ok) throw new Error("the node's signature over the header does not hold");
   return header;
+}
+
+/** Refuses a format this release does not read: format 1 by name, as its key is X25519 alone. */
+function checkFormat(header: RecoveryHeader): void {
+  if (header.format === 1) {
+    throw new Error(
+      'recovery file format 1 (sealed to an X25519 backup key) is not read: register an X-Wing backup key and take a new backup',
+    );
+  }
+  if (typeof header.format !== 'number' || header.format > RECOVERY_FORMAT || header.format < FORMAT_X_WING) {
+    throw new Error(`recovery file format ${header.format} is not one this release reads (${FORMAT_X_WING} to ${RECOVERY_FORMAT})`);
+  }
 }
 
 async function hmac(key: Uint8Array, data: Uint8Array): Promise<Uint8Array> {
@@ -237,37 +232,27 @@ async function openBase(
 }
 
 /**
- * Open a file's data key (32 bytes) with the holder's secret (the X25519
- * private key in format 1, the X-Wing seed in formats 2 and 3): HPKE base mode.
+ * Open a file's data key (32 bytes) with the holder's X-Wing seed: HPKE base
+ * mode. A format-1 file is refused.
  */
 export async function openDataKey(header: RecoveryHeader, secret: Uint8Array): Promise<Uint8Array> {
+  checkFormat(header);
+  if (header.kem !== KEM_X_WING) {
+    throw new Error(`recovery file format ${header.format} does not seal with KEM ${String(header.kem)}`);
+  }
   const wrapped = fromHex(header.wrappedKey, 'wrapped key', 48);
-  if ((header.format === FORMAT_X_WING || header.format === FORMAT_HYBRID) && header.kem === KEM_X_WING) {
-    const recipient = fromHex(header.recipient, 'recipient', X_WING_PUBLIC_KEY_BYTES);
-    if ((await backupPublicKey(secret, 'x-wing')) !== hex(recipient)) {
-      throw new Error('this key is not the one the file was sealed to');
-    }
-    const enc = fromHex(header.enc, 'encapsulated key', X_WING_CIPHERTEXT_BYTES);
-    let shared: Uint8Array;
-    try {
-      shared = ml_kem768_x25519.decapsulate(enc, secret);
-    } catch {
-      throw new Error('this key does not open the file');
-    }
-    return openBase(hpkeSuite(X_WING_KEM_ID), shared, HPKE_INFO_V2, HPKE_AAD_V2, wrapped);
-  }
-  if (header.format !== FORMAT_X25519 || header.kem !== undefined) {
-    throw new Error(`recovery file format ${header.format} is not one this release reads`);
-  }
-  const recipient = await x25519KeyPair(secret);
-  if (hex(recipient.publicKey) !== header.recipient) {
+  const recipient = fromHex(header.recipient, 'recipient', X_WING_PUBLIC_KEY_BYTES);
+  if ((await backupPublicKey(secret)) !== hex(recipient)) {
     throw new Error('this key is not the one the file was sealed to');
   }
-  const enc = fromHex(header.enc, 'encapsulated key', 32);
-  const dhValue = await dh(recipient.privateKey, enc);
-  const prk = await labeledExtract(KEM_SUITE, new Uint8Array(0), 'eae_prk', dhValue);
-  const shared = await labeledExpand(KEM_SUITE, prk, 'shared_secret', concat(enc, recipient.publicKey), 32);
-  return openBase(hpkeSuite(KEM_ID), shared, HPKE_INFO, HPKE_AAD, wrapped);
+  const enc = fromHex(header.enc, 'encapsulated key', X_WING_CIPHERTEXT_BYTES);
+  let shared: Uint8Array;
+  try {
+    shared = ml_kem768_x25519.decapsulate(enc, secret);
+  } catch {
+    throw new Error('this key does not open the file');
+  }
+  return openBase(hpkeSuite(X_WING_KEM_ID), shared, HPKE_INFO_V2, HPKE_AAD_V2, wrapped);
 }
 
 /** `{ file, key }`: a file and its opened data key, as the recovery routes take them. */
@@ -354,30 +339,11 @@ export function governanceCanonical(g: Governance): Uint8Array {
 }
 
 /**
- * What a receipt-key quote binds after its nonce (core's `receipt_key_binding`,
- * `receipt-key.v3`), hex: the key, the cluster's governance as the node
- * serialized it, and the cluster (u32-BE length-prefixed) and node id (u64 BE),
- * so one node's quote never stands for another node's or another cluster's.
- */
-export async function receiptKeyBinding(
-  receiptKey: Uint8Array,
-  governance: Governance,
-  cluster: string,
-  node: number,
-): Promise<string> {
-  const g = await sha256(governanceCanonical(governance));
-  const name = utf8(cluster);
-  const len = new Uint8Array(4);
-  new DataView(len.buffer).setUint32(0, name.length, false);
-  const id = new Uint8Array(8);
-  new DataView(id.buffer).setBigUint64(0, BigInt(node), false);
-  return hex(await sha256(concat(utf8('calimero.tee-attest.receipt-key.v3'), receiptKey, g, len, name, id)));
-}
-
-/**
  * What a hybrid receipt-key attestation's quote binds after the nonce (core's
- * `hybrid_receipt_key_binding`): {@link receiptKeyBinding}'s fields with the whole hybrid key
- * (Ed25519 32 bytes, then ML-DSA-65 1952) in place of the Ed25519 key, under `receipt-key.v4`.
+ * `hybrid_receipt_key_binding`, `receipt-key.v4`), hex: the whole hybrid key (Ed25519 32 bytes, then
+ * ML-DSA-65 1952), the cluster's governance as the node serialized it, and the cluster (u32-BE
+ * length-prefixed) and node id (u64 BE), so one node's quote never stands for another node's or
+ * another cluster's. It is the only receipt-key binding a client accepts.
  */
 export async function hybridReceiptKeyBinding(
   hybridKey: Uint8Array,
@@ -406,9 +372,13 @@ interface ReceiptAttestation {
 
 /**
  * Check that the key that signed `header` is a node's receipt key, attested
- * (`purpose=receipts`) by a quote `verifyQuote` accepts: attested hardware
- * wrote the file; in format 3, that the quote binds the hybrid key that
- * signed it (`receipt-key.v4`). Rejects with the reason.
+ * (`purpose=receipts`) by a quote `verifyQuote` accepts (core's
+ * `recovery::verify_attestation`): attested hardware wrote the file. The
+ * attestation must name the hybrid receipt key whose Ed25519 half signed the
+ * file and its quote bind it (`receipt-key.v4`), in format 2 as in format 3;
+ * in format 3 that hybrid key is also the one that signed. An attestation of
+ * the Ed25519 key alone (`receipt-key.v3`, what a node wrote beside a format-2
+ * file before the hybrid release) is refused. Rejects with the reason.
  */
 export async function verifyRecoveryAttestation(
   header: RecoveryHeader,
@@ -425,25 +395,17 @@ export async function verifyRecoveryAttestation(
   const nonce = await recoveryAttestationNonce(header.cluster, header.node);
   if (doc.nonce !== nonce) throw new Error('the attestation is not over the recovery nonce');
   if (!doc.governance) throw new Error('the attestation names no governance');
-  let reportDataSuffix: string;
-  if (header.format === FORMAT_HYBRID) {
-    if (typeof header.signingKeyHybrid !== 'string' || doc.receiptKeyHybrid !== header.signingKeyHybrid) {
-      throw new Error('the attestation does not bind the hybrid key that signed the file');
-    }
-    reportDataSuffix = await hybridReceiptKeyBinding(
-      fromHex(header.signingKeyHybrid, 'hybrid signing key', HYBRID_PUBLIC_KEY_BYTES),
-      doc.governance,
-      header.cluster,
-      header.node,
-    );
-  } else {
-    reportDataSuffix = await receiptKeyBinding(
-      fromHex(header.signingKey, 'signing key', 32),
-      doc.governance,
-      header.cluster,
-      header.node,
-    );
+  if (typeof doc.receiptKeyHybrid !== 'string') {
+    throw new Error('the attestation names no hybrid receipt key (a release before it)');
   }
+  const hybrid = fromHex(doc.receiptKeyHybrid, 'hybrid receipt key', HYBRID_PUBLIC_KEY_BYTES);
+  if (hex(hybrid.subarray(0, 32)) !== header.signingKey) {
+    throw new Error('the hybrid receipt key is not that of the receipt key');
+  }
+  if (header.format === FORMAT_HYBRID && doc.receiptKeyHybrid !== header.signingKeyHybrid) {
+    throw new Error('the attestation does not bind the hybrid key that signed the file');
+  }
+  const reportDataSuffix = await hybridReceiptKeyBinding(hybrid, doc.governance, header.cluster, header.node);
   const ok = await verifyQuote({ quoteB64: doc.quote, nonce, reportDataSuffix });
   if (!ok) throw new Error('the quote was not accepted');
 }

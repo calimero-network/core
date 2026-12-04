@@ -5,9 +5,9 @@
 //! from fixed inputs (the X-Wing seed, the encapsulation randomness, the data
 //! key, the node's key); `recovery-v3.json` is the same file in format 3,
 //! signed by the node key's hybrid form; `recovery-v1.json` is a format-1
-//! header written before format 2, which must keep opening;
+//! header written before format 2, kept only as an input every reader refuses;
 //! `x-wing-draft-06.json` holds the X-Wing draft's own vectors. Each SDK keeps
-//! a copy of all four.
+//! a copy of the format-2, format-3 and X-Wing files.
 //! `UPDATE_RECOVERY_VECTORS=1 cargo test -p calimero-client --lib recovery::tests`
 //! rewrites the format-2 and format-3 files and every copy; without it a test
 //! fails while any copy differs from what is built here. ML-DSA signs hedged,
@@ -84,11 +84,9 @@ fn x_wing_matches_the_drafts_vectors() {
     assert!(!vectors.is_empty());
     for v in &vectors {
         let seed: [u8; 32] = h(v, "seed").try_into().unwrap();
-        let Recipient::XWing(pk) = public_of(&seed, KeyKind::XWing).unwrap() else {
-            panic!("an X-Wing key");
-        };
-        assert_eq!(pk.as_slice(), h(v, "pk").as_slice());
-        let ek = EncapsulationKey::new_from_slice(pk.as_slice()).unwrap();
+        let pk = public_of(&seed);
+        assert_eq!(pk.as_bytes(), h(v, "pk").as_slice());
+        let ek = EncapsulationKey::new_from_slice(pk.as_bytes()).unwrap();
         let eseed: [u8; 64] = h(v, "eseed").try_into().unwrap();
         let (ct, ss) = ek.encapsulate_deterministic(&eseed.into());
         assert_eq!(ct.to_vec(), h(v, "ct"));
@@ -105,11 +103,8 @@ fn x_wing_matches_the_drafts_vectors() {
 /// the same file.
 #[test]
 fn a_format_2_vector_is_what_core_seals() {
-    let public = public_of(&SEED, KeyKind::XWing).unwrap();
-    let Recipient::XWing(pk) = &public else {
-        panic!("an X-Wing key");
-    };
-    let (enc, wrapped) = seal_key_x_wing(pk, &DATA_KEY, &ESEED).unwrap();
+    let public = public_of(&SEED);
+    let (enc, wrapped) = seal_key_x_wing(&public.0, &DATA_KEY, &ESEED).unwrap();
     assert_eq!(enc.len(), X_WING_CIPHERTEXT_BYTES);
     let node = SigningKey::from_bytes(&NODE_KEY);
     let header = Header {
@@ -160,9 +155,9 @@ fn a_format_2_vector_is_what_core_seals() {
     let read = verify_header(&header_bytes, &signature.to_bytes()).unwrap();
     assert_eq!(read, header);
     assert_eq!(*open_key(&read, &SEED).unwrap(), DATA_KEY);
-    // Under format 1's label the signature does not hold: the label is the format's.
-    let v1 = node.sign(&signing_message(FORMAT_X25519, &header_bytes));
-    assert!(verify_header(&header_bytes, &v1.to_bytes()).is_err());
+    // Under format 3's label the signature does not hold: the label is the format's.
+    let v3 = node.sign(&signing_message(FORMAT_HYBRID, &header_bytes));
+    assert!(verify_header(&header_bytes, &v3.to_bytes()).is_err());
     // Another seed opens nothing.
     assert!(open_key(&read, &[0x12; 32]).is_err());
     // A format-2 header without its KEM is not one this release reads.
@@ -179,11 +174,8 @@ fn a_format_2_vector_is_what_core_seals() {
 #[test]
 fn a_format_3_vector_is_what_core_seals() {
     use calimero_identity::hybrid::HybridKeyPair;
-    let public = public_of(&SEED, KeyKind::XWing).unwrap();
-    let Recipient::XWing(pk) = &public else {
-        panic!("an X-Wing key");
-    };
-    let (enc, wrapped) = seal_key_x_wing(pk, &DATA_KEY, &ESEED).unwrap();
+    let public = public_of(&SEED);
+    let (enc, wrapped) = seal_key_x_wing(&public.0, &DATA_KEY, &ESEED).unwrap();
     let node = HybridKeyPair::from_seed(&NODE_KEY);
     let ed25519 = SigningKey::from_bytes(&NODE_KEY).verifying_key().to_bytes();
     assert_eq!(node.public_key().ed25519(), ed25519);
@@ -285,57 +277,30 @@ fn a_files_first_line_names_its_format() {
     assert_eq!(signature_bytes(FORMAT_HYBRID), 3373);
 }
 
-/// A format-1 file written before format 2 still verifies and opens, and is
-/// what every SDK holds.
+/// A format-1 file (sealed to an X25519 key, written before format 2) is
+/// refused with an error that names it, however well its signature holds.
 #[test]
-fn a_format_1_file_still_opens() {
-    let (canonical, sdk) = copies(
-        "recovery-v1.json",
-        "rust-fixture.json",
-        "recovery-rust.json",
-    );
-    same_everywhere(&canonical, &sdk, None);
+fn a_format_1_file_is_refused() {
+    let canonical = root().join("crates/client/tests/fixtures/recovery-v1.json");
     let v: Value = serde_json::from_str(&std::fs::read_to_string(&canonical).unwrap()).unwrap();
-    let signature: [u8; 64] = h(&v, "signature").try_into().unwrap();
-    let header = verify_header(v["header"].as_str().unwrap().as_bytes(), &signature).unwrap();
-    assert_eq!(header.format, FORMAT_X25519);
-    assert_eq!(header.kem, None);
-    let secret: [u8; 32] = h(&v, "secret").try_into().unwrap();
-    assert_eq!(
-        public_of(&secret, KeyKind::X25519).unwrap().to_hex(),
-        v["public"]
-    );
-    assert_eq!(
-        hex::encode(*open_key(&header, &secret).unwrap()),
-        v["dataKey"]
-    );
-    // Read as an X-Wing seed, the same secret opens nothing.
-    let mut as_v2 = header;
-    as_v2.format = FORMAT_X_WING;
-    as_v2.kem = Some(KEM_X_WING.into());
-    assert!(open_key(&as_v2, &secret).is_err());
+    let signature = h(&v, "signature");
+    let e = verify_header(v["header"].as_str().unwrap().as_bytes(), &signature).unwrap_err();
+    assert!(e.to_string().contains("format 1"), "{e}");
 }
 
-/// What the API takes: either kind's length in lowercase hex, an X25519 key
-/// not all zeros, an X-Wing key that decodes; the format follows the kind.
+/// What the API takes: an X-Wing key's length in lowercase hex that decodes;
+/// an X25519 key's length is refused [`X25519BackupKey`].
 #[test]
-fn a_recipient_is_either_kind_and_names_its_format() {
-    let (_, x) = new_keypair(KeyKind::X25519);
-    let (_, xw) = new_keypair(KeyKind::XWing);
-    assert_eq!(
-        Recipient::from_hex(&x.to_hex()).unwrap().format(),
-        FORMAT_X25519
-    );
-    assert_eq!(
-        Recipient::from_hex(&xw.to_hex()).unwrap().format(),
-        FORMAT_X_WING
-    );
+fn a_recipient_is_an_x_wing_key() {
+    let (_, xw) = new_keypair();
+    assert_eq!(Recipient::from_hex(&xw.to_hex()).unwrap(), xw);
     assert_eq!(xw.to_hex().len(), 2 * X_WING_PUBLIC_KEY_BYTES);
+    let e = Recipient::from_hex(&"ab".repeat(32)).unwrap_err();
+    assert!(e.is::<X25519BackupKey>(), "{e}");
     for bad in [
-        "00".repeat(32),
         "ab".repeat(33),
-        x.to_hex().to_uppercase(),
-        format!("{}0", x.to_hex()),
+        xw.to_hex().to_uppercase(),
+        format!("{}0", xw.to_hex()),
         // ML-KEM coefficients past the modulus: not an encapsulation key.
         "ff".repeat(X_WING_PUBLIC_KEY_BYTES),
     ] {

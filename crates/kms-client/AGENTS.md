@@ -38,27 +38,28 @@ The mero-kms client a TEE node fetches its keys with. It was merod's (`src/kms`,
   than `MAX_EVIDENCE_BYTES` or an unknown field. The node reports it, bound
   into its quote, at `GET /attestation?purpose=kms`.
 - **Rollback counters** (`kms/rollback.rs`, [Rollback protection](https://calimero-network.github.io/core/protocol/encryption/#rollback-protection)):
-  `/attest` asks for `capabilities`; a mero-kms that keeps counters answers
-  `["rollback/v1"]` and commits to them (`attest_binding_v2`), so a relay cannot strip
-  them. `fetch_storage_key(.., rollback_node)` then sends `rollbackNodeId` (quote:
-  `request_binding_v2`; signed payload) and opens a v2 record (`sealed-key/v2`): the
-  key, the cluster epoch, the node's entry and a session. `ReleasedKey::counters`
+  `/attest` asks for `capabilities` and commits to them (`attest_binding_v2`), so a
+  relay cannot strip them. `fetch_storage_key(.., rollback_node)` then sends
+  `rollbackNodeId` (quote: `request_binding_v3`; signed payload) and opens a record:
+  the key, the cluster epoch, the node's entry and a session. `ReleasedKey::counters`
   (`Counters`) raises (`/rollback/raise`) and resets (`/rollback/reset`) under the
-  session key; each answer is HMACed over the node's nonce. An older mero-kms gives
-  `counters: None`. Vectors shared with mero-kms: `the_v2_wire_format_matches_the_published_vectors`,
-  `the_rollback_macs_match_the_published_vectors`. `disk_key::fetch_disk_key_and_counters`
-  is what merod calls.
+  session key; each answer is HMACed over the node's nonce. Vector shared with
+  mero-kms: `the_rollback_macs_match_the_published_vectors`.
+  `disk_key::fetch_disk_key_and_counters` is what merod calls.
 - **Post-quantum release** (`kms/sealed.rs`, `docs/design/post-quantum.md` section 3):
-  `/attest` sends `acceptCapabilities: ["pq/v1"]`; a mero-kms that has it answers
-  `["rollback/v1", "pq/v1"]` (committed by `attest_binding_v2`, which hashes the
-  list as reported), one that does not answers as before. With it, every fetch and
-  probe also makes a one-time ML-KEM-1024 key (`MlKemSealKey`), binds it
-  (`request_binding_v3`), signs its SHA-256, sends it (`mlKemEncapsulationKey`) and
-  opens a v3 release (`open_v3`, the KMS's `mlKemCiphertext`): the key hex, or v2's
-  record. A v3 request refuses an answer without the ciphertext. The signed policy's
-  `kms.required_capabilities` (`KmsAttestationPolicy::required_capabilities`) is
-  enforced against the attested list, so a relay that drops `acceptCapabilities`
-  cannot downgrade a release that lists `pq/v1`. Vector shared with mero-kms:
+  `/attest` sends `acceptCapabilities: ["pq/v1"]`, and the node takes only a KMS
+  that answers exactly `["rollback/v1", "pq/v1"]` (committed by `attest_binding_v2`,
+  which hashes the list as reported): one without `pq/v1`, or one a relay kept from
+  reporting it, is refused before any key is asked for ("upgrade mero-kms";
+  `a_kms_without_pq_is_refused_whatever_the_policy`). Every fetch and probe makes a
+  one-time ML-KEM-1024 key (`MlKemSealKey`), binds it (`request_binding_v3`), signs
+  its SHA-256, sends it (`mlKemEncapsulationKey`) and opens a v3 release (`open_v3`,
+  the KMS's `mlKemCiphertext`): the key hex, or the counters record. An answer
+  without the ciphertext is refused. `sealed-key/v1` and `v2` (X25519 alone) are
+  gone ([1.0.0-rc.41: post-quantum only](https://calimero-network.github.io/core/operate/compatibility/#100-rc41-post-quantum-only)).
+  The signed policy's `kms.required_capabilities`
+  (`KmsAttestationPolicy::required_capabilities`) is still enforced against the
+  attested list, and cannot loosen this. Vector shared with mero-kms:
   `the_v3_wire_format_matches_the_published_vectors`.
 - **TLS** (`build_kms_http_client`): reqwest over `calimero-utils-tls`'s rustls
   `ClientConfig` (`client_config_with_identity`) on the aws-lc-rs provider, offering

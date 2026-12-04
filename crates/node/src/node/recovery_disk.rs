@@ -107,10 +107,8 @@ pub fn on_disk(row: &calimero_log::PortableRow) -> bool {
 /// What the writer keeps between passes.
 #[derive(Default)]
 pub(crate) struct RecoveryWriter {
-    /// The receipt key's attestation every file carries.
+    /// The hybrid receipt key's attestation (`receipt-key.v4`) every file carries.
     attestation: OnceLock<Value>,
-    /// Its `hybrid=true` form (`receipt-key.v4`), which format-3 files carry.
-    attestation_hybrid: OnceLock<Value>,
     /// The SHA-256 of the last `holder` or `system` body written, by
     /// subject, so an unchanged one is not written again.
     last: Mutex<HashMap<String, String>>,
@@ -121,22 +119,18 @@ pub(crate) struct RecoveryWriter {
 pub struct RecoveryPass {
     /// Files written.
     pub written: usize,
-    /// Apps held here whose holder has no backup key, or on a post-quantum-only
-    /// node an X25519 one (format 1): not recoverable without a mero-kms.
+    /// Apps held here whose holder has no backup key, or one that is not an X-Wing
+    /// key (an X25519 one set before the post-quantum cutover): not recoverable
+    /// without a mero-kms.
     pub without_key: usize,
 }
 
 impl Node {
     /// The attestation of this node's receipt key that its recovery files
-    /// carry (`purpose=receipts` over [`disk::attestation_nonce`]); with
-    /// `hybrid`, as `hybrid=true` answers it, binding the hybrid key
-    /// (`receipt-key.v4`), which format-3 files carry.
-    async fn recovery_attestation(&self, hybrid: bool) -> EyreResult<Value> {
-        let cached = if hybrid {
-            &self.recovery.attestation_hybrid
-        } else {
-            &self.recovery.attestation
-        };
+    /// carry (`purpose=receipts` over [`disk::attestation_nonce`]), binding the
+    /// hybrid key (`receipt-key.v4`).
+    async fn recovery_attestation(&self) -> EyreResult<Value> {
+        let cached = &self.recovery.attestation;
         if let Some(v) = cached.get() {
             return Ok(v.clone());
         }
@@ -144,21 +138,12 @@ impl Node {
         let governance = self.sys(SystemState::governance);
         let mut report = [0; 64];
         report[..32].copy_from_slice(&nonce);
-        report[32..].copy_from_slice(&if hybrid {
-            calimero_client::attest::hybrid_receipt_key_binding(
-                self.receipt_hybrid_public(),
-                &governance,
-                &self.config.cluster,
-                self.config.node_id,
-            )
-        } else {
-            calimero_client::attest::receipt_key_binding(
-                &self.receipt_public(),
-                &governance,
-                &self.config.cluster,
-                self.config.node_id,
-            )
-        });
+        report[32..].copy_from_slice(&calimero_client::attest::hybrid_receipt_key_binding(
+            self.receipt_hybrid_public(),
+            &governance,
+            &self.config.cluster,
+            self.config.node_id,
+        ));
         let quote = self
             .quoter
             .quote_in(crate::attest::Lane::Peer, report)
@@ -173,8 +158,7 @@ impl Node {
             node: self.config.node_id,
             mock: self.config.attestation == crate::attest::Mode::Mock,
             receipt_key: Some(hex::encode(self.receipt_public())),
-            receipt_key_hybrid: hybrid
-                .then(|| hex::encode(self.receipt_hybrid_public().as_bytes())),
+            receipt_key_hybrid: Some(hex::encode(self.receipt_hybrid_public().as_bytes())),
             governance: Some(governance),
             kms: None,
             job_key: None,
@@ -219,26 +203,14 @@ impl Node {
             pass.without_key = self.apps.read().map(|a| a.len()).unwrap_or_default();
             return Ok(pass);
         }
-        let attestation = self.recovery_attestation(false).await?;
-        // Once the cluster signs hybrid, files to an X-Wing key are format 3:
-        // a node of an earlier release, which reads format 2 at most, no
-        // longer shares the cluster. A post-quantum-only node writes format 3
-        // from the start.
-        let attestation_hybrid = if self.hybrid_only() {
-            Some(self.recovery_attestation(true).await?)
-        } else {
-            None
-        };
+        let attestation = self.recovery_attestation().await?;
         let signer = NodeSigner {
-            key: &self.receipt_key,
+            key: &self.receipt_hybrid,
             attestation: &attestation,
-            hybrid: attestation_hybrid
-                .as_ref()
-                .map(|a| (&self.receipt_hybrid, a)),
         };
-        // Each key parsed once: X25519 (format 1) or X-Wing (format 2, or 3
-        // signed hybrid). A post-quantum-only node writes no format-1 file: an
-        // X25519 key counts as none.
+        // Each key parsed once; every file is format 3. A key that is not an
+        // X-Wing one (an X25519 key set before the post-quantum cutover) counts
+        // as none: no format-1 file is written.
         let recipients: HashMap<String, disk::Recipient> = keys
             .iter()
             .filter_map(|(name, key)| {
@@ -246,9 +218,6 @@ impl Node {
                     name.clone(),
                     disk::Recipient::from_hex(&key.public_key).ok()?,
                 ))
-            })
-            .filter(|(_, to)| {
-                !(self.config.post_quantum_only && matches!(to, disk::Recipient::X25519(_)))
             })
             .collect();
         let recipient = |holder: &BackupHolder| recipients.get(&holder.key());

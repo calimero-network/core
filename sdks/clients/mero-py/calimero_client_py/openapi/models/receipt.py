@@ -6,17 +6,13 @@ from attrs import field as _attrs_field
 
 from ..types import UNSET, Unset
 
-from ..types import UNSET, Unset
-from typing import Union
-
 T = TypeVar("T", bound="Receipt")
 
 
 @_attrs_define
 class Receipt:
     """The answering node's signature (receipt key, hex) over `(app, index, SHA-256(JCS(result)), node)`, and its hybrid
-    key's (`hybridSignature`, Ed25519 + ML-DSA-65, hex) when the request asks with `x-calimero-signatures: ed25519+ml-
-    dsa-65`.
+    key's (`hybridSignature`, Ed25519 + ML-DSA-65, hex).
 
         Attributes:
             app (str):
@@ -25,7 +21,7 @@ class Receipt:
             node (int):
             key (str):
             signature (str):
-            hybrid_signature (Union[Unset, str]):
+            hybrid_signature (str):
     """
 
     app: str
@@ -34,7 +30,7 @@ class Receipt:
     node: int
     key: str
     signature: str
-    hybrid_signature: Union[Unset, str] = UNSET
+    hybrid_signature: str
     additional_properties: dict[str, Any] = _attrs_field(init=False, factory=dict)
 
     def to_dict(self) -> dict[str, Any]:
@@ -62,10 +58,9 @@ class Receipt:
                 "node": node,
                 "key": key,
                 "signature": signature,
+                "hybridSignature": hybrid_signature,
             }
         )
-        if hybrid_signature is not UNSET:
-            field_dict["hybridSignature"] = hybrid_signature
 
         return field_dict
 
@@ -84,7 +79,7 @@ class Receipt:
 
         signature = d.pop("signature")
 
-        hybrid_signature = d.pop("hybridSignature", UNSET)
+        hybrid_signature = d.pop("hybridSignature")
 
         receipt = cls(
             app=app,

@@ -129,9 +129,9 @@ struct NoiseInitiator {
     /// `e`, then the payload sealed under `es`.
     let message1: Data
 
-    /// `payload` rides in message 1 (a hybrid handshake's ML-KEM
-    /// encapsulation key; empty for a classic one). `fixedEphemeral` pins the
-    /// ephemeral secret, for the published test vectors only.
+    /// `payload` rides in message 1 (the hybrid handshake's ML-KEM
+    /// encapsulation key; empty only in the published envelope vectors'
+    /// handshake). `fixedEphemeral` pins the ephemeral secret, for those vectors only.
     init(remoteStatic: Data, prologue: Data, fixedEphemeral: Data? = nil, payload: Data = Data()) throws {
         var state = NoiseSymmetricState()
         state.mixHash(prologue)

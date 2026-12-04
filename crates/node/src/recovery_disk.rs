@@ -2,27 +2,25 @@
 //! whoever upgrades the app ([`crate::system::SystemState::backup_holder`]),
 //! never with K_c, so they outlive every mero-kms.
 //!
-//! A file is `MAGIC`, the header's length (u32, big-endian), the header
-//! (JSON, [`Header`]), the node's signature over the format's signing label
-//! ([`SIGNING_LABEL`] in format 1) and the header bytes, then the body. The
-//! signature is the receipt key's 64-byte Ed25519 one, or in format 3
-//! ([`MAGIC_V3`]: sealed as format 2, written to an X-Wing key once the
-//! cluster signs hybrid) the receipt key's hybrid `ed25519+ml-dsa-65` one
-//! ([`signature_bytes`]), the header naming that key (`signingKeyHybrid`). The body is the plaintext sealed as a file is
+//! A file is its format's magic line ([`MAGIC_V3`]), the header's length (u32,
+//! big-endian), the header (JSON, [`Header`]), the node's signature over the
+//! format's signing label and the header bytes, then the body. A node writes
+//! format 3 only: the signature is the receipt key's hybrid
+//! `ed25519+ml-dsa-65` one ([`signature_bytes`]), the header naming that key
+//! (`signingKeyHybrid`). The body is the plaintext sealed as a file is
 //! ([`crate::files::FileSealer`]: 64 KiB AES-256-GCM chunks) under a fresh
-//! data key; that key is sealed to the holder's public key with HPKE (RFC
-//! 9180, base mode, HKDF-SHA256, AES-256-GCM) into `enc` and `wrappedKey`:
-//! format 1 ([`MAGIC`]) to an X25519 key with DHKEM(X25519, HKDF-SHA256)
-//! ([`HPKE_INFO`], [`HPKE_AAD`]), format 2 ([`MAGIC_V2`]) to an X-Wing key
-//! (`kem: "x-wing"`, labels ending `v2`); the key's kind picks
-//! the format, and the signer whether an X-Wing one is format 2 or 3
+//! data key; that key is sealed to the holder's X-Wing public key with HPKE
+//! (RFC 9180, base mode, HKDF-SHA256, AES-256-GCM, `kem: "x-wing"`) into `enc`
+//! and `wrappedKey`. Format 2 ([`MAGIC_V2`], the same sealing under an Ed25519
+//! signature) is still read; format 1 ([`MAGIC`], sealed to an X25519 key) is
+//! refused
 //! ([Recovery files](https://calimero-network.github.io/core/protocol/storage/#recovery-files)).
 //! The header names the ciphertext's SHA-256 and the plaintext's size and
 //! SHA-256, so the signature covers every byte.
 //!
 //! The signing key is the node's receipt key, and the header carries its
-//! attestation (`purpose=receipts`, nonce [`attestation_nonce`]; in format 3
-//! with `hybrid=true`, binding the hybrid key, `receipt-key.v4`): whoever
+//! attestation (`purpose=receipts`, nonce [`attestation_nonce`], binding the
+//! hybrid key, `receipt-key.v4`): whoever
 //! opens a file checks, against Intel's root and the mero-tee release's
 //! signed measurements, that attested hardware wrote it. The node holds
 //! only public keys: nothing it keeps opens a file it wrote.
@@ -38,7 +36,6 @@ use std::path::{Path, PathBuf};
 
 use calimero_identity::hybrid::HybridKeyPair;
 use calimero_log::PortableRow;
-use ed25519_dalek::{Signer, SigningKey};
 use eyre::Result as EyreResult;
 use ring::digest::{Context, SHA256};
 use serde::{Deserialize, Serialize};
@@ -48,9 +45,9 @@ use zeroize::{Zeroize, Zeroizing};
 use calimero_client::recovery::signing_message;
 pub use calimero_client::recovery::{
     attestation_nonce, format_of, magic, new_keypair, open_key, public_of, seal_key,
-    signature_bytes, verify_header, BackupHolder, Header, KeyKind, Kind, Recipient, FORMAT,
-    FORMAT_HYBRID, FORMAT_X25519, FORMAT_X_WING, HPKE_AAD, HPKE_INFO, KEM_X_WING, MAGIC, MAGIC_V2,
-    MAGIC_V3, MAX_HEADER_BYTES, SIGNING_LABEL, SUFFIX,
+    signature_bytes, verify_header, BackupHolder, Header, Kind, Recipient, X25519BackupKey, FORMAT,
+    FORMAT_HYBRID, FORMAT_X25519, FORMAT_X_WING, KEM_X_WING, MAGIC, MAGIC_V2, MAGIC_V3,
+    MAX_HEADER_BYTES, SUFFIX,
 };
 
 use crate::files::{FileOpener, FileSealer};
@@ -106,34 +103,17 @@ impl Drop for AppMeta {
     }
 }
 
-/// The node's signer: its receipt key and that key's attestation.
+/// The node's signer: its hybrid receipt key and that key's attestation
+/// (`receipt-key.v4`). Every file it signs is format 3.
 pub struct NodeSigner<'a> {
-    pub key: &'a SigningKey,
+    pub key: &'a HybridKeyPair,
     pub attestation: &'a Value,
-    /// Once the cluster signs hybrid: the receipt key's hybrid form (whose
-    /// Ed25519 half is `key`) and its `hybrid=true` attestation. A file
-    /// sealed to an X-Wing key is then format 3, signed by both halves; one
-    /// sealed to an X25519 key stays format 1.
-    pub hybrid: Option<(&'a HybridKeyPair, &'a Value)>,
 }
 
 impl NodeSigner<'_> {
-    /// The format of a file sealed to `recipient`, and the attestation it
-    /// carries.
-    fn format_for(&self, recipient: &Recipient) -> (u32, &Value) {
-        match (recipient.format(), self.hybrid) {
-            (FORMAT_X_WING, Some((_, attestation))) => (FORMAT_HYBRID, attestation),
-            (format, _) => (format, self.attestation),
-        }
-    }
-
-    /// The signature over a header of `format`.
-    fn sign(&self, format: u32, header_bytes: &[u8]) -> Vec<u8> {
-        let message = signing_message(format, header_bytes);
-        match self.hybrid {
-            Some((pair, _)) if format == FORMAT_HYBRID => pair.sign(&message),
-            _ => self.key.sign(&message).to_bytes().to_vec(),
-        }
+    /// The signature over a format-3 header.
+    fn sign(&self, header_bytes: &[u8]) -> Vec<u8> {
+        self.key.sign(&signing_message(FORMAT_HYBRID, header_bytes))
     }
 }
 
@@ -222,7 +202,7 @@ fn write_parts(
         cipher.flush()?;
         drop(cipher);
         let (enc, wrapped) = seal_key(recipient, &data_key)?;
-        let (format, attestation) = signer.format_for(recipient);
+        let format = FORMAT_HYBRID;
         let header = Header {
             format,
             kind: subject.kind,
@@ -240,20 +220,17 @@ fn write_parts(
             recipient: recipient.to_hex(),
             enc: hex::encode(enc),
             wrapped_key: hex::encode(wrapped),
-            kem: (format != FORMAT_X25519).then(|| KEM_X_WING.to_owned()),
+            kem: Some(KEM_X_WING.to_owned()),
             size: done.size,
             sha256: hex::encode(done.sha256),
             body_bytes: cipher_bytes,
             body_sha256: hex_sha256(cipher_hash),
-            signing_key: hex::encode(signer.key.verifying_key().to_bytes()),
-            signing_key_hybrid: signer
-                .hybrid
-                .filter(|_| format == FORMAT_HYBRID)
-                .map(|(pair, _)| hex::encode(pair.public_key().as_bytes())),
-            attestation: attestation.clone(),
+            signing_key: hex::encode(signer.key.public_key().ed25519()),
+            signing_key_hybrid: Some(hex::encode(signer.key.public_key().as_bytes())),
+            attestation: signer.attestation.clone(),
         };
         let header_bytes = serde_json::to_vec(&header)?;
-        let signature = signer.sign(format, &header_bytes);
+        let signature = signer.sign(&header_bytes);
         let mut file = BufWriter::new(File::create(file_tmp)?);
         file.write_all(magic(format))?;
         file.write_all(&u32::try_from(header_bytes.len())?.to_be_bytes())?;
@@ -597,8 +574,8 @@ mod tests {
         }
     }
 
-    fn signer_key() -> SigningKey {
-        SigningKey::from_bytes(&[3; 32])
+    fn signer_key() -> HybridKeyPair {
+        HybridKeyPair::from_seed(&[3; 32])
     }
 
     fn rows() -> Vec<PortableRow> {
@@ -616,38 +593,17 @@ mod tests {
         rows
     }
 
-    /// The hybrid form of [`signer_key`], as a node holds it.
-    fn hybrid_of(key: &SigningKey) -> HybridKeyPair {
-        HybridKeyPair::from_seed(&key.to_bytes())
-    }
-
-    /// An app's rows written to the holder's key read back only with that
-    /// key, after the node's signature, every byte as written: format 1 for
-    /// an X25519 key, format 2 for an X-Wing key, format 3 for one once the
-    /// node signs hybrid (an X25519 key's file stays format 1).
+    /// An app's rows written to the holder's X-Wing key read back only with that
+    /// key, after the node's hybrid signature, every byte as written: format 3.
     #[test]
     fn an_app_file_opens_only_with_its_holders_key() {
-        for (kind, hybrid, format) in [
-            (KeyKind::X25519, false, FORMAT_X25519),
-            (KeyKind::XWing, false, FORMAT_X_WING),
-            (KeyKind::XWing, true, FORMAT_HYBRID),
-            (KeyKind::X25519, true, FORMAT_X25519),
-        ] {
-            an_app_file_of(kind, hybrid, format);
-        }
-    }
-
-    fn an_app_file_of(kind: KeyKind, hybrid: bool, format: u32) {
         let dir = tempfile::tempdir().unwrap();
-        let (secret, public) = new_keypair(kind);
+        let (secret, public) = new_keypair();
         let key = signer_key();
-        let pair = hybrid_of(&key);
-        let attestation = serde_json::json!({ "mock": true });
-        let attestation_hybrid = serde_json::json!({ "mock": true, "hybrid": true });
+        let attestation = serde_json::json!({ "mock": true, "hybrid": true });
         let signer = NodeSigner {
             key: &key,
             attestation: &attestation,
-            hybrid: hybrid.then_some((&pair, &attestation_hybrid)),
         };
         let meta = AppMeta {
             record: serde_json::json!({ "appId": "app" }),
@@ -668,21 +624,16 @@ mod tests {
         let opened = read(&path).unwrap();
         assert_eq!(opened.header.app.as_deref(), Some("app"));
         assert_eq!(opened.header.recipient, public.to_hex());
-        assert_eq!(opened.header.format, format);
-        assert!(std::fs::read(&path).unwrap().starts_with(magic(format)));
-        assert_eq!(opened.signature.len(), signature_bytes(format));
+        assert_eq!(opened.header.format, FORMAT_HYBRID);
+        assert!(std::fs::read(&path)
+            .unwrap()
+            .starts_with(magic(FORMAT_HYBRID)));
+        assert_eq!(opened.signature.len(), signature_bytes(FORMAT_HYBRID));
         assert_eq!(
             opened.header.signing_key_hybrid,
-            (format == FORMAT_HYBRID).then(|| hex::encode(pair.public_key().as_bytes()))
+            Some(hex::encode(key.public_key().as_bytes()))
         );
-        assert_eq!(
-            opened.header.attestation,
-            if format == FORMAT_HYBRID {
-                attestation_hybrid
-            } else {
-                attestation
-            }
-        );
+        assert_eq!(opened.header.attestation, attestation);
         let data_key = open_key(&opened.header, &secret).unwrap();
         let mut back = Vec::new();
         let got = opened
@@ -694,28 +645,21 @@ mod tests {
         assert_eq!(got, meta);
         assert_eq!(back, rows());
         // Another holder's key opens nothing.
-        let (other, _) = new_keypair(kind);
+        let (other, _) = new_keypair();
         assert!(open_key(&opened.header, &other).is_err());
     }
 
     /// A changed header, signature or body is refused before anything
-    /// opens, in format 2 and in format 3.
+    /// opens.
     #[test]
     fn a_tampered_file_is_refused() {
-        a_tampered_file_of(false);
-        a_tampered_file_of(true);
-    }
-
-    fn a_tampered_file_of(hybrid: bool) {
         let dir = tempfile::tempdir().unwrap();
-        let (secret, public) = new_keypair(KeyKind::XWing);
+        let (secret, public) = new_keypair();
         let key = signer_key();
-        let pair = hybrid_of(&key);
         let attestation = Value::Null;
         let signer = NodeSigner {
             key: &key,
             attestation: &attestation,
-            hybrid: hybrid.then_some((&pair, &attestation)),
         };
         let path = write(dir.path(), subject(Kind::Holder), &public, &signer, |out| {
             out(b"{\"org\":\"org\"}")
@@ -740,7 +684,7 @@ mod tests {
         bad[last] ^= 1;
         std::fs::write(&path, &bad).unwrap();
         assert!(read(&path).unwrap().whole(&data_key).is_err());
-        // The signature's last byte (in format 3, ML-DSA's): it fails.
+        // The signature's last byte (ML-DSA's): it fails.
         let opened = read(&path).unwrap();
         let mut bad = good.clone();
         let at = (opened.body_offset - 1) as usize;
@@ -766,13 +710,12 @@ mod tests {
     #[test]
     fn the_newest_files_of_a_subject_are_kept() {
         let dir = tempfile::tempdir().unwrap();
-        let (_secret, public) = new_keypair(KeyKind::X25519);
+        let (_secret, public) = new_keypair();
         let key = signer_key();
         let attestation = Value::Null;
         let signer = NodeSigner {
             key: &key,
             attestation: &attestation,
-            hybrid: None,
         };
         for index in 1..=5 {
             let mut s = subject(Kind::App);
@@ -787,9 +730,7 @@ mod tests {
 
     #[test]
     fn a_holders_public_key_follows_from_its_secret() {
-        for kind in [KeyKind::X25519, KeyKind::XWing] {
-            let (secret, public) = new_keypair(kind);
-            assert_eq!(public_of(&secret, kind).unwrap(), public);
-        }
+        let (secret, public) = new_keypair();
+        assert_eq!(public_of(&secret), public);
     }
 }

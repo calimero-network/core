@@ -1030,7 +1030,7 @@ jobs:
     name: clients against merod (mero-swift)
     needs: [plan, build-release]
     if: needs.plan.outputs.clients == 'true'
-    runs-on: macos-15
+    runs-on: macos-26
     timeout-minutes: 90
     defaults:
       run:

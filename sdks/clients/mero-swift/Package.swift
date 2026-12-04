@@ -3,9 +3,13 @@ import PackageDescription
 
 let package = Package(
     name: "mero-swift",
+    // iOS 26 / macOS 26 (and Xcode 26 to build): every sealed session runs
+    // ML-KEM-1024 and every hybrid signature ML-DSA-65, which are CryptoKit's
+    // `MLKEM1024` and `MLDSA65` from those releases on. There is no classic
+    // (pre-post-quantum) fallback for older systems.
     platforms: [
-        .iOS(.v15),
-        .macOS(.v12),
+        .iOS("26.0"),
+        .macOS("26.0"),
     ],
     products: [
         .library(name: "MeroKit", targets: ["MeroKit"]),

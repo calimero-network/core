@@ -37,12 +37,6 @@ const OTHER_PUBLISHER_KEY: Rejection = Rejection::new(
     RejectionKind::Rejected,
     "the package is published under another key",
 );
-/// A release of a signer pinned to a hybrid key that carries no hybrid signature under it
-/// ([`SystemState::publisher_hybrid_key`]).
-pub(crate) const HYBRID_SIGNATURE_REQUIRED: Rejection = Rejection::new(
-    RejectionKind::Rejected,
-    "the publisher signs its releases with a hybrid key; this release carries no hybrid signature under it",
-);
 /// A release whose version is installed with other bytes.
 const OTHER_CONTENTS: Rejection = Rejection::new(
     RejectionKind::Rejected,
@@ -333,13 +327,6 @@ fn install_package(
             return reinstall(state, package, actor, release);
         }
     }
-    // Once a signer signed hybrid here, a release of it without that hybrid signature is a
-    // downgrade: its Ed25519 signature alone is what a quantum attacker could forge.
-    if let Some(pinned) = state.publisher_hybrid_key(&signer_id) {
-        if release.hybrid_key.as_deref() != Some(pinned) {
-            return Err(HYBRID_SIGNATURE_REQUIRED);
-        }
-    }
     if *state.attributes_by_release && state.ships_in_other_package(&package, &signer_id, &release)
     {
         return Err(SHIPS_IN_OTHER_PACKAGE.into());
@@ -415,9 +402,6 @@ fn reinstall(
     actor: AccountId,
     release: PackageVersion,
 ) -> Result<Value, Rejection> {
-    let pinned = (state.packages.get(&package))
-        .and_then(|record| state.publisher_hybrid_key(&record.signer_id))
-        .map(str::to_owned);
     let Some(recorded) = state
         .packages
         .get_mut(&package)
@@ -441,14 +425,6 @@ fn reinstall(
     }
     if recorded.guests.is_none() && release.guests.is_some() {
         recorded.guests = release.guests;
-    }
-    // The same bytes signed hybrid all along: a record from before `HybridPublisherKeys`
-    // gains the key, and with it the pin, unless the signer is pinned to another.
-    if recorded.hybrid_key.is_none()
-        && release.hybrid_key.is_some()
-        && pinned.is_none_or(|p| release.hybrid_key.as_deref() == Some(p.as_str()))
-    {
-        recorded.hybrid_key = release.hybrid_key;
     }
     // The registry serving it to anyone makes it public; nothing makes it private again,
     // and a private install leaves a record from before as it is.

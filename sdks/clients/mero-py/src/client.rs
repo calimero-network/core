@@ -20,6 +20,8 @@ mod directory;
 mod org_recovery;
 mod prelude;
 mod recover;
+#[cfg(test)]
+mod recovery_vectors;
 mod sealed;
 mod streams;
 mod tls;
@@ -634,9 +636,7 @@ impl PyCloudClient {
         // verifying paths (`verify_app_cluster`) pick their own.
         let nonce = hex::encode([7_u8; 32]);
         let v = self.run_repeatable(py, async |c| {
-            c.public()
-                .attestation(&nonce, None, None, None, None, None)
-                .await
+            c.public().attestation(&nonce, None, None, None, None).await
         })?;
         to_py(py, &v)
     }

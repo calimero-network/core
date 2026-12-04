@@ -29,7 +29,6 @@ import {
   signerIdOf,
   signingPayload,
   verifyManifestSignature,
-  webCryptoPublisherKey,
 } from './pack.js';
 
 const fx = (name: string) => readFileSync(new URL(`./fixtures/${name}`, import.meta.url));
@@ -60,7 +59,7 @@ function entries(mpk: Uint8Array): Map<string, Buffer> {
 
 const manifestOf = (mpk: Uint8Array) => JSON.parse(entries(mpk).get('manifest.json')!.toString('utf8'));
 
-/** The manifest without its hybrid signature, which is hedged and so differs on every signing. */
+/** The manifest without its hybrid signature, which the recorded archives (made before it) lack. */
 function withoutHybrid(manifest: { signature: { hybrid?: unknown } }) {
   const { hybrid: _h, ...signature } = manifest.signature;
   return { ...manifest, signature };
@@ -186,10 +185,11 @@ describe('tampering', () => {
   it('refuses a manifest whose signer id is not its key', async () => {
     const manifest = manifestOf(await packComputePackage(base, await key()));
     manifest.signerId = 'did:key:z6MknF3p5L5FDHJQ7FREUapuX4Wmp4MtF6WrHYaXS2B3eZQd';
-    delete manifest.signature.hybrid;
     const payload = await signingPayload(manifest);
     const sig = await crypto.subtle.sign('Ed25519', await privateKey(SEED, false), buf(payload));
     manifest.signature.signature = b64url(new Uint8Array(sig));
+    const hybrid = await hybridSigner(SEED);
+    manifest.signature.hybrid.signature = b64url(await hybrid.sign(await hybridSigningPayload(manifest)));
     await expect(verifyManifestSignature(manifest)).rejects.toThrow(/signerId mismatch/);
   });
 
@@ -404,31 +404,11 @@ describe('size bounds', () => {
   }, 60_000);
 });
 
-describe('a non-extractable key', () => {
-  it('signs the same package as the seed does', async () => {
+describe('a key without its seed', () => {
+  it('signs nothing, as the ML-DSA-65 half comes from the seed', async () => {
     const k = await key();
-    const web = await webCryptoPublisherKey(k);
-    expect(web.privateKey.extractable).toBe(false);
-    const [a, b] = [await packComputePackage(base, k), await packComputePackage(base, web)];
-    const [ea, eb] = [stableEntries(a), entries(b)];
-    // Without the seed there is no ML-DSA key: a WebCrypto key signs Ed25519 alone.
-    expect(manifestOf(b).signature.hybrid).toBeUndefined();
-    for (const [name, bytes] of ea) expect(Buffer.compare(eb.get(name)!, bytes), name).toBe(0);
-    await checkPackage(tarOf(b), k.publicKey);
-  });
-
-  it('is checked against the public key it is given', async () => {
-    const web = await webCryptoPublisherKey(await key());
-    await expect(packComputePackage(base, { ...web, publicKey: (await generatePublisherKey()).publicKey })).rejects.toThrow(
-      /signature verification failed/,
-    );
-  });
-
-  it('refuses a key that is not an Ed25519 signing key', async () => {
-    const hmac = await crypto.subtle.generateKey({ name: 'HMAC', hash: 'SHA-256' }, false, ['sign']);
-    await expect(packComputePackage(base, { privateKey: hmac, publicKey: new Uint8Array(32) })).rejects.toThrow(
-      /not an Ed25519 signing key/,
-    );
+    const ed25519Only = { privateKey: await privateKey(SEED, false), publicKey: k.publicKey };
+    await expect(packComputePackage(base, ed25519Only as never)).rejects.toThrow(/has no seed/);
   });
 });
 
@@ -559,9 +539,11 @@ describe('the hybrid signature', () => {
     await expect(verifyManifestSignature(v)).rejects.toThrow(message);
   });
 
-  it('still verifies a manifest without one, as every release before', async () => {
+  it('refuses a manifest signed by Ed25519 alone, though that signature holds', async () => {
     const v = vector();
     delete v.signature.hybrid;
-    expect(await verifyManifestSignature(v)).toBe(v.signerId);
+    await expect(verifyManifestSignature(v)).rejects.toThrow(/no hybrid signature/);
+    const recorded = manifestOf(new Uint8Array(fx('meroctl-pipelines-only.mpk')));
+    await expect(verifyManifestSignature(recorded)).rejects.toThrow(/no hybrid signature/);
   });
 });

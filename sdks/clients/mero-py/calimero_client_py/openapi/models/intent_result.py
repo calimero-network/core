@@ -26,8 +26,7 @@ class IntentResult:
             result (Any): Free-form JSON: its shape is not this API's (see the description around it for whose it is).
             events (list['AppEvent']):
             receipt (Receipt): The answering node's signature (receipt key, hex) over `(app, index, SHA-256(JCS(result)),
-                node)`, and its hybrid key's (`hybridSignature`, Ed25519 + ML-DSA-65, hex) when the request asks with
-                `x-calimero-signatures: ed25519+ml-dsa-65`.
+                node)`, and its hybrid key's (`hybridSignature`, Ed25519 + ML-DSA-65, hex).
     """
 
     index: int
