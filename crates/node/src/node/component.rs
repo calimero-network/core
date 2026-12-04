@@ -65,8 +65,8 @@ use crate::component::xcall::{
     backoff_ms, share_budget, Outgoing, XcallFrom, DELIVER_BATCH, XCALL_WINDOW_MS,
 };
 use crate::component::{
-    parse_hex32, utc_day, Applied, CallBody, CallEntry, ComponentCmd, DayUsage, FileMark, Outcome,
-    RunUsage, SysDirectory, TickEntry, UsageBook, SWEEP_EVERY_MS,
+    parse_hex32, utc_day, Applied, CallBody, CallEntry, ComponentCmd, DayUsage, Egressed, FileMark,
+    Outcome, RunUsage, SysDirectory, TickEntry, UsageBook, SWEEP_EVERY_MS,
 };
 use crate::error::ApiError;
 use crate::metrics::CallPhase;
@@ -388,6 +388,8 @@ fn entry_bytes(cmd: &mut ComponentCmd) -> (Vec<u8>, bool) {
     match cmd {
         ComponentCmd::Call(entry) => {
             entry.outcome = entry.outcome.denied(DENIED);
+            entry.egressed = None;
+            entry.opened = None;
             entry.body = None;
             entry.received.clear();
         }
@@ -415,6 +417,17 @@ fn entry_bytes(cmd: &mut ComponentCmd) -> (Vec<u8>, bool) {
         | ComponentCmd::UnloggedRun { .. } => {}
     }
     (crate::component::encode_entry(cmd), true)
+}
+
+/// Why the leader refuses a call whose egress row `apply` would not keep.
+fn call_row_refusal(row: &Egressed, caller: &Caller) -> Option<ApiError> {
+    let by = crate::api::named(caller);
+    (!crate::component::stream_row_fits(&row.refs, &by)).then(|| {
+        ApiError::bad_request(
+            "EGRESS_NOT_LOGGABLE",
+            "this call's file egress cannot be logged",
+        )
+    })
 }
 
 /// Whether an applied entry recorded none of the blobs it stored: it conflicted, or apply
@@ -502,27 +515,36 @@ fn moves_runs(outcome: &Outcome) -> bool {
 }
 
 /// The files a run opened with `bytes.open` (hex id and size), each once.
-pub(crate) type Opened = Vec<(String, u64)>;
+type OpenedFiles = Vec<(String, u64)>;
 
-/// What `internal/call` answers: the applied call, and under `opened` the files its run opened.
+/// What a call's run opened, and whether its entry carries the egress row for it.
+#[derive(Default)]
+pub(crate) struct Opened {
+    pub from: Option<Vec<String>>, // the apps the files came from; none when it opened no file
+    pub logged: bool,
+}
+
+/// What `internal/call` answers: the applied call, and under `opened` the apps the files its run
+/// opened came from and under `rowLogged` whether its entry carries their row.
 pub(super) fn applied_json(a: &Applied, opened: &Opened) -> Result<Value, ApiError> {
     let mut v = serde_json::to_value(a).map_err(|e| ApiError::internal(&e.to_string()))?;
-    if let (Some(map), false) = (v.as_object_mut(), opened.is_empty()) {
-        let _prev = map.insert("opened".to_owned(), json!(opened));
+    if let (Some(map), Some(from)) = (v.as_object_mut(), &opened.from) {
+        let _prev = map.insert("opened".to_owned(), json!(from));
+        let _prev = map.insert("rowLogged".to_owned(), json!(opened.logged));
     }
     Ok(v)
 }
 
 /// [`applied_json`] read back.
 fn applied_with_opened(mut v: Value) -> Result<(Applied, Opened), ApiError> {
-    let opened = v
-        .as_object_mut()
-        .and_then(|map| map.remove("opened"))
+    let mut take = |key| v.as_object_mut().and_then(|map| map.remove(key));
+    let from = take("opened")
         .map(serde_json::from_value)
         .transpose()
         .map_err(|e| ApiError::internal(&e.to_string()))?;
+    let logged = take("rowLogged").and_then(|l| l.as_bool()).unwrap_or(false);
     let applied = serde_json::from_value(v).map_err(|e| ApiError::internal(&e.to_string()))?;
-    Ok((applied, opened.unwrap_or_default()))
+    Ok((applied, Opened { from, logged }))
 }
 
 /// A finished run: its outcome, and the ciphertext of the files it made, which stays
@@ -534,7 +556,8 @@ struct Ran {
     _pending: Option<Arc<PendingBytes>>,
     /// What a view read, when its run recorded it (`RunExtras::read_set`).
     read_set: Option<calimero_app_host::ReadSet>,
-    opened: Opened,
+    opened: OpenedFiles,
+    from: Vec<String>, // the apps the opened files came from
 }
 
 /// A view run on this replica ([`Node::view_component`]).
@@ -718,6 +741,13 @@ impl Node {
     #[must_use]
     pub fn sweep_scans(&self) -> u64 {
         self.probes.sweep_scans.load(Ordering::Relaxed)
+    }
+
+    /// How many runs this node made for entries it was to log. Tests only.
+    #[cfg(feature = "testing")]
+    #[must_use]
+    pub fn logged_runs(&self) -> u64 {
+        self.probes.logged_runs.load(Ordering::Relaxed)
     }
 
     /// Makes the next call or run final this node logs conflict with the state it was built on. Tests only.
@@ -1123,7 +1153,7 @@ impl Node {
                 };
                 let mut out = self.engines.app().invoke(prepared, host, self.budget());
                 let read_set = out.read_set.take();
-                let opened = files.opened();
+                let (opened, from) = (files.opened(), files.opened_from());
                 print_app_logs(app_id, kind, &method, &out.logs);
                 let blobs: Vec<Blob> = out.new_files.iter_mut().flat_map(blobs_of).collect();
                 files.forget_made(&blobs);
@@ -1150,6 +1180,7 @@ impl Node {
                     _pending: Some(pending),
                     read_set,
                     opened,
+                    from,
                 }
             }
             Err(e) => Ran {
@@ -1158,6 +1189,7 @@ impl Node {
                 _pending: None,
                 read_set: None,
                 opened: Vec::new(),
+                from: Vec::new(),
             },
         }
     }
@@ -1178,6 +1210,8 @@ impl Node {
         invocation: Invocation,
         extras: RunExtras,
     ) -> Ran {
+        #[cfg(feature = "testing")]
+        let _runs = self.probes.logged_runs.fetch_add(1, Ordering::Relaxed);
         self.metered(
             meter,
             invocation.kind,
@@ -1402,6 +1436,7 @@ impl Node {
                                 _pending: None,
                                 read_set: None,
                                 opened: Vec::new(),
+                                from: Vec::new(),
                             },
                         };
                         let outcome = ran.outcome;
@@ -1792,11 +1827,14 @@ impl Node {
     }
 
     /// Run a component's call on this node, which must be the app group's leader; with the files
-    /// its run opened, which a call that did not run (a replay, a refusal) has none of.
+    /// its run opened, which a call that did not run (a replay, a refusal) has none of. `charged`
+    /// is set once the call has been counted among its caller's egress starts, whatever number
+    /// of runs it takes.
     async fn call_local_component(
         &self,
         g: &Group<AppMachine>,
         req: &CallRequest,
+        charged: &AtomicBool,
     ) -> Result<(Applied, Opened), LocalError> {
         let bundle = g
             .read_local(|m, _| m.component_bundle())
@@ -1858,7 +1896,7 @@ impl Node {
                     ..Outcome::default()
                 },
             );
-            return Ok((unreached, Opened::new()));
+            return Ok((unreached, Opened::default()));
         }
         // A read-only member's call runs, but one that would write keys or emit
         // events is refused (v1 discarded such writes; a client is told).
@@ -1897,7 +1935,8 @@ impl Node {
         let meter = self.meter(&req.app_id, &bundle);
         let mut answered = false;
         let mut persisted = Stored::default();
-        let mut opened = Opened::new();
+        let mut opened = Opened::default();
+        let mut replayed = false;
         // The run that built the entry, and when the entry was proposed: a logged
         // call's two phases (`calimero_call_phase_duration_seconds`).
         let mut ran_for = None;
@@ -1995,6 +2034,7 @@ impl Node {
                             _pending: None,
                             read_set: None,
                             opened: Vec::new(),
+                            from: Vec::new(),
                         }
                     } else {
                         let started = Instant::now();
@@ -2061,7 +2101,31 @@ impl Node {
                         }
                         ran
                     };
-                    opened.clone_from(&ran.opened);
+                    // A trap carries no app data, so no file's bytes.
+                    let sent = ran.outcome.status.carries_app_data();
+                    let egressed = app
+                        .as_ref()
+                        .filter(|_| sent)
+                        .and_then(|app| self.egressed_by_call(app, req, &ran.opened));
+                    if let Some(e) = egressed
+                        .as_ref()
+                        .and_then(|row| call_row_refusal(row, &req.caller))
+                    {
+                        refused = Some(e);
+                        return Staged::Done(Proposal::Reply(Vec::new()));
+                    }
+                    if egressed.is_some() && !charged.load(Ordering::Acquire) {
+                        // Counted before the entry exists, so a flood of calls writes no rows.
+                        if let Err(e) = self.charge_egress_start(&req.app_id, &req.caller) {
+                            refused = Some(e);
+                            return Staged::Done(Proposal::Reply(Vec::new()));
+                        }
+                        charged.store(true, Ordering::Release);
+                    }
+                    opened = Opened {
+                        from: (sent && !ran.opened.is_empty()).then(|| ran.from.clone()),
+                        logged: egressed.is_some(),
+                    };
                     let outcome = ran.outcome;
                     // A retryable run (wall clock or node unavailable) is not logged and does not spend the
                     // key.
@@ -2113,6 +2177,8 @@ impl Node {
                         body,
                         received,
                         body_hash: body_hash(req),
+                        egressed,
+                        opened: opened.from.clone(),
                     }));
                     // The files are on a majority of the replicas before the entry that marks
                     // them is proposed; if not, nothing is logged and the key is not spent.
@@ -2132,19 +2198,28 @@ impl Node {
             };
             refused = None;
             answered = false;
+            replayed = false;
+            opened = Opened::default();
             moved_runs = false;
             ran_for = None;
             proposed_at = None;
             // A retry of a call that committed is its recorded answer, whatever
             // the bundle runs now: the replay comes before the ABI check.
             if let Some(key) = &req.idempotency_key {
-                if let Some((prev, spent_on)) = m.component_record(&req.caller, key) {
-                    if spent_on != body_hash(req) {
+                if let Some(saved) = m.component_record(&req.caller, key) {
+                    if saved.body_hash != body_hash(req) {
                         refused = Some(key_body_mismatch());
                         return Staged::Done(Proposal::Reply(Vec::new()));
                     }
+                    // The replay is judged on the apps the saved answer's files came from.
+                    opened = Opened {
+                        from: saved.opened,
+                        logged: saved.logged,
+                    };
+                    replayed = true;
                     return Staged::Done(Proposal::Reply(crate::app::applied_bytes(
-                        prev.index, &prev,
+                        saved.applied.index,
+                        &saved.applied,
                     )));
                 }
             }
@@ -2284,9 +2359,9 @@ impl Node {
         if answered && !a.conflict {
             self.usage.called(&meter, RunKind::Mutation);
         }
-        // Only a run whose entry was logged answers with what it opened.
-        if !(p.appended && answered) || a.conflict {
-            opened.clear();
+        // Only a run whose entry was logged, or a replay of one, answers with what it opened.
+        if !replayed && (!(p.appended && answered) || a.conflict) {
+            opened = Opened::default();
         }
         Ok((a, opened))
     }
@@ -2589,7 +2664,7 @@ impl Node {
     }
 
     /// [`Self::call_component`], and the files the call's run opened with `bytes.open`.
-    pub async fn call_component_reading(
+    pub(crate) async fn call_component_reading(
         &self,
         req: &CallRequest,
     ) -> Result<(Applied, Opened), ApiError> {
@@ -2631,11 +2706,12 @@ impl Node {
             .await?;
         }
         let body = serde_json::to_value(req).map_err(|e| ApiError::internal(&e.to_string()))?;
+        let charged = AtomicBool::new(false);
         for _attempt in 0..30 {
             // A conflict (the diff was built on state a leader change replaced)
             // applied nothing and recorded no idempotency key: run it again.
             let target = if let Some(g) = self.replica_group(&app) {
-                match self.call_local_component(&g, req).await {
+                match self.call_local_component(&g, req, &charged).await {
                     Ok((a, _)) if a.conflict => None,
                     Ok(ran) => return Ok(ran),
                     Err(LocalError::Refused(e)) => return Err(e),
@@ -2769,7 +2845,10 @@ impl Node {
         let g = self
             .app_group(app.group)
             .ok_or_else(|| ApiError::unavailable("app not hosted here"))?;
-        match self.call_local_component(&g, req).await {
+        match self
+            .call_local_component(&g, req, &AtomicBool::new(false))
+            .await
+        {
             Ok(ran) => Ok(ran),
             Err(LocalError::Refused(e)) => Err(e),
             Err(LocalError::Write(WriteError::NotLeader {
@@ -3799,7 +3878,15 @@ impl calimero_app_host::ActionHost for NodeAction {
             )
         };
         let node = Arc::clone(&self.node);
-        match self.wait(async move { node.view(&req).await }) {
+        let (app_id, caller) = (self.app_id.clone(), self.caller.clone());
+        // The files it opened are logged for the action's caller before the action sees them.
+        let ran = self.wait(async move {
+            let a = node.view(&req).await?;
+            node.egress_reads(&app_id, &caller, false, &a.opened, true)
+                .await?;
+            Ok::<_, ApiError>(a)
+        });
+        match ran {
             Some(Ok(a)) if a.timeout => Err("the view timed out".into()),
             Some(Ok(a)) => answer_bytes(&a.status, &a.result, &a.error),
             Some(Err(e)) => Err(e.message),
@@ -3820,7 +3907,17 @@ impl calimero_app_host::ActionHost for NodeAction {
             )
         };
         let node = Arc::clone(&self.node);
-        match self.wait(async move { node.call_component(&req).await }) {
+        let (app_id, caller) = (self.app_id.clone(), self.caller.clone());
+        // Judged again once its entry committed, as a client's call is.
+        let ran = self.wait(async move {
+            let (a, opened) = node.call_component_reading(&req).await?;
+            if a.status.carries_app_data() {
+                node.egress_recheck(&app_id, &caller, false, &opened)
+                    .await?;
+            }
+            Ok::<_, ApiError>(a)
+        });
+        match ran {
             Some(Ok(a)) if a.timeout => Err("the call timed out".into()),
             Some(Ok(a)) => answer_bytes(&a.status, &a.result, &a.error),
             Some(Err(e)) => Err(e.message),
@@ -4544,368 +4641,4 @@ mod judged_on_tests {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    /// A system state with the apps `sender` (org `o1`), `peer` (`o1`, named by the sender's
-    /// release) and `far` (`o2`), each of the release `declares` of its name says declares
-    /// `bytes.egress`.
-    fn sending_state(declares: &[&str]) -> crate::system::SystemState {
-        let mut s = crate::system::SystemState::default();
-        for (id, org, links) in [
-            ("sender", "o1", json!({ "peer": "peer", "far": "far" })),
-            ("peer", "o1", json!({})),
-            ("far", "o2", json!({})),
-            ("loner", "o1", json!({})),
-        ] {
-            let app: AppRecord = serde_json::from_value(json!({
-                "appId": id, "name": id, "group": 1, "bundle": "b", "owner": "alice",
-                "org": org, "grants": [], "replicas": [1], "createdAt": 0,
-                "executor": "component", "links": links,
-                "release": { "package": id, "version": "1.0.0" },
-            }))
-            .unwrap();
-            let _prev = s.apps.insert(id.into(), app);
-            let version = serde_json::from_value(json!({
-                "version": "1.0.0", "mpk": "", "mpkSize": 0, "source": "upload",
-                "services": {}, "installedBy": "alice", "installedAt": 0,
-                "bytesEgress": declares.contains(&id),
-            }))
-            .unwrap();
-            let package = crate::system::PackageRecord {
-                name: id.into(),
-                signer_id: String::new(),
-                owner: "alice".into(),
-                versions: [("1.0.0".to_owned(), version)].into(),
-            };
-            let _prev = s.packages.insert(id.into(), package);
-        }
-        s
-    }
-
-    #[test]
-    fn an_app_takes_refs_only_up_to_its_blob_limit() {
-        assert!(!over_blob_limit(
-            MAX_COMPONENT_BLOBS,
-            MAX_COMPONENT_BLOBS - 1,
-            1
-        ));
-        assert!(over_blob_limit(MAX_COMPONENT_BLOBS, MAX_COMPONENT_BLOBS, 1));
-        assert!(!over_blob_limit(
-            MAX_COMPONENT_BLOBS,
-            MAX_COMPONENT_BLOBS,
-            0
-        ));
-    }
-
-    #[test]
-    fn bytes_go_only_to_an_app_of_the_organization_the_release_names() {
-        let s = sending_state(&[]);
-        assert_eq!(xcall_bytes_refusal(&s, "sender", "peer"), None);
-        for (to, why) in [
-            ("far", "the apps are not in the same organization"),
-            (
-                "loner",
-                "the sending release's uses does not name the target",
-            ),
-            ("sender", "an app cannot send bytes to itself"),
-            ("nobody", "the target app does not exist"),
-        ] {
-            assert_eq!(xcall_bytes_refusal(&s, "sender", to), Some(why), "{to}");
-        }
-    }
-
-    #[test]
-    fn a_receiver_that_declares_egress_takes_bytes_only_from_a_sender_that_declares_it() {
-        let both = sending_state(&["sender", "peer"]);
-        let only_sender = sending_state(&["sender"]);
-        let only_receiver = sending_state(&["peer"]);
-        assert_eq!(xcall_bytes_refusal(&both, "sender", "peer"), None);
-        assert_eq!(xcall_bytes_refusal(&only_sender, "sender", "peer"), None);
-        assert_eq!(
-            xcall_bytes_refusal(&only_receiver, "sender", "peer"),
-            Some("the target declares bytes.egress and the sending release does not")
-        );
-    }
-
-    #[test]
-    fn a_call_that_starts_or_cancels_a_run_is_a_write() {
-        assert!(!writes(&Outcome::default()));
-        let mut start = Outcome::default();
-        start.compute_starts.push(crate::component::ComputeStart {
-            run: "r".into(),
-            method: "digest".into(),
-            args: calimero_log::Bytes(Vec::new()),
-            inputs: Vec::new(),
-            caps: crate::component::RunCaps {
-                fuel: 1,
-                memory_mib: 1,
-                wall_secs: 1,
-            },
-            result_method: "onDone".into(),
-            owner: String::new(),
-        });
-        assert!(writes(&start));
-        let cancel = Outcome {
-            compute_cancels: vec!["r".into()],
-            ..Outcome::default()
-        };
-        assert!(writes(&cancel));
-    }
-
-    #[test]
-    fn a_call_that_sends_an_xcall_or_starts_an_action_is_a_write() {
-        let xcall = Outcome {
-            xcalls: vec![crate::component::xcall::XcallOut {
-                refs: Vec::new(),
-                app: "other".into(),
-                method: "set".into(),
-                args: Value::Null,
-                on_behalf_of: None,
-                budget: None,
-            }],
-            ..Outcome::default()
-        };
-        assert!(writes(&xcall));
-        let action = Outcome {
-            actions: vec![crate::component::action::ActionOut {
-                id: "a.1.1.0".into(),
-                method: "fetch".into(),
-                args: Value::Null,
-            }],
-            ..Outcome::default()
-        };
-        assert!(writes(&action));
-    }
-
-    #[test]
-    fn a_final_is_charged_for_its_result_methods_files_only() {
-        use crate::component::{FileMark, FinalEntry, FinalOutcome};
-        use crate::job_wire::ReportUsage;
-        let file = |size| FileMark {
-            content_type: None,
-            id: "ab".repeat(32),
-            size,
-            sha256: calimero_log::Bytes(vec![1; 32]),
-            segments: vec!["cd".repeat(32)],
-            scope: None,
-        };
-        let entry = FinalEntry {
-            run: "r".into(),
-            attempt: 1,
-            outcome: FinalOutcome::Done,
-            report: None,
-            signature: None,
-            outputs: vec![file(10), file(20)],
-            log: None,
-            usage: ReportUsage::default(),
-            result: Outcome {
-                files: vec![file(4)],
-                ..Outcome::default()
-            },
-            base_index: 0,
-            ts_ms: 0,
-            id_term: 0,
-            id_seq: 0,
-            origins: Default::default(),
-        };
-        assert_eq!(
-            new_file_bytes(&ComponentCmd::ComputeFinal(Box::new(entry))),
-            Some(4),
-            "the outputs were charged before the entry"
-        );
-        let attempt = ComponentCmd::Barrier;
-        assert_eq!(new_file_bytes(&attempt), Some(0));
-    }
-
-    fn big_final(result_bytes: usize, outputs: usize) -> ComponentCmd {
-        use crate::component::{FileMark, FinalEntry, FinalOutcome};
-        use crate::job_wire::ReportUsage;
-        let file = |i: usize| FileMark {
-            content_type: None,
-            id: format!("{i:064x}"),
-            size: 10,
-            sha256: calimero_log::Bytes(vec![1; 32]),
-            segments: vec!["cd".repeat(32)],
-            scope: None,
-        };
-        ComponentCmd::ComputeFinal(Box::new(FinalEntry {
-            run: "r".into(),
-            attempt: 1,
-            outcome: FinalOutcome::Done,
-            report: None,
-            signature: None,
-            outputs: (0..outputs).map(file).collect(),
-            log: None,
-            usage: ReportUsage::default(),
-            result: Outcome {
-                diff: vec![crate::app::Write {
-                    key: calimero_log::Bytes(b"k".to_vec()),
-                    value: Some(calimero_log::Bytes(vec![0; result_bytes])),
-                }],
-                files: vec![file(9_999)],
-                ..Outcome::default()
-            },
-            base_index: 0,
-            ts_ms: 0,
-            id_term: 0,
-            id_seq: 0,
-            origins: Default::default(),
-        }))
-    }
-
-    #[test]
-    fn an_oversized_final_loses_only_its_result_methods_outcome() {
-        let mut cmd = big_final(2 * calimero_log::MAX_ENTRY_BYTES, 3);
-        assert_eq!(new_file_bytes(&cmd), Some(10), "the result's file");
-        let (bytes, replaced) = entry_bytes(&mut cmd);
-        assert!(replaced && bytes.len() <= calimero_log::MAX_ENTRY_BYTES);
-        let ComponentCmd::ComputeFinal(entry) = &cmd else {
-            panic!("not a final");
-        };
-        assert_eq!(entry.outputs.len(), 3, "the outputs stay");
-        assert!(entry.result.diff.is_empty() && entry.result.files.is_empty());
-        assert_eq!(new_file_bytes(&cmd), Some(0), "nothing is left to charge");
-        let blobs: Vec<Blob> = [0usize, 9_999]
-            .iter()
-            .map(|i| Blob {
-                id: format!("{i:064x}"),
-                bytes: Some(vec![1].into()),
-            })
-            .collect();
-        assert!(
-            marked_blobs(&cmd, &blobs).is_empty(),
-            "no blob is left to store"
-        );
-    }
-
-    #[test]
-    fn file_sizes_that_overflow_refuse_the_entry() {
-        let mut cmd = big_final(10, 2);
-        if let ComponentCmd::ComputeFinal(entry) = &mut cmd {
-            let mut second = entry.result.files[0].clone();
-            entry.result.files[0].size = u64::MAX;
-            second.size = 1;
-            entry.result.files.push(second);
-        }
-        assert_eq!(new_file_bytes(&cmd), None);
-    }
-
-    #[test]
-    fn the_component_cache_key_matches_its_known_answer() {
-        assert_eq!(
-            hex::encode(component_cache_key(&[7; 32])),
-            "76c96b3cbf04b23fd1e753c6b064af2c6825aca228d1be3897621b9d4714e8af"
-        );
-    }
-
-    #[test]
-    fn the_due_slot_is_the_latest_one_aligned_to_the_install_time() {
-        let every = Duration::from_secs(1);
-        assert_eq!(due_slot(10_000, every, 9_000), None, "before install");
-        assert_eq!(due_slot(10_000, every, 10_999), None, "no slot yet");
-        assert_eq!(due_slot(10_000, every, 11_000), Some(11_000));
-        assert_eq!(due_slot(10_000, every, 11_999), Some(11_000));
-        // Five missed slots collapse into the latest one.
-        assert_eq!(due_slot(10_000, every, 16_500), Some(16_000));
-        assert_eq!(due_slot(10_000, Duration::ZERO, 16_500), None);
-    }
-
-    #[test]
-    fn compute_and_compute_result_methods_are_refused_to_every_caller() {
-        let abi = calimero_app_host::Abi::from_json(&json!({
-            "abiVersion": 1,
-            "methods": {
-                "digest": { "kind": "compute", "compute": { "fuel": 1, "result": "onDone" } },
-                "onDone": { "kind": "call", "computeResult": true, "allowSystem": true },
-                "plain": { "kind": "call", "allowSystem": true, "public": true },
-            }
-        }))
-        .unwrap();
-        let prepared = Prepared {
-            hash: String::new(),
-            abi,
-            inner: std::sync::Arc::new(()),
-        };
-        let account = Caller::Account {
-            account: "alice".to_owned(),
-        };
-        for caller in [account, Caller::System, Caller::Public] {
-            for (view, from_action) in [(false, false), (true, false), (false, true)] {
-                for method in ["digest", "onDone"] {
-                    let refused =
-                        abi_check(&prepared, method, &caller, view, true, from_action, false)
-                            .unwrap_err();
-                    assert_eq!(refused.details["code"], "WrongKind", "{method} {caller:?}");
-                }
-            }
-        }
-        assert!(abi_check(
-            &prepared,
-            "plain",
-            &Caller::System,
-            false,
-            true,
-            false,
-            false
-        )
-        .is_ok());
-    }
-
-    #[test]
-    fn the_anonymous_caller_reaches_a_public_view_only_through_the_public_route() {
-        let abi = calimero_app_host::Abi::from_json(&json!({
-            "abiVersion": 1,
-            "methods": {
-                "shown": { "kind": "view", "publicView": true },
-                "hidden": { "kind": "view" },
-            }
-        }))
-        .unwrap();
-        let prepared = Prepared {
-            hash: String::new(),
-            abi,
-            inner: std::sync::Arc::new(()),
-        };
-        let check = |method: &str, caller: &Caller, view: bool, route: bool| {
-            abi_check(&prepared, method, caller, view, true, false, route)
-        };
-        let account = Caller::Account {
-            account: "alice".to_owned(),
-        };
-        assert!(check("shown", &Caller::Public, true, true).is_ok());
-        for (what, got) in [
-            (
-                "an anonymous call elsewhere",
-                check("shown", &Caller::Public, true, false),
-            ),
-            (
-                "an unmarked view",
-                check("hidden", &Caller::Public, true, true),
-            ),
-            (
-                "an account through the route",
-                check("shown", &account, true, true),
-            ),
-            (
-                "a visitor through the route",
-                check(
-                    "shown",
-                    &Caller::Visitor {
-                        link: "l".to_owned(),
-                        key: "k".to_owned(),
-                    },
-                    true,
-                    true,
-                ),
-            ),
-            ("a call of it", check("shown", &Caller::Public, false, true)),
-        ] {
-            assert!(got.is_err(), "{what}");
-        }
-        assert!(
-            check("shown", &account, true, false).is_ok(),
-            "a signed-in caller as before"
-        );
-    }
-}
+mod tests;

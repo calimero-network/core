@@ -375,7 +375,7 @@ export interface paths {
         put?: never;
         /**
          * Call a method
-         * @description A logged call: the result, the events of the call the caller receives, and the answering node's receipt. A `confirm` method answers `412` first. An app error is `422 APP_ERROR` with `details { index, code, fields }`; a trap `422 TRAP`. `args`, `result` and each event's `data` are the app's own JSON, free-form here: the app's ABI (`GET /apps/{app}/abi`, or its OpenAPI document) types them. An `idempotencyKey` starting `node:apikey:` is the node's own (an API key's follow-ups): `400 RESERVED_IDEMPOTENCY_KEY`.
+         * @description A logged call: the result, the events of the call the caller receives, and the answering node's receipt. A `confirm` method answers `412` first. An app error is `422 APP_ERROR` with `details { index, code, fields }`; a trap `422 TRAP`. `args`, `result` and each event's `data` are the app's own JSON, free-form here: the app's ABI (`GET /apps/{app}/abi`, or its OpenAPI document) types them. An `idempotencyKey` starting `node:apikey:` (an API key's follow-ups) or `page:` (a page session's keys) is the node's own: `400 RESERVED_IDEMPOTENCY_KEY`.
          *
          *     **Who:** whoever the app's grants admit (`anyone`: any signed-in account). **Step-up:** when the method is a `confirm` method of the app's ABI, answers `412 CONFIRM_REQUIRED` first; send the same request again with `confirm`, a passkey assertion over `details.challenge`.
          */
@@ -9054,7 +9054,7 @@ export interface operations {
                     "application/json": components["schemas"]["IntentResult"];
                 };
             };
-            /** @description `EXPIRED_CHALLENGE`; `RESERVED_IDEMPOTENCY_KEY`; `UNKNOWN_CHALLENGE` */
+            /** @description `EGRESS_NOT_LOGGABLE`; `EXPIRED_CHALLENGE`; `RESERVED_IDEMPOTENCY_KEY`; `UNKNOWN_CHALLENGE` */
             400: {
                 headers: {
                     [name: string]: unknown;
@@ -9135,7 +9135,7 @@ export interface operations {
                     "application/json": components["schemas"]["Error"];
                 };
             };
-            /** @description `QUOTA_EXCEEDED` */
+            /** @description `QUOTA_EXCEEDED`; `RATE_LIMITED`: a node's limit on open streams, ceremonies, sign-ups or stream starts (a stream share, a sign-up or a stream start with `Retry-After` and its `details`). `details` of `RATE_LIMITED`: a `RetryAfter`. */
             429: {
                 headers: {
                     [name: string]: unknown;
@@ -9729,7 +9729,7 @@ export interface operations {
                     "application/vnd.calimero.stream": string;
                 };
             };
-            /** @description `BAD_ARGS_HEADER`; `BAD_BODY`; `EXPIRED_CHALLENGE`; `NO_BODY_EXPECTED`; `RESERVED_IDEMPOTENCY_KEY`; `RESERVED_METHOD`; `UNKNOWN_CHALLENGE` */
+            /** @description `BAD_ARGS_HEADER`; `BAD_BODY`; `EGRESS_NOT_LOGGABLE`; `EXPIRED_CHALLENGE`; `NO_BODY_EXPECTED`; `RESERVED_IDEMPOTENCY_KEY`; `RESERVED_METHOD`; `UNKNOWN_CHALLENGE` */
             400: {
                 headers: {
                     [name: string]: unknown;
@@ -9810,7 +9810,7 @@ export interface operations {
                     "application/json": components["schemas"]["Error"];
                 };
             };
-            /** @description `QUOTA_EXCEEDED`; `TOO_MANY_BODIES`; `TOO_MANY_UNUSED_BODIES`. `details` of `TOO_MANY_BODIES`: a `RetryAfter`. */
+            /** @description `QUOTA_EXCEEDED`; `RATE_LIMITED`: a node's limit on open streams, ceremonies, sign-ups or stream starts (a stream share, a sign-up or a stream start with `Retry-After` and its `details`); `TOO_MANY_BODIES`; `TOO_MANY_UNUSED_BODIES`. `details` of `RATE_LIMITED`: a `RetryAfter`, `TOO_MANY_BODIES`: a `RetryAfter`. */
             429: {
                 headers: {
                     [name: string]: unknown;

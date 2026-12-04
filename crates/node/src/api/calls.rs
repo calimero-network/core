@@ -11,6 +11,7 @@ use super::files::{files_gate_p, refuse_pipeline_key};
 use super::*;
 use crate::event_streams::Full;
 use crate::event_streams::StreamSlot;
+use crate::idempotency::{FOLLOW_UP_KEY_PREFIX, PAGE_KEY_PREFIX};
 use axum::extract::FromRequest;
 
 #[derive(Deserialize)]
@@ -127,6 +128,10 @@ async fn component_intents(
     mut body: IntentBody,
 ) -> Result<Response, ApiError> {
     crate::types::require_app_component(app)?;
+    if p.bound_app().is_some() {
+        body.idempotency_key =
+            (body.idempotency_key.take()).map(|k| format!("{PAGE_KEY_PREFIX}{k}"));
+    }
     let app_id = app.app_id.clone();
     let method = node
         .prepared_for(&node.running_bundle(app))
@@ -199,6 +204,7 @@ async fn component_intents(
             sys_index: p.sys_index,
             site: p.site(),
             body: call_body,
+            own_page: p.bound_app().is_some(),
             ..CallRequest::new(app_id.clone(), body.method, body.args, p.caller.clone())
         })
         .await
@@ -214,8 +220,10 @@ async fn component_intents(
         }
         other => other?,
     };
-    node.egress_reads(&app_id, &p.caller, p.bound_app().is_some(), &opened, false)
-        .await?;
+    if applied.status.carries_app_data() {
+        node.egress_recheck(&app_id, &p.caller, p.bound_app().is_some(), &opened)
+            .await?;
+    }
     // A call (never a view, which a replica answers itself) names the app's leader.
     Ok(with_leader_hint(
         node,
@@ -235,10 +243,15 @@ pub(super) async fn call_consented(
 ) -> Result<(u64, Value), ApiError> {
     let (a, opened) = node
         .call_component_reading(&CallRequest {
-            idempotency_key: Some(idempotency_key),
+            idempotency_key: Some(if p.bound_app().is_some() {
+                format!("{PAGE_KEY_PREFIX}{idempotency_key}")
+            } else {
+                idempotency_key
+            }),
             consent: Some(consent),
             sys_index: p.sys_index,
             site: p.site(),
+            own_page: p.bound_app().is_some(),
             ..CallRequest::new(
                 follow_up.app.clone(),
                 follow_up.method.clone(),
@@ -247,14 +260,10 @@ pub(super) async fn call_consented(
             )
         })
         .await?;
-    node.egress_reads(
-        &follow_up.app,
-        &p.caller,
-        p.bound_app().is_some(),
-        &opened,
-        false,
-    )
-    .await?;
+    if a.status.carries_app_data() {
+        node.egress_recheck(&follow_up.app, &p.caller, p.bound_app().is_some(), &opened)
+            .await?;
+    }
     applied_refusal(&a).map_or(Ok((a.index, a.result)), Err)
 }
 
@@ -265,10 +274,8 @@ async fn intents(
     Json(body): Json<IntentBody>,
 ) -> Result<Response, ApiError> {
     not_reserved(&body.method)?;
-    if body
-        .idempotency_key
-        .as_deref()
-        .is_some_and(|k| k.starts_with(crate::idempotency::FOLLOW_UP_KEY_PREFIX))
+    if (body.idempotency_key.as_deref())
+        .is_some_and(|k| k.starts_with(FOLLOW_UP_KEY_PREFIX) || k.starts_with(PAGE_KEY_PREFIX))
     {
         return Err(ApiError::bad_request(
             "RESERVED_IDEMPOTENCY_KEY",

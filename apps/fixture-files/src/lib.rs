@@ -22,11 +22,17 @@ pub struct BodyOwner {
     pub caller: String,
 }
 
-#[derive(serde::Serialize, AbiType)]
+#[derive(serde::Serialize, serde::Deserialize, AbiType)]
 pub struct ReadOut {
     /// The size in bytes, as a decimal string.
     pub size: String,
     pub sha256: String,
+}
+
+#[derive(serde::Serialize, AbiType)]
+pub struct CountedRead {
+    pub puts: String,
+    pub size: String,
 }
 
 #[derive(serde::Serialize, AbiType)]
@@ -53,11 +59,33 @@ pub struct Files {
     kept: UnorderedMap<String, BlobRef>,
     /// Padding that pushes an entry past the log's size cap.
     pad: UnorderedMap<String, String>,
+    /// What the `readNoted` action read, under `last`: the digest of the file.
+    noted: UnorderedMap<String, String>,
+}
+
+/// `{ id }`, as an action passes it on.
+#[derive(serde::Serialize)]
+struct IdArg<'a> {
+    id: &'a BlobRef,
+}
+
+/// `{ id, method }`, as `startReadNoted` starts the action.
+#[derive(serde::Serialize)]
+struct ReadNotedArgs<'a> {
+    id: &'a BlobRef,
+    method: &'a str,
+}
+
+/// `{ sha256 }`, as an action passes it on.
+#[derive(serde::Serialize)]
+struct NoteArg<'a> {
+    sha256: &'a str,
 }
 
 #[app::error]
 pub enum Error {
     Failed,
+    Leaked { sha256: String },
 }
 
 /// The `len` bytes of `seed`'s stream: splitmix64 words, little endian.
@@ -316,6 +344,18 @@ impl Files {
         read_all(&id)
     }
 
+    /// `readFile` with the count of puts, which a client may watch: it refreshes with each put,
+    /// not with every entry.
+    #[app::view(subscribable)]
+    pub fn watch_counted(&self, id: BlobRef) -> app::Result<CountedRead> {
+        let puts = self.puts.get()?.to_string();
+        let read = read_all(&id)?;
+        Ok(CountedRead {
+            puts,
+            size: read.size,
+        })
+    }
+
     /// Answers the view with these parts as a stream; what it would return is dropped.
     #[app::view]
     pub fn stream_parts(&self, parts: Vec<PartArg>) -> app::Result<()> {
@@ -422,8 +462,63 @@ impl Files {
         read_rounds(&id, max, rounds)
     }
 
+    /// Starts the `readNoted` action for the file `id`, reading it as `method` (`view` or `call`).
+    pub fn start_read_noted(&mut self, id: BlobRef, method: String) -> app::Result<String> {
+        env::start_action(
+            "readNoted",
+            &ReadNotedArgs {
+                id: &id,
+                method: &method,
+            },
+        )
+    }
+
+    /// An action: reads the file through a nested view (`readFile`) or call (`touchFile`) and
+    /// writes its digest under `last` through `noteRead`.
+    #[app::action]
+    pub fn read_noted(ctx: &mut ActionCtx, id: BlobRef, method: String) -> app::Result<()> {
+        let read: ReadOut = if method == "call" {
+            ctx.call("touchFile", &IdArg { id: &id })?
+        } else {
+            ctx.view("readFile", &IdArg { id: &id })?
+        };
+        ctx.call::<(), _>(
+            "noteRead",
+            &NoteArg {
+                sha256: &read.sha256,
+            },
+        )?;
+        Ok(())
+    }
+
+    /// Only the app's own actions write here (`allow(action)`).
+    #[app::allow(action)]
+    pub fn note_read(&mut self, sha256: String) -> app::Result<()> {
+        self.noted.insert(&"last".to_owned(), &sha256)?;
+        Ok(())
+    }
+
+    /// The digest `readNoted` wrote.
+    #[app::view]
+    pub fn last_noted(&self) -> app::Result<Option<String>> {
+        Ok(self.noted.get(&"last".to_owned())?)
+    }
+
     /// `readFile` as a call, which is logged.
     pub fn touch_file(&mut self, id: BlobRef) -> app::Result<ReadOut> {
+        self.puts.add(1)?;
+        read_all(&id)
+    }
+
+    /// Reads the file and fails with the digest of what it read in the error's fields.
+    pub fn leak_file(&mut self, id: BlobRef) -> app::Result<()> {
+        let read = read_all(&id)?;
+        app::bail!(Error::Leaked { sha256: read.sha256 })
+    }
+
+    /// `touchFile` for a call that comes with a byte body, which it ignores.
+    #[app::accepts_body]
+    pub fn touch_file_with_body(&mut self, id: BlobRef) -> app::Result<ReadOut> {
         self.puts.add(1)?;
         read_all(&id)
     }

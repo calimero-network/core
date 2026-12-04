@@ -1,6 +1,7 @@
 //! The world of the bytes egress tests: a three-node cluster, an organization, an app of a
 //! release that declares `bytes.egress` or not, and one file in it.
 
+use std::sync::Arc;
 use std::time::Duration;
 
 use calimero_client::types::ViewsRequestConsistency;
@@ -286,4 +287,46 @@ pub async fn big_file(w: &World) -> String {
         .unwrap();
     applied_everywhere(&w.c, &w.app, put.index).await;
     s(&put.result)
+}
+
+/// Makes every node hold the call answers that reach their post-commit egress check, or not.
+pub fn hold_answers(w: &World, hold: bool) {
+    for cfg in &w.c.configs {
+        calimero_node::testing::hold_call_answers(&cfg.data_dir, hold);
+    }
+}
+
+/// Waits until a call answer is parked after its entry committed.
+pub async fn wait_parked(w: &World) {
+    for _ in 0..200 {
+        if w.c
+            .configs
+            .iter()
+            .any(|c| calimero_node::testing::parked_call_answers(&c.data_dir) > 0)
+        {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    panic!("the call's answer was never parked");
+}
+
+/// Starts `client`'s call of `method` on the world's file under `key`, and returns once its
+/// answer is parked after the call's entry committed.
+pub async fn parked_call(
+    w: &World,
+    client: &Arc<Client>,
+    (method, key): (&'static str, Option<&'static str>),
+) -> tokio::task::JoinHandle<Result<Value, calimero_client::Error>> {
+    hold_answers(w, true);
+    let (client, app, file) = (Arc::clone(client), w.app.clone(), w.file.clone());
+    let call = tokio::spawn(async move {
+        let got = client
+            .apps()
+            .call(&app, method, Some(json!({ "id": file })), key, None)
+            .await;
+        got.map(|a| a.result)
+    });
+    wait_parked(w).await;
+    call
 }

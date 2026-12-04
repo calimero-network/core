@@ -4,6 +4,8 @@
 //!
 //! Builds the files fixture `apps/fixture-files` from this checkout.
 
+use std::sync::Arc;
+
 use calimero_client::types::ViewsRequestConsistency;
 use calimero_client::{Client, Passkey, Request};
 use calimero_node::node::CallRequest;
@@ -15,9 +17,20 @@ use serde_json::{json, Value};
 use crate::common::egress::*;
 use crate::common::{self, code, drain, signed_up, typed, wire};
 
+mod action_reads;
+mod call_starts;
 mod cuts;
+mod errors;
+mod keys;
 mod lag;
 mod moves;
+mod page;
 mod reads;
+mod rechecks;
+mod replays;
+mod retries;
+mod row_fits;
+mod shared_runs;
 mod streams;
 mod switch;
+mod watches;

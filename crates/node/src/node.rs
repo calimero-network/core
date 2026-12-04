@@ -70,7 +70,7 @@ pub use component::{
     app_refusal, args_bytes, args_too_large, due_slot, timeout_error, Clock, BAD_BUNDLE, JOB_POLL,
     MAX_ARGS_BYTES, NOT_REACHED, TIMER_POLL, USAGE_REFRESH,
 };
-pub(crate) use component::{key_body_mismatch, key_uploader, valid_uploader, UploadOp};
+pub(crate) use component::{key_body_mismatch, key_uploader, valid_uploader, Opened, UploadOp};
 pub(crate) use component::{secret_params_key, shown_params, PIPELINE_VIEW, RUN_VIEW};
 /// The run view's types, which the API's OpenAPI registry names (`api::openapi`).
 #[cfg(test)]
@@ -429,6 +429,10 @@ pub struct CallRequest {
     /// Set only by the source's leader; peers pass it along on `internal/call`.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub refs: Vec<crate::component::CallBody>,
+    /// The caller's session was opened on the app's own page, so it is outside the organization
+    /// whoever signed in. Set only by the API.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub own_page: bool,
 }
 
 /// The node's own commands, run by [`Node::call`] only for a [`CallRequest::host`]
@@ -493,6 +497,7 @@ impl CallRequest {
             site: None,
             body: None,
             refs: Vec::new(),
+            own_page: false,
         }
     }
 
@@ -6044,14 +6049,14 @@ impl Node {
             .await
     }
 
-    /// The answer recorded for `key` of `caller` and the body it was spent on, read at the app's
-    /// read index; none when this node cannot tell, which the app's leader then judges.
+    /// The record kept for `key` of `caller`, read at the app's read index; none when this node
+    /// cannot tell, which the app's leader then judges.
     pub(crate) async fn recorded_call(
         &self,
         app_id: &str,
         caller: &Caller,
         key: &str,
-    ) -> Option<(crate::component::Applied, Option<String>)> {
+    ) -> Option<crate::component::IdemRecord> {
         let g = self.hosted(app_id)?;
         let index = self.app_read_round(&g, app_id).await?;
         g.wait_applied(index, self.config.read_wait)

@@ -605,6 +605,33 @@ pub struct CallEntry {
     /// record keeps it, so a spent key answers only the body it was spent on.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub body_hash: Option<String>,
+    /// The files the call's run opened for a caller outside the organization, which `apply` logs
+    /// as one egress row with the entry.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub egressed: Option<Egressed>,
+    /// The apps the files its run opened were received from, when it opened any and its answer
+    /// carries app data: the idempotency record keeps them, so a replay is judged on the same.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub opened: Option<Vec<String>>,
+}
+
+/// The files a call opened, as its egress row keeps them.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Egressed {
+    /// The first [`blobs::MAX_EGRESS_ROW_REFS`] distinct files, hex.
+    pub refs: Vec<String>,
+    pub ref_count: u64,
+    pub bytes: u64,
+}
+
+/// Whether an egress or export row naming `refs` (distinct hex file ids) for `by` is kept.
+pub(crate) fn stream_row_fits(refs: &[String], by: &str) -> bool {
+    let distinct: BTreeSet<_> = refs.iter().collect();
+    !refs.is_empty()
+        && distinct.len() == refs.len()
+        && refs.iter().all(|r| parse_hex32(r).is_some())
+        && by.len() <= blobs::MAX_EGRESS_BY_BYTES
 }
 
 /// A timer tick as recorded in the log
@@ -955,11 +982,17 @@ impl Applied {
 /// [Idempotency](https://calimero-network.github.io/core/protocol/write-path/#idempotency)).
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
-struct IdemRecord {
-    applied: Applied,
+pub(crate) struct IdemRecord {
+    pub applied: Applied,
     expires_ms: u64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    body_hash: Option<String>,
+    pub body_hash: Option<String>,
+    /// The apps the files the call's run opened came from, and whether its entry carried their
+    /// egress row.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub opened: Option<Vec<String>>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub logged: bool,
 }
 
 /// Where a component's idempotency records live (kept and expired by `crate::idempotency`).
@@ -1268,23 +1301,18 @@ impl AppMachine {
     /// A component's previous answer for this idempotency key, if still remembered.
     #[must_use]
     pub fn component_replay(&self, caller: &Caller, key: &str) -> Option<Applied> {
-        self.component_record(caller, key).map(|r| r.0)
+        self.component_record(caller, key).map(|r| r.applied)
     }
 
-    /// The answer recorded for `key` and the hash of the byte body it was spent on, if any.
-    pub fn component_record(
-        &self,
-        caller: &Caller,
-        key: &str,
-    ) -> Option<(Applied, Option<String>)> {
+    /// The record kept for `key`: its answer, the hash of the byte body it was spent on, if any,
+    /// and the files its run opened.
+    pub(crate) fn component_record(&self, caller: &Caller, key: &str) -> Option<IdemRecord> {
         let raw = self
             .state
             .kv
             .group()?
             .get_hidden(rows::CIDEM, idem_key(caller, key).as_bytes())?;
-        crate::stored::read::<IdemRecord>(&raw)
-            .ok()
-            .map(|r| (r.applied, r.body_hash))
+        crate::stored::read::<IdemRecord>(&raw).ok()
     }
 
     /// The state a component's run reads: the current version, shared.
@@ -1528,6 +1556,7 @@ impl AppMachine {
         caller: &Caller,
         key: &str,
         (applied, body_hash): (&Applied, Option<String>),
+        (opened, logged): (Option<&[String]>, bool),
     ) {
         let id = idem_key(caller, key);
         // The class (and so the TTL) is the call's key's prefix.
@@ -1536,6 +1565,8 @@ impl AppMachine {
             applied: applied.clone(),
             expires_ms: ts_ms.saturating_add(idempotency::ttl_ms(class)),
             body_hash,
+            opened: opened.map(<[String]>::to_vec),
+            logged,
         };
         match crate::stored::row(&record) {
             Ok(v) => idempotency::record(
@@ -1622,7 +1653,14 @@ impl AppMachine {
     ) {
         let known = key.is_some_and(|k| replay_in(tx, &Caller::System, k).is_some());
         if let (Some(key), false) = (key, known) {
-            self.remember_component(tx, ts_ms, &Caller::System, key, (applied, None));
+            self.remember_component(
+                tx,
+                ts_ms,
+                &Caller::System,
+                key,
+                (applied, None),
+                (None, false),
+            );
         }
     }
 
@@ -1638,11 +1676,7 @@ impl AppMachine {
     ) -> Applied {
         let c = &mut self.state.component;
         c.head.last_ts_ms = c.head.last_ts_ms.max(ts_ms);
-        let distinct: BTreeSet<_> = refs.iter().collect();
-        let fits = !refs.is_empty()
-            && distinct.len() == refs.len()
-            && refs.iter().all(|r| parse_hex32(r).is_some())
-            && by.len() <= blobs::MAX_EGRESS_BY_BYTES;
+        let fits = stream_row_fits(&refs, &by);
         if fits {
             let ref_count = counted.max(refs.len() as u64);
             let row = blobs::EgressRow {
@@ -1855,7 +1889,21 @@ impl AppMachine {
                 }
                 if let (Some(key), false) = (&call.idempotency_key, a.conflict) {
                     let body_hash = call.body_hash.clone();
-                    self.remember_component(tx, call.ts_ms, &call.caller, key, (&a, body_hash));
+                    let opened = (call.opened.as_deref(), call.egressed.is_some());
+                    self.remember_component(
+                        tx,
+                        call.ts_ms,
+                        &call.caller,
+                        key,
+                        (&a, body_hash),
+                        opened,
+                    );
+                }
+                if let (Some(e), false) = (&call.egressed, a.conflict) {
+                    let by = crate::api::named(&call.caller);
+                    let row = (e.refs.clone(), by, e.bytes, call.ts_ms);
+                    let logged = self.apply_stream_log(tx, index, false, e.ref_count, row);
+                    debug_assert!(logged.status == Status::Ok, "the leader checked the row");
                 }
                 // Whatever its status, a delivered xcall was answered: an app error or a trap
                 // is a final answer, never retried.
@@ -2522,6 +2570,8 @@ mod tests {
                     body: None,
                     received: Vec::new(),
                     body_hash: None,
+                    egressed: None,
+                    opened: None,
                     method: "addNote".into(),
                     args: serde_json::from_slice(args).expect("json"),
                     caller: caller.clone(),
@@ -2772,6 +2822,8 @@ mod tests {
                 body: None,
                 received: Vec::new(),
                 body_hash: None,
+                egressed: None,
+                opened: None,
                 method: "m".into(),
                 args: Value::Null,
                 caller: Caller::Account {
@@ -3013,6 +3065,8 @@ mod tests {
             body: None,
             received: Vec::new(),
             body_hash: None,
+            egressed: None,
+            opened: None,
             method: "m".into(),
             args: Value::Null,
             caller: Caller::Account {
