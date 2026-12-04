@@ -328,6 +328,15 @@ impl FileSeal {
     pub fn leaves(&self) -> bool {
         !self.held || self.final_refs > 0
     }
+
+    /// The file's id by its content: the hash of its segment list, whatever key its record has.
+    #[must_use]
+    pub fn content_id(&self) -> Option<String> {
+        let segments: Vec<[u8; 32]> = (self.segments.iter())
+            .map(|s| super::parse_hex32(s))
+            .collect::<Option<_>>()?;
+        Some(hex::encode(calimero_sealed::file::file_id(&segments)))
+    }
 }
 
 /// A blob forgotten by retention: its id, the quota it held, and the segments of a sealed file.
@@ -891,5 +900,12 @@ mod tests {
         ref_deltas(&mut d, None, Some(&tagged(2)));
         assert_eq!(d.get(&[1; 32]), Some(&-1));
         assert_eq!(d.get(&[2; 32]), Some(&2));
+    }
+
+    #[test]
+    fn a_files_content_id_is_read_off_its_segments_whatever_key_its_record_has() {
+        let mark = crate::component::FileMark::fixture(3, 10);
+        let (_, record) = BlobRecord::sealed(&mark, 0).unwrap();
+        assert_eq!(record.file.content_id().as_deref(), Some(mark.id.as_str()));
     }
 }

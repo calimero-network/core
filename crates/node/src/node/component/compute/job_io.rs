@@ -131,7 +131,8 @@ impl Node {
                 .map(|record| &record.file)
                 .ok_or_else(|| eyre::eyre!("input {} is no longer a file", input.id))?;
             inputs.push(RunInput {
-                id: input.id.clone(),
+                id: (seal.content_id())
+                    .ok_or_else(|| eyre::eyre!("input {} is no sealed file", input.id))?,
                 size: input.size,
                 sha256: input.sha256.clone(),
                 segments: seal.segments.clone(),

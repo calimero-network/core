@@ -32,6 +32,7 @@ pub mod action;
 pub mod blobs;
 pub mod budget;
 mod holds;
+mod job_ticks;
 pub mod jobs;
 mod pipelines;
 mod proofs;
@@ -1185,6 +1186,9 @@ pub struct ComponentHead {
     /// The last finished runs, oldest first; their records are kept until they leave it.
     #[serde(default)]
     pub finished_runs: VecDeque<String>,
+    /// The active runs a job started (ticks): in `active_runs`, but never the app code's.
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub job_runs: BTreeSet<String>,
     /// The ids of the jobs that are open (at most `MAX_OPEN_JOBS`).
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
     pub open_jobs: BTreeSet<String>,
@@ -2575,6 +2579,7 @@ mod tests {
         crate::stored::read(&entry[1..]).unwrap()
     }
 
+    mod job_ticks;
     mod jobs;
     mod pipelines;
     mod runs;
