@@ -202,6 +202,8 @@ private let receiptKeyDomain = Data("calimero.tee-attest.receipt-key.v3".utf8)
 private let receiptVersionJobs: UInt32 = 2
 private let jobFailReasons: Set<String> = ["fuel", "memory", "trap", "app-error", "integrity", "cancelled"]
 private let leaderFailReasons: Set<String> = ["lost", "refused", "timeout", "quota", "not-granted", "too-large"]
+/// Leader reasons whose proof may carry the job's signed report of the same reason (a wall-capped attempt).
+private let signedLeaderReasons: Set<String> = ["timeout"]
 
 private func prefixed(_ text: String) -> Data {
     let bytes = Data(text.utf8)
@@ -446,13 +448,14 @@ private func signedReason(_ outcome: String, reported: Bool) throws -> String?? 
     let reason = String(outcome.dropFirst("failed:".count))
     if jobFailReasons.contains(reason) { return .some(reason) }
     guard leaderFailReasons.contains(reason) else { throw bad }
-    return nil
+    return reported && signedLeaderReasons.contains(reason) ? .some(reason) : nil
 }
 
 /// Checks one step run's proof (core's `check_proof`): it is the run the
 /// receipt's run, step and index name, and either the leader ended it (no
 /// report, outputs or usage) or its job node signed a report that says
-/// exactly what the proof says. Answers the job key and node of a signed one.
+/// exactly what the proof says (a wall-capped `failed:timeout` may carry its
+/// job's signed `timeout` report). Answers the job key and node of a signed one.
 private func checkProof(
     _ receipt: PipelineReceipt, _ step: String, _ p: StepRunProof
 ) throws -> (key: String, node: UInt64)? {

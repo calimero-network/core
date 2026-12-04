@@ -417,6 +417,13 @@ pub enum Feature {
     /// below it an action's report is the soft error, so no leader on an earlier release drops one
     /// another counts. No entry names it.
     ReportedUsage,
+    /// A leader's `computeFinal` `timeout` that carries the job node's signed `timeout` report
+    /// and its usage: the attempt ran to its wall cap, and the run's record and receipt state
+    /// what its counters charge
+    /// ([Usage and billing](https://calimero-network.github.io/core/protocol/compute-actions/#usage-and-billing)).
+    /// An earlier release refuses a leader's outcome that carries a report, so the leader adds it
+    /// only from this version. An app's entry, not a system one.
+    SignedTimeouts,
 }
 
 /// Every feature, oldest first.
@@ -509,6 +516,7 @@ pub const FEATURES: &[Feature] = &[
     Feature::OwnUploadsAsInputs,
     Feature::OperatorSecrets,
     Feature::ReportedUsage,
+    Feature::SignedTimeouts,
 ];
 
 impl Feature {
@@ -604,6 +612,7 @@ impl Feature {
             Self::OwnUploadsAsInputs => "ownUploadsAsInputs",
             Self::OperatorSecrets => "operatorSecrets",
             Self::ReportedUsage => "reportedUsage",
+            Self::SignedTimeouts => "signedTimeouts",
         }
     }
 
@@ -611,7 +620,7 @@ impl Feature {
     /// `InviteCreatorStanding`, `BackupKeyApprovers` and `StateCaps` are rules apply reads from
     /// the logged version, and `MeteredBlobs`, `XcallBudget`, `XcallKeepsQueue`,
     /// `PipelinedCalls`, `PipelineAppCaller`, `FinalOutputsOnly`, `FileRetention`, `RunScopedFiles`,
-    /// `MeteredRuns`, `PipelineUsageBudget` and `OwnUploadsAsInputs` shape an app's entry (and `IndexedSessions` is a rule apply reads, `QuietGroups` a
+    /// `MeteredRuns`, `PipelineUsageBudget`, `OwnUploadsAsInputs` and `SignedTimeouts` shape an app's entry (and `IndexedSessions` is a rule apply reads, `QuietGroups` a
     /// Raft message a node sends by the logged version, `ReportedUsage` a run's host the leader builds by it),
     /// which the node writes by the logged version:
     /// no system entry names them.
@@ -638,6 +647,7 @@ impl Feature {
                 | Self::PipelineUsageBudget
                 | Self::OwnUploadsAsInputs
                 | Self::ReportedUsage
+                | Self::SignedTimeouts
         )
     }
 
@@ -732,7 +742,8 @@ impl Feature {
             | Self::TenantsOnReplicas
             | Self::OwnUploadsAsInputs
             | Self::OperatorSecrets
-            | Self::ReportedUsage => "1.0.0-rc.41",
+            | Self::ReportedUsage
+            | Self::SignedTimeouts => "1.0.0-rc.41",
         }
     }
 }
@@ -1985,7 +1996,8 @@ mod tests {
             | Feature::QuietGroups
             | Feature::PipelineUsageBudget
             | Feature::OwnUploadsAsInputs
-            | Feature::ReportedUsage => unreachable!("no system entry names {feature:?}"),
+            | Feature::ReportedUsage
+            | Feature::SignedTimeouts => unreachable!("no system entry names {feature:?}"),
             Feature::NamedPool => entry(json!({
                 "op": "acquireRun", "args": { "app": "app", "run": "r", "payer": "p", "fuel": 1,
                 "memory_mib": 1, "pool": "big" }

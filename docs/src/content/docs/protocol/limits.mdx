@@ -81,6 +81,17 @@ search budget: one request makes at most `MAX_SEARCHES_PER_RUN` (32) searches
 across its run and every view its xcalls reach (a view forwarded to another
 node takes the request's remaining searches with it).
 
+A run its wall clock stops (kind `Timeout` from the engine's epoch deadline) or
+a compute run its cancel stops (kind `Cancelled`) counts its **whole fuel
+budget** as used. The engine cannot know what such a run burned: compiled code
+keeps the fuel it is spending in a register and writes it back only around host
+calls and on return, and the epoch check that stops the run does not write it
+back, so the store would still show the fuel of the last host call, often next
+to nothing for a loop (`stopped_by_epoch` in
+`crates/app-engine-wasmtime/src/invoke.rs`). A run that met its deadline inside
+a host call (`HostCore::with_deadline`) wrote its fuel back first and counts
+what it used.
+
 A run's result also has to fit the log: its whole entry — arguments, diff,
 events — must stay under **1 MiB** (`calimero_log::MAX_ENTRY_BYTES`); a run
 past it is logged trapped (`HostDenied`, `entry too large`). The test harness
