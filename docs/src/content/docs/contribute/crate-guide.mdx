@@ -24,7 +24,8 @@ beside it) has its commands and detail. The same index, for agents, is
 
 | Crate | Package | What it is | Spec |
 | --- | --- | --- | --- |
-| `crates/node` | `calimero-node` | The node: system group, app groups, executor glue, routing, the HTTP API and Ops API, packages, follow-ups, blobs, files, compute and pipeline runs, the job node, the consent page, presence, search, app frontends, backups and the recovery disk, the storage key. | [Protocol overview](/protocol/overview/), [Architecture](/contribute/architecture/) |
+| `crates/node` | `calimero-node` | The node: the system group's machine in the log, app groups, executor glue, routing, the HTTP API and Ops API, packages, follow-ups, blobs, files, compute and pipeline runs, the job node, the consent page, presence, search, app frontends, backups and the recovery disk, the storage key. | [Protocol overview](/protocol/overview/), [Architecture](/contribute/architecture/) |
+| `crates/control-plane` | `calimero-control-plane` | The control plane: the system group's state as tables, its commands, `authorize`, `apply`, `prejudge`, effects, cluster versions, shards, records and proofs; no clock, network or log engine. The node runs its machine in the log; its tests, property tests and the `system_apply` fuzz target run on an in-memory group. | [System group](/protocol/system-group/), [The system group's tables](/protocol/storage/#the-system-groups-tables) |
 | `crates/log` | `calimero-log` | Multi-group Raft (openraft) over one sealed RocksDB per node; snapshots; the `log.redb` migration. | [Replication](/protocol/replication/), [Storage](/protocol/storage/) |
 | `crates/sealed` | `calimero-sealed` | The sealed HTTP transport (wire format v2), server middleware and client; byte-compatible with mero-js. | [The sealed channel](/protocol/networking/#the-sealed-channel), [Encryption in transit](/protocol/encryption/#in-transit) |
 | `crates/identity` | `calimero-identity` | WebAuthn passkeys, session tokens, API keys, confirm challenges; `testing`: a software authenticator. | [Accounts, passkeys & sessions](/protocol/identities/), [Sessions and authority](/protocol/sessions-and-authority/) |
@@ -66,7 +67,7 @@ changing these.
 
 | Crate | Package | What it is | Spec |
 | --- | --- | --- | --- |
-| `crates/primitives` | `calimero-primitives` | Ids, hashes, and the outbound and search wire types. | [Glossary](/protocol/glossary/) |
+| `crates/primitives` | `calimero-primitives` | Ids, hashes, a cluster's governance, and the outbound and search wire types. | [Glossary](/protocol/glossary/) |
 | `crates/cbor` | `calimero-cbor` | The one CBOR codec: deterministic encoding of stored values, written by the SDK in every app and read by the host and the search index. | [Collections](/build/collections/#costs-and-limits) |
 
 ## Build and development

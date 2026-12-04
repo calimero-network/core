@@ -21,7 +21,7 @@ from calimero_client_py import CloudClient, CloudError, LoginRequired, SoftPassk
 from test_cloud_v2 import ORIGIN, Cluster, code, person
 from test_cloud_v2 import pytestmark as needs_merod
 
-# core: crates/node/src/proof.rs, `RECOVERY_CODE_DOMAIN`.
+# core: crates/control-plane/src/proof.rs, `RECOVERY_CODE_DOMAIN`.
 RECOVERY_CODE_DOMAIN = b"calimero.account-recovery-code.v1\0"
 
 

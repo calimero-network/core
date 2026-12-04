@@ -508,7 +508,7 @@ impl Node {
             // Refuse what no app could run before anything is recorded: a core
             // module (an SDK 0.12 service) is `400 UNSUPPORTED_BUNDLE`, a component
             // must pass the engine's prepare.
-            if crate::types::Executor::of(&bytes) != crate::types::Executor::Component {
+            if crate::types::executor_of(&bytes) != crate::types::Executor::Component {
                 return Err(of_service(ApiError::unsupported_bundle(), &service, false));
             }
             let (main, bytes) = self

@@ -126,7 +126,7 @@ async fn component_intents(
     p: Principal,
     mut body: IntentBody,
 ) -> Result<Response, ApiError> {
-    app.require_app_component()?;
+    crate::types::require_app_component(app)?;
     let app_id = app.app_id.clone();
     let method = node
         .prepared_for(&node.running_bundle(app))

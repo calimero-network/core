@@ -1,7 +1,7 @@
 use super::*;
 use crate::encoding::key::ToKeyPart;
 use crate::store::MemStore;
-use crate::test_support::fresh;
+use crate::test_support::{fresh, Refusing};
 
 fn map() -> (UnorderedMap<String, u32, MemStore>, MemStore) {
     fresh("m")
@@ -151,4 +151,50 @@ fn tuple_keys_cover_nested_maps() {
             (("alice".into(), 2), "b".to_owned())
         ]
     );
+}
+
+/// The map's count against the entries it holds, after a write the store refused.
+fn count_and_entries(m: &UnorderedMap<String, u32, Refusing>) -> (u64, u64) {
+    (m.len().unwrap(), m.iter().count() as u64)
+}
+
+fn refused(result: Result<u64, StorageError>) {
+    assert!(
+        matches!(result, Err(StorageError::RunLimit { .. })),
+        "{result:?}"
+    );
+}
+
+#[test]
+fn an_extend_cut_short_by_a_refused_write_counts_what_it_wrote() {
+    let (store, _) = Refusing::new();
+    let mut m: UnorderedMap<String, u32, Refusing> = store.field("m");
+    let pairs: Vec<(String, u32)> = (0..4).map(|i| (format!("k{i}"), i)).collect();
+    store.refuse_after(2);
+    refused(m.extend(pairs.iter().map(|(k, v)| (k, v))));
+    assert_eq!(count_and_entries(&m), (2, 2));
+}
+
+#[test]
+fn a_retain_cut_short_by_a_refused_write_counts_what_it_removed() {
+    let (store, _) = Refusing::new();
+    let mut m: UnorderedMap<String, u32, Refusing> = store.field("m");
+    for i in 0..5 {
+        let _ = m.insert(&format!("k{i}"), &i).unwrap();
+    }
+    store.refuse_after(2);
+    refused(m.retain(|_, _| false));
+    assert_eq!(count_and_entries(&m), (3, 3));
+}
+
+#[test]
+fn a_clear_some_cut_short_by_a_refused_write_counts_what_it_removed() {
+    let (store, _) = Refusing::new();
+    let mut m: UnorderedMap<String, u32, Refusing> = store.field("m");
+    for i in 0..5 {
+        let _ = m.insert(&format!("k{i}"), &i).unwrap();
+    }
+    store.refuse_after(2);
+    refused(m.clear_some(10).map(|p| p.removed));
+    assert_eq!(count_and_entries(&m), (3, 3));
 }

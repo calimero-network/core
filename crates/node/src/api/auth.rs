@@ -1677,7 +1677,7 @@ async fn follow_ups(
         if read_only_in(node, &app, p.caller.account(), p.sys_index).await {
             return Err(ApiError::forbidden("read-only in this team"));
         }
-        app.require_app_component()?;
+        crate::types::require_app_component(&app)?;
         let confirm = node
             .prepared_for(&node.running_bundle(&app))
             .await?

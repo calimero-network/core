@@ -8,8 +8,8 @@ use serde::Serialize;
 
 use crate::collections::{Nestable, StateField};
 use crate::commons::{
-    add_count, collection_key, encode, entries, iter_entries, read_count, read_page, read_value,
-    removed_delta, Entries, KeyPath,
+    add_count, added_delta, collection_key, encode, entries, iter_entries, read_count, read_page,
+    read_value, removed_delta, until_failure, Entries, KeyPath,
 };
 use crate::encoding::value;
 use crate::error::StorageError;
@@ -197,30 +197,16 @@ impl<T: Serialize + DeserializeOwned, S: Store> Vector<T, S> {
         T: 'v,
     {
         let start = self.len()?;
-        let mut n = 0;
-        let mut failed = None;
-        for v in values {
-            let written = self
-                .storage_key(start + n)
-                .and_then(|key| Ok((key, value::to_vec(v)?)));
-            match written {
-                Ok((key, bytes)) => {
-                    self.store.put(&key, &bytes)?;
-                    n += 1;
-                }
-                Err(e) => {
-                    failed = Some(e);
-                    break;
-                }
-            }
-        }
-        // The length covers what was written even when a value failed to encode.
+        let (n, failed) = until_failure((start..).zip(values), |(index, v)| {
+            let key = self.storage_key(index)?;
+            self.store.put(&key, &value::to_vec(v)?)?;
+            Ok(1)
+        });
+        // The length covers what was written even when a value failed to encode, or its
+        // write was refused: positions stay dense, `start..start + n`.
         let len_key = self.len_key()?;
-        add_count(&mut self.store, &len_key, n as i64)?;
-        match failed {
-            Some(e) => Err(e),
-            None => Ok(n),
-        }
+        add_count(&mut self.store, &len_key, added_delta(n))?;
+        failed.map_or(Ok(n), Err)
     }
 
     /// Remove the element at `index` and return it, moving the last element into its place:
@@ -262,13 +248,15 @@ impl<T: Serialize + DeserializeOwned, S: Store> Vector<T, S> {
     /// is not longer than `len`.
     pub fn truncate(&mut self, len: u64) -> Result<u64, StorageError> {
         let have = self.len()?;
-        for index in (len..have).rev() {
+        // Last first, so a refused delete leaves the positions dense: the length moves by
+        // what was deleted, and the error is returned.
+        let (removed, failed) = until_failure((len..have).rev(), |index| {
             self.store.delete(&self.storage_key(index)?)?;
-        }
-        let removed = have.saturating_sub(len);
+            Ok(1)
+        });
         let len_key = self.len_key()?;
         add_count(&mut self.store, &len_key, removed_delta(removed))?;
-        Ok(removed)
+        failed.map_or(Ok(removed), Err)
     }
 
     /// Set the element at `index` to `f` of it, returning the new value: one read and one

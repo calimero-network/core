@@ -113,6 +113,31 @@ pub fn add_count<S: Store>(store: &mut S, key: &[u8], delta: i64) -> Result<(), 
     Ok(())
 }
 
+/// Run `step` on each item until one fails: the sum of what the steps before it answered,
+/// and the failure.
+///
+/// A bulk write uses it to move its count by what it did even when a write is refused
+/// (`RunLimit`) partway: the host wrote nothing for the refused write and kept the ones
+/// before it, so the count must cover exactly those.
+pub fn until_failure<I>(
+    items: impl IntoIterator<Item = I>,
+    mut step: impl FnMut(I) -> Result<u64, StorageError>,
+) -> (u64, Option<StorageError>) {
+    let mut done = 0;
+    for item in items {
+        match step(item) {
+            Ok(n) => done += n,
+            Err(e) => return (done, Some(e)),
+        }
+    }
+    (done, None)
+}
+
+/// A count of `n` stored entries as a positive count change.
+pub fn added_delta(n: u64) -> i64 {
+    i64::try_from(n).unwrap_or(i64::MAX)
+}
+
 /// A number of stored entries as a negative count change: a run removes far fewer than
 /// `i64::MAX`.
 pub fn removed_delta(n: u64) -> i64 {
@@ -178,17 +203,18 @@ pub fn read_count<S: Store>(store: &S, key: &[u8], name: &str) -> Result<u64, St
 pub fn clear_prefix<S: Store>(store: &mut S, prefix: &[u8]) -> Result<u64, StorageError> {
     // With no cap, `delete_some` stops only on an empty batch, so the extra read it makes
     // after reaching a cap never happens.
-    let (removed, _done) = delete_some(store, prefix, u64::MAX)?;
-    Ok(removed)
+    let (removed, done) = delete_some(store, prefix, u64::MAX);
+    done.map(|_| removed)
 }
 
 /// Delete at most `max` keys under `prefix`, in key order, a batch at a time; returns how
-/// many were deleted and whether none is left.
+/// many were deleted, and whether none is left or the delete that failed (those before it
+/// stay deleted, and are counted).
 pub fn delete_some<S: Store>(
     store: &mut S,
     prefix: &[u8],
     max: u64,
-) -> Result<(u64, bool), StorageError> {
+) -> (u64, Result<bool, StorageError>) {
     let (start, end) = bounds(prefix);
     let mut removed = 0;
     while removed < max {
@@ -196,14 +222,19 @@ pub fn delete_some<S: Store>(
         let want = (max - removed).min(u64::from(MAX_RANGE_BATCH)) as u32;
         let batch = store.range(&start, &end, false).next(want);
         if batch.is_empty() {
-            return Ok((removed, true));
+            return (removed, Ok(true));
         }
         for (k, _) in batch {
-            store.delete(&k)?;
+            if let Err(e) = store.delete(&k) {
+                return (removed, Err(e));
+            }
             removed += 1;
         }
     }
-    Ok((removed, store.range(&start, &end, false).next(1).is_empty()))
+    (
+        removed,
+        Ok(store.range(&start, &end, false).next(1).is_empty()),
+    )
 }
 
 /// Read up to `limit + 1` entries under the encoded `base` and cut the page at `limit`.

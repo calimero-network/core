@@ -86,7 +86,7 @@ pub(super) async fn manager(
     what: &str,
 ) -> Result<(super::Principal, AppRecord), ApiError> {
     let app = node.app(&node.canonical_app_id(app_id)).await?;
-    app.require_files_app()?;
+    crate::types::require_files_app(&app)?;
     let p = holder(node, headers).await?;
     require_caught_up(node.org_fresh(&app.org).await)?;
     p.within(node, &app)?;

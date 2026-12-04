@@ -60,7 +60,7 @@ pub(super) async fn files_gate_p(
     let Some(account) = p.caller.account().map(str::to_owned) else {
         return Err(ApiError::unauthenticated("sign in to use files"));
     };
-    app.require_files_app()?;
+    crate::types::require_files_app(&app)?;
     if !may_handle_files(node, &app, Some(&account)) {
         return Err(ApiError::forbidden(
             "only the app's owner and its organization's members use its files",

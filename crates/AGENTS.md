@@ -14,6 +14,7 @@ list with more detail: [crate guide](../docs/src/content/docs/contribute/crate-g
 ## The node
 
 - [node](node/AGENTS.md) (`calimero-node`) - the node itself: system group, app groups, routing, the HTTP and Ops API, packages, blobs, files and compute runs, the job node, presence, search, app frontends, backups, storage key. Its `AGENTS.md` is the node's mental model.
+- [control-plane](control-plane/AGENTS.md) (`calimero-control-plane`) - the system group's state, commands, `authorize`, `apply`, `prejudge`, effects, cluster versions, records (`types`) and proofs, with no clock, network or log engine; the node runs its machine in the log.
 - [log](log/AGENTS.md) (`calimero-log`) - multi-group Raft (openraft) over one RocksDB per node on the TD's encrypted data disk; sealed snapshots.
 - [sealed](sealed/AGENTS.md) (`calimero-sealed`) - the sealed HTTP transport (wire format v2), server middleware and client; byte-compatible with mero-js.
 - [identity](identity/AGENTS.md) (`calimero-identity`) - WebAuthn passkeys, session tokens, API keys, confirm challenges.
@@ -52,7 +53,7 @@ node refuses its bundles and answers `410 UNSUPPORTED_ENGINE` for an app it left
 
 ## Shared types
 
-- [primitives](primitives/AGENTS.md) (`calimero-primitives`) - ids, hashes, the outbound and search wire types.
+- [primitives](primitives/AGENTS.md) (`calimero-primitives`) - ids, hashes, a cluster's governance, the outbound and search wire types.
 - [cbor](cbor/AGENTS.md) (`calimero-cbor`) - the one CBOR codec: deterministic encoding of stored values (the SDK in every app, the host, the search index), a decoder, `Value` and `Tagged`.
 
 ## Build and development

@@ -545,8 +545,7 @@ async fn outside_offers(
             .is_ok())
 }
 
-/// How deep `create` references may nest: an app, the apps it creates, theirs.
-pub(crate) const MAX_UNIT_DEPTH: usize = 3;
+pub(crate) use calimero_control_plane::limits::MAX_UNIT_DEPTH;
 
 /// Creates one instance for `owner`, after the apps its release creates with it (`uses`
 /// with `mode: create`, [`unit_members`]), and waits for its `init`. `depth` counts the

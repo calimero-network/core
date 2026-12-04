@@ -14,7 +14,9 @@
 //!     under = encode_prefix(prefix)              starts_with, ..._iter    (last part a prefix)
 //! ```
 
-use crate::commons::{add_count, delete_some, iter_entries, read_page, removed_delta, scan, Entry};
+use crate::commons::{
+    add_count, delete_some, iter_entries, read_page, removed_delta, scan, until_failure, Entry,
+};
 use crate::error::StorageError;
 use crate::store::Store;
 use crate::table::{FindOpts, Iter, Page, Progress};
@@ -70,45 +72,39 @@ pub fn iter<'a, S: Store, T: 'a>(
 /// never meets a key again), and move the count at `count` once at the end; returns how many
 /// were removed.
 ///
-/// An entry `keep` cannot decode stops the walk: the count still follows what was removed
-/// before it, and the error is returned.
+/// An entry `keep` cannot decode, or a delete the store refuses, stops the walk: the count
+/// still follows what was removed before it, and the error is returned.
 pub fn retain<S: Store>(
     store: &mut S,
     own: &[u8],
     count: &[u8],
     mut keep: impl FnMut(Entry) -> Result<bool, StorageError>,
 ) -> Result<u64, StorageError> {
-    let mut removed = 0;
-    let mut failed = None;
-    for (stored, bytes) in scan(store, own) {
-        match keep((stored.clone(), bytes)) {
-            Ok(true) => {}
-            Ok(false) => {
-                store.delete(&stored)?;
-                removed += 1;
-            }
-            Err(e) => {
-                failed = Some(e);
-                break;
-            }
+    let all = scan(store, own);
+    let (removed, failed) = until_failure(all, |(stored, bytes)| {
+        if keep((stored.clone(), bytes))? {
+            return Ok(0);
         }
-    }
+        store.delete(&stored)?;
+        Ok(1)
+    });
     add_count(store, count, removed_delta(removed))?;
-    match failed {
-        Some(e) => Err(e),
-        None => Ok(removed),
-    }
+    failed.map_or(Ok(removed), Err)
 }
 
 /// Delete at most `max` entries under `own`, in key order, and move the count at `count` by
-/// one `add`; `done` says whether none is left.
+/// one `add`; `done` says whether none is left. A refused delete stops it: the count still
+/// follows what was removed, and the error is returned.
 pub fn clear_some<S: Store>(
     store: &mut S,
     own: &[u8],
     count: &[u8],
     max: u64,
 ) -> Result<Progress, StorageError> {
-    let (removed, done) = delete_some(store, own, max)?;
+    let (removed, done) = delete_some(store, own, max);
     add_count(store, count, removed_delta(removed))?;
-    Ok(Progress { removed, done })
+    Ok(Progress {
+        removed,
+        done: done?,
+    })
 }
