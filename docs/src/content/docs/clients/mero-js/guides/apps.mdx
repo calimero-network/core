@@ -178,7 +178,13 @@ const all = await client.apps.exportApp({ app });            // the whole app (o
 ```
 
 A file reaches an app as the byte body of a call, and leaves it only through an export or a streamed or public view under bytes egress.
-The client has no upload or download helper of its own.
+
+```ts
+await client.callWithBody(app, 'put', { name: 'notes.txt' }, bytes); // a Blob, Uint8Array or ArrayBuffer, up to 16 MiB
+```
+
+The args travel in the `X-Calimero-Args` header.
+A `503` is sent again with the same idempotency key, which you may pass as `{ idempotencyKey }`.
 
 ## Presence
 
