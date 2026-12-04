@@ -62,6 +62,24 @@ async fn session(session: Option<Extension<SealedSession>>) -> impl IntoResponse
     }))
 }
 
+/// How many times `/once/{tag}` ran, by tag.
+static ONCE_RUNS: Mutex<Vec<String>> = Mutex::new(Vec::new());
+
+/// A write that must run once: records each run under its tag.
+async fn once(axum::extract::Path(tag): axum::extract::Path<String>) -> impl IntoResponse {
+    ONCE_RUNS.lock().unwrap().push(tag);
+    StatusCode::CREATED
+}
+
+fn runs_of(tag: &str) -> usize {
+    ONCE_RUNS
+        .lock()
+        .unwrap()
+        .iter()
+        .filter(|t| *t == tag)
+        .count()
+}
+
 /// Attests a key known in advance.
 #[derive(Debug)]
 struct Known([u8; 32]);
@@ -127,6 +145,7 @@ async fn serve_recorded(
         .route("/events", get(events))
         .route("/caller", get(caller))
         .route("/session", get(session))
+        .route("/once/{tag}", axum::routing::post(once))
         .route("/{*rest}", any(echo));
     // The envelope wraps the router from outside, so an opened request is routed afresh.
     let app = tower::Layer::layer(
@@ -796,4 +815,74 @@ async fn a_rush_of_clients_past_the_handshake_rate_all_open_their_sessions() {
             "client {i}: {o:?}"
         );
     }
+}
+
+/// A relay in front of `node` that passes every request on, except that the
+/// first sealed request's answer, once the node has given it in full, is
+/// replaced with a forged `409 unknown_session` in the clear.
+async fn forging_relay(node: Url) -> (Url, tokio::task::JoinHandle<()>) {
+    let forged = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let http = reqwest::Client::new();
+    let relay = move |method: Method, uri: Uri, headers: HeaderMap, body: Bytes| {
+        let (node, http, forged) = (node.clone(), http.clone(), Arc::clone(&forged));
+        async move {
+            let mut request = http.request(
+                method,
+                node.join(uri.path().trim_start_matches('/')).unwrap(),
+            );
+            if let Some(content_type) = headers.get("content-type") {
+                request = request.header("content-type", content_type);
+            }
+            let response = request.body(body).send().await.unwrap();
+            let status = response.status();
+            let content_type = response.headers().get("content-type").cloned();
+            let answer = response.bytes().await.unwrap();
+            if uri.path() == "/sealed" && !forged.swap(true, std::sync::atomic::Ordering::SeqCst) {
+                let forged = serde_json::json!({
+                    "error": { "code": "unknown_session", "message": "forged" }
+                });
+                return (StatusCode::CONFLICT, axum::Json(forged)).into_response();
+            }
+            let mut out = (status, answer).into_response();
+            if let Some(content_type) = content_type {
+                let _previous = out.headers_mut().insert("content-type", content_type);
+            }
+            out
+        }
+    };
+    let app = Router::new().fallback(any(relay));
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let handle = tokio::spawn(async move {
+        axum::serve(listener, app).await.unwrap();
+    });
+    (format!("http://{addr}/").parse().unwrap(), handle)
+}
+
+/// A relay that lets a sealed request reach the node, drops its sealed answer
+/// and forges `unknown_session` in the clear cannot make the client send it
+/// again for the node to run twice: the resend names the request it repeats,
+/// and the node, which ran it, refuses the resend. Regression for a relay
+/// making a sealed client run one write twice.
+#[tokio::test]
+async fn a_forged_unknown_session_does_not_run_a_request_twice() {
+    let (node, transport, _h) = serve(SealedOptions::default()).await;
+    let (relay, _r) = forging_relay(node).await;
+    let http = reqwest::Client::new();
+    let client = Client::with_key(relay.clone(), http.clone(), transport.public_key());
+    let req = http
+        .post(relay.join("once/forged").unwrap())
+        .build()
+        .unwrap();
+    let outcome = client.execute(req).await;
+    assert_eq!(runs_of("forged"), 1, "{outcome:?}");
+    assert!(outcome.is_err(), "the answer was lost: {outcome:?}");
+
+    // The client goes on in its new session.
+    let req = http
+        .post(relay.join("once/after").unwrap())
+        .build()
+        .unwrap();
+    assert_eq!(client.execute(req).await.unwrap().status(), 201);
+    assert_eq!(runs_of("after"), 1);
 }

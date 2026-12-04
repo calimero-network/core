@@ -233,6 +233,69 @@ pub(crate) struct Sessions {
     identified: HashMap<SessionId, Session>,
     /// [`MAX_SESSIONS`], smaller in a test.
     anonymous_cap: usize,
+    /// Sessions dropped before their lifetime ended that had carried a
+    /// request: the highest request id each admitted, until its lifetime would
+    /// have ended. What [`Sessions::claim_resent`] reads for a session gone.
+    gone: HashMap<SessionId, Gone>,
+}
+
+/// What is kept of a session dropped early, for a resend that names it.
+struct Gone {
+    highest: u64,
+    until: Instant,
+}
+
+/// Dropped sessions remembered at once ([`Sessions::gone`]); past this the
+/// one whose lifetime ends first is forgotten.
+const MAX_GONE: usize = MAX_SESSIONS + MAX_IDENTIFIED_SESSIONS;
+
+/// The refusal of a resend whose original the node may have run.
+fn may_have_run() -> Refusal {
+    Refusal {
+        status: axum::http::StatusCode::CONFLICT,
+        code: "resent_request_may_have_run",
+        message: "this sealed request repeats one this node already received, which may have run; \
+                  it is not run again",
+    }
+}
+
+/// Remember `session`, dropped at `now`, in `gone` if it carried a request
+/// and its lifetime has yet to end.
+fn bury(gone: &mut HashMap<SessionId, Gone>, id: SessionId, session: &Session, now: Instant) {
+    if !session.used || session.expires <= now {
+        return;
+    }
+    if gone.len() >= MAX_GONE {
+        gone.retain(|_, gone| gone.until > now);
+    }
+    if gone.len() >= MAX_GONE {
+        let first = gone
+            .iter()
+            .min_by_key(|(_, gone)| gone.until)
+            .map(|(id, _)| *id);
+        if let Some(first) = first {
+            let _forgotten = gone.remove(&first);
+        }
+    }
+    let _previous = gone.insert(
+        id,
+        Gone {
+            highest: session.seen.highest(),
+            until: session.expires,
+        },
+    );
+}
+
+/// Drop every session of `map` that is no longer live, remembering in `gone`
+/// those dropped early.
+fn sweep(map: &mut HashMap<SessionId, Session>, gone: &mut HashMap<SessionId, Gone>, now: Instant) {
+    map.retain(|id, session| {
+        let live = session.is_live(now);
+        if !live {
+            bury(gone, *id, session, now);
+        }
+        live
+    });
 }
 
 impl Default for Sessions {
@@ -241,6 +304,7 @@ impl Default for Sessions {
             anonymous: HashMap::new(),
             identified: HashMap::new(),
             anonymous_cap: MAX_SESSIONS,
+            gone: HashMap::new(),
         }
     }
 }
@@ -268,11 +332,13 @@ impl Sessions {
             (&mut self.anonymous, self.anonymous_cap)
         };
         if map.len() >= cap {
-            map.retain(|_, session| session.is_live(now));
+            sweep(map, &mut self.gone, now);
         }
         if map.len() >= cap {
             if let Some(id) = displaced(map, cap, now) {
-                let _dropped = map.remove(&id);
+                if let Some(dropped) = map.remove(&id) {
+                    bury(&mut self.gone, id, &dropped, now);
+                }
             }
         }
         let _previous = map.insert(
@@ -292,8 +358,9 @@ impl Sessions {
     /// Drop every session past its lifetime or idle limit, and with it the
     /// only copy of its keys.
     pub fn expire(&mut self, now: Instant) {
-        self.anonymous.retain(|_, session| session.is_live(now));
-        self.identified.retain(|_, session| session.is_live(now));
+        sweep(&mut self.anonymous, &mut self.gone, now);
+        sweep(&mut self.identified, &mut self.gone, now);
+        self.gone.retain(|_, gone| gone.until > now);
     }
 
     pub fn len(&self) -> usize {
@@ -326,6 +393,37 @@ impl Sessions {
         Ok(())
     }
 
+    /// Claim request `request_id` of session `original` for a resend of it in
+    /// another session, so the node runs it at most once: refused when the
+    /// original may have run, and otherwise spent in the original, which then
+    /// refuses it as replayed if a relay holding it lets it through. A session
+    /// the node knows nothing of (it restarted, or forgot the session) cannot
+    /// run it any more, so the resend may. `proof` is the client's tag over the
+    /// claim under the original's request key, checked while that session is
+    /// live, so no one else can spend its ids.
+    pub fn claim_resent(
+        &mut self,
+        original: &SessionId,
+        request_id: u64,
+        proof: &[u8],
+        now: Instant,
+    ) -> Result<(), Refusal> {
+        if let Ok(session) = self.live(original, now) {
+            if !crate::server::resend_proof_holds(&session.keys, original, request_id, proof) {
+                return Err(crate::server::malformed());
+            }
+            return if session.seen.insert(request_id) {
+                Ok(())
+            } else {
+                Err(may_have_run())
+            };
+        }
+        match self.gone.get(original) {
+            Some(gone) if gone.until > now && request_id <= gone.highest => Err(may_have_run()),
+            _ => Ok(()),
+        }
+    }
+
     fn live(&mut self, id: &SessionId, now: Instant) -> Result<&mut Session, Refusal> {
         let map = if self.identified.contains_key(id) {
             &mut self.identified
@@ -333,7 +431,9 @@ impl Sessions {
             &mut self.anonymous
         };
         if map.get(id).is_some_and(|session| !session.is_live(now)) {
-            let _expired = map.remove(id);
+            if let Some(expired) = map.remove(id) {
+                bury(&mut self.gone, *id, &expired, now);
+            }
         }
         map.get_mut(id).ok_or(Refusal {
             status: axum::http::StatusCode::CONFLICT,
@@ -374,6 +474,11 @@ struct ReplayWindow {
 }
 
 impl ReplayWindow {
+    /// The highest id used, or the floor if none is held.
+    fn highest(&self) -> u64 {
+        self.seen.last().copied().unwrap_or(self.floor)
+    }
+
     /// `false` if `id` was used before, or is too old to tell.
     fn insert(&mut self, id: u64) -> bool {
         if id <= self.floor || !self.seen.insert(id) {
@@ -477,5 +582,74 @@ mod tests {
         sessions.insert(id(CAP + 1), keys(), None, false, later);
         assert!(sessions.keys(&newcomer, later).is_ok());
         assert_eq!(sessions.len(), CAP);
+    }
+
+    /// The proof a client sends with a resend of `original`'s `request_id`
+    /// (`server::RESEND_OF_HEADER`), under [`keys`]' request key.
+    fn resend_proof(original: &SessionId, request_id: u64) -> Vec<u8> {
+        use ring::aead::{Aad, LessSafeKey, Nonce, UnboundKey, AES_256_GCM};
+        let key = LessSafeKey::new(UnboundKey::new(&AES_256_GCM, &[0; 32]).unwrap());
+        let mut nonce = [0u8; 12];
+        nonce[..8].copy_from_slice(&request_id.to_be_bytes());
+        nonce[8..].copy_from_slice(&u32::MAX.to_be_bytes());
+        let aad = [&b"calimero.sealed.resend.v1\0"[..], original].concat();
+        key.seal_in_place_separate_tag(
+            Nonce::assume_unique_for_key(nonce),
+            Aad::from(&aad),
+            &mut [],
+        )
+        .unwrap()
+        .as_ref()
+        .to_vec()
+    }
+
+    fn code(outcome: Result<(), super::Refusal>) -> &'static str {
+        outcome.err().map_or("ok", |refusal| refusal.code)
+    }
+
+    /// A resend of a request its live session received is refused; one of a
+    /// request it has not is run, and the original is spent, so a relay that
+    /// held it back cannot have it run after all; without the original
+    /// session's key no one can claim its ids.
+    #[test]
+    fn a_resend_runs_only_if_its_live_original_did_not() {
+        let now = Instant::now();
+        let mut sessions = Sessions::default();
+        let original = id(1);
+        sessions.insert(original, keys(), None, false, now);
+        sessions.admit(&original, 1, now).unwrap();
+
+        let ran = sessions.claim_resent(&original, 1, &resend_proof(&original, 1), now);
+        assert_eq!(code(ran), "resent_request_may_have_run");
+        let held = sessions.claim_resent(&original, 2, &resend_proof(&original, 2), now);
+        assert_eq!(code(held), "ok");
+        assert_eq!(code(sessions.admit(&original, 2, now)), "replayed_request");
+        let forged = sessions.claim_resent(&original, 3, &resend_proof(&original, 4), now);
+        assert_eq!(code(forged), "malformed");
+        assert_eq!(code(sessions.admit(&original, 3, now)), "ok");
+    }
+
+    /// A session dropped to make room is remembered: a resend of a request it
+    /// admitted is refused, one of a later request runs. A session the node
+    /// knows nothing of cannot run anything, so a resend from it runs.
+    #[test]
+    fn a_resend_from_a_dropped_session_runs_only_past_what_it_admitted() {
+        let now = Instant::now();
+        let mut sessions = Sessions::with_anonymous_cap(2);
+        let original = id(1);
+        sessions.insert(original, keys(), None, false, now);
+        for request_id in 1..=3 {
+            sessions.admit(&original, request_id, now).unwrap();
+        }
+        let later = now + Duration::from_secs(1);
+        sessions.insert(id(2), keys(), None, false, later);
+        sessions.admit(&id(2), 1, later).unwrap();
+        sessions.insert(id(3), keys(), None, false, later);
+        assert!(sessions.keys(&original, later).is_err(), "dropped");
+
+        let ran = sessions.claim_resent(&original, 3, &[], later);
+        assert_eq!(code(ran), "resent_request_may_have_run");
+        assert_eq!(code(sessions.claim_resent(&original, 4, &[], later)), "ok");
+        assert_eq!(code(sessions.claim_resent(&id(9), 1, &[], later)), "ok");
     }
 }

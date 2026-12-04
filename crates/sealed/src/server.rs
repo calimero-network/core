@@ -116,6 +116,21 @@ pub const SEALED_PATH: &str = "/sealed";
 /// Content type of every sealed body.
 pub const SEALED_CONTENT_TYPE: &str = "application/vnd.calimero.sealed";
 
+/// The inner header a client puts on a request it sends again in a new
+/// session after the node answered `unknown_session`, which travels in the
+/// clear and so may be a relay's forgery sent after the node ran the request:
+/// `{hex original session id}.{original request id}.{hex proof}`, the proof
+/// the AES-256-GCM tag of nothing under the original session's request key,
+/// nonce `request_id || 0xFFFFFFFF` (an index no request uses) and AAD
+/// `RESEND_LABEL || original session id`. The node runs the resend only if
+/// the original cannot have run and never will
+/// ([`crate::session::Sessions::claim_resent`]), else refuses it
+/// `409 resent_request_may_have_run`. The node strips it: no route sees it.
+pub const RESEND_OF_HEADER: &str = "x-calimero-sealed-resend-of";
+pub(crate) const RESEND_LABEL: &[u8] = b"calimero.sealed.resend.v1\0";
+/// The frame index a resend proof's nonce carries: no request or frame uses it.
+pub(crate) const RESEND_INDEX: u32 = u32::MAX;
+
 /// The sealed session a request was opened in, set by [`intercept`] on every
 /// request it opens (last, so nothing upstream chooses it) and on no plain
 /// request. It names the client's session, not the client: anyone may open
@@ -624,8 +639,9 @@ async fn open_and_dispatch(
     transport
         .sessions()
         .admit(&envelope.session_id, envelope.request_id, Instant::now())?;
-    let (head, body_start) = split_inner(&sealed[plaintext.clone()])?;
+    let (mut head, body_start) = split_inner(&sealed[plaintext.clone()])?;
     let body = plaintext.start + body_start..plaintext.end;
+    claim_resent(transport, &mut head)?;
 
     let frames = FrameSealer::new(&keys, envelope.header, envelope.request_id);
     if head
@@ -670,6 +686,54 @@ async fn open_and_dispatch(
 
     let response = next.run(inner).await;
     Ok(seal_response(frames, response, expires))
+}
+
+/// If `head` resends a request ([`RESEND_OF_HEADER`]), claim the original so
+/// the node runs it at most once, and take the header off.
+fn claim_resent(transport: &SealedTransport, head: &mut RequestHead) -> Result<(), Refusal> {
+    let mut named = head
+        .headers
+        .iter()
+        .filter(|(name, _)| name.eq_ignore_ascii_case(RESEND_OF_HEADER));
+    let Some((_, value)) = named.next() else {
+        return Ok(());
+    };
+    if named.next().is_some() {
+        return Err(malformed());
+    }
+    let mut parts = value.split('.');
+    let (Some(original), Some(request_id), Some(proof), None) =
+        (parts.next(), parts.next(), parts.next(), parts.next())
+    else {
+        return Err(malformed());
+    };
+    let original: SessionId = hex::decode(original)
+        .ok()
+        .and_then(|id| id.try_into().ok())
+        .ok_or_else(malformed)?;
+    let request_id: u64 = request_id.parse().map_err(|_| malformed())?;
+    let proof = hex::decode(proof).map_err(|_| malformed())?;
+    transport
+        .sessions()
+        .claim_resent(&original, request_id, &proof, Instant::now())?;
+    head.headers
+        .retain(|(name, _)| !name.eq_ignore_ascii_case(RESEND_OF_HEADER));
+    Ok(())
+}
+
+/// Whether `proof` is the tag a resend of `original`'s `request_id` carries
+/// under that session's request key ([`RESEND_OF_HEADER`]).
+pub(crate) fn resend_proof_holds(
+    keys: &SessionKeys,
+    original: &SessionId,
+    request_id: u64,
+    proof: &[u8],
+) -> bool {
+    let mut tag = proof.to_vec();
+    let aad = [RESEND_LABEL, original.as_slice()].concat();
+    aead_key(&keys.request)
+        .open_in_place(nonce(request_id, RESEND_INDEX), Aad::from(&aad), &mut tag)
+        .is_ok_and(|plain| plain.is_empty())
 }
 
 fn live_session(

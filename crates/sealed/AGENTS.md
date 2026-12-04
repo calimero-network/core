@@ -75,6 +75,27 @@ The sealed transport (wire format v2) between clients and the node.
   `MAX_DISCARDED_BYTES`): a server that answers and closes with the body unread
   resets the connection, and a client still sending never sees the answer.
   Regression: `a_request_past_the_cap_is_answered_after_it_is_sent`.
+- **A resend runs at most once** (`client::SealedTransport::execute`,
+  `server::claim_resent`, `session::Sessions::claim_resent`): `unknown_session`
+  comes in the clear, so a relay can forge it after the node ran the request.
+  The client sends the request again in a new session only with the inner
+  header `x-calimero-sealed-resend-of` (`RESEND_OF_HEADER`): the original
+  session id, request id and an AES-GCM tag over them under the original's
+  request key (nonce index `0xFFFFFFFF`, which no request uses). The node runs
+  the resend only if the original cannot have run: a live original that did
+  not receive the id has it spent (so a held-back original is refused
+  `replayed_request`); one that did, or a session dropped early whose highest
+  admitted id reaches it (`Sessions::gone`, kept until the lifetime would have
+  ended), refuses it `409 resent_request_may_have_run`; a session the node
+  knows nothing of (it restarted) lets it run. The node strips the header. The
+  client does not resend at all once the original session's lifetime may be
+  over. An inner header, so an older node passes it by and an older client
+  resends as before. Residual: a node that ran the request and then restarted
+  before the resend, or `gone` flushed past `MAX_GONE` sessions dropped early,
+  still runs it again. mero-js must send the same header on its resend to be
+  covered. Tests: `a_forged_unknown_session_does_not_run_a_request_twice`,
+  `session::tests::a_resend_runs_only_if_its_live_original_did_not`,
+  `session::tests::a_resend_from_a_dropped_session_runs_only_past_what_it_admitted`.
 
 - `file` and `wrap`: what the node and the client share about app files, which are not transport.
   `file.rs` holds the segments (`SEGMENT_BYTES`, `SegmentWriter`, `SegmentReader`, `file_id`): a file is its bytes cut into 16 MiB segments named by their SHA-256, not encrypted on its own; and the AES-256-GCM STREAM (`FileSealer`, `FileOpener`) that only the recovery disk, outside the TD, uses.

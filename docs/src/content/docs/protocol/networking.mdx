@@ -100,6 +100,10 @@ exchange    POST /sealed   (content type application/vnd.calimero.sealed)
   request   header || AES-256-GCM(req key, nonce = request_id || 0u32, aad = header, inner)
   response  frames: u32 BE length || AES-256-GCM(resp key, nonce = request_id || index, aad = header, kind || data)
   inner     u32 BE head length || head (JSON) || body
+resend      after a 409 unknown_session, once, in a new session, with the inner header
+            x-calimero-sealed-resend-of: hex(session_id) "." request_id "." hex(AES-256-GCM tag
+            of nothing, old req key, nonce = request_id || 0xFFFFFFFF,
+            aad = "calimero.sealed.resend.v1\0" || session_id)
 ```
 
 The `transport_pk` the client puts in the handshake is the key it attested; a
@@ -108,7 +112,15 @@ node whose key has changed refuses it as `stale_transport_key`.
 A proxy in the middle sees opaque POSTs. It cannot read a request or a
 response, forge or reorder a frame, or replay a request. When a node restarts,
 its old transport key is gone; the client gets `stale_transport_key`, attests
-the new key and opens a new session. WebSocket upgrades cannot cross the
+the new key and opens a new session.
+
+A refusal of the envelope travels in the clear, so a proxy can forge
+`unknown_session` after the node ran a request. The client therefore sends a
+request again after it only naming the original (session, request id and a tag
+under the old session's key); the node runs the resend only if the original
+cannot have run, spends the original's id if its session is still live, and
+otherwise refuses it `409 resent_request_may_have_run`. A request is run twice
+this way only if the node ran it and then restarted before the resend. WebSocket upgrades cannot cross the
 envelope and are refused inside it.
 
 ## What is served in the clear
