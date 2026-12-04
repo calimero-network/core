@@ -283,7 +283,7 @@ async fn session_effect(
 /// when this node hosts it, and root's copy).
 fn admitted_here(node: &Node, stream: &WatchStream, principal: &Principal) -> bool {
     let org = node
-        .sys(|s| s.apps.get(&stream.app).map(|a| a.org.clone()))
+        .sys(|s| s.apps.records.get(&stream.app).map(|a| a.org.clone()))
         .and_then(|o| node.org_of(&o));
     let revoked = principal.session.as_ref().is_some_and(|c| {
         let revoked = |s: &SystemState| s.sessions.is_revoked(&c.session);
@@ -311,7 +311,7 @@ fn system_changed(node: &Node, stream: &WatchStream, effect: &SysEffect) {
     if *effect == SysEffect::Access {
         return;
     }
-    let org = node.sys(|s| s.apps.get(&stream.app).map(|a| a.org.clone()));
+    let org = node.sys(|s| s.apps.records.get(&stream.app).map(|a| a.org.clone()));
     let _marked = stream.mark_system(effect, org.as_deref(), last_entry(node, &stream.app));
 }
 
@@ -386,14 +386,14 @@ async fn holder_access(
         return Err(Access::Unknown);
     }
     let org = node
-        .sys(|s| s.apps.get(&stream.app).map(|a| a.org.clone()))
+        .sys(|s| s.apps.records.get(&stream.app).map(|a| a.org.clone()))
         .and_then(|o| node.org_of(&o));
     if !node.sys(|s| principal.admitted_on(s, &stream.app, now_secs(), org.as_ref()))
         || !session_live(node, &principal).await
     {
         return Err(Access::Lost);
     }
-    node.sys(|s| s.apps.get(&stream.app).cloned())
+    node.sys(|s| s.apps.records.get(&stream.app).cloned())
         .ok_or(Access::Lost)
 }
 
@@ -946,7 +946,7 @@ pub(super) async fn watch_events(
             owner
                 .iter()
                 .chain(app.replicas.iter())
-                .find_map(|r| s.nodes.get(r).map(|n| n.addr.clone()))
+                .find_map(|r| s.fleet.nodes.get(r).map(|n| n.addr.clone()))
         })
         .ok_or_else(|| ApiError::unavailable("no replica known"))?;
     let mut path = format!(

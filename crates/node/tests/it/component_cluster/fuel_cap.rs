@@ -292,7 +292,7 @@ async fn apps_apart(c: &Cluster, cl: &Client, bundle: &str) -> ((String, usize),
             .map(|a| a.app_id)
             .unwrap();
         let at = node
-            .sys_until(|s| s.apps.get(&app).map(|a| a.replicas.clone()))
+            .sys_until(|s| s.apps.records.get(&app).map(|a| a.replicas.clone()))
             .await
             .unwrap();
         let idx = usize::try_from(at[0]).unwrap() - 1;

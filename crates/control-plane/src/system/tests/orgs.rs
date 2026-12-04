@@ -91,7 +91,7 @@ fn manage_application_lets_a_member_upgrade_and_approve_outbound() {
         .unwrap(),
     );
     for hash in ["b1", "b2"] {
-        let _prev = m.state.bundles.insert(
+        let _prev = m.state.packages.bundles.insert(
             hash.into(),
             serde_json::from_value(json!({ "hash": hash, "size": 1, "uploadedBy": "alice" }))
                 .unwrap(),
@@ -119,7 +119,7 @@ fn manage_application_lets_a_member_upgrade_and_approve_outbound() {
         ),
         ("personal", app("personal", None, json!([]))),
     ] {
-        let _prev = m.state.apps.insert(id.into(), a);
+        let _prev = m.state.apps.records.insert(id.into(), a);
     }
     let upgrade = |app: &str, actor: &str| SystemCmd::UpgradeApp {
         compute_bundle: None,
@@ -159,7 +159,7 @@ fn manage_application_lets_a_member_upgrade_and_approve_outbound() {
         );
     }
 
-    let _prev = m.state.packages.insert(
+    let _prev = m.state.packages.records.insert(
         "p".into(),
         serde_json::from_value(json!({
             "name": "p", "signerId": "did:key:zP", "owner": "alice",
@@ -363,7 +363,7 @@ fn an_account_has_one_personal_organization_outside_its_quota() {
         .values()
         .filter(|o| !o.personal && o.role("alice") == Some(OrgRole::Owner))
         .count();
-    m.state.quotas.max_orgs_per_account = u32::try_from(owned + 1).unwrap();
+    m.state.fleet.quotas.max_orgs_per_account = u32::try_from(owned + 1).unwrap();
     let create = |id: &str, actor: &str, personal: bool| SystemCmd::CreateOrg {
         org_id: id.into(),
         name: "Team".into(),
@@ -412,7 +412,7 @@ fn an_account_has_one_personal_organization_outside_its_quota() {
     let mut app = shared(&mine);
     app.app_id = "gift".into();
     app.access = crate::types::Access::team("t".into());
-    let _prev = m.state.apps.insert("gift".into(), app);
+    let _prev = m.state.apps.records.insert("gift".into(), app);
     let transfer = |to: &str| SystemCmd::TransferApp {
         app_id: "gift".into(),
         to: to.into(),
@@ -423,7 +423,7 @@ fn an_account_has_one_personal_organization_outside_its_quota() {
         org: None,
     };
     let _ok = m.run_unproven(transfer("bob")).unwrap();
-    let gift = &m.state.apps["gift"];
+    let gift = &m.state.apps.records["gift"];
     assert_eq!(
         (gift.owner.as_str(), gift.org.as_str()),
         ("bob", p("bob").as_str())
@@ -504,10 +504,10 @@ fn once_organizations_are_ordinary_a_personal_one_is_like_any_other() {
         .values()
         .filter(|o| o.role("alice") == Some(OrgRole::Owner))
         .count();
-    m.state.quotas.max_orgs_per_account = u32::try_from(owned).unwrap();
+    m.state.fleet.quotas.max_orgs_per_account = u32::try_from(owned).unwrap();
     let refused = m.run_unproven(create("team", "alice", false)).unwrap_err();
     assert!(refused.is_quota(), "{refused}");
-    m.state.quotas.max_orgs_per_account = u32::try_from(owned + 1).unwrap();
+    m.state.fleet.quotas.max_orgs_per_account = u32::try_from(owned + 1).unwrap();
     let _ok = m.run_unproven(create("team", "alice", false)).unwrap();
     // Erin's first organization is an ordinary one she creates.
     let _ok = m.run_unproven(create("erins", "erin", false)).unwrap();
@@ -521,7 +521,7 @@ fn once_organizations_are_ordinary_a_personal_one_is_like_any_other() {
         "grants": [{ "kind": "account", "account": "carol" }],
     }))
     .unwrap();
-    let _prev = m.state.apps.insert("gift".into(), app);
+    let _prev = m.state.apps.records.insert("gift".into(), app);
     let transfer = SystemCmd::TransferApp {
         app_id: "gift".into(),
         to: "bob".into(),
@@ -535,15 +535,19 @@ fn once_organizations_are_ordinary_a_personal_one_is_like_any_other() {
         m.run_unproven(transfer),
         Err(super::NEW_OWNER_NOT_A_MEMBER.into())
     );
-    let gift = &m.state.apps["gift"];
+    let gift = &m.state.apps.records["gift"];
     assert_eq!(
         (gift.owner.as_str(), gift.org.as_str()),
         ("alice", mine.as_str())
     );
 
     // Its listed accounts still reach it without being members.
-    assert!(m.state.may_reach_self(&m.state.apps["gift"], Some("carol")));
-    assert!(!m.state.may_reach_self(&m.state.apps["gift"], Some("bob")));
+    assert!(m
+        .state
+        .may_reach_self(&m.state.apps.records["gift"], Some("carol")));
+    assert!(!m
+        .state
+        .may_reach_self(&m.state.apps.records["gift"], Some("bob")));
 }
 
 /// Deleting a team with `keep_apps` keeps the instances only it admitted: each loses the team's
@@ -611,6 +615,7 @@ fn a_team_deleted_keeping_its_instances_leaves_them_their_other_grants() {
         let _prev = m
             .state
             .apps
+            .records
             .insert(id.into(), serde_json::from_value(record).unwrap());
     }
     let delete = |team: &str, keep_apps: bool, consent: Value| SystemCmd::DeleteTeam {
@@ -647,19 +652,19 @@ fn a_team_deleted_keeping_its_instances_leaves_them_their_other_grants() {
     assert_eq!(out["keptApps"], json!(["e", "g", "m"]));
     assert_eq!(out["apps"], json!([]));
     let reaches = |m: &SystemMachine, id: &str, who: &str| {
-        m.state.may_reach_self(&m.state.apps[id], Some(who))
+        m.state.may_reach_self(&m.state.apps.records[id], Some(who))
     };
     assert!(!m.state.orgs.records["org"].teams.contains_key("u"));
-    assert_eq!(m.state.apps["g"].access, grants(json!([guest])));
+    assert_eq!(m.state.apps.records["g"].access, grants(json!([guest])));
     assert!(reaches(&m, "g", "erin"), "the guest keeps their way in");
     assert!(reaches(&m, "g", "alice"), "and the owner");
     for id in ["e", "m"] {
-        assert_eq!(m.state.apps[id].access, grants(json!([])), "{id}");
+        assert_eq!(m.state.apps.records[id].access, grants(json!([])), "{id}");
         assert!(reaches(&m, id, "alice"), "the owner alone: {id}");
         assert!(!reaches(&m, id, "bob"), "{id}");
     }
     assert_eq!(
-        m.state.apps["k"].access.grants(),
+        m.state.apps.records["k"].access.grants(),
         [Grant::Team { team: "t".into() }]
     );
     // The default deletes them, as an entry an earlier release logged does.
@@ -669,7 +674,7 @@ fn a_team_deleted_keeping_its_instances_leaves_them_their_other_grants() {
         .unwrap();
     let out = m.run_unproven(logged).unwrap();
     assert_eq!(out["apps"], json!(["d"]));
-    assert!(!m.state.apps.contains_key("d"));
+    assert!(!m.state.apps.records.contains_key("d"));
 }
 
 /// From the current-rules mark on, a `CreateOrg` without `name_fits` is
@@ -972,7 +977,7 @@ fn nested_teams() -> (SystemMachine, Soft, Soft) {
             .members
             .insert("bob".into(), false);
     }
-    let _prev = m.state.apps.insert(
+    let _prev = m.state.apps.records.insert(
         "inapp".into(),
         serde_json::from_value(json!({
             "appId": "inapp", "name": "inapp", "group": 3, "bundle": "b1",
@@ -1006,7 +1011,9 @@ fn a_team_removal_takes_the_rows_below_it() {
         .unwrap();
     let o = &m.state.orgs.records["org"];
     assert!(!o.in_team("bob", "t") && !o.in_team("bob", "c"));
-    assert!(!m.state.may_reach_self(&m.state.apps["inapp"], Some("bob")));
+    assert!(!m
+        .state
+        .may_reach_self(&m.state.apps.records["inapp"], Some("bob")));
 }
 
 /// Deleting a team that holds apps needs the deleter's passkey over
@@ -1041,10 +1048,10 @@ fn deleting_a_team_with_apps_needs_consent_over_them() {
     );
     let out = m.run(delete("t", real)).unwrap();
     assert_eq!(out["apps"], json!(["inapp"]));
-    assert!(!m.state.apps.contains_key("inapp"));
+    assert!(!m.state.apps.records.contains_key("inapp"));
 
     let (mut m, _alice, _bob) = nested_teams();
-    let _gone = m.state.apps.remove("inapp");
+    let _gone = m.state.apps.records.remove("inapp");
     let out = m.run(delete("c", serde_json::Value::Null)).unwrap();
     assert_eq!(out["apps"], json!([]));
 }
@@ -1243,7 +1250,7 @@ fn team_commands_after_the_current_rules_mark_apply_under_them() {
     }))
     .unwrap();
     assert_eq!(m.run(old).unwrap_err(), DELETE_TEAM_NEEDS_CONSENT);
-    assert!(m.state.apps.contains_key("inapp"));
+    assert!(m.state.apps.records.contains_key("inapp"));
 
     keep_invite(&mut m, "inv_link", "member", &[], 1);
     let key = crate::proof::invite_key("inv_link");
@@ -1322,11 +1329,11 @@ fn an_accounts_instance_is_reached_only_through_its_app_team() {
     let fresh = || {
         let (mut m, _alice, _bob, _carol) = proven_cluster();
         chat_org(&mut m);
-        let _prev = m.state.apps.insert("dm".into(), dm("dm", "bc"));
+        let _prev = m.state.apps.records.insert("dm".into(), dm("dm", "bc"));
         m
     };
     let m = fresh();
-    let chat = m.state.apps["dm"].clone();
+    let chat = m.state.apps.records["dm"].clone();
     let s = &m.state;
     assert!(s.may_reach_self(&chat, Some("alice")) && s.may_reach_self(&chat, Some("bob")));
     assert!(
@@ -1391,11 +1398,15 @@ fn scoping_judges_an_instance_by_its_release_and_old_entries_by_the_bundle() {
     let fresh = || {
         let (mut m, _alice, _bob, _carol) = proven_cluster();
         chat_org(&mut m);
-        let mut notes = m.state.packages["com.chat"].clone();
+        let mut notes = m.state.packages.records["com.chat"].clone();
         "com.notes".clone_into(&mut notes.name);
-        let _prev = m.state.packages.insert("com.notes".into(), notes);
+        let _prev = m.state.packages.records.insert("com.notes".into(), notes);
         for (id, package) in [("c1", "com.chat"), ("n1", "com.notes")] {
-            let _prev = m.state.apps.insert(id.into(), instance(id, package));
+            let _prev = m
+                .state
+                .apps
+                .records
+                .insert(id.into(), instance(id, package));
         }
         m
     };
@@ -1425,7 +1436,7 @@ fn scoping_judges_an_instance_by_its_release_and_old_entries_by_the_bundle() {
     let teams = |m: &SystemMachine| -> Vec<Option<String>> {
         ["c1", "n1"]
             .map(|id| {
-                let team = m.state.apps[id].access.the_team()?;
+                let team = m.state.apps.records[id].access.the_team()?;
                 m.state.orgs.records["org"].teams[team]
                     .app_package()
                     .map(str::to_owned)
@@ -1655,7 +1666,7 @@ fn a_new_app_team_gives_its_all_apps_members_a_row() {
         let (mut m, _alice, _bob, _carol) = proven_cluster();
         chat_org(&mut m);
         let s = &mut m.state;
-        let _prev = s.bundles.insert(
+        let _prev = s.packages.bundles.insert(
             "bn".into(),
             serde_json::from_value(json!({
                 "hash": "bn", "size": 1, "uploadedBy": "alice",
@@ -1663,7 +1674,7 @@ fn a_new_app_team_gives_its_all_apps_members_a_row() {
             }))
             .unwrap(),
         );
-        let _prev = s.packages.insert(
+        let _prev = s.packages.records.insert(
             "com.notes".into(),
             serde_json::from_value(json!({
                 "name": "com.notes", "signerId": "did:key:zN", "owner": "alice",
@@ -1674,7 +1685,7 @@ fn a_new_app_team_gives_its_all_apps_members_a_row() {
             }))
             .unwrap(),
         );
-        let _prev = s.apps.insert(
+        let _prev = s.apps.records.insert(
             "notes".into(),
             serde_json::from_value(json!({
                 "appId": "notes", "name": "notes", "group": 8, "bundle": "bn",
@@ -1719,21 +1730,21 @@ fn a_new_app_team_gives_its_all_apps_members_a_row() {
         assert_eq!(t.join, TeamJoin::Invite);
         assert_eq!(t.members.contains_key("dave"), flag, "{flag}");
         assert_eq!(
-            s.may_reach_self(&s.apps["notes"], Some("dave")),
+            s.may_reach_self(&s.apps.records["notes"], Some("dave")),
             flag,
             "{flag}"
         );
-        assert!(!s.may_reach_self(&s.apps["notes"], Some("carol")));
+        assert!(!s.may_reach_self(&s.apps.records["notes"], Some("carol")));
     }
     // Chat's team was there already: closing it again adds nobody.
     let mut m = fresh();
     let app = {
-        let mut a = (*m.state.apps)["notes"].clone();
+        let mut a = (*m.state.apps.records)["notes"].clone();
         a.app_id = "chat".into();
         a.bundle = "bc".into();
         a
     };
-    let _instance = m.state.apps.insert("chat".into(), app);
+    let _instance = m.state.apps.records.insert("chat".into(), app);
     let _ok = m.run_unproven(closed("com.chat", true)).unwrap();
     assert!(!m.state.orgs.records["org"].teams["chat"]
         .members
@@ -1812,7 +1823,7 @@ fn chat_org(m: &mut SystemMachine) {
         }))
         .unwrap(),
     );
-    let _prev = m.state.bundles.insert(
+    let _prev = m.state.packages.bundles.insert(
         "bc".into(),
         serde_json::from_value(json!({
             "hash": "bc", "size": 1, "uploadedBy": "alice",
@@ -1820,7 +1831,7 @@ fn chat_org(m: &mut SystemMachine) {
         }))
         .unwrap(),
     );
-    let _prev = m.state.packages.insert(
+    let _prev = m.state.packages.records.insert(
         "com.chat".into(),
         serde_json::from_value(json!({
             "name": "com.chat", "signerId": "did:key:zC", "owner": "alice",
@@ -2381,7 +2392,7 @@ fn an_organization_made_from_an_app_starts_with_its_app_team() {
     use crate::types::{caps, OrgMode};
 
     let package = |m: &mut SystemMachine| {
-        let _prev = m.state.packages.insert(
+        let _prev = m.state.packages.records.insert(
             "com.chat".into(),
             serde_json::from_value(json!({
                 "name": "com.chat", "signerId": "did:key:z", "owner": "alice",
@@ -2753,7 +2764,7 @@ fn an_organization_with_an_app_team_and_capabilities_is_all_or_nothing() {
         capabilities: Some(caps::INVITE_MEMBERS),
     };
     let (mut m, _alice, _bob, _carol) = proven_cluster();
-    let _prev = m.state.packages.insert(
+    let _prev = m.state.packages.records.insert(
         "com.chat".into(),
         serde_json::from_value(json!({
             "name": "com.chat", "signerId": "did:key:z", "owner": "alice",
@@ -3382,8 +3393,8 @@ fn root_and_acme_tenant() -> (SystemMachine, SystemState) {
         "org": "acme", "replicas": [1], "createdAt": 0
     }))
     .unwrap();
-    let _prev = tenant.apps.insert("notes".into(), app);
-    let _prev = tenant.app_invites.insert(
+    let _prev = tenant.apps.records.insert("notes".into(), app);
+    let _prev = tenant.apps.app_invites.insert(
         "k1".into(),
         serde_json::from_value(json!({ "app": "notes", "expiresAt": 99, "usesLeft": 1 })).unwrap(),
     );
@@ -3418,8 +3429,8 @@ fn a_mirror_committed_after_its_organizations_deletion_brings_nothing_back() {
     assert!(refused.to_string().contains("no longer"), "{refused}");
     assert!(!root.state.orgs.records.contains_key("acme"));
     assert!(!root.state.tenant_groups.contains_key("acme"));
-    assert!(!root.state.apps.contains_key("notes"));
-    assert!(root.state.app_invites.is_empty());
+    assert!(!root.state.apps.records.contains_key("notes"));
+    assert!(root.state.apps.app_invites.is_empty());
     assert!(!root.state.mirrored.contains_key("acme"));
 }
 
@@ -3444,15 +3455,15 @@ fn root_drops_operator_grants_as_mirrors_and_deletions_say() {
     let notes = || Grantee::App("notes".into());
     let acme = Grantee::Org("acme".into());
     grant_operator(&mut root, &[notes(), acme.clone()]);
-    tenant.apps.get_mut("notes").unwrap().owner = "bob".into();
+    tenant.apps.records.get_mut("notes").unwrap().owner = "bob".into();
     mirror(&mut root, &tenant, 1);
     assert_eq!(
-        root.state.operator_secrets["API_KEY"].grants,
+        root.state.deployments.operator_secrets["API_KEY"].grants,
         [acme.clone()].into(),
         "handed on"
     );
     assert_eq!(
-        *root.state.operator_secrets_version, 1,
+        *root.state.deployments.operator_secrets_version, 1,
         "the hand-on's drop"
     );
 
@@ -3461,16 +3472,19 @@ fn root_drops_operator_grants_as_mirrors_and_deletions_say() {
     root.state.orgs.records.get_mut("other").unwrap().org_id = "other".into();
     super::orgs::bind_tenant_group(&mut root.state, "other");
     grant_operator(&mut root, &[notes(), acme.clone()]);
-    let _gone = tenant.apps.remove("notes");
-    let _prev = tenant.moved_out.insert("notes".into(), "other".into());
+    let _gone = tenant.apps.records.remove("notes");
+    let _prev = tenant.apps.moved_out.insert("notes".into(), "other".into());
     mirror(&mut root, &tenant, 2);
-    assert_eq!(root.state.apps["notes"].org, "other");
+    assert_eq!(root.state.apps.records["notes"].org, "other");
     assert_eq!(
-        root.state.operator_secrets["API_KEY"].grants,
+        root.state.deployments.operator_secrets["API_KEY"].grants,
         [acme].into(),
         "moved out"
     );
-    assert_eq!(*root.state.operator_secrets_version, 2, "the move's drop");
+    assert_eq!(
+        *root.state.deployments.operator_secrets_version, 2,
+        "the move's drop"
+    );
 
     let _deleted = root
         .run_unproven(SystemCmd::DeleteOrg {
@@ -3480,9 +3494,11 @@ fn root_drops_operator_grants_as_mirrors_and_deletions_say() {
             at: 0,
         })
         .unwrap();
-    assert!(root.state.operator_secrets["API_KEY"].grants.is_empty());
+    assert!(root.state.deployments.operator_secrets["API_KEY"]
+        .grants
+        .is_empty());
     assert_eq!(
-        *root.state.operator_secrets_version, 3,
+        *root.state.deployments.operator_secrets_version, 3,
         "the deletion's drop"
     );
 }
@@ -3505,7 +3521,7 @@ fn deleting_an_organization_without_an_operator_grant_leaves_the_version_as_it_w
             })
             .unwrap();
         assert_eq!(
-            *root.state.operator_secrets_version, 0,
+            *root.state.deployments.operator_secrets_version, 0,
             "held elsewhere: {held}"
         );
         let written = serde_json::to_value(&root.state).unwrap();
@@ -3529,7 +3545,7 @@ fn an_app_moved_to_a_deleted_organization_is_removed_on_root() {
             records,
         })
         .unwrap();
-    assert!(root.state.apps.contains_key("notes"));
+    assert!(root.state.apps.records.contains_key("notes"));
     // The tenant hands the app to `gone`, an organization root deletes first.
     let acme = root.state.orgs.records["acme"].clone();
     let _prev = root.state.orgs.records.insert("gone".into(), acme);
@@ -3543,8 +3559,8 @@ fn an_app_moved_to_a_deleted_organization_is_removed_on_root() {
             at: 0,
         })
         .unwrap();
-    let _gone = tenant.apps.remove("notes");
-    let _prev = tenant.moved_out.insert("notes".into(), "gone".into());
+    let _gone = tenant.apps.records.remove("notes");
+    let _prev = tenant.apps.moved_out.insert("notes".into(), "gone".into());
     let records = super::tenant_sync::mirror_diff("acme", &root.state, &tenant);
     let _ok = root
         .run_unproven(SystemCmd::MirrorTenant {
@@ -3555,9 +3571,9 @@ fn an_app_moved_to_a_deleted_organization_is_removed_on_root() {
         })
         .unwrap();
     assert!(
-        !root.state.apps.contains_key("notes"),
+        !root.state.apps.records.contains_key("notes"),
         "{:?}",
-        root.state.apps.get("notes")
+        root.state.apps.records.get("notes")
     );
 }
 
@@ -3576,7 +3592,7 @@ fn a_deleted_organization_counts_against_its_owner_while_its_group_is_dropped() 
         .values()
         .filter(|o| !o.personal && o.role("alice") == Some(OrgRole::Owner))
         .count();
-    m.state.quotas.max_orgs_per_account = u32::try_from(owned + 1).unwrap();
+    m.state.fleet.quotas.max_orgs_per_account = u32::try_from(owned + 1).unwrap();
     let create = |id: &str, at: u64| SystemCmd::CreateOrg {
         org_id: id.into(),
         name: "Team".into(),

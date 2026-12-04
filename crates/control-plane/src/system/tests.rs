@@ -241,7 +241,7 @@ fn proven_cluster() -> (SystemMachine, Soft, Soft, Soft) {
         }))
         .unwrap(),
     );
-    let _prev = m.state.apps.insert(
+    let _prev = m.state.apps.records.insert(
         "app".into(),
         serde_json::from_value(json!({
             "appId": "app", "name": "app", "group": 2, "bundle": "b1",
@@ -370,7 +370,7 @@ fn delete_app(app: &str, actor: &str) -> SystemCmd {
 fn moving() -> (SystemMachine, Soft, Soft) {
     let (mut m, alice, bob, _carol) = proven_cluster();
     let s = &mut m.state;
-    let _prev = s.packages.insert(
+    let _prev = s.packages.records.insert(
         "p".into(),
         serde_json::from_value(json!({
             "name": "p", "signerId": "did:key:zp", "owner": "alice",
@@ -382,7 +382,7 @@ fn moving() -> (SystemMachine, Soft, Soft) {
         }))
         .unwrap(),
     );
-    let _prev = s.bundles.insert(
+    let _prev = s.packages.bundles.insert(
         "b1".into(),
         serde_json::from_value(json!({
             "hash": "b1", "size": 1, "uploadedBy": "alice",
@@ -412,7 +412,7 @@ fn moving() -> (SystemMachine, Soft, Soft) {
         }))
         .unwrap(),
     );
-    let _prev = s.apps.insert(
+    let _prev = s.apps.records.insert(
         "oa".into(),
         serde_json::from_value(json!({
             "appId": "oa", "name": "oa", "group": 5, "bundle": "b1", "owner": "bob",
@@ -427,7 +427,7 @@ fn moving() -> (SystemMachine, Soft, Soft) {
 /// The operator's secret `API_KEY` (`op-key`, package `p`, the development signer, host
 /// `api.example.com`), granted to `grants`, put straight into `m`'s state.
 fn grant_operator(m: &mut SystemMachine, grants: &[super::Grantee]) {
-    let _prev = m.state.operator_secrets.insert(
+    let _prev = m.state.deployments.operator_secrets.insert(
         "API_KEY".into(),
         super::OperatorSecret {
             value: crate::secrets::SecretValue("op-key".into()),
@@ -556,7 +556,7 @@ fn publishing(signer: &str, upgrades: &str) -> SystemMachine {
         ("b2", json!({ "package": "p", "version": "1.1.0" })),
         ("raw", json!(null)),
     ] {
-        let _prev = m.state.bundles.insert(
+        let _prev = m.state.packages.bundles.insert(
             hash.into(),
             serde_json::from_value(json!({
                 "hash": hash, "size": 1, "uploadedBy": "cora", "package": package
@@ -564,7 +564,7 @@ fn publishing(signer: &str, upgrades: &str) -> SystemMachine {
             .unwrap(),
         );
     }
-    let _prev = m.state.packages.insert(
+    let _prev = m.state.packages.records.insert(
         "p".into(),
         serde_json::from_value(json!({
             "name": "p", "signerId": signer, "owner": "pam",
@@ -584,7 +584,7 @@ fn publishing(signer: &str, upgrades: &str) -> SystemMachine {
         .unwrap(),
     );
     for (id, bundle) in [("inst", "b1"), ("rawapp", "raw")] {
-        let _prev = m.state.apps.insert(
+        let _prev = m.state.apps.records.insert(
             id.into(),
             serde_json::from_value(json!({
                 "appId": id, "name": id, "group": 2, "bundle": bundle, "owner": "cora",
@@ -627,7 +627,7 @@ fn upgrade_to(app: &str, actor: &str, bundle: &str, release: Option<(&str, &str)
 /// The customer's instance `app` of `cust`, running `bundle` as
 /// `release`, created at 0.
 fn instance_of(m: &mut SystemMachine, app: &str, bundle: &str, release: Value) {
-    let _prev = m.state.apps.insert(
+    let _prev = m.state.apps.records.insert(
         app.into(),
         serde_json::from_value(json!({
             "appId": app, "name": app, "group": 3, "bundle": bundle, "owner": "cora",
@@ -854,7 +854,7 @@ fn install_release(package: &str, version: &str, secrets: &[&str], uses: Value) 
 /// machine whose file quota is `quota`.
 fn machine_with_apps(quota: u64, apps: &[(&str, Option<&str>)]) -> SystemMachine {
     let mut m = SystemMachine::default();
-    m.state.quotas.max_file_bytes_per_org = quota;
+    m.state.fleet.quotas.max_file_bytes_per_org = quota;
     for (id, org) in apps {
         let org = &Some(org.unwrap_or("p-alice"));
         let app = serde_json::from_value(json!({
@@ -862,7 +862,7 @@ fn machine_with_apps(quota: u64, apps: &[(&str, Option<&str>)]) -> SystemMachine
             "org": org, "replicas": [1], "createdAt": 0
         }))
         .unwrap();
-        let _prev = m.state.apps.insert((*id).into(), app);
+        let _prev = m.state.apps.records.insert((*id).into(), app);
         if let Some(org) = org {
             let _prev = m.state.orgs.records.insert(
                 (*org).into(),
@@ -931,7 +931,7 @@ fn classified() -> SystemMachine {
     if let Some(o) = m.state.orgs.records.get_mut("cust") {
         let _prev = o.members.insert("eve".into(), crate::types::OrgRole::Admin);
     }
-    if let Some(p) = m.state.packages.get_mut("p") {
+    if let Some(p) = m.state.packages.records.get_mut("p") {
         for (version, mpk, bundle, outbound) in [
             ("1.0.0", "00", "b1", json!(["https://ai.example/"])),
             ("1.0.1", "02", "b1", json!(["https://ai.example/"])),
@@ -1014,7 +1014,7 @@ fn auto_fixture() -> SystemMachine {
     }
     register(&mut m, 1, "replica");
     register(&mut m, 2, "replica");
-    let _prev = m.state.bundles.insert(
+    let _prev = m.state.packages.bundles.insert(
         "b3".into(),
         serde_json::from_value(json!({
             "hash": "b3", "size": 1, "uploadedBy": "pam",
@@ -1023,7 +1023,7 @@ fn auto_fixture() -> SystemMachine {
         .unwrap(),
     );
 
-    if let Some(p) = m.state.packages.get_mut("p") {
+    if let Some(p) = m.state.packages.records.get_mut("p") {
         for (version, mpk, bundle, at, outbound) in [
             ("1.0.0", "00", "b1", 0, json!([])),
             ("1.0.1", "02", "b3", 1000, json!([])),
@@ -1142,7 +1142,7 @@ fn instance_of_a_shared_bundle() -> SystemMachine {
             .unwrap(),
         })
         .unwrap();
-    let app = m.state.apps.get_mut("a").unwrap();
+    let app = m.state.apps.records.get_mut("a").unwrap();
     app.bundle = "b-1.0.0".into();
     app.release = serde_json::from_value(json!({ "package": "q", "version": "1.0.0" })).unwrap();
     m

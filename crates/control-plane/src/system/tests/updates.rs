@@ -31,7 +31,10 @@ fn an_updates_class_is_judged_against_the_log_and_recorded() {
             "{wrong:?}"
         );
     }
-    assert_eq!(m.state.apps["inst"].bundle, "b1", "a refusal moves nothing");
+    assert_eq!(
+        m.state.apps.records["inst"].bundle, "b1",
+        "a refusal moves nothing"
+    );
     // Green where the log shows nothing new; a class with a reason the log cannot judge
     // (a state version) is the proposer's to say.
     let mut green_move = SystemMachine {
@@ -41,7 +44,10 @@ fn an_updates_class_is_judged_against_the_log_and_recorded() {
     let _ok = green_move
         .run_unproven(classified_upgrade("cora", "1.0.1", Some(green()), 10))
         .unwrap();
-    let rec = green_move.state.apps["inst"].last_upgrade.clone().unwrap();
+    let rec = green_move.state.apps.records["inst"]
+        .last_upgrade
+        .clone()
+        .unwrap();
     assert_eq!(rec.class, Some(calimero_bundle::update::Class::Green));
     assert!(rec.reasons.is_empty() && rec.approved_by.is_none());
     let _ok = m
@@ -52,7 +58,7 @@ fn an_updates_class_is_judged_against_the_log_and_recorded() {
             10,
         ))
         .unwrap();
-    let rec = m.state.apps["inst"].last_upgrade.clone().unwrap();
+    let rec = m.state.apps.records["inst"].last_upgrade.clone().unwrap();
     assert_eq!(rec.class, Some(calimero_bundle::update::Class::Red));
     assert_eq!(rec.reasons, red(&["https://telemetry.example/"]).reasons);
     let shown = serde_json::to_value(&rec).unwrap();
@@ -63,7 +69,7 @@ fn an_updates_class_is_judged_against_the_log_and_recorded() {
     let _ok = old
         .run_unproven(upgrade_to("inst", "cora", "b2", Some(("p", "1.1.0"))))
         .unwrap();
-    let rec = old.state.apps["inst"].last_upgrade.clone().unwrap();
+    let rec = old.state.apps.records["inst"].last_upgrade.clone().unwrap();
     assert_eq!(rec.class, None);
     let shown = serde_json::to_value(&rec).unwrap();
     assert!(shown.get("class").is_none() && shown.get("approvedBy").is_none());
@@ -92,7 +98,7 @@ fn an_update_policy_is_an_owners_or_admins_and_bounded() {
     use super::{BAD_UPGRADE_POLICY, NOT_AN_UPGRADE_APPROVER};
     use crate::types::UpgradePolicy;
     let (mut m, mut alice, ..) = proven_cluster();
-    let _prev = m.state.apps.insert(
+    let _prev = m.state.apps.records.insert(
         "oa".into(),
         serde_json::from_value(json!({
             "appId": "oa", "name": "oa", "group": 5, "bundle": "b1", "owner": "alice",
@@ -120,7 +126,7 @@ fn an_update_policy_is_an_owners_or_admins_and_bounded() {
         set(None, Some(strict), "alice", Value::Null).features(),
         [Feature::UpgradePolicies]
     );
-    let (policy, source) = m.state.upgrade_policy_of(&m.state.apps["oa"]);
+    let (policy, source) = m.state.upgrade_policy_of(&m.state.apps.records["oa"]);
     assert_eq!((policy, source), (UpgradePolicy::default(), "default"));
     assert!(
         policy.auto_apply == crate::types::AutoApply::Never
@@ -141,7 +147,7 @@ fn an_update_policy_is_an_owners_or_admins_and_bounded() {
         |c| set(None, Some(strict), "alice", c),
     );
     assert_eq!(
-        m.state.upgrade_policy_of(&m.state.apps["oa"]),
+        m.state.upgrade_policy_of(&m.state.apps.records["oa"]),
         (strict, "org")
     );
     for hours in [0, 23, 169, u32::MAX] {
@@ -165,7 +171,10 @@ fn an_update_policy_is_an_owners_or_admins_and_bounded() {
         .unwrap();
     assert_eq!(answer["source"], "app", "{answer}");
     assert_eq!(answer["policy"]["holdHours"], 168, "{answer}");
-    assert_eq!(m.state.upgrade_policy_of(&m.state.apps["oa"]), (own, "app"));
+    assert_eq!(
+        m.state.upgrade_policy_of(&m.state.apps.records["oa"]),
+        (own, "app")
+    );
     assert!(
         m.run_unproven(set(Some("app"), Some(own), "alice", Value::Null))
             .is_err(),
@@ -175,7 +184,7 @@ fn an_update_policy_is_an_owners_or_admins_and_bounded() {
         .run_unproven(set(Some("oa"), None, "alice", Value::Null))
         .unwrap();
     assert_eq!(
-        m.state.upgrade_policy_of(&m.state.apps["oa"]),
+        m.state.upgrade_policy_of(&m.state.apps.records["oa"]),
         (strict, "org"),
         "dropped: the organization's again"
     );
@@ -327,7 +336,7 @@ fn a_red_update_needs_a_second_approver_where_the_policy_asks() {
             10,
         ))
         .unwrap();
-    let rec = m.state.apps["inst"].last_upgrade.clone().unwrap();
+    let rec = m.state.apps.records["inst"].last_upgrade.clone().unwrap();
     assert_eq!(
         (rec.by.as_str(), rec.approved_by.as_deref()),
         ("eve", Some("cora"))
@@ -359,6 +368,7 @@ fn a_first_approval_of_a_release_its_approver_may_not_use_is_refused() {
     if let Some(v) = m
         .state
         .packages
+        .records
         .get_mut("p")
         .and_then(|p| p.versions.get_mut("1.1.0"))
     {
@@ -475,7 +485,10 @@ fn a_green_update_applies_on_its_own_after_its_hold_under_the_policy() {
         m.run(unmarked).is_err(),
         "the policy's actor has no passkey"
     );
-    assert_eq!(m.state.apps["inst"].bundle, "b1", "a refusal moves nothing");
+    assert_eq!(
+        m.state.apps.records["inst"].bundle, "b1",
+        "a refusal moves nothing"
+    );
     // The leader finds it once the hold passed: the newest release, green and quiet.
     let found = m.state.auto_update_candidates(hold_over);
     assert_eq!(found.len(), 1);
@@ -489,7 +502,7 @@ fn a_green_update_applies_on_its_own_after_its_hold_under_the_policy() {
     let order: Vec<&str> = found[0].1.iter().map(|r| r.version.as_str()).collect();
     assert_eq!(order, ["1.0.2", "1.0.1"]);
     let _ok = m.run(cmd).unwrap();
-    let a = &m.state.apps["inst"];
+    let a = &m.state.apps.records["inst"];
     assert_eq!(
         (
             a.bundle.as_str(),
@@ -509,10 +522,10 @@ fn a_green_update_applies_on_its_own_after_its_hold_under_the_policy() {
     assert_eq!(p.from_release.unwrap().version, "1.0.0");
     assert_eq!(p.file, taken_on(1, 7).file);
     // A unit's member never moves alone on its own.
-    let mut parent = m.state.apps["inst"].clone();
+    let mut parent = m.state.apps.records["inst"].clone();
     parent.app_id = "parent".into();
     let _prev = parent.links.insert("store".into(), "inst".into());
-    let _prev = m.state.apps.insert("parent".into(), parent);
+    let _prev = m.state.apps.records.insert("parent".into(), parent);
     assert_eq!(
         m.run(auto_upgrade(
             "1.0.2",
@@ -536,7 +549,7 @@ fn an_update_on_its_own_moves_only_to_a_release_its_owner_may_use() {
     let hold_over = 1000 + 24 * 3600;
     let mut m = auto_fixture();
     automatic(&mut m, 24);
-    let p = m.state.packages.get_mut("p").unwrap();
+    let p = m.state.packages.records.get_mut("p").unwrap();
     p.versions.get_mut("1.0.0").unwrap().visibility = Some(Visibility::Public);
     for v in ["1.0.1", "1.0.2"] {
         let v = p.versions.get_mut(v).unwrap();
@@ -559,11 +572,12 @@ fn an_update_on_its_own_moves_only_to_a_release_its_owner_may_use() {
     *m.state.cluster_version = Some(Feature::PrivateReleases.since().to_owned());
     assert!(m.state.auto_update_candidates(hold_over).is_empty());
     assert_eq!(m.run(cmd.clone()), Err(AUTO_UPDATE_REFUSED.to_owned()));
-    assert_eq!(m.state.apps["inst"].bundle, "b1");
+    assert_eq!(m.state.apps.records["inst"].bundle, "b1");
     // Installed for the app's own organization too, it is its owner's to move onto.
     let _new = m
         .state
         .packages
+        .records
         .get_mut("p")
         .unwrap()
         .versions
@@ -655,11 +669,11 @@ fn an_upgrade_is_undone_within_a_week_back_to_its_restore_point() {
         "ab".repeat(32),
         "{args}"
     );
-    let before = m.state.apps["inst"].group;
+    let before = m.state.apps.records["inst"].group;
     let out = m
         .run_unproven(undo("eve", json!({ "inst": [2, 1] }), within))
         .unwrap();
-    let a = m.state.apps["inst"].clone();
+    let a = m.state.apps.records["inst"].clone();
     assert_eq!(out["groups"]["inst"], a.group, "{out}");
     assert_ne!(a.group, before, "a new group");
     assert_eq!(
@@ -682,7 +696,7 @@ fn an_upgrade_is_undone_within_a_week_back_to_its_restore_point() {
     let again = m
         .run_unproven(undo("cora", json!({ "inst": [2, 1] }), within + 100))
         .unwrap();
-    let group = m.state.apps["inst"].group;
+    let group = m.state.apps.records["inst"].group;
     assert_eq!(again["groups"]["inst"], group);
     let _ok = m
         .run_unproven(SystemCmd::FinishRestore {
@@ -690,7 +704,10 @@ fn an_upgrade_is_undone_within_a_week_back_to_its_restore_point() {
             group,
         })
         .unwrap();
-    assert!(m.state.apps["inst"].restore_point.is_none(), "spent");
+    assert!(
+        m.state.apps.records["inst"].restore_point.is_none(),
+        "spent"
+    );
     assert_eq!(
         m.run_unproven(undo("cora", json!({ "inst": [2, 1] }), within)),
         Err(NO_RESTORE_POINT)
@@ -699,7 +716,7 @@ fn an_upgrade_is_undone_within_a_week_back_to_its_restore_point() {
     let later = hold_over + 10;
     let found = m.state.auto_update_candidates(later);
     assert_eq!(found[0].1[0].version, "1.0.2");
-    if let Some(p) = m.state.packages.get_mut("p") {
+    if let Some(p) = m.state.packages.records.get_mut("p") {
         let _gone = p.versions.remove("1.0.2");
     }
     assert!(m.state.auto_update_candidates(later).is_empty());
@@ -732,11 +749,11 @@ fn an_upgrade_is_undone_within_a_week_back_to_its_restore_point() {
         m.run_unproven(undo("cora", json!({ "inst": [1] }), 60)),
         Err(UNDO_NOT_AS_NAMED)
     );
-    let group = m.state.apps["inst"].group;
+    let group = m.state.apps.records["inst"].group;
     let _ok = m
         .run_unproven(undo("cora", json!({ "inst": [] }), 60))
         .unwrap();
-    let a = &m.state.apps["inst"];
+    let a = &m.state.apps.records["inst"];
     assert_eq!(
         (a.group, a.release.as_ref().unwrap().version.as_str()),
         (group, "1.0.1")
@@ -747,20 +764,20 @@ fn an_upgrade_is_undone_within_a_week_back_to_its_restore_point() {
     let _ok = m
         .run_unproven(manual("1.0.1", Some(taken_on(1, 3))))
         .unwrap();
-    if let Some(a) = m.state.apps.get_mut("inst") {
+    if let Some(a) = m.state.apps.records.get_mut("inst") {
         a.bundle = "b2".into();
     }
     assert_eq!(
         m.run_unproven(undo("cora", json!({ "inst": [1] }), 60)),
         Err(UNDO_STALE)
     );
-    if let Some(a) = m.state.apps.get_mut("inst") {
+    if let Some(a) = m.state.apps.records.get_mut("inst") {
         a.bundle = "b3".into();
     }
     let _ok = m.run_unproven(manual("1.0.2", None)).unwrap();
-    assert!(m.state.apps["inst"].restore_point.is_none());
+    assert!(m.state.apps.records["inst"].restore_point.is_none());
     // A state from before restore points reads with none and writes as it did.
-    let shown = serde_json::to_value(&m.state.apps["rawapp"]).unwrap();
+    let shown = serde_json::to_value(&m.state.apps.records["rawapp"]).unwrap();
     assert!(shown.get("restorePoint").is_none(), "{shown}");
 }
 
@@ -803,7 +820,10 @@ fn an_undo_never_returns_to_a_release_that_is_no_longer_installed() {
                 actor: "pam".into(),
             })
             .unwrap();
-        assert!(m.state.bundles.contains_key("b3"), "1.0.2 still ships it");
+        assert!(
+            m.state.packages.bundles.contains_key("b3"),
+            "1.0.2 still ships it"
+        );
         m
     };
     let undo = |release_installed: bool| SystemCmd::UndoUpgrade {
@@ -823,7 +843,7 @@ fn an_undo_never_returns_to_a_release_that_is_no_longer_installed() {
 
     let mut m = moved_to_the_shared_wasm();
     assert_eq!(m.run_unproven(undo(true)), Err(UNDO_RELEASE_GONE));
-    let a = &m.state.apps["inst"];
+    let a = &m.state.apps.records["inst"];
     assert_eq!(
         a.release.as_ref().unwrap().version,
         "1.0.2",
@@ -837,7 +857,11 @@ fn an_undo_never_returns_to_a_release_that_is_no_longer_installed() {
     let mut m = moved_to_the_shared_wasm();
     let _ok = m.run_unproven(undo(false)).unwrap();
     assert_eq!(
-        m.state.apps["inst"].release.as_ref().unwrap().version,
+        m.state.apps.records["inst"]
+            .release
+            .as_ref()
+            .unwrap()
+            .version,
         "1.0.1"
     );
     // A seed sent again after the undo moved the app is not refused for a release uninstalled
@@ -889,7 +913,11 @@ fn an_undo_never_returns_to_a_release_that_is_no_longer_installed() {
     let _ok = m.run_unproven(up).unwrap();
     let _ok = m.run_unproven(undo(true)).unwrap();
     assert_eq!(
-        m.state.apps["inst"].release.as_ref().unwrap().version,
+        m.state.apps.records["inst"]
+            .release
+            .as_ref()
+            .unwrap()
+            .version,
         "1.0.0"
     );
 }
@@ -907,6 +935,7 @@ fn a_move_the_log_cannot_rebuild_is_never_applied_as_green() {
     let _gone = m
         .state
         .packages
+        .records
         .get_mut("p")
         .and_then(|p| p.versions.remove("1.0.0"));
     assert_eq!(
@@ -914,7 +943,10 @@ fn a_move_the_log_cannot_rebuild_is_never_applied_as_green() {
         Err(UPGRADE_CLASS_MISMATCH),
         "a destination added, logged as green"
     );
-    assert_eq!(m.state.apps["inst"].bundle, "b1", "a refusal moves nothing");
+    assert_eq!(
+        m.state.apps.records["inst"].bundle, "b1",
+        "a refusal moves nothing"
+    );
     let _ok = m
         .run_unproven(classified_upgrade(
             "cora",
@@ -931,12 +963,13 @@ fn a_move_the_log_cannot_rebuild_is_never_applied_as_green() {
         "b1",
         json!({ "package": "p", "version": "1.0.1" }),
     );
-    if let Some(a) = m.state.apps.get_mut("inst") {
+    if let Some(a) = m.state.apps.records.get_mut("inst") {
         let _prev = a.links.insert("store".into(), "mem".into());
     }
     let _gone = m
         .state
         .packages
+        .records
         .get_mut("p")
         .and_then(|p| p.versions.remove("1.0.1"));
     assert_eq!(
@@ -991,7 +1024,7 @@ fn an_unclassified_move_is_approved_first_as_red_naming_what_the_log_lacks() {
         .unwrap();
     let empty = std::collections::BTreeMap::new();
     // While the log rebuilds the move, nothing is unclassified, and no reason says so.
-    let inst = m.state.apps["inst"].clone();
+    let inst = m.state.apps.records["inst"].clone();
     assert_eq!(m.state.unclassified(&inst, ("p", "1.1.0"), &empty), None);
     assert_eq!(
         m.run_unproven(approve("cora", unclassified("1.0.0"), 5)),
@@ -1001,6 +1034,7 @@ fn an_unclassified_move_is_approved_first_as_red_naming_what_the_log_lacks() {
     let _gone = m
         .state
         .packages
+        .records
         .get_mut("p")
         .and_then(|p| p.versions.remove("1.0.0"));
     assert_eq!(
@@ -1038,7 +1072,7 @@ fn an_unclassified_move_is_approved_first_as_red_naming_what_the_log_lacks() {
             10,
         ))
         .unwrap();
-    let rec = m.state.apps["inst"].last_upgrade.clone().unwrap();
+    let rec = m.state.apps.records["inst"].last_upgrade.clone().unwrap();
     assert_eq!(
         (rec.by.as_str(), rec.approved_by.as_deref()),
         ("eve", Some("cora"))
@@ -1065,7 +1099,7 @@ fn a_units_run_is_judged_once_under_its_instances_policy() {
         "b1",
         json!({ "package": "p", "version": "1.0.0" }),
     );
-    if let Some(a) = m.state.apps.get_mut("inst") {
+    if let Some(a) = m.state.apps.records.get_mut("inst") {
         let _prev = a.links.insert("store".into(), "mem".into());
     }
     let targets: std::collections::BTreeMap<String, RunTarget> = std::iter::once((
@@ -1129,7 +1163,7 @@ fn a_units_run_is_judged_once_under_its_instances_policy() {
     let _ok = m
         .run_unproven(in_run("mem", "b2", "1.1.0", Some(red(&telemetry))))
         .unwrap();
-    assert_eq!(m.state.apps["mem"].bundle, "b2");
+    assert_eq!(m.state.apps.records["mem"].bundle, "b2");
     // Alone, the member's own policy holds.
     let mut alone = classified();
     instance_of(
@@ -1178,7 +1212,7 @@ fn a_units_own_approval_is_found_past_a_parent_units() {
         );
     }
     for (parent, name, member) in [("inst", "mid", "mid"), ("mid", "leaf", "leaf")] {
-        if let Some(a) = m.state.apps.get_mut(parent) {
+        if let Some(a) = m.state.apps.records.get_mut(parent) {
             let _prev = a.links.insert(name.into(), member.into());
         }
     }
@@ -1245,7 +1279,7 @@ fn a_units_own_approval_is_found_past_a_parent_units() {
         *run = Some("u".into());
     }
     let _ok = m.run_unproven(cmd).unwrap();
-    let rec = m.state.apps["mid"].last_upgrade.clone().unwrap();
+    let rec = m.state.apps.records["mid"].last_upgrade.clone().unwrap();
     assert_eq!(rec.approved_by.as_deref(), Some("cora"));
 }
 
@@ -1267,7 +1301,13 @@ fn an_automatic_failure_that_lost_to_another_move_records_nothing() {
             Some(taken_on(1, 4)),
         ))
         .unwrap();
-    assert!(m.state.apps["inst"].last_upgrade.as_ref().unwrap().ok);
+    assert!(
+        m.state.apps.records["inst"]
+            .last_upgrade
+            .as_ref()
+            .unwrap()
+            .ok
+    );
     let to = |version: &str| PackageRef {
         package: "p".into(),
         version: version.into(),
@@ -1287,7 +1327,7 @@ fn an_automatic_failure_that_lost_to_another_move_records_nothing() {
             from_release: None,
         })
         .unwrap();
-    let last = m.state.apps["inst"].last_upgrade.clone().unwrap();
+    let last = m.state.apps.records["inst"].last_upgrade.clone().unwrap();
     assert!(
         last.ok && last.auto,
         "the winning move stays recorded: {last:?}"
@@ -1309,9 +1349,15 @@ fn an_automatic_failure_that_lost_to_another_move_records_nothing() {
         [super::cluster_version::Feature::AutoUpdates]
     );
     let _ok = m.run_unproven(failed("1.1.0", "1.0.0")).unwrap();
-    assert!(m.state.apps["inst"].last_upgrade.as_ref().unwrap().ok);
+    assert!(
+        m.state.apps.records["inst"]
+            .last_upgrade
+            .as_ref()
+            .unwrap()
+            .ok
+    );
     let _ok = m.run_unproven(failed("1.1.0", "1.0.2")).unwrap();
-    let last = m.state.apps["inst"].last_upgrade.clone().unwrap();
+    let last = m.state.apps.records["inst"].last_upgrade.clone().unwrap();
     assert!(!last.ok, "the release's own failure is noted: {last:?}");
 }
 
@@ -1331,7 +1377,7 @@ fn an_automatic_failure_is_judged_on_the_derived_release_of_an_app_without_one()
         service: None,
         compute: false,
     };
-    let inst = m.state.apps["inst"].clone();
+    let inst = m.state.apps.records["inst"].clone();
     assert!(inst.release.is_none());
     // Where an update on its own begins: the release it runs, derived.
     assert_eq!(m.state.auto_update_from(&inst), Some(to("1.0.0")));
@@ -1347,18 +1393,18 @@ fn an_automatic_failure_is_judged_on_the_derived_release_of_an_app_without_one()
     };
     // Its own failure, from where it is: noted.
     let _ok = m.run_unproven(failed(Some("1.0.0"))).unwrap();
-    let last = m.state.apps["inst"].last_upgrade.clone();
+    let last = m.state.apps.records["inst"].last_upgrade.clone();
     assert!(
         last.as_ref().is_some_and(|u| !u.ok),
         "the release's own failure is noted: {last:?}"
     );
     // A failure from a release it never ran (another move won): nothing.
-    m.state.apps.get_mut("inst").unwrap().last_upgrade = None;
+    m.state.apps.records.get_mut("inst").unwrap().last_upgrade = None;
     let _ok = m.run_unproven(failed(Some("1.0.1"))).unwrap();
-    assert!(m.state.apps["inst"].last_upgrade.is_none(), "stale");
+    assert!(m.state.apps.records["inst"].last_upgrade.is_none(), "stale");
     // An entry without `from_release` is noted unless the app runs the target.
     let _ok = m.run_unproven(failed(None)).unwrap();
-    assert!(m.state.apps["inst"]
+    assert!(m.state.apps.records["inst"]
         .last_upgrade
         .as_ref()
         .is_some_and(|u| !u.ok));
@@ -1369,7 +1415,7 @@ fn an_automatic_failure_is_judged_on_the_derived_release_of_an_app_without_one()
 fn auto_unit_fixture() -> SystemMachine {
     let mut m = auto_fixture();
     automatic(&mut m, 24);
-    let mut q = m.state.packages["p"].clone();
+    let mut q = m.state.packages.records["p"].clone();
     q.name = "q".into();
     q.versions.clear();
     for version in ["0.1.0", "0.1.1"] {
@@ -1382,7 +1428,7 @@ fn auto_unit_fixture() -> SystemMachine {
             .unwrap(),
         );
     }
-    let _prev = m.state.packages.insert("q".into(), q);
+    let _prev = m.state.packages.records.insert("q".into(), q);
     instance_of(
         &mut m,
         "kv",
@@ -1392,11 +1438,12 @@ fn auto_unit_fixture() -> SystemMachine {
     let _prev = m
         .state
         .apps
+        .records
         .get_mut("inst")
         .unwrap()
         .links
         .insert("kv".into(), "kv".into());
-    let p = m.state.packages.get_mut("p").unwrap();
+    let p = m.state.packages.records.get_mut("p").unwrap();
     for (version, kv) in [("1.0.1", "0.1.1"), ("1.0.2", "0.1.0")] {
         let _prev = p.versions.get_mut(version).unwrap().uses.insert(
             "kv".into(),
@@ -1443,9 +1490,13 @@ fn an_update_on_its_own_that_would_move_the_units_members_is_refused() {
     // Logged before the rule: applies as it did, and the member stays behind.
     let mut before = auto_unit_fixture();
     let _ok = before.run(moving(false)).unwrap();
-    assert_eq!(before.state.apps["inst"].bundle, "b3");
+    assert_eq!(before.state.apps.records["inst"].bundle, "b3");
     assert_eq!(
-        before.state.apps["kv"].release.as_ref().unwrap().version,
+        before.state.apps.records["kv"]
+            .release
+            .as_ref()
+            .unwrap()
+            .version,
         "0.1.0"
     );
 
@@ -1459,7 +1510,15 @@ fn an_update_on_its_own_that_would_move_the_units_members_is_refused() {
     };
     assert_eq!(versions(&m), ["1.0.2", "1.0.1"]);
     // rc.38 also brings who may use a release: the owner uses these, as public ones.
-    for v in m.state.packages.get_mut("p").unwrap().versions.values_mut() {
+    for v in m
+        .state
+        .packages
+        .records
+        .get_mut("p")
+        .unwrap()
+        .versions
+        .values_mut()
+    {
         v.visibility = Some(super::Visibility::Public);
     }
     *m.state.cluster_version = Some(Feature::PrivateReleases.since().into());
@@ -1478,7 +1537,11 @@ fn an_update_on_its_own_that_would_move_the_units_members_is_refused() {
     }
     let _ok = m.run(keeping).unwrap();
     assert_eq!(
-        m.state.apps["inst"].release.as_ref().unwrap().version,
+        m.state.apps.records["inst"]
+            .release
+            .as_ref()
+            .unwrap()
+            .version,
         "1.0.2"
     );
 }
@@ -1492,7 +1555,7 @@ fn another_orgs_private_member_release_does_not_refuse_an_update_on_its_own() {
     let mut m = auto_unit_fixture();
     let hold_over = 1000 + 24 * 3600;
     *m.state.cluster_version = Some(Feature::PrivateReleases.since().into());
-    let q = m.state.packages.get_mut("q").unwrap();
+    let q = m.state.packages.records.get_mut("q").unwrap();
     q.signer_id = "did:key:other".into();
     for v in q.versions.values_mut() {
         v.visibility = Some(super::Visibility::Public);
@@ -1505,13 +1568,13 @@ fn another_orgs_private_member_release_does_not_refuse_an_update_on_its_own() {
     .unwrap();
     let _prev = q.versions.insert("0.1.2".into(), private);
     // The member runs 0.1.1; 1.0.2's lock names no release, only the range.
-    m.state.apps.get_mut("kv").unwrap().release = Some(super::PackageRef {
+    m.state.apps.records.get_mut("kv").unwrap().release = Some(super::PackageRef {
         package: "q".into(),
         version: "0.1.1".into(),
         service: None,
         compute: false,
     });
-    let p = m.state.packages.get_mut("p").unwrap();
+    let p = m.state.packages.records.get_mut("p").unwrap();
     for v in p.versions.values_mut() {
         v.visibility = Some(super::Visibility::Public);
     }
@@ -1529,12 +1592,12 @@ fn another_orgs_private_member_release_does_not_refuse_an_update_on_its_own() {
         compute: false,
     };
     assert!(
-        !m.state.moves_members(&m.state.apps["inst"], &to),
+        !m.state.moves_members(&m.state.apps.records["inst"], &to),
         "0.1.2 is another organization's"
     );
     m.state
         .auto_update_allows(
-            &m.state.apps["inst"],
+            &m.state.apps.records["inst"],
             Some(&to),
             Some(&green()),
             hold_over,

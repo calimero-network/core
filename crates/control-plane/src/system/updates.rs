@@ -177,6 +177,7 @@ fn set_upgrade_policy(
     if let Some(app_id) = &app {
         if !state
             .apps
+            .records
             .get(app_id)
             .is_some_and(|record| record.org == org)
         {
@@ -188,6 +189,7 @@ fn set_upgrade_policy(
     }
     let here: BTreeSet<AppId> = state
         .apps
+        .records
         .values()
         .filter(|record| record.org == org)
         .map(|record| record.app_id.clone())
@@ -234,7 +236,7 @@ fn approve_upgrade(state: &mut SystemState, cmd: SystemCmd) -> Result<Value, Rej
         // SAFETY: `apply` sends only an `ApproveUpgrade` here.
         unreachable!("approve_upgrade applies an ApproveUpgrade")
     };
-    let app = state.apps.get(&app_id).ok_or(NO_SUCH_APP)?;
+    let app = state.apps.records.get(&app_id).ok_or(NO_SUCH_APP)?;
     let judged = state.org_judged(&app.org, standing.as_deref());
     if !state.approves_upgrades_at(judged, &actor) {
         return Err(NOT_AN_UPGRADE_APPROVER.into());
@@ -306,7 +308,7 @@ fn check_unit_targets(
             .links
             .values()
             .any(|id| id == member)
-            .then(|| state.apps.get(member))
+            .then(|| state.apps.records.get(member))
             .flatten()
             .and_then(|record| state.running(record));
         if !runs.is_some_and(|running| running.package == target.package)
@@ -331,7 +333,7 @@ fn undo_upgrade(
     at: u64,
     release_installed: bool,
 ) -> Result<Value, Rejection> {
-    let app = state.apps.get(app_id).ok_or(NO_SUCH_APP)?;
+    let app = state.apps.records.get(app_id).ok_or(NO_SUCH_APP)?;
     if !state.approves_upgrades_at(state.org_judged(&app.org, standing), actor) {
         return Err(NOT_AN_UPGRADE_APPROVER.into());
     }
@@ -363,7 +365,7 @@ fn check_undo_part(
     at: u64,
     release_installed: bool,
 ) -> Result<(), Rejection> {
-    let app = state.apps.get(app_id).ok_or(NO_SUCH_APP)?;
+    let app = state.apps.records.get(app_id).ok_or(NO_SUCH_APP)?;
     let point = app.restore_point.as_ref().ok_or(NO_RESTORE_POINT)?;
     state.may_undo(app, point, at)?;
     state.on_lineage(app, point.from_release.as_ref())?;
@@ -382,7 +384,7 @@ fn check_undo_part(
         None if !replicas.is_empty() => return Err(UNDO_NOT_AS_NAMED),
         None => {}
     }
-    if !state.bundles.contains_key(&point.from_bundle) {
+    if !state.packages.bundles.contains_key(&point.from_bundle) {
         return Err(RESTORE_BUNDLE_GONE.into());
     }
     if release_installed || state.cluster_brings(cluster_version::Feature::UndoToInstalledRelease) {
@@ -402,8 +404,8 @@ fn undo_one(
     actor: &str,
     at: u64,
 ) -> Result<Option<u64>, Rejection> {
-    let group = state.next_group.max(1) + 1;
-    let app = state.apps.get_mut(app_id).ok_or(NO_SUCH_APP)?;
+    let group = state.apps.next_group.max(1) + 1;
+    let app = state.apps.records.get_mut(app_id).ok_or(NO_SUCH_APP)?;
     let Some(mut point) = app.restore_point.take() else {
         return Err(NO_RESTORE_POINT);
     };
@@ -439,7 +441,7 @@ fn undo_one(
     });
     point.undone_at = Some(point.undone_at.unwrap_or(at));
     app.restore_point = Some(point);
-    *state.next_group = group;
+    *state.apps.next_group = group;
     Ok(Some(group))
 }
 
@@ -461,7 +463,7 @@ impl SystemState {
     /// # Errors
     /// [`NO_RESTORE_POINT`] when the app has none.
     pub fn undo_set(&self, app_id: &str) -> Result<BTreeSet<AppId>, Rejection> {
-        let a = self.apps.get(app_id).ok_or(NO_SUCH_APP)?;
+        let a = self.apps.records.get(app_id).ok_or(NO_SUCH_APP)?;
         let p = a.restore_point.as_ref().ok_or(NO_RESTORE_POINT)?;
         // A member its unit's run moved goes back with its instance, never alone.
         if p.run.is_some() && self.unit_parent(app_id).is_some() {
@@ -470,7 +472,11 @@ impl SystemState {
         let mut out: BTreeSet<AppId> = std::iter::once(a.app_id.clone()).collect();
         if let Some(run) = &p.run {
             for m in a.links.values() {
-                let same = self.apps.get(m).and_then(|m| m.restore_point.as_ref());
+                let same = self
+                    .apps
+                    .records
+                    .get(m)
+                    .and_then(|m| m.restore_point.as_ref());
                 if same.is_some_and(|q| q.run.as_ref() == Some(run)) {
                     let _new = out.insert(m.clone());
                 }
@@ -488,7 +494,11 @@ impl SystemState {
         let parts: serde_json::Map<String, Value> = apps
             .into_iter()
             .map(|id| {
-                let p = self.apps.get(id).and_then(|a| a.restore_point.as_ref());
+                let p = self
+                    .apps
+                    .records
+                    .get(id)
+                    .and_then(|a| a.restore_point.as_ref());
                 (
                     id.clone(),
                     p.map_or(Value::Null, |p| {
@@ -597,6 +607,7 @@ impl SystemState {
             reasons: Vec::new(),
         };
         self.apps
+            .records
             .values()
             .filter(|a| a.restore.is_none())
             .filter(|a| self.upgrade_policy_of(a).0.auto_apply == AutoApply::NoDestinations)
@@ -605,6 +616,7 @@ impl SystemState {
                 let mut versions: Vec<String> = match &a.deployment {
                     Some(d) => vec![self
                         .deployments
+                        .records
                         .get(d)?
                         .apps
                         .values()
@@ -613,6 +625,7 @@ impl SystemState {
                         .clone()],
                     None => self
                         .packages
+                        .records
                         .get(&running.package)?
                         .versions
                         .keys()
@@ -699,6 +712,7 @@ impl SystemState {
             // Only an offer that still serves, as for any upgrade (`within_deployment`).
             Some(d) => self
                 .deployments
+                .records
                 .get(d)
                 .and_then(|d| {
                     d.apps.values().find(|o| {
@@ -716,6 +730,7 @@ impl SystemState {
             // private releases replay as they applied.
             None => self
                 .packages
+                .records
                 .get(&to.package)
                 .and_then(|p| p.versions.get(&to.version))
                 .filter(|v| {
@@ -737,11 +752,12 @@ impl SystemState {
     pub fn moves_members(&self, app: &AppRecord, to: &PackageRef) -> bool {
         let uses = self
             .packages
+            .records
             .get(&to.package)
             .and_then(|p| p.versions.get(&to.version))
             .map(|v| &v.uses);
         app.links.iter().any(|(name, id)| {
-            let runs = self.apps.get(id).and_then(|m| self.running(m));
+            let runs = self.apps.records.get(id).and_then(|m| self.running(m));
             let resolved = uses
                 .and_then(|u| u.get(name))
                 .and_then(|u| self.release_of_use(u, app, &to.package));
@@ -764,7 +780,7 @@ impl SystemState {
         let offers = app
             .deployment
             .as_ref()
-            .and_then(|d| self.deployments.get(d));
+            .and_then(|d| self.deployments.records.get(d));
         let usable = |version: &str, v: &PackageVersion| {
             !private
                 || same_signer
@@ -776,7 +792,7 @@ impl SystemState {
                             .any(|o| o.package == u.package && o.version == version)
                 })
         };
-        let installed = &self.packages.get(&u.package)?.versions;
+        let installed = &self.packages.records.get(&u.package)?.versions;
         let version = match &u.version {
             Some(v) => installed
                 .get(v)
@@ -823,7 +839,7 @@ impl SystemState {
     #[must_use]
     pub fn policy_view(&self, org: &str, app: Option<&str>) -> PolicyView {
         let o = self.orgs.records.get(org);
-        match app.and_then(|id| self.apps.get(id)) {
+        match app.and_then(|id| self.apps.records.get(id)) {
             Some(a) => {
                 let (policy, source) = self.upgrade_policy_of(a);
                 PolicyView {
@@ -867,7 +883,7 @@ impl SystemState {
     /// version, methods) and its `uses` methods are in the `.mpk`, not the log: the API
     /// judges those, and apply takes its word for them.
     fn logged_release(&self, package: &str, version: &str) -> Option<Release> {
-        let p = self.packages.get(package)?;
+        let p = self.packages.records.get(package)?;
         let v = p.versions.get(version)?;
         Some(Release {
             package: package.to_owned(),
@@ -934,7 +950,7 @@ impl SystemState {
                 continue;
             }
             for (name, id) in &rec.links {
-                let Some(member) = self.apps.get(id) else {
+                let Some(member) = self.apps.records.get(id) else {
                     continue;
                 };
                 let Some(runs) = self.running(member) else {
@@ -1173,7 +1189,7 @@ impl SystemState {
             .apps
             .first()
             .filter(|root| r.done.contains(root))
-            .and_then(|root| self.apps.get(root))
+            .and_then(|root| self.apps.records.get(root))
             .filter(|root| root.links.values().any(|m| *m == app.app_id));
         let Some(root) = moved else {
             return self.update_gate(app, release, class, &alone, actor, at);
@@ -1235,7 +1251,7 @@ impl SystemState {
         at: u64,
     ) -> bool {
         let runs = |id: &str, package: &str, version: &str| {
-            self.apps.get(id).is_none_or(|a| {
+            self.apps.records.get(id).is_none_or(|a| {
                 a.release
                     .as_ref()
                     .is_some_and(|r| r.package == package && r.version == version)

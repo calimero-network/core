@@ -93,7 +93,11 @@ async fn restore_finished_on(c: &Cluster, i: usize, app: &str, group: u64) {
     crate::harness::poll::until(
         crate::harness::poll::EVENTUALLY,
         &format!("node {i} applied the end of {app}'s restore"),
-        || node.sys(|s| s.apps[app].restore.is_none() && s.apps[app].group == group),
+        || {
+            node.sys(|s| {
+                s.apps.records[app].restore.is_none() && s.apps.records[app].group == group
+            })
+        },
     )
     .await;
 }
@@ -299,8 +303,10 @@ async fn a_restored_app_streams_the_bytes_of_its_files() {
             crate::harness::poll::EVENTUALLY,
             "a node applied the end of the restore",
             || {
-                r.node
-                    .sys(|s| s.apps[&w.app].restore.is_none() && s.apps[&w.app].group == group)
+                r.node.sys(|s| {
+                    s.apps.records[&w.app].restore.is_none()
+                        && s.apps.records[&w.app].group == group
+                })
             },
         )
         .await;
@@ -415,7 +421,7 @@ async fn a_backup_is_restored_only_where_it_belongs() {
         .unwrap_err();
     refused(e, "BAD_BACKUP");
     // Nothing changed meanwhile.
-    assert!(node.sys(|s| s.apps[&kv].restore.is_none()));
+    assert!(node.sys(|s| s.apps.records[&kv].restore.is_none()));
     assert_eq!(
         alice
             .apps()

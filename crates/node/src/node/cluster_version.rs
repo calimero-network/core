@@ -50,7 +50,7 @@ impl Node {
         if id == self.config.node_id {
             return Some(self.advertises());
         }
-        let addr = self.sys(|s| s.nodes.get(&id).map(|n| n.addr.clone()))?;
+        let addr = self.sys(|s| s.fleet.nodes.get(&id).map(|n| n.addr.clone()))?;
         self.advertised_at(&addr).await
     }
 
@@ -78,7 +78,7 @@ impl Node {
         let mut ids: Vec<NodeId> = self.sys(|s| {
             s.replica_nodes()
                 .map(|n| n.id)
-                .filter(|id| !s.removed_nodes.contains(id))
+                .filter(|id| !s.fleet.removed_nodes.contains(id))
                 .collect()
         });
         ids.extend(status.voters.iter().chain(&status.learners));
@@ -175,7 +175,7 @@ impl Node {
         let registered: Vec<NodeId> = self.sys(|s| {
             s.replica_nodes()
                 .map(|n| n.id)
-                .filter(|id| !s.removed_nodes.contains(id))
+                .filter(|id| !s.fleet.removed_nodes.contains(id))
                 .collect()
         });
         let nodes: BTreeMap<u64, String> = registered

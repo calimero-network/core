@@ -225,8 +225,8 @@ impl Usage {
 #[must_use]
 pub fn known(s: &SystemState, key: &str) -> bool {
     match key.strip_prefix(PACKAGE) {
-        Some(package) => s.packages.contains_key(package),
-        None => s.apps.contains_key(key) || s.deployments.contains_key(key),
+        Some(package) => s.packages.records.contains_key(package),
+        None => s.apps.records.contains_key(key) || s.deployments.records.contains_key(key),
     }
 }
 
@@ -333,7 +333,7 @@ pub async fn meter(
         return next.run(request).await;
     };
     let app = node.canonical_app_id(&named);
-    let Some(billed) = node.sys(|s| s.apps.get(&app).map(|a| Billed::of(s, a))) else {
+    let Some(billed) = node.sys(|s| s.apps.records.get(&app).map(|a| Billed::of(s, a))) else {
         return next.run(request).await;
     };
     let response = next.run(request).await;
@@ -375,12 +375,12 @@ pub fn frontend_payer(
                 .map(str::to_owned)
         });
     node.sys(|s| {
-        if let Some(a) = instance.as_deref().and_then(|i| s.apps.get(i)) {
+        if let Some(a) = instance.as_deref().and_then(|i| s.apps.records.get(i)) {
             return Some((a.app_id.clone(), Billed::of(s, a)));
         }
         let offering = named
             .as_deref()
-            .and_then(|id| s.deployments.get(id))
+            .and_then(|id| s.deployments.records.get(id))
             .filter(|d| d.apps.values().any(|o| o.package == package));
         if let Some(d) = offering {
             return Some((
@@ -391,7 +391,7 @@ pub fn frontend_payer(
                 },
             ));
         }
-        let p = s.packages.get(package)?;
+        let p = s.packages.records.get(package)?;
         Some((
             format!("{PACKAGE}{package}"),
             Billed {

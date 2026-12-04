@@ -175,7 +175,10 @@ impl Billed {
     /// Who `app` is billed to, as the system state `s` stands.
     #[must_use]
     pub fn of(s: &crate::system::SystemState, app: &AppRecord) -> Self {
-        let deployment = app.deployment.as_ref().and_then(|d| s.deployments.get(d));
+        let deployment = app
+            .deployment
+            .as_ref()
+            .and_then(|d| s.deployments.records.get(d));
         Self {
             payer: payer(app),
             developer: developer(app, deployment),
@@ -697,7 +700,7 @@ mod tests {
             "createdBy": "dev", "createdAt": 0,
         }))
         .unwrap();
-        let _prev = s.deployments.insert(id.to_owned(), d);
+        let _prev = s.deployments.records.insert(id.to_owned(), d);
         s
     }
 

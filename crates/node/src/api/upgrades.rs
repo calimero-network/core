@@ -99,7 +99,7 @@ async fn verdict_of(
     {
         return None;
     }
-    let app = node.sys(|s| s.apps.get(app_id).cloned())?;
+    let app = node.sys(|s| s.apps.records.get(app_id).cloned())?;
     // The package it runs, named by its record even once its release is uninstalled.
     let runs = node
         .release_of_app(&app)
@@ -381,7 +381,7 @@ pub(crate) async fn upgrade_app(
             return Err(crate::node::not_a_deployer());
         }
     }
-    if !node.sys(|s| s.bundles.contains_key(&bundle)) {
+    if !node.sys(|s| s.packages.bundles.contains_key(&bundle)) {
         return Err(crate::node::rejected("unknown bundle"));
     }
     refuse_off_unit_range(node, &app, release.as_ref()).await?;
@@ -551,7 +551,7 @@ async fn run_upgrade(
     // organization's run, a publisher's run), before anything runs on the
     // app's group; `UpgradeApp` judges both again.
     let judge_upgrade = |s: &crate::system::SystemState| -> Option<ApiError> {
-        let a = s.apps.get(&app_id)?;
+        let a = s.apps.records.get(&app_id)?;
         if who.auto {
             if let Err(why) = s.auto_update_allows(
                 a,
@@ -609,6 +609,7 @@ async fn run_upgrade(
     let (refusal, judged_on) = node.sys(|s| {
         let judged_on = s
             .apps
+            .records
             .get(&app_id)
             .map(|a| json!({ "bundle": a.bundle, "computeBundle": a.compute_bundle }));
         (judge_upgrade(s), judged_on)
@@ -616,7 +617,7 @@ async fn run_upgrade(
     // Every replica's node must run the runtime the target needs, or the
     // replicas below it could not run the app once it moved.
     let replicas = node
-        .sys(|s| s.apps.get(&app_id).map(|a| a.replicas.clone()))
+        .sys(|s| s.apps.records.get(&app_id).map(|a| a.replicas.clone()))
         .unwrap_or_default();
     let refusal = match refusal {
         Some(e) => Some(e),
@@ -760,7 +761,12 @@ pub(crate) async fn auto_upgrade(
     let service = to.service.clone().unwrap_or_default();
     let target = node
         .sys(|s| {
-            let v = s.packages.get(&to.package)?.versions.get(&to.version)?;
+            let v = s
+                .packages
+                .records
+                .get(&to.package)?
+                .versions
+                .get(&to.version)?;
             Some(Target {
                 bundle: v.app_parts().get(&service).cloned()?,
                 compute_bundle: v.app_compute().get(&service).cloned(),
@@ -830,11 +836,15 @@ async fn take_restore_point(
 /// ([`Feature::UpgradeInDeployment`]); an earlier node would ignore it and move
 /// the instance where this one refuses. The API judges the rule either way.
 async fn in_deployment_rule(node: &Node, app_id: &str) -> bool {
-    node.sys(|s| s.apps.get(app_id).is_some_and(|a| a.deployment.is_some()))
-        && node
-            .require_features(&[Feature::UpgradeInDeployment])
-            .await
-            .is_ok()
+    node.sys(|s| {
+        s.apps
+            .records
+            .get(app_id)
+            .is_some_and(|a| a.deployment.is_some())
+    }) && node
+        .require_features(&[Feature::UpgradeInDeployment])
+        .await
+        .is_ok()
 }
 
 /// Refused `409 RELEASE_DEADLINE` when `app`, upgraded to `bundle` of
@@ -916,7 +926,7 @@ fn run_targets(
     node.sys(|s| {
         s.org_run_apps(org, package, team, cascade)
             .iter()
-            .filter_map(|a| s.apps.get(a).cloned())
+            .filter_map(|a| s.apps.records.get(a).cloned())
             .collect()
     })
 }
@@ -1081,7 +1091,7 @@ async fn start_run_with(
                                 .or_else(|| r.done.contains(&app_id).then_some(None))
                         });
                     noted.or_else(|| {
-                        let last = s.apps.get(&app_id)?.last_upgrade.as_ref()?;
+                        let last = s.apps.records.get(&app_id)?.last_upgrade.as_ref()?;
                         (last.run.as_deref() == Some(run_id.as_str()))
                             .then(|| (!last.ok).then(|| last.error.clone()))
                     })
@@ -1130,7 +1140,7 @@ async fn run_one(
     let refused = node.sys_with_org(&org, |s, o| {
         o?; // membership gate on the tenant
         let r = s.orgs.records.get(&org)?.upgrade_runs.get(&run_id)?;
-        s.run_may_move(r, s.apps.get(&app.app_id)?).err()
+        s.run_may_move(r, s.apps.records.get(&app.app_id)?).err()
     });
     if let Some(why) = refused {
         let error = json!({ "code": "NOT_IN_RUN", "message": why });
@@ -1313,6 +1323,7 @@ async fn publisher_upgrade(
     let publishes = node.sys_with_org(&org, |s, o| {
         o.is_some_and(|o| o.role(&account).is_some())
             && s.packages
+                .records
                 .get(&package)
                 .and_then(|pk| s.publisher_of_signer(&pk.signer_id))
                 .is_some_and(|owner| *owner == org)
@@ -1359,7 +1370,7 @@ async fn publisher_upgrade(
     let apps: Vec<crate::types::AppRecord> = node.sys(|s| {
         s.published_run_apps(&package, &account, true, owner_approves)
             .iter()
-            .filter_map(|a| s.apps.get(a).cloned())
+            .filter_map(|a| s.apps.records.get(a).cloned())
             .collect()
     });
     let who = Upgrader {
@@ -1465,7 +1476,7 @@ async fn org_upgrade_retry(
     let failed: Vec<crate::types::AppRecord> = node.sys(|s| {
         prev.failed
             .keys()
-            .filter_map(|a| s.apps.get(a).cloned())
+            .filter_map(|a| s.apps.records.get(a).cloned())
             .collect()
     });
     let body = body.map(|Json(b)| b).unwrap_or_default();
@@ -1750,7 +1761,7 @@ pub(crate) async fn unit_plan(
         let Some((package, version)) = unit.members.get(name) else {
             continue;
         };
-        let Some(member) = node.sys(|s| s.apps.get(member_id).cloned()) else {
+        let Some(member) = node.sys(|s| s.apps.records.get(member_id).cloned()) else {
             continue;
         };
         let runs = node.release_of_app(&member).map(|r| r.at);
@@ -1896,7 +1907,7 @@ async fn refuse_off_unit_range(
         return Ok(());
     };
     let owner = node.sys(|s| {
-        s.apps.values().find_map(|root| {
+        s.apps.records.values().find_map(|root| {
             root.links
                 .iter()
                 .find(|(_, m)| **m == app.app_id)
@@ -1911,6 +1922,7 @@ async fn refuse_off_unit_range(
     };
     let Some(version) = node.sys(|s| {
         s.packages
+            .records
             .get(&release.at.package)
             .and_then(|p| p.versions.get(&release.at.version))
             .cloned()
@@ -2011,7 +2023,7 @@ pub(crate) async fn update_view(
     let available = node.sys(|s| {
         let r = running.as_ref()?;
         if let Some(d) = &app.deployment {
-            let d = s.deployments.get(d)?;
+            let d = s.deployments.records.get(d)?;
             let offered = d
                 .apps
                 .values()

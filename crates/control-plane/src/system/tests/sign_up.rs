@@ -332,7 +332,7 @@ fn the_policy_changes_only_with_the_operators_signature() {
         )
         .unwrap(),
     );
-    *m.state.cluster_owner = Some(super::super::Deployer::Account("owner".into()));
+    *m.state.deployments.cluster_owner = Some(super::super::Deployer::Account("owner".into()));
     let open = json!({ "policy": "open" });
     let e = m
         .run(set(

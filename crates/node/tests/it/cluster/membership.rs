@@ -44,7 +44,7 @@ async fn a_node_added_to_a_running_cluster_hosts_replicas() {
     harness::poll::until(
         harness::poll::EVENTUALLY,
         "the new node learned the directory",
-        || joined.sys(|s| s.apps.contains_key(&app)),
+        || joined.sys(|s| s.apps.records.contains_key(&app)),
     )
     .await;
     let leader_node = (0..3)
@@ -126,7 +126,7 @@ async fn a_replica_move_sent_to_a_node_without_the_app_writes_nothing() {
     harness::poll::until(
         harness::poll::EVENTUALLY,
         "the new node learned the directory",
-        || joined.sys(|s| s.apps.contains_key(&app)),
+        || joined.sys(|s| s.apps.records.contains_key(&app)),
     )
     .await;
     let before = alice.apps().get(&app).await.map(wire).unwrap()["replicas"].clone();
@@ -260,7 +260,7 @@ async fn a_node_is_removed_once_no_app_keeps_a_replica_on_it() {
     );
     // Reconcile does not register it again from --peers.
     tokio::time::sleep(Duration::from_millis(1500)).await;
-    assert!(node.sys(|s| !s.nodes.contains_key(&gone_id)));
+    assert!(node.sys(|s| !s.fleet.nodes.contains_key(&gone_id)));
     // The app keeps serving.
     let v = alice
         .apps()

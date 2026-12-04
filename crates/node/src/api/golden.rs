@@ -53,8 +53,8 @@ fn state() -> SystemState {
         "createdAt": 10
     }))
     .expect("an app");
-    let _prev = s.apps.insert("a1".to_owned(), app);
-    let _prev = s.packages.insert("p1".to_owned(), package());
+    let _prev = s.apps.records.insert("a1".to_owned(), app);
+    let _prev = s.packages.records.insert("p1".to_owned(), package());
     let _prev = s.recovery.backup_keys.insert(
         BackupHolder::Org("o1".to_owned()).key(),
         serde_json::from_value(json!({
@@ -66,9 +66,11 @@ fn state() -> SystemState {
         .expect("a backup key"),
     );
     let _prev = s
+        .approvals
         .release_deadlines
         .insert("1.10.0".to_owned(), 1_800_000_000);
     let _prev = s
+        .approvals
         .release_deadlines
         .insert("1.9.0".to_owned(), 1_700_000_000);
     s

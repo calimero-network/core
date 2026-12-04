@@ -118,7 +118,7 @@ pub(super) async fn add(
     managed(&node, &account, &package).await?;
     let served = body.served;
     node.sys(|s| {
-        match s.package_origins.get(&origin) {
+        match s.packages.package_origins.get(&origin) {
             Some(o) if o.package != package => {
                 return Err(taken("another package or app registered that origin"))
             }
@@ -152,7 +152,7 @@ pub(super) async fn add(
                 ),
             ));
         }
-        if served && s.package_origins.values().filter(|o| o.served).count() >= MAX_SERVED_ORIGINS {
+        if served && s.packages.package_origins.values().filter(|o| o.served).count() >= MAX_SERVED_ORIGINS {
             return Err(ApiError::new(
                 429,
                 "QUOTA_EXCEEDED",
@@ -294,7 +294,8 @@ pub(super) async fn ops_served(
     operator(&node, &headers)?;
     let fresh = node.sys_fresh().await;
     let served: Vec<ServedOrigin> = node.sys(|s| {
-        s.package_origins
+        s.packages
+            .package_origins
             .iter()
             .filter(|(_, o)| o.served)
             .filter_map(|(origin, o)| {
@@ -327,7 +328,8 @@ pub(super) async fn remove(
     managed(&node, &account, &package).await?;
     let origin = body.origin;
     let held = node.sys(|s| {
-        s.package_origins
+        s.packages
+            .package_origins
             .get(&origin)
             .is_some_and(|o| o.package == package && o.app.is_none())
     });

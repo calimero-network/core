@@ -367,7 +367,7 @@ impl Node {
     ) -> Result<Value, ApiError> {
         op.checked()?;
         let app = self
-            .sys(|s| s.apps.get(app_id).cloned())
+            .sys(|s| s.apps.records.get(app_id).cloned())
             .ok_or_else(|| ApiError::unavailable("no such app"))?;
         let g = self
             .hosted(app_id)
@@ -422,7 +422,7 @@ impl Node {
             self.drop_sessions_of(&app.app_id);
             let leader = status
                 .leader
-                .and_then(|id| self.sys(|s| s.nodes.get(&id).map(|n| n.addr.clone())));
+                .and_then(|id| self.sys(|s| s.fleet.nodes.get(&id).map(|n| n.addr.clone())));
             return Err(Upload::Elsewhere(leader));
         }
         let (app_id, now) = (app.app_id.as_str(), self.app_clock().now_ms());

@@ -5,12 +5,61 @@
 //! `system.rs` sends a command here by its [`super::Area`]. Each arm of either
 //! is one call to a function of its own, in the order of the arms, and each
 //! refusal of this area's own rules is a named [`Rejection`] below.
+//!
+//! This area owns its tables ([`Approvals`]): the operator's outbound approvals, release deadlines and approved releases.
+//!
+//! Design: [Areas own their tables](https://github.com/calimero-network/core/blob/master/docs/design/control-plane-code.md#3-areas-own-their-tables)
 
 #[allow(
     clippy::wildcard_imports,
     reason = "the arms moved here from `system.rs` read its items"
 )]
 use super::*;
+
+/// The approvals area's tables. [`SystemState`] holds them flattened (`approvals`), so the state's rows
+/// and its JSON are what they were when these were its own fields: each keeps its row name.
+#[derive(Debug, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Approvals {
+    /// When the operator holds outbound approvals ([`Governance::outbound`]):
+    /// what it approved, by package signer, for every app.
+    #[serde(default)]
+    pub operator_outbound: TrackedMap<String, crate::types::OutboundApproval>,
+    /// The operator's end-of-new-work deadlines (`SetReleaseDeadline`): mero-tee
+    /// release -> Unix seconds. From a release's deadline on, an organization
+    /// or account whose newest approved release is older creates, installs
+    /// and upgrades nothing until it approves that release or a newer one
+    /// ([`SystemState::stalled`]); its apps keep running, and no data moves.
+    #[serde(default, skip_serializing_if = "rows::skip::empty_map")]
+    pub release_deadlines: TrackedMap<String, u64>,
+    /// When the operator holds release approvals ([`Governance::releases`]):
+    /// the mero-tee releases it approved to hold every app's data.
+    #[serde(default)]
+    pub operator_releases: Tracked<BTreeSet<String>>,
+}
+
+impl Approvals {
+    /// Read `store`: each field as it holds it ([`SystemState::attach`]).
+    pub(super) fn attach(&mut self, store: &rows::Store) {
+        self.operator_outbound = TrackedMap::load(store, "operator_outbound");
+        self.release_deadlines = TrackedMap::load(store, "release_deadlines");
+        self.operator_releases = Tracked::load(store, "operator_releases");
+    }
+
+    /// Hand what changed to `store` ([`SystemState::flush`]).
+    pub(super) fn flush(&mut self, store: &mut rows::Store) {
+        self.operator_outbound.flush("operator_outbound", store);
+        self.release_deadlines.flush("release_deadlines", store);
+        self.operator_releases.flush("operator_releases", store);
+    }
+
+    /// Every row of these fields, into `out` ([`SystemState::to_rows`]).
+    pub(super) fn write(&self, out: &mut rows::Store) {
+        self.operator_outbound.write_all("operator_outbound", out);
+        self.release_deadlines.write_all("release_deadlines", out);
+        self.operator_releases.write("operator_releases", out);
+    }
+}
 
 /// What `SetEgress` answers: the switch as set, the organization's own, and the instance when
 /// one was named.
@@ -357,7 +406,7 @@ fn set_operator_release(
     if state.governance().releases != Authority::Operator {
         return Err(RELEASES_BY_OWNERS);
     }
-    let releases = &mut state.operator_releases;
+    let releases = &mut state.approvals.operator_releases;
     approve_or_withdraw(releases, version, approved)?;
     Ok(json!(ApprovedReleases {
         approved_releases: releases.clone()
@@ -394,15 +443,15 @@ fn set_release_deadline(
     }
     match after {
         Some(at) => {
-            if !state.release_deadlines.contains_key(&version)
-                && state.release_deadlines.len() >= MAX_RELEASE_DEADLINES
+            if !state.approvals.release_deadlines.contains_key(&version)
+                && state.approvals.release_deadlines.len() >= MAX_RELEASE_DEADLINES
             {
                 return Err(TOO_MANY_DEADLINES);
             }
-            let _prev = state.release_deadlines.insert(version, at);
+            let _prev = state.approvals.release_deadlines.insert(version, at);
         }
         None => {
-            let _gone = state.release_deadlines.remove(&version);
+            let _gone = state.approvals.release_deadlines.remove(&version);
         }
     }
     Ok(json!(Deadlines {
@@ -449,7 +498,7 @@ fn set_outbound_approval(
     replace: bool,
     (actor, judged): (&str, &BTreeMap<OrgId, Org>),
 ) -> Result<Value, Rejection> {
-    let record = state.packages.get(package).ok_or(NO_SUCH_PACKAGE)?;
+    let record = state.packages.records.get(package).ok_or(NO_SUCH_PACKAGE)?;
     let signer = record.signer_id.clone();
     // The newest release the actor reads (the operator, holding the cluster's approvals,
     // the newest of all); entries logged below private releases apply as they did.
@@ -503,7 +552,7 @@ fn outbound_approvals_of<'s>(
     (actor, judged): (&str, &BTreeMap<OrgId, Org>),
 ) -> Result<&'s mut BTreeMap<String, crate::types::OutboundApproval>, Rejection> {
     match scope {
-        ReleaseScope::Cluster => Ok(state.operator_outbound.all_mut()),
+        ReleaseScope::Cluster => Ok(state.approvals.operator_outbound.all_mut()),
         ReleaseScope::Org { org } if state.orgs.records.get(org).is_some_and(|o| o.egress_off) => {
             Err(EGRESS_OFF)
         }
@@ -537,6 +586,7 @@ fn set_egress(
         Some(app_id) => {
             let record = state
                 .apps
+                .records
                 .get_mut(app_id)
                 .filter(|record| record.org == org)
                 .ok_or(NO_SUCH_APP_IN_ORG)?;

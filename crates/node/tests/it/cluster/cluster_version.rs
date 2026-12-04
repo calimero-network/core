@@ -156,7 +156,7 @@ async fn nodes_on_the_next_release_keep_the_data_of_the_ones_before() {
                     .as_ref()
                     .unwrap()
                     .node
-                    .sys(|s| s.apps.contains_key(&kv))
+                    .sys(|s| s.apps.records.contains_key(&kv))
             })
         },
     )

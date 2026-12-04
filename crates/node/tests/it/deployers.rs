@@ -1119,6 +1119,7 @@ async fn a_public_release_made_private_later_is_still_fetched_again() {
         let v = node
             .sys(|s| {
                 s.packages
+                    .records
                     .get("com.test.public")?
                     .versions
                     .get("1.0.0")

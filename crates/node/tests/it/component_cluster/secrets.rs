@@ -706,7 +706,7 @@ async fn a_deployment_sets_a_secret_its_offers_use_and_their_apps_send_it() {
     let member_id = made["links"]["echo"].as_str().unwrap().to_owned();
     let node = &c.nodes[0].as_ref().unwrap().node;
     let mut member = node
-        .sys(|s| s.apps.get(&member_id).cloned())
+        .sys(|s| s.apps.records.get(&member_id).cloned())
         .expect("the member's record");
     member.app_id = format!("{member_id}-carried");
     member.name = "notes.echo-carried".to_owned();

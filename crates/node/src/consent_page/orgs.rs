@@ -309,6 +309,7 @@ fn teams_of(o: &Org, account: &str) -> Vec<String> {
 /// (any but a public one): what leaving or being removed takes.
 fn member_apps(s: &SystemState, org: &str, account: &str) -> Vec<String> {
     s.apps
+        .records
         .values()
         .filter(|a| a.org == org && !a.access.anyone())
         .filter(|a| s.may_reach(a, Some(account), s.orgs.records.get(&a.org)))
@@ -422,7 +423,7 @@ fn holds(s: &SystemState, org: &str, o: &Org) -> Holds {
         members: o.members.len(),
         teams: o.teams.len(),
         invites: s.orgs.invites.values().filter(|i| i.org == org).count(),
-        apps: s.apps.values().filter(|a| a.org == org).count(),
+        apps: s.apps.records.values().filter(|a| a.org == org).count(),
     }
 }
 
@@ -498,6 +499,7 @@ fn leave(s: &SystemState, account: &str, sub: OrgSubject) -> Result<(OrgAction, 
     let apps = member_apps(s, &org, account);
     let owned = s
         .apps
+        .records
         .values()
         .filter(|a| a.org == org && a.owner == account)
         .count();
@@ -1002,7 +1004,7 @@ fn delete(s: &SystemState, actor: &str, sub: OrgSubject) -> Result<(OrgAction, V
         ));
     }
     let owner = crate::system::Deployer::Org(org.clone());
-    if s.deployments.values().any(|d| d.owner == owner) {
+    if s.deployments.records.values().any(|d| d.owner == owner) {
         return Err(ApiError::conflict(
             "the organization owns a deployment; delete it first",
         ));
@@ -1011,6 +1013,7 @@ fn delete(s: &SystemState, actor: &str, sub: OrgSubject) -> Result<(OrgAction, V
     let h = holds(s, &org, &o);
     let apps: Vec<String> = s
         .apps
+        .records
         .values()
         .filter(|a| a.org == org)
         .map(|a| a.name.clone())
@@ -1258,7 +1261,7 @@ fn all_apps(
 fn egress_off_now(s: &SystemState, org: &Org, app: Option<&str>) -> bool {
     match app {
         None => org.egress_off,
-        Some(id) => s.apps.get(id).is_some_and(|a| a.egress_off),
+        Some(id) => s.apps.records.get(id).is_some_and(|a| a.egress_off),
     }
 }
 
@@ -1277,6 +1280,7 @@ fn egress(
         None => None,
         Some(id) => Some(
             s.apps
+                .records
                 .get(id)
                 .filter(|a| a.org == org)
                 .ok_or_else(|| ApiError::not_found("no such app"))?,
@@ -1304,7 +1308,7 @@ fn egress(
     // holds outbound approvals), each reached again by the apps' own code.
     let approved: Vec<String> = {
         let approvals = if s.governance().outbound == crate::system::Authority::Operator {
-            &s.operator_outbound
+            &s.approvals.operator_outbound
         } else {
             &o.outbound_approvals
         };

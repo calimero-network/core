@@ -325,7 +325,7 @@ impl Node {
     /// directory's, else `--peers`'. A job node has none.
     #[must_use]
     pub fn replica_addr(&self, id: NodeId) -> Option<String> {
-        self.sys(|s| match s.nodes.get(&id) {
+        self.sys(|s| match s.fleet.nodes.get(&id) {
             Some(n) if n.role == NodeRole::Job => None,
             Some(n) => Some(n.addr.clone()),
             None => self.config.peers.get(&id).cloned(),
@@ -640,14 +640,15 @@ impl Node {
     #[must_use]
     pub fn is_peer(&self, id: NodeId) -> bool {
         id != self.config.node_id
-            && (self.sys(|s| !s.removed_nodes.contains(&id)) && self.replica_addr(id).is_some()
+            && (self.sys(|s| !s.fleet.removed_nodes.contains(&id))
+                && self.replica_addr(id).is_some()
                 || self.system.member_addr(id).is_some())
     }
 
     /// Where node `id` is reached: its registered address, its `--peers`
     /// entry, or the address the system group's membership has for it.
     pub(super) fn addr_of(&self, id: NodeId) -> Option<String> {
-        self.sys(|s| s.nodes.get(&id).map(|n| n.addr.clone()))
+        self.sys(|s| s.fleet.nodes.get(&id).map(|n| n.addr.clone()))
             .or_else(|| self.config.peers.get(&id).cloned())
             .or_else(|| self.system.member_addr(id))
     }
@@ -763,7 +764,7 @@ impl Node {
     /// then.
     pub async fn warm_issuers(&self) {
         let candidates: BTreeSet<NodeId> = self
-            .sys(|s| s.nodes.keys().copied().collect::<BTreeSet<_>>())
+            .sys(|s| s.fleet.nodes.keys().copied().collect::<BTreeSet<_>>())
             .into_iter()
             .chain(self.config.peers.keys().copied())
             .collect();

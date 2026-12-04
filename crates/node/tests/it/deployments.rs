@@ -2314,7 +2314,11 @@ async fn two_payers_of_one_developers_apps_share_its_fuel_cap() {
         crate::harness::poll::until(
             crate::harness::poll::EVENTUALLY,
             "every node applied the developer quota",
-            || r.node.sys(|s| s.quotas.max_fuel_per_developer_per_day) == developer,
+            || {
+                r.node
+                    .sys(|s| s.fleet.quotas.max_fuel_per_developer_per_day)
+                    == developer
+            },
         )
         .await;
     }

@@ -237,7 +237,7 @@ impl Node {
         let bodies = || open.values().filter(|s| s.app_id == app.app_id);
         let mine = || bodies().filter(|s| owner_of(&s.account) == owner);
         let (count, bytes) = mine().fold((0, 0), |(n, b), s| (n + 1, b + s.size));
-        let max_bodies = self.sys(|s| s.quotas.max_bodies_per_account) as usize;
+        let max_bodies = self.sys(|s| s.fleet.quotas.max_bodies_per_account) as usize;
         body_room(count, bytes, size, max_bodies)?;
         let cost = unused_cost(size);
         let in_flight = |held: &mut dyn Iterator<Item = &Arc<Session>>| -> u64 {

@@ -218,6 +218,7 @@ async fn package_list(
     node.sys_fresh_from(principal.sys_index).await;
     let packages: Vec<PackageAnswer> = node.sys(|s| {
         s.packages
+            .records
             .values()
             .filter_map(|p| {
                 package_json(
@@ -511,6 +512,7 @@ async fn ops_package_list(
     node.sys_fresh().await;
     let packages: Vec<PackageAnswer> = node.sys(|s| {
         s.packages
+            .records
             .values()
             .filter_map(|p| package_json(s, p, crate::system::OPERATOR, false))
             .collect()

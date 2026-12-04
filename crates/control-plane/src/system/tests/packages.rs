@@ -37,7 +37,9 @@ fn a_release_from_before_installers_reads_and_records_who_installs_it_again() {
     let _ok = m.run_authorized(install("alice")).unwrap();
     let snapshot = serde_json::to_value(&m.state).unwrap();
     assert_eq!(snapshot["packages"]["p"]["versions"]["1.0.0"], old);
-    let seen = |s: &SystemState, who: &str| s.sees_release(&s.packages["p"].versions["1.0.0"], who);
+    let seen = |s: &SystemState, who: &str| {
+        s.sees_release(&s.packages.records["p"].versions["1.0.0"], who)
+    };
     assert!(seen(&m.state, "alice"));
     assert!(!seen(&m.state, "bob"), "another account, no shared org");
     assert!(!seen(&m.state, OPERATOR));
@@ -49,7 +51,7 @@ fn a_release_from_before_installers_reads_and_records_who_installs_it_again() {
     assert!(seen(&m.state, "bob"));
     assert!(!seen(&m.state, "carol") && !seen(&m.state, OPERATOR));
     let _ok = m.run_authorized(install(OPERATOR)).unwrap();
-    let v = &m.state.packages["p"].versions["1.0.0"];
+    let v = &m.state.packages.records["p"].versions["1.0.0"];
     assert_eq!(v.installed_by, "alice");
     assert_eq!(
         v.installers.iter().collect::<Vec<_>>(),
@@ -74,7 +76,7 @@ fn a_release_from_before_installers_reads_and_records_who_installs_it_again() {
         serde_json::from_value(serde_json::to_value(&m.state).unwrap()).unwrap();
     assert!(seen(&restored, "bob"));
     let old_state: SystemState = serde_json::from_value(snapshot).unwrap();
-    assert!(old_state.packages["p"].versions["1.0.0"]
+    assert!(old_state.packages.records["p"].versions["1.0.0"]
         .installers
         .is_empty());
     assert!(seen(&old_state, "alice") && !seen(&old_state, "bob"));
@@ -124,7 +126,7 @@ fn a_private_release_is_used_only_in_the_organizations_it_was_installed_for() {
         .unwrap();
     let seen = |m: &SystemMachine, who: &str| {
         m.state
-            .sees_release(&m.state.packages["p"].versions["1.0.0"], who)
+            .sees_release(&m.state.packages.records["p"].versions["1.0.0"], who)
     };
     assert!(seen(&m, "alice") && seen(&m, "bob"));
     assert!(!seen(&m, "carol"), "sharing A with its installer is not B");
@@ -137,9 +139,11 @@ fn a_private_release_is_used_only_in_the_organizations_it_was_installed_for() {
         "release": { "package": "p", "version": "1.0.0" },
     }))
     .unwrap();
-    let _prev = m.state.apps.insert("x".into(), app);
-    let v = m.state.packages["p"].versions["1.0.0"].clone();
-    assert!(m.state.may_reach_self(&m.state.apps["x"], Some("carol")));
+    let _prev = m.state.apps.records.insert("x".into(), app);
+    let v = m.state.packages.records["p"].versions["1.0.0"].clone();
+    assert!(m
+        .state
+        .may_reach_self(&m.state.apps.records["x"], Some("carol")));
     assert!(m.state.reads_release("p", &v, "carol") && !m.state.sees_release(&v, "carol"));
     assert!(!m.state.reads_release("p", &v, OPERATOR));
 
@@ -170,7 +174,7 @@ fn a_private_release_is_used_only_in_the_organizations_it_was_installed_for() {
     let _ok = m
         .run_authorized(install("bob", &["bob"], "private"))
         .unwrap();
-    let v = &m.state.packages["p"].versions["1.0.0"];
+    let v = &m.state.packages.records["p"].versions["1.0.0"];
     assert_eq!(v.visibility, Some(Visibility::Public));
     assert!(seen(&m, "dave") && seen(&m, "alice"));
 }
@@ -205,7 +209,7 @@ fn reaching_an_instance_never_reads_another_packages_release_of_its_wasm() {
         "release": { "package": "notes", "version": "1.0.0" },
     }))
     .unwrap();
-    let _prev = m.state.apps.insert("x".into(), app);
+    let _prev = m.state.apps.records.insert("x".into(), app);
     assert!(m.state.newest_read("notes", "bob", false).is_some());
     assert!(m.state.newest_read("secret", "bob", false).is_none());
 }
@@ -232,7 +236,7 @@ fn a_private_release_for_no_organization_is_its_installers_alone() {
     };
     let seen = |m: &SystemMachine, who: &str| {
         m.state
-            .sees_release(&m.state.packages["p"].versions["1.0.0"], who)
+            .sees_release(&m.state.packages.records["p"].versions["1.0.0"], who)
     };
     let _ok = m.run_authorized(install("alice", &[])).unwrap();
     assert!(seen(&m, "alice"));
@@ -296,7 +300,7 @@ fn an_uninstall_takes_only_the_releases_its_actor_may_use() {
     );
     let gone = m.run_authorized(uninstall(None)).unwrap();
     assert_eq!(gone["removed"], json!(["1.0.0"]));
-    assert!(m.state.packages["p"].versions.contains_key("2.0.0"));
+    assert!(m.state.packages.records["p"].versions.contains_key("2.0.0"));
     assert_eq!(
         m.run_authorized(uninstall(None)),
         Err("no such package".into())
@@ -343,7 +347,7 @@ fn an_app_team_reads_only_the_releases_its_actor_may_use() {
         ),
         ("r", json!({ "1.0.0": release("1.0.0", "public", "Other") })),
     ] {
-        let _prev = m.state.packages.insert(
+        let _prev = m.state.packages.records.insert(
             package.into(),
             serde_json::from_value(json!({
                 "name": package, "signerId": "did:key:z", "owner": "bob", "versions": versions
@@ -351,7 +355,7 @@ fn an_app_team_reads_only_the_releases_its_actor_may_use() {
             .unwrap(),
         );
     }
-    let _prev = m.state.bundles.insert(
+    let _prev = m.state.packages.bundles.insert(
         "b-1.0.0".into(),
         serde_json::from_value(json!({
             "hash": "b-1.0.0", "size": 1, "uploadedBy": "bob",
@@ -359,7 +363,7 @@ fn an_app_team_reads_only_the_releases_its_actor_may_use() {
         }))
         .unwrap(),
     );
-    let _prev = m.state.apps.insert(
+    let _prev = m.state.apps.records.insert(
         "a".into(),
         serde_json::from_value(json!({
             "appId": "a", "name": "a", "group": 5, "bundle": "b-1.0.0", "owner": "alice",
@@ -496,14 +500,14 @@ fn a_private_module_is_pinned_only_into_a_release_private_to_its_organizations()
         m.run_authorized(q("a")),
         Err("a module the pipelines use is no longer installed".into())
     );
-    assert!(!m.state.packages.contains_key("q"));
+    assert!(!m.state.packages.records.contains_key("q"));
     let _ok = m.run_authorized(q("v")).unwrap();
     assert_eq!(
         m.run_authorized(q("a")),
         Err("a module the pipelines use is no longer installed".into())
     );
     assert_eq!(
-        m.state.packages["q"].versions["1.0.0"].orgs,
+        m.state.packages.records["q"].versions["1.0.0"].orgs,
         BTreeSet::from(["v".to_owned()])
     );
 }
@@ -545,7 +549,7 @@ fn a_release_recorded_before_visibility_keeps_the_rule_from_before() {
     let _ok = m.run_authorized(raw_bundle("carol", "b1", 1)).unwrap();
     let _ok = m.run_authorized(entry).unwrap();
     assert_eq!(
-        serde_json::to_value(&m.state.packages["p"].versions["1.0.0"]).unwrap(),
+        serde_json::to_value(&m.state.packages.records["p"].versions["1.0.0"]).unwrap(),
         old
     );
     assert!(
@@ -554,12 +558,14 @@ fn a_release_recorded_before_visibility_keeps_the_rule_from_before() {
     );
     let seen = |m: &SystemMachine, who: &str| {
         m.state
-            .sees_release(&m.state.packages["p"].versions["1.0.0"], who)
+            .sees_release(&m.state.packages.records["p"].versions["1.0.0"], who)
     };
     assert!(seen(&m, "alice") && seen(&m, "bob") && !seen(&m, "carol"));
-    assert!(m
-        .state
-        .sees_release_from(&m.state.packages["p"].versions["1.0.0"], "carol", true));
+    assert!(m.state.sees_release_from(
+        &m.state.packages.records["p"].versions["1.0.0"],
+        "carol",
+        true
+    ));
 
     let again = |visibility: Visibility| SystemCmd::InstallPackage {
         package: "p".into(),
@@ -572,7 +578,7 @@ fn a_release_recorded_before_visibility_keeps_the_rule_from_before() {
         },
     };
     let _ok = m.run_authorized(again(Visibility::Private)).unwrap();
-    let v = &m.state.packages["p"].versions["1.0.0"];
+    let v = &m.state.packages.records["p"].versions["1.0.0"];
     assert!(v.visibility.is_none() && seen(&m, "bob"));
     let _ok = m.run_authorized(again(Visibility::Public)).unwrap();
     assert!(seen(&m, "carol"));
@@ -636,8 +642,8 @@ fn a_compute_component_is_recorded_beside_its_service_and_never_run_as_an_app() 
         .unwrap();
     let _ok = m.run_authorized(release("1.1.0", "m2", None)).unwrap();
     let s = &m.state;
-    assert!(s.bundles["j1"].package.as_ref().unwrap().compute);
-    assert!(!s.bundles["m1"].package.as_ref().unwrap().compute);
+    assert!(s.packages.bundles["j1"].package.as_ref().unwrap().compute);
+    assert!(!s.packages.bundles["m1"].package.as_ref().unwrap().compute);
     assert!(s.is_compute_bundle("j1") && !s.is_compute_bundle("m1"));
     assert!(!s.sees_bundle("j1", "alice") && s.sees_bundle("m1", "alice"));
     assert!(s.ships_compute("m1", Some("j1")) && s.ships_compute("m1", None));
@@ -664,7 +670,10 @@ fn a_compute_component_is_recorded_beside_its_service_and_never_run_as_an_app() 
     let e = m.run_unproven(with_compute("bad", "j2")).unwrap_err();
     assert!(e.message().contains("not shipped"), "{e}");
     let _ok = m.run_unproven(with_compute("app", "j1")).unwrap();
-    assert_eq!(m.state.apps["app"].compute_bundle.as_deref(), Some("j1"));
+    assert_eq!(
+        m.state.apps.records["app"].compute_bundle.as_deref(),
+        Some("j1")
+    );
 
     let upgrade = |bundle: &str, compute: Option<&str>| SystemCmd::UpgradeApp {
         compute_bundle: compute.map(str::to_owned),
@@ -689,9 +698,9 @@ fn a_compute_component_is_recorded_beside_its_service_and_never_run_as_an_app() 
     assert!(e.message().contains("compute component"), "{e}");
     let e = m.run_unproven(upgrade("m2", Some("j1"))).unwrap_err();
     assert!(e.message().contains("not shipped"), "{e}");
-    assert_eq!(m.state.apps["app"].bundle, "m1");
+    assert_eq!(m.state.apps.records["app"].bundle, "m1");
     let _ok = m.run_unproven(upgrade("m2", None)).unwrap();
-    assert_eq!(m.state.apps["app"].compute_bundle, None);
+    assert_eq!(m.state.apps.records["app"].compute_bundle, None);
 
     let uninstall = |version: &str| SystemCmd::UninstallPackage {
         package: "p".into(),
@@ -699,7 +708,10 @@ fn a_compute_component_is_recorded_beside_its_service_and_never_run_as_an_app() 
         actor: "alice".into(),
     };
     let _ok = m.run_unproven(uninstall("1.0.0")).unwrap();
-    assert!(!m.state.bundles.contains_key("m1") && !m.state.bundles.contains_key("j1"));
+    assert!(
+        !m.state.packages.bundles.contains_key("m1")
+            && !m.state.packages.bundles.contains_key("j1")
+    );
 }
 
 /// A release with a compute component counts each part's own size against the bundle
@@ -713,7 +725,7 @@ fn a_compute_release_is_charged_each_parts_own_size() {
     let mut m = SystemMachine::default();
     let _ok = m.run_authorized(genesis(all(Authority::Owner))).unwrap();
     let _ok = m.run_authorized(account("alice")).unwrap();
-    m.state.quotas.max_bundle_bytes_per_account = 37;
+    m.state.fleet.quotas.max_bundle_bytes_per_account = 37;
     let release = |version: &str, main: &str, job: &str| SystemCmd::InstallPackage {
         package: "p".into(),
         signer_id: "did:key:z".into(),
@@ -746,8 +758,8 @@ fn a_compute_release_is_charged_each_parts_own_size() {
         },
     };
     let _ok = m.run_authorized(release("1.0.0", "m1", "j1")).unwrap();
-    assert_eq!(m.state.bundles["m1"].size, 30);
-    assert_eq!(m.state.bundles["j1"].size, 7);
+    assert_eq!(m.state.packages.bundles["m1"].size, 30);
+    assert_eq!(m.state.packages.bundles["j1"].size, 7);
     let e = m.run_authorized(release("1.1.0", "m2", "j2")).unwrap_err();
     assert!(e.message().contains("quota exceeded"), "{e}");
 }
@@ -817,9 +829,11 @@ fn a_release_whose_compute_component_an_app_still_uses_is_not_uninstalled() {
     };
     let e = m.run_unproven(uninstall("1.0.0")).unwrap_err();
     assert!(e.message().contains("still runs"), "{e}");
-    assert!(m.state.bundles.contains_key("j1"));
+    assert!(m.state.packages.bundles.contains_key("j1"));
     let _ok = m.run_unproven(uninstall("1.1.0")).unwrap();
-    assert!(m.state.bundles.contains_key("m1") && !m.state.bundles.contains_key("j2"));
+    assert!(
+        m.state.packages.bundles.contains_key("m1") && !m.state.packages.bundles.contains_key("j2")
+    );
 }
 
 /// A package signing key bound to an organization makes it the
@@ -835,8 +849,8 @@ fn a_publisher_approves_the_releases_of_every_instance_of_its_packages() {
     let (key, signer) = publisher_key(7);
     let (other, _) = publisher_key(8);
     let mut m = publishing(&signer, "owner");
-    let inst = |m: &SystemMachine| m.state.apps["inst"].clone();
-    let rawapp = |m: &SystemMachine| m.state.apps["rawapp"].clone();
+    let inst = |m: &SystemMachine| m.state.apps.records["inst"].clone();
+    let rawapp = |m: &SystemMachine| m.state.apps.records["rawapp"].clone();
     assert_eq!(
         m.state.approved_releases(&inst(&m)),
         Some(&m.state.orgs.records["cust"].approved_releases),
@@ -876,7 +890,7 @@ fn a_publisher_approves_the_releases_of_every_instance_of_its_packages() {
         m.run_unproven(cluster).is_err(),
         "signed for another cluster"
     );
-    assert!(m.state.publishers.is_empty());
+    assert!(m.state.packages.publishers.is_empty());
 
     // A member granted APPROVE_RELEASES binds it.
     if let Some(o) = m.state.orgs.records.get_mut("pub") {
@@ -963,7 +977,7 @@ fn a_binding_signed_for_another_cluster_binds_nothing_here() {
     let mut m = publishing(&signer, "owner");
     let elsewhere = bind_on("another", &key, &signer, ("pub", "pub"), 0, "pam");
     assert!(m.run_unproven(elsewhere).is_err());
-    assert!(m.state.publishers.is_empty());
+    assert!(m.state.packages.publishers.is_empty());
     assert_eq!(m.state.binding_generation(&signer), 0);
     let _ok = m
         .run_unproven(bind(&key, &signer, ("pub", "pub"), 0, "pam"))
@@ -990,7 +1004,7 @@ fn a_package_says_whether_its_publisher_or_each_owner_upgrades_it() {
     if let Some(o) = m.state.orgs.records.get_mut("cust") {
         let _prev = o.capabilities.insert("dan".into(), MANAGE_APPLICATION);
     }
-    let inst = |m: &SystemMachine| m.state.apps["inst"].clone();
+    let inst = |m: &SystemMachine| m.state.apps.records["inst"].clone();
     let may = |m: &SystemMachine, who: &str| m.state.may_upgrade(&inst(m), who, false);
 
     // Unbound: nobody upgrades a `publisher` package's instances yet.
@@ -1062,7 +1076,7 @@ fn a_package_says_whether_its_publisher_or_each_owner_upgrades_it() {
 
     // The instance moves to the owner release, by its publisher; then it
     // is its owner's, and never goes back.
-    let _prev = m.state.bundles.insert(
+    let _prev = m.state.packages.bundles.insert(
         "h1.2.0".into(),
         serde_json::from_value(json!({
             "hash": "h1.2.0", "size": 1, "uploadedBy": "pam",
@@ -1124,7 +1138,7 @@ fn a_wasm_of_one_package_gives_another_no_authority() {
     };
     let e = m.run_unproven(q("1.0.0", "b1", 0)).unwrap_err();
     assert_eq!(e, SHIPS_IN_OTHER_PACKAGE);
-    assert!(!m.state.packages.contains_key("q"));
+    assert!(!m.state.packages.records.contains_key("q"));
 
     // A cluster that installed one before: the bundle is recorded under
     // `q`, and the instance is still judged by the release it runs.
@@ -1134,7 +1148,7 @@ fn a_wasm_of_one_package_gives_another_no_authority() {
     };
     *legacy.state.attributes_by_release = false;
     let _ok = legacy.run_unproven(q("1.0.0", "b1", 0)).unwrap();
-    if let Some(b) = legacy.state.bundles.get_mut("b1") {
+    if let Some(b) = legacy.state.packages.bundles.get_mut("b1") {
         b.package = Some(PackageRef {
             package: "q".into(),
             version: "1.0.0".into(),
@@ -1142,7 +1156,7 @@ fn a_wasm_of_one_package_gives_another_no_authority() {
             compute: false,
         });
     }
-    let victim = |m: &SystemMachine| m.state.apps["victim"].clone();
+    let victim = |m: &SystemMachine| m.state.apps.records["victim"].clone();
     assert!(
         legacy.state.may_upgrade(&victim(&legacy), "eve", false),
         "as replayed"
@@ -1163,9 +1177,9 @@ fn a_wasm_of_one_package_gives_another_no_authority() {
     // A raw upload's instance: a release installed later that ships the
     // same WASM takes nothing from its owner.
     let _ok = m.run_unproven(q("1.0.0", "raw", 5)).unwrap();
-    let rawapp = m.state.apps["rawapp"].clone();
+    let rawapp = m.state.apps.records["rawapp"].clone();
     assert_eq!(
-        m.state.bundles["raw"]
+        m.state.packages.bundles["raw"]
             .package
             .as_ref()
             .map(|r| r.package.as_str()),
@@ -1202,7 +1216,7 @@ fn a_wasm_of_one_package_gives_another_no_authority() {
         "b1",
         json!({ "package": "p2", "version": "1.0.0" }),
     );
-    let twin = m.state.apps["twin"].clone();
+    let twin = m.state.apps.records["twin"].clone();
     assert!(m.state.may_upgrade(&victim(&m), "cora", false));
     assert!(!m.state.may_upgrade(&victim(&m), "pam", false));
     assert!(
@@ -1241,7 +1255,7 @@ fn a_releases_instance_mode_is_kept_and_filled_in_on_a_record_from_before() {
     assert!(release.get("instanceOrg").is_none(), "{release}");
     let restored: SystemState = serde_json::from_value(before.clone()).unwrap();
     assert_eq!(
-        restored.packages["notes"].versions["1.0.0"].instance_org,
+        restored.packages.records["notes"].versions["1.0.0"].instance_org,
         None
     );
     assert_eq!(serde_json::to_value(&restored).unwrap(), before);
@@ -1346,7 +1360,7 @@ fn package_origins_carry_their_managers_consent() {
             "{why}"
         );
     }
-    assert!(m.state.package_origins.is_empty());
+    assert!(m.state.packages.package_origins.is_empty());
     let c = consent(&mut alice, "package:p", "__add_origin", &args);
     let _ok = m
         .run(add_origin(
@@ -1357,8 +1371,11 @@ fn package_origins_carry_their_managers_consent() {
             c.clone(),
         ))
         .unwrap();
-    assert_eq!(m.state.package_origins[NOTES].package, "p");
-    assert_eq!(m.state.package_origins[NOTES].rp_id, "notes.example.com");
+    assert_eq!(m.state.packages.package_origins[NOTES].package, "p");
+    assert_eq!(
+        m.state.packages.package_origins[NOTES].rp_id,
+        "notes.example.com"
+    );
     assert!(
         m.run(add_origin("alice", "p", NOTES, "notes.example.com", c))
             .unwrap_err()
@@ -1377,10 +1394,10 @@ fn package_origins_carry_their_managers_consent() {
         &json!({ "origin": "https://x.example.com" }),
     );
     assert!(m.run(remove_origin("alice", NOTES, wrong)).is_err());
-    assert!(m.state.package_origins.contains_key(NOTES));
+    assert!(m.state.packages.package_origins.contains_key(NOTES));
     let c = consent(&mut alice, "package:p", "__remove_origin", &gone);
     let _ok = m.run(remove_origin("alice", NOTES, c)).unwrap();
-    assert!(m.state.package_origins.is_empty());
+    assert!(m.state.packages.package_origins.is_empty());
 }
 
 /// A package's publisher manages its origins once its key is bound: the
@@ -1407,7 +1424,7 @@ fn a_bound_publisher_manages_its_packages_origins() {
             capabilities: None,
         })
         .unwrap();
-    let _prev = m.state.publishers.insert(
+    let _prev = m.state.packages.publishers.insert(
         "did:key:z".into(),
         super::PublisherBinding {
             org: "o".into(),
@@ -1484,7 +1501,7 @@ fn package_origins_are_unique_bounded_and_go_with_their_package() {
         })
         .unwrap();
     assert_eq!(
-        m.state.package_origins.keys().collect::<Vec<_>>(),
+        m.state.packages.package_origins.keys().collect::<Vec<_>>(),
         ["https://q.example.org"],
         "p's origins went with it"
     );
@@ -1520,7 +1537,7 @@ fn served_origins_carry_their_own_consent_and_limit() {
         .unwrap_err()
         .message()
         .contains("manager"));
-    assert!(m.state.package_origins.is_empty());
+    assert!(m.state.packages.package_origins.is_empty());
     let c = consent(&mut alice, "package:p", "__add_origin", &args);
     let out = m.run(add_served("alice", KV, "kv.example.com", c)).unwrap();
     assert_eq!(out["served"], true, "{out}");
@@ -1559,15 +1576,17 @@ fn served_origins_carry_their_own_consent_and_limit() {
     let _ok = m.run_unproven(install_q("bob")).unwrap();
     let held = m
         .state
+        .packages
         .package_origins
         .values()
         .filter(|o| o.served)
         .count();
     for i in held..MAX_SERVED_ORIGINS {
-        let mut o = m.state.package_origins[KV].clone();
+        let mut o = m.state.packages.package_origins[KV].clone();
         o.package = "elsewhere".into();
         let _prev = m
             .state
+            .packages
             .package_origins
             .insert(format!("https://e{i}.example.org"), o);
     }
@@ -1627,7 +1646,7 @@ fn state_from_before_package_origins_reads_with_none_and_writes_as_before() {
     assert!(before.get("packageOrigins").is_none(), "{before}");
     assert!(before["refresh"]["h"].get("origin").is_none(), "{before}");
     let restored: SystemState = serde_json::from_value(before.clone()).unwrap();
-    assert!(restored.package_origins.is_empty());
+    assert!(restored.packages.package_origins.is_empty());
     assert_eq!(serde_json::to_value(&restored).unwrap(), before);
 
     // A token minted before names no origin, and verifies as it did.
@@ -1651,7 +1670,7 @@ fn an_uploader_keeps_a_raw_bundle_a_private_release_later_ships() {
     for who in ["alice", "bob"] {
         let _ok = m.run_authorized(account(who)).unwrap();
     }
-    let _prev = m.state.bundles.insert(
+    let _prev = m.state.packages.bundles.insert(
         "b9".into(),
         serde_json::from_value(json!({ "hash": "b9", "size": 1, "uploadedBy": "alice" })).unwrap(),
     );
@@ -1691,9 +1710,9 @@ fn add_app_origin() -> SystemCmd {
 #[test]
 fn an_app_origin_records_the_package_its_instance_runs() {
     let mut m = instance_of_a_shared_bundle();
-    assert_eq!(m.state.package_of(&m.state.apps["a"]), Some("p"));
+    assert_eq!(m.state.package_of(&m.state.apps.records["a"]), Some("p"));
     let _ok = m.run_unproven(add_app_origin()).unwrap();
-    assert_eq!(m.state.package_origins[NOTES].package, "q");
+    assert_eq!(m.state.packages.package_origins[NOTES].package, "q");
 }
 
 /// An instance whose release was uninstalled (its bundle kept by another
@@ -1733,7 +1752,7 @@ fn a_packages_manager_takes_back_its_instances_origin() {
         .unwrap_err();
     assert!(unbound.message().contains("publisher"), "{unbound}");
     assert_eq!(m.state.origins_of_app("a").count(), 1);
-    let _prev = m.state.publishers.insert(
+    let _prev = m.state.packages.publishers.insert(
         "did:key:q".into(),
         super::PublisherBinding {
             org: "acme".into(),
@@ -1755,7 +1774,7 @@ fn a_packages_manager_takes_back_its_instances_origin() {
         *registration = "r2".into();
     }
     let _ok = m.run_unproven(reclaim).unwrap();
-    let held = &m.state.package_origins[NOTES];
+    let held = &m.state.packages.package_origins[NOTES];
     assert_eq!(
         (held.app.as_deref(), held.registration.as_str()),
         (None, "r2")
@@ -1782,7 +1801,7 @@ fn an_upgrade_into_another_package_forgets_the_instances_origins() {
         *registration = "r2".into();
     }
     let _ok = m.run_unproven(fresh).unwrap();
-    assert_eq!(m.state.package_origins[NOTES].app, None);
+    assert_eq!(m.state.packages.package_origins[NOTES].app, None);
 }
 
 /// An undo or a restore that leaves the instance on another package forgets
@@ -1811,7 +1830,7 @@ fn an_undo_or_restore_into_another_package_forgets_the_instances_origins() {
 
     let _ok = m.run_unproven(add_app_origin()).unwrap();
     register(&mut m, 1, "replica");
-    let _prev = m.state.bundles.insert(
+    let _prev = m.state.packages.bundles.insert(
         "b-other".into(),
         serde_json::from_value(json!({ "hash": "b-other", "size": 1, "uploadedBy": "alice" }))
             .unwrap(),
@@ -1839,7 +1858,7 @@ fn an_undo_or_restore_into_another_package_forgets_the_instances_origins() {
 fn instance_origins_filling_their_cap_leave_packages_room() {
     let mut m = instance_of_a_shared_bundle();
     let _ok = m.run_unproven(add_app_origin()).unwrap();
-    let held = m.state.package_origins[NOTES].clone();
+    let held = m.state.packages.package_origins[NOTES].clone();
     for i in 0..crate::origins::MAX_APP_ORIGINS {
         let site = crate::origins::PackageOrigin {
             app: Some(format!("app{i}")),
@@ -1847,6 +1866,7 @@ fn instance_origins_filling_their_cap_leave_packages_room() {
         };
         let _prev = m
             .state
+            .packages
             .package_origins
             .insert(format!("https://s{i}.example.com"), site);
     }
@@ -1859,7 +1879,7 @@ fn instance_origins_filling_their_cap_leave_packages_room() {
             Value::Null,
         ))
         .unwrap();
-    let _gone = m.state.package_origins.remove(NOTES);
+    let _gone = m.state.packages.package_origins.remove(NOTES);
     let refused = m.run_unproven(add_app_origin()).unwrap_err();
     assert!(refused.is_quota(), "{refused}");
 }
@@ -1877,7 +1897,7 @@ fn an_origin_without_a_registration_is_refused_once_registrations_exist() {
     assert!(refused.message().contains("registration"), "{refused}");
     let package = add_origin("alice", "q", NOTES, "notes.example.com", Value::Null);
     let _ok = m.run_unproven(package.clone()).unwrap();
-    let _gone = m.state.package_origins.remove(NOTES);
+    let _gone = m.state.packages.package_origins.remove(NOTES);
     *m.state.cluster_version = Some(
         super::cluster_version::Feature::AppOrigins
             .since()
@@ -1895,11 +1915,15 @@ fn one_orgs_instances_fill_only_their_share_of_origins() {
         assert!(crate::origins::MAX_APP_ORIGINS_PER_ORG < crate::origins::MAX_APP_ORIGINS);
     let mut m = instance_of_a_shared_bundle();
     let _ok = m.run_unproven(add_app_origin()).unwrap();
-    let held = m.state.package_origins.remove(NOTES).unwrap();
-    let instance = m.state.apps["a"].clone();
+    let held = m.state.packages.package_origins.remove(NOTES).unwrap();
+    let instance = m.state.apps.records["a"].clone();
     for i in 0..crate::origins::MAX_APP_ORIGINS_PER_ORG {
-        let _prev = m.state.apps.insert(format!("app{i}"), instance.clone());
-        let _prev = m.state.package_origins.insert(
+        let _prev = m
+            .state
+            .apps
+            .records
+            .insert(format!("app{i}"), instance.clone());
+        let _prev = m.state.packages.package_origins.insert(
             format!("https://s{i}.example.com"),
             crate::origins::PackageOrigin {
                 app: Some(format!("app{i}")),
@@ -1911,7 +1935,12 @@ fn one_orgs_instances_fill_only_their_share_of_origins() {
     assert!(refused.is_quota(), "{refused}");
 
     for i in 0..crate::origins::MAX_APP_ORIGINS_PER_ORG {
-        m.state.apps.get_mut(&format!("app{i}")).unwrap().org = "elsewhere".into();
+        m.state
+            .apps
+            .records
+            .get_mut(&format!("app{i}"))
+            .unwrap()
+            .org = "elsewhere".into();
     }
     let _ok = m.run_unproven(add_app_origin()).unwrap();
 }
@@ -1925,27 +1954,29 @@ fn a_site_grant_admits_its_own_instances_site_sessions_only() {
 
     let mut m = instance_of_a_shared_bundle();
     let _ok = m.run_unproven(add_app_origin()).unwrap();
-    let mut other = m.state.apps["a"].clone();
+    let mut other = m.state.apps.records["a"].clone();
     other.app_id = "b".into();
     other.access = Access::new(vec![Grant::Site]);
-    let _prev = m.state.apps.insert("b".into(), other);
+    let _prev = m.state.apps.records.insert("b".into(), other);
     let site = SiteSession {
         origin: NOTES.into(),
         package: Some("q".into()),
         registration: "r".into(),
     };
-    let reaches =
-        |m: &SystemMachine, site: &SiteSession| m.state.site_reaches(&m.state.apps["a"], site);
+    let reaches = |m: &SystemMachine, site: &SiteSession| {
+        m.state.site_reaches(&m.state.apps.records["a"], site)
+    };
     assert!(!reaches(&m, &site), "not granted yet");
 
-    m.state.apps.get_mut("a").unwrap().access = Access::new(vec![Grant::Site]);
+    m.state.apps.records.get_mut("a").unwrap().access = Access::new(vec![Grant::Site]);
     assert!(reaches(&m, &site));
     assert!(
-        !m.state.may_reach_self(&m.state.apps["a"], Some("bob")),
+        !m.state
+            .may_reach_self(&m.state.apps.records["a"], Some("bob")),
         "no account"
     );
     assert!(
-        !m.state.site_reaches(&m.state.apps["b"], &site),
+        !m.state.site_reaches(&m.state.apps.records["b"], &site),
         "another instance's"
     );
     for stale in [
@@ -1982,7 +2013,7 @@ fn a_site_grant_is_listed_once() {
     use crate::types::Grant;
 
     let m = instance_of_a_shared_bundle();
-    let org = m.state.apps["a"].org.clone();
+    let org = m.state.apps.records["a"].org.clone();
     assert!(m.state.check_grants(&org, None, &[Grant::Site]).is_ok());
     let refused = m
         .state

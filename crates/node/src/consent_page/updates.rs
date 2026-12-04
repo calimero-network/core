@@ -470,6 +470,7 @@ pub(super) async fn install_request(
     let target = node
         .sys(|s| {
             s.packages
+                .records
                 .get(&release.package)?
                 .versions
                 .get(&release.version)
@@ -518,6 +519,7 @@ pub(super) async fn install_request(
     for (path, r) in unit.members.iter().take(MAX_INSTALL_LIST) {
         let named = node.sys(|s| {
             s.packages
+                .records
                 .get(&r.package)
                 .and_then(|p| p.versions.get(&r.version))
                 .cloned()
@@ -905,6 +907,7 @@ pub(super) async fn hub_model(node: &Node, account: &str, only: Option<&str>) ->
             .map(|o| {
                 let mut apps: Vec<AppRecord> = s
                     .apps
+                    .records
                     .values()
                     .filter(|a| a.org == o.org_id)
                     .cloned()

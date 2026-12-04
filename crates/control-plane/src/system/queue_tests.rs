@@ -26,7 +26,7 @@ fn machine() -> SystemMachine {
             "org": org.unwrap_or("p-alice"), "replicas": [1], "createdAt": 0
         }))
         .unwrap();
-        let _prev = m.state.apps.insert(id.into(), app);
+        let _prev = m.state.apps.records.insert(id.into(), app);
     }
     for org in ["x", "y"] {
         let _prev = m.state.orgs.records.insert(
@@ -128,7 +128,7 @@ fn set_pools(
 /// How many runs each pool holds granted.
 fn granted_by_pool(m: &SystemMachine) -> BTreeMap<String, usize> {
     let mut out = BTreeMap::new();
-    for slot in m.state.compute.values().flat_map(BTreeMap::values) {
+    for slot in m.state.compute.runs.values().flat_map(BTreeMap::values) {
         if slot.granted {
             *out.entry(slot.pool.clone()).or_default() += 1;
         }
@@ -155,7 +155,7 @@ fn release(app: &str, run: &str) -> SystemCmd {
 
 fn granted(m: &SystemMachine) -> Vec<(String, String)> {
     let mut out = Vec::new();
-    for (app, runs) in &*m.state.compute {
+    for (app, runs) in &*m.state.compute.runs {
         for (run, slot) in runs {
             if slot.granted {
                 out.push((app.clone(), run.clone()));
@@ -187,7 +187,7 @@ fn defaults_are_four_runs_and_ten_times_the_fuel_ceiling_and_read_from_old_state
         "sessionKeys": [], "orgs": {}, "invites": {}
     }))
     .unwrap();
-    assert!(old_state.compute.is_empty() && *old_state.next_run_seq == 0);
+    assert!(old_state.compute.runs.is_empty() && *old_state.compute.next_run_seq == 0);
 }
 
 #[test]
@@ -256,7 +256,7 @@ fn free_places_go_to_the_orgs_in_turn_not_to_the_one_with_the_oldest_backlog() {
 #[test]
 fn an_org_over_its_concurrency_cap_is_passed_over_not_waited_for() {
     let mut m = machine();
-    m.state.quotas.max_concurrent_runs_per_org = 1;
+    m.state.fleet.quotas.max_concurrent_runs_per_org = 1;
     job_node(&mut m, 5);
     job_node(&mut m, 6);
     for (app, run) in [("a1", "r1"), ("a2", "r2"), ("b1", "r3"), ("b2", "r4")] {
@@ -270,7 +270,7 @@ fn an_org_over_its_concurrency_cap_is_passed_over_not_waited_for() {
 #[test]
 fn an_org_over_its_fuel_quota_waits_for_a_release_and_others_pass_it() {
     let mut m = machine();
-    m.state.quotas.compute_fuel_per_org = 10;
+    m.state.fleet.quotas.compute_fuel_per_org = 10;
     job_node(&mut m, 5);
     job_node(&mut m, 6);
     m.run(acquire("a1", "r1", 6)).unwrap();
@@ -304,7 +304,7 @@ fn a_run_is_refused_with_a_code_for_an_unknown_app_a_foreign_payer_or_too_much_f
     assert_eq!(refusal(foreign), ("NOT_PAYER".into(), true));
     let heavy = m.run(acquire("a1", "r", crate::limits::MAX_COMPUTE_FUEL + 1));
     assert_eq!(refusal(heavy), ("FUEL_OVER_RUN_MAX".into(), false));
-    assert!(m.state.compute.is_empty() && *m.state.next_run_seq == 0);
+    assert!(m.state.compute.runs.is_empty() && *m.state.compute.next_run_seq == 0);
 }
 
 #[test]
@@ -327,11 +327,14 @@ fn an_accepted_acquire_answers_its_state_with_no_code() {
 fn acquiring_twice_answers_the_state_and_changes_nothing() {
     let mut m = machine();
     m.run(acquire("a1", "r1", 5)).unwrap();
-    let before = m.state.compute.clone().into_inner();
-    let seq = *m.state.next_run_seq;
+    let before = m.state.compute.runs.clone().into_inner();
+    let seq = *m.state.compute.next_run_seq;
     let again = m.run(acquire("a1", "r1", 99)).unwrap();
     assert_eq!(again["state"], json!("queued"));
-    assert_eq!((&*m.state.compute, *m.state.next_run_seq), (&before, seq));
+    assert_eq!(
+        (&*m.state.compute.runs, *m.state.compute.next_run_seq),
+        (&before, seq)
+    );
     job_node(&mut m, 5);
     let granted_now = m.run(acquire("a1", "r1", 99)).unwrap();
     assert_eq!(granted_now["state"], json!("granted"));
@@ -355,7 +358,7 @@ fn releasing_frees_the_place_once_and_an_unknown_run_changes_nothing() {
     m.run(acquire("a1", "r1", 1)).unwrap();
     assert_eq!(m.run(release("a1", "r1")).unwrap()["released"], json!(true));
     assert!(
-        m.state.compute.is_empty(),
+        m.state.compute.runs.is_empty(),
         "an app without runs has no entry"
     );
     assert_eq!(
@@ -368,7 +371,7 @@ fn releasing_frees_the_place_once_and_an_unknown_run_changes_nothing() {
 #[test]
 fn raising_a_quota_grants_the_runs_it_held_back() {
     let mut m = machine();
-    m.state.quotas.max_concurrent_runs_per_org = 1;
+    m.state.fleet.quotas.max_concurrent_runs_per_org = 1;
     job_node(&mut m, 5);
     m.run(acquire("a1", "r1", 1)).unwrap();
     m.run(acquire("a1", "r2", 1)).unwrap();
@@ -400,7 +403,7 @@ fn deleting_an_app_releases_its_runs_and_grants_the_next() {
     })
     .unwrap();
     assert_eq!(granted(&m), pairs(&[("b1", "r3")]));
-    assert!(!m.state.compute.contains_key("a1"));
+    assert!(!m.state.compute.runs.contains_key("a1"));
 }
 
 #[test]
@@ -424,7 +427,7 @@ fn deleting_an_org_releases_the_runs_of_all_its_apps() {
         at: 0,
     })
     .unwrap();
-    assert_eq!(m.state.compute.keys().collect::<Vec<_>>(), ["b1"]);
+    assert_eq!(m.state.compute.runs.keys().collect::<Vec<_>>(), ["b1"]);
     assert_eq!(granted(&m), pairs(&[("b1", "r3")]));
 }
 
@@ -474,7 +477,7 @@ fn a_transferred_personal_apps_runs_are_billed_to_the_new_owner() {
     })
     .unwrap();
     // It went to bob's personal organization, which pays its runs now.
-    assert_eq!(m.state.apps["p"].org, "p-bob");
+    assert_eq!(m.state.apps.records["p"].org, "p-bob");
     assert_eq!(m.state.run_slot("p", "r1").unwrap().payer, "p-bob");
 }
 
@@ -486,8 +489,8 @@ fn the_queue_survives_a_snapshot() {
     m.run(acquire("b1", "r2", 2)).unwrap();
     let mut restored = SystemMachine::default();
     restored.install(&m.snapshot_rows());
-    assert_eq!(restored.state.compute, *m.state.compute);
-    assert_eq!(restored.state.next_run_seq, 2);
+    assert_eq!(restored.state.compute.runs, *m.state.compute.runs);
+    assert_eq!(restored.state.compute.next_run_seq, 2);
 }
 
 #[test]
@@ -506,7 +509,7 @@ fn a_run_released_before_cannot_be_acquired_late() {
         refusal(m.run(acquire("a1", "early", 1))),
         ("RELEASED".into(), false)
     );
-    assert!(m.state.compute.is_empty());
+    assert!(m.state.compute.runs.is_empty());
 }
 
 #[test]
@@ -515,7 +518,10 @@ fn the_released_ring_keeps_the_newest_ids_per_app() {
     for i in 0..super::RELEASED_RUNS_KEPT + 1 {
         m.run(release("a1", &format!("r{i}"))).unwrap();
     }
-    assert_eq!(m.state.released_runs["a1"].len(), super::RELEASED_RUNS_KEPT);
+    assert_eq!(
+        m.state.compute.released_runs["a1"].len(),
+        super::RELEASED_RUNS_KEPT
+    );
     let evicted = m.run(acquire("a1", "r0", 1)).unwrap();
     assert_eq!(
         evicted["state"],
@@ -523,7 +529,7 @@ fn the_released_ring_keeps_the_newest_ids_per_app() {
         "the oldest id was evicted"
     );
     assert_eq!(refusal(m.run(acquire("a1", "r1", 1))).0, "RELEASED");
-    assert!(!m.state.released_runs.contains_key("a2"));
+    assert!(!m.state.compute.released_runs.contains_key("a2"));
 }
 
 #[test]
@@ -538,7 +544,7 @@ fn deleting_an_app_forgets_its_released_ids() {
         members: None,
     })
     .unwrap();
-    assert!(m.state.released_runs.is_empty());
+    assert!(m.state.compute.released_runs.is_empty());
 }
 
 #[test]
@@ -562,19 +568,19 @@ fn an_app_queues_at_most_the_active_run_cap() {
 #[test]
 fn a_run_whose_fuel_alone_exceeds_the_quota_is_refused_not_queued() {
     let mut m = machine();
-    m.state.quotas.compute_fuel_per_org = 10;
+    m.state.fleet.quotas.compute_fuel_per_org = 10;
     assert_eq!(
         refusal(m.run(acquire("a1", "r", 11))),
         ("FUEL_OVER_QUOTA".into(), false)
     );
-    assert!(m.state.compute.is_empty() && *m.state.next_run_seq == 0);
+    assert!(m.state.compute.runs.is_empty() && *m.state.compute.next_run_seq == 0);
     m.run(acquire("a1", "r", 10)).unwrap();
 }
 
 #[test]
 fn lowering_the_fuel_quota_marks_the_queued_runs_it_can_never_grant_refused() {
     let mut m = machine();
-    m.state.quotas.compute_fuel_per_org = 10;
+    m.state.fleet.quotas.compute_fuel_per_org = 10;
     job_node(&mut m, 5);
     m.run(acquire("a1", "granted", 8)).unwrap();
     m.run(acquire("a1", "big", 8)).unwrap();
@@ -634,7 +640,7 @@ fn a_highmem_run_waits_for_highmem_capacity() {
 #[test]
 fn capacity_is_counted_per_pool() {
     let mut m = machine();
-    m.state.quotas.max_concurrent_runs_per_org = 100;
+    m.state.fleet.quotas.max_concurrent_runs_per_org = 100;
     set_pools(&mut m, &TWO_POOLS).unwrap();
     pool_node(&mut m, 5, "standard");
     pool_node(&mut m, 6, "standard");
@@ -661,7 +667,7 @@ fn memory_no_pool_fits_is_refused() {
         refusal(m.run(acquire_mem("a1", "r", 65537))),
         ("RUN_NO_POOL".into(), false)
     );
-    assert!(m.state.compute.is_empty());
+    assert!(m.state.compute.runs.is_empty());
 }
 
 fn acquire_in(app: &str, run: &str, memory_mib: u32, pool: &str) -> SystemCmd {
@@ -714,7 +720,7 @@ fn a_named_pool_that_does_not_fit_or_does_not_exist_is_refused() {
     assert_eq!(refusal(too_small), ("RUN_NO_POOL".into(), false));
     let unknown = m.run(acquire_in("a1", "r2", 1, "nope"));
     assert_eq!(refusal(unknown), ("RUN_NO_POOL".into(), false));
-    assert!(m.state.compute.is_empty());
+    assert!(m.state.compute.runs.is_empty());
 }
 
 #[test]
@@ -759,7 +765,7 @@ fn a_run_queued_before_pools_is_dispatched_to_the_default_pool() {
     assert_eq!(granted(&m), pairs(&[("a1", "r1")]));
     let pool = m.state.dispatch_pool("a1", "r1").unwrap();
     assert_eq!(pool, "standard");
-    assert!(m.state.node_in_pool(&m.state.nodes[&5], &pool));
+    assert!(m.state.node_in_pool(&m.state.fleet.nodes[&5], &pool));
 }
 
 #[test]
@@ -779,6 +785,7 @@ fn org_quota_overrides_are_bounded() {
     for i in 0..super::MAX_ORG_QUOTAS {
         let _prev = m
             .state
+            .fleet
             .org_quotas
             .insert(format!("org{i}"), OrgQuotas::default());
     }
@@ -809,7 +816,7 @@ fn pools_are_bounded_in_number_and_name() {
         .unwrap_err()
         .message()
         .starts_with("BAD_POOLS"));
-    assert!(m.state.pools.is_empty());
+    assert!(m.state.fleet.pools.is_empty());
     set_pools(&mut m, &many[..super::MAX_POOLS]).unwrap();
 }
 
@@ -840,7 +847,7 @@ fn removing_a_pool_in_use_is_refused() {
     pool_node(&mut m, 6, "highmem");
     let err = set_pools(&mut m, &[("standard", 2, 4096)]).unwrap_err();
     assert!(err.message().starts_with("POOL_IN_USE"), "{err}");
-    assert_eq!(m.state.pools, pools(&TWO_POOLS));
+    assert_eq!(m.state.fleet.pools, pools(&TWO_POOLS));
     // Without the node, a granted run still keeps its pool.
     let mut m = machine();
     set_pools(&mut m, &TWO_POOLS).unwrap();
@@ -869,7 +876,7 @@ fn set_pools_twice_is_idempotent() {
     let second = set_pools(&mut m, &TWO_POOLS).unwrap();
     assert_eq!(first, second);
     assert_eq!(granted(&m), before);
-    assert_eq!(m.state.pools, pools(&TWO_POOLS));
+    assert_eq!(m.state.fleet.pools, pools(&TWO_POOLS));
 }
 
 fn set_org(m: &mut SystemMachine, payer: &str, quotas: OrgQuotas) {
@@ -915,7 +922,7 @@ fn raising_an_override_grants_waiting_runs() {
 #[test]
 fn a_fuel_override_admits_a_bigger_run() {
     let mut m = machine();
-    m.state.quotas.compute_fuel_per_org = 10;
+    m.state.fleet.quotas.compute_fuel_per_org = 10;
     job_node(&mut m, 5);
     set_org(
         &mut m,
@@ -958,7 +965,7 @@ fn clearing_an_override_falls_back_to_the_cluster_quota() {
     m.run(acquire("a1", "r2", 1)).unwrap();
     assert_eq!(granted(&m).len(), 1);
     set_org(&mut m, "x", OrgQuotas::default());
-    assert!(m.state.org_quotas.is_empty());
+    assert!(m.state.fleet.org_quotas.is_empty());
     assert_eq!(m.state.payer_quotas("x").0, 4);
     assert_eq!(granted(&m).len(), 2);
 }
@@ -1008,19 +1015,19 @@ fn set_prices(m: &mut SystemMachine, table: PriceTable) -> Result<serde_json::Va
 #[test]
 fn a_price_table_version_must_rise_by_exactly_one() {
     let mut m = machine();
-    assert!(m.state.price_table.is_none());
+    assert!(m.state.fleet.price_table.is_none());
     for wrong in [0, 2] {
         let err = set_prices(&mut m, price_table(wrong)).unwrap_err();
         assert!(err.message().starts_with("PRICE_VERSION"), "{err}");
     }
-    assert!(m.state.price_table.is_none());
+    assert!(m.state.fleet.price_table.is_none());
     set_prices(&mut m, price_table(1)).unwrap();
     for wrong in [1, 3, 0] {
         let err = set_prices(&mut m, price_table(wrong)).unwrap_err();
         assert!(err.message().starts_with("PRICE_VERSION"), "{err}");
     }
     set_prices(&mut m, price_table(2)).unwrap();
-    assert_eq!(m.state.price_table, Some(price_table(2)));
+    assert_eq!(m.state.fleet.price_table, Some(price_table(2)));
 }
 
 #[test]
@@ -1032,7 +1039,7 @@ fn a_zero_price_rate_is_refused_and_leaves_the_table_alone() {
     };
     let err = set_prices(&mut m, zero).unwrap_err();
     assert!(err.message().starts_with("BAD_PRICES"), "{err}");
-    assert!(m.state.price_table.is_none());
+    assert!(m.state.fleet.price_table.is_none());
     set_prices(&mut m, price_table(1)).unwrap();
     let err = set_prices(
         &mut m,
@@ -1043,7 +1050,7 @@ fn a_zero_price_rate_is_refused_and_leaves_the_table_alone() {
     )
     .unwrap_err();
     assert!(err.message().starts_with("BAD_PRICES"), "{err}");
-    assert_eq!(m.state.price_table, Some(price_table(1)));
+    assert_eq!(m.state.fleet.price_table, Some(price_table(1)));
 }
 
 #[test]
@@ -1059,9 +1066,9 @@ fn a_stored_price_table_survives_a_snapshot_and_an_old_snapshot_reads_none() {
     set_prices(&mut m, price_table(1)).unwrap();
     let mut restored = SystemMachine::default();
     restored.install(&m.snapshot_rows());
-    assert_eq!(restored.state.price_table, Some(price_table(1)));
+    assert_eq!(restored.state.fleet.price_table, Some(price_table(1)));
     restored.install(&without);
-    assert!(restored.state.price_table.is_none());
+    assert!(restored.state.fleet.price_table.is_none());
 }
 
 #[test]
@@ -1081,8 +1088,8 @@ fn a_waiting_run_names_why_it_waits() {
 #[test]
 fn a_payer_at_a_quota_waits_for_it_and_a_missing_place_is_named_first() {
     let mut m = machine();
-    m.state.quotas.max_concurrent_runs_per_org = 1;
-    m.state.quotas.compute_fuel_per_org = 10;
+    m.state.fleet.quotas.max_concurrent_runs_per_org = 1;
+    m.state.fleet.quotas.compute_fuel_per_org = 10;
     for id in [5, 6] {
         job_node(&mut m, id);
     }
@@ -1090,7 +1097,7 @@ fn a_payer_at_a_quota_waits_for_it_and_a_missing_place_is_named_first() {
     m.run(acquire("a1", "r2", 1)).unwrap();
     assert_eq!(m.state.wait_reason("a1", "r2"), Some("PAYER_AT_RUN_QUOTA"));
 
-    m.state.quotas.max_concurrent_runs_per_org = 4;
+    m.state.fleet.quotas.max_concurrent_runs_per_org = 4;
     m.run(acquire("a2", "r3", 6)).unwrap();
     assert_eq!(m.state.wait_reason("a2", "r3"), Some("PAYER_AT_FUEL_QUOTA"));
 
@@ -1116,13 +1123,13 @@ fn a_run_whose_pool_has_no_job_node_waits_for_capacity_while_another_pool_is_fre
 #[test]
 fn queue_room_is_the_places_not_granted_and_what_the_payers_quotas_leave() {
     let mut m = machine();
-    m.state.quotas.max_concurrent_runs_per_org = 3;
-    m.state.quotas.compute_fuel_per_org = 10;
+    m.state.fleet.quotas.max_concurrent_runs_per_org = 3;
+    m.state.fleet.quotas.compute_fuel_per_org = 10;
     let one = OrgQuotas {
         max_concurrent_runs: Some(1),
         ..OrgQuotas::default()
     };
-    let _prev = m.state.org_quotas.insert("y".into(), one);
+    let _prev = m.state.fleet.org_quotas.insert("y".into(), one);
     job_node(&mut m, 5);
     job_node(&mut m, 6);
     m.run(acquire("b1", "r1", 1)).unwrap();
@@ -1162,7 +1169,7 @@ fn queue_room_is_the_places_not_granted_and_what_the_payers_quotas_leave() {
 #[test]
 fn queue_room_counts_each_pool_apart_and_a_pool_with_no_job_node_has_none() {
     let mut m = machine();
-    m.state.quotas.max_concurrent_runs_per_org = 100;
+    m.state.fleet.quotas.max_concurrent_runs_per_org = 100;
     set_pools(
         &mut m,
         &[

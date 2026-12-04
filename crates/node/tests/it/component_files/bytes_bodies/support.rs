@@ -16,7 +16,7 @@ impl Fixture {
             .unwrap();
         self.until("every node holds the caps", || {
             (0..3).all(|i| {
-                let held = serde_json::to_value(self.node(i).sys(|s| s.quotas.clone()));
+                let held = serde_json::to_value(self.node(i).sys(|s| s.fleet.quotas.clone()));
                 caps.as_object()
                     .unwrap()
                     .iter()
@@ -195,7 +195,7 @@ pub(super) async fn stored(
     bytes: Vec<u8>,
 ) -> (FileMark, Box<dyn Send>, String) {
     let account = f.account().await;
-    let app = f.node(node).sys(|s| s.apps[&f.app].clone());
+    let app = f.node(node).sys(|s| s.apps.records[&f.app].clone());
     let (mark, hold) = f
         .node(node)
         .store_body(&app, axum::body::Bytes::from(bytes), &account, None)
@@ -252,7 +252,7 @@ pub(super) async fn key_body_call(
     } else {
         format!("{account}#{key_id}")
     };
-    let app = f.node(0).sys(|s| s.apps[&f.app].clone());
+    let app = f.node(0).sys(|s| s.apps.records[&f.app].clone());
     let (mark, _hold) = f
         .node(0)
         .store_body(

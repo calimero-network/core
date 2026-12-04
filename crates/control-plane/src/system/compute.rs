@@ -6,12 +6,69 @@
 //! `AcquireRun` answers its refusals as codes in its result
 //! (`acquire_refused`), not as a [`Rejection`].
 //! The `SystemState` queries only this area calls are in its `impl SystemState` block.
+//!
+//! This area owns its tables ([`Compute`]): the compute runs queued or granted and their counters.
+//!
+//! Design: [Areas own their tables](https://github.com/calimero-network/core/blob/master/docs/design/control-plane-code.md#3-areas-own-their-tables)
 
 #[allow(
     clippy::wildcard_imports,
     reason = "the arms moved here from `system.rs` read its items"
 )]
 use super::*;
+
+/// The compute area's tables. [`SystemState`] holds them flattened (`compute`), so the state's rows
+/// and its JSON are what they were when these were its own fields: each keeps its row name.
+#[derive(Debug, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Compute {
+    /// The compute runs queued or granted, by app and run id.
+    #[serde(default, skip_serializing_if = "rows::skip::empty_map")]
+    #[serde(rename = "compute")]
+    pub runs: TrackedMap<AppId, BTreeMap<String, RunSlot>>,
+    /// The `seq` the next queued run gets.
+    #[serde(default, skip_serializing_if = "rows::skip::zero")]
+    pub next_run_seq: Tracked<u64>,
+    /// When each payer last got a place, as a count of grants: free places go to the payer
+    /// served longest ago. Only payers that still have runs are kept.
+    #[serde(default, skip_serializing_if = "rows::skip::empty_map")]
+    pub run_served: TrackedMap<String, u64>,
+    /// Places granted so far, the clock of `run_served`.
+    #[serde(default, skip_serializing_if = "rows::skip::zero")]
+    pub run_grants: Tracked<u64>,
+    /// The last run ids released per app, oldest first.
+    #[serde(default, skip_serializing_if = "rows::skip::empty_map")]
+    pub released_runs: TrackedMap<AppId, VecDeque<String>>,
+}
+
+impl Compute {
+    /// Read `store`: each field as it holds it ([`SystemState::attach`]).
+    pub(super) fn attach(&mut self, store: &rows::Store) {
+        self.runs = TrackedMap::load(store, "compute");
+        self.next_run_seq = Tracked::load(store, "next_run_seq");
+        self.run_served = TrackedMap::load(store, "run_served");
+        self.run_grants = Tracked::load(store, "run_grants");
+        self.released_runs = TrackedMap::load(store, "released_runs");
+    }
+
+    /// Hand what changed to `store` ([`SystemState::flush`]).
+    pub(super) fn flush(&mut self, store: &mut rows::Store) {
+        self.runs.flush("compute", store);
+        self.next_run_seq.flush("next_run_seq", store);
+        self.run_served.flush("run_served", store);
+        self.run_grants.flush("run_grants", store);
+        self.released_runs.flush("released_runs", store);
+    }
+
+    /// Every row of these fields, into `out` ([`SystemState::to_rows`]).
+    pub(super) fn write(&self, out: &mut rows::Store) {
+        self.runs.write_all("compute", out);
+        self.next_run_seq.write("next_run_seq", out);
+        self.run_served.write_all("run_served", out);
+        self.run_grants.write("run_grants", out);
+        self.released_runs.write_all("released_runs", out);
+    }
+}
 
 /// Judge the proof a command of this area carries ([`super::authorize`]):
 /// none carries one.
@@ -48,8 +105,8 @@ fn charge_file_bytes(
     app_id: &str,
     delta: i64,
 ) -> Result<Value, Rejection> {
-    let app = state.apps.get(app_id).ok_or(NO_SUCH_APP)?;
-    let held = state.app_file_bytes.get(app_id).copied().unwrap_or(0);
+    let app = state.apps.records.get(app_id).ok_or(NO_SUCH_APP)?;
+    let held = state.apps.app_file_bytes.get(app_id).copied().unwrap_or(0);
     let now = if delta >= 0 {
         let payer = crate::usage::payer(app);
         if state
@@ -78,7 +135,7 @@ fn acquire_run(
     memory_mib: u32,
     named_pool: Option<String>,
 ) -> Result<Value, Rejection> {
-    let Some(record) = state.apps.get(&app) else {
+    let Some(record) = state.apps.records.get(&app) else {
         return Ok(acquire_refused(RUN_NO_SUCH_APP, false));
     };
     if state.run_slot(&app, &run).is_none() {
@@ -91,9 +148,9 @@ fn acquire_run(
         if let Some((code, retryable)) = refusal {
             return Ok(acquire_refused(code, retryable));
         }
-        let seq = *state.next_run_seq;
-        *state.next_run_seq += 1;
-        let _prev = state.compute.entry(app.clone()).or_default().insert(
+        let seq = *state.compute.next_run_seq;
+        *state.compute.next_run_seq += 1;
+        let _prev = state.compute.runs.entry(app.clone()).or_default().insert(
             run.clone(),
             RunSlot {
                 payer,
@@ -139,12 +196,14 @@ fn acquire_refusal(
     } else if !fits_a_pool {
         Some((RUN_NO_POOL, false))
     } else if state
+        .compute
         .released_runs
         .get(app)
         .is_some_and(|released| released.iter().any(|id| id == run))
     {
         Some((RUN_RELEASED, false))
-    } else if state.compute.get(app).map_or(0, BTreeMap::len) >= crate::limits::MAX_ACTIVE_RUNS {
+    } else if state.compute.runs.get(app).map_or(0, BTreeMap::len) >= crate::limits::MAX_ACTIVE_RUNS
+    {
         Some((RUN_APP_QUEUE_FULL, true))
     } else {
         None
@@ -154,14 +213,19 @@ fn acquire_refusal(
 /// Release a run's slot (a run never queued is released too), remember its
 /// id among the app's last [`RELEASED_RUNS_KEPT`], and run the grant pass.
 fn release_run(state: &mut SystemState, app: &str, run: String) -> Result<Value, Rejection> {
-    if !state.apps.contains_key(app) {
+    if !state.apps.records.contains_key(app) {
         return Ok(json!({ "released": false }));
     }
     let released = state
         .compute
+        .runs
         .get_mut(app)
         .is_some_and(|slots| slots.remove(&run).is_some());
-    let ring = state.released_runs.entry(app.to_owned()).or_default();
+    let ring = state
+        .compute
+        .released_runs
+        .entry(app.to_owned())
+        .or_default();
     if !ring.contains(&run) {
         ring.push_back(run);
     }
@@ -169,8 +233,8 @@ fn release_run(state: &mut SystemState, app: &str, run: String) -> Result<Value,
         let _old = ring.pop_front();
     }
     if released {
-        if state.compute.get(app).is_some_and(BTreeMap::is_empty) {
-            let _gone = state.compute.remove(app);
+        if state.compute.runs.get(app).is_some_and(BTreeMap::is_empty) {
+            let _gone = state.compute.runs.remove(app);
         }
         state.grant_runs();
     }
@@ -180,6 +244,6 @@ fn release_run(state: &mut SystemState, app: &str, run: String) -> Result<Value,
 impl SystemState {
     /// `name` when the cluster defines that pool and a run of `memory_mib` fits it.
     fn named_pool_for(&self, name: String, memory_mib: u32) -> Option<String> {
-        named_pool_for(&self.pools, name, memory_mib)
+        named_pool_for(&self.fleet.pools, name, memory_mib)
     }
 }

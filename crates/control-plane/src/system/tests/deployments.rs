@@ -68,7 +68,7 @@ fn on_a_granted_cluster_only_deployers_install() {
         })
         .unwrap();
     assert!(m.run_unproven(install_at("carol", "2.3.0", T)).is_err());
-    assert!(m.state.packages["p"].versions.contains_key("2.0.0"));
+    assert!(m.state.packages.records["p"].versions.contains_key("2.0.0"));
 
     // Grants name an account or organization that exists, end after
     // they are made, and only the operator makes them here.
@@ -251,7 +251,7 @@ fn on_an_open_cluster_anyone_installs() {
     let mut m = deploying(super::Deployments::Open);
     let _ok = m.run_unproven(install_at("bob", "1.0.0", 10)).unwrap();
     let _ok = m.run_unproven(raw_bundle("bob", "raw", 10)).unwrap();
-    assert!(m.state.deployers.is_empty());
+    assert!(m.state.deployments.deployers.is_empty());
     let json = serde_json::to_value(&m.state).unwrap();
     assert!(json.get("deployers").is_none() && json.get("clusterOwner").is_none());
 }
@@ -369,7 +369,7 @@ fn deployer_grants_carry_the_operators_signature_then_the_owners_passkey() {
     ] {
         assert!(m.run(cmd).is_err(), "{why}");
     }
-    assert!(m.state.deployers.is_empty());
+    assert!(m.state.deployments.deployers.is_empty());
     let signed = operator_signed("cluster", "__grant_deployer", &args("bob"));
     let _ok = m.run(by_operator("bob", signed.clone())).unwrap();
     assert!(m.state.may_deploy("bob", 5));
@@ -411,7 +411,10 @@ fn deployer_grants_carry_the_operators_signature_then_the_owners_passkey() {
         .is_err());
     let _ok = m.run(owner("alice")).unwrap();
     assert!(m.run(owner("bob")).is_err(), "a second owner");
-    assert_eq!(m.state.cluster_owner, Some(account_deployer("alice")));
+    assert_eq!(
+        m.state.deployments.cluster_owner,
+        Some(account_deployer("alice"))
+    );
 
     // Now the operator's signature grants nothing; alice's passkey does,
     // and bob's does not.
@@ -446,7 +449,10 @@ fn deployer_grants_carry_the_operators_signature_then_the_owners_passkey() {
     assert!(!m.state.may_deploy("bob", 5));
     let _ok = m.run(by_owner("alice", &mut alice)).unwrap();
     assert!(m.state.may_deploy("bob", 5));
-    assert_eq!(m.state.deployers["account:bob"].granted_by, "alice");
+    assert_eq!(
+        m.state.deployments.deployers["account:bob"].granted_by,
+        "alice"
+    );
 }
 
 /// A deployer's JSON names its kind, and its key names it back.
@@ -581,7 +587,7 @@ fn deployments_are_their_managers_and_keep_what_they_offer() {
         actor: "alice".into(),
     };
     assert!(m.run_unproven(uninstall("1.0.0")).is_err());
-    let _gone = m.state.apps.remove("i1");
+    let _gone = m.state.apps.records.remove("i1");
     assert!(
         m.run_unproven(delete_deployment("a", "alice")).is_err(),
         "it offers notes"
@@ -590,7 +596,7 @@ fn deployments_are_their_managers_and_keep_what_they_offer() {
     let _ok = m.run_unproven(uninstall("1.0.0")).unwrap();
     assert!(m.run_unproven(delete_deployment("a", "bob")).is_err());
     let _ok = m.run_unproven(delete_deployment("a", "alice")).unwrap();
-    assert!(!m.state.deployments.contains_key("a"));
+    assert!(!m.state.deployments.records.contains_key("a"));
 
     // An organization owning a deployment is not deleted under it.
     let delete_org = SystemCmd::DeleteOrg {
@@ -720,7 +726,11 @@ fn a_units_members_carry_its_deployment_and_go_with_it() {
         .run_unproven(notes_instance("i1", Some("a"), json!({ "kv": "d1" })))
         .unwrap();
     for id in ["i1", "d1", "d2"] {
-        assert_eq!(m.state.apps[id].deployment.as_deref(), Some("a"), "{id}");
+        assert_eq!(
+            m.state.apps.records[id].deployment.as_deref(),
+            Some("a"),
+            "{id}"
+        );
     }
     let mut unit = m.state.unit_of("i1");
     unit.sort();
@@ -745,19 +755,23 @@ fn a_units_members_carry_its_deployment_and_go_with_it() {
         .run_unproven(delete_unit("i1", "carol", &["d1", "d2"]))
         .is_err());
     // A member handed to carol in her own organization is not bob's to delete.
-    let d2 = m.state.apps.get_mut("d2").unwrap();
+    let d2 = m.state.apps.records.get_mut("d2").unwrap();
     (d2.owner, d2.org) = ("carol".into(), p("carol"));
     assert!(m
         .run_unproven(delete_unit("i1", "bob", &["d2", "d1"]))
         .is_err());
-    let d2 = m.state.apps.get_mut("d2").unwrap();
+    let d2 = m.state.apps.records.get_mut("d2").unwrap();
     (d2.owner, d2.org) = ("bob".into(), p("bob"));
-    assert_eq!(m.state.apps.len(), 3);
+    assert_eq!(m.state.apps.records.len(), 3);
 
     let whole = delete_unit("i1", "bob", &["d2", "d1"]);
     assert_eq!(whole.features(), vec![Feature::WholeUnits]);
     let _ok = m.run_unproven(whole).unwrap();
-    assert!(m.state.apps.is_empty(), "{:?}", m.state.apps.keys());
+    assert!(
+        m.state.apps.records.is_empty(),
+        "{:?}",
+        m.state.apps.records.keys()
+    );
     // With its instances gone, the deployment withdraws its offer.
     let _ok = m.run_unproven(withdraw_app("a", "notes", "alice")).unwrap();
 }
@@ -797,27 +811,27 @@ fn unit_entries_logged_before_whole_units_replay_as_they_did() {
             json!({ "a": "k1", "b": "k2" }),
         ))
         .unwrap();
-    assert_eq!(m.state.apps["k1"].deployment, None);
+    assert_eq!(m.state.apps.records["k1"].deployment, None);
 
     let old_delete = delete_app("k1", "bob");
     assert!(old_delete.features().is_empty());
     let v = serde_json::to_value(&old_delete).unwrap();
     assert!(v.get("members").is_none(), "{v}");
     let _ok = m.run_unproven(old_delete).unwrap();
-    assert!(!m.state.apps.contains_key("k1"));
+    assert!(!m.state.apps.records.contains_key("k1"));
     assert_eq!(
-        m.state.apps["i1"].links["a"], "k1",
+        m.state.apps.records["i1"].links["a"], "k1",
         "the link stays as the record"
     );
     let _ok = m.run_unproven(delete_app("i1", "bob")).unwrap();
-    assert!(!m.state.apps.contains_key("i1"));
+    assert!(!m.state.apps.records.contains_key("i1"));
     assert!(
-        m.state.apps.contains_key("k2"),
+        m.state.apps.records.contains_key("k2"),
         "an old delete keeps the members"
     );
     // An orphan, its instance gone, is deleted alone under the new rule too.
     let _ok = m.run_unproven(delete_unit("k2", "bob", &[])).unwrap();
-    assert!(m.state.apps.is_empty());
+    assert!(m.state.apps.records.is_empty());
 }
 
 /// Where deployments are granted, creating one and offering need a live
@@ -859,7 +873,7 @@ fn on_a_granted_cluster_deploying_needs_a_grant() {
             .unwrap_err(),
         NOT_A_DEPLOYER
     );
-    let _gone = m.state.apps.remove("i1");
+    let _gone = m.state.apps.records.remove("i1");
     let _ok = m.run_unproven(withdraw_app("a", "notes", "alice")).unwrap();
 }
 
@@ -1017,7 +1031,7 @@ fn deployment_changes_carry_their_managers_consent() {
             standings: Vec::new(),
         })
         .unwrap();
-    assert!(m.state.deployments.is_empty());
+    assert!(m.state.deployments.records.is_empty());
 }
 
 /// A system state and an app record written before deployments (log
@@ -1040,12 +1054,12 @@ fn state_from_before_deployments_reads_with_none_and_writes_as_before() {
     let mut m = SystemMachine::default();
     let _ok = m.run_authorized(genesis(all(Authority::Owner))).unwrap();
     let _ok = m.run_authorized(account("alice")).unwrap();
-    let _prev = m.state.apps.insert("a".into(), record);
+    let _prev = m.state.apps.records.insert("a".into(), record);
     let before = serde_json::to_value(&m.state).unwrap();
     assert!(before.get("deployments").is_none(), "{before}");
     assert!(before["apps"]["a"].get("deployment").is_none());
     let restored: SystemState = serde_json::from_value(before.clone()).unwrap();
-    assert!(restored.deployments.is_empty());
+    assert!(restored.deployments.records.is_empty());
     assert_eq!(serde_json::to_value(&restored).unwrap(), before);
 }
 
@@ -1160,7 +1174,7 @@ fn a_deployments_managers_set_secrets_its_offers_declare() {
     assert!(m
         .run_unproven(set_secret("a", "API_KEY", &long, "alice"))
         .is_err());
-    assert!(m.state.deployment_secrets.is_empty());
+    assert!(m.state.deployments.deployment_secrets.is_empty());
 
     // Set: answered by fingerprint, never the value; an org's by its manager.
     let out = m
@@ -1179,9 +1193,9 @@ fn a_deployments_managers_set_secrets_its_offers_declare() {
     let _ok = m
         .run_unproven(set_secret("a", "API_KEY", "alices-new-key", "alice"))
         .unwrap();
-    assert_eq!(m.state.deployment_secrets["a"].len(), 1);
+    assert_eq!(m.state.deployments.deployment_secrets["a"].len(), 1);
     assert_eq!(MAX_SECRETS_PER_DEPLOYMENT, calimero_bundle::MAX_SECRETS);
-    let held = m.state.deployment_secrets.get_mut("a").unwrap();
+    let held = m.state.deployments.deployment_secrets.get_mut("a").unwrap();
     for i in 1..MAX_SECRETS_PER_DEPLOYMENT {
         let mut filler = held["API_KEY"].clone();
         filler.set_at = u64::try_from(i).unwrap();
@@ -1245,7 +1259,7 @@ fn a_deployments_managers_set_secrets_its_offers_declare() {
         .run_unproven(clear_secret("a", "API_KEY", "alice"))
         .unwrap();
     assert_eq!(of(&m, "i1"), None);
-    assert!(!m.state.deployment_secrets.contains_key("a"));
+    assert!(!m.state.deployments.deployment_secrets.contains_key("a"));
 
     // An offer moved to a release that does not declare it: the value stays,
     // unused by such an instance (`component::run_secrets`), until cleared.
@@ -1257,15 +1271,15 @@ fn a_deployments_managers_set_secrets_its_offers_declare() {
         .unwrap();
     assert!(!m
         .state
-        .deployment_declares(&m.state.deployments["a"], "API_KEY"));
+        .deployment_declares(&m.state.deployments.records["a"], "API_KEY"));
     assert_eq!(of(&m, "i1").as_deref(), Some("kept"));
 
     // Deleting the deployment drops its values.
-    let _gone = m.state.apps.remove("i1");
+    let _gone = m.state.apps.records.remove("i1");
     let _ok = m.run_unproven(withdraw_app("a", "notes", "alice")).unwrap();
     let _ok = m.run_unproven(delete_deployment("a", "alice")).unwrap();
-    assert!(!m.state.deployment_secrets.contains_key("a"));
-    assert!(m.state.deployment_secrets.contains_key("o"));
+    assert!(!m.state.deployments.deployment_secrets.contains_key("a"));
+    assert!(m.state.deployments.deployment_secrets.contains_key("o"));
 }
 
 /// Setting or clearing a deployment's secret carries a manager's passkey
@@ -1317,7 +1331,7 @@ fn deployment_secrets_carry_their_managers_consent() {
         m.run(set("alice", "swapped", c.clone())).is_err(),
         "another value under the consent"
     );
-    assert!(m.state.deployment_secrets.is_empty());
+    assert!(m.state.deployments.deployment_secrets.is_empty());
     let _ok = m.run(set("alice", "real", c.clone())).unwrap();
     assert!(m.run(set("alice", "real", c)).is_err(), "used once");
 
@@ -1342,7 +1356,7 @@ fn deployment_secrets_carry_their_managers_consent() {
         &json!({ "name": "API_KEY" }),
     );
     let _ok = m.run(clear(c)).unwrap();
-    assert!(m.state.deployment_secrets.is_empty());
+    assert!(m.state.deployments.deployment_secrets.is_empty());
 }
 
 /// A deployment's secret value is in no `Debug` print of the state or of the
@@ -1371,7 +1385,7 @@ fn a_deployment_secret_value_never_prints() {
         .unwrap_err();
     assert!(!refused.message().contains(VALUE));
     assert!(!format!("{:?}", m.state).contains(VALUE));
-    assert!(!format!("{:?}", m.state.deployment_secrets).contains(VALUE));
+    assert!(!format!("{:?}", m.state.deployments.deployment_secrets).contains(VALUE));
     // The snapshot does carry it: the system group's state is sealed at rest.
     assert!(serde_json::to_string(&m.state).unwrap().contains(VALUE));
 }
@@ -1392,7 +1406,7 @@ fn state_from_before_deployment_secrets_reads_with_none_and_writes_as_before() {
     let before = serde_json::to_value(&m.state).unwrap();
     assert!(before.get("deploymentSecrets").is_none(), "{before}");
     let restored: SystemState = serde_json::from_value(before.clone()).unwrap();
-    assert!(restored.deployment_secrets.is_empty());
+    assert!(restored.deployments.deployment_secrets.is_empty());
     assert_eq!(serde_json::to_value(&restored).unwrap(), before);
     // A deletion logged before them applies as it did.
     let mut m = SystemMachine {
@@ -1400,7 +1414,7 @@ fn state_from_before_deployment_secrets_reads_with_none_and_writes_as_before() {
         ..SystemMachine::default()
     };
     let _ok = m.run_unproven(delete_deployment("a", "alice")).unwrap();
-    assert!(m.state.deployments.is_empty());
+    assert!(m.state.deployments.records.is_empty());
 }
 
 /// A deployment offering `notes`, whose release references (`uses`) the package `pi`, holds
@@ -1453,7 +1467,7 @@ fn a_deployment_holds_secrets_the_releases_its_offers_use_declare() {
             standings: Vec::new(),
         })
         .unwrap();
-    let d = m.state.deployments["a"].clone();
+    let d = m.state.deployments.records["a"].clone();
     assert!(!m.state.deployment_declares(&d, "NEAR_AI_API_KEY"));
     assert!(m.state.deployment_uses_declare(&d, "NEAR_AI_API_KEY"));
 
@@ -1476,7 +1490,7 @@ fn a_deployment_holds_secrets_the_releases_its_offers_use_declare() {
     assert!(m
         .run_unproven(set_used_secret("a", "NEAR_AI_API_KEY", "k", "bob"))
         .is_err());
-    assert!(m.state.deployment_secrets.is_empty());
+    assert!(m.state.deployments.deployment_secrets.is_empty());
     let out = m
         .run_unproven(set_used_secret("a", "NEAR_AI_API_KEY", "devs-key", "alice"))
         .unwrap();
@@ -1489,7 +1503,9 @@ fn a_deployment_holds_secrets_the_releases_its_offers_use_declare() {
     let _ok = m
         .run_unproven(set_used_secret("a", "NEW_KEY", "new", "alice"))
         .unwrap();
-    let declarers = m.state.deployment_declarers(&m.state.deployments["a"]);
+    let declarers = m
+        .state
+        .deployment_declarers(&m.state.deployments.records["a"]);
     assert_eq!(
         declarers["NEAR_AI_API_KEY"].declared_by,
         [("pi".to_owned(), "1.0.0".to_owned())].into()
@@ -1503,7 +1519,7 @@ fn a_deployment_holds_secrets_the_releases_its_offers_use_declare() {
     // The app `notes` creates, carrying the deployment, gets the value for a name its own
     // release declares; `notes`, declaring none, gets nothing of it.
     for (id, bundle) in [("member", "b-pi-1.0.0"), ("notes-1", "b-notes-1.0.0")] {
-        let _prev = m.state.apps.insert(
+        let _prev = m.state.apps.records.insert(
             id.into(),
             serde_json::from_value(json!({
                 "appId": id, "name": id, "group": 2, "bundle": bundle, "owner": "alice",
@@ -1512,7 +1528,11 @@ fn a_deployment_holds_secrets_the_releases_its_offers_use_declare() {
             .unwrap(),
         );
     }
-    let release = |package: &str| m.state.packages[package].versions["1.0.0"].secrets.clone();
+    let release = |package: &str| {
+        m.state.packages.records[package].versions["1.0.0"]
+            .secrets
+            .clone()
+    };
     let filled = |app: &str, package: &str| {
         crate::secrets::run_secret_values(
             &BTreeMap::new(),
@@ -1562,13 +1582,14 @@ fn a_member_of_its_offers_signer_reads_the_deployments_secret() {
     if let Some(v) = m
         .state
         .packages
+        .records
         .get_mut("pi")
         .and_then(|p| p.versions.get_mut("1.0.0"))
     {
         v.visibility = Some(Visibility::Private);
         v.orgs = std::collections::BTreeSet::from(["elsewhere".to_owned()]);
     }
-    let _prev = m.state.apps.insert(
+    let _prev = m.state.apps.records.insert(
         "member".into(),
         serde_json::from_value(json!({
             "appId": "member", "name": "member", "group": 2, "bundle": "b-pi-1.0.0",
@@ -1614,7 +1635,7 @@ fn a_used_release_its_owner_may_not_use_declares_no_deployment_secret() {
         })
         .unwrap();
     // pi, another publisher's, becomes private to an organization alice is not in.
-    if let Some(pi) = m.state.packages.get_mut("pi") {
+    if let Some(pi) = m.state.packages.records.get_mut("pi") {
         pi.signer_id = "did:key:other".into();
         if let Some(v) = pi.versions.get_mut("1.0.0") {
             v.visibility = Some(Visibility::Private);
@@ -1636,7 +1657,7 @@ fn a_used_release_its_owner_may_not_use_declares_no_deployment_secret() {
     );
     assert!(m
         .state
-        .deployment_declarers(&m.state.deployments["a"])
+        .deployment_declarers(&m.state.deployments.records["a"])
         .is_empty());
 }
 
@@ -1654,7 +1675,9 @@ fn releases_and_entries_from_before_used_secrets_replay_unchanged() {
     let release = &before["packages"]["notes"]["versions"]["1.0.0"];
     assert!(release.get("uses").is_none(), "{release}");
     let restored: SystemState = serde_json::from_value(before.clone()).unwrap();
-    assert!(restored.packages["notes"].versions["1.0.0"].uses.is_empty());
+    assert!(restored.packages.records["notes"].versions["1.0.0"]
+        .uses
+        .is_empty());
     assert_eq!(serde_json::to_value(&restored).unwrap(), before);
 
     let uses = json!({ "inference": { "package": "pi", "range": "^1" } });
@@ -1728,14 +1751,14 @@ fn an_instance_from_a_deployment_moves_only_to_what_it_offers() {
     let _ok = m
         .run_unproven(set_secret("a", "API_KEY", "developers", "alice"))
         .unwrap();
-    let d = m.state.deployments["a"].clone();
+    let d = m.state.deployments.records["a"].clone();
     assert!(m.state.deployment_covers(&d, "p"));
     assert!(!m.state.deployment_covers(&d, "q"));
     for id in ["i1", "i2", "i3"] {
         let _ok = m
             .run_unproven(instance(id, "bob", "b-1.0.0", Some("a")))
             .unwrap();
-        m.state.apps.get_mut(id).unwrap().release = Some(PackageRef {
+        m.state.apps.records.get_mut(id).unwrap().release = Some(PackageRef {
             package: "p".into(),
             version: "1.0.0".into(),
             service: None,
@@ -1763,7 +1786,10 @@ fn an_instance_from_a_deployment_moves_only_to_what_it_offers() {
     let _ok = m
         .run_unproven(up("i2", "b-q", Some(("q", "1.0.0")), false))
         .unwrap();
-    assert_eq!(m.state.apps["i2"].release.as_ref().unwrap().package, "q");
+    assert_eq!(
+        m.state.apps.records["i2"].release.as_ref().unwrap().package,
+        "q"
+    );
     assert!(m.state.deployment_secrets_of("i2", "q").is_none());
     assert!(m.state.deployment_secrets_of("i1", "p").is_some());
     assert!(m.state.deployment_secrets_of("i1", "q").is_none());
@@ -1787,7 +1813,10 @@ fn an_instance_from_a_deployment_moves_only_to_what_it_offers() {
             .unwrap_err(),
         OUTSIDE_DEPLOYMENT
     );
-    assert_eq!(m.state.apps["i3"].release.as_ref().unwrap().package, "p");
+    assert_eq!(
+        m.state.apps.records["i3"].release.as_ref().unwrap().package,
+        "p"
+    );
 
     // The managers offer 2.0.0: the owner accepts it.
     let _ok = m
@@ -1797,7 +1826,7 @@ fn an_instance_from_a_deployment_moves_only_to_what_it_offers() {
         .run_unproven(up("i1", "b-2.0.0", Some(("p", "2.0.0")), true))
         .unwrap();
     assert_eq!(
-        m.state.apps["i1"].release.as_ref().unwrap().version,
+        m.state.apps.records["i1"].release.as_ref().unwrap().version,
         "2.0.0"
     );
     assert!(m.state.deployment_secrets_of("i1", "p").is_some());
@@ -1817,10 +1846,10 @@ fn an_instance_from_a_deployment_moves_only_to_what_it_offers() {
         service: None,
         compute: false,
     };
-    let mut member = m.state.apps["i1"].clone();
+    let mut member = m.state.apps.records["i1"].clone();
     member.app_id = "m1".into();
     member.release = Some(q("1.0.0"));
-    let _prev = m.state.apps.insert("m1".into(), member.clone());
+    let _prev = m.state.apps.records.insert("m1".into(), member.clone());
     assert_eq!(
         m.state.within_deployment(&member, Some(&q("1.0.0")), None),
         Err(OUTSIDE_DEPLOYMENT),
@@ -1829,6 +1858,7 @@ fn an_instance_from_a_deployment_moves_only_to_what_it_offers() {
     let _prev = m
         .state
         .apps
+        .records
         .get_mut("i1")
         .unwrap()
         .links
@@ -1906,7 +1936,7 @@ fn a_deployment_instances_hold_runs_from_its_offer() {
         *at = 2000;
     }
     let _ok = m.run_unproven(offer).unwrap();
-    if let Some(a) = m.state.apps.get_mut("inst") {
+    if let Some(a) = m.state.apps.records.get_mut("inst") {
         a.deployment = Some("d".into());
     }
     let day = 24 * 3600;
@@ -1928,7 +1958,7 @@ fn a_deployment_instances_hold_runs_from_its_offer() {
         ("inst", vec!["1.0.1"])
     );
     let _ok = m.run(up(2000 + day)).unwrap();
-    assert_eq!(m.state.apps["inst"].bundle, "b3");
+    assert_eq!(m.state.apps.records["inst"].bundle, "b3");
 }
 
 /// An instance of a deployment updates on its own only from an offer that still serves: once
@@ -1949,12 +1979,13 @@ fn a_deployment_instance_updates_on_its_own_only_from_an_offer_that_serves() {
     let _ok = m
         .run_unproven(offer_app("d", "notes", "1.0.1", "pam"))
         .unwrap();
-    if let Some(a) = m.state.apps.get_mut("inst") {
+    if let Some(a) = m.state.apps.records.get_mut("inst") {
         a.deployment = Some("d".into());
     }
     if let Some(v) = m
         .state
         .packages
+        .records
         .get_mut("p")
         .and_then(|p| p.versions.get_mut("1.0.1"))
     {
@@ -2264,8 +2295,8 @@ fn a_deployment_changes_hands_when_its_receiver_accepts() {
         ))
         .unwrap();
     assert_eq!(done["secretsDropped"], json!(["API_KEY"]), "{done}");
-    assert!(!m.state.deployment_secrets.contains_key("d"));
-    let d = &m.state.deployments["d"];
+    assert!(!m.state.deployments.deployment_secrets.contains_key("d"));
+    let d = &m.state.deployments.records["d"];
     assert_eq!(d.owner, org());
     assert_eq!(d.transfer, None);
     assert_eq!(
@@ -2276,7 +2307,7 @@ fn a_deployment_changes_hands_when_its_receiver_accepts() {
         })
     );
     assert_eq!(d.apps["notes"].version, "1.0.0");
-    assert_eq!(m.state.apps["i1"].deployment.as_deref(), Some("d"));
+    assert_eq!(m.state.apps.records["i1"].deployment.as_deref(), Some("d"));
     // The old owner no longer manages it; the new one does.
     manages_not(
         m.run_unproven(withdraw_app("d", "notes", "dave"))
@@ -2361,21 +2392,21 @@ fn a_new_owner_reaches_its_customers_on_a_sheet_before_any_update_applies_alone(
         *at = 2000;
     }
     let _ok = m.run_unproven(offer).unwrap();
-    if let Some(a) = m.state.apps.get_mut("inst") {
+    if let Some(a) = m.state.apps.records.get_mut("inst") {
         a.deployment = Some("d".into());
     }
     let after_hold = 2000 + 24 * 3600;
     let ready = |m: &SystemMachine| !m.state.auto_update_candidates(after_hold).is_empty();
     assert!(ready(&m));
-    assert!(!m.state.handed_over_unseen(&m.state.apps["inst"]));
+    assert!(!m.state.handed_over_unseen(&m.state.apps.records["inst"]));
 
-    if let Some(d) = m.state.deployments.get_mut("d") {
+    if let Some(d) = m.state.deployments.records.get_mut("d") {
         d.transferred = Some(Transferred {
             from: Deployer::Account("pam".into()),
             at: 1500,
         });
     }
-    assert!(m.state.handed_over_unseen(&m.state.apps["inst"]));
+    assert!(m.state.handed_over_unseen(&m.state.apps.records["inst"]));
     assert!(!ready(&m));
     let up = auto_upgrade(
         "1.0.1",
@@ -2388,15 +2419,15 @@ fn a_new_owner_reaches_its_customers_on_a_sheet_before_any_update_applies_alone(
 
     // A person's own upgrade after the hand-over is seen, and stays seen after an update
     // that then applies on its own.
-    assert_eq!(m.state.apps["inst"].owner_seen_at, None);
+    assert_eq!(m.state.apps.records["inst"].owner_seen_at, None);
     let mut by_cora = classified_upgrade("cora", "1.0.1", Some(green()), 1600);
     if let SystemCmd::UpgradeApp { bundle, .. } = &mut by_cora {
         *bundle = "b3".into();
     }
     let _ok = m.run_unproven(by_cora).unwrap();
-    assert_eq!(m.state.apps["inst"].owner_seen_at, Some(1600));
-    assert!(!m.state.handed_over_unseen(&m.state.apps["inst"]));
-    if let Some(a) = m.state.apps.get_mut("inst") {
+    assert_eq!(m.state.apps.records["inst"].owner_seen_at, Some(1600));
+    assert!(!m.state.handed_over_unseen(&m.state.apps.records["inst"]));
+    if let Some(a) = m.state.apps.records.get_mut("inst") {
         a.owner_seen_at = Some(1501);
         a.bundle = "b1".into();
         a.release = Some(PackageRef {
@@ -2416,11 +2447,11 @@ fn a_new_owner_reaches_its_customers_on_a_sheet_before_any_update_applies_alone(
         ))
         .unwrap();
     assert_eq!(
-        m.state.apps["inst"].owner_seen_at,
+        m.state.apps.records["inst"].owner_seen_at,
         Some(1501),
         "an update on its own"
     );
-    assert!(!m.state.handed_over_unseen(&m.state.apps["inst"]));
+    assert!(!m.state.handed_over_unseen(&m.state.apps.records["inst"]));
 }
 
 /// A deployment written before transfers has neither a pending offer nor a hand-over,
@@ -2589,7 +2620,7 @@ fn the_operator_signs_each_change_of_its_secrets_as_written_here() {
             proof: clear,
         })
         .unwrap();
-    assert_eq!(*m.state.operator_secrets_version, 4);
+    assert_eq!(*m.state.deployments.operator_secrets_version, 4);
 }
 
 /// Setting, granting, revoking or clearing an operator secret carries the operator's
@@ -2640,7 +2671,7 @@ fn operator_secrets_carry_the_operators_signature() {
     for proof in refused {
         assert!(m.run(set("real")(proof)).is_err());
     }
-    assert!(m.state.operator_secrets.is_empty());
+    assert!(m.state.deployments.operator_secrets.is_empty());
     let statement = |cmd: SystemCmd| crate::system::operator_secret_statement(&cmd).unwrap().1;
     needs_signature(
         &mut m,
@@ -2649,7 +2680,10 @@ fn operator_secrets_carry_the_operators_signature() {
         &statement(set("swapped")(Value::Null)),
         set("real"),
     );
-    assert_eq!(m.state.operator_secrets["API_KEY"].value.0, "real");
+    assert_eq!(
+        m.state.deployments.operator_secrets["API_KEY"].value.0,
+        "real"
+    );
 
     let grant = |proof| grant_cmd("API_KEY", Grantee::App(APP.into()), 2, proof);
     needs_signature(
@@ -2672,7 +2706,9 @@ fn operator_secrets_carry_the_operators_signature() {
         &statement(grant(Value::Null)),
         revoke,
     );
-    assert!(m.state.operator_secrets["API_KEY"].grants.is_empty());
+    assert!(m.state.deployments.operator_secrets["API_KEY"]
+        .grants
+        .is_empty());
 
     let clear = |name: &str, proof| SystemCmd::ClearOperatorSecret {
         name: name.into(),
@@ -2690,7 +2726,7 @@ fn operator_secrets_carry_the_operators_signature() {
         &statement(clear("NONE", Value::Null)),
         |proof| clear("API_KEY", proof),
     );
-    assert!(m.state.operator_secrets.is_empty());
+    assert!(m.state.deployments.operator_secrets.is_empty());
 }
 
 /// A signature the operator made but never used goes stale once another change of its
@@ -2704,7 +2740,10 @@ fn a_signed_change_another_change_outdated_is_refused() {
         .run(proven(|p| set_operator("API_KEY", "v2", 1, p)))
         .unwrap();
     assert_eq!(m.run(v1).unwrap_err(), OPERATOR_SECRET_VERSION);
-    assert_eq!(m.state.operator_secrets["API_KEY"].value.0, "v2");
+    assert_eq!(
+        m.state.deployments.operator_secrets["API_KEY"].value.0,
+        "v2"
+    );
 
     let stale_clear = proven(|proof| SystemCmd::ClearOperatorSecret {
         name: "API_KEY".into(),
@@ -2715,7 +2754,7 @@ fn a_signed_change_another_change_outdated_is_refused() {
         .run(proven(|p| set_operator("API_KEY", "v3", 2, p)))
         .unwrap();
     assert_eq!(m.run(stale_clear).unwrap_err(), OPERATOR_SECRET_VERSION);
-    assert!(m.state.operator_secrets.contains_key("API_KEY"));
+    assert!(m.state.deployments.operator_secrets.contains_key("API_KEY"));
 
     let app = || Grantee::App(APP.into());
     let stale_grant = proven(|p| grant_cmd("API_KEY", app(), 3, p));
@@ -2726,7 +2765,9 @@ fn a_signed_change_another_change_outdated_is_refused() {
         .run(proven(|p| revoke_cmd("API_KEY", app(), 4, p)))
         .unwrap();
     assert_eq!(m.run(stale_grant).unwrap_err(), OPERATOR_SECRET_VERSION);
-    assert!(m.state.operator_secrets["API_KEY"].grants.is_empty());
+    assert!(m.state.deployments.operator_secrets["API_KEY"]
+        .grants
+        .is_empty());
 }
 
 /// A grant names a secret the operator holds and an id shaped as the cluster mints them,
@@ -2765,7 +2806,7 @@ fn operator_grants_are_bounded_and_idempotent() {
         .run_unproven(grant_cmd("API_KEY", app(), 2, Value::Null))
         .unwrap();
     assert_eq!(out["grants"], json!([format!("app:{APP}")]));
-    assert_eq!(*m.state.operator_secrets_version, 2);
+    assert_eq!(*m.state.deployments.operator_secrets_version, 2);
     let again = m
         .run_unproven(grant_cmd("API_KEY", app(), 3, Value::Null))
         .unwrap();
@@ -2775,9 +2816,17 @@ fn operator_grants_are_bounded_and_idempotent() {
         .run_unproven(revoke_cmd("API_KEY", org.clone(), 3, Value::Null))
         .unwrap();
     assert_eq!(missing, out);
-    assert_eq!(*m.state.operator_secrets_version, 2, "nothing changed");
+    assert_eq!(
+        *m.state.deployments.operator_secrets_version, 2,
+        "nothing changed"
+    );
 
-    let held = m.state.operator_secrets.get_mut("API_KEY").unwrap();
+    let held = m
+        .state
+        .deployments
+        .operator_secrets
+        .get_mut("API_KEY")
+        .unwrap();
     held.grants = (0..MAX_OPERATOR_SECRET_GRANTS)
         .map(|i| Grantee::App(format!("{i:0>22}")))
         .collect();
@@ -2815,17 +2864,22 @@ fn operator_secrets_are_bounded_and_keep_their_grants() {
     );
     assert_eq!(out["hosts"], json!(["api.example.com"]));
     assert!(!format!("{:?}", m.state).contains(VALUE));
-    assert!(!format!("{:?}", m.state.operator_secrets).contains(VALUE));
+    assert!(!format!("{:?}", m.state.deployments.operator_secrets).contains(VALUE));
 
     let granted = [Grantee::App("i1".into()), Grantee::Org("org".into())];
-    m.state.operator_secrets.get_mut("API_KEY").unwrap().grants = granted.iter().cloned().collect();
+    m.state
+        .deployments
+        .operator_secrets
+        .get_mut("API_KEY")
+        .unwrap()
+        .grants = granted.iter().cloned().collect();
     let mut again = set_operator("API_KEY", "new", 2, Value::Null);
     if let SystemCmd::SetOperatorSecret { packages, .. } = &mut again {
         *packages = names(&["q"]);
     }
     let out = m.run_unproven(again).unwrap();
     assert_eq!(out["grants"], json!(["app:i1", "org:org"]));
-    let held = &m.state.operator_secrets["API_KEY"];
+    let held = &m.state.deployments.operator_secrets["API_KEY"];
     assert_eq!(
         (held.value.0.as_str(), &held.packages),
         ("new", &names(&["q"]))
@@ -2887,10 +2941,10 @@ fn operator_secrets_are_bounded_and_keep_their_grants() {
     ] {
         assert!(m.run_unproven(cmd).is_err(), "{why}");
     }
-    assert_eq!(m.state.operator_secrets.len(), 1);
+    assert_eq!(m.state.deployments.operator_secrets.len(), 1);
     let fits = &long_host[1..];
     let _ok = m.run_unproven(scoped(&["p"], &[SIGNER], &[fits])).unwrap();
-    let _gone = m.state.operator_secrets.remove("OTHER");
+    let _gone = m.state.deployments.operator_secrets.remove("OTHER");
 
     for i in 1..MAX_OPERATOR_SECRETS {
         let _ok = m
@@ -2916,7 +2970,7 @@ fn state_from_before_operator_secrets_reads_with_none_and_writes_as_before() {
     assert!(before.get("operatorSecrets").is_none(), "{before}");
     assert!(before.get("operatorSecretsVersion").is_none(), "{before}");
     let restored: SystemState = serde_json::from_value(before.clone()).unwrap();
-    assert!(restored.operator_secrets.is_empty());
+    assert!(restored.deployments.operator_secrets.is_empty());
     assert_eq!(serde_json::to_value(&restored).unwrap(), before);
 }
 
@@ -2944,7 +2998,7 @@ fn an_instance_deleted_handed_on_or_moved_loses_its_operator_grant() {
         })
         .unwrap();
     assert_eq!(
-        m.state.operator_secrets["API_KEY"].grants,
+        m.state.deployments.operator_secrets["API_KEY"].grants,
         [app("a"), org.clone()].into_iter().collect::<BTreeSet<_>>()
     );
     let _ok = m
@@ -2957,10 +3011,13 @@ fn an_instance_deleted_handed_on_or_moved_loses_its_operator_grant() {
         })
         .unwrap();
     assert_eq!(
-        m.state.operator_secrets["API_KEY"].grants,
+        m.state.deployments.operator_secrets["API_KEY"].grants,
         [org].into_iter().collect::<BTreeSet<_>>()
     );
-    assert_eq!(*m.state.operator_secrets_version, 2, "each drop moved it");
+    assert_eq!(
+        *m.state.deployments.operator_secrets_version, 2,
+        "each drop moved it"
+    );
 
     let (mut m, _alice, _bob) = moving();
     let _prev = m
@@ -2986,11 +3043,11 @@ fn an_instance_deleted_handed_on_or_moved_loses_its_operator_grant() {
         .run_unproven(move_app("oa", "new", "alice", false, Value::Null))
         .unwrap();
     assert_eq!(
-        m.state.operator_secrets["API_KEY"].grants,
+        m.state.deployments.operator_secrets["API_KEY"].grants,
         [Grantee::Org("org".into())].into_iter().collect()
     );
     assert_eq!(
-        *m.state.operator_secrets_version, 1,
+        *m.state.deployments.operator_secrets_version, 1,
         "the move's drop moved it"
     );
     assert_eq!(reaches(&m), 0, "its old organization's grant");
@@ -3029,7 +3086,7 @@ fn an_instance_without_an_operator_grant_leaves_the_version_as_it_was() {
             })
             .unwrap();
         assert_eq!(
-            *m.state.operator_secrets_version, 0,
+            *m.state.deployments.operator_secrets_version, 0,
             "held elsewhere: {held}"
         );
         let written = serde_json::to_value(&m.state).unwrap();
@@ -3048,7 +3105,7 @@ fn an_instance_without_an_operator_grant_leaves_the_version_as_it_was() {
     let _ok = m
         .run_unproven(move_app("oa", "new", "alice", false, Value::Null))
         .unwrap();
-    assert_eq!(*m.state.operator_secrets_version, 0);
+    assert_eq!(*m.state.deployments.operator_secrets_version, 0);
     let written = serde_json::to_value(&m.state).unwrap();
     assert_eq!(written.get("operatorSecretsVersion"), None);
 }
@@ -3062,7 +3119,7 @@ fn an_operator_secret_reaches_only_the_instances_it_grants() {
     use crate::system::Grantee;
     let mut m = SystemMachine::default();
     for (id, org) in [("i1", "org"), ("i2", "org"), ("i3", "other")] {
-        let _prev = m.state.apps.insert(
+        let _prev = m.state.apps.records.insert(
             id.into(),
             serde_json::from_value(json!({
                 "appId": id, "name": id, "group": 2, "bundle": "b", "owner": "alice",
@@ -3092,10 +3149,14 @@ fn an_operator_secret_reaches_only_the_instances_it_grants() {
         "granted to nobody"
     );
 
-    m.state.operator_secrets.get_mut("API_KEY").unwrap().grants =
-        [Grantee::App("i1".into()), Grantee::Org("other".into())]
-            .into_iter()
-            .collect();
+    m.state
+        .deployments
+        .operator_secrets
+        .get_mut("API_KEY")
+        .unwrap()
+        .grants = [Grantee::App("i1".into()), Grantee::Org("other".into())]
+        .into_iter()
+        .collect();
     assert_eq!(reach(&m, "i1", "p", SIGNER, &declared), got);
     assert!(
         reach(&m, "i1", "q", SIGNER, &declared).is_empty(),

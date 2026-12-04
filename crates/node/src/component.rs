@@ -2220,6 +2220,7 @@ impl SysDirectory {
         };
         node.sys(|s| {
             s.apps
+                .records
                 .get(&self.app_id)
                 .map(|a| f(s, a))
                 .unwrap_or_default()
@@ -2235,7 +2236,8 @@ impl SysDirectory {
         let Some(node) = self.node.upgrade() else {
             return R::default();
         };
-        let Some(org_id) = node.sys(|s| s.apps.get(&self.app_id).map(|a| a.org.clone())) else {
+        let Some(org_id) = node.sys(|s| s.apps.records.get(&self.app_id).map(|a| a.org.clone()))
+        else {
             return R::default();
         };
         node.org_of(&org_id).as_ref().map(f).unwrap_or_default()
@@ -2295,6 +2297,7 @@ impl host::Directory for SysDirectory {
     fn unit_of(&self) -> Option<String> {
         self.with(|s, a| {
             s.apps
+                .records
                 .values()
                 .find(|p| p.app_id != a.app_id && p.links.values().any(|l| *l == a.app_id))
                 .map(|p| p.app_id.clone())

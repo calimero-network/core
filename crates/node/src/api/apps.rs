@@ -27,7 +27,7 @@ async fn app_attestation(
     let _p = gate(&node, &headers, &app, "*", false).await?;
     let mut replicas = Vec::new();
     for id in &app.replicas {
-        let Some(addr) = node.sys(|s| s.nodes.get(id).map(|n| n.addr.clone())) else {
+        let Some(addr) = node.sys(|s| s.fleet.nodes.get(id).map(|n| n.addr.clone())) else {
             continue;
         };
         let doc: Result<Value, String> = async {
@@ -95,7 +95,7 @@ pub(crate) async fn offered_bundle(
     let serve = node.deployment_serve_view(id);
     let find = || {
         node.sys(|s| {
-            let d = s.deployments.get(id)?;
+            let d = s.deployments.records.get(id)?;
             let mut releases: Vec<(String, Services, Services)> = d
                 .apps
                 .values()
@@ -241,6 +241,7 @@ pub(crate) async fn instance_org_of(
     };
     let Some(v) = node.sys(|s| {
         s.packages
+            .records
             .get(&r.package)
             .and_then(|p| p.versions.get(&r.version))
             .cloned()
@@ -498,8 +499,12 @@ async fn app_create(
     match p.bound_app() {
         // A frontend makes instances of its own package, already installed.
         Some(pkg) => {
-            let (installed, admitted) =
-                node.sys(|s| (s.packages.contains_key(pkg), p.origin_admits(s, None)));
+            let (installed, admitted) = node.sys(|s| {
+                (
+                    s.packages.records.contains_key(pkg),
+                    p.origin_admits(s, None),
+                )
+            });
             if body.bundle.is_some()
                 || body.package.as_deref() != Some(pkg)
                 || !installed
@@ -758,7 +763,7 @@ async fn create_instance(
     // (index 0) is unchanged; each later one moves along. Done on the leader,
     // before the set is recorded, so every node applies the same order
     // (`crate::placement::order_for_leader`).
-    let app_index = node.sys(|s| s.apps.len() as u64);
+    let app_index = node.sys(|s| s.apps.records.len() as u64);
     crate::placement::order_for_leader(&mut replicas, app_index);
     let has_compute = compute_bundle.is_some();
     let components = node.sys(|s| s.components_of(release.as_ref()));
@@ -849,7 +854,12 @@ impl Unit {
 fn chosen_parts(node: &Node, r: &PackageRef) -> Result<(String, Option<String>), ApiError> {
     let (services, compute) = node
         .sys(|s| {
-            let v = s.packages.get(&r.package)?.versions.get(&r.version)?;
+            let v = s
+                .packages
+                .records
+                .get(&r.package)?
+                .versions
+                .get(&r.version)?;
             Some((v.app_parts().clone(), v.app_compute()))
         })
         .ok_or_else(|| ApiError::not_found("no such package version"))?;
@@ -874,6 +884,7 @@ pub(crate) async fn unit_members(
 ) -> Result<Unit, ApiError> {
     let Some(version) = node.sys(|s| {
         s.packages
+            .records
             .get(&release.package)
             .and_then(|p| p.versions.get(&release.version))
             .cloned()
@@ -919,10 +930,11 @@ pub(crate) async fn unit_members(
             let same_signer = s.same_signer(&release.package, &u.package);
             let serves = |v: &crate::system::PackageVersion| {
                 deployment
-                    .and_then(|d| s.deployments.get(d))
+                    .and_then(|d| s.deployments.records.get(d))
                     .is_some_and(|d| s.offer_serves_with(d, v, &serve))
             };
             s.packages
+                .records
                 .get(&u.package)
                 .map(|p| {
                     p.versions
@@ -981,7 +993,7 @@ pub async fn app_ready(node: &Node, app_id: &str) -> Option<Result<(), Value>> {
     let addr = node.sys(|s| {
         app.replicas
             .iter()
-            .find_map(|r| s.nodes.get(r).map(|n| n.addr.clone()))
+            .find_map(|r| s.fleet.nodes.get(r).map(|n| n.addr.clone()))
     })?;
     let v = node
         .peer_forward(&addr, "internal/app-ready", &json!({ "appId": app_id }))
@@ -1020,6 +1032,7 @@ async fn app_list(
     let org_recs: std::collections::HashMap<crate::types::OrgId, crate::types::Org> = node
         .sys(|s| {
             s.apps
+                .records
                 .values()
                 .map(|a| a.org.clone())
                 .collect::<std::collections::BTreeSet<_>>()
@@ -1029,7 +1042,7 @@ async fn app_list(
         .collect();
     let apps: Vec<AppEntry> = node.sys(|s| {
         s.apps
-            .values()
+            .records.values()
             .filter(|a| {
                 key.as_ref()
                     .is_none_or(|k| super::key_scoped_to(k, &a.app_id))
@@ -1324,6 +1337,7 @@ async fn app_invite_list(
             return Err(ApiError::not_found("no such app"));
         }
         let invites: Vec<AppInviteView> = s
+            .apps
             .app_invites
             .iter()
             .filter(|(_, i)| i.app == app_id)
@@ -1357,7 +1371,7 @@ async fn app_invite_revoke(
     let app = node.app_caught_up(&app_id).await?;
     let org = node.org_of(&app.org);
     let visible = node.sys(|s| {
-        s.app_invites.get(&key).is_some_and(|i| {
+        s.apps.app_invites.get(&key).is_some_and(|i| {
             i.app == app_id
                 && (i.created_by == actor || s.manages_grants(&app, &actor, org.as_ref()))
         })
@@ -1614,10 +1628,11 @@ async fn app_move(
     let (baked_app, source) = (Some(Box::new(app.clone())), source.map(Box::new));
     // Root's accounting the target judges the move's quotas by.
     let payer = Some(node.sys(|s| {
-        let payer_of = |id: &str| s.apps.get(id).map(crate::usage::payer);
+        let payer_of = |id: &str| s.apps.records.get(id).map(crate::usage::payer);
         let from = payer_of(&app_id);
         Box::new(crate::system::MovePayer {
             app_file_bytes: s
+                .apps
                 .app_file_bytes
                 .iter()
                 .filter(|(id, _)| {
@@ -1626,6 +1641,7 @@ async fn app_move(
                 .map(|(id, n)| (id.clone(), *n))
                 .collect(),
             payer_file_bytes: s
+                .apps
                 .payer_file_bytes
                 .iter()
                 .filter(|(p, _)| **p == body.to_org || from.as_deref() == Some(p.as_str()))
@@ -1633,6 +1649,7 @@ async fn app_move(
                 .collect(),
             compute: s
                 .compute
+                .runs
                 .iter()
                 .filter(|(id, slots)| {
                     **id == app_id || slots.values().any(|slot| slot.payer == body.to_org)
@@ -2012,7 +2029,8 @@ async fn app_undelegate(
     p.beyond_instance(&node)?;
     let account = p.account()?;
     let granted = node.sys(|s| {
-        s.delegations
+        s.apps
+            .delegations
             .get(&account)
             .and_then(|g| g.get(&source_id))
             .is_some_and(|t| t.contains_key(&target_id))
@@ -2052,7 +2070,8 @@ async fn app_delegations(
         return Err(ApiError::not_found("no such app"));
     }
     let granted = node.sys(|s| {
-        s.delegations
+        s.apps
+            .delegations
             .get(&account)
             .and_then(|g| g.get(&source_id))
             .cloned()
@@ -2441,7 +2460,7 @@ fn link_row(
     linked: Option<&str>,
 ) -> LinkRow {
     let release = linked
-        .and_then(|id| node.sys(|s| s.apps.get(id).cloned()))
+        .and_then(|id| node.sys(|s| s.apps.records.get(id).cloned()))
         .and_then(|a| node.release_of_app(&a))
         .map(|r| r.at);
     let fits = match (u, &release) {
@@ -2646,7 +2665,7 @@ pub(super) struct AddAppOriginBody {
 async fn manages_instance(node: &Node, account: &str, app_id: &str) -> Result<(), ApiError> {
     crate::node::require_caught_up(node.sys_fresh().await)?;
     node.sys(|s| {
-        let Some(app) = s.apps.get(app_id) else {
+        let Some(app) = s.apps.records.get(app_id) else {
             return Err(ApiError::not_found("no such app"));
         };
         let org = s.orgs.records.get(&app.org);
@@ -2702,7 +2721,7 @@ async fn app_origin_add(
     let rp_id = super::origins::registrable(&node, &origin, body.rp_id.as_deref())?;
     manages_instance(&node, &account, &app).await?;
     node.sys(|s| {
-        match s.package_origins.get(&origin) {
+        match s.packages.package_origins.get(&origin) {
             Some(o) if o.app.as_deref() != Some(app.as_str()) => {
                 return Err(super::origins::taken(
                     "another package or app registered that origin",
@@ -2721,7 +2740,11 @@ async fn app_origin_add(
                 ),
             ));
         }
-        if s.apps.get(&app).is_some_and(|r| s.org_origins_full(&r.org)) {
+        if s.apps
+            .records
+            .get(&app)
+            .is_some_and(|r| s.org_origins_full(&r.org))
+        {
             return Err(ApiError::new(
                 429,
                 "QUOTA_EXCEEDED",
@@ -2781,7 +2804,8 @@ async fn app_origin_remove(
     manages_instance(&node, &account, &app).await?;
     let origin = body.origin;
     let held = node.sys(|s| {
-        s.package_origins
+        s.packages
+            .package_origins
             .get(&origin)
             .is_some_and(|o| o.app.as_deref() == Some(app.as_str()))
     });

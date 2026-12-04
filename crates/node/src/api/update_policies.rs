@@ -325,6 +325,7 @@ async fn org_updates(
     let after = q.after.unwrap_or_default();
     let mut apps: Vec<crate::types::AppRecord> = node.sys(|s| {
         s.apps
+            .records
             .values()
             .filter(|a| a.org == org && a.app_id > after)
             .cloned()

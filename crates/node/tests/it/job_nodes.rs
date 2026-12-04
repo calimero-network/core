@@ -47,7 +47,7 @@ fn replicas(c: &Cluster, app: &str) -> Vec<u64> {
         .as_ref()
         .unwrap()
         .node
-        .sys(|s| s.apps[app].replicas.clone());
+        .sys(|s| s.apps.records[app].replicas.clone());
     r.sort_unstable();
     r
 }
@@ -147,7 +147,7 @@ async fn a_job_node_is_listed_but_never_a_member_a_replica_or_a_key_holder() {
         .unwrap();
     assert!(leader
         .node
-        .sys(|s| s.nodes.len() == 3 && s.removed_nodes.contains(&JOB)));
+        .sys(|s| s.fleet.nodes.len() == 3 && s.fleet.removed_nodes.contains(&JOB)));
     assert_eq!(status_voters(&ops).await, voters);
     assert_eq!(replicas(&c, &first), vec![1, 2, 3]);
 }
@@ -184,7 +184,7 @@ async fn the_leader_attests_a_job_node_and_asks_its_load() {
     let (alice, _pk) = signed_up(&c, 0, "alice").await;
     let app = create(&alice, "kv").await;
     let node = &c.nodes[0].as_ref().unwrap().node;
-    let record = node.sys(|s| s.apps[&app].clone());
+    let record = node.sys(|s| s.apps.records[&app].clone());
 
     let job = c
         .start_job_node(JOB, |cfg| cfg.tee_release = Some("1.0.0".into()))
@@ -243,7 +243,7 @@ async fn a_job_node_whose_quote_binds_another_job_key_is_refused() {
     let (alice, _pk) = signed_up(&c, 0, "alice").await;
     let app = create(&alice, "kv").await;
     let node = &c.nodes[0].as_ref().unwrap().node;
-    let record = node.sys(|s| s.apps[&app].clone());
+    let record = node.sys(|s| s.apps.records[&app].clone());
     let job = c.start_job_node(JOB + 1, |_| {}).await;
 
     // Relays the job node's document with another job key put in.
@@ -275,7 +275,7 @@ async fn a_job_node_started_for_another_cluster_is_not_attested() {
     let (alice, _pk) = signed_up(&c, 0, "alice").await;
     let app = create(&alice, "kv").await;
     let node = &c.nodes[0].as_ref().unwrap().node;
-    let record = node.sys(|s| s.apps[&app].clone());
+    let record = node.sys(|s| s.apps.records[&app].clone());
     let theirs = calimero_node::backup::cluster_identity_key(&[9; 32]);
     let job = c
         .start_job_node(JOB + 3, |cfg| {
@@ -298,7 +298,7 @@ async fn a_job_nodes_answer_past_the_cap_is_refused() {
     let (alice, _pk) = signed_up(&c, 0, "alice").await;
     let app = create(&alice, "kv").await;
     let node = &c.nodes[0].as_ref().unwrap().node;
-    let record = node.sys(|s| s.apps[&app].clone());
+    let record = node.sys(|s| s.apps.records[&app].clone());
     let flood = axum::Router::new().route("/attestation", get(|| async { "a".repeat(1 << 20) }));
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = format!("http://{}/", listener.local_addr().unwrap());
@@ -322,7 +322,7 @@ async fn a_job_node_attests_only_its_job_key_so_no_cluster_channel_opens_to_it()
     let (alice, _pk) = signed_up(&c, 0, "alice").await;
     let app = create(&alice, "kv").await;
     let node = &c.nodes[0].as_ref().unwrap().node;
-    let record = node.sys(|s| s.apps[&app].clone());
+    let record = node.sys(|s| s.apps.records[&app].clone());
     let job = c.start_job_node(JOB, |_| {}).await;
     c.register_job_node(JOB, &job.url).await;
 
@@ -412,7 +412,7 @@ async fn a_cached_attestation_does_not_outlive_the_registration_or_the_channel()
     let (alice, _pk) = signed_up(&c, 0, "alice").await;
     let app = create(&alice, "kv").await;
     let node = &c.nodes[0].as_ref().unwrap().node;
-    let record = node.sys(|s| s.apps[&app].clone());
+    let record = node.sys(|s| s.apps.records[&app].clone());
     let job = c.start_job_node(JOB, |_| {}).await;
     c.register_job_node(JOB, &job.url).await;
     let first = node.attest_job(JOB, &record).await.unwrap();
@@ -518,7 +518,7 @@ async fn a_replicas_address_may_be_respelled_without_stopping_the_cluster() {
     crate::harness::poll::until(
         crate::harness::poll::EVENTUALLY,
         "node 1 applied node 2's new address",
-        || node.sys(|s| s.nodes[&2].addr == respelled),
+        || node.sys(|s| s.fleet.nodes[&2].addr == respelled),
     )
     .await;
     let (alice, _pk) = signed_up(&c, 0, "alice").await;
@@ -711,7 +711,7 @@ async fn a_job_node_is_not_vouched_for_by_a_stale_directory() {
     let job = c.start_job_node(JOB, |_| {}).await;
     c.register_job_node(JOB, &job.url).await;
     let node = c.nodes[0].as_ref().unwrap().node.clone();
-    let record = node.sys(|s| s.apps[&app].clone());
+    let record = node.sys(|s| s.apps.records[&app].clone());
     let _cached = node.attest_job(JOB, &record).await.unwrap();
     c.stop(1).await;
     c.stop(2).await;
@@ -726,7 +726,7 @@ async fn a_job_node_attested_under_another_id_is_refused() {
     let (alice, _pk) = signed_up(&c, 0, "alice").await;
     let app = create(&alice, "kv").await;
     let node = &c.nodes[0].as_ref().unwrap().node;
-    let record = node.sys(|s| s.apps[&app].clone());
+    let record = node.sys(|s| s.apps.records[&app].clone());
     let job = c.start_job_node(JOB, |_| {}).await;
     c.register_job_node(JOB + 1, &job.url).await;
     let e = node.attest_job(JOB + 1, &record).await.unwrap_err();
@@ -816,7 +816,7 @@ async fn a_job_node_on_a_retired_release_is_not_attested() {
         .await
         .unwrap();
     let node = &c.nodes[0].as_ref().unwrap().node;
-    let record = node.sys(|s| s.apps[&app].clone());
+    let record = node.sys(|s| s.apps.records[&app].clone());
     let old = c
         .start_job_node(JOB, |cfg| cfg.tee_release = Some("1.0.0".into()))
         .await;

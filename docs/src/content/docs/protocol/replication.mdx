@@ -456,7 +456,7 @@ two learners, then goes from 1 to 3; never past 3 on its own (5 would be a later
 
 `DELETE /ops/nodes/{id}` (system leader; `421 NOT_LEADER` elsewhere) writes `RemoveNode` (refused
 while an app keeps a replica there) and changes the system group's voters, promoting a registered
-learner while fewer than 3 are left; `SystemState::removed_nodes` records it; only the operator's
+learner while fewer than 3 are left; `Fleet::removed_nodes` records it; only the operator's
 signed `/ops/nodes` registers it again.
 
 Tenant and session groups are placed across the fleet once the cluster version brings

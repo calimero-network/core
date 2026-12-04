@@ -17,7 +17,7 @@ fn a_refusals_status_comes_from_its_kind_not_its_wording() {
         .values()
         .filter(|o| !o.personal && o.role("alice") == Some(OrgRole::Owner))
         .count();
-    m.state.quotas.max_orgs_per_account = u32::try_from(owned + 1).unwrap();
+    m.state.fleet.quotas.max_orgs_per_account = u32::try_from(owned + 1).unwrap();
     let create = |id: &str| SystemCmd::CreateOrg {
         org_id: id.into(),
         name: "Team".into(),
@@ -63,7 +63,7 @@ fn a_refusals_status_comes_from_its_kind_not_its_wording() {
 #[test]
 fn a_create_apps_refusals_keep_their_wording_and_code() {
     let (mut m, _alice, _bob, _carol) = proven_cluster();
-    let _prev = m.state.bundles.insert(
+    let _prev = m.state.packages.bundles.insert(
         "b1".into(),
         serde_json::from_value(json!({ "hash": "b1", "size": 1, "uploadedBy": "alice" })).unwrap(),
     );
@@ -116,7 +116,7 @@ fn a_create_apps_refusals_keep_their_wording_and_code() {
             (message, 400, "REJECTED")
         );
     }
-    m.state.quotas.max_apps_per_account = 1;
+    m.state.fleet.quotas.max_apps_per_account = 1;
     let refused = m.run_unproven(create(json!({}), None)).unwrap_err();
     let api = refused.answered();
     assert_eq!(
