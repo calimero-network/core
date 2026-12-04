@@ -38,8 +38,8 @@ wasmtime::component::bindgen!({
 });
 
 use self::calimero::app::{
-    action, bytes, context, crypto, events, files, rebuild, rungroups, runs, search, storage,
-    types, xcall,
+    action, bytes, context, crypto, events, files, jobs, rebuild, runs, search, storage, types,
+    xcall,
 };
 
 /// Links the `calimero:app` interfaces of the app world and `wasi:http` onto `StoreData`.
@@ -55,7 +55,7 @@ pub(crate) fn add_to_linker(linker: &mut Linker<StoreData>) -> Result<()> {
     xcall::add_to_linker::<StoreData, HasSelf<StoreData>>(l, |d| d)?;
     action::add_to_linker::<StoreData, HasSelf<StoreData>>(l, |d| d)?;
     runs::add_to_linker::<StoreData, HasSelf<StoreData>>(l, |d| d)?;
-    rungroups::add_to_linker::<StoreData, HasSelf<StoreData>>(l, |d| d)?;
+    jobs::add_to_linker::<StoreData, HasSelf<StoreData>>(l, |d| d)?;
     let options = wasi::http::types::LinkOptions::default();
     wasi::http::types::add_to_linker::<StoreData, HasSelf<StoreData>>(l, &options, |d| d)?;
     wasi::http::outgoing_handler::add_to_linker::<StoreData, HasSelf<StoreData>>(l, |d| d)?;
@@ -512,15 +512,36 @@ impl runs::Host for StoreData {
     }
 }
 
-impl rungroups::Host for StoreData {
-    fn create(&mut self, p: rungroups::Policy) -> Result<std::result::Result<String, String>> {
-        let policy = host::GroupPolicy {
-            max_usage: p.max_usage.map(|u| host::Units {
-                fuel: u.fuel,
-                wall_ms: u.wall_ms,
-            }),
+impl jobs::Host for StoreData {
+    fn submit(&mut self, s: jobs::Submission) -> Result<std::result::Result<String, String>> {
+        let units = |u: jobs::Units| host::Units {
+            fuel: u.fuel,
+            wall_ms: u.wall_ms,
         };
-        self.host.group_create(policy).map_err(denied)
+        let submission = host::Submission {
+            runner: s.runner,
+            yaml: s.yaml,
+            inputs: s.inputs,
+            max_usage: s.max_usage.map(units),
+        };
+        self.host.job_submit(submission).map_err(denied)
+    }
+
+    fn status(&mut self, id: String) -> Result<std::result::Result<jobs::JobStatus, String>> {
+        let status = self.host.job_status(&id).map_err(denied)?;
+        Ok(status.map(|s| jobs::JobStatus {
+            state: match s.state {
+                host::JobState::Running => jobs::JobState::Running,
+                host::JobState::Finished => jobs::JobState::Finished,
+                host::JobState::Failed => jobs::JobState::Failed,
+                host::JobState::Cancelled => jobs::JobState::Cancelled,
+            },
+            used: jobs::Units {
+                fuel: s.used.fuel,
+                wall_ms: s.used.wall_ms,
+            },
+            delivered: s.delivered,
+        }))
     }
 }
 
@@ -731,10 +752,11 @@ pub(crate) fn charge_calls(linker: &mut Linker<StoreData>) -> Result<()> {
         charged!(i, "cancel", |d, run: String| runs::Host::cancel(d, run));
     }
     {
-        let mut i = calimero(linker, "rungroups")?;
-        charged!(i, "create", |d, p: rungroups::Policy| {
-            rungroups::Host::create(d, p)
-        });
+        let mut i = calimero(linker, "jobs")?;
+        charged!(i, "submit", |d, s: jobs::Submission| jobs::Host::submit(
+            d, s
+        ));
+        charged!(i, "status", |d, id: String| jobs::Host::status(d, id));
     }
     {
         let mut i = calimero(linker, "xcall")?;

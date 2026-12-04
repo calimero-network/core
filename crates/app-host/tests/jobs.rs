@@ -1,0 +1,462 @@
+//! The host core's policy for submitting jobs and reading their status.
+
+#![allow(
+    clippy::unwrap_used,
+    reason = "a test's panic is its report; clippy.toml exempts #[test] fns, not their helpers"
+)]
+
+use std::collections::BTreeMap;
+use std::sync::Arc;
+
+use calimero_app_host::{
+    Abi, ActiveRun, Caller, Directory, HostCore, Invocation, InvocationKind, JobChange, JobState,
+    JobStatus, MemoryFiles, OpenJobs, OrgRole, Runs, Status, Submission, TimerCtx, Units, Usage,
+    BAD_MAX_USAGE, BAD_RUNNER, FUEL_STATE_ACCESS, JOB_FILE_MISSING, JOB_INPUT_TWICE,
+    JOB_SUBMITTER_UNKNOWN, MAX_JOB_ID_BYTES, MAX_JOB_INPUTS, MAX_OPEN_JOBS,
+    MAX_OPEN_JOBS_PER_ACCOUNT, MAX_RUNNER_BYTES, MAX_USAGE_REQUIRED, NOT_A_COMPUTE_METHOD,
+    NOT_IN_RESULT_METHOD, NO_COMPUTE_COMPONENT, NO_SUCH_JOB, ONE_JOB_PER_CALL, TOO_MANY_JOBS,
+    TOO_MANY_JOB_INPUTS,
+};
+use serde_json::json;
+
+struct NoDirectory;
+
+impl Directory for NoDirectory {
+    fn org(&self) -> Option<String> {
+        None
+    }
+    fn app_owner(&self) -> String {
+        "owner".to_owned()
+    }
+    fn org_role(&self, _account: &str) -> Option<OrgRole> {
+        None
+    }
+    fn in_team(&self, _account: &str, _team: &str) -> bool {
+        false
+    }
+    fn team_exists(&self, _team: &str) -> bool {
+        false
+    }
+    fn orgs_of(&self, _account: &str) -> Vec<(String, OrgRole)> {
+        Vec::new()
+    }
+}
+
+/// An app with these open jobs (or records that cannot be read) and one job, `j1`.
+struct Jobs(Result<OpenJobs, String>);
+
+const J1: JobStatus = JobStatus {
+    state: JobState::Running,
+    used: Units {
+        fuel: 7,
+        wall_ms: 9,
+    },
+    delivered: 2,
+};
+
+impl Runs for Jobs {
+    fn active(&self) -> Result<Vec<ActiveRun>, String> {
+        Ok(Vec::new())
+    }
+
+    fn open_jobs(&self, _caller: &Caller) -> Result<OpenJobs, String> {
+        self.0.clone()
+    }
+
+    fn job(&self, id: &str) -> Result<Option<JobStatus>, String> {
+        let _open = self.0.clone()?;
+        Ok((id == "j1").then_some(J1))
+    }
+}
+
+const BUDGET: Units = Units {
+    fuel: 1_000,
+    wall_ms: 60_000,
+};
+
+fn abi() -> Abi {
+    Abi::from_json(&json!({
+        "abiVersion": 1,
+        "methods": {
+            "runner": { "kind": "compute",
+                "compute": { "fuel": 5, "memoryMib": 64, "wallSecs": 7, "result": "onDone" } },
+            "onDone": { "kind": "call", "computeResult": true },
+            "plain": { "kind": "call" },
+        }
+    }))
+    .unwrap()
+}
+
+/// The app's files: the yaml is `files.insert(b"yaml")`, each input another.
+fn files() -> MemoryFiles {
+    let files = MemoryFiles::default();
+    for bytes in [&b"yaml"[..], b"a", b"b"] {
+        let _id = files.insert(bytes);
+    }
+    files
+}
+
+fn host(kind: InvocationKind, caller: Caller, open: Result<usize, String>) -> HostCore {
+    let open = open.map(|all| OpenJobs { all, by_account: 0 });
+    host_open(kind, caller, open)
+}
+
+fn host_open(kind: InvocationKind, caller: Caller, open: Result<OpenJobs, String>) -> HostCore {
+    let state: BTreeMap<Vec<u8>, Vec<u8>> = BTreeMap::new();
+    let inv = Invocation {
+        kind,
+        method: "m".to_owned(),
+        args: Vec::new(),
+        caller,
+        entry_ts_ms: 1_000,
+        id_term: 3,
+        id_seq: 42,
+        seed: [7; 32],
+        timer: (kind == InvocationKind::Timer).then_some(TimerCtx {
+            scheduled_ms: 1,
+            previous_ms: None,
+        }),
+        compute: None,
+    };
+    HostCore::new("app", Arc::new(state), 0, inv, Arc::new(NoDirectory))
+        .unwrap()
+        .with_files(Arc::new(files()))
+        .with_compute(abi(), Arc::new(Jobs(open)))
+        .with_max_usage(Some(BUDGET))
+}
+
+fn person() -> Caller {
+    Caller::Account("ada".to_owned())
+}
+
+fn id(bytes: &[u8]) -> String {
+    files().insert(bytes)
+}
+
+fn submission(max_usage: Option<Units>) -> Submission {
+    Submission {
+        runner: "runner".to_owned(),
+        yaml: id(b"yaml"),
+        inputs: vec![id(b"a"), id(b"b")],
+        max_usage,
+    }
+}
+
+fn submit(h: &mut HostCore, max_usage: Option<Units>) -> Result<String, String> {
+    h.job_submit(submission(max_usage)).unwrap()
+}
+
+#[test]
+fn a_job_is_submitted_by_logged_writes_only() {
+    for kind in [
+        InvocationKind::Call,
+        InvocationKind::Timer,
+        InvocationKind::Init,
+        InvocationKind::XcallDeliver,
+    ] {
+        let mut h = host(kind, person(), Ok(0));
+        submit(&mut h, Some(BUDGET)).unwrap();
+    }
+    for kind in [
+        InvocationKind::View,
+        InvocationKind::Action,
+        InvocationKind::Migrate,
+    ] {
+        let mut h = host(kind, person(), Ok(0));
+        h.job_submit(submission(Some(BUDGET))).unwrap_err();
+    }
+}
+
+/// Every kind of caller a job could be submitted for.
+fn callers() -> Vec<HostCore> {
+    let through_app = host(InvocationKind::XcallDeliver, person(), Ok(0))
+        .with_via(Some("other-app".to_owned()))
+        .unwrap();
+    vec![
+        host(InvocationKind::Call, person(), Ok(0)),
+        host(
+            InvocationKind::Call,
+            Caller::ApiKey {
+                key_id: "k".to_owned(),
+                account: "ada".to_owned(),
+            },
+            Ok(0),
+        ),
+        through_app,
+    ]
+}
+
+/// Callers with no account a job's open-job limit could count them under.
+fn callers_without_an_account() -> Vec<HostCore> {
+    vec![
+        host(
+            InvocationKind::XcallDeliver,
+            Caller::App("a".to_owned()),
+            Ok(0),
+        ),
+        host(InvocationKind::Timer, Caller::System, Ok(0)),
+        host(InvocationKind::Init, Caller::System, Ok(0)),
+        host(InvocationKind::Call, Caller::Public, Ok(0)),
+        host(
+            InvocationKind::Call,
+            Caller::Visitor {
+                link: "l".to_owned(),
+                key: "v".to_owned(),
+            },
+            Ok(0),
+        ),
+    ]
+}
+
+#[test]
+fn a_caller_with_no_account_submits_no_job() {
+    for budget in [Some(BUDGET), None] {
+        for h in callers_without_an_account() {
+            let mut h = h.with_max_usage(budget);
+            let who = h.caller().clone();
+            assert_eq!(
+                submit(&mut h, None).unwrap_err(),
+                JOB_SUBMITTER_UNKNOWN,
+                "{who:?}"
+            );
+        }
+    }
+}
+
+#[test]
+fn every_job_needs_a_budget_its_caller_stated_a_person_included() {
+    for h in callers() {
+        let mut h = h.with_max_usage(None);
+        let who = h.caller().clone();
+        for asked in [None, Some(BUDGET)] {
+            assert_eq!(
+                submit(&mut h, asked).unwrap_err(),
+                MAX_USAGE_REQUIRED,
+                "{who:?}"
+            );
+        }
+        let out = h.finish(Status::Ok, Vec::new(), Usage::default());
+        assert!(out.job_changes.is_empty(), "{who:?}");
+    }
+    for asked in [None, Some(BUDGET)] {
+        for mut h in callers() {
+            let who = h.caller().clone();
+            submit(&mut h, asked).unwrap_or_else(|e| panic!("{who:?}: {e}"));
+        }
+    }
+}
+
+#[test]
+fn a_budget_with_a_zero_figure_is_refused() {
+    let mut h = host(InvocationKind::Call, person(), Ok(0));
+    for bad in [
+        Units { fuel: 0, ..BUDGET },
+        Units {
+            wall_ms: 0,
+            ..BUDGET
+        },
+    ] {
+        assert_eq!(submit(&mut h, Some(bad)).unwrap_err(), BAD_MAX_USAGE);
+    }
+    let out = h.finish(Status::Ok, Vec::new(), Usage::default());
+    assert!(out.job_changes.is_empty());
+}
+
+#[test]
+fn a_result_method_submits_no_job() {
+    let mut h = host(InvocationKind::Call, Caller::System, Ok(0));
+    assert_eq!(
+        submit(&mut h, Some(BUDGET)).unwrap_err(),
+        NOT_IN_RESULT_METHOD
+    );
+}
+
+#[test]
+fn a_call_submits_at_most_one_job_with_an_id_that_has_no_dot_or_slash() {
+    let mut h = host(InvocationKind::Call, person(), Ok(0));
+    let j = submit(&mut h, None).unwrap();
+    assert!(
+        j.starts_with('j') && !j.contains(['.', '/']) && j.len() <= MAX_JOB_ID_BYTES,
+        "{j}"
+    );
+    assert_eq!(submit(&mut h, None).unwrap_err(), ONE_JOB_PER_CALL);
+    let out = h.finish(Status::Ok, Vec::new(), Usage::default());
+    assert_eq!(out.job_changes.len(), 1);
+}
+
+#[test]
+fn an_account_opens_at_most_its_own_limit_and_the_app_at_most_its_bound() {
+    let open = |all, by_account| OpenJobs { all, by_account };
+    let mut others = host_open(InvocationKind::Call, person(), Ok(open(100, 3)));
+    submit(&mut others, None).unwrap();
+    for full in [open(100, MAX_OPEN_JOBS_PER_ACCOUNT), open(MAX_OPEN_JOBS, 0)] {
+        let mut h = host_open(InvocationKind::Call, person(), Ok(full));
+        assert_eq!(submit(&mut h, None).unwrap_err(), TOO_MANY_JOBS, "{full:?}");
+    }
+}
+
+#[test]
+fn unreadable_job_records_deny_the_submit() {
+    let mut h = host(InvocationKind::Call, person(), Err("bad row".to_owned()));
+    h.job_submit(submission(None)).unwrap_err();
+}
+
+#[test]
+fn a_submit_reaches_the_outcome_with_a_fresh_id_only_if_the_run_ends_ok() {
+    let mut a = host(InvocationKind::Call, person(), Ok(0));
+    let mut b = host(InvocationKind::Call, person(), Ok(0));
+    let ja = submit(&mut a, Some(BUDGET)).unwrap();
+    let jb = submit(&mut b, None).unwrap();
+    assert_eq!(ja, jb, "ids come from the invocation's unique ids");
+    let out = a.finish(Status::Ok, Vec::new(), Usage::default());
+    assert_eq!(
+        out.job_changes,
+        [JobChange::Submit {
+            job: ja,
+            submission: submission(Some(BUDGET))
+        }]
+    );
+    let mut failed = host(InvocationKind::Call, person(), Ok(0));
+    submit(&mut failed, None).unwrap();
+    let out = failed.finish(
+        Status::AppError {
+            code: "x".to_owned(),
+            message: String::new(),
+        },
+        Vec::new(),
+        Usage::default(),
+    );
+    assert!(out.job_changes.is_empty());
+}
+
+fn submit_runner(h: &mut HostCore, runner: &str) -> Result<String, String> {
+    let s = Submission {
+        runner: runner.to_owned(),
+        ..submission(None)
+    };
+    h.job_submit(s).unwrap()
+}
+
+#[test]
+fn the_runner_is_a_compute_method_of_the_apps_own_component() {
+    let mut h = host(InvocationKind::Call, person(), Ok(0));
+    for method in ["plain", "onDone", "nothing"] {
+        assert_eq!(
+            submit_runner(&mut h, method).unwrap_err(),
+            NOT_A_COMPUTE_METHOD,
+            "{method}"
+        );
+    }
+    let long = "r".repeat(MAX_RUNNER_BYTES + 1);
+    for runner in [
+        "",
+        "pkg@abc:runner",
+        "pkg:runner",
+        "runner@abc",
+        long.as_str(),
+    ] {
+        assert_eq!(
+            submit_runner(&mut h, runner).unwrap_err(),
+            BAD_RUNNER,
+            "{runner}"
+        );
+    }
+    let mut none = host(InvocationKind::Call, person(), Ok(0)).with_compute_component(false);
+    assert_eq!(
+        submit_runner(&mut none, "runner").unwrap_err(),
+        NO_COMPUTE_COMPONENT
+    );
+    submit_runner(&mut h, "runner").unwrap();
+}
+
+fn submit_files(h: &mut HostCore, yaml: &str, inputs: &[String]) -> Result<String, String> {
+    let s = Submission {
+        yaml: yaml.to_owned(),
+        inputs: inputs.to_vec(),
+        ..submission(None)
+    };
+    h.job_submit(s).unwrap()
+}
+
+#[test]
+fn the_yaml_and_inputs_are_files_the_app_holds_each_input_named_once() {
+    let call = || host(InvocationKind::Call, person(), Ok(0));
+    let (yaml, a, b) = (id(b"yaml"), id(b"a"), id(b"b"));
+    let missing = id(b"not the app's");
+    let refused = [
+        (missing.clone(), vec![a.clone()], JOB_FILE_MISSING),
+        (yaml.clone(), vec![a.clone(), missing], JOB_FILE_MISSING),
+        (
+            yaml.clone(),
+            vec![a.clone(), b.clone(), a.clone()],
+            JOB_INPUT_TWICE,
+        ),
+    ];
+    for (y, inputs, code) in refused {
+        assert_eq!(submit_files(&mut call(), &y, &inputs).unwrap_err(), code);
+    }
+    submit_files(&mut call(), &yaml, &[]).unwrap();
+    submit_files(&mut call(), &yaml, &[yaml.clone(), a]).unwrap();
+}
+
+#[test]
+fn a_submit_names_at_most_its_input_limit() {
+    let files = MemoryFiles::default();
+    let ids: Vec<String> = (0..=MAX_JOB_INPUTS)
+        .map(|i| files.insert(&i.to_le_bytes()))
+        .collect();
+    let yaml = files.insert(b"yaml");
+    let call = || host(InvocationKind::Call, person(), Ok(0)).with_files(Arc::new(files.clone()));
+    assert_eq!(
+        submit_files(&mut call(), &yaml, &ids).unwrap_err(),
+        TOO_MANY_JOB_INPUTS
+    );
+    submit_files(&mut call(), &yaml, &ids[..MAX_JOB_INPUTS]).unwrap();
+}
+
+#[test]
+fn every_file_a_submit_looks_up_is_charged_a_refused_ones_too() {
+    let (yaml, a, b) = (id(b"yaml"), id(b"a"), id(b"b"));
+    let missing = id(b"not the app's");
+    let fuel = |open: OpenJobs, inputs: &[String]| {
+        let mut h = host_open(InvocationKind::Call, person(), Ok(open));
+        let _answer = submit_files(&mut h, &yaml, inputs);
+        h.take_host_fuel()
+    };
+    let room = OpenJobs::default();
+    let full = OpenJobs {
+        all: MAX_OPEN_JOBS,
+        by_account: 0,
+    };
+    let lookups = |n: u64| n * FUEL_STATE_ACCESS;
+    let looked_up_all = fuel(full, &[a.clone(), b.clone()]);
+    assert!(looked_up_all >= lookups(3), "{looked_up_all}");
+    let stopped = fuel(room, &[a.clone(), missing, b]);
+    assert!(
+        (lookups(3)..lookups(4)).contains(&stopped),
+        "yaml, a and the missing file: {stopped}"
+    );
+    let one = fuel(room, &[a]);
+    assert!((lookups(2)..lookups(3)).contains(&one), "{one}");
+}
+
+#[test]
+fn any_run_reads_a_jobs_status_and_the_read_is_charged() {
+    for kind in [
+        InvocationKind::Call,
+        InvocationKind::View,
+        InvocationKind::Timer,
+        InvocationKind::Action,
+    ] {
+        let mut h = host(kind, person(), Ok(0));
+        assert_eq!(h.job_status("j1").unwrap(), Ok(J1));
+        assert_eq!(
+            h.job_status("j2").unwrap().unwrap_err(),
+            NO_SUCH_JOB,
+            "{kind:?}"
+        );
+        assert!(h.take_host_fuel() >= 2 * FUEL_STATE_ACCESS);
+    }
+    let mut broken = host(InvocationKind::View, person(), Err("bad row".to_owned()));
+    broken.job_status("j1").unwrap_err();
+}

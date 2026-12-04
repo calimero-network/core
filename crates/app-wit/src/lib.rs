@@ -87,7 +87,7 @@ const ALLOWED_IMPORTS: &[&str] = with_guest_wasi![
     app!("xcall"),
     app!("action"),
     app!("runs"),
-    app!("rungroups"),
+    app!("jobs"),
     app!("rebuild"),
     wasi!("http/types"),
     wasi!("http/outgoing-handler"),

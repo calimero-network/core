@@ -56,7 +56,7 @@ pub(crate) mod context;
 pub(crate) mod crypto_ops;
 pub(crate) mod events;
 pub(crate) mod file_ops;
-pub(crate) mod group_ops;
+pub(crate) mod job_ops;
 pub(crate) mod run_limit;
 pub(crate) mod search_ops;
 pub(crate) mod storage;
@@ -79,7 +79,7 @@ pub struct HostCore {
     /// The app a person's call came through ([`HostCore::with_via`]).
     via: Option<String>,
     /// The budget the caller stated for the work this call starts, as the entry records it.
-    max_usage: Option<crate::groups::Units>,
+    max_usage: Option<crate::jobs::Units>,
 
     // --- the node's providers (each defaults to one that offers nothing) ----------
     /// The app's signing key ([`HostCore::with_mac_key`]); never handed to the guest.
@@ -116,7 +116,7 @@ pub struct HostCore {
     files: FileTable,
     starts: Vec<StartedRun>,
     cancels: Vec<String>,
-    group_changes: Vec<crate::groups::GroupChange>,
+    job_changes: Vec<crate::jobs::JobChange>,
     logs: Vec<String>,
     log_bytes: usize,
 
@@ -212,7 +212,7 @@ impl HostCore {
             files: FileTable::default(),
             starts: Vec::new(),
             cancels: Vec::new(),
-            group_changes: Vec::new(),
+            job_changes: Vec::new(),
             logs: Vec::new(),
             log_bytes: 0,
             unique_ids: 0,
@@ -320,9 +320,9 @@ impl HostCore {
         self
     }
 
-    /// The budget the caller stated (`CallRequest::max_usage`): a run group takes at most this.
+    /// The budget the caller stated (`CallRequest::max_usage`): a job it submits takes at most this.
     #[must_use]
-    pub fn with_max_usage(mut self, max_usage: Option<crate::groups::Units>) -> Self {
+    pub fn with_max_usage(mut self, max_usage: Option<crate::jobs::Units>) -> Self {
         self.max_usage = max_usage;
         self
     }
@@ -437,7 +437,7 @@ impl HostCore {
             stream,
             compute_starts: kept(ok, self.starts),
             compute_cancels: kept(ok, self.cancels),
-            group_changes: kept(ok, self.group_changes),
+            job_changes: kept(ok, self.job_changes),
             usage: Usage {
                 writes: self.writes,
                 ..usage
