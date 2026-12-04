@@ -850,7 +850,13 @@ async fn a_relayed_read_goes_on_to_the_next_holder_when_one_is_down() {
     let reader = c.client(outside);
     reader.use_session(alice.session().await.unwrap()).await;
     c.stop((first - 1) as usize).await;
-    let seen = harness::wire(reader.orgs().get(&org, None, None, None).await.unwrap());
+    // When the stopped holder led the group, the next one answers `503` until it has a leader
+    // again; the relay passes that on as any holder's answer.
+    let seen = harness::poll::eventually(FOUNDED, "a read through the next holder", || {
+        reader.orgs().get(&org, None, None, None)
+    })
+    .await;
+    let seen = harness::wire(seen);
     assert_eq!(seen["orgId"], org.as_str(), "{seen}");
 }
 
