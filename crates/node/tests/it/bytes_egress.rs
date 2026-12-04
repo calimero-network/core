@@ -26,6 +26,7 @@ mod reads;
 mod rechecks;
 mod replays;
 mod retries;
+mod shared_runs;
 mod streams;
 mod switch;
 mod watches;
