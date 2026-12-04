@@ -51,9 +51,9 @@ permissions:
   contents: read
 
 # Never cancel: a cancelled run can leave a branch pushed with no pull request
-# opened against it. Queue instead.
+# opened against it. Queue instead, one group per surface set: a group holds one pending run.
 concurrency:
-  group: fleet-bump-${{ inputs.version }}
+  group: fleet-bump-${{ inputs.version }}-${{ inputs.surfaces }}
   cancel-in-progress: false
 
 jobs:
