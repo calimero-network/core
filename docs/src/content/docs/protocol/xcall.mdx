@@ -277,7 +277,7 @@ An origin that has been deleted counts as closed.
 Origins follow the bytes through compute.
 A compute run opens only the files it was given as inputs, and the origins of each are the run's.
 Every output of the run, and every file its result method makes, gets the union of those origins, on top of the ones its record already has.
-Bytes the app already holds as received only gain origins, so a copy, a re-encoding or a concatenation of received bytes is gated by the same apps.
+Bytes the app already holds as received only gain origins, so a run's output that copies, re-encodes or concatenates received bytes is gated by the same apps.
 The leader decides the union when it ends the run and carries it in the final's entry, so every replica records the same.
 A union of more than 64 origins (`MAX_REF_SOURCES`), or an output that would pass it, ends the run as failed with reason `quota` and records no output.
 A file the result method makes that would pass it denies the result method: the run still ends, with no effect of the result method.
