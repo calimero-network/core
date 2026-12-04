@@ -1594,6 +1594,42 @@ mod tests {
     }
 
     #[test]
+    fn a_creator_names_a_held_ref_only_when_it_put_the_bytes_there() {
+        use calimero_app_host::Caller;
+        let alice = Caller::Account("alice".into());
+        let key = Caller::ApiKey {
+            key_id: "k1".into(),
+            account: "alice".into(),
+        };
+        let own_key = key_uploader("alice", "k1");
+        for (uploader, held, final_refs, caller, named) in [
+            ("alice", true, 0, &alice, true),
+            ("bob", true, 0, &alice, false),
+            ("sender-app", true, 0, &alice, false),
+            ("sender-app", false, 0, &alice, true),
+            ("bob", true, 1, &alice, true),
+            (own_key.as_str(), true, 0, &key, true),
+            (
+                own_key.as_str(),
+                true,
+                0,
+                &Caller::Account("bob".into()),
+                false,
+            ),
+        ] {
+            let (mut files, id) = files_with(held, final_refs);
+            let blobs = Arc::get_mut(&mut files.blobs).unwrap();
+            let record = blobs.values_mut().next().unwrap();
+            record.file.uploader = Some(uploader.to_owned());
+            assert_eq!(
+                files.nameable(&id, caller),
+                named,
+                "{uploader} held={held} final={final_refs} {caller:?}"
+            );
+        }
+    }
+
+    #[test]
     fn a_run_names_each_file_it_opens_once_and_opens_no_more_than_the_cap() {
         let (files, _) = files_with(false, 0);
         let id = |n: usize| hex::encode(calimero_identity::sha256(n.to_string().as_bytes()));
