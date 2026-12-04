@@ -22,7 +22,7 @@ fn egressing_call(args: Value) -> ComponentCmd {
             ref_count: 1,
             bytes: 5,
         }),
-        opened: Vec::new(),
+        opened: None,
     }))
 }
 
@@ -425,22 +425,22 @@ fn the_anonymous_caller_reaches_a_public_view_only_through_the_public_route() {
     );
 }
 
-/// An `internal/call` answer that names the opened files but not `rowLogged` reads as not
-/// logged, so a non-member's answer through it is withheld.
+/// An `internal/call` answer that names the origin apps of the opened files but not `rowLogged`
+/// reads as not logged, so a non-member's answer through it is withheld.
 #[test]
 fn an_internal_answer_without_row_logged_reads_as_not_logged() {
     let applied = Applied::unlogged(1, Outcome::default());
-    let files = vec![("ab".repeat(32), 5)];
+    let from = Some(vec!["app-a".to_owned()]);
     let logged = Opened {
-        files: files.clone(),
+        from: from.clone(),
         logged: true,
     };
     let sent = applied_json(&applied, &logged).unwrap();
     let (_, read) = applied_with_opened(sent.clone()).unwrap();
-    assert!(read.logged && read.files == files, "{:?}", read.files);
+    assert!(read.logged && read.from == from, "{:?}", read.from);
     let mut bare = sent;
     let _row = bare.as_object_mut().unwrap().remove("rowLogged");
     let (_, read) = applied_with_opened(bare).unwrap();
     assert!(!read.logged);
-    assert_eq!(read.files, files);
+    assert_eq!(read.from, from);
 }

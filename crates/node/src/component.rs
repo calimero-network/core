@@ -609,10 +609,10 @@ pub struct CallEntry {
     /// as one egress row with the entry.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub egressed: Option<Egressed>,
-    /// Every file the call's run opened (hex id and size) when its answer carries app data:
-    /// its idempotency record keeps them, so a replay is judged on the same files.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub opened: Vec<(String, u64)>,
+    /// The apps the files its run opened were received from, when it opened any and its answer
+    /// carries app data: the idempotency record keeps them, so a replay is judged on the same.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub opened: Option<Vec<String>>,
 }
 
 /// The files a call opened, as its egress row keeps them.
@@ -987,9 +987,10 @@ pub(crate) struct IdemRecord {
     expires_ms: u64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub body_hash: Option<String>,
-    /// The files the call's run opened, and whether its entry carried their egress row.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub opened: Vec<(String, u64)>,
+    /// The apps the files the call's run opened came from, and whether its entry carried their
+    /// egress row.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub opened: Option<Vec<String>>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub logged: bool,
 }
@@ -1555,7 +1556,7 @@ impl AppMachine {
         caller: &Caller,
         key: &str,
         (applied, body_hash): (&Applied, Option<String>),
-        (opened, logged): (&[(String, u64)], bool),
+        (opened, logged): (Option<&[String]>, bool),
     ) {
         let id = idem_key(caller, key);
         // The class (and so the TTL) is the call's key's prefix.
@@ -1564,7 +1565,7 @@ impl AppMachine {
             applied: applied.clone(),
             expires_ms: ts_ms.saturating_add(idempotency::ttl_ms(class)),
             body_hash,
-            opened: opened.to_vec(),
+            opened: opened.map(<[String]>::to_vec),
             logged,
         };
         match crate::stored::row(&record) {
@@ -1658,7 +1659,7 @@ impl AppMachine {
                 &Caller::System,
                 key,
                 (applied, None),
-                (&[], false),
+                (None, false),
             );
         }
     }
@@ -1888,7 +1889,7 @@ impl AppMachine {
                 }
                 if let (Some(key), false) = (&call.idempotency_key, a.conflict) {
                     let body_hash = call.body_hash.clone();
-                    let opened = (&call.opened[..], call.egressed.is_some());
+                    let opened = (call.opened.as_deref(), call.egressed.is_some());
                     self.remember_component(
                         tx,
                         call.ts_ms,
@@ -2570,7 +2571,7 @@ mod tests {
                     received: Vec::new(),
                     body_hash: None,
                     egressed: None,
-                    opened: Vec::new(),
+                    opened: None,
                     method: "addNote".into(),
                     args: serde_json::from_slice(args).expect("json"),
                     caller: caller.clone(),
@@ -2822,7 +2823,7 @@ mod tests {
                 received: Vec::new(),
                 body_hash: None,
                 egressed: None,
-                opened: Vec::new(),
+                opened: None,
                 method: "m".into(),
                 args: Value::Null,
                 caller: Caller::Account {
@@ -3065,7 +3066,7 @@ mod tests {
             received: Vec::new(),
             body_hash: None,
             egressed: None,
-            opened: Vec::new(),
+            opened: None,
             method: "m".into(),
             args: Value::Null,
             caller: Caller::Account {

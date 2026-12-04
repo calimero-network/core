@@ -1,7 +1,7 @@
 //! The files of a component app on the node: the provider a run reads and writes them through,
 //! and their bytes on the app's replicas (pushed before the entry that marks them is proposed).
 
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 use std::future::Future;
 use std::sync::{Arc, Weak};
 use std::time::Duration;
@@ -397,6 +397,15 @@ impl NodeFiles {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         opened.clone()
+    }
+
+    /// The apps the bytes of the files the run opened were received from, each once.
+    pub(super) fn opened_from(&self) -> Vec<String> {
+        let from: BTreeSet<String> = (self.opened().iter())
+            .filter_map(|(id, _)| self.sealed(id))
+            .flat_map(|(_, seal)| seal.sources.iter().cloned())
+            .collect();
+        from.into_iter().collect()
     }
 
     pub(super) fn reading(mut self, readable: Option<bool>) -> Self {
@@ -1590,6 +1599,25 @@ mod tests {
         assert!(matches!(past, Err(FileError::Failed(m)) if m == TOO_MANY_OPENED));
         files.note_open(&id(0), 7).unwrap();
         assert_eq!(files.opened()[0], (id(0), 7));
+    }
+
+    /// What a call's record keeps of its opened files stays the size of their origins, not of
+    /// their number.
+    #[test]
+    fn a_run_that_opens_many_files_keeps_their_origin_apps_once() {
+        let (mut files, _) = files_with(false, 0);
+        let mut records = std::collections::BTreeMap::new();
+        for n in 0..u8::MAX {
+            let (id, mut record) = BlobRecord::sealed(&FileMark::fixture(n, 10), 0).unwrap();
+            record.file.sources = vec!["app-a".to_owned(), "app-b".to_owned()];
+            files.note_open(&hex::encode(id), 10).unwrap();
+            let _prev = records.insert(id, record);
+        }
+        files.blobs = Arc::new(records);
+        assert_eq!(files.opened().len(), usize::from(u8::MAX));
+        let from = files.opened_from();
+        assert_eq!(from, ["app-a", "app-b"]);
+        assert!(serde_json::to_vec(&from).unwrap().len() < 64);
     }
 
     #[test]

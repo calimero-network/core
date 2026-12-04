@@ -389,7 +389,7 @@ fn entry_bytes(cmd: &mut ComponentCmd) -> (Vec<u8>, bool) {
         ComponentCmd::Call(entry) => {
             entry.outcome = entry.outcome.denied(DENIED);
             entry.egressed = None;
-            entry.opened.clear();
+            entry.opened = None;
             entry.body = None;
             entry.received.clear();
         }
@@ -520,16 +520,16 @@ type OpenedFiles = Vec<(String, u64)>;
 /// What a call's run opened, and whether its entry carries the egress row for it.
 #[derive(Default)]
 pub(crate) struct Opened {
-    pub files: OpenedFiles,
+    pub from: Option<Vec<String>>, // the apps the files came from; none when it opened no file
     pub logged: bool,
 }
 
-/// What `internal/call` answers: the applied call, and under `opened` the files its run opened
-/// and under `rowLogged` whether its entry carries their row.
+/// What `internal/call` answers: the applied call, and under `opened` the apps the files its run
+/// opened came from and under `rowLogged` whether its entry carries their row.
 pub(super) fn applied_json(a: &Applied, opened: &Opened) -> Result<Value, ApiError> {
     let mut v = serde_json::to_value(a).map_err(|e| ApiError::internal(&e.to_string()))?;
-    if let (Some(map), false) = (v.as_object_mut(), opened.files.is_empty()) {
-        let _prev = map.insert("opened".to_owned(), json!(opened.files));
+    if let (Some(map), Some(from)) = (v.as_object_mut(), &opened.from) {
+        let _prev = map.insert("opened".to_owned(), json!(from));
         let _prev = map.insert("rowLogged".to_owned(), json!(opened.logged));
     }
     Ok(v)
@@ -538,14 +538,13 @@ pub(super) fn applied_json(a: &Applied, opened: &Opened) -> Result<Value, ApiErr
 /// [`applied_json`] read back.
 fn applied_with_opened(mut v: Value) -> Result<(Applied, Opened), ApiError> {
     let mut take = |key| v.as_object_mut().and_then(|map| map.remove(key));
-    let files = take("opened")
+    let from = take("opened")
         .map(serde_json::from_value)
         .transpose()
         .map_err(|e| ApiError::internal(&e.to_string()))?;
     let logged = take("rowLogged").and_then(|l| l.as_bool()).unwrap_or(false);
     let applied = serde_json::from_value(v).map_err(|e| ApiError::internal(&e.to_string()))?;
-    let files = files.unwrap_or_default();
-    Ok((applied, Opened { files, logged }))
+    Ok((applied, Opened { from, logged }))
 }
 
 /// A finished run: its outcome, and the ciphertext of the files it made, which stays
@@ -558,6 +557,7 @@ struct Ran {
     /// What a view read, when its run recorded it (`RunExtras::read_set`).
     read_set: Option<calimero_app_host::ReadSet>,
     opened: OpenedFiles,
+    from: Vec<String>, // the apps the opened files came from
 }
 
 /// A view run on this replica ([`Node::view_component`]).
@@ -1146,7 +1146,7 @@ impl Node {
                 };
                 let mut out = self.engines.app().invoke(prepared, host, self.budget());
                 let read_set = out.read_set.take();
-                let opened = files.opened();
+                let (opened, from) = (files.opened(), files.opened_from());
                 print_app_logs(app_id, kind, &method, &out.logs);
                 let blobs: Vec<Blob> = out.new_files.iter_mut().flat_map(blobs_of).collect();
                 files.forget_made(&blobs);
@@ -1173,6 +1173,7 @@ impl Node {
                     _pending: Some(pending),
                     read_set,
                     opened,
+                    from,
                 }
             }
             Err(e) => Ran {
@@ -1181,6 +1182,7 @@ impl Node {
                 _pending: None,
                 read_set: None,
                 opened: Vec::new(),
+                from: Vec::new(),
             },
         }
     }
@@ -1425,6 +1427,7 @@ impl Node {
                                 _pending: None,
                                 read_set: None,
                                 opened: Vec::new(),
+                                from: Vec::new(),
                             },
                         };
                         let outcome = ran.outcome;
@@ -2019,6 +2022,7 @@ impl Node {
                             _pending: None,
                             read_set: None,
                             opened: Vec::new(),
+                            from: Vec::new(),
                         }
                     } else {
                         let started = Instant::now();
@@ -2106,7 +2110,7 @@ impl Node {
                         }
                     }
                     opened = Opened {
-                        files: if sent { ran.opened.clone() } else { Vec::new() },
+                        from: (sent && !ran.opened.is_empty()).then(|| ran.from.clone()),
                         logged: egressed.is_some(),
                     };
                     let outcome = ran.outcome;
@@ -2161,7 +2165,7 @@ impl Node {
                         received,
                         body_hash: body_hash(req),
                         egressed,
-                        opened: opened.files.clone(),
+                        opened: opened.from.clone(),
                     }));
                     // The files are on a majority of the replicas before the entry that marks
                     // them is proposed; if not, nothing is logged and the key is not spent.
@@ -2194,9 +2198,9 @@ impl Node {
                         refused = Some(key_body_mismatch());
                         return Staged::Done(Proposal::Reply(Vec::new()));
                     }
-                    // The replay is judged on the files the saved answer's run opened.
+                    // The replay is judged on the apps the saved answer's files came from.
                     opened = Opened {
-                        files: saved.opened,
+                        from: saved.opened,
                         logged: saved.logged,
                     };
                     replayed = true;

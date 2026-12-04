@@ -91,7 +91,7 @@ pub(super) async fn recorded(
     }
     if saved.applied.status.carries_app_data() {
         let opened = crate::node::Opened {
-            files: saved.opened,
+            from: saved.opened,
             logged: saved.logged,
         };
         let own_page = p.bound_app().is_some();

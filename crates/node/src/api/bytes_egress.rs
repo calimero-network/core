@@ -468,16 +468,15 @@ impl Node {
     ) -> Result<(), ApiError> {
         #[cfg(feature = "testing")]
         crate::testing::park_call_answer(&self.config.data_dir).await;
-        let Some((app, refs, _)) = self
-            .egress_files(app_id, caller, own_page, &opened.files)
-            .await?
-        else {
+        let Some(sources) = &opened.from else {
             return Ok(());
         };
-        let sources = self.sources_of(&app, &refs).await?;
+        let Some(app) = self.egress_gate(app_id, caller, own_page).await? else {
+            return Ok(());
+        };
         if !opened.logged
             || !self.egress_open_now(&app).await?
-            || !self.sources_open(&sources).await?
+            || !self.sources_open(sources).await?
         {
             return Err(ApiError::not_found("no such stream"));
         }
@@ -493,6 +492,27 @@ impl Node {
         own_page: bool,
         opened: &[(String, u64)],
     ) -> Result<Option<(AppRecord, Vec<String>, u64)>, ApiError> {
+        if opened.is_empty() {
+            return Ok(None);
+        }
+        let Some(app) = self.egress_gate(app_id, caller, own_page).await? else {
+            return Ok(None);
+        };
+        let refs: Vec<String> = opened.iter().map(|(id, _)| id.clone()).collect();
+        let bytes = opened
+            .iter()
+            .fold(0, |sum: u64, (_, size)| sum.saturating_add(*size));
+        Ok(Some((app, refs, bytes)))
+    }
+
+    /// The app, when `caller` needs what it received logged and judged: a client outside the
+    /// organization or on the app's own page, after a caught-up read of the organization.
+    async fn egress_gate(
+        &self,
+        app_id: &str,
+        caller: &Caller,
+        own_page: bool,
+    ) -> Result<Option<AppRecord>, ApiError> {
         let client = matches!(
             caller,
             Caller::Account { .. }
@@ -500,7 +520,7 @@ impl Node {
                 | Caller::Visitor { .. }
                 | Caller::Public
         );
-        if opened.is_empty() || !client {
+        if !client {
             return Ok(None);
         }
         let app = self.app(app_id).await?;
@@ -508,11 +528,7 @@ impl Node {
         if !own_page && may_handle_files(self, &app, caller.account()) {
             return Ok(None);
         }
-        let refs: Vec<String> = opened.iter().map(|(id, _)| id.clone()).collect();
-        let bytes = opened
-            .iter()
-            .fold(0, |sum: u64, (_, size)| sum.saturating_add(*size));
-        Ok(Some((app, refs, bytes)))
+        Ok(Some(app))
     }
 
     /// Counts a start by `caller` among its starts of the minute on `app_id`; `429` past them.

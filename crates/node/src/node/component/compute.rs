@@ -1681,6 +1681,7 @@ impl Drive<'_> {
                                 _pending: None,
                                 read_set: None,
                                 opened: Vec::new(),
+                                from: Vec::new(),
                             }
                         } else {
                             Ran {
@@ -1692,6 +1693,7 @@ impl Drive<'_> {
                                 _pending: None,
                                 read_set: None,
                                 opened: Vec::new(),
+                                from: Vec::new(),
                             }
                         };
                         let entry = FinalEntry {
