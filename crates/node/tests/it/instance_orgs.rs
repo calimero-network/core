@@ -1,5 +1,4 @@
-//! Where an instance goes (`POST /apps`), from cluster version 1.0.0-rc.32
-//! (`Feature::OrdinaryOrgs`): a sign-up makes no organization, and a release's
+//! Where an instance goes (`POST /apps`): a sign-up makes no organization, and a release's
 //! signed `instanceOrg` decides: `standalone` makes an organization with every
 //! instance, `org` goes into one its creator is in, `either` (the default) into
 //! the one named, the creator's only one, or a new one when they have none.

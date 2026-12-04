@@ -691,12 +691,7 @@ async fn org_choices(
     release: &PackageRef,
     target: &PackageVersion,
 ) -> Result<(Option<String>, Option<Vec<Value>>), ApiError> {
-    use crate::system::cluster_version::Feature;
     if named
-        || node
-            .require_features(&[Feature::OrdinaryOrgs])
-            .await
-            .is_err()
         || crate::api::apps::instance_org_of(node, Some(release)).await?
             == calimero_bundle::InstanceOrg::Standalone
     {
@@ -780,8 +775,6 @@ pub(super) async fn policy_request(
     if let Some(Err(why)) = subject.policy.as_ref().map(UpgradePolicy::check) {
         return Err(crate::node::rejected(why));
     }
-    node.require_features(&[crate::system::cluster_version::Feature::UpgradePolicies])
-        .await?;
     let app_id = app.as_ref().map(|a| a.app_id.clone());
     let (now, org_name) = node.sys(|s| {
         (

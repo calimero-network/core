@@ -63,7 +63,7 @@ pub use calimero_control_plane::secrets::{
 pub use pipelines::{
     run_id, CostCap, FanOut, PipelineCancelEntry, PipelineRun, PipelineStartEntry, PipelineState,
     Retention, StepDecisionEntry, StepRun, StepState, StepStatus, StepVerdict, Units, UsageCap,
-    BUDGET_EXHAUSTED, BUDGET_NOT_ACTIVE, COST_CAP, DEFAULT_RESULT_DAYS,
+    BUDGET_EXHAUSTED, COST_CAP, DEFAULT_RESULT_DAYS,
     FINISHED_PIPELINE_RUNS_KEPT, INPUT_NOT_HELD, INPUT_RETRY_WINDOW_MS, KEY_TAKEN,
     MAX_ACTIVE_PIPELINE_RUNS, MAX_STEP_RESULTS_BYTES, MAX_STEP_RESULT_BYTES, MAX_STEP_RUNS,
     NO_ROOM, RESULT_DAYS_RANGE, SWEEP_EVERY_MS, TOO_MANY_PIPELINE_RUNS,
@@ -131,9 +131,8 @@ pub struct Outcome {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub compute_cancels: Vec<String>,
     /// Whether an xcall past a full outbox goes to the dead letters alone, the messages
-    /// queued before it staying queued; the leader sets it once the logged cluster version
-    /// brings `Feature::XcallKeepsQueue`. An entry without it (an earlier release's) applies
-    /// as that release did: the outbox skipped every queued message
+    /// queued before it staying queued; the leader sets it for a run that sent any. An entry
+    /// without it skips every queued message
     /// ([Outbox](https://calimero-network.github.io/core/protocol/xcall/#outbox)).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub keep_queue: bool,
@@ -270,9 +269,7 @@ impl FileMark {
 /// `wall_ms` and `writes` are the run's whatever its status (`writes` is the host
 /// core's count of `put`s and `delete`s); `bytes_written` (keys and values of the
 /// diff) and `events` are what the entry commits, so nothing unless it is `Ok`.
-/// A call or tick that timed out is not logged as a call; from
-/// [`Feature::MeteredRuns`](crate::system::cluster_version::Feature::MeteredRuns) its leader
-/// logs what it used after it (`ComponentCmd::UnloggedRun`), as an action attempt's end
+/// A call or tick that timed out is not logged as a call; its leader logs what it used after it (`ComponentCmd::UnloggedRun`), as an action attempt's end
 /// carries its own (`ComponentCmd::ActionEnd::usage`).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -587,9 +584,7 @@ pub struct CallEntry {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub xcall: Option<XcallFrom>,
     /// The digest of the app's state the leader ran it on (`calimero_log::StateTx::digest`,
-    /// hex), when it was built ahead of the entries before it
-    /// ([`Feature::PipelinedCalls`](crate::system::cluster_version::Feature::PipelinedCalls)):
-    /// `apply` refuses it (`conflict`) on a state of any other digest, so a call is never
+    /// hex), as it is built ahead of the entries before it: `apply` refuses it (`conflict`) on a state of any other digest, so a call is never
     /// applied on a state it did not run on, whatever happened to the entries before it.
     /// ([Write path](https://calimero-network.github.io/core/protocol/write-path/))
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -822,8 +817,7 @@ pub enum ComponentCmd {
     /// A call or tick the leader ran that hit its wall-clock deadline: not logged as a call, so nothing of it applies, but what it used goes into the usage book
     /// as one run, so the developer's daily fuel cap counts it
     /// ([#4736](https://github.com/calimero-network/core/issues/4736)). Logged after the run,
-    /// by the leader that ran it, from
-    /// [`Feature::MeteredRuns`](crate::system::cluster_version::Feature::MeteredRuns).
+    /// by the leader that ran it.
     #[serde(rename = "componentUnloggedRun")]
     UnloggedRun { ts_ms: u64, usage: RunUsage },
     /// The leader finished with the outbox's head message: delivered, or
@@ -4476,8 +4470,7 @@ mod tests {
         assert_eq!(r["remembered"]["status"], json!("ok"), "{r}");
     }
 
-    /// An end of action `a1`'s attempt `attempt` that cost `usage`, as a leader past
-    /// `Feature::MeteredRuns` logs it.
+    /// An end of action `a1`'s attempt `attempt` that cost `usage`, as a leader logs it.
     fn action_end(
         failed: Option<&str>,
         retry: bool,

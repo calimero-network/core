@@ -626,8 +626,8 @@ async fn methods_run_as_intents_and_views_and_the_openapi_document_lists_them() 
     );
 }
 
-/// A call that times out is not logged as a call and does not spend its key; once the
-/// cluster version brings `meteredRuns`, the one entry it leaves is what it used
+/// A call that times out is not logged as a call and does not spend its key; the one entry
+/// it leaves is what it used
 /// (`componentUnloggedRun`).
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
 async fn timeouts_are_not_logged() {
@@ -638,7 +638,6 @@ async fn timeouts_are_not_logged() {
         });
     })
     .await;
-    metered_runs_everywhere(&c).await;
     let (alice, _pk) = signed_up(&c, 0, "alice").await;
     let bundle = alice
         .packages()

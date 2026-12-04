@@ -76,16 +76,13 @@ async fn new_session(
 }
 
 /// The holder key a ceremony binds its session to ([`RefreshRecord::holder`]), checked before
-/// the ceremony spends anything: `400 BAD_HOLDER_KEY` for a malformed one, `409
-/// FEATURE_NOT_ACTIVE` while a node of the cluster would drop it.
-async fn holder_for(node: &Node, key: Option<String>) -> Result<Option<String>, ApiError> {
+/// the ceremony spends anything: `400 BAD_HOLDER_KEY` for a malformed one.
+fn holder_for(key: Option<String>) -> Result<Option<String>, ApiError> {
     let Some(key) = key else {
         return Ok(None);
     };
     crate::proof::check_holder_key(&key)
         .map_err(|why| ApiError::bad_request("BAD_HOLDER_KEY", why))?;
-    node.require_features(&[crate::system::cluster_version::Feature::SessionHolders])
-        .await?;
     Ok(Some(key))
 }
 
@@ -284,13 +281,10 @@ pub(super) struct RegisterFinish {
 }
 
 /// The site a passkey made on `app`, a package's frontend, is held to (none: the cluster's own).
-/// Recorded only once the cluster brings it, so every replica keeps it; until then, `409`.
-async fn site_of(node: &Node, app: Option<&AppOrigin>) -> Result<Option<String>, ApiError> {
+fn site_of(app: Option<&AppOrigin>) -> Result<Option<String>, ApiError> {
     let Some(app) = app else {
         return Ok(None);
     };
-    node.require_features(&[crate::system::cluster_version::Feature::PasskeyScopes])
-        .await?;
     Ok(Some(app.site.clone()))
 }
 
@@ -312,7 +306,7 @@ async fn register_finish(
     if let Some(confirm) = body.confirm {
         return sign_up_confirmed(&node, confirm, body.invite.as_deref()).await;
     }
-    let holder = holder_for(&node, body.holder_key).await?;
+    let holder = holder_for(body.holder_key)?;
     let Pending::Register {
         challenge, name, ..
     } = take_pending(&node, &body.challenge_id).await?
@@ -332,8 +326,7 @@ async fn register_finish(
         &body.registration,
     )
     .map_err(|e| ApiError::bad_request("BAD_REGISTRATION", &e.to_string()))?;
-    let passkey_sites = site_of(&node, app.as_ref())
-        .await?
+    let passkey_sites = site_of(app.as_ref())?
         .map(|site| (cred.id.clone(), site))
         .into_iter()
         .collect();
@@ -471,31 +464,14 @@ async fn sign_up_confirmed(
         at: 0,
     };
     let now = now_secs();
-    // An earlier release would apply the grant unclamped, so the flag waits
-    // for every node to read it.
-    let clamp_grants = node
-        .require_features(&[crate::system::cluster_version::Feature::InviteCapabilities])
-        .await
-        .is_ok();
-    // Once organizations are ordinary a sign-up makes none: an account's organizations
-    // are those it creates (with an instance, or `POST /orgs`) or is invited to. Before,
-    // every account has its personal organization from the start, approving the release
-    // it signed up through.
-    let personal_org = node
-        .require_features(&[crate::system::cluster_version::Feature::OrdinaryOrgs])
-        .await
-        .is_err()
-        .then(|| crate::system::PersonalOrgSeed {
-            org_id: typed_id::<16>(),
-            release: Some(node.own_release()),
-        });
+    // A sign-up makes no organization: an account's organizations are those it creates
+    // (with an instance, or `POST /orgs`) or is invited to.
     // Spent once the new passkey has signed the account, whatever the log then answers.
     node.api_limits.sign_ups().take(Instant::now())?;
     let invite = invite.map(|token| crate::system::SignUpRedemption {
         invite_key: crate::proof::invite_key(token),
         now,
         signature: crate::proof::sign_invite_redeem(token, &account_id, now),
-        clamp_grants,
     });
     // An organization invite lives on its tenant group, where its uses are: spend one for
     // this account there first (the tenant registers it a member, from the account the entry
@@ -519,8 +495,6 @@ async fn sign_up_confirmed(
                     signature: r.signature.clone(),
                     account: account_id.clone(),
                     now,
-                    free_when_unchanged: false,
-                    clamp_grants,
                     org: Some(org.clone()),
                     redeemer: Some(account.clone()),
                 })
@@ -542,7 +516,6 @@ async fn sign_up_confirmed(
             }),
             consent: super::consent_value(&consent)?,
             at: now,
-            personal_org,
         })
         .await?;
     // The session the sign-up opened lives in its session group: put it there,
@@ -570,8 +543,8 @@ async fn login_begin(
 ) -> ApiResult<Json<PasskeyChallenge>> {
     let body = body.map(|Json(b)| b).unwrap_or_default();
     let rp_id = begin_rp_id(&node, body.origin.as_deref()).await?;
-    let holder = holder_for(&node, body.holder_key).await?;
-    let then = sign_in_follow_ups(&node, body.then).await?;
+    let holder = holder_for(body.holder_key)?;
+    let then = sign_in_follow_ups(body.then)?;
     // The challenge states the session the sign-in opens, so the log takes
     // its refresh token only with this assertion (`CreateRefresh`).
     let session = NewSession::new(holder);
@@ -600,11 +573,10 @@ async fn login_begin(
     }))
 }
 
-/// The step-ups a sign-in asks to approve, as its statement names them: `409
-/// FEATURE_NOT_ACTIVE` below the cluster version, an explicit prefix list, and for `newOrg` the
-/// id of the organization the sign-in will make. The package is judged once the caller is known.
-async fn sign_in_follow_ups(
-    node: &Node,
+/// The step-ups a sign-in asks to approve, as its statement names them: an explicit prefix
+/// list, and for `newOrg` the id of the organization the sign-in will make. The package is judged
+/// once the caller is known.
+fn sign_in_follow_ups(
     then: Vec<crate::types::SignInFollowUp>,
 ) -> Result<Vec<crate::types::SignInFollowUp>, ApiError> {
     if then.is_empty() {
@@ -615,8 +587,6 @@ async fn sign_in_follow_ups(
             "a sign-in approves at most {MAX_SIGN_IN_FOLLOW_UPS} follow-ups"
         )));
     }
-    node.require_features(&[crate::system::cluster_version::Feature::SignInApprovals])
-        .await?;
     then.into_iter()
         .map(|f| {
             let crate::types::SignInFollowUp::ApproveOutbound {
@@ -1599,7 +1569,6 @@ async fn upgrade_scope(
     node: &Node,
     account: &str,
     body: &UpgradesBody,
-    owner_approves: bool,
 ) -> Result<crate::types::UpgradeScope, ApiError> {
     let app = node.app(&node.canonical_app_id(&body.app)).await?;
     let package = body
@@ -1619,12 +1588,10 @@ async fn upgrade_scope(
                 .map(|p| p.signer_id.clone())
         })
         .ok_or_else(|| ApiError::not_found("no such package"))?;
-    if !node.sys(|s| s.may_upgrade(&app, account, owner_approves)) {
-        return Err(ApiError::forbidden(if owner_approves {
-            "an upgrade key is made by an owner or admin of the app's organization, who approve its upgrades"
-        } else {
-            "an upgrade key is made by someone who may upgrade the app"
-        }));
+    if !node.sys(|s| s.may_upgrade(&app, account)) {
+        return Err(ApiError::forbidden(
+            "an upgrade key is made by an owner or admin of the app's organization, who approve its upgrades",
+        ));
     }
     Ok(crate::types::UpgradeScope {
         app: app.app_id,
@@ -1667,8 +1634,6 @@ async fn follow_ups(
             "follow-ups need a key scoped to apps: name them in `apps`",
         ));
     };
-    node.require_features(&[crate::system::cluster_version::Feature::KeyFollowUps])
-        .await?;
     let mut out = Vec::with_capacity(body.then.len());
     for f in &body.then {
         super::calls::not_reserved(&f.method)?;
@@ -1943,7 +1908,6 @@ async fn make_key(
     hash: String,
     record: ApiKeyRecord,
     consent: Value,
-    owner_approves: bool,
     then: Vec<Approved>,
 ) -> Result<Vec<Value>, ApiError> {
     let _turn = node.api_key_turn(&record.account).await;
@@ -1964,9 +1928,6 @@ async fn make_key(
             hash,
             record,
             consent,
-            owner_in_org: true,
-            owner_in_team: true,
-            owner_approves,
             then: follow_ups,
         })
         .await
@@ -2016,17 +1977,12 @@ async fn apikey_create(
     let p = holder(&node, &headers).await?;
     let account = p.account()?;
     pipeline_scope_fits(&body)?;
-    if body.pipelines.is_some() {
-        node.require_features(&[Feature::PipelineKeyScope]).await?;
-    }
     let follow_ups = follow_ups(&node, &headers, &body).await?;
     let (key, hash) = calimero_identity::new_api_key();
-    // An upgrade key is made, and used, only by whom the rule in force lets upgrade
-    // the app: from `Feature::OwnerApprovedUpgrades` on, an owner or admin of its
-    // organization, judged again where it applies (`owner_approves`).
-    let owner_approves = body.upgrades.is_some() && crate::api::owner_approves(&node).await;
+    // An upgrade key is made, and used, only by an owner or admin of the app's
+    // organization, judged again where it applies.
     let upgrades = match &body.upgrades {
-        Some(u) => Some(upgrade_scope(&node, &account, u, owner_approves).await?),
+        Some(u) => Some(upgrade_scope(&node, &account, u).await?),
         None => None,
     };
     let with_key = |key: &str| {
@@ -2052,7 +2008,7 @@ async fn apikey_create(
         upgrades: with_key(&key),
     };
     if let Some(scope) = &record.upgrades {
-        node.sys(|s| s.upgrade_key_fits(&record, scope, owner_approves))
+        node.sys(|s| s.upgrade_key_fits(&record, scope))
             .map_err(|e| ApiError::bad_request("BAD_UPGRADE_KEY", e))?;
     }
     let then = for_key(&follow_ups, &record.key_id);
@@ -2125,7 +2081,6 @@ async fn apikey_create(
         hash,
         record,
         c.consent,
-        owner_approves,
         then,
     );
     let count = follow_ups.len();

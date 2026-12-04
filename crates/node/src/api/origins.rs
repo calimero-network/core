@@ -24,7 +24,6 @@ use crate::origins::{
     served_host, within, INSTANCE_HOLDS_ORIGIN, MAX_ORIGINS_PER_PACKAGE, MAX_SERVED_ORIGINS,
     MAX_SERVED_ORIGINS_PER_PACKAGE,
 };
-use crate::system::cluster_version::Feature;
 use crate::system::SystemCmd;
 use crate::types::now_secs;
 
@@ -182,11 +181,7 @@ pub(super) async fn add(
         body.confirm,
     )
     .await?;
-    // An earlier release would drop the registration and hold other state.
-    let registration = node
-        .require_features(&[Feature::AppOrigins])
-        .await
-        .map_or_else(|_| String::new(), |()| new_registration());
+    let registration = new_registration();
     let out = node
         .sys_write(&SystemCmd::AddPackageOrigin {
             package: package.clone(),

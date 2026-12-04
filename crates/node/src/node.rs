@@ -19,7 +19,6 @@ use crate::app::{AppMachine, Applied, Status};
 use crate::attest::{HttpAttestor, Mode, Policy};
 use crate::error::ApiError;
 use crate::membership::{grow_voters, PROMOTE_MAX_LAG, SYSTEM_VOTERS};
-use crate::system::cluster_version::{self as cv, Feature};
 use crate::system::{output, Rejection, SystemCmd, SystemMachine, SystemState};
 use crate::types::{AppRecord, Caller, Executor as Kind, NodeRecord, NodeRole};
 use crate::usage::{Meter, Usage};
@@ -90,7 +89,7 @@ pub struct SignedPipelineReceipt {
 pub(crate) use component::{bytes_unavailable, files_unavailable, upload_refusal};
 
 pub use crate::system::codes::{
-    CANNOT_GRANT_UNHELD, DEPLOY_NOT_GRANTED, PERSONAL_ORG_EXISTS, QUOTA_EXCEEDED, REJECTED,
+    CANNOT_GRANT_UNHELD, DEPLOY_NOT_GRANTED, QUOTA_EXCEEDED, REJECTED,
     RELEASE_DEADLINE, UNKNOWN_CAPABILITIES,
 };
 pub use crate::system::shard::SYSTEM_GROUP;
@@ -2029,43 +2028,6 @@ impl Node {
         )))
     }
 
-    /// A tenant or session group whose voters are not yet the system voters
-    /// (it follows them, `Node::follow_system_voters`), if any: what a node
-    /// removal waits for (`ops_remove_node`). Asked on the system leader, a
-    /// system voter, which hosts every such group: one it does not host yet,
-    /// or hosts without having joined it, counts as lagging too, or removing
-    /// the nodes that do hold it could leave it without a quorum.
-    #[must_use]
-    pub(crate) fn system_family_lagging(&self) -> Option<GroupId> {
-        use crate::system::shard;
-        let mut want = self.system.status().voters;
-        want.sort_unstable();
-        let tenants: Vec<(crate::types::OrgId, u64)> = self.sys(|s| {
-            s.tenant_groups
-                .iter()
-                .map(|(o, g)| (o.clone(), *g))
-                .collect()
-        });
-        let groups = tenants
-            .into_iter()
-            .map(|(org, group)| (group, self.hosted_tenant(&org)))
-            .chain(
-                (0..shard::SESSION_SHARDS)
-                    .map(|k| (shard::session_group(k), self.hosted_session(k))),
-            );
-        for (group, hosted) in groups {
-            let Some(g) = hosted else {
-                return Some(group);
-            };
-            let mut have = g.status().voters;
-            have.sort_unstable();
-            if have != want {
-                return Some(group);
-            }
-        }
-        None
-    }
-
     /// Root's system state with the sessions of every session group this node
     /// hosts folded in (`system::fold_sessions`): what a recovery file holds, so
     /// a cluster founded again from it keeps its sessions.
@@ -2389,20 +2351,12 @@ impl Node {
             return;
         }
         let me = self.config.node_id;
-        // Placed across the fleet once the cluster version brings it, else on the system voters.
-        let placed = self.places_family_groups();
-        // Founded by its first placed voter (`placement::family_voters` rotates the founder by
-        // group id), or below the feature by the voter at `group % voters`; either becomes its
-        // first leader, so the groups' leadership (and their write load) spreads from the
-        // start. Once a group has waited `founding_grace` unformed (its founder is down), any
-        // of the voters founds it instead.
-        let prefers = |voters: &[NodeId]| {
-            if placed {
-                voters.first() == Some(&me)
-            } else {
-                voters.get(usize::try_from(group).unwrap_or(0) % voters.len().max(1)) == Some(&me)
-            }
-        };
+        // Placed across the fleet, founded by its first placed voter
+        // (`placement::family_voters` rotates the founder by group id), which becomes its first
+        // leader, so the groups' leadership (and their write load) spreads from the start. Once
+        // a group has waited `founding_grace` unformed (its founder is down), any of the voters
+        // founds it instead.
+        let prefers = |voters: &[NodeId]| voters.first() == Some(&me);
         let waited = {
             let mut seen = self
                 .founding_seen
@@ -2417,20 +2371,10 @@ impl Node {
         // it uses those voters, so two founders make one group (openraft takes the same
         // membership initialized on several nodes as one), never two.
         // One placement at a time on this node: each counts the ones recorded before it.
-        let _placing = if placed {
-            Some(self.placing.lock().await)
-        } else {
-            None
-        };
+        let _placing = self.placing.lock().await;
         let mut recorded = self.sys(|s| s.founding.get(&group).cloned());
         if recorded.is_none() {
-            let members = if placed {
-                self.placed_voters(group)
-            } else {
-                let mut members = self.system.status().voters;
-                members.sort_unstable();
-                members
-            };
+            let members = self.placed_voters(group);
             if !(prefers(&members) || waited) || members.is_empty() {
                 return;
             }
@@ -2507,7 +2451,7 @@ impl Node {
         if let Some(cmd) = lag {
             self.write_tenant(g, &format!("session:{k}"), &cmd).await;
         }
-        self.tend_family_voters(g).await;
+        self.tend_placed_voters(g).await;
         self.record_group_voters(g).await;
         self.add_system_learners(g).await;
         // Spread leadership only over a membership that has settled on the
@@ -3750,17 +3694,9 @@ impl Node {
     /// Bring hosted groups in line with the system state.
     /// Whether this node's app groups serve strong reads from a lease now: the operator allows
     /// it (`Config::app_read_lease`; `auto` while every node's clock is trusted,
-    /// `Node::clocks_trusted`) and the logged cluster version brings `Feature::AppReadLease`, so
-    /// every node answers `internal/clock`.
+    /// `Node::clocks_trusted`).
     fn app_read_lease_now(&self) -> bool {
         self.app_read_lease.unwrap_or_else(|| self.clocks_trusted())
-            && self.sys(|s| {
-                crate::system::cluster_version::check(
-                    s.cluster_version.as_deref(),
-                    &[crate::system::cluster_version::Feature::AppReadLease],
-                )
-                .is_ok()
-            })
     }
 
     /// Whether every registered node, this one included, runs on a clock its host cannot slow
@@ -3834,11 +3770,10 @@ impl Node {
     }
 
     pub async fn reconcile(&self) {
-        // Idle groups go quiet once every node decodes the quiet-group notices
-        // (`Feature::QuietGroups`; calimero_log's `quiet` module).
-        self.engine.set_quiet(self.quiets_groups());
-        // App groups take the read lease once the cluster version brings it (and drop it if
-        // the operator, or a node's clock, no longer allows it).
+        // Idle groups go quiet (calimero_log's `quiet` module).
+        self.engine.set_quiet(true);
+        // App groups take the read lease (and drop it if the operator, or a node's clock, no
+        // longer allows it).
         if self.app_read_lease.is_none() {
             self.ask_clock_sources().await;
         }
@@ -3878,7 +3813,6 @@ impl Node {
                     .collect();
                 let _r = self
                     .sys_write(&SystemCmd::Genesis {
-                        session_proofs: true,
                         governance: self.config.governance.clone(),
                         release: Some(self.own_release()),
                         operator_key: self.operator_key(),
@@ -3886,49 +3820,7 @@ impl Node {
                     })
                     .await;
             }
-            // A cluster begun before session proofs requires them from here
-            // on; what it logged before applies as it did (`RequireSessionProofs`).
-            if self.sys(|s| {
-                s.session_proofs_from.is_none()
-                    && (s.governance.is_some() || !s.accounts.records.is_empty())
-            }) {
-                let _r = self.sys_write(&SystemCmd::RequireSessionProofs).await;
-            }
             self.raise_cluster_version();
-            // Apps are judged by the release they run from here on; what was
-            // logged before applies as it did (`AttributeByRelease`). Only
-            // once the logged cluster version brings it (`attributeByRelease`):
-            // below it a node of the release before would skip the mark, and
-            // `sys_write` would refuse it each pass.
-            if self.sys(|s| {
-                !*s.attributes_by_release
-                    && (s.governance.is_some() || !s.accounts.records.is_empty())
-                    && cv::check(s.cluster_version.as_deref(), &[Feature::AttributeByRelease])
-                        .is_ok()
-            }) {
-                let _r = self.sys_write(&SystemCmd::AttributeByRelease).await;
-            }
-            // Likewise this release's rules: from here on an entry's flags
-            // naming an earlier rule are read as set (`RequireCurrentRules`).
-            // Only once the logged cluster version brings it (`currentRules`):
-            // below it a node of the release before would skip the mark, and
-            // `sys_write` would refuse it each pass.
-            if self.sys(|s| {
-                s.current_rules_from.is_none()
-                    && (s.governance.is_some() || !s.accounts.records.is_empty())
-                    && cv::check(s.cluster_version.as_deref(), &[Feature::CurrentRules]).is_ok()
-            }) {
-                let _r = self.sys_write(&SystemCmd::RequireCurrentRules).await;
-            }
-            // Likewise sign-in proofs expire with their sessions from here on
-            // (`ExpireProofs`), once the logged cluster version brings it.
-            if self.sys(|s| {
-                !*s.expires_proofs
-                    && (s.governance.is_some() || !s.accounts.records.is_empty())
-                    && cv::check(s.cluster_version.as_deref(), &[Feature::ExpireProofs]).is_ok()
-            }) {
-                let _r = self.sys_write(&SystemCmd::ExpireProofs).await;
-            }
             self.admit_registered_nodes();
             self.promote_learners();
             self.auto_update();
@@ -4019,9 +3911,8 @@ impl Node {
                 }
             }
         }
-        // Every system-family group this node still leads is tended, a system
-        // voter or not: a node replaced out of the system group hands its groups
-        // to the new voters before it goes, or they die with it.
+        // Every session group this node holds is tended, a system voter or not; tenant groups
+        // are tended by `tend_tenant` on every member, which leads or not.
         {
             let sessions: Vec<(u32, Arc<Group<SystemMachine>>)> = self
                 .sessions
@@ -4034,21 +3925,6 @@ impl Node {
                 sessions.iter().map(|(k, g)| self.tend_session_group(*k, g)),
             )
             .await;
-            let led: Vec<Arc<Group<SystemMachine>>> = self
-                .tenants
-                .read()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .values()
-                .filter(|g| g.status().is_leader)
-                .cloned()
-                .collect();
-            // Placed groups are tended by `tend_tenant` on every member, which leads or not.
-            if !self.places_family_groups()
-                && !self.system.status().voters.contains(&self.config.node_id)
-            {
-                futures_util::future::join_all(led.iter().map(|g| self.follow_system_voters(g)))
-                    .await;
-            }
         }
         // Every member of the system group holds every tenant group (a node
         // that does not vote, as a learner), so an organization's own records
@@ -4157,7 +4033,7 @@ impl Node {
             // Backstop of the write path: the replica of root's
             // registries and root's mirror of the tenant, each brought
             // level when a write did not (a node that failed between).
-            self.tend_family_voters(&g).await;
+            self.tend_placed_voters(&g).await;
             self.record_group_voters(&g).await;
             self.add_system_learners(&g).await;
             let soon = tokio::time::Instant::now() + Duration::from_secs(1);
@@ -4463,14 +4339,6 @@ impl Node {
             .find_map(|g| g.read_local(|m, _| m.state.apps.get(app_id).cloned()))
     }
 
-    /// Whether tenant and session groups are placed across the fleet: the logged cluster version
-    /// brings `PlacedSystemGroups`
-    /// ([placement design](https://github.com/calimero-network/core/blob/master/docs/design/system-group-placement.md)).
-    /// Below it they are founded on, and follow, the system voters.
-    pub(crate) fn places_family_groups(&self) -> bool {
-        self.sys(|s| s.cluster_brings(crate::system::cluster_version::Feature::PlacedSystemGroups))
-    }
-
     /// The system group's members, voters and learners: the nodes that host every tenant and
     /// session group, so the ones such a group can be placed on.
     fn system_members(&self) -> Vec<NodeId> {
@@ -4567,36 +4435,12 @@ impl Node {
             .collect()
     }
 
-    /// Whether idle Raft groups go quiet here: from the logged cluster version that brings
-    /// `Feature::QuietGroups` (every node decodes the notices).
-    fn quiets_groups(&self) -> bool {
-        self.sys(|s| {
-            crate::system::cluster_version::check(
-                s.cluster_version.as_deref(),
-                &[crate::system::cluster_version::Feature::QuietGroups],
-            )
-            .is_ok()
-        })
-    }
-
-    /// Keep tenant or session group `g`'s voters, on its leader: from `PlacedSystemGroups` on,
-    /// the ones it has ([`Node::tend_placed_voters`]); below it, the system group's
-    /// ([`Node::follow_system_voters`]).
-    async fn tend_family_voters(&self, g: &Group<SystemMachine>) {
-        if self.places_family_groups() {
-            self.tend_placed_voters(g).await;
-        } else {
-            self.follow_system_voters(g).await;
-        }
-    }
-
     /// Record tenant or session group `g`'s voters on root (`NoteGroupVoters`), on its leader,
-    /// once the cluster version brings `TenantsOnReplicas` and root's record differs, so a node
+    /// once root's record differs, so a node
     /// that holds no copy of the group knows whom to ask
     /// ([design](https://github.com/calimero-network/core/blob/master/docs/design/organizations-on-their-replicas.md)).
     /// A write that does not land is tried again on the next reconcile.
     async fn record_group_voters(&self, g: &Group<SystemMachine>) {
-        use crate::system::cluster_version::Feature;
         let st = g.status();
         if !st.is_leader || !st.voters.contains(&self.config.node_id) {
             return;
@@ -4605,7 +4449,8 @@ impl Node {
         voters.sort_unstable();
         let group = g.id();
         let recorded = self.sys(|s| {
-            (s.cluster_brings(Feature::TenantsOnReplicas) && s.formed_groups.contains(&group))
+            s.formed_groups
+                .contains(&group)
                 .then(|| s.group_voters.get(&group).cloned())
         });
         let Some(recorded) = recorded else {
@@ -4628,7 +4473,7 @@ impl Node {
     /// loaded). A voter that is down but registered stays, as an app's replica does: three
     /// voters keep their quorum through one failure, and only a removal moves one. The new
     /// voters join as learners first (every system member is one already) and are caught up by
-    /// the voter change, as `follow_system_voters` changes them.
+    /// the voter change.
     async fn tend_placed_voters(&self, g: &Group<SystemMachine>) {
         let st = g.status();
         // A leader that voted itself out leads only until the group elects another: it changes
@@ -4685,45 +4530,10 @@ impl Node {
         }
     }
 
-    /// Keep tenant group `g`'s voters the system group's: a tenant group is
-    /// placed on the system voters (and admitted by that list, `admit_raft`), so
-    /// as nodes join or leave the system group its leader adds them (as
-    /// learners first, caught up) and drops the ones gone, else a tenant formed
-    /// on a one-node cluster dies with that node.
-    async fn follow_system_voters(&self, g: &Group<SystemMachine>) {
-        let want: std::collections::BTreeSet<NodeId> =
-            self.system.status().voters.into_iter().collect();
-        let st = g.status();
-        let have: std::collections::BTreeSet<NodeId> = st.voters.iter().copied().collect();
-        if want.is_empty() || want == have {
-            return;
-        }
-        // The new members join as learners all at once, each caught up before
-        // the voter change that follows.
-        let joining: Vec<(NodeId, String)> = want
-            .difference(&have)
-            .filter(|id| !st.learners.contains(id))
-            .filter_map(|id| self.sys(|s| s.nodes.get(id).map(|n| (*id, n.addr.clone()))))
-            .collect();
-        let added = futures_util::future::join_all(
-            joining
-                .into_iter()
-                .map(|(id, addr)| g.add_learner(id, addr)),
-        )
-        .await;
-        if added.iter().any(Result::is_err) {
-            return;
-        }
-        if let Err(e) = g.change_voters(want).await {
-            debug!(error = %e, "tenant group voters not yet changed");
-        }
-    }
-
     /// Add the system group's members that do not vote in tenant or session group `g` to it as
     /// learners, so every node reads an organization's records and every session's state from
-    /// its own group, not root's copy. Below `PlacedSystemGroups` those are the system group's
-    /// learners (its voters vote in every such group); once groups are placed, a system voter a
-    /// group was not placed on is one too.
+    /// its own group, not root's copy: the system group's learners, and each system voter the
+    /// group was not placed on.
     async fn add_system_learners(&self, g: &Group<SystemMachine>) {
         let st = g.status();
         // Only the group's voting leader changes its members (see `tend_placed_voters`).
@@ -5844,8 +5654,7 @@ impl Node {
                 conflict: false,
             });
         }
-        let strict =
-            self.sys(|s| s.cluster_brings(crate::system::cluster_version::Feature::PinnedLineage));
+        let strict = true;
         let judged_on = match req
             .args
             .get("from")
@@ -6783,18 +6592,10 @@ fn with_session(cmd: SystemCmd, k: u32) -> SystemCmd {
         SystemCmd::SyncTenantMarks {
             org,
             cluster_version,
-            current_rules,
-            session_proofs,
-            attributes_by_release,
-            expires_proofs,
             ..
         } => SystemCmd::SyncTenantMarks {
             org,
             cluster_version,
-            current_rules,
-            session_proofs,
-            attributes_by_release,
-            expires_proofs,
             session: Some(k),
         },
         other => other,

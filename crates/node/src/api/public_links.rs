@@ -12,7 +12,6 @@ use std::time::Instant;
     reason = "the handlers read `api.rs`'s items, as every area does"
 )]
 use super::*;
-use crate::system::cluster_version::Feature;
 use crate::types::{LinkGrant, PublicLink};
 
 /// What starts a visitor's bearer credential: `vis1.<link token>.<visitor key>.<at>.<sig>`.
@@ -125,7 +124,6 @@ pub(super) async fn visitor_gate(
             "a visitor through a public link calls only the instance's public methods",
         ));
     }
-    node.require_features(&[Feature::PublicLinks]).await?;
     let admitted = node.sys(|s| {
         s.public_link_admits(link, now_secs())
             .map(|(a, l)| (a.app_id.clone(), l.clone()))
@@ -271,7 +269,6 @@ pub(crate) async fn may_create_public_link(
         }
         Ok(())
     })?;
-    node.require_features(&[Feature::PublicLinks]).await?;
     Ok(app)
 }
 

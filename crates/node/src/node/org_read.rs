@@ -172,10 +172,9 @@ impl Node {
         }
         !self.tenant_holds(org)
             && self.sys(|s| {
-                s.cluster_brings(crate::system::cluster_version::Feature::TenantsOnReplicas)
-                    && s.tenant_groups
-                        .get(org)
-                        .is_some_and(|g| s.group_voters.contains_key(g))
+                s.tenant_groups
+                    .get(org)
+                    .is_some_and(|g| s.group_voters.contains_key(g))
             })
     }
 

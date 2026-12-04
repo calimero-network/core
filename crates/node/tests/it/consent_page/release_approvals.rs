@@ -494,7 +494,7 @@ async fn an_organizations_release_is_approved_on_the_page_by_whoever_approves_re
 }
 
 /// A package its publisher upgrades is its organization's owner's and admins' to
-/// upgrade on the page as on the route (`Feature::OwnerApprovedUpgrades`), its key
+/// upgrade on the page as on the route, its key
 /// bound or not; an owner-upgraded app is never moved back to a publisher release,
 /// refused before any page exists (403).
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]

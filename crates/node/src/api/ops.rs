@@ -466,34 +466,26 @@ async fn ops_remove_node(
     // the removal's own signature, unspent), each such group's leader moves its vote off it,
     // and the same signed request goes ahead once none is left
     // ([placement design](https://github.com/calimero-network/core/blob/master/docs/design/system-group-placement.md)).
-    if node.places_family_groups() {
-        let voting = node.family_groups_voting_on(id);
-        if !voting.is_empty() {
-            if !node.sys(|s| s.draining_nodes.contains(&id)) {
-                let _drained = node
-                    .sys_write(&SystemCmd::DrainNode {
-                        id,
-                        proof: proof.clone(),
-                    })
-                    .await?;
-            }
-            let named: Vec<String> = voting
-                .iter()
-                .take(MAX_GROUPS_NAMED)
-                .map(u64::to_string)
-                .collect();
-            return Err(ApiError::unavailable(&format!(
-                "node {id} is draining: {} tenant or session groups still vote on it (groups {}{}); they are moving off it: retry in a moment",
-                voting.len(),
-                named.join(", "),
-                if voting.len() > MAX_GROUPS_NAMED { ", …" } else { "" }
-            )));
+    let voting = node.family_groups_voting_on(id);
+    if !voting.is_empty() {
+        if !node.sys(|s| s.draining_nodes.contains(&id)) {
+            let _drained = node
+                .sys_write(&SystemCmd::DrainNode {
+                    id,
+                    proof: proof.clone(),
+                })
+                .await?;
         }
-    // Below the feature every tenant and session group follows the system voters a reconcile
-    // later: a node is removed only once they all have, for the same reason.
-    } else if let Some(group) = node.system_family_lagging() {
+        let named: Vec<String> = voting
+            .iter()
+            .take(MAX_GROUPS_NAMED)
+            .map(u64::to_string)
+            .collect();
         return Err(ApiError::unavailable(&format!(
-            "group {group} has not yet followed the system voters: retry in a moment"
+            "node {id} is draining: {} tenant or session groups still vote on it (groups {}{}); they are moving off it: retry in a moment",
+            voting.len(),
+            named.join(", "),
+            if voting.len() > MAX_GROUPS_NAMED { ", …" } else { "" }
         )));
     }
     let _ok = node.sys_write(&SystemCmd::RemoveNode { id, proof }).await?;
@@ -942,19 +934,6 @@ async fn ops_quotas_set(
     if quotas.max_fuel_per_developer_per_day != 0 {
         node.require_current_release("a fuel cap").await?;
     }
-    // The bounds on the system state: an earlier release drops them, as it drops the fuel cap.
-    let defaults = crate::system::Quotas::default();
-    if (
-        quotas.max_teams_per_org,
-        quotas.max_metadata_bytes_per_org,
-        quotas.max_metadata_bytes_per_account,
-    ) != (
-        defaults.max_teams_per_org,
-        defaults.max_metadata_bytes_per_org,
-        defaults.max_metadata_bytes_per_account,
-    ) {
-        node.require_features(&[Feature::StateCaps]).await?;
-    }
     // Signed over the whole merged limits (`cluster / __set_quotas /
     // { quotas }`, 428 first), so a change made in between is not signed
     // over by mistake: the retry merges again and must match.
@@ -1203,7 +1182,6 @@ async fn operator_secret_change(
     signed: OperatorSecretChange,
     change: impl Fn(u64, Value) -> SystemCmd,
 ) -> ApiResult {
-    node.require_features(&[Feature::OperatorSecrets]).await?;
     let next = node.sys(|s| *s.operator_secrets_version + 1);
     let version = match (&signed.operator_proof, signed.version) {
         (None, _) => next,

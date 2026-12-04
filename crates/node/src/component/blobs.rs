@@ -260,8 +260,8 @@ pub struct FileSeal {
     /// gate, never published, never an input of a run.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub log: bool,
-    /// Set once the file is an input or a non-final output of a pipeline run that started under
-    /// `Feature::FinalOutputsOnly`. It stays set; [`Self::leaves`] says whether the file may
+    /// Set once the file is an input or a non-final output of a pipeline run that names its
+    /// final steps. It stays set; [`Self::leaves`] says whether the file may
     /// still leave the app.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub held: bool,
@@ -301,8 +301,7 @@ impl FileSeal {
     ///
     /// `own_outputs`: a file is named by its bytes, so a run's output can be a file the caller
     /// uploaded (a step that writes its input back out); with it set, that upload stays the
-    /// caller's to name, as it has the bytes already. Without it (a `pipelineStart` logged
-    /// before `Feature::OwnUploadsAsInputs`) any run output is refused, as it was.
+    /// caller's to name, as it has the bytes already. Without it any run output is refused.
     #[must_use]
     pub fn named_by(&self, uploaders: &[&str], own_outputs: bool) -> bool {
         self.leaves()

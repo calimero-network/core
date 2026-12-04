@@ -2892,8 +2892,8 @@ fn a_start_names_a_file_that_leaves_or_its_own_held_upload_and_no_other() {
 }
 
 /// A file is named by its bytes, so a step that writes its input back out makes the very file
-/// alice uploaded, now also a held output. From `Feature::OwnUploadsAsInputs` (`ownUploads`) she
-/// still names her upload; an entry without the flag is judged as it was, and bob never names it.
+/// alice uploaded, now also a held output. With `ownUploads`, which the leader always sets, she
+/// still names her upload; an entry without the flag refuses it, and bob never names it.
 #[test]
 fn an_upload_a_run_also_made_stays_its_uploaders_to_name_with_own_uploads() {
     let mut w = World::new();

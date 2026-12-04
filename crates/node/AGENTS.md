@@ -103,13 +103,11 @@ that implements it. A module's own detail is in its `//!` doc. Read
   read-index round (`Node::app_read_round`, `ReadRounds::round`), never one begun before they arrived.
 - **Access is judged fresh.** A credentialed or gated request reads the system state at a read
   index (`Node::sys_fresh`), so a removal committed on another node holds at once.
-- **Idle groups go quiet.** From the cluster version that brings `QuietGroups`
-  (`Node::reconcile` calls `Engine::set_quiet`), an idle group whose followers caught up stops
+- **Idle groups go quiet.** `Node::reconcile` calls `Engine::set_quiet`: an idle group whose followers caught up stops
   heartbeating until it is written to (calimero-log's `quiet`); `internal/raft` takes a node's
   `Alive` notice on its sender alone, and `internal/raft/batch` carries `Quiet` and `Wake`
   notices judged as a heartbeat of their group. `calimero_raft_quiet_groups` counts them.
-- **An organization without a copy is asked of its leader.** Once the cluster version brings
-  `TenantsOnReplicas`, a node that holds no copy of an organization reads a governance
+- **An organization without a copy is asked of its leader.** A node that holds no copy of an organization reads a governance
   standing from its tenant group's leader (`internal/org-read`, `node/org_read.rs`), found
   through root's `group_voters`; the answer is `Org::as_seen_by` the accounts asked about.
   Every other route naming such an organization or one of its apps is relayed whole to a node
@@ -137,19 +135,17 @@ that implements it. A module's own detail is in its `//!` doc. Read
 - **Feature gates** (the control plane's `system/cluster_version.rs`). An entry shape an older release cannot apply
   alike is a `Feature` with the release it ships in; `Node::sys_write` refuses it
   `409 FEATURE_NOT_ACTIVE` below the logged cluster version, which the system leader raises once
-  every node supports it.
+  every node supports it. 1.0.0 is a hard cutover from its release candidates: genesis logs
+  1.0.0, every rule a release candidate gated is on from the first entry, and the list starts
+  again with `ClusterVersion` alone.
 - **Apply reads only the log.** Apply judges an entry by the cluster version logged before it
   (`SystemState::cluster_brings`) and by the entry's own time, never a node's clock, so a log
   replays the same on every replica.
-- **Earlier rules replay as they applied.** Flags such as `owner_in_org` or `close_drops_below`
-  name the rule an entry was judged by; from the `RequireCurrentRules` mark on
-  (`SystemState::current_rules_from`) apply holds every entry to the current rules.
 - **Runs leave the async workers.** A WASM run inside a group's proposal lock goes through
   `node::off_workers` (`block_in_place`), so Raft heartbeats and HTTP keep their workers.
 - **Logged runs hold no read lock.** `Group::propose_led_staged` reads the applied state, drops
   the lock, then runs the guest; an entry that commits meanwhile makes the run a `conflict`.
-- **Calls overlap their commits.** Once the logged cluster version brings `PipelinedCalls`, a call
-  builds through `Group::propose_pipelined` on a fork of the app's machine (`AppMachine::fork`)
+- **Calls overlap their commits.** A call builds through `Group::propose_pipelined` on a fork of the app's machine (`AppMachine::fork`)
   with the calls in flight applied ahead; its entry carries `CallEntry::base_digest`, and apply
   answers `conflict` on any other state digest, so `Node::call` runs it again. A run built
   ahead calls no other app and sends no outbound request (`RunExtras::ahead`): the first try
@@ -186,9 +182,8 @@ All paths are under `src/`. Each file's `//!` says what it owns; this is the ind
   `system/shard.rs` (control plane) is the sharding routing layer — `ShardId`, `Scope`,
   `SystemCmd::scope()`, `shard_for`, `flipped` and the tenant and session group id ranges:
   the system group is a root group, one tenant group per organization and
-  `SESSION_SHARDS` session groups, each on three voters placed across the fleet once the
-  cluster version brings `PlacedSystemGroups` (`placement::family_voters`,
-  `Node::tend_placed_voters`; below it, on the system voters), every other system member a
+  `SESSION_SHARDS` session groups, each on three voters placed across the fleet
+  (`placement::family_voters`, `Node::tend_placed_voters`), every other system member a
   learner; a node is drained (`DrainNode`) before it is removed; `system/tenant_sync.rs` (control plane) keeps
   a tenant's replica of root's records and root's mirror of each tenant
   ([design note](../../docs/design/system-group-sharding.md)).
@@ -273,8 +268,8 @@ All paths are under `src/`. Each file's `//!` says what it owns; this is the ind
    clock, no peer, no other log. A leader may measure or fetch, then logs what it saw.
 2. **Gate new log shapes.** A new system or app command, or a field that changes what one does,
    is a `Feature` named in `SystemCmd::features`, never proposed below the cluster version.
-3. **Keep old entries replaying.** An entry an earlier release logged applies as it did; a new
-   rule is a flag the API sets, or a mark in the log, never a silent change of `apply`.
+3. **Keep old entries replaying.** An entry an earlier 1.x release logged applies as it did; a
+   new rule is a `Feature` the logged cluster version brings, never a silent change of `apply`.
 4. **Raise a format, keep its reader.** `ENTRY_FORMAT`, `STORE_FORMAT` and `SNAPSHOT_FORMAT` move
    with a reader for the old shape and a test that reads it, or a declared hard cutover.
 5. **Judge authority twice.** The API refuses before it asks for a passkey or a signature, and

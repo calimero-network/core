@@ -244,7 +244,6 @@ async fn a_timed_out_tick_is_not_logged_and_its_slot_runs_again() {
         });
     })
     .await;
-    metered_runs_everywhere(&c).await;
     let (alice, _pk) = signed_up(&c, 0, "alice").await;
     let bundle = alice
         .packages()
@@ -275,8 +274,7 @@ async fn a_timed_out_tick_is_not_logged_and_its_slot_runs_again() {
     let at = c.applied_on(leader, &app);
     c.advance_all(HOUR);
     tokio::time::sleep(Duration::from_millis(700)).await;
-    // Not logged as a tick: the timer has no applied slot. Once the cluster version brings
-    // `meteredRuns`, each timed-out run leaves its usage (`componentUnloggedRun`), and
+    // Not logged as a tick: the timer has no applied slot. Each timed-out run leaves its usage (`componentUnloggedRun`), and
     // nothing else.
     let g = c.nodes[leader].as_ref().unwrap().node.hosted(&app).unwrap();
     assert_eq!(

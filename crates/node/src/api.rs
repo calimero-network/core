@@ -42,7 +42,6 @@ use crate::error::ApiError;
 use crate::node::{CallRequest, Issuer, JobAttestError, Node, ViewRequest};
 use crate::packages::Via;
 use crate::report::{self, Reader, MAX_REPORT_PAGE};
-use crate::system::cluster_version::{scope_app_features, Feature};
 use crate::system::{
     deployment_id, deployment_name_fits, deployment_segment_fits, Deployer, Deployers, Deployment,
     Deployments, PackageRef, RefreshGrant, SignUp, SignUpInvite, SystemCmd, SystemState, OPERATOR,
@@ -149,7 +148,7 @@ pub(crate) use sign_up::SignUpLimit;
 pub use sign_up::SIGN_UPS_PER_MINUTE;
 pub(crate) use update_policies::{approve_upgrade, approver_of, set_upgrade_policy};
 pub(crate) use upgrades::{
-    move_class, owner_approves, refuse_stalled, unclassified_gate, unit_plan, update_view,
+    move_class, refuse_stalled, unit_plan, update_view,
     upgrade_app, upgrade_refusal, upgrade_unit, UpgradeBody,
 };
 // The request bodies the OpenAPI registry names as `super::<Body>`.
@@ -2962,7 +2961,6 @@ async fn scope_report(
         .filter_map(|o| node.org_of(&o).map(|r| (o, r)))
         .collect();
     let mut out = node.sys(|s| {
-        let owner_approves = s.owner_approves(false);
         let keep = |a: &crate::types::AppRecord| {
             // An organization's apps, or (no `org`) the account's own,
             // wherever they are.
@@ -2972,7 +2970,7 @@ async fn scope_report(
             };
             in_scope
                 && (s.may_reach(a, Some(account), org_recs.get(&a.org))
-                    || s.may_upgrade(a, account, owner_approves))
+                    || s.may_upgrade(a, account))
                 && bound.is_none_or(|pkg| {
                     report::release_of_app(s, a, Reader::Account(account))
                         .is_some_and(|r| r.package == pkg)
@@ -2985,27 +2983,19 @@ async fn scope_report(
             .into_iter()
             .map(|a| report::app_json(s, a, &releases, &runtimes, Reader::Account(account)))
             .collect();
-        // The organization's set, or for the account's own apps its personal
-        // organization's before organizations are ordinary, after it its only
+        // The organization's set, or for the account's own apps its only
         // organization's (each app's own is in its entry).
         let approved = match org {
             Some(o) => s.approved_for(o),
-            None => s
-                .personal_org_of(account)
-                .or_else(|| match s.orgs_of(account).as_slice() {
-                    [one] => Some(*one),
-                    _ => None,
-                })
-                .and_then(|o| s.approved_for(o)),
+            None => match s.orgs_of(account).as_slice() {
+                [one] => s.approved_for(one),
+                _ => None,
+            },
         };
         let scope = match org {
             Some(o) => AppScope::Org {
                 org: o.to_owned(),
-                personal: s
-                    .orgs
-                    .get(o)
-                    .is_some_and(|o| s.acts_personal(o))
-                    .then_some(true),
+                personal: None,
             },
             None => AppScope::Account,
         };
