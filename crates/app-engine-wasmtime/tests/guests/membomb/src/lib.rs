@@ -6,7 +6,7 @@ wit_bindgen::generate!({
     generate_all,
 });
 
-const ABI_JSON: &[u8] = br#"{"abiVersion":1,"world":"calimero:app@0.7.1","methods":{"bomb":{"kind":"call"}}}"#;
+const ABI_JSON: &[u8] = br#"{"abiVersion":1,"world":"calimero:app@0.7.2","methods":{"bomb":{"kind":"call"}}}"#;
 
 #[link_section = "calimero:abi"]
 #[used]
