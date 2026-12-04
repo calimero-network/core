@@ -222,7 +222,7 @@ pub fn splices_ready(
 
 /// `args` with `splices` applied, for a run of `group` reading `inputs`; `item` reads an item row
 /// by run id and `rows` counts them. A result that is empty or not JSON splices as null, so what
-/// a result holds never refuses a start; only the shape [`splice_shape`] judges does.
+/// a result holds never refuses a start; only the shape `splice_shape` judges does.
 pub fn splice_args(
     group: &RunGroup,
     args: &[u8],
