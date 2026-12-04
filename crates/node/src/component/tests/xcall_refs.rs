@@ -3,9 +3,11 @@
 
 use super::*;
 use crate::component::blobs::{
-    sources_overflow, taint_of, BlobTable, FileSeal, BLOB_IDLE_MS, MAX_REF_SOURCES,
+    files_overflow, sources_overflow, taint_of, BlobTable, FileSeal, BLOB_IDLE_MS, MAX_REF_SOURCES,
 };
-use crate::component::xcall::{OutRef, XcallHead, XcallOut};
+use crate::component::xcall::{
+    delivery_refs, XcallHead, XcallOut, TOO_MANY_ORIGINS, UNRESOLVED_REF,
+};
 
 fn sends(refs: &[String]) -> Vec<XcallOut> {
     vec![XcallOut {
@@ -206,7 +208,7 @@ fn a_send_of_a_run_scoped_file_is_dead_lettered() {
 }
 
 #[test]
-fn a_send_carries_the_sources_the_record_names_of_each_ref() {
+fn a_send_queues_only_the_ids_of_its_refs() {
     let rig = Rig::new();
     let state = rig.engine.group_state(5);
     let mut tx = StateTx::new(&state);
@@ -215,23 +217,76 @@ fn a_send_carries_the_sources_the_record_names_of_each_ref() {
     table.add_received(&mut tx, &mark(2), 1, "app:a".into(), &names(&["a"]));
     let tables = &rig.machine.state.component.tables;
     let mut head = XcallHead::default();
-    head.send(
-        &mut tx,
-        tables,
-        &sends(&[fid(1), fid(2)]),
-        true,
-        5,
-        &mut table,
+    let ids = [fid(1), fid(2)];
+    head.send(&mut tx, tables, &sends(&ids), true, 5, &mut table);
+    assert_eq!(tables.outbox().get(&0).unwrap().refs, ids);
+}
+
+#[test]
+fn a_delivery_names_the_origins_the_record_holds_by_then() {
+    let rig = Rig::new();
+    let state = rig.engine.group_state(5);
+    let mut tx = StateTx::new(&state);
+    let mut table = BlobTable::default();
+    table.add_received(&mut tx, &mark(1), 1, "app:a".into(), &names(&["a"]));
+    let ids = [fid(1)];
+    let via = |table: &BlobTable| {
+        let refs = delivery_refs(&ids, table, "s").unwrap();
+        (refs[0].mark.id.clone(), refs[0].via("s"))
+    };
+    assert_eq!(via(&table), (fid(1), names(&["a", "s"])));
+    table.add_received(&mut tx, &mark(1), 2, "app:b".into(), &names(&["b"]));
+    assert_eq!(via(&table).1, names(&["a", "b", "s"]));
+}
+
+#[test]
+fn a_delivery_of_a_ref_the_sender_no_longer_holds_is_refused() {
+    let rig = Rig::new();
+    let state = rig.engine.group_state(5);
+    let mut tx = StateTx::new(&state);
+    let mut table = BlobTable::default();
+    table.add_file(&mut tx, &mark(1), 1, &[]);
+    let ids = [fid(1), fid(2)];
+    let e = delivery_refs(&ids, &table, "s").unwrap_err();
+    assert_eq!(e, UNRESOLVED_REF);
+    table.add_log(&mut tx, &mark(2), 1, &[]);
+    let e = delivery_refs(&ids, &table, "s").unwrap_err();
+    assert_eq!(e, UNRESOLVED_REF, "a log is not sendable");
+}
+
+#[test]
+fn a_delivery_that_would_name_too_many_origins_is_refused_with_its_own_reason() {
+    let rig = Rig::new();
+    let state = rig.engine.group_state(5);
+    let mut tx = StateTx::new(&state);
+    let mut table = BlobTable::default();
+    let many: Vec<String> = (0..MAX_REF_SOURCES).map(|n| format!("app{n:03}")).collect();
+    table.add_received(&mut tx, &mark(1), 1, "app:a".into(), &many);
+    let ids = [fid(1)];
+    let e = delivery_refs(&ids, &table, "zzz").unwrap_err();
+    assert_eq!(e, TOO_MANY_ORIGINS);
+    assert!(
+        delivery_refs(&ids, &table, "app000").is_ok(),
+        "already named"
     );
-    let out = tables.outbox().get(&0).unwrap();
-    let refs: Vec<(&str, &[String])> = (out.refs.iter())
-        .map(|r: &OutRef| (r.mark.id.as_str(), r.sources.as_slice()))
-        .collect();
-    let (one, two) = (fid(1), fid(2));
-    assert_eq!(
-        refs,
-        [(one.as_str(), &[][..]), (two.as_str(), &names(&["a"])[..])]
-    );
+}
+
+#[test]
+fn files_a_result_method_makes_may_not_pass_the_origin_cap() {
+    let rig = Rig::new();
+    let state = rig.engine.group_state(5);
+    let mut tx = StateTx::new(&state);
+    let mut table = BlobTable::default();
+    let many: Vec<String> = (0..MAX_REF_SOURCES).map(|n| format!("app{n:03}")).collect();
+    table.add_received(&mut tx, &mark(1), 1, "app:a".into(), &many);
+    let files = [mark(2), mark(1)];
+    assert!(!files_overflow(&table.records, &files, &many[..3]));
+    assert!(files_overflow(&table.records, &files, &names(&["new"])));
+    assert!(!files_overflow(
+        &table.records,
+        &files[..1],
+        &names(&["new"])
+    ));
 }
 
 #[test]

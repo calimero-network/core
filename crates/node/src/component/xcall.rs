@@ -28,7 +28,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use super::blobs::BlobTable;
+use super::blobs::{BlobTable, MAX_REF_SOURCES};
 use super::parse_hex32;
 use super::tables::AppTables;
 use super::FileMark;
@@ -57,6 +57,8 @@ pub const MAX_XCALL_CHAIN: u32 = 128;
 pub const XCALL_CHAIN_SPENT: &str = "the xcall chain used its budget of deliveries";
 /// Why a message naming a ref the app cannot send is dead-lettered.
 pub const UNRESOLVED_REF: &str = "a ref the message names is not a file the app can send";
+/// Why a message whose ref would name more origins than a file may is dead-lettered.
+pub const TOO_MANY_ORIGINS: &str = "a file may come from only so many apps";
 
 /// An xcall as a run's outcome carries it.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -96,18 +98,17 @@ pub struct Outgoing {
     /// [`XcallOut::budget`]: a row an earlier release wrote has none.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub budget: Option<u32>,
-    /// The refs of [`XcallOut::refs`], as the source's records named them when it was sent.
+    /// The ids of [`XcallOut::refs`]: the delivery reads each one's mark and origins from the
+    /// source's record then, so a row stays small however large the files are.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub refs: Vec<OutRef>,
+    pub refs: Vec<String>,
 }
 
-/// A byte ref a message carries: the file's mark and the apps its bytes came from, which the
+/// A byte ref a delivery carries: the file's mark and the apps its bytes came from, which the
 /// receiver records beside the sender.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct OutRef {
     pub mark: FileMark,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub sources: Vec<String>,
 }
 
@@ -212,11 +213,11 @@ impl XcallHead {
                 );
                 continue;
             }
-            let Some(refs) = out_refs(&x.refs, blobs) else {
+            if out_refs(&x.refs, blobs).is_none() {
                 // Never queued, so it takes no sequence number: the message goes whole or not.
                 self.dead(tables, self.next, &x.app, &x.method, UNRESOLVED_REF, ts_ms);
                 continue;
-            };
+            }
             let seq = self.next;
             self.next += 1;
             if self.next - self.first > MAX_OUTBOX {
@@ -225,8 +226,8 @@ impl XcallHead {
                 self.dead(tables, seq, &x.app, &x.method, "the outbox is full", ts_ms);
                 continue;
             }
-            for r in &refs {
-                if let Some(raw) = parse_hex32(&r.mark.id) {
+            for id in &x.refs {
+                if let Some(raw) = parse_hex32(id) {
                     blobs.retain_idle(tx, &raw, ts_ms);
                 }
             }
@@ -238,7 +239,7 @@ impl XcallHead {
                 sent_ms: ts_ms,
                 on_behalf_of: x.on_behalf_of.clone(),
                 budget: x.budget,
-                refs,
+                refs: x.refs.clone(),
             };
             let _new = tables.outbox().insert(seq, out);
         }
@@ -321,6 +322,20 @@ impl XcallHead {
             .get(&from.source)
             .is_some_and(|w| *w >= from.seq)
     }
+}
+
+/// The refs a delivery from `source` carries: `ids` as the app's records hold them now, or why
+/// the message is dead-lettered instead.
+pub fn delivery_refs(
+    ids: &[String],
+    blobs: &BlobTable,
+    source: &str,
+) -> Result<Vec<OutRef>, &'static str> {
+    let refs = out_refs(ids, blobs).ok_or(UNRESOLVED_REF)?;
+    if refs.iter().any(|r| r.via(source).len() > MAX_REF_SOURCES) {
+        return Err(TOO_MANY_ORIGINS);
+    }
+    Ok(refs)
 }
 
 /// The refs `ids` name as the app's records hold them, none unless each is a file the app may
