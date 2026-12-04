@@ -882,12 +882,17 @@ fn a_groups_declared_inputs_are_held_and_one_its_creator_may_not_name_drops_the_
         vec![create_with_inputs("g", ids.clone())],
     );
     let g = w.r.machine.run_group("g").unwrap();
-    let named: Vec<&str> = g.inputs.iter().map(|i| i.id.as_str()).collect();
-    assert_eq!(named, [ids[0].as_str(), ids[1].as_str()]);
+    let named: Vec<String> = g.inputs.iter().map(|i| i.id.clone()).collect();
+    assert_eq!(named, [gfid(1), gfid(2)], "the group's copies");
     for n in [1, 2] {
-        let record = &w.r.machine.state.component.blobs.records[&FileMark::fixture_id(n)];
-        assert!(record.file.held, "{n} held");
-        assert!(record.refs > 0, "{n} pinned");
+        let copy = group_record(&w, n);
+        assert!(copy.file.held, "{n}'s copy held");
+        assert!(copy.refs > 0, "{n}'s copy pinned");
+        let app = &w.r.machine.state.component.blobs.records[&FileMark::fixture_id(n)];
+        assert!(
+            !app.file.held && app.refs == 0,
+            "{n} stays the app's, unheld"
+        );
     }
     let unknown = vec![super::fid(1), super::fid(9)];
     call_with(
@@ -1033,7 +1038,7 @@ fn a_group_run_reads_what_its_inputs_expand_to_when_its_start_applies() {
     }];
     starts_by(&mut w, person(), vec![first, bad]);
     let read: Vec<String> = w.record("g.a.0").inputs.into_iter().map(|i| i.id).collect();
-    assert_eq!(read, [ids[1].clone(), ids[0].clone()]);
+    assert_eq!(read, [gfid(2), gfid(1)]);
     assert_eq!(
         item(&w, "g.a.1").unwrap().dropped.as_deref(),
         Some(host::SELECTOR_NOT_READY)
@@ -1056,7 +1061,7 @@ fn a_crafted_starts_own_inputs_are_replaced_by_its_expansion_at_apply() {
     crafted.inputs = vec![input_ref(2)];
     starts_by(&mut w, person(), vec![crafted]);
     let read: Vec<String> = w.record("g.a.0").inputs.into_iter().map(|i| i.id).collect();
-    assert_eq!(read, [super::fid(1)], "never the entry's own list");
+    assert_eq!(read, [gfid(1)], "never the entry's own list");
 }
 
 #[test]
@@ -1068,16 +1073,20 @@ fn a_plain_start_cannot_name_a_groups_held_input() {
         None,
         vec![create_with_inputs("g", vec![super::fid(1)])],
     );
-    let plain = |run: &str, n| ComputeStart {
-        inputs: vec![input_ref(n)],
+    let plain = |run: &str, id: String| ComputeStart {
+        inputs: vec![crate::component::runs::RunInputRef { id, ..input_ref(1) }],
         ..super::runs::started(run)
     };
-    starts_by(&mut w, person(), vec![plain("held", 1), plain("free", 2)]);
+    let starts = vec![plain("held", gfid(1)), plain("own", super::fid(1))];
+    starts_by(&mut w, person(), starts);
     assert!(
         w.r.machine.run_record("held").is_none(),
-        "the group holds it"
+        "the group's copy is held"
     );
-    assert!(w.r.machine.run_record("free").is_some());
+    assert!(
+        w.r.machine.run_record("own").is_some(),
+        "the app's file stays free"
+    );
 }
 
 #[test]
@@ -1094,7 +1103,10 @@ fn a_group_runs_final_ends_its_item_with_its_outputs() {
     let it = item(&w, "g.a.0").unwrap();
     assert!(it.ended);
     let kept: Vec<String> = it.outputs.into_iter().map(|o| o.id).collect();
-    assert_eq!(kept, outputs);
+    let keyed: Vec<String> = (outputs.iter())
+        .map(|id| run_groups::group_file_id("g", id))
+        .collect();
+    assert_eq!(kept, keyed, "the group's own records of them");
 }
 
 #[test]
@@ -1571,6 +1583,22 @@ fn create_with_finals(group: &str, final_labels: Vec<String>) -> GroupChange {
     }
 }
 
+/// The key of group `g`'s record of the file `n`.
+fn gfid(n: u8) -> String {
+    run_groups::group_file_id("g", &super::fid(n))
+}
+
+/// Group `g`'s own record of the file `n`.
+fn group_record(w: &World, n: u8) -> crate::component::blobs::BlobRecord {
+    let key = crate::component::parse_hex32(&gfid(n)).unwrap();
+    w.r.machine.state.component.blobs.records[&key].clone()
+}
+
+/// The seal of group `g`'s record of the file `n` (its outputs and declared inputs).
+fn group_seal(w: &World, n: u8) -> crate::component::blobs::FileSeal {
+    group_record(w, n).file
+}
+
 /// The seal of the file `n` this app holds.
 fn seal(w: &World, n: u8) -> crate::component::blobs::FileSeal {
     let record = &w.r.machine.state.component.blobs.records[&FileMark::fixture_id(n)];
@@ -1621,13 +1649,13 @@ fn a_final_labels_outputs_leave_and_every_other_labels_are_held() {
         vec![create_with_finals("g", vec!["out".into()])],
     );
     finish_one(&mut w, "mid", 0);
-    let mid = seal(&w, 1);
+    let mid = group_seal(&w, 1);
     assert!(
         mid.held && !mid.leaves(),
         "an intermediate is held: {mid:?}"
     );
     finish_one(&mut w, "out", 0);
-    let out = seal(&w, 1);
+    let out = group_seal(&w, 1);
     assert!(
         out.held && out.leaves() && out.final_refs == 1,
         "a final leaves: {out:?}"
@@ -1635,7 +1663,7 @@ fn a_final_labels_outputs_leave_and_every_other_labels_are_held() {
 }
 
 #[test]
-fn a_group_runs_outputs_are_held_even_when_its_group_record_is_gone() {
+fn a_group_runs_outputs_never_leave_when_its_group_record_is_gone() {
     let mut w = World::new();
     call_with(
         &mut w,
@@ -1648,9 +1676,16 @@ fn a_group_runs_outputs_are_held_even_when_its_group_record_is_gone() {
     let k = job_key(1);
     let _a = w.assign("g.out.0", &k);
     let a = w.finish(w.done("g.out.0", &k));
-    assert!(!a.conflict, "{a:?}");
-    let out = seal(&w, 1);
-    assert!(out.held && !out.leaves(), "fails closed: {out:?}");
+    assert_eq!(
+        a.error,
+        Value::String(crate::component::runs::OUTPUT_OVER_CAP.into()),
+        "a group that is gone allows no output"
+    );
+    let records = &w.r.machine.state.component.blobs.records;
+    assert!(
+        !records.contains_key(&FileMark::fixture_id(1)),
+        "nothing leaves"
+    );
 }
 
 #[test]
@@ -1677,9 +1712,57 @@ fn a_closed_final_labels_later_outputs_are_held_and_only_its_actors_close_it() {
     call_with(&mut w, person(), None, vec![close("out")]);
     assert_eq!(w.r.machine.run_group("g").unwrap().closed_labels, ["out"]);
     finish_one(&mut w, "out", 0);
-    let out = seal(&w, 1);
+    let out = group_seal(&w, 1);
     assert!(
         out.held && !out.leaves(),
         "a closed label's output is held: {out:?}"
     );
+}
+
+/// A world whose group `g` names `out` final, under a budget.
+fn world_with_final_group(files: &[u8]) -> World {
+    let mut w = world_with_files(files);
+    let mut create = create_with_finals("g", vec!["out".into()]);
+    if let GroupChange::Create { policy, .. } = &mut create {
+        policy.max_usage = Some(Units {
+            fuel: 100,
+            wall_ms: 60_000,
+        });
+    }
+    call_with(&mut w, person(), None, vec![create]);
+    w
+}
+
+#[test]
+fn a_group_output_never_touches_an_app_file_with_the_same_bytes() {
+    let mut w = world_with_final_group(&[1]);
+    let app =
+        |w: &World| w.r.machine.state.component.blobs.records[&FileMark::fixture_id(1)].clone();
+    let before = app(&w);
+    finish_one(&mut w, "mid", 0);
+    finish_one(&mut w, "out", 0);
+    assert_eq!(app(&w), before, "the app's file is as it was");
+    assert!(before.file.leaves());
+    let copy = group_seal(&w, 1);
+    assert!(
+        copy.held && copy.final_refs == 1,
+        "the group's own record: {copy:?}"
+    );
+}
+
+#[test]
+fn an_app_file_made_after_a_group_output_with_the_same_bytes_is_the_apps_alone() {
+    let mut w = world_with_final_group(&[]);
+    finish_one(&mut w, "mid", 0);
+    let ComponentCmd::Call(mut c) =
+        crate::component::decode_entry(&super::call(w.last, None, Vec::new())).unwrap()
+    else {
+        unreachable!()
+    };
+    c.outcome.files = vec![super::runs::out(1)];
+    let a = w.push(&ComponentCmd::Call(c));
+    assert!(!a.conflict, "{a:?}");
+    let app = &w.r.machine.state.component.blobs.records[&FileMark::fixture_id(1)];
+    assert!(!app.file.held && app.file.leaves(), "{app:?}");
+    assert!(group_seal(&w, 1).held, "the group's stays held");
 }

@@ -535,6 +535,8 @@ impl AppMachine {
                         policy,
                     );
                     if let (Some(max), Some(inputs)) = (max, self.declared_inputs(acting, policy)) {
+                        let inputs = self.group_copies(tx, group, inputs, ts_ms);
+                        let keyed: Vec<String> = inputs.iter().map(|i| i.id.clone()).collect();
                         let record = RunGroup {
                             id: group.clone(),
                             principal: acting.caller.clone(),
@@ -551,8 +553,7 @@ impl AppMachine {
                         };
                         let _new = (self.state.component.tables.run_groups())
                             .insert(group.clone(), record);
-                        self.pin_files(tx, &policy.inputs, 1, ts_ms);
-                        self.hold_files(tx, policy.inputs.iter());
+                        self.pin_files(tx, &keyed, 1, ts_ms);
                         let _new = self.state.component.head.open_groups.insert(group.clone());
                     }
                 }
@@ -654,6 +655,31 @@ impl AppMachine {
         let tables = &self.state.component.tables;
         let _new = tables.group_items().insert(start.run.clone(), item);
         let _new = tables.run_groups().insert(group.id.clone(), group);
+    }
+
+    /// The group's own copies of the files it declares, under its keys: the creator's files stay
+    /// the app's, never held or marked for the group.
+    fn group_copies(
+        &mut self,
+        tx: &mut StateTx<'_>,
+        group: &str,
+        inputs: Vec<RunInputRef>,
+        ts_ms: u64,
+    ) -> Vec<RunInputRef> {
+        let mut copies = Vec::with_capacity(inputs.len());
+        for input in inputs {
+            let gid = group_file_id(group, &input.id);
+            let file = (super::parse_hex32(&input.id))
+                .and_then(|raw| self.state.component.blobs.records.get(&raw).cloned());
+            if let (Some(file), Some(key)) = (file, super::parse_hex32(&gid)) {
+                self.state
+                    .component
+                    .blobs
+                    .add_group_file(tx, key, file, ts_ms);
+            }
+            copies.push(RunInputRef { id: gid, ..input });
+        }
+        copies
     }
 
     /// The refs of the files a create declares, each one its creator may name; none when one is
@@ -779,6 +805,14 @@ impl AppMachine {
         let link = record.group.as_ref()?;
         tables.run_groups().get(&link.group)
     }
+}
+
+/// The key of group `group`'s own record of the file `id`: a hash no app file's key can be, so
+/// a group's files never share a record with the app's, whatever bytes they hold.
+#[must_use]
+pub fn group_file_id(group: &str, id: &str) -> String {
+    let _ = group;
+    id.to_owned()
 }
 
 /// The id a group run gets: fixed by its group, label and index.

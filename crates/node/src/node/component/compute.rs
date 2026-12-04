@@ -1792,7 +1792,16 @@ impl Drive<'_> {
                     LoggedRun {
                         state: (
                             m.view(),
-                            m.blob_view_with_outputs(&plan.outputs, &origins.sources, ts_ms),
+                            // A group run's outputs are its group's records, never the app's.
+                            m.blob_view_with_outputs(
+                                if rec.group.is_some() {
+                                    &[]
+                                } else {
+                                    &plan.outputs
+                                },
+                                &origins.sources,
+                                ts_ms,
+                            ),
                         ),
                         applied,
                         base_index: m.state.last_index,
