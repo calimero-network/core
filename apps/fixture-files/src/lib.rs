@@ -30,6 +30,12 @@ pub struct ReadOut {
 }
 
 #[derive(serde::Serialize, AbiType)]
+pub struct CountedRead {
+    pub puts: String,
+    pub size: String,
+}
+
+#[derive(serde::Serialize, AbiType)]
 pub struct InfoOut {
     pub size: String,
     pub sha256: String,
@@ -315,6 +321,18 @@ impl Files {
     pub fn watch_file(&self, id: BlobRef) -> app::Result<ReadOut> {
         let _clock = env::time_now(); // every entry re-runs a view that reads the clock
         read_all(&id)
+    }
+
+    /// `readFile` with the count of puts, which a client may watch: it refreshes with each put,
+    /// not with every entry.
+    #[app::view(subscribable)]
+    pub fn watch_counted(&self, id: BlobRef) -> app::Result<CountedRead> {
+        let puts = self.puts.get()?.to_string();
+        let read = read_all(&id)?;
+        Ok(CountedRead {
+            puts,
+            size: read.size,
+        })
     }
 
     /// Answers the view with these parts as a stream; what it would return is dropped.

@@ -500,7 +500,9 @@ async fn refresh(
                         *kept = Some(Arc::clone(&run));
                     };
                 }
-                *held = keep.then(|| Arc::clone(&run));
+                // A run that opened files is logged for the caller it ran for: no other watch of that
+                // caller (the same account on the console and on a page) takes it.
+                *held = (keep && !run.opened).then(|| Arc::clone(&run));
                 run
             }
         }
