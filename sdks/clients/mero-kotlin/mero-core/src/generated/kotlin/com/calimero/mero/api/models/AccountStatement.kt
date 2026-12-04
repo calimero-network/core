@@ -29,7 +29,7 @@ import kotlinx.serialization.SerialName
 import kotlinx.serialization.Contextual
 
 /**
- * What an account proof states: the cluster and node, the account, the nonce and audience it binds, and when it was issued and expires (Unix seconds).
+ * What an account proof states: the cluster and node, the account, the nonce and audience it binds, when it was issued and expires (Unix seconds), and `org` when the account proved it administers that organization.
  *
  * @param cluster 
  * @param node 
@@ -38,6 +38,7 @@ import kotlinx.serialization.Contextual
  * @param audience 
  * @param issuedAt 
  * @param expiresAt 
+ * @param org 
  */
 @Serializable
 
@@ -62,7 +63,10 @@ data class AccountStatement (
     val issuedAt: kotlin.Long,
 
     @SerialName(value = "expiresAt")
-    val expiresAt: kotlin.Long
+    val expiresAt: kotlin.Long,
+
+    @SerialName(value = "org")
+    val org: kotlin.String? = null
 
 ) {
 

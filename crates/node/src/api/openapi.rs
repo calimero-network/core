@@ -2210,8 +2210,8 @@ fn components() -> Vec<Component> {
         .of::<calimero_client::attest::AccountProof>(),
         component(
             "AccountStatement",
-            "What an account proof states: the cluster and node, the account, the nonce and audience it binds, and when it was issued and expires (Unix seconds).",
-            "{ cluster: string, node: uint, account: string, nonce: string, audience: string, issuedAt: uint, expiresAt: uint }",
+            "What an account proof states: the cluster and node, the account, the nonce and audience it binds, when it was issued and expires (Unix seconds), and `org` when the account proved it administers that organization.",
+            "{ cluster: string, node: uint, account: string, nonce: string, audience: string, issuedAt: uint, expiresAt: uint, org?: string }",
         )
         .of::<calimero_client::attest::AccountStatement>(),
         component(
@@ -2618,10 +2618,11 @@ fn operations() -> Vec<Op> {
             .ok("#AccountView")
             .errors(&[(404, "NOT_FOUND")]),
         post("/auth/account-proof", "account_proof::prove", Session, "Prove the account to another party")
-            .about("A statement signed with this node's receipt key that the caller's passkey session asked to bind `nonce` for `audience`.")
-            .json::<super::account_proof::ProofBody>("{ nonce: string, audience: string }")
+            .about("A statement signed with this node's receipt key that the caller's passkey session asked to bind `nonce` for `audience`. With `org`, the statement also names that organization, signed only for its owner or an admin (a member gets `403`, anyone else `404`) after a fresh passkey assertion (`412` first); without it the statement has no `org`.")
+            .json::<super::account_proof::ProofBody>("{ nonce: string, audience: string, org?: string, confirm?: #Confirm }")
             .ok("#AccountProof")
-            .errors(&[(400, "BAD_AUDIENCE"), (400, "BAD_NONCE")]),
+            .step_up_when("the body names `org`")
+            .errors(&[(400, "BAD_AUDIENCE"), (400, "BAD_NONCE"), (400, "BAD_ORG"), (400, "WRONG_CHALLENGE"), (403, "FORBIDDEN"), (404, "NOT_FOUND")]),
         get("/auth/apps", "account_apps", SignedIn, "The account's own apps")
             .about("The apps the account owns, in any organization (a package-bound session: its package's), with its only organization's `approvedReleases`: each app's release, the newer releases it may upgrade to, its last upgrade, its replicas' releases and `lastWriteAt`.")
             .query::<super::PageQuery>(PAGE)

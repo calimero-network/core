@@ -5398,9 +5398,9 @@ public struct Client: APIProtocol {
     }
     /// Prove the account to another party
     ///
-    /// A statement signed with this node's receipt key that the caller's passkey session asked to bind `nonce` for `audience`.
+    /// A statement signed with this node's receipt key that the caller's passkey session asked to bind `nonce` for `audience`. With `org`, the statement also names that organization, signed only for its owner or an admin (a member gets `403`, anyone else `404`) after a fresh passkey assertion (`412` first); without it the statement has no `org`.
     ///
-    /// **Who:** a passkey session (an API key is refused).
+    /// **Who:** a passkey session (an API key is refused). **Step-up:** when the body names `org`, answers `412 CONFIRM_REQUIRED` first; send the same request again with `confirm`, a passkey assertion over `details.challenge`.
     ///
     /// - Remark: HTTP `POST /auth/account-proof`.
     /// - Remark: Generated from `#/paths//auth/account-proof/post(account_proof_prove)`.

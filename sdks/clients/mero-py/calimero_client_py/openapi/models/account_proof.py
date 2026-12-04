@@ -23,7 +23,8 @@ class AccountProof:
 
         Attributes:
             statement (AccountStatement): What an account proof states: the cluster and node, the account, the nonce and
-                audience it binds, and when it was issued and expires (Unix seconds).
+                audience it binds, when it was issued and expires (Unix seconds), and `org` when the account proved it
+                administers that organization.
             key (str):
             signature (str):
     """

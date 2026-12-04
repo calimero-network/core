@@ -363,3 +363,8 @@ not_covered("Accounts", "A node's pace of sign-ups (`SIGN_UPS_PER_MINUTE`, `--si
             "and `register/finish` are refused `429 RATE_LIMITED` with `Retry-After`",
             "the bucket is node-local memory, never stored or logged, so an upgrade has nothing to carry; "
             "`tests/it/sign_up.rs` covers it on one build")
+
+not_covered("Accounts", "An account proof naming an organization its owner or an admin holds "
+            "(`POST /auth/account-proof { org }`, a statement with `org`)",
+            "a proof is signed on request and never stored or logged, so an upgrade has nothing to carry; "
+            "`tests/it/account_proofs.rs` covers it on one build")
