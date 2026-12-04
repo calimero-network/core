@@ -537,13 +537,15 @@ impl host::Runs for NodeRuns {
         &self,
         id: &str,
         inputs: &[host::GroupInput],
-    ) -> Result<Result<u32, &'static str>, String> {
+    ) -> Result<(u32, Option<&'static str>), String> {
         let group =
             (self.tables.run_groups().get(id)).ok_or_else(|| format!("no record of group {id}"))?;
         let specs: Vec<GroupInput> = inputs.iter().cloned().map(GroupInput::from).collect();
         let items = self.tables.group_items();
         let item = |run: &str| items.get(run);
-        Ok(super::run_groups::expand_inputs(&group, &specs, item).map(|(_, rows)| rows))
+        let mut rows = 0;
+        let refused = super::run_groups::expand_inputs(&group, &specs, item, &mut rows).err();
+        Ok((rows, refused))
     }
 
     fn ending_group(&self) -> Option<String> {

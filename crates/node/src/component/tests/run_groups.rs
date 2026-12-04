@@ -934,7 +934,14 @@ fn positional_inputs_expand_over_a_labels_ended_prefix_in_index_order() {
         ("g.a.4".to_owned(), ended("a", 4, vec![4])),
     ]);
     let expand = |specs: &[run_groups::GroupInput]| {
-        run_groups::expand_inputs(&group, specs, |id| items.get(id).cloned())
+        let mut rows = 0;
+        run_groups::expand_inputs(&group, specs, |id| items.get(id).cloned(), &mut rows)
+            .map(|files| (files, rows))
+    };
+    let rows_of = |specs: &[run_groups::GroupInput]| {
+        let mut rows = 0;
+        let _ = run_groups::expand_inputs(&group, specs, |id| items.get(id).cloned(), &mut rows);
+        rows
     };
     let ids = |r: Result<(Vec<crate::component::runs::RunInputRef>, u32), &'static str>| {
         r.map(|(v, _)| v.into_iter().map(|i| i.size).collect::<Vec<u64>>())
@@ -956,6 +963,16 @@ fn positional_inputs_expand_over_a_labels_ended_prefix_in_index_order() {
         Err(host::INPUT_NOT_IN_GROUP)
     );
     assert_eq!(ids(expand(&[outputs(0, 4)])), Err(host::SELECTOR_NOT_READY));
+    assert_eq!(
+        rows_of(&[outputs(0, 4)]),
+        4,
+        "a refusal counts the rows it read"
+    );
+    assert_eq!(
+        rows_of(&[outputs(0, 3), outputs(0, 3)]),
+        6,
+        "one counter for the whole start"
+    );
     let other = Outputs {
         label: "b".into(),
         from: 0,
@@ -982,8 +999,9 @@ fn an_expansion_reads_at_most_its_item_limit_empty_items_included() {
             from: 0,
             count,
         };
-        run_groups::expand_inputs(&group, &[spec], |id| items.get(id).cloned())
-            .map(|(files, rows)| (files.len(), rows))
+        let mut rows = 0;
+        run_groups::expand_inputs(&group, &[spec], |id| items.get(id).cloned(), &mut rows)
+            .map(|files| (files.len(), rows))
     };
     assert_eq!(expand(1), Ok((1, limit)), "the last row inside the limit");
     assert_eq!(expand(2), Err(host::EXPANSION_TOO_LARGE));
@@ -1118,13 +1136,13 @@ fn the_host_sees_only_the_counts_of_the_expansion_apply_makes() {
             .runs_provider(None)
             .inputs_ready("g", &[host::GroupInput::Declared(1)])
             .unwrap();
-    assert_eq!(rows, Ok(0), "a declared input reads no item row");
+    assert_eq!(rows, (0, None), "a declared input reads no item row");
     let missing =
         w.r.machine
             .runs_provider(None)
             .inputs_ready("g", &[host::GroupInput::Declared(2)])
             .unwrap();
-    assert_eq!(missing, Err(host::INPUT_NOT_IN_GROUP));
+    assert_eq!(missing, (0, Some(host::INPUT_NOT_IN_GROUP)));
 }
 
 /// A call by `caller` whose outcome cancels `run`.

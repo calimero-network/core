@@ -143,15 +143,16 @@ pub(super) fn fit_inputs(files: Vec<RunInputRef>) -> Result<Vec<RunInputRef>, &'
     Ok(files)
 }
 
-/// The files `specs` name in `group`, in order, and the item rows read for them: a declared input
-/// by position, or a label's outputs by position. `item` reads an item row by run id.
+/// The files `specs` name in `group`, in order: a declared input by position, or a label's
+/// outputs by position. `item` reads an item row by run id; `rows` counts every row read for
+/// the start, refused or not, against [`host::MAX_EXPANDED_ITEMS`].
 pub fn expand_inputs(
     group: &RunGroup,
     specs: &[GroupInput],
     item: impl Fn(&str) -> Option<GroupItem>,
-) -> Result<(Vec<RunInputRef>, u32), &'static str> {
+    rows: &mut u32,
+) -> Result<Vec<RunInputRef>, &'static str> {
     let mut files = Vec::new();
-    let mut rows = 0usize;
     for spec in specs {
         match spec {
             GroupInput::Declared { at } => {
@@ -166,8 +167,8 @@ pub fn expand_inputs(
                     if done.len() >= from.saturating_add(count) {
                         break;
                     }
-                    rows += 1;
-                    if rows > host::MAX_EXPANDED_ITEMS {
+                    *rows = rows.saturating_add(1);
+                    if *rows as usize > host::MAX_EXPANDED_ITEMS {
                         return Err(host::EXPANSION_TOO_LARGE);
                     }
                     match item(&host::group_run_id(&group.id, label, index)) {
@@ -182,7 +183,7 @@ pub fn expand_inputs(
             }
         }
     }
-    Ok((files, u32::try_from(rows).unwrap_or(u32::MAX)))
+    Ok(files)
 }
 
 /// Why a group's start made no run: its budget grants nothing, or the run could not be queued.
@@ -387,8 +388,10 @@ impl AppMachine {
         } else {
             let _prev = group.next.insert(link.label.clone(), link.index + 1);
             let items = self.state.component.tables.group_items();
-            let inputs = expand_inputs(&group, &start.group_inputs, |run| items.get(run))
-                .and_then(|(files, _)| fit_inputs(files));
+            let mut rows = 0;
+            let inputs =
+                expand_inputs(&group, &start.group_inputs, |run| items.get(run), &mut rows)
+                    .and_then(fit_inputs);
             match (inputs, group.budget.grant(start.caps)) {
                 (Err(code), _) => Some(code),
                 (Ok(_), None) => Some(host::BUDGET_EXHAUSTED),

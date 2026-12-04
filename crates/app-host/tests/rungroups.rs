@@ -53,9 +53,9 @@ struct Records {
     unreadable: bool,
     groups: BTreeMap<String, GroupInfo>,
     ending: Option<String>,
-    /// How many item rows a run's positional inputs read to expand, or why they do not; none
-    /// reads no row.
-    expansion: Option<Result<u32, &'static str>>,
+    /// How many item rows a run's positional inputs read to expand, and why they do not, if
+    /// they do not; none reads no row.
+    expansion: Option<(u32, Option<&'static str>)>,
     /// The app's active runs.
     active: Vec<ActiveRun>,
 }
@@ -84,8 +84,8 @@ impl Runs for Records {
         &self,
         _id: &str,
         _inputs: &[GroupInput],
-    ) -> Result<Result<u32, &'static str>, String> {
-        Ok(self.expansion.unwrap_or(Ok(0)))
+    ) -> Result<(u32, Option<&'static str>), String> {
+        Ok(self.expansion.unwrap_or((0, None)))
     }
 }
 
@@ -754,7 +754,7 @@ fn a_group_run_names_its_inputs_by_position_and_the_node_bounds_what_they_expand
         expansion: Some(expansion),
         ..group_of(person(), None, BUDGET)
     };
-    let (h, ok) = start_with(with(Ok(0)), &[at(0)]);
+    let (h, ok) = start_with(with((0, None)), &[at(0)]);
     ok.unwrap();
     let out = h.finish(Status::Ok, Vec::new(), Usage::default());
     assert_eq!(out.compute_starts[0].group_inputs, [at(0)]);
@@ -764,11 +764,14 @@ fn a_group_run_names_its_inputs_by_position_and_the_node_bounds_what_they_expand
     );
 
     for code in [INPUT_NOT_IN_GROUP, SELECTOR_NOT_READY] {
-        assert_eq!(start_with(with(Err(code)), &[at(9)]).1.unwrap_err(), code);
+        assert_eq!(
+            start_with(with((0, Some(code))), &[at(9)]).1.unwrap_err(),
+            code
+        );
     }
     let specs: Vec<GroupInput> = (0..=MAX_RUN_INPUTS).map(|_| at(0)).collect();
     assert_eq!(
-        start_with(with(Ok(0)), &specs).1.unwrap_err(),
+        start_with(with((0, None)), &specs).1.unwrap_err(),
         RUN_TOO_MANY_INPUTS
     );
     // The file count is the specs' own: the host refuses it before the node reads a row.
@@ -778,7 +781,7 @@ fn a_group_run_names_its_inputs_by_position_and_the_node_bounds_what_they_expand
         count: u32::try_from(MAX_GROUP_RUN_INPUTS).unwrap(),
     };
     assert_eq!(
-        start_with(with(Ok(0)), &[at(0), wide]).1.unwrap_err(),
+        start_with(with((0, None)), &[at(0), wide]).1.unwrap_err(),
         RUN_TOO_MANY_INPUTS
     );
 }
@@ -786,7 +789,7 @@ fn a_group_run_names_its_inputs_by_position_and_the_node_bounds_what_they_expand
 #[test]
 fn the_host_judges_a_group_starts_inputs_without_their_sizes_and_charges_each_row_read() {
     let with = |rows| Records {
-        expansion: Some(Ok(rows)),
+        expansion: Some(rows),
         ..group_of(person(), None, BUDGET)
     };
     let selector = [GroupInput::Outputs {
@@ -794,12 +797,19 @@ fn the_host_judges_a_group_starts_inputs_without_their_sizes_and_charges_each_ro
         from: 0,
         count: 1,
     }];
-    let (mut few, a) = start_with(with(0), &selector);
-    let (mut many, b) = start_with(with(1_000), &selector);
+    let (mut few, a) = start_with(with((0, None)), &selector);
+    let (mut many, b) = start_with(with((1_000, None)), &selector);
     assert_eq!(a, b, "the answer does not depend on what the node read");
     assert_eq!(
         many.take_host_fuel() - few.take_host_fuel(),
         1_000 * FUEL_STATE_ACCESS
+    );
+    // A refusal is charged the rows read for it too.
+    let (mut refused, _) = start_with(with((700, Some(SELECTOR_NOT_READY))), &selector);
+    let (mut free, _) = start_with(with((0, Some(SELECTOR_NOT_READY))), &selector);
+    assert_eq!(
+        refused.take_host_fuel() - free.take_host_fuel(),
+        700 * FUEL_STATE_ACCESS
     );
 }
 

@@ -117,13 +117,14 @@ pub trait Runs: Send + Sync {
     fn ending_group(&self) -> Option<String>;
 
     /// Whether `inputs` of a run in group `id` expand now, by counts alone: the item rows read,
-    /// or the code that refuses them. Never the files: their ids and sizes stay in the node.
+    /// charged whatever the answer, and the code that refuses them, if any. Never the files:
+    /// their ids and sizes stay in the node.
     fn inputs_ready(
         &self,
         _id: &str,
         _inputs: &[GroupInput],
-    ) -> Result<Result<u32, &'static str>, String> {
-        Ok(Err(crate::groups::INPUT_NOT_IN_GROUP))
+    ) -> Result<(u32, Option<&'static str>), String> {
+        Ok((0, Some(crate::groups::INPUT_NOT_IN_GROUP)))
     }
 }
 

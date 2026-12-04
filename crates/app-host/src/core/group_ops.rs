@@ -147,14 +147,12 @@ impl HostCore {
         if files > MAX_GROUP_RUN_INPUTS {
             return Ok(Some(RUN_TOO_MANY_INPUTS));
         }
-        match self.runs.inputs_ready(group, inputs) {
-            Err(_) => Err(HostDenied::new(GROUP_RECORDS_UNREADABLE)),
-            Ok(Err(code)) => Ok(Some(code)),
-            Ok(Ok(rows)) => {
-                self.burn(u64::from(rows).saturating_mul(FUEL_STATE_ACCESS));
-                Ok(None)
-            }
+        let (rows, refused) = (self.runs.inputs_ready(group, inputs))
+            .map_err(|_| HostDenied::new(GROUP_RECORDS_UNREADABLE))?;
+        if refused.is_none() {
+            self.burn(u64::from(rows).saturating_mul(FUEL_STATE_ACCESS));
         }
+        Ok(refused)
     }
 
     /// Whether this invocation may act on group `id`: its creator's own call or xcall delivery,
