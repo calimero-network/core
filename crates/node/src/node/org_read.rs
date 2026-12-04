@@ -30,14 +30,6 @@ use crate::types::Org;
 /// at most an offerer, so a few at a time.
 pub const MAX_ORG_READ_ACCOUNTS: usize = 16;
 
-/// Whether a node holds only the tenant groups it votes in or runs apps of, once the cluster
-/// version brings `TenantsOnReplicas` (design step 3: learners tended to those nodes). Until
-/// then every system member is a learner of every tenant group, so a node that holds no copy of
-/// one yet is about to (an organization made a moment ago) and waits for it
-/// (`Node::org_fresh`), and no node reads an organization remotely but in tests
-/// (`Node::read_org_remotely`).
-const TENANTS_HELD_WHERE_USED: bool = false;
-
 /// The most nodes one read asks before it gives up: the leader this node last heard from, the
 /// group's three voters and one leader a voter named.
 pub const MAX_ORG_READ_TRIES: usize = 5;
@@ -172,6 +164,13 @@ impl Node {
         }
     }
 
+    /// [`Node::reads_org_remotely`], for a test to check. Tests only.
+    #[cfg(feature = "testing")]
+    #[must_use]
+    pub fn reads_org_remotely_for_test(&self, org: &str) -> bool {
+        self.reads_org_remotely(org)
+    }
+
     /// [`Node::standing`] of `accounts` in `org`, as a governance command carries it, for a
     /// test to read. Tests only.
     #[cfg(feature = "testing")]
@@ -231,21 +230,121 @@ impl Node {
     }
 
     /// Whether this node reads organization `org` from its tenant group's leader rather than
-    /// from a copy of its own: it holds none, the cluster version brings `TenantsOnReplicas`
-    /// and root records where the group votes. Below the version every node holds every
-    /// tenant, so this is never true there.
+    /// from a copy of its own: it is not one of the nodes meant to hold one
+    /// ([`Node::meant_to_hold`]). A node meant to hold a copy it has not caught up yet waits for
+    /// it (`Node::org_fresh`), never asks.
     pub(crate) fn reads_org_remotely(&self, org: &str) -> bool {
-        if self.told_to_read_remotely(org) {
-            return true;
-        }
-        TENANTS_HELD_WHERE_USED
-            && !self.tenant_holds(org)
-            && self.sys(|s| {
-                s.cluster_brings(crate::system::cluster_version::Feature::TenantsOnReplicas)
-                    && s.tenant_groups
+        self.told_to_read_remotely(org) || !self.meant_to_hold(org)
+    }
+
+    /// Wait (up to `Config::read_wait`) until root names organization `org`'s tenant group's
+    /// voters, so whether this node holds it ([`Node::meant_to_hold`]) is settled: an
+    /// organization made a moment ago is held everywhere until its group is founded, then only
+    /// where meant, and a request must not decide one way and judge the other. At once below
+    /// `TenantsOnReplicas` and for an organization root names no tenant group for.
+    pub(crate) async fn await_org_placed(&self, org: &str) {
+        let deadline = tokio::time::Instant::now() + self.config.read_wait;
+        loop {
+            let placed = self.sys(|s| {
+                !s.cluster_brings(crate::system::cluster_version::Feature::TenantsOnReplicas)
+                    || s.tenant_groups
                         .get(org)
-                        .is_some_and(|g| voters_of(s, *g).is_some())
-            })
+                        .is_none_or(|g| voters_of(s, *g).is_some())
+            });
+            if placed || tokio::time::Instant::now() >= deadline {
+                return;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        }
+    }
+
+    /// Whether tenant groups live only where they are used: the cluster version brings
+    /// `TenantsOnReplicas`. Below it every system member holds every tenant group.
+    pub(crate) fn tenants_held_where_used(&self) -> bool {
+        self.sys(|s| s.cluster_brings(crate::system::cluster_version::Feature::TenantsOnReplicas))
+    }
+
+    /// Whether this node is meant to hold organization `org`'s tenant group
+    /// ([design](https://github.com/calimero-network/core/blob/master/docs/design/organizations-on-their-replicas.md),
+    /// "Who holds a tenant group"): always below `TenantsOnReplicas`; from it, when root names
+    /// this node among the group's voters (`group_voters`, else `founding`), this node's own
+    /// copy says it votes, or it is a replica of one of the organization's apps. An
+    /// organization root names no group or voters for (deleted, or not founded yet) is held
+    /// where it was.
+    pub(crate) fn meant_to_hold(&self, org: &str) -> bool {
+        let me = self.config.node_id;
+        let named = self.sys_machine(|m| {
+            let s = &m.state;
+            if !s.cluster_brings(crate::system::cluster_version::Feature::TenantsOnReplicas) {
+                return true;
+            }
+            let Some(group) = s.tenant_groups.get(org) else {
+                return true;
+            };
+            voters_of(s, *group).is_none_or(|v| v.contains(&me))
+                || m.apps_on(me).any(|a| a.org == org)
+        });
+        named
+            || self
+                .hosted_tenant(org)
+                .is_some_and(|g| g.status().voters.contains(&me))
+    }
+
+    /// The organizations whose tenant groups this node is meant to hold, of those root names
+    /// ([`Node::meant_to_hold`]), read in one pass: each with its group and whether it is meant
+    /// here.
+    pub(crate) fn tenants_meant_here(&self) -> Vec<(crate::types::OrgId, u64, bool)> {
+        let me = self.config.node_id;
+        let voting_here: std::collections::BTreeSet<u64> = self
+            .tenants
+            .read()
+            .unwrap_or_else(PoisonError::into_inner)
+            .values()
+            .filter(|g| g.status().voters.contains(&me))
+            .map(|g| g.id())
+            .collect();
+        self.sys_machine(|m| {
+            let s = &m.state;
+            let all = !s.cluster_brings(crate::system::cluster_version::Feature::TenantsOnReplicas);
+            let running: std::collections::BTreeSet<&str> =
+                m.apps_on(me).map(|a| a.org.as_str()).collect();
+            s.tenant_groups
+                .iter()
+                .map(|(org, group)| {
+                    let meant = all
+                        || voting_here.contains(group)
+                        || voters_of(s, *group).is_none_or(|v| v.contains(&me))
+                        || running.contains(org.as_str());
+                    (org.clone(), *group, meant)
+                })
+                .collect()
+        })
+    }
+
+    /// The nodes that should hold tenant group `group` of organization `org` besides its
+    /// voters, as its leader adds them as learners: the replicas of the organization's apps,
+    /// and the voters root names that are still registered (a group whose voters move names
+    /// the new ones before they join: `Node::tend_placed_voters`).
+    pub(crate) fn tenant_learners_wanted(
+        &self,
+        org: &str,
+        group: u64,
+    ) -> std::collections::BTreeSet<u64> {
+        self.sys(|s| {
+            let mut want: std::collections::BTreeSet<u64> = s
+                .apps
+                .values()
+                .filter(|a| a.org == org)
+                .flat_map(|a| a.replicas.iter().copied())
+                .collect();
+            want.extend(
+                voters_of(s, group)
+                    .unwrap_or_default()
+                    .into_iter()
+                    .filter(|v| s.replica_node(v).is_some()),
+            );
+            want
+        })
     }
 
     /// Organization `org` as `accounts` see it, from its tenant group's leader (the module

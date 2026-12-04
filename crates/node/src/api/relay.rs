@@ -89,7 +89,7 @@ pub(super) async fn relay(
             _ => {}
         }
     }
-    let Some(holders) = holders_for(&node, org.as_deref(), app.as_deref()) else {
+    let Some(holders) = placed_holders_for(&node, org.as_deref(), app.as_deref()).await else {
         return next.run(req).await;
     };
     if req.headers().contains_key(RELAYED_HEADER) {
@@ -100,6 +100,21 @@ pub(super) async fn relay(
         Ok(resp) => resp,
         Err(e) => e.into_response(),
     }
+}
+
+/// [`holders_for`] once root names the voters of the organization's tenant group
+/// (`Node::await_org_placed`), so a request made right after its organization is not answered
+/// here and then judged as held elsewhere.
+async fn placed_holders_for(node: &Node, org: Option<&str>, app: Option<&str>) -> Option<Vec<u64>> {
+    let named = match (org, app) {
+        (Some(org), _) => Some(org.to_owned()),
+        (None, Some(app)) => node.sys(|s| s.apps.get(app).map(|a| a.org.clone())),
+        (None, None) => None,
+    };
+    if let Some(org) = named {
+        node.await_org_placed(&org).await;
+    }
+    holders_for(node, org, app)
 }
 
 /// The nodes to pass a request on to, in order, when this node reads the organization it names
@@ -146,7 +161,7 @@ pub(crate) async fn for_subject(
     body: axum::body::Bytes,
     chosen: bool,
 ) -> Option<Response> {
-    let holders = holders_for(node, org, app)?;
+    let holders = placed_holders_for(node, org, app).await?;
     if headers.contains_key(RELAYED_HEADER) {
         return Some(
             ApiError::unavailable("relayed to a node that holds no copy of the organization")

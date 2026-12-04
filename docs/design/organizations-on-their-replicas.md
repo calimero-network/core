@@ -288,10 +288,7 @@ is the exception.
    a spent invite (`Node::unbind_if_spent`), ask the organization's leader (`internal/org-read`
    answers an invite and the member ids). `Node::org_fresh` on a node without a copy fails at
    once and is counted (`Node::fresh_without_copy`), never judged on root's mirror, so a route
-   that does not relay yet shows in tests. All of it is off until step 3
-   (`org_read::TENANTS_HELD_WHERE_USED`): while every node is a learner of every tenant, a node
-   without a copy yet is about to hold one and waits for it, so only the tests' probe
-   (`Node::read_org_remotely`) reads remotely. What still reads root's mirror on a node without a
+   that does not relay yet shows in tests. What still reads root's mirror on a node without a
    copy, as it does on every node today (a lag like a learner's, no worse): the listings across
    an account's organizations (`GET /apps`, `GET /auth/apps`, `GET /auth/me`, the updates page,
    private releases in `GET /packages`). What must not, and step 3 settles: an app replica reads
@@ -300,9 +297,24 @@ is the exception.
    mirror. An install whose organization is chosen on the consent page itself is approved on
    the node that holds the request; through a node without a copy of the chosen organization it
    answers `503`.
-3. `tend_tenant_learners` (voters plus app replica nodes) behind the version; drop a tenant's data
-   when the node leaves it; turn on `TENANTS_HELD_WHERE_USED`, with "holds no copy" read as
-   "is not one of the nodes meant to hold it", so a voter or replica not yet seeded waits.
+3. Done (on [calimero-network/core#5851](https://github.com/calimero-network/core/pull/5851)):
+   from `TenantsOnReplicas` on, `Node::meant_to_hold` decides who holds a tenant group: the
+   voters root names (`group_voters`, else `founding`), a node whose own copy says it votes, and
+   the replicas of the organization's apps (`SystemMachine::apps_on`). The group's voting leader
+   adds the replicas as learners and removes every other learner (`Node::tend_tenant_learners`,
+   `calimero_log::Group::remove_learners`); a node no longer meant to hold a group drops its copy
+   after `TENANT_DROP_GRACE` (10 s), so a move does not drop and catch up a copy in a turn. A
+   move of a group's voters names the old and new voters on root together first
+   (`Node::tend_placed_voters`), so the new ones hold the group before they join, and root keeps
+   naming them until the last has caught up (`Node::record_group_voters`). "Holds no copy" is
+   "is not meant to hold one" (`Node::reads_org_remotely`): a node meant to hold a copy it has
+   not caught up yet waits for it. An organization made a moment ago is held everywhere until its
+   group is founded, so a request waits for root to name the voters first
+   (`Node::await_org_placed`) and never decides one way and judges the other. A system write
+   about an organization a node holds no copy of is written by a holder
+   (`internal/system/write`, `Node::sys_write_on_holder`): judging it and bringing the tenant's
+   replica of root in step need the tenant's records. The switch `TENANTS_HELD_WHERE_USED` is
+   gone. Test: `an_organization_is_held_by_its_voters_and_its_apps_replicas_only`.
 4. Tests above, docs ([replication](https://calimero-network.github.io/core/protocol/replication/),
    [reads](https://calimero-network.github.io/core/protocol/reads/)), mdma routing to a holder, and
    a count of the requests that reach a node without a copy (by path), which decides whether

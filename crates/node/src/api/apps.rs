@@ -694,6 +694,7 @@ async fn create_instance(
     };
     // An organization this node holds no copy of is judged where it is held
     // ([`held_elsewhere`]); a unit's members follow their instance there.
+    node.await_org_placed(&org).await;
     if depth == 0 && node.reads_org_remotely(&org) {
         return Err(held_elsewhere(&org));
     }

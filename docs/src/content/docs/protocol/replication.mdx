@@ -470,7 +470,17 @@ Tenant and session groups are placed across the fleet once the cluster version b
   replaced (a learner first, then the voter change), a group with fewer than three is topped up as
   nodes join, one with more keeps three (the session groups, founded with the cluster on a larger
   system group). A voter that is down stays, as an app replica does. A leader that voted itself
-  out changes nothing more. Every other system member is the group's learner.
+  out changes nothing more. Below `tenantsOnReplicas`, every other system member is the group's
+  learner.
+- **Held where used.** From `tenantsOnReplicas` on, a tenant group is held by its voters and the
+  replicas of its organization's apps only (`Node::meant_to_hold`): its leader adds the replicas
+  as learners and removes every other learner (`Node::tend_tenant_learners`), and a node no
+  longer meant to hold it drops its copy after `TENANT_DROP_GRACE` (10 s). A move of its voters
+  names the old and new voters on root together first, so the new ones hold it before they
+  join. A node that holds no copy relays requests about the organization to one that does, and
+  writes its commands through one (`internal/system/write`)
+  ([Access is judged fresh](/protocol/reads/#access-is-judged-fresh)). Session groups stay on
+  every system member.
 - **Recorded on root.** Once the cluster version brings `tenantsOnReplicas`, each group's leader
   records its voters on root when root's record differs (`NoteGroupVoters`,
   `SystemState::group_voters`, `Node::record_group_voters`), so a node that holds no copy of a

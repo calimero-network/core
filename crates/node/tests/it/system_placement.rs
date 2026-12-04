@@ -499,7 +499,7 @@ async fn an_apps_request_through_a_node_without_its_organization_reaches_a_repli
 }
 
 /// A five-node cluster with placement on, an organization Alice owns, and a node that holds no
-/// copy of it (one of its voters' complement, told to read it as such a node does): the
+/// copy of it (one of its voters' complement): the
 /// organization, its owner's client and passkey, and that node's index.
 async fn without_a_copy() -> (
     Cluster,
@@ -527,11 +527,13 @@ async fn without_a_copy() -> (
         })
     })
     .await;
-    c.nodes[outside]
+    // From `TenantsOnReplicas` on, a node that neither votes in the group nor runs one of the
+    // organization's apps holds no copy of it.
+    assert!(c.nodes[outside]
         .as_ref()
         .unwrap()
         .node
-        .read_org_remotely(&org, true);
+        .reads_org_remotely_for_test(&org));
     (c, alice, alice_pk, org, outside)
 }
 
@@ -577,7 +579,13 @@ async fn an_instance_made_through_a_node_without_a_copy_is_made_where_its_organi
         let in_org = node.sys(|s| s.apps.get(&app).map(|a| a.org.clone()));
         assert_eq!(in_org.as_deref(), Some(org.as_str()), "{body}");
     }
-    assert_eq!(node.relayed_requests(), before + 2, "both went to a holder");
+    // The first went to a holder; the second too, unless the first's replicas made this node a
+    // holder (a node that runs one of an organization's apps holds the organization).
+    let relayed = node.relayed_requests() - before;
+    assert!(
+        (1..=2).contains(&relayed),
+        "each went to a holder: {relayed} relayed"
+    );
     assert_eq!(node.fresh_without_copy(), 0, "no fresh read without a copy");
 }
 
@@ -669,11 +677,15 @@ async fn a_fresh_read_through_a_node_without_a_copy_fails_at_once_and_is_counted
         started.elapsed()
     );
     assert_eq!(node.fresh_without_copy(), 1, "counted");
-    node.read_org_remotely(&org, false);
-    assert!(node.judges_org_fresh(&org).await, "with its copy");
+    let voter = voters_of(&c, &org, 3).await[0];
+    let holder = &c.nodes[(voter - 1) as usize].as_ref().unwrap().node;
+    assert!(
+        holder.judges_org_fresh(&org).await,
+        "a voter reads its copy"
+    );
     assert_eq!(
-        node.fresh_without_copy(),
-        1,
+        holder.fresh_without_copy(),
+        0,
         "a read with a copy is not counted"
     );
 }
@@ -867,4 +879,94 @@ async fn a_client_following_holders_skips_the_relay_after_its_first_request() {
         before + 2,
         "relayed again once the holder stopped"
     );
+}
+
+/// From `TenantsOnReplicas` on, an organization's tenant group lives on its three voters and
+/// the replicas of its apps only: the group's leader adds an app's replicas as learners, every
+/// other node drops its copy, and once the app is gone its replicas that do not vote drop
+/// theirs too. Before, every node held every organization.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn an_organization_is_held_by_its_voters_and_its_apps_replicas_only() {
+    let c = Cluster::start(5).await;
+    placement_on(&c).await;
+    harness::poll::until(
+        harness::poll::EVENTUALLY,
+        "the cluster version brings tenants on replicas",
+        || {
+            c.nodes
+                .iter()
+                .flatten()
+                .all(|r| r.node.sys(|s| s.cluster_brings(Feature::TenantsOnReplicas)))
+        },
+    )
+    .await;
+    let (alice, _alice_pk) = signed_up(&c, 0, "alice").await;
+    let org = alice
+        .orgs()
+        .create("Acme", None, None)
+        .await
+        .unwrap()
+        .org_id;
+    let voters: BTreeSet<u64> = voters_of(&c, &org, 3).await.into_iter().collect();
+    let held = |want: &BTreeSet<u64>| {
+        c.nodes
+            .iter()
+            .flatten()
+            .all(|r| r.node.hosts_tenant(&org) == want.contains(&r.node.config.node_id))
+    };
+    let learners = || {
+        c.nodes
+            .iter()
+            .flatten()
+            .find_map(|r| r.node.tenant_status(&org).filter(|s| s.is_leader))
+            .map(|s| s.learners.into_iter().collect::<BTreeSet<u64>>())
+    };
+    let grace = calimero_node::node::TENANT_DROP_GRACE + FOUNDED;
+    harness::poll::until(grace, "only the voters hold the organization", || {
+        held(&voters)
+    })
+    .await;
+    assert_eq!(
+        learners(),
+        Some(BTreeSet::new()),
+        "no learners without apps"
+    );
+
+    let bundle = alice
+        .packages()
+        .bundle_put(harness::kv_wasm())
+        .await
+        .map(|b| b.hash)
+        .unwrap();
+    let app = alice
+        .apps()
+        .create(harness::typed(
+            json!({ "name": "kv", "bundle": &bundle, "org": &org }),
+        ))
+        .await
+        .unwrap()
+        .app_id;
+    let replicas: BTreeSet<u64> = c.nodes[0]
+        .as_ref()
+        .unwrap()
+        .node
+        .sys(|s| s.apps.get(&app).map(|a| a.replicas.clone()))
+        .unwrap()
+        .into_iter()
+        .collect();
+    let with_app: BTreeSet<u64> = voters.union(&replicas).copied().collect();
+    harness::poll::until(
+        grace,
+        "the app's replicas hold the organization too",
+        || held(&with_app) && learners() == Some(replicas.difference(&voters).copied().collect()),
+    )
+    .await;
+
+    let _gone = alice.apps().delete(&app).await.unwrap();
+    harness::poll::until(
+        grace,
+        "only the voters hold it once the app is gone",
+        || held(&voters) && learners() == Some(BTreeSet::new()),
+    )
+    .await;
 }
