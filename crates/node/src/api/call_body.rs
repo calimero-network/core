@@ -89,7 +89,7 @@ pub(super) async fn recorded(
     crate::node::may_replay(&spent, Some(sent), method, args)?;
     if spent.applied.status.carries_app_data() {
         let opened = crate::node::Opened {
-            files: spent.opened,
+            from: spent.opened,
             logged: spent.logged,
         };
         let own_page = p.bound_app().is_some();
