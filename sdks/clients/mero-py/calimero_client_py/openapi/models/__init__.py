@@ -190,27 +190,27 @@ from .consent_page_create_body_type_18_subject import ConsentPageCreateBodyType1
 from .consent_page_create_body_type_19 import ConsentPageCreateBodyType19
 from .consent_page_create_body_type_19_kind import ConsentPageCreateBodyType19Kind
 from .consent_page_create_body_type_19_subject import ConsentPageCreateBodyType19Subject
+from .consent_page_create_body_type_19_subject_new_org import (
+    ConsentPageCreateBodyType19SubjectNewOrg,
+)
 from .consent_page_create_body_type_1_kind import ConsentPageCreateBodyType1Kind
 from .consent_page_create_body_type_1_subject import ConsentPageCreateBodyType1Subject
 from .consent_page_create_body_type_2 import ConsentPageCreateBodyType2
 from .consent_page_create_body_type_20 import ConsentPageCreateBodyType20
 from .consent_page_create_body_type_20_kind import ConsentPageCreateBodyType20Kind
 from .consent_page_create_body_type_20_subject import ConsentPageCreateBodyType20Subject
+from .consent_page_create_body_type_20_subject_policy_type_0 import (
+    ConsentPageCreateBodyType20SubjectPolicyType0,
+)
+from .consent_page_create_body_type_20_subject_policy_type_0_auto_apply import (
+    ConsentPageCreateBodyType20SubjectPolicyType0AutoApply,
+)
 from .consent_page_create_body_type_21 import ConsentPageCreateBodyType21
 from .consent_page_create_body_type_21_kind import ConsentPageCreateBodyType21Kind
 from .consent_page_create_body_type_21_subject import ConsentPageCreateBodyType21Subject
-from .consent_page_create_body_type_21_subject_new_org import (
-    ConsentPageCreateBodyType21SubjectNewOrg,
-)
 from .consent_page_create_body_type_22 import ConsentPageCreateBodyType22
 from .consent_page_create_body_type_22_kind import ConsentPageCreateBodyType22Kind
 from .consent_page_create_body_type_22_subject import ConsentPageCreateBodyType22Subject
-from .consent_page_create_body_type_22_subject_policy_type_0 import (
-    ConsentPageCreateBodyType22SubjectPolicyType0,
-)
-from .consent_page_create_body_type_22_subject_policy_type_0_auto_apply import (
-    ConsentPageCreateBodyType22SubjectPolicyType0AutoApply,
-)
 from .consent_page_create_body_type_23 import ConsentPageCreateBodyType23
 from .consent_page_create_body_type_23_kind import ConsentPageCreateBodyType23Kind
 from .consent_page_create_body_type_23_subject import ConsentPageCreateBodyType23Subject
@@ -990,21 +990,21 @@ __all__ = (
     "ConsentPageCreateBodyType19",
     "ConsentPageCreateBodyType19Kind",
     "ConsentPageCreateBodyType19Subject",
+    "ConsentPageCreateBodyType19SubjectNewOrg",
     "ConsentPageCreateBodyType1Kind",
     "ConsentPageCreateBodyType1Subject",
     "ConsentPageCreateBodyType2",
     "ConsentPageCreateBodyType20",
     "ConsentPageCreateBodyType20Kind",
     "ConsentPageCreateBodyType20Subject",
+    "ConsentPageCreateBodyType20SubjectPolicyType0",
+    "ConsentPageCreateBodyType20SubjectPolicyType0AutoApply",
     "ConsentPageCreateBodyType21",
     "ConsentPageCreateBodyType21Kind",
     "ConsentPageCreateBodyType21Subject",
-    "ConsentPageCreateBodyType21SubjectNewOrg",
     "ConsentPageCreateBodyType22",
     "ConsentPageCreateBodyType22Kind",
     "ConsentPageCreateBodyType22Subject",
-    "ConsentPageCreateBodyType22SubjectPolicyType0",
-    "ConsentPageCreateBodyType22SubjectPolicyType0AutoApply",
     "ConsentPageCreateBodyType23",
     "ConsentPageCreateBodyType23Kind",
     "ConsentPageCreateBodyType23Subject",

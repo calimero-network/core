@@ -14111,85 +14111,6 @@
                       "kind": {
                         "type": "string",
                         "enum": [
-                          "createPublicLink"
-                        ]
-                      },
-                      "subject": {
-                        "type": "object",
-                        "properties": {
-                          "app": {
-                            "type": "string"
-                          },
-                          "label": {
-                            "type": "string"
-                          },
-                          "expiresAt": {
-                            "type": "integer",
-                            "format": "int64",
-                            "minimum": 0
-                          },
-                          "ratePerMinute": {
-                            "type": "integer",
-                            "format": "int64",
-                            "minimum": 0
-                          }
-                        },
-                        "required": [
-                          "app"
-                        ]
-                      },
-                      "returnTo": {
-                        "type": "string"
-                      }
-                    },
-                    "required": [
-                      "kind",
-                      "subject",
-                      "returnTo"
-                    ],
-                    "additionalProperties": false
-                  },
-                  {
-                    "type": "object",
-                    "properties": {
-                      "kind": {
-                        "type": "string",
-                        "enum": [
-                          "revokePublicLink"
-                        ]
-                      },
-                      "subject": {
-                        "type": "object",
-                        "properties": {
-                          "app": {
-                            "type": "string"
-                          },
-                          "link": {
-                            "type": "string"
-                          }
-                        },
-                        "required": [
-                          "app",
-                          "link"
-                        ]
-                      },
-                      "returnTo": {
-                        "type": "string"
-                      }
-                    },
-                    "required": [
-                      "kind",
-                      "subject",
-                      "returnTo"
-                    ],
-                    "additionalProperties": false
-                  },
-                  {
-                    "type": "object",
-                    "properties": {
-                      "kind": {
-                        "type": "string",
-                        "enum": [
                           "install"
                         ]
                       },
@@ -14319,6 +14240,85 @@
                     },
                     "required": [
                       "kind",
+                      "returnTo"
+                    ],
+                    "additionalProperties": false
+                  },
+                  {
+                    "type": "object",
+                    "properties": {
+                      "kind": {
+                        "type": "string",
+                        "enum": [
+                          "createPublicLink"
+                        ]
+                      },
+                      "subject": {
+                        "type": "object",
+                        "properties": {
+                          "app": {
+                            "type": "string"
+                          },
+                          "label": {
+                            "type": "string"
+                          },
+                          "expiresAt": {
+                            "type": "integer",
+                            "format": "int64",
+                            "minimum": 0
+                          },
+                          "ratePerMinute": {
+                            "type": "integer",
+                            "format": "int64",
+                            "minimum": 0
+                          }
+                        },
+                        "required": [
+                          "app"
+                        ]
+                      },
+                      "returnTo": {
+                        "type": "string"
+                      }
+                    },
+                    "required": [
+                      "kind",
+                      "subject",
+                      "returnTo"
+                    ],
+                    "additionalProperties": false
+                  },
+                  {
+                    "type": "object",
+                    "properties": {
+                      "kind": {
+                        "type": "string",
+                        "enum": [
+                          "revokePublicLink"
+                        ]
+                      },
+                      "subject": {
+                        "type": "object",
+                        "properties": {
+                          "app": {
+                            "type": "string"
+                          },
+                          "link": {
+                            "type": "string"
+                          }
+                        },
+                        "required": [
+                          "app",
+                          "link"
+                        ]
+                      },
+                      "returnTo": {
+                        "type": "string"
+                      }
+                    },
+                    "required": [
+                      "kind",
+                      "subject",
                       "returnTo"
                     ],
                     "additionalProperties": false
@@ -33903,7 +33903,9 @@
               "setEgress",
               "install",
               "updatePolicy",
-              "updates"
+              "updates",
+              "createPublicLink",
+              "revokePublicLink"
             ]
           },
           "status": {

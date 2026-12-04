@@ -6,9 +6,6 @@ from attrs import field as _attrs_field
 
 from ..types import UNSET, Unset
 
-from ..types import UNSET, Unset
-from typing import Union
-
 T = TypeVar("T", bound="ConsentPageCreateBodyType23Subject")
 
 
@@ -16,30 +13,40 @@ T = TypeVar("T", bound="ConsentPageCreateBodyType23Subject")
 class ConsentPageCreateBodyType23Subject:
     """
     Attributes:
-        org (Union[Unset, str]):
+        app (str):
+        link (str):
     """
 
-    org: Union[Unset, str] = UNSET
+    app: str
+    link: str
     additional_properties: dict[str, Any] = _attrs_field(init=False, factory=dict)
 
     def to_dict(self) -> dict[str, Any]:
-        org = self.org
+        app = self.app
+
+        link = self.link
 
         field_dict: dict[str, Any] = {}
         field_dict.update(self.additional_properties)
-        field_dict.update({})
-        if org is not UNSET:
-            field_dict["org"] = org
+        field_dict.update(
+            {
+                "app": app,
+                "link": link,
+            }
+        )
 
         return field_dict
 
     @classmethod
     def from_dict(cls: type[T], src_dict: Mapping[str, Any]) -> T:
         d = dict(src_dict)
-        org = d.pop("org", UNSET)
+        app = d.pop("app")
+
+        link = d.pop("link")
 
         consent_page_create_body_type_23_subject = cls(
-            org=org,
+            app=app,
+            link=link,
         )
 
         consent_page_create_body_type_23_subject.additional_properties = d

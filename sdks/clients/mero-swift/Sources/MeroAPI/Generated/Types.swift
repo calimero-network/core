@@ -10084,6 +10084,8 @@ public enum Components {
                 case install = "install"
                 case updatePolicy = "updatePolicy"
                 case updates = "updates"
+                case createPublicLink = "createPublicLink"
+                case revokePublicLink = "revokePublicLink"
             }
             /// - Remark: Generated from `#/components/schemas/ConsentResult/kind`.
             public var kind: Components.Schemas.ConsentResult.KindPayload
@@ -20965,170 +20967,6 @@ public enum Components {
                 ])
             }
         }
-        /// - Remark: Generated from `#/components/schemas/ConsentPageCreateBodyCreatePublicLink`.
-        public struct ConsentPageCreateBodyCreatePublicLink: Codable, Hashable, Sendable {
-            /// - Remark: Generated from `#/components/schemas/ConsentPageCreateBodyCreatePublicLink/kind`.
-            @frozen public enum KindPayload: String, Codable, Hashable, Sendable, CaseIterable {
-                case createPublicLink = "createPublicLink"
-            }
-            /// - Remark: Generated from `#/components/schemas/ConsentPageCreateBodyCreatePublicLink/kind`.
-            public var kind: Components.Schemas.ConsentPageCreateBodyCreatePublicLink.KindPayload
-            /// - Remark: Generated from `#/components/schemas/ConsentPageCreateBodyCreatePublicLink/subject`.
-            public struct SubjectPayload: Codable, Hashable, Sendable {
-                /// - Remark: Generated from `#/components/schemas/ConsentPageCreateBodyCreatePublicLink/subject/app`.
-                public var app: Swift.String
-                /// - Remark: Generated from `#/components/schemas/ConsentPageCreateBodyCreatePublicLink/subject/label`.
-                public var label: Swift.String?
-                /// - Remark: Generated from `#/components/schemas/ConsentPageCreateBodyCreatePublicLink/subject/expiresAt`.
-                public var expiresAt: Swift.Int64?
-                /// - Remark: Generated from `#/components/schemas/ConsentPageCreateBodyCreatePublicLink/subject/ratePerMinute`.
-                public var ratePerMinute: Swift.Int64?
-                /// Creates a new `SubjectPayload`.
-                ///
-                /// - Parameters:
-                ///   - app:
-                ///   - label:
-                ///   - expiresAt:
-                ///   - ratePerMinute:
-                public init(
-                    app: Swift.String,
-                    label: Swift.String? = nil,
-                    expiresAt: Swift.Int64? = nil,
-                    ratePerMinute: Swift.Int64? = nil
-                ) {
-                    self.app = app
-                    self.label = label
-                    self.expiresAt = expiresAt
-                    self.ratePerMinute = ratePerMinute
-                }
-                public enum CodingKeys: String, CodingKey {
-                    case app
-                    case label
-                    case expiresAt
-                    case ratePerMinute
-                }
-            }
-            /// - Remark: Generated from `#/components/schemas/ConsentPageCreateBodyCreatePublicLink/subject`.
-            public var subject: Components.Schemas.ConsentPageCreateBodyCreatePublicLink.SubjectPayload
-            /// - Remark: Generated from `#/components/schemas/ConsentPageCreateBodyCreatePublicLink/returnTo`.
-            public var returnTo: Swift.String
-            /// Creates a new `ConsentPageCreateBodyCreatePublicLink`.
-            ///
-            /// - Parameters:
-            ///   - kind:
-            ///   - subject:
-            ///   - returnTo:
-            public init(
-                kind: Components.Schemas.ConsentPageCreateBodyCreatePublicLink.KindPayload,
-                subject: Components.Schemas.ConsentPageCreateBodyCreatePublicLink.SubjectPayload,
-                returnTo: Swift.String
-            ) {
-                self.kind = kind
-                self.subject = subject
-                self.returnTo = returnTo
-            }
-            public enum CodingKeys: String, CodingKey {
-                case kind
-                case subject
-                case returnTo
-            }
-            public init(from decoder: any Decoder) throws {
-                let container = try decoder.container(keyedBy: CodingKeys.self)
-                self.kind = try container.decode(
-                    Components.Schemas.ConsentPageCreateBodyCreatePublicLink.KindPayload.self,
-                    forKey: .kind
-                )
-                self.subject = try container.decode(
-                    Components.Schemas.ConsentPageCreateBodyCreatePublicLink.SubjectPayload.self,
-                    forKey: .subject
-                )
-                self.returnTo = try container.decode(
-                    Swift.String.self,
-                    forKey: .returnTo
-                )
-                try decoder.ensureNoAdditionalProperties(knownKeys: [
-                    "kind",
-                    "subject",
-                    "returnTo"
-                ])
-            }
-        }
-        /// - Remark: Generated from `#/components/schemas/ConsentPageCreateBodyRevokePublicLink`.
-        public struct ConsentPageCreateBodyRevokePublicLink: Codable, Hashable, Sendable {
-            /// - Remark: Generated from `#/components/schemas/ConsentPageCreateBodyRevokePublicLink/kind`.
-            @frozen public enum KindPayload: String, Codable, Hashable, Sendable, CaseIterable {
-                case revokePublicLink = "revokePublicLink"
-            }
-            /// - Remark: Generated from `#/components/schemas/ConsentPageCreateBodyRevokePublicLink/kind`.
-            public var kind: Components.Schemas.ConsentPageCreateBodyRevokePublicLink.KindPayload
-            /// - Remark: Generated from `#/components/schemas/ConsentPageCreateBodyRevokePublicLink/subject`.
-            public struct SubjectPayload: Codable, Hashable, Sendable {
-                /// - Remark: Generated from `#/components/schemas/ConsentPageCreateBodyRevokePublicLink/subject/app`.
-                public var app: Swift.String
-                /// - Remark: Generated from `#/components/schemas/ConsentPageCreateBodyRevokePublicLink/subject/link`.
-                public var link: Swift.String
-                /// Creates a new `SubjectPayload`.
-                ///
-                /// - Parameters:
-                ///   - app:
-                ///   - link:
-                public init(
-                    app: Swift.String,
-                    link: Swift.String
-                ) {
-                    self.app = app
-                    self.link = link
-                }
-                public enum CodingKeys: String, CodingKey {
-                    case app
-                    case link
-                }
-            }
-            /// - Remark: Generated from `#/components/schemas/ConsentPageCreateBodyRevokePublicLink/subject`.
-            public var subject: Components.Schemas.ConsentPageCreateBodyRevokePublicLink.SubjectPayload
-            /// - Remark: Generated from `#/components/schemas/ConsentPageCreateBodyRevokePublicLink/returnTo`.
-            public var returnTo: Swift.String
-            /// Creates a new `ConsentPageCreateBodyRevokePublicLink`.
-            ///
-            /// - Parameters:
-            ///   - kind:
-            ///   - subject:
-            ///   - returnTo:
-            public init(
-                kind: Components.Schemas.ConsentPageCreateBodyRevokePublicLink.KindPayload,
-                subject: Components.Schemas.ConsentPageCreateBodyRevokePublicLink.SubjectPayload,
-                returnTo: Swift.String
-            ) {
-                self.kind = kind
-                self.subject = subject
-                self.returnTo = returnTo
-            }
-            public enum CodingKeys: String, CodingKey {
-                case kind
-                case subject
-                case returnTo
-            }
-            public init(from decoder: any Decoder) throws {
-                let container = try decoder.container(keyedBy: CodingKeys.self)
-                self.kind = try container.decode(
-                    Components.Schemas.ConsentPageCreateBodyRevokePublicLink.KindPayload.self,
-                    forKey: .kind
-                )
-                self.subject = try container.decode(
-                    Components.Schemas.ConsentPageCreateBodyRevokePublicLink.SubjectPayload.self,
-                    forKey: .subject
-                )
-                self.returnTo = try container.decode(
-                    Swift.String.self,
-                    forKey: .returnTo
-                )
-                try decoder.ensureNoAdditionalProperties(knownKeys: [
-                    "kind",
-                    "subject",
-                    "returnTo"
-                ])
-            }
-        }
         /// - Remark: Generated from `#/components/schemas/ConsentPageCreateBodyInstall`.
         public struct ConsentPageCreateBodyInstall: Codable, Hashable, Sendable {
             /// - Remark: Generated from `#/components/schemas/ConsentPageCreateBodyInstall/kind`.
@@ -21423,6 +21261,170 @@ public enum Components {
                 )
                 self.subject = try container.decodeIfPresent(
                     Components.Schemas.ConsentPageCreateBodyUpdates.SubjectPayload.self,
+                    forKey: .subject
+                )
+                self.returnTo = try container.decode(
+                    Swift.String.self,
+                    forKey: .returnTo
+                )
+                try decoder.ensureNoAdditionalProperties(knownKeys: [
+                    "kind",
+                    "subject",
+                    "returnTo"
+                ])
+            }
+        }
+        /// - Remark: Generated from `#/components/schemas/ConsentPageCreateBodyCreatePublicLink`.
+        public struct ConsentPageCreateBodyCreatePublicLink: Codable, Hashable, Sendable {
+            /// - Remark: Generated from `#/components/schemas/ConsentPageCreateBodyCreatePublicLink/kind`.
+            @frozen public enum KindPayload: String, Codable, Hashable, Sendable, CaseIterable {
+                case createPublicLink = "createPublicLink"
+            }
+            /// - Remark: Generated from `#/components/schemas/ConsentPageCreateBodyCreatePublicLink/kind`.
+            public var kind: Components.Schemas.ConsentPageCreateBodyCreatePublicLink.KindPayload
+            /// - Remark: Generated from `#/components/schemas/ConsentPageCreateBodyCreatePublicLink/subject`.
+            public struct SubjectPayload: Codable, Hashable, Sendable {
+                /// - Remark: Generated from `#/components/schemas/ConsentPageCreateBodyCreatePublicLink/subject/app`.
+                public var app: Swift.String
+                /// - Remark: Generated from `#/components/schemas/ConsentPageCreateBodyCreatePublicLink/subject/label`.
+                public var label: Swift.String?
+                /// - Remark: Generated from `#/components/schemas/ConsentPageCreateBodyCreatePublicLink/subject/expiresAt`.
+                public var expiresAt: Swift.Int64?
+                /// - Remark: Generated from `#/components/schemas/ConsentPageCreateBodyCreatePublicLink/subject/ratePerMinute`.
+                public var ratePerMinute: Swift.Int64?
+                /// Creates a new `SubjectPayload`.
+                ///
+                /// - Parameters:
+                ///   - app:
+                ///   - label:
+                ///   - expiresAt:
+                ///   - ratePerMinute:
+                public init(
+                    app: Swift.String,
+                    label: Swift.String? = nil,
+                    expiresAt: Swift.Int64? = nil,
+                    ratePerMinute: Swift.Int64? = nil
+                ) {
+                    self.app = app
+                    self.label = label
+                    self.expiresAt = expiresAt
+                    self.ratePerMinute = ratePerMinute
+                }
+                public enum CodingKeys: String, CodingKey {
+                    case app
+                    case label
+                    case expiresAt
+                    case ratePerMinute
+                }
+            }
+            /// - Remark: Generated from `#/components/schemas/ConsentPageCreateBodyCreatePublicLink/subject`.
+            public var subject: Components.Schemas.ConsentPageCreateBodyCreatePublicLink.SubjectPayload
+            /// - Remark: Generated from `#/components/schemas/ConsentPageCreateBodyCreatePublicLink/returnTo`.
+            public var returnTo: Swift.String
+            /// Creates a new `ConsentPageCreateBodyCreatePublicLink`.
+            ///
+            /// - Parameters:
+            ///   - kind:
+            ///   - subject:
+            ///   - returnTo:
+            public init(
+                kind: Components.Schemas.ConsentPageCreateBodyCreatePublicLink.KindPayload,
+                subject: Components.Schemas.ConsentPageCreateBodyCreatePublicLink.SubjectPayload,
+                returnTo: Swift.String
+            ) {
+                self.kind = kind
+                self.subject = subject
+                self.returnTo = returnTo
+            }
+            public enum CodingKeys: String, CodingKey {
+                case kind
+                case subject
+                case returnTo
+            }
+            public init(from decoder: any Decoder) throws {
+                let container = try decoder.container(keyedBy: CodingKeys.self)
+                self.kind = try container.decode(
+                    Components.Schemas.ConsentPageCreateBodyCreatePublicLink.KindPayload.self,
+                    forKey: .kind
+                )
+                self.subject = try container.decode(
+                    Components.Schemas.ConsentPageCreateBodyCreatePublicLink.SubjectPayload.self,
+                    forKey: .subject
+                )
+                self.returnTo = try container.decode(
+                    Swift.String.self,
+                    forKey: .returnTo
+                )
+                try decoder.ensureNoAdditionalProperties(knownKeys: [
+                    "kind",
+                    "subject",
+                    "returnTo"
+                ])
+            }
+        }
+        /// - Remark: Generated from `#/components/schemas/ConsentPageCreateBodyRevokePublicLink`.
+        public struct ConsentPageCreateBodyRevokePublicLink: Codable, Hashable, Sendable {
+            /// - Remark: Generated from `#/components/schemas/ConsentPageCreateBodyRevokePublicLink/kind`.
+            @frozen public enum KindPayload: String, Codable, Hashable, Sendable, CaseIterable {
+                case revokePublicLink = "revokePublicLink"
+            }
+            /// - Remark: Generated from `#/components/schemas/ConsentPageCreateBodyRevokePublicLink/kind`.
+            public var kind: Components.Schemas.ConsentPageCreateBodyRevokePublicLink.KindPayload
+            /// - Remark: Generated from `#/components/schemas/ConsentPageCreateBodyRevokePublicLink/subject`.
+            public struct SubjectPayload: Codable, Hashable, Sendable {
+                /// - Remark: Generated from `#/components/schemas/ConsentPageCreateBodyRevokePublicLink/subject/app`.
+                public var app: Swift.String
+                /// - Remark: Generated from `#/components/schemas/ConsentPageCreateBodyRevokePublicLink/subject/link`.
+                public var link: Swift.String
+                /// Creates a new `SubjectPayload`.
+                ///
+                /// - Parameters:
+                ///   - app:
+                ///   - link:
+                public init(
+                    app: Swift.String,
+                    link: Swift.String
+                ) {
+                    self.app = app
+                    self.link = link
+                }
+                public enum CodingKeys: String, CodingKey {
+                    case app
+                    case link
+                }
+            }
+            /// - Remark: Generated from `#/components/schemas/ConsentPageCreateBodyRevokePublicLink/subject`.
+            public var subject: Components.Schemas.ConsentPageCreateBodyRevokePublicLink.SubjectPayload
+            /// - Remark: Generated from `#/components/schemas/ConsentPageCreateBodyRevokePublicLink/returnTo`.
+            public var returnTo: Swift.String
+            /// Creates a new `ConsentPageCreateBodyRevokePublicLink`.
+            ///
+            /// - Parameters:
+            ///   - kind:
+            ///   - subject:
+            ///   - returnTo:
+            public init(
+                kind: Components.Schemas.ConsentPageCreateBodyRevokePublicLink.KindPayload,
+                subject: Components.Schemas.ConsentPageCreateBodyRevokePublicLink.SubjectPayload,
+                returnTo: Swift.String
+            ) {
+                self.kind = kind
+                self.subject = subject
+                self.returnTo = returnTo
+            }
+            public enum CodingKeys: String, CodingKey {
+                case kind
+                case subject
+                case returnTo
+            }
+            public init(from decoder: any Decoder) throws {
+                let container = try decoder.container(keyedBy: CodingKeys.self)
+                self.kind = try container.decode(
+                    Components.Schemas.ConsentPageCreateBodyRevokePublicLink.KindPayload.self,
+                    forKey: .kind
+                )
+                self.subject = try container.decode(
+                    Components.Schemas.ConsentPageCreateBodyRevokePublicLink.SubjectPayload.self,
                     forKey: .subject
                 )
                 self.returnTo = try container.decode(

@@ -291,16 +291,6 @@ pub enum CreateBody {
         subject: EgressSubject,
         return_to: String,
     },
-    /// Make a public link of an instance; the app gets its token.
-    CreatePublicLink {
-        subject: public_links::CreatePublicLinkSubject,
-        return_to: String,
-    },
-    /// Revoke one of an instance's public links.
-    RevokePublicLink {
-        subject: public_links::RevokePublicLinkSubject,
-        return_to: String,
-    },
     /// Create an instance from a deployment's offer or a release: the install sheet.
     Install {
         subject: Box<InstallSubject>,
@@ -315,6 +305,16 @@ pub enum CreateBody {
     Updates {
         #[serde(default)]
         subject: UpdatesSubject,
+        return_to: String,
+    },
+    /// Make a public link of an instance; the app gets its token.
+    CreatePublicLink {
+        subject: public_links::CreatePublicLinkSubject,
+        return_to: String,
+    },
+    /// Revoke one of an instance's public links.
+    RevokePublicLink {
+        subject: public_links::RevokePublicLinkSubject,
         return_to: String,
     },
 }

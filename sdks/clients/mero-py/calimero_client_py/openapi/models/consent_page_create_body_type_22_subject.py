@@ -7,15 +7,7 @@ from attrs import field as _attrs_field
 from ..types import UNSET, Unset
 
 from ..types import UNSET, Unset
-from typing import cast
-from typing import cast, Union
 from typing import Union
-
-if TYPE_CHECKING:
-    from ..models.consent_page_create_body_type_22_subject_policy_type_0 import (
-        ConsentPageCreateBodyType22SubjectPolicyType0,
-    )
-
 
 T = TypeVar("T", bound="ConsentPageCreateBodyType22Subject")
 
@@ -24,84 +16,59 @@ T = TypeVar("T", bound="ConsentPageCreateBodyType22Subject")
 class ConsentPageCreateBodyType22Subject:
     """
     Attributes:
-        org (Union[Unset, str]):
-        app (Union[Unset, str]):
-        policy (Union['ConsentPageCreateBodyType22SubjectPolicyType0', None, Unset]):
+        app (str):
+        label (Union[Unset, str]):
+        expires_at (Union[Unset, int]):
+        rate_per_minute (Union[Unset, int]):
     """
 
-    org: Union[Unset, str] = UNSET
-    app: Union[Unset, str] = UNSET
-    policy: Union["ConsentPageCreateBodyType22SubjectPolicyType0", None, Unset] = UNSET
+    app: str
+    label: Union[Unset, str] = UNSET
+    expires_at: Union[Unset, int] = UNSET
+    rate_per_minute: Union[Unset, int] = UNSET
     additional_properties: dict[str, Any] = _attrs_field(init=False, factory=dict)
 
     def to_dict(self) -> dict[str, Any]:
-        from ..models.consent_page_create_body_type_22_subject_policy_type_0 import (
-            ConsentPageCreateBodyType22SubjectPolicyType0,
-        )
-
-        org = self.org
-
         app = self.app
 
-        policy: Union[None, Unset, dict[str, Any]]
-        if isinstance(self.policy, Unset):
-            policy = UNSET
-        elif isinstance(self.policy, ConsentPageCreateBodyType22SubjectPolicyType0):
-            policy = self.policy.to_dict()
-        else:
-            policy = self.policy
+        label = self.label
+
+        expires_at = self.expires_at
+
+        rate_per_minute = self.rate_per_minute
 
         field_dict: dict[str, Any] = {}
         field_dict.update(self.additional_properties)
-        field_dict.update({})
-        if org is not UNSET:
-            field_dict["org"] = org
-        if app is not UNSET:
-            field_dict["app"] = app
-        if policy is not UNSET:
-            field_dict["policy"] = policy
+        field_dict.update(
+            {
+                "app": app,
+            }
+        )
+        if label is not UNSET:
+            field_dict["label"] = label
+        if expires_at is not UNSET:
+            field_dict["expiresAt"] = expires_at
+        if rate_per_minute is not UNSET:
+            field_dict["ratePerMinute"] = rate_per_minute
 
         return field_dict
 
     @classmethod
     def from_dict(cls: type[T], src_dict: Mapping[str, Any]) -> T:
-        from ..models.consent_page_create_body_type_22_subject_policy_type_0 import (
-            ConsentPageCreateBodyType22SubjectPolicyType0,
-        )
-
         d = dict(src_dict)
-        org = d.pop("org", UNSET)
+        app = d.pop("app")
 
-        app = d.pop("app", UNSET)
+        label = d.pop("label", UNSET)
 
-        def _parse_policy(
-            data: object,
-        ) -> Union["ConsentPageCreateBodyType22SubjectPolicyType0", None, Unset]:
-            if data is None:
-                return data
-            if isinstance(data, Unset):
-                return data
-            try:
-                if not isinstance(data, dict):
-                    raise TypeError()
-                policy_type_0 = ConsentPageCreateBodyType22SubjectPolicyType0.from_dict(
-                    data
-                )
+        expires_at = d.pop("expiresAt", UNSET)
 
-                return policy_type_0
-            except:  # noqa: E722
-                pass
-            return cast(
-                Union["ConsentPageCreateBodyType22SubjectPolicyType0", None, Unset],
-                data,
-            )
-
-        policy = _parse_policy(d.pop("policy", UNSET))
+        rate_per_minute = d.pop("ratePerMinute", UNSET)
 
         consent_page_create_body_type_22_subject = cls(
-            org=org,
             app=app,
-            policy=policy,
+            label=label,
+            expires_at=expires_at,
+            rate_per_minute=rate_per_minute,
         )
 
         consent_page_create_body_type_22_subject.additional_properties = d

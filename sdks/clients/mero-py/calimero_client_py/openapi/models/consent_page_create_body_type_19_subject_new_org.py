@@ -6,11 +6,11 @@ from attrs import field as _attrs_field
 
 from ..types import UNSET, Unset
 
-T = TypeVar("T", bound="ConsentPageCreateBodyType21SubjectNewOrg")
+T = TypeVar("T", bound="ConsentPageCreateBodyType19SubjectNewOrg")
 
 
 @_attrs_define
-class ConsentPageCreateBodyType21SubjectNewOrg:
+class ConsentPageCreateBodyType19SubjectNewOrg:
     """
     Attributes:
         name (str):
@@ -37,12 +37,12 @@ class ConsentPageCreateBodyType21SubjectNewOrg:
         d = dict(src_dict)
         name = d.pop("name")
 
-        consent_page_create_body_type_21_subject_new_org = cls(
+        consent_page_create_body_type_19_subject_new_org = cls(
             name=name,
         )
 
-        consent_page_create_body_type_21_subject_new_org.additional_properties = d
-        return consent_page_create_body_type_21_subject_new_org
+        consent_page_create_body_type_19_subject_new_org.additional_properties = d
+        return consent_page_create_body_type_19_subject_new_org
 
     @property
     def additional_keys(self) -> list[str]:

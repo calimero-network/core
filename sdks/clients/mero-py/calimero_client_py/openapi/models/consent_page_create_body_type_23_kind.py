@@ -2,7 +2,7 @@ from enum import Enum
 
 
 class ConsentPageCreateBodyType23Kind(str, Enum):
-    UPDATES = "updates"
+    REVOKEPUBLICLINK = "revokePublicLink"
 
     def __str__(self) -> str:
         return str(self.value)

@@ -2569,6 +2569,10 @@ pub enum ConsentResultKind {
     UpdatePolicy,
     /// `updates`.
     Updates,
+    /// `createPublicLink`.
+    CreatePublicLink,
+    /// `revokePublicLink`.
+    RevokePublicLink,
     /// A value this client does not know yet.
     Other(String),
 }
@@ -2600,6 +2604,8 @@ impl ConsentResultKind {
             Self::Install => "install",
             Self::UpdatePolicy => "updatePolicy",
             Self::Updates => "updates",
+            Self::CreatePublicLink => "createPublicLink",
+            Self::RevokePublicLink => "revokePublicLink",
             Self::Other(s) => s,
         }
     }
@@ -2636,6 +2642,8 @@ impl<'de> Deserialize<'de> for ConsentResultKind {
             "install" => Self::Install,
             "updatePolicy" => Self::UpdatePolicy,
             "updates" => Self::Updates,
+            "createPublicLink" => Self::CreatePublicLink,
+            "revokePublicLink" => Self::RevokePublicLink,
             other => Self::Other(other.to_owned()),
         })
     }
@@ -8047,25 +8055,6 @@ pub struct ConsentPageCreateRequestSetEgressSubject {
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
-pub struct ConsentPageCreateRequestCreatePublicLinkSubject {
-    pub app: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub label: Option<String>,
-    #[serde(rename = "expiresAt")]
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub expires_at: Option<u64>,
-    #[serde(rename = "ratePerMinute")]
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub rate_per_minute: Option<u64>,
-}
-
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
-pub struct ConsentPageCreateRequestRevokePublicLinkSubject {
-    pub app: String,
-    pub link: String,
-}
-
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct ConsentPageCreateRequestInstallSubjectNewOrg {
     pub name: String,
 }
@@ -8162,6 +8151,25 @@ pub struct ConsentPageCreateRequestUpdatePolicySubject {
 pub struct ConsentPageCreateRequestUpdatesSubject {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub org: Option<String>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct ConsentPageCreateRequestCreatePublicLinkSubject {
+    pub app: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub label: Option<String>,
+    #[serde(rename = "expiresAt")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expires_at: Option<u64>,
+    #[serde(rename = "ratePerMinute")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rate_per_minute: Option<u64>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct ConsentPageCreateRequestRevokePublicLinkSubject {
+    pub app: String,
+    pub link: String,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -8283,18 +8291,6 @@ pub enum ConsentPageCreateRequest {
         return_to: String,
         subject: ConsentPageCreateRequestSetEgressSubject,
     },
-    #[serde(rename = "createPublicLink")]
-    CreatePublicLink {
-        #[serde(rename = "returnTo")]
-        return_to: String,
-        subject: ConsentPageCreateRequestCreatePublicLinkSubject,
-    },
-    #[serde(rename = "revokePublicLink")]
-    RevokePublicLink {
-        #[serde(rename = "returnTo")]
-        return_to: String,
-        subject: ConsentPageCreateRequestRevokePublicLinkSubject,
-    },
     #[serde(rename = "install")]
     Install {
         #[serde(rename = "returnTo")]
@@ -8313,6 +8309,18 @@ pub enum ConsentPageCreateRequest {
         return_to: String,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         subject: Option<ConsentPageCreateRequestUpdatesSubject>,
+    },
+    #[serde(rename = "createPublicLink")]
+    CreatePublicLink {
+        #[serde(rename = "returnTo")]
+        return_to: String,
+        subject: ConsentPageCreateRequestCreatePublicLinkSubject,
+    },
+    #[serde(rename = "revokePublicLink")]
+    RevokePublicLink {
+        #[serde(rename = "returnTo")]
+        return_to: String,
+        subject: ConsentPageCreateRequestRevokePublicLinkSubject,
     },
 }
 

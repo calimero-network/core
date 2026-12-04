@@ -5692,7 +5692,7 @@ export interface components {
         ConsentResult: {
             requestId: string;
             /** @enum {string} */
-            kind: "release" | "upgrade" | "upgradeUnit" | "delegate" | "outbound" | "createOrg" | "createInvite" | "acceptInvite" | "leaveOrg" | "removeMember" | "setMemberRole" | "setMemberTeams" | "removeMemberTeams" | "revokeInvite" | "renameOrg" | "deleteOrg" | "setCapabilities" | "setAllApps" | "setEgress" | "install" | "updatePolicy" | "updates";
+            kind: "release" | "upgrade" | "upgradeUnit" | "delegate" | "outbound" | "createOrg" | "createInvite" | "acceptInvite" | "leaveOrg" | "removeMember" | "setMemberRole" | "setMemberTeams" | "removeMemberTeams" | "revokeInvite" | "renameOrg" | "deleteOrg" | "setCapabilities" | "setAllApps" | "setEgress" | "install" | "updatePolicy" | "updates" | "createPublicLink" | "revokePublicLink";
             /** @enum {string} */
             status: "pending" | "approved" | "declined";
             /** Format: int64 */
@@ -15280,26 +15280,6 @@ export interface operations {
                     returnTo: string;
                 } | {
                     /** @enum {string} */
-                    kind: "createPublicLink";
-                    subject: {
-                        app: string;
-                        label?: string;
-                        /** Format: int64 */
-                        expiresAt?: number;
-                        /** Format: int64 */
-                        ratePerMinute?: number;
-                    };
-                    returnTo: string;
-                } | {
-                    /** @enum {string} */
-                    kind: "revokePublicLink";
-                    subject: {
-                        app: string;
-                        link: string;
-                    };
-                    returnTo: string;
-                } | {
-                    /** @enum {string} */
                     kind: "install";
                     subject: {
                         package: string;
@@ -15334,6 +15314,26 @@ export interface operations {
                     kind: "updates";
                     subject?: {
                         org?: string;
+                    };
+                    returnTo: string;
+                } | {
+                    /** @enum {string} */
+                    kind: "createPublicLink";
+                    subject: {
+                        app: string;
+                        label?: string;
+                        /** Format: int64 */
+                        expiresAt?: number;
+                        /** Format: int64 */
+                        ratePerMinute?: number;
+                    };
+                    returnTo: string;
+                } | {
+                    /** @enum {string} */
+                    kind: "revokePublicLink";
+                    subject: {
+                        app: string;
+                        link: string;
                     };
                     returnTo: string;
                 };
