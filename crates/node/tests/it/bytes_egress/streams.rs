@@ -146,10 +146,11 @@ async fn a_removed_member_streams_as_a_non_member() {
     not_found(stream(&w, &w.bob).await, "a removed member");
 }
 
-/// The app's own page runs the release's code under the member's session, so what it reads
-/// leaves the organization: egress must be declared and on, and each stream is logged.
+/// The app's own page is the release's signed bundle, which the organization approved with its
+/// declaration: a member or an admin signed in there streams once the release declares egress,
+/// switch or no switch, and each such stream is logged; off the page nothing is logged.
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
-async fn a_member_signed_in_on_the_apps_own_page_streams_as_a_non_member() {
+async fn a_member_on_the_apps_own_page_streams_under_the_declaration_and_is_logged() {
     let mut w = open_with(true, |cfg| cfg.apps_domain = Some("localhost".into())).await;
     let (dave, mut dave_pk) = signed_up(&w.c, 0, "dave").await;
     join(&w.alice, &mut w.alice_pk, &w.org, "member", &dave).await;
@@ -160,20 +161,63 @@ async fn a_member_signed_in_on_the_apps_own_page_streams_as_a_non_member() {
     let _s = erin.sign_in(&mut erin_pk).await;
     let page = on_own_page(&w.c, 0, &dave_pk).await;
     let admins = on_own_page(&w.c, 0, &erin_pk).await;
-    not_found(stream(&w, &page).await, "a member on the app's page, off");
-    not_found(stream(&w, &admins).await, "an admin on the app's page, off");
+    assert!(log_switch_off(&w).await, "the switch is off");
+    assert_eq!(
+        stream(&w, &page).await.unwrap(),
+        file_bytes(),
+        "a member, off"
+    );
+    assert_eq!(
+        stream(&w, &admins).await.unwrap(),
+        file_bytes(),
+        "an admin, off"
+    );
     assert_eq!(stream(&w, &dave).await.unwrap(), file_bytes(), "console");
-    assert!(log(&w).await.is_empty());
+    let rows = log(&w).await;
+    assert_eq!(rows.len(), 2, "only the page's streams: {rows:?}");
+    assert_eq!(rows[0].by, format!("account:{dave_id}"));
 
     set(&mut w, true).await;
     assert_eq!(stream(&w, &page).await.unwrap(), file_bytes(), "on");
-    assert_eq!(stream(&w, &dave).await.unwrap(), file_bytes(), "console");
-    let rows = log(&w).await;
-    assert_eq!(rows.len(), 1, "only the page's stream: {rows:?}");
-    assert_eq!(rows[0].by, format!("account:{dave_id}"));
+    set(&mut w, false).await;
+    assert_eq!(stream(&w, &page).await.unwrap(), file_bytes(), "off again");
+    let totals = w
+        .alice
+        .apps()
+        .bytes_egress_log(&w.app)
+        .await
+        .unwrap()
+        .totals;
+    assert_eq!(
+        totals.rows, 4,
+        "each page stream is logged, the console's none"
+    );
+}
 
+/// A non-member signed in on the app's own page is outside the organization: the declaration
+/// alone does not serve it, only the owner's switch on as well.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_non_member_on_the_apps_own_page_still_needs_the_switch() {
+    let mut w = open_with(true, |cfg| cfg.apps_domain = Some("localhost".into())).await;
+    let page = on_own_page(&w.c, 0, &w.carol_pk).await;
+    not_found(stream(&w, &page).await, "a non-member on the page, off");
+    assert!(log(&w).await.is_empty());
+    set(&mut w, true).await;
+    assert_eq!(stream(&w, &page).await.unwrap(), file_bytes(), "on");
+    assert_eq!(log(&w).await.len(), 1);
     set(&mut w, false).await;
     not_found(stream(&w, &page).await, "off again");
+}
+
+/// A release that declares no egress streams nothing to its own page, a member's session there
+/// included, while the member streams off the page as before.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn without_a_declaration_a_member_on_the_apps_own_page_streams_nothing() {
+    let mut w = open_with(false, |cfg| cfg.apps_domain = Some("localhost".into())).await;
+    let (page, console) = member_on_page(&mut w).await;
+    not_found(stream(&w, &page).await, "a member on the page, undeclared");
+    assert_eq!(stream(&w, &console).await.unwrap(), file_bytes(), "console");
+    assert!(log(&w).await.is_empty());
 }
 
 /// Membership is the organization's own record: a demotion, a removal or a promotion counts

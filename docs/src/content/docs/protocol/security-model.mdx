@@ -63,7 +63,8 @@ code, and app code beyond what its owner approved.
 - **An app's file leaving through the API** — an export hands the bytes only
   over the exporter's attested sealed channel, to the app's owner and its
   organization's members, and a streamed or public view serves a non-member only
-  under a declared, switched-on [bytes egress](/protocol/blobs/#bytes-egress).
+  under a declared, switched-on [bytes egress](/protocol/blobs/#bytes-egress); a
+  member on the app's own page streams, logged, under the release's declaration.
 - **Exfiltration over the network** — outbound HTTPS only to hosts the operator
   allows, under prefixes the app's signed manifest declares and its approver
   approved, from writing runs only. An API key goes only where the signed

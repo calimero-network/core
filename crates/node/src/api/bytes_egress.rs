@@ -5,7 +5,11 @@
 //!   turns it on (`{ on: true }`) or off, with a passkey either way. A new install starts off.
 //! - `GET /apps/{app}/egress/bytes`: they read the switch and whether the release declares it.
 //! - `GET /apps/{app}/egress/bytes/log`: they read the log of every stream to a caller outside
-//!   the owner and the organization's members.
+//!   the owner and the organization's members, and of every stream on the app's own page.
+//!
+//! A member's session on the app's own page streams once the release declares `bytes.egress`,
+//! switch or no switch: that page is the release's signed bundle, held by the node's CSP to the
+//! origins its manifest names, and the organization approved the release that declared it.
 
 use std::collections::BTreeSet;
 use std::sync::Arc;
@@ -173,22 +177,24 @@ pub(super) async fn bytes_egress_log(
     Ok(Json(BytesEgressLog { rows, totals }))
 }
 
-/// A non-member's stream asking, off its send loop, whether egress is still on for its app and
-/// for the apps its bytes came from: a definite off cuts it at once, a check that cannot be
-/// answered only once none was for [`EGRESS_GRACE`].
+/// A logged stream asking, off its send loop, whether egress is still open for its app (as
+/// [`Node::egress_open_for`] judges it) and for the apps its bytes came from: a definite no cuts
+/// it at once, a check that cannot be answered only once none was for [`EGRESS_GRACE`].
 pub(crate) struct EgressWatch {
     app: AppRecord,
     sources: Vec<String>,
+    member_on_page: bool,
     confirmed: Instant,
     asked: Instant,
     check: Option<JoinHandle<Result<bool, ApiError>>>,
 }
 
 impl EgressWatch {
-    pub(crate) fn new(app: AppRecord, sources: Vec<String>) -> Self {
+    pub(crate) fn new(app: AppRecord, sources: Vec<String>, member_on_page: bool) -> Self {
         Self {
             app,
             sources,
+            member_on_page,
             confirmed: Instant::now(),
             asked: Instant::now(),
             check: None,
@@ -209,9 +215,10 @@ impl EgressWatch {
         if self.check.is_none() && self.asked.elapsed() >= EGRESS_RECHECK {
             self.asked = Instant::now();
             let (node, app) = (Arc::clone(node), self.app.clone());
-            let sources = self.sources.clone();
+            let (sources, member_on_page) = (self.sources.clone(), self.member_on_page);
             self.check = Some(tokio::spawn(async move {
-                Ok(node.egress_open_now(&app).await? && node.sources_open(&sources).await?)
+                Ok(node.egress_open_for(&app, member_on_page).await?
+                    && node.sources_open(&sources).await?)
             }));
         }
         if self.confirmed.elapsed() >= tuned!(node, EGRESS_GRACE, EGRESS_GRACE) {
@@ -301,6 +308,22 @@ impl Node {
         self.egress_open_strong(app).await
     }
 
+    /// Whether the app's bytes may leave on a logged stream: for a member or the owner on the
+    /// app's own page (`member_on_page`), the running release declares `bytes.egress` on a
+    /// caught-up system state, the owner's switch aside; for anyone else,
+    /// [`Self::egress_open_now`]. `503` when it cannot say.
+    pub(crate) async fn egress_open_for(
+        &self,
+        app: &AppRecord,
+        member_on_page: bool,
+    ) -> Result<bool, ApiError> {
+        if !member_on_page {
+            return self.egress_open_now(app).await;
+        }
+        require_caught_up(self.caught_up_within_read_wait(&app.org).await)?;
+        Ok(self.declares_bytes_egress(&app.app_id, &app.bundle))
+    }
+
     /// [`Self::egress_open`] as the app's leader holds the switch; `503` when it cannot say.
     pub(crate) async fn egress_open_strong(&self, app: &AppRecord) -> Result<bool, ApiError> {
         let state = self.bytes_egress_strong(app, false).await?;
@@ -386,19 +409,23 @@ impl Node {
         Ok(())
     }
 
-    /// Lets a stream of `refs` (hex) and `bytes` start to a non-member `caller` once the app's
-    /// leader logged it, while egress is open for the app and for each of `sources`, the apps
-    /// the refs' bytes came from; otherwise `404`, `429` past the caller's starts of the minute,
-    /// or `503` when it was not logged.
+    /// Lets a stream of `refs` (hex) and `bytes` start to a non-member `caller`, or to a member
+    /// on the app's own page (`member_on_page`), once the app's leader logged it, while egress
+    /// is open for the app ([`Self::egress_open_for`]) and for each of `sources`, the apps the
+    /// refs' bytes came from; otherwise `404`, `429` past the caller's starts of the minute, or
+    /// `503` when it was not logged.
     pub(crate) async fn egress_stream(
         &self,
         app: &AppRecord,
         caller: &Caller,
         (refs, sources): (Vec<String>, &[String]),
         bytes: u64,
+        member_on_page: bool,
     ) -> Result<(), ApiError> {
-        self.egress_release(app, caller, (refs, sources), bytes, true)
-            .await
+        if !self.egress_open_for(app, member_on_page).await? || !self.sources_open(sources).await? {
+            return Err(ApiError::not_found("no such stream"));
+        }
+        self.egress_log(app, caller, refs, bytes, true).await
     }
 
     /// Logs the files a run for `caller` opened (hex id and size) before its answer goes out, when
@@ -433,21 +460,22 @@ impl Node {
             .iter()
             .fold(0, |sum: u64, (_, size)| sum.saturating_add(*size));
         let sources = self.sources_of(&app, &refs).await?;
-        self.egress_release(&app, caller, (refs, &sources), bytes, limited)
-            .await
+        if !self.egress_open_now(&app).await? || !self.sources_open(&sources).await? {
+            return Err(ApiError::not_found("no such stream"));
+        }
+        self.egress_log(&app, caller, refs, bytes, limited).await
     }
 
-    async fn egress_release(
+    /// Counts a release of `refs` and `bytes` to `caller` among its starts of the minute when
+    /// `limited` (`429` past them) and has the app's leader log it (`503` when it was not).
+    async fn egress_log(
         &self,
         app: &AppRecord,
         caller: &Caller,
-        (refs, sources): (Vec<String>, &[String]),
+        refs: Vec<String>,
         bytes: u64,
         limited: bool,
     ) -> Result<(), ApiError> {
-        if !self.egress_open_now(app).await? || !self.sources_open(sources).await? {
-            return Err(ApiError::not_found("no such stream"));
-        }
         let by = named(caller);
         let per_minute = tuned!(
             self,
