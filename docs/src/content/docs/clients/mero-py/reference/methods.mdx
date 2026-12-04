@@ -82,13 +82,10 @@ Generated from core's `docs/public/openapi.json`.
 | `policy_set(app, policy=…, confirm=None)` | `POST /apps/{app}/upgrade-policy` | Set an app's own update policy. **passkey**. *Refusals:* `400 BAD_UPGRADE_POLICY`, `403 ASSERTION_REFUSED`, `403 SIGN_COUNT_REPLAYED`, `409 FEATURE_NOT_ACTIVE` |
 | `presence_get(app)` | `GET /apps/{app}/presence` | Who is present |
 | `presence_publish(app, seq, state=…)` | `POST /apps/{app}/presence` | Publish presence. *Refusals:* `400 BAD_STATE` |
-| `public_files_approve(app, id, confirm=None)` | `POST /apps/{app}/files/{id}/public` | Approve a public file. **passkey**. *Refusals:* `403 ASSERTION_REFUSED`, `403 SIGN_COUNT_REPLAYED`, `409 FEATURE_NOT_ACTIVE`, `409 PUBLIC_NOT_DECLARED` |
-| `public_files_list(app)` | `GET /apps/{app}/files/public` | An app's public files. *Refusals:* `409 FEATURE_NOT_ACTIVE` |
-| `public_files_make_private(app, id)` | `DELETE /apps/{app}/files/{id}/public` | Make a file private. *Refusals:* `409 FEATURE_NOT_ACTIVE` |
-| `public_files_read(app, id)` | `GET /apps/{app}/files/{id}/public` | Read a public file. *Refusals:* `409 FEATURE_NOT_ACTIVE`, `429 TOO_MANY_READS` |
 | `public_link_create(app, label=…, expires_at=…, rate_per_minute=…, confirm=None)` | `POST /apps/{app}/public-links` | Make a public link of an instance. **passkey**. *Refusals:* `403 ASSERTION_REFUSED`, `403 SIGN_COUNT_REPLAYED`, `409 FEATURE_NOT_ACTIVE`, `409 PUBLIC_LINKS_OFF`, `429 QUOTA_EXCEEDED` |
 | `public_link_list(app)` | `GET /apps/{app}/public-links` | An instance's public links |
 | `public_link_revoke(app, link, confirm=None)` | `DELETE /apps/{app}/public-links/{link}` | Revoke a public link. **passkey**. *Refusals:* `403 ASSERTION_REFUSED`, `403 SIGN_COUNT_REPLAYED` |
+| `public_view_read(app, method, args=…, min_index=…)` | `GET /apps/{app}/public/{method}` | Read a public view. *Refusals:* `400 BAD_QUERY`, `429 TOO_MANY_READS`, `503 NOT_CAUGHT_UP` |
 | `run(app, run)` | `GET /apps/{app}/runs/{run}` | One compute run |
 | `run_logs(app, run)` | `GET /apps/{app}/runs/{run}/logs` | A compute run's attempt logs |
 | `runs(app, limit=…, before=…)` | `GET /apps/{app}/runs` | An app's compute runs. *Refusals:* `400 BAD_CURSOR`, `400 BAD_LIMIT` |

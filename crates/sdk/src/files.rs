@@ -133,20 +133,6 @@ pub fn grant_export(id: &BlobRef, ttl_secs: u32) -> Result<String> {
     crate::compute::grant_export(id, ttl_secs).map_err(fail)
 }
 
-/// Asks that the file `id`, one the app holds, be readable by anyone at
-/// `GET /apps/{app}/files/{id}/public`. The file stays private until the instance's owner or an
-/// admin of its organization approves the request with a passkey. Logged writes only, and only
-/// a release whose manifest declares `files.grants` `public`.
-pub fn request_public(id: &BlobRef) -> Result<()> {
-    crate::compute::request_public(id).map_err(fail)
-}
-
-/// Makes the file `id` private again, or drops its pending request; needs no approval. Logged
-/// writes only.
-pub fn make_private(id: &BlobRef) -> Result<()> {
-    crate::compute::make_private(id).map_err(fail)
-}
-
 impl Writer {
     /// Seals the file and returns the reference to store in state.
     pub fn finish(mut self) -> Result<BlobRef> {

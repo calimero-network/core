@@ -150,7 +150,7 @@ tests/migrations.rs
 `apps/kv-store/tests/migrations.rs` runs every one of them:
 
 ```rust
-use calimero_sdk::testing::{release_component, run_migration};
+use calimero_sdk::testing::{release_component, run_migration, skip_unlinked_release};
 
 #[test]
 fn every_release_upgrades_to_this_build() {
@@ -159,6 +159,9 @@ fn every_release_upgrades_to_this_build() {
         let version = path.file_stem().and_then(|s| s.to_str()).unwrap_or_default();
         let mpk = std::fs::read(dir.join("releases").join(format!("{version}.mpk"))).unwrap();
         let old = release_component(&mpk, None).unwrap();
+        if skip_unlinked_release(version, &old) {
+            continue;
+        }
         run_migration(&old, common::component(), common::org_of(&path), common::T0, &path)
             .unwrap_or_else(|e| panic!("{}: {e:#}", path.display()));
     }
@@ -168,6 +171,7 @@ fn every_release_upgrades_to_this_build() {
 - `release_component(mpk, service)` (feature `releases`) is the component of
   `service` (`None` for a single-service release) in a signed `.mpk`, after the
   signature and digest checks a node makes on install.
+- `skip_unlinked_release(version, component)` is true, and says so on stderr, for a release built on a `calimero:app` WIT minor this build does not link: such a release is a hard cutover, not an upgrade path.
 - `run_migration(from, to, org, now_ms, path)` starts the app on `from`, runs
   the scenario, and switches to `to` at its one `{ "op": "upgrade" }` step;
   saved variables carry across it. It returns the `TestApp` for more asserts.

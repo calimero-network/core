@@ -268,10 +268,23 @@ impl Node {
         })
     }
 
+    /// [`Self::egress_open`] as this node's own replica holds the switch, with no leader read;
+    /// `None` when this node holds no replica.
+    pub(crate) fn egress_open_here(&self, app: &AppRecord) -> Option<bool> {
+        let g = self.hosted(&app.app_id)?;
+        let state = g.read_local(|m, _| m.bytes_egress(false));
+        Some(self.egress_open(&app.app_id, &app.bundle, state.on_under()))
+    }
+
     /// [`Self::egress_open`] as the app's leader and a caught-up system state hold it; `503`
     /// when either cannot be read, which is not an answer of off.
     pub(crate) async fn egress_open_now(&self, app: &AppRecord) -> Result<bool, ApiError> {
         require_caught_up(self.caught_up_within_read_wait(&app.org).await)?;
+        self.egress_open_strong(app).await
+    }
+
+    /// [`Self::egress_open`] as the app's leader holds the switch; `503` when it cannot say.
+    pub(crate) async fn egress_open_strong(&self, app: &AppRecord) -> Result<bool, ApiError> {
         let state = self.bytes_egress_strong(app, false).await?;
         Ok(self.egress_open(&app.app_id, &app.bundle, state.on_under()))
     }

@@ -34,18 +34,22 @@ async fn metric_on_each_node(c: &Cluster, family: &str, app: &str, select: &str)
     out
 }
 
+/// A call's fuel in the usage tests: more than `spin` can burn before its wall clock, so it
+/// times out, and few enough that a day of such calls sums without saturating.
+const SPIN_FUEL: u64 = 1_000_000_000_000;
+
 /// An action counts once per attempt, on the leader that ran it, in
 /// `calimero_app_calls_total{kind="action"}`, and what the attempt used goes into the app's
 /// usage book, the same on every replica, which the developer's daily fuel cap reads: an
 /// action's fuel alone takes a developer over its cap. A call that times out is no
-/// mutation call, but its CPU is in the counters and the fuel it burned up to its deadline
-/// is in the book as one run.
+/// mutation call, but its CPU is in the counters and its whole fuel budget (the epoch stopped
+/// it, so the engine cannot know less) is in the book as one run.
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
 async fn actions_and_timed_out_calls_are_metered() {
     let c = Cluster::start_with(3, |cfg| {
         cfg.metrics_listen = Some("127.0.0.1:0".parse().unwrap());
         cfg.budget = Some(calimero_app_host::Budget {
-            fuel: u64::MAX,
+            fuel: SPIN_FUEL,
             ..calimero_app_host::Budget::call()
         });
     })
@@ -167,9 +171,10 @@ async fn actions_and_timed_out_calls_are_metered() {
     let (runs3, fuel3) =
         book(&usage_on_every_node(&c, &mut pk, &app, c.applied_on(leader, &app)).await);
     assert_eq!(runs3, runs2 + 1, "the timed-out call is one run");
-    assert!(
-        fuel3 > fuel2,
-        "the fuel it burned up to its deadline is in the book"
+    assert_eq!(
+        fuel3 - fuel2,
+        SPIN_FUEL,
+        "the epoch stopped it: its whole fuel budget is in the book"
     );
     assert_eq!(
         calls("mutation").await.iter().sum::<f64>(),
@@ -198,7 +203,7 @@ async fn actions_and_timed_out_calls_are_metered() {
     assert_eq!(e.code(), Some("TIMEOUT"), "{e}");
     let (_, fuel4) =
         book(&usage_on_every_node(&c, &mut pk, &app, c.applied_on(leader, &app)).await);
-    assert!(fuel4 > used + 1, "{fuel4}");
+    assert_eq!(fuel4, used + SPIN_FUEL, "{fuel4}");
     let refused = alice
         .apps()
         .call(

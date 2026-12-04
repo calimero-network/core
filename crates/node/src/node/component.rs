@@ -277,6 +277,7 @@ fn abi_check(
     view: bool,
     consented: bool,
     from_action: bool,
+    public_view: bool,
 ) -> Result<(), ApiError> {
     if super::reserved_method(method) {
         return Err(app_refusal("UnknownMethod"));
@@ -306,8 +307,12 @@ fn abi_check(
     if view && m.kind != MethodKind::View {
         return Err(app_refusal("NotAView"));
     }
+    // The public route reaches only a `publicView`, as the anonymous caller.
+    if public_view && !(view && m.public_view && matches!(caller, Caller::Public)) {
+        return Err(app_refusal("Forbidden"));
+    }
     match caller {
-        Caller::Public if !m.public => {
+        Caller::Public if !m.public && !public_view => {
             Err(ApiError::unauthenticated("sign in to call this method"))
         }
         // A visitor through a public link reaches only `#[app::public]` methods.
@@ -404,7 +409,6 @@ fn entry_bytes(cmd: &mut ComponentCmd) -> (Vec<u8>, bool) {
         | ComponentCmd::BlobsCollected { .. }
         | ComponentCmd::Sweep { .. }
         | ComponentCmd::File { .. }
-        | ComponentCmd::FilePublic { .. }
         | ComponentCmd::BytesEgress { .. }
         | ComponentCmd::Egressed { .. }
         | ComponentCmd::Barrier
@@ -1065,24 +1069,6 @@ impl Node {
             )
         })
         .unwrap_or(false)
-    }
-
-    /// Whether a run of `app_id` on `bundle` may ask that a file be public: the release the
-    /// app's record names declares `files.grants` `public`, once the cluster serves public
-    /// files ([Public files](https://calimero-network.github.io/core/protocol/blobs/#public-files)).
-    pub(crate) fn declares_public(&self, app_id: &str, bundle: &str) -> bool {
-        self.sys(|s| {
-            if !s.cluster_brings(crate::system::cluster_version::Feature::PublicFiles) {
-                return false;
-            }
-            let Some(app) = s.apps.get(app_id).filter(|a| a.bundle == bundle) else {
-                return false;
-            };
-            app.release
-                .as_ref()
-                .and_then(|at| s.packages.get(&at.package)?.versions.get(&at.version))
-                .is_some_and(|v| v.file_grants.contains(&calimero_bundle::FileGrants::Public))
-        })
     }
 
     /// Run one invocation of `app_id` against `state` and its blobs at `applied`.
@@ -2252,6 +2238,7 @@ impl Node {
                 false,
                 req.consent.is_some(),
                 req.action.is_some(),
+                false,
             ) {
                 refused = Some(e);
                 return Staged::Done(Proposal::Reply(Vec::new()));
@@ -2598,7 +2585,35 @@ impl Node {
         from_action: bool,
     ) -> Result<(), ApiError> {
         let prepared = self.prepared_for(&self.running_bundle(app)).await?;
-        abi_check(&prepared, method, caller, view, consented, from_action)
+        abi_check(
+            &prepared,
+            method,
+            caller,
+            view,
+            consented,
+            from_action,
+            false,
+        )
+    }
+
+    /// [`Self::abi_gate`] for the view `req` names, with the public route's rule.
+    pub(crate) async fn abi_gate_view(
+        &self,
+        app: &AppRecord,
+        req: &ViewRequest,
+    ) -> Result<(), ApiError> {
+        let prepared = self.prepared_for(&self.running_bundle(app)).await?;
+        let from_action = req.action.is_some();
+        let (method, caller) = (&req.method, &req.caller);
+        abi_check(
+            &prepared,
+            method,
+            caller,
+            true,
+            false,
+            from_action,
+            req.public_view,
+        )
     }
 
     /// The bundle `app` runs: the app group's own record on this replica, else (this
@@ -2849,6 +2864,7 @@ impl Node {
             true,
             false,
             req.action.is_some(),
+            req.public_view,
         )?;
         if record
             && !prepared
@@ -2981,7 +2997,7 @@ impl Node {
     }
 
     /// A component's blob, file or bytes egress command on its leader (`__blob`, `__blob_forget`,
-    /// `__file_public`, `__bytes_egress`, `__egressed`, ...), built by the API after judging who may.
+    /// `__bytes_egress`, `__egressed`, ...), built by the API after judging who may.
     pub(super) async fn component_blob_cmd(
         &self,
         g: &Group<AppMachine>,
@@ -2999,16 +3015,6 @@ impl Node {
                         metered: req.args["metered"].as_bool().unwrap_or(false),
                     },
                     "__blob_revoke" => ComponentCmd::BlobRevoke { id: id.clone() },
-                    "__file_public" => ComponentCmd::FilePublic {
-                        id: id.clone(),
-                        by: req.args["by"].as_str().map(str::to_owned),
-                        ts_ms: self.stamp(m),
-                    },
-                    "__file_private" => ComponentCmd::FilePublic {
-                        id: id.clone(),
-                        by: None,
-                        ts_ms: self.stamp(m),
-                    },
                     "__bytes_egress" => ComponentCmd::BytesEgress {
                         on: req.args["on"].as_bool().unwrap_or(false),
                         by: req.args["by"].as_str().unwrap_or_default().to_owned(),
@@ -3778,14 +3784,13 @@ impl calimero_app_host::ActionHost for NodeAction {
     fn view(&self, method: &str, args: &[u8]) -> Result<Vec<u8>, String> {
         let args = parse_args(args)?;
         let req = ViewRequest {
-            app_id: self.app_id.clone(),
-            method: method.to_owned(),
-            args,
-            caller: self.caller.clone(),
-            strong: true,
-            min_index: 0,
-            via: None,
             action: Some(self.key.clone()),
+            ..ViewRequest::new(
+                self.app_id.clone(),
+                method.to_owned(),
+                args,
+                self.caller.clone(),
+            )
         };
         let node = Arc::clone(&self.node);
         match self.wait(async move { node.view(&req).await }) {
@@ -3872,6 +3877,12 @@ impl Node {
             )
             .is_ok()
         })
+    }
+
+    /// Whether a leader's `timeout` final carries the wall-capped attempt's signed report: from
+    /// the logged cluster version that brings `Feature::SignedTimeouts` on.
+    pub(crate) fn signs_timeouts(&self) -> bool {
+        self.sys(|s| s.cluster_brings(crate::system::cluster_version::Feature::SignedTimeouts))
     }
 
     /// Whether a pipeline run's caller may name its own upload a run also made as an output
@@ -4270,14 +4281,8 @@ impl NodeXcall {
             self.node
                 .caller_for(&self.source, &target, method, self.person.as_ref());
         let req = ViewRequest {
-            app_id: target,
-            method: method.to_owned(),
-            args,
-            caller,
-            strong: true,
-            min_index: 0,
             via,
-            action: None,
+            ..ViewRequest::new(target, method.to_owned(), args, caller)
         };
         let (node, searches) = (Arc::clone(&self.node), self.searches.clone());
         Ok(Box::pin(async move {
@@ -4733,11 +4738,78 @@ mod tests {
             for (view, from_action) in [(false, false), (true, false), (false, true)] {
                 for method in ["digest", "onDone"] {
                     let refused =
-                        abi_check(&prepared, method, &caller, view, true, from_action).unwrap_err();
+                        abi_check(&prepared, method, &caller, view, true, from_action, false)
+                            .unwrap_err();
                     assert_eq!(refused.details["code"], "WrongKind", "{method} {caller:?}");
                 }
             }
         }
-        assert!(abi_check(&prepared, "plain", &Caller::System, false, true, false).is_ok());
+        assert!(abi_check(
+            &prepared,
+            "plain",
+            &Caller::System,
+            false,
+            true,
+            false,
+            false
+        )
+        .is_ok());
+    }
+
+    #[test]
+    fn the_anonymous_caller_reaches_a_public_view_only_through_the_public_route() {
+        let abi = calimero_app_host::Abi::from_json(&json!({
+            "abiVersion": 1,
+            "methods": {
+                "shown": { "kind": "view", "publicView": true },
+                "hidden": { "kind": "view" },
+            }
+        }))
+        .unwrap();
+        let prepared = Prepared {
+            hash: String::new(),
+            abi,
+            inner: std::sync::Arc::new(()),
+        };
+        let check = |method: &str, caller: &Caller, view: bool, route: bool| {
+            abi_check(&prepared, method, caller, view, true, false, route)
+        };
+        let account = Caller::Account {
+            account: "alice".to_owned(),
+        };
+        assert!(check("shown", &Caller::Public, true, true).is_ok());
+        for (what, got) in [
+            (
+                "an anonymous call elsewhere",
+                check("shown", &Caller::Public, true, false),
+            ),
+            (
+                "an unmarked view",
+                check("hidden", &Caller::Public, true, true),
+            ),
+            (
+                "an account through the route",
+                check("shown", &account, true, true),
+            ),
+            (
+                "a visitor through the route",
+                check(
+                    "shown",
+                    &Caller::Visitor {
+                        link: "l".to_owned(),
+                        key: "k".to_owned(),
+                    },
+                    true,
+                    true,
+                ),
+            ),
+            ("a call of it", check("shown", &Caller::Public, false, true)),
+        ] {
+            assert!(got.is_err(), "{what}");
+        }
+        assert!(
+            check("shown", &account, true, false).is_ok(),
+            "a signed-in caller as before"
+        );
     }
 }

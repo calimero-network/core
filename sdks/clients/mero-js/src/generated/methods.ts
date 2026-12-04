@@ -466,38 +466,6 @@ export function createRoutes(api: RouteClient) {
       presencePublish: (args: operations['presence_publish']['parameters']['path'] & operations['presence_publish']['requestBody']['content']['application/json'], options?: MethodOptions): Promise<operations['presence_publish']['responses'][200]['content']['application/json']> =>
         route(api, {"method":"POST","path":"/apps/{app}/presence","pathParams":["app"],"query":[],"body":"fields","optionalBody":false,"reply":"json"}, args as unknown as Record<string, unknown>, options) as Promise<operations['presence_publish']['responses'][200]['content']['application/json']>,
       /**
-       * Approve a public file.
-       *
-       * `POST /apps/{app}/files/{id}/public` (`public_files_approve`). **Who:** signed in (a session or an API key).
-       * Answers `412 CONFIRM_REQUIRED` first: give `confirm` (here or on the client); the passkey must verify the user `required`.
-       * A `421 WRONG_NODE` moves the client to the next node of the cluster.
-       */
-      publicFilesApprove: (args: operations['public_files_approve']['parameters']['path'] & Partial<NonNullable<operations['public_files_approve']['requestBody']>['content']['application/json']>, options?: MethodOptions): Promise<operations['public_files_approve']['responses'][200]['content']['application/json']> =>
-        route(api, {"method":"POST","path":"/apps/{app}/files/{id}/public","pathParams":["app","id"],"query":[],"body":"fields","optionalBody":true,"reply":"json","stepUp":true,"userVerification":"required"}, args as unknown as Record<string, unknown>, options) as Promise<operations['public_files_approve']['responses'][200]['content']['application/json']>,
-      /**
-       * An app's public files.
-       *
-       * `GET /apps/{app}/files/public` (`public_files_list`). **Who:** signed in (a session or an API key).
-       * A `421 WRONG_NODE` moves the client to the next node of the cluster.
-       */
-      publicFilesList: (args: operations['public_files_list']['parameters']['path'], options?: MethodOptions): Promise<operations['public_files_list']['responses'][200]['content']['application/json']> =>
-        route(api, {"method":"GET","path":"/apps/{app}/files/public","pathParams":["app"],"query":[],"body":"none","optionalBody":false,"reply":"json"}, args as unknown as Record<string, unknown>, options) as Promise<operations['public_files_list']['responses'][200]['content']['application/json']>,
-      /**
-       * Make a file private.
-       *
-       * `DELETE /apps/{app}/files/{id}/public` (`public_files_make_private`). **Who:** signed in (a session or an API key).
-       * A `421 WRONG_NODE` moves the client to the next node of the cluster.
-       */
-      publicFilesMakePrivate: (args: operations['public_files_make_private']['parameters']['path'], options?: MethodOptions): Promise<operations['public_files_make_private']['responses'][200]['content']['application/json']> =>
-        route(api, {"method":"DELETE","path":"/apps/{app}/files/{id}/public","pathParams":["app","id"],"query":[],"body":"none","optionalBody":false,"reply":"json"}, args as unknown as Record<string, unknown>, options) as Promise<operations['public_files_make_private']['responses'][200]['content']['application/json']>,
-      /**
-       * Read a public file.
-       *
-       * `GET /apps/{app}/files/{id}/public` (`public_files_read`). **Who:** anyone.
-       */
-      publicFilesRead: (args: operations['public_files_read']['parameters']['path'], options?: MethodOptions): Promise<Blob> =>
-        route(api, {"method":"GET","path":"/apps/{app}/files/{id}/public","pathParams":["app","id"],"query":[],"body":"none","optionalBody":false,"reply":"bytes"}, args as unknown as Record<string, unknown>, options) as Promise<Blob>,
-      /**
        * Make a public link of an instance.
        *
        * `POST /apps/{app}/public-links` (`public_link_create`). **Who:** an account holder (a passkey session not bound to an app's frontend).
@@ -523,6 +491,13 @@ export function createRoutes(api: RouteClient) {
        */
       publicLinkRevoke: (args: operations['public_link_revoke']['parameters']['path'] & Partial<NonNullable<operations['public_link_revoke']['requestBody']>['content']['application/json']>, options?: MethodOptions): Promise<operations['public_link_revoke']['responses'][200]['content']['application/json']> =>
         route(api, {"method":"DELETE","path":"/apps/{app}/public-links/{link}","pathParams":["app","link"],"query":[],"body":"fields","optionalBody":true,"reply":"json","stepUp":true,"userVerification":"required"}, args as unknown as Record<string, unknown>, options) as Promise<operations['public_link_revoke']['responses'][200]['content']['application/json']>,
+      /**
+       * Read a public view.
+       *
+       * `GET /apps/{app}/public/{method}` (`public_view_read`). **Who:** anyone.
+       */
+      publicViewRead: (args: operations['public_view_read']['parameters']['path'] & NonNullable<operations['public_view_read']['parameters']['query']>, options?: MethodOptions): Promise<Blob> =>
+        route(api, {"method":"GET","path":"/apps/{app}/public/{method}","pathParams":["app","method"],"query":["args","minIndex"],"body":"none","optionalBody":false,"reply":"bytes"}, args as unknown as Record<string, unknown>, options) as Promise<Blob>,
       /**
        * One compute run.
        *

@@ -59,10 +59,9 @@ pub use entry::{entry_bytes, EntryIds, EntryOf, MAX_ENTRY_BYTES};
 #[cfg(feature = "testing")]
 pub use files::MemoryFiles;
 pub use files::{
-    is_content_type, PublicChange, StreamPart, BAD_CONTENT_TYPE, EGRESS_OFF,
-    MAX_CONTENT_TYPE_BYTES, MAX_PUBLIC_CHANGES_PER_RUN, MAX_RUN_READ_BYTES, MAX_STREAM_PARTS,
-    PUBLIC_DISABLED, PUBLIC_NOT_DECLARED, PUBLIC_TOO_MANY, READ_TOO_LARGE, RUN_READ_TOO_MUCH,
-    STREAM_BAD_RANGE, STREAM_NO_PARTS, STREAM_TOO_MANY_PARTS, STREAM_TWICE,
+    is_content_type, StreamPart, BAD_CONTENT_TYPE, EGRESS_OFF, MAX_CONTENT_TYPE_BYTES,
+    MAX_RUN_READ_BYTES, MAX_STREAM_PARTS, READ_TOO_LARGE, RUN_READ_TOO_MUCH, STREAM_BAD_RANGE,
+    STREAM_NO_PARTS, STREAM_TOO_MANY_PARTS, STREAM_TWICE,
 };
 pub use files::{
     FileError, FileInfo, FileRead, FileWrite, Files, NewFile, NewSegment, NoFiles, PublishedFile,

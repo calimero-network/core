@@ -43,6 +43,9 @@ private const val RECEIPT_KEY_DOMAIN = "calimero.tee-attest.receipt-key.v3"
 private const val RECEIPT_VERSION_JOBS = 2L
 private val JOB_FAIL_REASONS = setOf("fuel", "memory", "trap", "app-error", "integrity", "cancelled")
 private val LEADER_FAIL_REASONS = setOf("lost", "refused", "timeout", "quota", "not-granted", "too-large")
+
+// Leader reasons whose proof may carry the job's signed report of the same reason (a wall-capped attempt).
+private val SIGNED_LEADER_REASONS = setOf("timeout")
 private val U64_MAX: BigInteger = BigInteger.ONE.shiftLeft(64).subtract(BigInteger.ONE)
 private const val U32_MAX = 0xffffffffL
 
@@ -698,7 +701,7 @@ private fun signedReason(
     val reason = outcome.removePrefix("failed:")
     if (reason in JOB_FAIL_REASONS) return Signed(reason)
     if (reason !in LEADER_FAIL_REASONS) bad()
-    return null
+    return if (reported && reason in SIGNED_LEADER_REASONS) Signed(reason) else null
 }
 
 /** Ed25519 as core's `verify_strict` reads it: a non-canonical S and a small-order key or R are refused as well as a bad signature. */
@@ -782,7 +785,8 @@ private fun proofFailure(
 /**
  * Checks one step run's proof (core's `check_proof`): it is the run the receipt's run, step and
  * index name, and either the leader ended it (no report, outputs or usage) or its job node signed
- * a report that says exactly what the proof says. Answers the job key and node of a signed one.
+ * a report that says exactly what the proof says (a wall-capped `failed:timeout` may carry its job's
+ * signed `timeout` report). Answers the job key and node of a signed one.
  */
 @Suppress("ThrowsCount", "CyclomaticComplexMethod", "ComplexCondition")
 private fun checkProof(

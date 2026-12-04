@@ -150,6 +150,23 @@ impl Files {
         Ok(out)
     }
 
+    /// Writes `len` bytes of `seed`'s stream as a file of `content_type` and keeps it.
+    pub fn put_typed(&mut self, content_type: String, len: u64, seed: u64) -> app::Result<PutOut> {
+        self.puts.add(1)?;
+        let mut hash = Sha256::new();
+        let mut writer = calimero_sdk::files::create_typed(&content_type)?;
+        for piece in stream(len, seed) {
+            hash.update(&piece);
+            writer.write_all(&piece)?;
+        }
+        let id = writer.finish()?;
+        self.kept.insert(&id.to_string(), &id)?;
+        Ok(PutOut {
+            id: id.to_string(),
+            sha256: hex(&hash.finalize()),
+        })
+    }
+
     /// Keeps the byte body of the call and answers its id; none when the call carried no body.
     #[app::accepts_body]
     pub fn put_body(&mut self) -> app::Result<Option<String>> {
@@ -250,6 +267,44 @@ impl Files {
         self.stream_parts(parts)
     }
 
+    /// `streamParts`, served to anyone at `/apps/{app}/public/publicParts`.
+    #[app::view]
+    #[app::public_view]
+    pub fn public_parts(&self, parts: Vec<PartArg>) -> app::Result<()> {
+        self.stream_parts(parts)
+    }
+
+    /// `readFile`, served to anyone: a public view reads bytes as any view does.
+    #[app::view]
+    #[app::public_view]
+    pub fn public_read(&self, id: BlobRef) -> app::Result<ReadOut> {
+        read_all(&id)
+    }
+
+    /// A plain value, served to anyone.
+    #[app::view]
+    #[app::public_view]
+    pub fn public_echo(&self, text: String) -> app::Result<String> {
+        Ok(text)
+    }
+
+    /// Never returns: the node's fuel or wall-clock budget stops it, as for any view.
+    #[app::view]
+    #[app::public_view]
+    pub fn public_spin(&self) -> app::Result<()> {
+        let mut n: u64 = 0;
+        loop {
+            n = std::hint::black_box(n.wrapping_add(1));
+        }
+    }
+
+    /// A view a public link's visitor may call, which is not a public view.
+    #[app::view]
+    #[app::public]
+    pub fn link_only(&self) -> app::Result<String> {
+        Ok("link".to_owned())
+    }
+
     /// Reads `rounds` times `max` bytes of the file in a view, answering how many came back.
     #[app::view]
     pub fn read_sum(&self, id: BlobRef, max: u64, rounds: u64) -> app::Result<u64> {
@@ -304,16 +359,6 @@ impl Files {
     #[app::view]
     pub fn grant_export(&self, id: BlobRef, ttl: u32) -> app::Result<String> {
         calimero_sdk::files::grant_export(&id, ttl)
-    }
-
-    /// Asks that the file `id` be readable by anyone, once a person approves.
-    pub fn request_public(&mut self, id: BlobRef) -> app::Result<()> {
-        calimero_sdk::files::request_public(&id)
-    }
-
-    /// Makes the file `id` private again.
-    pub fn make_private(&mut self, id: BlobRef) -> app::Result<()> {
-        calimero_sdk::files::make_private(&id)
     }
 
     /// Asks for a download grant of the id; a sealed file is refused.

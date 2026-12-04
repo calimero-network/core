@@ -97,6 +97,8 @@ WORKFLOWS = {
             "scripts/tests/path-dep-closure-test.py",
             "scripts/install.sh",
             "scripts/tests/install-test.sh",
+            "scripts/wit-cutover.py",
+            "scripts/tests/wit-cutover-test.py",
             # calimero-node's openapi test compares it with what the registry builds.
             "docs/public/openapi.json",
             "scripts/check-api-compat.py",
