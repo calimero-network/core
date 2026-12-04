@@ -6,12 +6,12 @@ use super::*;
 use crate::component::budget::Units;
 use crate::component::jobs::{job_file_id, JobChange, JobState, Submission};
 
-const BUDGET: Units = Units {
+pub(super) const BUDGET: Units = Units {
     fuel: 1_000,
     wall_ms: 60_000,
 };
 
-fn person() -> Caller {
+pub(super) fn person() -> Caller {
     Caller::Account {
         account: "ada".into(),
     }
@@ -27,15 +27,31 @@ fn submit(job: &str, max_usage: Option<Units>) -> JobChange {
     )
 }
 
-fn submit_of(job: &str, submission: Submission) -> JobChange {
+pub(super) fn submit_of(job: &str, submission: Submission) -> JobChange {
     JobChange::Submit {
         job: job.into(),
         submission,
+        methods: methods(),
+        owner: "alice".into(),
     }
 }
 
+/// The caps of the compute methods the leader read off the pinned component.
+pub(super) const RUNNER_CAPS: RunCaps = RunCaps {
+    fuel: 100,
+    memory_mib: 64,
+    wall_secs: 10,
+};
+
+pub(super) fn methods() -> BTreeMap<String, RunCaps> {
+    [("runner", RUNNER_CAPS), ("step", RUNNER_CAPS)]
+        .into_iter()
+        .map(|(m, c)| (m.to_owned(), c))
+        .collect()
+}
+
 /// A runner over the app's upload [`INPUT`], with file `2` as its one input.
-fn submission() -> Submission {
+pub(super) fn submission() -> Submission {
     Submission {
         runner: "runner".into(),
         yaml: fid(INPUT),
@@ -45,7 +61,7 @@ fn submission() -> Submission {
 }
 
 /// A world whose app holds files [`INPUT`] and `2`.
-fn world() -> World {
+pub(super) fn world() -> World {
     let mut w = World::new();
     w.last += 1;
     let a = w.r.apply(w.last, &file_by(2, 0, None, Some("a")));
@@ -55,7 +71,7 @@ fn world() -> World {
 
 /// A call by `caller`, through `via` when set, whose outcome carries `changes`; the caller stated
 /// [`BUDGET`].
-fn call_with(w: &mut World, caller: Caller, via: Option<&str>, changes: Vec<JobChange>) {
+pub(super) fn call_with(w: &mut World, caller: Caller, via: Option<&str>, changes: Vec<JobChange>) {
     call_stating(w, caller, via, Some(BUDGET), changes);
 }
 
@@ -436,7 +452,7 @@ fn an_open_job_whose_record_is_missing_refuses_a_submit_at_apply() {
 }
 
 /// Whether the app's record of file `id` is held, and how many references it has.
-fn seal_of(w: &World, id: &str) -> (bool, u64) {
+pub(super) fn seal_of(w: &World, id: &str) -> (bool, u64) {
     let raw = crate::component::parse_hex32(id).unwrap();
     let record = &w.r.machine.state.component.blobs.records[&raw];
     (record.file.held, record.refs)
@@ -457,9 +473,9 @@ fn a_job_keeps_held_copies_of_its_files_under_its_own_keys_and_the_apps_stay_the
         ids,
         [job_file_id("j1", &fid(INPUT)), job_file_id("j1", &fid(2))]
     );
-    for id in ids {
-        assert_eq!(seal_of(&w, id), (true, 1), "a held copy the job pins");
-    }
+    // Each copy is pinned by the job; tick 0, which reads the yaml, pins its copy once more.
+    assert_eq!(seal_of(&w, ids[0]), (true, 2), "the yaml");
+    assert_eq!(seal_of(&w, ids[1]), (true, 1), "the input");
     let file = &w.r.machine.state.component.blobs.records[&FileMark::fixture_id(2)];
     assert_eq!(job.inputs[0].size, file.size);
     assert_eq!(job.inputs[0].sha256, hex::encode(&file.file.sha256.0));
@@ -619,5 +635,33 @@ fn a_file_named_as_the_yaml_and_an_input_is_one_copy_pinned_once() {
     call_with(&mut w, person(), None, vec![submit_of("j1", s)]);
     let job = w.r.machine.job("j1").unwrap();
     assert_eq!(job.yaml.id, job.inputs[0].id);
-    assert_eq!(seal_of(&w, &job.yaml.id), (true, 1));
+    assert_eq!(
+        seal_of(&w, &job.yaml.id),
+        (true, 2),
+        "once by the job, once by tick 0"
+    );
+}
+
+#[test]
+fn a_submit_whose_pinned_methods_lack_its_runner_or_pass_their_limit_is_dropped_at_apply() {
+    let mut w = world();
+    let JobChange::Submit {
+        submission, owner, ..
+    } = submit("j1", None);
+    let mut lacking = methods();
+    let _runner = lacking.remove("runner");
+    let too_many = (0..=calimero_app_host::MAX_JOB_METHODS)
+        .map(|n| (format!("m{n}"), RUNNER_CAPS))
+        .chain(methods())
+        .collect();
+    for (j, methods) in [("jl", lacking), ("jm", too_many)] {
+        let change = JobChange::Submit {
+            job: j.into(),
+            submission: submission.clone(),
+            methods,
+            owner: owner.clone(),
+        };
+        call_with(&mut w, person(), None, vec![change]);
+        assert!(w.r.machine.job(j).is_none(), "{j}");
+    }
 }

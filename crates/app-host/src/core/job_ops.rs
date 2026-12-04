@@ -1,16 +1,17 @@
 //! Jobs from app code: `jobs.submit` from a logged write, recorded on the outcome and judged again
 //! at apply, where the node records the caller as the job's submitter; `jobs.status` from any run.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use super::HostCore;
-use crate::abi::MethodKind;
+use crate::abi::{ComputeCaps, MethodKind};
 use crate::fuel::FUEL_STATE_ACCESS;
 use crate::jobs::{
     runner_method, JobChange, JobStatus, Submission, BAD_MAX_USAGE, BAD_RUNNER, JOB_FILE_MISSING,
     JOB_FILE_SCOPED, JOB_INPUT_TWICE, JOB_RECORDS_UNREADABLE, JOB_SUBMITTER_UNKNOWN,
-    MAX_JOB_INPUTS, MAX_OPEN_JOBS, MAX_OPEN_JOBS_PER_ACCOUNT, MAX_USAGE_REQUIRED,
-    NOT_IN_RESULT_METHOD, NO_SUCH_JOB, ONE_JOB_PER_CALL, TOO_MANY_JOBS, TOO_MANY_JOB_INPUTS,
+    MAX_JOB_INPUTS, MAX_JOB_METHODS, MAX_OPEN_JOBS, MAX_OPEN_JOBS_PER_ACCOUNT, MAX_USAGE_REQUIRED,
+    NOT_IN_RESULT_METHOD, NO_SUCH_JOB, ONE_JOB_PER_CALL, TOO_MANY_COMPUTE_METHODS, TOO_MANY_JOBS,
+    TOO_MANY_JOB_INPUTS,
 };
 use crate::runs::{NOT_A_COMPUTE_METHOD, NO_COMPUTE_COMPONENT};
 use crate::types::{Caller, HostDenied, InvocationKind};
@@ -28,11 +29,16 @@ impl HostCore {
         if let Some(refused) = self.unfit_submit(&s)? {
             return Ok(Err(refused.to_owned()));
         }
+        let methods = self.compute_methods();
+        if methods.len() > MAX_JOB_METHODS {
+            return Ok(Err(TOO_MANY_COMPUTE_METHODS.to_owned()));
+        }
         // A job's runs are `<job>.t<n>` and `<job>.s<n>.<step>`, so a job id has no dot.
         let job = format!("j{}", self.unique_id()?.replace('.', "-"));
         self.job_changes.push(JobChange::Submit {
             job: job.clone(),
             submission: s,
+            methods,
         });
         Ok(Ok(job))
     }
@@ -43,6 +49,16 @@ impl HostCore {
         self.burn_call(FUEL_STATE_ACCESS, id.len());
         let status = (self.runs.job(id)).map_err(|_| HostDenied::new(JOB_RECORDS_UNREADABLE))?;
         Ok(status.ok_or_else(|| NO_SUCH_JOB.to_owned()))
+    }
+
+    /// The compute methods of the running component, with their caps.
+    fn compute_methods(&self) -> BTreeMap<String, ComputeCaps> {
+        (self.abi.methods.iter())
+            .filter_map(|(name, m)| match &m.kind {
+                MethodKind::Compute(caps) => Some((name.clone(), caps.clone())),
+                _ => None,
+            })
+            .collect()
     }
 
     /// Why `s` cannot be submitted, in a fixed order so every node answers the same. Each file
