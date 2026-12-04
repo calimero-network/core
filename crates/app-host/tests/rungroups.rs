@@ -11,14 +11,14 @@ use std::sync::Arc;
 use calimero_app_host::{
     Abi, ActiveRun, Caller, Directory, FileError, FileInfo, FileRead, FileWrite, Files,
     GroupChange, GroupInfo, GroupInput, GroupLink, GroupPolicy, HostCore, Invocation,
-    InvocationKind, Limits, OpenGroups, OrgRole, RunInput, Runs, Status, TimerCtx, Units, Usage,
-    BAD_LABEL, BAD_MAX_USAGE, BUDGET_EXHAUSTED, GROUP_CREATOR_UNKNOWN, INDEX_TAKEN,
+    InvocationKind, Limits, OpenGroups, OrgRole, Runs, Status, TimerCtx, Units, Usage, BAD_LABEL,
+    BAD_MAX_USAGE, BUDGET_EXHAUSTED, FUEL_STATE_ACCESS, GROUP_CREATOR_UNKNOWN, INDEX_TAKEN,
     INPUT_NOT_IN_GROUP, INPUT_NOT_NAMEABLE, MAX_GROUP_ID_BYTES, MAX_GROUP_INPUTS, MAX_GROUP_LABELS,
     MAX_GROUP_RUNS, MAX_GROUP_RUN_INPUTS, MAX_LABEL_BYTES, MAX_OPEN_GROUPS,
-    MAX_OPEN_GROUPS_PER_CREATOR, MAX_RUN_INPUTS, MAX_RUN_INPUT_BYTES, MAX_STARTS_PER_RUN,
-    MAX_USAGE_REQUIRED, NOT_A_COMPUTE_METHOD, NOT_IN_RESULT_METHOD, NO_SUCH_GROUP,
-    ONE_GROUP_PER_CALL, RUN_INPUTS_TOO_LARGE, RUN_TOO_MANY_INPUTS, SELECTOR_NOT_READY,
-    TOO_MANY_GROUPS, TOO_MANY_GROUP_INPUTS, TOO_MANY_GROUP_RUNS, TOO_MANY_LABELS,
+    MAX_OPEN_GROUPS_PER_CREATOR, MAX_RUN_INPUTS, MAX_STARTS_PER_RUN, MAX_USAGE_REQUIRED,
+    NOT_A_COMPUTE_METHOD, NOT_IN_RESULT_METHOD, NO_SUCH_GROUP, ONE_GROUP_PER_CALL,
+    RUN_TOO_MANY_INPUTS, SELECTOR_NOT_READY, TOO_MANY_GROUPS, TOO_MANY_GROUP_INPUTS,
+    TOO_MANY_GROUP_RUNS, TOO_MANY_LABELS,
 };
 use serde_json::json;
 
@@ -52,8 +52,9 @@ struct Records {
     unreadable: bool,
     groups: BTreeMap<String, GroupInfo>,
     ending: Option<String>,
-    /// What a run's positional inputs expand to; none expands to no files.
-    expansion: Option<Result<Vec<RunInput>, &'static str>>,
+    /// How many item rows a run's positional inputs read to expand, or why they do not; none
+    /// reads no row.
+    expansion: Option<Result<u32, &'static str>>,
 }
 
 impl Runs for Records {
@@ -76,12 +77,12 @@ impl Runs for Records {
         self.ending.clone()
     }
 
-    fn expand(
+    fn inputs_ready(
         &self,
         _id: &str,
         _inputs: &[GroupInput],
-    ) -> Result<Result<Vec<RunInput>, &'static str>, String> {
-        Ok(self.expansion.clone().unwrap_or_else(|| Ok(Vec::new())))
+    ) -> Result<Result<u32, &'static str>, String> {
+        Ok(self.expansion.unwrap_or(Ok(0)))
     }
 }
 
@@ -743,14 +744,6 @@ fn start_with(records: Records, inputs: &[GroupInput]) -> (HostCore, Result<Stri
     (h, r)
 }
 
-fn input(n: u8, size: u64) -> RunInput {
-    RunInput {
-        id: file(n),
-        size,
-        sha256: vec![n; 32],
-    }
-}
-
 #[test]
 fn a_group_run_names_its_inputs_by_position_and_the_node_bounds_what_they_expand_to() {
     let at = |i| GroupInput::Declared(i);
@@ -758,7 +751,7 @@ fn a_group_run_names_its_inputs_by_position_and_the_node_bounds_what_they_expand
         expansion: Some(expansion),
         ..group_of(person(), None, BUDGET)
     };
-    let (h, ok) = start_with(with(Ok(vec![input(1, 5)])), &[at(0)]);
+    let (h, ok) = start_with(with(Ok(0)), &[at(0)]);
     ok.unwrap();
     let out = h.finish(Status::Ok, Vec::new(), Usage::default());
     assert_eq!(out.compute_starts[0].group_inputs, [at(0)]);
@@ -772,17 +765,37 @@ fn a_group_run_names_its_inputs_by_position_and_the_node_bounds_what_they_expand
     }
     let specs: Vec<GroupInput> = (0..=MAX_RUN_INPUTS).map(|_| at(0)).collect();
     assert_eq!(
-        start_with(with(Ok(Vec::new())), &specs).1.unwrap_err(),
+        start_with(with(Ok(0)), &specs).1.unwrap_err(),
         RUN_TOO_MANY_INPUTS
     );
-    let wide: Vec<RunInput> = (0..=MAX_GROUP_RUN_INPUTS).map(|_| input(1, 1)).collect();
+    // The file count is the specs' own: the host refuses it before the node reads a row.
+    let wide = GroupInput::Outputs {
+        label: "a".into(),
+        from: 0,
+        count: u32::try_from(MAX_GROUP_RUN_INPUTS).unwrap(),
+    };
     assert_eq!(
-        start_with(with(Ok(wide)), &[at(0)]).1.unwrap_err(),
+        start_with(with(Ok(0)), &[at(0), wide]).1.unwrap_err(),
         RUN_TOO_MANY_INPUTS
     );
-    let big = vec![input(1, MAX_RUN_INPUT_BYTES), input(2, 1)];
+}
+
+#[test]
+fn the_host_judges_a_group_starts_inputs_without_their_sizes_and_charges_each_row_read() {
+    let with = |rows| Records {
+        expansion: Some(Ok(rows)),
+        ..group_of(person(), None, BUDGET)
+    };
+    let selector = [GroupInput::Outputs {
+        label: "a".into(),
+        from: 0,
+        count: 1,
+    }];
+    let (mut few, a) = start_with(with(0), &selector);
+    let (mut many, b) = start_with(with(1_000), &selector);
+    assert_eq!(a, b, "the answer does not depend on what the node read");
     assert_eq!(
-        start_with(with(Ok(big)), &[at(0)]).1.unwrap_err(),
-        RUN_INPUTS_TOO_LARGE
+        many.take_host_fuel() - few.take_host_fuel(),
+        1_000 * FUEL_STATE_ACCESS
     );
 }

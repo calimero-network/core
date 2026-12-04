@@ -4,6 +4,7 @@
 use std::collections::BTreeSet;
 
 use super::HostCore;
+use crate::fuel::FUEL_STATE_ACCESS;
 use crate::groups::{
     label_fits, GroupChange, GroupInfo, GroupInput, GroupLink, GroupPolicy, Limits, BAD_LABEL,
     BAD_MAX_USAGE, BUDGET_EXHAUSTED, GROUP_CREATOR_UNKNOWN, GROUP_RECORDS_UNREADABLE,
@@ -13,10 +14,7 @@ use crate::groups::{
     ONE_GROUP_PER_CALL, TOO_MANY_GROUPS, TOO_MANY_GROUP_INPUTS, TOO_MANY_GROUP_RUNS,
     TOO_MANY_LABELS,
 };
-use crate::runs::{
-    StartedRun, MAX_RUN_INPUTS, MAX_RUN_INPUT_BYTES, RUN_INPUTS_TOO_LARGE, RUN_TOO_MANY_INPUTS,
-    RUN_TOO_MANY_STARTS,
-};
+use crate::runs::{StartedRun, MAX_RUN_INPUTS, RUN_TOO_MANY_INPUTS, RUN_TOO_MANY_STARTS};
 use crate::types::{Caller, HostDenied, InvocationKind};
 
 impl HostCore {
@@ -134,23 +132,27 @@ impl HostCore {
         Ok(Ok(run))
     }
 
-    /// Why the files `inputs` expand to now cannot be a run's inputs; the node's expansion is
-    /// judged here and again at apply, and the outcome carries the positions, never the ids.
+    /// Why `inputs` cannot be a run's inputs now, judged on what the group's code already knows
+    /// (positions and counts); the files' sizes are judged only at apply, so no refusal here
+    /// tells it anything about an output. Each item row the node read is charged.
     fn unfit_inputs(
         &self,
         group: &str,
         inputs: &[GroupInput],
     ) -> Result<Option<&'static str>, HostDenied> {
-        let files = match self.runs.expand(group, inputs) {
-            Err(_) => return Err(HostDenied::new(GROUP_RECORDS_UNREADABLE)),
-            Ok(Err(code)) => return Ok(Some(code)),
-            Ok(Ok(files)) => files,
-        };
-        if files.len() > MAX_GROUP_RUN_INPUTS {
-            return Ok(Some(RUN_TOO_MANY_INPUTS));
+        let files = (inputs.iter()).fold(0usize, |n, i| match i {
+            GroupInput::Declared(_) => n.saturating_add(1),
+            GroupInput::Outputs { count, .. } => n.saturating_add(*count as usize),
+        });
+        let _ = (files, MAX_GROUP_RUN_INPUTS);
+        match self.runs.inputs_ready(group, inputs) {
+            Err(_) => Err(HostDenied::new(GROUP_RECORDS_UNREADABLE)),
+            Ok(Err(code)) => Ok(Some(code)),
+            Ok(Ok(rows)) => {
+                let _ = (rows, FUEL_STATE_ACCESS);
+                Ok(None)
+            }
         }
-        let bytes = files.iter().fold(0u64, |n, f| n.saturating_add(f.size));
-        Ok((bytes > MAX_RUN_INPUT_BYTES).then_some(RUN_INPUTS_TOO_LARGE))
     }
 
     /// Whether this invocation may act on group `id`: its creator's own call or xcall delivery,

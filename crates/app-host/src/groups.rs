@@ -22,6 +22,8 @@ pub const MAX_GROUP_RUNS: u64 = 20_000;
 pub const MAX_GROUP_INPUTS: usize = 1024;
 /// Files one group run's inputs expand to.
 pub const MAX_GROUP_RUN_INPUTS: usize = 10_000;
+/// Item rows one start's inputs read to expand, empty items included.
+pub const MAX_EXPANDED_ITEMS: usize = 10_000;
 
 /// The soft errors of `rungroups.create`, fixed so every engine and SDK matches the same strings.
 pub const MAX_USAGE_REQUIRED: &str = "MAX_USAGE_REQUIRED";
@@ -43,6 +45,7 @@ pub const TOO_MANY_GROUP_INPUTS: &str = "TOO_MANY_GROUP_INPUTS";
 pub const INPUT_NOT_NAMEABLE: &str = "INPUT_NOT_NAMEABLE";
 pub const INPUT_NOT_IN_GROUP: &str = "INPUT_NOT_IN_GROUP";
 pub const SELECTOR_NOT_READY: &str = "SELECTOR_NOT_READY";
+pub const EXPANSION_TOO_LARGE: &str = "EXPANSION_TOO_LARGE";
 /// `runs.start-in`'s codes for the room `runs.start` answers in words.
 pub const GROUP_RUN_NO_ROOM: &str = "RUN_TOO_MANY_ACTIVE";
 pub const GROUP_RUN_TOO_MANY_STARTS: &str = "RUN_TOO_MANY_STARTS";

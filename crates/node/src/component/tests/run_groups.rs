@@ -903,8 +903,8 @@ fn positional_inputs_expand_over_a_labels_ended_prefix_in_index_order() {
     let expand = |specs: &[run_groups::GroupInput]| {
         run_groups::expand_inputs(&group, specs, |id| items.get(id).cloned())
     };
-    let ids = |r: Result<Vec<crate::component::runs::RunInputRef>, &'static str>| {
-        r.map(|v| v.into_iter().map(|i| i.size).collect::<Vec<u64>>())
+    let ids = |r: Result<(Vec<crate::component::runs::RunInputRef>, u32), &'static str>| {
+        r.map(|(v, _)| v.into_iter().map(|i| i.size).collect::<Vec<u64>>())
     };
     let outputs = |from, count| Outputs {
         label: "a".into(),
@@ -916,6 +916,7 @@ fn positional_inputs_expand_over_a_labels_ended_prefix_in_index_order() {
         Ok(vec![8, 1, 2, 3])
     );
     assert_eq!(ids(expand(&[outputs(2, 1)])), Ok(vec![3]));
+    assert_eq!(expand(&[outputs(0, 3)]).map(|(_, rows)| rows), Ok(3));
     assert_eq!(ids(expand(&[outputs(0, 0)])), Ok(vec![]));
     assert_eq!(
         ids(expand(&[Declared { at: 2 }])),
@@ -928,6 +929,31 @@ fn positional_inputs_expand_over_a_labels_ended_prefix_in_index_order() {
         count: 1,
     };
     assert_eq!(ids(expand(&[other])), Err(host::SELECTOR_NOT_READY));
+}
+
+#[test]
+fn an_expansion_reads_at_most_its_item_limit_empty_items_included() {
+    use run_groups::GroupInput::Outputs;
+    let w = world_with_group(100);
+    let group = w.r.machine.run_group("g").unwrap();
+    let limit = u32::try_from(host::MAX_EXPANDED_ITEMS).unwrap();
+    let items: BTreeMap<String, run_groups::GroupItem> = (0..=limit)
+        .map(|i| {
+            let outputs = if i == limit - 1 { vec![1] } else { Vec::new() };
+            (format!("g.a.{i}"), ended("a", i, outputs))
+        })
+        .collect();
+    let expand = |count| {
+        let spec = Outputs {
+            label: "a".into(),
+            from: 0,
+            count,
+        };
+        run_groups::expand_inputs(&group, &[spec], |id| items.get(id).cloned())
+            .map(|(files, rows)| (files.len(), rows))
+    };
+    assert_eq!(expand(1), Ok((1, limit)), "the last row inside the limit");
+    assert_eq!(expand(2), Err(host::EXPANSION_TOO_LARGE));
 }
 
 #[test]
@@ -957,6 +983,45 @@ fn a_group_run_reads_what_its_inputs_expand_to_when_its_start_applies() {
         Some(host::SELECTOR_NOT_READY)
     );
     assert_eq!(w.r.machine.run_group("g").unwrap().next["a"], 2);
+}
+
+#[test]
+fn a_crafted_starts_own_inputs_are_replaced_by_its_expansion_at_apply() {
+    use run_groups::GroupInput::Declared;
+    let mut w = world_with_files(&[1, 2]);
+    call_with(
+        &mut w,
+        person(),
+        None,
+        vec![create_with_inputs("g", vec![super::fid(1)])],
+    );
+    let mut crafted = start_in("g", "a", 0);
+    crafted.group_inputs = vec![Declared { at: 0 }];
+    crafted.inputs = vec![input_ref(2)];
+    starts_by(&mut w, person(), vec![crafted]);
+    let read: Vec<String> = w.record("g.a.0").inputs.into_iter().map(|i| i.id).collect();
+    assert_eq!(read, [super::fid(1)], "never the entry's own list");
+}
+
+#[test]
+fn a_plain_start_cannot_name_a_groups_held_input() {
+    let mut w = world_with_files(&[1, 2]);
+    call_with(
+        &mut w,
+        person(),
+        None,
+        vec![create_with_inputs("g", vec![super::fid(1)])],
+    );
+    let plain = |run: &str, n| ComputeStart {
+        inputs: vec![input_ref(n)],
+        ..super::runs::started(run)
+    };
+    starts_by(&mut w, person(), vec![plain("held", 1), plain("free", 2)]);
+    assert!(
+        w.r.machine.run_record("held").is_none(),
+        "the group holds it"
+    );
+    assert!(w.r.machine.run_record("free").is_some());
 }
 
 #[test]
@@ -1006,7 +1071,7 @@ fn a_group_declares_at_most_its_input_limit_at_apply() {
 }
 
 #[test]
-fn the_host_sees_the_expansion_apply_makes() {
+fn the_host_sees_only_the_counts_of_the_expansion_apply_makes() {
     let mut w = world_with_files(&[1, 2]);
     let ids = vec![super::fid(1), super::fid(2)];
     call_with(
@@ -1015,20 +1080,16 @@ fn the_host_sees_the_expansion_apply_makes() {
         None,
         vec![create_with_inputs("g", ids.clone())],
     );
-    let seen =
+    let rows =
         w.r.machine
             .runs_provider(None)
-            .expand("g", &[host::GroupInput::Declared(1)])
-            .unwrap()
+            .inputs_ready("g", &[host::GroupInput::Declared(1)])
             .unwrap();
-    assert_eq!(
-        seen.iter().map(|f| f.id.clone()).collect::<Vec<_>>(),
-        [ids[1].clone()]
-    );
+    assert_eq!(rows, Ok(0), "a declared input reads no item row");
     let missing =
         w.r.machine
             .runs_provider(None)
-            .expand("g", &[host::GroupInput::Declared(2)])
+            .inputs_ready("g", &[host::GroupInput::Declared(2)])
             .unwrap();
     assert_eq!(missing, Err(host::INPUT_NOT_IN_GROUP));
 }

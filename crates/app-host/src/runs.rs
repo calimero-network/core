@@ -109,12 +109,13 @@ pub trait Runs: Send + Sync {
     /// The group of the run whose result method this invocation is.
     fn ending_group(&self) -> Option<String>;
 
-    /// The files `inputs` of a run in group `id` name now, or the code that refuses them.
-    fn expand(
+    /// Whether `inputs` of a run in group `id` expand now, by counts alone: the item rows read,
+    /// or the code that refuses them. Never the files: their ids and sizes stay in the node.
+    fn inputs_ready(
         &self,
         _id: &str,
         _inputs: &[GroupInput],
-    ) -> Result<Result<Vec<RunInput>, &'static str>, String> {
+    ) -> Result<Result<u32, &'static str>, String> {
         Ok(Err(crate::groups::INPUT_NOT_IN_GROUP))
     }
 }

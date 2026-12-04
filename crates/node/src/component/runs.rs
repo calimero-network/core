@@ -526,27 +526,17 @@ impl host::Runs for NodeRuns {
         }))
     }
 
-    fn expand(
+    fn inputs_ready(
         &self,
         id: &str,
         inputs: &[host::GroupInput],
-    ) -> Result<Result<Vec<host::RunInput>, &'static str>, String> {
+    ) -> Result<Result<u32, &'static str>, String> {
         let group =
             (self.tables.run_groups().get(id)).ok_or_else(|| format!("no record of group {id}"))?;
         let specs: Vec<GroupInput> = inputs.iter().cloned().map(GroupInput::from).collect();
         let items = self.tables.group_items();
         let item = |run: &str| items.get(run);
-        Ok(
-            super::run_groups::expand_inputs(&group, &specs, item).map(|files| {
-                (files.into_iter())
-                    .map(|f| host::RunInput {
-                        sha256: hex::decode(&f.sha256).unwrap_or_default(),
-                        id: f.id,
-                        size: f.size,
-                    })
-                    .collect()
-            }),
-        )
+        Ok(super::run_groups::expand_inputs(&group, &specs, item).map(|(_, rows)| rows))
     }
 
     fn ending_group(&self) -> Option<String> {
