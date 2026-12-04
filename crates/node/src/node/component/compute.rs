@@ -26,7 +26,8 @@ use tracing::{debug, warn};
 use super::files::{holds_file, Blob, Stored};
 use super::{entry_bytes, LoggedRun, Node, Ran, RunExtras};
 use crate::app::{AppMachine, Status};
-use crate::component::blobs::{taint_of, Blobs};
+use crate::component::blobs::{files_overflow, taint_of, Blobs};
+use crate::component::xcall::TOO_MANY_ORIGINS;
 use crate::component::{
     Applied, Attempt, AttemptEntry, ComponentCmd, FailedReason, FileMark, FinalEntry, FinalOutcome,
     Outcome, RunCaps, RunOrigins, RunRecord, RunState, Units, DEADLINE_GRACE, MAX_ATTEMPTS,
@@ -1640,13 +1641,14 @@ impl Drive<'_> {
                             moved = true;
                             return Staged::Done(Proposal::Reply(Vec::new()));
                         }
+                        let blobs = state.1.clone();
                         let result_prepared = prepared.as_ref().filter(|p| {
                             p.abi
                                 .methods
                                 .get(&result_method)
                                 .is_some_and(|x| x.compute_result)
                         });
-                        let ran = if let Some(prepared) = result_prepared {
+                        let mut ran = if let Some(prepared) = result_prepared {
                             node.run_logged(
                                 &meter,
                                 prepared,
@@ -1694,6 +1696,12 @@ impl Drive<'_> {
                                 opened: Vec::new(),
                             }
                         };
+                        if ran.outcome.status == Status::Ok
+                            && files_overflow(&blobs, &ran.outcome.files, &origins.sources)
+                        {
+                            ran.outcome = Outcome::trap(TrapKind::HostDenied, TOO_MANY_ORIGINS);
+                            ran.blobs = Vec::new();
+                        }
                         let entry = FinalEntry {
                             run: rec.run.clone(),
                             attempt: plan.attempt,
