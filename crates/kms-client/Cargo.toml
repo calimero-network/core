@@ -9,6 +9,7 @@ license.workspace = true
 publish = false
 
 [dependencies]
+aws-lc-rs.workspace = true
 base64.workspace = true
 camino = { workspace = true, features = ["serde1"] }
 clap = { workspace = true, features = ["derive"] }
@@ -19,6 +20,9 @@ libp2p-identity = { workspace = true, features = ["ed25519", "peerid", "rand"] }
 rand.workspace = true
 reqwest = { workspace = true, features = ["json"] }
 ring.workspace = true
+# The KMS client's TLS configuration (`calimero_utils_tls`, aws-lc-rs for
+# X25519MLKEM768); its tests' stand-in KMS front runs on aws-lc-rs too.
+rustls = { workspace = true, features = ["aws_lc_rs"] }
 semver = { workspace = true, features = ["serde"] }
 serde = { workspace = true, features = ["derive"] }
 serde_json.workspace = true
@@ -32,12 +36,15 @@ zeroize.workspace = true
 calimero-primitives.workspace = true
 calimero-tee-attestation.workspace = true
 calimero-tee-release.workspace = true
+calimero-utils-tls.workspace = true
 
 [dev-dependencies]
 axum.workspace = true
 libp2p-identity = { workspace = true, features = ["rand"] }
+rcgen.workspace = true
 tempfile.workspace = true
-tokio = { workspace = true, features = ["macros", "net", "rt-multi-thread"] }
+tokio = { workspace = true, features = ["io-util", "macros", "net", "rt-multi-thread"] }
+tokio-rustls.workspace = true
 
 [features]
 # DEV/TEST ONLY: accept mock KMS attestation. Default off.

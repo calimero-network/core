@@ -11,15 +11,17 @@ T = TypeVar("T", bound="Receipt")
 
 @_attrs_define
 class Receipt:
-    """The answering node's signature (receipt key, hex) over `(app, index, SHA-256(JCS(result)), node)`.
+    """The answering node's signature (receipt key, hex) over `(app, index, SHA-256(JCS(result)), node)`, and its hybrid
+    key's (`hybridSignature`, Ed25519 + ML-DSA-65, hex).
 
-    Attributes:
-        app (str):
-        index (int):
-        result_hash (str):
-        node (int):
-        key (str):
-        signature (str):
+        Attributes:
+            app (str):
+            index (int):
+            result_hash (str):
+            node (int):
+            key (str):
+            signature (str):
+            hybrid_signature (str):
     """
 
     app: str
@@ -28,6 +30,7 @@ class Receipt:
     node: int
     key: str
     signature: str
+    hybrid_signature: str
     additional_properties: dict[str, Any] = _attrs_field(init=False, factory=dict)
 
     def to_dict(self) -> dict[str, Any]:
@@ -43,6 +46,8 @@ class Receipt:
 
         signature = self.signature
 
+        hybrid_signature = self.hybrid_signature
+
         field_dict: dict[str, Any] = {}
         field_dict.update(self.additional_properties)
         field_dict.update(
@@ -53,6 +58,7 @@ class Receipt:
                 "node": node,
                 "key": key,
                 "signature": signature,
+                "hybridSignature": hybrid_signature,
             }
         )
 
@@ -73,6 +79,8 @@ class Receipt:
 
         signature = d.pop("signature")
 
+        hybrid_signature = d.pop("hybridSignature")
+
         receipt = cls(
             app=app,
             index=index,
@@ -80,6 +88,7 @@ class Receipt:
             node=node,
             key=key,
             signature=signature,
+            hybrid_signature=hybrid_signature,
         )
 
         receipt.additional_properties = d

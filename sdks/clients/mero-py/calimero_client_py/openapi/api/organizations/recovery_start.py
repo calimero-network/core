@@ -43,6 +43,11 @@ def _parse_response(
 
         return response_200
 
+    if response.status_code == 400:
+        response_400 = Error.from_dict(response.json())
+
+        return response_400
+
     if response.status_code == 401:
         response_401 = Error.from_dict(response.json())
 
@@ -88,7 +93,9 @@ def sync_detailed(
 ) -> Response[Union[Error, RecoveryStarted]]:
     """Start an organization recovery
 
-     The recovery seed's signature handing the organization to the caller.
+     The recovery seed's hybrid `ed25519+ml-dsa-65` signature over `calimero.org-recovery.v2` handing the
+    organization to the caller, both halves checked. An Ed25519 (`calimero.org-recovery.v1`) signature
+    is refused `400 POST_QUANTUM_REQUIRED`.
 
     **Who:** an account holder (a passkey session not bound to an app's frontend).
 
@@ -124,7 +131,9 @@ def sync(
 ) -> Optional[Union[Error, RecoveryStarted]]:
     """Start an organization recovery
 
-     The recovery seed's signature handing the organization to the caller.
+     The recovery seed's hybrid `ed25519+ml-dsa-65` signature over `calimero.org-recovery.v2` handing the
+    organization to the caller, both halves checked. An Ed25519 (`calimero.org-recovery.v1`) signature
+    is refused `400 POST_QUANTUM_REQUIRED`.
 
     **Who:** an account holder (a passkey session not bound to an app's frontend).
 
@@ -155,7 +164,9 @@ async def asyncio_detailed(
 ) -> Response[Union[Error, RecoveryStarted]]:
     """Start an organization recovery
 
-     The recovery seed's signature handing the organization to the caller.
+     The recovery seed's hybrid `ed25519+ml-dsa-65` signature over `calimero.org-recovery.v2` handing the
+    organization to the caller, both halves checked. An Ed25519 (`calimero.org-recovery.v1`) signature
+    is refused `400 POST_QUANTUM_REQUIRED`.
 
     **Who:** an account holder (a passkey session not bound to an app's frontend).
 
@@ -189,7 +200,9 @@ async def asyncio(
 ) -> Optional[Union[Error, RecoveryStarted]]:
     """Start an organization recovery
 
-     The recovery seed's signature handing the organization to the caller.
+     The recovery seed's hybrid `ed25519+ml-dsa-65` signature over `calimero.org-recovery.v2` handing the
+    organization to the caller, both halves checked. An Ed25519 (`calimero.org-recovery.v1`) signature
+    is refused `400 POST_QUANTUM_REQUIRED`.
 
     **Who:** an account holder (a passkey session not bound to an app's frontend).
 

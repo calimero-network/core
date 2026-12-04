@@ -2,13 +2,14 @@ import { spawnSync } from 'node:child_process';
 import { readFileSync, writeFileSync, mkdtempSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { gunzipSync } from 'node:zlib';
+import { gunzipSync, gzipSync } from 'node:zlib';
 import { sha256 } from '@noble/hashes/sha2.js';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import * as root from '../index.js';
 
 import { privateKey, buf } from '../client/recovery-key.js';
+import { hybridSigner } from '../crypto/hybrid-signer.js';
 import { b64url } from '../runtime/passkey.js';
 import {
   MAX_ARCHIVE_BYTES,
@@ -20,13 +21,14 @@ import {
   checkPackage,
   exportPublisherKey,
   generatePublisherKey,
+  hybridSigningPayload,
   importPublisherKey,
+  jcs,
   isDevPublisherKey,
   packComputePackage,
   signerIdOf,
   signingPayload,
   verifyManifestSignature,
-  webCryptoPublisherKey,
 } from './pack.js';
 
 const fx = (name: string) => readFileSync(new URL(`./fixtures/${name}`, import.meta.url));
@@ -57,6 +59,19 @@ function entries(mpk: Uint8Array): Map<string, Buffer> {
 
 const manifestOf = (mpk: Uint8Array) => JSON.parse(entries(mpk).get('manifest.json')!.toString('utf8'));
 
+/** The manifest without its hybrid signature, which the recorded archives (made before it) lack. */
+function withoutHybrid(manifest: { signature: { hybrid?: unknown } }) {
+  const { hybrid: _h, ...signature } = manifest.signature;
+  return { ...manifest, signature };
+}
+
+/** An archive's entries with the manifest's hybrid signature dropped, its manifest re-canonicalized. */
+function stableEntries(mpk: Uint8Array): Map<string, Buffer> {
+  const e = entries(mpk);
+  e.set('manifest.json', Buffer.from(jcs(withoutHybrid(manifestOf(mpk)))));
+  return e;
+}
+
 describe('conformance with core', () => {
   for (const [name, vectors, extra] of [
     ['a compute-only package', 'core-vectors.json', {}],
@@ -67,7 +82,8 @@ describe('conformance with core', () => {
       const k = await importSeed(v.seedHex);
       const mpk = await packComputePackage({ ...base, ...extra }, k);
       const manifest = manifestOf(mpk);
-      expect(manifest).toEqual(v.signedManifest);
+      expect(manifest.signature.hybrid.algorithm).toBe('ed25519+ml-dsa-65');
+      expect(withoutHybrid(manifest)).toEqual(v.signedManifest);
       const { signature: _s, ...signed } = manifest;
       expect(new TextDecoder().decode(canonicalizeManifest(signed))).toBe(v.canonicalUtf8);
       expect(hex(await signingPayload(signed))).toBe(v.payloadHex);
@@ -86,7 +102,7 @@ describe('conformance with core', () => {
 
   it('builds the archive core accepted (recorded verdict)', async () => {
     const recorded = entries(new Uint8Array(fx('js-built.mpk')));
-    const built = entries(await packComputePackage(base, await key()));
+    const built = stableEntries(await packComputePackage(base, await key()));
     expect([...built.keys()]).toEqual([...recorded.keys()]);
     for (const [name, bytes] of recorded) expect(Buffer.compare(built.get(name)!, bytes), name).toBe(0);
     const verdicts = json('core-verdicts.json');
@@ -133,7 +149,7 @@ describe('a package of only pipelines', () => {
 
   it('is accepted by core (recorded verdict of meroctl app inspect)', async () => {
     const recorded = entries(new Uint8Array(fx('js-built-pipelines-only.mpk')));
-    const built = entries(await packComputePackage(only, await key()));
+    const built = stableEntries(await packComputePackage(only, await key()));
     expect([...built.keys()]).toEqual([...recorded.keys()]);
     for (const [name, bytes] of recorded) expect(Buffer.compare(built.get(name)!, bytes), name).toBe(0);
     const verdict = json('core-verdicts.json')['js-built-pipelines-only.mpk'];
@@ -172,6 +188,8 @@ describe('tampering', () => {
     const payload = await signingPayload(manifest);
     const sig = await crypto.subtle.sign('Ed25519', await privateKey(SEED, false), buf(payload));
     manifest.signature.signature = b64url(new Uint8Array(sig));
+    const hybrid = await hybridSigner(SEED);
+    manifest.signature.hybrid.signature = b64url(await hybrid.sign(await hybridSigningPayload(manifest)));
     await expect(verifyManifestSignature(manifest)).rejects.toThrow(/signerId mismatch/);
   });
 
@@ -332,7 +350,8 @@ describe('the signed manifest is the archived manifest', () => {
     };
     await expect(checkPackage(flip('fixture compute', 'fixtuRe compute'), await publicOf())).rejects.toThrow(/integrity check/);
     await expect(checkPackage(tar, (await generatePublisherKey()).publicKey)).rejects.toThrow(/not signed by the publisher key/);
-    await expect(checkPackage(tar.subarray(0, 1024 + 512 * 2), await publicOf())).rejects.toThrow(/exactly the files/);
+    const manifestEntry = 512 + Math.ceil(entries(gzipSync(tar)).get('manifest.json')!.length / 512) * 512;
+    await expect(checkPackage(tar.subarray(0, manifestEntry + 1024), await publicOf())).rejects.toThrow(/exactly the files/);
   });
 
   it('refuses an archive with a second manifest.json', async () => {
@@ -385,29 +404,11 @@ describe('size bounds', () => {
   }, 60_000);
 });
 
-describe('a non-extractable key', () => {
-  it('signs the same package as the seed does', async () => {
+describe('a key without its seed', () => {
+  it('signs nothing, as the ML-DSA-65 half comes from the seed', async () => {
     const k = await key();
-    const web = await webCryptoPublisherKey(k);
-    expect(web.privateKey.extractable).toBe(false);
-    const [a, b] = [await packComputePackage(base, k), await packComputePackage(base, web)];
-    const [ea, eb] = [entries(a), entries(b)];
-    for (const [name, bytes] of ea) expect(Buffer.compare(eb.get(name)!, bytes), name).toBe(0);
-    await checkPackage(tarOf(b), k.publicKey);
-  });
-
-  it('is checked against the public key it is given', async () => {
-    const web = await webCryptoPublisherKey(await key());
-    await expect(packComputePackage(base, { ...web, publicKey: (await generatePublisherKey()).publicKey })).rejects.toThrow(
-      /signature verification failed/,
-    );
-  });
-
-  it('refuses a key that is not an Ed25519 signing key', async () => {
-    const hmac = await crypto.subtle.generateKey({ name: 'HMAC', hash: 'SHA-256' }, false, ['sign']);
-    await expect(packComputePackage(base, { privateKey: hmac, publicKey: new Uint8Array(32) })).rejects.toThrow(
-      /not an Ed25519 signing key/,
-    );
+    const ed25519Only = { privateKey: await privateKey(SEED, false), publicKey: k.publicKey };
+    await expect(packComputePackage(base, ed25519Only as never)).rejects.toThrow(/has no seed/);
   });
 });
 
@@ -489,5 +490,60 @@ describe('the development key', () => {
     expect(signerIdOf(dev)).toBe('did:key:z6MknF3p5L5FDHJQ7FREUapuX4Wmp4MtF6WrHYaXS2B3eZQd');
     expect(isDevPublisherKey(await key())).toBe(false);
     await expect(packComputePackage(base, dev)).resolves.toBeInstanceOf(Uint8Array);
+  });
+});
+
+describe('the hybrid signature', () => {
+  // A copy of core's crates/bundle/tests/fixtures/hybrid-manifest-v1.json (seed 07 x 32),
+  // written by `the_hybrid_manifest_vector_verifies`.
+  const vector = () => json('hybrid-manifest-v1.json');
+
+  it("verifies core's hybrid manifest, over core's payload", async () => {
+    const v = vector();
+    expect(hex(await hybridSigningPayload(v))).toBe('f520b3857a16643295d347b02d3544d1e91f21b6180bfd31882273d09d9cec68');
+    expect(await verifyManifestSignature(v)).toBe(v.signerId);
+  });
+
+  it("signs core's payload to core's bytes, deterministically", async () => {
+    const v = vector();
+    const signer = await hybridSigner(Uint8Array.from(Buffer.from('07'.repeat(32), 'hex')));
+    const payload = await hybridSigningPayload(v);
+    const sig = await signer.sign(payload);
+    expect(Buffer.from(sig).toString('base64url')).toBe(v.signature.hybrid.signature);
+    expect(await signer.sign(payload)).toEqual(sig);
+  });
+
+  it('is made from the seed, beside the Ed25519 signature, and checked with it', async () => {
+    const k = await importSeed('07'.repeat(32));
+    const manifest = manifestOf(await packComputePackage(base, k));
+    expect(manifest.signature.hybrid.publicKey).toBe(vector().signature.hybrid.publicKey);
+    expect(await verifyManifestSignature(manifest)).toBe(signerIdOf(k));
+  });
+
+  it.each([
+    ['a spoiled ML-DSA half', (h: Record<string, string>) => {
+      const sig = Buffer.from(h.signature, 'base64url');
+      sig[100] ^= 1;
+      h.signature = sig.toString('base64url');
+    }, /hybrid signature verification failed/],
+    ['another algorithm', (h: Record<string, string>) => (h.algorithm = 'ed25519+ml-dsa-87'), /unsupported hybrid signature algorithm/],
+    ['a truncated key', (h: Record<string, string>) => (h.publicKey = h.publicKey.slice(4)), /malformed hybrid signature/],
+    ['another publisher\'s key', (h: Record<string, string>) => {
+      const k = Buffer.from(h.publicKey, 'base64url');
+      k[0] ^= 1;
+      h.publicKey = k.toString('base64url');
+    }, /Ed25519 half is not/],
+  ])('refuses %s', async (_n, spoil, message) => {
+    const v = vector();
+    spoil(v.signature.hybrid);
+    await expect(verifyManifestSignature(v)).rejects.toThrow(message);
+  });
+
+  it('refuses a manifest signed by Ed25519 alone, though that signature holds', async () => {
+    const v = vector();
+    delete v.signature.hybrid;
+    await expect(verifyManifestSignature(v)).rejects.toThrow(/no hybrid signature/);
+    const recorded = manifestOf(new Uint8Array(fx('meroctl-pipelines-only.mpk')));
+    await expect(verifyManifestSignature(recorded)).rejects.toThrow(/no hybrid signature/);
   });
 });

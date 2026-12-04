@@ -104,16 +104,16 @@ pub enum OpsCmd {
         #[arg(long, requires = "recovery_key_file")]
         recovery_file: Option<String>,
     },
-    /// The operator's backup key, or set it (`--public-key`, 64 hex): the
-    /// X25519 key every instance's recovery-disk backups are sealed to where
-    /// the operator upgrades apps.
+    /// The operator's backup key, or set it (`--public-key`: an X-Wing key,
+    /// 2432 hex): the key every instance's
+    /// recovery-disk backups are sealed to where the operator upgrades apps.
     BackupKey {
         #[arg(long)]
         public_key: Option<String>,
     },
-    /// Make a backup key pair: the private half (hex) into `--out` (mode
+    /// Make a backup key pair: the private half (64 hex) into `--out` (mode
     /// 0600, keep it off every node), the public half printed for
-    /// `ops backup-key --public-key`.
+    /// `ops backup-key --public-key`: an X-Wing key (X25519 + ML-KEM-768).
     RecoveryKeygen {
         #[arg(long)]
         out: PathBuf,
@@ -319,7 +319,7 @@ pub async fn run(cmd: OpsCmd, env: &Env) -> eyre::Result<Value> {
         OpsCmd::RecoveryKeygen { out } => {
             let (secret, public) = calimero_client::recovery::new_keypair();
             write_secret(&out, &hex::encode(*secret))?;
-            json!({ "publicKey": hex::encode(public), "secretKeyFile": out })
+            json!({ "publicKey": public.to_hex(), "secretKeyFile": out })
         }
         OpsCmd::Recover { key_file } => {
             use calimero_client::recovery::Kind;
@@ -447,9 +447,10 @@ async fn recovery_files(
     let mut out = Vec::new();
     for f in listed.files {
         let name = f.name;
-        let signature: [u8; 64] = hex::decode(&f.signature)?
-            .try_into()
-            .map_err(|_| eyre::eyre!("{name}: the signature is not 64 bytes"))?;
+        // Ed25519's 64 bytes, or format 3's hybrid signature: `verify_header`
+        // holds the length to the header's format.
+        let signature = hex::decode(&f.signature)
+            .map_err(|_| eyre::eyre!("{name}: the signature is not hex"))?;
         let header = calimero_client::recovery::verify_header(f.header.as_bytes(), &signature)
             .map_err(|e| eyre::eyre!("{name}: {e}"))?;
         calimero_client::recovery::verify_attestation(&header, &env.trust.policy())

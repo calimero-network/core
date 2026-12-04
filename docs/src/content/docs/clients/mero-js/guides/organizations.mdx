@@ -36,13 +36,13 @@ seed. The seed never leaves the client: the node stores only its public key and
 checks a signature the seed makes for the recovering account.
 
 ```ts
-import { newRecoverySeed, parseRecoverySeed, recoveryPublicKey, recoverySeedText } from '@calimero-network/mero-js';
+import { newRecoverySeed, parseRecoverySeed, recoveryHybridPublicKey, recoverySeedText } from '@calimero-network/mero-js';
 
 const seed = newRecoverySeed();
 showToOwner(recoverySeedText(seed)); // 64 hex digits; keep it offline
-const org = await (await client.orgs.create({ name: 'Acme', recoveryKey: await recoveryPublicKey(seed) })).orgId;
+const org = await (await client.orgs.create({ name: 'Acme', recoveryKey: await recoveryHybridPublicKey(seed) })).orgId;
 // later, or for an organization created without one (the owner, with a passkey):
-await client.orgs.recoverySet({ org, publicKey: await recoveryPublicKey(newRecoverySeed()) }, { confirm: passkeyConfirm(passkey) });
+await client.orgs.recoverySet({ org, publicKey: await recoveryHybridPublicKey(newRecoverySeed()) }, { confirm: passkeyConfirm(passkey) });
 
 // Every passkey lost: sign up again with a new passkey, then
 const { readyAt } = await fresh.startRecovery(org, parseRecoverySeed(written));
@@ -52,6 +52,14 @@ await fresh.orgs.recoveryFinish({ org }, { confirm: passkeyConfirm(newPasskey) }
 
 Rotating the key (`setRecoveryKey`) cancels a recovery under way, and the old
 seed is refused from then on.
+
+The recovery key is hybrid, `ed25519+ml-dsa-65` (`recoveryHybridPublicKey(seed)`,
+1984 bytes), and the organization takes only hybrid (v2) signatures, which a
+quantum computer cannot forge from the Ed25519 half alone
+([Hybrid recovery keys](/protocol/organizations/#hybrid-recovery-keys)).
+`startRecovery` signs v2 (`signRecoveryV2`) and nothing else; a node refuses an
+Ed25519 key or a v1 signature `400 POST_QUANTUM_REQUIRED`, which reaches the
+caller as an error.
 
 ## Invites
 

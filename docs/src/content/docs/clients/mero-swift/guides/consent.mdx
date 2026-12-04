@@ -96,13 +96,12 @@ let (started, result) = try await ConsentLauncher.decide(
 if let org = result.orgId { open(org) }
 ```
 
-- With an app scheme, or an https callback on iOS 17.4+ / macOS 14.4+, the
-  page opens in `ASWebAuthenticationSession`, and the return is checked with
+- With an app scheme or an https callback, the page opens in
+  `ASWebAuthenticationSession`, and the return is checked with
   `confirmConsentReturn`. A dismissed sheet answers the result as it stands.
-- With an https callback on an older system, `ASWebAuthenticationSession`
-  takes no https callback, so the page opens in the browser and the result is
-  polled (`waitForConsent`) until the request expires. The universal link
-  arrives in `onOpenURL`: hand it to `session.handle(url)`.
+  (MeroKit requires iOS 26 / macOS 26, so the browser-and-poll path of systems
+  before iOS 17.4 / macOS 14.4 is never taken.) A universal link that arrives
+  in `onOpenURL` instead is handed to `session.handle(url)`.
 
 `MeroAppSession.requestConsent(_:)` does the same with the session's
 `callback`, keeps the result in `consentResult`, remembers the request so

@@ -2,6 +2,9 @@
 # settings: a test may unwrap (CODING_STANDARDS.md, "Errors and panics").
 allow-unwrap-in-tests = true
 
+# reqwest's own TLS runs on ring, which has no ML-KEM; every client starts at
+# `calimero_utils_tls::http_client`, as the root clippy.toml says.
+#
 # The store's writes wait for the disk (a synced write, or one queued behind
 # another's fsync), and every Raft group of the node shares the async workers:
 # the node writes only through `node::disk::Disk`, which runs each off them
@@ -12,4 +15,8 @@ disallowed-methods = [
     { path = "calimero_log::Engine::put_segment", reason = "write through node::disk::Disk, off the async workers" },
     { path = "calimero_log::Engine::delete_segment", reason = "write through node::disk::Disk, off the async workers" },
     { path = "calimero_log::Engine::put_node_meta", reason = "write through node::disk::Disk, off the async workers" },
+    { path = "reqwest::Client::new", reason = "build clients with calimero_utils_tls::http_client, for post-quantum TLS" },
+    { path = "reqwest::Client::builder", reason = "build clients with calimero_utils_tls::http_client, for post-quantum TLS" },
+    { path = "reqwest::ClientBuilder::new", reason = "build clients with calimero_utils_tls::http_client, for post-quantum TLS" },
+    { path = "reqwest::get", reason = "build clients with calimero_utils_tls::http_client, for post-quantum TLS" },
 ]

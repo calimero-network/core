@@ -54,6 +54,8 @@ import com.calimero.mero.consentReturn
 import com.calimero.mero.consentReturnTo
 import com.calimero.mero.crypto.Ed25519
 import com.calimero.mero.crypto.Hex
+import com.calimero.mero.crypto.HybridSignature
+import com.calimero.mero.crypto.HybridSigner
 import com.calimero.mero.crypto.SeedSigner
 import com.calimero.mero.crypto.base64
 import com.calimero.mero.crypto.concat
@@ -64,7 +66,7 @@ import com.calimero.mero.newRecoverySeed
 import com.calimero.mero.orderNodes
 import com.calimero.mero.pageDeployment
 import com.calimero.mero.parseRecoverySeed
-import com.calimero.mero.recoveryPublicKey
+import com.calimero.mero.recoveryHybridPublicKey
 import com.calimero.mero.recoverySeedText
 import com.calimero.mero.testkit.RecordingOrgConsent
 import kotlinx.coroutines.async
@@ -1500,7 +1502,7 @@ class CalimeroClientTest {
             val text = recoverySeedText(seed)
             assertEquals("00010203-04050607-08090a0b-0c0d0e0f-10111213-14151617-18191a1b-1c1d1e1f", text)
             assertTrue(parseRecoverySeed(text.uppercase().replace("-", " ")).contentEquals(seed))
-            assertEquals(32, fromB64url(recoveryPublicKey(seed)).size)
+            assertEquals(HybridSignature.PUBLIC_KEY_BYTES, fromB64url(recoveryHybridPublicKey(seed)).size)
             assertEquals(32, newRecoverySeed().size)
 
             val passkey = softPasskey()
@@ -1515,16 +1517,16 @@ class CalimeroClientTest {
                     }
                 })
             val client = cluster.client()
-            assertEquals("o1", client.orgs.create(name = "Acme", recoveryKey = recoveryPublicKey(seed)).orgId)
-            assertEquals(recoveryPublicKey(seed), sent(cluster, 0)["recoveryKey"]!!.jsonPrimitive.content)
+            assertEquals("o1", client.orgs.create(name = "Acme", recoveryKey = recoveryHybridPublicKey(seed)).orgId)
+            assertEquals(recoveryHybridPublicKey(seed), sent(cluster, 0)["recoveryKey"]!!.jsonPrimitive.content)
             assertEquals(20L, client.startRecovery("o1", seed).readyAt)
             val start = sent(cluster, 2)
             val nonce = start["nonce"]!!.jsonPrimitive.content
             assertTrue(
-                Ed25519.verify(
-                    fromB64url(recoveryPublicKey(seed)),
+                HybridSignature.verify(
+                    fromB64url(recoveryHybridPublicKey(seed)),
+                    "calimero.org-recovery.v2\u0000o1\u0000acc-2\u0000$nonce".encodeToByteArray(),
                     fromB64url(start["signature"]!!.jsonPrimitive.content),
-                    "calimero.org-recovery.v1\u0000o1\u0000acc-2\u0000$nonce".encodeToByteArray(),
                 ),
             )
             assertEquals(
@@ -1546,10 +1548,28 @@ class CalimeroClientTest {
         }
 
     @Test
+    fun `never signs a recovery v1, and a node refusing the hybrid signature reaches the caller`() =
+        runBlocking {
+            val seed = ByteArray(32) { it.toByte() }
+            val cluster =
+                Cluster({ head, _ ->
+                    when (path(head)) {
+                        "/auth/me" -> json(200, """{"accountId":"acc-2","name":"b","passkeys":[],"orgs":[],"via":"session","passkeyId":null,"approvedReleases":[],"outboundApprovals":{},"recoveryCode":false,"recoveryPending":null}""")
+                        else -> refused(400, "POST_QUANTUM_REQUIRED")
+                    }
+                })
+            val e = runCatching { cluster.client().startRecovery("o1", seed) }.exceptionOrNull()
+            assertTrue("$e", e is com.calimero.mero.CalimeroError && e.code == "POST_QUANTUM_REQUIRED")
+            assertEquals(2, cluster.nodes[0].requests.size)
+            assertEquals(HybridSignature.SIGNATURE_BYTES, fromB64url(sent(cluster, 1)["signature"]!!.jsonPrimitive.content).size)
+        }
+
+    @Test
     fun `verifies an app's replicas and a pipeline receipt under the client's own policy`() =
         runBlocking {
             val key = ByteArray(32) { 3 }
             val receiptKey = Ed25519.publicKey(key)
+            val hybrid = HybridSigner(key)
             val governance =
                 buildJsonObject {
                     put("releases", "owner")
@@ -1561,11 +1581,11 @@ class CalimeroClientTest {
                     val p = path(head)
                     if (p.startsWith("/apps/app-1/attestation")) {
                         val nonce = p.substringAfter("nonce=").substringBefore('&')
-                        val suffix = Hex.decode(com.calimero.mero.receiptKeyBinding(receiptKey, governance, "c-1", 1), "suffix", 32)
+                        val suffix = Hex.decode(com.calimero.mero.hybridReceiptKeyBinding(hybrid.publicKey, governance, "c-1", 1), "suffix", 32)
                         val quote = base64(concat(MOCK_QUOTE_HEADER.encodeToByteArray(), Hex.decode(nonce, "nonce", 32), suffix))
                         json(
                             200,
-                            """{"appId":"app-1","cluster":"c-1","replicas":[{"node":1,"attestation":{"quote":"$quote","transportKey":"${"00".repeat(32)}","appHash":"${"00".repeat(32)}","nonce":"$nonce","release":{"version":"2.3.109","profile":"dev"},"cluster":"c-1","node":1,"mock":true,"receiptKey":"${Hex.encode(receiptKey)}","governance":$governance}}]}""",
+                            """{"appId":"app-1","cluster":"c-1","replicas":[{"node":1,"attestation":{"quote":"$quote","transportKey":"${"00".repeat(32)}","appHash":"${"00".repeat(32)}","nonce":"$nonce","release":{"version":"2.3.109","profile":"dev"},"cluster":"c-1","node":1,"mock":true,"receiptKey":"${Hex.encode(receiptKey)}","receiptKeyHybrid":"${Hex.encode(hybrid.publicKey)}","governance":$governance}}]}""",
                         )
                     } else {
                         refused(404, "NOT_FOUND")
@@ -1581,7 +1601,7 @@ class CalimeroClientTest {
                     .jsonPrimitive.content
                     .startsWith("/apps/app-1/attestation?nonce="),
             )
-            // A version 1 receipt, signed by that key: it verifies as signed, and is refused as carrying no job proofs.
+            // A version 1 receipt, signed by that hybrid key: it verifies as signed, and is refused as carrying no job proofs.
             val receipt = Json.parseToJsonElement("""{"version":1,"cluster":"${"21".repeat(32)}","app":"app-1","run":"run-1","pipeline":"p","release":"1.0.0","pipelineHash":"${"cd".repeat(32)}","modules":{},"inputs":{},"params":{},"state":"succeeded","startTsMs":1,"endTsMs":2,"steps":{}}""")
             val answer =
                 JsonObject(
@@ -1589,6 +1609,7 @@ class CalimeroClientTest {
                         "receipt" to receipt,
                         "node" to JsonPrimitive(1),
                         "signature" to JsonPrimitive(Hex.encode(Ed25519.sign(key, com.calimero.mero.receiptMessage(receipt)))),
+                        "hybridSignature" to JsonPrimitive(Hex.encode(hybrid.sign(com.calimero.mero.receiptMessage(receipt)))),
                     ),
                 )
             val e = runCatching { cluster.client().verifyPipelineReceipt("app-1", "run-1", answer) }.exceptionOrNull()

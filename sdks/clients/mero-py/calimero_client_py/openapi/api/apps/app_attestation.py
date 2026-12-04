@@ -80,8 +80,9 @@ def sync_detailed(
 
      Each replica's `/attestation?purpose=receipts` for `nonce` (32 bytes, hex), or why it could not be
     had (`error`), and `cluster`, the cluster id each quote binds (with the replica's `node`): the
-    documents are fetched in the clear, so their own `cluster` and `node` fields count for nothing. Any
-    other query parameter is ignored.
+    documents are fetched through this node's sealed channel to each replica, so each answer is the
+    replica's own; still, only the quote binds `cluster` and `node`, so the documents' own fields count
+    for nothing. Any other query parameter is ignored.
 
     **Who:** whoever the app's grants admit (`anyone`: any signed-in account).
 
@@ -119,8 +120,9 @@ def sync(
 
      Each replica's `/attestation?purpose=receipts` for `nonce` (32 bytes, hex), or why it could not be
     had (`error`), and `cluster`, the cluster id each quote binds (with the replica's `node`): the
-    documents are fetched in the clear, so their own `cluster` and `node` fields count for nothing. Any
-    other query parameter is ignored.
+    documents are fetched through this node's sealed channel to each replica, so each answer is the
+    replica's own; still, only the quote binds `cluster` and `node`, so the documents' own fields count
+    for nothing. Any other query parameter is ignored.
 
     **Who:** whoever the app's grants admit (`anyone`: any signed-in account).
 
@@ -153,8 +155,9 @@ async def asyncio_detailed(
 
      Each replica's `/attestation?purpose=receipts` for `nonce` (32 bytes, hex), or why it could not be
     had (`error`), and `cluster`, the cluster id each quote binds (with the replica's `node`): the
-    documents are fetched in the clear, so their own `cluster` and `node` fields count for nothing. Any
-    other query parameter is ignored.
+    documents are fetched through this node's sealed channel to each replica, so each answer is the
+    replica's own; still, only the quote binds `cluster` and `node`, so the documents' own fields count
+    for nothing. Any other query parameter is ignored.
 
     **Who:** whoever the app's grants admit (`anyone`: any signed-in account).
 
@@ -190,8 +193,9 @@ async def asyncio(
 
      Each replica's `/attestation?purpose=receipts` for `nonce` (32 bytes, hex), or why it could not be
     had (`error`), and `cluster`, the cluster id each quote binds (with the replica's `node`): the
-    documents are fetched in the clear, so their own `cluster` and `node` fields count for nothing. Any
-    other query parameter is ignored.
+    documents are fetched through this node's sealed channel to each replica, so each answer is the
+    replica's own; still, only the quote binds `cluster` and `node`, so the documents' own fields count
+    for nothing. Any other query parameter is ignored.
 
     **Who:** whoever the app's grants admit (`anyone`: any signed-in account).
 

@@ -29,10 +29,11 @@ import kotlinx.serialization.SerialName
 import kotlinx.serialization.Contextual
 
 /**
- * `GET /ops/cluster`: the cluster's name and identity key, which a job node is started with.
+ * `GET /ops/cluster`: the cluster's name and identity key, which a job node is started with, and, once the cluster version brings `hybridSignatures`, its hybrid key (Ed25519 + ML-DSA-65, hex), with which a job node requires both halves' signature.
  *
  * @param cluster 
  * @param identity 
+ * @param identityHybrid 
  */
 @Serializable
 
@@ -42,7 +43,10 @@ data class ClusterIdentity (
     val cluster: kotlin.String,
 
     @SerialName(value = "identity")
-    val identity: kotlin.String
+    val identity: kotlin.String,
+
+    @SerialName(value = "identityHybrid")
+    val identityHybrid: kotlin.String? = null
 
 ) {
 

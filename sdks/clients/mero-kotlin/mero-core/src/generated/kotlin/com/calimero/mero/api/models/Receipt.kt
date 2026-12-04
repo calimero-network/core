@@ -29,7 +29,7 @@ import kotlinx.serialization.SerialName
 import kotlinx.serialization.Contextual
 
 /**
- * The answering node's signature (receipt key, hex) over `(app, index, SHA-256(JCS(result)), node)`.
+ * The answering node's signature (receipt key, hex) over `(app, index, SHA-256(JCS(result)), node)`, and its hybrid key's (`hybridSignature`, Ed25519 + ML-DSA-65, hex) when the request asks with `x-calimero-signatures: ed25519+ml-dsa-65`.
  *
  * @param app 
  * @param index 
@@ -37,6 +37,7 @@ import kotlinx.serialization.Contextual
  * @param node 
  * @param key 
  * @param signature 
+ * @param hybridSignature 
  */
 @Serializable
 
@@ -58,7 +59,10 @@ data class Receipt (
     val key: kotlin.String,
 
     @SerialName(value = "signature")
-    val signature: kotlin.String
+    val signature: kotlin.String,
+
+    @SerialName(value = "hybridSignature")
+    val hybridSignature: kotlin.String? = null
 
 ) {
 

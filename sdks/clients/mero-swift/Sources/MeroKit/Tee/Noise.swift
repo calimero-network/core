@@ -126,11 +126,13 @@ struct NoiseInitiator {
 
     private var state: NoiseSymmetricState
     private let ephemeral: Curve25519.KeyAgreement.PrivateKey
-    /// `e`, then the (empty) payload sealed under `es`.
+    /// `e`, then the payload sealed under `es`.
     let message1: Data
 
-    /// `fixedEphemeral` pins the ephemeral secret, for the published test vectors only.
-    init(remoteStatic: Data, prologue: Data, fixedEphemeral: Data? = nil) throws {
+    /// `payload` rides in message 1 (the hybrid handshake's ML-KEM
+    /// encapsulation key; empty only in the published envelope vectors'
+    /// handshake). `fixedEphemeral` pins the ephemeral secret, for those vectors only.
+    init(remoteStatic: Data, prologue: Data, fixedEphemeral: Data? = nil, payload: Data = Data()) throws {
         var state = NoiseSymmetricState()
         state.mixHash(prologue)
         // <- s (known in advance)
@@ -140,15 +142,16 @@ struct NoiseInitiator {
         let ephemeralPublic = ephemeral.publicKey.rawRepresentation
         state.mixHash(ephemeralPublic)
         state.mixKey(try NoiseDH.dh(ephemeral, remoteStatic))
-        let sealed = try state.encryptAndHash(Data())
+        let sealed = try state.encryptAndHash(payload)
         message1 = ephemeralPublic + sealed
         self.state = state
         self.ephemeral = ephemeral
     }
 
-    /// Read the responder's `e, ee` and its payload; return the payload and
-    /// the transport keys (`Split()`).
-    func finish(_ message2: Data) throws -> (payload: Data, split: (Data, Data)) {
+    /// Read the responder's `e, ee` and its payload; return the payload, the
+    /// handshake hash after it (a hybrid handshake's key mix is salted with
+    /// it) and the transport keys (`Split()`).
+    func finish(_ message2: Data) throws -> NoiseFinish {
         let message = Data(message2)
         guard message.count >= Self.dhLength + Self.tagLength else {
             throw TeeTrustError("Noise: message 2 is too short")
@@ -159,6 +162,15 @@ struct NoiseInitiator {
         state.mixHash(remoteEphemeral)
         state.mixKey(try NoiseDH.dh(ephemeral, remoteEphemeral))
         let payload = try state.decryptAndHash(Data(message.dropFirst(Self.dhLength)))
-        return (payload: payload, split: state.split())
+        return NoiseFinish(payload: payload, handshakeHash: state.h, split: state.split())
     }
+}
+
+/// What ``NoiseInitiator/finish(_:)`` reads from message 2:
+/// the responder's payload, the handshake hash after it (a hybrid
+/// handshake's key mix is salted with it) and the transport keys (`Split()`).
+struct NoiseFinish {
+    let payload: Data
+    let handshakeHash: Data
+    let split: (Data, Data)
 }

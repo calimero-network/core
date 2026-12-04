@@ -12,9 +12,11 @@ transport key the node's quote binds, and every request and response
 `calimero-sealed`, byte for byte (the tests run core's published vectors):
 
 ```text
-handshake   Noise_NK_25519_AESGCM_SHA256, prologue "calimero/sealed-http/v2"
-  request   POST /sealed/handshake      0x02 ‖ transport_pk ‖ Noise message 1
-  response  0x02 ‖ Noise message 2 (payload = session_id(16) ‖ lifetime secs, u32 BE)
+handshake   Noise_NK_25519_AESGCM_SHA256, prologue "calimero/sealed-http/v2+mlkem1024"
+  request   POST /sealed/handshake      0x04 ‖ transport_pk ‖ Noise message 1
+            (payload = ML-KEM-1024 encapsulation key)
+  response  0x04 ‖ Noise message 2 (payload = session_id(16) ‖ lifetime secs, u32 BE ‖ ML-KEM-1024 ciphertext)
+  keys      (req key, resp key) = mixed from Noise's split, the ML-KEM secret and the handshake hash
 exchange    POST /sealed
   header    0x02 ‖ session_id(16) ‖ request_id (u64 BE; from 1)
   request   header ‖ AES-256-GCM(req key, nonce = request_id ‖ 0u32, aad = header, inner)
@@ -24,6 +26,16 @@ exchange    POST /sealed
 Both paths are served by nodes from core 1.0.0-rc.25 on. An older node
 answers the handshake with a refusal (`404`, say), which is reported as a
 `SealedTransportError`; no other path is tried.
+
+**Post-quantum.** Every session is hybrid: the ML-KEM-1024 exchange
+(CryptoKit's `MLKEM1024`, which is why MeroKit requires iOS 26 / macOS 26 and
+Xcode 26) rides in the handshake above, so a handshake recorded today stays
+closed to a quantum computer later
+([the hybrid handshake](/protocol/networking/#the-sealed-channel)). There is no
+classic (X25519-only) session, no fallback and no option to choose one: a node
+that refuses the hybrid handshake (a release before 1.0.0-rc.41 answers
+`400 malformed` or `unsupported_version`) is reported as a
+`SealedTransportError`, and nothing is sent to it.
 
 A session is renewed a minute before it lapses, reopened when the node forgot
 it (`unknown_session`), and the node is attested again when it restarted

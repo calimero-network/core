@@ -5,12 +5,14 @@ from __future__ import annotations
 
 import json
 import uuid
+from pathlib import Path
 
 import ed25519_sign
 from rv2 import b64url
 from upgrade_deep import (DeepCase, anyone, check, decision, decisions, eq, install, invite, join, kv_wasm, new_org,
                           ops, people, person, refused, roles, same_decisions, same_read, signed_ops, snap, team_id,
                           until)
+from upgrade_deep import ROOT, not_covered
 from upgrade_path import case
 
 
@@ -220,49 +222,46 @@ class Deleted(DeepCase):
 class RecoveryKey(DeepCase):
     name = "org-recovery-key"
     area = "Organizations"
-    seeds = "an organization with a recovery key, and a recovery a member started with it on the old release"
-    verifies = ("the recovery key and the pending recovery; finishing early and a recovery signed with another "
-                "key are refused; the owner keeps the organization; the owner cancels it on the new release and "
-                "the member starts it again")
+    seeds = ("an organization whose recovery key is the hybrid (`ed25519+ml-dsa-65`, 1984-byte) key of a seed "
+             "(an Ed25519 one is refused `POST_QUANTUM_REQUIRED` from 1.0.0-rc.41)")
+    verifies = ("the hybrid key as the organization reads it; the same seed's Ed25519 (v1) signature starts no "
+                "recovery; the owner keeps the organization; the owner rotates it on the new release")
 
-    SEED = bytes(range(1, 33))
+    VECTOR: Path = ROOT / "crates/identity/tests/fixtures/org-recovery-v2.json"
+    SEED = bytes([7] * 32)  # the vector's seed, `seedText`
 
-    def _start(self, w, s, who):
+    def _v1(self, w, s, who):
         p = person(w, who)
         nonce = uuid.uuid4().hex
         msg = b"calimero.org-recovery.v1\0" + f"{s['org']}\0{p.id}\0{nonce}".encode()
-        sig = b64url(ed25519_sign.sign(self.SEED, msg))
-        return p.raw("post", f"orgs/{s['org']}/recovery/start", {"nonce": nonce, "signature": sig}, approve=False)
+        return {"nonce": nonce, "signature": b64url(ed25519_sign.sign(self.SEED, msg))}
 
     def populate(self, w):
-        rhea, rob = people(w, "rhea", "rob")
-        org = new_org(rhea, "Rhea Org")
-        join(rhea, org, rob)
-        rhea.raw("post", f"orgs/{org}/recovery", {"publicKey": b64url(ed25519_sign.public_key(self.SEED))})
-        s = {"org": org}
-        started = self._start(w, s, "rob")
-        check(started.get("readyAt"), f"recovery/start: {started}")
-        s["recovery"] = rhea.get(f"orgs/{org}").get("recovery")
-        check(s["recovery"], f"no recovery in the organization after a start: {rhea.get(f'orgs/{org}')}")
-        return s
+        hana, hugo = people(w, "hana", "hugo")
+        org = new_org(hana, "Hana Org")
+        join(hana, org, hugo)
+        hana.raw("post", f"orgs/{org}/recovery", {"publicKey": json.loads(self.VECTOR.read_text())["publicKey"]})
+        return {"org": org, "recovery": hana.get(f"orgs/{org}").get("recovery")}
 
     def check(self, w, s):
-        rhea, rob = people(w, "rhea", "rob")
-        eq(rhea.get(f"orgs/{s['org']}").get("recovery"), s["recovery"], "the recovery key and the pending recovery")
-        refused(("RECOVERY_NOT_READY", "CONFLICT"), lambda: rob.raw("post", f"orgs/{s['org']}/recovery/finish", {}),
-                "a recovery finished before readyAt")
-        bad = {"nonce": "n1", "signature": b64url(ed25519_sign.sign(bytes(32), b"x"))}
-        refused(("WRONG_RECOVERY_KEY", "FORBIDDEN"),
-                lambda: rob.raw("post", f"orgs/{s['org']}/recovery/start", bad, approve=False),
-                "a recovery signed with another key")
-        eq(roles(rhea, s["org"]).get(rhea.id), "owner", "the owner while a recovery is pending")
+        hana, hugo = people(w, "hana", "hugo")
+        eq(hana.get(f"orgs/{s['org']}").get("recovery"), s["recovery"], "the hybrid recovery key")
+        refused(("POST_QUANTUM_REQUIRED", "WRONG_RECOVERY_KEY", "FORBIDDEN"),
+                lambda: hugo.raw("post", f"orgs/{s['org']}/recovery/start", self._v1(w, s, "hugo"), approve=False),
+                "a v1 (Ed25519) recovery signature")
+        eq(roles(hana, s["org"]).get(hana.id), "owner", "the owner of an organization with a hybrid key")
 
     def exercise(self, w, s):
-        rhea = person(w, "rhea")
-        rhea.raw("post", f"orgs/{s['org']}/recovery/cancel", {})
-        self._start(w, s, "rob")
-        s["recovery"] = rhea.get(f"orgs/{s['org']}").get("recovery")
+        hana = person(w, "hana")
+        hana.raw("post", f"orgs/{s['org']}/recovery", {"publicKey": json.loads(self.VECTOR.read_text())["publicKey"]})
+        s["recovery"] = hana.get(f"orgs/{s['org']}").get("recovery")
         self.check(w, s)
+
+
+not_covered("Organizations", "A pending recovery (`calimero.org-recovery.v2` signature) carried across the roll",
+            "the harness runs on a bare `python3 -I` with no ML-DSA-65 to make the hybrid signature a recovery "
+            "starts with, and no `meroctl` command makes one; `org_recovery.rs` starts, finishes and cancels one "
+            "on one build")
 
 
 def personal_org(p):

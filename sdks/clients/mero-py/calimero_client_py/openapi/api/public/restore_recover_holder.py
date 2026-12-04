@@ -93,7 +93,7 @@ def sync_detailed(
     node seeds each app, which answers `409 APP_RESTORING` until its replicas hold it. People sign in
     again with the passkeys they had. A pinned app keeps its `lineage` (taken again from its release
     where the record lost it), and is refused `409 OUTSIDE_LINEAGE` where its package here has another
-    publisher.
+    publisher. A file of format 1 (sealed to an X25519 key) is refused `400 BAD_RECOVERY_FILE`.
 
     **Who:** anyone. **Operator signature:** answers `428 OPERATOR_SIGNATURE_REQUIRED` first; send it
     again with `operatorProof`, the operator key's signature over `details.message` and its `nonce`.
@@ -136,7 +136,7 @@ def sync(
     node seeds each app, which answers `409 APP_RESTORING` until its replicas hold it. People sign in
     again with the passkeys they had. A pinned app keeps its `lineage` (taken again from its release
     where the record lost it), and is refused `409 OUTSIDE_LINEAGE` where its package here has another
-    publisher.
+    publisher. A file of format 1 (sealed to an X25519 key) is refused `400 BAD_RECOVERY_FILE`.
 
     **Who:** anyone. **Operator signature:** answers `428 OPERATOR_SIGNATURE_REQUIRED` first; send it
     again with `operatorProof`, the operator key's signature over `details.message` and its `nonce`.
@@ -174,7 +174,7 @@ async def asyncio_detailed(
     node seeds each app, which answers `409 APP_RESTORING` until its replicas hold it. People sign in
     again with the passkeys they had. A pinned app keeps its `lineage` (taken again from its release
     where the record lost it), and is refused `409 OUTSIDE_LINEAGE` where its package here has another
-    publisher.
+    publisher. A file of format 1 (sealed to an X25519 key) is refused `400 BAD_RECOVERY_FILE`.
 
     **Who:** anyone. **Operator signature:** answers `428 OPERATOR_SIGNATURE_REQUIRED` first; send it
     again with `operatorProof`, the operator key's signature over `details.message` and its `nonce`.
@@ -215,7 +215,7 @@ async def asyncio(
     node seeds each app, which answers `409 APP_RESTORING` until its replicas hold it. People sign in
     again with the passkeys they had. A pinned app keeps its `lineage` (taken again from its release
     where the record lost it), and is refused `409 OUTSIDE_LINEAGE` where its package here has another
-    publisher.
+    publisher. A file of format 1 (sealed to an X25519 key) is refused `400 BAD_RECOVERY_FILE`.
 
     **Who:** anyone. **Operator signature:** answers `428 OPERATOR_SIGNATURE_REQUIRED` first; send it
     again with `operatorProof`, the operator key's signature over `details.message` and its `nonce`.

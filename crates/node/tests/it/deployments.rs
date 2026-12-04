@@ -190,7 +190,7 @@ async fn org(owner: &Client, name: &str) -> String {
 /// `owner` gives `org` the recovery key of `seed`: an organization owns a deployment only
 /// with one.
 async fn recoverable(owner: &Client, pk: &mut SoftAuthenticator, org: &str, seed: [u8; 32]) {
-    let key = calimero_identity::recovery::recovery_public(&seed);
+    let key = calimero_identity::recovery::recovery_hybrid_public(&seed);
     let _ok = owner
         .orgs()
         .recovery_set(org, Some(Some(&key)), Some(pk))
@@ -341,7 +341,9 @@ async fn an_organization_deploys_only_holding_a_recovery_key() {
         .unwrap();
     assert_eq!(
         o["recovery"]["publicKey"],
-        json!(calimero_identity::recovery::recovery_public(&[6; 32])),
+        json!(calimero_identity::recovery::recovery_hybrid_public(
+            &[6; 32]
+        )),
         "{o}"
     );
 

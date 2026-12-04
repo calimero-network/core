@@ -113,8 +113,9 @@ pub struct NodeArgs {
     #[arg(long, env = "MEROD_JOB_NODE", num_args = 0..=1, default_missing_value = "true")]
     #[serde(skip_serializing_if = "Option::is_none")]
     pub job_node: Option<bool>,
-    /// With `--job-node`: the cluster's identity key, hex (`meroctl ops cluster`); the job node
-    /// takes work and components only from the cluster that signs with it.
+    /// With `--job-node`: the cluster identity's hybrid key, hex (`identityHybrid` of
+    /// `meroctl ops cluster`, 3968 hex digits); the job node takes work and components only
+    /// from the cluster that signs with both its halves.
     #[arg(long, env = "MEROD_CLUSTER_IDENTITY")]
     #[serde(skip_serializing_if = "Option::is_none")]
     pub cluster_identity: Option<String>,
@@ -389,13 +390,24 @@ impl NodeArgs {
         .find_map(|(flag, given)| given.then_some(flag))
     }
 
-    /// The cluster identity as 32 bytes: exactly 64 hex digits, nothing else.
-    pub fn parse_cluster_identity(text: &str) -> eyre::Result<[u8; 32]> {
-        let mut identity = [0u8; 32];
-        hex::decode_to_slice(text, &mut identity).map_err(|_| {
-            eyre::eyre!("--cluster-identity is 64 hex digits (meroctl ops cluster)")
-        })?;
-        Ok(identity)
+    /// The cluster identity: exactly 3968 hex digits (its hybrid key, Ed25519 + ML-DSA-65),
+    /// answered with its Ed25519 half. The Ed25519 key alone (64 hex digits) is refused.
+    pub fn parse_cluster_identity(
+        text: &str,
+    ) -> eyre::Result<([u8; 32], calimero_identity::hybrid::HybridPublicKey)> {
+        let wrong = || {
+            eyre::eyre!(
+                "--cluster-identity is the cluster identity's hybrid key, 3968 hex digits \
+                 (`identityHybrid` of meroctl ops cluster)"
+            )
+        };
+        if text.len() != 2 * calimero_identity::hybrid::PUBLIC_KEY_BYTES {
+            return Err(wrong());
+        }
+        let bytes = hex::decode(text).map_err(|_| wrong())?;
+        let hybrid =
+            calimero_identity::hybrid::HybridPublicKey::from_bytes(&bytes).map_err(|_| wrong())?;
+        Ok((hybrid.ed25519(), hybrid))
     }
 
     /// Refuse an ops credential that any request carries: an empty token, or
@@ -686,7 +698,7 @@ mod tests {
         let job = NodeArgs {
             job_node: Some(true),
             node_id: Some(9),
-            cluster_identity: Some("ab".repeat(32)),
+            cluster_identity: Some("ab".repeat(calimero_identity::hybrid::PUBLIC_KEY_BYTES)),
             ..NodeArgs::default()
         };
         assert_eq!(job.job_node_conflicts(), None);
@@ -773,17 +785,21 @@ mod tests {
     }
 
     #[test]
-    fn the_cluster_identity_is_exactly_32_bytes_of_hex() {
-        assert_eq!(
-            NodeArgs::parse_cluster_identity(&"ab".repeat(32)).unwrap(),
-            [0xab; 32]
-        );
+    fn the_cluster_identity_is_exactly_its_hybrid_key_in_hex() {
+        let hybrid = "ab".repeat(calimero_identity::hybrid::PUBLIC_KEY_BYTES);
+        let (identity, key) = NodeArgs::parse_cluster_identity(&hybrid).unwrap();
+        assert_eq!(identity, [0xab; 32]);
+        assert_eq!(key.ml_dsa(), &[0xab; 1952][..]);
         for bad in [
             "",
             "ab",
+            // The Ed25519 key alone.
+            &"ab".repeat(32),
             &"ab".repeat(31),
             &"ab".repeat(33),
             &"zz".repeat(32),
+            &"ab".repeat(calimero_identity::hybrid::PUBLIC_KEY_BYTES - 1),
+            &"zz".repeat(calimero_identity::hybrid::PUBLIC_KEY_BYTES),
             " ab",
         ] {
             assert!(NodeArgs::parse_cluster_identity(bad).is_err(), "{bad:?}");

@@ -30,7 +30,7 @@ and the file in [Configuration](/operate/config/).
 | Job nodes | Optional: `merod run --job-node --cluster-identity HEX`, TDs that only run compute (pipelines) for the cluster's apps; no store, vote or cluster key. Registered with `meroctl ops add-node ID URL --role job`. |
 | Backup storage | A directory (`--backup-dir`) that receives sealed snapshots of the apps and the system group, opened only with the cluster key. |
 | Recovery disk | A second disk (`--recovery-dir`) that receives backups sealed to each app's holder's backup key, which outlive every mero-kms ([Backups and the recovery disk](#backups-and-the-recovery-disk)). |
-| Operator keys | Kept off the nodes: the ops token (only its hash on the nodes), the operator's Ed25519 key (`--operator-key` takes its public half) and, where the operator upgrades apps, its X25519 backup key. |
+| Operator keys | Kept off the nodes: the ops token (only its hash on the nodes), the operator's Ed25519 key (`--operator-key` takes its public half) and, where the operator upgrades apps, its X-Wing backup key. |
 | TLS front | Whatever terminates HTTPS for browsers in front of each node. |
 | DNS | A name per node, and a wildcard name for `--apps-domain` if you serve app frontends. |
 
@@ -168,6 +168,31 @@ trusting the cluster. Give the operator a decision only where users trust it
 with code, or destinations, that can read their data. See
 [Security](/operate/security/#governance).
 
+## Post-quantum only
+
+Every node is post-quantum only from 1.0.0-rc.41: each construction the
+post-quantum migration moved keeps only its hybrid form, and the classic form
+is refused before anything is proposed to a log. There is no setting: it rides
+the [1.0.0-rc.41 cutover](/operate/compatibility/#100-rc41-post-quantum-only),
+so no node, client, data or backup from before it ever meets one of these
+nodes.
+
+| What | Refused | Spec |
+| --- | --- | --- |
+| Sealed handshakes `0x02` (NK) and `0x03` (IK) | `400 post_quantum_required`; the node's own channels to peers and job nodes open only the hybrid handshake | [Post-quantum only](/protocol/networking/#post-quantum-only) |
+| X25519 backup keys (`/ops/backup-key`, `/orgs/{org}/backup-key`, `/auth/backup-key`) | `400 POST_QUANTUM_REQUIRED` | [Recovery files](/protocol/storage/#recovery-files) |
+| Recovery files of format 1 (sealed to an X25519 key) | never written; `400 BAD_RECOVERY_FILE` when one is offered back | [Recovery files](/protocol/storage/#recovery-files) |
+| Releases without a verified hybrid signature, any signer | `403 HYBRID_SIGNATURE_REQUIRED` | [Hybrid publisher signatures](/protocol/applications/#hybrid-publisher-signatures) |
+| Ed25519 organization recovery keys (`recoveryKey`, `POST /orgs/{org}/recovery`) and v1 recovery signatures | `400 POST_QUANTUM_REQUIRED` | [Hybrid recovery keys](/protocol/organizations/#hybrid-recovery-keys) |
+| `v2` session tokens | never issued; refused `401` | [Hybrid session tokens](/protocol/identities/#hybrid-session-tokens) |
+| A mero-kms without `pq/v1` | the node fetches no key from it (`merod run`, `merod kms disk-key`), whatever the release policy's `kms.required_capabilities` | [At rest](/protocol/encryption/#at-rest-the-storage-key-k_r-and-the-cluster-key-k_c) |
+
+Every receipt, receipt-key attestation and cluster identity is hybrid too:
+receipts carry `hybridSignature`, `GET /attestation?purpose=receipts` binds
+`receiptKeyHybrid`, and a job node is started with the hybrid
+`--cluster-identity` (3968 hex). Raw WASM uploads (`--allow-unsigned-bundles`,
+development only) carry no signature to judge.
+
 ## Backups and the recovery disk
 
 A node can write two kinds of backup, and a production cluster wants both:
@@ -184,8 +209,8 @@ A node can write two kinds of backup, and a production cluster wants both:
 - **`--recovery-dir DIR`**: every 5 minutes, on every node that holds an app
   (leader or not), the app's state, its files' segments and its code,
   and each holder's slice of the system state, each sealed (HPKE) to the
-  X25519 public key of whoever upgrades the app and signed by the node's
-  attested receipt key. It opens with that key alone, so it survives the loss
+  X-Wing public key of whoever upgrades the app and signed by the node's
+  attested hybrid receipt key. It opens with that key alone, so it survives the loss
   of every mero-kms. On Calimero Cloud the image mounts the disk mdma
   attaches as `recovery` here.
 
@@ -198,7 +223,8 @@ node on 1.0.0-rc.20 or later, else `409 FEATURE_NOT_ACTIVE`):
 ```bash
 # on a machine that is not a node; keep operator-backup.key offline
 meroctl ops recovery-keygen --out operator-backup.key
-# prints { "publicKey": "<64 hex>", "secretKeyFile": "operator-backup.key" }
+# prints { "publicKey": "<2432 hex>", "secretKeyFile": "operator-backup.key" }
+# (an X-Wing key; an X25519 one is refused 400 POST_QUANTUM_REQUIRED)
 meroctl --ops-token "$OPS_TOKEN" --operator-key-file operator.key \
   ops backup-key --public-key <publicKey>
 meroctl --ops-token "$OPS_TOKEN" ops backup-key     # check: { holder, key, apps }
@@ -287,6 +313,8 @@ your own deployment of one ([merod](/operate/merod/#node-flags)).
 - [ ] Every node has the same `--cluster`, disk identity, `--rp-id`,
       `--origins` and governance flags.
 - [ ] Exactly one founding node had `--bootstrap` on its first start.
+- [ ] Every mero-kms runs a release with `pq/v1`, and every release the
+      cluster installs is signed hybrid ([Post-quantum only](#post-quantum-only)).
 - [ ] The ops token is configured as `--ops-token-sha256`, and the token
       itself is kept outside the machines.
 - [ ] `--backup-dir` is set and its contents leave the machine.

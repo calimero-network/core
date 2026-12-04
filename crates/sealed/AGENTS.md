@@ -7,7 +7,7 @@ The sealed transport (wire format v2) between clients and the node.
   on the router), never `Router::layer`: the opened request must be routed afresh.
 - `client`: `SealedTransport` that seals `reqwest::Request`s; the key comes from
   `with_key` or an `Attest` implementation that verifies the node's quote.
-- The wire format is byte-compatible with mero-js `src/sealed/`; change both or neither.
+- The wire format is byte-compatible with the SDK clients' (mero-js `src/sealed/`, mero-kotlin, mero-swift); change them together or not at all.
 - **Paths**: `/sealed/handshake` and `/sealed`, and nothing else. The paths
   of 1.0.0-rc.24 and earlier, `/sealed/v2/handshake` and `/sealed/v2`
   (served deprecated from rc.25 to rc.29), are gone from both halves: the
@@ -17,7 +17,7 @@ The sealed transport (wire format v2) between clients and the node.
   `a_session_opens_at_the_current_paths`,
   `a_client_does_not_fall_back_to_the_v2_paths`,
   `the_v2_paths_are_not_the_envelopes`.
-- **Identified sessions** (handshake version 3, `Noise_IK_25519_AESGCM_SHA256`,
+- **Identified sessions** (handshake version 5, `Noise_IK_25519_AESGCM_SHA256`,
   `identity.rs`): a node calling a peer proves its own transport key
   (`client::SealedTransport::identified_as`, `server::SealedTransport::static_key`);
   the server puts the proven key on every request of that session as a
@@ -26,6 +26,22 @@ The sealed transport (wire format v2) between clients and the node.
   to NK. Peers only: clients stay on NK, so mero-js is unaffected. Tests:
   `an_identified_session_names_its_caller`,
   `an_identified_handshake_with_another_nodes_key_is_refused`.
+- **Hybrid handshake only** (versions 4 and 5, `hybrid.rs`, [The sealed channel](https://calimero-network.github.io/core/protocol/networking/#the-sealed-channel)):
+  NK or IK under prologue `calimero/sealed-http/v2+mlkem1024`, message 1 carrying an
+  ephemeral ML-KEM-1024 encapsulation key (aws-lc-rs), message 2 the ciphertext after
+  the lifetime; `hybrid::mix` derives the session keys from Noise's split, the ML-KEM
+  secret and the handshake hash. The server refuses the classic handshakes (versions 2
+  and 3, X25519 alone) `400 post_quantum_required` before the rate limit, and an
+  unknown version `unsupported_version`. The client opens hybrid sessions only: a
+  refused handshake is the request's error, never a classic retry, so there is no
+  downgrade to detect. The SDK clients
+  (`sdks/clients/mero-js/src/sealed/hybrid.ts`,
+  `sdks/clients/mero-kotlin/mero-core/src/main/kotlin/com/calimero/mero/tee/Hybrid.kt`,
+  `sdks/clients/mero-swift/Sources/MeroKit/Tee/Hybrid.swift`) do the same; each pins
+  `hybrid::tests::the_mix_is_the_pinned_vector`. Tests: `sessions_are_hybrid`,
+  `a_classic_handshake_is_refused_post_quantum_required`,
+  `a_refused_hybrid_handshake_is_never_retried_classic`,
+  `a_hybrid_handshake_with_a_bad_kem_key_is_refused`.
 - **Session on the request**: `intercept` puts the session an opened request
   came in on it as a `SealedSession` extension, set last like `PeerKey`, and on
   no plain request; the node keys per-client limits on it (anonymous passkey
@@ -61,4 +77,5 @@ an oversized request answered `413`).
 Bench: `cargo bench -p calimero-sealed --bench sealed` (`benches/sealed.rs`): one
 request sealed and opened both ways over loopback, at 1 KiB, 64 KiB and 1 MiB,
 beside the same request sent plain to the same server (the envelope's cost, not
-HTTP's). The session is opened before timing, as one lasts.
+HTTP's). The session is opened before timing, as one lasts. `handshake` times
+opening a session.

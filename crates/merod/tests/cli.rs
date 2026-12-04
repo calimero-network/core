@@ -11,7 +11,15 @@ use std::path::Path;
 use std::process::{Child, Command, Output};
 use std::time::{Duration, Instant};
 
-const CLUSTER_IDENTITY: &str = "c0bfb91fd240b8b36345da220f2a4040028c563d3499d01af91919e90fe1990a"; // a strong point: what `[1; 32]` as cluster key derives
+/// The cluster identity's hybrid key (Ed25519 + ML-DSA-65, hex) that `[1; 32]` as cluster key
+/// derives: what `--cluster-identity` takes.
+fn cluster_identity() -> String {
+    hex::encode(
+        calimero_node::backup::cluster_identity_hybrid(&[1; 32])
+            .public_key()
+            .as_bytes(),
+    )
+}
 
 fn merod(home: &Path) -> Command {
     let mut c = Command::new(env!("CARGO_BIN_EXE_merod"));
@@ -442,7 +450,7 @@ fn a_job_node_attests_its_job_key_and_has_no_receipts() {
     let data = home.path().join("data");
     let child = merod(home.path())
         .args(["run", "--job-node", "--dev", "--node-id", "9"])
-        .args(["--cluster-identity", CLUSTER_IDENTITY])
+        .args(["--cluster-identity", &cluster_identity()])
         .args(["--listen", &format!("127.0.0.1:{port}")])
         .arg("--data-dir")
         .arg(&data)
@@ -488,7 +496,7 @@ fn a_job_node_attests_its_job_key_and_has_no_receipts() {
     interrupt(child);
 }
 
-/// A job node needs the identity of the cluster whose work it takes, as 32 bytes of hex.
+/// A job node needs the hybrid identity key of the cluster whose work it takes, as 3968 hex digits.
 #[test]
 fn a_job_node_needs_the_cluster_identity_it_takes_work_from() {
     let home = tempfile::tempdir().unwrap();
@@ -513,14 +521,16 @@ fn a_job_node_needs_the_cluster_identity_it_takes_work_from() {
     assert!(!out.status.success());
     let err = String::from_utf8_lossy(&out.stderr);
     assert!(err.contains("--cluster-identity is required"), "{err}");
-    for bad in ["zz", "ab", &"ab".repeat(33)] {
+    // The Ed25519 key alone is no longer taken: only the hybrid key.
+    let identity = cluster_identity();
+    for bad in ["zz", "ab", &"ab".repeat(33), &identity[..64]] {
         let out = job(&["--cluster-identity", bad]);
         assert!(!out.status.success(), "{bad}");
         let err = String::from_utf8_lossy(&out.stderr);
-        assert!(err.contains("64 hex digits"), "{err}");
+        assert!(err.contains("3968 hex digits"), "{err}");
     }
     // A key anyone can sign with is no identity.
-    let weak = format!("01{}", "00".repeat(31));
+    let weak = format!("01{}{}", "00".repeat(31), &identity[64..]);
     let out = job(&["--cluster-identity", &weak]);
     assert!(!out.status.success());
     let err = String::from_utf8_lossy(&out.stderr);
@@ -528,7 +538,7 @@ fn a_job_node_needs_the_cluster_identity_it_takes_work_from() {
     // The peers of a cluster node mean nothing to it.
     let out = job(&[
         "--cluster-identity",
-        CLUSTER_IDENTITY,
+        &cluster_identity(),
         "--peers",
         "1=http://a:1",
     ]);
@@ -543,7 +553,7 @@ fn a_tdx_job_node_needs_the_release_and_profile_to_attest_itself() {
     let home = tempfile::tempdir().unwrap();
     let out = merod(home.path())
         .args(["run", "--job-node", "--node-id", "9"])
-        .args(["--cluster-identity", CLUSTER_IDENTITY])
+        .args(["--cluster-identity", &cluster_identity()])
         .args(["--listen", &format!("127.0.0.1:{}", free_port())])
         .arg("--data-dir")
         .arg(home.path().join("data"))

@@ -79,7 +79,8 @@ pub(crate) async fn fetch_collateral(
     quote_bytes: &[u8],
     source: &str,
 ) -> Result<QuoteCollateralV3, AttestationError> {
-    let client = reqwest::Client::builder()
+    // Its TLS offers X25519MLKEM768 first (`calimero_utils_tls`).
+    let client = calimero_utils_tls::http_client()
         .timeout(COLLATERAL_TIMEOUT)
         .build()
         .map_err(|err| {

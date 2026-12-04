@@ -422,6 +422,7 @@ pub struct VerifiedBundle {
     manifest: BundleManifest,
     signer_id: String,
     manifest_hash: [u8; 32],
+    hybrid_key: String,
 }
 
 impl VerifiedBundle {
@@ -432,6 +433,7 @@ impl VerifiedBundle {
         let ManifestVerification {
             signer_id,
             bundle_hash,
+            hybrid_key,
         } = verify_manifest_signature(&manifest_json)?;
         // After the signature, not during the scan: reaching the end of a large
         // archive needs the archive cap, which the pre-auth scan must not spend.
@@ -442,6 +444,7 @@ impl VerifiedBundle {
             manifest,
             signer_id,
             manifest_hash: bundle_hash,
+            hybrid_key,
         })
     }
 
@@ -459,6 +462,12 @@ impl VerifiedBundle {
 
     pub fn signer_id(&self) -> &str {
         &self.signer_id
+    }
+
+    /// The hybrid public key (base64url) whose signature over the manifest verified beside
+    /// the Ed25519 one.
+    pub fn hybrid_key(&self) -> &str {
+        &self.hybrid_key
     }
 
     /// Wasm bytes for a service (`None` selects a single-service bundle's

@@ -13,3 +13,4 @@ invitation field drop got past a fully green suite. These are the real bytes.
 | `sealed/tdx_quote.bin`, `sealed/tdx_quote_collateral.json` | `@phala/dcap-qvl`'s sample TDX quote and its Intel-signed collateral, via mero-js | the input of `Dcap.verify` |
 | `agent-gate/rust-sealed-bundle.json` | mero-agent-gate (Rust, the `hpke` crate), via mero-js `src/agent-gate/fixtures/` | an HPKE Auth-mode `/provision` message |
 | `receipt-vectors.json` | core's `crates/client/tests/fixtures/receipt-vectors.json` (`receipt_vectors`), copied by `scripts/refresh-receipt-vectors.sh` (`sdk.json` `generate`); never hand-edited | receipt-key bindings, signed pipeline receipts, job reports, for `ReceiptsTest` |
+| `hybrid-signature-v1.json` | core's `crates/identity/tests/fixtures/hybrid-signature-v1.json`, which core's `hybrid_vector` test holds this copy equal to (`UPDATE_HYBRID_VECTOR=1` rewrites both); never hand-edited | the `ed25519+ml-dsa-65` vector, for `HybridSignatureTest` |

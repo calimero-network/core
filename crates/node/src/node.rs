@@ -59,9 +59,8 @@ pub use component::ComputeLimits;
 pub(crate) use job::JobAttestError;
 pub use job::{JobPeer, JOB_CONTROL_TIMEOUT, MAX_INFLIGHT_JOB_OPS};
 pub use peers::{
-    takes_unbound_receipt_key, Issuer, PeerIdentity, APPLIED_GROUP_HEADER, APPLIED_INDEX_HEADER,
-    ISSUER_ATTEST_WAIT, ISSUER_RETRY_SECS, ISSUER_WARM_EVERY, MAX_CONCURRENT_ISSUER_ATTESTS,
-    PEER_NODE_HEADER,
+    Issuer, PeerIdentity, APPLIED_GROUP_HEADER, APPLIED_INDEX_HEADER, ISSUER_ATTEST_WAIT,
+    ISSUER_RETRY_SECS, ISSUER_WARM_EVERY, MAX_CONCURRENT_ISSUER_ATTESTS, PEER_NODE_HEADER,
 };
 
 pub use component::BodyHold;
@@ -84,6 +83,9 @@ pub struct SignedPipelineReceipt {
     receipt: serde_json::Value,
     node: u64,
     signature: String,
+    /// The hybrid receipt key's signature over the same message.
+    #[serde(rename = "hybridSignature")]
+    hybrid_signature: String,
 }
 // The refusals the OpenAPI registry's tests build, to hold `details` to its schema.
 #[cfg(test)]
@@ -156,7 +158,7 @@ pub struct Config {
     /// Extra CA roots for HTTPS to peers, job nodes and attestation fetches,
     /// on top of the web roots (`--tls-extra-roots`, [`crate::peer_tls`]).
     /// Empty: the web roots alone.
-    pub tls_extra_roots: Vec<reqwest::Certificate>,
+    pub tls_extra_roots: Vec<calimero_utils_tls::CertificateDer<'static>>,
     /// Refuse requests that are not sealed (except attestation and health).
     pub sealed_required: bool,
     pub rp_id: String,
@@ -717,6 +719,16 @@ pub struct Node {
     /// wrapped under K_r (`signing_key`), so a restart keeps it; its public
     /// half is attested (`purpose=receipts`).
     receipt_key: ed25519_dalek::SigningKey,
+    /// The receipt key as a hybrid key (Ed25519 + ML-DSA-65) from the same
+    /// seed: its Ed25519 half is `receipt_key`, and its ML-DSA-65 half is
+    /// attested with it (`purpose=receipts`, `receipt-key.v4`)
+    /// ([Hybrid signature](https://github.com/calimero-network/core/blob/master/docs/design/post-quantum.md#hybrid-signature-ed25519ml-dsa-65)).
+    receipt_hybrid: calimero_identity::hybrid::HybridKeyPair,
+    /// The cluster identity as a hybrid key, from K_c (`backup::cluster_identity_hybrid`).
+    cluster_identity_pair: calimero_identity::hybrid::HybridKeyPair,
+    /// Session tokens this node verified, by hash, until they expire
+    /// (`api::signed_session`).
+    pub(crate) verified_sessions: calimero_identity::cache::VerifiedSessions,
     /// The recovery disk's state: the receipt key's attestation its files
     /// carry, made once, and what was last written of each subject
     /// (`node::recovery_disk`).
@@ -1104,6 +1116,20 @@ pub fn upgrade_pending(what: &str, release: &str, behind: &[(NodeId, Option<Stri
     .with_details(json!({ "release": release, "nodes": nodes }))
 }
 
+/// The refusal of a classic-only shape (an X25519 backup key, an Ed25519 recovery key or
+/// signature)
+/// ([Post-quantum only](https://calimero-network.github.io/core/operate/compatibility/#100-rc41-post-quantum-only)).
+pub const POST_QUANTUM_REQUIRED: &str = "POST_QUANTUM_REQUIRED";
+
+/// `400 POST_QUANTUM_REQUIRED`: this node takes `what` in its hybrid form only.
+pub(crate) fn post_quantum_required(what: &str) -> ApiError {
+    ApiError::new(
+        400,
+        POST_QUANTUM_REQUIRED,
+        &format!("post-quantum only: {what}"),
+    )
+}
+
 /// An install refused for want of a deployer grant: `403 DEPLOY_NOT_GRANTED`.
 pub fn not_a_deployer() -> ApiError {
     rejected(crate::system::NOT_A_DEPLOYER)
@@ -1203,6 +1229,8 @@ impl Node {
         crate::api::clear_leftovers(&config.data_dir);
         let receipt_key =
             crate::signing_key::load_or_create(&config.data_dir, &config.storage_key)?;
+        let receipt_hybrid =
+            calimero_identity::hybrid::HybridKeyPair::from_seed(&receipt_key.to_bytes());
         let peer_transport = Arc::new(PeerTransport {
             node: Mutex::new(Weak::new()),
         });
@@ -1264,7 +1292,7 @@ impl Node {
         #[cfg(feature = "testing")]
         let http_timeout =
             crate::testing::shared_http_timeout_override(&config.data_dir).unwrap_or(http_timeout);
-        let http = crate::peer_tls::peer_client(&config.tls_extra_roots)
+        let http = crate::peer_tls::peer_client(&config.tls_extra_roots)?
             .timeout(http_timeout)
             .build()?;
         #[cfg(feature = "testing")]
@@ -1322,6 +1350,9 @@ impl Node {
             )),
             transport: sealed,
             receipt_key,
+            receipt_hybrid,
+            cluster_identity_pair: crate::backup::cluster_identity_hybrid(&cluster_key),
+            verified_sessions: calimero_identity::cache::VerifiedSessions::default(),
             recovery: recovery_disk::RecoveryWriter::default(),
             quoter,
             intervals: crate::attest::IntervalQuotes::default(),
@@ -3283,13 +3314,14 @@ impl Node {
             .unwrap_or(true)
     }
 
-    /// A session token for `claims`, signed with this node's receipt key
-    /// (attested with `purpose=receipts`), naming this node as its issuer.
+    /// A `v3` session token for `claims`, signed with this node's hybrid
+    /// receipt key (attested with `purpose=receipts`), naming this node as its
+    /// issuer ([Sessions](https://calimero-network.github.io/core/protocol/sessions-and-authority/)).
     #[must_use]
     pub fn mint_session(&self, mut claims: calimero_identity::SessionClaims) -> String {
         claims.node = self.config.node_id;
         claims.key = calimero_identity::b64url(&self.receipt_public());
-        calimero_identity::mint_session(&self.receipt_key.to_bytes(), &claims)
+        calimero_identity::mint_session(&self.receipt_hybrid, &claims)
     }
 
     /// This node's receipt key (Ed25519 public).
@@ -3298,7 +3330,22 @@ impl Node {
         self.receipt_key.verifying_key().to_bytes()
     }
 
-    /// A receipt for `result`, entry `index` of `app_id`, signed by this node.
+    /// This node's hybrid receipt key (Ed25519 + ML-DSA-65 public), whose
+    /// Ed25519 half is [`Self::receipt_public`].
+    #[must_use]
+    pub fn receipt_hybrid_public(&self) -> &calimero_identity::hybrid::HybridPublicKey {
+        self.receipt_hybrid.public_key()
+    }
+
+    /// The hybrid receipt key's signature over `message`, hex: what a reader
+    /// that attested the hybrid key requires beside the Ed25519 one.
+    #[must_use]
+    pub fn receipt_hybrid_sign(&self, message: &[u8]) -> String {
+        hex::encode(self.receipt_hybrid.sign(message))
+    }
+
+    /// A receipt for `result`, entry `index` of `app_id`, signed by this node's
+    /// Ed25519 and hybrid receipt keys.
     #[must_use]
     pub fn receipt(
         &self,
@@ -3317,12 +3364,13 @@ impl Node {
             node: self.config.node_id,
             key: hex::encode(self.receipt_public()),
             signature: hex::encode(self.receipt_key.sign(&msg).to_bytes()),
+            hybrid_signature: self.receipt_hybrid_sign(&msg),
         }
     }
 
     /// A proof that the passkey session of `account` asked this node to bind
     /// `nonce` for `audience`, valid for `ttl` seconds, signed with this
-    /// node's receipt key (`POST /auth/account-proof`).
+    /// node's Ed25519 and hybrid receipt keys (`POST /auth/account-proof`).
     #[must_use]
     pub fn account_proof(
         &self,
@@ -3343,22 +3391,26 @@ impl Node {
             issued_at,
             expires_at: issued_at + ttl,
         };
-        let signature = self.receipt_key.sign(&statement.message());
+        let message = statement.message();
+        let signature = self.receipt_key.sign(&message);
         AccountProof {
             statement,
             key: hex::encode(self.receipt_public()),
             signature: hex::encode(signature.to_bytes()),
+            hybrid_signature: self.receipt_hybrid_sign(&message),
         }
     }
 
     /// A pipeline run's receipt with this node's receipt key's signature over it
-    /// (`calimero_client::receipt::receipt_message`), as the receipt route answers it.
+    /// (`calimero_client::receipt::receipt_message`), as the receipt route answers it, and
+    /// the hybrid receipt key's.
     #[must_use]
     pub fn sign_pipeline_receipt(&self, receipt: serde_json::Value) -> SignedPipelineReceipt {
         use ed25519_dalek::Signer;
         let message = calimero_client::receipt::receipt_message(&receipt);
         let signature = hex::encode(self.receipt_key.sign(&message).to_bytes());
         SignedPipelineReceipt {
+            hybrid_signature: self.receipt_hybrid_sign(&message),
             receipt,
             node: self.config.node_id,
             signature,

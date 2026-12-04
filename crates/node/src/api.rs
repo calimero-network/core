@@ -26,6 +26,7 @@ use axum::response::sse::{Event, KeepAlive, Sse};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{delete, get, post, put};
 use axum::{Extension, Json, Router};
+use calimero_identity::cache::Verified;
 use calimero_identity::{
     b64url, confirm_challenge, peek_session, random, sha256, verify_assertion, verify_registration,
     verify_session, Assertion, Registration, RelyingParty, SessionClaims,
@@ -1351,7 +1352,12 @@ fn origin_gone() -> ApiError {
 /// receipt key the token is signed and unexpired: what needs no fresh system
 /// state, so a token its issuer did not sign is refused before the read-index
 /// round. [`session_issuer_serves`] judges the issuer on the fresh state after.
+/// The token is `v3`, verified under the issuer's hybrid key; a `v2` token is
+/// refused as malformed. A token verified before is
+/// answered from [`Node::verified_sessions`] while the issuer's attested key
+/// is still the one it verified under.
 async fn signed_session(node: &Node, token: &str) -> Result<(SessionClaims, Issuer), ApiError> {
+    let now = now_secs();
     let claims = peek_session(token).map_err(|_| ApiError::unauthenticated("malformed token"))?;
     let issuer_id = claims.node;
     // Answered from the key this node attested ahead of time: the issuer may
@@ -1361,16 +1367,29 @@ async fn signed_session(node: &Node, token: &str) -> Result<(SessionClaims, Issu
         .await
         .ok_or_else(unknown_issuer)?;
     let named = calimero_identity::from_b64url(&claims.key).ok();
+    // Signed under another key than the one attested here: the issuer's data
+    // directory may have been replaced since (a restart keeps it).
     if named.as_deref() != Some(issuer.key.as_slice()) {
-        // Signed under another key than the one attested here: the issuer's
-        // data directory may have been replaced since (a restart keeps it).
         issuer = node
             .session_issuer(issuer_id, true)
             .await
             .ok_or_else(unknown_issuer)?;
     }
-    let claims = verify_session(&issuer.key, token, now_secs())
+    if let Some(held) = node.verified_sessions.get(token, now) {
+        if held.key == issuer.key {
+            return Ok((held.claims, issuer));
+        }
+    }
+    let claims = verify_session(&issuer.hybrid, token, now)
         .map_err(|e| ApiError::unauthenticated(&e.to_string()))?;
+    node.verified_sessions.insert(
+        token,
+        Verified {
+            claims: claims.clone(),
+            key: issuer.key,
+        },
+        now,
+    );
     Ok((claims, issuer))
 }
 
@@ -1652,6 +1671,7 @@ struct AttestQuery {
     /// `kms`: the transport key and what this node verified of its KMS, when
     /// it has a record (otherwise the transport key alone, as with none).
     /// `orchestrator`: the transport key and the cluster identity this replica holds.
+    /// Either binds the key's hybrid form (Ed25519 + ML-DSA-65).
     #[serde(default)]
     purpose: Option<String>,
     /// `interval`: without a `purpose`, answer from the interval quote
@@ -1728,16 +1748,18 @@ async fn attestation(
     let governance = node.sys(crate::system::SystemState::governance);
     let orchestrator = q.purpose.as_deref() == Some("orchestrator");
     let report = if orchestrator {
-        calimero_client::attest::orchestrator_report_data(
-            &nonce,
+        let mut r = [0; 64];
+        r[..32].copy_from_slice(&nonce);
+        r[32..].copy_from_slice(&calimero_client::attest::hybrid_orchestrator_binding(
             &transport_key,
-            &node.cluster_identity(),
-        )
+            node.cluster_identity_hybrid(),
+        ));
+        r
     } else if receipts {
         let mut r = [0; 64];
         r[..32].copy_from_slice(&nonce);
-        r[32..].copy_from_slice(&calimero_client::attest::receipt_key_binding(
-            &node.receipt_public(),
+        r[32..].copy_from_slice(&calimero_client::attest::hybrid_receipt_key_binding(
+            node.receipt_hybrid_public(),
             &governance,
             &node.config.cluster,
             node.config.node_id,
@@ -1782,10 +1804,13 @@ async fn attestation(
         node: node.config.node_id,
         mock: node.config.attestation == crate::attest::Mode::Mock,
         receipt_key: receipts.then(|| hex::encode(node.receipt_public())),
+        receipt_key_hybrid: receipts.then(|| hex::encode(node.receipt_hybrid_public().as_bytes())),
         governance: receipts.then_some(governance),
         kms,
         job_key: None,
         cluster_identity: orchestrator.then(|| hex::encode(node.cluster_identity())),
+        cluster_identity_hybrid: orchestrator
+            .then(|| hex::encode(node.cluster_identity_hybrid().as_bytes())),
         interval,
         scratch: None,
     };

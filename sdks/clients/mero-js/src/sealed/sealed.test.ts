@@ -1,7 +1,10 @@
 import { describe, expect, it, vi } from 'vitest';
 
 import { concat, fromHex, fromHexUnsized, hex } from '../crypto/internal.js';
-import { SymmetricState, dh, initiate, x25519KeyPair, type X25519KeyPair } from './noise.js';
+import { initiate, x25519KeyPair, type X25519KeyPair } from './noise.js';
+import { answerHandshake } from '../../tests/support/sealed-handshake.js';
+import { StandInNode as HttpStandInNode } from '../../tests/support/stand-in-node.js';
+import { HYBRID_PROLOGUE, kemInitiator } from './hybrid.js';
 import {
   HANDSHAKE_PATH,
   SEALED_CONTENT_TYPE,
@@ -12,18 +15,19 @@ import {
   openResponse,
   sealRequest,
   sessionFrom,
+  sessionOf,
   transportKeyBinding,
   type RequestHead,
 } from './sealed.js';
 
-// Core's published vectors (`crates/server/src/sealed/tests.rs` and
-// `crates/tee-attestation/src/generate.rs`), repeated verbatim: the node and
-// this client are separate implementations of one wire format, and the node's
-// half of the handshake is snow's.
+// Core's published vectors (`crates/tee-attestation/src/generate.rs` and the
+// sealed envelope's), repeated verbatim: the node and this client are separate
+// implementations of one wire format, and the node's half of the handshake is
+// snow's. The envelope vectors are sealed under the keys of an X25519-only NK
+// transcript (handshake version 2), which this client never sends: it is
+// replayed here only to arrive at those keys, and the envelope (version 2) is
+// the same under the hybrid handshake's keys.
 const TRANSPORT_PUBLIC_VECTOR = '0faa684ed28867b97f4a6a2dee5df8ce974e76b7018e3f22a1c4cf2678570f20';
-const HANDSHAKE_REQUEST_VECTOR =
-  '020faa684ed28867b97f4a6a2dee5df8ce974e76b7018e3f22a1c4cf2678570f207b0d47d93427f831116078' +
-  '1c7c733fd89f88970aef490d8aa0ee19a4cb8a1b1461fba335b4f3e9be8a34a61900e5b4be';
 const HANDSHAKE_RESPONSE_VECTOR =
   '02ff2ee45601ec1b67310c7790404585ae697331eee1c1f8cf2419731c1fff3e6b7d6339b7296bdc4778248f' +
   '57126a10ee5b7fb39b0cb104dcbfcaaaf44d0e6017379638a4';
@@ -38,7 +42,7 @@ const SEALED_RESPONSE_VECTOR =
   '93415592';
 const TRANSPORT_BINDING_VECTOR = '30274595433e8afc5d4035e30a2b599d93caf0d470867527f13dc6af92fa12a8';
 
-const PROLOGUE = new TextEncoder().encode('calimero/sealed-http/v2');
+const VECTOR_PROLOGUE = new TextEncoder().encode('calimero/sealed-http/v2');
 const transportKey = fromHex(TRANSPORT_PUBLIC_VECTOR, 'transport', 32);
 const vectorHead: RequestHead = {
   method: 'POST',
@@ -46,11 +50,22 @@ const vectorHead: RequestHead = {
   headers: [['content-type', 'application/json']],
 };
 
-/** The vector session: the handshake with core's fixed client ephemeral key. */
+/** The vector session: the keys of the vector transcript, with core's fixed client ephemeral key. */
 async function vectorSession() {
-  const noise = await initiate(transportKey, PROLOGUE, new Uint8Array(32).fill(0x33));
-  const session = await sessionFrom(noise, fromHexUnsized(HANDSHAKE_RESPONSE_VECTOR, 'response'));
-  return { noise, session };
+  const noise = await initiate(transportKey, VECTOR_PROLOGUE, new Uint8Array(32).fill(0x33));
+  const { payload, split } = await noise.finish(fromHexUnsized(HANDSHAKE_RESPONSE_VECTOR, 'response').slice(1));
+  const lifetimeSecs = new DataView(payload.buffer, payload.byteOffset).getUint32(16, false);
+  return { session: await sessionOf(split, payload.slice(0, 16), lifetimeSecs) };
+}
+
+/** A hybrid handshake to a stand-in's `transport` key, and the stand-in's reply. */
+async function hybridExchange() {
+  const transport = await x25519KeyPair();
+  const kem = kemInitiator();
+  const noise = await initiate(transport.publicKey, HYBRID_PROLOGUE, undefined, kem.encapsulationKey);
+  const answer = await answerHandshake(transport, concat(new Uint8Array([4]), transport.publicKey, noise.message1));
+  if ('refused' in answer) throw new Error(`the stand-in refused: ${answer.refused.code}`);
+  return { noise, kem, reply: answer.reply };
 }
 
 function streamOf(bytes: Uint8Array): Response {
@@ -58,11 +73,6 @@ function streamOf(bytes: Uint8Array): Response {
 }
 
 describe('sealed transport wire format', () => {
-  it('opens the handshake exactly as the node expects', async () => {
-    const { noise } = await vectorSession();
-    expect(hex(concat(new Uint8Array([2]), transportKey, noise.message1))).toBe(HANDSHAKE_REQUEST_VECTOR);
-  });
-
   it('seals a request under the session exactly as the node expects', async () => {
     const { session } = await vectorSession();
     const { envelope } = await sealRequest(session, vectorHead, new TextEncoder().encode('{}'));
@@ -84,10 +94,17 @@ describe('sealed transport wire format', () => {
   });
 
   it('refuses a handshake reply from anyone but the attested node', async () => {
-    const noise = await initiate(transportKey, PROLOGUE, new Uint8Array(32).fill(0x33));
-    const forged = fromHexUnsized(HANDSHAKE_RESPONSE_VECTOR, 'response');
-    forged[forged.length - 1] ^= 1;
-    await expect(sessionFrom(noise, forged)).rejects.toThrow(/did not come from the attested node/);
+    const { noise, kem, reply } = await hybridExchange();
+    reply[reply.length - 1] ^= 1;
+    await expect(sessionFrom(noise, reply, kem)).rejects.toThrow(/did not come from the attested node/);
+  });
+
+  it('refuses a classic (version 2) handshake reply', async () => {
+    const { noise, kem, reply } = await hybridExchange();
+    reply[0] = 2;
+    await expect(sessionFrom(noise, reply, kem)).rejects.toThrow(/malformed/);
+    const classic = fromHexUnsized(HANDSHAKE_RESPONSE_VECTOR, 'response');
+    await expect(sessionFrom(noise, classic, kem)).rejects.toThrow(/malformed/);
   });
 
   it('refuses a response frame that anyone but the node sealed', async () => {
@@ -151,6 +168,8 @@ interface Answer {
 class StandInNode {
   static readonly baseUrl = 'https://tee-node.example/node';
   handshakes = 0;
+  /** Answer as a node of a release before the hybrid handshake (`answerHandshake`'s `oldRelease`). */
+  oldRelease = false;
   requests: Array<{ head: RequestHead; body: string }> = [];
   private sessions = new Map<string, { requestKey: CryptoKey; responseKey: CryptoKey }>();
 
@@ -184,32 +203,14 @@ class StandInNode {
   });
 
   private async handshake(body: Uint8Array): Promise<Response> {
-    if (hex(body.slice(1, 33)) !== hex(this.transport.publicKey)) {
-      return refusal(409, 'stale_transport_key');
-    }
+    const answer = await answerHandshake(this.transport, body, this.oldRelease);
+    if ('refused' in answer) return refusal(answer.refused.status, answer.refused.code);
     this.handshakes += 1;
-    const message1 = body.slice(33);
-    const state = await SymmetricState.initialize();
-    await state.mixHash(PROLOGUE);
-    await state.mixHash(this.transport.publicKey);
-    const remote = message1.slice(0, 32);
-    await state.mixHash(remote);
-    await state.mixKey(await dh(this.transport.privateKey, remote));
-    await state.decryptAndHash(message1.slice(32));
-    const ephemeral = await x25519KeyPair();
-    await state.mixHash(ephemeral.publicKey);
-    await state.mixKey(await dh(ephemeral.privateKey, remote));
-    const sessionId = crypto.getRandomValues(new Uint8Array(16));
-    const payload = concat(sessionId, new Uint8Array([0, 0, 0x0e, 0x10]));
-    const message2 = concat(ephemeral.publicKey, await state.encryptAndHash(payload));
-    const [requestKey, responseKey] = await state.split();
-    this.sessions.set(hex(sessionId), {
-      requestKey: await crypto.subtle.importKey('raw', requestKey, 'AES-GCM', false, ['decrypt']),
-      responseKey: await crypto.subtle.importKey('raw', responseKey, 'AES-GCM', false, ['encrypt']),
+    this.sessions.set(hex(answer.sessionId), {
+      requestKey: await crypto.subtle.importKey('raw', answer.requestKey, 'AES-GCM', false, ['decrypt']),
+      responseKey: await crypto.subtle.importKey('raw', answer.responseKey, 'AES-GCM', false, ['encrypt']),
     });
-    return new Response(concat(new Uint8Array([2]), message2), {
-      headers: { 'content-type': SEALED_CONTENT_TYPE },
-    });
+    return new Response(answer.reply, { headers: { 'content-type': SEALED_CONTENT_TYPE } });
   }
 
   private async exchange(envelope: Uint8Array): Promise<Response> {
@@ -339,7 +340,7 @@ describe('createSealedFetch', () => {
 
   it('refuses a handshake reply too long to be one', async () => {
     const carrier = vi.fn().mockResolvedValue(
-      new Response(new Uint8Array(4096), { headers: { 'content-type': SEALED_CONTENT_TYPE } }),
+      new Response(new Uint8Array(4097), { headers: { 'content-type': SEALED_CONTENT_TYPE } }),
     );
     const sealedFetch = createSealedFetch({ baseUrl, transportPublicKey: transportKey, fetch: carrier });
     await expect(sealedFetch(`${baseUrl}/admin-api/health`)).rejects.toThrow(/too long/);
@@ -373,6 +374,74 @@ describe('createSealedFetch', () => {
     expect(urls).toEqual([`${baseUrl}/sealed/handshake`, `${baseUrl}/sealed`]);
   });
 
+  /** The version byte and length of each handshake the client sent. */
+  const handshakesSent = (fetcher: { mock: { calls: Array<[string, RequestInit]> } }) =>
+    fetcher.mock.calls
+      .filter(([url]) => url.endsWith(HANDSHAKE_PATH))
+      .map(([, init]) => [(init.body as Uint8Array)[0], (init.body as Uint8Array).length]);
+
+  it('opens a hybrid session, and requests round trip in it', async () => {
+    const node = await StandInNode.start((head, body) => ok(JSON.stringify({ path: head.path, body })));
+    const sealedFetch = createSealedFetch({ baseUrl, transportPublicKey: node.transportKey, fetch: node.fetch as never });
+    for (const n of [1, 2]) {
+      const response = await sealedFetch(`${baseUrl}/echo/${n}`, { method: 'POST', body: `call ${n}` });
+      expect(await response.json()).toEqual({ path: `/echo/${n}`, body: `call ${n}` });
+    }
+    expect(node.handshakes).toBe(1);
+    // version 4 || transport key || ephemeral || (ML-KEM-1024 key, tag)
+    expect(handshakesSent(node.fetch)).toEqual([[4, 1 + 32 + 32 + 1568 + 16]]);
+  });
+
+  it.each(['malformed', 'unsupported_version', 'post_quantum_required'])(
+    'reports a %s refusal of the hybrid handshake and never opens a classic session',
+    async (code) => {
+      const carrier = vi.fn(async (_url: string, _init: RequestInit) => refusal(400, code));
+      const sealedFetch = createSealedFetch({ baseUrl, transportPublicKey: transportKey, fetch: carrier as never });
+      for (const _ of [1, 2]) {
+        const error = await sealedFetch(`${baseUrl}/apps/x/intents`, { method: 'POST', body: 'secret' }).catch(
+          (e: unknown) => e,
+        );
+        expect(error).toBeInstanceOf(SealedTransportError);
+        expect((error as SealedTransportError).code).toBe(code);
+      }
+      // Asked hybrid each time, never anything else, and nothing of the caller's was sent.
+      expect(handshakesSent(carrier).map(([version]) => version)).toEqual([4, 4]);
+      expect(carrier.mock.calls.every(([url]) => url.endsWith(HANDSHAKE_PATH))).toBe(true);
+    },
+  );
+
+  it('opens no session with a node of a release before the hybrid handshake', async () => {
+    const node = await StandInNode.start(() => ok());
+    node.oldRelease = true;
+    const sealedFetch = createSealedFetch({ baseUrl, transportPublicKey: node.transportKey, fetch: node.fetch as never });
+    const error = await sealedFetch(`${baseUrl}/admin-api/health`).catch((e: unknown) => e);
+    expect(error).toBeInstanceOf(SealedTransportError);
+    expect((error as SealedTransportError).code).toBe('malformed');
+    expect(handshakesSent(node.fetch).map(([version]) => version)).toEqual([4]);
+    expect(node.handshakes).toBe(0);
+    expect(node.requests).toHaveLength(0);
+  });
+
+  it('reports a node over HTTP that reads only an old handshake and answers malformed', async () => {
+    const node = new HttpStandInNode();
+    await node.start();
+    try {
+      node.oldRelease = true;
+      const sealedFetch = createSealedFetch({ baseUrl: node.url, transportPublicKey: node.transportKey });
+      const error = await sealedFetch(`${node.url}/admin-api/health`).catch((e: unknown) => e);
+      expect(error).toBeInstanceOf(SealedTransportError);
+      expect((error as SealedTransportError).code).toBe('malformed');
+      expect(node.handshakes).toBe(0);
+
+      node.oldRelease = false;
+      const current = createSealedFetch({ baseUrl: node.url, transportPublicKey: node.transportKey });
+      expect((await current(`${node.url}/admin-api/health`)).status).toBe(200);
+      expect(node.handshakes).toBe(1);
+    } finally {
+      await node.stop();
+    }
+  });
+
   it.each([
     [404, 'not_found'],
     [405, 'method_not_allowed'],
@@ -395,14 +464,6 @@ describe('createSealedFetch', () => {
     expect(error).toBeInstanceOf(SealedTransportError);
     expect((error as SealedTransportError).status).toBe(404);
     expect(carrier).toHaveBeenCalledTimes(1);
-  });
-
-  it('passes a node refusal on as a SealedTransportError', async () => {
-    const carrier = vi.fn().mockResolvedValue(refusal(400, 'malformed'));
-    const sealedFetch = createSealedFetch({ baseUrl, transportPublicKey: transportKey, fetch: carrier });
-    const error = await sealedFetch(`${baseUrl}/admin-api/health`).catch((e: unknown) => e);
-    expect(error).toBeInstanceOf(SealedTransportError);
-    expect((error as SealedTransportError).code).toBe('malformed');
   });
 
   it('hands over a streamed body frame by frame, before the stream ends', async () => {

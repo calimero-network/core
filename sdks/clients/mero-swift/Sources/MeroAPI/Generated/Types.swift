@@ -80,7 +80,7 @@ public protocol APIProtocol: Sendable {
     func actionsStream(_ input: Operations.ActionsStream.Input) async throws -> Operations.ActionsStream.Output
     /// Every replica's receipt-key attestation
     ///
-    /// Each replica's `/attestation?purpose=receipts` for `nonce` (32 bytes, hex), or why it could not be had (`error`), and `cluster`, the cluster id each quote binds (with the replica's `node`): the documents are fetched in the clear, so their own `cluster` and `node` fields count for nothing. Any other query parameter is ignored.
+    /// Each replica's `/attestation?purpose=receipts` for `nonce` (32 bytes, hex), or why it could not be had (`error`), and `cluster`, the cluster id each quote binds (with the replica's `node`): the documents are fetched through this node's sealed channel to each replica, which carries `hybrid=true` (asked of each replica when this request asks it) beyond reach of the path; still, only the quote binds `cluster` and `node`, so the documents' own fields count for nothing. Any other query parameter is ignored.
     ///
     /// **Who:** whoever the app's grants admit (`anyone`: any signed-in account).
     ///
@@ -672,7 +672,7 @@ public protocol APIProtocol: Sendable {
     func appXcalls(_ input: Operations.AppXcalls.Input) async throws -> Operations.AppXcalls.Output
     /// The node's attestation
     ///
-    /// In the clear. A TDX quote binding the node's transport key (or, with `purpose=receipts`, its receipt key and the governance; with `purpose=kms`, what it verified of its KMS; with `purpose=orchestrator`, the cluster identity this replica holds) to `nonce`; `app`/`appHash` bind an app's bundle hash: `app` only an app anyone may reach (public), any other answering `404` as an unknown id does, so it never says that a private app exists. A client checks it before it seals anything to the key. `form=interval` (without `purpose`) answers from the quote the node makes once a minute over its interval key, with `interval`: that key's signature over this nonce, so no quote is made for the request; a node with no current interval quote answers as without it. Otherwise the node makes one quote at a time and lets a few requests wait for it: past that `503 BUSY` with `Retry-After: 1`, ask again then.
+    /// In the clear. A TDX quote binding the node's transport key (or, with `purpose=receipts`, its receipt key and the governance; with `purpose=kms`, what it verified of its KMS; with `purpose=orchestrator`, the cluster identity this replica holds; with either and `hybrid=true`, the key's hybrid Ed25519 + ML-DSA-65 form instead, which a node of an earlier release ignores) to `nonce`; `app`/`appHash` bind an app's bundle hash: `app` only an app anyone may reach (public), any other answering `404` as an unknown id does, so it never says that a private app exists. A client checks it before it seals anything to the key. `form=interval` (without `purpose`) answers from the quote the node makes once a minute over its interval key, with `interval`: that key's signature over this nonce, so no quote is made for the request; a node with no current interval quote answers as without it. Otherwise the node makes one quote at a time and lets a few requests wait for it: past that `503 BUSY` with `Retry-After: 1`, ask again then.
     ///
     /// **Who:** anyone.
     ///
@@ -759,7 +759,7 @@ public protocol APIProtocol: Sendable {
     func accountApps(_ input: Operations.AccountApps.Input) async throws -> Operations.AccountApps.Output
     /// The account's backup key
     ///
-    /// The X25519 public key the recovery-disk backups of the account's personal apps are sealed to (`key`, `null` while none is set).
+    /// The X25519 or X-Wing public key the recovery-disk backups of the account's personal apps are sealed to (`key`, `null` while none is set).
     ///
     /// **Who:** an account holder (a passkey session not bound to an app's frontend).
     ///
@@ -768,7 +768,7 @@ public protocol APIProtocol: Sendable {
     func accountBackupKey(_ input: Operations.AccountBackupKey.Input) async throws -> Operations.AccountBackupKey.Output
     /// Set the account's backup key
     ///
-    /// `publicKey`: 64 lowercase hex, an X25519 public key whose private half the account holder keeps (never a node), for its personal apps, where owners upgrade apps. `412` first.
+    /// `publicKey`: lowercase hex of an X-Wing public key (2432 hex; its files are format 2; `409 FEATURE_NOT_ACTIVE` below cluster version 1.0.0-rc.41) or an X25519 one (64 hex, format 1), whose private half the account holder keeps (never a node), for its personal apps, where owners upgrade apps. `412` first. A node started `--post-quantum-only` refuses an X25519 key `400 POST_QUANTUM_REQUIRED`.
     ///
     /// **Who:** an account holder (a passkey session not bound to an app's frontend). **Step-up:** answers `412 CONFIRM_REQUIRED` first; send the same request again with `confirm`, a passkey assertion over `details.challenge`.
     ///
@@ -1171,7 +1171,7 @@ public protocol APIProtocol: Sendable {
     func opsReleaseDeadlineLift(_ input: Operations.OpsReleaseDeadlineLift.Input) async throws -> Operations.OpsReleaseDeadlineLift.Output
     /// Create an organization
     ///
-    /// `recoveryKey` is the public half of an organization recovery key. `capabilities` (bits) is what members can do unless set for them, in place of the default; `409 FEATURE_NOT_ACTIVE` below cluster version 1.0.0-rc.29. From cluster version 1.0.0-rc.32 a sign-up makes no organization: an account's are those it creates here (or with a `standalone` instance) or is invited to; before, every account also had a personal organization from sign-up (`personal` in `/auth/me`).
+    /// `recoveryKey` is the public half of an organization recovery key. `capabilities` (bits) is what members can do unless set for them, in place of the default; `409 FEATURE_NOT_ACTIVE` below cluster version 1.0.0-rc.29. From cluster version 1.0.0-rc.32 a sign-up makes no organization: an account's are those it creates here (or with a `standalone` instance) or is invited to; before, every account also had a personal organization from sign-up (`personal` in `/auth/me`). A node started `--post-quantum-only` refuses an Ed25519 `recoveryKey` `400 POST_QUANTUM_REQUIRED`.
     ///
     /// **Who:** a passkey session (an API key is refused).
     ///
@@ -1234,7 +1234,7 @@ public protocol APIProtocol: Sendable {
     func orgApps(_ input: Operations.OrgApps.Input) async throws -> Operations.OrgApps.Output
     /// The organization's backup key
     ///
-    /// The X25519 public key its apps' recovery-disk backups are sealed to (`key`, `null` while none is set), and how many apps that covers. Any member; `404` outside the organization.
+    /// The X25519 or X-Wing public key its apps' recovery-disk backups are sealed to (`key`, `null` while none is set), and how many apps that covers. Any member; `404` outside the organization.
     ///
     /// **Who:** an account holder (a passkey session not bound to an app's frontend).
     ///
@@ -1243,7 +1243,7 @@ public protocol APIProtocol: Sendable {
     func orgBackupKey(_ input: Operations.OrgBackupKey.Input) async throws -> Operations.OrgBackupKey.Output
     /// Set the organization's backup key
     ///
-    /// `publicKey`: 64 lowercase hex, an X25519 public key whose private half its holder keeps (never a node). Those who upgrade all the organization's apps (org-wide `MANAGE_APPLICATION`), where owners upgrade apps; replaces the key before. `412` first.
+    /// `publicKey`: lowercase hex of an X-Wing public key (2432 hex; its files are format 2; `409 FEATURE_NOT_ACTIVE` below cluster version 1.0.0-rc.41) or an X25519 one (64 hex, format 1), whose private half its holder keeps (never a node). Those who upgrade all the organization's apps (org-wide `MANAGE_APPLICATION`), where owners upgrade apps; replaces the key before. `412` first. A node started `--post-quantum-only` refuses an X25519 key `400 POST_QUANTUM_REQUIRED`.
     ///
     /// **Who:** an account holder (a passkey session not bound to an app's frontend). **Step-up:** answers `412 CONFIRM_REQUIRED` first; send the same request again with `confirm`, a passkey assertion over `details.challenge`.
     ///
@@ -1394,7 +1394,7 @@ public protocol APIProtocol: Sendable {
     func orgPublisher(_ input: Operations.OrgPublisher.Input) async throws -> Operations.OrgPublisher.Output
     /// Set the organization's recovery key
     ///
-    /// Set or rotate it (`publicKey`: base64url Ed25519 public key), or remove it (`publicKey: null`; an absent `publicKey` removes it too); the owner; cancels a recovery under way. `412` first. An organization that owns a deployment keeps its key: removing it is `409 RECOVERY_KEY_REQUIRED` before the step-up from cluster version 1.0.0-rc.38 (rotating stays allowed).
+    /// Set or rotate it (`publicKey`: base64url Ed25519 public key, or a hybrid `ed25519+ml-dsa-65` one of 1984 bytes from cluster version 1.0.0-rc.41, else `409 FEATURE_NOT_ACTIVE`; a hybrid key takes only hybrid `calimero.org-recovery.v2` signatures), or remove it (`publicKey: null`; an absent `publicKey` removes it too); the owner; cancels a recovery under way. `412` first. An organization that owns a deployment keeps its key: removing it is `409 RECOVERY_KEY_REQUIRED` before the step-up from cluster version 1.0.0-rc.38 (rotating stays allowed). A node started `--post-quantum-only` refuses an Ed25519 key `400 POST_QUANTUM_REQUIRED`.
     ///
     /// **Who:** an account holder (a passkey session not bound to an app's frontend). **Step-up:** answers `412 CONFIRM_REQUIRED` first; send the same request again with `confirm`, a passkey assertion over `details.challenge`.
     ///
@@ -1421,7 +1421,7 @@ public protocol APIProtocol: Sendable {
     func recoveryFinish(_ input: Operations.RecoveryFinish.Input) async throws -> Operations.RecoveryFinish.Output
     /// Start an organization recovery
     ///
-    /// The recovery seed's signature handing the organization to the caller.
+    /// The recovery seed's signature handing the organization to the caller: Ed25519 over `calimero.org-recovery.v1`, or hybrid `ed25519+ml-dsa-65` over `calimero.org-recovery.v2` (from cluster version 1.0.0-rc.41, else `409 FEATURE_NOT_ACTIVE`). An organization with a hybrid key takes only the hybrid one; one with an Ed25519 key takes either, judging a hybrid signature by its Ed25519 half. A node started `--post-quantum-only` refuses an Ed25519 signature `400 POST_QUANTUM_REQUIRED`.
     ///
     /// **Who:** an account holder (a passkey session not bound to an app's frontend).
     ///
@@ -1597,7 +1597,7 @@ public protocol APIProtocol: Sendable {
     func packageList(_ input: Operations.PackageList.Input) async throws -> Operations.PackageList.Output
     /// Upload a signed release
     ///
-    /// A signed `.mpk`, checked as an install from the registry is (signature, artifact digests, `minRuntimeVersion`, the package's pinned signer, every service compiles). Only with `--dev`; otherwise `403 UPLOADS_DISABLED`. An upload is private to the organization `org` names (the caller a member, else `404`), else the caller's only one: `400 ORG_REQUIRED` in several; in none, it is private to the accounts that install it.
+    /// A signed `.mpk`, checked as an install from the registry is (signature, artifact digests, `minRuntimeVersion`, the package's pinned signer and its hybrid key, every service compiles). Only with `--dev`; otherwise `403 UPLOADS_DISABLED`. An upload is private to the organization `org` names (the caller a member, else `404`), else the caller's only one: `400 ORG_REQUIRED` in several; in none, it is private to the accounts that install it.
     ///
     /// **Who:** an installer (an account holder, or an unscoped API key that is not read-only).
     ///
@@ -1694,7 +1694,7 @@ public protocol APIProtocol: Sendable {
     func publisherBinding(_ input: Operations.PublisherBinding.Input) async throws -> Operations.PublisherBinding.Output
     /// Bring an organization's or account's apps back from its recovery files
     ///
-    /// Sent by the holder's own device, over the sealed channel: its newest `holder` file (`slice`), each app's file and the code files, in the receiving node's `--recovery-dir` (or `--recover-from`) under `org-<id>/` or `account-<id>/`, each with the data key the holder opened from it with its backup key (hex). The cluster admits it with the operator's signature over `cluster / __recover_holder / { holder, slice, apps: [{ app, file, sha256 }] }` (`428` first, naming it). Where owners upgrade apps, and only for an organization, account, apps and passkeys the cluster does not hold; the receiving node seeds each app, which answers `409 APP_RESTORING` until its replicas hold it. People sign in again with the passkeys they had. A pinned app keeps its `lineage` (taken again from its release where the record lost it), and is refused `409 OUTSIDE_LINEAGE` where its package here has another publisher.
+    /// Sent by the holder's own device, over the sealed channel: its newest `holder` file (`slice`), each app's file and the code files, in the receiving node's `--recovery-dir` (or `--recover-from`) under `org-<id>/` or `account-<id>/`, each with the data key the holder opened from it with its backup key (hex). The cluster admits it with the operator's signature over `cluster / __recover_holder / { holder, slice, apps: [{ app, file, sha256 }] }` (`428` first, naming it). Where owners upgrade apps, and only for an organization, account, apps and passkeys the cluster does not hold; the receiving node seeds each app, which answers `409 APP_RESTORING` until its replicas hold it. People sign in again with the passkeys they had. A pinned app keeps its `lineage` (taken again from its release where the record lost it), and is refused `409 OUTSIDE_LINEAGE` where its package here has another publisher. A node started `--post-quantum-only` refuses a holder whose files are sealed to an X25519 key `400 POST_QUANTUM_REQUIRED`.
     ///
     /// **Who:** anyone. **Operator signature:** answers `428 OPERATOR_SIGNATURE_REQUIRED` first; send it again with `operatorProof`, the operator key's signature over `details.message` and its `nonce`.
     ///
@@ -1876,7 +1876,7 @@ extension APIProtocol {
     }
     /// Every replica's receipt-key attestation
     ///
-    /// Each replica's `/attestation?purpose=receipts` for `nonce` (32 bytes, hex), or why it could not be had (`error`), and `cluster`, the cluster id each quote binds (with the replica's `node`): the documents are fetched in the clear, so their own `cluster` and `node` fields count for nothing. Any other query parameter is ignored.
+    /// Each replica's `/attestation?purpose=receipts` for `nonce` (32 bytes, hex), or why it could not be had (`error`), and `cluster`, the cluster id each quote binds (with the replica's `node`): the documents are fetched through this node's sealed channel to each replica, which carries `hybrid=true` (asked of each replica when this request asks it) beyond reach of the path; still, only the quote binds `cluster` and `node`, so the documents' own fields count for nothing. Any other query parameter is ignored.
     ///
     /// **Who:** whoever the app's grants admit (`anyone`: any signed-in account).
     ///
@@ -3068,7 +3068,7 @@ extension APIProtocol {
     }
     /// The node's attestation
     ///
-    /// In the clear. A TDX quote binding the node's transport key (or, with `purpose=receipts`, its receipt key and the governance; with `purpose=kms`, what it verified of its KMS; with `purpose=orchestrator`, the cluster identity this replica holds) to `nonce`; `app`/`appHash` bind an app's bundle hash: `app` only an app anyone may reach (public), any other answering `404` as an unknown id does, so it never says that a private app exists. A client checks it before it seals anything to the key. `form=interval` (without `purpose`) answers from the quote the node makes once a minute over its interval key, with `interval`: that key's signature over this nonce, so no quote is made for the request; a node with no current interval quote answers as without it. Otherwise the node makes one quote at a time and lets a few requests wait for it: past that `503 BUSY` with `Retry-After: 1`, ask again then.
+    /// In the clear. A TDX quote binding the node's transport key (or, with `purpose=receipts`, its receipt key and the governance; with `purpose=kms`, what it verified of its KMS; with `purpose=orchestrator`, the cluster identity this replica holds; with either and `hybrid=true`, the key's hybrid Ed25519 + ML-DSA-65 form instead, which a node of an earlier release ignores) to `nonce`; `app`/`appHash` bind an app's bundle hash: `app` only an app anyone may reach (public), any other answering `404` as an unknown id does, so it never says that a private app exists. A client checks it before it seals anything to the key. `form=interval` (without `purpose`) answers from the quote the node makes once a minute over its interval key, with `interval`: that key's signature over this nonce, so no quote is made for the request; a node with no current interval quote answers as without it. Otherwise the node makes one quote at a time and lets a few requests wait for it: past that `503 BUSY` with `Retry-After: 1`, ask again then.
     ///
     /// **Who:** anyone.
     ///
@@ -3235,7 +3235,7 @@ extension APIProtocol {
     }
     /// The account's backup key
     ///
-    /// The X25519 public key the recovery-disk backups of the account's personal apps are sealed to (`key`, `null` while none is set).
+    /// The X25519 or X-Wing public key the recovery-disk backups of the account's personal apps are sealed to (`key`, `null` while none is set).
     ///
     /// **Who:** an account holder (a passkey session not bound to an app's frontend).
     ///
@@ -3246,7 +3246,7 @@ extension APIProtocol {
     }
     /// Set the account's backup key
     ///
-    /// `publicKey`: 64 lowercase hex, an X25519 public key whose private half the account holder keeps (never a node), for its personal apps, where owners upgrade apps. `412` first.
+    /// `publicKey`: lowercase hex of an X-Wing public key (2432 hex; its files are format 2; `409 FEATURE_NOT_ACTIVE` below cluster version 1.0.0-rc.41) or an X25519 one (64 hex, format 1), whose private half the account holder keeps (never a node), for its personal apps, where owners upgrade apps. `412` first. A node started `--post-quantum-only` refuses an X25519 key `400 POST_QUANTUM_REQUIRED`.
     ///
     /// **Who:** an account holder (a passkey session not bound to an app's frontend). **Step-up:** answers `412 CONFIRM_REQUIRED` first; send the same request again with `confirm`, a passkey assertion over `details.challenge`.
     ///
@@ -3997,7 +3997,7 @@ extension APIProtocol {
     }
     /// Create an organization
     ///
-    /// `recoveryKey` is the public half of an organization recovery key. `capabilities` (bits) is what members can do unless set for them, in place of the default; `409 FEATURE_NOT_ACTIVE` below cluster version 1.0.0-rc.29. From cluster version 1.0.0-rc.32 a sign-up makes no organization: an account's are those it creates here (or with a `standalone` instance) or is invited to; before, every account also had a personal organization from sign-up (`personal` in `/auth/me`).
+    /// `recoveryKey` is the public half of an organization recovery key. `capabilities` (bits) is what members can do unless set for them, in place of the default; `409 FEATURE_NOT_ACTIVE` below cluster version 1.0.0-rc.29. From cluster version 1.0.0-rc.32 a sign-up makes no organization: an account's are those it creates here (or with a `standalone` instance) or is invited to; before, every account also had a personal organization from sign-up (`personal` in `/auth/me`). A node started `--post-quantum-only` refuses an Ed25519 `recoveryKey` `400 POST_QUANTUM_REQUIRED`.
     ///
     /// **Who:** a passkey session (an API key is refused).
     ///
@@ -4126,7 +4126,7 @@ extension APIProtocol {
     }
     /// The organization's backup key
     ///
-    /// The X25519 public key its apps' recovery-disk backups are sealed to (`key`, `null` while none is set), and how many apps that covers. Any member; `404` outside the organization.
+    /// The X25519 or X-Wing public key its apps' recovery-disk backups are sealed to (`key`, `null` while none is set), and how many apps that covers. Any member; `404` outside the organization.
     ///
     /// **Who:** an account holder (a passkey session not bound to an app's frontend).
     ///
@@ -4143,7 +4143,7 @@ extension APIProtocol {
     }
     /// Set the organization's backup key
     ///
-    /// `publicKey`: 64 lowercase hex, an X25519 public key whose private half its holder keeps (never a node). Those who upgrade all the organization's apps (org-wide `MANAGE_APPLICATION`), where owners upgrade apps; replaces the key before. `412` first.
+    /// `publicKey`: lowercase hex of an X-Wing public key (2432 hex; its files are format 2; `409 FEATURE_NOT_ACTIVE` below cluster version 1.0.0-rc.41) or an X25519 one (64 hex, format 1), whose private half its holder keeps (never a node). Those who upgrade all the organization's apps (org-wide `MANAGE_APPLICATION`), where owners upgrade apps; replaces the key before. `412` first. A node started `--post-quantum-only` refuses an X25519 key `400 POST_QUANTUM_REQUIRED`.
     ///
     /// **Who:** an account holder (a passkey session not bound to an app's frontend). **Step-up:** answers `412 CONFIRM_REQUIRED` first; send the same request again with `confirm`, a passkey assertion over `details.challenge`.
     ///
@@ -4462,7 +4462,7 @@ extension APIProtocol {
     }
     /// Set the organization's recovery key
     ///
-    /// Set or rotate it (`publicKey`: base64url Ed25519 public key), or remove it (`publicKey: null`; an absent `publicKey` removes it too); the owner; cancels a recovery under way. `412` first. An organization that owns a deployment keeps its key: removing it is `409 RECOVERY_KEY_REQUIRED` before the step-up from cluster version 1.0.0-rc.38 (rotating stays allowed).
+    /// Set or rotate it (`publicKey`: base64url Ed25519 public key, or a hybrid `ed25519+ml-dsa-65` one of 1984 bytes from cluster version 1.0.0-rc.41, else `409 FEATURE_NOT_ACTIVE`; a hybrid key takes only hybrid `calimero.org-recovery.v2` signatures), or remove it (`publicKey: null`; an absent `publicKey` removes it too); the owner; cancels a recovery under way. `412` first. An organization that owns a deployment keeps its key: removing it is `409 RECOVERY_KEY_REQUIRED` before the step-up from cluster version 1.0.0-rc.38 (rotating stays allowed). A node started `--post-quantum-only` refuses an Ed25519 key `400 POST_QUANTUM_REQUIRED`.
     ///
     /// **Who:** an account holder (a passkey session not bound to an app's frontend). **Step-up:** answers `412 CONFIRM_REQUIRED` first; send the same request again with `confirm`, a passkey assertion over `details.challenge`.
     ///
@@ -4519,7 +4519,7 @@ extension APIProtocol {
     }
     /// Start an organization recovery
     ///
-    /// The recovery seed's signature handing the organization to the caller.
+    /// The recovery seed's signature handing the organization to the caller: Ed25519 over `calimero.org-recovery.v1`, or hybrid `ed25519+ml-dsa-65` over `calimero.org-recovery.v2` (from cluster version 1.0.0-rc.41, else `409 FEATURE_NOT_ACTIVE`). An organization with a hybrid key takes only the hybrid one; one with an Ed25519 key takes either, judging a hybrid signature by its Ed25519 half. A node started `--post-quantum-only` refuses an Ed25519 signature `400 POST_QUANTUM_REQUIRED`.
     ///
     /// **Who:** an account holder (a passkey session not bound to an app's frontend).
     ///
@@ -4877,7 +4877,7 @@ extension APIProtocol {
     }
     /// Upload a signed release
     ///
-    /// A signed `.mpk`, checked as an install from the registry is (signature, artifact digests, `minRuntimeVersion`, the package's pinned signer, every service compiles). Only with `--dev`; otherwise `403 UPLOADS_DISABLED`. An upload is private to the organization `org` names (the caller a member, else `404`), else the caller's only one: `400 ORG_REQUIRED` in several; in none, it is private to the accounts that install it.
+    /// A signed `.mpk`, checked as an install from the registry is (signature, artifact digests, `minRuntimeVersion`, the package's pinned signer and its hybrid key, every service compiles). Only with `--dev`; otherwise `403 UPLOADS_DISABLED`. An upload is private to the organization `org` names (the caller a member, else `404`), else the caller's only one: `400 ORG_REQUIRED` in several; in none, it is private to the accounts that install it.
     ///
     /// **Who:** an installer (an account holder, or an unscoped API key that is not read-only).
     ///
@@ -5066,7 +5066,7 @@ extension APIProtocol {
     }
     /// Bring an organization's or account's apps back from its recovery files
     ///
-    /// Sent by the holder's own device, over the sealed channel: its newest `holder` file (`slice`), each app's file and the code files, in the receiving node's `--recovery-dir` (or `--recover-from`) under `org-<id>/` or `account-<id>/`, each with the data key the holder opened from it with its backup key (hex). The cluster admits it with the operator's signature over `cluster / __recover_holder / { holder, slice, apps: [{ app, file, sha256 }] }` (`428` first, naming it). Where owners upgrade apps, and only for an organization, account, apps and passkeys the cluster does not hold; the receiving node seeds each app, which answers `409 APP_RESTORING` until its replicas hold it. People sign in again with the passkeys they had. A pinned app keeps its `lineage` (taken again from its release where the record lost it), and is refused `409 OUTSIDE_LINEAGE` where its package here has another publisher.
+    /// Sent by the holder's own device, over the sealed channel: its newest `holder` file (`slice`), each app's file and the code files, in the receiving node's `--recovery-dir` (or `--recover-from`) under `org-<id>/` or `account-<id>/`, each with the data key the holder opened from it with its backup key (hex). The cluster admits it with the operator's signature over `cluster / __recover_holder / { holder, slice, apps: [{ app, file, sha256 }] }` (`428` first, naming it). Where owners upgrade apps, and only for an organization, account, apps and passkeys the cluster does not hold; the receiving node seeds each app, which answers `409 APP_RESTORING` until its replicas hold it. People sign in again with the passkeys they had. A pinned app keeps its `lineage` (taken again from its release where the record lost it), and is refused `409 OUTSIDE_LINEAGE` where its package here has another publisher. A node started `--post-quantum-only` refuses a holder whose files are sealed to an X25519 key `400 POST_QUANTUM_REQUIRED`.
     ///
     /// **Who:** anyone. **Operator signature:** answers `428 OPERATOR_SIGNATURE_REQUIRED` first; send it again with `operatorProof`, the operator key's signature over `details.message` and its `nonce`.
     ///
@@ -9167,7 +9167,7 @@ public enum Components {
                 case index
             }
         }
-        /// `GET /apps/{app}/pipeline-runs/{run}/receipt`: a pipeline run's receipt (`calimero_client::receipt::PipelineReceipt`) with the signature of the answering node's receipt key over it.
+        /// `GET /apps/{app}/pipeline-runs/{run}/receipt`: a pipeline run's receipt (`calimero_client::receipt::PipelineReceipt`) with the signature of the answering node's receipt key over it, and its hybrid key's (`hybridSignature`, hex) when the request asks with `x-calimero-signatures: ed25519+ml-dsa-65`.
         ///
         /// - Remark: Generated from `#/components/schemas/SignedPipelineReceipt`.
         public struct SignedPipelineReceipt: Codable, Hashable, Sendable {
@@ -9179,25 +9179,31 @@ public enum Components {
             public var node: Swift.Int64
             /// - Remark: Generated from `#/components/schemas/SignedPipelineReceipt/signature`.
             public var signature: Swift.String
+            /// - Remark: Generated from `#/components/schemas/SignedPipelineReceipt/hybridSignature`.
+            public var hybridSignature: Swift.String?
             /// Creates a new `SignedPipelineReceipt`.
             ///
             /// - Parameters:
             ///   - receipt: Free-form JSON: its shape is not this API's (see the description around it for whose it is).
             ///   - node:
             ///   - signature:
+            ///   - hybridSignature:
             public init(
                 receipt: OpenAPIRuntime.OpenAPIValueContainer,
                 node: Swift.Int64,
-                signature: Swift.String
+                signature: Swift.String,
+                hybridSignature: Swift.String? = nil
             ) {
                 self.receipt = receipt
                 self.node = node
                 self.signature = signature
+                self.hybridSignature = hybridSignature
             }
             public enum CodingKeys: String, CodingKey {
                 case receipt
                 case node
                 case signature
+                case hybridSignature
             }
         }
         /// One step's estimate: its runs, fuel and (with a price table) cost, as decimal strings.
@@ -10205,7 +10211,7 @@ public enum Components {
                 case outcome
             }
         }
-        /// `GET /health`, in the clear: the node, the system group's leader (`null`: none known), its release, the newest cluster version it supports and the cluster's rollback epoch (`null`: a node without a rollback counter).
+        /// `GET /health`, in the clear: the node, the system group's leader (`null`: none known), its release, the newest cluster version it supports, the cluster's rollback epoch (`null`: a node without a rollback counter) and `postQuantumOnly: true` on a node started with `--post-quantum-only` (absent otherwise).
         ///
         /// - Remark: Generated from `#/components/schemas/Health`.
         public struct Health: Codable, Hashable, Sendable {
@@ -10221,6 +10227,8 @@ public enum Components {
             public var clusterVersion: Swift.String
             /// - Remark: Generated from `#/components/schemas/Health/rollbackEpoch`.
             public var rollbackEpoch: Swift.Int64?
+            /// - Remark: Generated from `#/components/schemas/Health/postQuantumOnly`.
+            public var postQuantumOnly: Swift.Bool?
             /// Creates a new `Health`.
             ///
             /// - Parameters:
@@ -10230,13 +10238,15 @@ public enum Components {
             ///   - release:
             ///   - clusterVersion:
             ///   - rollbackEpoch:
+            ///   - postQuantumOnly:
             public init(
                 ok: Swift.Bool,
                 node: Swift.Int64,
                 systemLeader: Swift.Int64? = nil,
                 release: Swift.String,
                 clusterVersion: Swift.String,
-                rollbackEpoch: Swift.Int64? = nil
+                rollbackEpoch: Swift.Int64? = nil,
+                postQuantumOnly: Swift.Bool? = nil
             ) {
                 self.ok = ok
                 self.node = node
@@ -10244,6 +10254,7 @@ public enum Components {
                 self.release = release
                 self.clusterVersion = clusterVersion
                 self.rollbackEpoch = rollbackEpoch
+                self.postQuantumOnly = postQuantumOnly
             }
             public enum CodingKeys: String, CodingKey {
                 case ok
@@ -10252,6 +10263,7 @@ public enum Components {
                 case release
                 case clusterVersion
                 case rollbackEpoch
+                case postQuantumOnly
             }
         }
         /// What redeeming an invite answers: the organization joined; for an instance invite, the instance and whether the account is a member of its organization (else a guest).
@@ -13305,7 +13317,7 @@ public enum Components {
                 case then
             }
         }
-        /// A holder's backup key: who holds it (`{ kind: "operator" }`, `{ kind: "org", id }` or `{ kind: "account", id }`), the X25519 public key the recovery disk seals their apps' backups to (`null` while none is set), and how many apps that covers.
+        /// A holder's backup key: who holds it (`{ kind: "operator" }`, `{ kind: "org", id }` or `{ kind: "account", id }`), the X25519 or X-Wing public key the recovery disk seals their apps' backups to (`null` while none is set), and how many apps that covers.
         ///
         /// - Remark: Generated from `#/components/schemas/BackupKeyAnswer`.
         public struct BackupKeyAnswer: Codable, Hashable, Sendable {
@@ -13390,7 +13402,7 @@ public enum Components {
                 case apps
             }
         }
-        /// The answering node's signature (receipt key, hex) over `(app, index, SHA-256(JCS(result)), node)`.
+        /// The answering node's signature (receipt key, hex) over `(app, index, SHA-256(JCS(result)), node)`, and its hybrid key's (`hybridSignature`, Ed25519 + ML-DSA-65, hex) when the request asks with `x-calimero-signatures: ed25519+ml-dsa-65`.
         ///
         /// - Remark: Generated from `#/components/schemas/Receipt`.
         public struct Receipt: Codable, Hashable, Sendable {
@@ -13406,6 +13418,8 @@ public enum Components {
             public var key: Swift.String
             /// - Remark: Generated from `#/components/schemas/Receipt/signature`.
             public var signature: Swift.String
+            /// - Remark: Generated from `#/components/schemas/Receipt/hybridSignature`.
+            public var hybridSignature: Swift.String?
             /// Creates a new `Receipt`.
             ///
             /// - Parameters:
@@ -13415,13 +13429,15 @@ public enum Components {
             ///   - node:
             ///   - key:
             ///   - signature:
+            ///   - hybridSignature:
             public init(
                 app: Swift.String,
                 index: Swift.Int64,
                 resultHash: Swift.String,
                 node: Swift.Int64,
                 key: Swift.String,
-                signature: Swift.String
+                signature: Swift.String,
+                hybridSignature: Swift.String? = nil
             ) {
                 self.app = app
                 self.index = index
@@ -13429,6 +13445,7 @@ public enum Components {
                 self.node = node
                 self.key = key
                 self.signature = signature
+                self.hybridSignature = hybridSignature
             }
             public enum CodingKeys: String, CodingKey {
                 case app
@@ -13437,6 +13454,7 @@ public enum Components {
                 case node
                 case key
                 case signature
+                case hybridSignature
             }
         }
         /// One way into an instance; an instance's `grants` are a list of them, and none is its owner alone. `org`: every member of its organization (not beside a team grant); `team`: members of that team; `account`: one person, a member of the organization (a named member) or not (a guest, admitted only while the instance's release says `guests: allowed` and its organization's `allowGuests` is on), with an optional `scope` the app defines and reads for its caller (opaque JSON, at most 256 bytes; the platform admits, the app scopes); `anyone`: any signed-in account, a member or not; never a caller without an account, who comes in only through a public link; `site`: the sessions opened on one of the instance's own registered origins (`/apps/{app}/origins`), while that registration holds, never a session of the cluster's own page or of another instance's origin (once per list; needs cluster version `siteGrants`); `link`: a public link, whose token's holders call the instance's public methods as anonymous visitors (its key, never a token; made and revoked on `/apps/{app}/public-links` only, shown to whoever may change the instance's access, and kept as they are by `POST /apps/{app}/access`). At most 16 teams and 1000 accounts.
@@ -13679,7 +13697,7 @@ public enum Components {
                 case profile
             }
         }
-        /// A node's attestation: the TDX quote (base64), the key it binds (hex) and what it was asked for. `receiptKey` and `governance` with `purpose=receipts`, `kms` with `purpose=kms` on a node with a KMS record, `clusterIdentity` with `purpose=orchestrator`, `interval` with `form=interval` (the quote is then the node's interval quote); `jobKey` and `scratch` (where it keeps its runs' files: `kms-disk` with `kms.disk`, `memory`, or `sealed` under a key it holds in memory) only from a job node, never from this API.
+        /// A node's attestation: the TDX quote (base64), the key it binds (hex) and what it was asked for. `receiptKey` and `governance` with `purpose=receipts` (and `receiptKeyHybrid`, the hybrid Ed25519 + ML-DSA-65 key the quote then binds, with `hybrid=true`), `kms` with `purpose=kms` on a node with a KMS record, `clusterIdentity` with `purpose=orchestrator` (and `clusterIdentityHybrid` with `hybrid=true`), `interval` with `form=interval` (the quote is then the node's interval quote); `jobKey` and `scratch` (where it keeps its runs' files: `kms-disk` with `kms.disk`, `memory`, or `sealed` under a key it holds in memory) only from a job node, never from this API.
         ///
         /// - Remark: Generated from `#/components/schemas/AttestationDoc`.
         public struct AttestationDoc: Codable, Hashable, Sendable {
@@ -13701,6 +13719,8 @@ public enum Components {
             public var mock: Swift.Bool
             /// - Remark: Generated from `#/components/schemas/AttestationDoc/receiptKey`.
             public var receiptKey: Swift.String?
+            /// - Remark: Generated from `#/components/schemas/AttestationDoc/receiptKeyHybrid`.
+            public var receiptKeyHybrid: Swift.String?
             /// - Remark: Generated from `#/components/schemas/AttestationDoc/governance`.
             public var governance: Components.Schemas.Governance?
             /// - Remark: Generated from `#/components/schemas/AttestationDoc/kms`.
@@ -13709,6 +13729,8 @@ public enum Components {
             public var jobKey: Swift.String?
             /// - Remark: Generated from `#/components/schemas/AttestationDoc/clusterIdentity`.
             public var clusterIdentity: Swift.String?
+            /// - Remark: Generated from `#/components/schemas/AttestationDoc/clusterIdentityHybrid`.
+            public var clusterIdentityHybrid: Swift.String?
             /// - Remark: Generated from `#/components/schemas/AttestationDoc/interval`.
             public var interval: Components.Schemas.IntervalProof?
             /// - Remark: Generated from `#/components/schemas/AttestationDoc/scratch`.
@@ -13725,10 +13747,12 @@ public enum Components {
             ///   - node:
             ///   - mock:
             ///   - receiptKey:
+            ///   - receiptKeyHybrid:
             ///   - governance:
             ///   - kms:
             ///   - jobKey:
             ///   - clusterIdentity:
+            ///   - clusterIdentityHybrid:
             ///   - interval:
             ///   - scratch:
             public init(
@@ -13741,10 +13765,12 @@ public enum Components {
                 node: Swift.Int64,
                 mock: Swift.Bool,
                 receiptKey: Swift.String? = nil,
+                receiptKeyHybrid: Swift.String? = nil,
                 governance: Components.Schemas.Governance? = nil,
                 kms: Components.Schemas.KmsKeys? = nil,
                 jobKey: Swift.String? = nil,
                 clusterIdentity: Swift.String? = nil,
+                clusterIdentityHybrid: Swift.String? = nil,
                 interval: Components.Schemas.IntervalProof? = nil,
                 scratch: Swift.String? = nil
             ) {
@@ -13757,10 +13783,12 @@ public enum Components {
                 self.node = node
                 self.mock = mock
                 self.receiptKey = receiptKey
+                self.receiptKeyHybrid = receiptKeyHybrid
                 self.governance = governance
                 self.kms = kms
                 self.jobKey = jobKey
                 self.clusterIdentity = clusterIdentity
+                self.clusterIdentityHybrid = clusterIdentityHybrid
                 self.interval = interval
                 self.scratch = scratch
             }
@@ -13774,10 +13802,12 @@ public enum Components {
                 case node
                 case mock
                 case receiptKey
+                case receiptKeyHybrid
                 case governance
                 case kms
                 case jobKey
                 case clusterIdentity
+                case clusterIdentityHybrid
                 case interval
                 case scratch
             }
@@ -15635,7 +15665,7 @@ public enum Components {
                 case logs
             }
         }
-        /// A statement, signed with the answering node's receipt key (hex, Ed25519 over the statement's canonical JSON after its domain), that the account asked to bind `nonce` for `audience`, valid from `issuedAt` to `expiresAt` (Unix seconds).
+        /// A statement, signed with the answering node's receipt key (hex, Ed25519 over the statement's canonical JSON after its domain), that the account asked to bind `nonce` for `audience`, valid from `issuedAt` to `expiresAt` (Unix seconds); with `x-calimero-signatures: ed25519+ml-dsa-65` on the request, also its hybrid key's signature (`hybridSignature`, hex).
         ///
         /// - Remark: Generated from `#/components/schemas/AccountProof`.
         public struct AccountProof: Codable, Hashable, Sendable {
@@ -15645,25 +15675,31 @@ public enum Components {
             public var key: Swift.String
             /// - Remark: Generated from `#/components/schemas/AccountProof/signature`.
             public var signature: Swift.String
+            /// - Remark: Generated from `#/components/schemas/AccountProof/hybridSignature`.
+            public var hybridSignature: Swift.String?
             /// Creates a new `AccountProof`.
             ///
             /// - Parameters:
             ///   - statement:
             ///   - key:
             ///   - signature:
+            ///   - hybridSignature:
             public init(
                 statement: Components.Schemas.AccountStatement,
                 key: Swift.String,
-                signature: Swift.String
+                signature: Swift.String,
+                hybridSignature: Swift.String? = nil
             ) {
                 self.statement = statement
                 self.key = key
                 self.signature = signature
+                self.hybridSignature = hybridSignature
             }
             public enum CodingKeys: String, CodingKey {
                 case statement
                 case key
                 case signature
+                case hybridSignature
             }
         }
         /// What an account proof states: the cluster and node, the account, the nonce and audience it binds, and when it was issued and expires (Unix seconds).
@@ -22326,7 +22362,7 @@ public enum Operations {
     }
     /// Every replica's receipt-key attestation
     ///
-    /// Each replica's `/attestation?purpose=receipts` for `nonce` (32 bytes, hex), or why it could not be had (`error`), and `cluster`, the cluster id each quote binds (with the replica's `node`): the documents are fetched in the clear, so their own `cluster` and `node` fields count for nothing. Any other query parameter is ignored.
+    /// Each replica's `/attestation?purpose=receipts` for `nonce` (32 bytes, hex), or why it could not be had (`error`), and `cluster`, the cluster id each quote binds (with the replica's `node`): the documents are fetched through this node's sealed channel to each replica, which carries `hybrid=true` (asked of each replica when this request asks it) beyond reach of the path; still, only the quote binds `cluster` and `node`, so the documents' own fields count for nothing. Any other query parameter is ignored.
     ///
     /// **Who:** whoever the app's grants admit (`anyone`: any signed-in account).
     ///
@@ -22352,12 +22388,19 @@ public enum Operations {
             public struct Query: Sendable, Hashable {
                 /// - Remark: Generated from `#/paths/apps/{app}/attestation/GET/query/nonce`.
                 public var nonce: Swift.String
+                /// - Remark: Generated from `#/paths/apps/{app}/attestation/GET/query/hybrid`.
+                public var hybrid: Swift.Bool?
                 /// Creates a new `Query`.
                 ///
                 /// - Parameters:
                 ///   - nonce:
-                public init(nonce: Swift.String) {
+                ///   - hybrid:
+                public init(
+                    nonce: Swift.String,
+                    hybrid: Swift.Bool? = nil
+                ) {
                     self.nonce = nonce
+                    self.hybrid = hybrid
                 }
             }
             public var query: Operations.AppAttestation.Input.Query
@@ -32776,7 +32819,7 @@ public enum Operations {
     }
     /// The node's attestation
     ///
-    /// In the clear. A TDX quote binding the node's transport key (or, with `purpose=receipts`, its receipt key and the governance; with `purpose=kms`, what it verified of its KMS; with `purpose=orchestrator`, the cluster identity this replica holds) to `nonce`; `app`/`appHash` bind an app's bundle hash: `app` only an app anyone may reach (public), any other answering `404` as an unknown id does, so it never says that a private app exists. A client checks it before it seals anything to the key. `form=interval` (without `purpose`) answers from the quote the node makes once a minute over its interval key, with `interval`: that key's signature over this nonce, so no quote is made for the request; a node with no current interval quote answers as without it. Otherwise the node makes one quote at a time and lets a few requests wait for it: past that `503 BUSY` with `Retry-After: 1`, ask again then.
+    /// In the clear. A TDX quote binding the node's transport key (or, with `purpose=receipts`, its receipt key and the governance; with `purpose=kms`, what it verified of its KMS; with `purpose=orchestrator`, the cluster identity this replica holds; with either and `hybrid=true`, the key's hybrid Ed25519 + ML-DSA-65 form instead, which a node of an earlier release ignores) to `nonce`; `app`/`appHash` bind an app's bundle hash: `app` only an app anyone may reach (public), any other answering `404` as an unknown id does, so it never says that a private app exists. A client checks it before it seals anything to the key. `form=interval` (without `purpose`) answers from the quote the node makes once a minute over its interval key, with `interval`: that key's signature over this nonce, so no quote is made for the request; a node with no current interval quote answers as without it. Otherwise the node makes one quote at a time and lets a few requests wait for it: past that `503 BUSY` with `Retry-After: 1`, ask again then.
     ///
     /// **Who:** anyone.
     ///
@@ -32801,6 +32844,8 @@ public enum Operations {
                 }
                 /// - Remark: Generated from `#/paths/attestation/GET/query/purpose`.
                 public var purpose: Operations.Attestation.Input.Query.PurposePayload?
+                /// - Remark: Generated from `#/paths/attestation/GET/query/hybrid`.
+                public var hybrid: Swift.Bool?
                 /// - Remark: Generated from `#/paths/attestation/GET/query/form`.
                 @frozen public enum FormPayload: String, Codable, Hashable, Sendable, CaseIterable {
                     case interval = "interval"
@@ -32814,18 +32859,21 @@ public enum Operations {
                 ///   - app:
                 ///   - appHash:
                 ///   - purpose:
+                ///   - hybrid:
                 ///   - form:
                 public init(
                     nonce: Swift.String,
                     app: Swift.String? = nil,
                     appHash: Swift.String? = nil,
                     purpose: Operations.Attestation.Input.Query.PurposePayload? = nil,
+                    hybrid: Swift.Bool? = nil,
                     form: Operations.Attestation.Input.Query.FormPayload? = nil
                 ) {
                     self.nonce = nonce
                     self.app = app
                     self.appHash = appHash
                     self.purpose = purpose
+                    self.hybrid = hybrid
                     self.form = form
                 }
             }
@@ -34403,7 +34451,7 @@ public enum Operations {
     }
     /// The account's backup key
     ///
-    /// The X25519 public key the recovery-disk backups of the account's personal apps are sealed to (`key`, `null` while none is set).
+    /// The X25519 or X-Wing public key the recovery-disk backups of the account's personal apps are sealed to (`key`, `null` while none is set).
     ///
     /// **Who:** an account holder (a passkey session not bound to an app's frontend).
     ///
@@ -34517,7 +34565,7 @@ public enum Operations {
     }
     /// Set the account's backup key
     ///
-    /// `publicKey`: 64 lowercase hex, an X25519 public key whose private half the account holder keeps (never a node), for its personal apps, where owners upgrade apps. `412` first.
+    /// `publicKey`: lowercase hex of an X-Wing public key (2432 hex; its files are format 2; `409 FEATURE_NOT_ACTIVE` below cluster version 1.0.0-rc.41) or an X25519 one (64 hex, format 1), whose private half the account holder keeps (never a node), for its personal apps, where owners upgrade apps. `412` first. A node started `--post-quantum-only` refuses an X25519 key `400 POST_QUANTUM_REQUIRED`.
     ///
     /// **Who:** an account holder (a passkey session not bound to an app's frontend). **Step-up:** answers `412 CONFIRM_REQUIRED` first; send the same request again with `confirm`, a passkey assertion over `details.challenge`.
     ///
@@ -41225,7 +41273,7 @@ public enum Operations {
     }
     /// Create an organization
     ///
-    /// `recoveryKey` is the public half of an organization recovery key. `capabilities` (bits) is what members can do unless set for them, in place of the default; `409 FEATURE_NOT_ACTIVE` below cluster version 1.0.0-rc.29. From cluster version 1.0.0-rc.32 a sign-up makes no organization: an account's are those it creates here (or with a `standalone` instance) or is invited to; before, every account also had a personal organization from sign-up (`personal` in `/auth/me`).
+    /// `recoveryKey` is the public half of an organization recovery key. `capabilities` (bits) is what members can do unless set for them, in place of the default; `409 FEATURE_NOT_ACTIVE` below cluster version 1.0.0-rc.29. From cluster version 1.0.0-rc.32 a sign-up makes no organization: an account's are those it creates here (or with a `standalone` instance) or is invited to; before, every account also had a personal organization from sign-up (`personal` in `/auth/me`). A node started `--post-quantum-only` refuses an Ed25519 `recoveryKey` `400 POST_QUANTUM_REQUIRED`.
     ///
     /// **Who:** a passkey session (an API key is refused).
     ///
@@ -42220,7 +42268,7 @@ public enum Operations {
     }
     /// The organization's backup key
     ///
-    /// The X25519 public key its apps' recovery-disk backups are sealed to (`key`, `null` while none is set), and how many apps that covers. Any member; `404` outside the organization.
+    /// The X25519 or X-Wing public key its apps' recovery-disk backups are sealed to (`key`, `null` while none is set), and how many apps that covers. Any member; `404` outside the organization.
     ///
     /// **Who:** an account holder (a passkey session not bound to an app's frontend).
     ///
@@ -42352,7 +42400,7 @@ public enum Operations {
     }
     /// Set the organization's backup key
     ///
-    /// `publicKey`: 64 lowercase hex, an X25519 public key whose private half its holder keeps (never a node). Those who upgrade all the organization's apps (org-wide `MANAGE_APPLICATION`), where owners upgrade apps; replaces the key before. `412` first.
+    /// `publicKey`: lowercase hex of an X-Wing public key (2432 hex; its files are format 2; `409 FEATURE_NOT_ACTIVE` below cluster version 1.0.0-rc.41) or an X25519 one (64 hex, format 1), whose private half its holder keeps (never a node). Those who upgrade all the organization's apps (org-wide `MANAGE_APPLICATION`), where owners upgrade apps; replaces the key before. `412` first. A node started `--post-quantum-only` refuses an X25519 key `400 POST_QUANTUM_REQUIRED`.
     ///
     /// **Who:** an account holder (a passkey session not bound to an app's frontend). **Step-up:** answers `412 CONFIRM_REQUIRED` first; send the same request again with `confirm`, a passkey assertion over `details.challenge`.
     ///
@@ -44864,7 +44912,7 @@ public enum Operations {
     }
     /// Set the organization's recovery key
     ///
-    /// Set or rotate it (`publicKey`: base64url Ed25519 public key), or remove it (`publicKey: null`; an absent `publicKey` removes it too); the owner; cancels a recovery under way. `412` first. An organization that owns a deployment keeps its key: removing it is `409 RECOVERY_KEY_REQUIRED` before the step-up from cluster version 1.0.0-rc.38 (rotating stays allowed).
+    /// Set or rotate it (`publicKey`: base64url Ed25519 public key, or a hybrid `ed25519+ml-dsa-65` one of 1984 bytes from cluster version 1.0.0-rc.41, else `409 FEATURE_NOT_ACTIVE`; a hybrid key takes only hybrid `calimero.org-recovery.v2` signatures), or remove it (`publicKey: null`; an absent `publicKey` removes it too); the owner; cancels a recovery under way. `412` first. An organization that owns a deployment keeps its key: removing it is `409 RECOVERY_KEY_REQUIRED` before the step-up from cluster version 1.0.0-rc.38 (rotating stays allowed). A node started `--post-quantum-only` refuses an Ed25519 key `400 POST_QUANTUM_REQUIRED`.
     ///
     /// **Who:** an account holder (a passkey session not bound to an app's frontend). **Step-up:** answers `412 CONFIRM_REQUIRED` first; send the same request again with `confirm`, a passkey assertion over `details.challenge`.
     ///
@@ -45287,7 +45335,7 @@ public enum Operations {
     }
     /// Start an organization recovery
     ///
-    /// The recovery seed's signature handing the organization to the caller.
+    /// The recovery seed's signature handing the organization to the caller: Ed25519 over `calimero.org-recovery.v1`, or hybrid `ed25519+ml-dsa-65` over `calimero.org-recovery.v2` (from cluster version 1.0.0-rc.41, else `409 FEATURE_NOT_ACTIVE`). An organization with a hybrid key takes only the hybrid one; one with an Ed25519 key takes either, judging a hybrid signature by its Ed25519 half. A node started `--post-quantum-only` refuses an Ed25519 signature `400 POST_QUANTUM_REQUIRED`.
     ///
     /// **Who:** an account holder (a passkey session not bound to an app's frontend).
     ///
@@ -48242,7 +48290,7 @@ public enum Operations {
     }
     /// Upload a signed release
     ///
-    /// A signed `.mpk`, checked as an install from the registry is (signature, artifact digests, `minRuntimeVersion`, the package's pinned signer, every service compiles). Only with `--dev`; otherwise `403 UPLOADS_DISABLED`. An upload is private to the organization `org` names (the caller a member, else `404`), else the caller's only one: `400 ORG_REQUIRED` in several; in none, it is private to the accounts that install it.
+    /// A signed `.mpk`, checked as an install from the registry is (signature, artifact digests, `minRuntimeVersion`, the package's pinned signer and its hybrid key, every service compiles). Only with `--dev`; otherwise `403 UPLOADS_DISABLED`. An upload is private to the organization `org` names (the caller a member, else `404`), else the caller's only one: `400 ORG_REQUIRED` in several; in none, it is private to the accounts that install it.
     ///
     /// **Who:** an installer (an account holder, or an unscoped API key that is not read-only).
     ///
@@ -49816,7 +49864,7 @@ public enum Operations {
     }
     /// Bring an organization's or account's apps back from its recovery files
     ///
-    /// Sent by the holder's own device, over the sealed channel: its newest `holder` file (`slice`), each app's file and the code files, in the receiving node's `--recovery-dir` (or `--recover-from`) under `org-<id>/` or `account-<id>/`, each with the data key the holder opened from it with its backup key (hex). The cluster admits it with the operator's signature over `cluster / __recover_holder / { holder, slice, apps: [{ app, file, sha256 }] }` (`428` first, naming it). Where owners upgrade apps, and only for an organization, account, apps and passkeys the cluster does not hold; the receiving node seeds each app, which answers `409 APP_RESTORING` until its replicas hold it. People sign in again with the passkeys they had. A pinned app keeps its `lineage` (taken again from its release where the record lost it), and is refused `409 OUTSIDE_LINEAGE` where its package here has another publisher.
+    /// Sent by the holder's own device, over the sealed channel: its newest `holder` file (`slice`), each app's file and the code files, in the receiving node's `--recovery-dir` (or `--recover-from`) under `org-<id>/` or `account-<id>/`, each with the data key the holder opened from it with its backup key (hex). The cluster admits it with the operator's signature over `cluster / __recover_holder / { holder, slice, apps: [{ app, file, sha256 }] }` (`428` first, naming it). Where owners upgrade apps, and only for an organization, account, apps and passkeys the cluster does not hold; the receiving node seeds each app, which answers `409 APP_RESTORING` until its replicas hold it. People sign in again with the passkeys they had. A pinned app keeps its `lineage` (taken again from its release where the record lost it), and is refused `409 OUTSIDE_LINEAGE` where its package here has another publisher. A node started `--post-quantum-only` refuses a holder whose files are sealed to an X25519 key `400 POST_QUANTUM_REQUIRED`.
     ///
     /// **Who:** anyone. **Operator signature:** answers `428 OPERATOR_SIGNATURE_REQUIRED` first; send it again with `operatorProof`, the operator key's signature over `details.message` and its `nonce`.
     ///

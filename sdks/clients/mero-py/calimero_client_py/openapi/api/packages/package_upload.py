@@ -121,11 +121,11 @@ def sync_detailed(
 ) -> Response[Union[Error, PackageInstalled]]:
     """Upload a signed release
 
-     A signed `.mpk`, checked as an install from the registry is (signature, artifact digests,
-    `minRuntimeVersion`, the package's pinned signer, every service compiles). Only with `--dev`;
-    otherwise `403 UPLOADS_DISABLED`. An upload is private to the organization `org` names (the caller a
-    member, else `404`), else the caller's only one: `400 ORG_REQUIRED` in several; in none, it is
-    private to the accounts that install it.
+     A signed `.mpk`, checked as an install from the registry is (signature, both halves of the hybrid
+    signature, artifact digests, `minRuntimeVersion`, the package's pinned signer, every service
+    compiles). Only with `--dev`; otherwise `403 UPLOADS_DISABLED`. An upload is private to the
+    organization `org` names (the caller a member, else `404`), else the caller's only one: `400
+    ORG_REQUIRED` in several; in none, it is private to the accounts that install it.
 
     **Who:** an installer (an account holder, or an unscoped API key that is not read-only).
 
@@ -161,11 +161,11 @@ def sync(
 ) -> Optional[Union[Error, PackageInstalled]]:
     """Upload a signed release
 
-     A signed `.mpk`, checked as an install from the registry is (signature, artifact digests,
-    `minRuntimeVersion`, the package's pinned signer, every service compiles). Only with `--dev`;
-    otherwise `403 UPLOADS_DISABLED`. An upload is private to the organization `org` names (the caller a
-    member, else `404`), else the caller's only one: `400 ORG_REQUIRED` in several; in none, it is
-    private to the accounts that install it.
+     A signed `.mpk`, checked as an install from the registry is (signature, both halves of the hybrid
+    signature, artifact digests, `minRuntimeVersion`, the package's pinned signer, every service
+    compiles). Only with `--dev`; otherwise `403 UPLOADS_DISABLED`. An upload is private to the
+    organization `org` names (the caller a member, else `404`), else the caller's only one: `400
+    ORG_REQUIRED` in several; in none, it is private to the accounts that install it.
 
     **Who:** an installer (an account holder, or an unscoped API key that is not read-only).
 
@@ -196,11 +196,11 @@ async def asyncio_detailed(
 ) -> Response[Union[Error, PackageInstalled]]:
     """Upload a signed release
 
-     A signed `.mpk`, checked as an install from the registry is (signature, artifact digests,
-    `minRuntimeVersion`, the package's pinned signer, every service compiles). Only with `--dev`;
-    otherwise `403 UPLOADS_DISABLED`. An upload is private to the organization `org` names (the caller a
-    member, else `404`), else the caller's only one: `400 ORG_REQUIRED` in several; in none, it is
-    private to the accounts that install it.
+     A signed `.mpk`, checked as an install from the registry is (signature, both halves of the hybrid
+    signature, artifact digests, `minRuntimeVersion`, the package's pinned signer, every service
+    compiles). Only with `--dev`; otherwise `403 UPLOADS_DISABLED`. An upload is private to the
+    organization `org` names (the caller a member, else `404`), else the caller's only one: `400
+    ORG_REQUIRED` in several; in none, it is private to the accounts that install it.
 
     **Who:** an installer (an account holder, or an unscoped API key that is not read-only).
 
@@ -234,11 +234,11 @@ async def asyncio(
 ) -> Optional[Union[Error, PackageInstalled]]:
     """Upload a signed release
 
-     A signed `.mpk`, checked as an install from the registry is (signature, artifact digests,
-    `minRuntimeVersion`, the package's pinned signer, every service compiles). Only with `--dev`;
-    otherwise `403 UPLOADS_DISABLED`. An upload is private to the organization `org` names (the caller a
-    member, else `404`), else the caller's only one: `400 ORG_REQUIRED` in several; in none, it is
-    private to the accounts that install it.
+     A signed `.mpk`, checked as an install from the registry is (signature, both halves of the hybrid
+    signature, artifact digests, `minRuntimeVersion`, the package's pinned signer, every service
+    compiles). Only with `--dev`; otherwise `403 UPLOADS_DISABLED`. An upload is private to the
+    organization `org` names (the caller a member, else `404`), else the caller's only one: `400
+    ORG_REQUIRED` in several; in none, it is private to the accounts that install it.
 
     **Who:** an installer (an account holder, or an unscoped API key that is not read-only).
 

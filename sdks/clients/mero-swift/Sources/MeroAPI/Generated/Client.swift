@@ -543,7 +543,7 @@ public struct Client: APIProtocol {
     }
     /// Every replica's receipt-key attestation
     ///
-    /// Each replica's `/attestation?purpose=receipts` for `nonce` (32 bytes, hex), or why it could not be had (`error`), and `cluster`, the cluster id each quote binds (with the replica's `node`): the documents are fetched in the clear, so their own `cluster` and `node` fields count for nothing. Any other query parameter is ignored.
+    /// Each replica's `/attestation?purpose=receipts` for `nonce` (32 bytes, hex), or why it could not be had (`error`), and `cluster`, the cluster id each quote binds (with the replica's `node`): the documents are fetched through this node's sealed channel to each replica, which carries `hybrid=true` (asked of each replica when this request asks it) beyond reach of the path; still, only the quote binds `cluster` and `node`, so the documents' own fields count for nothing. Any other query parameter is ignored.
     ///
     /// **Who:** whoever the app's grants admit (`anyone`: any signed-in account).
     ///
@@ -571,6 +571,13 @@ public struct Client: APIProtocol {
                     explode: true,
                     name: "nonce",
                     value: input.query.nonce
+                )
+                try converter.setQueryItemAsURI(
+                    in: &request,
+                    style: .form,
+                    explode: true,
+                    name: "hybrid",
+                    value: input.query.hybrid
                 )
                 converter.setAcceptHeader(
                     in: &request.headerFields,
@@ -5256,7 +5263,7 @@ public struct Client: APIProtocol {
     }
     /// The node's attestation
     ///
-    /// In the clear. A TDX quote binding the node's transport key (or, with `purpose=receipts`, its receipt key and the governance; with `purpose=kms`, what it verified of its KMS; with `purpose=orchestrator`, the cluster identity this replica holds) to `nonce`; `app`/`appHash` bind an app's bundle hash: `app` only an app anyone may reach (public), any other answering `404` as an unknown id does, so it never says that a private app exists. A client checks it before it seals anything to the key. `form=interval` (without `purpose`) answers from the quote the node makes once a minute over its interval key, with `interval`: that key's signature over this nonce, so no quote is made for the request; a node with no current interval quote answers as without it. Otherwise the node makes one quote at a time and lets a few requests wait for it: past that `503 BUSY` with `Retry-After: 1`, ask again then.
+    /// In the clear. A TDX quote binding the node's transport key (or, with `purpose=receipts`, its receipt key and the governance; with `purpose=kms`, what it verified of its KMS; with `purpose=orchestrator`, the cluster identity this replica holds; with either and `hybrid=true`, the key's hybrid Ed25519 + ML-DSA-65 form instead, which a node of an earlier release ignores) to `nonce`; `app`/`appHash` bind an app's bundle hash: `app` only an app anyone may reach (public), any other answering `404` as an unknown id does, so it never says that a private app exists. A client checks it before it seals anything to the key. `form=interval` (without `purpose`) answers from the quote the node makes once a minute over its interval key, with `interval`: that key's signature over this nonce, so no quote is made for the request; a node with no current interval quote answers as without it. Otherwise the node makes one quote at a time and lets a few requests wait for it: past that `503 BUSY` with `Retry-After: 1`, ask again then.
     ///
     /// **Who:** anyone.
     ///
@@ -5303,6 +5310,13 @@ public struct Client: APIProtocol {
                     explode: true,
                     name: "purpose",
                     value: input.query.purpose
+                )
+                try converter.setQueryItemAsURI(
+                    in: &request,
+                    style: .form,
+                    explode: true,
+                    name: "hybrid",
+                    value: input.query.hybrid
                 )
                 try converter.setQueryItemAsURI(
                     in: &request,
@@ -6050,7 +6064,7 @@ public struct Client: APIProtocol {
     }
     /// The account's backup key
     ///
-    /// The X25519 public key the recovery-disk backups of the account's personal apps are sealed to (`key`, `null` while none is set).
+    /// The X25519 or X-Wing public key the recovery-disk backups of the account's personal apps are sealed to (`key`, `null` while none is set).
     ///
     /// **Who:** an account holder (a passkey session not bound to an app's frontend).
     ///
@@ -6114,7 +6128,7 @@ public struct Client: APIProtocol {
     }
     /// Set the account's backup key
     ///
-    /// `publicKey`: 64 lowercase hex, an X25519 public key whose private half the account holder keeps (never a node), for its personal apps, where owners upgrade apps. `412` first.
+    /// `publicKey`: lowercase hex of an X-Wing public key (2432 hex; its files are format 2; `409 FEATURE_NOT_ACTIVE` below cluster version 1.0.0-rc.41) or an X25519 one (64 hex, format 1), whose private half the account holder keeps (never a node), for its personal apps, where owners upgrade apps. `412` first. A node started `--post-quantum-only` refuses an X25519 key `400 POST_QUANTUM_REQUIRED`.
     ///
     /// **Who:** an account holder (a passkey session not bound to an app's frontend). **Step-up:** answers `412 CONFIRM_REQUIRED` first; send the same request again with `confirm`, a passkey assertion over `details.challenge`.
     ///
@@ -9463,7 +9477,7 @@ public struct Client: APIProtocol {
     }
     /// Create an organization
     ///
-    /// `recoveryKey` is the public half of an organization recovery key. `capabilities` (bits) is what members can do unless set for them, in place of the default; `409 FEATURE_NOT_ACTIVE` below cluster version 1.0.0-rc.29. From cluster version 1.0.0-rc.32 a sign-up makes no organization: an account's are those it creates here (or with a `standalone` instance) or is invited to; before, every account also had a personal organization from sign-up (`personal` in `/auth/me`).
+    /// `recoveryKey` is the public half of an organization recovery key. `capabilities` (bits) is what members can do unless set for them, in place of the default; `409 FEATURE_NOT_ACTIVE` below cluster version 1.0.0-rc.29. From cluster version 1.0.0-rc.32 a sign-up makes no organization: an account's are those it creates here (or with a `standalone` instance) or is invited to; before, every account also had a personal organization from sign-up (`personal` in `/auth/me`). A node started `--post-quantum-only` refuses an Ed25519 `recoveryKey` `400 POST_QUANTUM_REQUIRED`.
     ///
     /// **Who:** a passkey session (an API key is refused).
     ///
@@ -9996,7 +10010,7 @@ public struct Client: APIProtocol {
     }
     /// The organization's backup key
     ///
-    /// The X25519 public key its apps' recovery-disk backups are sealed to (`key`, `null` while none is set), and how many apps that covers. Any member; `404` outside the organization.
+    /// The X25519 or X-Wing public key its apps' recovery-disk backups are sealed to (`key`, `null` while none is set), and how many apps that covers. Any member; `404` outside the organization.
     ///
     /// **Who:** an account holder (a passkey session not bound to an app's frontend).
     ///
@@ -10062,7 +10076,7 @@ public struct Client: APIProtocol {
     }
     /// Set the organization's backup key
     ///
-    /// `publicKey`: 64 lowercase hex, an X25519 public key whose private half its holder keeps (never a node). Those who upgrade all the organization's apps (org-wide `MANAGE_APPLICATION`), where owners upgrade apps; replaces the key before. `412` first.
+    /// `publicKey`: lowercase hex of an X-Wing public key (2432 hex; its files are format 2; `409 FEATURE_NOT_ACTIVE` below cluster version 1.0.0-rc.41) or an X25519 one (64 hex, format 1), whose private half its holder keeps (never a node). Those who upgrade all the organization's apps (org-wide `MANAGE_APPLICATION`), where owners upgrade apps; replaces the key before. `412` first. A node started `--post-quantum-only` refuses an X25519 key `400 POST_QUANTUM_REQUIRED`.
     ///
     /// **Who:** an account holder (a passkey session not bound to an app's frontend). **Step-up:** answers `412 CONFIRM_REQUIRED` first; send the same request again with `confirm`, a passkey assertion over `details.challenge`.
     ///
@@ -11334,7 +11348,7 @@ public struct Client: APIProtocol {
     }
     /// Set the organization's recovery key
     ///
-    /// Set or rotate it (`publicKey`: base64url Ed25519 public key), or remove it (`publicKey: null`; an absent `publicKey` removes it too); the owner; cancels a recovery under way. `412` first. An organization that owns a deployment keeps its key: removing it is `409 RECOVERY_KEY_REQUIRED` before the step-up from cluster version 1.0.0-rc.38 (rotating stays allowed).
+    /// Set or rotate it (`publicKey`: base64url Ed25519 public key, or a hybrid `ed25519+ml-dsa-65` one of 1984 bytes from cluster version 1.0.0-rc.41, else `409 FEATURE_NOT_ACTIVE`; a hybrid key takes only hybrid `calimero.org-recovery.v2` signatures), or remove it (`publicKey: null`; an absent `publicKey` removes it too); the owner; cancels a recovery under way. `412` first. An organization that owns a deployment keeps its key: removing it is `409 RECOVERY_KEY_REQUIRED` before the step-up from cluster version 1.0.0-rc.38 (rotating stays allowed). A node started `--post-quantum-only` refuses an Ed25519 key `400 POST_QUANTUM_REQUIRED`.
     ///
     /// **Who:** an account holder (a passkey session not bound to an app's frontend). **Step-up:** answers `412 CONFIRM_REQUIRED` first; send the same request again with `confirm`, a passkey assertion over `details.challenge`.
     ///
@@ -11563,7 +11577,7 @@ public struct Client: APIProtocol {
     }
     /// Start an organization recovery
     ///
-    /// The recovery seed's signature handing the organization to the caller.
+    /// The recovery seed's signature handing the organization to the caller: Ed25519 over `calimero.org-recovery.v1`, or hybrid `ed25519+ml-dsa-65` over `calimero.org-recovery.v2` (from cluster version 1.0.0-rc.41, else `409 FEATURE_NOT_ACTIVE`). An organization with a hybrid key takes only the hybrid one; one with an Ed25519 key takes either, judging a hybrid signature by its Ed25519 half. A node started `--post-quantum-only` refuses an Ed25519 signature `400 POST_QUANTUM_REQUIRED`.
     ///
     /// **Who:** an account holder (a passkey session not bound to an app's frontend).
     ///
@@ -13015,7 +13029,7 @@ public struct Client: APIProtocol {
     }
     /// Upload a signed release
     ///
-    /// A signed `.mpk`, checked as an install from the registry is (signature, artifact digests, `minRuntimeVersion`, the package's pinned signer, every service compiles). Only with `--dev`; otherwise `403 UPLOADS_DISABLED`. An upload is private to the organization `org` names (the caller a member, else `404`), else the caller's only one: `400 ORG_REQUIRED` in several; in none, it is private to the accounts that install it.
+    /// A signed `.mpk`, checked as an install from the registry is (signature, artifact digests, `minRuntimeVersion`, the package's pinned signer and its hybrid key, every service compiles). Only with `--dev`; otherwise `403 UPLOADS_DISABLED`. An upload is private to the organization `org` names (the caller a member, else `404`), else the caller's only one: `400 ORG_REQUIRED` in several; in none, it is private to the accounts that install it.
     ///
     /// **Who:** an installer (an account holder, or an unscoped API key that is not read-only).
     ///
@@ -13779,7 +13793,7 @@ public struct Client: APIProtocol {
     }
     /// Bring an organization's or account's apps back from its recovery files
     ///
-    /// Sent by the holder's own device, over the sealed channel: its newest `holder` file (`slice`), each app's file and the code files, in the receiving node's `--recovery-dir` (or `--recover-from`) under `org-<id>/` or `account-<id>/`, each with the data key the holder opened from it with its backup key (hex). The cluster admits it with the operator's signature over `cluster / __recover_holder / { holder, slice, apps: [{ app, file, sha256 }] }` (`428` first, naming it). Where owners upgrade apps, and only for an organization, account, apps and passkeys the cluster does not hold; the receiving node seeds each app, which answers `409 APP_RESTORING` until its replicas hold it. People sign in again with the passkeys they had. A pinned app keeps its `lineage` (taken again from its release where the record lost it), and is refused `409 OUTSIDE_LINEAGE` where its package here has another publisher.
+    /// Sent by the holder's own device, over the sealed channel: its newest `holder` file (`slice`), each app's file and the code files, in the receiving node's `--recovery-dir` (or `--recover-from`) under `org-<id>/` or `account-<id>/`, each with the data key the holder opened from it with its backup key (hex). The cluster admits it with the operator's signature over `cluster / __recover_holder / { holder, slice, apps: [{ app, file, sha256 }] }` (`428` first, naming it). Where owners upgrade apps, and only for an organization, account, apps and passkeys the cluster does not hold; the receiving node seeds each app, which answers `409 APP_RESTORING` until its replicas hold it. People sign in again with the passkeys they had. A pinned app keeps its `lineage` (taken again from its release where the record lost it), and is refused `409 OUTSIDE_LINEAGE` where its package here has another publisher. A node started `--post-quantum-only` refuses a holder whose files are sealed to an X25519 key `400 POST_QUANTUM_REQUIRED`.
     ///
     /// **Who:** anyone. **Operator signature:** answers `428 OPERATOR_SIGNATURE_REQUIRED` first; send it again with `operatorProof`, the operator key's signature over `details.message` and its `nonce`.
     ///

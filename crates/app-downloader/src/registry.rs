@@ -41,9 +41,10 @@ impl HttpRegistry {
     /// The client follows no redirect. An artifact lives at its coordinates on
     /// this registry, so a redirect has nowhere legitimate to point, and
     /// following one would let the server pick the next host this node dials.
+    /// Its TLS offers X25519MLKEM768 first (`calimero_utils_tls`).
     pub fn new(base: Url) -> eyre::Result<Self> {
         base::check(&base)?;
-        let client = Client::builder()
+        let client = calimero_utils_tls::http_client()
             .connect_timeout(CONNECT_TIMEOUT)
             .timeout(TOTAL_TIMEOUT)
             .redirect(Policy::none())

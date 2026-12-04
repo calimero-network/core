@@ -1,8 +1,10 @@
 //! Signing library for Calimero bundle manifests: Ed25519 keys, RFC 8785 canonicalization,
-//! did:key signerId derivation.
+//! did:key signerId derivation, and the hybrid (`ed25519+ml-dsa-65`) signature every
+//! manifest also gets from the key's seed.
 //!
 //! Spec: [Packaging & signing](https://calimero-network.github.io/core/build/packaging-signing/),
-//! [The signer key is the update authority](https://calimero-network.github.io/core/build/packaging-signing/#the-signer-key-is-the-update-authority).
+//! [The signer key is the update authority](https://calimero-network.github.io/core/build/packaging-signing/#the-signer-key-is-the-update-authority),
+//! [Hybrid publisher signatures](https://calimero-network.github.io/core/protocol/applications/#hybrid-publisher-signatures).
 
 use std::fs;
 use std::io::Read;
@@ -13,7 +15,7 @@ use base64::Engine;
 pub use calimero_bundle::{
     canonicalize_manifest, compute_signing_payload, derive_signer_id_did_key,
 };
-use ed25519_dalek::{Signature, Signer, SigningKey, Verifier, VerifyingKey};
+use ed25519_dalek::{Signature, SigningKey, Verifier, VerifyingKey};
 use eyre::{bail, Context, Result};
 use serde::{Deserialize, Serialize};
 
@@ -43,15 +45,6 @@ impl std::fmt::Debug for KeyFile {
             .field("signer_id", &self.signer_id)
             .finish()
     }
-}
-
-/// Signature object in manifest
-#[derive(Debug, Serialize, Deserialize)]
-struct SignatureObject {
-    algorithm: String,
-    #[serde(rename = "publicKey")]
-    public_key: String,
-    signature: String,
 }
 
 /// Load a signing key from a key file. On unix the file must not be accessible to
@@ -151,34 +144,8 @@ pub fn sign_manifest(manifest_path: &Path, signing_key: &SigningKey) -> Result<(
         bail!("manifest is missing required field `minRuntimeVersion`");
     }
 
-    if let Some(obj) = manifest.as_object_mut() {
-        obj.insert(
-            "signerId".to_string(),
-            serde_json::Value::String(signer_id.clone()),
-        );
-    }
-
-    let canonical_bytes = canonicalize_manifest(&manifest)?;
-
-    let signing_payload = compute_signing_payload(&canonical_bytes);
-
-    let signature = signing_key.sign(&signing_payload);
-
-    let public_key_b64 = URL_SAFE_NO_PAD.encode(verifying_key.as_bytes());
-    let signature_b64 = URL_SAFE_NO_PAD.encode(signature.to_bytes());
-
-    let signature_obj = SignatureObject {
-        algorithm: "ed25519".to_string(),
-        public_key: public_key_b64,
-        signature: signature_b64,
-    };
-
-    if let Some(obj) = manifest.as_object_mut() {
-        obj.insert(
-            "signature".to_string(),
-            serde_json::to_value(&signature_obj)?,
-        );
-    }
+    // Ed25519 and, from the same seed, the hybrid signature beside it.
+    let _signer_id = calimero_bundle::sign_manifest_json(&mut manifest, signing_key)?;
 
     let signed_manifest = serde_json::to_string_pretty(&manifest)?;
     fs::write(manifest_path, signed_manifest).with_context(|| {
@@ -196,6 +163,10 @@ pub fn sign_manifest(manifest_path: &Path, signing_key: &SigningKey) -> Result<(
         eprintln!("Signed manifest: {}", manifest_path.display());
     }
     eprintln!("  signerId: {signer_id}");
+    eprintln!(
+        "  signature: ed25519 and {}",
+        calimero_bundle::HYBRID_ALGORITHM
+    );
 
     Ok(())
 }
@@ -254,6 +225,8 @@ pub fn check_abi(manifest_path: &Path, previous: &Path) -> Result<AbiCheck> {
 
 /// Verify a signed manifest end to end like the node's `verify_manifest_signature`: `Ok(false)` for an invalid
 /// signature, `Err` when it is missing or malformed, and the signerId must derive from the embedded key.
+/// The hybrid signature is required, as the node requires it (`Err`
+/// [`calimero_bundle::HybridSignatureRequired`] without one).
 pub fn verify_manifest(manifest: &serde_json::Value) -> Result<bool> {
     let signature_obj = manifest
         .get("signature")
@@ -304,7 +277,12 @@ pub fn verify_manifest(manifest: &serde_json::Value) -> Result<bool> {
         }
     }
 
-    Ok(true)
+    // The hybrid signature beside it must verify too, both halves, under a key whose Ed25519
+    // half is this one, as the node requires.
+    if signature_obj.get("hybrid").is_none() {
+        return Err(calimero_bundle::HybridSignatureRequired.into());
+    }
+    Ok(calimero_bundle::verify_manifest_signature(manifest).is_ok())
 }
 
 /// Make the directories a key file goes in that do not exist yet (`~/.calimero`
@@ -399,7 +377,7 @@ pub fn derive_signer_id(key_path: &Path) -> Result<()> {
 
 #[cfg(test)]
 mod tests {
-    use ed25519_dalek::Verifier;
+    use ed25519_dalek::{Signer, Verifier};
     use serde_json::json;
 
     use super::*;
@@ -446,6 +424,28 @@ mod tests {
         let sig_bytes = base64_decode_url(signed["signature"]["signature"].as_str().unwrap());
         let sig = ed25519_dalek::Signature::from_slice(&sig_bytes).unwrap();
         key.verifying_key().verify(&payload, &sig).unwrap();
+
+        // The dev key signs hybrid too, from its seed, as any key does.
+        let hybrid = calimero_bundle::verify_manifest_signature(&signed)
+            .unwrap()
+            .hybrid_key;
+        assert_eq!(
+            hybrid,
+            URL_SAFE_NO_PAD.encode(calimero_bundle::hybrid_public_key(&key.to_bytes()))
+        );
+        assert!(verify_manifest(&signed).unwrap());
+        let mut broken = signed;
+        broken["signature"]["hybrid"]["signature"] =
+            json!(URL_SAFE_NO_PAD.encode([0_u8; calimero_bundle::HYBRID_SIGNATURE_BYTES]));
+        assert!(!verify_manifest(&broken).unwrap());
+        // Without its hybrid signature, the Ed25519 one alone is refused.
+        let mut ed25519_only = broken;
+        let _hybrid = ed25519_only["signature"]
+            .as_object_mut()
+            .unwrap()
+            .remove("hybrid");
+        let e = verify_manifest(&ed25519_only).unwrap_err();
+        assert!(e.is::<calimero_bundle::HybridSignatureRequired>(), "{e}");
     }
 
     #[test]
@@ -508,19 +508,18 @@ mod tests {
             let canonical_bytes = canonicalize_manifest(&manifest).unwrap();
             let signing_payload = compute_signing_payload(&canonical_bytes);
             let signature = signing_key.sign(&signing_payload);
-            manifest["signature"] = serde_json::to_value(SignatureObject {
-                algorithm: "ed25519".to_string(),
-                public_key: URL_SAFE_NO_PAD.encode(signing_key.verifying_key().as_bytes()),
-                signature: URL_SAFE_NO_PAD.encode(signature.to_bytes()),
-            })
-            .unwrap();
+            manifest["signature"] = json!({
+                "algorithm": "ed25519",
+                "publicKey": URL_SAFE_NO_PAD.encode(signing_key.verifying_key().as_bytes()),
+                "signature": URL_SAFE_NO_PAD.encode(signature.to_bytes()),
+            });
             manifest
         };
 
-        // Key A truthfully claims its own identity: signature verifies and
-        // signerId matches the embedded key.
-        let honest_id = derive_signer_id_did_key(key_a.verifying_key().as_bytes());
-        let honest = sign_with(&key_a, &honest_id);
+        // Key A truthfully claims its own identity, signed as `meroctl app sign` signs (hybrid
+        // too): signature verifies and signerId matches the embedded key.
+        let mut honest = json!({ "package": "com.example.app", "appVersion": "1.0.0" });
+        let _id = calimero_bundle::sign_manifest_json(&mut honest, &key_a).unwrap();
         assert!(verify_manifest(&honest).unwrap());
 
         // Key A signs the same structure but claims key B's identity. The signature still verifies, so the

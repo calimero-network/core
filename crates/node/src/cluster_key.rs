@@ -310,10 +310,12 @@ async fn waiting_attestation(
         node: w.node,
         mock: w.mode == crate::attest::Mode::Mock,
         receipt_key: None,
+        receipt_key_hybrid: None,
         governance: None,
         kms: None,
         job_key: None,
         cluster_identity: None,
+        cluster_identity_hybrid: None,
         interval: None,
         scratch: None,
     }))
@@ -396,7 +398,7 @@ async fn receive(config: &Config, listener: TcpListener) -> eyre::Result<([u8; 3
         })
     };
     info!(%addr, "waiting for a peer to deliver the cluster key");
-    let http = crate::peer_tls::peer_client(&config.tls_extra_roots)
+    let http = crate::peer_tls::peer_client(&config.tls_extra_roots)?
         .timeout(Duration::from_secs(30))
         .build()?;
     let request = Request {

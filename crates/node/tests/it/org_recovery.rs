@@ -1,14 +1,17 @@
 //! Organization recovery ([Organization recovery](https://calimero-network.github.io/core/protocol/organizations/#recovery)) through the API, on a
 //! three-node cluster: an owner who lost every passkey gets the organization
 //! back with its recovery seed, after the delay; a wrong seed, a non-owner, a
-//! rotated seed and a node writing to the log on its own recover nothing.
+//! rotated seed and a node writing to the log on its own recover nothing; the
+//! hybrid key ([Hybrid recovery keys](https://calimero-network.github.io/core/protocol/organizations/#hybrid-recovery-keys))
+//! takes only a signature both its halves made. The refusal of an Ed25519 key or
+//! a v1 signature is in `post_quantum_required`.
 //!
 //! Builds the component kv fixture `apps/fixture-kv` from this checkout
 //! (see `harness/cluster.rs`).
 
 use calimero_client::types::OrgRole;
 use calimero_client::{Client, Request};
-use calimero_identity::recovery::{recovery_public, sign_recovery};
+use calimero_identity::recovery::{recovery_hybrid_public, sign_recovery_v2};
 use calimero_node::system::SystemCmd;
 use calimero_node::types::RECOVERY_DELAY_SECS;
 use serde_json::{json, Value};
@@ -51,7 +54,7 @@ async fn an_owner_who_lost_every_passkey_recovers_the_org() {
     let seed = calimero_identity::recovery::new_recovery_seed();
     let org = alice
         .orgs()
-        .create("Acme", Some(&recovery_public(&seed)), None)
+        .create("Acme", Some(&recovery_hybrid_public(&seed)), None)
         .await
         .map(wire)
         .unwrap()["orgId"]
@@ -84,7 +87,10 @@ async fn an_owner_who_lost_every_passkey_recovers_the_org() {
         .await
         .map(wire)
         .unwrap();
-    assert_eq!(o["recovery"]["publicKey"], json!(recovery_public(&seed)));
+    assert_eq!(
+        o["recovery"]["publicKey"],
+        json!(recovery_hybrid_public(&seed))
+    );
     assert_eq!(o["recovery"]["pending"], Value::Null);
 
     // Every passkey lost: alice signs up again, with a new passkey.
@@ -193,19 +199,27 @@ async fn a_wrong_seed_a_non_owner_a_rotated_seed_and_a_node_recover_nothing() {
     // Only the owner sets it, with a passkey: an admin cannot.
     let e = bob
         .orgs()
-        .recovery_set(&org, Some(Some(&recovery_public(&seed))), Some(&mut bpk))
+        .recovery_set(
+            &org,
+            Some(Some(&recovery_hybrid_public(&seed))),
+            Some(&mut bpk),
+        )
         .await
         .unwrap_err();
     assert_eq!(code(&e), Some("FORBIDDEN"), "{e}");
     let e = alice
         .orgs()
-        .recovery_set(&org, Some(Some(&recovery_public(&seed))), None)
+        .recovery_set(&org, Some(Some(&recovery_hybrid_public(&seed))), None)
         .await
         .unwrap_err();
     assert_eq!(code(&e), Some("CONFIRM_REQUIRED"), "{e}");
     let _ = alice
         .orgs()
-        .recovery_set(&org, Some(Some(&recovery_public(&seed))), Some(&mut apk))
+        .recovery_set(
+            &org,
+            Some(Some(&recovery_hybrid_public(&seed))),
+            Some(&mut apk),
+        )
         .await
         .unwrap();
 
@@ -216,7 +230,8 @@ async fn a_wrong_seed_a_non_owner_a_rotated_seed_and_a_node_recover_nothing() {
         .unwrap_err();
     assert_eq!(code(&e), Some("WRONG_RECOVERY_KEY"), "{e}");
     let nonce = "n-1";
-    let signed = json!({ "nonce": nonce, "signature": sign_recovery(&seed, &org, &bob_id, nonce) });
+    let signed =
+        json!({ "nonce": nonce, "signature": sign_recovery_v2(&seed, &org, &bob_id, nonce) });
     let _ = bob
         .transport()
         .json(Request::new(Method::POST, format!("orgs/{org}/recovery/start")).json(signed.clone()))
@@ -238,7 +253,7 @@ async fn a_wrong_seed_a_non_owner_a_rotated_seed_and_a_node_recover_nothing() {
         .unwrap();
     let e = bob
         .orgs()
-        .recovery_start(&org, nonce, &sign_recovery(&seed, &org, &bob_id, nonce))
+        .recovery_start(&org, nonce, &sign_recovery_v2(&seed, &org, &bob_id, nonce))
         .await
         .unwrap_err();
     assert_eq!(code(&e), Some("REJECTED"), "{e}");
@@ -250,7 +265,7 @@ async fn a_wrong_seed_a_non_owner_a_rotated_seed_and_a_node_recover_nothing() {
         org: org.clone(),
         account: account_of(&alice).await,
         nonce: "n-2".into(),
-        signature: sign_recovery(&seed, &org, &bob_id, "n-2"),
+        signature: sign_recovery_v2(&seed, &org, &bob_id, "n-2"),
         at: 0,
     };
     assert!(node.sys_write(&redirected).await.is_err());
@@ -270,7 +285,7 @@ async fn a_wrong_seed_a_non_owner_a_rotated_seed_and_a_node_recover_nothing() {
         .orgs()
         .recovery_set(
             &org,
-            Some(Some(&recovery_public(&new_seed))),
+            Some(Some(&recovery_hybrid_public(&new_seed))),
             Some(&mut apk),
         )
         .await
@@ -292,7 +307,7 @@ async fn a_wrong_seed_a_non_owner_a_rotated_seed_and_a_node_recover_nothing() {
     assert_eq!(o["members"][account_of(&alice).await], json!("owner"));
     assert_eq!(
         o["recovery"]["publicKey"],
-        json!(recovery_public(&new_seed))
+        json!(recovery_hybrid_public(&new_seed))
     );
 
     // Removing the key: nothing to recover with.
@@ -307,4 +322,47 @@ async fn a_wrong_seed_a_non_owner_a_rotated_seed_and_a_node_recover_nothing() {
         .await
         .unwrap_err();
     assert_eq!(code(&e), Some("WRONG_RECOVERY_KEY"), "{e}");
+}
+
+async fn new_org(client: &Client, recovery_key: Option<&str>) -> String {
+    client
+        .orgs()
+        .create("Acme", recovery_key, None)
+        .await
+        .map(wire)
+        .unwrap()["orgId"]
+        .as_str()
+        .unwrap()
+        .to_owned()
+}
+
+/// The seed's hybrid key takes only a signature both its halves made: a hybrid
+/// signature whose Ed25519 half is this seed's but whose ML-DSA half is another's
+/// starts nothing.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_hybrid_recovery_key_takes_only_a_signature_of_both_halves() {
+    let c = Cluster::start(3).await;
+    let (alice, _apk) = signed_up(&c, 0, "alice").await;
+    let (bob, _bpk) = signed_up(&c, 1, "bob").await;
+    let bob_id = account_of(&bob).await;
+    let seed = [7_u8; 32];
+    let org = new_org(&alice, Some(&recovery_hybrid_public(&seed))).await;
+    let mine =
+        calimero_identity::from_b64url(&sign_recovery_v2(&seed, &org, &bob_id, "n-2")).unwrap();
+    let theirs =
+        calimero_identity::from_b64url(&sign_recovery_v2(&[8; 32], &org, &bob_id, "n-2")).unwrap();
+    let mixed = calimero_identity::b64url(&[&mine[..64], &theirs[64..]].concat());
+    let e = bob
+        .orgs()
+        .recovery_start(&org, "n-2", &mixed)
+        .await
+        .unwrap_err();
+    assert_eq!(
+        code(&e),
+        Some("WRONG_RECOVERY_KEY"),
+        "a mixed signature: {e}"
+    );
+
+    let started = bob.start_recovery(&org, &bob_id, &seed).await.unwrap();
+    assert!(started["readyAt"].as_u64().is_some(), "{started}");
 }

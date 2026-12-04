@@ -73,6 +73,9 @@ the authenticator never reached.
   that in place. The one way to a new K_c is a cluster brought back from its
   [recovery disk](/protocol/encryption/#the-recovery-disk), which seals every
   row again under the new cluster's key. Keys per app are not done.
+  A K_c never crosses an X25519-only link: every cluster on 1.0.0-rc.41 or
+  later mints its own and delivers it over hybrid links only
+  ([1.0.0-rc.41: post-quantum only](/operate/compatibility/#100-rc41-post-quantum-only)).
 - **The operator key** is recorded at genesis and not rotated.
 
 ## The rollback counter

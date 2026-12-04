@@ -22,6 +22,7 @@ pub mod archive;
 mod frontend;
 #[cfg(feature = "html")]
 mod html;
+mod hybrid;
 mod manifest;
 mod policy;
 pub mod secrets;
@@ -44,11 +45,15 @@ pub use frontend::{
 };
 #[cfg(feature = "html")]
 pub use html::check_frontend_html;
+pub use hybrid::{
+    hybrid_ed25519_half, hybrid_public_key, verify_hybrid, HYBRID_ALGORITHM,
+    HYBRID_PUBLIC_KEY_BYTES, HYBRID_SIGNATURE_BYTES,
+};
 pub use manifest::{
-    BundleArtifact, BundleBuildInfo, BundleHandlers, BundleInterfaces, BundleLinks, BundleManifest,
-    BundleMetadata, BundleService, BundleSignature, RemovedError, WasmArtifact, MAX_MANIFEST_BYTES,
-    MAX_PIPELINES_PER_PACKAGE, MAX_PIPELINE_BYTES, MAX_RECIPES_PER_PACKAGE, MAX_RECIPE_BYTES,
-    RECIPES_DIR, RECIPE_EXTENSION,
+    BundleArtifact, BundleBuildInfo, BundleHandlers, BundleHybridSignature, BundleInterfaces,
+    BundleLinks, BundleManifest, BundleMetadata, BundleService, BundleSignature, RemovedError,
+    WasmArtifact, MAX_MANIFEST_BYTES, MAX_PIPELINES_PER_PACKAGE, MAX_PIPELINE_BYTES,
+    MAX_RECIPES_PER_PACKAGE, MAX_RECIPE_BYTES, RECIPES_DIR, RECIPE_EXTENSION,
 };
 pub use policy::{BundleBytes, GuestPolicy, InstanceOrg, Lineage, UpgradeAuthority};
 pub use secrets::{
@@ -59,10 +64,11 @@ pub use secrets::{
     MAX_SECRET_PATH_BYTES, MAX_STREAM_TEXT_BYTES, SECRET_FORMAT_SLOT,
 };
 pub use signature::{
-    canonicalize_manifest, compute_bundle_hash, compute_signing_payload, decode_public_key,
-    decode_signature, derive_signer_id_did_key, format_bundle_hash, is_signer_id_did_key,
-    sign_manifest_json, verify_ed25519, verify_manifest_signature, ManifestVerification,
-    DEV_SIGNER_ID, MANIFEST_SIGNING_DOMAIN,
+    canonicalize_manifest, compute_bundle_hash, compute_hybrid_signing_payload,
+    compute_signing_payload, decode_public_key, decode_signature, derive_signer_id_did_key,
+    format_bundle_hash, is_signer_id_did_key, sign_manifest_json, verify_ed25519,
+    verify_manifest_signature, HybridSignatureRequired, ManifestVerification, DEV_SIGNER_ID,
+    MANIFEST_SIGNING_DOMAIN,
 };
 pub use url::{is_outbound_url, is_web_url, outbound_host, MAX_OUTBOUND_URL_BYTES};
 pub use uses::{

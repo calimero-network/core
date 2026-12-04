@@ -10,6 +10,7 @@ publish = false
 
 [dependencies]
 axum.workspace = true
+aws-lc-rs.workspace = true
 bytes.workspace = true
 calimero-identity.workspace = true
 curve25519-dalek.workspace = true
@@ -31,13 +32,15 @@ url.workspace = true
 zeroize.workspace = true
 
 [dev-dependencies]
+calimero-sealed = { path = ".", features = ["testing"] }
 criterion.workspace = true
 sha2.workspace = true
 tokio = { workspace = true, features = ["io-util", "macros", "rt-multi-thread", "net"] }
 tower.workspace = true
 
 [features]
-testing = [] # the test builders of the stream wire
+# The test builders of the stream wire.
+testing = []
 
 [lib]
 bench = false

@@ -2,6 +2,27 @@
 
 ## Unreleased
 
+### Breaking: post-quantum only, every classic fallback removed (mero-core)
+
+- The sealed transport opens only the hybrid handshake (version `0x04`, Noise NK with ML-KEM-1024).
+  The classic handshake, its fallback for a node that answers the hybrid one `malformed` or
+  `unsupported_version`, and the downgrade probe are gone: `PostQuantum` (`OFF`, `PREFER`,
+  `REQUIRE`), `SealedTransport`'s `postQuantum` parameter, `CalimeroClientOptions.postQuantum`,
+  `CalimeroConnectOptions.postQuantum`, `DowngradeDetectedException`, `CAPABILITIES_HEADER` and
+  `HANDSHAKE_CAPABILITY` are removed. A node's `400 post_quantum_required`, or a release before
+  the hybrid handshake, surfaces as a `SealedTransportException`.
+- Organization recovery is hybrid only: `recoveryPublicKey`, `signRecovery`, `recoveryMessage` and
+  `RECOVERY_DOMAIN` are removed. Store `recoveryHybridPublicKey(seed)`; `startRecovery` signs v2
+  (`signRecoveryV2`) and no longer retries with v1 on `409 FEATURE_NOT_ACTIVE`.
+- Pipeline receipts verify only as hybrid: each replica must attest a hybrid receipt key
+  (`receiptKeyHybrid`, `receipt-key.v4`) and sign with both halves (`hybridSignature`).
+  `receiptKeyBinding` (`receipt-key.v3`) is removed; `verifyReceiptSignature`'s `hybrid` and
+  `AttestedReceiptKey.hybrid` are required, and `AttestedCluster.hybrid` holds every replica.
+  `pipelineReceipt` no longer sends `x-calimero-signatures`, and `verifyAppCluster` no longer asks
+  for `hybrid=true`.
+- Upgrade notes: nodes must run core 1.0.0-rc.41 or later. An organization whose recovery key is
+  Ed25519 sets a hybrid one (`recoveryHybridPublicKey`) before it can be recovered.
+
 ### Breaking: sealed requests go to `/sealed`, and the `/sealed/v2` fallback is gone (mero-core)
 
 - `SealedTransport` posts sealed requests to `POST /sealed` (`SEALED_PATH`, was `/sealed/v2`) and

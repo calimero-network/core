@@ -63,7 +63,7 @@ def sync_detailed(
 ) -> Response[Union[BackupKeyAnswer, Error]]:
     """The operator's backup key
 
-     The X25519 public key every app's recovery-disk backups are sealed to where the operator upgrades
+     The X-Wing public key every app's recovery-disk backups are sealed to where the operator upgrades
     apps (`key`, `null` while none is set).
 
     **Who:** the ops token.
@@ -91,7 +91,7 @@ def sync(
 ) -> Optional[Union[BackupKeyAnswer, Error]]:
     """The operator's backup key
 
-     The X25519 public key every app's recovery-disk backups are sealed to where the operator upgrades
+     The X-Wing public key every app's recovery-disk backups are sealed to where the operator upgrades
     apps (`key`, `null` while none is set).
 
     **Who:** the ops token.
@@ -115,7 +115,7 @@ async def asyncio_detailed(
 ) -> Response[Union[BackupKeyAnswer, Error]]:
     """The operator's backup key
 
-     The X25519 public key every app's recovery-disk backups are sealed to where the operator upgrades
+     The X-Wing public key every app's recovery-disk backups are sealed to where the operator upgrades
     apps (`key`, `null` while none is set).
 
     **Who:** the ops token.
@@ -141,7 +141,7 @@ async def asyncio(
 ) -> Optional[Union[BackupKeyAnswer, Error]]:
     """The operator's backup key
 
-     The X25519 public key every app's recovery-disk backups are sealed to where the operator upgrades
+     The X-Wing public key every app's recovery-disk backups are sealed to where the operator upgrades
     apps (`key`, `null` while none is set).
 
     **Who:** the ops token.

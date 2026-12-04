@@ -4,7 +4,10 @@
 use super::JobConfig;
 use crate::api::ct_eq;
 use crate::error::ApiError;
-use crate::job_wire::{verify_assignment, verify_bundle, verify_load, Assignment};
+use crate::job_wire::{
+    assignment_message, bundle_message, verify_assignment, verify_bundle, verify_hybrid,
+    verify_load, Assignment,
+};
 
 fn forbid_unless(ok: bool, what: &str) -> Result<(), ApiError> {
     if ok {
@@ -17,25 +20,43 @@ fn forbid_unless(ok: bool, what: &str) -> Result<(), ApiError> {
     ))
 }
 
-/// Accepts `assignment` only if the cluster identity this node was started with signed it.
+/// Whether `hybrid` (the [`crate::job_wire::HYBRID_SIGNATURE_HEADER`] sent, if any) is the
+/// hybrid cluster identity's signature over `message`: required on every assignment and
+/// component.
+fn hybrid_holds(config: &JobConfig, message: Option<Vec<u8>>, hybrid: Option<&str>) -> bool {
+    match (message, hybrid) {
+        (Some(message), Some(signature)) => {
+            verify_hybrid(&config.cluster_identity_hybrid, &message, signature)
+        }
+        _ => false,
+    }
+}
+
+/// Accepts `assignment` only if the cluster identity this node was started with signed it
+/// (both halves: `hybrid` is the hybrid key's signature).
 pub(super) fn admit_assignment(
     config: &JobConfig,
     assignment: &Assignment,
+    hybrid: Option<&str>,
 ) -> Result<(), ApiError> {
     forbid_unless(
-        verify_assignment(&config.cluster_identity, assignment),
+        verify_assignment(&config.cluster_identity, assignment)
+            && hybrid_holds(config, assignment_message(assignment).ok(), hybrid),
         "assignment",
     )
 }
 
-/// Accepts the component `hash` only if the cluster identity signed its name.
+/// Accepts the component `hash` only if the cluster identity signed its name (both halves:
+/// `hybrid` is the hybrid key's signature).
 pub(super) fn admit_bundle(
     config: &JobConfig,
     hash: &str,
     signature: &str,
+    hybrid: Option<&str>,
 ) -> Result<(), ApiError> {
     forbid_unless(
-        verify_bundle(&config.cluster_identity, hash, signature),
+        verify_bundle(&config.cluster_identity, hash, signature)
+            && hybrid_holds(config, bundle_message(hash).ok(), hybrid),
         "component",
     )
 }

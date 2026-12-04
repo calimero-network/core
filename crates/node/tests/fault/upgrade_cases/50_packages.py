@@ -3,15 +3,20 @@ app upgrades with a state migration and organization-wide upgrade runs."""
 
 from __future__ import annotations
 
+import gzip
+import io
 import json
+import os
+import tarfile
 import time
 import urllib.parse
+from pathlib import Path
 
 import ed25519_sign
 from rv2 import b64url
 from upgrade_deep import (DeepCase, Failed, anyone, app_label, check, decision, decisions, eq, install, join, kv_wasm, new_org, ops,
                           people, person, refused, same_decisions, same_read, snap, subset, until)
-from upgrade_deep import not_covered
+from upgrade_deep import not_covered, pack, scratch
 from upgrade_path import case
 
 
@@ -710,3 +715,94 @@ not_covered("Packages", "Origins a release's page may connect to (`frontend.conn
 not_covered("Packages", "One compile running or waiting per account at install and raw bundle upload (`429 TOO_MANY_COMPILES`)",
             "a node-local admission limit that stores nothing and logs nothing, so a roll carries no data of it to read "
             "back; `tests/it/slow_compile.rs`'s `one_account_filling_the_compile_queue_leaves_room_for_another` covers it")
+
+
+B58 = "123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz"
+
+
+def _did_key(public: bytes) -> str:
+    """The `did:key` of an Ed25519 public key, as core's `derive_signer_id_did_key` writes it."""
+    data = b"\xed\x01" + public
+    n = int.from_bytes(data, "big")
+    out = ""
+    while n:
+        n, r = divmod(n, 58)
+        out = B58[r] + out
+    return "did:key:z" + "1" * (len(data) - len(data.lstrip(b"\0"))) + out
+
+
+def _hybrid_component(w) -> bytes:
+    """The kv dev component with a custom section naming this case: a hash no other package ships."""
+    section = b"calimero-upgrade-deep"
+    body = bytes([len(section)]) + section + b"hybrid-publisher-keys"
+    return kv_wasm(w).read_bytes() + b"\x00" + bytes([len(body)]) + body
+
+
+def _key_file(w, seed: bytes) -> Path:
+    """A meroctl key file (`app signer new`'s shape, owner-only) holding `seed`."""
+    public = ed25519_sign.public_key(seed)
+    path = scratch(w, "hybrid-publisher") / "key.json"
+    path.write_text(json.dumps({"private_key": b64url(seed), "public_key": b64url(public),
+                                "signer_id": _did_key(public)}))
+    os.chmod(path, 0o600)
+    return path
+
+
+def _strip_hybrid(mpk: Path) -> Path:
+    """`mpk` with its manifest's hybrid signature taken out: its Ed25519 signature still verifies."""
+    files = {}
+    with tarfile.open(fileobj=io.BytesIO(gzip.decompress(mpk.read_bytes()))) as tar:
+        for m in tar.getmembers():
+            files[m.name] = tar.extractfile(m).read()
+    manifest = json.loads(files["manifest.json"])
+    check(manifest["signature"].pop("hybrid", None), f"{mpk.name} carries no hybrid signature")
+    files["manifest.json"] = json.dumps(manifest).encode()
+    buf = io.BytesIO()
+    with tarfile.open(fileobj=buf, mode="w") as tar:
+        for name, data in files.items():
+            info = tarfile.TarInfo(name)
+            info.size = len(data)
+            tar.addfile(info, io.BytesIO(data))
+    out = mpk.with_name(mpk.stem + "-stripped.mpk")
+    out.write_bytes(gzip.compress(buf.getvalue()))
+    return out
+
+
+@case
+class HybridPublisherKeys(DeepCase):
+    name = "hybrid-publisher-keys"
+    area = "Packages"
+    since = "1.0.0-rc.41"
+    seeds = ("a release `meroctl app sign` signed hybrid (`ed25519+ml-dsa-65`) with a publisher key, installed; "
+             "from 1.0.0-rc.41 every release needs both halves of the signature")
+    verifies = ("a later release of the publisher with the hybrid signature stripped (its Ed25519 signature intact) "
+                "is refused `HYBRID_SIGNATURE_REQUIRED`; on the new release a hybrid-signed one installs")
+
+    PACKAGE = "com.calimero.upgrade.hybrid"
+    SEED = bytes(range(40, 72))
+
+    def _release(self, w, p, version, stripped=False):
+        mpk = pack(p, w, self.PACKAGE, version, _hybrid_component(w), {}, key=_key_file(w, self.SEED))
+        return _strip_hybrid(mpk) if stripped else mpk
+
+    def _install(self, w, p, mpk):
+        package, version = w.registry.publish(mpk)
+        return p.raw("post", "packages/install", {"package": package, "version": version})
+
+    def populate(self, w):
+        hal = person(w, "hyde")
+        self._install(w, hal, self._release(w, hal, "1.0.0"))
+        refused("HYBRID_SIGNATURE_REQUIRED",
+                lambda: self._install(w, hal, self._release(w, hal, "1.1.0", stripped=True)), "a stripped release")
+        return {"stripped": "1.1.0"}
+
+    def check(self, w, s):
+        hal = person(w, "hyde")
+        refused("HYBRID_SIGNATURE_REQUIRED",
+                lambda: self._install(w, hal, self._release(w, hal, s["stripped"], stripped=True)),
+                "a release of the publisher without its hybrid signature")
+
+    def exercise(self, w, s):
+        hal = person(w, "hyde")
+        self._install(w, hal, self._release(w, hal, "1.2.0"))
+        self.check(w, s)

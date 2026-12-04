@@ -13,6 +13,10 @@ sidebar:
 .product(name: "MeroKit", package: "core")
 ```
 
+MeroKit requires iOS 26 / macOS 26 and Xcode 26: every sealed session and
+recovery signature is post-quantum, made with CryptoKit's `MLKEM1024` and
+`MLDSA65`, which earlier systems lack.
+
 The package is `mero-swift` (SwiftPM only), on Calimero core's version;
 the modules keep their names (`import MeroKit`). Products: `MeroKit` (the client), `MeroKitUI` (SwiftUI session and app layer),
 `MeroKitTestSupport` (fakes for your tests).

@@ -366,12 +366,27 @@ pub fn verify_recovery(
     use calimero_identity::recovery;
     recovery::verify_recovery(public, org, account, nonce, signature)
         .map_err(|_| "the recovery is not signed with the organization's recovery key")?;
-    let message = recovery::recovery_message(org, account, nonce);
+    // The mark is over the v1 domain's bytes, as it was while v1 signatures were taken,
+    // so a recovery marked used before stays used.
+    let message = [
+        USED_RECOVERY_DOMAIN,
+        org.as_bytes(),
+        b"\0",
+        account.as_bytes(),
+        b"\0",
+        nonce.as_bytes(),
+    ]
+    .concat();
     Ok(used(
         b"recovery",
         &[public.as_bytes(), b"\0", &message].concat(),
     ))
 }
+
+/// What a used organization recovery is marked under, before the organization, the
+/// account and the nonce ([`verify_recovery`]): the v1 signing domain's bytes, kept so
+/// the marks made while v1 signatures were taken still match.
+const USED_RECOVERY_DOMAIN: &[u8] = b"calimero.org-recovery.v1\0";
 
 /// What a refresh token's key is derived from, before the token.
 pub const REFRESH_DOMAIN: &[u8] = b"calimero.refresh.v1\0";
@@ -519,7 +534,7 @@ pub const RECOVERY_CODE_DOMAIN: &[u8] = b"calimero.account-recovery-code.v1\0";
 
 /// What an account recovery's start signature covers, before the key, the
 /// account and the passkey it would add (organization recovery signs under
-/// its own domain, [`calimero_identity::recovery::RECOVERY_DOMAIN`]).
+/// its own domain, [`calimero_identity::recovery::RECOVERY_DOMAIN_V2`]).
 pub const RECOVER_DOMAIN: &[u8] = b"calimero.account-recovery-start.v1\0";
 
 /// The Ed25519 key a recovery code stands for, as invites do

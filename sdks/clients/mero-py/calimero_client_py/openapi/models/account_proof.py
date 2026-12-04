@@ -19,18 +19,20 @@ T = TypeVar("T", bound="AccountProof")
 class AccountProof:
     """A statement, signed with the answering node's receipt key (hex, Ed25519 over the statement's canonical JSON after
     its domain), that the account asked to bind `nonce` for `audience`, valid from `issuedAt` to `expiresAt` (Unix
-    seconds).
+    seconds); and its hybrid key's signature over the same (`hybridSignature`, Ed25519 + ML-DSA-65, hex).
 
         Attributes:
             statement (AccountStatement): What an account proof states: the cluster and node, the account, the nonce and
                 audience it binds, and when it was issued and expires (Unix seconds).
             key (str):
             signature (str):
+            hybrid_signature (str):
     """
 
     statement: "AccountStatement"
     key: str
     signature: str
+    hybrid_signature: str
     additional_properties: dict[str, Any] = _attrs_field(init=False, factory=dict)
 
     def to_dict(self) -> dict[str, Any]:
@@ -42,6 +44,8 @@ class AccountProof:
 
         signature = self.signature
 
+        hybrid_signature = self.hybrid_signature
+
         field_dict: dict[str, Any] = {}
         field_dict.update(self.additional_properties)
         field_dict.update(
@@ -49,6 +53,7 @@ class AccountProof:
                 "statement": statement,
                 "key": key,
                 "signature": signature,
+                "hybridSignature": hybrid_signature,
             }
         )
 
@@ -65,10 +70,13 @@ class AccountProof:
 
         signature = d.pop("signature")
 
+        hybrid_signature = d.pop("hybridSignature")
+
         account_proof = cls(
             statement=statement,
             key=key,
             signature=signature,
+            hybrid_signature=hybrid_signature,
         )
 
         account_proof.additional_properties = d

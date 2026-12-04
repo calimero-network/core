@@ -40,10 +40,12 @@ import java.util.concurrent.atomic.AtomicLong
  * Sealed transport: requests encrypted end to end to a TEE node's attested key — port of
  * mero-js `src/sealed/sealed.ts`, wire-identical with core's `crates/server/src/sealed.rs`:
  *
- *   handshake   Noise_NK_25519_AESGCM_SHA256, prologue "calimero/sealed-http/v2"
- *     request   POST /sealed/handshake      0x02 ‖ transport_pk ‖ Noise message 1
- *     response  0x02 ‖ Noise message 2 (payload = session_id(16) ‖ lifetime secs, u32 BE)
- *     keys      (req key, resp key) = Split()
+ *   handshake   Noise_NK_25519_AESGCM_SHA256, prologue "calimero/sealed-http/v2+mlkem1024"
+ *     request   POST /sealed/handshake      0x04 ‖ transport_pk ‖ Noise message 1
+ *               (payload = ML-KEM-1024 encapsulation key)
+ *     response  0x04 ‖ Noise message 2 (payload = session_id(16) ‖ lifetime secs, u32 BE
+ *               ‖ ML-KEM-1024 ciphertext)
+ *     keys      (req key, resp key) = hybridMix(handshake hash, Split(), ML-KEM secret)
  *   exchange    POST /sealed
  *     header    0x02 ‖ session_id(16) ‖ request_id (u64 BE; from 1, each used once)
  *     request   header ‖ AES-256-GCM(req key, nonce = request_id ‖ 0u32, aad = header, inner)
@@ -52,12 +54,18 @@ import java.util.concurrent.atomic.AtomicLong
  *               kind 0 = head (JSON), 1 = body bytes, 2 = end; no end frame = cut short
  *     inner     u32 BE head length ‖ head (JSON) ‖ body
  *
+ * Every handshake is hybrid (`Hybrid.kt`); there is no X25519-only one. A node of a release
+ * before it answers `400 malformed` or `400 unsupported_version`, and a node asked for a classic
+ * one `400 post_quantum_required`: each surfaces as a [SealedTransportException]
+ * (https://calimero-network.github.io/core/protocol/encryption/#in-transit).
+ *
  * A node speaks plain HTTP and any TLS in front of it ends outside the enclave, at whatever
  * proxy or relay the operator runs, so everything crossing that hop (the bearer token,
  * a call's arguments, results) is readable there. Sealing encrypts it so that only the
  * attested TD can read it, and only the TD can produce a response the client accepts. The
- * session keys come from both sides' ephemeral keys, so once a session is gone (an hour at
- * most) what was sent in it cannot be opened, not even with the transport key. Responses
+ * session keys come from both sides' ephemeral keys and the ML-KEM secret, so once a session is
+ * gone (an hour at most) what was sent in it cannot be opened, not even with the transport key,
+ * and a recording of it stays closed while either X25519 or ML-KEM holds. Responses
  * stream back frame by frame, so server-sent events are sealed too; WebSockets cannot be.
  */
 
@@ -70,8 +78,8 @@ const val SEALED_PATH: String = "/sealed"
 /** Content type of every sealed body. */
 const val SEALED_CONTENT_TYPE: String = "application/vnd.calimero.sealed"
 
+/** The envelope version byte (the handshake's is [HYBRID_VERSION]). */
 private const val VERSION = 2
-private val PROLOGUE = "calimero/sealed-http/v2".encodeToByteArray()
 private const val SESSION_ID_LEN = 16
 private const val HEADER_LEN = 1 + SESSION_ID_LEN + 8
 private const val FRAME_HEAD = 0
@@ -88,8 +96,8 @@ private const val MAX_FRAME_LEN = 1 + 64 * 1024 + 16
 /** Far more than the node's JSON refusal of an envelope ever is. */
 private const val MAX_REFUSAL_BYTES = 64L * 1024
 
-/** Far more than a handshake reply (69 bytes) ever is. */
-private const val MAX_HANDSHAKE_REPLY = 1024L
+/** Far more than a handshake reply (1637 bytes) ever is. */
+private const val MAX_HANDSHAKE_REPLY = 4096L
 
 /** Open a new session this long before the node would drop the current one. */
 private const val RENEW_BEFORE_MS = 60_000L
@@ -97,6 +105,7 @@ private const val DEFAULT_BUSY_WAIT_MS = 1_000L
 private const val MAX_RETRY_AFTER_SECS = 5.0
 private const val TRANSPORT_BINDING_DOMAIN = "calimero.tee-attest.transport-key.v1"
 private val NULL_BODY_STATUSES = setOf(101, 204, 205, 304)
+
 private val SEALED_MEDIA = SEALED_CONTENT_TYPE.toMediaType()
 private val sealedJson = Json { ignoreUnknownKeys = true }
 
@@ -280,6 +289,7 @@ class SealedTransport private constructor(
             handshake(carrier, key())
         } catch (e: StaleTransportKeyException) {
             if (attest == null) throw e
+            // The node restarted: attest its new key.
             transportKey = null
             handshake(carrier, key())
         }
@@ -315,24 +325,26 @@ class SealedTransport private constructor(
             handshakeOnce(carrier, transportKey)
         }
 
+    /** One hybrid handshake: Noise NK carrying the ML-KEM-1024 exchange (`Hybrid.kt`). */
     @Suppress("ThrowsCount")
     private fun handshakeOnce(
         carrier: OkHttpClient,
         transportKey: ByteArray,
     ): Session {
         if (transportKey.size != 32) throw SealedTransportException("transportPublicKey must be 32 bytes")
-        val noise = NoiseInitiator.initiate(transportKey, PROLOGUE)
+        val kem = KemInitiator.generate()
+        val noise = NoiseInitiator.initiate(transportKey, HYBRID_PROLOGUE, payload = kem.encapsulationKey)
         val request =
             Request
                 .Builder()
                 .url("$nodeUrl$HANDSHAKE_PATH")
-                .post(concat(byteArrayOf(VERSION.toByte()), transportKey, noise.message1).toRequestBody(SEALED_MEDIA))
+                .post(concat(byteArrayOf(HYBRID_VERSION.toByte()), transportKey, noise.message1).toRequestBody(SEALED_MEDIA))
                 .build()
         carrier.newCall(request).execute().use { response ->
             if (response.header("content-type") != SEALED_CONTENT_TYPE) throw envelopeRefusal(response)
-            val source = response.body?.source() ?: return sessionFrom(noise, ByteArray(0))
+            val source = response.body?.source() ?: return sessionFrom(noise, ByteArray(0), kem = kem)
             if (source.request(MAX_HANDSHAKE_REPLY + 1)) throw SealedTransportException("The handshake reply is malformed: it is too long")
-            return sessionFrom(noise, source.readByteArray())
+            return sessionFrom(noise, source.readByteArray(), kem = kem)
         }
     }
 
@@ -391,14 +403,18 @@ internal class Session(
     }
 }
 
-/** Finish the handshake with the node's [reply]. */
+/**
+ * Finish the hybrid handshake with the node's [reply]; [kem] holds the ML-KEM key pair whose
+ * ciphertext follows the lifetime. A reply of any other version (a classic one's `0x02`) is refused.
+ */
 @Suppress("ThrowsCount")
 internal fun sessionFrom(
     noise: NoiseInitiator,
     reply: ByteArray,
+    kem: KemInitiator,
     now: Long = System.currentTimeMillis(),
 ): Session {
-    if (reply.isEmpty() || reply[0].toInt() != VERSION) throw SealedTransportException("The handshake reply is malformed")
+    if (reply.isEmpty() || reply[0].toInt() != HYBRID_VERSION) throw SealedTransportException("The handshake reply is malformed")
     val finished =
         try {
             noise.finish(reply.copyOfRange(1, reply.size))
@@ -406,10 +422,32 @@ internal fun sessionFrom(
             throw SealedTransportException("The handshake reply did not open: it did not come from the attested node")
         }
     val payload = finished.payload
-    if (payload.size != SESSION_ID_LEN + 4) throw SealedTransportException("The handshake reply is malformed")
+    if (payload.size != SESSION_ID_LEN + 4 + CIPHERTEXT_LEN) {
+        throw SealedTransportException("The handshake reply is malformed")
+    }
     val lifetimeSecs = (0 until 4).fold(0L) { acc, i -> (acc shl 8) or (payload[SESSION_ID_LEN + i].toLong() and 0xff) }
-    return Session(finished.split.first, finished.split.second, payload.copyOfRange(0, SESSION_ID_LEN), now + lifetimeSecs * 1000 - RENEW_BEFORE_MS)
+    val secret =
+        try {
+            kem.decapsulate(payload.copyOfRange(SESSION_ID_LEN + 4, payload.size))
+        } catch (_: IllegalArgumentException) {
+            throw SealedTransportException("The handshake reply is malformed")
+        }
+    val keys =
+        hybridMix(finished.handshakeHash, finished.split.first, finished.split.second, secret).also {
+            secret.fill(0)
+            finished.split.first.fill(0)
+            finished.split.second.fill(0)
+        }
+    return sessionOf(keys, payload.copyOfRange(0, SESSION_ID_LEN), lifetimeSecs, now)
 }
+
+/** A session under the two keys a handshake agreed. Internal for the published envelope vectors. */
+internal fun sessionOf(
+    keys: Pair<ByteArray, ByteArray>,
+    sessionId: ByteArray,
+    lifetimeSecs: Long,
+    now: Long = System.currentTimeMillis(),
+): Session = Session(keys.first, keys.second, sessionId, now + lifetimeSecs * 1000 - RENEW_BEFORE_MS)
 
 internal class SealedRequest(
     val requestId: Long,

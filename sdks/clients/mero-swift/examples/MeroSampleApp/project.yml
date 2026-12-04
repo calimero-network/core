@@ -8,7 +8,7 @@ name: MeroSampleApp
 options:
   bundleIdPrefix: network.calimero.merokit
   deploymentTarget:
-    iOS: "16.0"
+    iOS: "26.0"
   createIntermediateGroups: true
 
 packages:

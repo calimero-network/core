@@ -315,3 +315,15 @@ async fn an_unreachable_source_is_an_outage() {
     let err = fetch_error(&source).await;
     assert!(is_outage(&err), "got {err:?}");
 }
+
+/// The collateral client's TLS offers the hybrid post-quantum key exchange
+/// first.
+#[tokio::test]
+async fn the_collateral_client_offers_x25519mlkem768_first() {
+    let (addr, offered) = calimero_utils_tls::testing::offered_groups().await;
+    let _refused = fetch_error(&format!("https://127.0.0.1:{}", addr.port())).await;
+    assert_eq!(
+        offered.await.unwrap().first(),
+        Some(&calimero_utils_tls::testing::FIRST_OFFERED)
+    );
+}

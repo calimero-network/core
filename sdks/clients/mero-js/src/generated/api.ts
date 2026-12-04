@@ -135,7 +135,7 @@ export interface paths {
         };
         /**
          * Every replica's receipt-key attestation
-         * @description Each replica's `/attestation?purpose=receipts` for `nonce` (32 bytes, hex), or why it could not be had (`error`), and `cluster`, the cluster id each quote binds (with the replica's `node`): the documents are fetched in the clear, so their own `cluster` and `node` fields count for nothing. Any other query parameter is ignored.
+         * @description Each replica's `/attestation?purpose=receipts` for `nonce` (32 bytes, hex), or why it could not be had (`error`), and `cluster`, the cluster id each quote binds (with the replica's `node`): the documents are fetched through this node's sealed channel to each replica, so each answer is the replica's own; still, only the quote binds `cluster` and `node`, so the documents' own fields count for nothing. Any other query parameter is ignored.
          *
          *     **Who:** whoever the app's grants admit (`anyone`: any signed-in account).
          */
@@ -1377,7 +1377,7 @@ export interface paths {
         };
         /**
          * The node's attestation
-         * @description In the clear. A TDX quote binding the node's transport key (or, with `purpose=receipts`, its receipt key and the governance; with `purpose=kms`, what it verified of its KMS; with `purpose=orchestrator`, the cluster identity this replica holds) to `nonce`; `app`/`appHash` bind an app's bundle hash: `app` only an app anyone may reach (public), any other answering `404` as an unknown id does, so it never says that a private app exists. A client checks it before it seals anything to the key. `form=interval` (without `purpose`) answers from the quote the node makes once a minute over its interval key, with `interval`: that key's signature over this nonce, so no quote is made for the request; a node with no current interval quote answers as without it. Otherwise the node makes one quote at a time and lets a few requests wait for it: past that `503 BUSY` with `Retry-After: 1`, ask again then.
+         * @description In the clear. A TDX quote binding the node's transport key (or, with `purpose=receipts`, its hybrid Ed25519 + ML-DSA-65 receipt key and the governance; with `purpose=kms`, what it verified of its KMS; with `purpose=orchestrator`, the hybrid cluster identity this replica holds) to `nonce`; `app`/`appHash` bind an app's bundle hash: `app` only an app anyone may reach (public), any other answering `404` as an unknown id does, so it never says that a private app exists. A client checks it before it seals anything to the key. `form=interval` (without `purpose`) answers from the quote the node makes once a minute over its interval key, with `interval`: that key's signature over this nonce, so no quote is made for the request; a node with no current interval quote answers as without it. Otherwise the node makes one quote at a time and lets a few requests wait for it: past that `503 BUSY` with `Retry-After: 1`, ask again then.
          *
          *     **Who:** anyone.
          */
@@ -1559,7 +1559,7 @@ export interface paths {
         };
         /**
          * The account's backup key
-         * @description The X25519 public key the recovery-disk backups of the account's personal apps are sealed to (`key`, `null` while none is set).
+         * @description The X-Wing public key the recovery-disk backups of the account's personal apps are sealed to (`key`, `null` while none is set).
          *
          *     **Who:** an account holder (a passkey session not bound to an app's frontend).
          */
@@ -1567,7 +1567,7 @@ export interface paths {
         put?: never;
         /**
          * Set the account's backup key
-         * @description `publicKey`: 64 lowercase hex, an X25519 public key whose private half the account holder keeps (never a node), for its personal apps, where owners upgrade apps. `412` first.
+         * @description `publicKey`: lowercase hex of an X-Wing public key (2432 hex; its files are format 3), whose private half the account holder keeps (never a node), for its personal apps, where owners upgrade apps. `412` first. An X25519 key (64 hex) is refused `400 POST_QUANTUM_REQUIRED`.
          *
          *     **Who:** an account holder (a passkey session not bound to an app's frontend). **Step-up:** answers `412 CONFIRM_REQUIRED` first; send the same request again with `confirm`, a passkey assertion over `details.challenge`.
          */
@@ -2493,7 +2493,7 @@ export interface paths {
         };
         /**
          * The operator's backup key
-         * @description The X25519 public key every app's recovery-disk backups are sealed to where the operator upgrades apps (`key`, `null` while none is set).
+         * @description The X-Wing public key every app's recovery-disk backups are sealed to where the operator upgrades apps (`key`, `null` while none is set).
          *
          *     **Who:** the ops token.
          */
@@ -2501,7 +2501,7 @@ export interface paths {
         put?: never;
         /**
          * Set the operator's backup key
-         * @description Signed over `operator / __set_backup_key / { publicKey }`, where the operator upgrades apps (else `403`). `publicKey`: 64 lowercase hex, an X25519 public key whose private half the operator keeps (never a node).
+         * @description Signed over `operator / __set_backup_key / { publicKey }`, where the operator upgrades apps (else `403`). `publicKey`: lowercase hex of an X-Wing public key (2432 hex; its files are format 3), whose private half the operator keeps (never a node). An X25519 key (64 hex) is refused `400 POST_QUANTUM_REQUIRED`.
          *
          *     **Who:** the ops token. **Operator signature:** answers `428 OPERATOR_SIGNATURE_REQUIRED` first; send it again with `operatorProof`, the operator key's signature over `details.message` and its `nonce`.
          */
@@ -3055,7 +3055,7 @@ export interface paths {
         };
         /**
          * The recovery files a node reads
-         * @description In `--recover-from`, else `--recovery-dir`, of `holder` (`operator`, the default; `org:<id>`; `account:<id>`): each file's name, its header as signed (JSON text) and the node's Ed25519 signature over `calimero.recovery-backup.v1\0` and those bytes (hex), for the holder's device to check before it opens a key with its own.
+         * @description In `--recover-from`, else `--recovery-dir`, of `holder` (`operator`, the default; `org:<id>`; `account:<id>`): each file's name, its header as signed (JSON text) and the node's Ed25519 signature over the format's label (`calimero.recovery-backup.v1\0`, or `.v2\0` for a file sealed to an X-Wing key) and those bytes (hex), for the holder's device to check before it opens a key with its own.
          *
          *     **Who:** the ops token.
          */
@@ -3365,7 +3365,7 @@ export interface paths {
         put?: never;
         /**
          * Create an organization
-         * @description `recoveryKey` is the public half of an organization recovery key. `capabilities` (bits) is what members can do unless set for them, in place of the default; `409 FEATURE_NOT_ACTIVE` below cluster version 1.0.0-rc.29. From cluster version 1.0.0-rc.32 a sign-up makes no organization: an account's are those it creates here (or with a `standalone` instance) or is invited to; before, every account also had a personal organization from sign-up (`personal` in `/auth/me`).
+         * @description `recoveryKey` is the public half of an organization recovery key. `capabilities` (bits) is what members can do unless set for them, in place of the default; `409 FEATURE_NOT_ACTIVE` below cluster version 1.0.0-rc.29. From cluster version 1.0.0-rc.32 a sign-up makes no organization: an account's are those it creates here (or with a `standalone` instance) or is invited to; before, every account also had a personal organization from sign-up (`personal` in `/auth/me`). An Ed25519 `recoveryKey` is refused `400 POST_QUANTUM_REQUIRED`: the key is the hybrid `ed25519+ml-dsa-65` one (1984 bytes, base64url).
          *
          *     **Who:** a passkey session (an API key is refused).
          */
@@ -3485,7 +3485,7 @@ export interface paths {
         };
         /**
          * The organization's backup key
-         * @description The X25519 public key its apps' recovery-disk backups are sealed to (`key`, `null` while none is set), and how many apps that covers. Any member; `404` outside the organization.
+         * @description The X-Wing public key its apps' recovery-disk backups are sealed to (`key`, `null` while none is set), and how many apps that covers. Any member; `404` outside the organization.
          *
          *     **Who:** an account holder (a passkey session not bound to an app's frontend).
          */
@@ -3493,7 +3493,7 @@ export interface paths {
         put?: never;
         /**
          * Set the organization's backup key
-         * @description `publicKey`: 64 lowercase hex, an X25519 public key whose private half its holder keeps (never a node). Those who upgrade all the organization's apps (org-wide `MANAGE_APPLICATION`), where owners upgrade apps; replaces the key before. `412` first.
+         * @description `publicKey`: lowercase hex of an X-Wing public key (2432 hex; its files are format 3), whose private half its holder keeps (never a node). Those who upgrade all the organization's apps (org-wide `MANAGE_APPLICATION`), where owners upgrade apps; replaces the key before. `412` first. An X25519 key (64 hex) is refused `400 POST_QUANTUM_REQUIRED`.
          *
          *     **Who:** an account holder (a passkey session not bound to an app's frontend). **Step-up:** answers `412 CONFIRM_REQUIRED` first; send the same request again with `confirm`, a passkey assertion over `details.challenge`.
          */
@@ -3817,7 +3817,7 @@ export interface paths {
         put?: never;
         /**
          * Set the organization's recovery key
-         * @description Set or rotate it (`publicKey`: base64url Ed25519 public key), or remove it (`publicKey: null`; an absent `publicKey` removes it too); the owner; cancels a recovery under way. `412` first. An organization that owns a deployment keeps its key: removing it is `409 RECOVERY_KEY_REQUIRED` before the step-up from cluster version 1.0.0-rc.38 (rotating stays allowed).
+         * @description Set or rotate it (`publicKey`: base64url of a hybrid `ed25519+ml-dsa-65` public key, 1984 bytes, which takes only hybrid `calimero.org-recovery.v2` signatures), or remove it (`publicKey: null`; an absent `publicKey` removes it too); the owner; cancels a recovery under way. `412` first. An organization that owns a deployment keeps its key: removing it is `409 RECOVERY_KEY_REQUIRED` before the step-up from cluster version 1.0.0-rc.38 (rotating stays allowed). An Ed25519 key is refused `400 POST_QUANTUM_REQUIRED`.
          *
          *     **Who:** an account holder (a passkey session not bound to an app's frontend). **Step-up:** answers `412 CONFIRM_REQUIRED` first; send the same request again with `confirm`, a passkey assertion over `details.challenge`.
          */
@@ -3883,7 +3883,7 @@ export interface paths {
         put?: never;
         /**
          * Start an organization recovery
-         * @description The recovery seed's signature handing the organization to the caller.
+         * @description The recovery seed's hybrid `ed25519+ml-dsa-65` signature over `calimero.org-recovery.v2` handing the organization to the caller, both halves checked. An Ed25519 (`calimero.org-recovery.v1`) signature is refused `400 POST_QUANTUM_REQUIRED`.
          *
          *     **Who:** an account holder (a passkey session not bound to an app's frontend).
          */
@@ -4223,7 +4223,7 @@ export interface paths {
         put?: never;
         /**
          * Upload a signed release
-         * @description A signed `.mpk`, checked as an install from the registry is (signature, artifact digests, `minRuntimeVersion`, the package's pinned signer, every service compiles). Only with `--dev`; otherwise `403 UPLOADS_DISABLED`. An upload is private to the organization `org` names (the caller a member, else `404`), else the caller's only one: `400 ORG_REQUIRED` in several; in none, it is private to the accounts that install it.
+         * @description A signed `.mpk`, checked as an install from the registry is (signature, both halves of the hybrid signature, artifact digests, `minRuntimeVersion`, the package's pinned signer, every service compiles). Only with `--dev`; otherwise `403 UPLOADS_DISABLED`. An upload is private to the organization `org` names (the caller a member, else `404`), else the caller's only one: `400 ORG_REQUIRED` in several; in none, it is private to the accounts that install it.
          *
          *     **Who:** an installer (an account holder, or an unscoped API key that is not read-only).
          */
@@ -4447,7 +4447,7 @@ export interface paths {
         put?: never;
         /**
          * Bring an organization's or account's apps back from its recovery files
-         * @description Sent by the holder's own device, over the sealed channel: its newest `holder` file (`slice`), each app's file and the code files, in the receiving node's `--recovery-dir` (or `--recover-from`) under `org-<id>/` or `account-<id>/`, each with the data key the holder opened from it with its backup key (hex). The cluster admits it with the operator's signature over `cluster / __recover_holder / { holder, slice, apps: [{ app, file, sha256 }] }` (`428` first, naming it). Where owners upgrade apps, and only for an organization, account, apps and passkeys the cluster does not hold; the receiving node seeds each app, which answers `409 APP_RESTORING` until its replicas hold it. People sign in again with the passkeys they had. A pinned app keeps its `lineage` (taken again from its release where the record lost it), and is refused `409 OUTSIDE_LINEAGE` where its package here has another publisher.
+         * @description Sent by the holder's own device, over the sealed channel: its newest `holder` file (`slice`), each app's file and the code files, in the receiving node's `--recovery-dir` (or `--recover-from`) under `org-<id>/` or `account-<id>/`, each with the data key the holder opened from it with its backup key (hex). The cluster admits it with the operator's signature over `cluster / __recover_holder / { holder, slice, apps: [{ app, file, sha256 }] }` (`428` first, naming it). Where owners upgrade apps, and only for an organization, account, apps and passkeys the cluster does not hold; the receiving node seeds each app, which answers `409 APP_RESTORING` until its replicas hold it. People sign in again with the passkeys they had. A pinned app keeps its `lineage` (taken again from its release where the record lost it), and is refused `409 OUTSIDE_LINEAGE` where its package here has another publisher. A file of format 1 (sealed to an X25519 key) is refused `400 BAD_RECOVERY_FILE`.
          *
          *     **Who:** anyone. **Operator signature:** answers `428 OPERATOR_SIGNATURE_REQUIRED` first; send it again with `operatorProof`, the operator key's signature over `details.message` and its `nonce`.
          */
@@ -4938,10 +4938,11 @@ export interface components {
                 [key: string]: components["schemas"]["UnitMember"];
             } | null;
         };
-        /** @description `GET /ops/cluster`: the cluster's name and identity key, which a job node is started with. */
+        /** @description `GET /ops/cluster`: the cluster's name, its identity key and that key's hybrid form (Ed25519 + ML-DSA-65, hex), which a job node is started with and with which it requires both halves' signature. */
         ClusterIdentity: {
             cluster: string;
             identity: string;
+            identityHybrid: string;
         };
         /** @description What `SetClusterOwner` answers: the owner named. */
         ClusterOwnerNamed: {
@@ -5380,11 +5381,12 @@ export interface components {
         PublicLinks: {
             links: components["schemas"]["LinkView"][];
         };
-        /** @description `GET /ops/nodes/{id}/receipt-key`: the receipt key this node holds for node `id`, the release it attested (`null`: unknown) and when. */
+        /** @description `GET /ops/nodes/{id}/receipt-key`: the receipt key this node holds for node `id`, its hybrid key (`keyHybrid`, Ed25519 + ML-DSA-65, hex), the release it attested (`null`: unknown) and when. */
         ReceiptKey: {
             /** Format: int64 */
             node: number;
             key: string;
+            keyHybrid: string;
             release: string | null;
             /** Format: int64 */
             attestedAt: number;
@@ -5502,13 +5504,14 @@ export interface components {
                 addedAt: string;
             }[];
         };
-        /** @description `GET /apps/{app}/pipeline-runs/{run}/receipt`: a pipeline run's receipt (`calimero_client::receipt::PipelineReceipt`) with the signature of the answering node's receipt key over it. */
+        /** @description `GET /apps/{app}/pipeline-runs/{run}/receipt`: a pipeline run's receipt (`calimero_client::receipt::PipelineReceipt`) with the signature of the answering node's receipt key over it, and its hybrid key's (`hybridSignature`, Ed25519 + ML-DSA-65, hex). */
         SignedPipelineReceipt: {
             /** @description Free-form JSON: its shape is not this API's (see the description around it for whose it is). */
             receipt: unknown;
             /** Format: int64 */
             node: number;
             signature: string;
+            hybridSignature: string;
         };
         /** @description One step's estimate: its runs, fuel and (with a price table) cost, as decimal strings. */
         StepEstimate: {
@@ -5710,7 +5713,7 @@ export interface components {
                 };
             };
         };
-        /** @description `GET /health`, in the clear: the node, the system group's leader (`null`: none known), its release, the newest cluster version it supports and the cluster's rollback epoch (`null`: a node without a rollback counter). */
+        /** @description `GET /health`, in the clear: the node, the system group's leader (`null`: none known), its release, the newest cluster version it supports, and the cluster's rollback epoch (`null`: a node without a rollback counter). */
         Health: {
             ok: boolean;
             /** Format: int64 */
@@ -6367,7 +6370,7 @@ export interface components {
                 error?: unknown;
             }[];
         };
-        /** @description A holder's backup key: who holds it (`{ kind: "operator" }`, `{ kind: "org", id }` or `{ kind: "account", id }`), the X25519 public key the recovery disk seals their apps' backups to (`null` while none is set), and how many apps that covers. */
+        /** @description A holder's backup key: who holds it (`{ kind: "operator" }`, `{ kind: "org", id }` or `{ kind: "account", id }`), the X-Wing public key the recovery disk seals their apps' backups to (`null` while none is set), and how many apps that covers. */
         BackupKeyAnswer: {
             holder: {
                 /** @enum {string} */
@@ -6504,7 +6507,7 @@ export interface components {
                 message: string;
             };
         };
-        /** @description The answering node's signature (receipt key, hex) over `(app, index, SHA-256(JCS(result)), node)`. */
+        /** @description The answering node's signature (receipt key, hex) over `(app, index, SHA-256(JCS(result)), node)`, and its hybrid key's (`hybridSignature`, Ed25519 + ML-DSA-65, hex). */
         Receipt: {
             app: string;
             /** Format: int64 */
@@ -6514,6 +6517,7 @@ export interface components {
             node: number;
             key: string;
             signature: string;
+            hybridSignature: string;
         };
         /** @description One way into an instance; an instance's `grants` are a list of them, and none is its owner alone. `org`: every member of its organization (not beside a team grant); `team`: members of that team; `account`: one person, a member of the organization (a named member) or not (a guest, admitted only while the instance's release says `guests: allowed` and its organization's `allowGuests` is on), with an optional `scope` the app defines and reads for its caller (opaque JSON, at most 256 bytes; the platform admits, the app scopes); `anyone`: any signed-in account, a member or not; never a caller without an account, who comes in only through a public link; `site`: the sessions opened on one of the instance's own registered origins (`/apps/{app}/origins`), while that registration holds, never a session of the cluster's own page or of another instance's origin (once per list; needs cluster version `siteGrants`); `link`: a public link, whose token's holders call the instance's public methods as anonymous visitors (its key, never a token; made and revoked on `/apps/{app}/public-links` only, shown to whoever may change the instance's access, and kept as they are by `POST /apps/{app}/access`). At most 16 teams and 1000 accounts. */
         Grant: {
@@ -6585,7 +6589,7 @@ export interface components {
             version: string;
             profile: string;
         };
-        /** @description A node's attestation: the TDX quote (base64), the key it binds (hex) and what it was asked for. `receiptKey` and `governance` with `purpose=receipts`, `kms` with `purpose=kms` on a node with a KMS record, `clusterIdentity` with `purpose=orchestrator`, `interval` with `form=interval` (the quote is then the node's interval quote); `jobKey` and `scratch` (where it keeps its runs' files: `kms-disk` with `kms.disk`, `memory`, or `sealed` under a key it holds in memory) only from a job node, never from this API. */
+        /** @description A node's attestation: the TDX quote (base64), the key it binds (hex) and what it was asked for. `receiptKey`, `receiptKeyHybrid` (the hybrid Ed25519 + ML-DSA-65 key the quote binds) and `governance` with `purpose=receipts`, `kms` with `purpose=kms` on a node with a KMS record, `clusterIdentity` and `clusterIdentityHybrid` (the hybrid key the quote binds) with `purpose=orchestrator`, `interval` with `form=interval` (the quote is then the node's interval quote); `jobKey` and `scratch` (where it keeps its runs' files: `kms-disk` with `kms.disk`, `memory`, or `sealed` under a key it holds in memory) only from a job node, never from this API. */
         AttestationDoc: {
             quote: string;
             transportKey: string;
@@ -6597,10 +6601,12 @@ export interface components {
             node: number;
             mock: boolean;
             receiptKey?: string;
+            receiptKeyHybrid?: string;
             governance?: components["schemas"]["Governance"];
             kms?: components["schemas"]["KmsKeys"];
             jobKey?: string;
             clusterIdentity?: string;
+            clusterIdentityHybrid?: string;
             interval?: components["schemas"]["IntervalProof"];
             scratch?: string;
         };
@@ -7022,11 +7028,12 @@ export interface components {
             };
             logs?: unknown[];
         };
-        /** @description A statement, signed with the answering node's receipt key (hex, Ed25519 over the statement's canonical JSON after its domain), that the account asked to bind `nonce` for `audience`, valid from `issuedAt` to `expiresAt` (Unix seconds). */
+        /** @description A statement, signed with the answering node's receipt key (hex, Ed25519 over the statement's canonical JSON after its domain), that the account asked to bind `nonce` for `audience`, valid from `issuedAt` to `expiresAt` (Unix seconds); and its hybrid key's signature over the same (`hybridSignature`, Ed25519 + ML-DSA-65, hex). */
         AccountProof: {
             statement: components["schemas"]["AccountStatement"];
             key: string;
             signature: string;
+            hybridSignature: string;
         };
         /** @description What an account proof states: the cluster and node, the account, the nonce and audience it binds, and when it was issued and expires (Unix seconds). */
         AccountStatement: {
@@ -13689,7 +13696,7 @@ export interface operations {
                     "application/json": components["schemas"]["BackupKeyAnswer"];
                 };
             };
-            /** @description `BAD_BACKUP_KEY`; `EXPIRED_CHALLENGE`; `UNKNOWN_CHALLENGE` */
+            /** @description `BAD_BACKUP_KEY`; `EXPIRED_CHALLENGE`; `POST_QUANTUM_REQUIRED`; `UNKNOWN_CHALLENGE` */
             400: {
                 headers: {
                     [name: string]: unknown;
@@ -17087,7 +17094,7 @@ export interface operations {
                     "application/json": components["schemas"]["BackupKeyAnswer"];
                 };
             };
-            /** @description `BAD_BACKUP_KEY` */
+            /** @description `BAD_BACKUP_KEY`; `POST_QUANTUM_REQUIRED` */
             400: {
                 headers: {
                     [name: string]: unknown;
@@ -18038,7 +18045,7 @@ export interface operations {
                     "application/json": components["schemas"]["Error"];
                 };
             };
-            /** @description `FORBIDDEN`: the credential may not do this (scope, role, governance, read-only) */
+            /** @description `FORBIDDEN`: the credential may not do this (scope, role, governance, read-only); `HYBRID_SIGNATURE_REQUIRED` */
             403: {
                 headers: {
                     [name: string]: unknown;
@@ -18128,7 +18135,7 @@ export interface operations {
                     "application/json": components["schemas"]["Error"];
                 };
             };
-            /** @description `FORBIDDEN`: the credential may not do this (scope, role, governance, read-only) */
+            /** @description `FORBIDDEN`: the credential may not do this (scope, role, governance, read-only); `HYBRID_SIGNATURE_REQUIRED` */
             403: {
                 headers: {
                     [name: string]: unknown;
@@ -19769,7 +19776,7 @@ export interface operations {
                     "application/json": components["schemas"]["OrgCreated"];
                 };
             };
-            /** @description `BAD_REQUEST`: the request is malformed; `UNKNOWN_CAPABILITIES` */
+            /** @description `BAD_REQUEST`: the request is malformed; `POST_QUANTUM_REQUIRED`; `UNKNOWN_CAPABILITIES` */
             400: {
                 headers: {
                     [name: string]: unknown;
@@ -20302,7 +20309,7 @@ export interface operations {
                     "application/json": components["schemas"]["BackupKeyAnswer"];
                 };
             };
-            /** @description `BAD_BACKUP_KEY`; `EXPIRED_CHALLENGE`; `UNKNOWN_CHALLENGE` */
+            /** @description `BAD_BACKUP_KEY`; `EXPIRED_CHALLENGE`; `POST_QUANTUM_REQUIRED`; `UNKNOWN_CHALLENGE` */
             400: {
                 headers: {
                     [name: string]: unknown;
@@ -21564,7 +21571,7 @@ export interface operations {
                     "application/json": Record<string, never>;
                 };
             };
-            /** @description `BAD_RECOVERY_KEY`; `EXPIRED_CHALLENGE`; `UNKNOWN_CHALLENGE` */
+            /** @description `BAD_RECOVERY_KEY`; `EXPIRED_CHALLENGE`; `POST_QUANTUM_REQUIRED`; `UNKNOWN_CHALLENGE` */
             400: {
                 headers: {
                     [name: string]: unknown;
@@ -21813,6 +21820,15 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["RecoveryStarted"];
+                };
+            };
+            /** @description `POST_QUANTUM_REQUIRED` */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
                 };
             };
             /** @description `UNAUTHENTICATED`: no, unknown, expired or revoked credential */
@@ -23198,7 +23214,7 @@ export interface operations {
                     "application/json": components["schemas"]["Error"];
                 };
             };
-            /** @description `DEPLOY_NOT_GRANTED`; `FORBIDDEN`: the credential may not do this (scope, role, governance, read-only); `UPLOADS_DISABLED` */
+            /** @description `DEPLOY_NOT_GRANTED`; `FORBIDDEN`: the credential may not do this (scope, role, governance, read-only); `HYBRID_SIGNATURE_REQUIRED`; `UPLOADS_DISABLED` */
             403: {
                 headers: {
                     [name: string]: unknown;
@@ -23307,7 +23323,7 @@ export interface operations {
                     "application/json": components["schemas"]["Error"];
                 };
             };
-            /** @description `ACCOUNT_NOT_LINKED`; `DEPLOY_NOT_GRANTED`; `FORBIDDEN`: the credential may not do this (scope, role, governance, read-only) */
+            /** @description `ACCOUNT_NOT_LINKED`; `DEPLOY_NOT_GRANTED`; `FORBIDDEN`: the credential may not do this (scope, role, governance, read-only); `HYBRID_SIGNATURE_REQUIRED` */
             403: {
                 headers: {
                     [name: string]: unknown;

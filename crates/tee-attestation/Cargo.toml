@@ -39,6 +39,7 @@ thiserror.workspace = true
 # Quote verification dependencies (cross-platform)
 dcap-qvl.workspace = true
 reqwest.workspace = true
+calimero-utils-tls.workspace = true
 tdx-quote.workspace = true
 # Reads collateral `nextUpdate` (RFC 3339) to refuse superseded collateral.
 time.workspace = true
@@ -57,6 +58,7 @@ configfs-tsm.workspace = true
 
 [dev-dependencies]
 axum.workspace = true
+calimero-utils-tls = { workspace = true, features = ["testing"] }
 rcgen.workspace = true
 tokio = { workspace = true, features = ["rt", "macros", "net"] }
 

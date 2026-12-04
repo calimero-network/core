@@ -121,8 +121,8 @@ with `policy.allowMock`. Nothing is read from the environment.
 
 ## The sealed channel
 
-After attestation, the client opens a Noise `NK` session to the attested X25519
-key (`POST /sealed/handshake`, prologue `calimero/sealed-http/v2`), then sends
+After attestation, the client opens a hybrid Noise `NK` session to the attested
+X25519 key (`POST /sealed/handshake`, prologue `calimero/sealed-http/v2+mlkem1024`), then sends
 each request as `POST /sealed`: method, path, headers (the
 `Authorization` header among them) and body, sealed with AES-256-GCM. The
 answer streams back in sealed, numbered frames, event streams included. This is
@@ -138,6 +138,16 @@ keys come from ephemeral keys on both sides; a session lasts at most an hour,
 and once the node drops it what was sent cannot be opened, not even with the
 transport key. The client opens a new session, and attests a restarted node
 again, on its own.
+
+**Post-quantum.** Every session is hybrid: the handshake (version `0x04`,
+prologue `calimero/sealed-http/v2+mlkem1024`) also carries an ML-KEM-1024
+exchange whose secret is mixed into the session keys, so a handshake recorded
+today stays closed to a quantum computer later
+([the hybrid handshake](/protocol/networking/#the-sealed-channel)). There is no
+classic (X25519-only) session, no fallback and no option to choose one: a node
+that refuses the hybrid handshake (a release before 1.0.0-rc.41 answers
+`400 malformed` or `unsupported_version`) is reported as a
+`SealedTransportError`, and nothing is sent to it.
 
 **Limits.** 64 MiB per request; a larger body is refused in the clear with
 `413`, which the client reports as `TOO_LARGE`. No WebSockets.
@@ -164,8 +174,9 @@ surfaces as `StaleTransportKeyError`. A refusal of the envelope itself
 
 ## Runtimes
 
-Sealing uses WebCrypto (X25519, AES-GCM, HMAC, SHA-256), which current browsers
-and Node 18+ have. React Native has none of its own: install
+Sealing uses WebCrypto (X25519, AES-GCM, HMAC, HKDF, SHA-256), which current
+browsers and Node 18+ have, and ML-KEM-1024 from `@noble/post-quantum` (plain
+JavaScript). React Native has none of its own: install
 [`react-native-quick-crypto`](https://www.npmjs.com/package/react-native-quick-crypto)
 as the global `crypto`. A runtime without X25519 fails at the first handshake,
 never sending anything unsealed.

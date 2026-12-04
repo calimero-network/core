@@ -22,11 +22,13 @@ import {
   frontendManifest,
   orgCapabilities,
   pageDeployment,
-  recoveryPublicKey,
+  recoveryHybridPublicKey,
+  recoveryMessageV2,
   recoverySeedText,
-  signRecovery,
   type UpgradeRun,
 } from './index.js';
+import { verifyHybrid } from '../crypto/hybrid-signer.js';
+import { fromB64url } from '../runtime/passkey.js';
 import type { PasskeyProvider } from '../runtime/passkey.js';
 import { passkeyConfirm } from '../runtime/passkey.js';
 import { presenceState } from './calimero-client.js';
@@ -680,7 +682,7 @@ describe('organization recovery', () => {
   it('creates an org with a recovery key, then rotates and removes it with the owner\'s passkey', async () => {
     const c = client();
     node.answer = () => ({ status: 200, json: { orgId: 'org-1' } });
-    const key = await recoveryPublicKey(seed);
+    const key = await recoveryHybridPublicKey(seed);
     expect(await (await c.orgs.create({ name: 'Acme', recoveryKey: key })).orgId).toBe('org-1');
     expect(last().body).toEqual({ name: 'Acme', recoveryKey: key });
     confirming({});
@@ -705,7 +707,8 @@ describe('organization recovery', () => {
         : { status: 200, json: { startedAt: 1, readyAt: 2 } };
     expect(await c.startRecovery('org-1', seed)).toEqual({ startedAt: 1, readyAt: 2 });
     const { nonce, signature } = last().body as { nonce: string; signature: string };
-    expect(signature).toBe(await signRecovery(seed, 'org-1', 'acc-2', nonce));
+    const hybridKey = fromB64url(await recoveryHybridPublicKey(seed));
+    expect(await verifyHybrid(hybridKey, recoveryMessageV2('org-1', 'acc-2', nonce), fromB64url(signature))).toBe(true);
     expect(JSON.stringify(node.requests)).not.toContain(recoverySeedText(seed).replace(/-/g, ''));
     confirming({});
     await c.orgs.recoveryCancel({ org: 'org-1' }, { confirm: passkeyConfirm(passkey) });
@@ -718,6 +721,21 @@ describe('organization recovery', () => {
       ['POST', '/orgs/org-1/recovery/cancel'],
       ['POST', '/orgs/org-1/recovery/finish'],
       ['POST', '/orgs/org-1/recovery/finish'],
+    ]);
+  });
+
+  it('never signs v1: a refusal of the hybrid signature reaches the caller', async () => {
+    const c = client();
+    node.answer = (head) =>
+      head.path === '/auth/me'
+        ? { status: 200, json: { accountId: 'acc-2' } }
+        : { status: 400, json: { error: 'POST_QUANTUM_REQUIRED', message: 'a hybrid recovery signature is required' } };
+    await expect(c.startRecovery('org-1', seed)).rejects.toMatchObject({ code: 'POST_QUANTUM_REQUIRED' });
+    const { signature } = last().body as { signature: string };
+    expect(fromB64url(signature)).toHaveLength(3373);
+    expect(sent()).toEqual([
+      ['GET', '/auth/me'],
+      ['POST', '/orgs/org-1/recovery/start'],
     ]);
   });
 });

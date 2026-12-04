@@ -17,6 +17,10 @@ import okhttp3.Response
 import okhttp3.ResponseBody.Companion.asResponseBody
 import okio.Pipe
 import okio.buffer
+import org.bouncycastle.crypto.kems.MLKEMGenerator
+import org.bouncycastle.crypto.params.MLKEMParameters
+import org.bouncycastle.crypto.params.MLKEMPublicKeyParameters
+import java.security.SecureRandom
 import java.util.concurrent.ConcurrentHashMap
 import kotlin.concurrent.thread
 
@@ -32,13 +36,31 @@ internal class Answer(
 
 internal fun ok(body: String = "{}") = Answer(200, listOf("content-type" to "application/json"), listOf(body))
 
-/** Answers the Noise handshake with its transport secret and seals its answers frame by frame, as core does. */
+/**
+ * The most of a handshake a node of a release before the hybrid one reads (an identified, Noise
+ * IK, handshake's length) before it answers `400 malformed` with the rest unread.
+ */
+internal const val OLD_NODE_HANDSHAKE_READ = 1 + 32 + 32 + 32 + 16 + 16
+
+/**
+ * Answers the hybrid Noise handshake (version 4) with its transport secret and seals its answers
+ * frame by frame, as core does; a classic handshake (version 2 or 3) is `400 post_quantum_required`.
+ * [oldRelease] answers as a release before the hybrid handshake: a handshake longer than
+ * [OLD_NODE_HANDSHAKE_READ] is `malformed`. [refuseWith] answers every handshake with that refusal.
+ */
 internal class StandInNode(
     val base: String = BASE,
     val answer: (JsonObject, String) -> Answer,
 ) {
     @Volatile var transport = X25519KeyPair.of()
     var handshakes = 0
+
+    /** The version byte of each handshake asked, taken or not. */
+    val versions: MutableList<Int> = java.util.Collections.synchronizedList(mutableListOf())
+
+    @Volatile var oldRelease = false
+
+    @Volatile var refuseWith: String? = null
     val requests: MutableList<Pair<JsonObject, String>> = java.util.Collections.synchronizedList(mutableListOf())
     private val sessions = ConcurrentHashMap<String, Pair<ByteArray, ByteArray>>()
 
@@ -66,23 +88,46 @@ internal class StandInNode(
         request: Request,
         body: ByteArray,
     ): Response {
-        if (!body.copyOfRange(1, 33).contentEquals(transport.publicKey)) return refusal(request, 409, "stale_transport_key")
+        versions += body[0].toInt()
+        refused(request, body)?.let { return it }
         handshakes += 1
         val message1 = body.copyOfRange(33, body.size)
         val state = SymmetricState()
-        state.mixHash("calimero/sealed-http/v2".encodeToByteArray())
+        state.mixHash(HYBRID_PROLOGUE)
         state.mixHash(transport.publicKey)
         val remote = message1.copyOfRange(0, 32)
         state.mixHash(remote)
         state.mixKey(transport.dh(remote))
-        state.decryptAndHash(message1.copyOfRange(32, message1.size))
+        val encapsulationKey = state.decryptAndHash(message1.copyOfRange(32, message1.size))
         val ephemeral = X25519KeyPair.of()
         state.mixHash(ephemeral.publicKey)
         state.mixKey(ephemeral.dh(remote))
         val sessionId = randomBytes(16)
-        val message2 = concat(ephemeral.publicKey, state.encryptAndHash(concat(sessionId, byteArrayOf(0, 0, 0x0e, 0x10))))
-        sessions[Hex.encode(sessionId)] = state.split()
-        return FakeNet.respondBytes(request, 200, concat(byteArrayOf(2), message2), SEALED_CONTENT_TYPE)
+        val encapsulated =
+            MLKEMGenerator(SecureRandom())
+                .generateEncapsulated(MLKEMPublicKeyParameters(MLKEMParameters.ml_kem_1024, encapsulationKey))
+        val payload = concat(sessionId, byteArrayOf(0, 0, 0x0e, 0x10), encapsulated.encapsulation)
+        val message2 = concat(ephemeral.publicKey, state.encryptAndHash(payload))
+        val split = state.split()
+        sessions[Hex.encode(sessionId)] = hybridMix(state.handshakeHash(), split.first, split.second, encapsulated.secret)
+        return FakeNet.respondBytes(request, 200, concat(byteArrayOf(HYBRID_VERSION.toByte()), message2), SEALED_CONTENT_TYPE)
+    }
+
+    /** The refusal a node gives the handshake in [body], or `null` when it takes it. */
+    private fun refused(
+        request: Request,
+        body: ByteArray,
+    ): Response? {
+        val forced = refuseWith
+        return when {
+            forced != null -> refusal(request, 400, forced)
+            oldRelease && body.size > OLD_NODE_HANDSHAKE_READ -> refusal(request, 400, "malformed")
+            body[0].toInt() == 2 || body[0].toInt() == 3 -> refusal(request, 400, "post_quantum_required")
+            body[0].toInt() != HYBRID_VERSION -> refusal(request, 400, "unsupported_version")
+            body.size != 1 + 32 + 48 + ENCAPSULATION_KEY_LEN -> refusal(request, 400, "malformed")
+            !body.copyOfRange(1, 33).contentEquals(transport.publicKey) -> refusal(request, 409, "stale_transport_key")
+            else -> null
+        }
     }
 
     private fun exchange(

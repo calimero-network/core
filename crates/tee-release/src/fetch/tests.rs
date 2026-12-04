@@ -27,7 +27,10 @@ async fn serve(app: Router) -> (String, Client) {
 }
 
 fn client() -> Client {
-    Client::builder().no_proxy().build().expect("client builds")
+    calimero_utils_tls::http_client()
+        .no_proxy()
+        .build()
+        .expect("client builds")
 }
 
 /// Serve `assets` (name -> body) under `/<tag>/`; anything else is a 404.
@@ -171,4 +174,18 @@ async fn a_forbidden_that_is_not_a_rate_limit_is_refused() {
         let err = fetch_error(&base, &client).await;
         assert!(!is_unreachable(&err), "403 {headers:?}: {err:#}");
     }
+}
+
+/// The release client's TLS offers the hybrid post-quantum key exchange
+/// first.
+#[tokio::test]
+async fn the_release_client_offers_x25519mlkem768_first() {
+    let (addr, offered) = calimero_utils_tls::testing::offered_groups().await;
+    let base = format!("https://127.0.0.1:{}", addr.port());
+    let client = super::http_client().expect("client");
+    let _refused = super::fetch_signed(&client, &base, "v1", "policy.json").await;
+    assert_eq!(
+        offered.await.expect("a hello").first(),
+        Some(&calimero_utils_tls::testing::FIRST_OFFERED)
+    );
 }

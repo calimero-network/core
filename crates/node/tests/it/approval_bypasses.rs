@@ -1061,7 +1061,9 @@ async fn sessions_signed_by_an_unapproved_node_reach_nothing() {
     let c = split_cluster().await;
     let (alice, mut key, account, app, _bundle) = alices_app(&c).await;
     let token = alice.session().await.unwrap().session_token;
-    assert!(token.starts_with("v2."), "{token}");
+    // Every node issues v3 tokens, signed with both halves of the hybrid receipt key
+    // ([Hybrid session tokens](https://calimero-network.github.io/core/protocol/identities/#hybrid-session-tokens)).
+    assert!(token.starts_with("v3."), "{token}");
 
     // Node 3 does not issue her a session: no other node would take it.
     let on3 = c.client(2);
@@ -1154,7 +1156,7 @@ async fn sessions_signed_by_an_unapproved_node_reach_nothing() {
         .unwrap();
     assert_eq!(signed_in["accountId"], json!(account));
     assert!(
-        fresh.session_token.starts_with("v2."),
+        fresh.session_token.starts_with("v3."),
         "{}",
         fresh.session_token
     );

@@ -84,9 +84,11 @@ public struct FakeCloudEvent: Sendable {
 
 /// A stand-in Calimero 1.0 node for tests: it answers `GET /attestation` with
 /// a mock quote (trust it with `CloudPolicy(allowMock: true)`), runs the
-/// Noise NK handshake of `calimero/sealed-http/v2` with its transport key, and
-/// opens each sealed request and seals its answer frame by frame, as core's
-/// `calimero-sealed` does. What a request answers is up to `handler`.
+/// hybrid Noise NK handshake of `calimero/sealed-http/v2+mlkem1024` with its
+/// transport key (a classic one, version 2 or 3, is `400
+/// post_quantum_required`), and opens each sealed request and seals its
+/// answer frame by frame, as core's `calimero-sealed` does. What a request
+/// answers is up to `handler`.
 ///
 /// ```swift
 /// let node = FakeCloudNode { request in
@@ -102,7 +104,15 @@ public final class FakeCloudNode: @unchecked Sendable {
     private var sessions: [Data: (request: SymmetricKey, response: SymmetricKey)] = [:]
     private var _requests: [FakeCloudRequest] = []
     private var _handshakes = 0
+    private var _versions: [UInt8] = []
+    private var _oldRelease = false
+    private var _refuseWith: String?
     private var _attests = 0
+
+    /// The most of a handshake a node of a release before the hybrid one reads
+    /// (an identified, Noise IK, handshake's length) before it answers
+    /// `400 malformed` with the rest unread.
+    public static let oldNodeHandshakeRead = 1 + 32 + 32 + 32 + 16 + 16
 
     public init(
         baseURL: String = "https://node.test", handler: @escaping @Sendable (FakeCloudRequest) -> FakeCloudAnswer
@@ -116,6 +126,19 @@ public final class FakeCloudNode: @unchecked Sendable {
     /// Every request opened so far, in order.
     public var requests: [FakeCloudRequest] { locked { _requests } }
     public var handshakes: Int { locked { _handshakes } }
+    /// The version byte of each handshake asked, taken or not.
+    public var versions: [UInt8] { locked { _versions } }
+    /// Answer as a node of a release before the hybrid handshake: a handshake
+    /// longer than ``oldNodeHandshakeRead`` is `400 malformed`.
+    public var oldRelease: Bool {
+        get { locked { _oldRelease } }
+        set { locked { _oldRelease = newValue } }
+    }
+    /// Refuse every handshake with this code (`400`).
+    public var refuseWith: String? {
+        get { locked { _refuseWith } }
+        set { locked { _refuseWith = newValue } }
+    }
     public var attests: Int { locked { _attests } }
 
     public func setHandler(_ handler: @escaping @Sendable (FakeCloudRequest) -> FakeCloudAnswer) {
@@ -191,32 +214,59 @@ public final class FakeCloudNode: @unchecked Sendable {
 
     private func handshake(_ body: Data) throws -> MockURLProtocol.Stub {
         let bytes = [UInt8](body)
+        locked { _versions.append(bytes.first ?? 0) }
+        if let code = refuseWith { return Self.refusal(400, code) }
+        if oldRelease, bytes.count > Self.oldNodeHandshakeRead { return Self.refusal(400, "malformed") }
         let secret = locked { self.secret }
-        guard bytes.count > 33, bytes[0] == 2, Data(bytes[1..<33]) == secret.publicKey.rawRepresentation else {
+        if bytes.first == 2 || bytes.first == 3 { return Self.refusal(400, "post_quantum_required") }
+        guard bytes.first == 4 else { return Self.refusal(400, "unsupported_version") }
+        guard bytes.count == 1 + 32 + 48 + 1568 else { return Self.refusal(400, "malformed") }
+        guard Data(bytes[1..<33]) == secret.publicKey.rawRepresentation else {
             return Self.refusal(409, "stale_transport_key")
         }
         let message1 = Data(bytes[33...])
         var state = Symmetric()
-        state.mixHash(Data("calimero/sealed-http/v2".utf8))
+        state.mixHash(Data("calimero/sealed-http/v2+mlkem1024".utf8))
         state.mixHash(secret.publicKey.rawRepresentation)
         let remote = Data(message1.prefix(32))
         state.mixHash(remote)
         state.mixKey(try Self.dh(secret, remote))
-        _ = try state.decryptAndHash(Data(message1.dropFirst(32)))
+        let encapsulationKey = try state.decryptAndHash(Data(message1.dropFirst(32)))
         let ephemeral = Curve25519.KeyAgreement.PrivateKey()
         state.mixHash(ephemeral.publicKey.rawRepresentation)
         state.mixKey(try Self.dh(ephemeral, remote))
         var sessionId = Data(count: 16)
         for i in 0..<16 { sessionId[i] = UInt8.random(in: 0...255) }
-        let sealed = try state.encryptAndHash(sessionId + Data([0, 0, 0x0e, 0x10]))
-        let (requestKey, responseKey) = state.split()
+        let encapsulated = try Self.encapsulate(encapsulationKey)
+        let sealed = try state.encryptAndHash(sessionId + Data([0, 0, 0x0e, 0x10]) + encapsulated.ciphertext)
+        let split = state.split()
+        let (requestKey, responseKey) = Self.mix(state.h, split.0, split.1, encapsulated.secret)
         locked {
             _handshakes += 1
             sessions[sessionId] = (SymmetricKey(data: requestKey), SymmetricKey(data: responseKey))
         }
         return .init(
             status: 200, headers: ["Content-Type": "application/vnd.calimero.sealed"],
-            body: Data([2]) + ephemeral.publicKey.rawRepresentation + sealed)
+            body: Data([4]) + ephemeral.publicKey.rawRepresentation + sealed)
+    }
+
+    /// The node's side of the ML-KEM-1024 exchange: a ciphertext for
+    /// `encapsulationKey` and the secret in it.
+    public static func encapsulate(_ encapsulationKey: Data) throws -> (ciphertext: Data, secret: Data) {
+        let result = try MLKEM1024.PublicKey(rawRepresentation: encapsulationKey).encapsulate()
+        return (result.encapsulated, result.sharedSecret.withUnsafeBytes { Data($0) })
+    }
+
+    /// The hybrid session keys, as core's `hybrid::mix` derives them.
+    static func mix(_ hash: Data, _ request: Data, _ response: Data, _ kemSecret: Data) -> (Data, Data) {
+        let ikm = SymmetricKey(data: request + response + kemSecret)
+        func expand(_ direction: String) -> Data {
+            HKDF<SHA256>.deriveKey(
+                inputKeyMaterial: ikm, salt: hash,
+                info: Data(("calimero/sealed-http/hybrid-mlkem1024/v1" + direction).utf8), outputByteCount: 32
+            ).withUnsafeBytes { Data($0) }
+        }
+        return (expand(" request"), expand(" response"))
     }
 
     private func exchange(_ envelope: Data) throws -> MockURLProtocol.Stub {

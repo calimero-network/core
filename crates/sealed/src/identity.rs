@@ -2,17 +2,13 @@
 //!
 //! A client opens a session with Noise NK and stays anonymous: the node learns
 //! nothing about it. A node calling a peer opens it with Noise IK instead
-//! (handshake version [`IDENTIFIED_VERSION`]): it proves it holds the static
+//! (handshake version [`crate::HYBRID_IDENTIFIED_VERSION`]): it proves it holds the static
 //! key it names, which is its own attested transport key. The server hands
 //! that key to every request of the session as a [`PeerKey`] extension, so a
 //! route can tell which attested node is calling.
 
 use curve25519_dalek::montgomery::MontgomeryPoint;
 use zeroize::Zeroizing;
-
-/// The handshake version byte of an identified session (Noise IK). Exchange
-/// envelopes keep version 2 whichever handshake opened their session.
-pub const IDENTIFIED_VERSION: u8 = 3;
 
 /// A static X25519 key a node identifies itself with: the secret half of its
 /// transport key, held in this process only.

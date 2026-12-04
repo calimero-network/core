@@ -901,8 +901,8 @@ fn components() -> Vec<Component> {
         .of::<super::packages::CapabilityCard>(),
         component(
             "ClusterIdentity",
-            "`GET /ops/cluster`: the cluster's name and identity key, which a job node is started with.",
-            "{ cluster: string, identity: string }",
+            "`GET /ops/cluster`: the cluster's name, its identity key and that key's hybrid form (Ed25519 + ML-DSA-65, hex), which a job node is started with and with which it requires both halves' signature.",
+            "{ cluster: string, identity: string, identityHybrid: string }",
         )
         .of::<super::ops::ClusterIdentity>(),
         component(
@@ -1141,8 +1141,8 @@ fn components() -> Vec<Component> {
         .of::<super::public_links::PublicLinks>(),
         component(
             "ReceiptKey",
-            "`GET /ops/nodes/{id}/receipt-key`: the receipt key this node holds for node `id`, the release it attested (`null`: unknown) and when.",
-            "{ node: uint, key: string, release: string | null, attestedAt: uint }",
+            "`GET /ops/nodes/{id}/receipt-key`: the receipt key this node holds for node `id`, its hybrid key (`keyHybrid`, Ed25519 + ML-DSA-65, hex), the release it attested (`null`: unknown) and when.",
+            "{ node: uint, key: string, keyHybrid: string, release: string | null, attestedAt: uint }",
         )
         .of::<super::account_proof::ReceiptKey>(),
         component(
@@ -1231,8 +1231,8 @@ fn components() -> Vec<Component> {
         .of::<super::origins::ServedOrigins>(),
         component(
             "SignedPipelineReceipt",
-            "`GET /apps/{app}/pipeline-runs/{run}/receipt`: a pipeline run's receipt (`calimero_client::receipt::PipelineReceipt`) with the signature of the answering node's receipt key over it.",
-            "{ receipt: any, node: uint, signature: string }",
+            "`GET /apps/{app}/pipeline-runs/{run}/receipt`: a pipeline run's receipt (`calimero_client::receipt::PipelineReceipt`) with the signature of the answering node's receipt key over it, and its hybrid key's (`hybridSignature`, Ed25519 + ML-DSA-65, hex).",
+            "{ receipt: any, node: uint, signature: string, hybridSignature: string }",
         )
         .of::<crate::node::SignedPipelineReceipt>(),
         component(
@@ -1339,7 +1339,7 @@ fn components() -> Vec<Component> {
         .of::<crate::consent_page::ConsentResult>(),
         component(
             "Health",
-            "`GET /health`, in the clear: the node, the system group's leader (`null`: none known), its release, the newest cluster version it supports and the cluster's rollback epoch (`null`: a node without a rollback counter).",
+            "`GET /health`, in the clear: the node, the system group's leader (`null`: none known), its release, the newest cluster version it supports, and the cluster's rollback epoch (`null`: a node without a rollback counter).",
             "{ ok: bool, node: uint, systemLeader: uint | null, release: string, clusterVersion: string, rollbackEpoch: uint | null }",
         )
         .of::<super::Health>(),
@@ -1848,7 +1848,7 @@ fn components() -> Vec<Component> {
         .of::<super::SessionAnswer>(),
         component(
             "BackupKeyAnswer",
-            "A holder's backup key: who holds it (`{ kind: \"operator\" }`, `{ kind: \"org\", id }` or `{ kind: \"account\", id }`), the X25519 public key the recovery disk seals their apps' backups to (`null` while none is set), and how many apps that covers.",
+            "A holder's backup key: who holds it (`{ kind: \"operator\" }`, `{ kind: \"org\", id }` or `{ kind: \"account\", id }`), the X-Wing public key the recovery disk seals their apps' backups to (`null` while none is set), and how many apps that covers.",
             "{ holder: { kind: \"org\", id: string } | { kind: \"account\", id: string } | { kind: \"operator\" }, key: { publicKey: string, setAt: uint, setBy: string } | null, apps: uint }",
         )
         .of::<super::backup_keys::BackupKeyAnswer>(),
@@ -1929,8 +1929,8 @@ fn components() -> Vec<Component> {
         ),
         component(
             "Receipt",
-            "The answering node's signature (receipt key, hex) over `(app, index, SHA-256(JCS(result)), node)`.",
-            "{ app: string, index: uint, resultHash: string, node: uint, key: string, signature: string }",
+            "The answering node's signature (receipt key, hex) over `(app, index, SHA-256(JCS(result)), node)`, and its hybrid key's (`hybridSignature`, Ed25519 + ML-DSA-65, hex).",
+            "{ app: string, index: uint, resultHash: string, node: uint, key: string, signature: string, hybridSignature: string }",
         )
         .of::<calimero_client::attest::Receipt>(),
         component(
@@ -1985,8 +1985,8 @@ fn components() -> Vec<Component> {
         ),
         component(
             "AttestationDoc",
-            "A node's attestation: the TDX quote (base64), the key it binds (hex) and what it was asked for. `receiptKey` and `governance` with `purpose=receipts`, `kms` with `purpose=kms` on a node with a KMS record, `clusterIdentity` with `purpose=orchestrator`, `interval` with `form=interval` (the quote is then the node's interval quote); `jobKey` and `scratch` (where it keeps its runs' files: `kms-disk` with `kms.disk`, `memory`, or `sealed` under a key it holds in memory) only from a job node, never from this API.",
-            "{ quote: string, transportKey: string, appHash: string, nonce: string, release: #Release, cluster: string, node: uint, mock: bool, receiptKey?: string, governance?: #Governance, kms?: #KmsKeys, jobKey?: string, clusterIdentity?: string, interval?: #IntervalProof, scratch?: string }",
+            "A node's attestation: the TDX quote (base64), the key it binds (hex) and what it was asked for. `receiptKey`, `receiptKeyHybrid` (the hybrid Ed25519 + ML-DSA-65 key the quote binds) and `governance` with `purpose=receipts`, `kms` with `purpose=kms` on a node with a KMS record, `clusterIdentity` and `clusterIdentityHybrid` (the hybrid key the quote binds) with `purpose=orchestrator`, `interval` with `form=interval` (the quote is then the node's interval quote); `jobKey` and `scratch` (where it keeps its runs' files: `kms-disk` with `kms.disk`, `memory`, or `sealed` under a key it holds in memory) only from a job node, never from this API.",
+            "{ quote: string, transportKey: string, appHash: string, nonce: string, release: #Release, cluster: string, node: uint, mock: bool, receiptKey?: string, receiptKeyHybrid?: string, governance?: #Governance, kms?: #KmsKeys, jobKey?: string, clusterIdentity?: string, clusterIdentityHybrid?: string, interval?: #IntervalProof, scratch?: string }",
         )
         .of::<calimero_client::attest::AttestationDoc>(),
         component(
@@ -2123,8 +2123,8 @@ fn components() -> Vec<Component> {
         .of::<crate::node::RunView>(),
         component(
             "AccountProof",
-            "A statement, signed with the answering node's receipt key (hex, Ed25519 over the statement's canonical JSON after its domain), that the account asked to bind `nonce` for `audience`, valid from `issuedAt` to `expiresAt` (Unix seconds).",
-            "{ statement: #AccountStatement, key: string, signature: string }",
+            "A statement, signed with the answering node's receipt key (hex, Ed25519 over the statement's canonical JSON after its domain), that the account asked to bind `nonce` for `audience`, valid from `issuedAt` to `expiresAt` (Unix seconds); and its hybrid key's signature over the same (`hybridSignature`, Ed25519 + ML-DSA-65, hex).",
+            "{ statement: #AccountStatement, key: string, signature: string, hybridSignature: string }",
         )
         .of::<calimero_client::attest::AccountProof>(),
         component(
@@ -2417,7 +2417,7 @@ fn operations() -> Vec<Op> {
             .about("In the clear. The node's id, the system group's leader (`null`: none known), its `merod` release, the newest cluster version it supports (`clusterVersion`) and the cluster's rollback epoch (`null` on a node without a rollback counter).")
             .ok("#Health"),
         get("/attestation", "attestation", Anyone, "The node's attestation")
-            .about("In the clear. A TDX quote binding the node's transport key (or, with `purpose=receipts`, its receipt key and the governance; with `purpose=kms`, what it verified of its KMS; with `purpose=orchestrator`, the cluster identity this replica holds) to `nonce`; `app`/`appHash` bind an app's bundle hash: `app` only an app anyone may reach (public), any other answering `404` as an unknown id does, so it never says that a private app exists. A client checks it before it seals anything to the key. `form=interval` (without `purpose`) answers from the quote the node makes once a minute over its interval key, with `interval`: that key's signature over this nonce, so no quote is made for the request; a node with no current interval quote answers as without it. Otherwise the node makes one quote at a time and lets a few requests wait for it: past that `503 BUSY` with `Retry-After: 1`, ask again then.")
+            .about("In the clear. A TDX quote binding the node's transport key (or, with `purpose=receipts`, its hybrid Ed25519 + ML-DSA-65 receipt key and the governance; with `purpose=kms`, what it verified of its KMS; with `purpose=orchestrator`, the hybrid cluster identity this replica holds) to `nonce`; `app`/`appHash` bind an app's bundle hash: `app` only an app anyone may reach (public), any other answering `404` as an unknown id does, so it never says that a private app exists. A client checks it before it seals anything to the key. `form=interval` (without `purpose`) answers from the quote the node makes once a minute over its interval key, with `interval`: that key's signature over this nonce, so no quote is made for the request; a node with no current interval quote answers as without it. Otherwise the node makes one quote at a time and lets a few requests wait for it: past that `503 BUSY` with `Retry-After: 1`, ask again then.")
             .query::<super::AttestQuery>(r#"{ nonce: string, app?: string, appHash?: string, purpose?: "receipts" | "kms" | "orchestrator", form?: "interval" }"#)
             .ok("#AttestationDoc")
             .errors(&[(400, "BAD_NONCE"), (400, "BAD_HASH"), (400, "BAD_FORM"), (404, "NOT_FOUND"), (503, "BUSY")]),
@@ -2469,14 +2469,14 @@ fn operations() -> Vec<Op> {
             .ok("{}")
             .step_up(),
         get("/auth/backup-key", "account_backup_key", AccountHolder, "The account's backup key")
-            .about("The X25519 public key the recovery-disk backups of the account's personal apps are sealed to (`key`, `null` while none is set).")
+            .about("The X-Wing public key the recovery-disk backups of the account's personal apps are sealed to (`key`, `null` while none is set).")
             .ok("#BackupKeyAnswer"),
         post("/auth/backup-key", "account_set_backup_key", AccountHolder, "Set the account's backup key")
-            .about("`publicKey`: 64 lowercase hex, an X25519 public key whose private half the account holder keeps (never a node), for its personal apps, where owners upgrade apps. `412` first.")
+            .about("`publicKey`: lowercase hex of an X-Wing public key (2432 hex; its files are format 3), whose private half the account holder keeps (never a node), for its personal apps, where owners upgrade apps. `412` first. An X25519 key (64 hex) is refused `400 POST_QUANTUM_REQUIRED`.")
             .json::<super::BackupKeyBody>("#BackupKeyBody")
             .ok("#BackupKeyAnswer")
             .step_up()
-            .errors(&[(400, "BAD_BACKUP_KEY"), (403, "FORBIDDEN"), (409, "FEATURE_NOT_ACTIVE")]),
+            .errors(&[(400, "BAD_BACKUP_KEY"), (400, "POST_QUANTUM_REQUIRED"), (403, "FORBIDDEN"), (409, "FEATURE_NOT_ACTIVE")]),
         post("/auth/recovery", "recovery_create", AccountHolder, "Make a recovery code")
             .about("Shown once, replacing any; `412` first.")
             .opt_json::<super::ConfirmOnlyBody>("#ConfirmOnly")
@@ -2572,11 +2572,11 @@ fn operations() -> Vec<Op> {
             .ok("#BundleStored")
             .errors(&[(400, "BAD_BUNDLE"), (400, "UNSUPPORTED_BUNDLE"), (403, "FORBIDDEN"), (413, "TOO_LARGE"), (422, "COMPILE_TIMEOUT"), (429, "QUOTA_EXCEEDED"), (429, "TOO_MANY_COMPILES"), (503, "BUSY")]),
         post("/packages", "package_upload", Installer, "Upload a signed release")
-            .about("A signed `.mpk`, checked as an install from the registry is (signature, artifact digests, `minRuntimeVersion`, the package's pinned signer, every service compiles). Only with `--dev`; otherwise `403 UPLOADS_DISABLED`. An upload is private to the organization `org` names (the caller a member, else `404`), else the caller's only one: `400 ORG_REQUIRED` in several; in none, it is private to the accounts that install it.")
+            .about("A signed `.mpk`, checked as an install from the registry is (signature, both halves of the hybrid signature, artifact digests, `minRuntimeVersion`, the package's pinned signer, every service compiles). Only with `--dev`; otherwise `403 UPLOADS_DISABLED`. An upload is private to the organization `org` names (the caller a member, else `404`), else the caller's only one: `400 ORG_REQUIRED` in several; in none, it is private to the accounts that install it.")
             .query::<super::UploadQuery>("{ org?: string }")
             .raw("application/octet-stream", "the `.mpk`")
             .ok("#PackageInstalled")
-            .errors(&[(400, "BAD_PACKAGE"), (400, "BAD_BUNDLE"), (400, "COMPUTE_ABI_MISMATCH"), (400, "UNSUPPORTED_BUNDLE"), (400, "ORG_REQUIRED"), (403, "UPLOADS_DISABLED"), (403, "DEPLOY_NOT_GRANTED"), (404, "NOT_FOUND"), (413, "TOO_LARGE"), (422, "COMPILE_TIMEOUT"), (429, "TOO_MANY_COMPILES"), (503, "BUSY")]),
+            .errors(&[(400, "BAD_PACKAGE"), (400, "BAD_BUNDLE"), (400, "COMPUTE_ABI_MISMATCH"), (400, "UNSUPPORTED_BUNDLE"), (400, "ORG_REQUIRED"), (403, "UPLOADS_DISABLED"), (403, "DEPLOY_NOT_GRANTED"), (404, "NOT_FOUND"), (413, "TOO_LARGE"), (422, "COMPILE_TIMEOUT"), (429, "TOO_MANY_COMPILES"), (503, "BUSY"), (403, "HYBRID_SIGNATURE_REQUIRED")]),
         get("/packages", "package_list", SignedIn, "Installed packages")
             .about("Only the releases the caller may see.")
             .ok("#PackageList"),
@@ -2584,7 +2584,7 @@ fn operations() -> Vec<Op> {
             .about("For the organization `org` names (the caller a member, else `404`), else the caller's only one (`400 ORG_REQUIRED` in several). A release the registry serves without its credential is public: everyone here uses it. Else it is fetched with the credential and the caller's account, and is private: only the members of the organizations it was installed for use it, and an install for another adds that one; installed for none (the caller is in none), only the accounts that install it use it. `404` when the registry serves it to neither; `403 ACCOUNT_NOT_LINKED` when the registry refuses the caller's account as linked to no Calimero Cloud developer (link it in Calimero Cloud, under node accounts).")
             .json::<super::AccountInstallBody>("{ package: string, version: string, org?: string }")
             .ok("#PackageInstalled")
-            .errors(&[(400, "BAD_PACKAGE"), (400, "BAD_BUNDLE"), (400, "COMPUTE_ABI_MISMATCH"), (400, "UNSUPPORTED_BUNDLE"), (400, "NO_REGISTRY"), (400, "ORG_REQUIRED"), (403, "ACCOUNT_NOT_LINKED"), (403, "DEPLOY_NOT_GRANTED"), (404, "NOT_FOUND"), (413, "TOO_LARGE"), (422, "COMPILE_TIMEOUT"), (429, "TOO_MANY_COMPILES"), (503, "BUSY")]),
+            .errors(&[(400, "BAD_PACKAGE"), (400, "BAD_BUNDLE"), (400, "COMPUTE_ABI_MISMATCH"), (400, "UNSUPPORTED_BUNDLE"), (400, "NO_REGISTRY"), (400, "ORG_REQUIRED"), (403, "ACCOUNT_NOT_LINKED"), (403, "DEPLOY_NOT_GRANTED"), (404, "NOT_FOUND"), (413, "TOO_LARGE"), (422, "COMPILE_TIMEOUT"), (429, "TOO_MANY_COMPILES"), (503, "BUSY"), (403, "HYBRID_SIGNATURE_REQUIRED")]),
         get("/packages/{package}", "package_get", SignedIn, "One package")
             .about("The versions the caller may see; `404` when none.")
             .ok("#Package")
@@ -2680,7 +2680,7 @@ fn operations() -> Vec<Op> {
             .step_up_when("the method is a `confirm` method of the app's ABI")
             .retry_safe_with("idempotencyKey"),
         get("/apps/{app}/attestation", "app_attestation", AppAccess, "Every replica's receipt-key attestation")
-            .about("Each replica's `/attestation?purpose=receipts` for `nonce` (32 bytes, hex), or why it could not be had (`error`), and `cluster`, the cluster id each quote binds (with the replica's `node`): the documents are fetched in the clear, so their own `cluster` and `node` fields count for nothing. Any other query parameter is ignored.")
+            .about("Each replica's `/attestation?purpose=receipts` for `nonce` (32 bytes, hex), or why it could not be had (`error`), and `cluster`, the cluster id each quote binds (with the replica's `node`): the documents are fetched through this node's sealed channel to each replica, so each answer is the replica's own; still, only the quote binds `cluster` and `node`, so the documents' own fields count for nothing. Any other query parameter is ignored.")
             .query::<super::AppAttestQuery>("{ nonce: string }")
             .ok("#AppAttestations"),
         post("/apps/{app}/views", "views", AppAccess, "Read with a view method")
@@ -2966,10 +2966,10 @@ fn operations() -> Vec<Op> {
             .errors(&[(403, "FORBIDDEN"), (503, "UNAVAILABLE")]),
         // ---------------------------------------------------------------- organizations
         post("/orgs", "org_create", Session, "Create an organization")
-            .about("`recoveryKey` is the public half of an organization recovery key. `capabilities` (bits) is what members can do unless set for them, in place of the default; `409 FEATURE_NOT_ACTIVE` below cluster version 1.0.0-rc.29. From cluster version 1.0.0-rc.32 a sign-up makes no organization: an account's are those it creates here (or with a `standalone` instance) or is invited to; before, every account also had a personal organization from sign-up (`personal` in `/auth/me`).")
+            .about("`recoveryKey` is the public half of an organization recovery key. `capabilities` (bits) is what members can do unless set for them, in place of the default; `409 FEATURE_NOT_ACTIVE` below cluster version 1.0.0-rc.29. From cluster version 1.0.0-rc.32 a sign-up makes no organization: an account's are those it creates here (or with a `standalone` instance) or is invited to; before, every account also had a personal organization from sign-up (`personal` in `/auth/me`). An Ed25519 `recoveryKey` is refused `400 POST_QUANTUM_REQUIRED`: the key is the hybrid `ed25519+ml-dsa-65` one (1984 bytes, base64url).")
             .json::<super::OrgBody>("#OrgBody")
             .ok("#OrgCreated")
-            .errors(&[(400, "BAD_REQUEST"), (400, "UNKNOWN_CAPABILITIES"), (409, "FEATURE_NOT_ACTIVE"), (429, "QUOTA_EXCEEDED")]),
+            .errors(&[(400, "BAD_REQUEST"), (400, "POST_QUANTUM_REQUIRED"), (400, "UNKNOWN_CAPABILITIES"), (409, "FEATURE_NOT_ACTIVE"), (429, "QUOTA_EXCEEDED")]),
         get("/orgs/{org}", "org_get", SignedIn, "One organization")
             .about("As the directory records it, with only the teams the caller reaches or manages and the people they see; and its `mode` (from its app teams), the accounts that may approve its releases (`releaseApprovers`), the keys it publishes under (`publishes`), and `newWorkStopped`: the release whose passed deadline stops new work in it (`after`, RFC 3339), `null` when none does. Those four are absent from a node older than they are (1.0.0-rc.1 sends none of them). Teams and members come in pages of `limit` (1 to 1000, default 1000), by id after `teamsAfter` and by account after `membersAfter`; `nextTeamsAfter` and `nextMembersAfter` are the cursors of the next pages, `null` on the last (absent from a node before 1.0.0-rc.39, which answers every team and member).")
             .query::<super::OrgQuery>("{ limit?: uint, teamsAfter?: string, membersAfter?: string }")
@@ -3163,26 +3163,26 @@ fn operations() -> Vec<Op> {
             .step_up()
             .errors(&[(400, "TOO_MANY_PACKAGES"), (409, "FEATURE_NOT_ACTIVE")]),
         get("/orgs/{org}/backup-key", "org_backup_key", AccountHolder, "The organization's backup key")
-            .about("The X25519 public key its apps' recovery-disk backups are sealed to (`key`, `null` while none is set), and how many apps that covers. Any member; `404` outside the organization.")
+            .about("The X-Wing public key its apps' recovery-disk backups are sealed to (`key`, `null` while none is set), and how many apps that covers. Any member; `404` outside the organization.")
             .ok("#BackupKeyAnswer")
             .errors(&[(404, "NOT_FOUND")]),
         post("/orgs/{org}/backup-key", "org_set_backup_key", AccountHolder, "Set the organization's backup key")
-            .about("`publicKey`: 64 lowercase hex, an X25519 public key whose private half its holder keeps (never a node). Those who upgrade all the organization's apps (org-wide `MANAGE_APPLICATION`), where owners upgrade apps; replaces the key before. `412` first.")
+            .about("`publicKey`: lowercase hex of an X-Wing public key (2432 hex; its files are format 3), whose private half its holder keeps (never a node). Those who upgrade all the organization's apps (org-wide `MANAGE_APPLICATION`), where owners upgrade apps; replaces the key before. `412` first. An X25519 key (64 hex) is refused `400 POST_QUANTUM_REQUIRED`.")
             .json::<super::BackupKeyBody>("#BackupKeyBody")
             .ok("#BackupKeyAnswer")
             .step_up()
-            .errors(&[(400, "BAD_BACKUP_KEY"), (403, "FORBIDDEN"), (409, "FEATURE_NOT_ACTIVE")]),
+            .errors(&[(400, "BAD_BACKUP_KEY"), (400, "POST_QUANTUM_REQUIRED"), (403, "FORBIDDEN"), (409, "FEATURE_NOT_ACTIVE")]),
         post("/orgs/{org}/recovery", "recovery_set", AccountHolder, "Set the organization's recovery key")
-            .about("Set or rotate it (`publicKey`: base64url Ed25519 public key), or remove it (`publicKey: null`; an absent `publicKey` removes it too); the owner; cancels a recovery under way. `412` first. An organization that owns a deployment keeps its key: removing it is `409 RECOVERY_KEY_REQUIRED` before the step-up from cluster version 1.0.0-rc.38 (rotating stays allowed).")
+            .about("Set or rotate it (`publicKey`: base64url of a hybrid `ed25519+ml-dsa-65` public key, 1984 bytes, which takes only hybrid `calimero.org-recovery.v2` signatures), or remove it (`publicKey: null`; an absent `publicKey` removes it too); the owner; cancels a recovery under way. `412` first. An organization that owns a deployment keeps its key: removing it is `409 RECOVERY_KEY_REQUIRED` before the step-up from cluster version 1.0.0-rc.38 (rotating stays allowed). An Ed25519 key is refused `400 POST_QUANTUM_REQUIRED`.")
             .json::<super::RecoveryKeyBody>("#RecoveryKeyBody")
             .ok("{}")
             .step_up()
-            .errors(&[(400, "BAD_RECOVERY_KEY"), (409, "RECOVERY_KEY_REQUIRED")]),
+            .errors(&[(400, "BAD_RECOVERY_KEY"), (400, "POST_QUANTUM_REQUIRED"), (409, "RECOVERY_KEY_REQUIRED")]),
         post("/orgs/{org}/recovery/start", "recovery_start", AccountHolder, "Start an organization recovery")
-            .about("The recovery seed's signature handing the organization to the caller.")
+            .about("The recovery seed's hybrid `ed25519+ml-dsa-65` signature over `calimero.org-recovery.v2` handing the organization to the caller, both halves checked. An Ed25519 (`calimero.org-recovery.v1`) signature is refused `400 POST_QUANTUM_REQUIRED`.")
             .json::<super::RecoveryStartBody>("#RecoveryStartBody")
             .ok("#RecoveryStarted")
-            .errors(&[(403, "WRONG_RECOVERY_KEY"), (409, "RECOVERY_PENDING")]),
+            .errors(&[(400, "POST_QUANTUM_REQUIRED"), (403, "WRONG_RECOVERY_KEY"), (409, "RECOVERY_PENDING")]),
         post("/orgs/{org}/recovery/cancel", "recovery_cancel", AccountHolder, "Cancel an organization recovery")
             .about("The owner; `412` first.")
             .opt_json::<super::ConfirmOnlyBody>("#ConfirmOnly")
@@ -3289,13 +3289,13 @@ fn operations() -> Vec<Op> {
             .operator()
             .errors(&[(400, "BAD_BACKUP"), (400, "BAD_RECOVERY_FILE"), (400, "BAD_RECOVERY_KEY"), (400, "BAD_REQUEST"), (400, "NOT_A_REPLICA_NODE"), (400, "UNATTESTED_RECOVERY_FILE"), (403, "FORBIDDEN"), (404, "BACKUP_NOT_FOUND"), (409, "BACKUP_FROM_NEWER_RELEASE"), (409, "BUNDLE_GONE"), (409, "MOVE_IN_PROGRESS"), (409, "NO_BACKUP_DIR"), (409, "RECOVERY_SEGMENTS_MISSING"), (409, "UNKNOWN_BACKUP_FORMAT"), (409, "UPGRADE_PENDING"), (409, "OUTSIDE_LINEAGE"), (409, "LINEAGE_OLDER_RELEASE")]),
         post("/recover/holder", "restore::recover_holder", Anyone, "Bring an organization's or account's apps back from its recovery files")
-            .about("Sent by the holder's own device, over the sealed channel: its newest `holder` file (`slice`), each app's file and the code files, in the receiving node's `--recovery-dir` (or `--recover-from`) under `org-<id>/` or `account-<id>/`, each with the data key the holder opened from it with its backup key (hex). The cluster admits it with the operator's signature over `cluster / __recover_holder / { holder, slice, apps: [{ app, file, sha256 }] }` (`428` first, naming it). Where owners upgrade apps, and only for an organization, account, apps and passkeys the cluster does not hold; the receiving node seeds each app, which answers `409 APP_RESTORING` until its replicas hold it. People sign in again with the passkeys they had. A pinned app keeps its `lineage` (taken again from its release where the record lost it), and is refused `409 OUTSIDE_LINEAGE` where its package here has another publisher.")
+            .about("Sent by the holder's own device, over the sealed channel: its newest `holder` file (`slice`), each app's file and the code files, in the receiving node's `--recovery-dir` (or `--recover-from`) under `org-<id>/` or `account-<id>/`, each with the data key the holder opened from it with its backup key (hex). The cluster admits it with the operator's signature over `cluster / __recover_holder / { holder, slice, apps: [{ app, file, sha256 }] }` (`428` first, naming it). Where owners upgrade apps, and only for an organization, account, apps and passkeys the cluster does not hold; the receiving node seeds each app, which answers `409 APP_RESTORING` until its replicas hold it. People sign in again with the passkeys they had. A pinned app keeps its `lineage` (taken again from its release where the record lost it), and is refused `409 OUTSIDE_LINEAGE` where its package here has another publisher. A file of format 1 (sealed to an X25519 key) is refused `400 BAD_RECOVERY_FILE`.")
             .json::<super::restore::RecoverHolderBody>("{ holder: string, slice: { file: string, key: string }, apps?: { file: string, key: string }[], code?: { file: string, key: string }[], operatorProof?: #OperatorProof }")
             .ok("#HolderRecovered")
             .operator()
             .errors(&[(400, "BAD_RECOVERY_FILE"), (400, "BAD_RECOVERY_KEY"), (400, "BAD_REQUEST"), (400, "NOT_A_REPLICA_NODE"), (400, "TOO_MANY_FILES"), (400, "UNATTESTED_RECOVERY_FILE"), (409, "FEATURE_NOT_ACTIVE"), (409, "NO_BACKUP_DIR"), (409, "RECOVERY_SEGMENTS_MISSING"), (409, "OUTSIDE_LINEAGE")]),
         get("/ops/recovery-files", "restore::ops_recovery_files", Ops, "The recovery files a node reads")
-            .about("In `--recover-from`, else `--recovery-dir`, of `holder` (`operator`, the default; `org:<id>`; `account:<id>`): each file's name, its header as signed (JSON text) and the node's Ed25519 signature over `calimero.recovery-backup.v1\\0` and those bytes (hex), for the holder's device to check before it opens a key with its own.")
+            .about("In `--recover-from`, else `--recovery-dir`, of `holder` (`operator`, the default; `org:<id>`; `account:<id>`): each file's name, its header as signed (JSON text) and the node's Ed25519 signature over the format's label (`calimero.recovery-backup.v1\\0`, or `.v2\\0` for a file sealed to an X-Wing key) and those bytes (hex), for the holder's device to check before it opens a key with its own.")
             .query::<super::restore::RecoveryFilesQuery>("{ holder?: string }")
             .ok("#RecoveryFiles")
             .errors(&[(400, "BAD_REQUEST"), (409, "NO_BACKUP_DIR")]),
@@ -3305,14 +3305,14 @@ fn operations() -> Vec<Op> {
             .ok("#SystemRecovered")
             .errors(&[(400, "BAD_RECOVERY_FILE"), (400, "BAD_RECOVERY_KEY"), (400, "TOO_MANY_FILES"), (400, "UNATTESTED_RECOVERY_FILE"), (409, "NOT_RECOVERING"), (409, "OLD_CLUSTER_ANSWERS"), (409, "OTHER_DEPLOYMENT")]),
         get("/ops/backup-key", "ops_backup_key", Ops, "The operator's backup key")
-            .about("The X25519 public key every app's recovery-disk backups are sealed to where the operator upgrades apps (`key`, `null` while none is set).")
+            .about("The X-Wing public key every app's recovery-disk backups are sealed to where the operator upgrades apps (`key`, `null` while none is set).")
             .ok("#BackupKeyAnswer"),
         post("/ops/backup-key", "ops_set_backup_key", Ops, "Set the operator's backup key")
-            .about("Signed over `operator / __set_backup_key / { publicKey }`, where the operator upgrades apps (else `403`). `publicKey`: 64 lowercase hex, an X25519 public key whose private half the operator keeps (never a node).")
+            .about("Signed over `operator / __set_backup_key / { publicKey }`, where the operator upgrades apps (else `403`). `publicKey`: lowercase hex of an X-Wing public key (2432 hex; its files are format 3), whose private half the operator keeps (never a node). An X25519 key (64 hex) is refused `400 POST_QUANTUM_REQUIRED`.")
             .json::<super::OpsBackupKeyBody>("{ publicKey: string, operatorProof?: #OperatorProof }")
             .ok("#BackupKeyAnswer")
             .operator()
-            .errors(&[(400, "BAD_BACKUP_KEY"), (403, "FORBIDDEN"), (409, "FEATURE_NOT_ACTIVE")]),
+            .errors(&[(400, "BAD_BACKUP_KEY"), (400, "POST_QUANTUM_REQUIRED"), (403, "FORBIDDEN"), (409, "FEATURE_NOT_ACTIVE")]),
         post("/ops/backup", "ops_backup", Ops, "Snapshot the apps this node leads")
             .about("Into `--backup-dir`. With `all=true`, every group this node holds, leader or not: what a node of a cluster that lost a majority still has, to found the cluster again from (`merod --bootstrap --restore-from`). `written`: how many snapshots it wrote.")
             .query::<super::BackupQuery>("{ all?: bool }")
@@ -3398,12 +3398,12 @@ fn operations() -> Vec<Op> {
         post("/ops/packages", "ops_package_upload", Ops, "Install an uploaded release as the operator")
             .raw("application/octet-stream", "the `.mpk`")
             .ok("#PackageInstalled")
-            .errors(&[(400, "BAD_PACKAGE"), (400, "BAD_BUNDLE"), (400, "COMPUTE_ABI_MISMATCH"), (400, "UNSUPPORTED_BUNDLE"), (413, "TOO_LARGE"), (422, "COMPILE_TIMEOUT"), (429, "TOO_MANY_COMPILES"), (503, "BUSY")]),
+            .errors(&[(400, "BAD_PACKAGE"), (400, "BAD_BUNDLE"), (400, "COMPUTE_ABI_MISMATCH"), (400, "UNSUPPORTED_BUNDLE"), (413, "TOO_LARGE"), (422, "COMPILE_TIMEOUT"), (429, "TOO_MANY_COMPILES"), (503, "BUSY"), (403, "HYBRID_SIGNATURE_REQUIRED")]),
         get("/ops/packages", "ops_package_list", Ops, "The releases the operator installed").ok("#PackageList"),
         post("/ops/packages/install", "ops_package_install", Ops, "Install a release from the registry as the operator")
             .json::<super::InstallBody>("{ package: string, version: string }")
             .ok("#PackageInstalled")
-            .errors(&[(400, "BAD_BUNDLE"), (400, "COMPUTE_ABI_MISMATCH"), (400, "UNSUPPORTED_BUNDLE"), (413, "TOO_LARGE"), (422, "COMPILE_TIMEOUT"), (429, "TOO_MANY_COMPILES"), (503, "BUSY")]),
+            .errors(&[(400, "BAD_BUNDLE"), (400, "COMPUTE_ABI_MISMATCH"), (400, "UNSUPPORTED_BUNDLE"), (413, "TOO_LARGE"), (422, "COMPILE_TIMEOUT"), (429, "TOO_MANY_COMPILES"), (503, "BUSY"), (403, "HYBRID_SIGNATURE_REQUIRED")]),
         delete("/ops/packages/{package}", "ops_package_uninstall", Ops, "Uninstall what the operator installed").ok("#Uninstalled"),
         delete("/ops/packages/{package}/{version}", "ops_package_version_uninstall", Ops, "Uninstall one operator-installed version").ok("#Uninstalled"),
         get("/ops/quotas", "ops_quotas_get", Ops, "The quotas")

@@ -11,6 +11,9 @@ cluster test has the same requirements as test_cloud_v2.py (a merod binary,
 from core 1.0.0-rc.10 or later: the first release with these routes).
 """
 
+import json
+from pathlib import Path
+
 import pytest
 
 from calimero_client_py import CloudClient, CloudError
@@ -25,16 +28,22 @@ def cluster():
     c.stop()
 
 
-def test_the_seed_signs_the_bytes_core_verifies():
-    # core: calimero_identity::recovery::the_wire_bytes_are_pinned_for_the_clients
-    seed = "01" * 32
-    assert (
-        CloudClient.recovery_public_key(seed)
-        == "iojj3XQJ8ZX9UtstPLpdcspnCb8dlBIb83SIAbQPb1w"
+def test_the_seed_makes_the_hybrid_key_and_signature_core_verifies():
+    # core: crates/identity/tests/fixtures/org-recovery-v2.json
+    v = json.loads(
+        (
+            Path(__file__).parents[4]
+            / "crates/identity/tests/fixtures/org-recovery-v2.json"
+        ).read_text()
     )
-    assert CloudClient.sign_recovery(seed, "o", "a", "n") == (
-        "bbbHMaH2SC50zQADskIDS5xg8WxZFrtxdasJzhzCOMZh-aBrUxeDKro2_UUIyU4PzH5LmsS1gQRQmVfx3E1eDw"
+    assert CloudClient.recovery_public_key(v["seedText"]) == v["publicKey"]
+    signature = CloudClient.sign_recovery(
+        v["seedText"], v["org"], v["account"], v["nonce"]
     )
+    # Hedged ML-DSA: the length is core's, the bytes differ on every signing.
+    assert len(signature) == len(v["signature"])
+    with pytest.raises(ValueError):
+        CloudClient.sign_recovery(v["seedText"], "o", "a", "")
     fresh = CloudClient.new_recovery_seed()
     assert len(fresh) == 71 and fresh.count("-") == 7
     with pytest.raises(ValueError):

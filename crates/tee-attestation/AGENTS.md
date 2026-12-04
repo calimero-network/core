@@ -109,7 +109,7 @@ dcap-qvl asks for none in particular, so a node takes the source's default.
 - **Superseded collateral is refused**: Intel signs every baseline and never revokes one, so a source serving an old baseline passes signature checks. `refuse_expired_collateral` refuses collateral past its `nextUpdate`, and `policy_valid` refuses a baseline below `DEFAULT_MIN_TCB_EVALUATION_DATA_NUMBER` (20) or unknown. Its doc comment says when and how it is bumped (a `fix:` PR, in step with the SDK verifiers).
 - **`policy_core ⊆ policy_kms`**: admission (this crate, dcap-qvl) and key release (mero-kms, Intel Trust Authority) judge a node with different code. Anything core admits, the KMS must serve, or a node joins its group and never gets a key.
 - A PCCS changes one thing inside dcap-qvl: the root CA CRL is fetched from `rootcacrl` and hex-decoded. It falls back cleanly.
-- The collateral client trusts bundled public roots (reqwest `rustls-tls`), so a PCCS behind a private CA fails as an outage.
+- The collateral client trusts bundled public roots (`calimero-utils-tls`: the Mozilla roots, `X25519MLKEM768` offered first), so a PCCS behind a private CA fails as an outage.
 
 ### Offline: `verify_evidence`
 

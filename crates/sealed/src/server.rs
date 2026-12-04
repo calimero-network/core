@@ -40,17 +40,20 @@
 //! Wire format (v2), which mero-js implements identically:
 //!
 //! ```text
-//! handshake   Noise_NK_25519_AESGCM_SHA256, prologue "calimero/sealed-http/v2",
-//!             the node's static key = the transport key
+//! handshake   Noise_NK_25519_AESGCM_SHA256, prologue "calimero/sealed-http/v2+mlkem1024",
+//!             the node's static key = the transport key (`crate::hybrid`)
 //!   request   POST /sealed/handshake
-//!             0x02 || transport_pk || Noise message 1 (e, es; empty payload)
-//!   response  0x02 || Noise message 2 (e, ee; payload = session_id(16) || lifetime secs, u32 BE)
-//!   keys      (req key, resp key) = Split()
-//! identified  version 0x03: Noise_IK_25519_AESGCM_SHA256, same prologue, a node
+//!             0x04 || transport_pk || Noise message 1 (e, es; payload = ML-KEM-1024 encapsulation key)
+//!   response  0x04 || Noise message 2 (e, ee; payload = session_id(16) || lifetime secs, u32 BE
+//!             || ML-KEM-1024 ciphertext)
+//!   keys      HKDF-SHA256(salt = handshake hash, Split() || ML-KEM secret)
+//! identified  version 0x05: Noise_IK_25519_AESGCM_SHA256, same prologue, a node
 //!             calling a peer with its own transport key as its static key
-//!   request   0x03 || transport_pk || Noise message 1 (e, es, s, ss; empty payload)
-//!   response  0x03 || Noise message 2 (e, ee, se; payload as above)
+//!   request   0x05 || transport_pk || Noise message 1 (e, es, s, ss; payload as for 0x04)
+//!   response  0x05 || Noise message 2 (e, ee, se; payload as for 0x04)
 //!             every request of the session carries the caller's key (`PeerKey`)
+//! classic     versions 0x02 (NK) and 0x03 (IK), X25519 alone: refused
+//!             `400 post_quantum_required`
 //!
 //! exchange    POST /sealed
 //!   header    0x02 || session_id(16) || request_id (u64 BE; from 1, each used once)
@@ -99,7 +102,8 @@ use tokio_util::sync::CancellationToken;
 use tracing::debug;
 use zeroize::{Zeroize, Zeroizing};
 
-use crate::identity::{PeerKey, StaticKey, IDENTIFIED_VERSION};
+use crate::hybrid::{ENCAPSULATION_KEY_LEN, HYBRID_IDENTIFIED_VERSION, HYBRID_VERSION};
+use crate::identity::{PeerKey, StaticKey};
 pub use crate::session::SESSION_LIFETIME;
 use crate::session::{
     is_zero, SessionId, SessionKeys, Sessions, IDENTIFIED_MESSAGE_1_LEN, MESSAGE_1_LEN,
@@ -120,11 +124,18 @@ pub const SEALED_CONTENT_TYPE: &str = "application/vnd.calimero.sealed";
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct SealedSession(pub [u8; 16]);
 
+/// The version byte of an exchange envelope.
 const VERSION: u8 = 2;
-/// `version || transport_pk || Noise message 1`.
-const HANDSHAKE_LEN: usize = 1 + 32 + MESSAGE_1_LEN;
-/// The same for an identified session (Noise IK, version 3).
-const IDENTIFIED_HANDSHAKE_LEN: usize = 1 + 32 + IDENTIFIED_MESSAGE_1_LEN;
+/// The classic handshakes' version bytes (Noise NK and IK over X25519 alone),
+/// refused `400 post_quantum_required`
+/// ([The sealed channel](https://calimero-network.github.io/core/protocol/networking/#the-sealed-channel)).
+const CLASSIC_VERSIONS: [u8; 2] = [2, 3];
+/// A hybrid handshake (version 4): `version || transport_pk || Noise message
+/// 1`, message 1 carrying an ML-KEM-1024 encapsulation key.
+const HYBRID_HANDSHAKE_LEN: usize = 1 + 32 + MESSAGE_1_LEN + ENCAPSULATION_KEY_LEN;
+/// A hybrid identified handshake (version 5, Noise IK).
+const HYBRID_IDENTIFIED_HANDSHAKE_LEN: usize =
+    1 + 32 + IDENTIFIED_MESSAGE_1_LEN + ENCAPSULATION_KEY_LEN;
 /// `version || session_id || request_id`, a request's AAD and its frames'.
 const HEADER_LEN: usize = 1 + SESSION_ID_LEN + 8;
 const TAG_LEN: usize = 16;
@@ -319,6 +330,12 @@ impl SealedTransport {
         StaticKey::from_secret(&self.secret)
     }
 
+    /// This transport's counters.
+    #[must_use]
+    pub const fn metrics(&self) -> &SealedMetrics {
+        &self.metrics
+    }
+
     fn sessions(&self) -> std::sync::MutexGuard<'_, Sessions> {
         self.sessions.lock().unwrap_or_else(PoisonError::into_inner)
     }
@@ -491,11 +508,26 @@ pub async fn intercept(
 async fn handshake(transport: &SealedTransport, request: Request) -> Result<Response, Refusal> {
     // At most a handshake's length is read before the limit: the version
     // byte names the bucket it draws on.
-    let body = to_bytes(request.into_body(), IDENTIFIED_HANDSHAKE_LEN)
+    let body = to_bytes(request.into_body(), HYBRID_IDENTIFIED_HANDSHAKE_LEN)
         .await
         .map_err(|_| malformed())?;
     let (&[version], rest) = body.split_first_chunk::<1>().ok_or_else(malformed)?;
-    let identified = version == IDENTIFIED_VERSION;
+    if CLASSIC_VERSIONS.contains(&version) {
+        return Err(Refusal::bad_request(
+            "post_quantum_required",
+            "this node opens hybrid (ML-KEM-1024) sessions only",
+        ));
+    }
+    let identified = match version {
+        HYBRID_VERSION => false,
+        HYBRID_IDENTIFIED_VERSION => true,
+        _ => {
+            return Err(Refusal::bad_request(
+                "unsupported_version",
+                "unsupported sealed transport version",
+            ))
+        }
+    };
     let limit = if identified {
         &transport.identified_handshakes
     } else {
@@ -512,13 +544,10 @@ async fn handshake(transport: &SealedTransport, request: Request) -> Result<Resp
             message: "too many sealed sessions are being opened; retry shortly",
         });
     }
-    if !identified {
-        check_version(version)?;
-    }
     let expected = if identified {
-        IDENTIFIED_HANDSHAKE_LEN
+        HYBRID_IDENTIFIED_HANDSHAKE_LEN
     } else {
-        HANDSHAKE_LEN
+        HYBRID_HANDSHAKE_LEN
     };
     if body.len() != expected {
         return Err(malformed());
@@ -537,14 +566,8 @@ async fn handshake(transport: &SealedTransport, request: Request) -> Result<Resp
 
     let mut session_id: SessionId = [0; SESSION_ID_LEN];
     UnwrapErr(SysRng).fill_bytes(&mut session_id);
-    let (message_2, keys, peer) = if identified {
-        let (message_2, keys, peer) =
-            crate::session::respond_identified(&transport.secret, message_1, &session_id)?;
-        (message_2, keys, Some(peer))
-    } else {
-        let (message_2, keys) = crate::session::respond(&transport.secret, message_1, &session_id)?;
-        (message_2, keys, None)
-    };
+    let (message_2, keys, peer) =
+        crate::session::respond_hybrid(&transport.secret, message_1, &session_id, identified)?;
     {
         let mut sessions = transport.sessions();
         sessions.insert(session_id, keys, peer, Instant::now());
@@ -757,6 +780,14 @@ fn admit_start(
     Ok(take)
 }
 
+/// A sealed response's head: the inner response's status and headers.
+fn response_head(status: StatusCode, headers: &HeaderMap) -> ResponseHead {
+    ResponseHead {
+        status: status.as_u16(),
+        headers: header_pairs(headers),
+    }
+}
+
 fn check_version(version: u8) -> Result<(), Refusal> {
     if version == VERSION {
         Ok(())
@@ -928,10 +959,7 @@ impl FrameSealer {
 /// and its client reconnects under a new session.
 fn seal_response(mut frames: FrameSealer, response: Response, expires: Instant) -> Response {
     let (parts, body) = response.into_parts();
-    let head = ResponseHead {
-        status: parts.status.as_u16(),
-        headers: header_pairs(&parts.headers),
-    };
+    let head = response_head(parts.status, &parts.headers);
     // SAFETY: a plain struct of an integer and strings always serializes.
     let mut head = serde_json::to_vec(&head).expect("response head serializes");
     let mut body = body;
@@ -943,10 +971,7 @@ fn seal_response(mut frames: FrameSealer, response: Response, expires: Instant) 
             "the response headers are too large to seal",
         )
         .into_parts();
-        head = serde_json::to_vec(&ResponseHead {
-            status: parts.status.as_u16(),
-            headers: header_pairs(&parts.headers),
-        })
+        head = serde_json::to_vec(&response_head(parts.status, &parts.headers))
         // SAFETY: as above.
         .expect("response head serializes");
         body = error;

@@ -7,11 +7,21 @@
  * A publisher key is an Ed25519 seed. Its backup ({@link exportPublisherKey})
  * is the JSON `mero-sign` reads as a key file: `{ private_key, public_key,
  * signer_id }`, the seed and public key base64url, the signer id a `did:key`.
+ *
+ * Beside its Ed25519 signature, a manifest carries `signature.hybrid`, the
+ * hybrid signature `ed25519+ml-dsa-65` the same seed makes, over the payload
+ * with the domain `calimero.bundle.manifest.v2\0`
+ * ([Hybrid publisher signatures](https://calimero-network.github.io/core/protocol/applications/#hybrid-publisher-signatures)).
+ * Both are required: a node refuses a manifest without a verified hybrid
+ * signature `403 HYBRID_SIGNATURE_REQUIRED`, and so does
+ * {@link verifyManifestSignature}. Signing needs the seed, as the ML-DSA-65
+ * key is derived from it.
  */
 
 import { sha256 } from '@noble/hashes/sha2.js';
 
-import { privateKey, buf, recoveryPublicKey } from '../client/recovery-key.js';
+import { buf, ed25519PublicKey, privateKey } from '../client/recovery-key.js';
+import { HYBRID_PUBLIC_KEY_BYTES, HYBRID_SCHEME, HYBRID_SIGNATURE_BYTES, hybridSigner, verifyHybrid } from '../crypto/hybrid-signer.js';
 import { b64url, fromB64url } from '../runtime/passkey.js';
 
 export const MAX_MANIFEST_BYTES = 1024 * 1024;
@@ -22,6 +32,7 @@ export const MAX_MPK_BYTES = ((64 * 1024 * 1024 - 1024 * 1024) / 4) * 3; // what
 const DEV_SIGNER_ID = 'did:key:z6MknF3p5L5FDHJQ7FREUapuX4Wmp4MtF6WrHYaXS2B3eZQd'; // mero-sign --dev's public key
 
 const MANIFEST_SIGNING_DOMAIN = new TextEncoder().encode('calimero.bundle.manifest.v1\0');
+const MANIFEST_HYBRID_SIGNING_DOMAIN = new TextEncoder().encode('calimero.bundle.manifest.v2\0');
 const MIN_RUNTIME_VERSION = '0.1.0';
 const ED25519_PUB_MULTICODEC = [0xed, 0x01];
 const BASE58 = '123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz';
@@ -37,14 +48,6 @@ export interface PublisherKey {
   /** The 32-byte Ed25519 public key. */
   readonly publicKey: Uint8Array;
 }
-
-/** A non-extractable signing key (for a console that keeps it in IndexedDB) and its public key. */
-export interface WebCryptoPublisherKey {
-  readonly privateKey: CryptoKey;
-  readonly publicKey: Uint8Array;
-}
-
-export type PackKey = PublisherKey | WebCryptoPublisherKey;
 
 export interface PackageMetadata {
   name: string;
@@ -93,19 +96,13 @@ async function requireEd25519(): Promise<void> {
 async function keyOfSeed(seed: Uint8Array): Promise<PublisherKey> {
   await requireEd25519();
   if (seed.length !== 32) throw new Error('a publisher seed is 32 bytes');
-  const publicKey = fromB64url(await recoveryPublicKey(seed));
+  const publicKey = fromB64url(await ed25519PublicKey(seed));
   return { seed: Uint8Array.from(seed), publicKey };
 }
 
 export async function generatePublisherKey(): Promise<PublisherKey> {
   await requireEd25519();
   return keyOfSeed(crypto.getRandomValues(new Uint8Array(32)));
-}
-
-/** The same key as a non-extractable WebCrypto key, after which the seed can be dropped. */
-export async function webCryptoPublisherKey(key: PublisherKey): Promise<WebCryptoPublisherKey> {
-  await requireEd25519();
-  return { privateKey: await privateKey(Uint8Array.from(key.seed), false), publicKey: Uint8Array.from(key.publicKey) };
 }
 
 function base58(bytes: Uint8Array): string {
@@ -193,8 +190,42 @@ export async function signingPayload(manifest: { [key: string]: Json }): Promise
   return sha256(concat(MANIFEST_SIGNING_DOMAIN, canonicalizeManifest(manifest)));
 }
 
+/** What the hybrid signature signs: `sha256("calimero.bundle.manifest.v2\0" || canonical bytes)`, as core's `compute_hybrid_signing_payload`. */
+export async function hybridSigningPayload(manifest: { [key: string]: Json }): Promise<Uint8Array> {
+  return sha256(concat(MANIFEST_HYBRID_SIGNING_DOMAIN, canonicalizeManifest(manifest)));
+}
+
+// Exactly `bytes` long in unpadded base64url, or undefined.
+function decodeExact(value: unknown, bytes: number): Uint8Array | undefined {
+  if (typeof value !== 'string' || value.length !== Math.ceil((bytes * 4) / 3) || !/^[A-Za-z0-9_-]*$/.test(value)) return undefined;
+  const out = fromB64url(value);
+  return out.length === bytes && b64url(out) === value ? out : undefined;
+}
+
 /**
- * Checks a manifest's signature and that its `signerId` is the signing key's; returns the signer id.
+ * Checks a manifest's `signature.hybrid`, which every manifest carries: its algorithm, a key whose Ed25519
+ * half is `ed25519Key`, and both halves over the hybrid payload. Returns the hybrid key (base64url).
+ */
+async function verifyHybridPart(manifest: { [key: string]: Json }, ed25519Key: Uint8Array): Promise<string> {
+  const hybrid = (manifest.signature as { hybrid?: { algorithm?: unknown; publicKey?: unknown; signature?: unknown } }).hybrid;
+  if (hybrid === undefined) {
+    throw new Error('the manifest carries no hybrid signature (ed25519+ml-dsa-65), which a node requires: sign it again');
+  }
+  if (hybrid === null || typeof hybrid !== 'object') throw new Error('malformed hybrid signature field');
+  if (hybrid.algorithm !== HYBRID_SCHEME) throw new Error(`unsupported hybrid signature algorithm: '${String(hybrid.algorithm)}'`);
+  const publicKey = decodeExact(hybrid.publicKey, HYBRID_PUBLIC_KEY_BYTES);
+  const signature = decodeExact(hybrid.signature, HYBRID_SIGNATURE_BYTES);
+  if (!publicKey || !signature) throw new Error('malformed hybrid signature field');
+  if (hex(publicKey.subarray(0, 32)) !== hex(ed25519Key)) throw new Error("the hybrid key's Ed25519 half is not the signature's public key");
+  if (!(await verifyHybrid(publicKey, await hybridSigningPayload(manifest), signature))) {
+    throw new Error('hybrid signature verification failed');
+  }
+  return hybrid.publicKey as string;
+}
+
+/**
+ * Checks a manifest's Ed25519 signature and its hybrid signature (a manifest without one is refused, as a
+ * node refuses it), and that its `signerId` is the signing key's; returns the signer id.
  * Not core's `verify_strict`, and it does not look at artifact digests: use {@link checkPackage} for those.
  */
 export async function verifyManifestSignature(manifest: { [key: string]: Json }): Promise<string> {
@@ -208,6 +239,7 @@ export async function verifyManifestSignature(manifest: { [key: string]: Json })
   const key = await crypto.subtle.importKey('raw', buf(publicKey), { name: 'Ed25519' }, false, ['verify']);
   const ok = await crypto.subtle.verify('Ed25519', key, buf(signature), buf(await signingPayload(manifest)));
   if (!ok) throw new Error('Ed25519 signature verification failed');
+  await verifyHybridPart(manifest, publicKey);
   const derived = signerIdOf({ publicKey });
   if (manifest.signerId !== derived) {
     throw new Error(`signerId mismatch: manifest declares '${manifest.signerId}' but signature public key derives to '${derived}'`);
@@ -324,17 +356,10 @@ async function gzip(bytes: Uint8Array): Promise<Uint8Array> {
   return new Uint8Array(await new Response(stream).arrayBuffer());
 }
 
-async function signerOf(key: PackKey, seed: Uint8Array | undefined, publicKey: Uint8Array) {
-  if (seed) {
-    const derived = fromB64url(await recoveryPublicKey(seed));
-    if (hex(derived) !== hex(publicKey)) throw new Error("the publisher key's publicKey is not its seed's");
-    return { signing: await privateKey(seed, false), publicKey: derived };
-  }
-  const k = (key as WebCryptoPublisherKey).privateKey;
-  if (k?.algorithm?.name !== 'Ed25519' || k.type !== 'private' || !k.usages.includes('sign')) {
-    throw new Error('the publisher key is not an Ed25519 signing key');
-  }
-  return { signing: k, publicKey };
+async function signerOf(seed: Uint8Array, publicKey: Uint8Array) {
+  const derived = fromB64url(await ed25519PublicKey(seed));
+  if (hex(derived) !== hex(publicKey)) throw new Error("the publisher key's publicKey is not its seed's");
+  return { signing: await privateKey(seed, false), hybrid: await hybridSigner(seed), publicKey: derived };
 }
 
 /**
@@ -344,17 +369,26 @@ async function signerOf(key: PackKey, seed: Uint8Array | undefined, publicKey: U
  * before returning. It cannot check what the node compiles: that the component declares
  * compute methods and that the pipelines fit them.
  */
-export async function packComputePackage(input: ComputePackageInput, key: PackKey): Promise<Uint8Array> {
+export async function packComputePackage(input: ComputePackageInput, key: PublisherKey): Promise<Uint8Array> {
   // Everything up to the first await copies and validates, so the caller's buffers cannot change under us.
-  const seed = 'seed' in key && key.seed ? Uint8Array.from(key.seed) : undefined;
+  if (!(key?.seed instanceof Uint8Array)) {
+    throw new Error('the publisher key has no seed: a package is signed hybrid, and its ML-DSA-65 key comes from the seed');
+  }
+  const seed = Uint8Array.from(key.seed);
   const publicKey = Uint8Array.from(key.publicKey);
   const job = prepare(input);
 
   await requireEd25519();
-  const { signing, publicKey: pub } = await signerOf(key, seed, publicKey);
+  const { signing, hybrid, publicKey: pub } = await signerOf(seed, publicKey);
   const manifest: { [key: string]: Json } = { ...job.manifest, signerId: signerIdOf({ publicKey: pub }) };
   const signature = await crypto.subtle.sign('Ed25519', signing, buf(await signingPayload(manifest)));
-  manifest.signature = { algorithm: 'ed25519', publicKey: b64url(pub), signature: b64url(new Uint8Array(signature)) };
+  const signed: { [key: string]: Json } = { algorithm: 'ed25519', publicKey: b64url(pub), signature: b64url(new Uint8Array(signature)) };
+  manifest.signature = signed;
+  signed.hybrid = {
+    algorithm: HYBRID_SCHEME,
+    publicKey: b64url(hybrid.publicKey),
+    signature: b64url(await hybrid.sign(await hybridSigningPayload(manifest))),
+  };
 
   // The archived manifest is the canonical form of the signed document, never a second serialization.
   const manifestBytes = utf8(jcs(manifest));

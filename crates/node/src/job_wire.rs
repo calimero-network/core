@@ -15,6 +15,10 @@ const BUNDLE_LABEL: &[u8] = b"calimero.compute.bundle.v1\0"; // prefix of the si
 const LOAD_LABEL: &[u8] = b"calimero.compute.load.v1\0"; // the signed message of a load request
 pub(crate) const SHA256_LEN: usize = 32; // bytes of a SHA-256
 pub const BUNDLE_SIGNATURE_HEADER: &str = "x-bundle-signature"; // the header carrying the cluster identity's signature over a component's hash
+/// The header carrying the cluster identity's hybrid (Ed25519 + ML-DSA-65) signature, hex, beside
+/// the Ed25519 one an assignment or [`BUNDLE_SIGNATURE_HEADER`] carries: over the same message.
+/// A job node requires it ([The job node](https://calimero-network.github.io/core/protocol/compute-actions/#the-job-node)).
+pub const HYBRID_SIGNATURE_HEADER: &str = "x-cluster-hybrid-signature";
 pub const LOAD_SIGNATURE_HEADER: &str = "x-load-signature"; // the header carrying the cluster identity's signature that lets a node ask a job node's load
 pub const MAX_REPORT_MESSAGE_BYTES: usize = 512; // the failure text a signed report carries
 pub const MAX_RUN_LOG_BYTES: usize = 1 << 20; // the most a run log an earlier release kept may weigh when its final applies
@@ -221,22 +225,38 @@ pub fn verify_assignment(identity: &[u8; 32], assignment: &Assignment) -> bool {
     verify(identity, &message, &assignment.signature)
 }
 
-fn bundle_message(hash: &str) -> Vec<u8> {
+fn bundle_bytes(hash: &str) -> Vec<u8> {
     [BUNDLE_LABEL, hash.as_bytes()].concat()
+}
+
+/// The bytes the cluster identity signs to let a job node take the component `hash`.
+pub fn bundle_message(hash: &str) -> EyreResult<Vec<u8>> {
+    if !is_hash(hash) {
+        bail!("a component is named by its hex SHA-256");
+    }
+    Ok(bundle_bytes(hash))
 }
 
 /// The signature (hex) that lets a job node take the component `hash`.
 pub fn sign_bundle(key: &SigningKey, hash: &str) -> EyreResult<String> {
-    if !is_hash(hash) {
-        bail!("a component is named by its hex SHA-256");
-    }
-    Ok(hex::encode(key.sign(&bundle_message(hash)).to_bytes()))
+    Ok(hex::encode(key.sign(&bundle_message(hash)?).to_bytes()))
 }
 
 /// Whether `signature` (hex) is the cluster identity's over the component `hash`.
 #[must_use]
 pub fn verify_bundle(identity: &[u8; 32], hash: &str, signature: &str) -> bool {
-    verify(identity, &bundle_message(hash), signature)
+    verify(identity, &bundle_bytes(hash), signature)
+}
+
+/// Whether `signature` (hex) is the hybrid cluster identity `identity`'s over `message`: both
+/// halves verify.
+#[must_use]
+pub fn verify_hybrid(
+    identity: &calimero_identity::hybrid::HybridPublicKey,
+    message: &[u8],
+    signature: &str,
+) -> bool {
+    hex::decode(signature).is_ok_and(|s| identity.verify(message, &s).is_ok())
 }
 
 fn load_message(node: u64) -> Vec<u8> {

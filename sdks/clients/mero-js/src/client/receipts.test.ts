@@ -7,7 +7,9 @@ import { fromHex, hex } from '../crypto/internal.js';
 import { MOCK_QUOTE_HEADER, type NodePolicy } from '../runtime/attestation.js';
 import type { Governance } from './approvals.js';
 import { privateKey } from './recovery-key.js';
-import { governanceCanonical, receiptKeyBinding } from '../recovery/backup-files.js';
+import { HYBRID_PUBLIC_KEY_BYTES } from '../crypto/hybrid-signature.js';
+import { hybridSigner } from '../crypto/hybrid-signer.js';
+import { governanceCanonical, hybridReceiptKeyBinding } from '../recovery/backup-files.js';
 import binding from '../recovery/rust-binding.json';
 import { CalimeroClient } from './calimero-client.js';
 import {
@@ -29,13 +31,15 @@ import {
 // fixtures/receipt-vectors.json is core's `receipt_vectors` test output (refresh it with
 // `pnpm refresh:receipt-vectors`); core's e2e `clients` job fails when this copy differs from its own.
 interface Vectors {
-  bindings: { receiptKey: string; governance: Governance; governanceCanonical: string; cluster: string; node: number; binding: string }[];
+  bindings: { receiptKeyHybrid: string; governance: Governance; governanceCanonical: string; cluster: string; node: number; binding: string }[];
   nonce: string;
   cluster: string;
   governance: Governance;
+  /** Each node's hybrid receipt key (hex), whose first 32 bytes are its Ed25519 receipt key. */
   nodes: Record<string, string>;
   mockDoc: ReceiptKeyDoc;
-  unboundMockDoc: ReceiptKeyDoc;
+  /** An Ed25519-only (`receipt-key.v3`) document, which every client refuses. */
+  classicMockDoc: ReceiptKeyDoc;
   receiptAnswer: ReceiptAnswer;
   /** Raw JSON of answers signed over params with floats, and with integers past 2^53. */
   floatAnswerText: string;
@@ -53,7 +57,20 @@ const MOCK: NodePolicy = { allowMock: true };
 const APP = 'app-1';
 const RUN = 'run-1';
 const nonce = fromHex(v.nonce, 'nonce', 32);
-const keyOf = (node: string) => fromHex(v.nodes[node], 'key', 32);
+const hybridOf = (node: string) => fromHex(v.nodes[node], 'hybrid key', HYBRID_PUBLIC_KEY_BYTES);
+const keyOf = (node: string) => hybridOf(node).slice(0, 32);
+/**
+ * Each vector node's hybrid receipt key, from its seed (core's `receipt_vectors`: node 1 is seed 11,
+ * node 2 seed 22), to sign what the tests change.
+ */
+const signers = {
+  '1': await hybridSigner(new Uint8Array(32).fill(11)),
+  '2': await hybridSigner(new Uint8Array(32).fill(22)),
+};
+/** `answer` with the hybrid signature of node `node`'s key over its receipt, as a node signs every receipt. */
+async function withHybrid(answer: Omit<ReceiptAnswer, 'hybridSignature'>, node = '1'): Promise<ReceiptAnswer> {
+  return { ...answer, hybridSignature: hex(await signers[node as '1' | '2'].sign(receiptMessage(answer.receipt))) };
+}
 
 const mockQuote = (n: Uint8Array, suffix: string) => {
   const q = new Uint8Array([...new TextEncoder().encode(MOCK_QUOTE_HEADER), ...n, ...fromHex(suffix, 'suffix', 32)]);
@@ -70,6 +87,8 @@ interface Replica {
   error?: string;
   /** Use the unbound `receipt-key.v2` form. */
   unbound?: boolean;
+  /** Attest the Ed25519 receipt key alone, the `receipt-key.v3` form, with no hybrid key. */
+  classic?: boolean;
 }
 
 /** A client whose `apps.attestation` answers with the replicas, quoting over the nonce it was asked with. */
@@ -83,11 +102,15 @@ function cluster(replicas: Replica[], entryCluster = v.cluster) {
           replicas.map(async (r) => {
             if (r.error) return { node: r.node, error: r.error };
             const key = keyOf(String(r.node));
+            const hybrid = hybridOf(String(r.node));
             const governance = r.governance ?? v.governance;
             const bound = r.bind ?? {};
+            const [g, c, n] = [bound.governance ?? governance, bound.cluster ?? entryCluster, bound.node ?? r.node];
             const suffix = r.unbound
               ? await unboundBinding(key, governance)
-              : await receiptKeyBinding(key, bound.governance ?? governance, bound.cluster ?? entryCluster, bound.node ?? r.node);
+              : r.classic
+                ? await classicBinding(key, g, c, n)
+                : await hybridReceiptKeyBinding(hybrid, g, c, n);
             return {
               node: r.node,
               attestation: {
@@ -100,6 +123,7 @@ function cluster(replicas: Replica[], entryCluster = v.cluster) {
                 node: r.docNode ?? r.node,
                 mock: true,
                 receiptKey: hex(key),
+                ...(r.classic || r.unbound ? {} : { receiptKeyHybrid: hex(hybrid) }),
                 governance,
               },
             };
@@ -110,17 +134,29 @@ function cluster(replicas: Replica[], entryCluster = v.cluster) {
   } as unknown as Parameters<typeof verifyAppCluster>[0];
 }
 
+/** The Ed25519-only `receipt-key.v3` binding a node quoted before the hybrid release, kept here only to be refused. */
+async function classicBinding(key: Uint8Array, governance: Governance, cluster: string, node: number): Promise<string> {
+  const g = new Uint8Array(await crypto.subtle.digest('SHA-256', governanceCanonical(governance)));
+  const name = new TextEncoder().encode(cluster);
+  const tail = new Uint8Array(12);
+  new DataView(tail.buffer).setUint32(0, name.length, false);
+  new DataView(tail.buffer).setBigUint64(4, BigInt(node), false);
+  const all = new Uint8Array([...new TextEncoder().encode('calimero.tee-attest.receipt-key.v3'), ...key, ...g, ...tail.slice(0, 4), ...name, ...tail.slice(4)]);
+  return hex(new Uint8Array(await crypto.subtle.digest('SHA-256', all)));
+}
+
 async function unboundBinding(key: Uint8Array, governance: Governance): Promise<string> {
   const g = new Uint8Array(await crypto.subtle.digest('SHA-256', governanceCanonical(governance)));
   const all = new Uint8Array([...new TextEncoder().encode('calimero.tee-attest.receipt-key.v2'), ...key, ...g]);
   return hex(new Uint8Array(await crypto.subtle.digest('SHA-256', all)));
 }
 
-describe('receiptKeyBinding (core receipt_key_binding)', () => {
+describe('hybridReceiptKeyBinding (core hybrid_receipt_key_binding)', () => {
   it('matches every vector core produced', async () => {
     for (const b of v.bindings) {
       expect(new TextDecoder().decode(governanceCanonical(b.governance))).toBe(b.governanceCanonical);
-      expect(await receiptKeyBinding(fromHex(b.receiptKey, 'key', 32), b.governance, b.cluster, b.node)).toBe(b.binding);
+      const key = fromHex(b.receiptKeyHybrid, 'hybrid key', HYBRID_PUBLIC_KEY_BYTES);
+      expect(await hybridReceiptKeyBinding(key, b.governance, b.cluster, b.node)).toBe(b.binding);
     }
   });
 
@@ -133,29 +169,60 @@ describe('receiptKeyBinding (core receipt_key_binding)', () => {
   });
 });
 
-describe('verifyReceiptKey over core mock documents', () => {
-  it('accepts the document core accepts, and answers its key and governance', async () => {
+/** The document `cluster` answers for one replica, quoted over the vector nonce. */
+async function docOf(replica: Replica): Promise<ReceiptKeyDoc> {
+  const answer = (await cluster([replica]).apps.attestation({ app: APP, nonce: v.nonce })) as unknown as {
+    replicas: { attestation: ReceiptKeyDoc }[];
+  };
+  return answer.replicas[0].attestation;
+}
+
+describe('verifyReceiptKey', () => {
+  it("accepts core's mock document, and refuses its Ed25519-only form", async () => {
     const got = await verifyReceiptKey(v.mockDoc, nonce, v.cluster, 1, MOCK);
-    expect(hex(got.key)).toBe(v.nodes['1']);
+    expect(hex(got.hybrid)).toBe(v.nodes['1']);
+    expect(hex(got.key)).toBe(v.mockDoc.receiptKey);
+    await expect(verifyReceiptKey(v.classicMockDoc, nonce, v.cluster, 1, MOCK)).rejects.toThrow('no hybrid receipt key');
+  });
+
+  it('accepts a hybrid receipt-key document, and answers both keys and its governance', async () => {
+    const got = await verifyReceiptKey(await docOf({ node: 1 }), nonce, v.cluster, 1, MOCK);
+    expect(hex(got.key)).toBe(hex(keyOf('1')));
+    expect(hex(got.hybrid)).toBe(v.nodes['1']);
     expect(got.governance).toEqual(v.governance);
   });
 
+  it('refuses the Ed25519-only receipt-key.v3 document, and its quote under a hybrid key', async () => {
+    const classic = await docOf({ node: 1, classic: true });
+    await expect(verifyReceiptKey(classic, nonce, v.cluster, 1, MOCK)).rejects.toThrow('no hybrid receipt key');
+    const relabelled = { ...classic, receiptKeyHybrid: hex(hybridOf('1')) };
+    await expect(verifyReceiptKey(relabelled, nonce, v.cluster, 1, MOCK)).rejects.toThrow('does not bind');
+  });
+
   it('refuses the unbound receipt-key.v2 quote', async () => {
-    await expect(verifyReceiptKey(v.unboundMockDoc, nonce, v.cluster, 1, MOCK)).rejects.toThrow('does not bind');
+    const unbound = { ...(await docOf({ node: 1, unbound: true })), receiptKeyHybrid: hex(hybridOf('1')) };
+    await expect(verifyReceiptKey(unbound, nonce, v.cluster, 1, MOCK)).rejects.toThrow('does not bind');
+  });
+
+  it('refuses a hybrid key whose Ed25519 half is another key', async () => {
+    const doc = { ...(await docOf({ node: 1 })), receiptKeyHybrid: hex(hybridOf('2')) };
+    await expect(verifyReceiptKey(doc, nonce, v.cluster, 1, MOCK)).rejects.toThrow('not that of the receipt key');
   });
 
   it("refuses another node's or cluster's binding", async () => {
-    await expect(verifyReceiptKey(v.mockDoc, nonce, v.cluster, 2, MOCK)).rejects.toThrow('does not bind');
-    await expect(verifyReceiptKey(v.mockDoc, nonce, 'other', 1, MOCK)).rejects.toThrow('does not bind');
+    const doc = await docOf({ node: 1 });
+    await expect(verifyReceiptKey(doc, nonce, v.cluster, 2, MOCK)).rejects.toThrow('does not bind');
+    await expect(verifyReceiptKey(doc, nonce, 'other', 1, MOCK)).rejects.toThrow('does not bind');
   });
 
   it('refuses a mock quote without allowMock', async () => {
-    await expect(verifyReceiptKey(v.mockDoc, nonce, v.cluster, 1, {})).rejects.toThrow('mock quote refused');
+    await expect(verifyReceiptKey(await docOf({ node: 1 }), nonce, v.cluster, 1, {})).rejects.toThrow('mock quote refused');
   });
 
   it('refuses a document without a receipt key or governance', async () => {
-    await expect(verifyReceiptKey({ ...v.mockDoc, receiptKey: undefined }, nonce, v.cluster, 1, MOCK)).rejects.toThrow('no receipt key');
-    await expect(verifyReceiptKey({ ...v.mockDoc, governance: undefined }, nonce, v.cluster, 1, MOCK)).rejects.toThrow('no governance');
+    const doc = await docOf({ node: 1 });
+    await expect(verifyReceiptKey({ ...doc, receiptKey: undefined }, nonce, v.cluster, 1, MOCK)).rejects.toThrow('no receipt key');
+    await expect(verifyReceiptKey({ ...doc, governance: undefined }, nonce, v.cluster, 1, MOCK)).rejects.toThrow('no governance');
   });
 });
 
@@ -163,6 +230,10 @@ describe('verifyAppCluster', () => {
   it('answers each replica key and the shared governance', async () => {
     const got = await verifyAppCluster(cluster([{ node: 1 }, { node: 2 }]), APP, MOCK);
     expect([...got.keys].map(([n, k]) => [n, hex(k)])).toEqual([
+      [1, hex(keyOf('1'))],
+      [2, hex(keyOf('2'))],
+    ]);
+    expect([...got.hybrid].map(([n, k]) => [n, hex(k)])).toEqual([
       [1, v.nodes['1']],
       [2, v.nodes['2']],
     ]);
@@ -198,12 +269,19 @@ describe('verifyAppCluster', () => {
     await expect(verifyAppCluster(cluster([{ node: 1, unbound: true }]), APP, MOCK)).rejects.toThrow('replica 1');
   });
 
+  it('refuses a replica that attests only its Ed25519 receipt key', async () => {
+    await expect(verifyAppCluster(cluster([{ node: 1 }, { node: 2, classic: true }]), APP, MOCK)).rejects.toThrow(
+      'replica 2: the attestation names no hybrid receipt key',
+    );
+  });
+
   it('refuses mock quotes without allowMock, and an app with no replica', async () => {
     await expect(verifyAppCluster(cluster([{ node: 1 }]), APP, {})).rejects.toThrow('mock quote refused');
     await expect(verifyAppCluster(cluster([]), APP, MOCK)).rejects.toThrow('no replica of app-1 attested');
   });
 });
 
+// Core signs every vector answer with both halves of the node's hybrid key.
 const jobAnswer = v.jobReceipt.answer;
 
 describe('verifyPipelineReceipt', () => {
@@ -214,9 +292,20 @@ describe('verifyPipelineReceipt', () => {
     expect(receipt).toEqual(JSON.parse(JSON.stringify(jobAnswer.receipt)));
   });
 
-  it('refuses the version 1 receipt core also signs, though its signature holds', async () => {
-    await refuses(verifyPipelineReceipt(both(), APP, RUN, v.receiptAnswer, MOCK), 'the receipt is version 1');
-    expect((await verifyReceiptSignature(v.receiptAnswer, keyOf('1'))).version).toBe(1);
+  it('refuses the version 1 receipt core also signs, though its signatures hold', async () => {
+    const answer = v.receiptAnswer;
+    await refuses(verifyPipelineReceipt(both(), APP, RUN, answer, MOCK), 'the receipt is version 1');
+    expect((await verifyReceiptSignature(answer, keyOf('1'), hybridOf('1'))).version).toBe(1);
+  });
+
+  it('refuses a receipt without its hybrid signature, though its Ed25519 signature holds', async () => {
+    const { hybridSignature: _, ...classic } = jobAnswer;
+    await refuses(verifyPipelineReceipt(both(), APP, RUN, classic as ReceiptAnswer, MOCK), 'carries no hybrid signature');
+  });
+
+  it("refuses a hybrid signature by another node's key", async () => {
+    const answer = await withHybrid(v.jobReceipt.answer, '2');
+    await refuses(verifyPipelineReceipt(both(), APP, RUN, answer, MOCK), 'not signed by that hybrid key');
   });
 
   it('refuses a receipt signed by a node that is not the one answering', async () => {
@@ -238,13 +327,13 @@ describe('verifyPipelineReceipt', () => {
 
   it('accepts params holding floats as core canonicalizes them', async () => {
     const answer = JSON.parse(v.floatAnswerText) as ReceiptAnswer;
-    const receipt = await verifyReceiptSignature(answer, keyOf('1'));
+    const receipt = await verifyReceiptSignature(answer, keyOf('1'), hybridOf('1'));
     expect(receipt.params).toMatchObject({ a: 0.1, b: 1e21, d: 5e-324, e: 1.5 });
   });
 
   it('accepts integers past 2^53 as core canonicalizes them (every number as f64)', async () => {
     const answer = JSON.parse(v.bigNumberAnswerText) as ReceiptAnswer;
-    const receipt = await verifyReceiptSignature(answer, keyOf('1'));
+    const receipt = await verifyReceiptSignature(answer, keyOf('1'), hybridOf('1'));
     expect(receipt.params).toMatchObject({ a: 9007199254740992, b: 5e18, c: -9223372036854775808, d: 1e19, e: 1e19 });
   });
 
@@ -287,11 +376,11 @@ describe('the client verifies under its own policy', () => {
   });
 });
 
-/** An answer for `receipt`, signed by node 1's key (the Rust program's seed), as the node would. */
+/** An answer for `receipt`, signed by node 1's key (the Rust program's seed) and its hybrid key, as the node would. */
 async function signed(receipt: unknown, node: unknown = 1): Promise<ReceiptAnswer> {
   const key = await privateKey(new Uint8Array(32).fill(11), false);
   const sig = new Uint8Array(await crypto.subtle.sign('Ed25519', key, receiptMessage(receipt)));
-  return { receipt, node, signature: hex(sig) };
+  return withHybrid({ receipt, node, signature: hex(sig) });
 }
 const goodReceipt = () => JSON.parse(JSON.stringify(jobAnswer.receipt)) as Record<string, any>; // eslint-disable-line @typescript-eslint/no-explicit-any
 
@@ -498,7 +587,7 @@ async function rereport(r: Doc, run: Doc, reason: string | null, seed = 0x41) {
 
 describe('a job-signed receipt', () => {
   it('verifies and names the one job key and its node', async () => {
-    const keys = await verifyJobReports((await verifyReceiptSignature(jobAnswer, keyOf('1'))) as PipelineReceipt);
+    const keys = await verifyJobReports((await verifyReceiptSignature(jobAnswer, keyOf('1'), hybridOf('1'))) as PipelineReceipt);
     expect([...keys]).toEqual([[JOB_KEY, 4]]);
   });
 
@@ -811,7 +900,7 @@ describe('each job key carries its job node attestation', () => {
 
 describe('the answer and the attestation keep to core schema', () => {
   it('refuses a field the answer does not have', async () => {
-    await refuses(verifyReceiptSignature({ ...jobAnswer, extra: 1 } as ReceiptAnswer, keyOf('1')), 'extra is not a known field');
+    await refuses(verifyReceiptSignature({ ...jobAnswer, extra: 1 } as ReceiptAnswer, keyOf('1'), hybridOf('1')), 'extra is not a known field');
   });
 
   it('refuses a u64 of 2^64, which core does not read', async () => {

@@ -977,7 +977,7 @@ open class PackagesApi(basePath: kotlin.String = defaultBasePath, client: Call.F
     /**
      * POST /packages
      * Upload a signed release
-     * A signed &#x60;.mpk&#x60;, checked as an install from the registry is (signature, artifact digests, &#x60;minRuntimeVersion&#x60;, the package&#39;s pinned signer, every service compiles). Only with &#x60;--dev&#x60;; otherwise &#x60;403 UPLOADS_DISABLED&#x60;. An upload is private to the organization &#x60;org&#x60; names (the caller a member, else &#x60;404&#x60;), else the caller&#39;s only one: &#x60;400 ORG_REQUIRED&#x60; in several; in none, it is private to the accounts that install it.  **Who:** an installer (an account holder, or an unscoped API key that is not read-only).
+     * A signed &#x60;.mpk&#x60;, checked as an install from the registry is (signature, artifact digests, &#x60;minRuntimeVersion&#x60;, the package&#39;s pinned signer and its hybrid key, every service compiles). Only with &#x60;--dev&#x60;; otherwise &#x60;403 UPLOADS_DISABLED&#x60;. An upload is private to the organization &#x60;org&#x60; names (the caller a member, else &#x60;404&#x60;), else the caller&#39;s only one: &#x60;400 ORG_REQUIRED&#x60; in several; in none, it is private to the accounts that install it.  **Who:** an installer (an account holder, or an unscoped API key that is not read-only).
      * @param body the &#x60;.mpk&#x60;
      * @param org  (optional)
      * @return PackageInstalled
@@ -1010,7 +1010,7 @@ open class PackagesApi(basePath: kotlin.String = defaultBasePath, client: Call.F
     /**
      * POST /packages
      * Upload a signed release
-     * A signed &#x60;.mpk&#x60;, checked as an install from the registry is (signature, artifact digests, &#x60;minRuntimeVersion&#x60;, the package&#39;s pinned signer, every service compiles). Only with &#x60;--dev&#x60;; otherwise &#x60;403 UPLOADS_DISABLED&#x60;. An upload is private to the organization &#x60;org&#x60; names (the caller a member, else &#x60;404&#x60;), else the caller&#39;s only one: &#x60;400 ORG_REQUIRED&#x60; in several; in none, it is private to the accounts that install it.  **Who:** an installer (an account holder, or an unscoped API key that is not read-only).
+     * A signed &#x60;.mpk&#x60;, checked as an install from the registry is (signature, artifact digests, &#x60;minRuntimeVersion&#x60;, the package&#39;s pinned signer and its hybrid key, every service compiles). Only with &#x60;--dev&#x60;; otherwise &#x60;403 UPLOADS_DISABLED&#x60;. An upload is private to the organization &#x60;org&#x60; names (the caller a member, else &#x60;404&#x60;), else the caller&#39;s only one: &#x60;400 ORG_REQUIRED&#x60; in several; in none, it is private to the accounts that install it.  **Who:** an installer (an account holder, or an unscoped API key that is not read-only).
      * @param body the &#x60;.mpk&#x60;
      * @param org  (optional)
      * @return ApiResponse<PackageInstalled?>

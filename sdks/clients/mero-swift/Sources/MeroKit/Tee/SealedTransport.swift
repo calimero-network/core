@@ -10,10 +10,13 @@ import FoundationNetworking
 // format implemented here byte for byte, are core's
 // `crates/server/src/sealed.rs`:
 //
-//   handshake   Noise_NK_25519_AESGCM_SHA256, prologue "calimero/sealed-http/v2"
-//     request   POST /sealed/handshake      0x02 ‖ transport_pk ‖ Noise message 1
-//     response  0x02 ‖ Noise message 2 (payload = session_id(16) ‖ lifetime secs, u32 BE)
-//     keys      (req key, resp key) = Split()
+//   handshake   Noise_NK_25519_AESGCM_SHA256 with ML-KEM-1024 (`Hybrid.swift`),
+//               prologue "calimero/sealed-http/v2+mlkem1024"
+//     request   POST /sealed/handshake      0x04 ‖ transport_pk ‖ Noise message 1
+//               (payload = ML-KEM-1024 encapsulation key)
+//     response  0x04 ‖ Noise message 2 (payload = session_id(16) ‖ lifetime secs, u32 BE
+//               ‖ ML-KEM-1024 ciphertext)
+//     keys      mixed from Split(), the ML-KEM secret and the handshake hash
 //   exchange    POST /sealed
 //     header    0x02 ‖ session_id(16) ‖ request_id (u64 BE; from 1, each used once)
 //     request   header ‖ AES-256-GCM(req key, nonce = request_id ‖ 0u32, aad = header, inner)
@@ -21,6 +24,12 @@ import FoundationNetworking
 //               nonce = request_id ‖ frame index (u32 BE, from 0), aad = header, kind ‖ data)
 //               kind 0 = head (JSON), 1 = body bytes, 2 = end; no end frame = cut short
 //     inner     u32 BE head length ‖ head (JSON) ‖ body
+//
+// The hybrid handshake is the only one: there is no classic (X25519-only)
+// fallback. A node refuses a classic handshake (`400 post_quantum_required`),
+// and a release before the hybrid handshake answers `400 malformed`; either
+// surfaces as a ``SealedTransportError``. Envelopes keep version 2.
+// Spec: https://calimero-network.github.io/core/protocol/encryption/#in-transit
 //
 // A node speaks plain HTTP, and any TLS in front of it ends outside the
 // enclave, at whatever proxy or relay the operator runs; so everything
@@ -102,6 +111,9 @@ public enum TransportKeySource: Sendable {
 /// renewed a minute before the node would drop it. A session the node has
 /// forgotten (`unknown_session`) is reopened and the request sent again — the
 /// node refused it before running anything, so that is safe.
+///
+/// Every session also agrees an ML-KEM-1024 key, so a handshake recorded now
+/// stays closed to a quantum computer later.
 public actor SealedTransport {
     /// Where a session is opened, relative to the node's base URL (nodes from 1.0.0-rc.25 on).
     /// (== mero-js `HANDSHAKE_PATH`.)
@@ -111,8 +123,8 @@ public actor SealedTransport {
     /// Content type of every sealed body. (== mero-js `SEALED_CONTENT_TYPE`.)
     public static let contentType = "application/vnd.calimero.sealed"
 
+    /// The envelope's version byte (the handshake's is ``HybridHandshake/version``).
     static let version: UInt8 = 2
-    static let prologue = Data("calimero/sealed-http/v2".utf8)
     static let sessionIdLength = 16
     static let headerLength = 1 + sessionIdLength + 8
     static let frameHead: UInt8 = 0
@@ -120,8 +132,8 @@ public actor SealedTransport {
     static let frameEnd: UInt8 = 2
     /// The largest frame the node sends: a kind byte, at most 64 KiB of data, a tag.
     static let maxFrameLength = 1 + 64 * 1024 + 16
-    /// Far more than a handshake reply (69 bytes) ever is.
-    static let maxHandshakeReply = 1024
+    /// Far more than a handshake reply (1637 bytes) ever is.
+    static let maxHandshakeReply = 4096
     /// Open a new session this long before the node would drop the current one.
     static let renewBefore: TimeInterval = 60
     static let nullBodyStatuses: Set<Int> = [101, 204, 205, 304]
@@ -288,6 +300,7 @@ public actor SealedTransport {
             return try await Self.handshake(carrier, nodeURL: nodeURL, key: try await checkedKey(), sleep: sleep)
         } catch is StaleTransportKeyError {
             guard let attest else { throw StaleTransportKeyError() }
+            // The node restarted: attest its new key.
             transportKey = Task { try await attest() }
             return try await Self.handshake(carrier, nodeURL: nodeURL, key: try await checkedKey(), sleep: sleep)
         }
@@ -314,9 +327,13 @@ public actor SealedTransport {
         }
     }
 
+    /// One hybrid handshake, under a fresh ML-KEM-1024 key pair.
     static func handshakeOnce(_ carrier: URLSession, nodeURL: String, key: Data) async throws -> SealedSession {
-        let noise = try NoiseInitiator(remoteStatic: key, prologue: prologue)
-        let request = try envelopeRequest(nodeURL + handshakePath, body: Data([version]) + key + noise.message1)
+        let kem = try KemInitiator.generate()
+        let noise = try NoiseInitiator(
+            remoteStatic: key, prologue: HybridHandshake.prologue, payload: kem.encapsulationKey)
+        let request = try envelopeRequest(
+            nodeURL + handshakePath, body: Data([HybridHandshake.version]) + key + noise.message1)
         let (data, response) = try await carrier.data(for: request)
         let http = response as? HTTPURLResponse
         guard http?.value(forHTTPHeaderField: "Content-Type") == contentType else {
@@ -326,26 +343,52 @@ public actor SealedTransport {
         guard data.count <= maxHandshakeReply else {
             throw TeeTrustError("The handshake reply is malformed: it is too long")
         }
-        return try sessionFrom(noise, reply: data)
+        return try sessionFrom(noise, reply: data, kem: kem)
     }
 
-    /// Finish the handshake with the node's reply. (== mero-js `sessionFrom`, for the published vectors.)
-    static func sessionFrom(_ noise: NoiseInitiator, reply: Data, now: Date = Date()) throws -> SealedSession {
+    /// Finish the handshake with the node's reply; `kem` holds the ML-KEM key
+    /// pair whose ciphertext follows the lifetime. A reply of any other
+    /// version (a classic one's `0x02`) is refused. (== mero-js `sessionFrom`.)
+    static func sessionFrom(
+        _ noise: NoiseInitiator, reply: Data, kem: KemInitiator, now: Date = Date()
+    ) throws -> SealedSession {
         let reply = Data(reply)
-        guard reply.first == version else { throw TeeTrustError("The handshake reply is malformed") }
-        let finished: (payload: Data, split: (Data, Data))
+        guard reply.first == HybridHandshake.version else {
+            throw TeeTrustError("The handshake reply is malformed")
+        }
+        let finished: NoiseFinish
         do {
             finished = try noise.finish(Data(reply.dropFirst()))
         } catch {
             throw TeeTrustError("The handshake reply did not open: it did not come from the attested node")
         }
         let payload = finished.payload
-        guard payload.count == sessionIdLength + 4 else { throw TeeTrustError("The handshake reply is malformed") }
+        guard payload.count == sessionIdLength + 4 + HybridHandshake.ciphertextLength else {
+            throw TeeTrustError("The handshake reply is malformed")
+        }
         let lifetime = BigEndian.readU32(payload, at: sessionIdLength)
-        return SealedSession(
-            requestKey: SymmetricKey(data: finished.split.0), responseKey: SymmetricKey(data: finished.split.1),
-            sessionId: Data(payload.prefix(sessionIdLength)),
-            renewAt: now.addingTimeInterval(TimeInterval(lifetime) - renewBefore))
+        let secret: Data
+        do {
+            secret = try kem.decapsulate(Data(payload.dropFirst(sessionIdLength + 4)))
+        } catch {
+            throw TeeTrustError("The handshake reply is malformed")
+        }
+        let keys = HybridHandshake.mix(
+            handshakeHash: finished.handshakeHash, request: finished.split.0, response: finished.split.1,
+            kemSecret: secret)
+        return session(
+            requestKey: keys.0, responseKey: keys.1, sessionId: Data(payload.prefix(sessionIdLength)),
+            lifetime: lifetime, now: now)
+    }
+
+    /// A session under the two keys a handshake agreed. (== mero-js
+    /// `sessionOf`, for the published envelope vectors.)
+    static func session(
+        requestKey: Data, responseKey: Data, sessionId: Data, lifetime: UInt32, now: Date = Date()
+    ) -> SealedSession {
+        SealedSession(
+            requestKey: SymmetricKey(data: requestKey), responseKey: SymmetricKey(data: responseKey),
+            sessionId: sessionId, renewAt: now.addingTimeInterval(TimeInterval(lifetime) - renewBefore))
     }
 
     /// Seal one request under the session's next request id. (== mero-js `sealRequest`.)

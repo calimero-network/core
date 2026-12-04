@@ -15,7 +15,6 @@ eyre.workspace = true
 futures-util.workspace = true
 ed25519-dalek.workspace = true
 hex.workspace = true
-hpke.workspace = true
 serde_json_canonicalizer.workspace = true
 sha2.workspace = true
 reqwest = { workspace = true, features = ["json", "stream"] }
@@ -25,6 +24,7 @@ serde_json.workspace = true
 thiserror.workspace = true
 tokio = { workspace = true, features = ["sync", "time", "rt", "io-util"] }
 url.workspace = true
+x-wing.workspace = true
 zeroize.workspace = true
 
 calimero-identity.workspace = true
@@ -32,8 +32,10 @@ calimero-primitives.workspace = true
 calimero-sealed.workspace = true
 calimero-tee-attestation.workspace = true
 calimero-tee-release.workspace = true
+calimero-utils-tls.workspace = true
 
 [dev-dependencies]
+calimero-utils-tls = { workspace = true, features = ["testing"] }
 tokio = { workspace = true, features = ["macros", "rt-multi-thread", "test-util", "net"] }
 axum.workspace = true
 tower.workspace = true
@@ -42,6 +44,7 @@ calimero-sealed = { workspace = true, features = ["testing"] }
 # A verified-quote result without TDX, for the measurement checks' tests.
 calimero-tee-attestation = { workspace = true, features = ["mock-attestation"] }
 tempfile.workspace = true
+x25519-dalek.workspace = true
 
 [features]
 testing = ["calimero-identity/testing"]

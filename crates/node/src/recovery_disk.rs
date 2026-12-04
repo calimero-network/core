@@ -2,19 +2,25 @@
 //! whoever upgrades the app ([`crate::system::SystemState::backup_holder`]),
 //! never with K_c, so they outlive every mero-kms.
 //!
-//! A file is `MAGIC`, the header's length (u32, big-endian), the header
-//! (JSON, [`Header`]), the node's 64-byte Ed25519 signature over
-//! [`SIGNING_LABEL`] and the header bytes, then the body. The body is the
-//! plaintext sealed as a file is ([`crate::files::FileSealer`]: 64 KiB
-//! AES-256-GCM chunks) under a fresh data key; that key is sealed to the
-//! holder's X25519 public key with HPKE (RFC 9180, base mode,
-//! DHKEM(X25519, HKDF-SHA256), HKDF-SHA256, AES-256-GCM; [`HPKE_INFO`],
-//! [`HPKE_AAD`]) into `enc` and `wrappedKey`. The header names the
-//! ciphertext's SHA-256 and the plaintext's size and SHA-256, so the
-//! signature covers every byte.
+//! A file is its format's magic line ([`MAGIC_V3`]), the header's length (u32,
+//! big-endian), the header (JSON, [`Header`]), the node's signature over the
+//! format's signing label and the header bytes, then the body. A node writes
+//! format 3 only: the signature is the receipt key's hybrid
+//! `ed25519+ml-dsa-65` one ([`signature_bytes`]), the header naming that key
+//! (`signingKeyHybrid`). The body is the plaintext sealed as a file is
+//! ([`crate::files::FileSealer`]: 64 KiB AES-256-GCM chunks) under a fresh
+//! data key; that key is sealed to the holder's X-Wing public key with HPKE
+//! (RFC 9180, base mode, HKDF-SHA256, AES-256-GCM, `kem: "x-wing"`) into `enc`
+//! and `wrappedKey`. Format 2 ([`MAGIC_V2`], the same sealing under an Ed25519
+//! signature) is still read; format 1 ([`MAGIC`], sealed to an X25519 key) is
+//! refused
+//! ([Recovery files](https://calimero-network.github.io/core/protocol/storage/#recovery-files)).
+//! The header names the ciphertext's SHA-256 and the plaintext's size and
+//! SHA-256, so the signature covers every byte.
 //!
 //! The signing key is the node's receipt key, and the header carries its
-//! attestation (`purpose=receipts`, nonce [`attestation_nonce`]): whoever
+//! attestation (`purpose=receipts`, nonce [`attestation_nonce`], binding the
+//! hybrid key, `receipt-key.v4`): whoever
 //! opens a file checks, against Intel's root and the mero-tee release's
 //! signed measurements, that attested hardware wrote it. The node holds
 //! only public keys: nothing it keeps opens a file it wrote.
@@ -28,8 +34,8 @@ use std::fs::File;
 use std::io::{BufReader, BufWriter, Read, Write};
 use std::path::{Path, PathBuf};
 
+use calimero_identity::hybrid::HybridKeyPair;
 use calimero_log::PortableRow;
-use ed25519_dalek::{Signer, SigningKey};
 use eyre::Result as EyreResult;
 use ring::digest::{Context, SHA256};
 use serde::{Deserialize, Serialize};
@@ -38,8 +44,10 @@ use zeroize::{Zeroize, Zeroizing};
 
 use calimero_client::recovery::signing_message;
 pub use calimero_client::recovery::{
-    attestation_nonce, new_keypair, open_key, public_of, seal_key, verify_header, BackupHolder,
-    Header, Kind, FORMAT, HPKE_AAD, HPKE_INFO, MAGIC, MAX_HEADER_BYTES, SIGNING_LABEL, SUFFIX,
+    attestation_nonce, format_of, magic, new_keypair, open_key, public_of, seal_key,
+    signature_bytes, verify_header, BackupHolder, Header, Kind, Recipient, X25519BackupKey, FORMAT,
+    FORMAT_HYBRID, FORMAT_X25519, FORMAT_X_WING, KEM_X_WING, MAGIC, MAGIC_V2, MAGIC_V3,
+    MAX_HEADER_BYTES, SUFFIX,
 };
 
 use crate::files::{FileOpener, FileSealer};
@@ -95,10 +103,18 @@ impl Drop for AppMeta {
     }
 }
 
-/// The node's signer: its receipt key and that key's attestation.
+/// The node's signer: its hybrid receipt key and that key's attestation
+/// (`receipt-key.v4`). Every file it signs is format 3.
 pub struct NodeSigner<'a> {
-    pub key: &'a SigningKey,
+    pub key: &'a HybridKeyPair,
     pub attestation: &'a Value,
+}
+
+impl NodeSigner<'_> {
+    /// The signature over a format-3 header.
+    fn sign(&self, header_bytes: &[u8]) -> Vec<u8> {
+        self.key.sign(&signing_message(FORMAT_HYBRID, header_bytes))
+    }
 }
 
 /// A file's name: what it holds, then the index and time, so names sort
@@ -133,7 +149,7 @@ fn hex_sha256(ctx: Context) -> String {
 pub fn write(
     dir: &Path,
     subject: Subject,
-    recipient: &[u8; 32],
+    recipient: &Recipient,
     signer: &NodeSigner<'_>,
     body: impl FnOnce(&mut dyn FnMut(&[u8]) -> EyreResult<()>) -> EyreResult<()>,
 ) -> EyreResult<Option<PathBuf>> {
@@ -159,7 +175,7 @@ fn write_parts(
     body_tmp: &Path,
     file_tmp: &Path,
     subject: Subject,
-    recipient: &[u8; 32],
+    recipient: &Recipient,
     signer: &NodeSigner<'_>,
     body: impl FnOnce(&mut dyn FnMut(&[u8]) -> EyreResult<()>) -> EyreResult<()>,
 ) -> EyreResult<()> {
@@ -186,8 +202,9 @@ fn write_parts(
         cipher.flush()?;
         drop(cipher);
         let (enc, wrapped) = seal_key(recipient, &data_key)?;
+        let format = FORMAT_HYBRID;
         let header = Header {
-            format: FORMAT,
+            format,
             kind: subject.kind,
             holder: subject.holder,
             cluster: subject.cluster,
@@ -200,23 +217,25 @@ fn write_parts(
             merod: subject.merod,
             release: subject.release,
             node: subject.node,
-            recipient: hex::encode(recipient),
+            recipient: recipient.to_hex(),
             enc: hex::encode(enc),
             wrapped_key: hex::encode(wrapped),
+            kem: Some(KEM_X_WING.to_owned()),
             size: done.size,
             sha256: hex::encode(done.sha256),
             body_bytes: cipher_bytes,
             body_sha256: hex_sha256(cipher_hash),
-            signing_key: hex::encode(signer.key.verifying_key().to_bytes()),
+            signing_key: hex::encode(signer.key.public_key().ed25519()),
+            signing_key_hybrid: Some(hex::encode(signer.key.public_key().as_bytes())),
             attestation: signer.attestation.clone(),
         };
         let header_bytes = serde_json::to_vec(&header)?;
-        let signature = signer.key.sign(&signing_message(&header_bytes));
+        let signature = signer.sign(&header_bytes);
         let mut file = BufWriter::new(File::create(file_tmp)?);
-        file.write_all(MAGIC)?;
+        file.write_all(magic(format))?;
         file.write_all(&u32::try_from(header_bytes.len())?.to_be_bytes())?;
         file.write_all(&header_bytes)?;
-        file.write_all(&signature.to_bytes())?;
+        file.write_all(&signature)?;
         let _copied = std::io::copy(&mut File::open(body_tmp)?, &mut file)?;
         let file = file.into_inner().map_err(|e| eyre::eyre!("{e}"))?;
         file.sync_all()?;
@@ -232,7 +251,8 @@ pub struct Opened {
     /// The header as signed, and the node's signature over it, for a reader
     /// that checks it again.
     pub header_bytes: Vec<u8>,
-    pub signature: [u8; 64],
+    /// [`signature_bytes`] of the format.
+    pub signature: Vec<u8>,
     pub path: PathBuf,
     body_offset: u64,
 }
@@ -240,11 +260,11 @@ pub struct Opened {
 /// Read and check a recovery file's header and signature.
 pub fn read(path: &Path) -> EyreResult<Opened> {
     let mut f = BufReader::new(File::open(path)?);
-    let mut magic = vec![0; MAGIC.len()];
-    f.read_exact(&mut magic)?;
-    if magic != MAGIC {
+    let mut first = vec![0; MAGIC.len()];
+    f.read_exact(&mut first)?;
+    let Some(format) = format_of(&first) else {
         eyre::bail!("{} is not a recovery file", path.display());
-    }
+    };
     let mut len = [0; 4];
     f.read_exact(&mut len)?;
     let len = usize::try_from(u32::from_be_bytes(len))?;
@@ -253,11 +273,18 @@ pub fn read(path: &Path) -> EyreResult<Opened> {
     }
     let mut header_bytes = vec![0; len];
     f.read_exact(&mut header_bytes)?;
-    let mut signature = [0; 64];
+    let mut signature = vec![0; signature_bytes(format)];
     f.read_exact(&mut signature)?;
     let header = verify_header(&header_bytes, &signature)
         .map_err(|e| eyre::eyre!("{}: {e}", path.display()))?;
-    let body_offset = (MAGIC.len() + 4 + len + 64) as u64;
+    if header.format != format {
+        eyre::bail!(
+            "{}: the first line is format {format}, the header {}",
+            path.display(),
+            header.format
+        );
+    }
+    let body_offset = (MAGIC.len() + 4 + len + signature.len()) as u64;
     let file_bytes = std::fs::metadata(path)?.len();
     if file_bytes != body_offset + header.body_bytes {
         eyre::bail!(
@@ -547,8 +574,8 @@ mod tests {
         }
     }
 
-    fn signer_key() -> SigningKey {
-        SigningKey::from_bytes(&[3; 32])
+    fn signer_key() -> HybridKeyPair {
+        HybridKeyPair::from_seed(&[3; 32])
     }
 
     fn rows() -> Vec<PortableRow> {
@@ -566,14 +593,14 @@ mod tests {
         rows
     }
 
-    /// An app's rows written to the holder's key read back only with that
-    /// key, after the node's signature, every byte as written.
+    /// An app's rows written to the holder's X-Wing key read back only with that
+    /// key, after the node's hybrid signature, every byte as written: format 3.
     #[test]
     fn an_app_file_opens_only_with_its_holders_key() {
         let dir = tempfile::tempdir().unwrap();
         let (secret, public) = new_keypair();
         let key = signer_key();
-        let attestation = serde_json::json!({ "mock": true });
+        let attestation = serde_json::json!({ "mock": true, "hybrid": true });
         let signer = NodeSigner {
             key: &key,
             attestation: &attestation,
@@ -596,7 +623,17 @@ mod tests {
         );
         let opened = read(&path).unwrap();
         assert_eq!(opened.header.app.as_deref(), Some("app"));
-        assert_eq!(opened.header.recipient, hex::encode(public));
+        assert_eq!(opened.header.recipient, public.to_hex());
+        assert_eq!(opened.header.format, FORMAT_HYBRID);
+        assert!(std::fs::read(&path)
+            .unwrap()
+            .starts_with(magic(FORMAT_HYBRID)));
+        assert_eq!(opened.signature.len(), signature_bytes(FORMAT_HYBRID));
+        assert_eq!(
+            opened.header.signing_key_hybrid,
+            Some(hex::encode(key.public_key().as_bytes()))
+        );
+        assert_eq!(opened.header.attestation, attestation);
         let data_key = open_key(&opened.header, &secret).unwrap();
         let mut back = Vec::new();
         let got = opened
@@ -612,7 +649,8 @@ mod tests {
         assert!(open_key(&opened.header, &other).is_err());
     }
 
-    /// A changed header or body is refused before anything opens.
+    /// A changed header, signature or body is refused before anything
+    /// opens.
     #[test]
     fn a_tampered_file_is_refused() {
         let dir = tempfile::tempdir().unwrap();
@@ -646,6 +684,23 @@ mod tests {
         bad[last] ^= 1;
         std::fs::write(&path, &bad).unwrap();
         assert!(read(&path).unwrap().whole(&data_key).is_err());
+        // The signature's last byte (ML-DSA's): it fails.
+        let opened = read(&path).unwrap();
+        let mut bad = good.clone();
+        let at = (opened.body_offset - 1) as usize;
+        bad[at] ^= 1;
+        std::fs::write(&path, &bad).unwrap();
+        assert!(read(&path).is_err());
+        // Under another format's first line: the header's format is not the line's.
+        for line in [MAGIC, MAGIC_V2, MAGIC_V3] {
+            if good.starts_with(line) {
+                continue;
+            }
+            let mut bad = good.clone();
+            bad[..MAGIC.len()].copy_from_slice(line);
+            std::fs::write(&path, &bad).unwrap();
+            assert!(read(&path).is_err());
+        }
         // A file cut short.
         std::fs::write(&path, &good[..good.len() - 1]).unwrap();
         assert!(read(&path).is_err());
@@ -676,6 +731,6 @@ mod tests {
     #[test]
     fn a_holders_public_key_follows_from_its_secret() {
         let (secret, public) = new_keypair();
-        assert_eq!(public_of(&secret).unwrap(), public);
+        assert_eq!(public_of(&secret), public);
     }
 }

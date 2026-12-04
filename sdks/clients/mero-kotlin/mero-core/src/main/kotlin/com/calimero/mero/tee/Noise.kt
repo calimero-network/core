@@ -143,6 +143,9 @@ internal class SymmetricState {
         return plaintext
     }
 
+    /** The handshake hash `h`, which binds everything mixed in so far. */
+    fun handshakeHash(): ByteArray = h.copyOf()
+
     /** The initiator-to-responder key, then the responder-to-initiator key. */
     fun split(): Pair<ByteArray, ByteArray> = hkdf2(ck, ByteArray(0))
 
@@ -163,9 +166,13 @@ internal class SymmetricState {
     }
 }
 
-/** What finishing the handshake yields: the responder's payload and the two transport keys. */
+/**
+ * What finishing the handshake yields: the responder's payload, the handshake hash after it (a
+ * hybrid handshake's key mix is salted with it) and the two transport keys.
+ */
 internal class NoiseFinished(
     val payload: ByteArray,
+    val handshakeHash: ByteArray,
     val split: Pair<ByteArray, ByteArray>,
 )
 
@@ -183,18 +190,20 @@ internal class NoiseInitiator internal constructor(
         state.mixHash(remoteEphemeral)
         state.mixKey(ephemeral.dh(remoteEphemeral))
         val payload = state.decryptAndHash(message2.copyOfRange(DH_LEN, message2.size))
-        return NoiseFinished(payload, state.split())
+        return NoiseFinished(payload, state.handshakeHash(), state.split())
     }
 
     companion object {
         /**
-         * Start an NK handshake to [remoteStatic]. [fixedEphemeral] pins the ephemeral
-         * secret, for the published test vectors only.
+         * Start an NK handshake to [remoteStatic], carrying [payload] in message 1 (the hybrid
+         * handshake's ML-KEM encapsulation key; empty only in the published envelope vectors'
+         * handshake). [fixedEphemeral] pins the ephemeral secret, for those vectors only.
          */
         fun initiate(
             remoteStatic: ByteArray,
             prologue: ByteArray,
             fixedEphemeral: ByteArray? = null,
+            payload: ByteArray = ByteArray(0),
         ): NoiseInitiator {
             val state = SymmetricState()
             state.mixHash(prologue)
@@ -204,7 +213,7 @@ internal class NoiseInitiator internal constructor(
             val ephemeral = X25519KeyPair.of(fixedEphemeral)
             state.mixHash(ephemeral.publicKey)
             state.mixKey(ephemeral.dh(remoteStatic))
-            return NoiseInitiator(state, ephemeral, concat(ephemeral.publicKey, state.encryptAndHash(ByteArray(0))))
+            return NoiseInitiator(state, ephemeral, concat(ephemeral.publicKey, state.encryptAndHash(payload)))
         }
     }
 }

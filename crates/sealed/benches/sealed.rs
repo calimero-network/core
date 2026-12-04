@@ -4,6 +4,14 @@
 //! same request sent plain to the same server, so the difference is the
 //! envelope (AES-256-GCM both ways, framing, the replay window), not HTTP.
 //! The Noise handshake runs once, before the timed rounds, as a session lasts.
+//!
+//! `handshake` times opening a session (X25519 + ML-KEM-1024,
+//! `calimero_sealed::hybrid`), both halves' work and one loopback round trip, with the node's handshake rate out of the way.
+
+#![allow(
+    clippy::disallowed_methods,
+    reason = "its reqwest clients speak plain HTTP to loopback, where TLS never runs"
+)]
 
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -25,7 +33,11 @@ async fn length(body: Bytes) -> String {
 }
 
 async fn serve() -> (Url, Arc<SealedTransport>) {
-    let transport = Arc::new(SealedTransport::generate(&SealedOptions::default()));
+    let transport = Arc::new(SealedTransport::generate(&SealedOptions {
+        // The handshake bench opens sessions far past the default rate.
+        handshakes_per_second: Some(1_000_000),
+        ..SealedOptions::default()
+    }));
     let app = Router::new().route("/{*rest}", post(length));
     // The envelope wraps the router from outside, as the node does.
     let app = tower::Layer::layer(
@@ -104,5 +116,31 @@ fn request(c: &mut Criterion) {
     group.finish();
 }
 
-criterion_group!(benches, request);
+fn handshake(c: &mut Criterion) {
+    let rt = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(2)
+        .enable_all()
+        .build()
+        .expect("a runtime");
+    let http = reqwest::Client::new();
+    let mut group = c.benchmark_group("handshake");
+    let (url, transport) = rt.block_on(serve());
+    group.bench_function("hybrid", |b| {
+        b.iter_custom(|iters| {
+            rt.block_on(async {
+                let start = Instant::now();
+                for _ in 0..iters {
+                    Client::with_key(url.clone(), http.clone(), transport.public_key())
+                        .connect()
+                        .await
+                        .expect("a session opens");
+                }
+                start.elapsed()
+            })
+        });
+    });
+    group.finish();
+}
+
+criterion_group!(benches, request, handshake);
 criterion_main!(benches);

@@ -11,7 +11,8 @@ import UnitModel from '../../../components/diagrams/UnitModel.astro';
 
 Once your app compiles, it still has to become something a node can install.
 That deliverable is an **`.mpk` bundle**: a single archive carrying your
-`calimero:app` component, a `manifest.json`, and an Ed25519 signature.
+`calimero:app` component, a `manifest.json`, and its signatures: Ed25519, and
+beside it a post-quantum hybrid one (`ed25519+ml-dsa-65`) made from the same key.
 This page walks the builder workflow that produces one.
 
 Every step is a `meroctl app` subcommand: `build` compiles the components, `signer`
@@ -441,6 +442,18 @@ that key's seed is public, only a development node (`--dev` or
 signature also binds the wasm bytes: each wasm artifact is checked against the
 SHA-256 the signed manifest records for it. The exact verification rules are
 documented in [Upgrades & migration](/protocol/upgrades/).
+</Aside>
+
+<Aside type="caution" title="Your key signs hybrid, and a node holds you to it">
+`meroctl app sign`, `app pack` (with `--key` or `--dev`) and mero-js's
+`packComputePackage` (from a seed) write `signature.hybrid` beside the Ed25519
+signature: the same 32-byte key makes an ML-DSA-65 key, so the key file and
+your signer id do not change. Once a cluster on 1.0.0-rc.41 has installed a
+release of yours signed this way, it refuses a later release of yours without
+one (`403 HYBRID_SIGNATURE_REQUIRED`), and so does the registry for that package;
+sign with a current `meroctl`. A non-extractable WebCrypto key in mero-js signs
+Ed25519 alone. See
+[Hybrid publisher signatures](/protocol/applications/#hybrid-publisher-signatures).
 </Aside>
 
 <CardGrid>

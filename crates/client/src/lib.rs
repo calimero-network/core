@@ -205,7 +205,9 @@ pub struct Session {
 /// receipt key, and the governance they all attest.
 #[derive(Clone, Debug)]
 pub struct AttestedCluster {
-    pub keys: std::collections::BTreeMap<u64, [u8; 32]>,
+    /// Each replica's hybrid receipt key: a receipt from it carries both halves'
+    /// signatures.
+    pub keys: std::collections::BTreeMap<u64, calimero_identity::hybrid::HybridPublicKey>,
     pub governance: attest::Governance,
     /// The cluster name the entry node gave and every replica's quote bound.
     pub cluster: String,
@@ -240,8 +242,9 @@ impl Client {
     /// Verify every replica of `app`: each one's quote over a fresh nonce,
     /// held to this client's policy, binding its receipt key, the cluster's
     /// governance, and the cluster and node id the entry node names over the
-    /// attested channel (it fetches the replicas' documents in the clear, so
-    /// their own `cluster` and `node` fields count for nothing). Answers the
+    /// attested channel (it fetches the replicas' documents over its sealed
+    /// channel to each, a node of a release before that in the clear, so their
+    /// own `cluster` and `node` fields count for nothing). Answers the
     /// attested receipt key per node (a receipt from any other key, or from a
     /// node not in this map, is not one to trust) and the governance every
     /// replica attests: who may move the app to new code.
@@ -262,10 +265,10 @@ impl Client {
             if doc.node != node {
                 return Err(eyre::eyre!("replica {node} answered as node {}", doc.node).into());
             }
-            let (key, rules) =
-                attest::verify_receipt_key(&doc, &nonce, cluster, node, &self.policy)
-                    .await
-                    .map_err(|e| eyre::eyre!("replica {node}: {e:#}"))?;
+            let attested = attest::verify_receipt_keys(&doc, &nonce, cluster, node, &self.policy)
+                .await
+                .map_err(|e| eyre::eyre!("replica {node}: {e:#}"))?;
+            let (key, rules) = (attested.hybrid, attested.governance);
             // One cluster, one set of rules: replicas that disagree are not it.
             if governance.as_ref().is_some_and(|g| *g != rules) {
                 return Err(eyre::eyre!("replica {node} attests other governance").into());
@@ -469,11 +472,11 @@ impl Client {
 
     /// Start handing `org` to the signed-in account `account` with the
     /// recovery `seed`, which signs here and is never sent. Answers
-    /// `{ startedAt, readyAt }`.
+    /// `{ startedAt, readyAt }`. Signs hybrid (`calimero.org-recovery.v2`)
+    /// ([Hybrid recovery keys](https://calimero-network.github.io/core/protocol/organizations/#hybrid-recovery-keys)).
     pub async fn start_recovery(&self, org: &str, account: &str, seed: &[u8; 32]) -> Result<Value> {
-        use calimero_identity::recovery::sign_recovery;
         let nonce = calimero_identity::b64url(&calimero_identity::random::<16>());
-        let signature = sign_recovery(seed, org, account, &nonce);
+        let signature = calimero_identity::recovery::sign_recovery_v2(seed, org, account, &nonce);
         let started = self.orgs().recovery_start(org, &nonce, &signature).await?;
         route::value(&started)
     }

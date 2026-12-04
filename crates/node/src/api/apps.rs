@@ -6,8 +6,9 @@
 )]
 use super::*;
 
-/// `GET /apps/{app}/attestation`'s query: only the nonce, since the app is the path's and
-/// the purpose is always `receipts`. Other parameters are ignored, as they always were.
+/// `GET /apps/{app}/attestation`'s query: the nonce, since the app is the path's and the
+/// purpose is always `receipts`, and whether to ask each replica for its hybrid key. Other
+/// parameters are ignored, as they always were.
 #[derive(Deserialize)]
 pub(super) struct AppAttestQuery {
     nonce: String,
@@ -30,18 +31,20 @@ async fn app_attestation(
         let Some(addr) = node.sys(|s| s.nodes.get(id).map(|n| n.addr.clone())) else {
             continue;
         };
-        let doc: Result<Value, String> = async {
-            let mut url: url::Url = addr.parse().map_err(|e| format!("{e}"))?;
-            url = url.join("attestation").map_err(|e| format!("{e}"))?;
-            let _q = url
-                .query_pairs_mut()
+        // Through the replica's sealed channel, so the answer is the
+        // replica's own.
+        let path = {
+            let mut query = url::form_urlencoded::Serializer::new(String::new());
+            let _q = query
                 .append_pair("nonce", &q.nonce)
                 .append_pair("purpose", "receipts");
-            node.http
-                .get(url)
-                .send()
+            format!("attestation?{}", query.finish())
+        };
+        let doc: Result<Value, String> = async {
+            node.peer_stream(&addr, &path)
                 .await
-                .and_then(reqwest::Response::error_for_status)
+                .map_err(|e| format!("{e:#}"))?
+                .error_for_status()
                 .map_err(|e| e.to_string())?
                 .json::<Value>()
                 .await
@@ -60,7 +63,8 @@ async fn app_attestation(
         });
     }
     // The cluster, said over the caller's attested channel: what each
-    // replica's quote must bind, since the documents came in the clear.
+    // replica's quote must bind, since a document's own fields are only what
+    // the replica put in it.
     Ok(Json(AppAttestations {
         app_id,
         cluster: node.config.cluster.clone(),

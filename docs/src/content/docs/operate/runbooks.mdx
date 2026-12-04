@@ -313,8 +313,8 @@ node ever holds that key's private half.
 
 ### Before: set the backup key
 
-Do this once the cluster is formed, on every release from 1.0.0-rc.20 (`409
-FEATURE_NOT_ACTIVE` while an older node is registered):
+Do this once the cluster is formed. `recovery-keygen` makes an X-Wing key (an
+X25519 key is refused `400 POST_QUANTUM_REQUIRED`):
 
 ```bash
 # on a machine that is not a node; keep operator-backup.key offline

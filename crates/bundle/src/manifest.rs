@@ -250,6 +250,25 @@ pub struct BundleSignature {
     /// When it was signed (ISO 8601), if the signer said.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub signed_at: Option<String>,
+    /// The hybrid signature from the same seed, beside the Ed25519 one. Required:
+    /// `verify_manifest_signature` refuses a manifest without it (`HybridSignatureRequired`);
+    /// it is optional here only so such a manifest parses and is refused by name
+    /// ([Hybrid publisher signatures](https://calimero-network.github.io/core/protocol/applications/#hybrid-publisher-signatures)).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hybrid: Option<BundleHybridSignature>,
+}
+
+/// A manifest's `signature.hybrid`: `ed25519+ml-dsa-65` over the domain-tagged
+/// (`calimero.bundle.manifest.v2\0`) SHA-256 of the canonical manifest.
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BundleHybridSignature {
+    /// `ed25519+ml-dsa-65`.
+    pub algorithm: String,
+    /// The hybrid public key (Ed25519's 32 bytes, then ML-DSA-65's 1952), base64url.
+    pub public_key: String,
+    /// Both halves' signatures (64 + 3309 bytes), base64url.
+    pub signature: String,
 }
 
 /// A named service of a multi-service bundle.

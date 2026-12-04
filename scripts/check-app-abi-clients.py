@@ -83,7 +83,7 @@ import PackageDescription
 
 let package = Package(
     name: "GoldenClients",
-    platforms: [.iOS(.v15), .macOS(.v12)],
+    platforms: [.iOS("26.0"), .macOS("26.0")],
     dependencies: [
         .package(path: "{SWIFT_SDK}"),
     ],

@@ -191,8 +191,8 @@ pub(super) struct AppTeamRow {
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(super) struct OrgBody {
     name: String,
-    /// The organization's recovery key (base64url Ed25519 public key): the
-    /// creator keeps the seed ([Organization recovery](https://calimero-network.github.io/core/protocol/organizations/#recovery)).
+    /// The organization's recovery key (base64url hybrid `ed25519+ml-dsa-65` public key; an
+    /// Ed25519 one is refused `400 POST_QUANTUM_REQUIRED`): the creator keeps the seed ([Organization recovery](https://calimero-network.github.io/core/protocol/organizations/#recovery)).
     #[serde(default)]
     recovery_key: Option<String>,
     /// What its members can do unless set for them (capability bits).
@@ -235,6 +235,14 @@ pub(crate) async fn create_org(
             return Err(crate::node::unknown_capabilities());
         }
         node.require_features(&[Feature::OrgCapabilities]).await?;
+    }
+    if recovery_key.as_deref().is_some_and(|k| {
+        matches!(
+            calimero_identity::recovery::parse_public(k),
+            Err(calimero_identity::Error::Unsupported(_))
+        )
+    }) {
+        return Err(super::recovery::ed25519_recovery_key());
     }
     let org_id = org_id.unwrap_or_else(typed_id::<16>);
     let v = node

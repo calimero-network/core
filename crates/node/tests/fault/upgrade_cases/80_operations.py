@@ -11,7 +11,7 @@ from pathlib import Path
 
 from upgrade_deep import (DeepCase, anyone, check, decision, eq, kv_since, kv_wasm, new_org, ops, ops_text,
                           person, scratch, refused, same_decisions, same_read, scrub, signed_ops, snap, subset, until)
-from upgrade_deep import not_covered
+from upgrade_deep import ROOT, not_covered
 from rv2 import HttpError
 from upgrade_path import case
 
@@ -222,12 +222,18 @@ class OperatorSecrets(DeepCase):
         self.check(w, s)
 
 
+def _x_wing_key() -> str:
+    """The X-Wing public key of core's format-2 vector (`crates/client/tests/fixtures/recovery-v2.json`)."""
+    return json.loads((ROOT / "crates/client/tests/fixtures/recovery-v2.json").read_text())["public"]
+
+
 @case
 class BackupKeys(DeepCase):
     name = "backup-keys"
     area = "Ops"
     since = "1.0.0-rc.20"
-    seeds = "an organization's and an account's backup key (what the recovery disk seals their apps' files to)"
+    seeds = ("an organization's and an account's X-Wing backup key (2432 hex, what the recovery disk seals their "
+             "apps' files to in format 3; an X25519 one is refused `POST_QUANTUM_REQUIRED` from 1.0.0-rc.41)")
     verifies = ("each key as its holder reads it, or the same refusal where governance gives app upgrades "
                 "to the operator; how many apps each covers")
 
@@ -235,8 +241,8 @@ class BackupKeys(DeepCase):
         rae = person(w, "rae")
         org = new_org(rae, "Backup Org")
         s = {"org": org, "decisions": {
-            "org key": decision(lambda: rae.raw("post", f"orgs/{org}/backup-key", {"publicKey": "ab" * 32})),
-            "own key": decision(lambda: rae.raw("post", "auth/backup-key", {"publicKey": "cd" * 32})),
+            "org key": decision(lambda: rae.raw("post", f"orgs/{org}/backup-key", {"publicKey": _x_wing_key()})),
+            "own key": decision(lambda: rae.raw("post", "auth/backup-key", {"publicKey": _x_wing_key()})),
         }}
         s["org_key"] = scrub(rae.get(f"orgs/{org}/backup-key"))
         s["own_key"] = scrub(rae.get("auth/backup-key"))
@@ -623,6 +629,14 @@ not_covered("Operations", "Peers attest each other with a quote over their own n
             "`a_peer_is_attested_with_a_quote_over_its_own_nonce` (`attest.rs`) and "
             "`a_flood_of_attestations_does_not_keep_peers_from_attesting` (`cluster/attestation.rs`) cover it on one build")
 
+not_covered("Operations", "Post-quantum only: the refusal of classic keys, signatures, handshakes and releases",
+            "it stores nothing: each refusal is judged by the node that receives the request, before anything is "
+            "logged, and 1.0.0-rc.41 is a hard cutover from the releases that took them, so no roll carries classic "
+            "data. `classic_keys_and_signatures_are_refused_post_quantum_required` and "
+            "`recovery_files_are_format_3_and_an_x25519_operator_key_is_refused` (`post_quantum_required.rs`), "
+            "`sessions_are_v3_and_a_v2_token_is_refused` (`hybrid_signatures.rs`), "
+            "`a_release_without_a_hybrid_signature_is_refused` (`cluster/packages.rs`) and "
+            "`a_classic_handshake_is_refused_post_quantum_required` (`crates/sealed/tests/roundtrip.rs`) cover it on one build")
 not_covered("Ops", "A granted run receiving the operator's secret value across the roll (`AppIdentity::operator`)",
             "a value is seen only in a run's outbound request, and the process suite's nodes run without an outbound "
             "echo host to receive one; `ops-operator-secrets` carries the secret, its scope and its grant across the "

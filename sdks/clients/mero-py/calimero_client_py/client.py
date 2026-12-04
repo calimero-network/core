@@ -372,8 +372,11 @@ class Client:
         """Verify every replica of `app`: each one's quote over a fresh nonce,
         held to this client's policy, binding its receipt key and the
         cluster's governance. Returns `{"keys": {node_id: receipt_key_hex},
-        "governance": {"releases", "appUpgrades", "outbound"}}`; a call's or
-        view's `receipt` is to be trusted only from one of those keys."""
+        "hybrid": {node_id: hybrid_receipt_key_hex}, "governance": {"releases",
+        "appUpgrades", "outbound"}}` (`hybrid` names each replica that attested
+        an Ed25519 + ML-DSA-65 key, whose receipts must carry its hybrid
+        signature too); a call's or view's `receipt` is to be trusted only from
+        one of those keys."""
         return self._native.verify_app_cluster(app)
 
     # ------------------------------------------------------------ credentials
@@ -473,14 +476,16 @@ class Client:
 
     @staticmethod
     def recovery_public_key(seed: str) -> str:
-        """The public key (base64url) of a recovery seed: what the organization
-        stores (`create_org(.., recovery_key=)`, `set_recovery_key`)."""
+        """The hybrid public key (`ed25519+ml-dsa-65`, 1984 bytes, base64url)
+        of a recovery seed: what the organization stores (`create_org(..,
+        recovery_key=)`, `set_recovery_key`)."""
         return _SealedClient.recovery_public_key(seed)
 
     @staticmethod
     def sign_recovery(seed: str, org: str, account: str, nonce: str) -> str:
-        """The seed's signature (base64url) handing `org` to `account` under
-        `nonce`, as `start_recovery` sends it."""
+        """The seed's hybrid signature (base64url, over
+        `calimero.org-recovery.v2`) handing `org` to `account` under `nonce`,
+        as `start_recovery` sends it."""
         return _SealedClient.sign_recovery(seed, org, account, nonce)
 
     # ------------------------------------------------------------ passkey ceremonies

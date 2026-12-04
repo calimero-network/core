@@ -13,10 +13,12 @@
 //! mero-js does), are in this crate's `server` module:
 //!
 //! ```text
-//! handshake   Noise_NK_25519_AESGCM_SHA256, prologue "calimero/sealed-http/v2"
-//!   request   POST /sealed/handshake   0x02 || transport_pk || Noise message 1
-//!   response  0x02 || Noise message 2 (payload = session_id(16) || lifetime secs, u32 BE)
-//!   keys      (req key, resp key) = Split()
+//! handshake   Noise_NK_25519_AESGCM_SHA256, prologue "calimero/sealed-http/v2+mlkem1024"
+//!   request   POST /sealed/handshake   0x04 || transport_pk || Noise message 1
+//!             (payload = ML-KEM-1024 encapsulation key)
+//!   response  0x04 || Noise message 2 (payload = session_id(16) || lifetime secs, u32 BE
+//!             || ML-KEM-1024 ciphertext)
+//!   keys      HKDF-SHA256(salt = handshake hash, Split() || ML-KEM secret) (`crate::hybrid`)
 //! exchange    POST /sealed
 //!   header    0x02 || session_id(16) || request_id (u64 BE; from 1, each used once)
 //!   request   header || AES-256-GCM(req key, nonce = request_id || 0u32, aad = header, inner)
@@ -25,6 +27,10 @@
 //!             kind 0 = head (JSON), 1 = body bytes, 2 = end; no end frame = cut short
 //!   inner     u32 BE head length || head (JSON) || body
 //! ```
+//!
+//! Every session is hybrid ([`crate::hybrid`]): a node that refuses the hybrid
+//! handshake is not talked to, and there is no classic fallback
+//! ([The sealed channel](https://calimero-network.github.io/core/protocol/networking/#the-sealed-channel)).
 //!
 //! Nodes up to 1.0.0-rc.24 served the two at `/sealed/v2/handshake` and
 //! `/sealed/v2` only; this client does not reach them. Every node from
@@ -48,7 +54,10 @@ use tokio::sync::Mutex;
 use url::Url;
 use zeroize::Zeroizing;
 
-use crate::identity::{StaticKey, IDENTIFIED_VERSION};
+use crate::hybrid::{
+    Initiator, CIPHERTEXT_LEN, HYBRID_IDENTIFIED_VERSION, HYBRID_PROLOGUE, HYBRID_VERSION,
+};
+use crate::identity::StaticKey;
 
 /// How many times a handshake refused `busy` is tried again before the
 /// refusal is returned, and the longest pause between tries.
@@ -108,16 +117,16 @@ pub const SEALED_PATH: &str = "sealed";
 /// Content type of every sealed body.
 pub const SEALED_CONTENT_TYPE: &str = "application/vnd.calimero.sealed";
 
+/// The version byte of an exchange envelope.
 const VERSION: u8 = 2;
 const NOISE_PARAMS: &str = "Noise_NK_25519_AESGCM_SHA256";
 const NOISE_PARAMS_IDENTIFIED: &str = "Noise_IK_25519_AESGCM_SHA256";
-const PROLOGUE: &[u8] = b"calimero/sealed-http/v2";
 const SESSION_ID_LEN: usize = 16;
 /// `version || session_id || request_id`, a request's AAD and its frames'.
 const HEADER_LEN: usize = 1 + SESSION_ID_LEN + 8;
-/// Noise message 1 of NK: the client's ephemeral key and an empty payload's tag.
+/// Noise message 1 of NK without its payload: the client's ephemeral key and the payload's tag.
 const MESSAGE_1_LEN: usize = 32 + 16;
-/// Noise message 1 of IK: ephemeral key, sealed static key, empty payload's tag.
+/// Noise message 1 of IK without its payload: ephemeral key, sealed static key, the payload's tag.
 const IDENTIFIED_MESSAGE_1_LEN: usize = 32 + 32 + 16 + 16;
 const FRAME_HEAD: u8 = 0;
 const FRAME_DATA: u8 = 1;
@@ -126,8 +135,8 @@ const FRAME_END: u8 = 2;
 /// tag. A larger one is refused before it is buffered, so a proxy cannot make
 /// the client hold an unbounded frame it has yet to authenticate.
 const MAX_FRAME_LEN: usize = 1 + 64 * 1024 + 16;
-/// Far more than a handshake reply (69 bytes) ever is.
-const MAX_HANDSHAKE_REPLY: usize = 1024;
+/// Far more than a handshake reply (1637 bytes with its ML-KEM ciphertext) ever is.
+const MAX_HANDSHAKE_REPLY: usize = 4096;
 /// A refusal is a small JSON error.
 const MAX_REFUSAL: usize = 64 * 1024;
 /// Open a new session this long before the node would drop the current one.
@@ -353,7 +362,7 @@ impl SealedTransport {
             None => self.transport_key().await?,
         };
         state.transport_key = Some(key);
-        let session = match self.handshake(&key).await {
+        let session = match self.handshake_busy(&key).await {
             Err(err) if err.downcast_ref::<StaleTransportKey>().is_some() => {
                 let KeySource::Attested(_) = &self.key else {
                     return Err(err);
@@ -363,7 +372,7 @@ impl SealedTransport {
                 state.transport_key = None;
                 let key = self.transport_key().await?;
                 state.transport_key = Some(key);
-                self.handshake(&key).await?
+                self.handshake_busy(&key).await?
             }
             outcome => outcome?,
         };
@@ -383,7 +392,7 @@ impl SealedTransport {
         }
     }
 
-    async fn handshake(&self, transport_key: &[u8; 32]) -> Result<Session> {
+    async fn handshake_busy(&self, transport_key: &[u8; 32]) -> Result<Session> {
         // The node limits how fast sessions open. A refused handshake opened
         // nothing, so trying again is safe. The pause is the longer of the one the
         // node asks for (`Retry-After`, a second) and a backoff that doubles from a
@@ -407,7 +416,8 @@ impl SealedTransport {
     }
 
     /// One handshake: identified with this node's key (Noise IK) on a
-    /// channel to a peer, else anonymous (NK).
+    /// channel to a peer, else anonymous (NK); both carry the ML-KEM-1024
+    /// exchange ([`crate::hybrid`]).
     async fn handshake_once(&self, transport_key: &[u8; 32]) -> Result<Session> {
         let start = |err| eyre!("failed to start the handshake: {err}");
         let (mut noise, version, message_len) = match &self.identity {
@@ -417,7 +427,7 @@ impl SealedTransport {
                     .remote_public_key(transport_key)
                     .build_initiator()
                     .map_err(start)?,
-                IDENTIFIED_VERSION,
+                HYBRID_IDENTIFIED_VERSION,
                 IDENTIFIED_MESSAGE_1_LEN,
             ),
             None => (
@@ -425,12 +435,19 @@ impl SealedTransport {
                     .remote_public_key(transport_key)
                     .build_initiator()
                     .map_err(start)?,
-                VERSION,
+                HYBRID_VERSION,
                 MESSAGE_1_LEN,
             ),
         };
-        let mut message_1 = vec![0u8; message_len];
-        let len = noise.write_message(&[], &mut message_1).map_err(start)?;
+        let kem =
+            Initiator::generate().map_err(|err| eyre!("failed to start the handshake: {err}"))?;
+        let payload = kem
+            .encapsulation_key()
+            .map_err(|err| eyre!("failed to start the handshake: {err}"))?;
+        let mut message_1 = vec![0u8; message_len + payload.len()];
+        let len = noise
+            .write_message(&payload, &mut message_1)
+            .map_err(start)?;
         let body = [&[version][..], transport_key, &message_1[..len]].concat();
 
         let response = self
@@ -447,7 +464,7 @@ impl SealedTransport {
         let reply = read_body_capped(response, MAX_HANDSHAKE_REPLY)
             .await
             .wrap_err("the handshake reply is malformed")?;
-        finish(&mut noise, version, &reply)
+        finish(&mut noise, version, &reply, &kem)
     }
 
     async fn send_in(
@@ -476,31 +493,43 @@ fn noise_builder(pattern: &str) -> Result<snow::Builder<'static>> {
     let params = pattern
         .parse()
         .map_err(|err| eyre!("invalid Noise parameters: {err:?}"))?;
-    Ok(snow::Builder::new(params).prologue(PROLOGUE))
+    Ok(snow::Builder::new(params).prologue(HYBRID_PROLOGUE))
 }
 
-/// Finish the handshake with the node's reply.
-fn finish(noise: &mut snow::HandshakeState, version: u8, reply: &[u8]) -> Result<Session> {
+/// Finish the handshake with the node's reply; `kem` holds the ML-KEM key
+/// pair whose ciphertext follows the lifetime.
+fn finish(
+    noise: &mut snow::HandshakeState,
+    version: u8,
+    reply: &[u8],
+    kem: &Initiator,
+) -> Result<Session> {
     let Some((&replied, message_2)) = reply.split_first() else {
         bail!("the handshake reply is malformed");
     };
     if replied != version {
         bail!("the handshake reply is malformed");
     }
-    let mut payload = [0u8; 64];
+    let mut payload = vec![0u8; message_2.len()];
     let len = noise.read_message(message_2, &mut payload).map_err(|_| {
         eyre!("the handshake reply did not open: it did not come from the attested node")
     })?;
-    if len != SESSION_ID_LEN + 4 {
+    let expected = SESSION_ID_LEN + 4 + CIPHERTEXT_LEN;
+    if len != expected {
         bail!("the handshake reply is malformed");
     }
     let mut id = [0u8; SESSION_ID_LEN];
     id.copy_from_slice(&payload[..SESSION_ID_LEN]);
     let mut lifetime = [0u8; 4];
-    lifetime.copy_from_slice(&payload[SESSION_ID_LEN..len]);
+    lifetime.copy_from_slice(&payload[SESSION_ID_LEN..SESSION_ID_LEN + 4]);
     let lifetime = Duration::from_secs(u32::from_be_bytes(lifetime).into());
+    let hash = noise.get_handshake_hash().to_vec();
     let (request, response) = noise.dangerously_get_raw_split();
     let (request, response) = (Zeroizing::new(request), Zeroizing::new(response));
+    let secret = kem
+        .decapsulate(&payload[SESSION_ID_LEN + 4..len])
+        .map_err(|_| eyre!("the handshake reply is malformed"))?;
+    let (request, response) = crate::hybrid::mix(&hash, &request, &response, &secret);
     Ok(Session {
         id,
         request_key: aead_key(&request)?,

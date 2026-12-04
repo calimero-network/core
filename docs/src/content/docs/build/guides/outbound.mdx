@@ -26,7 +26,7 @@ turned them on, for its hosts or for any host an app declares.
 | A prefix covering the URL is approved for the app's publisher | Whoever holds `MANAGE_APPLICATION` org-wide in the app's organization (its owner and admins; a member granted it), its personal organization included; the operator where the cluster was deployed with `--outbound-approvals operator` |
 | Egress is on for the app: neither its organization nor the instance turned it off. Off overrides every approval | The organization's owner or an admin ([Egress off](#egress-off)) |
 | The run is a call that writes: not a view, an `init`, a migration, or a call by a read-only member | The node |
-| One request per run; `GET`, `POST`, `PUT`, `PATCH` or `DELETE`; `https` on port 443 to a DNS name that resolves only to public addresses; no fragment; no redirect followed; no proxy | The node |
+| One request per run; `GET`, `POST`, `PUT`, `PATCH` or `DELETE`; `https` on port 443 to a DNS name that resolves only to public addresses, its TLS offering the hybrid `X25519MLKEM768` first ([Post-quantum TLS](/protocol/encryption/#post-quantum-tls)); no fragment; no redirect followed; no proxy | The node |
 | Request body ≤ 256 KiB, URL ≤ 2 KiB, ≤ 8 headers of ≤ 1 KiB, response body ≤ 1 MiB (a longer one is refused, not cut), 10 s for the whole request (an action's declared wall clock, up to 300 s) | The node (`calimero_primitives::outbound`) |
 | `Host`, `Cookie`, `Connection`, `Content-Length`, `Transfer-Encoding`, `Proxy-*` and `X-Forwarded-*` headers are refused | The node |
 

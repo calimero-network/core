@@ -13,18 +13,20 @@ T = TypeVar("T", bound="ReceiptKey")
 
 @_attrs_define
 class ReceiptKey:
-    """`GET /ops/nodes/{id}/receipt-key`: the receipt key this node holds for node `id`, the release it attested (`null`:
-    unknown) and when.
+    """`GET /ops/nodes/{id}/receipt-key`: the receipt key this node holds for node `id`, its hybrid key (`keyHybrid`,
+    Ed25519 + ML-DSA-65, hex), the release it attested (`null`: unknown) and when.
 
         Attributes:
             node (int):
             key (str):
+            key_hybrid (str):
             release (Union[None, str]):
             attested_at (int):
     """
 
     node: int
     key: str
+    key_hybrid: str
     release: Union[None, str]
     attested_at: int
     additional_properties: dict[str, Any] = _attrs_field(init=False, factory=dict)
@@ -33,6 +35,8 @@ class ReceiptKey:
         node = self.node
 
         key = self.key
+
+        key_hybrid = self.key_hybrid
 
         release: Union[None, str]
         release = self.release
@@ -45,6 +49,7 @@ class ReceiptKey:
             {
                 "node": node,
                 "key": key,
+                "keyHybrid": key_hybrid,
                 "release": release,
                 "attestedAt": attested_at,
             }
@@ -59,6 +64,8 @@ class ReceiptKey:
 
         key = d.pop("key")
 
+        key_hybrid = d.pop("keyHybrid")
+
         def _parse_release(data: object) -> Union[None, str]:
             if data is None:
                 return data
@@ -71,6 +78,7 @@ class ReceiptKey:
         receipt_key = cls(
             node=node,
             key=key,
+            key_hybrid=key_hybrid,
             release=release,
             attested_at=attested_at,
         )

@@ -20,6 +20,8 @@ mod directory;
 mod org_recovery;
 mod prelude;
 mod recover;
+#[cfg(test)]
+mod recovery_vectors;
 mod sealed;
 mod streams;
 mod tls;

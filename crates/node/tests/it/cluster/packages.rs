@@ -259,6 +259,84 @@ async fn a_registry_release_is_pinned_to_its_publisher_and_its_signed_bytes() {
     );
 }
 
+/// `mpk` with its manifest's hybrid signature taken out: what an attacker who can forge
+/// Ed25519 alone would publish. The Ed25519 signature still verifies.
+fn strip_hybrid(mpk: &[u8]) -> Vec<u8> {
+    let mut archive = tar::Archive::new(flate2::read::GzDecoder::new(mpk));
+    let mut entries = Vec::new();
+    for e in archive.entries().unwrap() {
+        let mut e = e.unwrap();
+        let name = e.path().unwrap().to_string_lossy().into_owned();
+        let mut bytes = Vec::new();
+        std::io::Read::read_to_end(&mut e, &mut bytes).unwrap();
+        if name == "manifest.json" {
+            let mut m: Value = serde_json::from_slice(&bytes).unwrap();
+            assert!(m["signature"]
+                .as_object_mut()
+                .unwrap()
+                .remove("hybrid")
+                .is_some());
+            bytes = serde_json::to_vec(&m).unwrap();
+        }
+        entries.push((name, bytes));
+    }
+    pack(
+        &entries
+            .iter()
+            .map(|(n, b)| (n.as_str(), b.clone()))
+            .collect::<Vec<_>>(),
+    )
+}
+
+/// A release whose manifest carries no hybrid signature is refused
+/// `403 HYBRID_SIGNATURE_REQUIRED` before anything is logged, though its Ed25519
+/// signature verifies, whether its publisher signed hybrid here before or never did;
+/// the same release signed hybrid installs
+/// ([Hybrid publisher signatures](https://calimero-network.github.io/core/protocol/applications/#hybrid-publisher-signatures)).
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_release_without_a_hybrid_signature_is_refused() {
+    let RegistryRig {
+        registry,
+        c: _c,
+        alice,
+        publisher,
+        kv,
+        ..
+    } = registry_rig().await;
+
+    // A publisher whose 1.0.0 the rig installed.
+    let stripped = strip_hybrid(&mpk("com.test.kv", "1.1.0", &variant(&kv, "s"), &publisher));
+    registry.publish("com.test.kv", "1.1.0", stripped);
+    let e = alice
+        .packages()
+        .install("com.test.kv", "1.1.0", None)
+        .await
+        .unwrap_err();
+    assert_eq!(e.code(), Some("HYBRID_SIGNATURE_REQUIRED"), "{e}");
+    // A publisher never seen here.
+    let new = ed25519_dalek::SigningKey::from_bytes(&[11; 32]);
+    let classic = strip_hybrid(&mpk("com.test.new", "1.0.0", &variant(&kv, "n"), &new));
+    registry.publish("com.test.new", "1.0.0", classic);
+    let e = alice
+        .packages()
+        .install("com.test.new", "1.0.0", None)
+        .await
+        .unwrap_err();
+    assert_eq!(e.code(), Some("HYBRID_SIGNATURE_REQUIRED"), "{e}");
+
+    // Signed hybrid, the next release installs.
+    registry.publish(
+        "com.test.kv",
+        "1.2.0",
+        mpk("com.test.kv", "1.2.0", &variant(&kv, "h"), &publisher),
+    );
+    let _ = alice
+        .packages()
+        .install("com.test.kv", "1.2.0", None)
+        .await
+        .unwrap();
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
 async fn a_registry_release_upgrades_in_place_and_uninstalls_once_nothing_runs_it() {
     let RegistryRig {

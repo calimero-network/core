@@ -1,5 +1,6 @@
-//! The API's routes for backup keys: the X25519 public keys the recovery disk
-//! seals each app's backups to (`crate::recovery_disk`). Whoever upgrades an
+//! The API's routes for backup keys: the X-Wing public keys the recovery
+//! disk seals each app's backups to (`crate::recovery_disk`; an X25519 key
+//! is refused `400 POST_QUANTUM_REQUIRED`). Whoever upgrades an
 //! app holds the key ([`crate::system::SystemState::backup_holder`]): the
 //! operator, with its signature (`/ops/backup-key`), where it upgrades apps;
 //! else an organization's org-wide `MANAGE_APPLICATION` holders
@@ -13,12 +14,15 @@
 )]
 use super::*;
 use crate::system::cluster_version::Feature;
-use crate::system::{backup_key_fits, BackupHolder, BAD_BACKUP_KEY, NOT_BACKUP_HOLDER, OPERATOR};
+use crate::system::{
+    backup_key_fits, BackupHolder, BAD_BACKUP_KEY, NOT_BACKUP_HOLDER, OPERATOR,
+    X25519_BACKUP_KEY_HEX_LEN,
+};
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(super) struct BackupKeyBody {
-    /// The X25519 public key, 64 lowercase hex.
+    /// The X-Wing public key (2432 hex), lowercase.
     public_key: String,
     #[serde(default)]
     confirm: Option<ConfirmBody>,
@@ -27,18 +31,27 @@ pub(super) struct BackupKeyBody {
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(super) struct OpsBackupKeyBody {
-    /// The X25519 public key, 64 lowercase hex.
+    /// The X-Wing public key (2432 hex), lowercase.
     public_key: String,
     #[serde(default)]
     operator_proof: Option<OperatorProofBody>,
 }
 
-fn checked(public_key: &str) -> Result<(), ApiError> {
-    if backup_key_fits(public_key) {
-        Ok(())
-    } else {
-        Err(ApiError::bad_request("BAD_BACKUP_KEY", BAD_BACKUP_KEY))
+/// A key well formed (its length first, then an X-Wing key decoded), and the features setting
+/// it needs on this cluster. An X25519 key is refused `400 POST_QUANTUM_REQUIRED`
+/// ([Post-quantum only](https://calimero-network.github.io/core/operate/compatibility/#100-rc41-post-quantum-only)).
+async fn checked(node: &Node, public_key: &str) -> Result<(), ApiError> {
+    let bad = || ApiError::bad_request("BAD_BACKUP_KEY", BAD_BACKUP_KEY);
+    if public_key.len() == X25519_BACKUP_KEY_HEX_LEN {
+        return Err(crate::node::post_quantum_required(
+            "a backup key is an X-Wing public key (2432 hex), not an X25519 one",
+        ));
     }
+    if !backup_key_fits(public_key) {
+        return Err(bad());
+    }
+    let _key = calimero_client::recovery::Recipient::from_hex(public_key).map_err(|_| bad())?;
+    node.require_features(&[Feature::BackupKeys]).await
 }
 
 /// A holder's backup key as the API answers it (`#BackupKeyAnswer`): `apps` is how many
@@ -114,8 +127,7 @@ async fn ops_set_backup_key(
 ) -> ApiResult<Json<BackupKeyAnswer>> {
     operator(&node, &headers)?;
     operator_holds(&node, |g| g.app_upgrades, "app upgrades")?;
-    checked(&b.public_key)?;
-    node.require_features(&[Feature::BackupKeys]).await?;
+    checked(&node, &b.public_key).await?;
     let proof = operator_proof(
         &node,
         OPERATOR,
@@ -168,8 +180,7 @@ async fn org_set_backup_key(
     if !node.sys(|s| s.may_set_backup_key(&holder, &actor)) {
         return Err(ApiError::forbidden(NOT_BACKUP_HOLDER));
     }
-    checked(&b.public_key)?;
-    node.require_features(&[Feature::BackupKeys]).await?;
+    checked(&node, &b.public_key).await?;
     let args = json!({ "publicKey": b.public_key });
     let proof = org_consent(&node, &p, &org, "__set_backup_key", &args, b.confirm).await?;
     set(&node, holder, b.public_key, actor, proof).await
@@ -195,8 +206,7 @@ async fn account_set_backup_key(
     let p = holder(&node, &headers).await?;
     let actor = p.account()?;
     owner_holds(&node, |g| g.app_upgrades, "app upgrades")?;
-    checked(&b.public_key)?;
-    node.require_features(&[Feature::BackupKeys]).await?;
+    checked(&node, &b.public_key).await?;
     let args = json!({ "publicKey": b.public_key });
     let proof = consent(
         &node,

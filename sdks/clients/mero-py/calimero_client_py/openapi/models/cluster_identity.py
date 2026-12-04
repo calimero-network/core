@@ -11,15 +11,18 @@ T = TypeVar("T", bound="ClusterIdentity")
 
 @_attrs_define
 class ClusterIdentity:
-    """`GET /ops/cluster`: the cluster's name and identity key, which a job node is started with.
+    """`GET /ops/cluster`: the cluster's name, its identity key and that key's hybrid form (Ed25519 + ML-DSA-65, hex),
+    which a job node is started with and with which it requires both halves' signature.
 
-    Attributes:
-        cluster (str):
-        identity (str):
+        Attributes:
+            cluster (str):
+            identity (str):
+            identity_hybrid (str):
     """
 
     cluster: str
     identity: str
+    identity_hybrid: str
     additional_properties: dict[str, Any] = _attrs_field(init=False, factory=dict)
 
     def to_dict(self) -> dict[str, Any]:
@@ -27,12 +30,15 @@ class ClusterIdentity:
 
         identity = self.identity
 
+        identity_hybrid = self.identity_hybrid
+
         field_dict: dict[str, Any] = {}
         field_dict.update(self.additional_properties)
         field_dict.update(
             {
                 "cluster": cluster,
                 "identity": identity,
+                "identityHybrid": identity_hybrid,
             }
         )
 
@@ -45,9 +51,12 @@ class ClusterIdentity:
 
         identity = d.pop("identity")
 
+        identity_hybrid = d.pop("identityHybrid")
+
         cluster_identity = cls(
             cluster=cluster,
             identity=identity,
+            identity_hybrid=identity_hybrid,
         )
 
         cluster_identity.additional_properties = d

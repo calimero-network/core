@@ -15,8 +15,8 @@ let sources = "sdks/clients/mero-swift/Sources"
 let package = Package(
     name: "mero-swift",
     platforms: [
-        .iOS(.v15),
-        .macOS(.v12),
+        .iOS("26.0"),
+        .macOS("26.0"),
     ],
     products: [
         .library(name: "MeroKit", targets: ["MeroKit"]),

@@ -227,7 +227,25 @@ All paths are under `src/`. Each file's `//!` says what it owns; this is the ind
   `Node` methods beside it reach peers (`peer_post`, `peer_raw`, `peer_stream`), identify callers
   (`identify_peer`) and attest session issuers (`session_issuer`, `warm_issuers`).
 - **Keys and attestation**: `kms.rs` (K_r), `cluster_key.rs` (K_c), `signing_key.rs` (receipt
-  key), `attest.rs` (quotes), `rollback.rs`, `peer_tls.rs`.
+  key), `attest.rs` (quotes), `rollback.rs`, `peer_tls.rs` (every client to peers, job nodes
+  and attestation fetches: `calimero-utils-tls` over the web roots and `--tls-extra-roots`,
+  offering `X25519MLKEM768` first).
+  The receipt key's seed and the cluster identity's are each also a hybrid `ed25519+ml-dsa-65`
+  key (`Node::receipt_hybrid`, `backup::cluster_identity_hybrid`). Every node is post-quantum
+  only ([1.0.0-rc.41: post-quantum only](https://calimero-network.github.io/core/operate/compatibility/#100-rc41-post-quantum-only)):
+  it issues and takes only v3 session tokens, refuses a peer attestation without a hybrid key,
+  names `identityHybrid` in `GET /ops/cluster`, binds `receiptKeyHybrid` / `clusterIdentityHybrid`
+  in every receipts / orchestrator attestation, and signs every receipt, pipeline receipt and
+  account proof hybrid (`hybridSignature`); the leader sends `x-cluster-hybrid-signature` to job
+  nodes, which require it. Verified session tokens are held in `Node::verified_sessions`.
+  Design: [Hybrid session tokens](https://calimero-network.github.io/core/protocol/identities/#hybrid-session-tokens).
+  The classic forms are refused at the API or the handshake: `POST_QUANTUM_REQUIRED` for an
+  X25519 backup key (`api/backup_keys.rs`'s `checked`), an Ed25519 recovery key or v1 recovery
+  signature (`api/recovery.rs`, `api/orgs.rs`'s `create_org`); `HYBRID_SIGNATURE_REQUIRED`
+  (`packages.rs`'s `verify_sync`, from `calimero_bundle::HybridSignatureRequired`);
+  `BAD_RECOVERY_FILE` for a format-1 recovery file. Apply takes only the hybrid forms too
+  (`system::backup_key_fits`, `system::recovery_key_of`). Tests:
+  `tests/it/post_quantum_required.rs`, `tests/it/hybrid_signatures.rs`.
 - **Storage, blobs and files**: `files.rs` and `files/wrap.rs`, `node/blob_guards.rs`,
   `node/segments.rs`, `node/disk.rs`, `backup.rs`, `node/restore.rs`, `recovery_disk.rs` and
   `node/recovery_disk.rs`, `node/digests.rs`.

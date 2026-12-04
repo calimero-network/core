@@ -17,8 +17,10 @@ tracing.workspace = true
 url.workspace = true
 
 calimero-primitives.workspace = true
+calimero-utils-tls.workspace = true
 
 [dev-dependencies]
+calimero-utils-tls = { workspace = true, features = ["testing"] }
 tokio = { workspace = true, features = ["full"] }
 
 [lints]

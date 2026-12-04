@@ -312,3 +312,27 @@ why = "the removed blob upload took `?sealed=`"
 field = "segments"
 pr = 5807
 why = "the removed file export answered a file's segment list"
+
+# Post-quantum only (1.0.0-rc.41): every construction keeps only its hybrid form, so the opt-ins
+# that chose between the classic and the hybrid form go. None of them shipped in a release (they
+# came and went within rc.41's development); the entries say what a client built against a
+# preview of it must drop. Docs: operate/compatibility, "1.0.0-rc.41: post-quantum only".
+[[cutover]]
+field = "postQuantumOnly"
+pr = 5824
+why = "every node is post-quantum only, so GET /health no longer answers postQuantumOnly and merod has no --post-quantum-only: a client stops reading it"
+
+[[cutover]]
+field = "hybrid"
+pr = 5824
+why = "GET /attestation and GET /apps/{app}/attestation always bind the hybrid key (receiptKeyHybrid, clusterIdentityHybrid), so the hybrid=true query parameter is ignored: a client stops sending it"
+
+[[cutover]]
+field = "x-calimero-signatures"
+pr = 5824
+why = "the request header that asked for hybridSignature: every receipt, pipeline receipt and account proof now carries hybridSignature, so a client stops sending it and reads hybridSignature as always present"
+
+[[cutover]]
+field = "x-calimero-pq"
+pr = 5824
+why = "the sealed response header that told a classic session the node also spoke the hybrid handshake (the downgrade probe): a classic handshake is now refused 400 post_quantum_required, so a client opens only the hybrid one (NK 0x04, IK 0x05) and reads no such header"

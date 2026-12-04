@@ -459,8 +459,9 @@ const COMPONENTS_NOT_RELEASES: &str = "the app's components are not its release'
 /// (installs, upgrades): never an account id, so it names no account.
 pub const OPERATOR: &str = "operator";
 
-/// `SetBackupKey` naming a key that is not 32 bytes of lowercase hex.
-pub const BAD_BACKUP_KEY: &str = "a backup key is 64 lowercase hex characters, not all zeros";
+/// `SetBackupKey` naming a key that is neither an X25519 key (32 bytes) nor an
+/// X-Wing key (1216 bytes) in lowercase hex.
+pub const BAD_BACKUP_KEY: &str = "a backup key is an X-Wing key (2432 lowercase hex characters)";
 
 /// `SetBackupKey` by someone who does not upgrade the holder's apps.
 pub const NOT_BACKUP_HOLDER: &str =
@@ -1614,8 +1615,8 @@ impl SystemState {
 
 pub use calimero_primitives::governance::BackupHolder;
 
-/// A holder's backup key: the X25519 public key (hex) the recovery disk
-/// encrypts its backups to. The private half never reaches a node.
+/// A holder's backup key: the X25519 or X-Wing public key (hex) the recovery
+/// disk encrypts its backups to. The private half never reaches a node.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct BackupKey {
@@ -1695,18 +1696,22 @@ pub const NOT_IMPORTABLE: &str =
 pub const ALREADY_HERE: &str =
     "this cluster holds that organization, account, app or passkey already";
 
-/// The largest a backup key's hex is: 32 bytes.
-pub const BACKUP_KEY_HEX_LEN: usize = 64;
+/// An X25519 backup key's hex (32 bytes): recognised only to refuse it
+/// `400 POST_QUANTUM_REQUIRED` rather than as malformed.
+pub const X25519_BACKUP_KEY_HEX_LEN: usize = 64;
 
-/// A backup key as the log takes it: 64 lowercase hex, not all zeros (an
-/// X25519 key that agrees on nothing).
+/// A backup key's hex: an X-Wing key, 1216 bytes.
+pub const HYBRID_BACKUP_KEY_HEX_LEN: usize = 2432;
+
+/// A backup key as the log takes it: lowercase hex of an X-Wing key. Only the
+/// shape: the API also checks it decodes
+/// (`calimero_client::recovery::Recipient::from_hex`).
 #[must_use]
 pub fn backup_key_fits(public_key: &str) -> bool {
-    public_key.len() == BACKUP_KEY_HEX_LEN
+    public_key.len() == HYBRID_BACKUP_KEY_HEX_LEN
         && public_key
             .bytes()
             .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
-        && public_key.bytes().any(|b| b != b'0')
 }
 
 fn is_zero(n: &u64) -> bool {
@@ -9432,11 +9437,12 @@ pub const RECOVERY_NOT_READY: Rejection = Rejection::new(
 /// A refusal: someone but the owner manages the recovery key.
 pub const OWNER_ONLY_RECOVERY: &str = "only the organization's owner manages its recovery";
 
-/// A recovery key as the organization keeps it, refused unless it is an
-/// Ed25519 public key.
+/// A recovery key as the organization keeps it, refused unless it is a hybrid
+/// public key
+/// ([Hybrid recovery keys](https://calimero-network.github.io/core/protocol/organizations/#hybrid-recovery-keys)).
 fn recovery_key_of(public_key: String, at: u64) -> Result<crate::types::OrgRecovery, &'static str> {
-    let _key = calimero_identity::recovery::parse_public(&public_key)
-        .map_err(|_| "a recovery key is a base64url Ed25519 public key")?;
+    const MALFORMED: &str = "a recovery key is a base64url hybrid ed25519+ml-dsa-65 public key";
+    let _key = calimero_identity::recovery::parse_public(&public_key).map_err(|_| MALFORMED)?;
     Ok(crate::types::OrgRecovery {
         public_key,
         set_at: at,

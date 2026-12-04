@@ -80,8 +80,10 @@ pub async fn fetch_verified_asset_if_published(
     }
 }
 
+/// The release fetch client; its TLS offers X25519MLKEM768 first
+/// (`calimero_utils_tls`).
 fn http_client() -> EyreResult<Client> {
-    Client::builder()
+    calimero_utils_tls::http_client()
         .timeout(REQUEST_TIMEOUT)
         .user_agent("merod/1.0")
         .build()

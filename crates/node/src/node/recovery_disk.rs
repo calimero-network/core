@@ -107,7 +107,7 @@ pub fn on_disk(row: &calimero_log::PortableRow) -> bool {
 /// What the writer keeps between passes.
 #[derive(Default)]
 pub(crate) struct RecoveryWriter {
-    /// The receipt key's attestation every file carries.
+    /// The hybrid receipt key's attestation (`receipt-key.v4`) every file carries.
     attestation: OnceLock<Value>,
     /// The SHA-256 of the last `holder` or `system` body written, by
     /// subject, so an unchanged one is not written again.
@@ -119,24 +119,27 @@ pub(crate) struct RecoveryWriter {
 pub struct RecoveryPass {
     /// Files written.
     pub written: usize,
-    /// Apps held here whose holder has no backup key: not recoverable
+    /// Apps held here whose holder has no backup key, or one that is not an X-Wing
+    /// key (an X25519 one set before the post-quantum cutover): not recoverable
     /// without a mero-kms.
     pub without_key: usize,
 }
 
 impl Node {
     /// The attestation of this node's receipt key that its recovery files
-    /// carry (`purpose=receipts` over [`disk::attestation_nonce`]).
+    /// carry (`purpose=receipts` over [`disk::attestation_nonce`]), binding the
+    /// hybrid key (`receipt-key.v4`).
     async fn recovery_attestation(&self) -> EyreResult<Value> {
-        if let Some(v) = self.recovery.attestation.get() {
+        let cached = &self.recovery.attestation;
+        if let Some(v) = cached.get() {
             return Ok(v.clone());
         }
         let nonce = disk::attestation_nonce(&self.config.cluster, self.config.node_id);
         let governance = self.sys(SystemState::governance);
         let mut report = [0; 64];
         report[..32].copy_from_slice(&nonce);
-        report[32..].copy_from_slice(&calimero_client::attest::receipt_key_binding(
-            &self.receipt_public(),
+        report[32..].copy_from_slice(&calimero_client::attest::hybrid_receipt_key_binding(
+            self.receipt_hybrid_public(),
             &governance,
             &self.config.cluster,
             self.config.node_id,
@@ -155,15 +158,17 @@ impl Node {
             node: self.config.node_id,
             mock: self.config.attestation == crate::attest::Mode::Mock,
             receipt_key: Some(hex::encode(self.receipt_public())),
+            receipt_key_hybrid: Some(hex::encode(self.receipt_hybrid_public().as_bytes())),
             governance: Some(governance),
             kms: None,
             job_key: None,
             cluster_identity: None,
+            cluster_identity_hybrid: None,
             interval: None,
             scratch: None,
         };
         let v = serde_json::to_value(doc)?;
-        let _set = self.recovery.attestation.set(v.clone());
+        let _set = cached.set(v.clone());
         Ok(v)
     }
 
@@ -200,13 +205,22 @@ impl Node {
         }
         let attestation = self.recovery_attestation().await?;
         let signer = NodeSigner {
-            key: &self.receipt_key,
+            key: &self.receipt_hybrid,
             attestation: &attestation,
         };
-        let recipient = |holder: &BackupHolder| -> Option<[u8; 32]> {
-            let key = keys.get(&holder.key())?;
-            hex::decode(&key.public_key).ok()?.try_into().ok()
-        };
+        // Each key parsed once; every file is format 3. A key that is not an
+        // X-Wing one (an X25519 key set before the post-quantum cutover) counts
+        // as none: no format-1 file is written.
+        let recipients: HashMap<String, disk::Recipient> = keys
+            .iter()
+            .filter_map(|(name, key)| {
+                Some((
+                    name.clone(),
+                    disk::Recipient::from_hex(&key.public_key).ok()?,
+                ))
+            })
+            .collect();
+        let recipient = |holder: &BackupHolder| recipients.get(&holder.key());
 
         // The segments each holder's directory must keep, by directory.
         let mut listed: HashMap<std::path::PathBuf, std::collections::HashSet<String>> =
@@ -258,7 +272,7 @@ impl Node {
             let cluster_key = self.cluster_key;
             let group = g.id();
             let wrote = super::off_workers(|| {
-                disk::write(&at, subject, &to, &signer, |out| {
+                disk::write(&at, subject, to, &signer, |out| {
                     disk::write_app_meta(out, &meta)?;
                     calimero_log::read_snapshot_rows(
                         &cluster_key,
@@ -301,7 +315,7 @@ impl Node {
                 .extend(segments.iter().map(|h| segment_name(&app_id, h)));
             for hash in std::iter::once(&app.bundle).chain(app.compute_bundle.as_ref()) {
                 pass.written +=
-                    usize::from(self.write_recovery_code(&at, &holder, &to, &signer, hash)?);
+                    usize::from(self.write_recovery_code(&at, &holder, to, &signer, hash)?);
             }
         }
 
@@ -343,7 +357,7 @@ impl Node {
             subject.group = self.system.id();
             subject.index = index;
             let wrote =
-                super::off_workers(|| disk::write(&at, subject, &to, &signer, |out| out(&body)))?;
+                super::off_workers(|| disk::write(&at, subject, to, &signer, |out| out(&body)))?;
             if wrote.is_some() {
                 pass.written += 1;
             }
@@ -388,7 +402,7 @@ impl Node {
         &self,
         at: &Path,
         holder: &BackupHolder,
-        to: &[u8; 32],
+        to: &disk::Recipient,
         signer: &NodeSigner<'_>,
         hash: &str,
     ) -> EyreResult<bool> {

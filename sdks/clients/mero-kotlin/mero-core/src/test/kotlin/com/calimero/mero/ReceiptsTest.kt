@@ -2,6 +2,8 @@ package com.calimero.mero
 
 import com.calimero.mero.crypto.Ed25519
 import com.calimero.mero.crypto.Hex
+import com.calimero.mero.crypto.HybridSignature
+import com.calimero.mero.crypto.HybridSigner
 import com.calimero.mero.crypto.Jcs
 import com.calimero.mero.crypto.base64
 import com.calimero.mero.crypto.concat
@@ -30,7 +32,8 @@ import java.math.BigInteger
 /**
  * mero-js `client/receipts.test.ts`, over core's `receipt_vectors` (`fixtures/receipt-vectors.json`,
  * a copy of `crates/client/tests/fixtures/receipt-vectors.json` made by
- * `scripts/refresh-receipt-vectors.sh`).
+ * `scripts/refresh-receipt-vectors.sh`). Core's vectors are Ed25519-only, so each node's hybrid key
+ * and signature are made here from the same seeds (node 1: 11, node 2: 22).
  */
 @Suppress("LargeClass", "UNCHECKED_CAST")
 class ReceiptsTest {
@@ -52,6 +55,22 @@ class ReceiptsTest {
     private val nonce = Hex.decode(s(v, "nonce"), "nonce", 32)
     private val clusterName = s(v, "cluster")
     private val governance = v.getValue("governance").jsonObject
+    private val signers = mapOf("1" to HybridSigner(ByteArray(32) { 11 }), "2" to HybridSigner(ByteArray(32) { 22 }))
+
+    /** Node [node]'s hybrid receipt key (1984 bytes) as core's vectors name it; [signers] holds its seed. */
+    private fun hybridOf(node: String) = Hex.decode(s(v.getValue("nodes").jsonObject, node), "hybrid key", HybridSignature.PUBLIC_KEY_BYTES)
+
+    /** [answer] with node [node]'s hybrid signature over its receipt, as a node with a hybrid receipt key answers. */
+    private fun withHybrid(
+        answer: JsonElement,
+        node: String = "1",
+    ): JsonObject {
+        val o = answer.jsonObject
+        val sig = signers.getValue(node).sign(receiptMessage(o.getValue("receipt")))
+        return JsonObject(o + ("hybridSignature" to JsonPrimitive(Hex.encode(sig))))
+    }
+
+    // Core signs every vector answer with both halves of the node's hybrid key.
     private val jobAnswer =
         v
             .getValue("jobReceipt")
@@ -60,7 +79,7 @@ class ReceiptsTest {
             .jsonObject
     private val jobKey = s(v.getValue("jobKeyBindings").jsonArray[0].jsonObject, "jobKey")
 
-    private fun keyOf(node: String) = Hex.decode(s(v.getValue("nodes").jsonObject, node), "key", 32)
+    private fun keyOf(node: String) = hybridOf(node).copyOfRange(0, 32)
 
     private fun mockQuote(
         n: ByteArray,
@@ -119,7 +138,7 @@ class ReceiptsTest {
     ): JsonObject {
         val r = js(receipt)
         val sig = Ed25519.sign(ByteArray(32) { 11 }, receiptMessage(r))
-        return JsonObject(mapOf("receipt" to r, "node" to node, "signature" to JsonPrimitive(Hex.encode(sig))))
+        return withHybrid(JsonObject(mapOf("receipt" to r, "node" to node, "signature" to JsonPrimitive(Hex.encode(sig)))))
     }
 
     /** Re-signs the report of [proof] with the job key (seed 0x41) over the fields it now has, as the job node would. */
@@ -164,8 +183,53 @@ class ReceiptsTest {
         val bindNode: Long? = null,
         val governance: JsonObject? = null,
         val error: String? = null,
-        val unbound: Boolean = false,
+        val binding: Binding = Binding.HYBRID,
     )
+
+    /** What a replica's quote binds: the hybrid key (`receipt-key.v4`), the Ed25519 key alone (`receipt-key.v3`, a release before hybrid receipt keys), or no cluster and node (`receipt-key.v2`). */
+    private enum class Binding { HYBRID, CLASSIC, UNBOUND }
+
+    /** [r]'s receipt-key attestation over the nonce [asked] (hex), its quote binding what [r] says. */
+    private fun docOf(
+        r: Replica,
+        asked: String,
+        entryCluster: String = clusterName,
+    ): MutableMap<String, Any?> {
+        val key = keyOf(r.node.toString())
+        val hybrid = hybridOf(r.node.toString())
+        val g = r.governance ?: governance
+        val suffix =
+            when (r.binding) {
+                Binding.UNBOUND -> Hex.encode(sha256(concat("calimero.tee-attest.receipt-key.v2".encodeToByteArray(), key, sha256(governanceCanonical(g)))))
+                Binding.CLASSIC -> classicBinding(key, g, r.bindCluster ?: entryCluster, r.bindNode ?: r.node)
+                Binding.HYBRID -> hybridReceiptKeyBinding(hybrid, g, r.bindCluster ?: entryCluster, r.bindNode ?: r.node)
+            }
+        return mutableMapOf<String, Any?>(
+            "quote" to JsonPrimitive(mockQuote(Hex.decode(asked, "nonce", 32), suffix)),
+            "transportKey" to JsonPrimitive("00".repeat(32)),
+            "appHash" to JsonPrimitive("00".repeat(32)),
+            "nonce" to JsonPrimitive(asked),
+            "release" to JsonObject(mapOf("version" to JsonPrimitive("2.3.109"), "profile" to JsonPrimitive("locked-read-only"))),
+            "cluster" to JsonPrimitive(r.bindCluster ?: entryCluster),
+            "node" to JsonPrimitive(r.docNode ?: r.node),
+            "mock" to JsonPrimitive(true),
+            "receiptKey" to JsonPrimitive(Hex.encode(key)),
+            "governance" to g,
+        ).apply { if (r.binding != Binding.CLASSIC) put("receiptKeyHybrid", JsonPrimitive(Hex.encode(hybrid))) }
+    }
+
+    /** The Ed25519-only binding (`receipt-key.v3`) of a release before hybrid receipt keys, which no quote may carry now. */
+    private fun classicBinding(
+        key: ByteArray,
+        g: JsonObject,
+        cluster: String,
+        node: Long,
+    ): String {
+        val c = cluster.encodeToByteArray()
+        val len = ByteArray(4) { i -> (c.size ushr (24 - 8 * i)).toByte() }
+        val id = ByteArray(8) { i -> (node ushr (56 - 8 * i)).toByte() }
+        return Hex.encode(sha256(concat("calimero.tee-attest.receipt-key.v3".encodeToByteArray(), key, sha256(governanceCanonical(g)), len, c, id)))
+    }
 
     /** `apps.attestation` answering with [replicas], quoting over the nonce it was asked with; [patch] changes the answer. */
     private fun cluster(
@@ -179,30 +243,7 @@ class ReceiptsTest {
                     if (r.error != null) {
                         mapOf("node" to JsonPrimitive(r.node), "error" to JsonPrimitive(r.error))
                     } else {
-                        val key = keyOf(r.node.toString())
-                        val g = r.governance ?: governance
-                        val suffix =
-                            if (r.unbound) {
-                                Hex.encode(sha256(concat("calimero.tee-attest.receipt-key.v2".encodeToByteArray(), key, sha256(governanceCanonical(g)))))
-                            } else {
-                                receiptKeyBinding(key, g, r.bindCluster ?: entryCluster, r.bindNode ?: r.node)
-                            }
-                        mutableMapOf<String, Any?>(
-                            "node" to JsonPrimitive(r.node),
-                            "attestation" to
-                                mutableMapOf<String, Any?>(
-                                    "quote" to JsonPrimitive(mockQuote(Hex.decode(asked, "nonce", 32), suffix)),
-                                    "transportKey" to JsonPrimitive("00".repeat(32)),
-                                    "appHash" to JsonPrimitive("00".repeat(32)),
-                                    "nonce" to JsonPrimitive(asked),
-                                    "release" to JsonObject(mapOf("version" to JsonPrimitive("2.3.109"), "profile" to JsonPrimitive("locked-read-only"))),
-                                    "cluster" to JsonPrimitive(r.bindCluster ?: entryCluster),
-                                    "node" to JsonPrimitive(r.docNode ?: r.node),
-                                    "mock" to JsonPrimitive(true),
-                                    "receiptKey" to JsonPrimitive(Hex.encode(key)),
-                                    "governance" to g,
-                                ),
-                        )
+                        mutableMapOf<String, Any?>("node" to JsonPrimitive(r.node), "attestation" to docOf(r, asked, entryCluster))
                     }
                 }
             val answer = mutableMapOf<String, Any?>("appId" to JsonPrimitive(app), "cluster" to JsonPrimitive(entryCluster), "replicas" to list.toMutableList())
@@ -254,14 +295,15 @@ class ReceiptsTest {
         policy: CloudPolicy = mock,
     ) = refusedAs(r, Regex(Regex.escape(message)), runId, policy)
 
-    // ---------------------------------------------------------------- receiptKeyBinding
+    // ---------------------------------------------------------------- governanceCanonical
 
     @Test
-    fun `receiptKeyBinding matches every vector core produced`() {
+    fun `governanceCanonical and hybridReceiptKeyBinding match every vector core produced`() {
         for (b in v.getValue("bindings").jsonArray.map { it.jsonObject }) {
             val g = b.getValue("governance").jsonObject
             assertEquals(s(b, "governanceCanonical"), governanceCanonical(g).decodeToString())
-            assertEquals(s(b, "binding"), receiptKeyBinding(Hex.decode(s(b, "receiptKey"), "key", 32), g, s(b, "cluster"), b.getValue("node").jsonPrimitive.long))
+            val key = Hex.decode(s(b, "receiptKeyHybrid"), "hybrid key", HybridSignature.PUBLIC_KEY_BYTES)
+            assertEquals(s(b, "binding"), hybridReceiptKeyBinding(key, g, s(b, "cluster"), b.getValue("node").jsonPrimitive.long))
         }
     }
 
@@ -282,24 +324,43 @@ class ReceiptsTest {
 
     // ---------------------------------------------------------------- verifyReceiptKey
 
-    private val mockDoc = v.getValue("mockDoc").jsonObject
+    private val mockDoc = js(docOf(Replica(1), Hex.encode(nonce))).jsonObject
 
     @Test
-    fun `verifyReceiptKey accepts the document core accepts, and answers its key and governance`() =
+    fun `verifyReceiptKey accepts a hybrid receipt key's document, and answers its keys and governance`() =
         runBlocking {
             val got = verifyReceiptKey(mockDoc, nonce, clusterName, 1, mock, http)
-            assertEquals(s(v.getValue("nodes").jsonObject, "1"), Hex.encode(got.key))
+            assertTrue(keyOf("1").contentEquals(got.key))
+            assertEquals(s(v.getValue("nodes").jsonObject, "1"), Hex.encode(got.hybrid))
             assertEquals(Governance(releases = "operator", outbound = "operator", deployments = DeploymentsRule.Granted, deployers = DeployersRule.Owner, signUp = "invite"), got.governance)
         }
 
     @Test
+    fun `verifyReceiptKey accepts core's mock document`() =
+        runBlocking {
+            val got = verifyReceiptKey(v.getValue("mockDoc").jsonObject, nonce, clusterName, 1, mock, http)
+            assertEquals(s(v.getValue("nodes").jsonObject, "1"), Hex.encode(got.hybrid))
+        }
+
+    @Test
+    fun `verifyReceiptKey refuses core's Ed25519-only document, and a hybrid key bound under receipt-key v3`() {
+        refuses("no hybrid receipt key") { verifyReceiptKey(v.getValue("classicMockDoc").jsonObject, nonce, clusterName, 1, mock, http) }
+        val relabelled = JsonObject(v.getValue("classicMockDoc").jsonObject + ("receiptKeyHybrid" to JsonPrimitive(Hex.encode(hybridOf("1")))))
+        refuses("does not bind") { verifyReceiptKey(relabelled, nonce, clusterName, 1, mock, http) }
+        refuses("no hybrid receipt key") { verifyReceiptKey(JsonObject(mockDoc + ("receiptKeyHybrid" to JsonNull)), nonce, clusterName, 1, mock, http) }
+    }
+
+    @Test
     fun `verifyReceiptKey refuses the unbound, another node's or cluster's binding, and a mock quote without allowMock`() {
-        refuses("does not bind") { verifyReceiptKey(v.getValue("unboundMockDoc").jsonObject, nonce, clusterName, 1, mock, http) }
+        val unbound = js(docOf(Replica(1, binding = Binding.UNBOUND), Hex.encode(nonce))).jsonObject
+        refuses("does not bind") { verifyReceiptKey(JsonObject(unbound + ("receiptKeyHybrid" to mockDoc.getValue("receiptKeyHybrid"))), nonce, clusterName, 1, mock, http) }
         refuses("does not bind") { verifyReceiptKey(mockDoc, nonce, clusterName, 2, mock, http) }
         refuses("does not bind") { verifyReceiptKey(mockDoc, nonce, "other", 1, mock, http) }
         refuses("mock quote refused") { verifyReceiptKey(mockDoc, nonce, clusterName, 1, CloudPolicy(), http) }
         refuses("no receipt key") { verifyReceiptKey(JsonObject(mockDoc - "receiptKey"), nonce, clusterName, 1, mock, http) }
         refuses("no governance") { verifyReceiptKey(JsonObject(mockDoc - "governance"), nonce, clusterName, 1, mock, http) }
+        val another = JsonObject(mockDoc + ("receiptKeyHybrid" to JsonPrimitive(Hex.encode(hybridOf("2")))))
+        refuses("not that of the receipt key") { verifyReceiptKey(another, nonce, clusterName, 1, mock, http) }
     }
 
     // ---------------------------------------------------------------- verifyAppCluster
@@ -308,10 +369,16 @@ class ReceiptsTest {
     fun `verifyAppCluster answers each replica key, the shared governance and the cluster`() =
         runBlocking {
             val got = verifyAppCluster(both, app, mock, http)
-            assertEquals(mapOf(1L to s(v.getValue("nodes").jsonObject, "1"), 2L to s(v.getValue("nodes").jsonObject, "2")), got.keys.mapValues { Hex.encode(it.value) })
+            assertEquals(mapOf(1L to Hex.encode(keyOf("1")), 2L to Hex.encode(keyOf("2"))), got.keys.mapValues { Hex.encode(it.value) })
             assertEquals("invite", got.governance.signUp)
             assertEquals(clusterName, got.cluster)
+            assertEquals(mapOf(1L to s(v.getValue("nodes").jsonObject, "1"), 2L to s(v.getValue("nodes").jsonObject, "2")), got.hybrid.mapValues { Hex.encode(it.value) })
         }
+
+    @Test
+    fun `verifyAppCluster refuses a replica that attests an Ed25519 receipt key alone`() {
+        refuses("replica 2: the attestation names no hybrid receipt key") { verifyAppCluster(cluster(Replica(1), Replica(2, binding = Binding.CLASSIC)), app, mock, http) }
+    }
 
     @Test
     fun `verifyAppCluster refuses what core refuses`() {
@@ -321,7 +388,7 @@ class ReceiptsTest {
         val other = JsonObject(governance + ("releases" to JsonPrimitive("owner")))
         refuses("replica 2 attests other governance") { verifyAppCluster(cluster(Replica(1), Replica(2, governance = other)), app, mock, http) }
         refuses("replica 2 gave no attestation: unreachable") { verifyAppCluster(cluster(Replica(1), Replica(2, error = "unreachable")), app, mock, http) }
-        refuses("replica 1") { verifyAppCluster(cluster(Replica(1, unbound = true)), app, mock, http) }
+        refuses("replica 1") { verifyAppCluster(cluster(Replica(1, binding = Binding.UNBOUND)), app, mock, http) }
         refuses("mock quote refused") { verifyAppCluster(cluster(Replica(1)), app, CloudPolicy(), http) }
         refuses("no replica of app-1 attested") { verifyAppCluster(cluster(), app, mock, http) }
     }
@@ -368,7 +435,7 @@ class ReceiptsTest {
     fun `refuses the version 1 receipt core also signs, though its signature holds`() {
         val v1 = v.getValue("receiptAnswer").jsonObject
         refuses("the receipt is version 1") { verifyPipelineReceipt(both, app, run, v1, mock, http) }
-        assertEquals(1L, verifyReceiptSignature(v1, keyOf("1")).version)
+        assertEquals(1L, verifyReceiptSignature(v1, keyOf("1"), hybridOf("1")).version)
     }
 
     @Test
@@ -381,8 +448,16 @@ class ReceiptsTest {
     }
 
     @Test
+    fun `refuses a receipt without the hybrid signature, or with another node's, though its Ed25519 signature holds`() {
+        refuses("the receipt carries no hybrid signature") { check(answer(jobAnswer, "hybridSignature" to null)) }
+        refuses("not signed by that hybrid key") { check(withHybrid(jobAnswer, node = "2")) }
+        refuses("hybrid signature") { check(answer(jobAnswer, "hybridSignature" to JsonPrimitive("abcd"))) }
+        refuses("the hybrid key is not that of the receipt key") { verifyReceiptSignature(jobAnswer, keyOf("1"), hybridOf("2")) }
+    }
+
+    @Test
     fun `accepts params holding floats and integers past 2^53 as core canonicalizes them`() {
-        val floats = verifyReceiptSignature(Json.parseToJsonElement(s(v, "floatAnswerText")), keyOf("1"))
+        val floats = verifyReceiptSignature(Json.parseToJsonElement(s(v, "floatAnswerText")).jsonObject, keyOf("1"), hybridOf("1"))
         assertEquals(
             "0.1",
             floats.params
@@ -401,7 +476,7 @@ class ReceiptsTest {
                 .getValue("d")
                 .jsonPrimitive.content,
         )
-        val big = verifyReceiptSignature(Json.parseToJsonElement(s(v, "bigNumberAnswerText")), keyOf("1"))
+        val big = verifyReceiptSignature(Json.parseToJsonElement(s(v, "bigNumberAnswerText")).jsonObject, keyOf("1"), hybridOf("1"))
         assertEquals(
             "9007199254740992",
             big.params
@@ -426,7 +501,7 @@ class ReceiptsTest {
     fun `refuses a receipt for another app or run, and an unattested cluster first`() {
         refuses("is for app app-1, not app-2") { verifyPipelineReceipt(cluster(Replica(1)), "app-2", run, jobAnswer, mock, http) }
         refuses("is for run run-1, not run-2") { check(jobAnswer, runId = "run-2") }
-        refuses("replica 1") { verifyPipelineReceipt(cluster(Replica(1, unbound = true)), app, run, jobAnswer, mock, http) }
+        refuses("replica 1") { verifyPipelineReceipt(cluster(Replica(1, binding = Binding.UNBOUND)), app, run, jobAnswer, mock, http) }
     }
 
     @Test
@@ -467,7 +542,7 @@ class ReceiptsTest {
 
     @Test
     fun `refuses a field the answer does not have, and malformed answers`() {
-        refuses("extra is not a known field") { verifyReceiptSignature(answer(jobAnswer, "extra" to JsonPrimitive(1)), keyOf("1")) }
+        refuses("extra is not a known field") { verifyReceiptSignature(answer(jobAnswer, "extra" to JsonPrimitive(1)), keyOf("1"), hybridOf("1")) }
         refuses(Regex(".")) { check(JsonNull) }
         refuses(Regex(".")) { check(answer(jobAnswer, "signature" to JsonPrimitive(5))) }
         refuses(Regex(".")) { check(answer(jobAnswer, "receipt" to null)) }

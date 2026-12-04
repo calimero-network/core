@@ -106,6 +106,39 @@ and adds no epoch of its own:
   `GET /job/runs/{app}/{run}/{attempt}/outputs/{i}/key` is gone, which no
   rc.41 leader asks.
 
+<span id="100-rc41-post-quantum-only"></span>**1.0.0-rc.41: post-quantum only.**
+Every construction the post-quantum migration moved keeps only its hybrid form
+([#5824](https://github.com/calimero-network/core/pull/5824),
+[the post-quantum design](https://github.com/calimero-network/core/blob/master/docs/design/post-quantum.md)):
+the classic one is refused, not kept as a fallback, and `merod
+--post-quantum-only` is gone because every node is. It rides the openraft
+cutover above and adds no epoch of its own: rc.41 reads no rc.40 data and
+shares no group with an rc.40 node, so nothing classic is ever on an rc.41
+node; what is refused is what arrives from outside.
+
+- **Clients.** Upgrade to the rc.41 SDKs (calimero-client and meroctl,
+  mero-js, mero-py, mero-kotlin, mero-swift). A classic sealed handshake (NK
+  `0x02`, IK `0x03`) is refused `400 post_quantum_required`, and a `v2`
+  session token `401`. Receipts, pipeline receipts and account proofs always
+  carry `hybridSignature`, and `GET /attestation` binds `receiptKeyHybrid` and
+  `clusterIdentityHybrid` whenever it is asked for the receipt key or the
+  cluster identity: the `x-calimero-signatures` header and the `hybrid=true`
+  query are gone, `GET /health` answers no `postQuantumOnly`, and a sealed
+  answer carries no `x-calimero-pq` (`[[cutover]]` entries for each).
+- **Publishers.** Re-sign every release with `meroctl app sign` (it always
+  signs hybrid): a release without a verified hybrid signature is refused at
+  install, `403 HYBRID_SIGNATURE_REQUIRED`, whoever signed it.
+- **Backup keys.** Set X-Wing backup keys (`meroctl ops recovery-keygen`,
+  2432 hex): an X25519 key is refused `400 POST_QUANTUM_REQUIRED`, and a
+  recovery file of format 1 `400 BAD_RECOVERY_FILE`.
+- **Organization recovery.** Set hybrid recovery keys (`ed25519+ml-dsa-65`,
+  1984 bytes) and sign recoveries over `calimero.org-recovery.v2`: an Ed25519
+  key or a v1 signature is refused `400 POST_QUANTUM_REQUIRED`.
+- **Operators.** Run a mero-kms whose release reports `pq/v1`: a node fetches
+  no key from one that does not, whatever the release policy's
+  `kms.required_capabilities` says. Start job nodes with the hybrid
+  `--cluster-identity` (`identityHybrid` of `meroctl ops cluster`).
+
 **1.0.0-rc.41: bytes enter and leave an app only through byte bodies, streamed and public views, and exports.**
 Uploads, plain blobs and export grants are gone ([Blobs](/protocol/blobs/)).
 It rides the cutover above, so a cluster on rc.40 is recreated:

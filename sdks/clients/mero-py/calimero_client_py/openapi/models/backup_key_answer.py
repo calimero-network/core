@@ -22,7 +22,7 @@ T = TypeVar("T", bound="BackupKeyAnswer")
 @_attrs_define
 class BackupKeyAnswer:
     """A holder's backup key: who holds it (`{ kind: "operator" }`, `{ kind: "org", id }` or `{ kind: "account", id }`),
-    the X25519 public key the recovery disk seals their apps' backups to (`null` while none is set), and how many apps
+    the X-Wing public key the recovery disk seals their apps' backups to (`null` while none is set), and how many apps
     that covers.
 
         Attributes:

@@ -107,6 +107,10 @@ pub struct Service {
     pub compute: Option<Vec<u8>>,
 }
 
+/// The refusal of a release whose manifest carries no hybrid (ed25519+ml-dsa-65) signature
+/// ([Hybrid publisher signatures](https://calimero-network.github.io/core/protocol/applications/#hybrid-publisher-signatures)).
+pub const HYBRID_SIGNATURE_REQUIRED: &str = "HYBRID_SIGNATURE_REQUIRED";
+
 /// The refusal when a compute-only package's component declares no compute method.
 pub const NO_COMPUTE_METHODS: &str = "NO_COMPUTE_METHODS";
 
@@ -155,8 +159,15 @@ fn verify_sync(mpk: &Arc<[u8]>) -> Result<VerifiedPackage, ApiError> {
             &format!("a package is limited to {} MiB", MAX_MPK_BYTES >> 20),
         ));
     }
-    let bundle = VerifiedBundle::open(Arc::clone(mpk), &runtime_version())
-        .map_err(|e| ApiError::bad_request("BAD_PACKAGE", &format!("{e:#}")))?;
+    let bundle = VerifiedBundle::open(Arc::clone(mpk), &runtime_version()).map_err(|e| {
+        if e.downcast_ref::<calimero_bundle::HybridSignatureRequired>()
+            .is_some()
+        {
+            ApiError::new(403, HYBRID_SIGNATURE_REQUIRED, &format!("{e:#}"))
+        } else {
+            ApiError::bad_request("BAD_PACKAGE", &format!("{e:#}"))
+        }
+    })?;
     let contents = bundle
         .contents()
         .map_err(|e| ApiError::bad_request("BAD_PACKAGE", &format!("{e:#}")))?;
@@ -392,6 +403,8 @@ impl Node {
 
     /// Everything about a release that can be checked before the log records
     /// it, including the signer pin `apply` checks again; installed `visibility` for `org`.
+    /// A release without a hybrid signature is refused `403 HYBRID_SIGNATURE_REQUIRED` as its
+    /// bundle opens ([`verify`]).
     async fn verify_release(
         &self,
         mpk: Arc<[u8]>,

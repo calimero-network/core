@@ -118,6 +118,50 @@ class Sessions(DeepCase):
 
 
 @case
+class HybridSessions(DeepCase):
+    name = "account-hybrid-sessions"
+    area = "Accounts"
+    since = "1.0.0-rc.41"
+    seeds = ("a session: a `v3` token, signed by its node's hybrid Ed25519 + ML-DSA-65 receipt key (the only "
+             "token a node mints or takes from 1.0.0-rc.41)")
+    verifies = ("the seeded `v3` token is taken on every node while it lives; its refresh token refreshes on "
+                "every node into a `v3` token every node takes; a sign-in on the new release is `v3`")
+
+    def populate(self, w):
+        quinn = person(w, "quinn")
+        n = w.members()[0]
+        home = quinn.home / "hybrid"
+        w.fleet.cli(n, "login", "--dev-passkey", str(quinn.passkey), home=home)
+        sess = json.loads((home / "meroctl" / "sessions.json").read_text())[w.fleet.url(n)]
+        check(_tok(sess, "session_token").startswith("v3."), "a session is v3")
+        return {"session": sess}
+
+    def check(self, w, s):
+        quinn = person(w, "quinn")
+        token = _tok(s["session"], "session_token")
+        alive = int(_tok(s["session"], "expires_at")) > time.time() + 10
+        for n in w.members():
+            if alive:
+                eq(quinn.http("GET", "auth/me", token=token, node=n)["accountId"], quinn.id,
+                   f"the seeded v3 token on node {n}")
+            fresh = quinn.http("POST", "auth/refresh", {"refreshToken": _tok(s["session"], "refresh_token")}, node=n)
+            s["session"] = fresh
+            check(_tok(fresh, "session_token").startswith("v3."), f"a refresh on node {n} answers a v3 token")
+            for m in w.members():
+                eq(quinn.http("GET", "auth/me", token=_tok(fresh, "session_token"), node=m)["accountId"], quinn.id,
+                   f"a v3 token refreshed on node {n}, on node {m}")
+
+    def exercise(self, w, s):
+        quinn = person(w, "quinn")
+        n = w.members()[-1]
+        home = quinn.home / "hybrid-new"
+        w.fleet.cli(n, "login", "--dev-passkey", str(quinn.passkey), home=home)
+        mine = json.loads((home / "meroctl" / "sessions.json").read_text())[w.fleet.url(n)]
+        check(_tok(mine, "session_token").startswith("v3."), "a sign-in on the new release is v3")
+        self.check(w, s)
+
+
+@case
 class Activity(DeepCase):
     name = "account-activity"
     area = "Accounts"

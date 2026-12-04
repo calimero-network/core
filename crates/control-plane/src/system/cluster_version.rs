@@ -390,7 +390,6 @@ pub enum Feature {
     /// ([Compute actions](https://calimero-network.github.io/core/protocol/compute-actions/#events-receipts-and-exports)).
     /// An app's entry, not a system one.
     OwnUploadsAsInputs,
-    /// `SetOperatorSecret` and `ClearOperatorSecret`, the cluster operator's secrets kept in
     /// `SetOperatorSecret`, `ClearOperatorSecret`, `GrantOperatorSecret` and
     /// `RevokeOperatorSecret`, the cluster operator's secrets kept in
     /// the system state (`SystemState::operator_secrets`): an earlier release cannot decode
@@ -599,8 +598,9 @@ impl Feature {
     /// the logged version, and `XcallBudget`, `XcallKeepsQueue`,
     /// `PipelinedCalls`, `PipelineAppCaller`, `FinalOutputsOnly`, `FileRetention`, `RunScopedFiles`,
     /// `MeteredRuns`, `PipelineUsageBudget`, `OwnUploadsAsInputs` and `SignedTimeouts` shape an app's entry (and `IndexedSessions` is a rule apply reads, `QuietGroups` a
-    /// Raft message a node sends by the logged version, `ReportedUsage` a run's host the leader builds by it),
-    /// which the node writes by the logged version:
+    /// Raft message a node sends by the logged version, `ReportedUsage` a run's host the leader
+    /// builds by it), which the node writes by the
+    /// logged version:
     /// no system entry names them.
     #[must_use]
     pub const fn names_an_entry(self) -> bool {
@@ -2628,7 +2628,7 @@ mod tests {
                 Feature::HeldDeletedOrgs,
                 Feature::PlacedSystemGroups,
                 Feature::TenantsOnReplicas,
-                Feature::OperatorSecrets
+                Feature::OperatorSecrets,
             ]
         );
         for &feature in &rc41 {

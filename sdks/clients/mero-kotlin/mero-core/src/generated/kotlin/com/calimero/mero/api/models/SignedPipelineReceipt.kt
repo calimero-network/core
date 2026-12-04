@@ -29,11 +29,12 @@ import kotlinx.serialization.SerialName
 import kotlinx.serialization.Contextual
 
 /**
- * `GET /apps/{app}/pipeline-runs/{run}/receipt`: a pipeline run's receipt (`calimero_client::receipt::PipelineReceipt`) with the signature of the answering node's receipt key over it.
+ * `GET /apps/{app}/pipeline-runs/{run}/receipt`: a pipeline run's receipt (`calimero_client::receipt::PipelineReceipt`) with the signature of the answering node's receipt key over it, and its hybrid key's (`hybridSignature`, hex) when the request asks with `x-calimero-signatures: ed25519+ml-dsa-65`.
  *
  * @param receipt Free-form JSON: its shape is not this API's (see the description around it for whose it is).
  * @param node 
  * @param signature 
+ * @param hybridSignature 
  */
 @Serializable
 
@@ -47,7 +48,10 @@ data class SignedPipelineReceipt (
     val node: kotlin.Long,
 
     @SerialName(value = "signature")
-    val signature: kotlin.String
+    val signature: kotlin.String,
+
+    @SerialName(value = "hybridSignature")
+    val hybridSignature: kotlin.String? = null
 
 ) {
 

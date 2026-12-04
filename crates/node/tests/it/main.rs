@@ -18,6 +18,10 @@
     clippy::unwrap_used,
     reason = "a test's panic is its report; clippy.toml exempts #[test] fns, not their helpers"
 )]
+#![allow(
+    clippy::disallowed_methods,
+    reason = "its reqwest clients speak plain HTTP to loopback, where TLS never runs"
+)]
 
 mod common;
 #[path = "../harness/cluster.rs"]
@@ -52,6 +56,7 @@ mod event_streams;
 mod fixtures;
 mod generated_routes;
 mod guests;
+mod hybrid_signatures;
 mod instance_orgs;
 mod job_nodes;
 mod job_runs;
@@ -65,6 +70,7 @@ mod org_recovery;
 mod org_rename;
 mod package_origins;
 mod peer_tls;
+mod post_quantum_required;
 mod public_links;
 mod public_views;
 mod read_indexes;

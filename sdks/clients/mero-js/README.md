@@ -11,7 +11,8 @@ Noise channel.
 
 This package is the JavaScript/TypeScript client, for the browser and Node 18+.
 `CalimeroClient` verifies the node's TDX attestation, seals every request to it end
-to end (Noise NK, `calimero/sealed-http/v2`), signs people in with WebAuthn passkeys
+to end (Noise NK with an ML-KEM-1024 exchange mixed in, `calimero/sealed-http/v2+mlkem1024`;
+there is no X25519-only fallback, so a node before core 1.0.0-rc.41 is refused), signs people in with WebAuthn passkeys
 and machines with API keys, and calls your app. It is byte-compatible with core's
 `calimero-sealed` and `calimero-client`.
 
@@ -22,7 +23,7 @@ What you can do with it:
 - Install packages, create app instances, and call and view their methods.
 - Follow an app's events and presence as streams.
 - Manage organizations, teams, invites, deployments and every other route of the node, through methods generated from core's OpenAPI document.
-- Build and sign a compute-only pipeline package (`.mpk`).
+- Build and sign a compute-only pipeline package (`.mpk`), always with the hybrid `ed25519+ml-dsa-65` signature a node requires.
 
 > **From version 27 this is the Calimero 1.0 client only.** The v1 SDK for merod 0.x nodes
 > (`MeroJs`, the admin and auth API clients, JSON-RPC, contexts and namespaces)
@@ -42,8 +43,9 @@ npm install @calimero-network/mero-js
 ```
 
 The package ships ESM, CommonJS and a minified browser build with its own
-TypeScript declarations. Its one dependency, `@phala/dcap-qvl`, verifies TDX
-quotes and is loaded on first use.
+TypeScript declarations. `@phala/dcap-qvl` verifies TDX quotes and is loaded on
+first use; `@noble/hashes` and `@noble/post-quantum` (ML-KEM-1024) are plain
+JavaScript.
 
 ## Quick start
 
@@ -181,7 +183,7 @@ flows and streams a single route cannot be:
 
 - **Credentials**: `signUp(passkey, name, { invite?, origin?, signal? })`, `signIn(passkey, { origin?, signal? })`, `refresh`, `signOut`, `signOutEverywhere`, `useSession`, `useApiKey`, `addPasskey(newPasskey, approver)`.
 - **Account recovery**: signed out, `startAccountRecovery(code, passkey)` and, 72 hours later, `finishAccountRecovery(passkey, accountId?)`. The code itself is `client.auth.recoveryCreate({}, { confirm })`.
-- **Organization recovery**: `startRecovery(org, seed)` (the seed signs here and never leaves the process); `newRecoverySeed`, `recoveryPublicKey`.
+- **Organization recovery**: `startRecovery(org, seed)` (the seed signs a hybrid `ed25519+ml-dsa-65` statement here and never leaves the process); `newRecoverySeed`, `recoveryHybridPublicKey` (the key an organization stores; a node refuses an Ed25519 one).
 - **Streams**: `events(app, from?, signal?)`, `presenceStream(app, signal?)`.
 - **Updates** (`client.updates`): `get(app)` (the update available, green or red, with a one-line `summary` for a banner), `openSheet(app)` (the node's update sheet in a pop-up opened as the call starts), `approve(app, { version?, unit? })` (the first of two approvals of a red update, for an unbound session), `manage()` (the node's updates page across the apps the person approves), `install(subject)` (the install sheet) and `policy.get(target)` / `policy.set(target, policy)` (the change on the node's page). `updateBanner(view)`, `updateSheetConsent`, `updatePolicyConsent`, `updatesPageConsent` and `installConsent` build the same requests. See core's [Show updates in your app](https://calimero-network.github.io/core/build/guides/updates/).
 - **Approvals from an app**: `pendingApprovals(org?)`, `appsReportAll(org)`, then `openConsentPage(request, …)` to send the user to the node's consent page, and `waitForConsent(requestId)`; back on `returnTo`, `resumeConsent()` reads the decision on the request this page started from the node (never from the URL) and refuses a return for another request, one still pending, or one a newer request replaced (`CONSENT_REPLACED`: an account has one undecided request per node). Besides releases, upgrades and outbound hosts, `createOrgConsent`, `createInviteConsent` and `acceptInviteConsent` ask for a new organization, an invite or joining with one, and `leaveOrgConsent`, `removeMemberConsent`, `setMemberRoleConsent`, `setMemberTeamsConsent`, `removeMemberTeamsConsent`, `revokeInviteConsent`, `renameOrgConsent`, `deleteOrgConsent`, `setCapabilitiesConsent` and `setAllAppsConsent` for managing one; the result's `outcome` (`{ orgId }`, `{ token }`, `{ org }`, a rename's `{ orgId, name }`, a deletion's `{ apps }`) is typed by `kind`. Show the answer's `code` to the user before sending them to `url` (`openConsentPage`'s `confirm` hook); they should see the same code on the page (`confirmationCode(requestId)` checks it). See [Ask your users to approve node images and app upgrades](https://calimero-network.github.io/core/clients/mero-js/guides/user-approvals/).

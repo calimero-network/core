@@ -68,7 +68,7 @@ def sync_detailed(
 ) -> Response[Union[BackupKeyAnswer, Error]]:
     """The account's backup key
 
-     The X25519 public key the recovery-disk backups of the account's personal apps are sealed to (`key`,
+     The X-Wing public key the recovery-disk backups of the account's personal apps are sealed to (`key`,
     `null` while none is set).
 
     **Who:** an account holder (a passkey session not bound to an app's frontend).
@@ -96,7 +96,7 @@ def sync(
 ) -> Optional[Union[BackupKeyAnswer, Error]]:
     """The account's backup key
 
-     The X25519 public key the recovery-disk backups of the account's personal apps are sealed to (`key`,
+     The X-Wing public key the recovery-disk backups of the account's personal apps are sealed to (`key`,
     `null` while none is set).
 
     **Who:** an account holder (a passkey session not bound to an app's frontend).
@@ -120,7 +120,7 @@ async def asyncio_detailed(
 ) -> Response[Union[BackupKeyAnswer, Error]]:
     """The account's backup key
 
-     The X25519 public key the recovery-disk backups of the account's personal apps are sealed to (`key`,
+     The X-Wing public key the recovery-disk backups of the account's personal apps are sealed to (`key`,
     `null` while none is set).
 
     **Who:** an account holder (a passkey session not bound to an app's frontend).
@@ -146,7 +146,7 @@ async def asyncio(
 ) -> Optional[Union[BackupKeyAnswer, Error]]:
     """The account's backup key
 
-     The X25519 public key the recovery-disk backups of the account's personal apps are sealed to (`key`,
+     The X-Wing public key the recovery-disk backups of the account's personal apps are sealed to (`key`,
     `null` while none is set).
 
     **Who:** an account holder (a passkey session not bound to an app's frontend).

@@ -2,6 +2,17 @@
 
 ## Unreleased
 
+- **feat!: post-quantum only** (core 1.0.0-rc.41,
+  [post-quantum only](https://calimero-network.github.io/core/operate/compatibility/#100-rc41-post-quantum-only)).
+  `recovery_public_key(seed)` answers the seed's hybrid `ed25519+ml-dsa-65`
+  key (1984 bytes, base64url) and `sign_recovery` its hybrid
+  `calimero.org-recovery.v2` signature, which `start_recovery` sends; the
+  Ed25519 key and v1 signature they made are refused by every node, and
+  `recovery_hybrid_public_key` / `sign_recovery_v2` are gone. `recovery.py`
+  refuses format-1 files (sealed to an X25519 key), makes X-Wing key pairs
+  only (`new_backup_key_pair()` and `backup_public_key(secret)` take no
+  `kind`), and `verify_attestation` checks the hybrid receipt key's
+  `receipt-key.v4` binding (`receipt_key_binding`, v3, is gone).
 - **feat: `ca_bundle`, extra trusted TLS roots.** `Client(..., ca_bundle=path)`
   and `Client.connect(..., ca_bundle=path)` take a PEM file whose certificates
   are trusted as roots on top of the built-in public ones, for every node

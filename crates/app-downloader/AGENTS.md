@@ -16,7 +16,7 @@ record the release, or ask a peer. Those belong to the node
 - **Entry**: `src/lib.rs`
 - **Public API**: `HttpRegistry` (`new`, `with_header`, `fetch`), `RegistryStatus`
 - **Consumer**: `calimero-node` only (`crates/node/src/packages.rs`, `Node::registry`)
-- **Deps**: `reqwest`, `url`, `serde`/`serde_json` (refusal body), `tracing`,
+- **Deps**: `reqwest` (its TLS from `calimero-utils-tls`, offering `X25519MLKEM768` first), `url`, `serde`/`serde_json` (refusal body), `tracing`,
   `calimero-primitives` (`utils::loggable_url`)
 
 ## Commands

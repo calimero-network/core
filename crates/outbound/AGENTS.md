@@ -26,7 +26,10 @@ A request is made only when every gate holds:
    has no network at all, so the switch never concerns a job node).
 6. `https` on 443 to a name resolving only to public addresses, size limits from
    `calimero_primitives::outbound`, no redirects; at most
-   `calimero_app_host::MAX_HTTP_REQUESTS` (8) per run, counted by the host.
+   `calimero_app_host::MAX_HTTP_REQUESTS` (8) per run, counted by the host. Its TLS
+   (`HttpsTransport`, and the sidecar's client) is `calimero-utils-tls`'s, offering the
+   hybrid `X25519MLKEM768` first and X25519 to a server without it
+   (`the_transport_negotiates_x25519mlkem768_and_still_reaches_a_classical_server`).
 
 Secrets are **credential bindings**: the app never places, names or reads one.
 A release's signed manifest binds each (`AppIdentity::secrets`, from `secrets`,

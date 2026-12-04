@@ -18,7 +18,9 @@ live event and presence streams, the node's consent page, and SwiftUI pieces
 [mero-js](https://github.com/calimero-network/mero-js) ≥27 `CalimeroClient`:
 the same methods, the same typed errors, the same retry and failover rules.
 
-- Swift 5.9+, iOS 15+ / macOS 12+. Dependencies: Apple's
+- Swift 5.9+ (Xcode 26), iOS 26+ / macOS 26+: CryptoKit's ML-KEM-1024 and
+  ML-DSA-65, which every sealed session and hybrid signature needs, start
+  there. Dependencies: Apple's
   [swift-openapi-runtime](https://github.com/apple/swift-openapi-runtime) and
   [swift-http-types](https://github.com/apple/swift-http-types), pinned exactly.
 - A Calimero 1.0 cluster (core `1.0.0-rc.25` or later; developed against
@@ -110,8 +112,10 @@ sign-in ceremonies, the event streams and the escape hatches (`post`,
 ## Behaviour
 
 - **Transport.** Only `/health` and `/attestation` are plaintext. Everything
-  else goes through `calimero/sealed-http/v2` (Noise NK to the attested
-  transport key), byte for byte with core's `calimero-sealed`.
+  else goes through `calimero/sealed-http/v2+mlkem1024` (Noise NK to the
+  attested transport key, with an ML-KEM-1024 exchange mixed in), byte for
+  byte with core's `calimero-sealed`. There is no classic (X25519-only)
+  fallback: a node of a release before 1.0.0-rc.41 is refused.
 - **Trust.** `CloudPolicy.production` checks the release floor, the release's
   Sigstore signature, the quote's DCAP chain against Intel's collateral
   (from the cloud's PCCS mirror, or Intel's PCS) and the image's measurements. Mock quotes pass

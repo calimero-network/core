@@ -43,6 +43,11 @@ pub struct KmsAttestationPolicy {
     pub release: String,
     /// The image profile the signed file is for, when it names one.
     pub profile: Option<String>,
+    /// The `/attest` capabilities this release's KMS reports to a node that
+    /// asks (`kms.required_capabilities`); a KMS whose attested list lacks one
+    /// is refused, so a relay cannot downgrade the release (`pq/v1` to X25519
+    /// alone) by editing the node's request. Empty for a release that names none.
+    pub required_capabilities: Vec<String>,
 }
 
 /// Root structure of the release policy JSON.
@@ -104,6 +109,8 @@ struct PolicySection {
 struct KmsSection {
     #[serde(default)]
     default_binding_b64: String,
+    #[serde(default)]
+    required_capabilities: Vec<String>,
 }
 
 /// Read release version from environment with explicit precedence:
@@ -354,6 +361,13 @@ fn policy_from_root(root: PolicyJson) -> EyreResult<KmsAttestationPolicy> {
         bail!("Policy JSON missing policy.kms_allowed_rtmr3 (or policy.allowed_rtmr3) (at least one RTMR3 value is required)");
     }
 
+    let required_capabilities = root
+        .kms
+        .required_capabilities
+        .iter()
+        .map(|capability| capability.trim().to_owned())
+        .filter(|capability| !capability.is_empty())
+        .collect();
     let default_binding_b64 = root.kms.default_binding_b64.trim().to_string();
     if default_binding_b64.is_empty() {
         bail!("Policy JSON missing kms.default_binding_b64");
@@ -383,6 +397,7 @@ fn policy_from_root(root: PolicyJson) -> EyreResult<KmsAttestationPolicy> {
         default_binding_b64,
         release,
         profile,
+        required_capabilities,
     })
 }
 

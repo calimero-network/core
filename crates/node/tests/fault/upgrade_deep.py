@@ -610,9 +610,10 @@ def install(p: Person, w, name):
     return package, version
 
 
-def pack(p, w, package: str, version: str, wasm: bytes, extra: dict) -> Path:
+def pack(p, w, package: str, version: str, wasm: bytes, extra: dict, key: Path | None = None) -> Path:
     """A `.mpk` of `wasm` whose manifest adds `extra` (`secrets`, `uses`), signed with the
-    development key by the meroctl the case runs with (this tree's, after the roll)."""
+    development key (or the key file `key`) by the meroctl the case runs with (this tree's,
+    after the roll)."""
     d = scratch(w, f"{package}-{version}")
     manifest = {
         "version": "1.0", "package": package, "appVersion": version, "minRuntimeVersion": "0.1.0",
@@ -620,7 +621,7 @@ def pack(p, w, package: str, version: str, wasm: bytes, extra: dict) -> Path:
         **extra,
     }
     (d / "manifest.json").write_text(json.dumps(manifest))
-    p.cli("app", "sign", str(d / "manifest.json"), "--dev")
+    p.cli("app", "sign", str(d / "manifest.json"), *(("--key", str(key)) if key else ("--dev",)))
     buf = io.BytesIO()
     with tarfile.open(fileobj=buf, mode="w") as tar:
         for name, data in (("manifest.json", (d / "manifest.json").read_bytes()), ("app.wasm", wasm)):

@@ -144,6 +144,8 @@ pub(super) async fn recover_holder(
     let body = off_workers(|| slice_file.whole(&slice_key)).map_err(bad)?;
     let slice: HolderSlice = serde_json::from_slice(&body)
         .map_err(|e| bad(eyre::eyre!("{} holds no slice: {e}", b.slice.file)))?;
+    // The import makes the slice's key the holder's backup key: an X-Wing key, as a
+    // file of format 2 or 3 is sealed to (`open` refuses format 1).
     let public_key = slice_file.header.recipient.clone();
 
     let mut files = Vec::new();

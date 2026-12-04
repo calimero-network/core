@@ -32,7 +32,8 @@ Helpers beside it: `errorFrom`, `fetchAttestedKey`, `claimedRelease`, `pendingAp
 `compareVersions`, `publisherBindingMessage`, `OrgCapabilities`, `b64url` / `fromB64url`,
 `readDirectory` / `orderNodes` / `DEFAULT_DIRECTORY`, `deployerKey`, `frontendManifest`,
 `pageDeployment`, `freshCollateral`, and the recovery seed's `newRecoverySeed`, `recoverySeedText`,
-`parseRecoverySeed`, `recoveryPublicKey`, `recoveryMessage`, `signRecovery`.
+`parseRecoverySeed` and its hybrid (v2) `recoveryHybridPublicKey`, `recoveryMessageV2`, `signRecoveryV2`
+(an Ed25519 recovery key or v1 signature is refused `400 POST_QUANTUM_REQUIRED`).
 
 Where Kotlin differs from mero-js in shape only: `AbortSignal` → cancel the coroutine (and
 `events` is a `Flow`); option objects → named parameters; `'unknown' | false` → `Committed`;

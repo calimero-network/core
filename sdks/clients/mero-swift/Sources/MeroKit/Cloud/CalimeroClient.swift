@@ -775,8 +775,9 @@ public actor CalimeroClient {
 
     /// The signed receipt of an ended pipeline run, version 2
     /// (`GET /apps/{app}/pipeline-runs/{run}/receipt?version=2`): the receipt,
-    /// the answering node and its signature, with each job's report evidence
-    /// and job node attestation, as the node answered it. Check it with
+    /// the answering node and both halves of its hybrid signature (`signature`,
+    /// `hybridSignature`), with each job's report evidence and job node
+    /// attestation, as the node answered it. Check it with
     /// ``verifyPipelineReceipt(_:_:_:)``. (== mero-js `pipelineReceipt`.)
     public func pipelineReceipt(_ app: String, _ run: String) async throws -> JSONValue {
         try value(try await json("GET", "apps/\(Self.seg(app))/pipeline-runs/\(Self.seg(run))/receipt?version=2"))
@@ -973,7 +974,7 @@ public actor CalimeroClient {
 
     // MARK: - Organizations
 
-    /// Set or rotate (`publicKey`, ``RecoverySeed/publicKey``) or remove
+    /// Set or rotate (`publicKey`, ``RecoverySeed/hybridPublicKey``) or remove
     /// (`nil`) the organization's recovery key (core rc.9+): its owner only,
     /// approved with `passkey`. A recovery under way is cancelled, and the
     /// old seed's signatures are refused from then on.
@@ -988,11 +989,13 @@ public actor CalimeroClient {
     /// Finish with ``finishRecovery(_:passkey:)`` once `readyAt` has passed
     /// (72 hours); until then the owner may ``cancelRecovery(_:passkey:)``
     /// and every member sees it in ``OrgInfo/recovery``. A wrong seed, no
-    /// organization or none set is `403 WRONG_RECOVERY_KEY`.
+    /// organization or none set is `403 WRONG_RECOVERY_KEY`. Signs hybrid
+    /// (v2), the only signature a node takes
+    /// ([Hybrid recovery keys](https://calimero-network.github.io/core/protocol/organizations/#hybrid-recovery-keys)).
     public func startRecovery(_ org: String, seed: RecoverySeed) async throws -> RecoveryTimes {
         let account = try await auth.me().accountId
         let nonce = b64url(randomBytes(16))
-        let signature = try seed.sign(org: org, account: account, nonce: nonce)
+        let signature = try seed.signV2(org: org, account: account, nonce: nonce)
         return try Self.reading(
             RecoveryTimes.self, try await orgs.recoveryStart(org: org, nonce: nonce, signature: signature))
     }

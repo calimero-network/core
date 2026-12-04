@@ -166,5 +166,6 @@ Each module's tests live beside it in `src/<module>/tests.rs` (`#[cfg(test)] mod
 - **The file must name its release.** `NodeRelease::from_published_mrtds` refuses a file whose `tag` is not the requested version, so one release's signed file cannot be served under another's tag.
 - **Releases without a `.bundle.json` cannot be verified.** mero-tee publishes bundles for node releases after 2.3.71.
 - **The cache is bounded (32) and holds only successes**, and is cleared whole when full: the version comes from the node being checked, and a GitHub outage is not a property of a release.
+- **Its TLS is `calimero-utils-tls`'s.** Release downloads offer `X25519MLKEM768` first (`http_client`); sigstore's own TUF fetch runs on aws-lc-rs too.
 - **The trust root is fetched on every verification** (Sigstore's TUF repository); a caller that verifies often relies on `fetch_node_release`'s cache.
 - **Trust boundary.** This crate is in `TRUST_BOUNDARY_PATHS` ([`scripts/check-trust-boundary.py`](../../scripts/check-trust-boundary.py)); a PR touching it answers the PR template's Trust boundary block.

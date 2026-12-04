@@ -351,10 +351,11 @@ elsewhere.
 
 `client.pipelineReceipt(app, run)` fetches the signed receipt of an ended pipeline run as version 2, and
 `client.verifyPipelineReceipt(app, run, answer)` checks it as core's `Client::verify_receipt` does.
-It attests every replica of the app under the client's policy, checks the answering node's signature and that the
+It attests every replica of the app under the client's policy (each must attest its hybrid `ed25519+ml-dsa-65` receipt
+key, `receipt-key.v4`), checks both of the answering node's signatures (`signature` and `hybridSignature`) and that the
 receipt is for that app and run, then proves each job's report: the job key signed what the proof says, and a job node's
 quote binds that key to its node, the cluster and the cluster identity.
-A version 1 receipt is refused.
+A version 1 receipt, an Ed25519-only attestation and a receipt without its hybrid signature are refused.
 The test vectors come from core (`pnpm refresh:receipt-vectors`).
 
 ## Not covered

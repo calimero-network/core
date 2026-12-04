@@ -100,11 +100,12 @@ open class PublicApi(basePath: kotlin.String = defaultBasePath, client: Call.Fac
     /**
      * GET /attestation
      * The node&#39;s attestation
-     * In the clear. A TDX quote binding the node&#39;s transport key (or, with &#x60;purpose&#x3D;receipts&#x60;, its receipt key and the governance; with &#x60;purpose&#x3D;kms&#x60;, what it verified of its KMS; with &#x60;purpose&#x3D;orchestrator&#x60;, the cluster identity this replica holds) to &#x60;nonce&#x60;; &#x60;app&#x60;/&#x60;appHash&#x60; bind an app&#39;s bundle hash: &#x60;app&#x60; only an app anyone may reach (public), any other answering &#x60;404&#x60; as an unknown id does, so it never says that a private app exists. A client checks it before it seals anything to the key. &#x60;form&#x3D;interval&#x60; (without &#x60;purpose&#x60;) answers from the quote the node makes once a minute over its interval key, with &#x60;interval&#x60;: that key&#39;s signature over this nonce, so no quote is made for the request; a node with no current interval quote answers as without it. Otherwise the node makes one quote at a time and lets a few requests wait for it: past that &#x60;503 BUSY&#x60; with &#x60;Retry-After: 1&#x60;, ask again then.  **Who:** anyone.
+     * In the clear. A TDX quote binding the node&#39;s transport key (or, with &#x60;purpose&#x3D;receipts&#x60;, its receipt key and the governance; with &#x60;purpose&#x3D;kms&#x60;, what it verified of its KMS; with &#x60;purpose&#x3D;orchestrator&#x60;, the cluster identity this replica holds; with either and &#x60;hybrid&#x3D;true&#x60;, the key&#39;s hybrid Ed25519 + ML-DSA-65 form instead, which a node of an earlier release ignores) to &#x60;nonce&#x60;; &#x60;app&#x60;/&#x60;appHash&#x60; bind an app&#39;s bundle hash: &#x60;app&#x60; only an app anyone may reach (public), any other answering &#x60;404&#x60; as an unknown id does, so it never says that a private app exists. A client checks it before it seals anything to the key. &#x60;form&#x3D;interval&#x60; (without &#x60;purpose&#x60;) answers from the quote the node makes once a minute over its interval key, with &#x60;interval&#x60;: that key&#39;s signature over this nonce, so no quote is made for the request; a node with no current interval quote answers as without it. Otherwise the node makes one quote at a time and lets a few requests wait for it: past that &#x60;503 BUSY&#x60; with &#x60;Retry-After: 1&#x60;, ask again then.  **Who:** anyone.
      * @param nonce 
      * @param app  (optional)
      * @param appHash  (optional)
      * @param purpose  (optional)
+     * @param hybrid  (optional)
      * @param form  (optional)
      * @return AttestationDoc
      * @throws IllegalStateException If the request is not correctly configured
@@ -115,8 +116,8 @@ open class PublicApi(basePath: kotlin.String = defaultBasePath, client: Call.Fac
      */
     @Suppress("UNCHECKED_CAST")
     @Throws(IllegalStateException::class, IOException::class, UnsupportedOperationException::class, ClientException::class, ServerException::class)
-    suspend fun attestation(nonce: kotlin.String, app: kotlin.String? = null, appHash: kotlin.String? = null, purpose: PurposeAttestation? = null, form: FormAttestation? = null) : AttestationDoc = withContext(Dispatchers.IO) {
-        val localVarResponse = attestationWithHttpInfo(nonce = nonce, app = app, appHash = appHash, purpose = purpose, form = form)
+    suspend fun attestation(nonce: kotlin.String, app: kotlin.String? = null, appHash: kotlin.String? = null, purpose: PurposeAttestation? = null, hybrid: kotlin.Boolean? = null, form: FormAttestation? = null) : AttestationDoc = withContext(Dispatchers.IO) {
+        val localVarResponse = attestationWithHttpInfo(nonce = nonce, app = app, appHash = appHash, purpose = purpose, hybrid = hybrid, form = form)
 
         return@withContext when (localVarResponse.responseType) {
             ResponseType.Success -> (localVarResponse as Success<*>).data as AttestationDoc
@@ -136,11 +137,12 @@ open class PublicApi(basePath: kotlin.String = defaultBasePath, client: Call.Fac
     /**
      * GET /attestation
      * The node&#39;s attestation
-     * In the clear. A TDX quote binding the node&#39;s transport key (or, with &#x60;purpose&#x3D;receipts&#x60;, its receipt key and the governance; with &#x60;purpose&#x3D;kms&#x60;, what it verified of its KMS; with &#x60;purpose&#x3D;orchestrator&#x60;, the cluster identity this replica holds) to &#x60;nonce&#x60;; &#x60;app&#x60;/&#x60;appHash&#x60; bind an app&#39;s bundle hash: &#x60;app&#x60; only an app anyone may reach (public), any other answering &#x60;404&#x60; as an unknown id does, so it never says that a private app exists. A client checks it before it seals anything to the key. &#x60;form&#x3D;interval&#x60; (without &#x60;purpose&#x60;) answers from the quote the node makes once a minute over its interval key, with &#x60;interval&#x60;: that key&#39;s signature over this nonce, so no quote is made for the request; a node with no current interval quote answers as without it. Otherwise the node makes one quote at a time and lets a few requests wait for it: past that &#x60;503 BUSY&#x60; with &#x60;Retry-After: 1&#x60;, ask again then.  **Who:** anyone.
+     * In the clear. A TDX quote binding the node&#39;s transport key (or, with &#x60;purpose&#x3D;receipts&#x60;, its receipt key and the governance; with &#x60;purpose&#x3D;kms&#x60;, what it verified of its KMS; with &#x60;purpose&#x3D;orchestrator&#x60;, the cluster identity this replica holds; with either and &#x60;hybrid&#x3D;true&#x60;, the key&#39;s hybrid Ed25519 + ML-DSA-65 form instead, which a node of an earlier release ignores) to &#x60;nonce&#x60;; &#x60;app&#x60;/&#x60;appHash&#x60; bind an app&#39;s bundle hash: &#x60;app&#x60; only an app anyone may reach (public), any other answering &#x60;404&#x60; as an unknown id does, so it never says that a private app exists. A client checks it before it seals anything to the key. &#x60;form&#x3D;interval&#x60; (without &#x60;purpose&#x60;) answers from the quote the node makes once a minute over its interval key, with &#x60;interval&#x60;: that key&#39;s signature over this nonce, so no quote is made for the request; a node with no current interval quote answers as without it. Otherwise the node makes one quote at a time and lets a few requests wait for it: past that &#x60;503 BUSY&#x60; with &#x60;Retry-After: 1&#x60;, ask again then.  **Who:** anyone.
      * @param nonce 
      * @param app  (optional)
      * @param appHash  (optional)
      * @param purpose  (optional)
+     * @param hybrid  (optional)
      * @param form  (optional)
      * @return ApiResponse<AttestationDoc?>
      * @throws IllegalStateException If the request is not correctly configured
@@ -148,8 +150,8 @@ open class PublicApi(basePath: kotlin.String = defaultBasePath, client: Call.Fac
      */
     @Suppress("UNCHECKED_CAST")
     @Throws(IllegalStateException::class, IOException::class)
-    suspend fun attestationWithHttpInfo(nonce: kotlin.String, app: kotlin.String?, appHash: kotlin.String?, purpose: PurposeAttestation?, form: FormAttestation?) : ApiResponse<AttestationDoc?> = withContext(Dispatchers.IO) {
-        val localVariableConfig = attestationRequestConfig(nonce = nonce, app = app, appHash = appHash, purpose = purpose, form = form)
+    suspend fun attestationWithHttpInfo(nonce: kotlin.String, app: kotlin.String?, appHash: kotlin.String?, purpose: PurposeAttestation?, hybrid: kotlin.Boolean?, form: FormAttestation?) : ApiResponse<AttestationDoc?> = withContext(Dispatchers.IO) {
+        val localVariableConfig = attestationRequestConfig(nonce = nonce, app = app, appHash = appHash, purpose = purpose, hybrid = hybrid, form = form)
 
         return@withContext request<Unit, AttestationDoc>(
             localVariableConfig
@@ -163,10 +165,11 @@ open class PublicApi(basePath: kotlin.String = defaultBasePath, client: Call.Fac
      * @param app  (optional)
      * @param appHash  (optional)
      * @param purpose  (optional)
+     * @param hybrid  (optional)
      * @param form  (optional)
      * @return RequestConfig
      */
-    fun attestationRequestConfig(nonce: kotlin.String, app: kotlin.String?, appHash: kotlin.String?, purpose: PurposeAttestation?, form: FormAttestation?) : RequestConfig<Unit> {
+    fun attestationRequestConfig(nonce: kotlin.String, app: kotlin.String?, appHash: kotlin.String?, purpose: PurposeAttestation?, hybrid: kotlin.Boolean?, form: FormAttestation?) : RequestConfig<Unit> {
         val localVariableBody = null
         val localVariableQuery: MultiValueMap = mutableMapOf<kotlin.String, kotlin.collections.List<kotlin.String>>()
             .apply {
@@ -179,6 +182,9 @@ open class PublicApi(basePath: kotlin.String = defaultBasePath, client: Call.Fac
                 }
                 if (purpose != null) {
                     put("purpose", listOf(purpose.value))
+                }
+                if (hybrid != null) {
+                    put("hybrid", listOf(hybrid.toString()))
                 }
                 if (form != null) {
                     put("form", listOf(form.value))
@@ -413,7 +419,7 @@ open class PublicApi(basePath: kotlin.String = defaultBasePath, client: Call.Fac
     /**
      * POST /recover/holder
      * Bring an organization&#39;s or account&#39;s apps back from its recovery files
-     * Sent by the holder&#39;s own device, over the sealed channel: its newest &#x60;holder&#x60; file (&#x60;slice&#x60;), each app&#39;s file and the code files, in the receiving node&#39;s &#x60;--recovery-dir&#x60; (or &#x60;--recover-from&#x60;) under &#x60;org-&lt;id&gt;/&#x60; or &#x60;account-&lt;id&gt;/&#x60;, each with the data key the holder opened from it with its backup key (hex). The cluster admits it with the operator&#39;s signature over &#x60;cluster / __recover_holder / { holder, slice, apps: [{ app, file, sha256 }] }&#x60; (&#x60;428&#x60; first, naming it). Where owners upgrade apps, and only for an organization, account, apps and passkeys the cluster does not hold; the receiving node seeds each app, which answers &#x60;409 APP_RESTORING&#x60; until its replicas hold it. People sign in again with the passkeys they had. A pinned app keeps its &#x60;lineage&#x60; (taken again from its release where the record lost it), and is refused &#x60;409 OUTSIDE_LINEAGE&#x60; where its package here has another publisher.  **Who:** anyone. **Operator signature:** answers &#x60;428 OPERATOR_SIGNATURE_REQUIRED&#x60; first; send it again with &#x60;operatorProof&#x60;, the operator key&#39;s signature over &#x60;details.message&#x60; and its &#x60;nonce&#x60;.
+     * Sent by the holder&#39;s own device, over the sealed channel: its newest &#x60;holder&#x60; file (&#x60;slice&#x60;), each app&#39;s file and the code files, in the receiving node&#39;s &#x60;--recovery-dir&#x60; (or &#x60;--recover-from&#x60;) under &#x60;org-&lt;id&gt;/&#x60; or &#x60;account-&lt;id&gt;/&#x60;, each with the data key the holder opened from it with its backup key (hex). The cluster admits it with the operator&#39;s signature over &#x60;cluster / __recover_holder / { holder, slice, apps: [{ app, file, sha256 }] }&#x60; (&#x60;428&#x60; first, naming it). Where owners upgrade apps, and only for an organization, account, apps and passkeys the cluster does not hold; the receiving node seeds each app, which answers &#x60;409 APP_RESTORING&#x60; until its replicas hold it. People sign in again with the passkeys they had. A pinned app keeps its &#x60;lineage&#x60; (taken again from its release where the record lost it), and is refused &#x60;409 OUTSIDE_LINEAGE&#x60; where its package here has another publisher. A node started &#x60;--post-quantum-only&#x60; refuses a holder whose files are sealed to an X25519 key &#x60;400 POST_QUANTUM_REQUIRED&#x60;.  **Who:** anyone. **Operator signature:** answers &#x60;428 OPERATOR_SIGNATURE_REQUIRED&#x60; first; send it again with &#x60;operatorProof&#x60;, the operator key&#39;s signature over &#x60;details.message&#x60; and its &#x60;nonce&#x60;.
      * @param restoreRecoverHolderRequest 
      * @return HolderRecovered
      * @throws IllegalStateException If the request is not correctly configured
@@ -445,7 +451,7 @@ open class PublicApi(basePath: kotlin.String = defaultBasePath, client: Call.Fac
     /**
      * POST /recover/holder
      * Bring an organization&#39;s or account&#39;s apps back from its recovery files
-     * Sent by the holder&#39;s own device, over the sealed channel: its newest &#x60;holder&#x60; file (&#x60;slice&#x60;), each app&#39;s file and the code files, in the receiving node&#39;s &#x60;--recovery-dir&#x60; (or &#x60;--recover-from&#x60;) under &#x60;org-&lt;id&gt;/&#x60; or &#x60;account-&lt;id&gt;/&#x60;, each with the data key the holder opened from it with its backup key (hex). The cluster admits it with the operator&#39;s signature over &#x60;cluster / __recover_holder / { holder, slice, apps: [{ app, file, sha256 }] }&#x60; (&#x60;428&#x60; first, naming it). Where owners upgrade apps, and only for an organization, account, apps and passkeys the cluster does not hold; the receiving node seeds each app, which answers &#x60;409 APP_RESTORING&#x60; until its replicas hold it. People sign in again with the passkeys they had. A pinned app keeps its &#x60;lineage&#x60; (taken again from its release where the record lost it), and is refused &#x60;409 OUTSIDE_LINEAGE&#x60; where its package here has another publisher.  **Who:** anyone. **Operator signature:** answers &#x60;428 OPERATOR_SIGNATURE_REQUIRED&#x60; first; send it again with &#x60;operatorProof&#x60;, the operator key&#39;s signature over &#x60;details.message&#x60; and its &#x60;nonce&#x60;.
+     * Sent by the holder&#39;s own device, over the sealed channel: its newest &#x60;holder&#x60; file (&#x60;slice&#x60;), each app&#39;s file and the code files, in the receiving node&#39;s &#x60;--recovery-dir&#x60; (or &#x60;--recover-from&#x60;) under &#x60;org-&lt;id&gt;/&#x60; or &#x60;account-&lt;id&gt;/&#x60;, each with the data key the holder opened from it with its backup key (hex). The cluster admits it with the operator&#39;s signature over &#x60;cluster / __recover_holder / { holder, slice, apps: [{ app, file, sha256 }] }&#x60; (&#x60;428&#x60; first, naming it). Where owners upgrade apps, and only for an organization, account, apps and passkeys the cluster does not hold; the receiving node seeds each app, which answers &#x60;409 APP_RESTORING&#x60; until its replicas hold it. People sign in again with the passkeys they had. A pinned app keeps its &#x60;lineage&#x60; (taken again from its release where the record lost it), and is refused &#x60;409 OUTSIDE_LINEAGE&#x60; where its package here has another publisher. A node started &#x60;--post-quantum-only&#x60; refuses a holder whose files are sealed to an X25519 key &#x60;400 POST_QUANTUM_REQUIRED&#x60;.  **Who:** anyone. **Operator signature:** answers &#x60;428 OPERATOR_SIGNATURE_REQUIRED&#x60; first; send it again with &#x60;operatorProof&#x60;, the operator key&#39;s signature over &#x60;details.message&#x60; and its &#x60;nonce&#x60;.
      * @param restoreRecoverHolderRequest 
      * @return ApiResponse<HolderRecovered?>
      * @throws IllegalStateException If the request is not correctly configured

@@ -35,7 +35,7 @@ import type { PackageCapabilities } from './package-capabilities.js';
 import { createRoutes, type Routes } from '../generated/methods.js';
 import { passkeyConfirm, type PasskeyConfirmOptions } from '../runtime/passkey.js';
 
-import { signRecovery } from './recovery-key.js';
+import { signRecoveryV2 } from './recovery-key.js';
 import { Updates } from './updates.js';
 import { ViewWatches, type WatchHandle, type WatchHost, type WatchViewOptions } from './watches.js';
 import { verifyAppCluster, verifyPipelineReceipt, type AttestedCluster, type PipelineReceipt, type ReceiptAnswer } from './receipts.js';
@@ -928,12 +928,14 @@ export class CalimeroClient {
    * which signs here and never leaves this process. Finish with
    * `client.orgs.recoveryFinish` once `readyAt` has passed; until then the owner may
    * cancel. A wrong seed (or no organization, or none set) is a `403`.
+   *
+   * Signs hybrid (v2), the only signature a node takes
+   * ([Hybrid recovery keys](https://calimero-network.github.io/core/protocol/organizations/#hybrid-recovery-keys)).
    */
   async startRecovery(org: string, seed: Uint8Array): Promise<RecoveryTimes> {
     const account = (await this.auth.me()).accountId as string;
     const nonce = b64url(crypto.getRandomValues(new Uint8Array(16)));
-    const signature = await signRecovery(seed, org, account, nonce);
-    return this.orgs.recoveryStart({ org, nonce, signature });
+    return this.orgs.recoveryStart({ org, nonce, signature: await signRecoveryV2(seed, org, account, nonce) });
   }
 
   // ---------------------------------------------------------------- approvals

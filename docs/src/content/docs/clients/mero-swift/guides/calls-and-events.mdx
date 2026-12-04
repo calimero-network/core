@@ -52,7 +52,7 @@ public key and checks a signature the seed makes for the recovering account.
 ```swift
 let seed = RecoverySeed()
 showToOwner(seed.text)   // 64 hex digits in groups of eight; keep it offline
-let org = try await client.orgs.create(name: "Acme", recoveryKey: seed.publicKey).orgId
+let org = try await client.orgs.create(name: "Acme", recoveryKey: seed.hybridPublicKey).orgId
 
 // Every passkey lost: sign up again with a new passkey, then
 let times = try await fresh.startRecovery(org, seed: try RecoverySeed(text: written))
@@ -62,6 +62,13 @@ _ = try await fresh.orgs.recoveryFinish(org: org, passkey: newPasskey)   // Reco
 
 Rotating the key (`setRecoveryKey`) cancels a recovery under way, and the old
 seed is refused from then on.
+
+The recovery key is hybrid, `ed25519+ml-dsa-65` (`seed.hybridPublicKey`, 1984
+bytes, made with CryptoKit's `MLDSA65`), and the organization takes only
+hybrid (v2) signatures ([Hybrid recovery keys](/protocol/organizations/#hybrid-recovery-keys)).
+`startRecovery` signs v2 (`seed.signV2`) and nothing else; a node refuses an
+Ed25519 key or a v1 signature `400 POST_QUANTUM_REQUIRED`, which reaches the
+caller as a `CalimeroError`.
 
 ## Updates
 
@@ -151,7 +158,8 @@ The client has no upload or download helper of its own; `apps.exportRef(app:refe
 
 `pipelineReceipt(app, run)` reads an ended pipeline run's signed receipt, and
 `verifyPipelineReceipt(app, run, answer)` checks it as core's client does,
-under the client's policy: every replica of the app attests its receipt key
-(`verifyAppCluster(app)`), the answering replica signed the receipt, it is for
+under the client's policy: every replica of the app attests its hybrid
+`ed25519+ml-dsa-65` receipt key (`verifyAppCluster(app)`, `receipt-key.v4`),
+the answering replica signed the receipt with both halves, it is for
 that app and run, every job report is signed by its job key, and each job key
 is attested by a job node of the cluster. A failed check is a `ReceiptError`.

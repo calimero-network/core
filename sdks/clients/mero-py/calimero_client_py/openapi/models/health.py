@@ -14,7 +14,7 @@ T = TypeVar("T", bound="Health")
 @_attrs_define
 class Health:
     """`GET /health`, in the clear: the node, the system group's leader (`null`: none known), its release, the newest
-    cluster version it supports and the cluster's rollback epoch (`null`: a node without a rollback counter).
+    cluster version it supports, and the cluster's rollback epoch (`null`: a node without a rollback counter).
 
         Attributes:
             ok (bool):

@@ -97,13 +97,13 @@ export type { AttestationDoc, NodePolicy, NodeReleasePolicy, NodeVerification } 
 export { browserPasskey, b64url, fromB64url, passkeyConfirm } from '../runtime/passkey.js';
 export {
   MAX_RECOVERY_NONCE_BYTES,
-  RECOVERY_DOMAIN,
+  RECOVERY_DOMAIN_V2,
   newRecoverySeed,
   parseRecoverySeed,
-  recoveryMessage,
-  recoveryPublicKey,
+  recoveryHybridPublicKey,
+  recoveryMessageV2,
   recoverySeedText,
-  signRecovery,
+  signRecoveryV2,
 } from './recovery-key.js';
 export type {
   ConfirmCallback,

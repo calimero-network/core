@@ -954,7 +954,7 @@ class CalimeroClient(
 
     // ---------------------------------------------------------------- pipeline receipts
 
-    private val replicaAttestation: suspend (String, String) -> JsonElement = { app, nonce -> raw(defaultApi.apps.appAttestationRequestConfig(app, nonce)) }
+    private val replicaAttestation: suspend (String, String) -> JsonElement = { app, nonce -> raw(defaultApi.apps.appAttestationRequestConfig(app, nonce, null)) }
 
     /**
      * Verify every replica of [app] under this client's policy: each one's quote binds its receipt
@@ -966,7 +966,8 @@ class CalimeroClient(
     /**
      * The signed receipt of an ended pipeline run, version 2 (`apps.pipelineReceiptReceipt`): with
      * each job's report evidence and job node attestation, as JSON (`{ receipt, node, signature }`)
-     * for [verifyPipelineReceipt]. A version 1 answer does not verify.
+     * for [verifyPipelineReceipt], with the node's hybrid signature (`hybridSignature`). A version 1
+     * answer does not verify.
      */
     suspend fun pipelineReceipt(
         app: String,
@@ -1128,6 +1129,9 @@ class CalimeroClient(
      * never leaves this process. Finish with [finishRecovery] once [RecoveryTimes.readyAt] has
      * passed; until then the owner may [cancelRecovery]. A wrong seed (or no organization, or none
      * set) is `403 WRONG_RECOVERY_KEY`.
+     *
+     * Signs hybrid (v2), the only signature a node takes
+     * ([Hybrid recovery keys](https://calimero-network.github.io/core/protocol/organizations/#hybrid-recovery-keys)).
      */
     suspend fun startRecovery(
         org: String,
@@ -1135,8 +1139,7 @@ class CalimeroClient(
     ): RecoveryTimes {
         val account = me().accountId
         val nonce = b64url(randomBytes(16))
-        val signature = signRecovery(seed, org, account, nonce)
-        val request = RecoveryStartBody(nonce = nonce, signature = signature)
+        val request = RecoveryStartBody(nonce = nonce, signature = signRecoveryV2(seed, org, account, nonce))
         return wire.decodeFromJsonElement(RecoveryTimes.serializer(), raw(defaultApi.organizations.recoveryStartRequestConfig(org, request)))
     }
 

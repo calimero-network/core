@@ -7,12 +7,14 @@ import XCTest
 
 /// Port of mero-js `sealed/sealed.test.ts`: core's published wire vectors
 /// (`crates/server/src/sealed/tests.rs`), and a stand-in node that answers the
-/// Noise handshake and seals its answers frame by frame, as core does.
+/// hybrid Noise handshake and seals its answers frame by frame, as core does.
+/// The envelope vectors were made under a classic (version 2) session, so
+/// their keys are derived here from that handshake's transcript; the client
+/// itself only ever opens hybrid ones.
 final class SealedTransportTests: XCTestCase {
     private static let transportVector = "0faa684ed28867b97f4a6a2dee5df8ce974e76b7018e3f22a1c4cf2678570f20"
-    private static let handshakeRequestVector =
-        "020faa684ed28867b97f4a6a2dee5df8ce974e76b7018e3f22a1c4cf2678570f207b0d47d93427f831116078"
-        + "1c7c733fd89f88970aef490d8aa0ee19a4cb8a1b1461fba335b4f3e9be8a34a61900e5b4be"
+    /// The prologue of the vectors' classic handshake.
+    private static let vectorPrologue = Data("calimero/sealed-http/v2".utf8)
     private static let handshakeResponseVector =
         "02ff2ee45601ec1b67310c7790404585ae697331eee1c1f8cf2419731c1fff3e6b7d6339b7296bdc4778248f"
         + "57126a10ee5b7fb39b0cb104dcbfcaaaf44d0e6017379638a4"
@@ -26,6 +28,10 @@ final class SealedTransportTests: XCTestCase {
         + "20a7633655179808da19e2fcbc81bc219262fc4f5406582834f549000000111426897864d7a92eec9261fe29"
         + "93415592"
     private static let transportBindingVector = "30274595433e8afc5d4035e30a2b599d93caf0d470867527f13dc6af92fa12a8"
+    // Core's vector for the hybrid key mix (`crates/sealed/src/hybrid.rs`,
+    // `the_mix_is_the_pinned_vector`), repeated verbatim.
+    private static let mixRequestVector = "7c14d29f9bf84a046547af8cc548ce8c4046d9a059aed765c83dd3e7c0540db7"
+    private static let mixResponseVector = "fb177fa278c970ae8acc06fad3322b5a5e5cdb0624d37e23863dcd264f326cc2"
 
     private let base = URL(string: SealedStandInNode.baseURL)!
     private var transportKey: Data { try! Hex.decode(Self.transportVector, label: "t", bytes: 32) }
@@ -38,18 +44,32 @@ final class SealedTransportTests: XCTestCase {
         super.tearDown()
     }
 
-    /// The vector session: the handshake with core's fixed client ephemeral key.
-    private func vectorSession() throws -> (NoiseInitiator, SealedSession) {
+    /// The vector session: the keys of the vectors' handshake, with core's fixed client ephemeral key.
+    private func vectorSession() throws -> SealedSession {
         let noise = try NoiseInitiator(
-            remoteStatic: transportKey, prologue: SealedTransport.prologue,
-            fixedEphemeral: Data(repeating: 0x33, count: 32))
+            remoteStatic: transportKey, prologue: Self.vectorPrologue, fixedEphemeral: Data(repeating: 0x33, count: 32))
         let reply = try Hex.decodeUnsized(Self.handshakeResponseVector, label: "r")
-        return (noise, try SealedTransport.sessionFrom(noise, reply: reply))
+        let finished = try noise.finish(Data(reply.dropFirst()))
+        return SealedTransport.session(
+            requestKey: finished.split.0, responseKey: finished.split.1,
+            sessionId: Data(finished.payload.prefix(16)), lifetime: BigEndian.readU32(finished.payload, at: 16))
+    }
+
+    /// A hybrid handshake with a stand-in node: what the client sent, and the node's reply.
+    private func hybridExchange() throws -> (initiator: HybridInitiator, reply: Data) {
+        let node = SealedStandInNode { _ in .ok() }
+        let kem = try KemInitiator.generate()
+        let noise = try NoiseInitiator(
+            remoteStatic: node.transportKey, prologue: HybridHandshake.prologue, payload: kem.encapsulationKey)
+        var call = URLRequest(url: URL(string: SealedStandInNode.baseURL + SealedTransport.handshakePath)!)
+        call.httpMethod = "POST"
+        call.httpBody = Data([HybridHandshake.version]) + node.transportKey + noise.message1
+        return (HybridInitiator(noise: noise, kem: kem), node.handle(call).body)
     }
 
     /// Open `bytes` as a sealed response under the vector session's request 1.
     private func open(_ bytes: [UInt8]) async throws -> SealedResponse {
-        let (_, session) = try vectorSession()
+        let session = try vectorSession()
         let sealed = try SealedTransport.sealRequest(session, head: vectorHead, body: Data())
         let opener = SealedFrameOpener(key: session.responseKey, header: sealed.header, requestId: sealed.requestId)
         return try await SealedTransport.streamed { emitHead, continuation in
@@ -60,13 +80,8 @@ final class SealedTransportTests: XCTestCase {
 
     // MARK: - Wire format
 
-    func testOpensTheHandshakeExactlyAsTheNodeExpects() throws {
-        let (noise, _) = try vectorSession()
-        XCTAssertEqual(Hex.encode(Data([2]) + transportKey + noise.message1), Self.handshakeRequestVector)
-    }
-
     func testSealsARequestUnderTheSessionExactlyAsTheNodeExpects() throws {
-        let (_, session) = try vectorSession()
+        let session = try vectorSession()
         let sealed = try SealedTransport.sealRequest(session, head: vectorHead, body: Data("{}".utf8))
         XCTAssertEqual(Hex.encode(sealed.envelope), Self.sealedRequestVector)
         XCTAssertEqual(
@@ -82,14 +97,27 @@ final class SealedTransportTests: XCTestCase {
     }
 
     func testRefusesAHandshakeReplyFromAnyoneButTheAttestedNode() throws {
-        let noise = try NoiseInitiator(
-            remoteStatic: transportKey, prologue: SealedTransport.prologue,
-            fixedEphemeral: Data(repeating: 0x33, count: 32))
-        var forged = [UInt8](try Hex.decodeUnsized(Self.handshakeResponseVector, label: "r"))
+        let (initiator, reply) = try hybridExchange()
+        var forged = [UInt8](reply)
         forged[forged.count - 1] ^= 1
         assertTeeRefusal(
-            teeThrownMessage { _ = try SealedTransport.sessionFrom(noise, reply: Data(forged)) },
+            teeThrownMessage {
+                _ = try SealedTransport.sessionFrom(initiator.noise, reply: Data(forged), kem: initiator.kem)
+            },
             "did not come from the attested node")
+    }
+
+    func testOpensASessionFromTheHybridReplyAndRefusesAClassicOne() throws {
+        let (initiator, reply) = try hybridExchange()
+        var classic = [UInt8](reply)
+        classic[0] = 2
+        assertTeeRefusal(
+            teeThrownMessage {
+                _ = try SealedTransport.sessionFrom(initiator.noise, reply: Data(classic), kem: initiator.kem)
+            },
+            "malformed")
+        let (again, hybrid) = try hybridExchange()
+        XCTAssertNoThrow(try SealedTransport.sessionFrom(again.noise, reply: hybrid, kem: again.kem))
     }
 
     func testRefusesAResponseFrameThatAnyoneButTheNodeSealed() async throws {
@@ -110,7 +138,7 @@ final class SealedTransportTests: XCTestCase {
 
     func testRefusesAFrameLargerThanTheNodeEverSendsBeforeBufferingIt() async throws {
         let pulled = Counter()
-        let (_, session) = try vectorSession()
+        let session = try vectorSession()
         let sealed = try SealedTransport.sealRequest(session, head: vectorHead, body: Data())
         let opener = SealedFrameOpener(key: session.responseKey, header: sealed.header, requestId: sealed.requestId)
         let refusal = await teeAsyncThrownMessage {
@@ -121,6 +149,14 @@ final class SealedTransportTests: XCTestCase {
         }
         assertTeeRefusal(refusal, "larger than the node sends")
         XCTAssertLessThanOrEqual(pulled.count, 4)
+    }
+
+    func testMixesTheHybridSessionKeysExactlyAsTheNodeDoes() {
+        let (request, response) = HybridHandshake.mix(
+            handshakeHash: Data(0..<32), request: Data(repeating: 0x11, count: 32),
+            response: Data(repeating: 0x22, count: 32), kemSecret: Data(repeating: 0x33, count: 32))
+        XCTAssertEqual(Hex.encode(request), Self.mixRequestVector)
+        XCTAssertEqual(Hex.encode(response), Self.mixResponseVector)
     }
 
     func testComputesTheTransportBindingTheNodePutsInItsQuote() {
@@ -224,7 +260,9 @@ final class SealedTransportTests: XCTestCase {
 
     func testRefusesAHandshakeReplyTooLongToBeOne() async throws {
         MockURLProtocol.setHandler { _ in
-            .init(status: 200, headers: ["Content-Type": SealedTransport.contentType], body: Data(count: 4096))
+            .init(
+                status: 200, headers: ["Content-Type": SealedTransport.contentType],
+                body: Data(count: SealedTransport.maxHandshakeReply + 1))
         }
         let sealed = try SealedTransport(baseURL: base, key: .key(transportKey), session: MockURLProtocol.makeSession())
         let call = request("/admin-api/health")
@@ -280,7 +318,8 @@ final class SealedTransportTests: XCTestCase {
 
     func testDoesNotTryAnotherHandshakePathOnAnyRefusal() async throws {
         let refusals = [
-            (400, "malformed"), (403, "sealed_required"), (403, "forbidden"), (405, "method_not_allowed"),
+            (400, "malformed"), (400, "unsupported_version"), (400, "post_quantum_required"),
+            (403, "sealed_required"), (403, "forbidden"), (405, "method_not_allowed"),
             (409, "stale_transport_key"), (500, "internal"),
         ]
         for (status, code) in refusals {
@@ -292,8 +331,8 @@ final class SealedTransportTests: XCTestCase {
             let sealed = try SealedTransport(
                 baseURL: base, key: .key(transportKey), session: MockURLProtocol.makeSession())
             let answered = try? await sealed.data(for: request("/admin-api/health"))
-            XCTAssertNil(answered, "expected a refusal for \(status)")
-            XCTAssertEqual(paths.get, ["/node" + SealedTransport.handshakePath], "\(status)")
+            XCTAssertNil(answered, "expected a refusal for \(status) \(code)")
+            XCTAssertEqual(paths.get, ["/node" + SealedTransport.handshakePath], "\(status) \(code)")
         }
     }
 
@@ -323,6 +362,57 @@ final class SealedTransportTests: XCTestCase {
         var iterator = response.body.makeAsyncIterator()
         let first = try await iterator.next()
         XCTAssertEqual(first.map { String(decoding: $0, as: UTF8.self) }, "data: one\n\n")
+    }
+
+    // MARK: - Post-quantum sessions
+
+    func testOpensAHybridSessionAndRequestsRoundTripInIt() async throws {
+        let node = SealedStandInNode { request in .ok("\"\(request.path) \(request.body)\"") }
+        node.install()
+        let sealed = try transport(node)
+        for n in 1...2 {
+            let (body, _) = try await sealed.data(for: request("/echo/\(n)", method: "POST", body: "call \(n)"))
+            XCTAssertEqual(String(decoding: body, as: UTF8.self), "\"/echo/\(n) call \(n)\"")
+        }
+        XCTAssertEqual(node.handshakes, 1)
+        // version 4 ‖ transport key ‖ ephemeral ‖ (ML-KEM-1024 key, tag)
+        XCTAssertEqual(node.handshakesSent.map(\.count), [1 + 32 + 32 + 1568 + 16])
+        XCTAssertEqual(node.handshakesSent.map(\.first), [4])
+        // No probe: only the caller's requests reached the node.
+        XCTAssertEqual(node.requests.map(\.path), ["/echo/1", "/echo/2"])
+    }
+
+    func testReportsARefusalOfTheHybridHandshakeAndNeverOpensAClassicSession() async throws {
+        for code in ["malformed", "unsupported_version", "post_quantum_required"] {
+            let node = SealedStandInNode { _ in .ok() }
+            node.refuseWith = code
+            node.install()
+            let sealed = try transport(node)
+            for _ in 1...2 {
+                do {
+                    _ = try await sealed.data(for: request("/apps/x/intents", method: "POST", body: "secret"))
+                    XCTFail("expected a refusal")
+                } catch let error as SealedTransportError {
+                    XCTAssertEqual(error.code, code)
+                }
+            }
+            XCTAssertEqual(node.handshakesSent.map(\.first), [4, 4], code)
+            XCTAssertEqual(node.requests.count, 0, code)
+        }
+    }
+
+    func testOpensNoSessionWithANodeOfAReleaseBeforeTheHybridHandshake() async throws {
+        let node = SealedStandInNode { _ in .ok() }
+        node.oldRelease = true
+        node.install()
+        do {
+            _ = try await transport(node).data(for: request("/admin-api/health"))
+            XCTFail("expected a refusal")
+        } catch let error as SealedTransportError {
+            XCTAssertEqual(error.code, "malformed")
+        }
+        XCTAssertEqual(node.handshakesSent.map(\.first), [4])
+        XCTAssertEqual(node.handshakes, 0)
     }
 
     func testNeverSendsARequestOutsideTheNodeInTheClear() async throws {
@@ -433,6 +523,12 @@ final class SealedTestRecorder<Value: Sendable>: @unchecked Sendable {
     }
 }
 
+/// The client's half of a hybrid handshake in progress.
+struct HybridInitiator {
+    let noise: NoiseInitiator
+    let kem: KemInitiator
+}
+
 /// One request the stand-in node opened.
 struct SealedStandInRequest: Sendable {
     let method: String
@@ -454,7 +550,8 @@ struct SealedStandInAnswer: Sendable {
     }
 }
 
-/// A stand-in node: answers the Noise handshake with its transport secret and
+/// A stand-in node: answers the hybrid Noise handshake with its transport
+/// secret (a classic one, version 2 or 3, is `400 post_quantum_required`) and
 /// seals its answers frame by frame, as core does; with `attesting`, also the
 /// one unsealed route a client needs first, `POST /admin-api/tee/attest`,
 /// answered with a "quote" that is only its report data.
@@ -471,6 +568,9 @@ final class SealedStandInNode: @unchecked Sendable {
     private var secret = Curve25519.KeyAgreement.PrivateKey()
     private var sessions: [Data: SealedStandInKeys] = [:]
     private var _handshakes = 0
+    private var _handshakesSent: [Data] = []
+    private var _oldRelease = false
+    private var _refuseWith: String?
     private var _attests = 0
     private var _plain = 0
     private var _requests: [SealedStandInRequest] = []
@@ -482,6 +582,19 @@ final class SealedStandInNode: @unchecked Sendable {
 
     var transportKey: Data { locked { secret.publicKey.rawRepresentation } }
     var handshakes: Int { locked { _handshakes } }
+    /// Every handshake body the client sent, answered or not.
+    var handshakesSent: [Data] { locked { _handshakesSent } }
+    /// Answer as a node of a release before the hybrid handshake: a handshake
+    /// longer than ``FakeCloudNode/oldNodeHandshakeRead`` is `400 malformed`.
+    var oldRelease: Bool {
+        get { locked { _oldRelease } }
+        set { locked { _oldRelease = newValue } }
+    }
+    /// Refuse every handshake with this code (`400`).
+    var refuseWith: String? {
+        get { locked { _refuseWith } }
+        set { locked { _refuseWith = newValue } }
+    }
     var attests: Int { locked { _attests } }
     /// Requests that reached the node outside the envelope.
     var plain: Int { locked { _plain } }
@@ -512,7 +625,10 @@ final class SealedStandInNode: @unchecked Sendable {
         locked { _wire.append(body) }
         let path = request.url?.path ?? ""
         do {
-            if path == "/node/sealed/handshake" { return try handshake(body) }
+            if path == "/node/sealed/handshake" {
+                locked { _handshakesSent.append(body) }
+                return try handshake(body)
+            }
             if path == "/node/sealed" { return try exchange(body) }
         } catch {
             return Self.refusal(400, "malformed")
@@ -545,30 +661,40 @@ final class SealedStandInNode: @unchecked Sendable {
 
     private func handshake(_ body: Data) throws -> MockURLProtocol.Stub {
         let bytes = [UInt8](body)
+        if let code = refuseWith { return Self.refusal(400, code) }
+        if oldRelease, bytes.count > FakeCloudNode.oldNodeHandshakeRead { return Self.refusal(400, "malformed") }
+        if bytes.first == 2 || bytes.first == 3 { return Self.refusal(400, "post_quantum_required") }
+        guard bytes.first == HybridHandshake.version else { return Self.refusal(400, "unsupported_version") }
+        guard bytes.count == 1 + 32 + 48 + HybridHandshake.encapsulationKeyLength else {
+            return Self.refusal(400, "malformed")
+        }
         let secret = locked { self.secret }
-        guard bytes.count > 33, Data(bytes[1..<33]) == secret.publicKey.rawRepresentation else {
+        guard Data(bytes[1..<33]) == secret.publicKey.rawRepresentation else {
             return Self.refusal(409, "stale_transport_key")
         }
         let message1 = Data(bytes[33...])
         var state = NoiseSymmetricState()
-        state.mixHash(SealedTransport.prologue)
+        state.mixHash(HybridHandshake.prologue)
         state.mixHash(secret.publicKey.rawRepresentation)
         let remote = Data(message1.prefix(32))
         state.mixHash(remote)
         state.mixKey(try NoiseDH.dh(secret, remote))
-        _ = try state.decryptAndHash(Data(message1.dropFirst(32)))
+        let encapsulationKey = try state.decryptAndHash(Data(message1.dropFirst(32)))
         let ephemeral = Curve25519.KeyAgreement.PrivateKey()
         state.mixHash(ephemeral.publicKey.rawRepresentation)
         state.mixKey(try NoiseDH.dh(ephemeral, remote))
         let sessionId = randomBytes(16)
-        let sealed = try state.encryptAndHash(sessionId + Data([0, 0, 0x0e, 0x10]))
-        let (requestKey, responseKey) = state.split()
+        let encapsulated = try FakeCloudNode.encapsulate(encapsulationKey)
+        let sealed = try state.encryptAndHash(sessionId + Data([0, 0, 0x0e, 0x10]) + encapsulated.ciphertext)
+        let split = state.split()
+        let (requestKey, responseKey) = HybridHandshake.mix(
+            handshakeHash: state.h, request: split.0, response: split.1, kemSecret: encapsulated.secret)
         locked {
             _handshakes += 1
             sessions[sessionId] = SealedStandInKeys(
                 request: SymmetricKey(data: requestKey), response: SymmetricKey(data: responseKey))
         }
-        let reply = Data([2]) + ephemeral.publicKey.rawRepresentation + sealed
+        let reply = Data([HybridHandshake.version]) + ephemeral.publicKey.rawRepresentation + sealed
         return .init(status: 200, headers: ["Content-Type": SealedTransport.contentType], body: reply)
     }
 

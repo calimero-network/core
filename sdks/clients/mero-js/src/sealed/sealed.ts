@@ -7,11 +7,14 @@
  * encrypts it so that only the attested TD can read it, and only the TD can
  * produce a response the client accepts.
  *
- * The client opens a session with a Noise NK handshake to the X25519 transport
- * key the node's quote commits to (`fetchAttestedKey`, `GET /attestation`). The
+ * The client opens a session with a hybrid handshake: Noise NK to the X25519
+ * transport key the node's quote commits to (`fetchAttestedKey`,
+ * `GET /attestation`) carrying an ML-KEM-1024 exchange (`./hybrid.ts`). The
  * transport key only authenticates the node: the session keys come from both
- * sides' ephemeral keys, so once a session is gone (an hour at most) what was
- * sent in it cannot be opened, not even with the transport key. Each request
+ * sides' ephemeral keys and the ML-KEM secret, so once a session is gone (an
+ * hour at most) what was sent in it cannot be opened, not even with the
+ * transport key, and a recording of it stays closed while either X25519 or
+ * ML-KEM holds. Each request
  * is sealed under the session; each response streams back in sealed frames, so
  * server-sent events are sealed too. WebSockets cannot be, and the node
  * refuses one inside the envelope with a 501.
@@ -20,10 +23,12 @@
  * core's `crates/sealed` (`calimero-sealed`):
  *
  * ```text
- * handshake   Noise_NK_25519_AESGCM_SHA256, prologue "calimero/sealed-http/v2"
- *   request   POST /sealed/handshake      0x02 || transport_pk || Noise message 1
- *   response  0x02 || Noise message 2 (payload = session_id(16) || lifetime secs, u32 BE)
- *   keys      (req key, resp key) = Split()
+ * handshake   Noise_NK_25519_AESGCM_SHA256, prologue "calimero/sealed-http/v2+mlkem1024"
+ *   request   POST /sealed/handshake      0x04 || transport_pk || Noise message 1
+ *             (payload = ML-KEM-1024 encapsulation key)
+ *   response  0x04 || Noise message 2 (payload = session_id(16) || lifetime secs, u32 BE
+ *             || ML-KEM-1024 ciphertext)
+ *   keys      (req key, resp key) = mix(handshake hash, Split(), ML-KEM secret)
  * exchange    POST /sealed
  *   header    0x02 || session_id(16) || request_id (u64 BE; from 1, each used once)
  *   request   header || AES-256-GCM(req key, nonce = request_id || 0u32, aad = header, inner)
@@ -33,11 +38,18 @@
  *   inner     u32 BE head length || head (JSON) || body
  * ```
  *
+ * There is no classic (X25519-only) handshake: a node of a release before the
+ * hybrid one answers `400 malformed` or `400 unsupported_version`, and the
+ * request fails with that {@link SealedTransportError}, as it does on
+ * `400 post_quantum_required` from a node asked for a classic one
+ * ([Encryption in transit](https://calimero-network.github.io/core/protocol/encryption/#in-transit)).
+ *
  * `CalimeroClient` seals every request this way; {@link createSealedFetch} is
  * the same channel as a plain `fetch`.
  */
 
 import { concat } from '../crypto/internal.js';
+import { CIPHERTEXT_LEN, HYBRID_PROLOGUE, HYBRID_VERSION, kemInitiator, mix, type KemInitiator } from './hybrid.js';
 import { initiate } from './noise.js';
 import type { DcapCollateral } from './verify.js';
 
@@ -48,8 +60,8 @@ export const SEALED_PATH = '/sealed';
 /** Content type of every sealed body. */
 export const SEALED_CONTENT_TYPE = 'application/vnd.calimero.sealed';
 
+/** The envelope version byte (the handshake's is {@link HYBRID_VERSION}). */
 const VERSION = 2;
-const PROLOGUE = new TextEncoder().encode('calimero/sealed-http/v2');
 const SESSION_ID_LEN = 16;
 const HEADER_LEN = 1 + SESSION_ID_LEN + 8;
 const FRAME_HEAD = 0;
@@ -61,8 +73,8 @@ const FRAME_END = 2;
  * client hold an unbounded frame it has yet to authenticate.
  */
 const MAX_FRAME_LEN = 1 + 64 * 1024 + 16;
-/** Far more than a handshake reply (69 bytes) ever is. */
-const MAX_HANDSHAKE_REPLY = 1024;
+/** Far more than a handshake reply (1637 bytes) ever is. */
+const MAX_HANDSHAKE_REPLY = 4096;
 /** Open a new session this long before the node would drop the current one. */
 const RENEW_BEFORE_MS = 60_000;
 const TRANSPORT_BINDING_DOMAIN = 'calimero.tee-attest.transport-key.v1';
@@ -175,6 +187,7 @@ export function createSealedFetch(options: SealedFetchOptions): typeof fetch {
       return await handshake(baseFetch, nodeUrl, await checkedKey(transportKey));
     } catch (error) {
       if (!(error instanceof StaleTransportKeyError) || !attest) throw error;
+      // The node restarted: attest its new key.
       transportKey = Promise.resolve().then(attest);
       return handshake(baseFetch, nodeUrl, await checkedKey(transportKey));
     }
@@ -256,11 +269,7 @@ export interface Session {
   header(requestId: number): Uint8Array;
 }
 
-async function handshake(
-  baseFetch: typeof fetch,
-  nodeUrl: string,
-  transportKey: Uint8Array,
-): Promise<Session> {
+async function handshake(baseFetch: typeof fetch, nodeUrl: string, transportKey: Uint8Array): Promise<Session> {
   try {
     return await handshakeOnce(baseFetch, nodeUrl, transportKey);
   } catch (error) {
@@ -272,40 +281,67 @@ async function handshake(
   }
 }
 
-async function handshakeOnce(
-  baseFetch: typeof fetch,
-  nodeUrl: string,
-  transportKey: Uint8Array,
-): Promise<Session> {
-  const noise = await initiate(transportKey, PROLOGUE);
+/** One hybrid handshake: Noise NK carrying the ML-KEM-1024 exchange (`./hybrid.ts`). */
+async function handshakeOnce(baseFetch: typeof fetch, nodeUrl: string, transportKey: Uint8Array): Promise<Session> {
+  const kem = kemInitiator();
+  const noise = await initiate(transportKey, HYBRID_PROLOGUE, undefined, kem.encapsulationKey);
   const response = await baseFetch(`${nodeUrl}${HANDSHAKE_PATH}`, {
     method: 'POST',
     headers: { 'content-type': SEALED_CONTENT_TYPE },
-    body: concat(new Uint8Array([VERSION]), transportKey, noise.message1),
+    body: concat(new Uint8Array([HYBRID_VERSION]), transportKey, noise.message1),
   });
   if (response.headers.get('content-type') !== SEALED_CONTENT_TYPE) {
     throw await envelopeRefusal(response);
   }
   const reply = await readAtMost(response, MAX_HANDSHAKE_REPLY);
-  return sessionFrom(noise, reply);
+  return sessionFrom(noise, reply, kem);
 }
 
-/** Finish the handshake with the node's reply. Exported for the published vectors. */
+/**
+ * Finish the hybrid handshake with the node's reply; `kem` holds the ML-KEM
+ * key pair whose ciphertext follows the lifetime. A reply of any other
+ * version (a classic one's `0x02`) is refused.
+ */
 export async function sessionFrom(
   noise: Awaited<ReturnType<typeof initiate>>,
   reply: Uint8Array,
+  kem: KemInitiator,
 ): Promise<Session> {
-  if (reply[0] !== VERSION) throw new Error('The handshake reply is malformed');
+  if (reply[0] !== HYBRID_VERSION) throw new Error('The handshake reply is malformed');
   let finished: Awaited<ReturnType<(typeof noise)['finish']>>;
   try {
     finished = await noise.finish(reply.slice(1));
   } catch {
     throw new Error('The handshake reply did not open: it did not come from the attested node');
   }
-  const { payload, split } = finished;
-  if (payload.length !== SESSION_ID_LEN + 4) throw new Error('The handshake reply is malformed');
+  const { payload, handshakeHash, split: noiseSplit } = finished;
+  if (payload.length !== SESSION_ID_LEN + 4 + CIPHERTEXT_LEN) {
+    throw new Error('The handshake reply is malformed');
+  }
+  let secret: Uint8Array;
+  try {
+    secret = kem.decapsulate(payload.slice(SESSION_ID_LEN + 4));
+  } catch {
+    throw new Error('The handshake reply is malformed');
+  }
+  const split = await mix(handshakeHash, noiseSplit[0], noiseSplit[1], secret);
+  secret.fill(0);
+  noiseSplit[0].fill(0);
+  noiseSplit[1].fill(0);
   const sessionId = payload.slice(0, SESSION_ID_LEN);
   const lifetimeSecs = new DataView(payload.buffer, payload.byteOffset).getUint32(SESSION_ID_LEN, false);
+  return sessionOf(split, sessionId, lifetimeSecs);
+}
+
+/**
+ * A session under the two raw keys a handshake agreed (zeroed once imported).
+ * Exported for the published envelope vectors.
+ */
+export async function sessionOf(
+  split: [Uint8Array, Uint8Array],
+  sessionId: Uint8Array,
+  lifetimeSecs: number,
+): Promise<Session> {
   const [requestKey, responseKey] = await Promise.all([
     crypto.subtle.importKey('raw', split[0], 'AES-GCM', false, ['encrypt']),
     crypto.subtle.importKey('raw', split[1], 'AES-GCM', false, ['decrypt']),

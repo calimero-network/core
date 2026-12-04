@@ -91,12 +91,9 @@ export {
   packComputePackage,
   signerIdOf,
   signingPayload,
-  webCryptoPublisherKey,
 } from './package/pack.js';
 export type {
   ComputePackageInput,
-  PackKey,
   PackageMetadata,
   PublisherKey,
-  WebCryptoPublisherKey,
 } from './package/pack.js';
