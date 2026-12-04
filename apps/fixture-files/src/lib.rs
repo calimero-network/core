@@ -22,7 +22,7 @@ pub struct BodyOwner {
     pub caller: String,
 }
 
-#[derive(serde::Serialize, AbiType)]
+#[derive(serde::Serialize, serde::Deserialize, AbiType)]
 pub struct ReadOut {
     /// The size in bytes, as a decimal string.
     pub size: String,
@@ -59,6 +59,27 @@ pub struct Files {
     kept: UnorderedMap<String, BlobRef>,
     /// Padding that pushes an entry past the log's size cap.
     pad: UnorderedMap<String, String>,
+    /// What the `readNoted` action read, under `last`: the digest of the file.
+    noted: UnorderedMap<String, String>,
+}
+
+/// `{ id }`, as an action passes it on.
+#[derive(serde::Serialize)]
+struct IdArg<'a> {
+    id: &'a BlobRef,
+}
+
+/// `{ id, method }`, as `startReadNoted` starts the action.
+#[derive(serde::Serialize)]
+struct ReadNotedArgs<'a> {
+    id: &'a BlobRef,
+    method: &'a str,
+}
+
+/// `{ sha256 }`, as an action passes it on.
+#[derive(serde::Serialize)]
+struct NoteArg<'a> {
+    sha256: &'a str,
 }
 
 #[app::error]
@@ -439,6 +460,48 @@ impl Files {
     pub fn touch_sum(&mut self, id: BlobRef, max: u64, rounds: u64) -> app::Result<u64> {
         self.puts.add(1)?;
         read_rounds(&id, max, rounds)
+    }
+
+    /// Starts the `readNoted` action for the file `id`, reading it as `method` (`view` or `call`).
+    pub fn start_read_noted(&mut self, id: BlobRef, method: String) -> app::Result<String> {
+        env::start_action(
+            "readNoted",
+            &ReadNotedArgs {
+                id: &id,
+                method: &method,
+            },
+        )
+    }
+
+    /// An action: reads the file through a nested view (`readFile`) or call (`touchFile`) and
+    /// writes its digest under `last` through `noteRead`.
+    #[app::action]
+    pub fn read_noted(ctx: &mut ActionCtx, id: BlobRef, method: String) -> app::Result<()> {
+        let read: ReadOut = if method == "call" {
+            ctx.call("touchFile", &IdArg { id: &id })?
+        } else {
+            ctx.view("readFile", &IdArg { id: &id })?
+        };
+        ctx.call::<(), _>(
+            "noteRead",
+            &NoteArg {
+                sha256: &read.sha256,
+            },
+        )?;
+        Ok(())
+    }
+
+    /// Only the app's own actions write here (`allow(action)`).
+    #[app::allow(action)]
+    pub fn note_read(&mut self, sha256: String) -> app::Result<()> {
+        self.noted.insert(&"last".to_owned(), &sha256)?;
+        Ok(())
+    }
+
+    /// The digest `readNoted` wrote.
+    #[app::view]
+    pub fn last_noted(&self) -> app::Result<Option<String>> {
+        Ok(self.noted.get(&"last".to_owned())?)
     }
 
     /// `readFile` as a call, which is logged.
