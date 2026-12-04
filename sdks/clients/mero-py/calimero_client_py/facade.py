@@ -298,7 +298,7 @@ from .openapi.models import AppCreateBody
 from .openapi.models import AppDelegateBody
 from .openapi.models import AppInviteCreateBody
 from .openapi.models import AppLinkBody
-from .openapi.models import AppMethodBody
+from .openapi.models import AppMethodJsonBody
 from .openapi.models import AppMoveBody
 from .openapi.models import AppOriginAddBody
 from .openapi.models import AppOriginRemoveBody
@@ -558,7 +558,7 @@ _APP_METADATA = Operation(
 _APP_METHOD = Operation(
     _app_method,
     "app_method",
-    body=AppMethodBody,
+    body=AppMethodJsonBody,
     answer="json",
     confirm=True,
     retry_requires="idempotencyKey",

@@ -8794,7 +8794,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "*/*": string;
+                    "application/vnd.calimero.stream": string;
                 };
             };
             /** @description `EXPIRED_CHALLENGE`; `UNKNOWN_CHALLENGE` */
@@ -8956,7 +8956,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "*/*": string;
+                    "application/vnd.calimero.stream": string;
                 };
             };
             /** @description `BAD_REQUEST`: the request is malformed */
@@ -9691,7 +9691,12 @@ export interface operations {
     app_method: {
         parameters: {
             query?: never;
-            header?: never;
+            header?: {
+                /** @description The call's args: base64url of their JSON, at most 8 KiB (`400 BAD_ARGS_HEADER`). Only with a byte body. */
+                "x-calimero-args"?: string;
+                /** @description The call's idempotency key, as `idempotencyKey` is in the JSON body. Only with a byte body. */
+                "idempotency-key"?: string;
+            };
             path: {
                 app: string;
                 method: string;
@@ -9710,6 +9715,7 @@ export interface operations {
                     /** Format: int64 */
                     minIndex?: number;
                 };
+                "application/octet-stream": string;
             };
         };
         responses: {
@@ -9720,6 +9726,7 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["MethodResult"];
+                    "application/vnd.calimero.stream": string;
                 };
             };
             /** @description `BAD_ARGS_HEADER`; `BAD_BODY`; `EXPIRED_CHALLENGE`; `NO_BODY_EXPECTED`; `RESERVED_IDEMPOTENCY_KEY`; `RESERVED_METHOD`; `UNKNOWN_CHALLENGE` */
@@ -12761,6 +12768,7 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["ViewResult"];
+                    "application/vnd.calimero.stream": string;
                 };
             };
             /** @description `UNAUTHENTICATED`: no, unknown, expired or revoked credential */
