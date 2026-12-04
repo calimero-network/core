@@ -821,7 +821,41 @@ fn world_with_files(ns: &[u8]) -> World {
     c.outcome.files = ns.iter().map(|n| super::runs::out(*n)).collect();
     let a = w.push(&ComponentCmd::Call(c));
     assert!(!a.conflict, "{a:?}");
+    uploaded_by(&mut w, ns, "ada");
     w
+}
+
+/// Records `ns` as `account`'s uploads, as its call bodies would be.
+fn uploaded_by(w: &mut World, ns: &[u8], account: &str) {
+    let records = std::sync::Arc::make_mut(&mut w.r.machine.state.component.blobs.records);
+    for n in ns {
+        let record = records.get_mut(&FileMark::fixture_id(*n)).unwrap();
+        record.file.uploader = Some(account.to_owned());
+    }
+}
+
+#[test]
+fn a_group_declares_only_its_creators_own_uploads() {
+    let mut w = world_with_files(&[1, 2]);
+    uploaded_by(&mut w, &[2], "bob");
+    let theirs = w.r.machine.state.component.blobs.records[&FileMark::fixture_id(2)].clone();
+    assert!(theirs.file.leaves(), "bob's upload may leave the app");
+    call_with(
+        &mut w,
+        person(),
+        None,
+        vec![create_with_inputs("g", vec![super::fid(2)])],
+    );
+    assert!(w.r.machine.run_group("g").is_none(), "not ada's to declare");
+    let after = &w.r.machine.state.component.blobs.records[&FileMark::fixture_id(2)];
+    assert!(!after.file.held, "and not locked for bob");
+    call_with(
+        &mut w,
+        person(),
+        None,
+        vec![create_with_inputs("g", vec![super::fid(1)])],
+    );
+    assert!(w.r.machine.run_group("g").is_some(), "her own");
 }
 
 fn create_with_inputs(group: &str, inputs: Vec<String>) -> GroupChange {

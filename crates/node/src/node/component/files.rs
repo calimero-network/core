@@ -1594,7 +1594,7 @@ mod tests {
     }
 
     #[test]
-    fn a_creator_names_a_held_ref_only_when_it_put_the_bytes_there() {
+    fn a_creator_names_only_a_ref_whose_bytes_it_put_there() {
         use calimero_app_host::Caller;
         let alice = Caller::Account("alice".into());
         let key = Caller::ApiKey {
@@ -1606,8 +1606,10 @@ mod tests {
             ("alice", true, 0, &alice, true),
             ("bob", true, 0, &alice, false),
             ("sender-app", true, 0, &alice, false),
-            ("sender-app", false, 0, &alice, true),
-            ("bob", true, 1, &alice, true),
+            ("sender-app", false, 0, &alice, false),
+            ("bob", false, 0, &alice, false),
+            ("bob", true, 1, &alice, false),
+            ("alice", false, 0, &alice, true),
             (own_key.as_str(), true, 0, &key, true),
             (
                 own_key.as_str(),
