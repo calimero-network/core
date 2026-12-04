@@ -60,3 +60,8 @@ why = "as GET /auth/backup-key: the account's own key was stored and never used"
 field = "initArgs"
 pr = 0  # TODO: this PR's number
 why = "GET /apps/{app} answers initArgs only to those who manage the app's grants (#5492): a member who does not is answered without it, and without the grants naming other people"
+
+[[cutover]]
+field = "logs"
+pr = 0  # TODO: this PR's number
+why = "the field of GET /apps/{app}/runs/{run}/logs, removed with that route: a compute run keeps no log"
