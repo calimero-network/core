@@ -541,3 +541,33 @@ fn the_accounts_rows_are_the_bytes_they_were_before_the_area_owned_them() {
         )
     );
 }
+
+/// The sign-up area's invites are stored under the name they had as `SystemState`'s own field:
+/// an invite is the same bytes as before the area owned it, so a store or snapshot written
+/// before reads back as it was. The digest was taken on the release before the move.
+#[test]
+fn the_sign_up_rows_are_the_bytes_they_were_before_the_area_owned_them() {
+    let rows = added_rows(|s| {
+        let _new = s.sign_up.invites.insert(
+            "1d".repeat(32),
+            serde_json::from_value(serde_json::json!({
+                "createdBy": "alice", "createdAt": 2, "expiresAt": 9, "usesLeft": 3,
+            }))
+            .unwrap(),
+        );
+    });
+    let mut digest = ring::digest::Context::new(&ring::digest::SHA256);
+    for (k, v) in &rows {
+        digest.update(&(k.len() as u64).to_le_bytes());
+        digest.update(k);
+        digest.update(&(v.len() as u64).to_le_bytes());
+        digest.update(v);
+    }
+    assert_eq!(
+        (rows.len(), hex::encode(digest.finish())),
+        (
+            2,
+            "117d9d50dfa99468fa1ecea1d36faad572724863c58c53d2a05dc63624d932ef".to_owned()
+        )
+    );
+}

@@ -536,7 +536,8 @@ async fn sign_up_invite_list(
     }
     Ok(Json(node.sys(|s| {
         let invites: Vec<SignUpInviteView> = s
-            .sign_up_invites
+            .sign_up
+            .invites
             .iter()
             .map(|(k, i)| sign_up_invite_json(k, i))
             .collect();
