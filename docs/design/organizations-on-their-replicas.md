@@ -318,7 +318,17 @@ is the exception.
 4. Tests above, docs ([replication](https://calimero-network.github.io/core/protocol/replication/),
    [reads](https://calimero-network.github.io/core/protocol/reads/)), mdma routing to a holder, and
    a count of the requests that reach a node without a copy (by path), which decides whether
-   `MayGrant`, `Invite` and `Record` become queries.
+   `MayGrant`, `Invite` and `Record` become queries. Done on
+   [calimero-network/core#5851](https://github.com/calimero-network/core/pull/5851): the tests and
+   docs; every client in `sdks/clients/` and `calimero-client` follows `x-calimero-holders`, so an
+   organization or app costs a client about one relay; `calimero_relayed_requests_total{path}`
+   counts relays by route template and `calimero_org_fresh_reads_without_copy_total` the fresh
+   reads refused on a node without a copy. Not done, each filed as an issue: mdma sending a client
+   to a holder first (the holder hint already saves all but one relay per organization, and mdma
+   would have to learn which nodes hold which organization); the listings across an account's
+   organizations that still read root's mirror; a check that every route naming an organization or
+   app relays or answers locally; the session groups, which every system member still holds; and
+   measuring on separate machines (`scale_load --urls`).
 
 ## Open questions
 
