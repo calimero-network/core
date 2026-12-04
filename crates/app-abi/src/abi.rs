@@ -18,6 +18,9 @@ use serde_json::{Map, Value};
 
 use crate::ty::Type;
 
+mod wire;
+pub use wire::Wire;
+
 /// What a method is for.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Kind {

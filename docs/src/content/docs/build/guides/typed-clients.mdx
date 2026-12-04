@@ -282,6 +282,46 @@ The trailing parameters and the two ways to build it are Swift's:
 views and throw `UnsupportedOperationException` for the rest. Decode
 `MeroAppBackend.events` with `KvStoreClient.Event.decode(kind, data)`.
 
+## Byte bodies and streamed answers
+
+Two kinds of method move bytes, and every language writes them the same way.
+A `#[app::accepts_body]` call takes the bytes as a typed `data` parameter and sends them as the request body.
+A view marked `#[app::answers_stream]` returns the SDK's verified stream, each part yielded as it checks out.
+A stream view that is also `#[app::public_view]` is read from `GET /apps/{app}/public/{method}`, which answers the bytes alone, so it returns the whole answer with nothing to verify.
+Both need a signed-in client (Swift and Kotlin throw over a contract), and TypeScript declares their transport (`AppBytesTransport`) only for an app that has such a method.
+
+```ts
+await files.upload({ name: 'a.png' }, bytes); // Uint8Array | Blob
+let proof;
+const stream = files.download({ id });
+for (;;) {
+  const next = await stream.next(); // Uint8Array parts, then { size, sha256 }
+  if (next.done) { proof = next.value; break; }
+  sink(next.value);
+}
+const image: Blob = await files.downloadPublic({ id });
+```
+
+```python
+files.upload("a.png", data)  # data: bytes
+view = files.download(id=id)  # iterate it; view.size and view.sha256 afterwards
+image = files.download_public(id=id)  # bytes
+```
+
+```swift
+try await files.upload(name: "a.png", data: data)
+let view = try await files.download(id: id) // for try await part in view.bytes; view.summary
+let image: Data = try await files.downloadPublic(id: id)
+```
+
+```kotlin
+files.upload(name = "a.png", data = bytes)
+val view = files.download(id = id) // view.chunks.collect { }; view.result
+val image: ByteArray = files.downloadPublic(id = id)
+```
+
+The OpenAPI document lists the same two shapes: an `application/octet-stream` request body with the `x-calimero-args` and `idempotency-key` headers for a body call, and an `application/vnd.calimero.stream` answer beside the JSON one for a stream view.
+
 ## How the types come out
 
 In TypeScript and Python `u64` and `i64` are decimal strings and `bytes` base64url

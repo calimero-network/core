@@ -22,7 +22,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write;
 
-use crate::abi::{AppAbi, EnumRepr, Field, Fields, Shape, TypeDef, VariantData};
+use crate::abi::{AppAbi, EnumRepr, Field, Fields, Shape, TypeDef, VariantData, Wire};
 use crate::names::{pascal, Names};
 use crate::ty::{Int, Type};
 
@@ -119,6 +119,7 @@ const RESERVED_TYPES: &[&str] = &[
     "UShort",
     "Unit",
     "UnsupportedOperationException",
+    "ViewStream",
 ];
 
 /// Members of the client class besides the app's methods.
@@ -126,6 +127,9 @@ const MEMBERS: &[&str] = &[
     "invokeCall",
     "invokeView",
     "invokeConfirmed",
+    "invokeCallBody",
+    "invokeStream",
+    "invokePublicRead",
     "contract",
     "client",
     "app",
@@ -138,6 +142,40 @@ const MEMBERS: &[&str] = &[
     "hashCode",
     "equals",
 ];
+
+/// The senders of the byte methods, after the JSON ones: through a `CalimeroClient` alone, as a
+/// `confirm` method is.
+const BYTES_SENDERS: &str = r#"
+    private suspend fun <T> invokeCallBody(
+        method: String,
+        args: JsonObject,
+        data: ByteArray,
+        idempotencyKey: String?,
+        result: KSerializer<T>,
+    ): T {
+        val node = client ?: throw UnsupportedOperationException("$method sends a byte body, so a CalimeroClient")
+        val answer = node.callWithBody(app, method, args, data, idempotencyKey).result ?: JsonNull
+        return json.decodeFromJsonElement(result, answer)
+    }
+
+    private fun invokeStream(
+        method: String,
+        args: JsonObject,
+        minIndex: Long?,
+    ): ViewStream {
+        val node = client ?: throw UnsupportedOperationException("$method answers a stream, so a CalimeroClient")
+        return node.viewStream(app, method, args, minIndex)
+    }
+
+    private suspend fun invokePublicRead(
+        method: String,
+        args: JsonObject,
+        minIndex: Long?,
+    ): ByteArray {
+        val node = client ?: throw UnsupportedOperationException("$method is read from the public route, so a CalimeroClient")
+        return node.apps.publicViewRead(app, method, args.toString(), minIndex)
+    }
+"#;
 
 const IMPORTS: &str = "import com.calimero.mero.AppError
 import com.calimero.mero.CalimeroClient
@@ -1135,8 +1173,13 @@ pub(super) fn module(abi: &AppAbi, class: &str, package: &str, plugin: bool) -> 
 
     let mut body = String::new();
     for (method, name, m) in &methods {
+        let wire = m.wire();
         let view = m.runs_as_view();
-        let reserved: &[&str] = if view {
+        let reserved: &[&str] = if matches!(wire, Wire::ViewStream | Wire::PublicRead) {
+            &["minIndex"]
+        } else if wire == Wire::CallBody {
+            &["data", "idempotencyKey"]
+        } else if view {
             &["stale", "minIndex"]
         } else if m.confirm {
             &["passkey", "idempotencyKey"]
@@ -1159,7 +1202,12 @@ pub(super) fn module(abi: &AppAbi, class: &str, package: &str, plugin: bool) -> 
                 put
             });
         }
-        if view {
+        if matches!(wire, Wire::ViewStream | Wire::PublicRead) {
+            sig.push("minIndex: Long? = null".into());
+        } else if wire == Wire::CallBody {
+            sig.push("data: ByteArray".into());
+            sig.push("idempotencyKey: String? = null".into());
+        } else if view {
             sig.push("stale: Boolean = false".into());
             sig.push("minIndex: Long = 0".into());
         } else if m.confirm {
@@ -1179,7 +1227,13 @@ pub(super) fn module(abi: &AppAbi, class: &str, package: &str, plugin: bool) -> 
                     .join("\n")
             )
         };
-        let (helper, extra) = if view {
+        let (helper, extra) = if wire == Wire::ViewStream {
+            ("invokeStream", "minIndex")
+        } else if wire == Wire::PublicRead {
+            ("invokePublicRead", "minIndex")
+        } else if wire == Wire::CallBody {
+            ("invokeCallBody", "data,\n                idempotencyKey")
+        } else if view {
             ("invokeView", "stale,\n                minIndex")
         } else if m.confirm {
             (
@@ -1198,16 +1252,40 @@ pub(super) fn module(abi: &AppAbi, class: &str, package: &str, plugin: bool) -> 
         if m.public {
             doc.push_str("; public");
         }
+        if let Some(note) = wire.note() {
+            let _ = write!(doc, "; {note}");
+        }
         let _ = writeln!(body, "\n    /** {doc}. */");
-        let _ = writeln!(body, "    suspend fun {method}(");
+        let suspend = if wire == Wire::ViewStream {
+            ""
+        } else {
+            "suspend "
+        };
+        let _ = writeln!(body, "    {suspend}fun {method}(");
         for s in &sig {
             let _ = writeln!(body, "        {s},");
         }
+        let tail = if matches!(wire, Wire::ViewStream | Wire::PublicRead) {
+            String::new()
+        } else {
+            format!("\n                {result},")
+        };
         let invoke = format!(
-            "{helper}(\n                {},\n                {args},\n                {extra},\n                {result},\n            )",
+            "{helper}(\n                {},\n                {args},\n                {extra},{tail}\n            )",
             string_literal(name)
         );
-        if unit {
+        if matches!(wire, Wire::ViewStream | Wire::PublicRead) {
+            let ret = if wire == Wire::ViewStream {
+                "ViewStream"
+            } else {
+                "ByteArray"
+            };
+            let _ = writeln!(
+                body,
+                "    ): {ret} =\n        {}",
+                invoke.replace("\n    ", "\n")
+            );
+        } else if unit {
             let _ = writeln!(
                 body,
                 "    ) {{\n        {}\n    }}",
@@ -1339,7 +1417,18 @@ pub(super) fn module(abi: &AppAbi, class: &str, package: &str, plugin: bool) -> 
         "// A thin typed layer over kotlin-sdk's mero-core: each method calls `CalimeroClient.apps.method`\n// (`POST /apps/{{app}}/methods/{{name}}`) or a `ContextContractCalling`, so it travels the sealed\n// channel with the SDK's retries. u64 and i64 are decimal strings and bytes base64url on the wire;\n// here they are `ULong`, `Long` and `ByteArray`.\n"
     );
     let _ = writeln!(out, "package {package}\n");
-    out.push_str(IMPORTS);
+    if abi
+        .client_methods()
+        .any(|(_, m)| m.wire() == Wire::ViewStream)
+    {
+        let after = "import com.calimero.mero.PasskeyProvider\n";
+        out.push_str(&IMPORTS.replace(
+            after,
+            &format!("{after}import com.calimero.mero.ViewStream\n"),
+        ));
+    } else {
+        out.push_str(IMPORTS);
+    }
     out.push('\n');
     let _ = writeln!(
         out,
@@ -1421,6 +1510,9 @@ class {class} private constructor(
         return json.decodeFromJsonElement(result, answer)
     }}"
     );
+    if abi.client_methods().any(|(_, m)| m.wire().moves_bytes()) {
+        out.push_str(BYTES_SENDERS);
+    }
     out.push_str(&nested);
     let _ = writeln!(
         out,
@@ -1494,5 +1586,7 @@ fn tuple(out: &mut String, n: usize) {
     );
 }
 
+#[cfg(test)]
+mod bytes_tests;
 #[cfg(test)]
 mod tests;

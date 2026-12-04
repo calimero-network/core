@@ -13,7 +13,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write;
 
-use crate::abi::{AppAbi, EnumRepr, Field, Fields, Shape, TypeDef, VariantData};
+use crate::abi::{AppAbi, EnumRepr, Field, Fields, Shape, TypeDef, VariantData, Wire};
 use crate::names::{pascal, Names};
 use crate::ty::{Int, Type};
 
@@ -127,6 +127,7 @@ const RESERVED_TYPES: &[&str] = &[
     "PasskeyProvider",
     "Refusal",
     "Sendable",
+    "StreamedView",
     "String",
     "Task",
     "Transport",
@@ -142,6 +143,9 @@ const MEMBERS: &[&str] = &[
     "invokeCall",
     "invokeView",
     "invokeConfirmed",
+    "invokeCallBody",
+    "invokeStream",
+    "invokePublicRead",
     "transport",
     "json",
     "result",
@@ -282,6 +286,37 @@ const WIRE: &str = r#"
 
     private static func result<Wire: Decodable>(_ type: Wire.Type, of answer: Data) throws -> Wire {
         try JSONDecoder().decode(Answer<Wire>.self, from: answer).result
+    }
+"#;
+
+/// The senders of the byte methods, after the JSON ones: through a `CalimeroClient` alone, as a
+/// `confirm` method is.
+const BYTES_SENDERS: &str = r#"
+    private func invokeCallBody<Wire: Decodable>(
+        _ method: String, _ args: Args, data: Data, idempotencyKey: String?, as type: Wire.Type
+    ) async throws -> Wire {
+        guard case .client(let client, let app) = transport else {
+            throw MeroAppBackendUnsupported(method: method)
+        }
+        let value = try JSONDecoder().decode(JSONValue.self, from: Self.json(args))
+        let answer = try await client.callWithBody(app: app, method: method, args: value, data: data, idempotencyKey: idempotencyKey)
+        return try JSONDecoder().decode(Wire.self, from: JSONEncoder().encode(answer.result ?? .null))
+    }
+
+    private func invokeStream(_ method: String, _ args: Args, minIndex: Int?) async throws -> StreamedView {
+        guard case .client(let client, let app) = transport else {
+            throw MeroAppBackendUnsupported(method: method)
+        }
+        let value = try JSONDecoder().decode(JSONValue.self, from: Self.json(args))
+        return try await client.viewStream(app: app, method: method, args: value, minIndex: minIndex)
+    }
+
+    private func invokePublicRead(_ method: String, _ args: Args, minIndex: Int?) async throws -> Data {
+        guard case .client(let client, let app) = transport else {
+            throw MeroAppBackendUnsupported(method: method)
+        }
+        let query = String(decoding: try Self.json(args), as: UTF8.self)
+        return try await client.apps.publicViewRead(app: app, method: method, args: query, minIndex: minIndex.map { Int64($0) })
     }
 "#;
 
@@ -1236,8 +1271,13 @@ pub(super) fn module(abi: &AppAbi, class: &str) -> String {
 
     let mut body = String::new();
     for (method, name, m) in &methods {
+        let wire = m.wire();
         let view = m.runs_as_view();
-        let reserved: &[&str] = if view {
+        let reserved: &[&str] = if matches!(wire, Wire::ViewStream | Wire::PublicRead) {
+            &["minIndex"]
+        } else if wire == Wire::CallBody {
+            &["data", "idempotencyKey"]
+        } else if view {
             &["stale", "minIndex"]
         } else if m.confirm {
             &["passkey", "idempotencyKey"]
@@ -1262,7 +1302,22 @@ pub(super) fn module(abi: &AppAbi, class: &str) -> String {
                 _ => format!("args.add({}, {})", string_literal(p), to_wire(t, &arg)),
             });
         }
-        let (call, extra) = if view {
+        let (call, extra) = if matches!(wire, Wire::ViewStream | Wire::PublicRead) {
+            sig.push("minIndex: Int? = nil".into());
+            let call = if wire == Wire::ViewStream {
+                "invokeStream"
+            } else {
+                "invokePublicRead"
+            };
+            (call, "minIndex: minIndex")
+        } else if wire == Wire::CallBody {
+            sig.push("data: Data".into());
+            sig.push("idempotencyKey: String? = nil".into());
+            (
+                "invokeCallBody",
+                "data: data, idempotencyKey: idempotencyKey",
+            )
+        } else if view {
             sig.push("stale: Bool = false".into());
             sig.push("minIndex: Int = 0".into());
             ("invokeView", "stale: stale, minIndex: minIndex")
@@ -1285,8 +1340,11 @@ pub(super) fn module(abi: &AppAbi, class: &str) -> String {
         if m.public {
             doc.push_str("; public");
         }
+        if let Some(note) = wire.note() {
+            let _ = write!(doc, "; {note}");
+        }
         let _ = writeln!(body, "\n    /// {doc}.");
-        if !unit && !view {
+        if !unit && !view && !wire.moves_bytes() {
             let _ = writeln!(body, "    @discardableResult");
         }
         let _ = writeln!(body, "    public func {method}(");
@@ -1295,10 +1353,11 @@ pub(super) fn module(abi: &AppAbi, class: &str) -> String {
             let comma = if i == last { "" } else { "," };
             let _ = writeln!(body, "        {s}{comma}");
         }
-        let ret = if unit {
-            String::new()
-        } else {
-            format!(" -> {}", sw.ty(&m.returns, true))
+        let ret = match wire {
+            Wire::ViewStream => " -> StreamedView".to_owned(),
+            Wire::PublicRead => " -> Data".to_owned(),
+            _ if unit => String::new(),
+            _ => format!(" -> {}", sw.ty(&m.returns, true)),
         };
         let _ = writeln!(body, "    ) async throws{ret} {{");
         if adds.is_empty() {
@@ -1310,7 +1369,12 @@ pub(super) fn module(abi: &AppAbi, class: &str) -> String {
             }
         }
         let lit = string_literal(name);
-        if unit {
+        if matches!(wire, Wire::ViewStream | Wire::PublicRead) {
+            let _ = writeln!(
+                body,
+                "        return try await {call}({lit}, args, {extra})\n    }}"
+            );
+        } else if unit {
             let _ = writeln!(
                 body,
                 "        _ = try await {call}({lit}, args, {extra}, as: JSONValue.self)\n    }}"
@@ -1542,6 +1606,9 @@ public struct {class}: Sendable {{"
         return try JSONDecoder().decode(Wire.self, from: JSONEncoder().encode(answer.result ?? .null))
     }}"
     );
+    if abi.client_methods().any(|(_, m)| m.wire().moves_bytes()) {
+        out.push_str(BYTES_SENDERS);
+    }
     out.push_str(&nested);
     out.push_str("}\n");
     out
@@ -1588,5 +1655,7 @@ fn tuple(out: &mut String, n: usize) {
     let _ = writeln!(out, "        }}\n    }}");
 }
 
+#[cfg(test)]
+mod bytes_tests;
 #[cfg(test)]
 mod tests;

@@ -23,6 +23,15 @@ import type {
 } from '../golden/kv-store.ts';
 import { RoomsClient } from '../golden/rooms.ts';
 
+async function drain(stream: AsyncGenerator<Uint8Array, { size: number; sha256: string }>): Promise<number> {
+  let size = 0;
+  for (;;) {
+    const next = await stream.next();
+    if (next.done) return next.value.size;
+    size += next.value.length;
+  }
+}
+
 // Type-level only: never called, so nothing here touches a node.
 export function withARealClient(client: CalimeroClient, passkey: PasskeyProvider): Promise<unknown>[] {
   const kv = new KvStoreClient(client, 'app-1', { after: () => void client.session });
@@ -35,6 +44,10 @@ export function withARealClient(client: CalimeroClient, passkey: PasskeyProvider
     // An `option` argument may be left out or be `null`.
     sink.wipe({}),
     sink.wipe({ reason: null }),
+    // Byte methods need a transport with `callWithBody`, `viewStream` and `apps.publicViewRead`.
+    sink.upload({ name: 'a' }, new Uint8Array([1]), { idempotencyKey: 'k-2' }),
+    sink.downloadPublic({ id: 'a' }, { minIndex: 3 }),
+    drain(sink.download({ id: 'a' }, { minIndex: 3 })),
   ];
 }
 

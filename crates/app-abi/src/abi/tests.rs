@@ -101,3 +101,28 @@ fn a_wrong_shape_is_refused() {
     let bad = json!({ "abiVersion": 1, "methods": { "a": { "kind": "call", "confirm": "yes" } } });
     assert!(AppAbi::from_json(&bad).is_err());
 }
+
+#[test]
+fn a_method_is_sent_by_what_it_takes_and_answers() {
+    let abi = AppAbi::from_json(&json!({
+        "abiVersion": 1,
+        "methods": {
+            "call": { "kind": "call", "params": [] },
+            "put": { "kind": "call", "params": [], "acceptsBody": true },
+            "view": { "kind": "view", "params": [] },
+            "get": { "kind": "view", "params": [], "answersStream": true },
+            "shown": { "kind": "view", "params": [], "answersStream": true, "publicView": true },
+            "plainPublic": { "kind": "view", "params": [], "publicView": true },
+            "confirmed": { "kind": "view", "params": [], "answersStream": true, "confirm": true },
+        },
+    }))
+    .unwrap();
+    let wire = |name: &str| abi.methods[name].wire();
+    assert_eq!(wire("call"), Wire::Call);
+    assert_eq!(wire("put"), Wire::CallBody);
+    assert_eq!(wire("view"), Wire::View);
+    assert_eq!(wire("get"), Wire::ViewStream);
+    assert_eq!(wire("shown"), Wire::PublicRead);
+    assert_eq!(wire("plainPublic"), Wire::View);
+    assert_eq!(wire("confirmed"), Wire::Call);
+}
