@@ -389,6 +389,7 @@ fn entry_bytes(cmd: &mut ComponentCmd) -> (Vec<u8>, bool) {
         ComponentCmd::Call(entry) => {
             entry.outcome = entry.outcome.denied(DENIED);
             entry.egressed = None;
+            entry.opened.clear();
             entry.body = None;
             entry.received.clear();
         }
@@ -1920,6 +1921,7 @@ impl Node {
         let mut answered = false;
         let mut persisted = Stored::default();
         let mut opened = Opened::default();
+        let mut replayed = false;
         // The run that built the entry, and when the entry was proposed: a logged
         // call's two phases (`calimero_call_phase_duration_seconds`).
         let mut ran_for = None;
@@ -2096,12 +2098,10 @@ impl Node {
                         refused = Some(e);
                         return Staged::Done(Proposal::Reply(Vec::new()));
                     }
-                    if sent {
-                        opened = Opened {
-                            files: ran.opened.clone(),
-                            logged: egressed.is_some(),
-                        };
-                    }
+                    opened = Opened {
+                        files: if sent { ran.opened.clone() } else { Vec::new() },
+                        logged: egressed.is_some(),
+                    };
                     let outcome = ran.outcome;
                     // A retryable run (wall clock or node unavailable) is not logged and does not spend the
                     // key.
@@ -2154,6 +2154,7 @@ impl Node {
                         received,
                         body_hash: body_hash(req),
                         egressed,
+                        opened: opened.files.clone(),
                     }));
                     // The files are on a majority of the replicas before the entry that marks
                     // them is proposed; if not, nothing is logged and the key is not spent.
@@ -2173,19 +2174,28 @@ impl Node {
             };
             refused = None;
             answered = false;
+            replayed = false;
+            opened = Opened::default();
             moved_runs = false;
             ran_for = None;
             proposed_at = None;
             // A retry of a call that committed is its recorded answer, whatever
             // the bundle runs now: the replay comes before the ABI check.
             if let Some(key) = &req.idempotency_key {
-                if let Some((prev, spent_on)) = m.component_record(&req.caller, key) {
-                    if spent_on != body_hash(req) {
+                if let Some(saved) = m.component_record(&req.caller, key) {
+                    if saved.body_hash != body_hash(req) {
                         refused = Some(key_body_mismatch());
                         return Staged::Done(Proposal::Reply(Vec::new()));
                     }
+                    // The replay is judged on the files the saved answer's run opened.
+                    opened = Opened {
+                        files: saved.opened,
+                        logged: saved.logged,
+                    };
+                    replayed = true;
                     return Staged::Done(Proposal::Reply(crate::app::applied_bytes(
-                        prev.index, &prev,
+                        saved.applied.index,
+                        &saved.applied,
                     )));
                 }
             }
@@ -2325,8 +2335,8 @@ impl Node {
         if answered && !a.conflict {
             self.usage.called(&meter, RunKind::Mutation);
         }
-        // Only a run whose entry was logged answers with what it opened.
-        if !(p.appended && answered) || a.conflict {
+        // Only a run whose entry was logged, or a replay of one, answers with what it opened.
+        if !replayed && (!(p.appended && answered) || a.conflict) {
             opened = Opened::default();
         }
         Ok((a, opened))

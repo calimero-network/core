@@ -6049,14 +6049,13 @@ impl Node {
             .await
     }
 
-    /// The answer recorded for `key` of `caller` and the body it was spent on, read at the app's
-    /// read index; none when this node cannot tell, which the app's leader then judges.
+    /// The record kept for `key` of `caller`, read at the app's read index; none when this node cannot tell, which the app's leader then judges.
     pub(crate) async fn recorded_call(
         &self,
         app_id: &str,
         caller: &Caller,
         key: &str,
-    ) -> Option<(crate::component::Applied, Option<String>)> {
+    ) -> Option<crate::component::IdemRecord> {
         let g = self.hosted(app_id)?;
         let index = self.app_read_round(&g, app_id).await?;
         g.wait_applied(index, self.config.read_wait)

@@ -1,15 +1,7 @@
 //! A call's egress is judged again after its entry commits: what closed or changed between the
 //! run and the answer withholds the answer.
 
-use std::time::Duration;
-
 use super::*;
-
-fn hold_answers(w: &World, hold: bool) {
-    for cfg in &w.c.configs {
-        calimero_node::testing::hold_call_answers(&cfg.data_dir, hold);
-    }
-}
 
 /// Parks the answer of `client`'s call after it committed, runs `between`,
 /// then lets it go and returns what the caller got.
@@ -19,25 +11,7 @@ async fn answered_after(
     client: Client,
     between: impl AsyncFnOnce(&mut World),
 ) -> Result<Value, calimero_client::Error> {
-    hold_answers(w, true);
-    let (app, file) = (w.app.clone(), w.file.clone());
-    let call = tokio::spawn(async move {
-        client
-            .apps()
-            .call(&app, "touchFile", Some(json!({ "id": file })), None, None)
-            .await
-            .map(|a| a.result)
-    });
-    for _ in 0..200 {
-        if w.c
-            .configs
-            .iter()
-            .any(|c| calimero_node::testing::parked_call_answers(&c.data_dir) > 0)
-        {
-            break;
-        }
-        tokio::time::sleep(Duration::from_millis(50)).await;
-    }
+    let call = parked_call(w, &Arc::new(client), ("touchFile", None)).await;
     between(w).await;
     hold_answers(w, false);
     call.await.unwrap()

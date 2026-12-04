@@ -188,6 +188,7 @@ Core logs every egress stream, and every run of a view or call that opened a fil
 A stream that could not be logged is not sent (`503`), and a view that could not be logged is not answered.
 A call's row is part of the call's own log entry, written when the entry applies on every replica, so a call that took effect has its row and a retry with the same idempotency key replays the recorded answer without writing a second one.
 A call is judged in its run, and again once its entry committed, before its answer is returned: the answer goes only when the entry carries the row and egress is still open for the app and for each source of the files it opened, as a stream's start is judged, and that second look logs and counts nothing.
+A retry is judged the same way: the call's idempotency record keeps the files its run opened and whether its entry carried the row, and the saved answer goes only if it passes that second look, so a retry after egress closed, or by a caller who has since left the organization, is `404`.
 A call whose row the log could not keep (a caller's name too long for it) is refused before it commits, and a call that did not end `Ok` keeps no row.
 A page session's idempotency keys are kept apart from the console's, so a saved answer is never replayed to the other surface.
 A stream or read of the same caller and files that starts within a minute of the newest row's first folds into that row: `count` rises and `bytes` adds up, so a loop of identical requests does not push an earlier row out of the log.

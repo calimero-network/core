@@ -609,6 +609,10 @@ pub struct CallEntry {
     /// as one egress row with the entry.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub egressed: Option<Egressed>,
+    /// Every file the call's run opened (hex id and size) when its answer carries app data:
+    /// its idempotency record keeps them, so a replay is judged on the same files.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub opened: Vec<(String, u64)>,
 }
 
 /// The files a call opened, as its egress row keeps them.
@@ -978,11 +982,16 @@ impl Applied {
 /// [Idempotency](https://calimero-network.github.io/core/protocol/write-path/#idempotency)).
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
-struct IdemRecord {
-    applied: Applied,
+pub(crate) struct IdemRecord {
+    pub applied: Applied,
     expires_ms: u64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    body_hash: Option<String>,
+    pub body_hash: Option<String>,
+    /// The files the call's run opened, and whether its entry carried their egress row.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub opened: Vec<(String, u64)>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub logged: bool,
 }
 
 /// Where a component's idempotency records live (kept and expired by `crate::idempotency`).
@@ -1291,23 +1300,18 @@ impl AppMachine {
     /// A component's previous answer for this idempotency key, if still remembered.
     #[must_use]
     pub fn component_replay(&self, caller: &Caller, key: &str) -> Option<Applied> {
-        self.component_record(caller, key).map(|r| r.0)
+        self.component_record(caller, key).map(|r| r.applied)
     }
 
-    /// The answer recorded for `key` and the hash of the byte body it was spent on, if any.
-    pub fn component_record(
-        &self,
-        caller: &Caller,
-        key: &str,
-    ) -> Option<(Applied, Option<String>)> {
+    /// The record kept for `key`: its answer, the hash of the byte body it was spent on, if any,
+    /// and the files its run opened.
+    pub(crate) fn component_record(&self, caller: &Caller, key: &str) -> Option<IdemRecord> {
         let raw = self
             .state
             .kv
             .group()?
             .get_hidden(rows::CIDEM, idem_key(caller, key).as_bytes())?;
-        crate::stored::read::<IdemRecord>(&raw)
-            .ok()
-            .map(|r| (r.applied, r.body_hash))
+        crate::stored::read::<IdemRecord>(&raw).ok()
     }
 
     /// The state a component's run reads: the current version, shared.
@@ -1551,6 +1555,7 @@ impl AppMachine {
         caller: &Caller,
         key: &str,
         (applied, body_hash): (&Applied, Option<String>),
+        (opened, logged): (&[(String, u64)], bool),
     ) {
         let id = idem_key(caller, key);
         // The class (and so the TTL) is the call's key's prefix.
@@ -1559,6 +1564,8 @@ impl AppMachine {
             applied: applied.clone(),
             expires_ms: ts_ms.saturating_add(idempotency::ttl_ms(class)),
             body_hash,
+            opened: opened.to_vec(),
+            logged,
         };
         match crate::stored::row(&record) {
             Ok(v) => idempotency::record(
@@ -1645,7 +1652,14 @@ impl AppMachine {
     ) {
         let known = key.is_some_and(|k| replay_in(tx, &Caller::System, k).is_some());
         if let (Some(key), false) = (key, known) {
-            self.remember_component(tx, ts_ms, &Caller::System, key, (applied, None));
+            self.remember_component(
+                tx,
+                ts_ms,
+                &Caller::System,
+                key,
+                (applied, None),
+                (&[], false),
+            );
         }
     }
 
@@ -1874,7 +1888,15 @@ impl AppMachine {
                 }
                 if let (Some(key), false) = (&call.idempotency_key, a.conflict) {
                     let body_hash = call.body_hash.clone();
-                    self.remember_component(tx, call.ts_ms, &call.caller, key, (&a, body_hash));
+                    let opened = (&call.opened[..], call.egressed.is_some());
+                    self.remember_component(
+                        tx,
+                        call.ts_ms,
+                        &call.caller,
+                        key,
+                        (&a, body_hash),
+                        opened,
+                    );
                 }
                 if let (Some(e), false) = (&call.egressed, a.conflict) {
                     let by = crate::api::named(&call.caller);
@@ -2548,6 +2570,7 @@ mod tests {
                     received: Vec::new(),
                     body_hash: None,
                     egressed: None,
+                    opened: Vec::new(),
                     method: "addNote".into(),
                     args: serde_json::from_slice(args).expect("json"),
                     caller: caller.clone(),
@@ -2799,6 +2822,7 @@ mod tests {
                 received: Vec::new(),
                 body_hash: None,
                 egressed: None,
+                opened: Vec::new(),
                 method: "m".into(),
                 args: Value::Null,
                 caller: Caller::Account {
@@ -3041,6 +3065,7 @@ mod tests {
             received: Vec::new(),
             body_hash: None,
             egressed: None,
+            opened: Vec::new(),
             method: "m".into(),
             args: Value::Null,
             caller: Caller::Account {
