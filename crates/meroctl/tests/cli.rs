@@ -171,13 +171,17 @@ async fn a_local_cluster_bound_to_every_interface_listens_on_them() {
     let cluster = loop {
         attempt += 1;
         let started = calimero_node::local::start_on(
-            [0, 0, 0, 0].into(),
-            1,
-            free_base_port(),
             &dir.path().join(format!("cluster{attempt}")),
             "ops-token",
-            vec!["http://localhost:3000".into()],
-            None,
+            calimero_node::local::Options {
+                bind: [0, 0, 0, 0].into(),
+                ..calimero_node::local::Options::new(
+                    1,
+                    free_base_port(),
+                    vec!["http://localhost:3000".into()],
+                    None,
+                )
+            },
         )
         .await;
         match started {

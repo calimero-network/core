@@ -234,6 +234,13 @@ struct LocalArgs {
         default_value = "http://localhost:3000,http://localhost:5173"
     )]
     origins: Vec<String>,
+    /// Applied entries between a group's snapshots [default: 1000]; as `merod run --snapshot-every`.
+    #[arg(long, env = "MEROD_SNAPSHOT_EVERY", value_parser = clap::value_parser!(u64).range(1..))]
+    snapshot_every: Option<u64>,
+    /// The state size one snapshot interval covers [default: 16777216, 16 MiB]; 0: off, a
+    /// fixed cadence. As `merod run --snapshot-scale-bytes`.
+    #[arg(long, env = "MEROD_SNAPSHOT_SCALE_BYTES")]
+    snapshot_scale_bytes: Option<u64>,
 }
 
 /// `merod inspect`: read offline. Without the storage key it reads the raw
@@ -264,6 +271,18 @@ fn inspect(data_dir: &Path, args: &InspectArgs) -> eyre::Result<()> {
     Ok(())
 }
 
+/// The cluster `merod local`'s flags describe, every node on one snapshot schedule.
+fn local_options(args: &LocalArgs) -> calimero_node::local::Options {
+    calimero_node::local::Options {
+        bind: args.bind,
+        nodes: args.nodes,
+        base_port: args.base_port,
+        origins: args.origins.clone(),
+        registry: args.registry_url.clone(),
+        raft: node_config::raft_config(args.snapshot_every, args.snapshot_scale_bytes),
+    }
+}
+
 async fn local(args: LocalArgs) -> eyre::Result<()> {
     if args.fresh && args.dir.exists() {
         std::fs::remove_dir_all(&args.dir)?;
@@ -292,17 +311,9 @@ async fn local(args: LocalArgs) -> eyre::Result<()> {
     }
     let token = args
         .ops_token
+        .clone()
         .unwrap_or_else(|| hex::encode(calimero_identity::random::<16>()));
-    let cluster = calimero_node::local::start_on(
-        args.bind,
-        args.nodes,
-        args.base_port,
-        &args.dir,
-        &token,
-        args.origins,
-        args.registry_url,
-    )
-    .await?;
+    let cluster = calimero_node::local::start_on(&args.dir, &token, local_options(&args)).await?;
     println!(
         "Local cluster \"{}\" (development: mock attestation, dev storage key)",
         calimero_node::local::CLUSTER
@@ -618,10 +629,7 @@ async fn start(home: Option<PathBuf>, args: NodeArgs, accept_rollback: bool) -> 
         recovery_dir: args.recovery_dir.clone(),
         recover_from: args.recover_from.clone(),
         restore_from: args.restore_from.clone(),
-        raft: calimero_log::Config {
-            snapshot_scale_bytes: args.snapshot_scale_bytes,
-            ..calimero_log::Config::default()
-        },
+        raft: node_config::raft_config(args.snapshot_every, args.snapshot_scale_bytes),
         read_wait: std::time::Duration::from_secs(2),
         sys_read_lease: std::time::Duration::from_millis(args.sys_read_lease_ms.unwrap_or(0)),
         app_read_lease: match args.app_read_lease.as_deref() {
@@ -759,5 +767,37 @@ mod disk_tests {
         assert!(e.contains("--kms-disk-evidence"), "{e}");
         assert!(require_encrypted_disk(true, true).is_ok());
         assert!(require_encrypted_disk(false, false).is_ok());
+    }
+}
+
+#[cfg(test)]
+mod local_tests {
+    use clap::Parser;
+
+    use super::{local_options, Cli, Cmd};
+
+    fn options(flags: &[&str]) -> calimero_node::local::Options {
+        let cli = Cli::try_parse_from(["merod", "local"].iter().chain(flags)).unwrap();
+        let Cmd::Local(args) = cli.cmd else {
+            panic!("not `local`: {:?}", cli.cmd);
+        };
+        local_options(&args)
+    }
+
+    /// `merod local` takes `merod run`'s snapshot flags: left out, the log's
+    /// size-aware default; `--snapshot-scale-bytes 0`, the fixed cadence.
+    #[test]
+    fn merod_local_takes_the_snapshot_flags() {
+        let default = options(&[]).raft;
+        assert_eq!(default.snapshot_every, 1000);
+        assert_eq!(
+            default.snapshot_scale_bytes,
+            Some(calimero_log::DEFAULT_SNAPSHOT_SCALE_BYTES)
+        );
+        let set = options(&["--snapshot-every", "50", "--snapshot-scale-bytes", "0"]).raft;
+        assert_eq!(set.snapshot_every, 50);
+        assert_eq!(set.snapshot_scale_bytes, None);
+        let scaled = options(&["--snapshot-scale-bytes", "4096"]).raft;
+        assert_eq!(scaled.snapshot_scale_bytes, Some(4096));
     }
 }

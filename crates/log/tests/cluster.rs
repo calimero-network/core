@@ -1735,6 +1735,64 @@ async fn the_engine_drives_snapshots_when_the_cadence_is_size_aware() {
     engine.shutdown().await;
 }
 
+/// Snapshots are each replica's own: under a size-aware cadence every replica,
+/// not only the leader, builds one, as openraft's `LogsSinceLast` does under the
+/// fixed cadence, so a follower's log is purged too.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn every_replica_snapshots_when_the_cadence_is_size_aware() {
+    let net = Arc::new(Net::default());
+    let cfg = Config {
+        snapshot_scale_bytes: Some(4096),
+        ..config()
+    };
+    let mut dirs = Vec::new();
+    let mut engines = Vec::new();
+    let mut groups = HashMap::new();
+    for id in 1..=3 {
+        let dir = tempfile::tempdir().unwrap();
+        let engine = Engine::open(
+            id,
+            dir.path(),
+            &KEY,
+            Arc::new(Wire(Arc::clone(&net), id)),
+            cfg.clone(),
+        )
+        .unwrap();
+        let group = engine.start_group(1, Kv::default()).await.unwrap();
+        let _prev = net.engines.write().unwrap().insert(id, Arc::clone(&engine));
+        let _prev = groups.insert(id, group);
+        engines.push((id, engine));
+        dirs.push(dir);
+    }
+    let voters: BTreeMap<NodeId, String> = (1..=3).map(|i| (i, format!("node-{i}"))).collect();
+    groups[&1].initialize(voters).await.unwrap();
+    let c = Cluster { net, dirs, groups };
+
+    // The base cadence is snapshot_every = 20 and the state is far under one
+    // 4 KiB unit, so each replica's first build is due once 20 entries applied.
+    for i in 0..30 {
+        let _index = put(&c, &format!("k{i}"), &format!("v{i}")).await;
+    }
+    for (id, engine) in &engines {
+        let mut snapped = None;
+        for _ in 0..80 {
+            if let Some((at, _, _)) = engine.snapshot_file(1).unwrap() {
+                snapped = Some(at);
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+        let at = snapped.unwrap_or_else(|| panic!("node {id} never built a snapshot"));
+        assert!(
+            at >= 20,
+            "node {id}'s snapshot covers the applied entries: {at}"
+        );
+    }
+    for (_, engine) in &engines {
+        engine.shutdown().await;
+    }
+}
+
 /// A whole snapshot re-seals the entire state, so building one every
 /// `snapshot_every` entries whatever the size is write amplification for a
 /// large app. This measures it: the same workload at a ~1 MB state under the
