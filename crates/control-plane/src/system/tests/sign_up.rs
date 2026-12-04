@@ -224,13 +224,13 @@ fn an_invite_cluster_takes_only_invited_people() {
     let _ok = m.run(sign_up_invite("sup_two", 2, 50)).unwrap();
     let _ok = m.run(signing_up("b", Some("sup_two"), 10)).unwrap();
     assert_eq!(
-        m.state.sign_up_invites[&crate::proof::invite_key("sup_two")].uses_left,
+        m.state.sign_up.invites[&crate::proof::invite_key("sup_two")].uses_left,
         1
     );
     let _e = refused(m.run(signing_up("c", Some("sup_two"), 50)));
     let _ok = m.run(signing_up("c", Some("sup_two"), 11)).unwrap();
     assert!(
-        m.state.sign_up_invites.is_empty(),
+        m.state.sign_up.invites.is_empty(),
         "the last use removes it"
     );
     let _e = refused(m.run(signing_up("d", Some("sup_two"), 12)));
@@ -359,7 +359,7 @@ fn state_from_before_sign_up_reads_as_open() {
     assert!(old["governance"].get("signUp").is_none(), "{old}");
     let mut restored: SystemState = serde_json::from_value(old.clone()).unwrap();
     assert_eq!(restored.governance().sign_up, SignUp::Open);
-    assert!(restored.sign_up_invites.is_empty());
+    assert!(restored.sign_up.invites.is_empty());
     assert_eq!(serde_json::to_value(&restored).unwrap(), old);
     // A command the previous release logged.
     let cmd: SystemCmd = serde_json::from_value(json!({

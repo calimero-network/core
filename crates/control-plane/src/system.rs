@@ -92,7 +92,7 @@ pub struct ScopedTeam {
     pub dropped: usize,
 }
 pub use rejection::{Rejection, RejectionKind};
-pub use sign_up::InviteKeyAnswer;
+pub use sign_up::{InviteKeyAnswer, SignUps};
 pub use updates::PolicyView;
 
 /// Per-account limits, replicated so every node enforces the same ones at apply.
@@ -1214,12 +1214,10 @@ pub struct SystemState {
     /// `app_file_bytes` summed per payer, kept in step by `set_app_file_bytes`.
     #[serde(default)]
     pub payer_file_bytes: TrackedMap<String, u64>,
-    /// Cluster sign-up invites (`CreateSignUpInvite`), by the token's Ed25519
-    /// public key ([`crate::proof::invite_key`]): what lets someone create an
-    /// account where sign-up is `invite` or `closed`. Left out when empty, so
-    /// state from before reads and writes as it did.
-    #[serde(default, skip_serializing_if = "rows::skip::empty_map")]
-    pub sign_up_invites: TrackedMap<String, SignUpInvite>,
+    /// The sign-up area's table ([`SignUps`]): the cluster's sign-up invites. Flattened: the
+    /// state reads and writes as it did when it was its own.
+    #[serde(flatten)]
+    pub sign_up: sign_up::SignUps,
     /// The compute runs queued or granted, by app and run id.
     #[serde(default, skip_serializing_if = "rows::skip::empty_map")]
     pub compute: TrackedMap<AppId, BTreeMap<String, RunSlot>>,
@@ -1416,7 +1414,6 @@ macro_rules! map_fields {
             package_origins,
             app_file_bytes,
             payer_file_bytes,
-            sign_up_invites,
             compute,
             run_served,
             released_runs
@@ -1476,6 +1473,7 @@ impl SystemState {
         table_fields!(attach);
         self.accounts.attach(&store);
         self.recovery.attach(&store);
+        self.sign_up.attach(&store);
         self.orgs.attach(&store);
         self.sessions.attach(&store);
         self.store = rows::StoreSlot(Some(store));
@@ -1499,6 +1497,7 @@ impl SystemState {
         set_fields!(flush);
         self.accounts.flush(&mut store);
         self.recovery.flush(&mut store);
+        self.sign_up.flush(&mut store);
         self.orgs.flush(&mut store);
         self.sessions.flush(&mut store);
         if self.store.0.is_none() {
@@ -1535,6 +1534,7 @@ impl SystemState {
         table_fields!(copy);
         self.accounts.write(&mut out);
         self.recovery.write(&mut out);
+        self.sign_up.write(&mut out);
         self.orgs.write(&mut out);
         self.sessions.write(&mut out);
         out
@@ -3960,7 +3960,7 @@ impl SystemState {
         let admission = match invite {
             None => Admission::Open,
             Some((key, now)) => {
-                if let Some(i) = self.sign_up_invites.get(key) {
+                if let Some(i) = self.sign_up.invites.get(key) {
                     if i.expires_at <= now || i.uses_left == 0 {
                         return Err(Rejection::sign_up("the invite has expired"));
                     }

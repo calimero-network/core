@@ -4,12 +4,52 @@
 //! `system.rs` sends a command here by its [`super::Area`]. Each arm of either
 //! is one call to a function of its own, in the order of the arms, and each
 //! refusal of this area's own rules is a named [`Rejection`] below.
+//!
+//! This area owns its table ([`SignUps`]): the cluster's sign-up invites. The sign-up policy
+//! itself is a field of the governance, which other areas read too.
+//!
+//! Design: [Areas own their tables](https://github.com/calimero-network/core/blob/master/docs/design/control-plane-code.md#3-areas-own-their-tables)
 
 #[allow(
     clippy::wildcard_imports,
     reason = "the arms moved here from `system.rs` read its items"
 )]
 use super::*;
+
+/// The sign-up area's table. [`SystemState`] holds it flattened (`sign_up`), so the state's
+/// rows and its JSON are what they were when it was its own field: it keeps its row name
+/// (`sign_up_invites`).
+#[derive(Debug, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SignUps {
+    /// Cluster sign-up invites (`CreateSignUpInvite`), by the token's Ed25519
+    /// public key ([`crate::proof::invite_key`]): what lets someone create an
+    /// account where sign-up is `invite` or `closed`. Stored as the state's `sign_up_invites`
+    /// field was, and left out when empty, so state from before reads and writes as it did.
+    #[serde(
+        rename = "signUpInvites",
+        default,
+        skip_serializing_if = "rows::skip::empty_map"
+    )]
+    pub invites: TrackedMap<String, SignUpInvite>,
+}
+
+impl SignUps {
+    /// Read `store`: the invites as it holds them ([`SystemState::attach`]).
+    pub(super) fn attach(&mut self, store: &rows::Store) {
+        self.invites = TrackedMap::load(store, "sign_up_invites");
+    }
+
+    /// Hand the invites' changed keys to `store` ([`SystemState::flush`]).
+    pub(super) fn flush(&mut self, store: &mut rows::Store) {
+        self.invites.flush("sign_up_invites", store);
+    }
+
+    /// Every invite's row, into `out` ([`SystemState::to_rows`]).
+    pub(super) fn write(&self, out: &mut rows::Store) {
+        self.invites.write_all("sign_up_invites", out);
+    }
+}
 
 /// What a sign-up invite's creation or withdrawal answers (`#InviteKey`): its key.
 #[derive(Debug, Serialize, Deserialize)]
@@ -149,11 +189,11 @@ fn create_sign_up_invite(
     }
     hex32(&invite_key).ok_or(BAD_INVITE_KEY)?;
     if state.orgs.invites.contains_key(&invite_key)
-        || state.sign_up_invites.contains_key(&invite_key)
+        || state.sign_up.invites.contains_key(&invite_key)
     {
         return Err(INVITE_EXISTS);
     }
-    if state.sign_up_invites.len() >= MAX_SIGN_UP_INVITES {
+    if state.sign_up.invites.len() >= MAX_SIGN_UP_INVITES {
         return Err(Rejection::quota("sign-up invites"));
     }
     if invite.uses_left == 0 || invite.uses_left > MAX_SIGN_UP_INVITE_USES {
@@ -162,7 +202,7 @@ fn create_sign_up_invite(
     if invite.expires_at <= invite.created_at {
         return Err(INVITE_EXPIRES_BEFORE_MADE);
     }
-    let _prev = state.sign_up_invites.insert(invite_key.clone(), invite);
+    let _prev = state.sign_up.invites.insert(invite_key.clone(), invite);
     Ok(json!(InviteKeyAnswer { invite_key }))
 }
 
@@ -174,7 +214,8 @@ fn revoke_sign_up_invite(
 ) -> Result<Value, Rejection> {
     state.runs_sign_up(actor)?;
     let _gone = state
-        .sign_up_invites
+        .sign_up
+        .invites
         .remove(&invite_key)
         .ok_or(NO_SUCH_SIGN_UP_INVITE)?;
     Ok(json!(InviteKeyAnswer { invite_key }))

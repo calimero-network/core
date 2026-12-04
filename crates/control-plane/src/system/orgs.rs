@@ -2050,7 +2050,7 @@ fn create_invite(
     {
         return Err(CANNOT_GRANT_UNHELD);
     }
-    if state.sign_up_invites.contains_key(&invite_key) {
+    if state.sign_up.invites.contains_key(&invite_key) {
         return Err(INVITE_EXISTS);
     }
     let invite = Invite {

@@ -267,7 +267,7 @@ fn check_sign_up_invite(
     // An organization invite on its tenant group is named by root's routing directory,
     // and admits the account only once the tenant spent a use of it for this account.
     if !state.orgs.invites.contains_key(&redemption.invite_key)
-        && !state.sign_up_invites.contains_key(&redemption.invite_key)
+        && !state.sign_up.invites.contains_key(&redemption.invite_key)
     {
         let _org = reserved_org(state, &redemption.invite_key, &account.account_id)?;
     }
@@ -758,12 +758,12 @@ impl SystemState {
 
     /// Spend one use of a cluster sign-up invite; the last use removes it.
     fn spend_sign_up_invite(&mut self, invite_key: &str) {
-        let Some(i) = self.sign_up_invites.get_mut(invite_key) else {
+        let Some(i) = self.sign_up.invites.get_mut(invite_key) else {
             return;
         };
         i.uses_left = i.uses_left.saturating_sub(1);
         if i.uses_left == 0 {
-            let _gone = self.sign_up_invites.remove(invite_key);
+            let _gone = self.sign_up.invites.remove(invite_key);
         }
     }
 }
