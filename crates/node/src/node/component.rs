@@ -4019,7 +4019,15 @@ impl calimero_app_host::ActionHost for NodeAction {
             )
         };
         let node = Arc::clone(&self.node);
-        match self.wait(async move { node.view(&req).await }) {
+        let (app_id, caller) = (self.app_id.clone(), self.caller.clone());
+        // The files it opened are logged for the action's caller before the action sees them.
+        let ran = self.wait(async move {
+            let a = node.view(&req).await?;
+            node.egress_reads(&app_id, &caller, false, &a.opened, true)
+                .await?;
+            Ok::<_, ApiError>(a)
+        });
+        match ran {
             Some(Ok(a)) if a.timeout => Err("the view timed out".into()),
             Some(Ok(a)) => answer_bytes(&a.status, &a.result, &a.error),
             Some(Err(e)) => Err(e.message),
@@ -4040,7 +4048,17 @@ impl calimero_app_host::ActionHost for NodeAction {
             )
         };
         let node = Arc::clone(&self.node);
-        match self.wait(async move { node.call_component(&req).await }) {
+        let (app_id, caller) = (self.app_id.clone(), self.caller.clone());
+        // Judged again once its entry committed, as a client's call is.
+        let ran = self.wait(async move {
+            let (a, opened) = node.call_component_reading(&req).await?;
+            if a.status.carries_app_data() {
+                node.egress_recheck(&app_id, &caller, false, &opened)
+                    .await?;
+            }
+            Ok::<_, ApiError>(a)
+        });
+        match ran {
             Some(Ok(a)) if a.timeout => Err("the call timed out".into()),
             Some(Ok(a)) => answer_bytes(&a.status, &a.result, &a.error),
             Some(Err(e)) => Err(e.message),
