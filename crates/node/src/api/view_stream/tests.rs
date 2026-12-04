@@ -81,7 +81,7 @@ fn no_stream_holds_its_slot_longer_than_the_cap_however_large_it_is() {
 }
 
 fn refusal_at(streams: &Arc<EventStreams>, account: Option<&str>, app: &str) -> ApiError {
-    slot_of(streams, account, app)
+    slot_of(streams, streams.shares(), account, app)
         .err()
         .expect("a share is full")
 }
@@ -89,11 +89,11 @@ fn refusal_at(streams: &Arc<EventStreams>, account: Option<&str>, app: &str) -> 
 #[test]
 fn a_stream_refused_at_a_share_says_when_to_try_again() {
     let streams = Arc::new(EventStreams::with_limits(16, 1, 2, 1, 8));
-    let _mine = slot_of(&streams, Some("a"), "app").unwrap();
+    let _mine = slot_of(&streams, streams.shares(), Some("a"), "app").unwrap();
     let account = refusal_at(&streams, Some("a"), "app");
-    let _other = slot_of(&streams, Some("b"), "app").unwrap();
+    let _other = slot_of(&streams, streams.shares(), Some("b"), "app").unwrap();
     let app = refusal_at(&streams, Some("c"), "app");
-    let _anon = slot_of(&streams, None, "other").unwrap();
+    let _anon = slot_of(&streams, streams.shares(), None, "other").unwrap();
     let anonymous = refusal_at(&streams, None, "other");
     for e in [account, app, anonymous] {
         assert_eq!((e.status, e.code.as_str()), (429, "RATE_LIMITED"));

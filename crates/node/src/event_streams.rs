@@ -42,9 +42,12 @@ struct Counts {
     anonymous: HashMap<String, usize>,
 }
 
-/// The streams open on this node, in total, by account and by app, and the shares allowed
-/// (node, account, app, callers without an account per app, those callers on the whole node).
-pub struct EventStreams(Mutex<Counts>, (usize, usize, usize, usize, usize));
+/// The shares of streams allowed: node, account, app, callers without an account per app, and
+/// those callers on the whole node.
+pub type Shares = (usize, usize, usize, usize, usize);
+
+/// The streams open on this node, in total, by account and by app, and the shares allowed.
+pub struct EventStreams(Mutex<Counts>, Shares);
 
 impl Default for EventStreams {
     fn default() -> Self {
@@ -69,10 +72,19 @@ impl EventStreams {
         anonymous: usize,
         anonymous_node: usize,
     ) -> Self {
-        Self(
-            Mutex::default(),
-            (node, account, app, anonymous, anonymous_node),
-        )
+        Self::with_shares((node, account, app, anonymous, anonymous_node))
+    }
+
+    /// Streams limited to `shares`.
+    #[must_use]
+    pub fn with_shares(shares: Shares) -> Self {
+        Self(Mutex::default(), shares)
+    }
+
+    /// The shares it was made with.
+    #[must_use]
+    pub fn shares(&self) -> Shares {
+        self.1
     }
 
     fn counts(&self) -> MutexGuard<'_, Counts> {
@@ -95,7 +107,21 @@ impl EventStreams {
     /// The share the stream would go past, the account's (the anonymous callers', as
     /// [`Full::Account`]) judged first.
     pub fn take(self: &Arc<Self>, account: Option<&str>, app: &str) -> Result<StreamSlot, Full> {
-        let (node, per_account, per_app, per_anonymous, anonymous_node) = self.1;
+        self.take_within(self.1, account, app)
+    }
+
+    /// [`EventStreams::take`] under `shares` (node, account, app, anonymous per app, anonymous
+    /// on the node) in place of the ones it was made with; streams already held are never cut.
+    ///
+    /// # Errors
+    /// As [`EventStreams::take`].
+    pub fn take_within(
+        self: &Arc<Self>,
+        shares: Shares,
+        account: Option<&str>,
+        app: &str,
+    ) -> Result<StreamSlot, Full> {
+        let (node, per_account, per_app, per_anonymous, anonymous_node) = shares;
         let mut c = self.counts();
         let (held, share) = match account {
             Some(a) => (c.by_account.get(a), per_account),
@@ -234,5 +260,20 @@ mod tests {
             .expect("an account still starts");
         drop(anon);
         let _again = s.take(None, "app4").expect("the dropped slots are back");
+    }
+
+    #[test]
+    fn shares_given_at_the_take_apply_to_the_next_stream_and_cut_none_held() {
+        let s = Arc::new(EventStreams::with_limits(16, 4, 8, 2, 8));
+        let held: Vec<_> = (0..4).map(|_| s.take(Some("a"), "app").unwrap()).collect();
+        assert_eq!(
+            s.take_within((16, 2, 8, 2, 8), Some("a"), "app").err(),
+            Some(Full::Account)
+        );
+        assert_eq!(s.open(), 4, "the held streams stay");
+        let _more = s
+            .take_within((16, 5, 8, 2, 8), Some("a"), "app")
+            .expect("a raised share admits one more");
+        drop(held);
     }
 }

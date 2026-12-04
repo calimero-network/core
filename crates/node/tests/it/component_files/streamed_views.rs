@@ -310,6 +310,44 @@ async fn one_account_holds_only_its_share_of_streams_and_another_still_gets_one(
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn the_stream_shares_follow_the_cluster_s_quota_and_a_lowered_one_cuts_no_stream() {
+    let f = start_with(Cluster::start_with(3, more_time).await).await;
+    let (id, index) = f.kept_body(BODY_MAX, 54).await;
+    f.node_applied(1, index).await;
+    let parts = json!(vec![whole(&id); 3]);
+    let open = || open_stream(&f.clients[1], &f.app, &parts);
+    f.set_byte_caps(json!({ "maxViewStreamsPerAccount": 2 }))
+        .await;
+    let mut held = vec![open().await, open().await];
+    let refused = open().await;
+    assert_eq!(refused.status().as_u16(), 429, "the lowered share of 2");
+    let body: Value = refused.json().await.unwrap();
+    assert_eq!(body["details"]["retryAfter"], json!(1), "{body}");
+
+    f.set_byte_caps(json!({ "maxViewStreamsPerAccount": 1 }))
+        .await;
+    let chunk = held[0].chunk().await.unwrap();
+    assert!(
+        chunk.is_some_and(|c| !c.is_empty()),
+        "an admitted stream goes on"
+    );
+    assert_eq!(
+        open().await.status().as_u16(),
+        429,
+        "the next is refused at 1"
+    );
+
+    f.set_byte_caps(json!({ "maxViewStreamsPerAccount": 4 }))
+        .await;
+    for _ in 0..2 {
+        let more = open().await;
+        assert_eq!(more.status().as_u16(), 200, "a raised share admits more");
+        held.push(more);
+    }
+    assert_eq!(open().await.status().as_u16(), 429, "4 are held");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_reader_that_takes_no_bytes_is_dropped_and_its_slot_serves_another_stream() {
     let f = start_with(
         Cluster::start_with(3, |cfg| {

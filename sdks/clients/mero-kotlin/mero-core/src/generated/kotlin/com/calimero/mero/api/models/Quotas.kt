@@ -29,7 +29,7 @@ import kotlinx.serialization.SerialName
 import kotlinx.serialization.Contextual
 
 /**
- * The per-account limits, and the compute and file limits of each organization (or personal account) that has no override. `maxFuelPerDeveloperPerDay` (0: no limit) is a decimal string; the others are JSON numbers. `maxTeamsPerOrg`, `maxMetadataBytesPerOrg` and `maxMetadataBytesPerAccount` bound what an organization, and the organizations an account owns, keep in the system state (absent from a node before 1.0.0-rc.39; a change from their defaults needs that cluster version, `409 FEATURE_NOT_ACTIVE`).
+ * The per-account limits, and the compute and file limits of each organization (or personal account) that has no override. `maxFuelPerDeveloperPerDay` (0: no limit) is a decimal string; the others are JSON numbers. `maxTeamsPerOrg`, `maxMetadataBytesPerOrg` and `maxMetadataBytesPerAccount` bound what an organization, and the organizations an account owns, keep in the system state (absent from a node before 1.0.0-rc.39; a change from their defaults needs that cluster version, `409 FEATURE_NOT_ACTIVE`). `maxBodiesPerAccount`, the `maxViewStreams*` and `maxAnonymousViewStreams*` shares and `maxEgressStartsPerMinute` cap the byte bodies, view streams and starts of bytes egress a node admits; each is at least 1, a share is at most the node's, and a change applies to the next body or stream (`409 UPGRADE_PENDING` while a node runs an earlier release and a cap is not its default).
  *
  * @param maxAppsPerAccount 
  * @param maxBundleBytesPerAccount 
@@ -43,6 +43,13 @@ import kotlinx.serialization.Contextual
  * @param maxTeamsPerOrg 
  * @param maxMetadataBytesPerOrg 
  * @param maxMetadataBytesPerAccount 
+ * @param maxBodiesPerAccount 
+ * @param maxViewStreamsPerNode 
+ * @param maxViewStreamsPerAccount 
+ * @param maxViewStreamsPerApp 
+ * @param maxAnonymousViewStreamsPerApp 
+ * @param maxAnonymousViewStreamsPerNode 
+ * @param maxEgressStartsPerMinute 
  */
 @Serializable
 
@@ -83,7 +90,28 @@ data class Quotas (
     val maxMetadataBytesPerOrg: kotlin.Long,
 
     @SerialName(value = "maxMetadataBytesPerAccount")
-    val maxMetadataBytesPerAccount: kotlin.Long
+    val maxMetadataBytesPerAccount: kotlin.Long,
+
+    @SerialName(value = "maxBodiesPerAccount")
+    val maxBodiesPerAccount: kotlin.Long,
+
+    @SerialName(value = "maxViewStreamsPerNode")
+    val maxViewStreamsPerNode: kotlin.Long,
+
+    @SerialName(value = "maxViewStreamsPerAccount")
+    val maxViewStreamsPerAccount: kotlin.Long,
+
+    @SerialName(value = "maxViewStreamsPerApp")
+    val maxViewStreamsPerApp: kotlin.Long,
+
+    @SerialName(value = "maxAnonymousViewStreamsPerApp")
+    val maxAnonymousViewStreamsPerApp: kotlin.Long,
+
+    @SerialName(value = "maxAnonymousViewStreamsPerNode")
+    val maxAnonymousViewStreamsPerNode: kotlin.Long,
+
+    @SerialName(value = "maxEgressStartsPerMinute")
+    val maxEgressStartsPerMinute: kotlin.Long
 
 ) {
 

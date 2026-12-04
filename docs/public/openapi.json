@@ -37507,6 +37507,41 @@
             "type": "integer",
             "format": "int64",
             "minimum": 0
+          },
+          "maxBodiesPerAccount": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "maxViewStreamsPerNode": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "maxViewStreamsPerAccount": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "maxViewStreamsPerApp": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "maxAnonymousViewStreamsPerApp": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "maxAnonymousViewStreamsPerNode": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "maxEgressStartsPerMinute": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
           }
         },
         "required": [
@@ -37521,9 +37556,16 @@
           "maxFuelPerDeveloperPerDay",
           "maxTeamsPerOrg",
           "maxMetadataBytesPerOrg",
-          "maxMetadataBytesPerAccount"
+          "maxMetadataBytesPerAccount",
+          "maxBodiesPerAccount",
+          "maxViewStreamsPerNode",
+          "maxViewStreamsPerAccount",
+          "maxViewStreamsPerApp",
+          "maxAnonymousViewStreamsPerApp",
+          "maxAnonymousViewStreamsPerNode",
+          "maxEgressStartsPerMinute"
         ],
-        "description": "The per-account limits, and the compute and file limits of each organization (or personal account) that has no override. `maxFuelPerDeveloperPerDay` (0: no limit) is a decimal string; the others are JSON numbers. `maxTeamsPerOrg`, `maxMetadataBytesPerOrg` and `maxMetadataBytesPerAccount` bound what an organization, and the organizations an account owns, keep in the system state (absent from a node before 1.0.0-rc.39; a change from their defaults needs that cluster version, `409 FEATURE_NOT_ACTIVE`)."
+        "description": "The per-account limits, and the compute and file limits of each organization (or personal account) that has no override. `maxFuelPerDeveloperPerDay` (0: no limit) is a decimal string; the others are JSON numbers. `maxTeamsPerOrg`, `maxMetadataBytesPerOrg` and `maxMetadataBytesPerAccount` bound what an organization, and the organizations an account owns, keep in the system state (absent from a node before 1.0.0-rc.39; a change from their defaults needs that cluster version, `409 FEATURE_NOT_ACTIVE`). `maxBodiesPerAccount`, the `maxViewStreams*` and `maxAnonymousViewStreams*` shares and `maxEgressStartsPerMinute` cap the byte bodies, view streams and starts of bytes egress a node admits; each is at least 1, a share is at most the node's, and a change applies to the next body or stream (`409 UPGRADE_PENDING` while a node runs an earlier release and a cap is not its default)."
       },
       "OrgQuotas": {
         "type": "object",
@@ -37609,6 +37651,41 @@
             "format": "int64",
             "minimum": 0
           },
+          "maxBodiesPerAccount": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "maxViewStreamsPerNode": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "maxViewStreamsPerAccount": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "maxViewStreamsPerApp": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "maxAnonymousViewStreamsPerApp": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "maxAnonymousViewStreamsPerNode": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "maxEgressStartsPerMinute": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
           "orgs": {
             "type": "object",
             "additionalProperties": {
@@ -37629,6 +37706,13 @@
           "maxTeamsPerOrg",
           "maxMetadataBytesPerOrg",
           "maxMetadataBytesPerAccount",
+          "maxBodiesPerAccount",
+          "maxViewStreamsPerNode",
+          "maxViewStreamsPerAccount",
+          "maxViewStreamsPerApp",
+          "maxAnonymousViewStreamsPerApp",
+          "maxAnonymousViewStreamsPerNode",
+          "maxEgressStartsPerMinute",
           "orgs"
         ],
         "description": "`GET /ops/quotas`: the cluster's limits and, under `orgs`, each payer's overrides by payer id."
@@ -40930,6 +41014,41 @@
             "format": "int64",
             "minimum": 0
           },
+          "maxBodiesPerAccount": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "maxViewStreamsPerNode": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "maxViewStreamsPerAccount": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "maxViewStreamsPerApp": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "maxAnonymousViewStreamsPerApp": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "maxAnonymousViewStreamsPerNode": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "maxEgressStartsPerMinute": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
           "maxConcurrentRuns": {
             "type": [
               "integer",
@@ -40955,7 +41074,7 @@
             "minimum": 0
           }
         },
-        "description": "The limits `POST /ops/quotas` changes, each optional: without `org`, the cluster's (those `GET /ops/quotas` answers, `maxFuelPerDeveloperPerDay` a decimal string); with `org`, one payer's (`maxConcurrentRuns`, `computeFuel` a decimal string, `maxFileBytes`; `null` clears one). `orgs` is ignored. Any other property is refused `400 UNKNOWN_QUOTA`.",
+        "description": "The limits `POST /ops/quotas` changes, each optional: without `org`, the cluster's (those `GET /ops/quotas` answers, `maxFuelPerDeveloperPerDay` a decimal string; a byte cap out of range is refused `400 BAD_REQUEST` naming it); with `org`, one payer's (`maxConcurrentRuns`, `computeFuel` a decimal string, `maxFileBytes`; `null` clears one). `orgs` is ignored. Any other property is refused `400 UNKNOWN_QUOTA`.",
         "additionalProperties": false
       }
     },

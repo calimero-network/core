@@ -205,6 +205,10 @@ refusal is `429 QUOTA_EXCEEDED`.
 | Teams per organization, app teams included (`maxTeamsPerOrg`) | 1000 (`MAX_TEAMS_PER_ORG`) |
 | Metadata bytes per organization: its own, its members' and its teams', as JSON (`maxMetadataBytesPerOrg`) | 1 MiB (`MAX_METADATA_BYTES_PER_ORG`) |
 | Metadata bytes of the organizations one account owns, summed (`maxMetadataBytesPerAccount`) | 2 MiB (`MAX_METADATA_BYTES_PER_ACCOUNT`) |
+| Request bodies one account has in flight on an app's leader (`maxBodiesPerAccount`; 1 to 64) | 2 |
+| View streams a node serves at once (`maxViewStreamsPerNode`; 1 to 4096) | 16 |
+| One account's, one app's, and callers without an account's per app and on the whole node, of them (`maxViewStreamsPerAccount`, `maxViewStreamsPerApp`, `maxAnonymousViewStreamsPerApp`, `maxAnonymousViewStreamsPerNode`; each at least 1) | 4, 8, 2 and 8 |
+| Starts of bytes egress one caller makes on one app per minute (`maxEgressStartsPerMinute`; 1 to 6000) | 120 |
 | Fuel per developer per UTC day (`maxFuelPerDeveloperPerDay`; the developer usage is billed to: a deployment's owner for its instances, else the app's org or owner) | 0 (no limit); checked before a client's call or an xcall to any of its apps runs, not at apply: `init`, timer ticks and event handlers still run and count |
 
 Every node holds the system state's small fields (organizations among them) in memory, and
@@ -216,6 +220,16 @@ total always passes, so an organization over a bound (from before it, or a lower
 can still shrink. Apply enforces these from cluster version 1.0.0-rc.39, and a change from
 their defaults is written only from that version (`409 FEATURE_NOT_ACTIVE`); a node refuses
 a write past them before it is logged on any version.
+
+The byte caps (bodies, view streams and starts of bytes egress) are read from the system state when a
+node admits the next body, stream or start, so a change applies on every node without a restart
+once it has applied there.
+A lowered cap never cuts a body or stream already admitted.
+A share of streams is at most the node's, and the shares of callers without an account are at
+most the whole node's of them; a change that breaks that, or a cap outside its range, is refused
+`400 BAD_REQUEST` naming the field.
+A change from the defaults is written only once every node runs a release that knows it
+(`409 UPGRADE_PENDING`).
 
 The fuel cap is approximate by at most one refresh interval (5 s). A call never
 asks a peer: the node reads the apps it replicates from its own replicas, and the

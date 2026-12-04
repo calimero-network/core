@@ -6677,7 +6677,7 @@ export interface components {
             role: components["schemas"]["NodeRole"];
             pool?: string;
         };
-        /** @description The per-account limits, and the compute and file limits of each organization (or personal account) that has no override. `maxFuelPerDeveloperPerDay` (0: no limit) is a decimal string; the others are JSON numbers. `maxTeamsPerOrg`, `maxMetadataBytesPerOrg` and `maxMetadataBytesPerAccount` bound what an organization, and the organizations an account owns, keep in the system state (absent from a node before 1.0.0-rc.39; a change from their defaults needs that cluster version, `409 FEATURE_NOT_ACTIVE`). */
+        /** @description The per-account limits, and the compute and file limits of each organization (or personal account) that has no override. `maxFuelPerDeveloperPerDay` (0: no limit) is a decimal string; the others are JSON numbers. `maxTeamsPerOrg`, `maxMetadataBytesPerOrg` and `maxMetadataBytesPerAccount` bound what an organization, and the organizations an account owns, keep in the system state (absent from a node before 1.0.0-rc.39; a change from their defaults needs that cluster version, `409 FEATURE_NOT_ACTIVE`). `maxBodiesPerAccount`, the `maxViewStreams*` and `maxAnonymousViewStreams*` shares and `maxEgressStartsPerMinute` cap the byte bodies, view streams and starts of bytes egress a node admits; each is at least 1, a share is at most the node's, and a change applies to the next body or stream (`409 UPGRADE_PENDING` while a node runs an earlier release and a cap is not its default). */
         Quotas: {
             /** Format: int64 */
             maxAppsPerAccount: number;
@@ -6703,6 +6703,20 @@ export interface components {
             maxMetadataBytesPerOrg: number;
             /** Format: int64 */
             maxMetadataBytesPerAccount: number;
+            /** Format: int64 */
+            maxBodiesPerAccount: number;
+            /** Format: int64 */
+            maxViewStreamsPerNode: number;
+            /** Format: int64 */
+            maxViewStreamsPerAccount: number;
+            /** Format: int64 */
+            maxViewStreamsPerApp: number;
+            /** Format: int64 */
+            maxAnonymousViewStreamsPerApp: number;
+            /** Format: int64 */
+            maxAnonymousViewStreamsPerNode: number;
+            /** Format: int64 */
+            maxEgressStartsPerMinute: number;
         };
         /** @description One payer's limits in place of the cluster's; a limit left out is the cluster's. */
         OrgQuotas: {
@@ -6739,6 +6753,20 @@ export interface components {
             maxMetadataBytesPerOrg: number;
             /** Format: int64 */
             maxMetadataBytesPerAccount: number;
+            /** Format: int64 */
+            maxBodiesPerAccount: number;
+            /** Format: int64 */
+            maxViewStreamsPerNode: number;
+            /** Format: int64 */
+            maxViewStreamsPerAccount: number;
+            /** Format: int64 */
+            maxViewStreamsPerApp: number;
+            /** Format: int64 */
+            maxAnonymousViewStreamsPerApp: number;
+            /** Format: int64 */
+            maxAnonymousViewStreamsPerNode: number;
+            /** Format: int64 */
+            maxEgressStartsPerMinute: number;
             orgs: {
                 [key: string]: components["schemas"]["OrgQuotas"];
             };
@@ -7597,7 +7625,7 @@ export interface components {
         ConfirmOnly: {
             confirm?: components["schemas"]["Confirm"];
         };
-        /** @description The limits `POST /ops/quotas` changes, each optional: without `org`, the cluster's (those `GET /ops/quotas` answers, `maxFuelPerDeveloperPerDay` a decimal string); with `org`, one payer's (`maxConcurrentRuns`, `computeFuel` a decimal string, `maxFileBytes`; `null` clears one). `orgs` is ignored. Any other property is refused `400 UNKNOWN_QUOTA`. */
+        /** @description The limits `POST /ops/quotas` changes, each optional: without `org`, the cluster's (those `GET /ops/quotas` answers, `maxFuelPerDeveloperPerDay` a decimal string; a byte cap out of range is refused `400 BAD_REQUEST` naming it); with `org`, one payer's (`maxConcurrentRuns`, `computeFuel` a decimal string, `maxFileBytes`; `null` clears one). `orgs` is ignored. Any other property is refused `400 UNKNOWN_QUOTA`. */
         QuotaChanges: {
             org?: string;
             operatorProof?: components["schemas"]["OperatorProof"];
@@ -7627,6 +7655,20 @@ export interface components {
             maxMetadataBytesPerOrg?: number;
             /** Format: int64 */
             maxMetadataBytesPerAccount?: number;
+            /** Format: int64 */
+            maxBodiesPerAccount?: number;
+            /** Format: int64 */
+            maxViewStreamsPerNode?: number;
+            /** Format: int64 */
+            maxViewStreamsPerAccount?: number;
+            /** Format: int64 */
+            maxViewStreamsPerApp?: number;
+            /** Format: int64 */
+            maxAnonymousViewStreamsPerApp?: number;
+            /** Format: int64 */
+            maxAnonymousViewStreamsPerNode?: number;
+            /** Format: int64 */
+            maxEgressStartsPerMinute?: number;
             /** Format: int64 */
             maxConcurrentRuns?: number | null;
             /** @description an unsigned 64-bit integer as a decimal string, exact past 2^53 */
