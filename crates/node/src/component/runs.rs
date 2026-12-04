@@ -476,7 +476,7 @@ impl host::Runs for NodeRuns {
                 let group = record.group.map(|g| g.group);
                 // A group run's arguments are never hashed for the host: no start may match them.
                 let args_sha256 = match group {
-                    Some(_) => calimero_identity::sha256(&record.args.0).to_vec(),
+                    Some(_) => Vec::new(),
                     None => calimero_identity::sha256(&record.args.0).to_vec(),
                 };
                 Ok(host::ActiveRun {
@@ -673,7 +673,9 @@ impl AppMachine {
                     (self.state.component.tables.run_groups().get(&link.group))
                         .is_some_and(|g| acting.may_act_on(&g))
                 });
-                let _ = ours;
+                if !ours {
+                    continue;
+                }
                 record.cancel_requested = true;
                 let _new = self
                     .state

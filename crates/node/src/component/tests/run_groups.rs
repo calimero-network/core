@@ -741,8 +741,7 @@ fn a_group_run_that_ends_cancelled_timed_out_or_lost_gives_back_its_grants() {
             assert!(!a.conflict, "{a:?}");
         }
         if outcome == FinalOutcome::Cancelled {
-            let a = w.call(Vec::new(), &["g.a.0"]);
-            assert!(!a.conflict, "{a:?}");
+            cancels_by(&mut w, person(), "g.a.0");
         }
         let a = w.finish(leader_final(&w, "g.a.0", outcome));
         assert!(!a.conflict, "{outcome:?}: {a:?}");
@@ -1143,7 +1142,6 @@ fn cancels_by(w: &mut World, caller: Caller, run: &str) {
 
 #[test]
 fn a_group_runs_args_are_never_hashed_for_the_host_and_only_its_actors_cancel_it() {
-    use calimero_app_host::Runs as _;
     let mut w = world_with_group(100);
     starts_by(&mut w, person(), vec![start_in("g", "a", 0)]);
     let active = w.r.machine.runs_provider(None).active().unwrap();

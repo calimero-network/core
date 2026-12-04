@@ -55,7 +55,9 @@ impl ActiveRun {
     /// group run never does, so no start can probe what its arguments hold.
     #[must_use]
     pub fn same_job(&self, other: &Self) -> bool {
-        self.method == other.method
+        self.group.is_none()
+            && other.group.is_none()
+            && self.method == other.method
             && self.args_sha256 == other.args_sha256
             && self.inputs == other.inputs
     }

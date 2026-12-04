@@ -173,7 +173,7 @@ impl HostCore {
         if let Some(group) = group {
             let info = (self.runs.group(&group))
                 .map_err(|_| HostDenied::new(crate::groups::GROUP_RECORDS_UNREADABLE))?;
-            if !info.is_some() {
+            if !info.is_some_and(|g| self.may_act_on(&group, &g)) {
                 return Ok(Err(NO_ACTIVE_RUN.to_owned()));
             }
         }
