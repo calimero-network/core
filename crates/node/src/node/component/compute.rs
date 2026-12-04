@@ -2251,6 +2251,32 @@ mod tests {
     }
 
     #[test]
+    fn the_run_view_names_no_file_of_a_group_run_to_anyone() {
+        let mut rec = ended((1, 1));
+        rec.inputs = vec![crate::component::RunInputRef {
+            id: "aa".into(),
+            size: 1,
+            sha256: "00".into(),
+        }];
+        if let Some(f) = rec.final_.as_mut() {
+            f.outputs = vec![FileMark::fixture(1, 1)];
+        }
+        let plain = json!(run_json(&rec, None, None, true));
+        assert_eq!(plain["inputs"].as_array().unwrap().len(), 1);
+        assert_eq!(plain["final"]["outputs"].as_array().unwrap().len(), 1);
+        rec.group = Some(crate::component::run_groups::GroupLink {
+            group: "g".into(),
+            label: "a".into(),
+            index: 0,
+        });
+        for files in [true, false] {
+            let seen = json!(run_json(&rec, None, None, files));
+            assert_eq!(seen["inputs"], json!([]), "{seen}");
+            assert_eq!(seen["final"]["outputs"], json!([]), "{seen}");
+        }
+    }
+
+    #[test]
     fn progress_and_the_failure_text_are_shown_only_to_those_who_list_files() {
         let mut rec = ended((1, 1));
         if let Some(f) = rec.final_.as_mut() {

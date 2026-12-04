@@ -59,6 +59,13 @@ fn a_file_that_may_leave_is_exported_and_a_log_a_held_or_a_scoped_one_is_not() {
     assert_eq!(kind(&seal(json!({ "held": true }))), "skip");
     assert_eq!(kind(&seal(json!({ "held": true, "finalRefs": 1 }))), "file");
     assert_eq!(kind(&seal(json!({ "scope": "run" }))), "skip");
+    let group = |final_refs: u32| json!({ "held": true, "grouped": true, "finalRefs": final_refs });
+    assert_eq!(kind(&seal(group(0))), "skip", "a group's non-final output");
+    assert_eq!(
+        kind(&seal(group(1))),
+        "file",
+        "the owner exports a group's final"
+    );
 }
 
 #[test]
