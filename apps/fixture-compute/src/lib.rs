@@ -93,6 +93,8 @@ pub struct Compute {
     /// What `onThen` got from starting the next run, by the finished run's id: the new run's
     /// id or the error text.
     chained: UnorderedMap<String, String>,
+    /// What each job delivery said, by `<job>:<index>`: JSON text.
+    deliveries: UnorderedMap<String, String>,
 }
 
 #[app::logic]
@@ -441,6 +443,30 @@ impl Compute {
     /// Asks for the active run `run` to end.
     pub fn cancel(&mut self, run: RunId) -> app::Result<()> {
         compute::cancel(&run)
+    }
+
+    /// Keeps a job's delivered file and records what its delivery said.
+    #[app::job_delivery]
+    pub fn on_delivered(&mut self, delivery: compute::JobDelivery) -> app::Result<()> {
+        let files = calimero_sdk::files::received();
+        for id in &files {
+            self.kept.insert(&id.to_string(), id)?;
+        }
+        let text = serde_json::json!({
+            "name": delivery.name,
+            "submitter": delivery.submitter,
+            "via": delivery.via,
+            "files": files.iter().map(ToString::to_string).collect::<Vec<_>>(),
+        });
+        let key = format!("{}:{}", delivery.job, delivery.index);
+        self.deliveries.insert(&key, &text.to_string())?;
+        Ok(())
+    }
+
+    /// What delivery `index` of job `job` said, once it reached the app.
+    #[app::view]
+    pub fn delivery(&self, job: String, index: u32) -> app::Result<Option<String>> {
+        Ok(self.deliveries.get(&format!("{job}:{index}"))?)
     }
 
     /// Receives the outcome of a run, keeps its outputs and records what it said; an output a
