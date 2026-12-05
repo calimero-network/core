@@ -1090,6 +1090,16 @@ pub const REVOKE_RETRY_FOR: Duration = Duration::from_secs(300);
 /// (`calimero_sealed::server::MAX_SEALED_BYTES`), with 1 MiB left for the rest.
 pub const MAX_BLOB_BYTES: usize = (calimero_sealed::server::MAX_SEALED_BYTES - (1 << 20)) / 4 * 3;
 
+// The limits clients import from `calimero_primitives::limits` are the ones this node runs on
+// ([Limits](https://calimero-network.github.io/core/protocol/limits/)).
+const _: () = {
+    use calimero_primitives::limits;
+    assert!(limits::MAX_ENTRY_BYTES == calimero_log::MAX_ENTRY_BYTES);
+    assert!(limits::MAX_ENTRY_BYTES == calimero_app_host::MAX_ENTRY_BYTES);
+    assert!(limits::MAX_SEALED_BYTES == calimero_sealed::server::MAX_SEALED_BYTES);
+    assert!(limits::MAX_BLOB_BYTES == MAX_BLOB_BYTES);
+};
+
 /// Whether an entry is in `g`'s log, uncommitted: a write of this leader's still in flight.
 fn write_in_flight(g: &Group<SystemMachine>) -> bool {
     let st = g.status();

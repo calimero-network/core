@@ -762,6 +762,7 @@ dependencies = [
  "base64 0.23.1",
  "bytes",
  "calimero-identity",
+ "calimero-log",
  "calimero-node",
  "calimero-primitives",
  "calimero-sealed",
