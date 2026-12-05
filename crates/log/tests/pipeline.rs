@@ -116,6 +116,7 @@ async fn cluster(n: u64) -> Cluster {
         election_max_ms: 600,
         snapshot_every: 200,
         snapshot_scale_bytes: None,
+        memory: Default::default(),
     };
     let mut dirs = Vec::new();
     let mut groups = HashMap::new();

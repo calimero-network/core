@@ -124,6 +124,7 @@ pub fn node_config(id: u64, peers: &BTreeMap<u64, String>, dir: &std::path::Path
             election_max_ms: 1000,
             snapshot_every: 200,
             snapshot_scale_bytes: None,
+            ..calimero_log::Config::default()
         },
         read_wait: Duration::from_secs(2),
         // Shorter than production's `TENANT_DROP_GRACE`, so a test of placement waits less.

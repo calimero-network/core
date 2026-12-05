@@ -176,7 +176,10 @@ fn diff_map<K: Ord + Clone, V: Clone + Serialize>(
 }
 
 /// What a tenant replica `tenant` lacks of `root`'s registries, empty when it
-/// holds them all as root does.
+/// holds them all as root does. `changed`, when known, is every account root changed since
+/// the tenant last held its members' accounts as root did
+/// ([`SystemMachine::accounts_changed_since`](super::SystemMachine::accounts_changed_since)):
+/// only those of its members are read; `None` reads every member's.
 #[must_use]
 pub fn root_diff(
     tenant: &SystemState,
@@ -184,30 +187,37 @@ pub fn root_diff(
     own: &str,
     named_accounts: &BTreeSet<String>,
     registries: bool,
+    changed: Option<&BTreeSet<String>>,
 ) -> Vec<RootRecord> {
     let mut out = Vec::new();
     if registries {
         registries_diff(tenant, root, own, &mut out);
     }
-    // This organization's members' accounts, as root's directory holds them,
-    // and any other account the command about to apply names (a guest
-    // granted, the account recovering the organization, a new owner).
-    let accounts: BTreeSet<&String> = tenant
-        .orgs
-        .records
-        .get(own)
+    // This organization's members' accounts (those root changed since, when known), as
+    // root's directory holds them, and any other account the command about to apply names
+    // (a guest granted, the account recovering the organization, a new owner).
+    let members = tenant.orgs.records.get(own);
+    let members: Vec<&String> = match (members, changed) {
+        (None, _) => Vec::new(),
+        (Some(o), None) => o.members.keys().collect(),
+        (Some(o), Some(changed)) => changed
+            .iter()
+            .filter(|a| o.members.contains_key(*a))
+            .collect(),
+    };
+    let accounts: BTreeSet<&String> = members
         .into_iter()
-        .flat_map(|o| o.members.keys())
         .chain(
             named_accounts
                 .iter()
                 .filter(|s| root.accounts.records.contains_key(*s)),
         )
         .collect();
+    // A tenant keeps each account's tenant view (`Account::tenant_view`).
     for id in accounts {
         let (held, source) = (
             tenant.accounts.records.get(id),
-            root.accounts.records.get(id),
+            root.accounts.records.get(id).map(|a| a.tenant_view()),
         );
         let differs = match (&held, &source) {
             (Some(h), Some(r)) => !same(h, r),
@@ -432,6 +442,12 @@ pub fn apply_sync(
 pub const MIRROR_OF_DELETED_ORG: &str =
     "a tenant mirror of an organization no longer bound: it was deleted";
 
+/// Why root refuses a `MirrorTenant` read from another tenant group than the one it binds
+/// the organization to: an organization deleted since, whose id a new one took
+/// (`Node::mirror_tenant` stops on it rather than retrying).
+pub const MIRROR_OF_EARLIER_ORG: &str =
+    "a tenant mirror from another group than the organization's: an earlier organization under this id";
+
 /// One of a tenant's records root mirrors: its value at the tenant, or `None`
 /// once the tenant dropped it.
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -545,16 +561,18 @@ pub fn mirror_diff(org: &str, root: &SystemState, tenant: &SystemState) -> Vec<T
 }
 
 /// Apply a `MirrorTenant` on root: refused for an organization root no longer
-/// binds (deleted after the mirror was computed), and unless computed against
-/// the mirror of `org` as it stands (`base`); then each record replaces the
-/// mirror's.
+/// binds (deleted after the mirror was computed) or binds to another tenant group than
+/// `group` (deleted, and its id taken by a new organization, after the mirror was read from
+/// the old one's group), and unless computed against the mirror of `org` as it stands
+/// (`base`); then each record replaces the mirror's.
 ///
 /// # Errors
-/// The organization is deleted, or the mirror was computed against another
-/// mirror than this one.
+/// The organization is deleted, its id is another organization's now, or the mirror was
+/// computed against another mirror than this one.
 pub fn apply_mirror(
     s: &mut SystemState,
     org: &OrgId,
+    group: u64,
     base: u64,
     through: u64,
     records: Vec<TenantRecord>,
@@ -564,8 +582,10 @@ pub fn apply_mirror(
     // logs applied such a mirror; none is replayed by this release, which
     // follows the rc.41 hard cutover in `.github/upgrade-from`
     // (https://calimero-network.github.io/core/operate/compatibility/#declaring-a-hard-cutover).
-    if !s.tenant_groups.contains_key(org) {
-        return Err(MIRROR_OF_DELETED_ORG.into());
+    match s.tenant_groups.get(org) {
+        None => return Err(MIRROR_OF_DELETED_ORG.into()),
+        Some(bound) if *bound != group => return Err(MIRROR_OF_EARLIER_ORG.into()),
+        Some(_) => {}
     }
     if s.mirrored.get(org).copied().unwrap_or_default() != base {
         return Err("a stale tenant mirror: computed against another mirror".into());
@@ -739,12 +759,12 @@ mod tests {
             .unbound_publishers
             .insert("did:key:x".into(), 1);
         let mut tenant = SystemState::default();
-        let diff = root_diff(&tenant, &root, "acme", &BTreeSet::new(), true);
+        let diff = root_diff(&tenant, &root, "acme", &BTreeSet::new(), true, None);
         assert!(!diff.is_empty());
         apply_sync(&mut tenant, "acme", 0, 9, diff).unwrap();
         assert_eq!(tenant.root_through, 9);
         assert_eq!(tenant.approvals.release_deadlines.get("1.0.0"), Some(&5));
-        assert!(root_diff(&tenant, &root, "acme", &BTreeSet::new(), true).is_empty());
+        assert!(root_diff(&tenant, &root, "acme", &BTreeSet::new(), true, None).is_empty());
         // Computed against the replica before that sync: refused.
         root.packages.unbound_publishers.clear();
         let stale = root_diff(
@@ -753,9 +773,10 @@ mod tests {
             "acme",
             &BTreeSet::new(),
             true,
+            None,
         );
         assert!(apply_sync(&mut tenant, "acme", 0, 12, stale).is_err());
-        let fresh = root_diff(&tenant, &root, "acme", &BTreeSet::new(), true);
+        let fresh = root_diff(&tenant, &root, "acme", &BTreeSet::new(), true, None);
         apply_sync(&mut tenant, "acme", 9, 12, fresh).unwrap();
         assert!(tenant.packages.unbound_publishers.is_empty());
     }
@@ -775,12 +796,100 @@ mod tests {
         );
         let tenant = SystemState::default();
         let named: BTreeSet<String> = ["bob".to_owned()].into();
-        let narrow = root_diff(&tenant, &root, "acme", &named, false);
+        let narrow = root_diff(&tenant, &root, "acme", &named, false, None);
         assert!(
             matches!(narrow.as_slice(), [RootRecord::Account { id, .. }] if id == "bob"),
             "{narrow:?}"
         );
-        assert!(root_diff(&tenant, &root, "acme", &named, true).len() > 1);
+        assert!(root_diff(&tenant, &root, "acme", &named, true, None).len() > 1);
+    }
+
+    /// With the accounts root changed since the replica last matched it known, a diff reads
+    /// only those of the organization's members: a changed member's account reaches the
+    /// tenant, an unchanged member's is not read (here it differs, and is still left), and a
+    /// changed account of someone else is not brought.
+    #[test]
+    fn a_diff_reads_only_the_members_accounts_root_changed() {
+        let account = |id: &str, name: &str| -> crate::types::Account {
+            serde_json::from_value(serde_json::json!({
+                "accountId": id, "name": name, "createdAt": 1, "passkeys": [],
+            }))
+            .unwrap()
+        };
+        let mut root = SystemState::default();
+        let mut tenant = SystemState::default();
+        let org: crate::types::Org = serde_json::from_value(serde_json::json!({
+            "orgId": "acme", "name": "Acme", "members": { "alice": "owner", "bob": "member" },
+            "teams": {}, "createdAt": 1,
+        }))
+        .unwrap();
+        let _prev = tenant.orgs.records.insert("acme".into(), org);
+        for id in ["alice", "bob", "carol"] {
+            let _new = root.accounts.records.insert(id.into(), account(id, "old"));
+            let _new = tenant
+                .accounts
+                .records
+                .insert(id.into(), account(id, "old"));
+        }
+        let _new = root
+            .accounts
+            .records
+            .insert("alice".into(), account("alice", "new"));
+        let _new = root
+            .accounts
+            .records
+            .insert("bob".into(), account("bob", "new"));
+        let _new = root
+            .accounts
+            .records
+            .insert("carol".into(), account("carol", "new"));
+        let changed: BTreeSet<String> = ["bob".to_owned(), "carol".to_owned()].into();
+        let diff = root_diff(
+            &tenant,
+            &root,
+            "acme",
+            &BTreeSet::new(),
+            false,
+            Some(&changed),
+        );
+        assert!(
+            matches!(diff.as_slice(), [RootRecord::Account { id, .. }] if id == "bob"),
+            "{diff:?}"
+        );
+        // Not knowing what changed, every member's account is read.
+        let all = root_diff(&tenant, &root, "acme", &BTreeSet::new(), false, None);
+        assert_eq!(all.len(), 2, "{all:?}");
+    }
+
+    /// A tenant keeps each member's tenant view of their account (`Account::tenant_view`):
+    /// a diff brings the view, not the labels, times and aliases only root serves, and a
+    /// change to those alone brings nothing.
+    #[test]
+    fn a_tenant_keeps_the_tenant_view_of_a_members_account() {
+        let mut root = SystemState::default();
+        let mut account: crate::types::Account = serde_json::from_value(serde_json::json!({
+            "accountId": "bob", "name": "bob", "createdAt": 1, "passkeys": [],
+            "aliases": { "chat": "app-1" }, "passkeyLabels": { "c1": "laptop" },
+        }))
+        .unwrap();
+        let _new = root.accounts.records.insert("bob".into(), account.clone());
+        let mut tenant = SystemState::default();
+        let named: BTreeSet<String> = ["bob".to_owned()].into();
+        let diff = root_diff(&tenant, &root, "acme", &named, false, None);
+        apply_sync(&mut tenant, "acme", 0, 1, diff).unwrap();
+        let held = tenant.accounts.records.get("bob").unwrap();
+        assert!(held.aliases.is_empty() && held.passkey_labels.is_empty());
+        assert_eq!(held.name, "bob");
+
+        let _prev = account.passkey_labels.insert("c1".into(), "phone".into());
+        let _new = root.accounts.records.insert("bob".into(), account.clone());
+        assert!(root_diff(&tenant, &root, "acme", &named, false, None).is_empty());
+        account.name = "Bob".into();
+        let _new = root.accounts.records.insert("bob".into(), account);
+        assert_eq!(
+            root_diff(&tenant, &root, "acme", &named, false, None).len(),
+            1
+        );
     }
 
     #[test]

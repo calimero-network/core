@@ -45,6 +45,8 @@ use serde::de::DeserializeOwned;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use tracing::{debug, error};
 
+use crate::system::shard::{owner_hash, Family};
+
 mod mem;
 
 pub use mem::{MemGroup, MemTx};
@@ -125,6 +127,9 @@ struct Inner {
     handed: u64,
     /// The rows are hidden rows of an app group (`None`: plain rows of a system group).
     hidden: Option<Hidden>,
+    /// An entry is applying ([`Store::applying`]): the tables' read caches are neither read
+    /// nor filled, so `apply` reads the rows themselves.
+    applying: bool,
 }
 
 impl Inner {
@@ -410,6 +415,7 @@ impl Store {
             reads: 0,
             handed: 0,
             hidden: inner.hidden.clone(),
+            applying: false,
         })))
     }
 
@@ -487,6 +493,20 @@ impl Store {
     #[must_use]
     pub fn reads(&self) -> u64 {
         self.lock().reads
+    }
+
+    /// Note whether an entry is applying: while one is, the tables' read caches
+    /// ([`Collection::CACHED`]) are left alone, and `apply` reads the rows.
+    pub fn applying(&self, applying: bool) {
+        self.lock().applying = applying;
+    }
+
+    /// Whether a table may serve a read from its cache, and fill it: no entry is applying
+    /// and no write waits for its batch to commit, so what the cache holds is what the
+    /// group's committed rows hold.
+    fn reads_cached(&self) -> bool {
+        let inner = self.lock();
+        !inner.applying && inner.pending.is_empty() && inner.dirty.is_empty()
     }
 
     /// Rows handed to batches so far.
@@ -1004,6 +1024,11 @@ impl<K: Ord + Clone, V: Clone, L> TrackedMap<K, V, L> {
         self.map
     }
 
+    /// Each key changed since the last flush, with its value before.
+    pub fn changes(&self) -> impl Iterator<Item = (&K, Option<&V>)> {
+        self.before.iter().map(|(k, v)| (k, v.as_ref()))
+    }
+
     /// Write the rows of the keys changed since the last flush.
     pub fn flush(&mut self, name: &str, store: &mut Store)
     where
@@ -1281,11 +1306,70 @@ pub trait Collection {
     /// The version of the table's layout (its key, value and indexes): a store that records
     /// versions ([`Store::hidden`]) refuses a table at another one.
     const VERSION: u32 = 1;
+    /// The family a [range](https://github.com/calimero-network/core/blob/master/docs/design/control-plane-at-scale.md#families-and-ranges)
+    /// of which holds the table's rows, if any: each record's key is then led by the hash of
+    /// its first part ([`lead`]), so a range of the family is a contiguous range of the table.
+    /// An index that finds records by owner leads its entries the same way, with a field of
+    /// its own (named `<field>#` by convention) that [`Collection::field`] answers with
+    /// [`lead`].
+    const FAMILY: Option<Family> = None;
+    /// Whether [`Rows`] notes each key it writes, for [`Rows::take_touched`]: what a machine
+    /// learns changed without diffing the table.
+    const TRACKS_CHANGES: bool = false;
+    /// How many decoded records [`Rows::get`] keeps for reads outside `apply` (0: none). A
+    /// write drops its key's, a store opened again starts empty, and the cache is neither
+    /// read nor filled while an entry applies or a batch waits to commit
+    /// ([`Store::applying`]), so `apply` reads the rows and a read never sees a write that
+    /// did not commit.
+    const CACHED: usize = 0;
 
     /// The key part of `value`'s field `field`, one an index names.
     fn field(_value: &Self::Value, _field: &str) -> KeyPart {
         KeyPart::None
     }
+}
+
+/// The key part that leads the rows of `owner` in `family`: its [`owner_hash`].
+#[must_use]
+pub fn lead(family: Family, owner: &str) -> KeyPart {
+    KeyPart::Int(i128::from(owner_hash(family, owner)))
+}
+
+/// The index prefix that finds `owner`'s records in an index led by its hash: `owner`'s
+/// [`lead`], then `owner`.
+#[must_use]
+pub fn owned(family: Family, owner: &str) -> Vec<KeyPart> {
+    vec![lead(family, owner), KeyPart::Str(owner.to_owned())]
+}
+
+/// `parts` led by the [`lead`] of their first part, a string, in `family`; as they are with
+/// no family.
+fn led(family: Option<Family>, mut parts: Vec<KeyPart>) -> Vec<KeyPart> {
+    if let (Some(family), Some(KeyPart::Str(owner))) = (family, parts.first()) {
+        let head = lead(family, owner);
+        parts.insert(0, head);
+    }
+    parts
+}
+
+/// Whether `prefix` fits index `index` of `C` as to its lead: an index led by an owner's hash
+/// (its first field named `<field>#`) is found by a prefix that starts with that hash
+/// ([`owned`]), never by the owner alone, which would find nothing.
+fn led_prefix<C: Collection>(index: &str, prefix: &[KeyPart]) -> bool {
+    let led = C::INDEXES
+        .iter()
+        .find(|(name, _)| *name == index)
+        .and_then(|(_, fields)| fields.first())
+        .is_some_and(|f| f.ends_with('#'));
+    !led || prefix.first().is_none_or(|p| matches!(p, KeyPart::Int(_)))
+}
+
+/// The message of a find on a led index without its lead ([`led_prefix`]).
+fn unled<C: Collection>(index: &str) -> String {
+    format!(
+        "index {index} of {} is led by its owner's hash: find it with `rows::owned`",
+        C::NAME
+    )
 }
 
 /// A record of a [`Rows`] table: the key and its value, stored as `[key, value]`.
@@ -1317,7 +1401,7 @@ impl<C: Collection> Record for Row<C> {
         let mut out = Vec::with_capacity(fields.len());
         for f in fields {
             if *f == "key" {
-                out.extend(self.key.to_key());
+                out.extend(led(C::FAMILY, self.key.to_key()));
             } else {
                 out.push(C::field(&self.value, f));
             }
@@ -1332,6 +1416,66 @@ impl<C: Collection> Record for Row<C> {
 pub struct Rows<C: Collection> {
     store: Store,
     table: Table<Row<C>, Store>,
+    /// The keys written since [`Rows::take_touched`], as key parts, when the collection
+    /// [tracks changes](Collection::TRACKS_CHANGES).
+    touched: BTreeSet<Vec<KeyPart>>,
+    /// Decoded records kept for reads outside `apply` ([`Collection::CACHED`]).
+    cache: Mutex<ReadCache<Option<C::Value>>>,
+}
+
+/// A bounded cache of decoded records by their key parts, the least recently read dropped
+/// first ([`Collection::CACHED`]).
+struct ReadCache<V> {
+    cap: usize,
+    tick: u64,
+    by_key: BTreeMap<Vec<KeyPart>, (V, u64)>,
+    by_tick: BTreeMap<u64, Vec<KeyPart>>,
+}
+
+impl<V: Clone> ReadCache<V> {
+    const fn new(cap: usize) -> Self {
+        Self {
+            cap,
+            tick: 0,
+            by_key: BTreeMap::new(),
+            by_tick: BTreeMap::new(),
+        }
+    }
+
+    fn get(&mut self, k: &[KeyPart]) -> Option<V> {
+        let (v, at) = self.by_key.get_mut(k)?;
+        let _old = self.by_tick.remove(at);
+        self.tick += 1;
+        *at = self.tick;
+        let _prev = self.by_tick.insert(self.tick, k.to_vec());
+        Some(v.clone())
+    }
+
+    fn put(&mut self, k: Vec<KeyPart>, v: V) {
+        if self.cap == 0 {
+            return;
+        }
+        self.drop_key(&k);
+        while self.by_key.len() >= self.cap {
+            let Some((_, oldest)) = self.by_tick.pop_first() else {
+                break;
+            };
+            let _gone = self.by_key.remove(&oldest);
+        }
+        self.tick += 1;
+        let _prev = self.by_tick.insert(self.tick, k.clone());
+        let _prev = self.by_key.insert(k, (v, self.tick));
+    }
+
+    fn drop_key(&mut self, k: &[KeyPart]) {
+        if let Some((_, at)) = self.by_key.remove(k) {
+            let _gone = self.by_tick.remove(&at);
+        }
+    }
+
+    fn len(&self) -> usize {
+        self.by_key.len()
+    }
 }
 
 impl<C: Collection> Default for Rows<C> {
@@ -1365,6 +1509,8 @@ impl<C: Collection> Rows<C> {
         Self {
             table: Table::with_store(C::NAME, store.clone()),
             store,
+            touched: BTreeSet::new(),
+            cache: Mutex::new(ReadCache::new(C::CACHED)),
         }
     }
 
@@ -1403,7 +1549,38 @@ impl<C: Collection> Rows<C> {
         C::Key: Borrow<Q>,
         Q: ToKey + ?Sized,
     {
-        self.failed(self.table.get(k)).flatten().map(|r| r.value)
+        let parts = led(C::FAMILY, k.to_key());
+        let cached = C::CACHED > 0 && self.store.reads_cached();
+        if cached {
+            let hit = self
+                .cache
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .get(&parts);
+            if let Some(v) = hit {
+                return v;
+            }
+        }
+        let v = self
+            .failed(self.table.get(parts.as_slice()))
+            .flatten()
+            .map(|r| r.value);
+        if cached {
+            self.cache
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .put(parts, v.clone());
+        }
+        v
+    }
+
+    /// How many decoded records the read cache holds ([`Collection::CACHED`]).
+    #[must_use]
+    pub fn cached(&self) -> usize {
+        self.cache
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .len()
     }
 
     #[must_use]
@@ -1412,11 +1589,37 @@ impl<C: Collection> Rows<C> {
         C::Key: Borrow<Q>,
         Q: ToKey + ?Sized,
     {
-        self.failed(self.table.contains(k)).unwrap_or(false)
+        let parts = led(C::FAMILY, k.to_key());
+        self.failed(self.table.contains(parts.as_slice()))
+            .unwrap_or(false)
+    }
+
+    /// Note `parts` written: its cached record goes, and the collection notes it when it
+    /// tracks changes.
+    fn touch(&mut self, parts: Vec<KeyPart>) {
+        if C::CACHED > 0 {
+            self.cache
+                .get_mut()
+                .unwrap_or_else(PoisonError::into_inner)
+                .drop_key(&led(C::FAMILY, parts.clone()));
+        }
+        if C::TRACKS_CHANGES {
+            let _new = self.touched.insert(parts);
+        }
+    }
+
+    /// The keys written since the last call, in key order (none unless the collection
+    /// [tracks changes](Collection::TRACKS_CHANGES)).
+    pub fn take_touched(&mut self) -> Vec<C::Key> {
+        std::mem::take(&mut self.touched)
+            .iter()
+            .filter_map(|parts| C::Key::from_key(parts))
+            .collect()
     }
 
     /// Set `k` to `v`: whether `k` was new.
     pub fn insert(&mut self, k: C::Key, v: C::Value) -> bool {
+        self.touch(k.to_key());
         let new = !self.contains_key(&k);
         let r = self.table.upsert(Row { key: k, value: v });
         let _ = self.failed(r.map_err(|e| match e {
@@ -1432,7 +1635,9 @@ impl<C: Collection> Rows<C> {
         Q: ToKey + ?Sized,
     {
         let old = self.get(k)?;
-        let removed = self.table.remove(k);
+        self.touch(k.to_key());
+        let parts = led(C::FAMILY, k.to_key());
+        let removed = self.table.remove(parts.as_slice());
         let _ = self.failed(removed);
         Some(old)
     }
@@ -1468,7 +1673,8 @@ impl<C: Collection> Rows<C> {
         self.failed(self.table.is_empty()).unwrap_or(true)
     }
 
-    /// Every entry, in key order.
+    /// Every entry, in key order (a table led by its owners' hash ([`Collection::FAMILY`])
+    /// holds them in hash order, and sorts them).
     pub fn iter(&self) -> std::vec::IntoIter<(C::Key, C::Value)> {
         let mut out = Vec::new();
         for r in self.table.iter() {
@@ -1479,6 +1685,9 @@ impl<C: Collection> Rows<C> {
                     break;
                 }
             }
+        }
+        if C::FAMILY.is_some() {
+            out.sort_by(|a, b| a.0.cmp(&b.0));
         }
         out.into_iter()
     }
@@ -1501,6 +1710,7 @@ impl<C: Collection> Rows<C> {
         from: Option<Vec<KeyPart>>,
         to: Option<Vec<KeyPart>>,
     ) -> Vec<(C::Key, C::Value)> {
+        debug_assert!(led_prefix::<C>(index, prefix), "{}", unled::<C>(index));
         let opts = FindOpts {
             from,
             to,
@@ -1523,6 +1733,7 @@ impl<C: Collection> Rows<C> {
     /// and its record.
     #[must_use]
     pub fn first(&self, index: &str, prefix: &[KeyPart]) -> Option<(C::Key, C::Value)> {
+        debug_assert!(led_prefix::<C>(index, prefix), "{}", unled::<C>(index));
         let opts = FindOpts::default().limit(1);
         let page = self.failed(self.table.find(index, prefix, opts))?;
         page.items
@@ -1532,11 +1743,12 @@ impl<C: Collection> Rows<C> {
     }
 
     /// The entries whose keys start with the parts `prefix`, in key order: a read of that key
-    /// range of the records, nothing else.
+    /// range of the records, nothing else. A table led by its owners' hash
+    /// ([`Collection::FAMILY`]) leads a non-empty `prefix` with its first part's.
     #[must_use]
     pub fn under(&self, prefix: &[KeyPart]) -> Vec<(C::Key, C::Value)> {
         let mut parts = vec![name_part(C::NAME), KeyPart::Str("r".into())];
-        parts.extend_from_slice(prefix);
+        parts.extend(led(C::FAMILY, prefix.to_vec()));
         let mut out = Vec::new();
         for (_, v) in self.store.rows_under(&encoded(&parts)) {
             match value::from_slice::<Row<C>>(&v) {

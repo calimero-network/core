@@ -53,6 +53,14 @@ as `SystemState`'s own (`attach`, `flush`, `write`), so a move changes no row or
 proofs and their expiry) and the routing it derives for Raft admission (tenant groups, the
 root's mirror, formed groups).
 
+**Families are led by their owner's hash.** A table of a family that
+[ranges](https://github.com/calimero-network/core/blob/master/docs/design/control-plane-at-scale.md#families-and-ranges)
+will split (`orgs`, `accounts`, `sessions`) sets `rows::Collection::FAMILY`, so each record's key
+is led by `shard::owner_hash` of its first part; an index that finds records by owner leads its
+entries with a `<field>#` field that answers `rows::lead`, and is found with `rows::owned(family,
+owner)` (a debug build stops on a find without the lead, which would find nothing). `OrgRows`
+leads the organization's record and its member maps the same way.
+
 ## Determinism
 
 Every replica applies the same entries and must reach the same state and answer, so what an
@@ -66,6 +74,14 @@ entry does depends on the entry and the state only:
   randomly ordered `HashMap` and `HashSet`; CI's clippy (`-D warnings`) fails on a use. Time comes
   from the entry (`at`, `now`), stamped once by the proposing node. A use outside apply (a
   test's key, the routing cache's lookups) carries an `#[allow]` with its reason.
+- **Apply reads rows, not the read cache.** A table that sets `rows::Collection::CACHED`
+  (`AccountRows`, `RefreshRows`) keeps that many decoded records for the node's reads, the
+  access checks of every request. `Rows::get` uses it only when `Store::reads_cached` holds:
+  outside `apply_entry` (`Store::applying`) and with no pending or dirty row, so apply and a
+  batch's later entries always read the rows. A committed write drops its key, and a reopen
+  (a snapshot installed) starts it empty. Regressions: `rows_tests`'
+  `apply_reads_the_rows_not_the_cache`, `a_cached_record_is_dropped_by_a_committed_write`,
+  `a_snapshot_install_drops_the_cached_records`.
 
 ## Verify
 

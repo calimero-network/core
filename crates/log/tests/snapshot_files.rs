@@ -65,6 +65,7 @@ fn open(dir: &Path) -> Arc<Engine> {
         election_max_ms: 300,
         snapshot_every: 1000,
         snapshot_scale_bytes: None,
+        memory: Default::default(),
     };
     Engine::open(1, dir, &KEY, Arc::new(Nowhere), config).unwrap()
 }

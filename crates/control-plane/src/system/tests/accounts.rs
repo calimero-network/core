@@ -2,8 +2,6 @@
 //! [`super::super::accounts`] area.
 //! [`super::super::accounts`] area.
 
-use calimero_collections::KeyPart;
-
 use super::*;
 
 /// Credentials an account gets (passkeys, API keys) apply only with a
@@ -599,6 +597,7 @@ fn a_reused_holder_bound_token_revokes_only_with_its_holders_proof() {
         now,
         holder_proof,
         session: None,
+        shard: None,
     };
     for (why, proof) in [
         ("no proof", None),
@@ -624,6 +623,7 @@ fn a_reused_holder_bound_token_revokes_only_with_its_holders_proof() {
             now,
             holder_proof: None,
             session: None,
+            shard: None,
         })
         .unwrap();
     assert!(m.state.sessions.revoked_sessions.contains("s-plain"));
@@ -1521,11 +1521,15 @@ fn a_session_keeps_its_latest_exchanged_tokens_and_only_what_reuse_reads() {
     );
     assert!(held.registration.is_empty() && held.key.is_empty() && held.opened_at == 0);
     // The indexes hold exactly what `rotated_refresh` holds.
-    let s1 = KeyPart::Str("s1".into());
     assert_eq!(
         s.sessions
             .rotated_refresh
-            .find("session", &[s1], None, None)
+            .find(
+                "session",
+                &crate::system::rows::owned(crate::system::shard::Family::Sessions, "s1"),
+                None,
+                None
+            )
             .len(),
         MAX_ROTATED_PER_SESSION
     );
@@ -1552,7 +1556,12 @@ fn a_prune_forgets_the_expired_exchanged_tokens_by_their_expiry() {
     let by_session = |session: &str| -> Vec<String> {
         s.sessions
             .rotated_refresh
-            .find("session", &[KeyPart::Str(session.into())], None, None)
+            .find(
+                "session",
+                &crate::system::rows::owned(crate::system::shard::Family::Sessions, session),
+                None,
+                None,
+            )
             .into_iter()
             .map(|(h, _)| h)
             .collect()
@@ -1584,6 +1593,7 @@ fn reuse_of_a_kept_token_revokes_and_an_older_one_is_unknown() {
         now: 50,
         holder_proof: None,
         session: None,
+        shard: None,
     };
     assert!(
         m.run_authorized(reuse("h00")).is_err(),
@@ -1623,4 +1633,31 @@ fn the_session_index_follows_the_live_tokens_and_a_revocation_reads_only_its_own
     );
     assert!(s.sessions.revoked_sessions.contains("s2"));
     assert_eq!(s.sessions.tokens_of("s1").len(), 1);
+}
+
+/// A reused token's write goes to its session's group when the node knows the session, else to
+/// the shard the token names, and to no session group for a shard that does not exist.
+#[test]
+fn a_reused_token_routes_by_its_session_else_by_its_tokens_shard() {
+    let reuse = |session: Option<&str>, shard: Option<u32>| SystemCmd::RefreshReused {
+        hash: "h".into(),
+        now: 0,
+        holder_proof: None,
+        session: session.map(str::to_owned),
+        shard,
+    };
+    let by_session = shard::session_shard("s1");
+    assert_eq!(reuse(Some("s1"), None).session_group(), Some(by_session));
+    let other = (by_session + 1) % shard::SESSION_SHARDS;
+    assert_eq!(
+        reuse(Some("s1"), Some(other)).session_group(),
+        Some(by_session),
+        "the session decides"
+    );
+    assert_eq!(reuse(None, Some(2)).session_group(), Some(2));
+    assert_eq!(
+        reuse(None, Some(shard::SESSION_SHARDS)).session_group(),
+        None
+    );
+    assert_eq!(reuse(None, None).session_group(), None);
 }

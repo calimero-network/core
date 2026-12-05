@@ -41,7 +41,8 @@ From the declared tables, without per-feature code: snapshot, install and digest
 row-based); `merod inspect` decoding; per-table row and byte counts on `/metrics`; and a
 **version per table**, so a layout change is a migration of that table logged as an entry, not a
 whole-store cutover. Keys of a family that [ranges](control-plane-at-scale.md#families-and-ranges)
-will split are led by the owner's hash, so a range is a contiguous key range.
+will split are led by the owner's hash (SHA-256, [named there](control-plane-at-scale.md#families-and-ranges)),
+so a range is a contiguous key range.
 
 ### 2. A control-plane crate that cannot do I/O
 
@@ -98,7 +99,7 @@ format.
 | 2 | Control-plane crate (`crates/control-plane`): move as is, cut the 30 uses ([#5837](https://github.com/calimero-network/core/pull/5837), merged) | `calimero-node` builds against it; no behaviour change; the fuzz target and property tests depend on the new crate only | any |
 | 3 | The node's own app-group records on tables (store format 8, snapshot format 6) ([#5827](https://github.com/calimero-network/core/pull/5827), merged) | actions, outbox, run keys, step cache, pipelines declared as tables; per-table versions in the store | rc.41, else a migration |
 | 4 | Areas own their tables, one area per pull request, sessions and accounts first; first, an area applies through `Apply` and the crate reads no clock ([#5862](https://github.com/calimero-network/core/pull/5862), merged); the sessions area ([#5866](https://github.com/calimero-network/core/pull/5866), merged); the accounts area ([#5870](https://github.com/calimero-network/core/pull/5870), merged); the recovery area ([#5885](https://github.com/calimero-network/core/pull/5885), merged); the sign-up area ([#5887](https://github.com/calimero-network/core/pull/5887), merged); the orgs area ([#5894](https://github.com/calimero-network/core/pull/5894), merged); the fleet, packages, apps, compute, approvals and deployments areas together ([#5899](https://github.com/calimero-network/core/pull/5899), merged; `updates` has no tables). Done: `SystemState` keeps only what areas share (governance, the cluster version, used proofs) and the routing derived for Raft admission | `system.rs` holds dispatch only | any |
-| 5 | Recorded flows: invited sign-up ([#5901](https://github.com/calimero-network/core/issues/5901)), then organization deletion ([#5902](https://github.com/calimero-network/core/issues/5902)) | each step's crash and race is a test | any, behind a feature gate |
+| 5 | Recorded flows: invited sign-up ([#5901](https://github.com/calimero-network/core/issues/5901)), then organization deletion ([#5902](https://github.com/calimero-network/core/issues/5902)), both in [#5929](https://github.com/calimero-network/core/pull/5929) on the 1.0.0 cutover: root records an invite to unbind as the sign-up's account commits (`Orgs::unbinding`) and its leader drives it (`Node::settle_sign_ups`); a deletion is one root entry whose later steps each node's reconcile takes, and a tenant mirror names the group it was read from, so one of a deleted organization lands on no organization that took its id | each step's crash and race is a test | any, behind a feature gate after 1.0.0 |
 | 6 | `Node` as services, an area at a time as it is touched ([#5778](https://github.com/calimero-network/core/issues/5778), [#5771](https://github.com/calimero-network/core/issues/5771)) | handlers call services; services tested without a cluster | any |
 
 Performance work that falls out of these, measured with `scale_load` at 1k, 10k and 100k users:

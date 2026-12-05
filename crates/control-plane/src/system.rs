@@ -21,6 +21,7 @@ use crate::types::{
     TeamJoin, TeamRole,
 };
 
+pub mod account_log;
 mod accounts;
 mod approvals;
 mod apps;
@@ -1093,11 +1094,12 @@ impl rows::Collection for UsedProofRows {
     }
 }
 
-/// [`Orgs::records`]'s layout: each organization's record at `("orgs", "m", org)`
+/// [`Orgs::records`]'s layout: each organization's record at `("orgs", "m", lead, org)`
 /// without its members, their capabilities and their metadata, which are maps of their own
-/// under the organization (`("orgMembers", "c", org, "m", account)`, and `orgCapabilities`,
-/// `orgMemberMetadata` alike), so a membership change writes the member's rows, not the
-/// organization's.
+/// under the organization (`("orgMembers", "c", lead, org, "m", account)`, and
+/// `orgCapabilities`, `orgMemberMetadata` alike), so a membership change writes the member's
+/// rows, not the organization's. `lead` is the organization's hash in the `orgs` family
+/// ([`rows::lead`]), so a range of the family is a contiguous range of each.
 pub struct OrgRows;
 
 /// The maps an organization's members are kept in, beside its record ([`OrgRows`]).
@@ -1105,12 +1107,13 @@ const ORG_MEMBERS: &str = "orgMembers";
 const ORG_CAPABILITIES: &str = "orgCapabilities";
 const ORG_MEMBER_METADATA: &str = "orgMemberMetadata";
 
-/// The path of `org`'s map in the map of maps `name`: `(name, "c", encode(org))`.
+/// The path of `org`'s map in the map of maps `name`: `(name, "c", lead, encode(org))`.
 fn org_map(name: &str, org: &str) -> Vec<KeyPart> {
     use calimero_collections::ToKey;
     vec![
         KeyPart::Str(name.into()),
         KeyPart::Str("c".into()),
+        rows::lead(shard::Family::Orgs, org),
         KeyPart::Bytes(calimero_collections::encoding::key::encode(&org.to_key())),
     ]
 }
@@ -1136,8 +1139,10 @@ fn write_changes<V: Serialize + PartialEq>(
 
 impl rows::Layout<OrgId, Org> for OrgRows {
     fn load(store: &rows::Store, name: &str) -> BTreeMap<OrgId, Org> {
-        let mut orgs: BTreeMap<OrgId, Org> =
+        let led: BTreeMap<(u64, OrgId), Org> =
             rows::load_map(store, &[KeyPart::Str(name.into())], name);
+        let mut orgs: BTreeMap<OrgId, Org> =
+            led.into_iter().map(|((_, id), org)| (id, org)).collect();
         for (id, org) in &mut orgs {
             org.members = rows::load_map(store, &org_map(ORG_MEMBERS, id), ORG_MEMBERS);
             org.capabilities =
@@ -1163,7 +1168,7 @@ impl rows::Layout<OrgId, Org> for OrgRows {
             store,
             &[KeyPart::Str(name.into())],
             name,
-            &[KeyPart::Str(k.clone())],
+            &rows::owned(shard::Family::Orgs, k),
             old_head.as_ref(),
             new_head.as_ref(),
         );
@@ -1285,6 +1290,9 @@ impl SystemState {
     /// map's and set's keys it changed, and each small field it took mutably whose bytes
     /// changed. A state with no store forgets which those were.
     pub fn flush(&mut self, tx: &mut dyn rows::RowWrites) {
+        if self.own_org.is_none() {
+            self.settle_waiting();
+        }
         let mut store = self.store.0.clone().unwrap_or_default();
         macro_rules! flush {
             ($($f:ident),*) => { $( self.$f.flush(stringify!($f), &mut store); )* };
@@ -5999,6 +6007,11 @@ impl SystemCmd {
                 session: Some(session),
                 ..
             } => Some(shard::session_shard(session)),
+            Self::RefreshReused {
+                session: None,
+                shard: Some(shard),
+                ..
+            } => (*shard < shard::SESSION_SHARDS).then_some(*shard),
             Self::RevokeShardSessions { shard, .. }
             | Self::SyncTenantRoot {
                 session: Some(shard),
@@ -6906,6 +6919,12 @@ pub enum SystemCmd {
         /// (<https://github.com/calimero-network/core/blob/master/docs/design/system-group-sharding.md>).
         #[serde(default, skip_serializing_if = "Option::is_none")]
         session: Option<String>,
+        /// The session shard the token names (`rt_s<k>.`, [`shard::refresh_shard`]), for a
+        /// node that does not know the token's session: the reuse is still logged in the group
+        /// that exchanged the token, not in root, which never held it. `session` decides when
+        /// both are set.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        shard: Option<u32>,
     },
     /// Node-written, never from a client: a session root opened (a sign-up's,
     /// an account recovery's), put into its session group, where sessions live
@@ -7774,6 +7793,10 @@ pub enum SystemCmd {
     /// <https://github.com/calimero-network/core/blob/master/docs/design/system-group-sharding.md>).
     MirrorTenant {
         org: OrgId,
+        /// The tenant group the records were read from: refused unless root still binds `org`
+        /// to it, so a mirror of a deleted organization never lands on a new one that took
+        /// its id.
+        group: u64,
         base: u64,
         through: u64,
         #[serde(default)]
@@ -8359,6 +8382,9 @@ pub struct SystemMachine {
     /// once root's registries may have moved. Local to this process, never
     /// logged or snapshotted: apply reads nothing from it.
     registries_epoch: u64,
+    /// The accounts root's entries changed ([`account_log`]), for `Node::sync_tenant`. Local
+    /// to this process, as `registries_epoch`.
+    accounts_log: account_log::AccountLog,
     /// Unit tests only: a machine made with `default()` applies every shard's
     /// commands, so one machine exercises every area's rules; one made with
     /// [`Self::new`] checks its role as a node's does.
@@ -8467,6 +8493,22 @@ impl SystemMachine {
     #[must_use]
     pub const fn registries_epoch(&self) -> u64 {
         self.registries_epoch
+    }
+
+    /// Where this machine's log of changed accounts stands ([`account_log`]).
+    #[must_use]
+    pub const fn accounts_mark(&self) -> account_log::AccountMark {
+        self.accounts_log.mark()
+    }
+
+    /// The accounts this machine's entries changed after `mark`, or `None` when it cannot
+    /// tell ([`account_log::AccountLog::since`]).
+    #[must_use]
+    pub fn accounts_changed_since(
+        &self,
+        mark: account_log::AccountMark,
+    ) -> Option<BTreeSet<AccountId>> {
+        self.accounts_log.since(mark)
     }
 
     /// Drop what [`Self::app_of_group`], [`Self::apps_on`] and
@@ -8750,6 +8792,10 @@ impl SystemMachine {
         undecodable: impl FnOnce() -> u64,
     ) -> (Vec<u8>, Option<effects::SysEffect>) {
         self.index = index;
+        // `apply` reads the rows, never a table's read cache (`rows::Collection::CACHED`).
+        if let Some(store) = self.state.store() {
+            store.applying(true);
+        }
         // Whatever the entry changes, what was derived from the state goes.
         self.routing.forget();
         // A fault a reader met outside the log is not this entry's.
@@ -8795,7 +8841,14 @@ impl SystemMachine {
         if let Some(fault) = self.state.store().and_then(rows::Store::take_fault) {
             tx.fail(&format_args!("system entry {index}: {fault}"));
         }
+        let touched = self.state.accounts.records.take_touched();
+        if self.state.own_org.is_none() {
+            self.accounts_log.note(touched);
+        }
         self.state.flush(tx);
+        if let Some(store) = self.state.store() {
+            store.applying(false);
+        }
         out
     }
 
@@ -8820,6 +8873,7 @@ impl SystemMachine {
         self.state.own_org = self.role.tenant_org();
         self.routing.forget();
         self.registries_epoch = next_registries_epoch();
+        self.accounts_log = account_log::AccountLog::default();
         Ok(())
     }
 

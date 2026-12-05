@@ -56,6 +56,23 @@ pub struct Orgs {
         skip_serializing_if = "rows::skip::empty_map"
     )]
     pub held_deleted: TrackedMap<OrgId, HeldDeletedOrg>,
+    /// Root only: each organization's members root holds no account for, the sign-ups an
+    /// invite admitted whose `CreateAccount` has not committed. Kept exact as root's records
+    /// change (`SystemState::settle_waiting`) and as accounts are made
+    /// (`Orgs::account_made`), so `Node::unbind_if_spent` reads one entry where it read
+    /// every member's account. Left out when empty.
+    #[serde(default, skip_serializing_if = "rows::skip::empty_map")]
+    pub waiting: TrackedMap<OrgId, BTreeSet<AccountId>>,
+    /// Root only: the invited sign-ups whose account committed and whose invite may now leave
+    /// the routing directory (invite key -> its organization), the recorded state of the
+    /// sign-up flow's last step. `CreateAccount` with an organization invite writes it,
+    /// `UnbindInvite` and `DeleteOrg` clear it, and root's leader drives each entry
+    /// (`Node::settle_sign_ups`), so a crash between the account and the unbind, or the
+    /// sign-up's node going away, still unbinds the spent invite
+    /// ([design, section 4](https://github.com/calimero-network/core/blob/master/docs/design/control-plane-code.md#4-cross-family-flows-are-recorded-and-fewer)).
+    /// An invite with uses left stays here until it is spent or revoked. Left out when empty.
+    #[serde(default, skip_serializing_if = "rows::skip::empty_map")]
+    pub unbinding: TrackedMap<String, OrgId>,
 }
 
 impl Orgs {
@@ -65,6 +82,8 @@ impl Orgs {
         self.invites = TrackedMap::load(store, "invites");
         self.invite_org = TrackedMap::load(store, "invite_org");
         self.held_deleted = TrackedMap::load(store, "held_deleted_orgs");
+        self.waiting = TrackedMap::load(store, "org_waiting");
+        self.unbinding = TrackedMap::load(store, "org_unbinding");
     }
 
     /// Hand the changed keys of each map to `store` ([`SystemState::flush`]).
@@ -73,6 +92,8 @@ impl Orgs {
         self.invites.flush("invites", store);
         self.invite_org.flush("invite_org", store);
         self.held_deleted.flush("held_deleted_orgs", store);
+        self.waiting.flush("org_waiting", store);
+        self.unbinding.flush("org_unbinding", store);
     }
 
     /// Every row of these maps, into `out` ([`SystemState::to_rows`]).
@@ -81,6 +102,91 @@ impl Orgs {
         self.invites.write_all("invites", out);
         self.invite_org.write_all("invite_org", out);
         self.held_deleted.write_all("held_deleted_orgs", out);
+        self.waiting.write_all("org_waiting", out);
+        self.unbinding.write_all("org_unbinding", out);
+    }
+
+    /// Account `account` was made: no organization waits for it any more.
+    pub(super) fn account_made(&mut self, account: &str) {
+        let held: Vec<OrgId> = self
+            .waiting
+            .iter()
+            .filter(|(_, w)| w.contains(account))
+            .map(|(org, _)| org.clone())
+            .collect();
+        for org in held {
+            let empty = self.waiting.get_mut(&org).is_some_and(|w| {
+                let _gone = w.remove(account);
+                w.is_empty()
+            });
+            if empty {
+                let _gone = self.waiting.remove(&org);
+            }
+        }
+    }
+
+    /// An invited sign-up's account committed: record that its invite, bound to `org` in the
+    /// routing directory, may leave it once spent ([`Orgs::unbinding`]).
+    pub(super) fn account_made_by_invite(&mut self, invite_key: &str) {
+        if let Some(org) = self.invite_org.get(invite_key).cloned() {
+            let _prev = self.unbinding.insert(invite_key.to_owned(), org);
+        }
+    }
+
+    /// Whether every member of `org` has an account on root (read on root).
+    #[must_use]
+    pub fn none_waiting(&self, org: &str) -> bool {
+        self.waiting.get(org).is_none_or(BTreeSet::is_empty)
+    }
+}
+
+impl SystemState {
+    /// Bring [`Orgs::waiting`] to the organizations' records as this entry changed them: a
+    /// member added without an account waits, one gone waits no more, and an organization
+    /// gone has no entry. One account read per member added, none per member kept. Root's
+    /// only: called before the records are flushed ([`SystemState::flush`]).
+    pub(super) fn settle_waiting(&mut self) {
+        let mut changed: Vec<(OrgId, Vec<AccountId>, Vec<AccountId>)> = Vec::new();
+        for (org, old) in self.orgs.records.changes() {
+            let new = self.orgs.records.get(org);
+            let (old, new) = (old.map(|o| &o.members), new.map(|o| &o.members));
+            if old == new {
+                continue;
+            }
+            let empty = BTreeMap::new();
+            let (old, new) = (old.unwrap_or(&empty), new.unwrap_or(&empty));
+            let added = new
+                .keys()
+                .filter(|a| !old.contains_key(*a))
+                .filter(|a| !self.accounts.records.contains_key(a.as_str()))
+                .cloned()
+                .collect();
+            let gone = old
+                .keys()
+                .filter(|a| !new.contains_key(*a))
+                .cloned()
+                .collect();
+            changed.push((org.clone(), added, gone));
+        }
+        for (org, added, gone) in changed {
+            if !self.orgs.records.contains_key(&org) {
+                let _gone = self.orgs.waiting.remove(&org);
+                continue;
+            }
+            if added.is_empty() && !self.orgs.waiting.contains_key(&org) {
+                continue;
+            }
+            let mut w = self.orgs.waiting.get(&org).cloned().unwrap_or_default();
+            w.extend(added);
+            for a in &gone {
+                let _gone = w.remove(a);
+            }
+            if w.is_empty() {
+                let _gone = self.orgs.waiting.remove(&org);
+            } else {
+                let _prev = self.orgs.waiting.insert(org, w);
+            }
+        }
     }
 }
 
@@ -696,6 +802,7 @@ pub(super) fn apply(m: &mut super::Apply<'_>, cmd: SystemCmd) -> Result<Value, R
         }
         SystemCmd::MirrorTenant {
             org,
+            group,
             base,
             through,
             records,
@@ -703,7 +810,7 @@ pub(super) fn apply(m: &mut super::Apply<'_>, cmd: SystemCmd) -> Result<Value, R
             if *m.role != crate::system::shard::ShardId::Root {
                 return Err("a tenant's records are mirrored only on root".into());
             }
-            super::tenant_sync::apply_mirror(&mut *m.state, &org, base, through, records)?;
+            super::tenant_sync::apply_mirror(&mut *m.state, &org, group, base, through, records)?;
             return Ok(Value::Null);
         }
         _ => {}
@@ -752,6 +859,9 @@ pub(super) fn apply(m: &mut super::Apply<'_>, cmd: SystemCmd) -> Result<Value, R
             if state.orgs.invite_org.get(&invite_key) == Some(&org) {
                 let _gone = state.orgs.invite_org.remove(&invite_key);
             }
+            if state.orgs.unbinding.get(&invite_key) == Some(&org) {
+                let _settled = state.orgs.unbinding.remove(&invite_key);
+            }
             Ok(Value::Null)
         }
         SystemCmd::RenameOrg {
@@ -788,7 +898,7 @@ pub(super) fn apply(m: &mut super::Apply<'_>, cmd: SystemCmd) -> Result<Value, R
                     .accounts
                     .records
                     .entry(account.clone())
-                    .or_insert(*member);
+                    .or_insert_with(|| member.tenant_view());
             }
             set_org_role(state, &org, account, role, &actor)
         }
@@ -882,7 +992,7 @@ pub(super) fn apply(m: &mut super::Apply<'_>, cmd: SystemCmd) -> Result<Value, R
                         .accounts
                         .records
                         .entry(account.clone())
-                        .or_insert(*redeemer);
+                        .or_insert_with(|| redeemer.tenant_view());
                 }
             }
             check_known_account(state, &account)?;
@@ -1031,7 +1141,7 @@ fn seed_tenant(
             .accounts
             .records
             .entry(account.account_id.clone())
-            .or_insert(account);
+            .or_insert_with(|| account.tenant_view());
     }
     Ok(Value::Null)
 }
@@ -1223,6 +1333,7 @@ fn delete_org(
     // Its invites' routing entries go too: a token of a deleted organization
     // finds no tenant to redeem on.
     state.orgs.invite_org.retain(|_, o| o != org);
+    state.orgs.unbinding.retain(|_, o| o != org);
     unbind_publishers(state, org);
     let apps: Vec<String> = state
         .apps

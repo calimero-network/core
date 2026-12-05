@@ -2862,6 +2862,7 @@ fn metrics_response(node: &Node, disk: (u64, u64)) -> Response {
     node.usage.render_egress(&mut out);
     crate::metrics::render_node(&mut out, node.config.node_id, disk);
     crate::metrics::render_process(&mut out);
+    crate::metrics::render_db_memory(&mut out, &node.engine.memory());
     crate::metrics::render(&mut out);
     let _r = writeln!(
         out,

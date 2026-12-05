@@ -867,6 +867,29 @@ pub struct Account {
     pub passkey_sites: std::collections::BTreeMap<String, String>,
 }
 
+impl Account {
+    /// What a tenant group keeps of a member's account: what its rules read (the passkeys,
+    /// which judge a member's consent, the name and when it was made) and what its backup
+    /// carries (`passkey_sites`), without what only root serves the account holder (passkey
+    /// labels and times, aliases). Every account a tenant holds is this view, so its replica
+    /// of root's directory is smaller and a change to those fields costs it no sync
+    /// ([`tenant_sync::root_diff`](crate::system::tenant_sync::root_diff)).
+    /// Design: [Cross-family flows are recorded, and fewer](https://github.com/calimero-network/core/blob/master/docs/design/control-plane-code.md#4-cross-family-flows-are-recorded-and-fewer).
+    #[must_use]
+    pub fn tenant_view(&self) -> Self {
+        Self {
+            account_id: self.account_id.clone(),
+            name: self.name.clone(),
+            created_at: self.created_at,
+            passkeys: self.passkeys.clone(),
+            passkey_labels: std::collections::BTreeMap::new(),
+            aliases: std::collections::BTreeMap::new(),
+            passkey_times: std::collections::BTreeMap::new(),
+            passkey_sites: self.passkey_sites.clone(),
+        }
+    }
+}
+
 /// How many activity entries (`system::Accounts::activity`) an account keeps: the oldest goes
 /// first.
 pub const ACTIVITY_KEPT: usize = 100;
@@ -1681,6 +1704,20 @@ pub struct OutboundApproval {
 }
 
 impl Org {
+    /// A digest of the organization's member ids: SHA-256 over each id, length-prefixed, in
+    /// order, hex. Two copies with the same members have the same digest, so root can tell
+    /// its mirror holds every member a tenant does without either sending them
+    /// (`Node::unbind_if_spent`).
+    #[must_use]
+    pub fn members_digest(&self) -> String {
+        let mut input = Vec::new();
+        for id in self.members.keys() {
+            input.extend_from_slice(&(id.len() as u64).to_be_bytes());
+            input.extend_from_slice(id.as_bytes());
+        }
+        hex::encode(calimero_identity::sha256(&input))
+    }
+
     /// The part of this organization that judges `accounts`' standing in it:
     /// their roles and organization-wide capabilities ([`Self::role`],
     /// [`Self::org_caps`]), the default capabilities, and nothing else — no

@@ -132,6 +132,7 @@ fn config() -> Config {
         election_max_ms: 600,
         snapshot_every: 20,
         snapshot_scale_bytes: None,
+        memory: Default::default(),
     }
 }
 

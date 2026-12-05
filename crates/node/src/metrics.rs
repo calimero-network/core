@@ -1116,6 +1116,39 @@ fn parse_cpu_seconds(stat: &str) -> Option<f64> {
     Some(utime.saturating_add(stime) as f64 / USER_HZ)
 }
 
+/// The node's database memory (`calimero_log::Engine::memory`): one block cache and one
+/// memtable budget shared by every group, set by `--block-cache-mib` and
+/// `--write-buffer-mib`.
+pub fn render_db_memory(out: &mut String, m: &calimero_log::store::DbMemory) {
+    for (name, help, value) in [
+        (
+            "calimero_db_block_cache_bytes",
+            "The node database's block cache in use, every group's together; at most --block-cache-mib.",
+            m.block_cache_bytes,
+        ),
+        (
+            "calimero_db_block_cache_pinned_bytes",
+            "Of the block cache, the blocks pinned: level 0's index and filter blocks, and those open iterators hold.",
+            m.block_cache_pinned_bytes,
+        ),
+        (
+            "calimero_db_memtable_bytes",
+            "The node database's memtables, every group's together; flushed past --write-buffer-mib.",
+            m.memtable_bytes,
+        ),
+        (
+            "calimero_db_table_readers_bytes",
+            "The node database's table readers' memory outside the block cache.",
+            m.table_readers_bytes,
+        ),
+    ] {
+        let _w = writeln!(
+            out,
+            "# HELP {name} {help}\n# TYPE {name} gauge\n{name} {value}"
+        );
+    }
+}
+
 /// v1's `process_*` gauges, read from `/proc/self` at each scrape (Linux
 /// only; elsewhere only `process_start_time_seconds`, from [`render`]).
 pub fn render_process(out: &mut String) {

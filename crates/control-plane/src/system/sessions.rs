@@ -87,20 +87,28 @@ pub struct Sessions {
 }
 
 /// [`Sessions::refresh`]'s table: refresh token hash -> record, indexed by account and by
-/// session, so an account's or a session's tokens are a range of the index.
+/// session, so an account's or a session's tokens are a range of the index. A record is led
+/// by its token hash's hash, the key a refresh reads it by; each index by its owner's
+/// ([`rows::owned`]).
 pub struct RefreshRows;
 impl rows::Collection for RefreshRows {
     const NAME: &'static str = "refresh";
     type Key = String;
     type Value = RefreshRecord;
-    const INDEXES: &'static [calimero_collections::table::FieldSet] =
-        &[("account", &["account"]), ("session", &["session"])];
+    /// Every refresh, and every request a refresh token's session makes, reads its record.
+    const CACHED: usize = 1024;
+    const INDEXES: &'static [calimero_collections::table::FieldSet] = &[
+        ("account", &["account#", "account"]),
+        ("session", &["session#", "session"]),
+    ];
+    const FAMILY: Option<shard::Family> = Some(shard::Family::Sessions);
     fn field(value: &RefreshRecord, field: &str) -> KeyPart {
-        KeyPart::Str(if field == "account" {
-            value.account.clone()
-        } else {
-            value.session.clone()
-        })
+        match field {
+            "account#" => rows::lead(shard::Family::Accounts, &value.account),
+            "account" => KeyPart::Str(value.account.clone()),
+            "session#" => rows::lead(shard::Family::Sessions, &value.session),
+            _ => KeyPart::Str(value.session.clone()),
+        }
     }
 }
 
@@ -120,10 +128,14 @@ impl rows::Collection for RotatedRows {
     const NAME: &'static str = "rotatedRefresh";
     type Key = String;
     type Value = Rotated;
-    const INDEXES: &'static [calimero_collections::table::FieldSet] =
-        &[("session", &["session", "seq"]), ("expiry", &["expiry"])];
+    const INDEXES: &'static [calimero_collections::table::FieldSet] = &[
+        ("session", &["session#", "session", "seq"]),
+        ("expiry", &["expiry"]),
+    ];
+    const FAMILY: Option<shard::Family> = Some(shard::Family::Sessions);
     fn field(value: &Rotated, field: &str) -> KeyPart {
         match field {
+            "session#" => rows::lead(shard::Family::Sessions, &value.record.session),
             "session" => KeyPart::Str(value.record.session.clone()),
             "seq" => KeyPart::Int(value.seq.into()),
             _ => KeyPart::Int(value.record.expires_at.into()),
@@ -139,6 +151,7 @@ impl rows::Collection for RevokedAtRows {
     type Key = String;
     type Value = u64;
     const INDEXES: &'static [calimero_collections::table::FieldSet] = &[("at", &["at"])];
+    const FAMILY: Option<shard::Family> = Some(shard::Family::Sessions);
     fn field(value: &u64, _field: &str) -> KeyPart {
         KeyPart::Int((*value).into())
     }
@@ -477,7 +490,12 @@ impl Sessions {
     #[must_use]
     pub fn tokens_of(&self, session: &str) -> Vec<RefreshRecord> {
         self.refresh
-            .find("session", &[KeyPart::Str(session.into())], None, None)
+            .find(
+                "session",
+                &rows::owned(shard::Family::Sessions, session),
+                None,
+                None,
+            )
             .into_iter()
             .map(|(_, r)| r)
             .collect()
@@ -495,10 +513,12 @@ impl Sessions {
 
     /// Revoke `session`: its refresh tokens go and its tokens stop verifying.
     pub fn revoke(&mut self, session: &str, now: u64) {
-        for (hash, _) in self
-            .refresh
-            .find("session", &[KeyPart::Str(session.into())], None, None)
-        {
+        for (hash, _) in self.refresh.find(
+            "session",
+            &rows::owned(shard::Family::Sessions, session),
+            None,
+            None,
+        ) {
             let _gone = self.refresh.remove(&hash);
         }
         let _new = self.revoked_sessions.insert(session.to_owned());
@@ -514,17 +534,24 @@ impl Sessions {
         // refresh token of theirs through the session index.
         let sessions: BTreeSet<String> = self
             .refresh
-            .find("account", &[KeyPart::Str(account.into())], None, None)
+            .find(
+                "account",
+                &rows::owned(shard::Family::Accounts, account),
+                None,
+                None,
+            )
             .into_iter()
             .filter(|(_, r)| r.opened_at <= now)
             .map(|(_, r)| r.session)
             .collect();
         let n = sessions.len();
         for session in &sessions {
-            for (hash, _) in
-                self.refresh
-                    .find("session", &[KeyPart::Str(session.clone())], None, None)
-            {
+            for (hash, _) in self.refresh.find(
+                "session",
+                &rows::owned(shard::Family::Sessions, session),
+                None,
+                None,
+            ) {
                 let _gone = self.refresh.remove(&hash);
             }
         }
@@ -548,9 +575,12 @@ impl Sessions {
                 record,
             },
         );
-        let held = self
-            .rotated_refresh
-            .find("session", &[KeyPart::Str(session)], None, None);
+        let held = self.rotated_refresh.find(
+            "session",
+            &rows::owned(shard::Family::Sessions, &session),
+            None,
+            None,
+        );
         let over = held.len().saturating_sub(MAX_ROTATED_PER_SESSION);
         for (old, _) in held.into_iter().take(over) {
             let _gone = self.rotated_refresh.remove(&old);

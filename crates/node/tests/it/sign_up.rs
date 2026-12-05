@@ -679,22 +679,104 @@ async fn an_org_invite_redeemer_still_waiting_gets_its_account_after_the_last_us
     }
     // The second takes the last use and finishes while the first still waits.
     let (_second, _s) = sign_up(&c, 2, "second", Some(&token)).await.unwrap();
+    let key = calimero_node::proof::invite_key(&token);
+    let node = &c.nodes[0].as_ref().unwrap().node;
+    let _fresh = node.sys_fresh().await;
+    assert!(
+        node.sys(|s| s.orgs.invite_org.contains_key(&key)),
+        "the invite stays bound while a member it admitted waits for an account"
+    );
+    assert_eq!(
+        node.sys(|s| s
+            .orgs
+            .waiting
+            .get(&org)
+            .map(std::collections::BTreeSet::len)),
+        Some(1),
+        "root knows the one member still waiting"
+    );
     calimero_node::testing::hold_sign_up(&url, held, false);
     first
         .await
         .unwrap()
         .expect("the first redeemer's sign-up, its use already spent");
 
-    let node = &c.nodes[0].as_ref().unwrap().node;
     let _fresh = node.sys_fresh().await;
     assert_eq!(
         node.sys(|s| s.accounts.records.len()),
         3,
         "alice and both invited"
     );
-    let key = calimero_node::proof::invite_key(&token);
     assert!(
         node.sys(|s| !s.orgs.invite_org.contains_key(&key)),
         "the spent invite left the routing directory"
     );
+    assert!(node.sys(|s| s.orgs.none_waiting(&org)), "no one waits");
+}
+
+/// An invited sign-up is a recorded flow: once its account commits, root records that its
+/// invite may leave the routing directory (`Orgs::unbinding`), and root's leader takes that
+/// last step even when the sign-up's own node never does, as one that failed right after the
+/// account would.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn root_unbinds_a_spent_invite_the_sign_ups_node_left_bound() {
+    let c = Cluster::start(3).await;
+    let (alice, mut a) = sign_up(&c, 0, "alice", None).await.unwrap();
+    let org = alice
+        .orgs()
+        .create("Acme", None, None)
+        .await
+        .map(wire)
+        .unwrap()["orgId"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let token = alice
+        .orgs()
+        .invite_create(
+            &org,
+            typed(json!({ "role": "member", "uses": 1 })),
+            Some(&mut a),
+        )
+        .await
+        .map(wire)
+        .unwrap()["token"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let url = c.nodes[1].as_ref().unwrap().node.config.public_url.clone();
+    calimero_node::testing::skip_request_unbind(&url, true);
+    let (_bob, _b) = sign_up(&c, 1, "bob", Some(&token)).await.unwrap();
+    calimero_node::testing::skip_request_unbind(&url, false);
+
+    let key = calimero_node::proof::invite_key(&token);
+    let node = &c.nodes[0].as_ref().unwrap().node;
+    let _fresh = node.sys_fresh().await;
+    assert_eq!(
+        node.sys(|s| s.orgs.unbinding.get(&key).cloned()),
+        Some(org.clone()),
+        "the account recorded the unbind still to take"
+    );
+    assert!(
+        node.sys(|s| s.orgs.invite_org.contains_key(&key)),
+        "the sign-up's node left the spent invite bound"
+    );
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+    loop {
+        let _fresh = node.sys_fresh().await;
+        let (bound, recorded) = node.sys(|s| {
+            (
+                s.orgs.invite_org.contains_key(&key),
+                s.orgs.unbinding.contains_key(&key),
+            )
+        });
+        if !bound && !recorded {
+            break;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "root's leader never unbound the spent invite"
+        );
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    }
 }

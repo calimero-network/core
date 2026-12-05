@@ -561,7 +561,7 @@ async fn sign_up_confirmed(
     // Root admitted the account by the use spent for it: the directory entry goes once the
     // invite has no use left and no other sign-up it admitted still waits for its account.
     if let Some((key, org)) = spent {
-        node.unbind_if_spent(&key, &org).await;
+        node.unbind_after_request(&key, &org).await;
     }
     Ok(session_answer(&account_id, &token, &session))
 }
@@ -995,6 +995,9 @@ async fn refresh(
                     now: now_secs(),
                     holder_proof: body.holder_proof.clone(),
                     session: rotated.as_ref().map(|r| r.session.clone()),
+                    // This replica may not know the token's session; the token names its
+                    // shard, so the reuse still reaches the group that exchanged it.
+                    shard: crate::system::shard::refresh_shard(token),
                 })
                 .await;
             if known_here || revoked.is_ok() {
@@ -1099,6 +1102,7 @@ async fn refresh(
                 // judges it again against the exchanged one.
                 holder_proof: body.holder_proof.clone(),
                 session: Some(rec.session.clone()),
+                shard: None,
             })
             .await;
         if revoked.is_ok() {
@@ -1162,6 +1166,7 @@ async fn rehome_root_session(
                 now: now_secs(),
                 holder_proof: holder_proof.cloned(),
                 session: Some(session),
+                shard: None,
             })
             .await?;
         return Err(ApiError::unauthenticated(
@@ -1312,7 +1317,7 @@ fn account_sessions(
     let mut latest: BTreeMap<String, RefreshRecord> = BTreeMap::new();
     for (_, r) in s.sessions.refresh.find(
         "account",
-        &[calimero_collections::KeyPart::Str(account.into())],
+        &crate::system::rows::owned(crate::system::shard::Family::Accounts, account),
         None,
         None,
     ) {
