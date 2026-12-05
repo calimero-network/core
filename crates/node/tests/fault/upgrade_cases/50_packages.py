@@ -70,7 +70,7 @@ class Packages(DeepCase):
 class PackageOrigins(DeepCase):
     name = "package-origins"
     area = "Packages"
-    since = "1.0.0"
+    since = "1.0.0-rc.42"
     seeds = ("two web origins registered for a package by its manager: one plain and one the cluster serves "
              "(a custom domain)")
     verifies = ("the manager's list as they read it; the operator's served-origins list naming the package's host "
@@ -309,7 +309,7 @@ def _red(update, version):
 class UpdateApprovals(DeepCase):
     name = "update-classes-approvals"
     area = "Upgrades"
-    since = "1.0.0"
+    since = "1.0.0-rc.42"
     seeds = ("notes 1.0.0 and 2.0.0 (red: its state version changes) in an organization whose update policy asks "
              "for a second approver; one app upgraded by an admin on the owner's first approval, one with the "
              "owner's first approval still waiting (`instance approve-update`)")
@@ -384,7 +384,7 @@ def _undone(p, app, version):
 class RestorePoints(DeepCase):
     name = "restore-points-undo"
     area = "Upgrades"
-    since = "1.0.0"
+    since = "1.0.0-rc.42"
     seeds = ("two notes apps upgraded from 1.0.0 to 2.0.0, each taking a restore point, and written to after; "
              "one of them undone back to 1.0.0 and its note from before (`instance undo`)")
     verifies = ("the kept app's restore point and `lastUpgrade` as its owner reads them, its undo offered while "
@@ -468,7 +468,7 @@ def _unclassified(update, version, reason):
 class UnclassifiedUpdates(DeepCase):
     name = "unclassified-updates"
     area = "Upgrades"
-    since = "1.0.0"
+    since = "1.0.0-rc.42"
     seeds = ("kv-r 1.0.0 and 1.1.0 (one WASM) installed and 1.0.0 uninstalled under three apps that run it, so "
              "their update cannot be classified (red, an `unclassified` reason naming the release that is gone); in "
              "an organization whose policy asks for a second approver, one app upgraded by an admin on the owner's "

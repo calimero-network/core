@@ -54,6 +54,7 @@ Each group's log is printed whole when it ends, so output never interleaves.
 from __future__ import annotations
 
 import argparse
+import base64
 import hashlib
 import importlib.util
 import json
@@ -65,6 +66,7 @@ import time
 import traceback
 import urllib.error
 import urllib.request
+import uuid
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from pathlib import Path
 
@@ -190,63 +192,44 @@ class Account(suite.Account):
         return self._send(node, lambda n: rv2.http(method, self.c.url(n) + path, body, h, timeout))
 
     def raw_bytes(self, method, path, data, key=None, node=None, content_type="application/octet-stream",
-                  timeout=120):
+                  headers=None, timeout=120):
         """`method path` with a raw body; the JSON answer."""
-        h = {"authorization": f"Bearer {key or self.key}", "content-type": content_type}
+        h = {"authorization": f"Bearer {key or self.key}", "content-type": content_type, **(headers or {})}
         return self._send(node, lambda n: _raw(method, self.c.url(n) + path, data, h, timeout))
 
-    def download(self, path, key=None, node=None, timeout=120):
-        h = {"authorization": f"Bearer {key or self.key}"}
-        return self._send(node, lambda n: _get_bytes(self.c.url(n) + path, h, timeout))
+    def put_file(self, app, data, method="putBody", args=None, node=None, key=None):
+        """A file of the app: `data` as the byte body of a call to `method`, which keeps it and answers
+        its id (`POST /apps/{app}/methods/{method}`; [Byte bodies of calls](https://calimero-network.github.io/core/protocol/blobs/#byte-bodies-of-calls)).
+        A body is at most one part, so a larger file is one a run writes."""
+        if len(data) > BODY_BYTES:
+            raise Failed(f"{len(data)} bytes: a call's byte body is at most {BODY_BYTES}")
+        h = {"idempotency-key": f"upgrade-{uuid.uuid4().hex}",
+             "x-calimero-args": base64.urlsafe_b64encode(json.dumps(args or {}).encode()).rstrip(b"=").decode()}
+        answer = _retry_unavailable(lambda: self.raw_bytes("POST", f"apps/{app}/methods/{method}", data, node=node,
+                                                           key=key, headers=h))
+        file_id = (answer or {}).get("result")
+        if not isinstance(file_id, str) or len(file_id) != 64:
+            raise Failed(f"{method} with a body of {len(data)} bytes answered {answer}, want the file's id")
+        return {"id": file_id, "size": len(data), "sha256": hashlib.sha256(data).hexdigest()}
 
-    def upload_file(self, app, data, node=None, key=None):
-        """A sealed file (`/apps/{app}/files`): one request up to a part, else an upload session; as `key` when given."""
-        base = f"apps/{app}/files"
+    def export_file(self, app, file_id, node=None):
+        """A file's bytes, as its owner or a member takes it out (`meroctl app export --ref`,
+        `POST /apps/{app}/export/{ref}`; [Exports](https://calimero-network.github.io/core/protocol/blobs/#exports))."""
+        out = self.home / "exports" / f"{file_id}-{uuid.uuid4().hex}"
+        out.parent.mkdir(parents=True, exist_ok=True)
         try:
-            self.http("GET", base, node=node, key=key)
-        except HttpError as e:
-            if e.status != 404:
-                raise
-            # 1.0.0-rc.14 and older (experiments only): a sealed file was a blob upload
-            # with `?sealed=true`, one request, no files routes.
-            if len(data) > rollout_part_bytes():
-                raise NoUploadSessions(f"{len(data)} bytes: the node has no upload sessions") from None
-            return self._check_upload(data, self.raw_bytes("POST", f"apps/{app}/blobs?sealed=true", data,
-                                                           node=node, key=key))
-        if len(data) <= rollout_part_bytes():
-            return self._check_upload(data, _retry_unavailable(lambda: self.raw_bytes("POST", base, data, node=node, key=key)))
-        u = self.http("POST", base + "/uploads", {"size": len(data)}, node=node, key=key)
-        parts, step = f"{base}/uploads/{u['uploadId']}", u["partBytes"]
-        for k in range(u["parts"]):
-            _retry_unavailable(lambda k=k: self.raw_bytes("PUT", f"{parts}/parts/{k}",
-                                                          data[k * step:(k + 1) * step], node=node, key=key))
-        return self._check_upload(data, _retry_unavailable(lambda: self.http("POST", parts + "/complete", {},
-                                                                             node=node, key=key)))
+            self.cli("app", "export", app, "--ref", file_id, "--out", str(out), node=node)
+            return out.read_bytes()
+        finally:
+            out.unlink(missing_ok=True)
 
     def file_info(self, app, file_id, node=None):
-        """A sealed file's `{size, sha256}` (`GET /apps/{app}/files/{id}`; 1.0.0-rc.14 and
-        older answered it at `/blobs/{id}/info`)."""
-        try:
-            return self.http("GET", f"apps/{app}/files/{file_id}", node=node)
-        except HttpError as e:
-            if e.status != 404 or not isinstance(e.body, str):
-                raise
-            return self.http("GET", f"apps/{app}/blobs/{file_id}/info", node=node)
-
-    @staticmethod
-    def _check_upload(data, answer):
-        want = hashlib.sha256(data).hexdigest()
-        if answer.get("sha256") != want:
-            raise Failed(f"upload of {len(data)} bytes answered {answer}, want sha256 {want}")
-        return answer
+        """A file's `{size, sha256}`, of its exported bytes."""
+        data = self.export_file(app, file_id, node=node)
+        return {"size": len(data), "sha256": hashlib.sha256(data).hexdigest()}
 
 
-class NoUploadSessions(Failed):
-    """A release before upload sessions (1.0.0-rc.14 and older): one file is one request."""
-
-
-def rollout_part_bytes():
-    return 16 << 20  # the most one file request carries (node PART_BYTES)
+BODY_BYTES = 16 << 20  # the most a call's byte body carries (node PART_BYTES)
 
 
 def _raw(method, url, data, headers, timeout):
@@ -264,22 +247,13 @@ def _raw(method, url, data, headers, timeout):
         raise HttpError(e.code, body) from None
 
 
-def _get_bytes(url, headers, timeout):
-    req = urllib.request.Request(url, method="GET", headers=headers)
-    try:
-        with urllib.request.urlopen(req, timeout=timeout) as r:
-            return r.read()
-    except urllib.error.HTTPError as e:
-        raise HttpError(e.code, e.read().decode(errors="replace")) from None
-
-
 def _retry_unavailable(request):
-    """`request()`, again while the node answers `503 FILES_UNAVAILABLE` (a resent part replays)."""
+    """`request()`, again while the node answers `503 BYTES_UNAVAILABLE` (the same idempotency key replays)."""
     for tries in range(1, UPLOAD_TRIES + 1):
         try:
             return request()
         except HttpError as e:
-            busy = e.status == 503 and isinstance(e.body, dict) and e.body.get("error") == "FILES_UNAVAILABLE"
+            busy = e.status == 503 and isinstance(e.body, dict) and e.body.get("error") in ("BYTES_UNAVAILABLE", "FILES_UNAVAILABLE")
             if not busy or tries == UPLOAD_TRIES:
                 raise
             time.sleep(1)
