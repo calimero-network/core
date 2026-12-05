@@ -995,6 +995,9 @@ async fn refresh(
                     now: now_secs(),
                     holder_proof: body.holder_proof.clone(),
                     session: rotated.as_ref().map(|r| r.session.clone()),
+                    // This replica may not know the token's session; the token names its
+                    // shard, so the reuse still reaches the group that exchanged it.
+                    shard: crate::system::shard::refresh_shard(token),
                 })
                 .await;
             if known_here || revoked.is_ok() {
@@ -1099,6 +1102,7 @@ async fn refresh(
                 // judges it again against the exchanged one.
                 holder_proof: body.holder_proof.clone(),
                 session: Some(rec.session.clone()),
+                shard: None,
             })
             .await;
         if revoked.is_ok() {
@@ -1162,6 +1166,7 @@ async fn rehome_root_session(
                 now: now_secs(),
                 holder_proof: holder_proof.cloned(),
                 session: Some(session),
+                shard: None,
             })
             .await?;
         return Err(ApiError::unauthenticated(

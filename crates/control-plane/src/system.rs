@@ -5999,6 +5999,11 @@ impl SystemCmd {
                 session: Some(session),
                 ..
             } => Some(shard::session_shard(session)),
+            Self::RefreshReused {
+                session: None,
+                shard: Some(shard),
+                ..
+            } => (*shard < shard::SESSION_SHARDS).then_some(*shard),
             Self::RevokeShardSessions { shard, .. }
             | Self::SyncTenantRoot {
                 session: Some(shard),
@@ -6906,6 +6911,12 @@ pub enum SystemCmd {
         /// (<https://github.com/calimero-network/core/blob/master/docs/design/system-group-sharding.md>).
         #[serde(default, skip_serializing_if = "Option::is_none")]
         session: Option<String>,
+        /// The session shard the token names (`rt_s<k>.`, [`shard::refresh_shard`]), for a
+        /// node that does not know the token's session: the reuse is still logged in the group
+        /// that exchanged the token, not in root, which never held it. `session` decides when
+        /// both are set.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        shard: Option<u32>,
     },
     /// Node-written, never from a client: a session root opened (a sign-up's,
     /// an account recovery's), put into its session group, where sessions live
