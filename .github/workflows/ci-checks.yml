@@ -447,8 +447,8 @@ jobs:
       # no marker, or one that cannot be fetched) trybuild forgets the workspace crates'
       # builds but keeps their dependencies' (a cold build of those is over
       # refused_declarations' time limit), and target/tmp starts fresh: its guests are
-      # crates of their own, outside the workspace's names. app-components is keyed by
-      # source hash, never by mtime.
+      # crates of their own, outside the workspace's names. app-components keys its built
+      # apps by source hash, but its cargo target dir is judged by mtime like trybuild's.
       - name: Mark what changed since the cached test apps
         shell: bash
         env:
@@ -467,7 +467,7 @@ jobs:
           else
             names=$(cargo metadata --no-deps --format-version 1 \
               | python3 -c 'import json, sys; print("\n".join(p["name"] for p in json.load(sys.stdin)["packages"]))')
-            find target/tests/trybuild -type d -name .fingerprint -prune 2>/dev/null \
+            find target/tests/trybuild target/app-components -type d -name .fingerprint -prune 2>/dev/null \
               | while IFS= read -r fp; do
                   for name in $names; do rm -rf -- "${fp:?}/${name:?}"-????????????????; done
                 done
