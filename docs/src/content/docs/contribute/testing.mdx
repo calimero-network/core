@@ -531,7 +531,8 @@ not run; a tag whose release lacks an artifact fails the job.
 ### Five nodes: organizations held elsewhere
 
 On three nodes every node is a voter of every group, so each holds every
-organization and nothing is relayed. Since organizations moved onto their
+organization: nothing is relayed, but for the new nodes (learners holding no
+tenant group) while the cluster is mixed. Since organizations moved onto their
 replicas, an organization lives only on its tenant group's three voters and the
 replicas of its apps, and any other node relays a request naming it, or one of
 its apps, whole to a holder

@@ -5,7 +5,7 @@ its apps; any other node relays a request naming the organization or one of its
 apps whole to a holder
 ([Clients are sent to a holder](https://calimero-network.github.io/core/protocol/write-path/#clients-are-sent-to-a-holder);
 `crates/node/src/api/relay.rs`). On three nodes every node holds everything, so
-nothing is relayed. `upgrade_path.py --nodes 5` (CI's five-node leg) starts the
+nothing is relayed but through the new nodes while the cluster is mixed. `upgrade_path.py --nodes 5` (CI's five-node leg) starts the
 cluster on five nodes and adds five in the roll, and `Holders` sends each
 request naming an organization or an app first to a node that holds no copy of
 that organization, when one is up, so every case's data is written and read back
