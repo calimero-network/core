@@ -859,7 +859,8 @@ impl Node {
         let run = req.args["run"]
             .as_str()
             .ok_or_else(|| ApiError::bad_request("BAD_RUN", "name the run"))?;
-        let (record, applied) = g.read_local(|m, applied| (m.run_record(run), applied));
+        let (record, applied) =
+            g.read_local(|m, applied| (m.run_record(run).filter(|r| r.job.is_none()), applied));
         let status = g.status();
         let progress = record
             .as_ref()
