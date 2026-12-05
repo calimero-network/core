@@ -112,7 +112,7 @@ pub(super) async fn relay(
 async fn placed_holders_for(node: &Node, org: Option<&str>, app: Option<&str>) -> Option<Vec<u64>> {
     let named = match (org, app) {
         (Some(org), _) => Some(org.to_owned()),
-        (None, Some(app)) => node.sys(|s| s.apps.get(app).map(|a| a.org.clone())),
+        (None, Some(app)) => node.sys(|s| s.apps.records.get(app).map(|a| a.org.clone())),
         (None, None) => None,
     };
     if let Some(org) = named {
@@ -298,7 +298,7 @@ fn holders_hint(node: &Node, answered: u64, holders: &[u64]) -> Option<axum::htt
     let order = std::iter::once(answered).chain(holders.iter().copied().filter(|h| *h != answered));
     let urls: Vec<String> = node.sys(|s| {
         order
-            .filter_map(|id| s.nodes.get(&id).map(|n| n.addr.clone()))
+            .filter_map(|id| s.fleet.nodes.get(&id).map(|n| n.addr.clone()))
             .filter(|a| !a.contains(','))
             .collect()
     });
