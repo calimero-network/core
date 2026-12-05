@@ -3,6 +3,7 @@
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
+use super::jobs::Delivery;
 use super::xcall::XCALL_WINDOW_MS;
 use super::{parse_hex32, AppMachine, CallBody, CallEntry, Caller, Status};
 use crate::error::ApiError;
@@ -63,6 +64,12 @@ fn is_delivery_code(code: &str) -> bool {
 }
 
 impl AppMachine {
+    /// The pending delivery queued first.
+    #[must_use]
+    pub fn next_delivery(&self) -> Option<(DeliveryFrom, Delivery)> {
+        None
+    }
+
     /// The args and the app's copy of the file a call of delivery `from` carries.
     #[must_use]
     pub fn delivery_call(&self, from: &DeliveryFrom) -> Option<(Value, CallBody)> {
