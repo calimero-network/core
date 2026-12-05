@@ -516,9 +516,12 @@ class SearchAny(DeepCase):
                 eq(got, want, f"any-word search (at least {m}) on node {n}")
 
     def exercise(self, w, s):
-        person(w, "quinn").call(s["app"], "note", {"id": "a4", "title": "Email never came?", "body": "check spam"})
-        s["found"]["1"] = person(w, "quinn").result(s["app"], "findAnyNotes", {"text": self.TEXT, "minMatch": 1})
-        check("a4" in s["found"]["1"], f"the new note is found: {s['found']['1']}")
+        quinn = person(w, "quinn")
+        quinn.call(s["app"], "note", {"id": "a4", "title": "Email never came?", "body": "check spam"})
+        # "email", "never" and "came": three of the query's words, so both searches find it.
+        s["found"] = {m: quinn.result(s["app"], "findAnyNotes", {"text": self.TEXT, "minMatch": int(m)})
+                      for m in s["found"]}
+        check(all("a4" in got for got in s["found"].values()), f"the new note is found: {s['found']}")
         self.check(w, s)
 
 
