@@ -2006,11 +2006,47 @@ fn pipeline_scope_fits(body: &ApiKeyBody) -> Result<(), ApiError> {
 /// expiry and keeps them with the challenge; the retry logs what was
 /// approved. A passkey session only: an API key cannot make another.
 /// `then`: confirm calls the same passkey approves, run before the key is made.
+///
+/// Its follow-ups are judged as calls of their app are (`gate`, on the app's organization), so
+/// a key with follow-ups goes whole to a replica of the first's app when this node holds no
+/// copy of its organization (`relay::for_subject`), as that app's own routes do
+/// ([An organization a node holds no copy of](https://calimero-network.github.io/core/protocol/reads/#an-organization-a-node-holds-no-copy-of)).
 async fn apikey_create(
     State(node): State<Arc<Node>>,
+    method: axum::http::Method,
+    uri: axum::http::Uri,
     headers: HeaderMap,
-    Json(body): Json<ApiKeyBody>,
-) -> ApiResult {
+    bytes: axum::body::Bytes,
+) -> Response {
+    let body: ApiKeyBody = match serde_json::from_slice(&bytes) {
+        Ok(body) => body,
+        Err(e) => return ApiError::bad_request("BAD_REQUEST", &e.to_string()).into_response(),
+    };
+    if let Some(first) = body.then.first() {
+        let app = node.canonical_app_id(&first.app);
+        if let Some(relayed) = super::relay::for_subject(
+            &node,
+            None,
+            Some(&app),
+            &method,
+            &uri,
+            &headers,
+            bytes,
+            false,
+        )
+        .await
+        {
+            return relayed;
+        }
+    }
+    apikey_create_here(&node, &headers, body)
+        .await
+        .into_response()
+}
+
+/// [`apikey_create`] on this node.
+async fn apikey_create_here(node: &Arc<Node>, headers: &HeaderMap, body: ApiKeyBody) -> ApiResult {
+    let (node, headers) = (Arc::clone(node), headers.clone());
     let p = holder(&node, &headers).await?;
     let account = p.account()?;
     pipeline_scope_fits(&body)?;

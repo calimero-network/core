@@ -2570,7 +2570,7 @@ fn operations() -> Vec<Op> {
         delete("/auth/aliases/{alias}", "alias_delete", SignedIn, "Remove an alias").ok("{}"),
         post("/auth/apikeys", "apikey_create", AccountHolder, "Make an API key")
             .about("Scoped to `apps` and `methods`, read-only or not, for `ttlSecs`; `pipelines` (1 to 64 names, with `apps`: `400 BAD_PIPELINE_SCOPE`) makes a pipeline key, which runs those pipelines of those apps, calls no app method (`methods` may name only `__blob`, to upload the files a run takes in, at most 1000 files and 1 GiB per key, `429 KEY_UPLOAD_LIMIT`: it then reads only the files its pipelines' runs took in or made or that it uploaded, starts a run only over those, and deletes none) and is `403 PIPELINE_KEY_ONLY` off the pipeline and method routes; `upgrades` makes an upgrade key, which signs upgrades of one app in place of a passkey; only an owner or admin of the app's organization makes one (`403 FORBIDDEN`), and its upgrades are judged by that rule again where they apply. `then` (at most 4, 64 KiB as JSON; not with `upgrades`) names confirm call methods of the key's own `apps` that the same passkey approves, each naming the new key: every string argument exactly `key:$key` is written `key:<keyId>` (a follow-up without one is `400 BAD_FOLLOW_UP`), the consent and the system log state each call's arguments only by hash (`argsHash`: SHA-256 of a 16-byte salt, then the arguments as the `412` echoes them, keys sorted by UTF-8 bytes, in compact JSON), the `412` details list them so (`then`), and the retry runs them in order before making the key; the first that fails answers `422 FOLLOW_UP_FAILED` (`details: { index, app, method, error, applied }`) and no key is made. A key write that fails after follow-ups ran adds `applied` and `keyWrite` (`refused`, or `unknown` when it may still land: list the keys and revoke it if unwanted) to its error's `details`. `412` first. The key is shown once.")
-            .json::<super::ApiKeyBody>("{ label?: string, apps?: string[], methods?: string[], pipelines?: string[], readOnly?: bool, allowConfirm?: bool, ttlSecs?: uint, upgrades?: { app: string, package?: string }, then?: { app: string, method: string, args?: any }[], confirm?: #Confirm }")
+            .bytes_json::<super::ApiKeyBody>("{ label?: string, apps?: string[], methods?: string[], pipelines?: string[], readOnly?: bool, allowConfirm?: bool, ttlSecs?: uint, upgrades?: { app: string, package?: string }, then?: { app: string, method: string, args?: any }[], confirm?: #Confirm }")
             .ok("#ApiKeyMade")
             .step_up()
             .errors(&[(400, "BAD_FOLLOW_UP"), (400, "BAD_PIPELINE_SCOPE"), (400, "BAD_UPGRADE_KEY"), (400, "RESERVED_METHOD"), (400, "WRONG_CHALLENGE"), (409, "FEATURE_NOT_ACTIVE"), (413, "ARGS_TOO_LARGE"), (422, "FOLLOW_UP_FAILED"), (429, "QUOTA_EXCEEDED")]),
@@ -5169,5 +5169,160 @@ mod tests {
         );
         let parsed: Value = serde_json::from_str(&committed).expect("JSON");
         assert_eq!(parsed["openapi"], json!("3.1.0"));
+    }
+
+    /// The path parameters of a route without `{org}` or `{app}` that name neither an
+    /// organization nor an app: what each names.
+    const NAMES_NEITHER: &[(&str, &str)] = &[
+        ("alias", "an account's alias"),
+        ("cred", "a passkey of the account"),
+        ("id", "a deployment, kept on root"),
+        (
+            "key",
+            "an API key, a deployer or a sign-up invite, kept on root",
+        ),
+        ("name", "a deployment's secret"),
+        ("package", "a package, kept on root"),
+        (
+            "request",
+            "a consent request, held by the node that made it",
+        ),
+        ("session", "a session of the account"),
+        ("signer", "a package signer, kept on root"),
+        ("version", "a package's release, kept on root"),
+    ];
+
+    /// Whether a field named `name` names an organization or an app: `org`, `app`, their
+    /// plurals, or a camel-case name ending in `Org` or `App` (`toOrg`).
+    fn names_a_subject(name: &str) -> bool {
+        matches!(name, "org" | "orgs" | "app" | "apps")
+            || ["Org", "App"].iter().any(|end| name.ends_with(end))
+    }
+
+    /// The fields of `shape`, at any depth, that name an organization or an app, as
+    /// `{prefix}.{path}`.
+    fn subject_fields(
+        shape: &Shape,
+        shapes: &BTreeMap<&'static str, Shape>,
+        prefix: &str,
+        seen: &mut BTreeSet<String>,
+        out: &mut BTreeSet<String>,
+    ) {
+        match shape {
+            Shape::Ref(name) => {
+                if seen.insert(name.clone()) {
+                    if let Some(s) = shapes.get(name.as_str()) {
+                        subject_fields(s, shapes, prefix, seen, out);
+                    }
+                    let _was = seen.remove(name);
+                }
+            }
+            Shape::List(of) => subject_fields(of, shapes, prefix, seen, out),
+            Shape::OneOf(alts) => {
+                for alt in alts {
+                    subject_fields(alt, shapes, prefix, seen, out);
+                }
+            }
+            Shape::Object(fields, _) => {
+                for f in fields {
+                    let at = format!("{prefix}.{}", f.name);
+                    if names_a_subject(&f.name) {
+                        let _new = out.insert(at.clone());
+                    }
+                    subject_fields(&f.shape, shapes, &at, seen, out);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    /// Every route naming an organization or an app relays to a node that holds it, or answers
+    /// from what every node holds
+    /// ([An organization a node holds no copy of](https://calimero-network.github.io/core/protocol/reads/#an-organization-a-node-holds-no-copy-of)).
+    /// The route layer relays on `{org}` and `{app}` (`relay::SUBJECT_PARAMS`); any other
+    /// place a route names one (its body, its query, another path parameter) is listed in
+    /// `relay::NOT_SEEN_BY_THE_LAYER`, as relayed by its handler (which calls
+    /// `relay::for_subject`) or answered here, with why. A route that names one elsewhere and
+    /// is not listed would judge on root's mirror, or answer `503` on a node without a copy
+    /// (`Node::org_fresh`), which the cluster tests, whose nodes hold every organization, do
+    /// not see.
+    #[test]
+    fn every_route_naming_an_organization_or_an_app_relays_or_answers_here() {
+        use super::super::relay::{Answered, NOT_SEEN_BY_THE_LAYER, SUBJECT_PARAMS};
+
+        let shapes = shapes();
+        let ops = operations();
+        let mut named = BTreeSet::new();
+        let mut problems = Vec::new();
+        for (method, path, handler_name) in routes() {
+            if path.starts_with("/internal/") || path.starts_with("/ops/") {
+                continue;
+            }
+            let params: Vec<&str> = path
+                .split('/')
+                .filter_map(|seg| seg.strip_prefix('{')?.strip_suffix('}'))
+                .collect();
+            let by_layer = params.iter().any(|p| SUBJECT_PARAMS.contains(p));
+            let mut names = BTreeSet::new();
+            for p in &params {
+                if by_layer || SUBJECT_PARAMS.contains(p) {
+                    continue;
+                }
+                if !NAMES_NEITHER.iter().any(|(n, _)| n == p) {
+                    let _new = names.insert(format!("{{{p}}}"));
+                }
+            }
+            let op = ops
+                .iter()
+                .find(|o| o.method == method && o.path == path)
+                .unwrap_or_else(|| panic!("{method} {path} has no entry"));
+            let body = match &op.body {
+                Body::Json(i)
+                | Body::OptionalJson(i)
+                | Body::JsonOrBytes(i)
+                | Body::RawJson(i)
+                | Body::BytesJson(i) => Some(i),
+                Body::None | Body::Raw(..) => None,
+            };
+            for (prefix, input) in [("body", body), ("query", op.query.as_ref())] {
+                if let Some(input) = input {
+                    let shape = parse(input.shape);
+                    subject_fields(&shape, &shapes, prefix, &mut BTreeSet::new(), &mut names);
+                }
+            }
+            for name in names {
+                let listed = NOT_SEEN_BY_THE_LAYER
+                    .iter()
+                    .find(|(m, p, n, _)| *m == method && *p == path && *n == name);
+                match listed {
+                    None => problems.push(format!(
+                        "{method} {path} names an organization or an app in `{name}`, which the \
+                         route layer does not relay on: relay it from the handler \
+                         (`relay::for_subject`) or say why any node answers it, in \
+                         `relay::NOT_SEEN_BY_THE_LAYER`"
+                    )),
+                    Some((.., Answered::Relayed)) => {
+                        let (_, src) = handler(&handler_name);
+                        if !src.contains("relay::for_subject(") {
+                            problems.push(format!(
+                                "{method} {path} is listed as relayed by its handler, and \
+                                 {handler_name} calls no `relay::for_subject`"
+                            ));
+                        }
+                    }
+                    Some((.., Answered::Here(why))) => assert!(!why.is_empty()),
+                }
+                let _new = named.insert((method.clone(), path.clone(), name));
+            }
+        }
+        for (m, p, n, _) in NOT_SEEN_BY_THE_LAYER {
+            if !named.contains(&((*m).to_owned(), (*p).to_owned(), (*n).to_owned())) {
+                problems.push(format!(
+                    "`relay::NOT_SEEN_BY_THE_LAYER` lists {m} {p} `{n}`, which no route names: \
+                     remove it"
+                ));
+            }
+        }
+        assert!(problems.is_empty(), "{}", problems.join("\n"));
     }
 }
