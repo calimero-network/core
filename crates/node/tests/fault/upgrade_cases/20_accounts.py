@@ -14,6 +14,7 @@ from upgrade_path import case
 @case
 class Passkeys(DeepCase):
     name = "account-passkeys"
+    since = "1.0.0-rc.42"
     area = "Accounts"
     seeds = "an account with three passkeys: one labelled, one removed"
     verifies = ("the passkey list and labels; every kept passkey signs in on each node, the removed one is "
@@ -61,6 +62,7 @@ def _tok(sess, field):
 @case
 class Sessions(DeepCase):
     name = "account-sessions"
+    since = "1.0.0-rc.42"
     area = "Accounts"
     seeds = "sessions opened on old nodes, one revoked; an account signed out everywhere"
     verifies = ("a refresh token an old node issued refreshes on every node; its session token is accepted "
@@ -120,6 +122,7 @@ class Sessions(DeepCase):
 @case
 class Activity(DeepCase):
     name = "account-activity"
+    since = "1.0.0-rc.42"
     area = "Accounts"
     seeds = "sign-ins and passkey approvals (an API key made, a confirm method called)"
     verifies = "every seeded activity entry is still listed; an approval and a sign-in on the new release add theirs"
@@ -155,6 +158,7 @@ class Activity(DeepCase):
 @case
 class RecoveryCode(DeepCase):
     name = "account-recovery-code"
+    since = "1.0.0-rc.42"
     area = "Accounts"
     seeds = "an account recovery code made on the old release"
     verifies = ("`recoveryCode` stays set; the code begins a recovery on every node and a wrong code is "
@@ -191,6 +195,7 @@ class RecoveryCode(DeepCase):
 @case
 class ApiKeys(DeepCase):
     name = "api-keys"
+    since = "1.0.0-rc.42"
     area = "Keys"
     seeds = "API keys: read-only for one app, one method of one app, with a TTL, revoked; an alias"
     verifies = ("each key allowed and refused exactly as before (reads, writes, its method, its app, another "
@@ -259,6 +264,7 @@ class ApiKeys(DeepCase):
 @case
 class UpgradeKeys(DeepCase):
     name = "upgrade-keys"
+    since = "1.0.0-rc.42"
     area = "Keys"
     seeds = "an upgrade key (an API key that may only move one app to releases of its package)"
     verifies = ("the key still cannot call or read the app; on the new release it upgrades the app to the "

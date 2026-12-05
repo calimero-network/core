@@ -39,7 +39,7 @@ def _component(w, name: str) -> bytes:
 class DeploymentUsedSecrets(DeepCase):
     name = "deployment-used-secrets"
     area = "Deployments"
-    since = "1.0.0"
+    since = "1.0.0-rc.42"
     seeds = ("a deployment offering a release that uses (`uses`) another package, whose release declares a "
              "secret, and the deployment's value of that secret")
     verifies = ("the deployment's secrets as its manager reads them: the value's fingerprint, the release that "
@@ -106,7 +106,7 @@ def _update(p, app):
 class DeploymentOfferUpgrades(DeepCase):
     name = "deployment-offer-upgrades"
     area = "Deployments"
-    since = "1.0.0"
+    since = "1.0.0-rc.42"
     seeds = ("a deployment offering release 1.0.0 of a package whose 1.1.0, 1.2.0 and 1.3.0 are installed too, and a "
              "customer's two instances from it; the customer's owner refused an upgrade outside the offer "
              "(`409 OUTSIDE_DEPLOYMENT`), then, the deployment offering 1.1.0, accepting it on one instance without "
@@ -179,7 +179,7 @@ class DeploymentOfferUpgrades(DeepCase):
 class DeploymentNamedToCustomers(DeepCase):
     name = "deployment-named-to-customers"
     area = "Deployments"
-    since = "1.0.0"
+    since = "1.0.0-rc.42"
     seeds = "a deployment offering a release, and a customer's instance from it"
     verifies = ("`GET /apps/{app}/update` names the instance's deployment with its id and its owner's kind and name "
                 "(names are not unique), as `GET /deployments/{id}` names the owner; on the new release a second "
@@ -218,7 +218,7 @@ def _recovery_key(seed: bytes) -> str:
 class DeploymentNeedsRecovery(DeepCase):
     name = "deployment-needs-recovery"
     area = "Deployments"
-    since = "1.0.0"
+    since = "1.0.0-rc.42"
     seeds = "an organization with a recovery key, and a deployment it owns"
     verifies = ("the organization keeps its key; removing it is refused (`409 RECOVERY_KEY_REQUIRED`) while it owns "
                 "the deployment, before the passkey; on the new release rotating it succeeds, and another "
@@ -256,7 +256,7 @@ class DeploymentNeedsRecovery(DeepCase):
 class DeploymentTransfer(DeepCase):
     name = "deployment-transfer"
     area = "Deployments"
-    since = "1.0.0"
+    since = "1.0.0-rc.42"
     seeds = ("an account's deployment offering a release, with a customer's instance from it, handed to an "
              "organization with a recovery key: offered by the account, accepted by the organization")
     verifies = ("the organization owns it (`GET /deployments/{id}`), its offer and the customer's instance stay, the "
@@ -319,6 +319,7 @@ def _grants(w, node=None):
 @case
 class DeployerGrants(DeepCase):
     name = "deployer-grants"
+    since = "1.0.0-rc.42"
     governance = ("open",)  # the granted run names an owner, who alone grants then
     area = "Deployments"
     seeds = ("the operator's deployer grants on the open cluster (`POST /ops/deployers`, signed with the operator "
