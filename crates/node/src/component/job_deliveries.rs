@@ -1,9 +1,10 @@
 //! A job's files delivered to its app as calls of the app's `#[app::job_delivery]` method.
 
 use serde::{Deserialize, Serialize};
-use serde_json::Value;
+use serde_json::{json, Value};
 
-use super::{AppMachine, CallBody};
+use super::xcall::XCALL_WINDOW_MS;
+use super::{parse_hex32, AppMachine, CallBody, CallEntry, Caller, Status};
 use crate::error::ApiError;
 
 pub const APP_REFUSED: &str = "APP_REFUSED"; // the app's method refused it or failed
@@ -29,14 +30,122 @@ pub enum Settled {
 }
 
 /// What an attempt that ended `ran` means for a delivery queued at `queued_ms`, at `now_ms`.
-pub fn settle(_ran: &Result<bool, ApiError>, _queued_ms: u64, _now_ms: u64) -> Settled {
-    Settled::Retry
+/// `ran` is whether the logged call timed out, or why it was refused.
+pub fn settle(ran: &Result<bool, ApiError>, queued_ms: u64, now_ms: u64) -> Settled {
+    let late = now_ms >= queued_ms.saturating_add(XCALL_WINDOW_MS);
+    match ran {
+        Ok(false) => Settled::Logged,
+        Ok(true) => retry_until(late),
+        Err(e) if e.status >= 500 => retry_until(late),
+        Err(e) if e.code == QUOTA_EXCEEDED => Settled::Dead(QUOTA_EXCEEDED),
+        Err(_) => Settled::Dead(APP_REFUSED),
+    }
+}
+
+fn retry_until(late: bool) -> Settled {
+    if late {
+        Settled::Dead(TIMEOUT)
+    } else {
+        Settled::Retry
+    }
+}
+
+/// Whether `code` is one a delivery the node ended may be dead-lettered with.
+fn is_delivery_code(code: &str) -> bool {
+    [
+        APP_REFUSED,
+        NO_DELIVERY_METHOD,
+        QUOTA_EXCEEDED,
+        FILE_GONE,
+        TIMEOUT,
+    ]
+    .contains(&code)
 }
 
 impl AppMachine {
     /// The args and the app's copy of the file a call of delivery `from` carries.
     #[must_use]
-    pub fn delivery_call(&self, _from: &DeliveryFrom) -> Option<(Value, CallBody)> {
-        None
+    pub fn delivery_call(&self, from: &DeliveryFrom) -> Option<(Value, CallBody)> {
+        let c = &self.state.component;
+        let row = (c.tables.job_deliveries()).get(&(from.job.clone(), from.index))?;
+        let job = c.tables.jobs().get(&from.job)?;
+        let kept = c.blobs.records.get(&parse_hex32(&row.file.id)?)?;
+        let segments: Vec<[u8; 32]> = (kept.file.segments.iter())
+            .map(|s| parse_hex32(s))
+            .collect::<Option<_>>()?;
+        let id = crate::files::file_id(&segments);
+        let args = json!({
+            "job": from.job,
+            "index": from.index,
+            "name": row.name,
+            "submitter": job.principal.account().unwrap_or_default(),
+            "via": job.via,
+        });
+        let copy = CallBody {
+            mark: kept.mark(&id)?,
+            uploader: format!("job:{}", from.job),
+            sources: kept.file.sources.clone(),
+            known: c.blobs.records.contains_key(&id),
+        };
+        Some((args, copy))
+    }
+
+    /// Whether `call` is exactly what the node's delivery `from` makes: the system's plain call,
+    /// with the delivery's args and, when it ran `Ok`, the app's copy of its file.
+    pub(super) fn is_delivery(&self, from: &DeliveryFrom, call: &CallEntry) -> bool {
+        let Some((args, copy)) = self.delivery_call(from) else {
+            return false;
+        };
+        let received: &[CallBody] = if call.outcome.status == Status::Ok {
+            &[copy]
+        } else {
+            &[]
+        };
+        call.caller == Caller::System
+            && call.args == args
+            && call.received == received
+            && call.body.is_none()
+            && call.xcall.is_none()
+            && call.via.is_none()
+    }
+
+    /// Ends delivery `from`: counted as delivered, or dead-lettered with `code`. Whether it was pending.
+    pub(super) fn end_delivery(
+        &mut self,
+        from: &DeliveryFrom,
+        code: Option<&str>,
+        ts_ms: u64,
+    ) -> bool {
+        let c = &mut self.state.component;
+        let key = (from.job.clone(), from.index);
+        if c.tables.job_deliveries().remove(&key).is_none() {
+            return false;
+        }
+        match code {
+            None => {
+                if let Some(mut job) = c.tables.jobs().get(&from.job) {
+                    job.delivered += 1;
+                    let _old = c.tables.jobs().insert(job.id.clone(), job);
+                }
+            }
+            Some(code) => {
+                let method = c.head.job_delivery.clone().unwrap_or_default();
+                let seq = u64::from(from.index);
+                (c.head.xcall).dead(&c.tables, seq, &self.app_id, &method, code, ts_ms);
+            }
+        }
+        true
+    }
+
+    /// Applies `componentJobDeliveryDone`: a pending delivery ends dead-lettered with a fixed code.
+    pub(super) fn apply_delivery_done(
+        &mut self,
+        from: &DeliveryFrom,
+        code: &str,
+        ts_ms: u64,
+    ) -> bool {
+        let head = &mut self.state.component.head;
+        head.last_ts_ms = head.last_ts_ms.max(ts_ms);
+        is_delivery_code(code) && self.end_delivery(from, Some(code), ts_ms)
     }
 }
