@@ -75,9 +75,6 @@ pub struct Job {
     /// The runner's state, one of its last tick's outputs.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub state_file: Option<RunInputRef>,
-    /// The steps the last tick started.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub steps: Vec<JobStep>,
     /// How many files the runner delivered, each in `jobDeliveries`, queued for the submitter.
     #[serde(default, skip_serializing_if = "super::is_zero_u32")]
     pub delivery_count: u32,
@@ -173,13 +170,13 @@ impl Job {
     }
 }
 
-/// A step a tick started.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
+/// A step a tick's command list starts: `method` as written, `resolved` what it runs.
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct JobStep {
     pub step: String,
     pub run: String,
     pub method: String,
+    pub resolved: Resolved,
     pub args: calimero_log::Bytes,
     pub inputs: Vec<RunInputRef>,
 }
@@ -360,8 +357,10 @@ impl AppMachine {
 
     /// Tick `tick`'s steps of job `id`, in start order.
     #[must_use]
-    pub fn job_steps(&self, _id: &str, _tick: u32) -> Vec<StepRow> {
-        Vec::new()
+    pub fn job_steps(&self, id: &str, tick: u32) -> Vec<StepRow> {
+        let prefix = [KeyPart::Str(id.to_owned()), KeyPart::Int(i128::from(tick))];
+        let rows = self.state.component.tables.job_steps().under(&prefix);
+        rows.into_iter().map(|(_, row)| row).collect()
     }
 
     /// Records `pins` as job `job`'s, each for the rest of its life.
@@ -427,7 +426,6 @@ impl AppMachine {
             runs: 0,
             state_file: None,
             open_steps: 0,
-            steps: Vec::new(),
             delivery_count: 0,
             reason: None,
         };
