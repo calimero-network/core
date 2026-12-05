@@ -2909,6 +2909,7 @@ fn root_drops_operator_grants_as_mirrors_and_deletions_say() {
         let _ok = root
             .run_unproven(SystemCmd::MirrorTenant {
                 org: "acme".into(),
+                group: root.state.tenant_groups["acme"],
                 base,
                 through: base + 1,
                 records,
