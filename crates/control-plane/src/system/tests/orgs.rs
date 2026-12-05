@@ -3143,3 +3143,61 @@ fn root_records_a_formed_groups_voters_until_its_organization_goes() {
     assert!(root.run_unproven(note(group, vec![1, 2, 3])).is_err());
     assert!(root.state.group_voters.get(&group).is_none());
 }
+
+/// A formed tenant group stays on root's record of where it votes until its leader records its
+/// voters: from `FoundingUntilVoters` on, `MarkGroupsFormed` keeps its founding voters and
+/// `NoteGroupVoters` replaces them, so a group placed in between counts the one formed before
+/// it. Below the feature the mark drops them, as it did; an organization's deletion drops
+/// them too
+/// ([placement design](https://github.com/calimero-network/core/blob/master/docs/design/system-group-placement.md)).
+#[test]
+fn a_formed_group_keeps_its_founding_voters_until_root_records_its_voters() {
+    let found = |group: u64| SystemCmd::FoundGroup {
+        group,
+        voters: vec![2, 3, 1],
+    };
+    let formed = |group: u64| SystemCmd::MarkGroupsFormed {
+        groups: vec![group],
+    };
+
+    let (mut root, _tenant) = root_and_acme_tenant();
+    *root.state.cluster_version = Some("1.0.0".to_owned());
+    let group = root.state.tenant_groups["acme"];
+    let _ok = root.run_unproven(found(group)).unwrap();
+    let _ok = root.run_unproven(formed(group)).unwrap();
+    assert!(root.state.formed_groups.contains(&group));
+    assert_eq!(root.state.founding.get(&group), Some(&vec![2, 3, 1]));
+    let _ok = root
+        .run_unproven(SystemCmd::NoteGroupVoters {
+            group,
+            voters: vec![1, 2, 4],
+        })
+        .unwrap();
+    assert!(root.state.founding.get(&group).is_none());
+    assert_eq!(root.state.group_voters.get(&group), Some(&vec![1, 2, 4]));
+
+    // Formed, its voters not recorded yet, then its organization deleted: nothing is left.
+    let (mut root, _tenant) = root_and_acme_tenant();
+    *root.state.cluster_version = Some("1.0.0".to_owned());
+    let group = root.state.tenant_groups["acme"];
+    let _ok = root.run_unproven(found(group)).unwrap();
+    let _ok = root.run_unproven(formed(group)).unwrap();
+    let _deleted = root
+        .run_unproven(SystemCmd::DeleteOrg {
+            org: "acme".into(),
+            actor: "alice".into(),
+            consent: Value::Null,
+            at: 0,
+        })
+        .unwrap();
+    assert!(root.state.founding.get(&group).is_none());
+
+    // Below the feature, the mark drops them at once.
+    let (mut root, _tenant) = root_and_acme_tenant();
+    *root.state.cluster_version = Some("0.9.0".to_owned());
+    let group = root.state.tenant_groups["acme"];
+    let _ok = root.run_unproven(found(group)).unwrap();
+    let _ok = root.run_unproven(formed(group)).unwrap();
+    assert!(root.state.formed_groups.contains(&group));
+    assert!(root.state.founding.get(&group).is_none());
+}

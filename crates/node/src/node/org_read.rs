@@ -102,7 +102,7 @@ impl OrgLeaders {
 }
 
 /// Where tenant group `group` votes, as root records it: its voters (`group_voters`, written
-/// by its leader), else, while it is being founded, its founding voters (`founding`), so a
+/// by its leader), else, until its leader records them, its founding voters (`founding`), so a
 /// request for an organization made a moment ago finds a node that holds it.
 fn voters_of(s: &crate::system::SystemState, group: u64) -> Option<Vec<u64>> {
     s.group_voters
