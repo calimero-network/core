@@ -35,6 +35,9 @@ PAGE = 100  # the most an ops report page holds (`MAX_REPORT_PAGE`)
 _SUBJECT = re.compile(r"(?:^|/)(orgs|apps)/([^/?#\s]+)")
 # An organization's or app's id (16 bytes, unpadded base64url), alone or inside a word.
 _ID_IN = re.compile(r"(?<![A-Za-z0-9_-])([A-Za-z0-9_-]{22})(?![A-Za-z0-9_-])")
+# An organization a JSON body names by key (`POST apps/{app}/move { "toOrg": ... }`).
+_BODY_ORG = re.compile(r'"(?:org|toOrg|fromOrg)"\s*:\s*"([A-Za-z0-9_-]{22})"')
+BODY_ORG_WAIT_S = 10.0  # the most a request waits for an organization its body names to be placed
 _RELAYED = re.compile(r'^calimero_relayed_requests_total\{path="[^"]*"\} (\d+)', re.MULTILINE)
 _WITHOUT_COPY = re.compile(r"^calimero_org_fresh_reads_without_copy_total (\d+)", re.MULTILINE)
 
@@ -132,6 +135,8 @@ class Holders:
         orgs = self.orgs_of(about)
         if not orgs:
             return nodes
+        if self._older_up():
+            orgs = self._with_body_orgs(about, orgs)
         if len(orgs) > 1 and self._older_up():
             # A request naming two organizations (an app moved to another: `apps/{app}/move { toOrg }`) is
             # relayed by its path to a holder of the first. A node of 1.0.0-rc.42 there judges the second
@@ -146,6 +151,17 @@ class Holders:
                 key = group or "(runner)"
                 self.steered[key] = self.steered.get(key, 0) + 1
         return first + [n for n in nodes if n in held]
+
+    def _with_body_orgs(self, about, orgs: list[str]) -> list[str]:
+        """`orgs` and every organization a JSON body names by key (`"toOrg": ...`), waiting up to
+        `BODY_ORG_WAIT_S` for one made a moment ago to be listed by the nodes that hold it."""
+        words = [about] if isinstance(about, str) else [str(a) for a in about or ()]
+        wanted = [o for w in words for o in _BODY_ORG.findall(w) if o not in orgs]
+        deadline = time.time() + BODY_ORG_WAIT_S
+        while any(o not in self._orgs for o in wanted) and time.time() < deadline:
+            time.sleep(0.5)
+            self._refresh(force=True)
+        return orgs + [o for o in wanted if o in self._orgs]
 
     def _older_up(self) -> bool:
         """Whether a running replica node runs another release than this tree's."""

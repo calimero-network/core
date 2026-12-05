@@ -410,6 +410,21 @@ class Holders(unittest.TestCase):
         fleet.release[1] = "old"
         self.assertEqual(h.order([1, 2, 3, 4, 5], move, "g"), [3, 1, 2, 4, 5])
 
+    def test_an_organization_a_body_names_is_waited_for_until_it_is_placed(self):
+        fleet = HoldingFleet()
+        fleet.held = {ORG_A: {1, 2, 3}}  # ORG_B is made a moment ago: no node lists it yet
+        h = upgrade_relay.Holders(fleet)
+        calls = []
+
+        def placed(_s):
+            calls.append(1)
+            fleet.held = {ORG_A: {1, 2, 3}, ORG_B: {3, 4, 5}}
+
+        move = ("raw", "post", f"apps/{APP_A}/move", f'{{"toOrg": "{ORG_B}"}}')
+        with mock.patch.object(upgrade_relay.time, "sleep", placed):
+            self.assertEqual(h.order([1, 2, 3, 4, 5], move, "g"), [3, 1, 2, 4, 5])
+        self.assertTrue(calls)
+
     def test_a_request_naming_nothing_keeps_the_accounts_order(self):
         h = self.holders()
         for about in (None, "auth/me", ("whoami",), "orgs/" + "Z" * 22):
