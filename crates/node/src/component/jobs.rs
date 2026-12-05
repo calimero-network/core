@@ -2,8 +2,9 @@
 //! the budget its caller stated ([jobs](https://calimero-network.github.io/core/protocol/compute-actions/#jobs)).
 //!
 //! A job is submitted by a logged run's outcome (`Outcome::job_changes`). Apply judges every
-//! submit again from the entry alone: the submitter is the caller the entry records, never a field
-//! of the change, so a leader cannot name another.
+//! submit again: the submitter is the caller the entry records, never a field of the change, so a
+//! leader cannot name another; the `owner` and `methods` the leader records are trusted as its
+//! compute starts are.
 
 use std::collections::{BTreeMap, BTreeSet};
 

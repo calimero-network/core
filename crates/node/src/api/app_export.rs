@@ -7,7 +7,6 @@ use std::path::Path as FsPath;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
-use crate::system::rows::{Collection, Row as TableRow};
 use axum::extract::{Path, State};
 use axum::http::HeaderMap;
 use axum::response::Response;
@@ -36,6 +35,7 @@ use crate::error::ApiError;
 use crate::node::{off_workers, require_caught_up, Node, SHARED_HTTP_TIMEOUT};
 use crate::recovery_disk::write_row;
 use crate::stored;
+use crate::system::rows::{Collection, Row as TableRow};
 use crate::types::{now_ms, AppRecord};
 
 const EXPORT_TMP_DIR: &str = "exports"; // under the data directory: the state segments of exports under way
