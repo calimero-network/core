@@ -66,6 +66,8 @@ struct Attrs {
     allow_apps: Vec<String>,
     compute: Option<ComputeAttr>,
     compute_result: bool,
+    /// `job_delivery`: receives a job's delivered files; only the node's delivery runs it.
+    job_delivery: bool,
     /// `accepts_body`: the call may carry a byte body, read with `bytes::body()`.
     accepts_body: bool,
     /// `public_view`: the view is served to anyone at `GET /apps/{app}/public/{method}`.
@@ -313,6 +315,7 @@ fn parse_attrs(f: &mut ImplItemFn) -> syn::Result<Attrs> {
                 attrs.allow_system = true;
             }
             "compute" => attrs.compute = Some(compute_attr(&attr)?),
+            "job_delivery" => attrs.job_delivery = true,
             "compute_result" => {
                 attrs.compute_result = true;
                 // The node runs it as the system caller (a compute run's outcome).
@@ -446,6 +449,15 @@ fn method(f: &mut ImplItemFn) -> syn::Result<Option<Method>> {
     if attrs.answers_stream && (kind != Kind::View || attrs.confirm) {
         return fail("`answers_stream` goes on a view");
     }
+    if attrs.job_delivery && (kind != Kind::Call || attrs.compute_result || attrs.accepts_body) {
+        return fail("`job_delivery` goes on a plain call method");
+    }
+    if attrs.job_delivery
+        && (attrs.public || attrs.allow_system || attrs.action_only || attrs.confirm)
+        || attrs.job_delivery && !attrs.allow_apps.is_empty()
+    {
+        return fail("a `job_delivery` method takes no caller attribute: only the node runs it");
+    }
     if attrs.compute_result && attrs.public {
         return fail("a `compute_result` method is not public: only the node runs it");
     }
@@ -556,6 +568,9 @@ fn abi_entry(m: &Method) -> Value {
     }
     if m.attrs.compute_result {
         let _ = entry.insert("computeResult".into(), true.into());
+    }
+    if m.attrs.job_delivery {
+        let _ = entry.insert("jobDelivery".into(), true.into());
     }
     if m.attrs.accepts_body {
         let _ = entry.insert("acceptsBody".into(), true.into());
@@ -738,6 +753,12 @@ pub fn expand(mut item: ItemImpl) -> syn::Result<TokenStream> {
                 ),
             ));
         }
+    }
+    if let Some(second) = methods.iter().filter(|m| m.attrs.job_delivery).nth(1) {
+        return Err(syn::Error::new_spanned(
+            &second.rust,
+            "an app has at most one `job_delivery` method",
+        ));
     }
     let (compute, app): (Vec<&Method>, Vec<&Method>) =
         methods.iter().partition(|m| m.kind == Kind::Compute);
