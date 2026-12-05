@@ -175,6 +175,31 @@ fn a_job_run_is_outside_the_apps_active_cap_and_app_code_neither_lists_nor_cance
 }
 
 #[test]
+fn a_step_run_is_outside_the_apps_active_cap_and_app_code_neither_lists_pages_nor_cancels_it() {
+    let mut w = submitted(None);
+    for n in 0..calimero_app_host::MAX_ACTIVE_RUNS {
+        w.start(&format!("r{n}"));
+    }
+    end_tick(&mut w, T0, &starting("step"), Vec::new());
+    let step = "j1.s0.0";
+    assert!(
+        w.active().iter().any(|r| r == step),
+        "it starts though the app's runs are full"
+    );
+    let listed = w.r.machine.runs_provider(None).active().unwrap();
+    assert!(
+        listed.iter().all(|r| r.run != step),
+        "the host never lists a step"
+    );
+    let (page, _) = w.r.machine.runs_page(100, None);
+    assert!(page.iter().all(|r| r.run != step), "nor pages one");
+    let a = w.call(Vec::new(), &[step]);
+    assert!(!a.conflict, "{a:?}");
+    let rec = w.record(step);
+    assert!(!rec.cancel_requested && rec.result_method.is_empty());
+}
+
+#[test]
 fn the_apps_runs_page_leaves_out_a_jobs_runs() {
     let mut w = submitted(None);
     w.start("r1");
