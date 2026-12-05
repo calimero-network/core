@@ -503,6 +503,20 @@ async fn a_deployment_changes_hands_when_its_receiver_accepts() {
         json!({ "kind": "account", "name": "alice" }),
         "{u}"
     );
+
+    // Bee Labs offers it on: the account it is offered to lists it before accepting, its
+    // offerer judged as a manager of the organization that owns it.
+    let _ok = bob
+        .deployments()
+        .transfer_offer(
+            &d,
+            typed(json!({ "account": alice_id })),
+            Some(&mut bob_pk),
+        )
+        .await
+        .unwrap();
+    let listed = alice.deployments().list().await.map(wire).unwrap();
+    assert_eq!(listed["offered"][0]["id"], json!(d), "{listed}");
 }
 
 /// An account owns a deployment it alone changes; an organization owns one
