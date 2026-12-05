@@ -358,3 +358,24 @@ fn a_failed_delivery_is_retried_within_its_window_then_ends_with_a_fixed_code() 
     );
     let _ = NO_DELIVERY_METHOD;
 }
+
+#[test]
+fn the_leader_delivers_the_oldest_pending_file_first() {
+    let mut w = submitted(None);
+    let (f, g) = (file_mark(4), file_mark(5));
+    let list = json!({ "v": 1, "commands": [
+        { "deliver": { "file": f.id, "name": "a" } },
+        { "deliver": { "file": g.id, "name": "b" } },
+    ] });
+    end_tick(&mut w, T0, &list, vec![f, g]);
+    let next = |w: &World| {
+        w.r.machine
+            .next_delivery()
+            .map(|(from, d)| (from.index, d.name))
+    };
+    assert_eq!(next(&w), Some((0, "a".into())));
+    assert!(w.r.machine.end_delivery(&from(0), None, 1));
+    assert_eq!(next(&w), Some((1, "b".into())));
+    assert!(w.r.machine.end_delivery(&from(1), None, 1));
+    assert_eq!(next(&w), None);
+}
