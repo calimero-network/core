@@ -445,8 +445,7 @@ fn runner_pinned(s: &Submission, methods: &BTreeMap<String, RunCaps>, modules: &
             }),
             [pin],
         ) => {
-            false
-                && pin.fits()
+            pin.fits()
                 && !pin.refused
                 && pin.names(package, version)
                 && pin.methods.contains_key(method)
@@ -460,8 +459,6 @@ fn runner_pinned(s: &Submission, methods: &BTreeMap<String, RunCaps>, modules: &
 /// own release or `SystemState::may_pin` allows it for the app's owner, release signer and orgs.
 #[must_use]
 pub fn pin_for(s: &SystemState, app: &AppRecord, package: &str, version: &str) -> Option<JobPin> {
-    return None;
-
     let record = s.packages.records.get(package)?;
     let release = record.versions.get(version)?;
     let compute = release.own_compute()?.clone();
