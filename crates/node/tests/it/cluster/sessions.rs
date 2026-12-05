@@ -229,6 +229,39 @@ async fn a_reused_refresh_token_revokes_the_session_on_a_lagging_node() {
     }
 }
 
+/// Wait until every node hosts every session group and each group has exactly one leader.
+/// `Cluster::start` waits for root alone; a session group may still be forming or electing.
+/// A test that holds the applies of the groups a node does not lead must take that set once
+/// leadership has settled: a group without a leader yet reads as one the node does not lead,
+/// and when the node then wins its election it leads a group whose applies it holds, so every
+/// write routed there waits out `SYSTEM_WRITE_TIMEOUT`.
+/// Spec: <https://calimero-network.github.io/core/protocol/sessions-and-authority/>
+async fn session_groups_led(c: &Cluster) {
+    use calimero_node::system::shard::SESSION_SHARDS;
+    harness::poll::until(
+        harness::poll::EVENTUALLY,
+        "every session group is hosted everywhere and has one leader",
+        || {
+            let leads: Vec<_> = c
+                .nodes
+                .iter()
+                .flatten()
+                .map(|r| r.node.session_leads())
+                .collect();
+            let hosted = leads.iter().all(|l| l.len() == SESSION_SHARDS as usize);
+            let led_once = leads[0].iter().all(|(g, _)| {
+                leads
+                    .iter()
+                    .filter(|l| l.iter().any(|(h, lead)| h == g && *lead))
+                    .count()
+                    == 1
+            });
+            hosted && led_once
+        },
+    )
+    .await;
+}
+
 /// A stolen refresh token replayed on a node whose replica of the token's session group has not
 /// applied even its sign-up still ends the session: the node knows neither the token nor its
 /// session, but the token names its shard (`rt_s<k>.`), so the reuse is logged in that group,
@@ -239,6 +272,7 @@ async fn a_reused_refresh_token_revokes_the_session_on_a_lagging_node() {
 async fn a_stolen_token_replayed_where_its_session_is_unknown_ends_the_session() {
     use calimero_node::system::shard;
     let c = Cluster::start_with(3, |cfg| cfg.read_wait = Duration::ZERO).await;
+    session_groups_led(&c).await;
     for attempt in 0..20 {
         let thief_at = 1 + attempt % 2;
         let node = &c.nodes[thief_at].as_ref().unwrap().node;
@@ -309,6 +343,7 @@ async fn a_stolen_token_replayed_where_its_session_is_unknown_ends_the_session()
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
 async fn a_forwarded_sign_in_refreshes_at_once_on_the_node_it_went_through() {
     let c = Cluster::start_with(3, |cfg| cfg.read_wait = Duration::ZERO).await;
+    session_groups_led(&c).await;
     let (_owner, mut pk) = signed_up(&c, 0, "owner").await;
     for attempt in 0..20 {
         // The node that leads the fewest session groups, and the groups it does not lead.

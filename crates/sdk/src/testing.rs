@@ -103,6 +103,7 @@ impl SearchHost for HarnessSearch {
                 HostSearchMode::Prefix => IndexMode::Prefix,
                 HostSearchMode::Substring => IndexMode::Substring,
                 HostSearchMode::Fuzzy => IndexMode::Fuzzy,
+                HostSearchMode::Any { min_match } => IndexMode::Any { min_match },
             },
             filters: Vec::new(),
             order: SearchOrder::Relevance,
