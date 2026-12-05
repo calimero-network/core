@@ -1174,7 +1174,7 @@ fn row_bytes(w: &World) -> usize {
 }
 
 #[test]
-fn a_job_row_stays_small_whatever_it_pins_and_delivers() {
+fn a_job_row_stays_small_whatever_it_pins_starts_and_delivers() {
     const ROW: usize = 8 * 1024;
     let roomy = Units {
         fuel: 1_000_000,
@@ -1216,6 +1216,24 @@ fn a_job_row_stays_small_whatever_it_pins_and_delivers() {
     assert!(
         row_bytes(&w) < ROW,
         "{} bytes with every delivery",
+        row_bytes(&w)
+    );
+
+    let mut w = submitted(Some(roomy));
+    let args = json!({ "k": "a".repeat(100) });
+    let starts: Vec<Value> = (0..MAX_TICK_STARTS)
+        .map(|n| json!({ "start": { "step": format!("s{n}"), "method": "step", "args": args } }))
+        .collect();
+    end_tick(
+        &mut w,
+        T0,
+        &json!({ "v": 1, "commands": starts }),
+        Vec::new(),
+    );
+    assert_eq!(w.r.machine.job_steps("j1", 0).len(), MAX_TICK_STARTS);
+    assert!(
+        row_bytes(&w) < ROW,
+        "{} bytes with every start",
         row_bytes(&w)
     );
 }
