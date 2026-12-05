@@ -1,4 +1,4 @@
-package calimero:app@1.0.0;
+package calimero:app@1.0.1;
 
 interface types {
   type account-id = string;
@@ -138,6 +138,9 @@ interface search {
   record search-hit { key: list<u8>, score: f32, snippet: string }
   record search-page { hits: list<search-hit>, next: option<u32>, total: u64 }
   query: func(table: string, text: string, mode: search-mode, cursor: u32, limit: u32) -> result<search-page, string>;
+  // 1.0.1: the records holding at least `min-match` of the text's words (any one for 0 or 1,
+  // every word past the count), ranked by BM25; only the first 32 distinct words count.
+  query-any: func(table: string, text: string, min-match: u32, cursor: u32, limit: u32) -> result<search-page, string>;
 }
 
 // Files kept by the node. `finish` returns the id to store as a BlobRef; a file no state refers
