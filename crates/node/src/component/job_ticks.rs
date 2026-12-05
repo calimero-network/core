@@ -423,9 +423,7 @@ impl AppMachine {
         tick: u32,
         steps: Vec<JobStep>,
     ) -> bool {
-        let head = &self.state.component.head;
-        let runs = self.state.component.tables.runs();
-        if (steps.iter()).any(|s| head.active_runs.contains(&s.run) || runs.contains_key(&s.run)) {
+        if steps.iter().any(|s| self.run_known(&s.run)) {
             return false;
         }
         let mut pool = job.budget;

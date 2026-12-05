@@ -109,7 +109,11 @@ fn tick_0_starts_at_submit_granted_from_the_jobs_budget() {
     );
     assert_eq!((j.ticks, j.runs), (1, 1));
     assert_eq!(j.budget.held, Units::of(RUNNER_CAPS));
-    assert_eq!(w.active(), [T0]);
+    assert_eq!(w.r.machine.active_job_runs(), [T0]);
+    assert!(
+        w.active().is_empty(),
+        "a job's run is never among the app's"
+    );
 }
 
 #[test]
@@ -160,10 +164,11 @@ fn a_job_run_is_outside_the_apps_active_cap_and_app_code_neither_lists_nor_cance
         w.start(&format!("r{n}"));
     }
     call_with(&mut w, person(), None, vec![submit_of("j1", submission())]);
+    assert_eq!(w.active().len(), calimero_app_host::MAX_ACTIVE_RUNS);
     assert_eq!(
-        w.active().len(),
-        calimero_app_host::MAX_ACTIVE_RUNS + 1,
-        "the app's runs are full"
+        w.r.machine.active_job_runs(),
+        [T0],
+        "it starts though the app's runs are full"
     );
     let listed = w.r.machine.runs_provider(None).active().unwrap();
     assert!(
@@ -184,7 +189,7 @@ fn a_step_run_is_outside_the_apps_active_cap_and_app_code_neither_lists_pages_no
     end_tick(&mut w, T0, &starting("step"), Vec::new());
     let step = "j1.s0.0";
     assert!(
-        w.active().iter().any(|r| r == step),
+        w.r.machine.active_job_runs().iter().any(|r| r == step),
         "it starts though the app's runs are full"
     );
     let listed = w.r.machine.runs_provider(None).active().unwrap();
@@ -415,7 +420,11 @@ fn a_ticks_starts_run_as_the_jobs_steps_and_its_delivers_are_queued() {
     let delivered = w.r.machine.job_deliveries("j1");
     assert_eq!(delivered.len(), 1);
     assert_eq!(delivered[0].name, "report.csv");
-    assert_eq!(w.active(), ["j1.s0.0"], "the job waits on its step");
+    assert_eq!(
+        w.r.machine.active_job_runs(),
+        ["j1.s0.0"],
+        "the job waits on its step"
+    );
 }
 
 /// Ends tick 0 of a job with fuel `max` (a tick spends 5) starting `steps` of method `step`.
@@ -474,7 +483,11 @@ fn a_budget_with_no_room_past_the_reserve_starts_no_step_and_runs_the_next_tick(
     );
     let j = job(&w);
     assert_eq!((j.state, j.open_steps), (JobState::Running, 0));
-    assert_eq!(w.active(), ["j1.t1"], "the reserve runs the next tick");
+    assert_eq!(
+        w.r.machine.active_job_runs(),
+        ["j1.t1"],
+        "the reserve runs the next tick"
+    );
 }
 
 #[test]
