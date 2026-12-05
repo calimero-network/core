@@ -136,15 +136,20 @@ impl Cluster {
         let mut config = node_config(i as u64 + 1, &peers, self._dirs[i].path());
         config.cluster.clone_from(&self.name);
         config.bootstrap = false;
-        // The stopped node's tasks may hold its store for a moment.
-        for _ in 0..50 {
-            if let Ok(r) = run(config.clone()).await {
-                self.nodes[i] = Some(r);
-                return;
+        // The stopped node's tasks may hold its store for a moment, longer on a loaded runner
+        // or a sparse cluster's six nodes.
+        let mut last = None;
+        for _ in 0..100 {
+            match run(config.clone()).await {
+                Ok(r) => {
+                    self.nodes[i] = Some(r);
+                    return;
+                }
+                Err(e) => last = Some(e),
             }
             tokio::time::sleep(Duration::from_millis(100)).await;
         }
-        panic!("node {} did not restart", i + 1);
+        panic!("node {} did not restart: {last:?}", i + 1);
     }
 }
 

@@ -512,7 +512,10 @@ async fn a_replica_move_onto_lower_id_nodes_never_forms_a_second_group() {
 async fn the_cluster_key_goes_only_to_the_address_of_a_node_the_cluster_knows() {
     use calimero_node::cluster_key::Request;
 
-    let mut c = Cluster::start(3).await;
+    // Dense, never sparse (`CALIMERO_TEST_SPARSE`): it removes the node it joined at once, which
+    // holds nothing only when no group is placed on it; in a sparse cluster the joined node is
+    // the least loaded one placement may pick, and a removal waits for its drain.
+    let mut c = Cluster::start_dense(3).await;
     let ask = |cluster: &str, node: u64| {
         serde_json::to_value(Request {
             cluster: cluster.to_owned(),
