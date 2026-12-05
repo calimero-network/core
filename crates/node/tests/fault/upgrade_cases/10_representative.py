@@ -261,22 +261,21 @@ class FilesAndCompute(Case):
         out = [o["id"] for o in (record.get("final") or {}).get("outputs", [])]
         w.check(len(out) == 1, f"run {label} record outputs {record}")
         w.check(out[0] == outcome["output"], f"run {label}'s record output {out[0]}, outcome {outcome}")
-        sha = alice.view(self.app, "readFile", {"id": out[0]})["result"]
-        w.check(sha == outcome["sha256"], f"run {label}'s output reads sha256 {sha}, want {outcome['sha256']}")
+        # The run read each input whole: its result is their SHA-256s, in order. (A view reads a
+        # file only while the app's bytes egress is on, which the fixture's is not.)
+        hashes = outcome["result"]
+        hashes = json.loads(hashes) if isinstance(hashes, str) else hashes
+        want = [self.files[t]["sha256"] for t in inputs]
+        w.check(hashes == want, f"run {label} read sha256s {hashes}, want {want}")
         self.runs[label] = {"run": run, "outcome": outcome, "output": out[0]}
 
     def verify(self, w):
         alice = w.account("alice")
-        for tag, f in self.files.items():
-            got = alice.view(self.app, "readFile", {"id": f["id"]})["result"]
-            w.check(got == f["sha256"], f"file {tag} reads sha256 {got}, want {f}")
         for label, r in self.runs.items():
             outcome = json.loads(alice.view(self.app, "outcome", {"run": r["run"]})["result"] or "null")
             w.check(outcome == r["outcome"], f"run {label}'s recorded outcome {outcome}, want {r['outcome']}")
             record = alice.http("GET", f"apps/{self.app}/runs/{r['run']}")
             w.check(record.get("state") == "done", f"run {label} record {json.dumps(record)[:300]}")
-            sha = alice.view(self.app, "readFile", {"id": r["output"]})["result"]
-            w.check(sha == r["outcome"]["sha256"], f"run {label}'s output reads sha256 {sha}")
 
     def extend(self, w):
         # The old release's files, read on the new release by a new job node.
