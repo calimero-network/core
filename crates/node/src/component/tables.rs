@@ -88,10 +88,23 @@ table!(
     /// The steps of each job's ticks, by `(job, tick, index in start order)`.
     JobSteps, "jobSteps", (String, u32, u32), StepRow
 );
-table!(
-    /// The files each job delivered, by `(job, delivery index)`.
-    JobDeliveries, "jobDeliveries", (String, u32), Delivery
-);
+/// The files jobs delivered not yet delivered to the app, by `(job, delivery index)`, its
+/// `queued` index in the order they were queued.
+pub struct JobDeliveries;
+
+impl Collection for JobDeliveries {
+    const NAME: &'static str = "jobDeliveries";
+    type Key = (String, u32);
+    type Value = Delivery;
+    const INDEXES: &'static [FieldSet] = &[("queued", &["queuedMs"])];
+
+    fn field(value: &Delivery, field: &str) -> KeyPart {
+        match field {
+            "queuedMs" => KeyPart::Int(i128::from(value.queued_ms)),
+            _ => KeyPart::None,
+        }
+    }
+}
 table!(
     /// The attestation of each job node a pipeline run's steps ran on, by `(pipeline run, job key)`.
     JobAttestations, "jobAttestations", (String, String), AttestationDoc
