@@ -1212,3 +1212,216 @@ fn a_job_row_stays_small_whatever_it_pins_and_delivers() {
         row_bytes(&w)
     );
 }
+
+/// A well-formed output mark of one segment made from `n`, for counts past `u8`.
+fn mark(n: u16) -> FileMark {
+    let mut seg = [7u8; 32];
+    seg[..2].copy_from_slice(&n.to_le_bytes());
+    FileMark {
+        id: hex::encode(crate::files::file_id(&[seg])),
+        sha256: calimero_log::Bytes(vec![9; 32]),
+        segments: vec![hex::encode(seg)],
+        ..FileMark::fixture(1, 10)
+    }
+}
+
+/// A world whose job `j1` has a roomy budget and whose tick 0 started `n` steps of `step`.
+fn with_steps(n: usize) -> World {
+    let mut w = submitted(Some(Units {
+        fuel: 100_000,
+        wall_ms: 100_000_000,
+    }));
+    let starts: Vec<Value> = (0..n)
+        .map(|i| json!({ "start": { "step": format!("s{i}"), "method": "step" } }))
+        .collect();
+    end_tick(
+        &mut w,
+        T0,
+        &json!({ "v": 1, "commands": starts }),
+        Vec::new(),
+    );
+    w
+}
+
+fn args_of(w: &World, run: &str) -> Value {
+    serde_json::from_slice(&w.record(run).args.0).unwrap()
+}
+
+fn ids(marks: &[FileMark]) -> Vec<String> {
+    marks.iter().map(|m| m.id.clone()).collect()
+}
+
+#[test]
+fn the_next_tick_starts_when_the_last_step_ends_whatever_order_they_end_in() {
+    let mut w = with_steps(2);
+    let (a, b) = (file_mark(5), file_mark(6));
+    let _done = end_done(&mut w, "j1.s0.1", b"\"ok\"", vec![b.clone()]);
+    assert!(
+        w.r.machine.run_record("j1.t1").is_none(),
+        "step 0 still runs"
+    );
+    assert_eq!(job(&w).open_steps, 1);
+    let _done = end_done(&mut w, "j1.s0.0", b"\"ok\"", vec![a.clone()]);
+    let step = |o: &FileMark| json!({ "status": "done", "reason": null, "outputs": [o.id] });
+    assert_eq!(
+        args_of(&w, "j1.t1"),
+        json!({ "tick": 1, "state": false, "steps": [step(&a), step(&b)] })
+    );
+    let inputs: Vec<String> = w
+        .record("j1.t1")
+        .inputs
+        .iter()
+        .map(|i| i.id.clone())
+        .collect();
+    let j = job(&w);
+    let want = [
+        j.yaml.id.clone(),
+        job_file_id("j1", &a.id),
+        job_file_id("j1", &b.id),
+    ];
+    assert_eq!(inputs, want, "the yaml, then step outputs in start order");
+    assert_eq!((j.open_steps, j.ticks, j.runs), (0, 2, 4));
+    assert!(
+        w.r.machine.job_steps("j1", 0).is_empty(),
+        "tick 0's rows go"
+    );
+    assert_eq!(j.budget.held, Units::of(RUNNER_CAPS), "only tick 1's grant");
+}
+
+#[test]
+fn a_step_that_fails_is_lost_times_out_or_is_refused_reaches_the_next_tick_as_a_fixed_code() {
+    let mut w = with_steps(5);
+    let mut fuel = list_failing(&mut w, "j1.s0.0", "");
+    if let Some(rep) = fuel.report.as_mut() {
+        rep.reason = Some(FailReason::Fuel);
+        fuel.signature = Some(sign_report(&job_key(1), &DIGEST, rep).unwrap());
+    }
+    fuel.outcome = FinalOutcome::Failed {
+        reason: FailedReason::Fuel,
+    };
+    let a = w.finish(fuel);
+    assert!(a.status == Status::Ok, "{a:?}");
+    for (run, outcome) in [
+        (
+            "j1.s0.1",
+            FinalOutcome::Failed {
+                reason: FailedReason::Lost,
+            },
+        ),
+        (
+            "j1.s0.2",
+            FinalOutcome::Failed {
+                reason: FailedReason::Timeout,
+            },
+        ),
+        (
+            "j1.s0.3",
+            FinalOutcome::Failed {
+                reason: FailedReason::Refused,
+            },
+        ),
+    ] {
+        let lost = outcome
+            == FinalOutcome::Failed {
+                reason: FailedReason::Lost,
+            };
+        let refused = outcome
+            == FinalOutcome::Failed {
+                reason: FailedReason::Refused,
+            };
+        let tries = match (lost, refused) {
+            (true, _) => crate::component::runs::MAX_ATTEMPTS,
+            (_, true) => 0,
+            _ => 1,
+        };
+        for k in 1..=tries {
+            let _a = w.assign(run, &job_key(u8::try_from(k).unwrap()));
+        }
+        let a = w.finish(leader(&w, run, outcome));
+        assert!(a.status == Status::Ok, "{run}: {a:?}");
+    }
+    let _done = end_done(&mut w, "j1.s0.4", b"\"STEP-RESULT\"", Vec::new());
+    let end =
+        |status: &str, reason: Value| json!({ "status": status, "reason": reason, "outputs": [] });
+    assert_eq!(
+        args_of(&w, "j1.t1")["steps"],
+        json!([
+            end("failed", json!("fuel")),
+            end("failed", json!("lost")),
+            end("failed", json!("timeout")),
+            end("failed", json!("refused")),
+            end("done", Value::Null),
+        ])
+    );
+    let args = String::from_utf8(w.record("j1.t1").args.0.clone()).unwrap();
+    assert!(!args.contains("STEP-"), "{args}");
+}
+
+#[test]
+fn a_ticks_inputs_stop_at_the_run_limit_and_its_args_still_name_every_output() {
+    let mut w = with_steps(2);
+    let first: Vec<FileMark> = (0..40).map(mark).collect();
+    let second: Vec<FileMark> = (40..80).map(mark).collect();
+    let _done = end_done(&mut w, "j1.s0.0", b"\"ok\"", first.clone());
+    let _done = end_done(&mut w, "j1.s0.1", b"\"ok\"", second.clone());
+    let steps = args_of(&w, "j1.t1")["steps"].clone();
+    assert_eq!(steps[0]["outputs"], json!(ids(&first)));
+    assert_eq!(steps[1]["outputs"], json!(ids(&second)));
+    let inputs = w.record("j1.t1").inputs;
+    assert_eq!(inputs.len(), calimero_app_host::MAX_RUN_INPUTS);
+    let last = &first
+        .iter()
+        .chain(&second)
+        .nth(calimero_app_host::MAX_RUN_INPUTS - 2)
+        .unwrap()
+        .id;
+    assert_eq!(inputs.last().unwrap().id, job_file_id("j1", last));
+}
+
+#[test]
+fn a_ticks_steps_forward_at_most_its_limit_of_outputs_counted_in_start_order() {
+    let mut w = with_steps(3);
+    let big = |from: u16| (from..from + 300).map(mark).collect::<Vec<_>>();
+    // Ends out of order: the count still follows start order.
+    let _done = end_done(&mut w, "j1.s0.2", b"\"ok\"", vec![mark(9_000)]);
+    let _done = end_done(&mut w, "j1.s0.1", b"\"ok\"", big(1_000));
+    let _done = end_done(&mut w, "j1.s0.0", b"\"ok\"", big(0));
+    let steps = args_of(&w, "j1.t1")["steps"].clone();
+    assert_eq!(steps[0]["outputs"].as_array().unwrap().len(), 300);
+    assert_eq!(
+        steps[1],
+        json!({ "status": "failed", "reason": STEP_TOO_MANY_OUTPUTS, "outputs": [] })
+    );
+    assert_eq!(steps[2]["outputs"], json!([mark(9_000).id]));
+    const { assert!(300 < MAX_TICK_STEP_OUTPUTS && 600 > MAX_TICK_STEP_OUTPUTS) };
+}
+
+#[test]
+fn replicas_applying_the_same_ticks_and_steps_hold_identical_tables() {
+    let run = || {
+        let mut w = world();
+        submit_pinned(&mut w, PKG, vec![pin(0xaa)]);
+        let f = file_mark(4);
+        let list = json!({ "v": 1, "commands": [
+            { "start": { "step": "a", "method": "other@2.0.0:drive", "inputs": [f.id] } },
+            { "start": { "step": "b", "method": "step" } },
+            { "deliver": { "file": f.id, "name": "out.csv" } },
+        ] });
+        let entry = FinalEntry {
+            pins: vec![other(0xcc)],
+            ..tick_final(&mut w, T0, list.to_string().as_bytes(), vec![f], None)
+        };
+        let a = w.finish(entry);
+        assert!(a.status == Status::Ok, "{a:?}");
+        let _done = end_done(&mut w, "j1.s0.1", b"\"ok\"", vec![file_mark(5)]);
+        let _done = end_done(&mut w, "j1.s0.0", b"\"ok\"", vec![file_mark(6)]);
+        w
+    };
+    let (one, two) = (run(), run());
+    assert_eq!(exported(&one, true), exported(&two, true));
+    let m = &one.r.machine;
+    assert_eq!(m.job_pins("j1"), [other(0xcc), pin(0xaa)]);
+    assert_eq!(m.job_deliveries("j1").len(), 1);
+    assert_eq!(one.record("j1.s0.0").compute_bundle, Some("cc".repeat(32)));
+    assert!(m.run_record("j1.t1").is_some());
+}
