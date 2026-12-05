@@ -16,6 +16,7 @@ const GUEST_DIRS: &[&str] = &[
 
 /// Single guests the tests build, relative to the repository root.
 const GUESTS: &[&str] = &[
+    "apps/compute-redact",
     "apps/fixture-captcha",
     "apps/fixture-compute",
     "apps/fixture-files",
