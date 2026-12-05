@@ -1678,7 +1678,7 @@ async fn the_proxy_serves_the_api_as_plain_http() {
     // A body past the sealed cap, sent whole before the answer is read (as
     // `git push` and curl do): the proxy reads and drops it, so the client
     // gets the 413, not a reset or a broken pipe.
-    let too_large = upload_then_read(&base, 70_000_000, false).await;
+    let too_large = upload_then_read(&base, 200_000_000, false).await;
     assert!(too_large.starts_with("HTTP/1.1 413"), "{too_large}");
     assert!(too_large.contains("\"TOO_LARGE\""), "{too_large}");
     assert!(too_large.contains("64 MiB"), "{too_large}");
