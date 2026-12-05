@@ -99,8 +99,9 @@ keep the count low (see open questions).
 
 ### 2. Root records where each tenant lives
 
-Root keeps `tenant_groups: org → group` and, while a group is being founded, its founding
-voters (`founding`, `FoundGroup`). It gains `group_voters: group → voters` (a `TrackedMap`, one
+Root keeps `tenant_groups: org → group` and, until its leader first records its voters, its
+founding voters (`founding`, `FoundGroup`; `NoteGroupVoters` drops them, from
+`Feature::FoundingUntilVoters` on). It gains `group_voters: group → voters` (a `TrackedMap`, one
 row per group), written by a tenant or session group's leader when its voters change
 (`NoteGroupVoters`, like an app's replica move), so a node that holds no copy knows where to ask. A node keeps the leader it last heard from each group and
 follows `NotLeader` redirects.

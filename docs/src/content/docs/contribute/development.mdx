@@ -96,7 +96,9 @@ a frozen node), run each node yourself:
    merod --node n3 run
    ```
 
-3. Point `meroctl` at any of them with `--allow-mock`.
+3. Point `meroctl` at any of them with `--allow-mock`. `meroctl` keeps one
+   session per node URL, so sign in (`meroctl login`) on each node you name with
+   `--node` or `--api`, or save one with `meroctl node add` and make it the default.
 
 </Steps>
 

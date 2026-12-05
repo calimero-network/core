@@ -87,7 +87,10 @@ An error answer has an HTTP status and a JSON body:
 ```
 
 with `details` when there is more to say (for example `leaderUrl` with
-`421 NOT_LEADER`). The codes an operator meets most:
+`421 NOT_LEADER`). A request refused before its route reads it has the same
+shape: a body that is not the JSON the route reads (a value of the wrong type, an unknown
+field or variant, bytes that are no JSON) or a query or path parameter that does not parse is
+`400 BAD_REQUEST`, a path no route has is `404 NOT_FOUND`, and `message` says what was wrong. The codes an operator meets most:
 
 | Status | `error` | Means |
 | --- | --- | --- |
@@ -98,12 +101,14 @@ with `details` when there is more to say (for example `leaderUrl` with
 | 401 | `PASSKEY_UNKNOWN_HERE` | A sign-in or step-up with a passkey no account of this cluster has: one from another cluster under the same rp-id, or a removed one. |
 | 403 | `FORBIDDEN` | The credential may not do this (scope, role, governance, read-only). |
 | 404 | `NOT_FOUND` | No such object, or one the caller may not see. |
+| 405 | `METHOD_NOT_ALLOWED` | The path's route does not take this method (`Allow` names those it takes). |
 | 409 | `CONFLICT`, `UPGRADE_PENDING`, `FEATURE_NOT_ACTIVE` | The state does not allow it now; a fuel cap waits for every node to run this release; a command or field waits for every node to support its [cluster version](/protocol/upgrades/#the-cluster-version) (`details: { feature, needs, active }`). |
 | 409 | `APP_RESTORING` | The app is being restored from a backup; retry once the restore answers. |
 | 410 | `UNSUPPORTED_ENGINE` | The app is an SDK 0.12 (wasmer) app: listed and deletable, nothing runs. |
 | 412 | `CONFIRM_REQUIRED` | A passkey assertion is needed; `details` carries the challenge. |
 | 428 | `OPERATOR_SIGNATURE_REQUIRED` | An operator decision: `details` names the statement and a nonce; send the request again with `operatorProof`, the operator key's signature over them. |
-| 413 | `TOO_LARGE` | Over a size limit (a bundle over 16 MiB, a log entry over 1 MiB). |
+| 413 | `TOO_LARGE` | Over a size limit (a bundle over 16 MiB, a log entry over 1 MiB, a JSON body over 4 MiB, any body over 64 MiB). |
+| 415 | `UNSUPPORTED_MEDIA_TYPE` | A route that reads a JSON body was sent one without `Content-Type: application/json`. |
 | 421 | `NOT_LEADER` | Send it to the leader named in `details.leaderUrl`. |
 | 422 | `INIT_FAILED`, `APP_ERROR`, `UPGRADE_FAILED` | The app's code refused. |
 | 422 | `COMPILE_TIMEOUT` | A package install or raw bundle upload: a component did not compile within 60 s (`details` names the service, as `BAD_BUNDLE`'s do). |
@@ -146,7 +151,7 @@ with `details` when there is more to say (for example `leaderUrl` with
 | `GET /auth/apps[?after=ID&limit=N]` | signed in | The apps the account owns, in any organization (a package-bound session: its package's): `{ scope, governance, approvedReleases, clusterReleases, apps, next }`, `approvedReleases` its only organization's (below cluster version 1.0.0-rc.32 its personal organization's), each app's release, newer releases it may upgrade to (`availableVersions`, and `latestReachable`/`latestBlocked`: the newest it can reach and why the latest is not it, [Which release an app can reach](/protocol/upgrades/#which-release-an-app-can-reach)), last upgrade, replicas' releases and `lastWriteAt` (as in `GET /ops/apps`) ([Reading the approvals](/protocol/governance/#reading-the-approvals)) | |
 | `GET /auth/usage` | signed in | Apps, bundle bytes, API keys and owned orgs against the quotas; `developerFuelToday` and `developerWritesToday`: what today's runs of the apps the account is the developer of used (D76, D78). `bundleBytes`, `developerFuelToday` and `developerWritesToday` are decimal strings | `account usage` |
 | `GET /auth/aliases` | signed in | The account's aliases | `instance alias list` |
-| `GET/PUT/DELETE /auth/aliases/{alias}` | signed in | Resolve, set (`{ app }`) or remove an alias | `instance alias get/add/remove`, `instance use` |
+| `GET/PUT/DELETE /auth/aliases/{alias}` | signed in | Resolve, set (`{ app }`) or remove an alias: 1 to 64 ASCII letters, digits, `.`, `_` or `-`, and a new one does not start with `.` (`400 REJECTED`) | `instance alias get/add/remove`, `instance use` |
 | `POST /auth/apikeys` | account holder (a passkey session) | `{ label, apps?, methods?, pipelines?, readOnly, allowConfirm, ttlSecs?, upgrades?, then?, confirm? }` → `{ keyId, key, then }`, approved with a passkey (`412` first). `then: [{ app, method, args }]` runs confirm calls of the key's apps under the same passkey before the key is made, `key:$key` written as `key:<keyId>` ([follow-ups](/protocol/identities/#follow-ups)). `upgrades: { app, package? }` makes an upgrade key, which signs that app's upgrades in place of a passkey and is refused everywhere else (`403 UPGRADE_KEY_ONLY`); only an owner or admin of the app's organization makes or uses one. `pipelines` (with `apps`) makes a [pipeline key](/protocol/identities/#pipeline-keys), refused `403 PIPELINE_KEY_ONLY` off the pipeline routes and the `methods` it names | `account api-key create` |
 | `GET /auth/apikeys` | account holder | The account's keys | `account api-key list` |
 | `DELETE /auth/apikeys/{key}` | account holder | Revoke a key, approved with a passkey (`412` first; the retry's body carries `confirm`) | `account api-key revoke` |

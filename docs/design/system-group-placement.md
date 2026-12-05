@@ -90,12 +90,15 @@ the feature those are the system group's learners; with placement, a system vote
 placed on is one too, or a write entering through it would find no leader.
 
 A node places one group at a time (`Node::placing`) and counts, besides the groups it hosts, the
-voters root recorded (`FoundGroup`) for groups not yet formed: founders that placed several groups
-in one reconcile otherwise all picked the same voters.
+voters root recorded (`FoundGroup`) for groups whose voters it has not recorded yet: founders that
+placed several groups in one reconcile otherwise all picked the same voters.
 
-The group's own Raft membership is the record of its voters. Root keeps none after founding
-(`MarkGroupsFormed` drops the `FoundGroup`), and no node needs one: every system member hosts
-every group and reads the current voters from its replica's status.
+The group's own Raft membership is the record of its voters. Root keeps the `FoundGroup`
+voters once the group is formed (`MarkGroupsFormed`), until the group's leader records its
+voters (`NoteGroupVoters`, which drops them), so a node that places the next group still counts
+this one: a node that holds no copy of a tenant group sees its voters only on root, and with
+neither record in between a burst of new organizations all landed on the same lowest-id nodes.
+Below `Feature::FoundingUntilVoters` (1.0.0) the mark drops them, as it did.
 
 ### 3. Turned on by the cluster version
 

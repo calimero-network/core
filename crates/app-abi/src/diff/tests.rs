@@ -14,7 +14,7 @@ fn abi(methods: Value) -> AppAbi {
 fn abi_with(methods: Value, errors: Value, events: Value, state: Value) -> AppAbi {
     AppAbi::from_json(&json!({
         "abiVersion": 1,
-        "world": "calimero:app@1.0.0",
+        "world": "calimero:app@1.0.1",
         "methods": methods,
         "errors": errors,
         "events": events,

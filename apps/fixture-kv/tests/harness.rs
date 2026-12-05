@@ -682,3 +682,39 @@ fn search_matches_words_and_ranks_as_a_node_does() {
         json!([])
     );
 }
+
+/// Free text matched against notes: the notes holding any of its words come back, the one
+/// holding the most of them (and the rarest) first; a note with none of them does not.
+/// With a minimum, a note needs that many of the words.
+#[test]
+fn search_any_ranks_notes_holding_some_of_the_words() {
+    let mut t = app();
+    for (id, title, body) in [
+        ("1", "Reset your password", "We email you a reset link"),
+        ("2", "Change your email", "Update the address we write to"),
+        ("3", "Billing", "Invoices and refunds"),
+    ] {
+        t.as_("owner")
+            .call("note", json!({ "id": id, "title": title, "body": body }))
+            .unwrap();
+    }
+    let text = "My password reset email never came";
+    assert_eq!(
+        t.as_("owner")
+            .view("findNotes", json!({ "text": text }))
+            .unwrap(),
+        json!([])
+    );
+    assert_eq!(
+        t.as_("owner")
+            .view("findAnyNotes", json!({ "text": text, "minMatch": 0 }))
+            .unwrap(),
+        json!(["1", "2"])
+    );
+    assert_eq!(
+        t.as_("owner")
+            .view("findAnyNotes", json!({ "text": text, "minMatch": 3 }))
+            .unwrap(),
+        json!(["1"])
+    );
+}
