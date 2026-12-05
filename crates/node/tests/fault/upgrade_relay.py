@@ -28,12 +28,20 @@ import threading
 import time
 import urllib.request
 
+from rv2 import HttpError
+
 TTL_S = 3.0  # how long a holder map is trusted: apps move and tenant learners change during the roll
-PAGE = 1000  # the most an ops report page holds (`MAX_REPORT_PAGE`)
+PAGE = 100  # the most an ops report page holds (`MAX_REPORT_PAGE`)
 _SUBJECT = re.compile(r"(?:^|/)(orgs|apps)/([^/?#\s]+)")
 _ID = re.compile(r"[A-Za-z0-9_-]{22}")  # an organization's or app's id: 16 bytes, unpadded base64url
 _RELAYED = re.compile(r'^calimero_relayed_requests_total\{path="[^"]*"\} (\d+)', re.MULTILINE)
 _WITHOUT_COPY = re.compile(r"^calimero_org_fresh_reads_without_copy_total (\d+)", re.MULTILINE)
+
+
+def _refused(e) -> bool:
+    """A node's refusal of the harness's own query (a bad limit, a missing route): a bug to report, not
+    a node starting or leaving."""
+    return isinstance(e, HttpError) and 400 <= e.status < 500
 
 
 def _pages(fleet, path, node, key):
@@ -68,7 +76,9 @@ class Holders:
             for n in up:
                 try:
                     groups = _pages(self.fleet, "ops/groups", n, "groups")
-                except Exception:  # noqa: BLE001, S112 -- a node starting or leaving: counted as holding nothing new
+                except Exception as e:
+                    if _refused(e):
+                        raise
                     continue
                 for g in groups:
                     if g.get("family") == "tenant" and g.get("role") != "none":
@@ -79,8 +89,9 @@ class Holders:
                     org = (a.get("scope") or {}).get("org")
                     if org:
                         apps[a["app"]] = org
-            except Exception:  # noqa: BLE001, S110 -- kept from the last read
-                pass
+            except Exception as e:
+                if _refused(e):
+                    raise
             self._orgs, self._apps, self._at = orgs, apps, time.time()
 
     def org_of(self, about) -> str | None:

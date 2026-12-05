@@ -361,6 +361,9 @@ class HoldingFleet:
         return self.members
 
     def ops_get(self, path, node=None):
+        limit = int(path.split("limit=")[1].split("&")[0]) if "limit=" in path else 100
+        if not 1 <= limit <= 100:  # the node's MAX_REPORT_PAGE
+            raise rv2.HttpError(400, {"error": "BAD_LIMIT", "message": "limit is 1 to 100"})
         if path.startswith("ops/groups"):
             return {"groups": [{"family": "tenant", "key": org, "role": "voter"}
                                for org, nodes in self.held.items() if node in nodes]
@@ -395,6 +398,11 @@ class Holders(unittest.TestCase):
         for about in (None, "auth/me", ("whoami",), "orgs/" + "Z" * 22):
             self.assertEqual(h.order([3, 4, 5, 1, 2], about, "g"), [3, 4, 5, 1, 2])
         self.assertEqual(h.steered, {})
+
+    def test_a_refused_query_is_raised_not_read_as_holding_nothing(self):
+        h = self.holders()
+        with mock.patch.object(upgrade_relay, "PAGE", 1000), self.assertRaises(rv2.HttpError):
+            h.order([1, 2, 3, 4, 5], f"orgs/{ORG_A}", "g")
 
     def test_relays_count_from_zero_after_a_restart_and_name_a_node_judging_without_a_copy(self):
         before = {1: (10, 0), 2: (5, 0), 3: (7, 1)}
