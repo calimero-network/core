@@ -194,6 +194,51 @@ final class SealedTransportTests: XCTestCase {
         XCTAssertEqual(node.handshakes, 2)
     }
 
+    func testMarksAResendAfterUnknownSessionWithTheRequestItRepeatsAndAFreshRequestNot() async throws {
+        let node = SealedStandInNode { _ in .ok(#""done""#) }
+        node.install()
+        let sealed = try transport(node)
+        func resendOf(_ index: Int) -> String? {
+            node.requests[index].headers.first { $0.0 == SealedTransport.resendOfHeader }?.1
+        }
+
+        _ = try await sealed.data(for: request("/admin-api/invites", method: "POST", body: #"{"n":1}"#))
+        node.forgeUnknownSessionOnce()
+        let (body, _) = try await sealed.data(for: request("/admin-api/invites", method: "POST", body: #"{"n":2}"#))
+
+        XCTAssertEqual(String(decoding: body, as: UTF8.self), #""done""#)
+        XCTAssertEqual(node.requests.map(\.body), [#"{"n":1}"#, #"{"n":2}"#, #"{"n":2}"#])
+        XCTAssertNil(resendOf(0))
+        XCTAssertNil(resendOf(1))
+        let proof = try XCTUnwrap(resendOf(2))
+        let parts = proof.split(separator: ".").map(String.init)
+        XCTAssertEqual(parts.count, 3)
+        XCTAssertEqual(parts.dropFirst().first, "2")
+        XCTAssertTrue(node.resendProofHolds(proof), "the node does not accept \(proof)")
+        XCTAssertEqual(node.handshakes, 2)
+
+        _ = try await sealed.data(for: request("/admin-api/invites", method: "POST", body: #"{"n":3}"#))
+        XCTAssertNil(resendOf(3))
+    }
+
+    func testDoesNotSendARequestAgainOnceItsSessionMayHaveLapsed() async throws {
+        let node = SealedStandInNode { _ in .ok() }
+        node.install()
+        // A session that lapses as it opens: the node keeps nothing of it by
+        // the time it answers, so a resend could not be told from the original.
+        node.lifetime = 0
+        let sealed = try transport(node)
+        node.forgeUnknownSessionOnce()
+        do {
+            _ = try await sealed.data(for: request("/admin-api/invites", method: "POST", body: "{}"))
+            XCTFail("a request whose session lapsed was sent again")
+        } catch let error as SealedTransportError {
+            XCTAssertEqual(error.code, "unknown_session")
+            XCTAssertTrue(error.message.contains("lapsed with a request in it"), error.message)
+        }
+        XCTAssertEqual(node.requests.count, 1)
+    }
+
     func testAttestsAgainThroughTheCallerWhenTheNodeRestarted() async throws {
         let node = SealedStandInNode { _ in .ok() }
         node.install()
@@ -470,6 +515,10 @@ final class SealedStandInNode: @unchecked Sendable {
     private let answer: @Sendable (SealedStandInRequest) -> SealedStandInAnswer
     private var secret = Curve25519.KeyAgreement.PrivateKey()
     private var sessions: [Data: SealedStandInKeys] = [:]
+    /// Every session's request key, forgotten or not, to check a resend's proof as the node does.
+    private var requestKeys: [Data: SymmetricKey] = [:]
+    private var forgeNext = false
+    private var _lifetime: UInt32 = 3600
     private var _handshakes = 0
     private var _attests = 0
     private var _plain = 0
@@ -498,6 +547,33 @@ final class SealedStandInNode: @unchecked Sendable {
 
     func forgetSessions() {
         locked { sessions.removeAll() }
+    }
+
+    /// The session lifetime the node's handshake reply names, in seconds.
+    var lifetime: UInt32 {
+        get { locked { _lifetime } }
+        set { locked { _lifetime = newValue } }
+    }
+
+    /// Run the next request, then answer it with a forged `unknown_session`, as a relay can.
+    func forgeUnknownSessionOnce() {
+        locked { forgeNext = true }
+    }
+
+    /// Whether `value` is a resend proof the node accepts: the original session
+    /// id, request id and the AES-GCM tag of nothing under that session's
+    /// request key, as core's `server::resend_proof_holds` checks it.
+    func resendProofHolds(_ value: String) -> Bool {
+        let parts = value.split(separator: ".").map(String.init)
+        guard parts.count == 3, let requestId = UInt64(parts[1]),
+            let sessionId = try? Hex.decode(parts[0], label: "session", bytes: 16),
+            let tag = try? Hex.decode(parts[2], label: "tag", bytes: 16),
+            let key = locked({ requestKeys[sessionId] }),
+            let nonce = try? AES.GCM.Nonce(data: BigEndian.u64(requestId) + BigEndian.u32(UInt32.max)),
+            let box = try? AES.GCM.SealedBox(nonce: nonce, ciphertext: Data(), tag: tag)
+        else { return false }
+        let aad = Data("calimero.sealed.resend.v1\0".utf8) + sessionId
+        return (try? AES.GCM.open(box, using: key, authenticating: aad)) != nil
     }
 
     func install(attesting: Bool = false) {
@@ -561,10 +637,11 @@ final class SealedStandInNode: @unchecked Sendable {
         state.mixHash(ephemeral.publicKey.rawRepresentation)
         state.mixKey(try NoiseDH.dh(ephemeral, remote))
         let sessionId = randomBytes(16)
-        let sealed = try state.encryptAndHash(sessionId + Data([0, 0, 0x0e, 0x10]))
+        let sealed = try state.encryptAndHash(sessionId + BigEndian.u32(lifetime))
         let (requestKey, responseKey) = state.split()
         locked {
             _handshakes += 1
+            requestKeys[sessionId] = SymmetricKey(data: requestKey)
             sessions[sessionId] = SealedStandInKeys(
                 request: SymmetricKey(data: requestKey), response: SymmetricKey(data: responseKey))
         }
@@ -595,6 +672,11 @@ final class SealedStandInNode: @unchecked Sendable {
             body: String(decoding: inner.dropFirst(4 + length), as: UTF8.self))
         locked { _requests.append(seen) }
         let reply = answer(seen)
+        let forged: Bool = locked {
+            defer { forgeNext = false }
+            return forgeNext
+        }
+        if forged { return Self.refusal(409, "unknown_session") }
 
         var index: UInt32 = 0
         var out = Data()
