@@ -28,6 +28,7 @@ def _versions(v):
 @case
 class Approvals(DeepCase):
     name = "outbound-approvals"
+    since = "1.0.0-rc.42"
     area = "Governance"
     seeds = "an organization's outbound approval for a package and an account's own"
     verifies = ("each approval as its holder reads it (or the same refusal, where governance gives it to the "
@@ -106,6 +107,7 @@ def _backup(w, node):
 @case
 class OpsState(DeepCase):
     name = "ops-state"
+    since = "1.0.0-rc.42"
     exclusive = True  # quotas and pools are the cluster's
     area = "Ops"
     seeds = "account quotas changed, a per-organization quota override, a compute pool"

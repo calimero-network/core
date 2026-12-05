@@ -28,6 +28,7 @@ def settled_days(old, new):
 @case
 class History(DeepCase):
     name = "app-state-history"
+    since = "1.0.0-rc.42"
     area = "Apps"
     seeds = "an app with 40 writes (sets, overwrites, removals) and app metadata"
     verifies = ("every entry through each node, the length, the full event history from index 0 (the event "
@@ -362,6 +363,7 @@ def _nonempty(v):
 @case
 class Xcall(DeepCase):
     name = "xcall"
+    since = "1.0.0-rc.42"
     area = "Apps"
     seeds = ("two apps of an organization; writes relayed from one to the other (xcall), one refused by the "
              "callee, one dead-lettered")
@@ -453,6 +455,7 @@ class XcallBatch(DeepCase):
 @case
 class Search(DeepCase):
     name = "full-text-search"
+    since = "1.0.0-rc.42"
     area = "Apps"
     seeds = "notes in an app's full-text index (title and body), one dropped"
     verifies = ("each search answers the same notes through every node (each rebuilds its index); a note "
@@ -495,7 +498,7 @@ class SearchAny(DeepCase):
 
     def populate(self, w):
         quinn = person(w, "quinn")
-        app = quinn.deploy(kv_wasm(w), "search-any")
+        app = quinn.deploy(kv_wasm(w, self.since), "search-any")
         for i, (t, b) in {"a1": ("Reset your password", "we email you a reset link"),
                           "a2": ("Change your email", "update the address we write to"),
                           "a3": ("Billing", "invoices and refunds")}.items():
@@ -522,6 +525,7 @@ class SearchAny(DeepCase):
 @case
 class Presence(DeepCase):
     name = "presence"
+    since = "1.0.0-rc.42"
     area = "Apps"
     seeds = "presence published in an app (ephemeral: it expires by design, so nothing is carried)"
     verifies = "presence publishes and reads back through every node, in the mixed cluster and after"
@@ -544,6 +548,7 @@ class Presence(DeepCase):
 @case
 class TransferMove(DeepCase):
     name = "app-transfer-move"
+    since = "1.0.0-rc.42"
     area = "Apps"
     seeds = ("an app handed to another member of its organization (transfer); an app moved to another "
              "organization with its members")
@@ -611,6 +616,7 @@ USAGE_VOLATILE = VOLATILE | {"developerFuelToday", "developerWritesToday", "toda
 @case
 class Usage(DeepCase):
     name = "usage-and-storage"
+    since = "1.0.0-rc.42"
     area = "Metering"
     seeds = "an organization's app with writes; the account's and the organization's usage"
     verifies = ("the app's per-day usage history (earlier days unchanged, today's figures only grow), the "

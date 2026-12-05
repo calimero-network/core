@@ -10,6 +10,7 @@ from upgrade_path import case
 @case
 class Teams(DeepCase):
     name = "teams"
+    since = "1.0.0-rc.42"
     area = "Teams"
     seeds = ("an open team; a closed team with a lead, a member, a read-only member and a removed member; a "
              "private child team; an app on each")
@@ -83,6 +84,7 @@ class Teams(DeepCase):
 @case
 class AppTeams(DeepCase):
     name = "app-teams"
+    since = "1.0.0-rc.42"
     area = "Teams"
     seeds = ("two packages' instances in an organization given app teams (ScopeApps): one closed keeping "
              "one member, one open")

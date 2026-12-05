@@ -75,7 +75,7 @@ def not_covered(area: str, what: str, why: str):
 
 class DeepCase(Case):
     area = ""
-    since = "1.0.0-rc.42"
+    since = "1.0.0"
     # The first release that no longer has what the case seeds (a release from it on
     # cannot make that data, so a roll from it carries none): `None` while every
     # release still makes it. Rolls from a release before it run the case as usual.
@@ -588,8 +588,18 @@ def scratch(w, name) -> Path:
     return d
 
 
-def kv_wasm(w) -> Path:
-    return fixture(w, "kv-dev.wasm")
+def kv_wasm(w, since: str | None = None) -> Path:
+    """The kv component a case deploys: the old release's (`kv-dev.wasm`), or, for a case whose
+    `since` the old release predates (seeded after the roll, using kv methods that release lacks),
+    this tree's, unpacked from the kv package the harness signs as the app upgrade (`kv_next`)."""
+    if since is None or release_key(w.fixtures["from_version"]) >= release_key(since):
+        return fixture(w, "kv-dev.wasm")
+    out = scratch(w, "kv-this-tree") / "kv.wasm"
+    if not out.exists():
+        with tarfile.open(w.fixtures["kv_next"]) as tar:
+            member = next(m for m in tar.getmembers() if m.name.lstrip("./") == "app.wasm")
+            out.write_bytes(tar.extractfile(member).read())
+    return out
 
 
 def install(p: Person, w, name):

@@ -18,6 +18,7 @@ from upgrade_path import case
 @case
 class Packages(DeepCase):
     name = "packages"
+    since = "1.0.0-rc.42"
     area = "Packages"
     seeds = ("two signed releases installed from the registry and the second uninstalled again; an app on "
              "the first with data; an app from a dev bundle (raw component)")
@@ -164,6 +165,7 @@ def _did_key(pub: bytes) -> str:
 @case
 class Publishers(DeepCase):
     name = "publisher-binding"
+    since = "1.0.0-rc.42"
     area = "Packages"
     seeds = "a package signing key bound to an organization (its publisher)"
     verifies = "the binding and its generation as anyone reads them; a second key bound on the new release"
@@ -208,6 +210,7 @@ def _finished(status, apps):
 @case
 class Migrations(DeepCase):
     name = "app-upgrade-migration"
+    since = "1.0.0-rc.42"
     area = "Upgrades"
     seeds = ("notes 1.0.0 and 2.0.0 (state version 1 to 2) installed; an app upgraded to 2.0.0, one left on "
              "1.0.0, two upgraded by an organization-wide upgrade run")

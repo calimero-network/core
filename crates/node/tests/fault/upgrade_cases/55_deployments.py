@@ -319,6 +319,7 @@ def _grants(w, node=None):
 @case
 class DeployerGrants(DeepCase):
     name = "deployer-grants"
+    since = "1.0.0-rc.42"
     governance = ("open",)  # the granted run names an owner, who alone grants then
     area = "Deployments"
     seeds = ("the operator's deployer grants on the open cluster (`POST /ops/deployers`, signed with the operator "
