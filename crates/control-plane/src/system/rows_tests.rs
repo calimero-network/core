@@ -363,6 +363,9 @@ fn a_membership_change_writes_a_few_rows_however_large_the_organization() {
     let (group, mut state) = attached();
     let members: Vec<String> = (0..1000).map(|i| format!("m{i:04}")).collect();
     let names: Vec<&str> = members.iter().map(String::as_str).collect();
+    for m in &names {
+        let _new = state.accounts.records.insert((*m).into(), account(m));
+    }
     let _new = state.orgs.records.insert("o1".into(), org("o1", &names));
     commit(&group, &mut state);
     assert_eq!(reopened(&group).orgs.records["o1"].members.len(), 1000);
@@ -377,8 +380,9 @@ fn a_membership_change_writes_a_few_rows_however_large_the_organization() {
         .members
         .insert("newcomer".into(), OrgRole::Member);
     commit(&group, &mut state);
-    // The member's row and the members' count.
-    assert_eq!(store.handed() - before, 2);
+    // The member's row and the members' count, and root's row of the organization's
+    // members waiting for an account and that map's count: the newcomer has none yet.
+    assert_eq!(store.handed() - before, 4);
 
     let before = store.handed();
     let _gone = state
@@ -904,4 +908,68 @@ fn a_find_on_a_led_index_without_its_lead_stops() {
         .accounts
         .credentials
         .find("account", &[KeyPart::Str("alice".into())], None, None);
+}
+
+/// Root keeps each organization's members that have no account ([`super::Orgs::waiting`])
+/// exact as entries change its records: a member added without an account waits, one with an
+/// account does not, the account's making ends the wait, a member who leaves waits no more,
+/// and a deleted organization has no entry.
+#[test]
+fn root_knows_which_members_still_wait_for_an_account() {
+    let (group, mut s) = attached();
+    let _new = s.accounts.records.insert("alice".into(), account("alice"));
+    let _prev = s
+        .orgs
+        .records
+        .insert("acme".into(), org("acme", &["alice"]));
+    commit(&group, &mut s);
+    assert!(s.orgs.none_waiting("acme"), "alice has an account");
+
+    let o = s.orgs.records.get_mut("acme").unwrap();
+    let _prev = o.members.insert("bob".into(), OrgRole::Member);
+    let _prev = o.members.insert("carol".into(), OrgRole::Member);
+    commit(&group, &mut s);
+    let waiting = |s: &SystemState| s.orgs.waiting.get("acme").cloned().unwrap_or_default();
+    assert_eq!(waiting(&s), ["bob".to_owned(), "carol".to_owned()].into());
+    assert_eq!(waiting(&reopened(&group)), waiting(&s), "stored");
+
+    let _new = s.accounts.records.insert("bob".into(), account("bob"));
+    s.orgs.account_made("bob");
+    commit(&group, &mut s);
+    assert_eq!(waiting(&s), ["carol".to_owned()].into());
+
+    let _gone = s
+        .orgs
+        .records
+        .get_mut("acme")
+        .unwrap()
+        .members
+        .remove("carol");
+    commit(&group, &mut s);
+    assert!(s.orgs.none_waiting("acme"), "carol left");
+    assert!(s.orgs.waiting.is_empty());
+
+    let _prev = s
+        .orgs
+        .records
+        .get_mut("acme")
+        .unwrap()
+        .members
+        .insert("dave".into(), OrgRole::Member);
+    commit(&group, &mut s);
+    assert!(!s.orgs.none_waiting("acme"));
+    let _gone = s.orgs.records.remove("acme");
+    commit(&group, &mut s);
+    assert!(s.orgs.waiting.is_empty(), "the organization went");
+    assert!(reopened(&group).orgs.waiting.is_empty());
+}
+
+/// A tenant keeps no waiting set: its accounts are those it was handed, not root's.
+#[test]
+fn a_tenant_keeps_no_waiting_set() {
+    let (group, mut s) = attached();
+    s.own_org = Some("acme".into());
+    let _prev = s.orgs.records.insert("acme".into(), org("acme", &["bob"]));
+    commit(&group, &mut s);
+    assert!(s.orgs.waiting.is_empty());
 }

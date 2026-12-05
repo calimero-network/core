@@ -1006,6 +1006,11 @@ impl<K: Ord + Clone, V: Clone, L> TrackedMap<K, V, L> {
         self.map
     }
 
+    /// Each key changed since the last flush, with its value before.
+    pub fn changes(&self) -> impl Iterator<Item = (&K, Option<&V>)> {
+        self.before.iter().map(|(k, v)| (k, v.as_ref()))
+    }
+
     /// Write the rows of the keys changed since the last flush.
     pub fn flush(&mut self, name: &str, store: &mut Store)
     where

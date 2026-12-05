@@ -1681,6 +1681,20 @@ pub struct OutboundApproval {
 }
 
 impl Org {
+    /// A digest of the organization's member ids: SHA-256 over each id, length-prefixed, in
+    /// order, hex. Two copies with the same members have the same digest, so root can tell
+    /// its mirror holds every member a tenant does without either sending them
+    /// (`Node::unbind_if_spent`).
+    #[must_use]
+    pub fn members_digest(&self) -> String {
+        let mut input = Vec::new();
+        for id in self.members.keys() {
+            input.extend_from_slice(&(id.len() as u64).to_be_bytes());
+            input.extend_from_slice(id.as_bytes());
+        }
+        hex::encode(calimero_identity::sha256(&input))
+    }
+
     /// The part of this organization that judges `accounts`' standing in it:
     /// their roles and organization-wide capabilities ([`Self::role`],
     /// [`Self::org_caps`]), the default capabilities, and nothing else — no

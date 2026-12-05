@@ -56,6 +56,13 @@ pub struct Orgs {
         skip_serializing_if = "rows::skip::empty_map"
     )]
     pub held_deleted: TrackedMap<OrgId, HeldDeletedOrg>,
+    /// Root only: each organization's members root holds no account for, the sign-ups an
+    /// invite admitted whose `CreateAccount` has not committed. Kept exact as root's records
+    /// change ([`SystemState::settle_waiting`]) and as accounts are made
+    /// ([`Orgs::account_made`]), so `Node::unbind_if_spent` reads one entry where it read
+    /// every member's account. Left out when empty.
+    #[serde(default, skip_serializing_if = "rows::skip::empty_map")]
+    pub waiting: TrackedMap<OrgId, BTreeSet<AccountId>>,
 }
 
 impl Orgs {
@@ -65,6 +72,7 @@ impl Orgs {
         self.invites = TrackedMap::load(store, "invites");
         self.invite_org = TrackedMap::load(store, "invite_org");
         self.held_deleted = TrackedMap::load(store, "held_deleted_orgs");
+        self.waiting = TrackedMap::load(store, "org_waiting");
     }
 
     /// Hand the changed keys of each map to `store` ([`SystemState::flush`]).
@@ -73,6 +81,7 @@ impl Orgs {
         self.invites.flush("invites", store);
         self.invite_org.flush("invite_org", store);
         self.held_deleted.flush("held_deleted_orgs", store);
+        self.waiting.flush("org_waiting", store);
     }
 
     /// Every row of these maps, into `out` ([`SystemState::to_rows`]).
@@ -81,6 +90,82 @@ impl Orgs {
         self.invites.write_all("invites", out);
         self.invite_org.write_all("invite_org", out);
         self.held_deleted.write_all("held_deleted_orgs", out);
+        self.waiting.write_all("org_waiting", out);
+    }
+
+    /// Account `account` was made: no organization waits for it any more.
+    pub(super) fn account_made(&mut self, account: &str) {
+        let held: Vec<OrgId> = self
+            .waiting
+            .iter()
+            .filter(|(_, w)| w.contains(account))
+            .map(|(org, _)| org.clone())
+            .collect();
+        for org in held {
+            let empty = self.waiting.get_mut(&org).is_some_and(|w| {
+                let _gone = w.remove(account);
+                w.is_empty()
+            });
+            if empty {
+                let _gone = self.waiting.remove(&org);
+            }
+        }
+    }
+
+    /// Whether every member of `org` has an account on root (read on root).
+    #[must_use]
+    pub fn none_waiting(&self, org: &str) -> bool {
+        self.waiting.get(org).is_none_or(BTreeSet::is_empty)
+    }
+}
+
+impl SystemState {
+    /// Bring [`Orgs::waiting`] to the organizations' records as this entry changed them: a
+    /// member added without an account waits, one gone waits no more, and an organization
+    /// gone has no entry. One account read per member added, none per member kept. Root's
+    /// only: called before the records are flushed ([`SystemState::flush`]).
+    pub(super) fn settle_waiting(&mut self) {
+        let mut changed: Vec<(OrgId, Vec<AccountId>, Vec<AccountId>)> = Vec::new();
+        for (org, old) in self.orgs.records.changes() {
+            let new = self.orgs.records.get(org);
+            let (old, new) = (old.map(|o| &o.members), new.map(|o| &o.members));
+            if old == new {
+                continue;
+            }
+            let empty = BTreeMap::new();
+            let (old, new) = (old.unwrap_or(&empty), new.unwrap_or(&empty));
+            let added = new
+                .keys()
+                .filter(|a| !old.contains_key(*a))
+                .filter(|a| !self.accounts.records.contains_key(a.as_str()))
+                .cloned()
+                .collect();
+            let gone = old
+                .keys()
+                .filter(|a| !new.contains_key(*a))
+                .cloned()
+                .collect();
+            changed.push((org.clone(), added, gone));
+        }
+        for (org, added, gone) in changed {
+            if !self.orgs.records.contains_key(&org) {
+                let _gone = self.orgs.waiting.remove(&org);
+                continue;
+            }
+            if added.is_empty() && !self.orgs.waiting.contains_key(&org) {
+                continue;
+            }
+            let mut w = self.orgs.waiting.get(&org).cloned().unwrap_or_default();
+            w.extend(added);
+            for a in &gone {
+                let _gone = w.remove(a);
+            }
+            if w.is_empty() {
+                let _gone = self.orgs.waiting.remove(&org);
+            } else {
+                let _prev = self.orgs.waiting.insert(org, w);
+            }
+        }
     }
 }
 

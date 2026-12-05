@@ -42,8 +42,9 @@ pub struct OrgReadRequest {
     /// a sign-up with it is judged where the invite's uses and expiry are.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub invite: Option<String>,
-    /// Answer every member's account id as well (`OrgReadAnswer::members`): whether every
-    /// member a sign-up admitted has an account yet (`Node::unbind_if_spent`).
+    /// Answer the digest of the organization's member ids as well
+    /// (`OrgReadAnswer::members_digest`): whether root's mirror holds every member the tenant
+    /// does (`Node::unbind_if_spent`).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub members: bool,
 }
@@ -57,9 +58,10 @@ pub struct OrgReadAnswer {
     /// The invite asked for, when the organization's group holds it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub invite: Option<crate::types::Invite>,
-    /// Every member's account id, when asked for (`OrgReadRequest::members`).
+    /// The digest of the organization's member ids (`Org::members_digest`), when asked for
+    /// (`OrgReadRequest::members`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub members: Option<Vec<String>>,
+    pub members_digest: Option<String>,
 }
 
 /// The node that last answered for each tenant group, asked first next time.
@@ -375,9 +377,9 @@ impl Node {
     }
 
     /// Whether organization `org`'s invite `key` is spent (its group holds it no more), and if
-    /// so every member's account id, from its tenant group's leader: `None` when no node
-    /// answered or the invite is still held.
-    pub(crate) async fn spent_invite_members(&self, org: &str, key: &str) -> Option<Vec<String>> {
+    /// so the digest of its member ids (`Org::members_digest`), from its tenant group's
+    /// leader: `None` when no node answered or the invite is still held.
+    pub(crate) async fn spent_invite_members(&self, org: &str, key: &str) -> Option<String> {
         let a = self
             .ask_org_leader_for(OrgReadRequest {
                 org: org.to_owned(),
@@ -386,7 +388,9 @@ impl Node {
                 members: true,
             })
             .await?;
-        a.invite.is_none().then(|| a.members.unwrap_or_default())
+        a.invite
+            .is_none()
+            .then(|| a.members_digest.unwrap_or_default())
     }
 
     /// `body` asked of its organization's tenant group's leader: the leader that last
@@ -474,23 +478,21 @@ impl Node {
                 "the organization's group did not apply its read index in time",
             ));
         }
-        let (seen, invite, members) = g.read_local(|m, _| {
+        let (seen, invite, members_digest) = g.read_local(|m, _| {
             let o = m.state.orgs.records.get(org);
             let seen = o.map(|o| o.as_seen_by(accounts.iter().map(String::as_str)));
-            let members = o
-                .filter(|_| members)
-                .map(|o| o.members.keys().cloned().collect());
+            let digest = o.filter(|_| members).map(Org::members_digest);
             let invite = invite
                 .and_then(|k| m.state.orgs.invites.get(k))
                 .filter(|i| i.org == org)
                 .cloned();
-            (seen, invite, members)
+            (seen, invite, digest)
         });
         Ok(OrgReadAnswer {
             index,
             org: seen,
             invite,
-            members,
+            members_digest,
         })
     }
 }

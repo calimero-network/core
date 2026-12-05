@@ -407,6 +407,7 @@ fn create_account(
     let signed_in = refresh.as_ref().and_then(|grant| sign_in_of(&grant.record));
     let id = account.account_id.clone();
     let _prev = state.accounts.records.insert(id.clone(), account);
+    state.orgs.account_made(&id);
     if let Some(entry) = signed_in {
         state.record_activity(&id, entry);
     }

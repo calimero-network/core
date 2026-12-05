@@ -679,22 +679,37 @@ async fn an_org_invite_redeemer_still_waiting_gets_its_account_after_the_last_us
     }
     // The second takes the last use and finishes while the first still waits.
     let (_second, _s) = sign_up(&c, 2, "second", Some(&token)).await.unwrap();
+    let key = calimero_node::proof::invite_key(&token);
+    let node = &c.nodes[0].as_ref().unwrap().node;
+    let _fresh = node.sys_fresh().await;
+    assert!(
+        node.sys(|s| s.orgs.invite_org.contains_key(&key)),
+        "the invite stays bound while a member it admitted waits for an account"
+    );
+    assert_eq!(
+        node.sys(|s| s
+            .orgs
+            .waiting
+            .get(&org)
+            .map(std::collections::BTreeSet::len)),
+        Some(1),
+        "root knows the one member still waiting"
+    );
     calimero_node::testing::hold_sign_up(&url, held, false);
     first
         .await
         .unwrap()
         .expect("the first redeemer's sign-up, its use already spent");
 
-    let node = &c.nodes[0].as_ref().unwrap().node;
     let _fresh = node.sys_fresh().await;
     assert_eq!(
         node.sys(|s| s.accounts.records.len()),
         3,
         "alice and both invited"
     );
-    let key = calimero_node::proof::invite_key(&token);
     assert!(
         node.sys(|s| !s.orgs.invite_org.contains_key(&key)),
         "the spent invite left the routing directory"
     );
+    assert!(node.sys(|s| s.orgs.none_waiting(&org)), "no one waits");
 }

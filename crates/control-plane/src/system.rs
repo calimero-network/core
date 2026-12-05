@@ -1289,6 +1289,9 @@ impl SystemState {
     /// map's and set's keys it changed, and each small field it took mutably whose bytes
     /// changed. A state with no store forgets which those were.
     pub fn flush(&mut self, tx: &mut dyn rows::RowWrites) {
+        if self.own_org.is_none() {
+            self.settle_waiting();
+        }
         let mut store = self.store.0.clone().unwrap_or_default();
         macro_rules! flush {
             ($($f:ident),*) => { $( self.$f.flush(stringify!($f), &mut store); )* };

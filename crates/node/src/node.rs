@@ -4428,24 +4428,48 @@ impl Node {
     /// account on root: the directory names live invites only, and root admits a sign-up's
     /// account by it (`accounts::reserved_org`). A sign-up whose use was spent but whose
     /// `CreateAccount` has not committed yet keeps it bound, and its own call here unbinds
-    /// it once its account is made; the tenant's state is read before root's, so the last of
-    /// them to commit its account sees every other's. Best effort: a stale entry admits no
-    /// one and routes a redemption to a tenant that refuses it, so a member left without an
-    /// account by a sign-up that never finishes, which keeps every invite of `org` spent
-    /// meanwhile bound, is harmless.
+    /// it once its account is made: the tenant is read first, then root once its mirror of
+    /// `org` holds the same members (the same `Org::members_digest`), so root holds every
+    /// member the tenant admitted, and the last of them to commit its account sees every
+    /// other's. Root keeps the members still waiting for an account (`Orgs::waiting`), so this
+    /// reads one entry and hashes the member ids in memory, where it read every member's
+    /// account. Best effort: a stale entry admits no one and routes a redemption to a tenant
+    /// that refuses it, so a member left without an account by a sign-up that never
+    /// finishes, which keeps every invite of `org` spent meanwhile bound, is harmless, as is a
+    /// mirror that does not catch up in time.
     pub(crate) async fn unbind_if_spent(&self, invite_key: &str, org: &str) {
-        // A node that holds no copy of the organization asks its leader.
-        let admitted = if self.reads_org_remotely(org) {
-            self.spent_invite_members(org, invite_key).await
-        } else {
-            let _fresh = self.org_fresh(org).await;
-            self.spent_here(invite_key, org)
-        };
-        let Some(admitted) = admitted else {
-            return;
-        };
-        let _caught_up = self.sys_fresh().await;
-        if !self.sys(|s| admitted.iter().all(|a| s.accounts.records.contains_key(a))) {
+        let deadline = tokio::time::Instant::now() + SYSTEM_WRITE_TIMEOUT;
+        loop {
+            // A node that holds no copy of the organization asks its leader.
+            let tenant = if self.reads_org_remotely(org) {
+                self.spent_invite_members(org, invite_key).await
+            } else {
+                let _fresh = self.org_fresh(org).await;
+                self.spent_here(invite_key, org)
+            };
+            let Some(tenant) = tenant else {
+                return;
+            };
+            let _caught_up = self.sys_fresh().await;
+            let mirrored = self.sys(|s| {
+                s.orgs
+                    .records
+                    .get(org)
+                    .is_some_and(|o| o.members_digest() == tenant)
+            });
+            if mirrored {
+                break;
+            }
+            if tokio::time::Instant::now() >= deadline {
+                return;
+            }
+            if let Some(index) = self.hosted_tenant(org).map(|g| g.applied()) {
+                Box::pin(self.mirror_tenant(org, index)).await;
+            } else {
+                tokio::time::sleep(Duration::from_millis(50)).await;
+            }
+        }
+        if !self.sys(|s| s.orgs.none_waiting(org)) {
             return;
         }
         let _unbound = self
@@ -4456,9 +4480,10 @@ impl Node {
             .await;
     }
 
-    /// [`Node::unbind_if_spent`]'s question, on this node's copy of organization `org`: every
-    /// member's account id once invite `invite_key` is spent; `None` while it is held.
-    fn spent_here(&self, invite_key: &str, org: &str) -> Option<Vec<String>> {
+    /// [`Node::unbind_if_spent`]'s question, on this node's copy of organization `org`: the
+    /// digest of its member ids (`Org::members_digest`) once invite `invite_key` is spent;
+    /// `None` while it is held.
+    fn spent_here(&self, invite_key: &str, org: &str) -> Option<String> {
         self.hosted_tenant(org).and_then(|g| {
             g.read_local(|m, _| {
                 (!m.state.orgs.invites.contains_key(invite_key)).then(|| {
@@ -4466,7 +4491,7 @@ impl Node {
                         .orgs
                         .records
                         .get(org)
-                        .map(|o| o.members.keys().cloned().collect::<Vec<_>>())
+                        .map(crate::types::Org::members_digest)
                         .unwrap_or_default()
                 })
             })
