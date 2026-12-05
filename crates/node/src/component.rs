@@ -1131,15 +1131,13 @@ pub struct ComponentHead {
     /// The actions started and not ended.
     #[serde(default)]
     pub actions: ActionsHead,
-    /// The ids of the runs that are queued or running (at most `MAX_ACTIVE_RUNS`).
+    /// The ids of the app's runs that are queued or running (at most `MAX_ACTIVE_RUNS`); a job's
+    /// runs are in `jobRuns` alone.
     #[serde(default)]
     pub active_runs: BTreeSet<String>,
-    /// The last finished runs, oldest first; their records are kept until they leave it.
+    /// The app's last finished runs, oldest first; their records are kept until they leave it.
     #[serde(default)]
     pub finished_runs: VecDeque<String>,
-    /// The active runs a job started (ticks): in `active_runs`, but never the app code's.
-    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
-    pub job_runs: BTreeSet<String>,
     /// The ids of the jobs that are open (at most `MAX_OPEN_JOBS`).
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
     pub open_jobs: BTreeSet<String>,
