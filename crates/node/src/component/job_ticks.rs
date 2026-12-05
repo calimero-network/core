@@ -14,7 +14,9 @@ use serde_json::{json, Value};
 
 use super::blobs::BlobRecord;
 use super::budget::Units;
-use super::jobs::{job_file_id, Delivery, Job, JobPin, JobState, JobStep};
+use super::jobs::{
+    job_file_id, Delivery, Job, JobPin, JobState, JobStep, StepEnd, StepRow, StepStatus,
+};
 use super::pipelines::BUDGET_EXHAUSTED;
 use super::runs::{ComputeStart, RunInputRef, RunRecord, RunState};
 use super::{parse_hex32, FileMark, FinalEntry};
@@ -23,7 +25,7 @@ use crate::app::AppMachine;
 pub const MAX_TICK_STARTS: usize = 256; // steps one tick starts
 pub const MAX_TICK_DELIVERS: usize = 256; // files one tick delivers
 pub const MAX_TICK_LOOKUPS: usize = 4_096; // job files one tick's commands name, all told
-pub const MAX_STEP_NAME_BYTES: usize = 128; // a step's name, part of its run id
+pub const MAX_STEP_NAME_BYTES: usize = 128; // a step's name
 pub const MAX_DELIVER_NAME_BYTES: usize = 255; // a delivered file's name
 pub const MAX_FAIL_REASON_BYTES: usize = 128; // the runner's own fail reason
 pub const MAX_JOB_RUNS: u32 = 20_000; // ticks and steps one job starts, bounding empty ticks
@@ -189,14 +191,17 @@ pub fn judge_commands(
                 if !fits || args.len() > host::MAX_COMPUTE_ARGS_BYTES {
                     return Err(BAD_COMMANDS);
                 }
-                let _resolved = job.resolve(&s.method, &known)?;
+                let resolved = job.resolve(&s.method, &known)?;
                 let inputs = (s.inputs.iter())
                     .map(|cid| look(cid))
                     .collect::<Option<Vec<_>>>();
+                // The index, not the runner's step name, names the run: run ids reach the head.
+                let index = tick_out.starts.len();
                 tick_out.starts.push(JobStep {
-                    run: format!("{}.s{tick}.{}", job.id, s.step),
+                    run: format!("{}.s{tick}.{index}", job.id),
                     step: s.step,
                     method: s.method,
+                    resolved,
                     args: Bytes(args),
                     inputs: inputs.ok_or(BAD_COMMANDS)?,
                 });
@@ -222,7 +227,7 @@ pub fn judge_commands(
     Ok(tick_out)
 }
 
-/// A step's name: 1 to `MAX_STEP_NAME_BYTES` bytes, with no `.` or `/`, as its run id holds it.
+/// A step's name: 1 to `MAX_STEP_NAME_BYTES` bytes, with no `.` or `/`.
 fn step_name_fits(name: &str) -> bool {
     (1..=MAX_STEP_NAME_BYTES).contains(&name.len()) && !name.contains(['.', '/'])
 }
@@ -340,12 +345,75 @@ impl AppMachine {
                 if job.runs.saturating_add(runs) > MAX_JOB_RUNS {
                     return self.end_job(job, JobState::Failed, Some(TOO_MANY_RUNS));
                 }
-                // The steps run once steps from commands land; until then the job waits on them.
                 job.runs += runs;
-                job.steps = commands.starts;
+                if !self.start_steps(tx, entry.ts_ms, &mut job, tick, commands.starts) {
+                    return self.end_job(job, JobState::Failed, Some(STEP_NOT_STARTED));
+                }
+                if job.open_steps == 0 {
+                    return self.start_tick(tx, entry.ts_ms, job);
+                }
                 let _new = (self.state.component.tables.jobs()).insert(job.id.clone(), job);
             }
         }
+    }
+
+    /// Starts tick `tick`'s `steps` of `job` in start order, each granted from what the budget has
+    /// left past the runner's caps, kept for the next tick; one with no grant ends `budget`
+    /// unstarted. False, starting none, when a step's run id is already known.
+    fn start_steps(
+        &mut self,
+        tx: &mut StateTx<'_>,
+        ts_ms: u64,
+        job: &mut Job,
+        tick: u32,
+        steps: Vec<JobStep>,
+    ) -> bool {
+        let head = &self.state.component.head;
+        let runs = self.state.component.tables.runs();
+        if (steps.iter()).any(|s| head.active_runs.contains(&s.run) || runs.contains_key(&s.run)) {
+            return false;
+        }
+        let mut pool = job.budget.clone();
+        if let Ok(runner) = job.resolve(&job.runner, &self.job_pins(&job.id)) {
+            pool.hold(runner.caps);
+        }
+        let principal = job.principal.clone();
+        for (index, s) in (0u32..).zip(steps) {
+            let end = match pool.grant(s.resolved.caps) {
+                Some(grant) => {
+                    let start = ComputeStart {
+                        run: s.run.clone(),
+                        method: s.resolved.method,
+                        args: s.args,
+                        inputs: s.inputs,
+                        caps: grant,
+                        result_method: String::new(),
+                        owner: job.owner.clone(),
+                    };
+                    let pin = (Some(job.id.as_str()), s.resolved.bundle);
+                    if !self.start_run(tx, ts_ms, &principal, &start, pin) {
+                        return false;
+                    }
+                    pool.hold(grant);
+                    job.budget.hold(grant);
+                    job.open_steps += 1;
+                    None
+                }
+                None => Some(StepEnd {
+                    status: StepStatus::Failed,
+                    reason: Some(STEP_BUDGET.to_owned()),
+                    outputs: Vec::new(),
+                }),
+            };
+            let row = StepRow {
+                step: s.step,
+                run: s.run,
+                end,
+            };
+            let _new = (self.state.component.tables.job_steps())
+                .insert((job.id.clone(), tick, index), row);
+        }
+        true
     }
 
     /// Ends `job` in `state`, with `code` as its reason when given; it no longer counts as open.

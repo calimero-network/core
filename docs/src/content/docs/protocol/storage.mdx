@@ -116,6 +116,7 @@ holds a record type by its key, with the indexes it reads by:
 | `stepCache` | cache key | `age` (a counter in the head, raised with each write or use): the oldest entry is the index's first |
 | `jobs` | job id | |
 | `jobPins` | (job, package, version) | none: a job's pins are a range of the key |
+| `jobSteps` | (job, tick, index) | none: a tick's steps are a range of the key, in start order |
 | `jobDeliveries` | (job, delivery index) | none: a job's deliveries are a range of the key |
 
 Since hidden keys have no order on disk, the group's table keys are held in memory (read

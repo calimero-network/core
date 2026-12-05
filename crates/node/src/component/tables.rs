@@ -20,7 +20,7 @@ use calimero_collections::table::FieldSet;
 use calimero_log::{GroupState, StateTx};
 
 use super::action::ActionRecord;
-use super::jobs::{Delivery, Job, JobPin};
+use super::jobs::{Delivery, Job, JobPin, StepRow};
 use super::pipelines::{ItemRow, PipelineRun};
 use super::runs::RunRecord;
 use super::step_cache::CacheEntry;
@@ -83,6 +83,10 @@ table!(
 table!(
     /// The packages each job pinned, by `(job, package, version)`.
     JobPins, "jobPins", (String, String, String), JobPin
+);
+table!(
+    /// The steps of each job's ticks, by `(job, tick, index in start order)`.
+    JobSteps, "jobSteps", (String, u32, u32), StepRow
 );
 table!(
     /// The files each job delivered, by `(job, delivery index)`.
@@ -151,6 +155,7 @@ pub const VERSIONS: &[(&str, u32)] = &[
     (StepCache::NAME, StepCache::VERSION),
     (Jobs::NAME, Jobs::VERSION),
     (JobPins::NAME, JobPins::VERSION),
+    (JobSteps::NAME, JobSteps::VERSION),
     (JobDeliveries::NAME, JobDeliveries::VERSION),
 ];
 
@@ -252,6 +257,10 @@ impl AppTables {
     }
 
     pub fn job_pins(&self) -> Rows<JobPins> {
+        Rows::over(self.store.clone())
+    }
+
+    pub fn job_steps(&self) -> Rows<JobSteps> {
         Rows::over(self.store.clone())
     }
 
