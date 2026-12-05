@@ -622,25 +622,6 @@ pub(crate) async fn sign_up_redeemed(public_url: &str, name: &str) {
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    /// A timeout one test sets for its own node is not another node's, as tests in the `it`
-    /// binary share one process.
-    #[test]
-    fn a_shared_http_timeout_is_only_its_own_nodes() {
-        let ours = std::path::Path::new("/nonexistent/shared-http-timeout/ours");
-        let theirs = std::path::Path::new("/nonexistent/shared-http-timeout/theirs");
-        shared_http_timeout(ours, Duration::from_secs(3));
-        assert_eq!(
-            shared_http_timeout_override(ours),
-            Some(Duration::from_secs(3))
-        );
-        assert_eq!(shared_http_timeout_override(theirs), None);
-    }
-}
-
 /// Nodes placement never picks, by cluster name: the sparse mode of the cluster tests
 /// (`tests/harness/cluster.rs`, `CALIMERO_TEST_SPARSE`) keeps the nodes its tests talk to
 /// out of every tenant group and app, so each request reaches a node without a copy of the
@@ -662,4 +643,24 @@ pub(crate) fn unplaced(cluster: &str, id: u64) -> bool {
     UNPLACED
         .lock()
         .is_ok_and(|u| u.iter().any(|(c, ids)| c == cluster && ids.contains(&id)))
+}
+
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A timeout one test sets for its own node is not another node's, as tests in the `it`
+    /// binary share one process.
+    #[test]
+    fn a_shared_http_timeout_is_only_its_own_nodes() {
+        let ours = std::path::Path::new("/nonexistent/shared-http-timeout/ours");
+        let theirs = std::path::Path::new("/nonexistent/shared-http-timeout/theirs");
+        shared_http_timeout(ours, Duration::from_secs(3));
+        assert_eq!(
+            shared_http_timeout_override(ours),
+            Some(Duration::from_secs(3))
+        );
+        assert_eq!(shared_http_timeout_override(theirs), None);
+    }
 }

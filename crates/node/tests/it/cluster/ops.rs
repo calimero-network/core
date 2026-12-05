@@ -49,7 +49,9 @@ async fn a_quota_post_changes_only_what_it_names() {
 async fn the_ops_token_can_be_given_as_a_hash_and_metrics_count() {
     use sha2::Digest;
     let hash = hex::encode(sha2::Sha256::digest(b"hashed-secret"));
-    let c = Cluster::start_with(3, |cfg| {
+    // Dense, never sparse (`CALIMERO_TEST_SPARSE`): it counts the system voters of a three-node
+    // cluster.
+    let c = Cluster::start_dense_with(3, |cfg| {
         cfg.ops_token = None;
         cfg.ops_token_sha256 = Some(hash.clone());
     })
@@ -141,7 +143,9 @@ async fn ops_status_reports_outbound_as_counts() {
 /// and its pages, read `limit` at a time, add up to the whole list.
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
 async fn each_node_lists_its_control_plane_groups_for_the_operator() {
-    let c = Cluster::start(3).await;
+    // Dense, never sparse (`CALIMERO_TEST_SPARSE`): it expects every node to list the tenant group,
+    // which only its holders do.
+    let c = Cluster::start_dense(3).await;
     let (alice, _pk) = signed_up(&c, 0, "alice").await;
     let org = alice
         .orgs()

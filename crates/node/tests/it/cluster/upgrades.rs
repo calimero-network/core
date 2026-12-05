@@ -229,7 +229,9 @@ async fn own_report(cl: &Client, app: &str) -> String {
 /// it has not approved yet and the newer releases it could upgrade to.
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
 async fn app_versions_and_release_approvals_are_reported_without_names() {
-    let c = Cluster::start_with(3, |cfg| {
+    // Dense, never sparse (`CALIMERO_TEST_SPARSE`): it gives its nodes releases by id and counts
+    // the replicas on them.
+    let c = Cluster::start_dense_with(3, |cfg| {
         // The operator rolled node 3 onto a new release.
         cfg.tee_release = Some(if cfg.node_id == 3 { "2.0.0" } else { "1.0.0" }.into());
     })
@@ -474,7 +476,10 @@ async fn app_versions_and_release_approvals_are_reported_without_names() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
 async fn an_operator_upgrade_is_reported_as_the_operators() {
     use calimero_node::system::{Authority, Governance};
-    let c = Cluster::start_with(3, |cfg| {
+    // Dense, never sparse (`CALIMERO_TEST_SPARSE`) until an operator's app upgrade relays: on a
+    // node without a copy of the organization it answers `503`
+    // (https://github.com/calimero-network/core/issues/5945).
+    let c = Cluster::start_dense_with(3, |cfg| {
         cfg.governance = Governance {
             app_upgrades: Authority::Operator,
             ..Governance::default()

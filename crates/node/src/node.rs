@@ -33,7 +33,7 @@ pub(crate) mod disk;
 mod engines;
 mod job;
 pub(crate) mod org_read;
-mod peers;
+pub(crate) mod peers;
 pub(crate) mod read_index;
 pub(crate) mod recovery_disk;
 pub(crate) mod restore;

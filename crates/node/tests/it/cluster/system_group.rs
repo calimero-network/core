@@ -11,7 +11,9 @@ use super::*;
 /// (calimero-client-py `test_keeps_serving_after_a_node_dies`).
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
 async fn a_system_write_waits_for_a_leader_until_its_deadline() {
-    let mut c = Cluster::start(3).await;
+    // Dense, never sparse (`CALIMERO_TEST_SPARSE`): it stops nodes to take the system group's
+    // quorum away, which three more voters would keep.
+    let mut c = Cluster::start_dense(3).await;
     let (_alice, _pk) = signed_up(&c, 0, "alice").await;
     let leader = (0..3)
         .find(|i| c.nodes[*i].as_ref().unwrap().node.system.status().is_leader)
@@ -239,7 +241,9 @@ async fn a_lagging_system_replica_installs_a_snapshot_of_roots_rows() {
 /// saw a dropped connection rather than why.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_system_write_that_cannot_commit_answers_unavailable() {
-    let mut c = Cluster::start(3).await;
+    // Dense, never sparse (`CALIMERO_TEST_SPARSE`): it stops nodes to take the system group's
+    // quorum away, which three more voters would keep.
+    let mut c = Cluster::start_dense(3).await;
     let leader = (0..3)
         .find(|i| c.nodes[*i].as_ref().unwrap().node.system.status().is_leader)
         .expect("a system leader");

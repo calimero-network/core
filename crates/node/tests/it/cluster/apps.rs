@@ -154,7 +154,9 @@ async fn reported_last_write(cl: &Client, route: &str, app: &str) -> u64 {
 /// A restarted replica reads it back from its state.
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
 async fn an_apps_last_write_is_the_same_on_every_node_and_survives_a_restart() {
-    let mut c = Cluster::start(4).await;
+    // Dense, never sparse (`CALIMERO_TEST_SPARSE`): it counts which of its four nodes hold a
+    // replica, by index.
+    let mut c = Cluster::start_dense(4).await;
     let (alice, _pk) = signed_up(&c, 0, "alice").await;
     let (app, _ctx) = deploy(&alice, "kv", kv_wasm(), json!({})).await;
     let operator = ops(&c).await;

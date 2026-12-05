@@ -461,7 +461,9 @@ async fn a_first_installer_uninstalls_only_the_releases_it_may_use() {
 /// is answered as for a package that is not installed, and the system log does not grow.
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
 async fn an_uninstall_of_a_release_its_actor_may_not_use_logs_nothing() {
-    let c = Cluster::start(3).await;
+    // Dense, never sparse (`CALIMERO_TEST_SPARSE`): it waits for every node to host every tenant
+    // group.
+    let c = Cluster::start_dense(3).await;
     let publisher = ed25519_dalek::SigningKey::from_bytes(&[16; 32]);
     let (alice, _a) = signed_up(&c, 0, "alice").await;
     let (bob, _b) = signed_up(&c, 1, "bob").await;

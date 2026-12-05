@@ -8,7 +8,9 @@ use super::*;
 /// open the sealed channel). Off unless configured; it serves nothing else.
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
 async fn metrics_can_be_scraped_on_their_own_listener() {
-    let c = Cluster::start_with(3, |cfg| {
+    // Dense, never sparse (`CALIMERO_TEST_SPARSE`): it counts the system voters of a three-node
+    // cluster.
+    let c = Cluster::start_dense_with(3, |cfg| {
         cfg.metrics_listen = Some("127.0.0.1:0".parse().unwrap());
     })
     .await;
@@ -42,7 +44,9 @@ async fn metrics_can_be_scraped_on_their_own_listener() {
 /// ([placement design](https://github.com/calimero-network/core/blob/master/docs/design/system-group-placement.md)).
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
 async fn the_control_planes_share_of_a_node_is_on_its_metrics() {
-    let c = Cluster::start_with(3, |cfg| {
+    // Dense, never sparse (`CALIMERO_TEST_SPARSE`): it waits for the node it asks to host the
+    // organization's group.
+    let c = Cluster::start_dense_with(3, |cfg| {
         cfg.metrics_listen = Some("127.0.0.1:0".parse().unwrap());
     })
     .await;
@@ -170,7 +174,9 @@ fn sample(text: &str, metric: &str, labels: &str) -> Option<f64> {
 /// bytes are a gauge every replica reports alike.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn app_usage_is_counted_on_the_node_that_ran_the_wasm() {
-    let c = Cluster::start_with(3, |cfg| {
+    // Dense, never sparse (`CALIMERO_TEST_SPARSE`): it reads usage on the app's leader and a
+    // follower among the first three nodes.
+    let c = Cluster::start_dense_with(3, |cfg| {
         cfg.metrics_listen = Some("127.0.0.1:0".parse().unwrap());
     })
     .await;
@@ -368,7 +374,9 @@ async fn a_runs_memory_is_billed_at_its_peak_not_its_declared_memory() {
     // Under the 1,024 pages a run may hold, with room for what the module starts with.
     const PAGES: u32 = 900;
     const PAGE: f64 = 65_536.0;
-    let c = Cluster::start_with(1, |cfg| {
+    // Dense, never sparse (`CALIMERO_TEST_SPARSE`): it reads the usage of the one node it asks,
+    // which runs the WASM only as a replica.
+    let c = Cluster::start_dense_with(1, |cfg| {
         cfg.metrics_listen = Some("127.0.0.1:0".parse().unwrap());
     })
     .await;

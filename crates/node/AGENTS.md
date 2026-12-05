@@ -125,6 +125,11 @@ that implements it. A module's own detail is in its `//!` doc. Read
   `Node::org_fresh` on such a node fails at once and counts (`Node::fresh_without_copy`), so
   a route that should relay never judges on root's mirror. A system write about such an
   organization is written by a holder (`internal/system/write`, `Node::sys_write_on_holder`).
+  The cluster tests run again sparse
+  (`CALIMERO_TEST_SPARSE`, `tests/harness/cluster.rs`): three more nodes hold every organization,
+  the tests' clients reach only nodes without a copy, and each cluster asserts no node counted
+  one; a test about which nodes hold what starts with `Cluster::start_dense*`
+  ([testing](../../docs/src/content/docs/contribute/testing.mdx#nodes-without-a-copy-sparse-clusters)).
 - **One request per leader.** A follower asks a leader about every group it leads in one
   `internal/read-index` (`Node::leader_index`, `node/read_index.rs`), and a leader shares one
   confirmation among the peers asking (`led_read_index`); each index is still from a round begun

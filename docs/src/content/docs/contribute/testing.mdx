@@ -98,6 +98,35 @@ what the client sees. Name it for the behaviour
 (`teams_work_like_v1_subgroups`,
 `a_node_added_to_a_running_cluster_hosts_replicas`).
 
+### Nodes without a copy (sparse clusters)
+
+Three nodes hold every organization: each tenant group votes on three nodes and
+each app has three replicas. On such a cluster, a route that judges an
+organization where the node holds no copy, instead of relaying it to a holder
+([An organization a node holds no copy of](/protocol/reads/#an-organization-a-node-holds-no-copy-of)),
+can never fail a test. With `CALIMERO_TEST_SPARSE=1`, `Cluster::start(n)`
+starts `n` nodes and three more (`SPARSE_HOLDERS`). Placement never picks the
+first `n` (`calimero_node::testing::never_place`), so the three extra nodes hold
+every organization and app, and the test's clients, which talk to the first
+`n`, always reach a node without a copy. As the cluster drops, it asserts that
+no node counted a fresh read without a copy
+(`calimero_org_fresh_reads_without_copy_total`, `Node::fresh_without_copy`) and
+that no organization's group votes on the first `n`.
+
+CI runs the `cluster::` module this way as well as the usual way (`Cluster
+tests on nodes without a copy` in `ci-checks.yml`, split over the four test
+shards):
+
+```bash
+CALIMERO_TEST_SPARSE=1 cargo test -p calimero-node --test it cluster::
+```
+
+Some tests are about which nodes hold what: they name nodes by index to stop
+them, give them zones or releases, count replicas or a quorum. Those start
+their cluster with `Cluster::start_dense` or `start_dense_with`, with a comment
+saying why. A test that fails in sparse mode because a route does not relay is
+a bug: it stays dense only with a link to the issue.
+
 ### Seeded faults (`calimero-log`)
 
 `crates/log/tests/sim.rs` runs one group on three engines over the in-memory

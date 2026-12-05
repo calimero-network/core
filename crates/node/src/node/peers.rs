@@ -18,6 +18,7 @@ use std::time::Duration;
 
 use calimero_log::{GroupId, NodeId};
 use calimero_sealed::client::SealedTransport;
+use eyre::WrapErr as _;
 use futures_util::StreamExt;
 use serde::Serialize;
 use serde_json::Value;
@@ -488,6 +489,8 @@ impl Node {
     /// query, `headers` and body, under this node's peer headers, which replace any the client
     /// sent. The peer's response is answered whatever its status, its body unread, so a stream
     /// passes through as it arrives.
+    /// An error that wraps [`NotDelivered`] never reached the peer: its sealed channel could not
+    /// be opened, or the connection was refused, so the request did not run there.
     pub(crate) async fn peer_relay(
         &self,
         addr: &str,
@@ -496,7 +499,7 @@ impl Node {
         headers: reqwest::header::HeaderMap,
         body: axum::body::Bytes,
     ) -> eyre::Result<reqwest::Response> {
-        let peer = self.connected(addr).await?;
+        let peer = self.connected(addr).await.wrap_err(NotDelivered)?;
         let url = calimero_sealed::client::resolve_path(&addr.parse()?, path_and_query)?;
         let req = (self.http.request(method, url))
             .headers(headers)
@@ -504,7 +507,13 @@ impl Node {
             .header(PEER_NODE_HEADER, self.config.node_id.to_string())
             .body(body)
             .build()?;
-        peer.execute(req).await
+        peer.execute(req).await.map_err(|e| {
+            if refused(&e) {
+                e.wrap_err(NotDelivered)
+            } else {
+                e
+            }
+        })
     }
 
     /// A raw-body request to a peer's internal route; the refusal a peer answers is the error.
@@ -808,4 +817,23 @@ mod unbound_receipt_key_tests {
         assert!(!takes_unbound_receipt_key(Some("1.0.0")));
         assert!(!takes_unbound_receipt_key(Some("garbage")));
     }
+}
+
+/// Marks a relayed request that never reached the peer ([`Node::peer_relay`]): the request did
+/// not run there, so it may go to another holder without running twice.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct NotDelivered;
+
+impl std::fmt::Display for NotDelivered {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("the peer was not reached")
+    }
+}
+
+/// Whether `e` is a refused connection: the request was never sent.
+fn refused(e: &eyre::Report) -> bool {
+    e.chain().any(|c| {
+        c.downcast_ref::<reqwest::Error>()
+            .is_some_and(reqwest::Error::is_connect)
+    })
 }

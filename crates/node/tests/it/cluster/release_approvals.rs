@@ -37,7 +37,9 @@ async fn set(cl: &Client, app: &str, v: &str) -> Result<(), Box<calimero_client:
 /// it again. Upgrades need the owner's passkey over the exact upgrade.
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
 async fn only_releases_the_owner_approved_hold_an_apps_data() {
-    let c = Cluster::start_with(3, |cfg| {
+    // Dense, never sparse (`CALIMERO_TEST_SPARSE`): it gives its nodes releases by id and asserts
+    // where an app is placed.
+    let c = Cluster::start_dense_with(3, |cfg| {
         // The operator rolled node 3 onto a new release.
         cfg.tee_release = Some(if cfg.node_id == 3 { "2.0.0" } else { "1.0.0" }.into());
     })
@@ -318,7 +320,9 @@ async fn set_deadline(c: &Cluster, after: Option<&str>) -> Result<Value, Box<Err
 /// to nodes on the newer release. The deadlines are public.
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
 async fn a_release_deadline_stops_new_work_but_not_running_apps() {
-    let c = Cluster::start_with(3, |cfg| {
+    // Dense, never sparse (`CALIMERO_TEST_SPARSE`): it gives its nodes releases by id and asserts
+    // where an app is placed.
+    let c = Cluster::start_dense_with(3, |cfg| {
         cfg.tee_release = Some(if cfg.node_id == 3 { "2.0.0" } else { "1.0.0" }.into());
     })
     .await;
