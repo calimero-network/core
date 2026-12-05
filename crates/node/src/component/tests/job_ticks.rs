@@ -519,6 +519,22 @@ fn a_job_starts_at_most_its_run_cap_ticks_and_steps_together() {
 }
 
 #[test]
+fn a_steps_retry_never_spends_the_next_ticks_reserve() {
+    // 200 left after tick 0: the step takes 100 and the next tick's 100 stays.
+    let mut w = steps_granted(205, &["a"]);
+    let step = "j1.s0.0";
+    let _a = w.assign(step, &job_key(1));
+    let rec = w.record(step);
+    assert!(
+        !w.r.machine.job_affords_attempt(&rec),
+        "a retry would spend the reserve"
+    );
+    let _a = w.assign(step, &job_key(2));
+    assert_eq!(w.record(step).attempts.len(), 1, "a retry took the reserve");
+    assert_eq!(job(&w).budget.left().fuel, RUNNER_CAPS.fuel);
+}
+
+#[test]
 fn a_ticks_retry_holds_another_grant_only_when_the_budget_has_it() {
     for (fuel, retried) in [(150, false), (200, true)] {
         let mut w = submitted(Some(Units {
