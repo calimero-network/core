@@ -1345,7 +1345,8 @@ fn the_next_tick_starts_when_the_last_step_ends_whatever_order_they_end_in() {
 
 #[test]
 fn a_step_that_fails_is_lost_times_out_or_is_refused_reaches_the_next_tick_as_a_fixed_code() {
-    let mut w = with_steps(5);
+    // Room for every retry a lost step takes past the next tick's reserve.
+    let mut w = wide_tick(5);
     let mut fuel = list_failing(&mut w, "j1.s0.0", "");
     if let Some(rep) = fuel.report.as_mut() {
         rep.reason = Some(FailReason::Fuel);
