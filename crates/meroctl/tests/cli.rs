@@ -1037,6 +1037,8 @@ fn scenario(root: &Path, url: &str) {
     assert_eq!(moved["org"], org, "{moved}");
     assert_eq!(alice.run(&["instance", "get", "notes"])["org"], org);
 
+    public_links(&alice, &org, pk);
+
     // Clean up: an organization goes with its contexts; logout forgets the session.
     // Without a file passkey the request still goes out: the node asks for the
     // owner's approval, which on a real cluster is given in the console.
@@ -1067,6 +1069,78 @@ fn scenario(root: &Path, url: &str) {
 /// is packed; a good one ships as a release and comes back registered, with its hash and the modules it pins.
 /// `call --body` sends a file as the byte body and `call --view -o` writes a streamed answer
 /// to a file or stdout; their refusals leave nothing behind.
+/// `instance public-link`: once the organization allows them, a manager makes a link with a
+/// passkey (the node asks for it first), its token printed once; the list never shows it, and
+/// a revoked link leaves the list.
+fn public_links(alice: &Meroctl, org: &str, pk: &str) {
+    let _ = alice.run(&[
+        "raw",
+        "post",
+        &format!("orgs/{org}/settings"),
+        r#"{"allowPublicLinks":true}"#,
+        "--dev-passkey",
+        pk,
+    ]);
+    let asked = alice
+        .try_run(&[
+            "instance",
+            "public-link",
+            "create",
+            "notes",
+            "--label",
+            "Survey",
+        ])
+        .unwrap_err();
+    assert!(asked.contains("CONFIRM_REQUIRED"), "{asked}");
+    let out = alice
+        .cmd()
+        .args([
+            "instance",
+            "public-link",
+            "create",
+            "notes",
+            "--label",
+            "Survey",
+            "--rate-per-minute",
+            "30",
+            "--dev-passkey",
+            pk,
+        ])
+        .output()
+        .unwrap();
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(out.status.success(), "{stderr}");
+    assert!(stderr.contains("shown once"), "{stderr}");
+    let made: Value = serde_json::from_slice(&out.stdout).unwrap();
+    let link = s(&made["link"]);
+    let token = s(&made["token"]);
+    assert!(!token.is_empty(), "{made}");
+
+    let listed = alice.run(&["instance", "public-link", "list", "notes"]);
+    assert_eq!(listed["links"][0]["link"], link, "{listed}");
+    assert_eq!(listed["links"][0]["label"], "Survey", "{listed}");
+    assert_eq!(listed["links"][0]["ratePerMinute"], 30, "{listed}");
+    assert!(!listed.to_string().contains(&token), "{listed}");
+
+    let asked = alice
+        .try_run(&["instance", "public-link", "revoke", "notes", &link])
+        .unwrap_err();
+    assert!(asked.contains("CONFIRM_REQUIRED"), "{asked}");
+    let _ = alice.run(&[
+        "instance",
+        "public-link",
+        "revoke",
+        "notes",
+        &link,
+        "--dev-passkey",
+        pk,
+    ]);
+    assert_eq!(
+        alice.run(&["instance", "public-link", "list", "notes"])["links"],
+        json!([])
+    );
+}
+
 fn byte_calls(root: &Path, alice: &Meroctl, publisher: &ed25519_dalek::SigningKey) {
     let mpk_path = root.join("files-1.0.0.mpk");
     std::fs::write(

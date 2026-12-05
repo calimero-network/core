@@ -20,7 +20,7 @@ holds the API document and the docs to the same words).
 | --- | --- | --- |
 | `node add/remove/use/list` | saved nodes, `{home}/meroctl/nodes.json` | (local) |
 | `app install/list/get/versions/get-latest-version/pipelines/uninstall/watch` → `package ...` (the `app` spellings still parse, hidden from `app`'s help: `mut_subcommand(.., hidden)` in `main.rs`; test `package_commands_are_packages_and_hidden_under_app`) | signed packages installed on the cluster (v1's applications); `--path` a `.mpk`, or a dev `.wasm` bundle; `package origins list/add/remove` its registered web origins (its manager's; `add --served` a custom domain the cluster serves the frontend on) | `/packages*`, `/bundles`, `/package-origins/{package}` |
-| `instance create/list/get/delete/update/watch/alias/use` | app instances; `use` is the alias `default`; also `access`, `transfer`, `metadata`, `storage`, `abi`, `presence` | `/apps*`, `/auth/aliases*` |
+| `instance create/list/get/delete/update/watch/alias/use` | app instances; `use` is the alias `default`; also `access`, `transfer`, `metadata`, `storage`, `abi`, `presence`, `public-link create/list/revoke` (the token printed once, also on stderr) | `/apps*`, `/auth/aliases*` |
 | `call` | `call --instance I METHOD --args JSON [--view [--watch [--limit N]]] [--body FILE\|-] [-o FILE\|-]` (`call.rs`); `--body` is `Client::call_with_body`, `-o` is `Client::view_stream_to` into `<FILE>.part` renamed onto FILE only after every check passed (`part.rs`, shared with `app export --ref`) | `/apps/{app}/intents`, `/methods/{method}`, `/views`; `--watch`: `/events?watch=true`, `/watches` |
 | `app export INSTANCE -o DIR [--dev-passkey F] [--allow-incomplete]`, `app export INSTANCE --ref ID -o OUT` | the whole app, owner or admin with a passkey, into an empty directory (`state.rows`, `refs/<id>`, `manifest.json` last: `Client::export_app`; exit 1 when the manifest is not `complete` unless `--allow-incomplete`) or one file streamed to `OUT.part` and renamed onto `OUT` only after every check passed (`Client::export_ref`) | `/apps/{app}/export`, `/apps/{app}/export/{ref}` |
 | `app egress INSTANCE [on\|off] [--dev-passkey F]` | an app's bytes egress switch (`app/bytes_egress.rs`): read it, or set it as owner or admin with a passkey (`bytes_egress_read`, `bytes_egress_set`); not `org egress`, which is network egress | `/apps/{app}/egress/bytes` |
@@ -60,7 +60,7 @@ device), `peers` (no gossip), `tee fleet-join` (`ops add-node`).
 - What an owner approves (`instance update`, `instance transfer`, `org delete`, approvals,
   update policies (`org|instance upgrade-policy` with a flag), `instance approve-update`,
   `instance undo --yes`,
-  `team upgrade trigger/retry`, `package origins add/remove`, a deployment's changes) takes `--dev-passkey FILE` on a development
+  `team upgrade trigger/retry`, `package origins add/remove`, `instance public-link create/revoke`, a deployment's changes) takes `--dev-passkey FILE` on a development
   cluster: `DevPasskey` loads it, gives it to the generated method as its
   `passkey` (the routes the document marks `x-calimero-step-up`) and saves it
   after; without it the request is sent as is and the node answers `412
