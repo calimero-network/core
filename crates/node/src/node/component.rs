@@ -1462,6 +1462,10 @@ impl Node {
                         let cmd = ComponentCmd::Init {
                             bundle: bundle.clone(),
                             compute_bundle: compute_bundle.clone(),
+                            job_delivery: prepared
+                                .as_ref()
+                                .ok()
+                                .and_then(|p| p.abi.job_delivery_method().map(str::to_owned)),
                             base_index,
                             ts_ms,
                             id_term,
@@ -1547,6 +1551,7 @@ impl Node {
                 let mut cmd = ComponentCmd::Init {
                     bundle: app.bundle.clone(),
                     compute_bundle: app.compute_bundle.clone(),
+                    job_delivery: None,
                     base_index: m.state.last_index,
                     ts_ms: self.stamp(m),
                     id_term,
@@ -2168,6 +2173,7 @@ impl Node {
                         id_seq,
                         outcome,
                         xcall: req.xcall.clone(),
+                        delivery: None,
                         base_digest: Some(hex::encode(basis.digest)),
                         body,
                         received,
@@ -3760,6 +3766,7 @@ impl Node {
                 let mut cmd = ComponentCmd::Upgrade {
                     bundle: bundle.to_owned(),
                     compute_bundle: compute_bundle.map(str::to_owned),
+                    job_delivery: target.abi.job_delivery_method().map(str::to_owned),
                     base_index: m.state.last_index,
                 };
                 let (entry, _replaced) = entry_bytes(&mut cmd);
