@@ -973,3 +973,85 @@ fn a_tenant_keeps_no_waiting_set() {
     commit(&group, &mut s);
     assert!(s.orgs.waiting.is_empty());
 }
+
+/// A read outside `apply` is served from the accounts table's cache once read
+/// ([`rows::Collection::CACHED`]): the second read reads no row. A committed write drops the
+/// cached record, and a write that has not committed is never cached.
+#[test]
+fn a_cached_record_is_dropped_by_a_committed_write() {
+    let (group, mut s) = attached();
+    let named = |name: &str| -> crate::types::Account {
+        serde_json::from_value(serde_json::json!({
+            "accountId": "alice", "name": name, "createdAt": 1, "passkeys": [],
+        }))
+        .unwrap()
+    };
+    let _new = s.accounts.records.insert("alice".into(), named("old"));
+    commit(&group, &mut s);
+    let store = s.store().unwrap().clone();
+    assert_eq!(s.accounts.records.get("alice").unwrap().name, "old");
+    let reads = store.reads();
+    assert_eq!(s.accounts.records.get("alice").unwrap().name, "old");
+    assert_eq!(store.reads(), reads, "served from the cache");
+    assert_eq!(s.accounts.records.cached(), 1);
+
+    let _new = s.accounts.records.insert("alice".into(), named("new"));
+    assert_eq!(s.accounts.records.cached(), 0, "the write dropped it");
+    let mut tx = group.tx();
+    s.flush(&mut tx);
+    // Written, not committed: read from the batch's rows, and not cached.
+    assert_eq!(s.accounts.records.get("alice").unwrap().name, "new");
+    assert_eq!(s.accounts.records.cached(), 0);
+    tx.commit();
+    s.committed();
+    assert_eq!(s.accounts.records.get("alice").unwrap().name, "new");
+    assert_eq!(s.accounts.records.cached(), 1);
+}
+
+/// A store opened again over rows that changed under it (a snapshot install) reads them, not
+/// what the cache held before.
+#[test]
+fn a_snapshot_install_drops_the_cached_records() {
+    let (group, mut s) = attached();
+    let named = |name: &str| -> crate::types::Account {
+        serde_json::from_value(serde_json::json!({
+            "accountId": "alice", "name": name, "createdAt": 1, "passkeys": [],
+        }))
+        .unwrap()
+    };
+    let _new = s.accounts.records.insert("alice".into(), named("old"));
+    commit(&group, &mut s);
+    assert_eq!(s.accounts.records.get("alice").unwrap().name, "old");
+    assert_eq!(s.accounts.records.cached(), 1);
+
+    // The snapshot: another replica's rows, put under this one.
+    let (other, mut theirs) = attached();
+    let _new = theirs
+        .accounts
+        .records
+        .insert("alice".into(), named("installed"));
+    commit(&other, &mut theirs);
+    let mut tx = group.tx();
+    for (k, v) in theirs.to_rows().unwrap() {
+        tx.put(k, v);
+    }
+    tx.commit();
+    s.attach(Store::new(std::sync::Arc::new(group.clone())));
+    assert_eq!(s.accounts.records.get("alice").unwrap().name, "installed");
+}
+
+/// While an entry applies, a read reads the rows and leaves the cache as it was.
+#[test]
+fn apply_reads_the_rows_not_the_cache() {
+    let (group, mut s) = attached();
+    let _new = s.accounts.records.insert("alice".into(), account("alice"));
+    commit(&group, &mut s);
+    let store = s.store().unwrap().clone();
+    store.applying(true);
+    let reads = store.reads();
+    let _ = s.accounts.records.get("alice");
+    let _ = s.accounts.records.get("alice");
+    assert!(store.reads() >= reads + 2, "each read reads the row");
+    assert_eq!(s.accounts.records.cached(), 0);
+    store.applying(false);
+}

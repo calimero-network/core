@@ -48,6 +48,8 @@ impl rows::Collection for AccountRows {
     type Key = AccountId;
     type Value = Account;
     const TRACKS_CHANGES: bool = true;
+    /// Every authenticated request reads its account.
+    const CACHED: usize = 1024;
     const FAMILY: Option<shard::Family> = Some(shard::Family::Accounts);
 }
 

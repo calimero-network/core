@@ -84,6 +84,9 @@ pub struct Config {
     /// its own, as under `LogsSinceLast`. The trade is a longer log between
     /// snapshots (more to replay for a catch-up, more log on disk).
     pub snapshot_scale_bytes: Option<u64>,
+    /// The memory the node's database may use for its block cache and memtables,
+    /// shared by every group ([`store::MemoryBudget`]).
+    pub memory: store::MemoryBudget,
 }
 
 impl Default for Config {
@@ -94,6 +97,7 @@ impl Default for Config {
             election_max_ms: 2400,
             snapshot_every: 1000,
             snapshot_scale_bytes: Some(DEFAULT_SNAPSHOT_SCALE_BYTES),
+            memory: store::MemoryBudget::default(),
         }
     }
 }
@@ -1958,7 +1962,7 @@ impl Engine {
         transport: Arc<dyn Transport>,
         config: Config,
     ) -> eyre::Result<Arc<Self>> {
-        let db = Db::open(dir, key)?;
+        let db = Db::open_with(dir, key, config.memory)?;
         let _settled = format::settle(&db).map_err(|e| {
             e.wrap_err(format!(
                 "the node store at {}",
@@ -1980,6 +1984,13 @@ impl Engine {
             factory: RwLock::new(None),
             removals: Removals::default(),
         }))
+    }
+
+    /// What the node's database holds in memory now: its block cache, memtables and
+    /// table readers, shared by every group ([`store::Db::memory`]).
+    #[must_use]
+    pub fn memory(&self) -> store::DbMemory {
+        self.db.memory()
     }
 
     /// The durable state of `group` on this node, whether or not it runs here.

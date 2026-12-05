@@ -95,6 +95,8 @@ impl rows::Collection for RefreshRows {
     const NAME: &'static str = "refresh";
     type Key = String;
     type Value = RefreshRecord;
+    /// Every refresh, and every request a refresh token's session makes, reads its record.
+    const CACHED: usize = 1024;
     const INDEXES: &'static [calimero_collections::table::FieldSet] = &[
         ("account", &["account#", "account"]),
         ("session", &["session#", "session"]),

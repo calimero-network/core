@@ -127,6 +127,9 @@ struct Inner {
     handed: u64,
     /// The rows are hidden rows of an app group (`None`: plain rows of a system group).
     hidden: Option<Hidden>,
+    /// An entry is applying ([`Store::applying`]): the tables' read caches are neither read
+    /// nor filled, so `apply` reads the rows themselves.
+    applying: bool,
 }
 
 impl Inner {
@@ -412,6 +415,7 @@ impl Store {
             reads: 0,
             handed: 0,
             hidden: inner.hidden.clone(),
+            applying: false,
         })))
     }
 
@@ -489,6 +493,20 @@ impl Store {
     #[must_use]
     pub fn reads(&self) -> u64 {
         self.lock().reads
+    }
+
+    /// Note whether an entry is applying: while one is, the tables' read caches
+    /// ([`Collection::CACHED`]) are left alone, and `apply` reads the rows.
+    pub fn applying(&self, applying: bool) {
+        self.lock().applying = applying;
+    }
+
+    /// Whether a table may serve a read from its cache, and fill it: no entry is applying
+    /// and no write waits for its batch to commit, so what the cache holds is what the
+    /// group's committed rows hold.
+    fn reads_cached(&self) -> bool {
+        let inner = self.lock();
+        !inner.applying && inner.pending.is_empty() && inner.dirty.is_empty()
     }
 
     /// Rows handed to batches so far.
@@ -1298,6 +1316,12 @@ pub trait Collection {
     /// Whether [`Rows`] notes each key it writes, for [`Rows::take_touched`]: what a machine
     /// learns changed without diffing the table.
     const TRACKS_CHANGES: bool = false;
+    /// How many decoded records [`Rows::get`] keeps for reads outside `apply` (0: none). A
+    /// write drops its key's, a store opened again starts empty, and the cache is neither
+    /// read nor filled while an entry applies or a batch waits to commit
+    /// ([`Store::applying`]), so `apply` reads the rows and a read never sees a write that
+    /// did not commit.
+    const CACHED: usize = 0;
 
     /// The key part of `value`'s field `field`, one an index names.
     fn field(_value: &Self::Value, _field: &str) -> KeyPart {
@@ -1395,6 +1419,63 @@ pub struct Rows<C: Collection> {
     /// The keys written since [`Rows::take_touched`], as key parts, when the collection
     /// [tracks changes](Collection::TRACKS_CHANGES).
     touched: BTreeSet<Vec<KeyPart>>,
+    /// Decoded records kept for reads outside `apply` ([`Collection::CACHED`]).
+    cache: Mutex<ReadCache<Option<C::Value>>>,
+}
+
+/// A bounded cache of decoded records by their key parts, the least recently read dropped
+/// first ([`Collection::CACHED`]).
+struct ReadCache<V> {
+    cap: usize,
+    tick: u64,
+    by_key: BTreeMap<Vec<KeyPart>, (V, u64)>,
+    by_tick: BTreeMap<u64, Vec<KeyPart>>,
+}
+
+impl<V: Clone> ReadCache<V> {
+    const fn new(cap: usize) -> Self {
+        Self {
+            cap,
+            tick: 0,
+            by_key: BTreeMap::new(),
+            by_tick: BTreeMap::new(),
+        }
+    }
+
+    fn get(&mut self, k: &[KeyPart]) -> Option<V> {
+        let (v, at) = self.by_key.get_mut(k)?;
+        let _old = self.by_tick.remove(at);
+        self.tick += 1;
+        *at = self.tick;
+        let _prev = self.by_tick.insert(self.tick, k.to_vec());
+        Some(v.clone())
+    }
+
+    fn put(&mut self, k: Vec<KeyPart>, v: V) {
+        if self.cap == 0 {
+            return;
+        }
+        self.drop_key(&k);
+        while self.by_key.len() >= self.cap {
+            let Some((_, oldest)) = self.by_tick.pop_first() else {
+                break;
+            };
+            let _gone = self.by_key.remove(&oldest);
+        }
+        self.tick += 1;
+        let _prev = self.by_tick.insert(self.tick, k.clone());
+        let _prev = self.by_key.insert(k, (v, self.tick));
+    }
+
+    fn drop_key(&mut self, k: &[KeyPart]) {
+        if let Some((_, at)) = self.by_key.remove(k) {
+            let _gone = self.by_tick.remove(&at);
+        }
+    }
+
+    fn len(&self) -> usize {
+        self.by_key.len()
+    }
 }
 
 impl<C: Collection> Default for Rows<C> {
@@ -1429,6 +1510,7 @@ impl<C: Collection> Rows<C> {
             table: Table::with_store(C::NAME, store.clone()),
             store,
             touched: BTreeSet::new(),
+            cache: Mutex::new(ReadCache::new(C::CACHED)),
         }
     }
 
@@ -1468,9 +1550,37 @@ impl<C: Collection> Rows<C> {
         Q: ToKey + ?Sized,
     {
         let parts = led(C::FAMILY, k.to_key());
-        self.failed(self.table.get(parts.as_slice()))
+        let cached = C::CACHED > 0 && self.store.reads_cached();
+        if cached {
+            let hit = self
+                .cache
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .get(&parts);
+            if let Some(v) = hit {
+                return v;
+            }
+        }
+        let v = self
+            .failed(self.table.get(parts.as_slice()))
             .flatten()
-            .map(|r| r.value)
+            .map(|r| r.value);
+        if cached {
+            self.cache
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .put(parts, v.clone());
+        }
+        v
+    }
+
+    /// How many decoded records the read cache holds ([`Collection::CACHED`]).
+    #[must_use]
+    pub fn cached(&self) -> usize {
+        self.cache
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .len()
     }
 
     #[must_use]
@@ -1484,8 +1594,15 @@ impl<C: Collection> Rows<C> {
             .unwrap_or(false)
     }
 
-    /// Note `parts` written, when the collection tracks changes.
+    /// Note `parts` written: its cached record goes, and the collection notes it when it
+    /// tracks changes.
     fn touch(&mut self, parts: Vec<KeyPart>) {
+        if C::CACHED > 0 {
+            self.cache
+                .get_mut()
+                .unwrap_or_else(PoisonError::into_inner)
+                .drop_key(&led(C::FAMILY, parts.clone()));
+        }
         if C::TRACKS_CHANGES {
             let _new = self.touched.insert(parts);
         }

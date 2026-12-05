@@ -213,10 +213,11 @@ pub fn root_diff(
                 .filter(|s| root.accounts.records.contains_key(*s)),
         )
         .collect();
+    // A tenant keeps each account's tenant view (`Account::tenant_view`).
     for id in accounts {
         let (held, source) = (
             tenant.accounts.records.get(id),
-            root.accounts.records.get(id),
+            root.accounts.records.get(id).map(|a| a.tenant_view()),
         );
         let differs = match (&held, &source) {
             (Some(h), Some(r)) => !same(h, r),
@@ -848,6 +849,37 @@ mod tests {
         // Not knowing what changed, every member's account is read.
         let all = root_diff(&tenant, &root, "acme", &BTreeSet::new(), false, None);
         assert_eq!(all.len(), 2, "{all:?}");
+    }
+
+    /// A tenant keeps each member's tenant view of their account (`Account::tenant_view`):
+    /// a diff brings the view, not the labels, times and aliases only root serves, and a
+    /// change to those alone brings nothing.
+    #[test]
+    fn a_tenant_keeps_the_tenant_view_of_a_members_account() {
+        let mut root = SystemState::default();
+        let mut account: crate::types::Account = serde_json::from_value(serde_json::json!({
+            "accountId": "bob", "name": "bob", "createdAt": 1, "passkeys": [],
+            "aliases": { "chat": "app-1" }, "passkeyLabels": { "c1": "laptop" },
+        }))
+        .unwrap();
+        let _new = root.accounts.records.insert("bob".into(), account.clone());
+        let mut tenant = SystemState::default();
+        let named: BTreeSet<String> = ["bob".to_owned()].into();
+        let diff = root_diff(&tenant, &root, "acme", &named, false, None);
+        apply_sync(&mut tenant, "acme", 0, 1, diff).unwrap();
+        let held = tenant.accounts.records.get("bob").unwrap();
+        assert!(held.aliases.is_empty() && held.passkey_labels.is_empty());
+        assert_eq!(held.name, "bob");
+
+        let _prev = account.passkey_labels.insert("c1".into(), "phone".into());
+        let _new = root.accounts.records.insert("bob".into(), account.clone());
+        assert!(root_diff(&tenant, &root, "acme", &named, false, None).is_empty());
+        account.name = "Bob".into();
+        let _new = root.accounts.records.insert("bob".into(), account);
+        assert_eq!(
+            root_diff(&tenant, &root, "acme", &named, false, None).len(),
+            1
+        );
     }
 
     #[test]

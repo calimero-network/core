@@ -867,6 +867,29 @@ pub struct Account {
     pub passkey_sites: std::collections::BTreeMap<String, String>,
 }
 
+impl Account {
+    /// What a tenant group keeps of a member's account: what its rules read (the passkeys,
+    /// which judge a member's consent, the name and when it was made) and what its backup
+    /// carries (`passkey_sites`), without what only root serves the account holder (passkey
+    /// labels and times, aliases). Every account a tenant holds is this view, so its replica
+    /// of root's directory is smaller and a change to those fields costs it no sync
+    /// ([`tenant_sync::root_diff`](crate::system::tenant_sync::root_diff)).
+    /// Design: [Cross-family flows are recorded, and fewer](https://github.com/calimero-network/core/blob/master/docs/design/control-plane-code.md#4-cross-family-flows-are-recorded-and-fewer).
+    #[must_use]
+    pub fn tenant_view(&self) -> Self {
+        Self {
+            account_id: self.account_id.clone(),
+            name: self.name.clone(),
+            created_at: self.created_at,
+            passkeys: self.passkeys.clone(),
+            passkey_labels: std::collections::BTreeMap::new(),
+            aliases: std::collections::BTreeMap::new(),
+            passkey_times: std::collections::BTreeMap::new(),
+            passkey_sites: self.passkey_sites.clone(),
+        }
+    }
+}
+
 /// How many activity entries (`system::Accounts::activity`) an account keeps: the oldest goes
 /// first.
 pub const ACTIVITY_KEPT: usize = 100;

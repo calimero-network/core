@@ -873,7 +873,7 @@ pub(super) fn apply(m: &mut super::Apply<'_>, cmd: SystemCmd) -> Result<Value, R
                     .accounts
                     .records
                     .entry(account.clone())
-                    .or_insert(*member);
+                    .or_insert_with(|| member.tenant_view());
             }
             set_org_role(state, &org, account, role, &actor)
         }
@@ -967,7 +967,7 @@ pub(super) fn apply(m: &mut super::Apply<'_>, cmd: SystemCmd) -> Result<Value, R
                         .accounts
                         .records
                         .entry(account.clone())
-                        .or_insert(*redeemer);
+                        .or_insert_with(|| redeemer.tenant_view());
                 }
             }
             check_known_account(state, &account)?;
@@ -1116,7 +1116,7 @@ fn seed_tenant(
             .accounts
             .records
             .entry(account.account_id.clone())
-            .or_insert(account);
+            .or_insert_with(|| account.tenant_view());
     }
     Ok(Value::Null)
 }

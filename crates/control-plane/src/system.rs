@@ -8788,6 +8788,10 @@ impl SystemMachine {
         undecodable: impl FnOnce() -> u64,
     ) -> (Vec<u8>, Option<effects::SysEffect>) {
         self.index = index;
+        // `apply` reads the rows, never a table's read cache (`rows::Collection::CACHED`).
+        if let Some(store) = self.state.store() {
+            store.applying(true);
+        }
         // Whatever the entry changes, what was derived from the state goes.
         self.routing.forget();
         // A fault a reader met outside the log is not this entry's.
@@ -8838,6 +8842,9 @@ impl SystemMachine {
             self.accounts_log.note(touched);
         }
         self.state.flush(tx);
+        if let Some(store) = self.state.store() {
+            store.applying(false);
+        }
         out
     }
 
