@@ -249,7 +249,9 @@ final class ClusterE2ETests: XCTestCase {
         let replay = try await alice.call(app, "set", ["key": "a", "value": "1"], idempotencyKey: "k1")
         XCTAssertEqual(replay.index, first.index)
         // The key spent on other arguments is refused.
-        let reused = await refusal { _ = try await alice.call(app, "set", ["key": "a", "value": "other"], idempotencyKey: "k1") }
+        let reused = await refusal {
+            _ = try await alice.call(app, "set", ["key": "a", "value": "other"], idempotencyKey: "k1")
+        }
         XCTAssertEqual((reused as? CalimeroError)?.code, "IDEMPOTENCY_KEY_REUSED", "\(String(describing: reused))")
 
         // The same account on another node reads it.
