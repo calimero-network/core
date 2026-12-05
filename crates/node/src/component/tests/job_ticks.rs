@@ -19,10 +19,10 @@ use crate::component::jobs::{
 use crate::job_wire::{sign_report, FailReason, ReportStatus};
 use crate::types::AppRecord;
 
-const T0: &str = "j1:t0";
+pub(super) const T0: &str = "j1:t0";
 
 /// A world where job `j1` was submitted by [`person`], with `max_usage` when set.
-fn submitted(max_usage: Option<Units>) -> World {
+pub(super) fn submitted(max_usage: Option<Units>) -> World {
     let mut w = world();
     let s = Submission {
         max_usage,
@@ -32,13 +32,13 @@ fn submitted(max_usage: Option<Units>) -> World {
     w
 }
 
-fn job(w: &World) -> Job {
+pub(super) fn job(w: &World) -> Job {
     w.r.machine.job("j1").expect("no job")
 }
 
 /// A new attempt of `run` and its job node's signed done final with `result` and `outputs`, and
 /// `log` when set.
-fn tick_final(
+pub(super) fn tick_final(
     w: &mut World,
     run: &str,
     result: &[u8],
@@ -61,18 +61,18 @@ fn tick_final(
     }
 }
 
-fn end_done(w: &mut World, run: &str, result: &[u8], outputs: Vec<FileMark>) -> Applied {
+pub(super) fn end_done(w: &mut World, run: &str, result: &[u8], outputs: Vec<FileMark>) -> Applied {
     let entry = tick_final(w, run, result, outputs, None);
     let a = w.finish(entry);
     assert!(a.status == Status::Ok, "{a:?}");
     a
 }
 
-fn end_tick(w: &mut World, run: &str, list: &Value, outputs: Vec<FileMark>) {
+pub(super) fn end_tick(w: &mut World, run: &str, list: &Value, outputs: Vec<FileMark>) {
     let _a = end_done(w, run, list.to_string().as_bytes(), outputs);
 }
 
-fn file_mark(n: u8) -> FileMark {
+pub(super) fn file_mark(n: u8) -> FileMark {
     FileMark::fixture(n, 10 + u64::from(n))
 }
 

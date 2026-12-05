@@ -850,6 +850,14 @@ pub enum ComponentCmd {
         dead: Option<String>,
         ts_ms: u64,
     },
+    /// A job's delivery ended without a call of the app's method logged: dead-lettered with `code`.
+    #[serde(rename = "componentJobDeliveryDone")]
+    JobDeliveryDone {
+        job: String,
+        index: u32,
+        code: String,
+        ts_ms: u64,
+    },
     /// The app's state was just restored from a backup into this group (the
     /// seed's first entry after it, `crate::node::restore`): ids continue past
     /// every term the restored state carries ([`ComponentHead::id_term_base`]).
@@ -1789,6 +1797,7 @@ impl AppMachine {
                 | ComponentCmd::Exported { ts_ms, .. }
                 | ComponentCmd::Sweep { ts_ms }
                 | ComponentCmd::XcallDone { ts_ms, .. }
+                | ComponentCmd::JobDeliveryDone { ts_ms, .. }
                 | ComponentCmd::ActionEnd { ts_ms, .. }
                 | ComponentCmd::UnloggedRun { ts_ms, .. },
             ) => Some(*ts_ms),
@@ -2079,6 +2088,7 @@ impl AppMachine {
                 head.usage.note(ts_ms, &usage);
                 host_answer(index, true, "")
             }
+            Ok(ComponentCmd::JobDeliveryDone { .. }) => host_answer(index, false, ""),
             Ok(ComponentCmd::XcallDone { seq, dead, ts_ms }) => {
                 let c = &mut self.state.component;
                 let head = c.tables.outbox().get(&seq);
