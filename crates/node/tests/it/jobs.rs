@@ -276,20 +276,18 @@ async fn delivered_to(owner: &Client, node: &Node, app: &str, job: &str) -> Valu
     serde_json::from_str(said.result.as_str().expect("no delivery recorded")).unwrap()
 }
 
-/// The SHA-256 of `app`'s file `id`, as the app reads it.
-async fn file_sha256(owner: &Client, app: &str, id: &Value) -> String {
-    let read = owner
-        .apps()
-        .view(
-            app,
-            "readFile",
-            Some(json!({ "id": id })),
-            Some(ViewsRequestConsistency::Strong),
-            None,
-        )
-        .await
+/// The SHA-256 and uploader of `app`'s own file `id`, as its record on `node` holds them.
+fn own_file(node: &Node, app: &str, id: &Value) -> (String, Option<String>) {
+    let raw: [u8; 32] = hex::decode(id.as_str().unwrap())
+        .unwrap()
+        .try_into()
         .unwrap();
-    read.result.as_str().unwrap().to_owned()
+    let record = node
+        .hosted(app)
+        .unwrap()
+        .read_local(|m, _| m.state.component.blobs.records.get(&raw).cloned())
+        .expect("the app holds no such file");
+    (hex::encode(&record.file.sha256.0), record.file.uploader)
 }
 
 /// Another instance of the compute package.
@@ -349,9 +347,9 @@ async fn a_jobs_second_step_reads_what_its_first_made_on_a_job_node() {
     );
     let want = [&yaml[..], b"!!"].concat();
     assert_eq!(
-        file_sha256(&owner, &app, &delivered["files"][0]).await,
-        sha256_hex(&want),
-        "each step appended once, and the app reads its own copy"
+        own_file(node, &app, &delivered["files"][0]),
+        (sha256_hex(&want), Some(format!("job:{job}"))),
+        "each step appended once, and the app holds its own copy"
     );
     assert_eq!(record.budget.held.fuel, 0);
     let other = second_app(&owner).await;
@@ -420,7 +418,7 @@ async fn a_jobs_step_runs_the_package_release_it_pinned_on_a_job_node() {
     let delivered = delivered_to(&owner, node, &app, &job).await;
     assert_eq!(delivered["name"], "redacted.csv");
     assert_eq!(
-        file_sha256(&owner, &app, &delivered["files"][0]).await,
+        own_file(node, &app, &delivered["files"][0]).0,
         sha256_hex(b"name,secret\nann,\n"),
         "the secret cells are dropped"
     );
