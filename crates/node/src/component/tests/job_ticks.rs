@@ -5,6 +5,7 @@ use calimero_app_host::{MODULE_NOT_ALLOWED, MODULE_UNAVAILABLE};
 use serde_json::json;
 
 use super::jobs::{call_with, person, seal_of, submission, submit_of, world, RUNNER_CAPS};
+use super::pipelines::{begin, start_step};
 use super::runs::{job_key, leader, report, reported_as, signed_timeout, World, DIGEST, INPUT};
 use super::*;
 use crate::api::app_export::{classify, Row};
@@ -1465,4 +1466,81 @@ fn replicas_applying_the_same_ticks_and_steps_hold_identical_tables() {
     assert_eq!(m.job_deliveries("j1").len(), 1);
     assert_eq!(one.record("j1.s0.0").compute_bundle, Some("cc".repeat(32)));
     assert!(m.run_record("j1.t1").is_some());
+}
+
+/// Job `j1` after a tick that started `n` steps, every one granted.
+fn wide_tick(n: usize) -> World {
+    let big = Units {
+        fuel: 1_000_000_000,
+        wall_ms: 1_000_000_000_000,
+    };
+    let mut w = submitted(Some(big));
+    edit_job(&mut w, |j| j.budget.max = big);
+    let starts: Vec<Value> = (0..n)
+        .map(|i| json!({ "start": { "step": format!("s{i}"), "method": "step" } }))
+        .collect();
+    end_tick(
+        &mut w,
+        T0,
+        &json!({ "v": 1, "commands": starts }),
+        Vec::new(),
+    );
+    assert_eq!(job(&w).open_steps as usize, n, "every step started");
+    w
+}
+
+#[test]
+fn a_jobs_steps_never_evict_the_apps_own_finished_runs() {
+    let mut w = wide_tick(MAX_TICK_STARTS);
+    w.start("mine");
+    let _done = end_done(&mut w, "mine", b"\"ok\"", Vec::new());
+    for i in 0..MAX_TICK_STARTS {
+        let _done = end_done(&mut w, &format!("j1.s0.{i}"), b"\"ok\"", Vec::new());
+    }
+    let (page, _) = w.r.machine.runs_page(100, None);
+    assert!(
+        w.r.machine.run_record("mine").is_some() && page.iter().any(|r| r.run == "mine"),
+        "the app's finished run was evicted by the job's steps"
+    );
+}
+
+#[test]
+fn an_export_names_no_step_run() {
+    let w = with_steps(3);
+    let export = exported(&w, false);
+    assert!(
+        !holds(&export, "j1.s0."),
+        "the export names the job's step runs, and so how many a tick started"
+    );
+}
+
+#[test]
+fn a_ticks_steps_leave_the_apps_pipeline_room_untouched() {
+    let mut w = wide_tick(calimero_app_host::MAX_ACTIVE_RUNS);
+    let a = begin(&mut w, "p1", &["a"]);
+    assert!(a.status == Status::Ok, "{a:?}");
+    let a = start_step(&mut w, "p1", "a");
+    assert!(a.status == Status::Ok, "{a:?}");
+    assert!(
+        w.r.machine.run_record("p1.a.0").is_some(),
+        "the job's steps took the app's room for pipeline runs"
+    );
+}
+
+#[test]
+fn replicas_hold_the_same_head_and_tables_after_a_full_tick_and_the_apps_own_runs() {
+    let run = || {
+        let mut w = wide_tick(MAX_TICK_STARTS);
+        w.start("mine");
+        let _done = end_done(&mut w, "mine", b"\"ok\"", Vec::new());
+        for i in 0..MAX_TICK_STARTS {
+            let _done = end_done(&mut w, &format!("j1.s0.{i}"), b"\"ok\"", Vec::new());
+        }
+        w
+    };
+    let (one, two) = (run(), run());
+    let head = |w: &World| w.r.engine.group_state(5).get(rows::HEAD).unwrap();
+    assert_eq!(head(&one), head(&two));
+    assert_eq!(exported(&one, true), exported(&two, true));
+    assert!(one.r.machine.run_record("j1.t1").is_some());
 }
