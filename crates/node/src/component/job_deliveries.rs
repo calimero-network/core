@@ -67,7 +67,9 @@ impl AppMachine {
     /// The pending delivery queued first.
     #[must_use]
     pub fn next_delivery(&self) -> Option<(DeliveryFrom, Delivery)> {
-        None
+        let rows = self.state.component.tables.job_deliveries();
+        let ((job, index), delivery) = rows.first("queued", &[])?;
+        Some((DeliveryFrom { job, index }, delivery))
     }
 
     /// The args and the app's copy of the file a call of delivery `from` carries.
