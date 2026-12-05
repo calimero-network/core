@@ -266,7 +266,7 @@ impl XcallHead {
         true
     }
 
-    fn dead(
+    pub(super) fn dead(
         &mut self,
         tables: &AppTables,
         seq: u64,

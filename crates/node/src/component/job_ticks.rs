@@ -409,7 +409,11 @@ impl AppMachine {
         job.state_file = commands.state;
         for delivery in commands.delivers {
             let key = (job.id.clone(), job.delivery_count);
-            let _new = (self.state.component.tables.job_deliveries()).insert(key, delivery);
+            let queued = Delivery {
+                queued_ms: entry.ts_ms,
+                ..delivery
+            };
+            let _new = (self.state.component.tables.job_deliveries()).insert(key, queued);
             job.delivery_count += 1;
         }
         self.add_job_pins(&mut job, commands.pins);
