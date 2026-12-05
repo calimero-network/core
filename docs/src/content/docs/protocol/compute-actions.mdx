@@ -309,7 +309,8 @@ Its arguments are `{ "tick": n, "state": bool, "steps": [{ "status", "reason", "
 A tick's steps forward at most `MAX_TICK_STEP_OUTPUTS` (512) outputs, counted in start order; a done step that would pass it is `failed` with `tooManyOutputs` and forwards none.
 A step's result reaches no one.
 No result method runs for a job's run, its outputs are the job's own files (keyed like its copies), never the app's, and neither its log nor its failure message is kept; an export leaves out the job's records and runs.
-The run view names no input, output, message or progress of a job's run to anyone, and app code neither lists nor cancels one; nor does a job's run count toward the app's active runs.
+The run view names no input, output, message or progress of a job's run to anyone, and app code neither lists nor cancels one.
+A job's runs are records of `jobRuns` alone: they are never among the app's active or finished runs, take none of its room for runs or pipeline runs, and end with the job's own rows.
 
 A tick's result is its command list, which apply judges from the result, the job's record and its files alone:
 

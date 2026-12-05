@@ -13,6 +13,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use calimero_app_host as host;
+use calimero_collections::encoding::key::KeyPart;
 use calimero_log::{Bytes, StateTx};
 use serde::{Deserialize, Serialize};
 
@@ -519,10 +520,40 @@ impl Outcome {
 }
 
 impl AppMachine {
-    /// The record of `run`, active or among the last finished.
+    /// The record of `run`: the app's, active or among the last finished, or a job's.
     #[must_use]
     pub fn run_record(&self, run: &str) -> Option<RunRecord> {
-        self.state.component.tables.runs().get(run)
+        let tables = &self.state.component.tables;
+        tables
+            .runs()
+            .get(run)
+            .or_else(|| tables.job_runs().get(run))
+    }
+
+    /// Keeps `record` in its table: a job's run in `jobRuns`, any other in `runs`.
+    fn put_run(&self, record: RunRecord) {
+        let tables = &self.state.component.tables;
+        let _new = match record.job {
+            Some(_) => tables.job_runs().insert(record.run.clone(), record),
+            None => tables.runs().insert(record.run.clone(), record),
+        };
+    }
+
+    /// Whether a run named `run` exists or existed, the app's or a job's.
+    #[must_use]
+    pub fn run_known(&self, run: &str) -> bool {
+        let tables = &self.state.component.tables;
+        self.state.component.head.active_runs.contains(run)
+            || tables.runs().contains_key(run)
+            || tables.job_runs().contains_key(run)
+    }
+
+    /// The ids of the job runs not ended, in order.
+    #[must_use]
+    pub fn active_job_runs(&self) -> Vec<String> {
+        let rows = self.state.component.tables.job_runs();
+        let active = rows.find("active", &[KeyPart::Bool(true)], None, None);
+        active.into_iter().map(|(run, _)| run).collect()
     }
 
     /// The result methods the active runs will call when they end, by ABI name.
@@ -550,7 +581,6 @@ impl AppMachine {
             .iter()
             .chain(&head.finished_runs)
             .filter_map(|run| self.run_record(run))
-            .filter(|r| r.job.is_none())
             .filter(|r| before.is_none_or(|(ts, run)| (r.start_ts_ms, &r.run) < (*ts, run)))
             .collect();
         all.sort_by(|a, b| (b.start_ts_ms, &b.run).cmp(&(a.start_ts_ms, &a.run)));
@@ -563,7 +593,7 @@ impl AppMachine {
         (all, next)
     }
 
-    /// The ids of the active runs, in order.
+    /// The ids of the app's active runs, its calls' and pipelines', in order: never a job's.
     #[must_use]
     pub fn active_runs(&self) -> Vec<String> {
         self.state
@@ -586,7 +616,6 @@ impl AppMachine {
                     .active_runs()
                     .into_iter()
                     .filter(|id| Some(id.as_str()) != ending)
-                    .filter(|id| !self.state.component.head.job_runs.contains(id))
                     .collect(),
                 open_jobs: self
                     .state
@@ -616,7 +645,7 @@ impl AppMachine {
         }
         for run in &outcome.compute_cancels {
             let head = &self.state.component.head;
-            if !head.active_runs.contains(run) || head.job_runs.contains(run) {
+            if !head.active_runs.contains(run) {
                 continue;
             }
             if let Some(mut record) = self.state.component.tables.runs().get(run) {
@@ -633,7 +662,7 @@ impl AppMachine {
 
     /// Records `start` as a queued run of `job`, or of the app's code when none, that executes
     /// `compute_bundle`; false, recording nothing, when its id is known, the app's active runs are
-    /// full (job runs are not the app's), or an input is not one the run may read.
+    /// full (a job's runs are not among them), or an input is not one the run may read.
     pub(super) fn start_run(
         &mut self,
         tx: &mut StateTx<'_>,
@@ -642,11 +671,8 @@ impl AppMachine {
         start: &ComputeStart,
         (job, compute_bundle): (Option<&str>, Option<String>),
     ) -> bool {
-        let head = &self.state.component.head;
-        let known = head.active_runs.contains(&start.run)
-            || self.state.component.tables.runs().contains_key(&start.run);
-        let full = head.active_runs.len() - head.job_runs.len() >= host::MAX_ACTIVE_RUNS;
-        if known || (job.is_none() && full) {
+        let full = self.state.component.head.active_runs.len() >= host::MAX_ACTIVE_RUNS;
+        if self.run_known(&start.run) || (job.is_none() && full) {
             return false;
         }
         let Some(bundle) = self.state.bundle.clone() else {
@@ -682,11 +708,14 @@ impl AppMachine {
             pool: None,
             log: None,
         };
-        let _new = (self.state.component.tables.runs()).insert(record.run.clone(), record);
-        let head = &mut self.state.component.head;
-        let _new = head.active_runs.insert(start.run.clone());
-        if job.is_some() {
-            let _new = head.job_runs.insert(start.run.clone());
+        self.put_run(record);
+        if job.is_none() {
+            let _new = self
+                .state
+                .component
+                .head
+                .active_runs
+                .insert(start.run.clone());
         }
         self.pin_inputs(tx, &start.inputs, 1, ts_ms);
         true
@@ -695,7 +724,7 @@ impl AppMachine {
     /// `computeAttempt`: the next attempt of an active run that was not cancelled.
     pub(super) fn apply_compute_attempt(&mut self, index: u64, entry: &AttemptEntry) -> Applied {
         let no_op = |reason| host_answer(index, false, reason);
-        let Some(mut record) = self.state.component.tables.runs().get(&entry.run) else {
+        let Some(mut record) = self.run_record(&entry.run) else {
             return no_op(NOT_ACTIVE);
         };
         if !record.state.is_active() {
@@ -730,12 +759,7 @@ impl AppMachine {
             ts_ms: entry.ts_ms,
             job_attestation: entry.job_attestation.clone(),
         });
-        let _new = self
-            .state
-            .component
-            .tables
-            .runs()
-            .insert(record.run.clone(), record);
+        self.put_run(record);
         host_answer(index, true, "")
     }
 
@@ -747,7 +771,7 @@ impl AppMachine {
         index: u64,
         entry: &FinalEntry,
     ) -> Applied {
-        let Some(mut record) = self.state.component.tables.runs().get(&entry.run) else {
+        let Some(mut record) = self.run_record(&entry.run) else {
             return host_answer(index, false, NOT_ACTIVE);
         };
         if let Err(reason) = self.check_final(&record, entry) {
@@ -779,13 +803,11 @@ impl AppMachine {
                 .unwrap_or_default(),
             reported: entry.report.is_some(),
         });
-        let _new = self
-            .state
-            .component
-            .tables
-            .runs()
-            .insert(record.run.clone(), record.clone());
-        self.finish_run(tx, &entry.run, entry.ts_ms);
+        self.put_run(record.clone());
+        // A job's run ends with its job's rows, never among the app's finished runs.
+        if record.job.is_none() {
+            self.finish_run(tx, &entry.run, entry.ts_ms);
+        }
         self.pin_inputs(tx, &record.inputs, -1, entry.ts_ms);
         // Registered before the result method's diff, so a `BlobRef` it stores is counted.
         // Only a signed done report carries outputs (`check_final`), so these are a done run's.
@@ -869,7 +891,6 @@ impl AppMachine {
     fn finish_run(&mut self, tx: &mut StateTx<'_>, run: &str, ts_ms: u64) {
         let head = &mut self.state.component.head;
         let _was = head.active_runs.remove(run);
-        let _was = head.job_runs.remove(run);
         head.finished_runs.push_back(run.to_owned());
         let mut dropped = Vec::new();
         while head.finished_runs.len() > FINISHED_RUNS_KEPT {
