@@ -37,7 +37,7 @@ impl HostCore {
             Ok(modules) => modules,
             Err(refused) => return Ok(Err(refused.to_owned())),
         };
-        // A job's runs are `<job>.t<n>` and `<job>.s<n>.<step>`, so a job id has no dot.
+        // A job's runs are `<job>:t<n>` and `<job>:s<tick>.<index>`, so a job id holds no `.` or `:`.
         let job = format!("j{}", self.unique_id()?.replace('.', "-"));
         self.job_changes.push(JobChange::Submit {
             job: job.clone(),
