@@ -640,3 +640,26 @@ mod tests {
         assert_eq!(shared_http_timeout_override(theirs), None);
     }
 }
+
+/// Nodes placement never picks, by cluster name: the sparse mode of the cluster tests
+/// (`tests/harness/cluster.rs`, `CALIMERO_TEST_SPARSE`) keeps the nodes its tests talk to
+/// out of every tenant group and app, so each request reaches a node without a copy of the
+/// organization it names and must be relayed
+/// ([reads](https://github.com/calimero-network/core/blob/master/docs/src/content/docs/protocol/reads.mdx)).
+static UNPLACED: Mutex<Vec<(String, Vec<u64>)>> = Mutex::new(Vec::new());
+
+/// Keep nodes `ids` of the cluster named `cluster` out of new tenant and session groups' voters
+/// and of new apps' replicas, on every node of that cluster that places them.
+pub fn never_place(cluster: &str, ids: &[u64]) {
+    if let Ok(mut u) = UNPLACED.lock() {
+        u.retain(|(c, _)| c != cluster);
+        u.push((cluster.to_owned(), ids.to_vec()));
+    }
+}
+
+/// Whether [`never_place`] keeps node `id` of the cluster named `cluster` out of placement.
+pub(crate) fn unplaced(cluster: &str, id: u64) -> bool {
+    UNPLACED
+        .lock()
+        .is_ok_and(|u| u.iter().any(|(c, ids)| c == cluster && ids.contains(&id)))
+}
