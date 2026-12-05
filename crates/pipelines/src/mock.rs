@@ -69,6 +69,8 @@ pub(crate) struct MockHost {
     pub memo: BTreeSet<(String, Vec<u8>)>,
     /// Result callbacks not yet delivered, in final order; a test delivers or drops each.
     pub outbox: VecDeque<(String, Item)>,
+    /// App events emitted, in order.
+    pub events: Vec<(String, serde_json::Value)>,
     pub counts: Stats,
     starts_this_call: u32,
     next_group: u64,
@@ -397,6 +399,10 @@ impl Host for MockHost {
             max,
             left: minus(max, plus(g.used, g.held)),
         })
+    }
+
+    fn emit(&mut self, kind: &str, data: &serde_json::Value) {
+        self.events.push((kind.to_owned(), data.clone()));
     }
 
     fn room(&self, _pool: Option<&str>) -> Room {

@@ -1,6 +1,7 @@
 //! Pipelines run inside an app: the step machine drives the node's run groups and reconciles
 //! with their ended runs. It never sees a run's files or results.
 
+mod events;
 pub mod host;
 mod machine;
 mod ops;

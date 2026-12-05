@@ -218,6 +218,9 @@ pub trait Host {
     /// `None` for a group without a budget.
     fn budget(&self, group: &str) -> Option<Budget>;
     fn room(&self, pool: Option<&str>) -> Room;
+
+    /// An app event, sent in this decision's outcome to whoever receives the app's events.
+    fn emit(&mut self, kind: &str, data: &serde_json::Value);
 }
 
 #[cfg(test)]
