@@ -422,7 +422,14 @@ class SignUpInvites(DeepCase):
                                        node=node))
 
     def _judge(self, w, s):
+        revoked = [s["keys"][t] for t in s["revoked"]]
         for node in w.members():
+            # A sign-up's begin judges an invite on the node's applied state and reads fresh only to
+            # confirm a refusal, so a node that has not applied a revoke yet still begins with that
+            # token (the account it would make is refused where it applies). The node's own list is
+            # read fresh: once it no longer shows a revoked key, that node has applied the revoke.
+            listed = json.dumps(ops(w, "GET", "ops/sign-up/invites", node=node))
+            check(not any(k in listed for k in revoked), f"node {node} still lists a revoked invite: {listed}")
             for kind, tokens in (("live", s["live"]), ("revoked", s["revoked"]), ("unknown", [UNKNOWN_INVITE])):
                 for token in tokens:
                     eq(self._begin(w, token, node), SIGN_UP_WANT[kind], f"a {kind} token's sign-up on node {node}")
