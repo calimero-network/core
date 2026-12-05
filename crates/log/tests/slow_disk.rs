@@ -167,6 +167,7 @@ async fn a_slow_disk_under_one_group_does_not_stall_the_others() {
         election_max_ms: 600,
         snapshot_every: 1000,
         snapshot_scale_bytes: None,
+        memory: Default::default(),
     };
     let mut dirs = Vec::new();
     let mut slow = Groups::new();
@@ -668,6 +669,7 @@ async fn an_append_is_acknowledged_only_once_synced() {
         election_max_ms: 4_000,
         snapshot_every: 1000,
         snapshot_scale_bytes: None,
+        memory: Default::default(),
     };
     let mut dirs = Vec::new();
     let mut groups = Groups::new();
