@@ -39,6 +39,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import subprocess
 import time
 from concurrent.futures import ThreadPoolExecutor
@@ -59,6 +60,7 @@ STEP_TIMEOUT_S = 120
 # asks to be tried again, as calimero-client does for a 503: meroctl's `raw` does not, so `cli` does.
 NOT_CAUGHT_UP = "could not catch up with the cluster"
 CAUGHT_UP_TRIES = 3
+DRAINING = re.compile(r"is draining: (\d+) tenant or session groups still vote")
 
 
 class RolloutError(AssertionError):
@@ -283,7 +285,7 @@ def roll_forward(fleet: Fleet, binary: str, release: str, new_ids: list[int], *,
         wait(f"a system leader and full voters before removing node {i}",
              lambda: system_ready(fleet, len(fleet.members)))
         log(f"rollout: remove old node {i} (DELETE /ops/nodes/{i})")
-        wait(f"node {i} removed", lambda n=i: _try_remove(fleet, n), STEP_TIMEOUT_S, every=2)
+        _remove_draining(fleet, i)
     wait("the system group keeps a leader and 3 voters on the new nodes",
          lambda: system_ready(fleet, len(fleet.members)))
     took["remove_old"] = time.time() - t
@@ -395,10 +397,32 @@ def _choose(new_ids, load, count):
 
 
 def _try_remove(fleet, i):
+    """True once node `i` is removed; else the refusal's words."""
     try:
         fleet.remove(i)
         return True
     except rv2.CliError as e:
         # The last voter, or a leader still promoting: kept, retried as mdma retries.
         print(f"    remove {i} refused, retrying: {e.stderr.strip()[-200:]}", flush=True)
-        return False
+        return e.stderr
+
+
+def _remove_draining(fleet, i, every=2.0):
+    """Remove node `i`, retrying its refusals. A node being drained is refused while tenant or
+    session groups still vote on it (`node N is draining: K ... groups still vote on it`); how long
+    that takes grows with the organizations it voted for, so the wait runs while K keeps falling and
+    fails once neither it nor anything else changes for `STEP_TIMEOUT_S`."""
+    deadline = time.time() + STEP_TIMEOUT_S
+    fewest = None
+    while True:
+        got = _try_remove(fleet, i)
+        if got is True:
+            return
+        m = DRAINING.search(got or "")
+        if m and (fewest is None or int(m.group(1)) < fewest):
+            fewest = int(m.group(1))
+            deadline = time.time() + STEP_TIMEOUT_S  # still draining: the groups are moving off it
+        if time.time() > deadline:
+            raise RolloutError(f"node {i} removed: not within {STEP_TIMEOUT_S}s of its drain's last progress "
+                               f"(last: {(got or '').strip()[-300:]!r})")
+        time.sleep(every)

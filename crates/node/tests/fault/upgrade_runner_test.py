@@ -410,5 +410,33 @@ class Holders(unittest.TestCase):
         self.assertEqual(upgrade_relay.since(before, after), (3, {3: 2}))
 
 
+class DrainingRemoval(unittest.TestCase):
+    """Removing an old node waits while its drain makes progress, and fails once it stalls."""
+
+    class Fleet:
+        def __init__(self, counts):
+            self.counts = list(counts)
+
+        def remove(self, i):
+            if not self.counts:
+                return
+            n = self.counts.pop(0)
+            raise rv2.CliError(("ops", "remove-node", str(i)),
+                               f"Error: 409: node {i} is draining: {n} tenant or session groups still vote on it")
+
+    def run_drain(self, counts, timeout):
+        with mock.patch.object(rollout, "STEP_TIMEOUT_S", timeout), contextlib.redirect_stdout(io.StringIO()):
+            rollout._remove_draining(self.Fleet(counts), 1, every=0.01)
+
+    def test_a_drain_that_keeps_falling_is_waited_for_past_the_step_timeout(self):
+        t0 = time.time()
+        self.run_drain([9, 9, 8, 7, 6, 5, 4, 3, 2, 1], timeout=0.03)  # ten tries take longer than 0.03 s
+        self.assertGreater(time.time() - t0, 0.03)
+
+    def test_a_drain_that_stalls_fails(self):
+        with self.assertRaises(rollout.RolloutError):
+            self.run_drain([3] * 1000, timeout=0.05)
+
+
 if __name__ == "__main__":
     unittest.main()
