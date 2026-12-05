@@ -337,10 +337,10 @@ fn an_account_opens_at_most_its_own_limit_at_apply_and_the_app_at_most_its_bound
 }
 
 #[test]
-fn a_job_id_with_a_dot_a_slash_or_past_its_length_is_not_submitted() {
+fn a_job_id_with_a_dot_a_slash_a_colon_or_past_its_length_is_not_submitted() {
     let mut w = world();
     let long = format!("j{}", "x".repeat(calimero_app_host::MAX_JOB_ID_BYTES));
-    for id in ["j1.2", "j/x", long.as_str()] {
+    for id in ["j1.2", "j/x", "j1:s0", long.as_str()] {
         call_with(&mut w, person(), None, vec![submit(id, None)]);
         assert!(w.r.machine.job(id).is_none(), "{id}");
     }
