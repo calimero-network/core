@@ -8,6 +8,7 @@
 use std::collections::BTreeSet;
 
 use calimero_app_host as host;
+use calimero_collections::encoding::key::KeyPart;
 use calimero_log::{Bytes, StateTx};
 use serde::Deserialize;
 use serde_json::{json, Value};
@@ -18,7 +19,7 @@ use super::jobs::{
     job_file_id, Delivery, Job, JobPin, JobState, JobStep, StepEnd, StepRow, StepStatus,
 };
 use super::pipelines::BUDGET_EXHAUSTED;
-use super::runs::{ComputeStart, RunInputRef, RunRecord, RunState};
+use super::runs::{ComputeStart, FailedReason, FinalOutcome, RunInputRef, RunRecord, RunState};
 use super::{parse_hex32, FileMark, FinalEntry};
 use crate::app::AppMachine;
 
@@ -229,6 +230,51 @@ pub fn judge_commands(
     Ok(tick_out)
 }
 
+/// The tick and index of `run` when it is one of `job`'s steps, `<job>.s<tick>.<index>`.
+fn step_of(job: &str, run: &str) -> Option<(u32, u32)> {
+    let (tick, index) = run.strip_prefix(job)?.strip_prefix(".s")?.split_once('.')?;
+    Some((tick.parse().ok()?, index.parse().ok()?))
+}
+
+/// How a step's final ends it for the next tick: its outputs only when done, else a fixed code.
+fn step_end(entry: &FinalEntry) -> StepEnd {
+    let (status, reason) = match entry.outcome {
+        FinalOutcome::Done => (StepStatus::Done, None),
+        FinalOutcome::Cancelled
+        | FinalOutcome::Failed {
+            reason: FailedReason::Cancelled,
+        } => (StepStatus::Cancelled, None),
+        FinalOutcome::Failed { reason } => (StepStatus::Failed, Some(failed_code(reason))),
+    };
+    let outputs = match status {
+        StepStatus::Done => entry.outputs.iter().map(|o| o.id.clone()).collect(),
+        _ => Vec::new(),
+    };
+    StepEnd {
+        status,
+        reason: reason.map(str::to_owned),
+        outputs,
+    }
+}
+
+/// A failed run's reason as a step's end names it, the log's own spelling.
+const fn failed_code(reason: FailedReason) -> &'static str {
+    match reason {
+        FailedReason::Fuel => "fuel",
+        FailedReason::Memory => "memory",
+        FailedReason::Trap => "trap",
+        FailedReason::AppError => "appError",
+        FailedReason::Integrity => "integrity",
+        FailedReason::Cancelled => "cancelled",
+        FailedReason::Lost => "lost",
+        FailedReason::Refused => "refused",
+        FailedReason::Timeout => "timeout",
+        FailedReason::Quota => "quota",
+        FailedReason::NotGranted => "notGranted",
+        FailedReason::TooLarge => "tooLarge",
+    }
+}
+
 /// A step's name: 1 to `MAX_STEP_NAME_BYTES` bytes, with no `.` or `/`.
 fn step_name_fits(name: &str) -> bool {
     (1..=MAX_STEP_NAME_BYTES).contains(&name.len()) && !name.contains(['.', '/'])
@@ -260,18 +306,22 @@ impl AppMachine {
             return self.end_job(job, JobState::Failed, refused);
         };
         let n = job.ticks;
+        let (steps, outputs) = self.last_steps(&job.id, n);
+        let inputs = std::iter::once(&job.yaml)
+            .chain(&job.state_file)
+            .chain(&outputs)
+            .take(host::MAX_RUN_INPUTS)
+            .cloned()
+            .collect();
         let start = ComputeStart {
             run: format!("{}.t{n}", job.id),
             method: runner.method,
             args: Bytes(
-                json!({ "tick": n, "state": job.state_file.is_some(), "steps": [] })
+                json!({ "tick": n, "state": job.state_file.is_some(), "steps": steps })
                     .to_string()
                     .into_bytes(),
             ),
-            inputs: std::iter::once(&job.yaml)
-                .chain(&job.state_file)
-                .cloned()
-                .collect(),
+            inputs,
             caps: grant,
             result_method: String::new(),
             owner: job.owner.clone(),
@@ -304,6 +354,9 @@ impl AppMachine {
         job.budget.settle(record);
         for output in &entry.outputs {
             self.add_job_output(tx, id, output, &entry.origins.sources, entry.ts_ms);
+        }
+        if let Some(step) = step_of(id, &record.run) {
+            return self.end_step(tx, entry, job, step);
         }
         if job.state != JobState::Running {
             let _new = (self.state.component.tables.jobs()).insert(job.id.clone(), job);
@@ -375,7 +428,7 @@ impl AppMachine {
         if (steps.iter()).any(|s| head.active_runs.contains(&s.run) || runs.contains_key(&s.run)) {
             return false;
         }
-        let mut pool = job.budget.clone();
+        let mut pool = job.budget;
         if let Ok(runner) = job.resolve(&job.runner, &self.job_pins(&job.id)) {
             pool.hold(runner.caps);
         }
@@ -416,6 +469,61 @@ impl AppMachine {
                 .insert((job.id.clone(), tick, index), row);
         }
         true
+    }
+
+    /// Step `(tick, index)` of `job` ended as `entry` says; the next tick starts when it was the
+    /// last of its tick's steps to end.
+    fn end_step(
+        &mut self,
+        tx: &mut StateTx<'_>,
+        entry: &FinalEntry,
+        mut job: Job,
+        (tick, index): (u32, u32),
+    ) {
+        let key = (job.id.clone(), tick, index);
+        let row = self.state.component.tables.job_steps().get(&key);
+        if let Some(mut row) = row.filter(|r| r.end.is_none()) {
+            row.end = Some(step_end(entry));
+            let _new = self.state.component.tables.job_steps().insert(key, row);
+            job.open_steps = job.open_steps.saturating_sub(1);
+        }
+        if job.state == JobState::Running && job.open_steps == 0 {
+            return self.start_tick(tx, entry.ts_ms, job);
+        }
+        let _new = (self.state.component.tables.jobs()).insert(job.id.clone(), job);
+    }
+
+    /// How tick `tick - 1`'s steps of `job` ended, in start order, as tick `tick`'s args name
+    /// them, and the job files they forward; their rows go. A done step that would pass
+    /// `MAX_TICK_STEP_OUTPUTS` forwarded outputs, counted in start order, ends `tooManyOutputs`.
+    fn last_steps(&mut self, job: &str, tick: u32) -> (Vec<Value>, Vec<RunInputRef>) {
+        let Some(last) = tick.checked_sub(1) else {
+            return (Vec::new(), Vec::new());
+        };
+        let prefix = [KeyPart::Str(job.to_owned()), KeyPart::Int(i128::from(last))];
+        let rows = self.state.component.tables.job_steps().under(&prefix);
+        let (mut steps, mut files, mut forwarded) = (Vec::new(), Vec::new(), 0);
+        for (key, row) in rows {
+            let _gone = self.state.component.tables.job_steps().remove(&key);
+            let mut end = row.end.unwrap_or(StepEnd {
+                status: StepStatus::Failed,
+                reason: Some(STEP_NOT_STARTED.to_owned()),
+                outputs: Vec::new(),
+            });
+            if forwarded + end.outputs.len() > MAX_TICK_STEP_OUTPUTS {
+                end = StepEnd {
+                    status: StepStatus::Failed,
+                    reason: Some(STEP_TOO_MANY_OUTPUTS.to_owned()),
+                    outputs: Vec::new(),
+                };
+            }
+            forwarded += end.outputs.len();
+            files.extend(end.outputs.iter().filter_map(|cid| self.job_file(job, cid)));
+            steps.push(
+                json!({ "status": end.status, "reason": end.reason, "outputs": end.outputs }),
+            );
+        }
+        (steps, files)
     }
 
     /// Ends `job` in `state`, with `code` as its reason when given; it no longer counts as open.
